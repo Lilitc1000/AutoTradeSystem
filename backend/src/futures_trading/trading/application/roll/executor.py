@@ -62,12 +62,12 @@ from ...infrastructure.persistence.models import (
     TradeAccount,
 )
 from ...infrastructure.trading_sessions import is_tradable, static_sessions
-from ..broker_position_snapshot import (
+from ..execution import (
     SNAPSHOT_OK,
     BrokerPositionSnapshot,
+    ExecutionResult,
     read_broker_positions,
 )
-from ..execution import ExecutionResult
 from ..protective_order_service import (
     cancel_for_roll,
     create_roll_protectives,

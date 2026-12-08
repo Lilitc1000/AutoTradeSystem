@@ -14,8 +14,8 @@ import pytest
 from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application import execution as execution_module
 from futures_trading.trading.application.execution import ExecutionConfig, ExecutionService
+from futures_trading.trading.application.execution import executor as execution_module
 from futures_trading.trading.domain.model.instrument import ContractStatus, Exchange, Instrument
 from futures_trading.trading.domain.model.order import Offset, Order, PriceType
 from futures_trading.trading.domain.model.signal import Direction

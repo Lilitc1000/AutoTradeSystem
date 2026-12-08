@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.trading_calendar import TradingCalendarError
-from futures_trading.trading.application.projections import (
+from futures_trading.trading.application.execution.projections import (
     RealizedClose,
     close_trade_pnls,
 )

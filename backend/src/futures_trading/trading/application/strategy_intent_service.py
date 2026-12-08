@@ -40,7 +40,7 @@ from ..infrastructure.persistence.models import (
     StrategyPositionOwnership,
     TradeAccount,
 )
-from .order_outbox import (
+from .execution import (
     CANCELLED_ACCOUNT_INACTIVE,
     CANCELLED_INSTANCE_STOPPED,
     STRATEGY_SOURCE,

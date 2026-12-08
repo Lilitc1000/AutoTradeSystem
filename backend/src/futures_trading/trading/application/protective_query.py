@@ -26,7 +26,7 @@ from ..infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
-from .projections import project_account_trades
+from .execution import project_account_trades
 from .protective_models import (
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
     BROKER_SNAPSHOT_MAX_AGE_SECONDS,

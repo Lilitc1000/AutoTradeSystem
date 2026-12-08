@@ -31,21 +31,21 @@ from futures_trading.processes.trade_gateway import (
     _reserve_order,
     _ScopedBus,
 )
-from futures_trading.trading.application import broker_sync as broker_sync_module
-from futures_trading.trading.application import fill_writer as fill_writer_module
-from futures_trading.trading.application import lock_guard
 from futures_trading.trading.application import margin_risk as margin_risk_module
-from futures_trading.trading.application import order_projection as order_projection_module
-from futures_trading.trading.application import outbox_consume_status as outbox_consume_status_module
 from futures_trading.trading.application import protective_order_service as po_service
-from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
-from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
 from futures_trading.trading.application.account import service as account_service_module
-from futures_trading.trading.application.fill_writer import FillWriter
-from futures_trading.trading.application.lock_guard import LockedPositionError
-from futures_trading.trading.application.order_outbox_consumer import consume_orders
-from futures_trading.trading.application.order_projection import RESERVATION_REASON
-from futures_trading.trading.application.reconciliation import compare_orders
+from futures_trading.trading.application.execution import broker_sync as broker_sync_module
+from futures_trading.trading.application.execution import fill_writer as fill_writer_module
+from futures_trading.trading.application.execution import lock_guard
+from futures_trading.trading.application.execution import order_projection as order_projection_module
+from futures_trading.trading.application.execution import outbox_consume_status as outbox_consume_status_module
+from futures_trading.trading.application.execution import reconcile_status_store as reconcile_status_store_module
+from futures_trading.trading.application.execution import reconciliation_service as reconciliation_service_module
+from futures_trading.trading.application.execution.fill_writer import FillWriter
+from futures_trading.trading.application.execution.lock_guard import LockedPositionError
+from futures_trading.trading.application.execution.order_outbox_consumer import consume_orders
+from futures_trading.trading.application.execution.order_projection import RESERVATION_REASON
+from futures_trading.trading.application.execution.reconciliation import compare_orders
 from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
@@ -1565,7 +1565,7 @@ def _broker_snapshot() -> dict[str, Any]:
     成交时间固定落在“当前交易日”内（21:00 界起点 + 1 小时），避免测试
     在 21:00 前后因今昨仓口径变化而假失败。
     """
-    from futures_trading.trading.application.projections import trading_day_start
+    from futures_trading.trading.application.execution.projections import trading_day_start
 
     moment = (
         trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
@@ -3040,7 +3040,7 @@ async def test_restart_restores_protective_params_and_fill_creates_brackets(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """新 P0-2：挂单时保护参数落库；网关重启后从 PG 恢复并随成交重建 OCO。"""
-    from futures_trading.trading.application import order_projection as order_projection_module
+    from futures_trading.trading.application.execution import order_projection as order_projection_module
 
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(order_projection_module, "database", db)

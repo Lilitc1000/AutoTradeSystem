@@ -57,9 +57,7 @@ from ...infrastructure.persistence.models import (
     TradeAccount,
 )
 from ..account import AccountRuntimeRegistry
-from ..broker_position_snapshot import BrokerPositionSnapshot, read_broker_positions
-from ..lock_guard import SNAPSHOT_OK, local_positions
-from ..projections import DerivedPosition
+from ..execution import SNAPSHOT_OK, BrokerPositionSnapshot, DerivedPosition, local_positions, read_broker_positions
 
 logger = logging.getLogger(__name__)
 

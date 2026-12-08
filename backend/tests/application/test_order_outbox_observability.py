@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select
 
-from futures_trading.trading.application import order_outbox_observability as obs
+from futures_trading.trading.application.execution import order_outbox_observability as obs
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     OrderOutbox,
@@ -520,7 +520,7 @@ class TestAccountIdsForOwner:
 
 def test_fmt_decimal_reuses_order_outbox_normalization() -> None:
     """P2：观测展示的 Decimal 归一复用 order_outbox，全仓只保留一处实现。"""
-    from futures_trading.trading.application import order_outbox
+    from futures_trading.trading.application.execution import order_outbox
 
     assert obs._fmt_decimal(Decimal("3500.00")) == "3500"
     assert obs._fmt_decimal(Decimal("3500.00")) == order_outbox.normalize_decimal(

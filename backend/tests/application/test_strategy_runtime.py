@@ -13,7 +13,7 @@ from futures_trading.common.types import Money
 from futures_trading.trading.application import (
     strategy_service,
 )
-from futures_trading.trading.application.projections import trading_day_start
+from futures_trading.trading.application.execution.projections import trading_day_start
 from futures_trading.trading.application.strategy_runtime import (
     RISK_BAR_FINAL_CONFLICT,
     RISK_BAR_MISSING_FINAL,

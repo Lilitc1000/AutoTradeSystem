@@ -31,15 +31,15 @@ from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.settings import settings
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import manual_close_runner as runner_module
-from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import protective_order_service as po_service
-from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
-from futures_trading.trading.application.manual_close_runner import (
+from futures_trading.trading.application.execution import manual_close_runner as runner_module
+from futures_trading.trading.application.execution import order_projection as order_projection_module
+from futures_trading.trading.application.execution import reconciliation_service as reconciliation_service_module
+from futures_trading.trading.application.execution.manual_close_runner import (
     ManualCloseRunner,
     RealtimePosition,
 )
-from futures_trading.trading.application.order_projection import (
+from futures_trading.trading.application.execution.order_projection import (
     RESERVATION_REASON,
     command_reservation_record,
     persist_order_record,

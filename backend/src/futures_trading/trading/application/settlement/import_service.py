@@ -33,7 +33,7 @@ from ...infrastructure.persistence.models import (
     SettlementDocument,
     Trade,
 )
-from ..projections import project_account_trades
+from ..execution import project_account_trades
 from .sections import (
     MAX_RAW_BYTES,
     MAX_RAW_LINES,

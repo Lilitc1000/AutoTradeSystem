@@ -13,11 +13,11 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.trading.application import strategy_live_recovery as recovery
-from futures_trading.trading.application.broker_position_snapshot import (
+from futures_trading.trading.application.execution.broker_position_snapshot import (
     BrokerPositionSnapshot,
 )
-from futures_trading.trading.application.lock_guard import SNAPSHOT_OK
-from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.execution.lock_guard import SNAPSHOT_OK
+from futures_trading.trading.application.execution.projections import DerivedPosition
 from futures_trading.trading.application.strategy_live_recovery import (
     OrderRecoveryState,
     decide_intent_recovery,

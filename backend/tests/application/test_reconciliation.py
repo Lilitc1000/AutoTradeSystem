@@ -3,8 +3,8 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from futures_trading.trading.application.order_projection import RESERVATION_REASON
-from futures_trading.trading.application.reconciliation import (
+from futures_trading.trading.application.execution.order_projection import RESERVATION_REASON
+from futures_trading.trading.application.execution.reconciliation import (
     BrokerOrder,
     BrokerPosition,
     BrokerTrade,
@@ -279,7 +279,7 @@ def test_trade_aggregate_and_ctp_payload_mapping() -> None:
 
 
 def test_broker_position_direction_uses_posi_direction() -> None:
-    from futures_trading.trading.application.reconciliation import broker_position
+    from futures_trading.trading.application.execution.reconciliation import broker_position
 
     assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "2"}).direction == "LONG"
     assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "3"}).direction == "SHORT"

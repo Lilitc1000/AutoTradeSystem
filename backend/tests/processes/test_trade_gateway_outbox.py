@@ -25,18 +25,18 @@ from sqlalchemy import func, select, update
 
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.processes import trade_gateway as tg
-from futures_trading.trading.application import order_outbox as outbox
-from futures_trading.trading.application import order_projection as order_projection_module
-from futures_trading.trading.application import (
+from futures_trading.trading.application.execution import order_outbox as outbox
+from futures_trading.trading.application.execution import order_projection as order_projection_module
+from futures_trading.trading.application.execution import (
     outbox_cancel_execution,
     outbox_consumer_support,
     outbox_order_execution,
 )
-from futures_trading.trading.application import (
+from futures_trading.trading.application.execution import (
     outbox_consume_status as outbox_consume_status_module,
 )
-from futures_trading.trading.application.order_outbox_consumer import consume_orders
-from futures_trading.trading.application.outbox_consumer_support import STATUS_CHANNEL
+from futures_trading.trading.application.execution.order_outbox_consumer import consume_orders
+from futures_trading.trading.application.execution.outbox_consumer_support import STATUS_CHANNEL
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.messaging.bus_order_port import (
     command_to_payload,
@@ -666,7 +666,7 @@ async def test_execute_outlasting_ack_timeout_is_not_requeued_or_dead(
     outbox_gateway_db: tuple[Database, int],
 ) -> None:
     """占位中执行超过 ack timeout：dispatcher 不重发/不判 DEAD，最终 ACKED（S2）。"""
-    from futures_trading.trading.application import order_outbox_dispatch as dispatch
+    from futures_trading.trading.application.execution import order_outbox_dispatch as dispatch
 
     db, account_id = outbox_gateway_db
     command = _command(account_id)

@@ -26,8 +26,8 @@ from ...common.account_ports import (
 from ...common.broker_snapshot import snapshot_is_fresh
 from ...common.types import ZERO
 from ..application import strategy_intent_service, strategy_service
-from ..application.broker_snapshot import read_broker_position_snapshot as _read_snapshot
-from ..application.projections import project_account_trades
+from ..application.execution import project_account_trades
+from ..application.execution import read_broker_position_snapshot as _read_snapshot
 from ..application.strategy_intent_service import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_ACCOUNT_RETAINED_OPEN,

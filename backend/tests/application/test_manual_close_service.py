@@ -14,13 +14,13 @@ import pytest
 from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import manual_close_service as service
-from futures_trading.trading.application.broker_position_snapshot import (
+from futures_trading.trading.application.execution import manual_close_service as service
+from futures_trading.trading.application.execution.broker_position_snapshot import (
     SNAPSHOT_MISSING,
     SNAPSHOT_OK,
     BrokerPositionSnapshot,
 )
-from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.execution.projections import DerivedPosition
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from futures_trading.trading.application import fill_writer as fill_writer_module
-from futures_trading.trading.application.fill_writer import FillWriter
+from futures_trading.trading.application.execution import fill_writer as fill_writer_module
+from futures_trading.trading.application.execution.fill_writer import FillWriter
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from tests.support.protective import patch_protective_database

@@ -32,9 +32,9 @@ from ...common.instrument_registry import get_instrument
 from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import Price, Quantity
-from ..application import order_outbox as outbox_service
 from ..application.account import effective_environment, environment_warning
-from ..application.lock_guard import (
+from ..application.execution import order_outbox as outbox_service
+from ..application.execution.lock_guard import (
     LockedPositionError,
     ensure_no_locked_position,
 )

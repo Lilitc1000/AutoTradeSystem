@@ -17,10 +17,10 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from ...common.settings import settings
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import Order as OrderRow
-from ..infrastructure.persistence.models import Trade
+from ....common.settings import settings
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import Order as OrderRow
+from ...infrastructure.persistence.models import Trade
 from .projections import DerivedPosition, project_account_trades
 
 logger = logging.getLogger(__name__)

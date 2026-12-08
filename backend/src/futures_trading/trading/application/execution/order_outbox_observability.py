@@ -29,8 +29,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     ORDER_OUTBOX_SOURCES,
     ORDER_OUTBOX_STATUSES,
     OrderOutbox,

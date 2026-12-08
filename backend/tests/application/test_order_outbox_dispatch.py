@@ -23,9 +23,9 @@ import pytest
 from sqlalchemy import func, select, update
 
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import order_outbox as outbox
-from futures_trading.trading.application import order_outbox_dispatch as dispatch
-from futures_trading.trading.application.order_projection import RESERVATION_REASON
+from futures_trading.trading.application.execution import order_outbox as outbox
+from futures_trading.trading.application.execution import order_outbox_dispatch as dispatch
+from futures_trading.trading.application.execution.order_projection import RESERVATION_REASON
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,

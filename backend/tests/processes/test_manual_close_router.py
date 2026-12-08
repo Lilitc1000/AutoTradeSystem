@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from futures_trading.trading.application.manual_close_service import ManualCloseError
+from futures_trading.trading.application.execution.manual_close_service import ManualCloseError
 from futures_trading.trading.router import close_tasks as router_module
 
 pytestmark = pytest.mark.asyncio

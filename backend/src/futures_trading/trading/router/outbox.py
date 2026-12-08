@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ..application import order_outbox_observability as observability
+from ..application.execution import order_outbox_observability as observability
 from ..infrastructure.persistence.models import (
     ORDER_OUTBOX_SOURCES,
     ORDER_OUTBOX_STATUSES,

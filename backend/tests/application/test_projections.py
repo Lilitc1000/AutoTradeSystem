@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from futures_trading.trading.application.projections import (
+from futures_trading.trading.application.execution.projections import (
     PNL_SOURCE_FIFO,
     PNL_SOURCE_NOT_APPLICABLE,
     PNL_SOURCE_UNKNOWN,

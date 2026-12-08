@@ -16,7 +16,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application.legacy_repair import (
+from futures_trading.trading.application.execution.legacy_repair import (
     apply_legacy_repair,
     find_legacy_duplicates,
 )

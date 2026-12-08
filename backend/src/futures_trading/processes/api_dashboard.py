@@ -30,9 +30,9 @@ from sqlalchemy import text
 
 from ..common.instrument_registry import known_symbols
 from ..common.settings import settings
-from ..trading.application import order_outbox_observability
 from ..trading.application.default_strategies import validate_template_registry
-from ..trading.application.fill_writer import FillWriter
+from ..trading.application.execution import order_outbox_observability
+from ..trading.application.execution.fill_writer import FillWriter
 from ..trading.infrastructure.market_data.bar_accumulator import BarAccumulator
 from ..trading.infrastructure.persistence.database import database
 from ..trading.router.accounts import router as accounts_router

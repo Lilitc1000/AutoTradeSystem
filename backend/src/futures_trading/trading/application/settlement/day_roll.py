@@ -27,7 +27,7 @@ from ...infrastructure.persistence.models import (
     Trade,
     TradeAccount,
 )
-from ..projections import project_trades, trading_day_start
+from ..execution import project_trades, trading_day_start
 
 # P1-5：实例成交跨多个账号，日切无法唯一归属时写入的 P0 风险事件。
 DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE = "DAY_ROLL_ACCOUNT_AMBIGUOUS"

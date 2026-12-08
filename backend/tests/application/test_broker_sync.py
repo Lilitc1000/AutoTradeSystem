@@ -18,8 +18,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
 
-from futures_trading.trading.application import broker_sync as broker_sync_module
-from futures_trading.trading.application.broker_sync import (
+from futures_trading.trading.application.execution import broker_sync as broker_sync_module
+from futures_trading.trading.application.execution.broker_sync import (
     apply_broker_snapshot,
     apply_cancelled_orders_from_snapshot,
     cancelled_snapshot_keys,
@@ -942,7 +942,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
     首启 order_diffs 非空。修复后快照建 ``ctp:1:2:501``，成交按 OrderRef
     关联该行，不产生占位订单，对账三类 diffs 为空。
     """
-    from futures_trading.trading.application.reconciliation import (
+    from futures_trading.trading.application.execution.reconciliation import (
         BrokerOrder,
         BrokerTrade,
         compare_orders,
@@ -1065,7 +1065,7 @@ async def test_ctp_insert_time_is_parsed_as_beijing_time() -> None:
 
 
 async def test_external_key_parser_supports_negative_session_id() -> None:
-    from futures_trading.trading.application.legacy_repair import parse_external_key
+    from futures_trading.trading.application.execution.legacy_repair import parse_external_key
 
     assert parse_external_key("ctp:1:-334493262:780751196") == (1, -334493262, "780751196")
     assert parse_external_key("ctp:trade:388") is None
@@ -1075,7 +1075,7 @@ async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P0-4：合并后 manual 行与遗留重复行同三件套时，快照必须更新 manual 行。"""
-    from futures_trading.trading.application.reconciliation import (
+    from futures_trading.trading.application.execution.reconciliation import (
         LEGACY_DUPLICATE_REASON,
     )
 

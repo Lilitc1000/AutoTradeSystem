@@ -24,7 +24,7 @@ import pytest
 from fastapi import HTTPException
 
 from futures_trading.processes import api_dashboard
-from futures_trading.trading.application import order_outbox_observability as obs
+from futures_trading.trading.application.execution import order_outbox_observability as obs
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     OrderOutbox,

@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import and_, func, or_, select
 
 from ...common.types import ZERO
-from ..application.projections import PNL_SOURCE_UNKNOWN, trade_pnl
+from ..application.execution.projections import PNL_SOURCE_UNKNOWN, trade_pnl
 from ..infrastructure.persistence.models import (
     Order,
     Signal,

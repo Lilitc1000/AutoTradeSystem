@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from futures_trading.trading.application import broker_position_snapshot, lock_guard
+from futures_trading.trading.application.execution import broker_position_snapshot, lock_guard
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import manual_order as manual_module

@@ -22,7 +22,7 @@ from ..infrastructure.persistence.models import (
     Trade,
     WebUser,
 )
-from .projections import project_trades
+from .execution import project_trades
 from .strategy_dto import instance_dict
 from .strategy_instance_query import (
     ONLINE_STATUSES,

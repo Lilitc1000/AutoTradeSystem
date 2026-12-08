@@ -550,7 +550,7 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P0-2：拿不到今昨明细必须取消 intent，绝不发固定 CLOSE。"""
-    from futures_trading.trading.application.broker_position_snapshot import (
+    from futures_trading.trading.application.execution.broker_position_snapshot import (
         BrokerPositionSnapshot,
     )
 

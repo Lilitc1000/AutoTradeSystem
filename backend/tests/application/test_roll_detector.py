@@ -18,13 +18,13 @@ from sqlalchemy import select
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
-from futures_trading.trading.application.broker_position_snapshot import (
+from futures_trading.trading.application.execution.broker_position_snapshot import (
     SNAPSHOT_STALE,
     BrokerPositionSnapshot,
     _position_avg_price,
 )
-from futures_trading.trading.application.lock_guard import SNAPSHOT_OK
-from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.execution.lock_guard import SNAPSHOT_OK
+from futures_trading.trading.application.execution.projections import DerivedPosition
 from futures_trading.trading.application.roll import (
     BLOCK_LOCAL_TOTAL_EXCEEDS_BROKER,
     BLOCK_OWNERSHIP_INCONSISTENT,

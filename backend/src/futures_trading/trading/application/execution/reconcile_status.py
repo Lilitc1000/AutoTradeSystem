@@ -24,7 +24,7 @@ from pydantic import ValidationError as PydanticValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
-from ...common.errors import ValidationError
+from ....common.errors import ValidationError
 
 # 连续失败后的重试退避（秒）：2/4/8/16/30，最多 30s，避免故障期风暴。
 RETRY_BACKOFF_SECONDS = 2.0

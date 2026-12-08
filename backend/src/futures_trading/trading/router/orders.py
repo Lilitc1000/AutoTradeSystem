@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..application.account import AccountService
-from ..application.order_outbox import (
+from ..application.execution.order_outbox import (
     CancelTargetUnavailableError,
     enqueue_cancel,
 )

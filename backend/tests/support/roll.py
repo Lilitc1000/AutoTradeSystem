@@ -18,12 +18,12 @@ from sqlalchemy import select
 from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.broker_position_snapshot import (
+from futures_trading.trading.application.execution import ExecutionResult
+from futures_trading.trading.application.execution.broker_position_snapshot import (
     SNAPSHOT_OK,
     BrokerPositionSnapshot,
 )
-from futures_trading.trading.application.execution import ExecutionResult
-from futures_trading.trading.application.projections import DerivedPosition
+from futures_trading.trading.application.execution.projections import DerivedPosition
 from futures_trading.trading.application.roll import (
     RollAccountState,
     RollExecutionDeps,

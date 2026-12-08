@@ -23,12 +23,12 @@ from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application import margin_risk as mr
-from futures_trading.trading.application import order_outbox_consumer as outbox_consumer_module
-from futures_trading.trading.application import (
+from futures_trading.trading.application.execution import order_outbox_consumer as outbox_consumer_module
+from futures_trading.trading.application.execution import (
     outbox_order_execution,
 )
-from futures_trading.trading.application.order_outbox_consumer import consume_orders
-from futures_trading.trading.application.outbox_consumer_support import STATUS_CHANNEL
+from futures_trading.trading.application.execution.order_outbox_consumer import consume_orders
+from futures_trading.trading.application.execution.outbox_consumer_support import STATUS_CHANNEL
 from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database

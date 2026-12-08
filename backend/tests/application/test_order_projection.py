@@ -12,8 +12,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application import order_projection as projection_module
-from futures_trading.trading.application.order_projection import (
+from futures_trading.trading.application.execution import order_projection as projection_module
+from futures_trading.trading.application.execution.order_projection import (
     RESERVATION_REASON,
     claim_order_idempotency,
     persist_order_record,

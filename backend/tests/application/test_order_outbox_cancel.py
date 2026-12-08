@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import func, select
 
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import order_outbox as outbox
+from futures_trading.trading.application.execution import order_outbox as outbox
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,

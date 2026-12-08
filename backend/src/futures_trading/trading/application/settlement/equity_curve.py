@@ -38,7 +38,7 @@ from ....common.trading_calendar import (
 )
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import Order, Settlement, Trade
-from ..projections import RealizedClose, close_trade_pnls, trading_day_start
+from ..execution import RealizedClose, close_trade_pnls, trading_day_start
 
 logger = logging.getLogger(__name__)
 

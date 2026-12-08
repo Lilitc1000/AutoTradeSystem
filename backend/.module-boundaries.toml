@@ -33,12 +33,14 @@ target_layers = [
 ]
 
 # B0 后 kernel 契约位于 common/，checker 只扫描 trading/application。域包根在对应成包批
-# （B–H）加入：B 批 settlement 已成包，包根为跨域唯一公开入口。
+# （B–H）加入：B/C/D/E/F 批 settlement/account/market_data/roll/execution 已成包，
+# 包根为跨域唯一公开入口。
 [public]
 account = ["trading/application/account"]
 market_data = ["trading/application/market_data"]
 roll = ["trading/application/roll"]
 settlement = ["trading/application/settlement"]
+execution = ["trading/application/execution"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
 [domains.kernel]
@@ -99,29 +101,29 @@ files = [
 
 [domains.execution]
 files = [
-  "trading/application/broker_position_snapshot.py",
-  "trading/application/broker_snapshot.py",
-  "trading/application/broker_sync.py",
-  "trading/application/execution.py",
-  "trading/application/fill_writer.py",
-  "trading/application/legacy_repair.py",
-  "trading/application/lock_guard.py",
-  "trading/application/manual_close_runner.py",
-  "trading/application/manual_close_service.py",
-  "trading/application/order_outbox.py",
-  "trading/application/order_outbox_consumer.py",
-  "trading/application/order_outbox_dispatch.py",
-  "trading/application/order_outbox_observability.py",
-  "trading/application/order_projection.py",
-  "trading/application/outbox_cancel_execution.py",
-  "trading/application/outbox_consume_status.py",
-  "trading/application/outbox_consumer_support.py",
-  "trading/application/outbox_order_execution.py",
-  "trading/application/projections.py",
-  "trading/application/reconcile_status.py",
-  "trading/application/reconcile_status_store.py",
-  "trading/application/reconciliation.py",
-  "trading/application/reconciliation_service.py",
+  "trading/application/execution/broker_position_snapshot.py",
+  "trading/application/execution/broker_snapshot.py",
+  "trading/application/execution/broker_sync.py",
+  "trading/application/execution/executor.py",
+  "trading/application/execution/fill_writer.py",
+  "trading/application/execution/legacy_repair.py",
+  "trading/application/execution/lock_guard.py",
+  "trading/application/execution/manual_close_runner.py",
+  "trading/application/execution/manual_close_service.py",
+  "trading/application/execution/order_outbox.py",
+  "trading/application/execution/order_outbox_consumer.py",
+  "trading/application/execution/order_outbox_dispatch.py",
+  "trading/application/execution/order_outbox_observability.py",
+  "trading/application/execution/order_projection.py",
+  "trading/application/execution/outbox_cancel_execution.py",
+  "trading/application/execution/outbox_consume_status.py",
+  "trading/application/execution/outbox_consumer_support.py",
+  "trading/application/execution/outbox_order_execution.py",
+  "trading/application/execution/projections.py",
+  "trading/application/execution/reconcile_status.py",
+  "trading/application/execution/reconcile_status_store.py",
+  "trading/application/execution/reconciliation.py",
+  "trading/application/execution/reconciliation_service.py",
 ]
 
 [domains.strategy]

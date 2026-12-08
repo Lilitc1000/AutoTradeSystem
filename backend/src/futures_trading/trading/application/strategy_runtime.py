@@ -52,7 +52,7 @@ from ..domain.service.risk_engine import RiskEngine
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from ..infrastructure.trading_sessions import is_tradable
-from .projections import trading_day_start
+from .execution import trading_day_start
 from .roll import (
     ROLL_VERDICT_MAX_LAG,
     EventRollPriceAnchor,

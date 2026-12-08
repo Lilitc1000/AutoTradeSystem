@@ -9,7 +9,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from futures_trading.common.errors import ValidationError
-from futures_trading.trading.application.reconcile_status import (
+from futures_trading.trading.application.execution.reconcile_status import (
     ReconcileFailureClass,
     ReconcileStatusTracker,
     SchemaMismatchError,

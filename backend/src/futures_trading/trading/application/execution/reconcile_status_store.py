@@ -21,7 +21,7 @@ from typing import Any
 
 import redis.asyncio as redis_async
 
-from ...common.settings import settings
+from ....common.settings import settings
 from .reconcile_status import (
     PREFLIGHT_RETRY_SECONDS,
     ReconcileFailureClass,

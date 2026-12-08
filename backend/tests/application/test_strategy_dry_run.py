@@ -746,7 +746,7 @@ class TestZeroSideEffects:
             "redis",
             "asyncpg",
             "futures_trading.trading.infrastructure",
-            "futures_trading.trading.application.order_outbox",
+            "futures_trading.trading.application.execution.order_outbox",
             "futures_trading.trading.application.strategy_live_store",
         )
         for module in imported:

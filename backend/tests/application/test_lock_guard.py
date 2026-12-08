@@ -8,8 +8,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from futures_trading.trading.application import lock_guard
-from futures_trading.trading.application.lock_guard import (
+from futures_trading.trading.application.execution import lock_guard
+from futures_trading.trading.application.execution.lock_guard import (
     LockedPositionError,
     ensure_no_locked_position,
 )
@@ -188,7 +188,7 @@ async def test_bucket_warning_reconcile_allows_locked_position_detection(
     retest4 现场：本地 today/yesterday=0/1、柜台=1/0 被当成阻断差异，导致
     ``broker_ok=false``，反向开仓报“快照不可靠”而不是“已有反向持仓”。
     """
-    from futures_trading.trading.application.reconciliation import (
+    from futures_trading.trading.application.execution.reconciliation import (
         BrokerPosition,
         reconcile,
     )

@@ -31,7 +31,7 @@ from ..domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ..domain.model.order import Offset, PriceType
 from ..domain.model.signal import Direction
 from ..infrastructure.messaging.bus_order_port import command_to_payload
-from .projections import DerivedPosition, split_close_plans
+from .execution import DerivedPosition, split_close_plans
 from .strategy_live_runtime import LiveIntent
 
 STATUS_ERROR = "ERROR"

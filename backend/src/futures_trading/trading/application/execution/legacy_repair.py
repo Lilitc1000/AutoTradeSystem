@@ -28,7 +28,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..infrastructure.persistence.models import Order, Trade
+from ...infrastructure.persistence.models import Order, Trade
 from .order_projection import MISSING_SUBMIT_PROJECTION, refresh_order_fill
 from .reconciliation import LEGACY_DUPLICATE_REASON
 

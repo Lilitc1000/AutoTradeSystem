@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from ...common.settings import settings
-from ..infrastructure.persistence.models import OrderOutbox
+from ....common.settings import settings
+from ...infrastructure.persistence.models import OrderOutbox
 from . import order_outbox as outbox
 
 PublishOrder = Callable[[dict[str, Any]], Awaitable[None]]

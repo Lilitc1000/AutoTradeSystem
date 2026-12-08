@@ -19,8 +19,8 @@ from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
+from ..application.execution.projections import estimate_account, project_account_trades
 from ..application.market_data import resolve as resolve_main_contract
-from ..application.projections import estimate_account, project_account_trades
 from ..infrastructure.market_data.parquet_store import load_bars_df
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,

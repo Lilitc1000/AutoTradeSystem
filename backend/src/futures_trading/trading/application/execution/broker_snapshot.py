@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from ...common.broker_snapshot import (
+from ....common.broker_snapshot import (
     BROKER_SNAPSHOT_CORRUPT,
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
     BROKER_SNAPSHOT_MAX_AGE_SECONDS,

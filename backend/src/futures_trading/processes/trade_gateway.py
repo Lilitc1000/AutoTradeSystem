@@ -45,32 +45,23 @@ from ..common.market_data_dto import Tick
 from ..common.order_dto import OrderCommand
 from ..common.settings import settings
 from ..common.types import ZERO, Price, Quantity
-from ..trading.application import reconcile_status_store, reconciliation_service
 from ..trading.application.account import effective_environment, environment_warning
-from ..trading.application.broker_sync import apply_broker_snapshot
-from ..trading.application.lock_guard import ensure_no_locked_position
-from ..trading.application.manual_close_runner import ManualCloseRunner
-from ..trading.application.margin_risk import (
-    MARGIN_DRIFT_AUDIT_ACTION,
-    MARGIN_ESTIMATE_DRIFT,
-    MarginDenial,
-    RiskDataUnavailable,
-    data_unavailable_denial,
-    evaluate_funds_precheck,
-    evaluate_open_margin,
-)
-from ..trading.application.order_outbox_consumer import (
+from ..trading.application.execution import reconcile_status_store, reconciliation_service
+from ..trading.application.execution.broker_sync import apply_broker_snapshot
+from ..trading.application.execution.lock_guard import ensure_no_locked_position
+from ..trading.application.execution.manual_close_runner import ManualCloseRunner
+from ..trading.application.execution.order_outbox_consumer import (
     consume_cancels,
     consume_orders,
 )
-from ..trading.application.order_outbox_dispatch import outbox_dispatch_loop
-from ..trading.application.order_projection import (
+from ..trading.application.execution.order_outbox_dispatch import outbox_dispatch_loop
+from ..trading.application.execution.order_projection import (
     claim_order_idempotency,
     command_reservation_record,
     persist_order_record,
     reject_order_reservation,
 )
-from ..trading.application.outbox_consumer_support import (
+from ..trading.application.execution.outbox_consumer_support import (
     CANCEL_CHANNEL,
     FINISHED_ORDER_STATUSES,
     ORDER_CHANNEL,
@@ -83,7 +74,28 @@ from ..trading.application.outbox_consumer_support import (
     is_reduce_only,
     symbol_of,
 )
-from ..trading.application.projections import project_trades
+from ..trading.application.execution.projections import project_trades
+from ..trading.application.execution.reconcile_status import (
+    PREFLIGHT_RETRY_SECONDS,
+    REQUIRED_SCHEMA_COLUMNS,
+    ReconcileFailureClass,
+    SchemaMismatchError,
+    classify_reconcile_error,
+)
+from ..trading.application.execution.reconciliation import (
+    broker_position,
+    broker_scope_totals,
+    position_direction,
+)
+from ..trading.application.margin_risk import (
+    MARGIN_DRIFT_AUDIT_ACTION,
+    MARGIN_ESTIMATE_DRIFT,
+    MarginDenial,
+    RiskDataUnavailable,
+    data_unavailable_denial,
+    evaluate_funds_precheck,
+    evaluate_open_margin,
+)
 from ..trading.application.protective_order_service import (
     AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
     advance_trailing_stop,
@@ -99,18 +111,6 @@ from ..trading.application.protective_order_service import (
     protective_parent_remaining,
     rearm_protective,
     sync_armed_protective_quantities,
-)
-from ..trading.application.reconcile_status import (
-    PREFLIGHT_RETRY_SECONDS,
-    REQUIRED_SCHEMA_COLUMNS,
-    ReconcileFailureClass,
-    SchemaMismatchError,
-    classify_reconcile_error,
-)
-from ..trading.application.reconciliation import (
-    broker_position,
-    broker_scope_totals,
-    position_direction,
 )
 from ..trading.application.settlement import (
     SettlementPosition,
@@ -2677,7 +2677,7 @@ class TradeGateway(ProcessBase):
         from_resync: bool = False,
         backfill_stats: Mapping[str, int] | None = None,
     ) -> None:
-        """会话级对账薄壳：主体在 application.reconciliation_service。
+        """会话级对账薄壳：主体在 application.execution.reconciliation_service。
 
         epoch/阻断/reconciled/日志节流语义由 service 保持；本方法只负责把
         processes 的会话、logger、保护单收敛回调与 database 注入 service。
