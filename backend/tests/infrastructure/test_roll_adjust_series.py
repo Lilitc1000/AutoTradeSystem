@@ -30,20 +30,20 @@ from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import trading_day_of
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.strategy import (
-    SignalGenerator,
-    TrendATRGenerator,
+from futures_trading.trading.application.strategy.backtest.engine import (
+    BacktestConfig,
+    BacktestEngine,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     LiveRollAdjuster,
     create_live_runtime,
 )
+from futures_trading.trading.application.strategy.signals import (
+    SignalGenerator,
+    TrendATRGenerator,
+)
 from futures_trading.trading.infrastructure.backtest.backtest_broker import (
     BacktestBroker,
-)
-from futures_trading.trading.infrastructure.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.market_data import (
     BacktestMarketData,

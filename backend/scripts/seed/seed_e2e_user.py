@@ -30,7 +30,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application.strategy_service import seed_default_strategy
+from futures_trading.trading.application.strategy import seed_default_strategy
 from futures_trading.trading.infrastructure.backtest.backtest_store import equity_path
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (

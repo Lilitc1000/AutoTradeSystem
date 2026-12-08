@@ -14,23 +14,23 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
-from futures_trading.trading.application import scan_service
-from futures_trading.trading.application.backtest_service import _filter_bars_by_day
-from futures_trading.trading.application.builtin_signal_runtime import (
+from futures_trading.trading.application.roll import RollBook, normalize_contracts
+from futures_trading.trading.application.strategy.backtest import scan as scan_service
+from futures_trading.trading.application.strategy.backtest.backtest_service import _filter_bars_by_day
+from futures_trading.trading.application.strategy.backtest.builtin_signal_runtime import (
     BuiltinSignalRuntime,
 )
-from futures_trading.trading.application.pending_execution import empty_pending_stats
-from futures_trading.trading.application.roll import RollBook, normalize_contracts
-from futures_trading.trading.application.scan_service import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig
+from futures_trading.trading.application.strategy.backtest.scan import (
     ScanData,
     execute_scan,
     normalize_scan,
 )
-from futures_trading.trading.application.strategy_backtest import (
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestEngine,
 )
+from futures_trading.trading.application.strategy.pending_execution import empty_pending_stats
 from futures_trading.trading.domain.model.strategy import StrategyType
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from tests.support.cost import default_cost_model
 

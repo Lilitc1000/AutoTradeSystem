@@ -16,11 +16,11 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import strategy_intent_service
 from futures_trading.trading.application.execution.order_outbox import (
     enqueue as enqueue_outbox,
 )
 from futures_trading.trading.application.execution.order_outbox import enqueue_cancel
+from futures_trading.trading.application.strategy import intent as strategy_intent_service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

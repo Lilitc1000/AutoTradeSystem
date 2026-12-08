@@ -25,14 +25,11 @@ from ...common.account_ports import (
 )
 from ...common.broker_snapshot import snapshot_is_fresh
 from ...common.types import ZERO
-from ..application import strategy_intent_service, strategy_service
+from ..application import strategy as strategy_service
 from ..application.execution import project_account_trades
 from ..application.execution import read_broker_position_snapshot as _read_snapshot
-from ..application.strategy_intent_service import (
-    CANCEL_ACCOUNT_INACTIVE,
-    CANCEL_ACCOUNT_RETAINED_OPEN,
-    CANCEL_INSTANCE_STOPPED,
-)
+from ..application.strategy import intent as strategy_intent_service
+from ..application.strategy.intent import CANCEL_ACCOUNT_INACTIVE, CANCEL_ACCOUNT_RETAINED_OPEN, CANCEL_INSTANCE_STOPPED
 from ..infrastructure.persistence.models import Order, StrategyOrderIntent, Trade
 
 logger = logging.getLogger(__name__)

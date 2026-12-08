@@ -32,8 +32,12 @@ from futures_trading.trading.application.roll import (
     RollVerdict,
     normalize_contracts,
 )
-from futures_trading.trading.application.runner import run_backtest
-from futures_trading.trading.application.strategy import SignalGenerator
+from futures_trading.trading.application.strategy.backtest.engine import (
+    BacktestConfig,
+    BacktestEngine,
+)
+from futures_trading.trading.application.strategy.backtest.runner import run_backtest
+from futures_trading.trading.application.strategy.signals import SignalGenerator
 from futures_trading.trading.domain.model.order import (
     Offset,
     Order,
@@ -43,10 +47,6 @@ from futures_trading.trading.domain.model.order import (
 from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
-)
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from futures_trading.trading.infrastructure.market_data.parquet_store import load_bars
 from tests.support.cost import legacy_cost_model
@@ -984,7 +984,7 @@ class TestConditionalRollB6:
             return engine
 
         with patch(
-            "futures_trading.trading.application.runner.BacktestEngine",
+            "futures_trading.trading.application.strategy.backtest.runner.BacktestEngine",
             side_effect=factory,
         ):
             report = run_backtest(

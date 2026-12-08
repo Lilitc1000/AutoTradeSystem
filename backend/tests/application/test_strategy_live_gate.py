@@ -17,8 +17,8 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.settings import Settings, settings
-from futures_trading.trading.application import strategy_live_gate
-from futures_trading.trading.application.strategy_live_gate import (
+from futures_trading.trading.application.strategy.live import strategy_live_gate as strategy_live_gate
+from futures_trading.trading.application.strategy.live.strategy_live_gate import (
     CODE_ACCOUNT_ENV_UNKNOWN,
     CODE_ACCOUNT_OWNER_MISMATCH,
     CODE_CAPABILITY_UNAVAILABLE,
@@ -29,10 +29,10 @@ from futures_trading.trading.application.strategy_live_gate import (
     live_capability_passed,
     reconcile_payload_blocked,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     LiveRuntimeSpec,
 )
-from futures_trading.trading.application.strategy_live_service import LiveInstance
+from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     QuoteQuality,
     QuoteSnapshot,

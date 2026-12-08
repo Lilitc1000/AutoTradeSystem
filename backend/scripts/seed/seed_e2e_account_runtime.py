@@ -39,7 +39,7 @@ from sqlalchemy import delete, select, update
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application.account import AccountService
-from futures_trading.trading.application.strategy_service import seed_default_strategy
+from futures_trading.trading.application.strategy import seed_default_strategy
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,

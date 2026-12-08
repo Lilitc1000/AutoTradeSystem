@@ -8,7 +8,13 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.report_meta import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig, BacktestResult
+from futures_trading.trading.application.strategy.backtest.ir_backtest import (
+    IrBacktestConfig,
+    IrBacktestResult,
+    build_ir_report,
+)
+from futures_trading.trading.application.strategy.backtest.report_meta import (
     ROLL_REASON_DISABLED,
     ROLL_REASON_NO_EVENT_DATA,
     ROLL_REASON_NO_EVENT_IN_RANGE,
@@ -19,18 +25,12 @@ from futures_trading.trading.application.report_meta import (
     build_roll_meta,
     interval_label_from_minutes,
 )
-from futures_trading.trading.application.runner import run_backtest
-from futures_trading.trading.application.strategy_backtest import (
+from futures_trading.trading.application.strategy.backtest.runner import run_backtest
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestConfig,
     build_strategy_report,
 )
-from futures_trading.trading.application.strategy_ir_backtest import (
-    IrBacktestConfig,
-    IrBacktestResult,
-    build_ir_report,
-)
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig, BacktestResult
 from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)

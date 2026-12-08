@@ -21,23 +21,21 @@ from futures_trading.processes import strategy_core
 from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.strategy_sdk import SdkPrivateAccessError
-from futures_trading.trading.application import (
-    strategy_live_code_sandbox,
-    strategy_live_flush,
-    strategy_live_runtime,
-)
-from futures_trading.trading.application.strategy_live_gate import LiveGateResult
-from futures_trading.trading.application.strategy_live_outbox_plan import (
+from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
+from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
+from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
+from futures_trading.trading.application.strategy.live.strategy_live_gate import LiveGateResult
+from futures_trading.trading.application.strategy.live.strategy_live_outbox_plan import (
     LiveOutboxPlan,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     LateFill,
     LiveIntent,
     LiveRuntimeSpec,
     create_live_runtime,
     load_live_spec,
 )
-from futures_trading.trading.application.strategy_live_service import LiveInstance
+from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
 
 pytestmark = pytest.mark.asyncio
 
@@ -1283,7 +1281,7 @@ async def test_flush_is_serialized_per_instance(
     """P0-4：同一实例的并发 flush 必须串行（旧快照不得后写）。"""
     import asyncio
 
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         LiveRuntimeSnapshot,
         SymbolStateSnapshot,
     )
@@ -1881,7 +1879,7 @@ async def test_sim_recovery_checks_ownership_against_broker(
 
 
 def _recovering_runtime() -> object:
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         LiveRuntimeSnapshot,
     )
 
@@ -1906,7 +1904,7 @@ async def test_recovery_diff_keeps_reduce_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """重启发现 ownership 1 vs 柜台 2：保持恢复保护期，不放行新开仓。"""
-    from futures_trading.trading.application.strategy_live_recovery import (
+    from futures_trading.trading.application.strategy.live.strategy_live_recovery import (
         IntentRecoveryReport,
     )
 
@@ -1935,7 +1933,7 @@ async def test_recovery_completes_only_when_consistent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """订单收敛且 ownership↔柜台一致后才解除恢复保护期（只一次）。"""
-    from futures_trading.trading.application.strategy_live_recovery import (
+    from futures_trading.trading.application.strategy.live.strategy_live_recovery import (
         IntentRecoveryReport,
     )
 

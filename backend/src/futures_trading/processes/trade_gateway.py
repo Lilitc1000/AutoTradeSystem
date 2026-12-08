@@ -116,7 +116,7 @@ from ..trading.application.settlement import (
     import_settlement,
     should_snapshot,
 )
-from ..trading.application.strategy_service import (
+from ..trading.application.strategy import (
     PERMISSION_ACCOUNT_ENV_UNKNOWN,
     PERMISSION_LIVE_DISABLED,
     PERMISSION_OWNER_MISSING,
@@ -1979,10 +1979,7 @@ class TradeGateway(ProcessBase):
 
     async def _cancel_account_pending(self, account_id: int) -> None:
         """取消该账号残余活动 intent；失败只告警（巡检兜底）。"""
-        from ..trading.application.strategy_intent_service import (  # noqa: PLC0415
-            CANCEL_ACCOUNT_INACTIVE,
-            cancel_intents_for_account_in_session,
-        )
+        from ..trading.application.strategy.intent import CANCEL_ACCOUNT_INACTIVE, cancel_intents_for_account_in_session
 
         try:
             async with database.session() as db_session:

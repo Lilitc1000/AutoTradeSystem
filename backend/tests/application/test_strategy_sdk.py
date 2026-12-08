@@ -17,7 +17,7 @@ from futures_trading.strategy_sdk import (
     load_strategy,
     validate_strategy_code,
 )
-from futures_trading.trading.application.strategy_contract_prepare import parse_subscriptions
+from futures_trading.trading.application.strategy.contract.prepare import parse_subscriptions
 from futures_trading.trading.domain.model.signal import Direction
 
 STRATEGY_CODE = """

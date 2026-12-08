@@ -13,11 +13,11 @@ import pytest
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import backtest_service
-from futures_trading.trading.application.backtest_service import BacktestJobSpec
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.runner import BacktestReport
-from futures_trading.trading.application.strategy_runtime import (
+from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
+from futures_trading.trading.application.strategy.backtest.backtest_service import BacktestJobSpec
+from futures_trading.trading.application.strategy.backtest.runner import BacktestReport
+from futures_trading.trading.application.strategy.live.strategy_runtime import (
     RollPositionResult,
     StrategyRuntime,
 )
@@ -628,7 +628,7 @@ class TestRecoverOrphanPending:
     async def test_recovers_only_stale_unquoted_pending(
         self, db, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from futures_trading.trading.application import backtest_service as service
+        from futures_trading.trading.application.strategy.backtest import backtest_service as service
 
         monkeypatch.setattr(service, "database", db)
         now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
@@ -662,7 +662,7 @@ class TestRecoverOrphanPending:
     async def test_retry_limit_marks_failed(
         self, db, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from futures_trading.trading.application import backtest_service as service
+        from futures_trading.trading.application.strategy.backtest import backtest_service as service
 
         monkeypatch.setattr(service, "database", db)
         now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
@@ -715,8 +715,8 @@ class TestBacktestTradeCostPersistence:
         from sqlalchemy import select
 
         from futures_trading.common.instrument_registry import get_instrument
-        from futures_trading.trading.application import backtest_service as service
-        from futures_trading.trading.application.runner import run_backtest
+        from futures_trading.trading.application.strategy.backtest import backtest_service as service
+        from futures_trading.trading.application.strategy.backtest.runner import run_backtest
         from futures_trading.trading.infrastructure.persistence.models import BacktestTrade
         from tests.application.test_runner import make_config, synthesize
 
@@ -748,7 +748,7 @@ class TestBacktestTradeCostPersistence:
         """旧报告/测试夹具无字段：DB 保持 NULL，不用 0 冒充。"""
         from sqlalchemy import select
 
-        from futures_trading.trading.application import backtest_service as service
+        from futures_trading.trading.application.strategy.backtest import backtest_service as service
         from futures_trading.trading.infrastructure.persistence.models import BacktestTrade
 
         await self._seed_run(db)

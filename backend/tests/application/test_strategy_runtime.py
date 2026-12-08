@@ -10,11 +10,9 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Money
-from futures_trading.trading.application import (
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.execution.projections import trading_day_start
-from futures_trading.trading.application.strategy_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_runtime import (
     RISK_BAR_FINAL_CONFLICT,
     RISK_BAR_MISSING_FINAL,
     RISK_BAR_PROVISIONAL_FINAL,

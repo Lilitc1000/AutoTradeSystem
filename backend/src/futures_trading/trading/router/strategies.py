@@ -14,20 +14,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
-from ..application.default_strategies import list_template_payloads
 from ..application.risk_protection import RiskConfigError
-from ..application.strategy_dry_run_gate import (
-    StrategyDryRunError,
-    execute_dry_run,
-    input_from_draft,
-    input_from_version_snapshot,
-)
-from ..application.strategy_ir_validate import (
-    expand_ir_payload,
-    validate_ir_payload,
-    validate_plan_payload,
-)
-from ..application.strategy_service import (
+from ..application.strategy import (
     StrategyContractError,
     add_version,
     create_instance,
@@ -50,6 +38,18 @@ from ..application.strategy_service import (
     stop_instance,
     stop_strategy_instances,
     switch_current_version,
+)
+from ..application.strategy.default_strategies import list_template_payloads
+from ..application.strategy.dry_run.gate import (
+    StrategyDryRunError,
+    execute_dry_run,
+    input_from_draft,
+    input_from_version_snapshot,
+)
+from ..application.strategy.live.strategy_ir_validate import (
+    expand_ir_payload,
+    validate_ir_payload,
+    validate_plan_payload,
 )
 from ..domain.strategy_contract import StrategyContractViolation
 from .auth import CurrentUser

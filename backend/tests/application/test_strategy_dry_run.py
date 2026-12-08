@@ -19,15 +19,10 @@ from typing import Any, cast
 import pytest
 
 from futures_trading.sandbox import SandboxUnavailable
-from futures_trading.trading.application import (
-    dry_run_samples,
-    strategy_dry_run,
-    strategy_live_code_protective,
-    strategy_live_code_sandbox,
-    strategy_live_runtime,
-)
-from futures_trading.trading.application.dry_run_samples import SAMPLE_START
-from futures_trading.trading.application.strategy_dry_run import (
+from futures_trading.trading.application.strategy.dry_run import dry_run_samples as dry_run_samples
+from futures_trading.trading.application.strategy.dry_run import strategy_dry_run as strategy_dry_run
+from futures_trading.trading.application.strategy.dry_run.dry_run_samples import SAMPLE_START
+from futures_trading.trading.application.strategy.dry_run.strategy_dry_run import (
     DRY_RUN_SAMPLE_UNAVAILABLE,
     LAYER_SANDBOX,
     LAYER_SIMULATION,
@@ -39,7 +34,12 @@ from futures_trading.trading.application.strategy_dry_run import (
     DryRunLimits,
     run_dry_run,
 )
-from futures_trading.trading.application.strategy_live_runtime import load_live_spec
+from futures_trading.trading.application.strategy.live import (
+    strategy_live_code_protective as strategy_live_code_protective,
+)
+from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
+from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import load_live_spec
 
 BASE = SAMPLE_START
 
@@ -621,7 +621,7 @@ class TestDryRunGate:
     async def test_save_and_start_gate_accept_update_protective_code(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from futures_trading.trading.application import strategy_dry_run_gate as gate
+        from futures_trading.trading.application.strategy.dry_run import gate as gate
 
         _install_fake_sandbox(monkeypatch, _protective_update_result)
 
@@ -695,7 +695,7 @@ class TestRiskParserParity:
             RiskConfigError,
             parse_risk_config,
         )
-        from futures_trading.trading.application.strategy_dry_run import (
+        from futures_trading.trading.application.strategy.dry_run.strategy_dry_run import (
             _DryRunRiskConfigError,
             _parse_dry_run_risk,
         )
@@ -747,7 +747,7 @@ class TestZeroSideEffects:
             "asyncpg",
             "futures_trading.trading.infrastructure",
             "futures_trading.trading.application.execution.order_outbox",
-            "futures_trading.trading.application.strategy_live_store",
+            "futures_trading.trading.application.strategy.live.strategy_live_store",
         )
         for module in imported:
             assert not any(

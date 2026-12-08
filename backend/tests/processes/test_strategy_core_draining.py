@@ -21,17 +21,13 @@ from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import (
-    strategy_live_account_binding as account_binding_module,
-)
-from futures_trading.trading.application import (
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.account.quota import ensure_instance_start
-from futures_trading.trading.application.strategy_intent_service import (
+from futures_trading.trading.application.strategy import DRAINING_STATUS
+from futures_trading.trading.application.strategy.intent import (
     INTENT_ACTIVE_STATUSES,
 )
-from futures_trading.trading.application.strategy_service import DRAINING_STATUS
+from futures_trading.trading.application.strategy.live import strategy_live_account_binding as account_binding_module
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Strategy,

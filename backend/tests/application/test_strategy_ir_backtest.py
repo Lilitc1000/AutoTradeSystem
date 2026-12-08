@@ -8,7 +8,7 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.strategy_ir_backtest import (
+from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     EXECUTION_PRICE_SOURCE,
     EXECUTION_TTL,
     IR_ENGINE_VERSION,
@@ -17,7 +17,7 @@ from futures_trading.trading.application.strategy_ir_backtest import (
     IrBacktestResult,
     build_ir_report,
 )
-from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from tests.support.cost import legacy_cost_model
 

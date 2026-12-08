@@ -158,7 +158,7 @@ def test_naive_production_timestamps_roundtrip_as_shanghai(timeline_root: Path) 
     assert item["ts"] == "2026-01-05T09:15:00+08:00"
     assert item["bar_close_ts"] == "2026-01-05T09:15:00+08:00"
     # 与 DB 写入口径（_parse_ts 对 naive 按 Asia/Shanghai 解释）逐值一致。
-    from futures_trading.trading.application.backtest_service import _parse_ts
+    from futures_trading.trading.application.strategy.backtest.backtest_service import _parse_ts
 
     assert datetime.fromisoformat(item["ts"]) == _parse_ts(NAIVE_TS)
     assert datetime.fromisoformat(item["ts"]).utcoffset() == timedelta(hours=8)

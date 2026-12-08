@@ -13,10 +13,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import strategy_dry_run_gate as gate
-from futures_trading.trading.application import (
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
+from futures_trading.trading.application.strategy.dry_run import gate as gate
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.validation_client import ValidationUnavailable

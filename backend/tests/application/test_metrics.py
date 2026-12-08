@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from futures_trading.trading.application.metrics import (
+from futures_trading.trading.application.strategy.backtest.metrics import (
     compute_instance_metrics,
     correlation_matrix,
     daily_returns,

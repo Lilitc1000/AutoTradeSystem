@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from futures_trading.trading.application.strategy_ir_validate import (
+from futures_trading.trading.application.strategy.live.strategy_ir_validate import (
     available_data_symbols,
     check_data_coverage,
     expand_ir_payload,
@@ -205,7 +205,7 @@ def test_missing_data_coverage_is_pure_and_case_insensitive() -> None:
 
 def test_check_data_coverage_uses_available_symbols(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "futures_trading.trading.application.strategy_ir_validate.available_data_symbols",
+        "futures_trading.trading.application.strategy.live.strategy_ir_validate.available_data_symbols",
         lambda _timeframes=None: {"15m": {"rb"}, "1m": set()},
     )
     assert check_data_coverage(_plan()) == [{"symbol": "rb", "timeframe": "1m"}]

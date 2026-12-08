@@ -22,7 +22,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ..common.settings import settings
-from ..trading.application.strategy_dry_run import (
+from ..trading.application.strategy.dry_run.strategy_dry_run import (
     STRATEGY_DRY_RUN_UNAVAILABLE,
     DryRunLimits,
     DryRunResult,

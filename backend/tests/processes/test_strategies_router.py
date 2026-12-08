@@ -15,9 +15,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import (
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies

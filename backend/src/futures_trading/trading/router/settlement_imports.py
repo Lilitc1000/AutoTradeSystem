@@ -23,7 +23,7 @@ from ..application.settlement import (
     parse_settlement_auto,
     parse_settlement_csv,
 )
-from ..application.strategy_service import record_audit
+from ..application.strategy import record_audit
 from ..infrastructure.persistence.models import TradeAccount
 from .auth import CurrentUser
 from .trading_shared import _api_error, _is_admin, _session

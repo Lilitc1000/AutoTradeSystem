@@ -18,13 +18,11 @@ from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import trading_day_of
 from futures_trading.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.strategy_sdk import SdkPrivateAccessError
-from futures_trading.trading.application import (
-    strategy_live_code_sandbox,
-    strategy_live_runtime,
-)
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.strategy_ir_runtime import _IndicatorSeries
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
+from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import _IndicatorSeries
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,
     BAR_REJECT_PROVISIONAL,
@@ -277,7 +275,7 @@ class TestLoadingGate:
         ``不支持的字段：properties``。启动只应把 IR 参数交给 validator，risk 保留在
         spec 供风控冻结/展示。
         """
-        from futures_trading.trading.application.strategy_service import RISK_PARAMS_SCHEMA
+        from futures_trading.trading.application.strategy import RISK_PARAMS_SCHEMA
 
         spec = _spec(ir=_ir())
         risk_values = {"max_symbol_margin_pct": "0.3", "max_total_margin_pct": "0.9"}
@@ -1273,7 +1271,7 @@ class TestCodeOpenLotsAndProtection:
 
     def test_default_template_still_creates_and_runs(self) -> None:
         """默认模板（SMA 金叉 + ATR 止损）在 SDK v2 下仍可创建/运行。"""
-        from futures_trading.trading.application.default_strategies import (
+        from futures_trading.trading.application.strategy.default_strategies import (
             TREND_ATR_CODE,
         )
 

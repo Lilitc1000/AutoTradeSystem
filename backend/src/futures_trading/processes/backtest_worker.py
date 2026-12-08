@@ -16,7 +16,7 @@ from time import monotonic
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ..common.settings import settings
-from ..trading.application.backtest_service import (
+from ..trading.application.strategy.backtest.backtest_service import (
     QUEUE_KEY,
     build_job_cost_model,
     claim_run,
@@ -29,8 +29,8 @@ from ..trading.application.backtest_service import (
     run_job,
     run_sandboxed_strategy_job,
 )
+from ..trading.application.strategy.backtest.engine import BacktestCancelled
 from ..trading.domain.service.cost_model import cost_model_to_snapshot
-from ..trading.infrastructure.backtest.engine import BacktestCancelled
 from .base import ProcessBase
 
 # F-15：运行期孤儿巡检周期 + 多 worker 互斥锁。锁 TTL 覆盖一轮巡检，

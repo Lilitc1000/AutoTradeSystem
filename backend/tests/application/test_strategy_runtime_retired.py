@@ -16,9 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import (
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from tests.support.strategy_db import patch_strategy_service_db

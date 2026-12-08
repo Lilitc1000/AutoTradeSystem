@@ -17,26 +17,24 @@ from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import strategy_core
 from futures_trading.sandbox_protocol import bar_to_payload
-from futures_trading.trading.application import (
-    strategy_live_bar_source,
-    strategy_live_flush,
-)
-from futures_trading.trading.application.strategy_ir_runtime import IrOwnership
-from futures_trading.trading.application.strategy_live_bar_source import (
+from futures_trading.trading.application.strategy.live import strategy_live_bar_source as strategy_live_bar_source
+from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrOwnership
+from futures_trading.trading.application.strategy.live.strategy_live_bar_source import (
     BAR_SOURCE_CTP,
     BAR_SOURCE_TQ,
     BAR_SOURCE_TQ_FALLBACK,
     BarSelection,
     LiveBarSelector,
 )
-from futures_trading.trading.application.strategy_live_outbox_plan import (
+from futures_trading.trading.application.strategy.live.strategy_live_outbox_plan import (
     LiveOutboxPlan,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     create_live_runtime,
     load_live_spec,
 )
-from futures_trading.trading.application.strategy_live_service import LiveInstance
+from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
 
 pytestmark = pytest.mark.asyncio
 

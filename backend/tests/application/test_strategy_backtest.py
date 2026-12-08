@@ -11,12 +11,12 @@ import pytest
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.strategy_backtest import (
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestConfig,
     MultiPeriodBacktestEngine,
     build_strategy_report,
 )
-from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy.live.strategy_runtime import StrategyRuntime
 from tests.support.cost import legacy_cost_model
 
 CODE = """

@@ -14,7 +14,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from futures_trading.trading.application import default_strategies
+from futures_trading.trading.application.strategy import default_strategies as default_strategies
 from tests.conftest import resolve_test_db_url
 
 pytestmark = pytest.mark.db

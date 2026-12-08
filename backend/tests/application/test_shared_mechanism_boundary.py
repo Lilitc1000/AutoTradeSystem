@@ -21,8 +21,8 @@ from tests.support import builtin_runtime_equivalence as eq
 
 TRADING_ROOT = Path(__file__).resolve().parents[2] / "src" / "futures_trading" / "trading"
 SHARED_MODULE = "builtin_semantics.py"
-ENGINE_FILE = TRADING_ROOT / "infrastructure" / "backtest" / "engine.py"
-BUILTIN_FILE = TRADING_ROOT / "application" / "builtin_signal_runtime.py"
+ENGINE_FILE = TRADING_ROOT / "application" / "strategy" / "backtest" / "engine.py"
+BUILTIN_FILE = TRADING_ROOT / "application" / "strategy" / "backtest" / "builtin_signal_runtime.py"
 
 # 设计页 §D0b.3 A2-E03：这些复制方法只允许出现在共享模块。
 FORBIDDEN_METHODS = frozenset(
@@ -53,8 +53,8 @@ DEF_RE = re.compile(
 # `_symbol_position` 是 CODE 逐仓语义；main_contract_service 的 `_belongs_to`
 # 是更严格的快照校验（3/4 位月份），均非本批复制核心，显式记录以便审计。
 OUT_OF_SCOPE_HITS = {
-    ("application/strategy_runtime.py", "_apply_fills"),
-    ("application/strategy_runtime.py", "_symbol_position"),
+    ("application/strategy/live/strategy_runtime.py", "_apply_fills"),
+    ("application/strategy/live/strategy_runtime.py", "_symbol_position"),
     ("application/market_data/main_contracts.py", "_belongs_to"),
 }
 
@@ -87,7 +87,7 @@ def test_shared_mechanism_boundary_single_definition() -> None:
         for match in DEF_RE.finditer(path.read_text(encoding="utf-8")):
             hits.add((relative, match.group(1)))
     assert hits == OUT_OF_SCOPE_HITS, hits
-    shared = (TRADING_ROOT / "application" / SHARED_MODULE).read_text(
+    shared = (TRADING_ROOT / "application" / "strategy" / "backtest" / SHARED_MODULE).read_text(
         encoding="utf-8"
     )
     for mechanism in (
@@ -113,7 +113,7 @@ def test_mutation_probe_roll_coordinator_changes_both_sides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """改共享换月编排：经典与内置报告行必须同时变化，恢复后回基线。"""
-    from futures_trading.trading.application import builtin_semantics as sem
+    from futures_trading.trading.application.strategy.backtest import builtin_semantics as sem
 
     case = _roll_case()
     baseline_classic, baseline_builtin, _ = eq.synthetic_fields(case)
@@ -139,7 +139,7 @@ def test_mutation_probe_fill_applier_changes_both_sides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """改共享成交入账：经典与内置 risk_events 必须同时出现探针事件。"""
-    from futures_trading.trading.application import builtin_semantics as sem
+    from futures_trading.trading.application.strategy.backtest import builtin_semantics as sem
 
     case = _roll_case()
     baseline_classic, baseline_builtin, _ = eq.synthetic_fields(case)

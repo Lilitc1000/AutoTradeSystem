@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
-from futures_trading.trading.application import scan_service
 from futures_trading.trading.application.roll import RollBook
-from futures_trading.trading.application.scan_service import ScanData
+from futures_trading.trading.application.strategy.backtest import scan as scan_service
+from futures_trading.trading.application.strategy.backtest.scan import ScanData
 from tests.support import backtest_equivalence_baseline as harness
 
 

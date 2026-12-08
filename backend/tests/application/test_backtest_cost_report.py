@@ -7,12 +7,12 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.errors import ValidationError
-from futures_trading.trading.application.runner import run_backtest
-from futures_trading.trading.application.strategy_ir_backtest import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig
+from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     IrBacktestConfig,
     build_ir_report,
 )
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
+from futures_trading.trading.application.strategy.backtest.runner import run_backtest
 from tests.application.test_runner import make_config, synthesize
 from tests.application.test_strategy_ir_roll import _run_ir
 

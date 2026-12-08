@@ -32,31 +32,31 @@ from typing import Any
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import is_trading_day
-from futures_trading.trading.application.backtest_service import (
+from futures_trading.trading.application.roll import RollBook, RollEvent
+from futures_trading.trading.application.strategy.backtest import engine as engine_module
+from futures_trading.trading.application.strategy.backtest.backtest_service import (
     BacktestJobSpec,
     _filter_bars_by_day,
     load_inputs,
 )
-from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.runner import BacktestReport, run_backtest
-from futures_trading.trading.application.strategy import SignalGenerator
-from futures_trading.trading.application.strategy_backtest import (
-    MultiPeriodBacktestConfig,
-    MultiPeriodBacktestEngine,
-    build_strategy_report,
-)
-from futures_trading.trading.application.strategy_ir_backtest import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig
+from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     IrBacktestConfig,
     IrBacktestEngine,
     build_ir_report,
 )
-from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
-from futures_trading.trading.application.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy.backtest.runner import BacktestReport, run_backtest
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
+    MultiPeriodBacktestConfig,
+    MultiPeriodBacktestEngine,
+    build_strategy_report,
+)
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
+from futures_trading.trading.application.strategy.live.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy.signals import SignalGenerator
 from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
-from futures_trading.trading.infrastructure.backtest import engine as engine_module
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from tests.support.cost import legacy_cost_model
 
@@ -1287,11 +1287,11 @@ def _contract_conflict_probe() -> dict[str, Any]:
         interval="day",
     )
     from futures_trading.common.types import Money, Price, Quantity
+    from futures_trading.trading.application.strategy.backtest.engine import BacktestEngine
     from futures_trading.trading.domain.model.position import Position
     from futures_trading.trading.infrastructure.backtest.backtest_broker import (
         BacktestBroker,
     )
-    from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
     from futures_trading.trading.infrastructure.backtest.market_data import (
         BacktestMarketData,
     )
@@ -1367,11 +1367,11 @@ def _position_mismatch_probe() -> dict[str, Any]:
         interval="day",
     )
     from futures_trading.common.types import Money, Price, Quantity
+    from futures_trading.trading.application.strategy.backtest.engine import BacktestEngine
     from futures_trading.trading.domain.model.position import Position
     from futures_trading.trading.infrastructure.backtest.backtest_broker import (
         BacktestBroker,
     )
-    from futures_trading.trading.infrastructure.backtest.engine import BacktestEngine
     from futures_trading.trading.infrastructure.backtest.market_data import (
         BacktestMarketData,
     )

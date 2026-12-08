@@ -15,11 +15,9 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.processes import strategy_core
-from futures_trading.trading.application import (
-    strategy_instance_batch,
-    strategy_service,
-)
-from futures_trading.trading.application.strategy_live_account_binding import (
+from futures_trading.trading.application import strategy as strategy_service
+from futures_trading.trading.application.strategy.instance import batch as strategy_instance_batch
+from futures_trading.trading.application.strategy.live.strategy_live_account_binding import (
     NoActiveAccountError,
     resolve_runtime_account,
 )

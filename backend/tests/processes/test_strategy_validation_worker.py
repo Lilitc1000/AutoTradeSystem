@@ -334,7 +334,7 @@ def _imported_modules(path: Path) -> set[str]:
         BACKEND_SRC / "processes" / "strategy_validation.py",
         BACKEND_SRC / "validation_protocol.py",
         BACKEND_SRC / "trading" / "infrastructure" / "validation_client.py",
-        BACKEND_SRC / "trading" / "application" / "strategy_dry_run_gate.py",
+        BACKEND_SRC / "trading" / "application" / "strategy" / "dry_run" / "gate.py",
     ],
 )
 def test_validation_modules_do_not_import_db_ctp_or_supervisor(path: Path) -> None:
@@ -343,8 +343,8 @@ def test_validation_modules_do_not_import_db_ctp_or_supervisor(path: Path) -> No
         "infrastructure.ctp",
         "trade_gateway",
         "strategy_core",
-        "application.strategy_service",
-        "application.strategy_live_store",
+        "application.strategy.intent",
+        "application.strategy.live.strategy_live_store",
     )
     modules = _imported_modules(path)
     for module in modules:

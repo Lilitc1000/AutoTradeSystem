@@ -26,7 +26,7 @@ forbidden_modules =
     futures_trading.processes
 
 [importlinter:contract:infrastructure-boundary]
-name = infrastructure 不得依赖 application（存量 5 处见 ignore_imports）
+name = infrastructure 不得依赖 application（G-08-H 后 0 例外）
 type = forbidden
 source_modules =
     futures_trading.trading.infrastructure
@@ -34,15 +34,8 @@ forbidden_modules =
     futures_trading.trading.application
 # 只检查直接 import；间接路径由 G-01-E 拆分时评估后收紧。
 allow_indirect_imports = true
-# 存量例外（只减不增，禁止伪造修复）。G-08-D 后 22 -> 5：
-# - E01–E14、E21 已随 Bar/Tick/OrderCommand/端口/环境归一化下沉 common/ 移除；
-# - E20 已随 CTP 适配层改用 kernel 账号凭证端口移除（G-08-C）；
-# - 剩余 E15–E19：回测引擎直接复用 application 的 roll/signal_pipeline/strategy/builtin_semantics（G-08-H 处理）；
-# 在此之前的冻结期内新增 infrastructure→application 一律失败。
-ignore_imports =
-    # --- 回测引擎直接复用 application 编排/语义（G-08-H）---
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.builtin_semantics
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll.execution
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.signal_pipeline
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.strategy
+# G-08-H 后 22 条例外已全部清零：
+# - E01–E14、E21 随 kernel 契约下沉 common/ 移除（G-08-B0）；
+# - E20 随 CTP 适配层改用 kernel 账号凭证端口移除（G-08-C）；
+# - E15–E19 随回测引擎上移 application/strategy/backtest/ 移除（G-08-H）。
+# 新增 infrastructure→application 一律失败，禁止再添加任何例外条目。

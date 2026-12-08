@@ -7,12 +7,10 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
-from futures_trading.trading.application import (
-    default_strategies,
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.account import quota as quota_service
 from futures_trading.trading.application.account import users as user_service
+from futures_trading.trading.application.strategy import default_strategies as default_strategies
 from futures_trading.trading.composition.account_adapters import (
     StrategyAccountLifecycle,
 )

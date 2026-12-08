@@ -32,7 +32,7 @@ from ...common.security import (
 )
 from ...common.settings import settings
 from ..application.settlement import enqueue_login_backfill
-from ..application.strategy_service import seed_default_strategy
+from ..application.strategy import seed_default_strategy
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, WebUser
 

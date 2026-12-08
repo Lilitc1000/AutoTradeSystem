@@ -9,8 +9,8 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.application.signal_pipeline import SignalOutcome
-from futures_trading.trading.application.strategy_runtime import (
+from futures_trading.trading.application.strategy.backtest.signal_pipeline import SignalOutcome
+from futures_trading.trading.application.strategy.live.strategy_runtime import (
     DEFAULT_GAP_ATR_MULT,
     DEFAULT_GAP_PCT,
     RISK_PENDING_ACCOUNT_MISMATCH,

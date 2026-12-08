@@ -21,10 +21,7 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import (
-    strategy_intent_service,
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.account import runtime as account_runtime_module
 from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
@@ -35,6 +32,7 @@ from futures_trading.trading.application.account.service import (
     ActiveInstancesRunningError,
 )
 from futures_trading.trading.application.account.write_scope import WriteScope
+from futures_trading.trading.application.strategy import intent as strategy_intent_service
 from futures_trading.trading.composition.account_adapters import (
     ExecutionAccountSummary,
     StrategyAccountLifecycle,

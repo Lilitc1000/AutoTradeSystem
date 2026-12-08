@@ -13,7 +13,7 @@ import sys
 from typing import Any, cast
 
 from ..common.trading_calendar import is_holiday_margin_day
-from ..trading.application.backtest_service import BacktestJobSpec, _run_strategy_job
+from ..trading.application.strategy.backtest.backtest_service import BacktestJobSpec, _run_strategy_job
 from ..trading.domain.service.cost_model import cost_model_from_snapshot
 
 

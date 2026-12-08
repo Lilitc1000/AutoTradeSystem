@@ -32,7 +32,6 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common import crypto
-from futures_trading.trading.application import strategy_intent_service
 from futures_trading.trading.application.account import runtime as account_runtime
 from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
@@ -45,6 +44,7 @@ from futures_trading.trading.application.account.write_scope import (
     AccountWriteScopeError,
     WriteScope,
 )
+from futures_trading.trading.application.strategy import intent as strategy_intent_service
 from futures_trading.trading.composition.account_adapters import (
     ExecutionAccountSummary,
     StrategyAccountLifecycle,

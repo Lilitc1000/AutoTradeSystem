@@ -14,8 +14,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from futures_trading.trading.application import backtest_service
-from futures_trading.trading.application.runner import BacktestReport
+from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
+from futures_trading.trading.application.strategy.backtest.runner import BacktestReport
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     BacktestRun,

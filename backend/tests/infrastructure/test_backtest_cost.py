@@ -15,6 +15,10 @@ from futures_trading.common.errors import ValidationError
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
+from futures_trading.trading.application.strategy.backtest.engine import (
+    BacktestConfig,
+    BacktestEngine,
+)
 from futures_trading.trading.domain.errors import (
     CostProfileIncompleteError,
     CostProfileNotFoundError,
@@ -32,10 +36,6 @@ from futures_trading.trading.domain.service.cost_model import (
     SlippageMode,
 )
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
-)
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from tests.support.cost import (
     TEST_EFFECTIVE_FROM,
@@ -406,9 +406,9 @@ async def test_build_job_cost_model_missing_profile_fails_closed(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """生产入口：DB 无该品种 profile → CostProfileError（worker 转任务 FAILED）。"""
-    from futures_trading.trading.application import backtest_service
     from futures_trading.trading.application.settlement import CostProfileError
     from futures_trading.trading.application.settlement import cost_profile as cost_profile_service
+    from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
 
     monkeypatch.setattr(cost_profile_service, "database", db)
     with pytest.raises(CostProfileError) as excinfo:

@@ -10,23 +10,23 @@ from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.strategy_ir_backtest import (
+from futures_trading.trading.application.strategy.backtest.engine import (
+    BacktestConfig,
+    BacktestEngine,
+)
+from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     IrBacktestConfig,
     IrBacktestEngine,
     IrBacktestResult,
     build_ir_report,
 )
-from futures_trading.trading.application.strategy_ir_runtime import IrRuntime
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
 from futures_trading.trading.domain.model.order import Offset, Order, PriceType
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.service.cost_model import CostModel
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
-)
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from tests.support.cost import bucket_cost_model, legacy_cost_model
 

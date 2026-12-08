@@ -18,11 +18,9 @@ from sqlalchemy import select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import (
-    strategy_catalog,
-    strategy_service,
-)
-from futures_trading.trading.application.strategy_service import StrategyContractError
+from futures_trading.trading.application import strategy as strategy_service
+from futures_trading.trading.application.strategy import StrategyContractError
+from futures_trading.trading.application.strategy import catalog as strategy_catalog
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

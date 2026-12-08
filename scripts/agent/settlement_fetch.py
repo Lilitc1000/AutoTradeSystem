@@ -118,7 +118,7 @@ async def _run_enqueue(account_id: int, day_text: str | None) -> int:
 
 async def _run_retry(job_id: int, actor: str) -> int:
     from futures_trading.trading.application.settlement import fetch as jobs
-    from futures_trading.trading.application.strategy_service import record_audit
+    from futures_trading.trading.application.strategy import record_audit
 
     result = await jobs.retry_exhausted(job_id)
     payload: dict[str, Any] = {

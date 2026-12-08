@@ -14,9 +14,9 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import scan_service
 from futures_trading.trading.application.roll import RollBook
-from futures_trading.trading.application.scan_service import (
+from futures_trading.trading.application.strategy.backtest import scan as scan_service
+from futures_trading.trading.application.strategy.backtest.scan import (
     ScanCandidate,
     ScanData,
     ScanPlan,

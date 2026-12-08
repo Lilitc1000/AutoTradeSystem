@@ -11,13 +11,11 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import (
-    default_strategies,
-    strategy_intent_service,
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.account import quota as quota_service
 from futures_trading.trading.application.account import users as user_service
+from futures_trading.trading.application.strategy import default_strategies as default_strategies
+from futures_trading.trading.application.strategy import intent as strategy_intent_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies

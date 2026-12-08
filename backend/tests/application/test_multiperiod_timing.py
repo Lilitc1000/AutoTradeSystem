@@ -84,15 +84,15 @@ def test_builtin_signal_gt_execution_fills_next_execution_open() -> None:
     from datetime import datetime, timedelta
 
     from futures_trading.common.instrument_registry import get_instrument
-    from futures_trading.trading.application.builtin_signal_runtime import (
+    from futures_trading.trading.application.strategy.backtest.builtin_signal_runtime import (
         BuiltinSignalRuntime,
     )
-    from futures_trading.trading.application.strategy_backtest import (
+    from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig
+    from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
         MultiPeriodBacktestEngine,
     )
     from futures_trading.trading.domain.model.signal import Direction
     from futures_trading.trading.domain.model.strategy import StrategyType
-    from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
     from tests.support import builtin_runtime_equivalence as eq
     from tests.support.cost import legacy_cost_model
 

@@ -11,14 +11,14 @@ import pytest
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Money
-from futures_trading.trading.application.strategy import SignalGenerator
-from futures_trading.trading.domain.model.signal import Direction, Signal
-from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.clock import BacktestClock
-from futures_trading.trading.infrastructure.backtest.engine import (
+from futures_trading.trading.application.strategy.backtest.engine import (
     BacktestConfig,
     BacktestEngine,
 )
+from futures_trading.trading.application.strategy.signals import SignalGenerator
+from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
+from futures_trading.trading.infrastructure.backtest.clock import BacktestClock
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from tests.support.cost import legacy_cost_model
 

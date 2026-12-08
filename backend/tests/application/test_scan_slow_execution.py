@@ -14,17 +14,17 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import ZERO, Price, Quantity
-from futures_trading.trading.application import scan_service
-from futures_trading.trading.application.pending_execution import (
-    PENDING_STAT_KEYS,
-)
 from futures_trading.trading.application.roll import RollBook
-from futures_trading.trading.application.scan_service import (
+from futures_trading.trading.application.strategy.backtest import scan as scan_service
+from futures_trading.trading.application.strategy.backtest.scan import (
     ScanData,
     ScanRequestError,
     execute_scan,
     load_scan_data,
     normalize_scan,
+)
+from futures_trading.trading.application.strategy.pending_execution import (
+    PENDING_STAT_KEYS,
 )
 from tests.support.cost import default_cost_model
 

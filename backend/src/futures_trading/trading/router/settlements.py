@@ -24,7 +24,7 @@ from ..application.settlement import (
     build_settlement_csv,
     has_exportable_rows,
 )
-from ..application.strategy_service import record_audit
+from ..application.strategy import record_audit
 from ..infrastructure.persistence.models import (
     Settlement,
     SettlementDocument,

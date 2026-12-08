@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     CodeLiveRuntime,
     IrLiveRuntime,
     LiveIntent,
@@ -25,7 +25,7 @@ from futures_trading.trading.application.strategy_live_runtime import (
     create_live_runtime,
     load_live_spec,
 )
-from futures_trading.trading.application.strategy_live_store import (
+from futures_trading.trading.application.strategy.live.strategy_live_store import (
     AUDIT_INTENT_CONFLICT,
     AUDIT_OWNERSHIP_CONFLICT,
     RESERVATION_RELEASE_REASON,
@@ -407,7 +407,7 @@ async def test_active_open_race_conflict_rolls_back_savepoint(
     """预检与插入之间被并发抢占：savepoint 捕获 IntegrityError 后跳过，
     不把异常抛给 supervisor，且证据仍随外层事务提交。
     """
-    from futures_trading.trading.application import strategy_live_store
+    from futures_trading.trading.application.strategy.live import strategy_live_store as strategy_live_store
 
     first = _pending_intent(
         rule_id="s1", intent_key="race-s1", instance_id="si-live-race"

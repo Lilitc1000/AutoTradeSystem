@@ -30,94 +30,7 @@ from ..trading.application.execution.broker_position_snapshot import (
 from ..trading.application.execution.projections import DerivedPosition
 from ..trading.application.roll import RollBook
 from ..trading.application.settlement import rollover_daily_pnl
-from ..trading.application.strategy_intent_service import (
-    CANCEL_OUTBOX_NOT_DELIVERED,
-    converge_intents_for_terminal_outbox_in_session,
-)
-from ..trading.application.strategy_live_account_binding import (
-    AccountBindingChanged,
-    NoActiveAccountError,
-    ensure_runtime_account,
-    resolve_runtime_account,
-)
-from ..trading.application.strategy_live_bar_payload import (
-    _TF_BY_MINUTES,
-    _decimal,
-    _int_or_none,
-    _is_close_fill,
-    _parse_live_bar,
-    _symbol_from_contract,
-)
-from ..trading.application.strategy_live_bar_source import (
-    BAR_SOURCE_CTP,
-    BAR_SOURCE_TQ,
-    BAR_SOURCE_TQ_FALLBACK,
-    LIVE_CTP_BAR_GRACE_SECONDS,
-    BarSelection,
-    LateSourceDrop,
-    LiveBarSelector,
-    PendingGrace,
-)
-from ..trading.application.strategy_live_execution import (
-    STATUS_CANCELLED,
-    STATUS_FILLED,
-    STATUS_PARTIAL,
-    STATUS_REJECTED,
-    build_order_payload,
-    is_shfe_like_contract,
-    parse_order_status,
-    split_close_plans_for_intent,
-)
-from ..trading.application.strategy_live_flush import (
-    ACTIVE_CLOSE_CONFLICT,
-    ACTIVE_INTENT_CONFLICT,
-    flush_live,
-    record_live_intent_skipped,
-    write_live_runtime_state,
-)
-from ..trading.application.strategy_live_gate import (
-    BLOCK_BAR_SOURCE_UNAVAILABLE,
-    BLOCK_QUOTE_UNAVAILABLE,
-    BLOCK_TRADE_SESSION_UNAVAILABLE,
-    evaluate_live_gate,
-    live_execution_price,
-    live_quote_unavailable_reason,
-    live_trade_session_blocked,
-)
-from ..trading.application.strategy_live_outbox_plan import (
-    LiveOutboxPlan,
-    _build_live_outbox_legs,
-    _ownership_reservations,
-)
-from ..trading.application.strategy_live_recovery import (
-    AUDIT_INTENT_RECOVERY,
-    AUDIT_RECOVERY_CONSISTENCY,
-    evaluate_ownership_consistency,
-    recover_instance_intents,
-    recovery_audit_payload,
-)
-from ..trading.application.strategy_live_runtime import (
-    CodeLiveRuntime,
-    IrLiveRuntime,
-    LiveIntent,
-    LiveRollAdjuster,
-    create_live_runtime,
-)
-from ..trading.application.strategy_live_service import (
-    LIVE_DISABLED_CODE,
-    LIVE_DISABLED_MESSAGE,
-    LiveInstance,
-    load_live_instance,
-)
-from ..trading.application.strategy_live_store import (
-    load_runtime_snapshot,
-    rolling_symbols,
-)
-from ..trading.application.strategy_runtime import HISTORY_LIMIT
-from ..trading.application.strategy_runtime_state import (
-    delete_runtime_state,
-)
-from ..trading.application.strategy_service import (
+from ..trading.application.strategy import (
     DRAINING_STATUS,
     append_state_event,
     get_active_instances,
@@ -131,6 +44,88 @@ from ..trading.application.strategy_service import (
     set_instance_status,
     stop_instances_by_owner,
 )
+from ..trading.application.strategy.intent import (
+    CANCEL_OUTBOX_NOT_DELIVERED,
+    converge_intents_for_terminal_outbox_in_session,
+)
+from ..trading.application.strategy.live.strategy_live_account_binding import (
+    AccountBindingChanged,
+    NoActiveAccountError,
+    ensure_runtime_account,
+    resolve_runtime_account,
+)
+from ..trading.application.strategy.live.strategy_live_bar_payload import (
+    _TF_BY_MINUTES,
+    _decimal,
+    _int_or_none,
+    _is_close_fill,
+    _parse_live_bar,
+    _symbol_from_contract,
+)
+from ..trading.application.strategy.live.strategy_live_bar_source import (
+    BAR_SOURCE_CTP,
+    BAR_SOURCE_TQ,
+    BAR_SOURCE_TQ_FALLBACK,
+    LIVE_CTP_BAR_GRACE_SECONDS,
+    BarSelection,
+    LateSourceDrop,
+    LiveBarSelector,
+    PendingGrace,
+)
+from ..trading.application.strategy.live.strategy_live_execution import (
+    STATUS_CANCELLED,
+    STATUS_FILLED,
+    STATUS_PARTIAL,
+    STATUS_REJECTED,
+    build_order_payload,
+    is_shfe_like_contract,
+    parse_order_status,
+    split_close_plans_for_intent,
+)
+from ..trading.application.strategy.live.strategy_live_flush import (
+    ACTIVE_CLOSE_CONFLICT,
+    ACTIVE_INTENT_CONFLICT,
+    flush_live,
+    record_live_intent_skipped,
+    write_live_runtime_state,
+)
+from ..trading.application.strategy.live.strategy_live_gate import (
+    BLOCK_BAR_SOURCE_UNAVAILABLE,
+    BLOCK_QUOTE_UNAVAILABLE,
+    BLOCK_TRADE_SESSION_UNAVAILABLE,
+    evaluate_live_gate,
+    live_execution_price,
+    live_quote_unavailable_reason,
+    live_trade_session_blocked,
+)
+from ..trading.application.strategy.live.strategy_live_outbox_plan import (
+    LiveOutboxPlan,
+    _build_live_outbox_legs,
+    _ownership_reservations,
+)
+from ..trading.application.strategy.live.strategy_live_recovery import (
+    AUDIT_INTENT_RECOVERY,
+    AUDIT_RECOVERY_CONSISTENCY,
+    evaluate_ownership_consistency,
+    recover_instance_intents,
+    recovery_audit_payload,
+)
+from ..trading.application.strategy.live.strategy_live_runtime import (
+    CodeLiveRuntime,
+    IrLiveRuntime,
+    LiveIntent,
+    LiveRollAdjuster,
+    create_live_runtime,
+)
+from ..trading.application.strategy.live.strategy_live_service import (
+    LIVE_DISABLED_CODE,
+    LIVE_DISABLED_MESSAGE,
+    LiveInstance,
+    load_live_instance,
+)
+from ..trading.application.strategy.live.strategy_live_store import load_runtime_snapshot, rolling_symbols
+from ..trading.application.strategy.live.strategy_runtime import HISTORY_LIMIT
+from ..trading.application.strategy.live.strategy_runtime_state import delete_runtime_state
 from ..trading.domain.strategy_contract import (
     TIMEFRAME_MINUTES,
     StrategyContractViolation,

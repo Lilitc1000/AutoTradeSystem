@@ -10,7 +10,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.strategy_live_bar_source import (
+from futures_trading.trading.application.strategy.live.strategy_live_bar_source import (
     BAR_SOURCE_CTP,
     BAR_SOURCE_TQ,
     BAR_SOURCE_TQ_FALLBACK,
@@ -341,7 +341,7 @@ def _ir() -> dict[str, object]:
 
 def test_ir_intent_carries_bar_source() -> None:
     """CTP-C：选源器登记的来源随 IR intent 投影到 LiveIntent。"""
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         create_live_runtime,
         load_live_spec,
     )
@@ -365,7 +365,7 @@ def test_ir_intent_carries_bar_source() -> None:
 
 def test_ir_export_snapshot_carries_bar_observability() -> None:
     """CTP-E：运行态快照带最近 bar 来源/时间与 bar 源阻断原因（供 state API）。"""
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         create_live_runtime,
         load_live_spec,
     )
@@ -395,7 +395,7 @@ def test_ir_export_snapshot_carries_bar_observability() -> None:
 
 def test_intent_book_records_bar_source() -> None:
     """CTP-C：CODE intent book 创建时保留来源。"""
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         LiveIntentBook,
     )
 
@@ -432,7 +432,7 @@ _CODE_OPEN_SOURCE = (
 
 
 def _live_runtime(*, kind: str, instance_id: str):
-    from futures_trading.trading.application.strategy_live_runtime import (
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         create_live_runtime,
         load_live_spec,
     )

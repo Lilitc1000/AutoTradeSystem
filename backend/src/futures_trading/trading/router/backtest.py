@@ -15,7 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from ...common.errors import ValidationError
-from ..application.backtest_service import (
+from ..application.roll import DEFAULT_ROLL_ADJUST
+from ..application.settlement import CostProfileError
+from ..application.strategy import get_strategy, record_audit
+from ..application.strategy.backtest.backtest_service import (
     BacktestJobSpec,
     build_job_cost_model,
     create_run,
@@ -24,14 +27,7 @@ from ..application.backtest_service import (
     read_progress,
     request_cancel,
 )
-from ..application.roll import DEFAULT_ROLL_ADJUST
-from ..application.scan_service import (
-    ScanRequestError,
-    execute_scan,
-    prepare_scan,
-)
-from ..application.settlement import CostProfileError
-from ..application.strategy_service import get_strategy, record_audit
+from ..application.strategy.backtest.scan import ScanRequestError, execute_scan, prepare_scan
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.backtest.timeline_store import load_timeline

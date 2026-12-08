@@ -13,12 +13,7 @@ from typing import Any
 import pytest
 
 from futures_trading.sandbox import SandboxUnavailable
-from futures_trading.trading.application import (
-    strategy_live_code_protective,
-    strategy_live_code_sandbox,
-    strategy_live_runtime,
-)
-from futures_trading.trading.application.strategy_dry_run import (
+from futures_trading.trading.application.strategy.dry_run.strategy_dry_run import (
     LAYER_SANDBOX,
     LAYER_SIMULATION,
     STRATEGY_DRY_RUN_FAILED,
@@ -27,6 +22,11 @@ from futures_trading.trading.application.strategy_dry_run import (
     DryRunLimits,
     run_dry_run,
 )
+from futures_trading.trading.application.strategy.live import (
+    strategy_live_code_protective as strategy_live_code_protective,
+)
+from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
+from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
 from futures_trading.trading.infrastructure.messaging.bus import MessageBus
 
 REQUIRES_BWRAP = pytest.mark.skipif(
@@ -198,8 +198,8 @@ class TestRealBwrapDryRun:
         422 阻断——``ctx.interval`` 返回 ``1h``，而 evaluation_timeframes 存
         ``60m``，触发 ``周期 '1h' 不在评估周期内``。
         """
-        from futures_trading.trading.application import default_strategies
-        from futures_trading.trading.application.strategy_contract_prepare import (
+        from futures_trading.trading.application.strategy import default_strategies as default_strategies
+        from futures_trading.trading.application.strategy.contract.prepare import (
             prepare_template_contract,
         )
 

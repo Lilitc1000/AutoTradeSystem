@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from futures_trading.trading.application.pending_execution import (
+from futures_trading.trading.application.strategy.pending_execution import (
     CANCELLED_REVERSE,
     CANCELLED_ROLL,
     CONFIRMED,
@@ -190,7 +190,7 @@ def test_stats_match_audit_rows() -> None:
 
 
 def test_pending_implementation_exists_only_in_shared_module() -> None:
-    """A2c-E08：pending 状态机只在 application/pending_execution.py 定义。"""
+    """A2c-E08：pending 状态机只在 application/strategy/pending_execution.py 定义。"""
     root = Path(__file__).resolve().parents[2] / "src" / "futures_trading"
     definitions: list[str] = []
     for path in root.rglob("*.py"):
@@ -198,19 +198,19 @@ def test_pending_implementation_exists_only_in_shared_module() -> None:
         if "class PendingBook" in source or "class PendingIntent" in source:
             definitions.append(str(path.relative_to(root)))
     assert definitions == [
-        "trading/application/pending_execution.py"
+        "trading/application/strategy/pending_execution.py"
     ], definitions
 
-    runtime = (root / "trading/application/builtin_signal_runtime.py").read_text(
+    runtime = (root / "trading/application/strategy/backtest/builtin_signal_runtime.py").read_text(
         encoding="utf-8"
     )
     assert "PendingBook" in runtime
     assert "class Pending" not in runtime
 
     for forbidden in (
-        "trading/infrastructure/backtest/engine.py",
+        "trading/application/strategy/backtest/engine.py",
         "trading/router/backtest.py",
-        "trading/application/scan_service.py",
+        "trading/application/strategy/backtest/scan.py",
     ):
         source = (root / forbidden).read_text(encoding="utf-8")
         assert "class Pending" not in source, forbidden

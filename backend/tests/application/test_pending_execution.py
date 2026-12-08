@@ -17,15 +17,16 @@ import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.application.builtin_signal_runtime import (
+from futures_trading.trading.application.roll import RollBook, RollEvent
+from futures_trading.trading.application.strategy.backtest.builtin_signal_runtime import (
     BuiltinSignalRuntime,
 )
-from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.signal_pipeline import SignalOutcome
-from futures_trading.trading.application.strategy import TrendATRGenerator
-from futures_trading.trading.application.strategy_backtest import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig
+from futures_trading.trading.application.strategy.backtest.signal_pipeline import SignalOutcome
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestEngine,
 )
+from futures_trading.trading.application.strategy.signals import TrendATRGenerator
 from futures_trading.trading.domain.model.position import Position
 from futures_trading.trading.domain.model.signal import Direction, Signal
 from futures_trading.trading.domain.model.strategy import (
@@ -33,7 +34,6 @@ from futures_trading.trading.domain.model.strategy import (
     StrategyInstance,
     StrategyType,
 )
-from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
 from tests.support import backtest_equivalence_baseline as h
 from tests.support import builtin_runtime_equivalence as eq
 from tests.support.cost import default_cost_model

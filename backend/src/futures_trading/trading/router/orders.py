@@ -22,7 +22,7 @@ from ..application.execution.order_outbox import (
     CancelTargetUnavailableError,
     enqueue_cancel,
 )
-from ..application.strategy_service import record_audit
+from ..application.strategy import record_audit
 from ..infrastructure.persistence.models import AuditLog, Order
 from . import trading_shared as shared
 from .account_scope import resolve_account_scope

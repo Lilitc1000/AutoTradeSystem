@@ -12,12 +12,10 @@ from sqlalchemy import select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password, verify_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import (
-    strategy_intent_service,
-    strategy_service,
-)
+from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.account import quota as quota_service
 from futures_trading.trading.application.account import users as user_service
+from futures_trading.trading.application.strategy import intent as strategy_intent_service
 from futures_trading.trading.composition.account_adapters import (
     StrategyAccountLifecycle,
 )

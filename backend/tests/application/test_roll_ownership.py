@@ -14,12 +14,12 @@ from sqlalchemy import select, update
 
 from futures_trading.trading.application.roll import executor
 from futures_trading.trading.application.roll.executor import RollExecutor
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     ROLL_IN_PROGRESS,
     CodeLiveRuntime,
     IrLiveRuntime,
 )
-from futures_trading.trading.application.strategy_live_store import rolling_symbols
+from futures_trading.trading.application.strategy.live.strategy_live_store import rolling_symbols
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     RollLeg,

@@ -18,11 +18,13 @@ from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.security import hash_password
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
 from futures_trading.sandbox_protocol import bar_to_payload
-from futures_trading.trading.application import (
-    strategy_live_code_protective,
-    strategy_live_runtime_helpers,
+from futures_trading.trading.application.strategy.live import (
+    strategy_live_code_protective as strategy_live_code_protective,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live import (
+    strategy_live_runtime_helpers as strategy_live_runtime_helpers,
+)
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     CodeLiveRuntime,
     create_live_runtime,
     load_live_spec,

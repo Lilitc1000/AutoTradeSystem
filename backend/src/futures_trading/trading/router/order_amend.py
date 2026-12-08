@@ -30,7 +30,7 @@ from ..application.execution.order_outbox import (
     enqueue,
     enqueue_cancel,
 )
-from ..application.strategy_service import record_audit
+from ..application.strategy import record_audit
 from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.models import (

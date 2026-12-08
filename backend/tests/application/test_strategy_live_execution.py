@@ -14,16 +14,16 @@ import pytest
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.execution.projections import DerivedPosition
-from futures_trading.trading.application.strategy_live_bar_source import (
+from futures_trading.trading.application.strategy.live.strategy_live_bar_source import (
     BAR_SOURCE_TQ,
 )
-from futures_trading.trading.application.strategy_live_execution import (
+from futures_trading.trading.application.strategy.live.strategy_live_execution import (
     build_order_payload,
     is_shfe_like_contract,
     parse_order_status,
     split_close_plans_for_intent,
 )
-from futures_trading.trading.application.strategy_live_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     CodeLiveRuntime,
     IrLiveRuntime,
     LiveIntent,

@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.processes import backtest_worker
-from futures_trading.trading.application import backtest_service
+from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import BacktestRun
 

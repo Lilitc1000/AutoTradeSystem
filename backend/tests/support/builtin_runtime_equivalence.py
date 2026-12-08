@@ -16,18 +16,18 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.backtest_service import load_inputs
-from futures_trading.trading.application.builtin_signal_runtime import (
+from futures_trading.trading.application.roll import normalize_contracts
+from futures_trading.trading.application.strategy.backtest.backtest_service import load_inputs
+from futures_trading.trading.application.strategy.backtest.builtin_signal_runtime import (
     BuiltinSignalRuntime,
 )
-from futures_trading.trading.application.metrics import compute_instance_metrics
-from futures_trading.trading.application.roll import normalize_contracts
-from futures_trading.trading.application.runner import BacktestReport, run_backtest
-from futures_trading.trading.application.strategy import SignalGenerator
-from futures_trading.trading.application.strategy_backtest import (
+from futures_trading.trading.application.strategy.backtest.engine import BacktestResult
+from futures_trading.trading.application.strategy.backtest.metrics import compute_instance_metrics
+from futures_trading.trading.application.strategy.backtest.runner import BacktestReport, run_backtest
+from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestEngine,
 )
-from futures_trading.trading.infrastructure.backtest.engine import BacktestResult
+from futures_trading.trading.application.strategy.signals import SignalGenerator
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from tests.support import backtest_equivalence_baseline as h
 from tests.support.cost import legacy_cost_model

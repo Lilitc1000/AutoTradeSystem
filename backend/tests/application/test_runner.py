@@ -10,9 +10,9 @@ import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.runner import run_backtest
+from futures_trading.trading.application.strategy.backtest.engine import BacktestCancelled, BacktestConfig
+from futures_trading.trading.application.strategy.backtest.runner import run_backtest
 from futures_trading.trading.domain.model.strategy import StrategyType
-from futures_trading.trading.infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
 from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, tzinfo=UTC)

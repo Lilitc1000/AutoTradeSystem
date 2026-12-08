@@ -50,7 +50,7 @@ def _strategy_dry_run_gate_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     或覆盖本 fixture 的默认工厂。
     """
 
-    from futures_trading.trading.application import strategy_dry_run_gate as gate
+    from futures_trading.trading.application.strategy.dry_run import gate as gate
 
     class _PassClient:
         async def submit(self, _request: object) -> dict[str, object]:

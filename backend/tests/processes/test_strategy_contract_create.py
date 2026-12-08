@@ -18,9 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import (
-    default_strategies,
-)
+from futures_trading.trading.application.strategy import default_strategies as default_strategies
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.domain.strategy_plan.validator import validate_plan
 from futures_trading.trading.infrastructure.persistence import models
