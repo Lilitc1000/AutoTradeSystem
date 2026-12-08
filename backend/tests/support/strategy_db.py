@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from futures_trading.trading.application import (
-    quota_service,
     strategy_catalog,
     strategy_instance_batch,
     strategy_instance_lifecycle,
@@ -17,6 +16,7 @@ from futures_trading.trading.application import (
     strategy_state_service,
     strategy_version_service,
 )
+from futures_trading.trading.application.account import quota as quota_service
 
 
 def patch_strategy_service_db(monkeypatch: Any, db: Any) -> None:

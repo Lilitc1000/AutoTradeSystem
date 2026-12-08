@@ -20,8 +20,8 @@ from ..infrastructure.persistence.models import (
     StrategyInstance,
     StrategyVersion,
 )
+from .account import ensure_version_create
 from .margin_risk import parse_risk_config
-from .quota_service import ensure_version_create
 from .strategy_contract_prepare import (
     PreparedContract,
     normalize_strategy_mode,

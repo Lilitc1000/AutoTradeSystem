@@ -21,8 +21,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from ..application.account_environment import effective_environment
-from ..application.account_service import AccountService
+from ..application.account import AccountService, effective_environment
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import Order, Trade, TradeAccount
 from .auth import CurrentUser

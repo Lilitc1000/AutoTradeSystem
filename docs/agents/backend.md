@@ -36,13 +36,27 @@
 
 ```
 backend/src/futures_trading/
-├── common/             # Price/Quantity/Money + 设置/加密/品种注册表
+├── common/             # kernel：DTO/端口/账号环境/设置/加密/品种注册表（G-08-B0）
 ├── trading/
 │   ├── domain/         # 聚合根 + 领域服务（PositionSizer/RiskEngine）
-│   ├── application/    # ports.py / dtos.py
-│   └── infrastructure/ # parquet_store（行情落盘）/ backtest
+│   ├── application/    # 用例；已提取域子包：account/、settlement/（G-08-B/C）
+│   ├── composition/    # 组合根适配器（当前：account 端口转发 execution/strategy）
+│   └── infrastructure/ # parquet_store（行情落盘）/ backtest / account_probes
 ├── processes/          # md_gateway / tq_stream / maintenance / strategy_core / api_dashboard
 ```
+
+### G-08-C（account 成包，2026-12-08）
+
+- **包**：`application/account/{service,runtime,write_scope,quota,users,environment}.py`，
+  跨域只从 `application.account` 包根导入；旧平铺路径已删除、无 shim。
+- **边界**：application 业务跨域边 70→50、向上边 13→4（account 9 条全消）、模块环 3；
+  `infra→application` 例外 7→6（E20 改 kernel 账号凭证端口）。
+- **端口**：kernel `common/account_ports.py` 定义 `RetainedProbePort` /
+  `AccountSummaryReadPort` / `AccountLifecyclePort` / `ActiveAccountCredentialPort`；
+  默认探针在 `infrastructure/account_probes.py`，strategy/execution 转发在
+  `trading/composition/account_adapters.py`；account 不得反向 import 两域 application。
+- **命令**：`python3 scripts/quality/module_boundaries.py check --config backend/.module-boundaries.toml`；
+  `cd backend && PYTHONPATH=src lint-imports --config .importlinter`（3 kept / 0 broken / 6 ignored）。
 
 ## 编码约定（§5.0.1，从现有代码反向提炼的事实级规则）
 

@@ -39,7 +39,7 @@ from ..infrastructure.contract_chain import load_contract_map
 from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
-from .quota_service import ensure_backtest_create
+from .account import ensure_backtest_create
 from .roll import DEFAULT_ROLL_ADJUST, RollBook, validate_roll_adjust
 from .runner import BacktestReport, run_backtest
 from .settlement import build_backtest_cost_model

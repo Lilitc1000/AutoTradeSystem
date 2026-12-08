@@ -27,7 +27,7 @@ from futures_trading.trading.application import (
 from futures_trading.trading.application import (
     strategy_service,
 )
-from futures_trading.trading.application.quota_service import ensure_instance_start
+from futures_trading.trading.application.account.quota import ensure_instance_start
 from futures_trading.trading.application.strategy_intent_service import (
     INTENT_ACTIVE_STATUSES,
 )

@@ -20,8 +20,8 @@ import pytest
 from sqlalchemy import event
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import account_runtime
-from futures_trading.trading.application.account_runtime import (
+from futures_trading.trading.application.account import runtime as account_runtime
+from futures_trading.trading.application.account.runtime import (
     RETAINED_OPEN_ORDERS,
     RETAINED_PENDING,
     RETAINED_POSITION,
@@ -29,6 +29,7 @@ from futures_trading.trading.application.account_runtime import (
     SOURCE_PROTECTIVE,
     AccountRuntimeRegistry,
 )
+from futures_trading.trading.infrastructure.account_probes import DefaultRetainedProbe
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,
@@ -44,6 +45,19 @@ from futures_trading.trading.infrastructure.persistence.models import (
 pytestmark = pytest.mark.db
 
 SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
+
+
+async def _stale_snapshot(
+    account_ids: list[int],
+) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
+    """快照存在但 ``ok=false``：不可作为“确认无敞口”的证据。"""
+    return (
+        {int(account_id): [] for account_id in account_ids},
+        datetime.now(UTC).isoformat(),
+        False,
+        True,
+        None,
+    )
 
 
 @pytest.fixture
@@ -62,7 +76,11 @@ async def runtime_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
             None,
         )
 
-    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", fake_snapshot)
+    monkeypatch.setattr(
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(database=db, broker_reader=fake_snapshot),
+    )
     return db
 
 
@@ -399,9 +417,7 @@ async def test_source_failure_still_keeps_active_and_local_evidence(
     owner_id = await _seed_user(runtime_db, username="runtime-source-failure")
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
-    await _seed_instance(
-        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
-    )
+    await _seed_instance(runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202)
     await _seed_local_position(runtime_db, instance_id="i-202")
 
     async def broken(_account_ids: set[int]) -> set[int]:
@@ -439,7 +455,9 @@ async def test_inactive_without_broker_snapshot_and_no_local_evidence_is_idle(
         )
 
     monkeypatch.setattr(
-        account_runtime, "read_broker_position_snapshot", only_active_snapshot
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(database=runtime_db, broker_reader=only_active_snapshot),
     )
 
     snapshot = await AccountRuntimeRegistry().snapshot()
@@ -461,19 +479,18 @@ async def test_broker_position_snapshot_retains_inactive_account(
         account_ids: list[int],
     ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
         return (
-            {
-                int(account_id): (
-                    [{"Position": "2"}] if int(account_id) == 202 else []
-                )
-                for account_id in account_ids
-            },
+            {int(account_id): ([{"Position": "2"}] if int(account_id) == 202 else []) for account_id in account_ids},
             datetime.now(UTC).isoformat(),
             True,
             True,
             None,
         )
 
-    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", broker_hit)
+    monkeypatch.setattr(
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(database=runtime_db, broker_reader=broker_hit),
+    )
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 
@@ -526,18 +543,11 @@ async def test_unusable_broker_snapshot_does_not_retain_without_evidence(
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
 
-    async def fake_snapshot(
-        account_ids: list[int],
-    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
-        return (
-            {int(account_id): [] for account_id in account_ids},
-            datetime.now(UTC).isoformat(),
-            False,
-            True,
-            None,
-        )
-
-    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", fake_snapshot)
+    monkeypatch.setattr(
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(database=runtime_db, broker_reader=_stale_snapshot),
+    )
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 
@@ -554,23 +564,14 @@ async def test_unusable_broker_snapshot_keeps_account_with_local_evidence(
     owner_id = await _seed_user(runtime_db, username="runtime-stale-local")
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)
-    await _seed_instance(
-        runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202
-    )
+    await _seed_instance(runtime_db, instance_id="i-202", owner_id=owner_id, account_id=202)
     await _seed_local_position(runtime_db, instance_id="i-202")
 
-    async def fake_snapshot(
-        account_ids: list[int],
-    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
-        return (
-            {int(account_id): [] for account_id in account_ids},
-            datetime.now(UTC).isoformat(),
-            False,
-            True,
-            None,
-        )
-
-    monkeypatch.setattr(account_runtime, "read_broker_position_snapshot", fake_snapshot)
+    monkeypatch.setattr(
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(database=runtime_db, broker_reader=_stale_snapshot),
+    )
 
     snapshot = await AccountRuntimeRegistry().snapshot()
 

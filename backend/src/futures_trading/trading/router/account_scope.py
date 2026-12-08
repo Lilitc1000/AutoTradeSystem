@@ -19,10 +19,10 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from ..application.account_service import AccountService
-from ..application.account_write_scope import (
+from ..application.account import (
     GLOBAL_SCOPE_ADMIN_ONLY,
     SCOPE_CONFLICT,
+    AccountService,
     WriteScope,
 )
 from ..infrastructure.persistence.database import database

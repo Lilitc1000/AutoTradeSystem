@@ -9,9 +9,12 @@ from sqlalchemy import func, select
 
 from futures_trading.trading.application import (
     default_strategies,
-    quota_service,
     strategy_service,
-    user_service,
+)
+from futures_trading.trading.application.account import quota as quota_service
+from futures_trading.trading.application.account import users as user_service
+from futures_trading.trading.composition.account_adapters import (
+    StrategyAccountLifecycle,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -32,6 +35,7 @@ TEMPLATE_KEY = default_strategies.DEFAULT_TEMPLATE_KEY
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
+    user_service.configure_user_service(StrategyAccountLifecycle())
     patch_strategy_service_db(monkeypatch, db)
     return db
 

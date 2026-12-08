@@ -56,7 +56,7 @@ from ..infrastructure.persistence.models import (
     StrategyPositionOwnership,
     TradeAccount,
 )
-from .account_runtime import AccountRuntimeRegistry
+from .account import AccountRuntimeRegistry
 from .broker_position_snapshot import BrokerPositionSnapshot, read_broker_positions
 from .lock_guard import SNAPSHOT_OK, local_positions
 from .projections import DerivedPosition

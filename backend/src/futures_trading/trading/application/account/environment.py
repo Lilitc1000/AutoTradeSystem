@@ -16,7 +16,7 @@ fail-closed 业务判定，C 批再收敛到 account 包。
 
 from __future__ import annotations
 
-from ...common import account_environment as _kernel_env
+from ....common import account_environment as _kernel_env
 
 # SimNow/TTS 常见仿真运营商编码；仅用于 UI/审计/日志提示，不参与判定（D-87-9=A）。
 SIM_BROKER_HINT_IDS = frozenset({"9999"})

@@ -21,7 +21,7 @@ from ..infrastructure.persistence.models import (
     StrategyLog,
     StrategyVersion,
 )
-from .quota_service import ensure_instance_create
+from .account import ensure_instance_create
 from .strategy_contract_prepare import (
     parse_subscriptions,
     plan_subscriptions,

@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import trades as trades_module

@@ -13,10 +13,13 @@ from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password, verify_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
-    quota_service,
     strategy_intent_service,
     strategy_service,
-    user_service,
+)
+from futures_trading.trading.application.account import quota as quota_service
+from futures_trading.trading.application.account import users as user_service
+from futures_trading.trading.composition.account_adapters import (
+    StrategyAccountLifecycle,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -87,6 +90,7 @@ async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
+    user_service.configure_user_service(StrategyAccountLifecycle())
     patch_strategy_service_db(monkeypatch, db)
     original_create = strategy_service.create_strategy
 

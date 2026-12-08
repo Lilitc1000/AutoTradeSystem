@@ -20,55 +20,50 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.account_environment import normalize_environment
-from ...common.crypto import decrypt, encrypt
-from ...common.errors import ValidationError
-from ...common.settings import settings
-from ...common.types import ZERO
-from ..infrastructure.ctp.ctp_session_profile import (
+from ....common.account_environment import normalize_environment
+from ....common.account_ports import (
+    ACTIVE_INSTANCE_STATUSES,
+    CANCEL_ACCOUNT_INACTIVE,
+    CANCEL_INSTANCE_STOPPED,
+    DRAINING_STATUS,
+    AccountLifecyclePort,
+    AccountSummaryReadPort,
+)
+from ....common.crypto import decrypt, encrypt
+from ....common.errors import ValidationError
+from ....common.settings import settings
+from ...infrastructure.ctp.ctp_session_profile import (
     DEFAULT_PROFILE,
     parse_ctp_session_profile,
 )
-from ..infrastructure.ctp.field_limits import validate_ctp_config, validate_ctp_fields
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ...infrastructure.ctp.field_limits import validate_ctp_config, validate_ctp_fields
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     AuditLog,
     Order,
     ProtectiveOrder,
     StrategyInstance,
-    StrategyOrderIntent,
-    Trade,
     TradeAccount,
     WebUser,
 )
-from ..infrastructure.trading_sessions import in_trading_window
-from .account_environment import effective_environment, environment_warning
-from .account_runtime import (
+from ...infrastructure.trading_sessions import in_trading_window
+from .environment import effective_environment, environment_warning
+from .runtime import (
     AccountRuntimeRegistry,
     AccountRuntimeSnapshot,
 )
-from .account_write_scope import (
+from .write_scope import (
     GLOBAL_SCOPE_ADMIN_ONLY,
     AccountWriteScopeError,
     WriteScope,
 )
-from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
-from .projections import project_account_trades
-from .strategy_intent_service import (
-    CANCEL_ACCOUNT_INACTIVE,
-    CANCEL_INSTANCE_STOPPED,
-    INTENT_ACTIVE_STATUSES,
-    cancel_intents_for_account_in_session,
-    cancel_intents_for_instance_in_session,
-    cancel_open_intents_for_account,
-)
-from .strategy_service import ACTIVE_STATUSES, DRAINING_STATUS
+
+ACTIVE_STATUSES = ACTIVE_INSTANCE_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +80,7 @@ class AccountEnvironmentLockedError(Exception):
         self.account_id = account_id
         self.instance_count = instance_count
         super().__init__(
-            f"账号 {account_id} 仍被 {instance_count} 个策略实例绑定（含已停止实例），"
-            "请先解绑/删除实例后再纠正环境"
+            f"账号 {account_id} 仍被 {instance_count} 个策略实例绑定（含已停止实例），请先解绑/删除实例后再纠正环境"
         )
 
 
@@ -95,9 +89,7 @@ class ActiveInstancesRunningError(Exception):
 
     def __init__(self, instance_ids: Sequence[str]) -> None:
         self.instance_ids = list(instance_ids)
-        super().__init__(
-            f"有 {len(self.instance_ids)} 个策略实例正在运行，请先停止后再切换交易账号"
-        )
+        super().__init__(f"有 {len(self.instance_ids)} 个策略实例正在运行，请先停止后再切换交易账号")
 
 
 class AccountCapacityError(Exception):
@@ -107,8 +99,7 @@ class AccountCapacityError(Exception):
         self.projected = int(projected)
         self.max_accounts = int(max_accounts)
         super().__init__(
-            f"切换后需保留 {self.projected} 个行情会话，超过上限 {self.max_accounts}；"
-            "请先处理旧账号敞口或调整容量配置"
+            f"切换后需保留 {self.projected} 个行情会话，超过上限 {self.max_accounts}；请先处理旧账号敞口或调整容量配置"
         )
 
 
@@ -117,6 +108,7 @@ class AccountRuntimeUnavailableError(Exception):
 
     def __init__(self) -> None:
         super().__init__("账号运行态判定不可用，无法确认切换后的会话容量；请稍后重试")
+
 
 # 连接测试等待上限（秒）——与 CtpTradeGateway._drain_until_ready 一致
 _TEST_TIMEOUT = 25
@@ -196,9 +188,7 @@ def _scope_actor(scope: WriteScope | None, fallback: str = "system") -> str:
     return f"{scope.actor_role or 'unknown'}:{scope.actor_id}"
 
 
-def _write_scope_audit_fields(
-    scope: WriteScope | None, *, target_owner_id: int | None
-) -> dict[str, Any]:
+def _write_scope_audit_fields(scope: WriteScope | None, *, target_owner_id: int | None) -> dict[str, Any]:
     """审计 detail 的写作用域字段（B3-C：scope/actor/跨 owner 标记）。"""
     actor_id = scope.actor_id if scope is not None else None
     return {
@@ -263,9 +253,7 @@ async def record_account_write_denied(
                 action="account.write_denied",
                 actor=_scope_actor(scope),
                 detail={
-                    **_write_scope_audit_fields(
-                        scope, target_owner_id=target_owner_id
-                    ),
+                    **_write_scope_audit_fields(scope, target_owner_id=target_owner_id),
                     "account_id": account_id,
                     "owner_id": target_owner_id,
                     "target_owner_id": target_owner_id,
@@ -399,10 +387,7 @@ def _strip_required(field: str, value: Any) -> str:
         raise ValidationError(f"{_REQUIRED_TEXT_FIELDS[field]}不能为空")
     limit = _DB_TEXT_LIMITS.get(field)
     if limit is not None and len(text) > limit:
-        raise ValidationError(
-            f"{_REQUIRED_TEXT_FIELDS[field]}（{field}）超过上限："
-            f"{len(text)} 字符 > {limit} 字符"
-        )
+        raise ValidationError(f"{_REQUIRED_TEXT_FIELDS[field]}（{field}）超过上限：{len(text)} 字符 > {limit} 字符")
     return text
 
 
@@ -445,13 +430,13 @@ async def _drain_instances_for_switch(
 
 
 async def _ensure_switch_capacity(
-    previous_account_ids: Sequence[int], target_account_id: int
+    previous_account_ids: Sequence[int],
+    target_account_id: int,
+    registry: AccountRuntimeRegistry,
 ) -> None:
     """切换前服务端复核 active∪retained 会话数；判定失败/超限均 fail-closed。"""
     try:
-        snapshot = await AccountRuntimeRegistry().snapshot(
-            force=True, assume_inactive={int(value) for value in previous_account_ids}
-        )
+        snapshot = await registry.snapshot(force=True, assume_inactive={int(value) for value in previous_account_ids})
     except Exception as exc:  # noqa: BLE001 - 判定失败不得放行切换
         raise AccountRuntimeUnavailableError() from exc
     if not snapshot.accounts_available:
@@ -461,104 +446,7 @@ async def _ensure_switch_capacity(
         raise AccountCapacityError(len(projected), settings.md_max_accounts)
 
 
-async def _count_broker_positions(account_id: int) -> tuple[bool, int]:
-    """按柜台持仓快照统计持仓行数；快照不可用或行数据非法时返回 ``(False, 0)``。
-
-    口径与 ``GET /api/trading/positions`` 的 BROKER 分支一致：快照存在且可
-    解析即视为可用，只统计 ``Position > 0`` 的行（同合约多方向各计一行）。
-    """
-    rows_by_account, checked_at, ok, available, error = (
-        await read_broker_position_snapshot([account_id])
-    )
-    if not available or error is not None:
-        if error is not None:
-            logger.warning("切换预检柜台持仓快照不可用 account=%s：%s", account_id, error)
-        return False, 0
-    if not ok:
-        logger.warning("切换预检柜台持仓快照 ok=false account=%s：不当作 0 持仓", account_id)
-        return False, 0
-    if not snapshot_is_fresh(checked_at):
-        logger.warning(
-            "切换预检柜台持仓快照过期/时间非法 account=%s checked_at=%s",
-            account_id,
-            checked_at,
-        )
-        return False, 0
-    count = 0
-    for row in rows_by_account.get(account_id, []):
-        try:
-            quantity = Decimal(str(row.get("Position", "0") or "0"))
-        except (InvalidOperation, ValueError):
-            # 行数据非法时整批视为不可用，不能少计后当成“持仓数”上报。
-            logger.warning(
-                "切换预检柜台持仓行数量非法 account=%s contract=%s",
-                account_id,
-                row.get("InstrumentID"),
-            )
-            return False, 0
-        if quantity > ZERO:
-            count += 1
-    return True, count
-
-
-async def _count_local_positions(
-    session: AsyncSession, account_id: int
-) -> tuple[bool, int]:
-    """按本地成交**账号级**投影统计该账号当前持仓（LOCAL 口径，柜台不可用时兜底）。"""
-    try:
-        async with session.begin_nested():
-            rows = (
-                await session.execute(
-                    select(Trade, Order)
-                    .join(Order, Trade.order_pk == Order.id)
-                    .where(func.coalesce(Trade.account_id, Order.account_id) == account_id)
-                    .order_by(Trade.ts)
-                )
-            ).all()
-        trade_dicts: list[dict[str, object]] = [
-            {
-                "instance_id": order.instance_id,
-                "contract": order.contract,
-                "symbol": order.symbol,
-                "direction": order.direction,
-                "offset": order.offset,
-                "quantity": str(trade.quantity),
-                "price": str(trade.price),
-                "ts": trade.ts.isoformat(),
-            }
-            for trade, order in rows
-        ]
-        count = 0
-        for item in project_account_trades(trade_dicts).positions:
-            if item.quantity > 0:
-                count += 1
-        return True, count
-    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
-        logger.warning("切换预检本地持仓查询失败 account=%s：%s", account_id, exc)
-        return False, 0
-
-
-async def _count_account_positions(
-    session: AsyncSession, account_id: int
-) -> tuple[bool, int]:
-    """预检持仓计数：柜台快照优先，不可用时回退本地成交投影。
-
-    柜台口径与 ``GET /api/trading/positions?account_id=...`` 的 BROKER 一致。
-    回退本地时 ``available`` 保持 False，避免把“柜台数据不可用”报成
-    ``0 + available=True``（F-10 真实验收：318 柜台有 2 仓却报 0）。
-    """
-    broker_available, broker_count = await _count_broker_positions(account_id)
-    if broker_available:
-        return True, broker_count
-    local_available, local_count = await _count_local_positions(session, account_id)
-    if not local_available:
-        return False, 0
-    return False, local_count
-
-
-async def _count_account_protective(
-    session: AsyncSession, account_id: int
-) -> tuple[bool, int]:
+async def _count_account_protective(session: AsyncSession, account_id: int) -> tuple[bool, int]:
     """统计该账号在线保护单数（ARMED/TRIGGERED/EXECUTING）。"""
     try:
         async with session.begin_nested():
@@ -568,37 +456,13 @@ async def _count_account_protective(
                     .select_from(ProtectiveOrder)
                     .where(
                         ProtectiveOrder.account_id == account_id,
-                        ProtectiveOrder.status.in_(
-                            ("ARMED", "TRIGGERED", "EXECUTING")
-                        ),
+                        ProtectiveOrder.status.in_(("ARMED", "TRIGGERED", "EXECUTING")),
                     )
                 )
             ).scalar_one()
         return True, int(count)
     except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
         logger.warning("切换预检保护单查询失败 account=%s：%s", account_id, exc)
-        return False, 0
-
-
-async def _count_account_pending(
-    session: AsyncSession, account_id: int
-) -> tuple[bool, int]:
-    """统计该账号活动 intent（PENDING/EXECUTING/UNKNOWN）。"""
-    try:
-        async with session.begin_nested():
-            count = (
-                await session.execute(
-                    select(func.count())
-                    .select_from(StrategyOrderIntent)
-                    .where(
-                        StrategyOrderIntent.account_id == account_id,
-                        StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                    )
-                )
-            ).scalar_one()
-        return True, int(count)
-    except Exception as exc:  # noqa: BLE001 - 预检数据不可用不阻断切换
-        logger.warning("切换预检 intent 查询失败 account=%s：%s", account_id, exc)
         return False, 0
 
 
@@ -625,9 +489,29 @@ async def _count_account_orders(session: AsyncSession, account_id: int) -> tuple
 class AccountService:
     """账号 CRUD + 连接测试（worker 启动器可注入——测试用 Fake）。"""
 
-    def __init__(self, worker_runner: Any = None) -> None:
+    def __init__(
+        self,
+        worker_runner: Any = None,
+        *,
+        registry: AccountRuntimeRegistry | None = None,
+        summary: AccountSummaryReadPort | None = None,
+        lifecycle: AccountLifecyclePort | None = None,
+    ) -> None:
         # worker_runner(queue, config) → None：起认证探针进程（测试注入 Fake）
         self._worker_runner = worker_runner
+        self._registry = registry or AccountRuntimeRegistry()
+        self._summary = summary
+        self._lifecycle = lifecycle
+
+    def _require_summary(self) -> AccountSummaryReadPort:
+        if self._summary is None:
+            raise RuntimeError("AccountService 需要注入 AccountSummaryReadPort（组合根装配）")
+        return self._summary
+
+    def _require_lifecycle(self) -> AccountLifecyclePort:
+        if self._lifecycle is None:
+            raise RuntimeError("AccountService 需要注入 AccountLifecyclePort（组合根装配）")
+        return self._lifecycle
 
     # ---- CRUD ----
 
@@ -665,9 +549,7 @@ class AccountService:
             account_id = int(view["id"])
             if snapshot is None:
                 # 判定不可用：非 active 账号按“保护中”保守展示，绝不显示为空闲。
-                view["runtime_state"] = (
-                    "ACTIVE" if view["is_active"] else "RETAINED"
-                )
+                view["runtime_state"] = "ACTIVE" if view["is_active"] else "RETAINED"
                 view["retained_reasons"] = []
                 view["runtime_state_available"] = False
                 continue
@@ -690,14 +572,35 @@ class AccountService:
             row = await session.get(WebUser, int(owner_id))
         return str(row.username) if row is not None else None
 
-    @staticmethod
-    async def _runtime_snapshot() -> Any:
+    async def _runtime_snapshot(self) -> Any:
         """实时运行态快照；查询失败返回 None（调用方按保守口径展示）。"""
         try:
-            return await AccountRuntimeRegistry().snapshot()
+            return await self._registry.snapshot()
         except Exception as exc:  # noqa: BLE001 - 展示降级不得让列表 500
             logger.warning("账号列表运行态判定失败，按保守口径展示：%s", exc)
             return None
+
+    async def _count_broker_positions(self, account_id: int) -> tuple[bool, int]:
+        """按柜台持仓快照统计持仓行数（摘要端口，口径与持仓页 BROKER 一致）。"""
+        return await self._require_summary().broker_position_count(account_id)
+
+    async def _count_local_positions(self, session: AsyncSession, account_id: int) -> tuple[bool, int]:
+        """按本地成交账号级投影统计持仓（摘要端口，柜台不可用时兜底）。"""
+        return await self._require_summary().local_position_count(session, account_id)
+
+    async def _count_account_positions(self, session: AsyncSession, account_id: int) -> tuple[bool, int]:
+        """预检持仓计数：柜台快照优先，不可用时回退本地成交投影。"""
+        broker_available, broker_count = await self._count_broker_positions(account_id)
+        if broker_available:
+            return True, broker_count
+        local_available, local_count = await self._count_local_positions(session, account_id)
+        if not local_available:
+            return False, 0
+        return False, local_count
+
+    async def _count_account_pending(self, session: AsyncSession, account_id: int) -> tuple[bool, int]:
+        """统计该账号活动 intent（摘要端口）。"""
+        return await self._require_summary().active_intent_count(session, account_id)
 
     async def create_account(
         self,
@@ -719,14 +622,10 @@ class AccountService:
         if app_id_raw is None and auth_required:
             # 开启认证时保留 SimNow 常用默认；关闭认证时缺省即空（不替用户填）。
             app_id_raw = "simnow_client_test"
-        app_id = _optional_ctp_text(
-            "app_id", app_id_raw, required=auth_required, strip=True
-        )
+        app_id = _optional_ctp_text("app_id", app_id_raw, required=auth_required, strip=True)
         md_front = _strip_required("md_front", payload.get("md_front"))
         trade_front = _strip_required("trade_front", payload.get("trade_front"))
-        auth_code = _optional_ctp_text(
-            "auth_code", payload.get("auth_code"), required=auth_required, strip=False
-        )
+        auth_code = _optional_ctp_text("auth_code", payload.get("auth_code"), required=auth_required, strip=False)
         password_raw = payload.get("password")
         if not isinstance(password_raw, str) or password_raw == "":
             raise ValidationError("交易密码（password）不能为空")
@@ -745,9 +644,7 @@ class AccountService:
             name=name,
             broker_id=broker_id,
             environment=normalize_environment(payload.get("environment")),
-            ctp_session_profile=_ctp_session_profile_value(
-                payload.get("ctp_session_profile")
-            ),
+            ctp_session_profile=_ctp_session_profile_value(payload.get("ctp_session_profile")),
             user_id=user_id,
             encrypted_password=encrypt(password),
             app_id=app_id,
@@ -766,9 +663,7 @@ class AccountService:
                 AuditLog(
                     action="account.environment_changed",
                     actor=actor,
-                    detail=_environment_audit_detail(
-                        row, old=None, new=row.environment, reason="create"
-                    ),
+                    detail=_environment_audit_detail(row, old=None, new=row.environment, reason="create"),
                 )
             )
             await session.commit()
@@ -826,9 +721,7 @@ class AccountService:
             if "environment" in payload:
                 requested_environment = normalize_environment(payload["environment"])
                 if requested_environment != normalize_environment(row.environment):
-                    raise ValidationError(
-                        "账号环境不可通过普通编辑修改；如需纠正请联系管理员使用环境纠正接口"
-                    )
+                    raise ValidationError("账号环境不可通过普通编辑修改；如需纠正请联系管理员使用环境纠正接口")
             # 认证开关：payload 显式提供才修改；None 不修改。历史 NULL 按 true。
             requested_auth_required = payload.get("auth_required")
             old_auth_required = _auth_required_of(row)
@@ -848,9 +741,7 @@ class AccountService:
                     updates[field] = _strip_required(field, payload[field])
             app_id_value = payload.get("app_id")
             if app_id_value is not None:
-                updates["app_id"] = _optional_ctp_text(
-                    "app_id", app_id_value, required=auth_required, strip=True
-                )
+                updates["app_id"] = _optional_ctp_text("app_id", app_id_value, required=auth_required, strip=True)
             elif auth_required and not (row.app_id or "").strip():
                 # 只改开关（false → true）但库里的 AppID 为空：必须补填。
                 raise ValidationError("应用标识（app_id）不能为空")
@@ -860,24 +751,18 @@ class AccountService:
             password_value = payload.get("password")
             auth_code_value = payload.get("auth_code")
             pending_ctp: dict[str, Any] = {
-                field: updates[field]
-                for field in ("broker_id", "user_id", "app_id")
-                if field in updates
+                field: updates[field] for field in ("broker_id", "user_id", "app_id") if field in updates
             }
             if isinstance(password_value, str) and password_value != "":
                 pending_ctp["password"] = password_value
             auth_code_text: str | None = None
             if auth_code_value is not None:
-                auth_code_text = _optional_ctp_text(
-                    "auth_code", auth_code_value, required=auth_required, strip=False
-                )
+                auth_code_text = _optional_ctp_text("auth_code", auth_code_value, required=auth_required, strip=False)
                 if auth_code_text:
                     pending_ctp["auth_code"] = auth_code_text
             elif auth_required:
                 # 只改开关（false → true）但库里的 AuthCode 为空：必须补填。
-                current_auth_code = (
-                    decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else ""
-                )
+                current_auth_code = decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else ""
                 if not current_auth_code.strip():
                     raise ValidationError("认证码（auth_code）不能为空")
             validate_ctp_fields(pending_ctp)
@@ -889,9 +774,7 @@ class AccountService:
             if auth_required != old_auth_required:
                 changed_fields.append("auth_required")
             row.auth_required = auth_required
-            password_changed = (
-                isinstance(password_value, str) and password_value != ""
-            )
+            password_changed = isinstance(password_value, str) and password_value != ""
             if password_changed and isinstance(password_value, str):
                 row.encrypted_password = encrypt(password_value)
                 changed_fields.append("password")
@@ -902,9 +785,7 @@ class AccountService:
                 changed_fields.append("auth_code")
             # F80-D：profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
             if payload.get("ctp_session_profile") is not None:
-                new_profile = _ctp_session_profile_value(
-                    payload["ctp_session_profile"]
-                )
+                new_profile = _ctp_session_profile_value(payload["ctp_session_profile"])
                 if row.ctp_session_profile != new_profile:
                     changed_fields.append("ctp_session_profile")
                 row.ctp_session_profile = new_profile
@@ -919,9 +800,7 @@ class AccountService:
                     action="account.updated",
                     actor=_scope_actor(scope),
                     detail={
-                        **_write_scope_audit_fields(
-                            scope, target_owner_id=row.owner_id
-                        ),
+                        **_write_scope_audit_fields(scope, target_owner_id=row.owner_id),
                         "account_id": account_id,
                         "owner_id": row.owner_id,
                         "changed_fields": changed_fields,
@@ -952,9 +831,7 @@ class AccountService:
         跨 owner 仅 ``scope=global`` 的 admin 可写，global 不绕过“无绑定实例”。
         """
         if not scope.is_admin:
-            raise AccountWriteScopeError(
-                GLOBAL_SCOPE_ADMIN_ONLY, "仅管理员可纠正账号环境"
-            )
+            raise AccountWriteScopeError(GLOBAL_SCOPE_ADMIN_ONLY, "仅管理员可纠正账号环境")
         new_environment = normalize_environment(environment)
         if new_environment not in {"SIM", "LIVE"}:
             raise ValidationError("环境纠正只能选择 SIM 或 LIVE")
@@ -966,9 +843,7 @@ class AccountService:
             # 锁序：先 web_users（与 start_instance 的 FOR SHARE 串行），再账号行，
             # 防止“计数 0 → 并发 start 绑定 → 环境被改写”的竞态。
             if row.owner_id is not None:
-                await session.execute(
-                    select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
-                )
+                await session.execute(select(WebUser).where(WebUser.id == row.owner_id).with_for_update())
             row = await session.get(
                 TradeAccount,
                 account_id,
@@ -1014,9 +889,7 @@ class AccountService:
             await session.refresh(row)
             return _to_view(row)
 
-    async def delete_account(
-        self, account_id: int, *, scope: WriteScope | None = None
-    ) -> None:
+    async def delete_account(self, account_id: int, *, scope: WriteScope | None = None) -> None:
         """删除账号（D-16-9=A）：先在同一事务内停实例/取消 PENDING，再删除。
 
         FK ``ON DELETE SET NULL`` 只影响历史列；运行中的实例必须在删除前
@@ -1029,9 +902,7 @@ class AccountService:
                 raise KeyError(f"账号不存在: {account_id}")
             _ensure_write_scope(scope, row)
             if row.owner_id is not None:
-                await session.execute(
-                    select(WebUser).where(WebUser.id == row.owner_id).with_for_update()
-                )
+                await session.execute(select(WebUser).where(WebUser.id == row.owner_id).with_for_update())
             row = await session.get(
                 TradeAccount,
                 account_id,
@@ -1046,9 +917,7 @@ class AccountService:
             instances = list(
                 (
                     await session.execute(
-                        select(StrategyInstance)
-                        .where(StrategyInstance.account_id == account_id)
-                        .with_for_update()
+                        select(StrategyInstance).where(StrategyInstance.account_id == account_id).with_for_update()
                     )
                 )
                 .scalars()
@@ -1057,16 +926,14 @@ class AccountService:
             # DRAINING 实例同样在线（继续消费减仓意图）：删除账号必须先停止，
             # 否则 FK SET NULL 后会留下“无绑定但仍在 DRAINING”的半状态。
             active_instances = [
-                instance
-                for instance in instances
-                if instance.status in (*ACTIVE_STATUSES, DRAINING_STATUS)
+                instance for instance in instances if instance.status in (*ACTIVE_STATUSES, DRAINING_STATUS)
             ]
             now = datetime.now(UTC)
             for instance in active_instances:
                 instance.status = "STOPPED"
                 instance.last_error = ACCOUNT_DELETED_STOPPED_MESSAGE
                 instance.updated_at = now
-                await cancel_intents_for_instance_in_session(
+                await self._require_lifecycle().cancel_intents_for_instance_in_session(
                     session,
                     instance.instance_id,
                     reason=CANCEL_INSTANCE_STOPPED,
@@ -1093,18 +960,14 @@ class AccountService:
                         detail={
                             "account_id": account_id,
                             "owner_id": row.owner_id,
-                            "instance_ids": [
-                                instance.instance_id for instance in instances
-                            ],
-                            "active_instance_ids": [
-                                instance.instance_id for instance in active_instances
-                            ],
+                            "instance_ids": [instance.instance_id for instance in instances],
+                            "active_instance_ids": [instance.instance_id for instance in active_instances],
                         },
                     )
                 )
             # F-82 A1-6c / INV-82-15：删除前取消该账号全部活动 intent；
             # 否则 FK SET NULL 后记录变成无账号历史行，无法再被安全执行。
-            await cancel_intents_for_account_in_session(
+            await self._require_lifecycle().cancel_intents_for_account_in_session(
                 session, account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
             )
             # B3.5：删除成功审计与业务删除同事务提交；只记 id/名称/实例清单。
@@ -1113,18 +976,12 @@ class AccountService:
                     action="account.deleted",
                     actor=_scope_actor(scope),
                     detail={
-                        **_write_scope_audit_fields(
-                            scope, target_owner_id=row.owner_id
-                        ),
+                        **_write_scope_audit_fields(scope, target_owner_id=row.owner_id),
                         "account_id": account_id,
                         "owner_id": row.owner_id,
                         "deleted_name": row.name,
-                        "instances_cleared": [
-                            instance.instance_id for instance in instances
-                        ],
-                        "active_instances_stopped": [
-                            instance.instance_id for instance in active_instances
-                        ],
+                        "instances_cleared": [instance.instance_id for instance in instances],
+                        "active_instances_stopped": [instance.instance_id for instance in active_instances],
                     },
                 )
             )
@@ -1163,11 +1020,7 @@ class AccountService:
             target_owner_id = row.owner_id
             # 锁序与 start_instance 一致：先 web_users，再 trade_accounts。
             if target_owner_id is not None:
-                await session.execute(
-                    select(WebUser)
-                    .where(WebUser.id == target_owner_id)
-                    .with_for_update()
-                )
+                await session.execute(select(WebUser).where(WebUser.id == target_owner_id).with_for_update())
             row = await session.get(
                 TradeAccount,
                 account_id,
@@ -1197,9 +1050,7 @@ class AccountService:
                             select(StrategyInstance)
                             .where(
                                 instance_filter,
-                                StrategyInstance.status.in_(
-                                    (*ACTIVE_STATUSES, DRAINING_STATUS)
-                                ),
+                                StrategyInstance.status.in_((*ACTIVE_STATUSES, DRAINING_STATUS)),
                             )
                             .with_for_update()
                         )
@@ -1208,15 +1059,9 @@ class AccountService:
                     .all()
                 )
                 # 已有 DRAINING 实例不阻塞切换（不再产生新意图），保持原状态。
-                active_instances = [
-                    instance
-                    for instance in instances
-                    if instance.status in ACTIVE_STATUSES
-                ]
+                active_instances = [instance for instance in instances if instance.status in ACTIVE_STATUSES]
                 if active_instances and not stop_instances:
-                    raise ActiveInstancesRunningError(
-                        [instance.instance_id for instance in active_instances]
-                    )
+                    raise ActiveInstancesRunningError([instance.instance_id for instance in active_instances])
                 if active_instances:
                     draining_instance_ids = await _drain_instances_for_switch(
                         session,
@@ -1239,10 +1084,8 @@ class AccountService:
                     .all()
                 ]
                 # W-MA 收口：服务端复核切换后的行情会话容量（不能只靠前端预检）。
-                await _ensure_switch_capacity(previous_account_ids, account_id)
-                await session.execute(
-                    update(TradeAccount).where(owner_filter).values(is_active=False)
-                )
+                await _ensure_switch_capacity(previous_account_ids, account_id, self._registry)
+                await session.execute(update(TradeAccount).where(owner_filter).values(is_active=False))
                 row.is_active = True
                 session.add(
                     AuditLog(
@@ -1254,9 +1097,7 @@ class AccountService:
                             "owner_id": target_owner_id,
                             "draining_instance_ids": draining_instance_ids,
                             "stop_instances": stop_instances,
-                            **_write_scope_audit_fields(
-                                scope, target_owner_id=target_owner_id
-                            ),
+                            **_write_scope_audit_fields(scope, target_owner_id=target_owner_id),
                         },
                     )
                 )
@@ -1268,24 +1109,21 @@ class AccountService:
             # 切换结果，巡检兜底。
             for previous_id in previous_account_ids:
                 try:
-                    await cancel_open_intents_for_account(previous_id, actor="system")
+                    await self._require_lifecycle().cancel_open_intents_for_account(previous_id, actor="system")
                 except Exception as exc:  # noqa: BLE001 - 切换已提交，巡检兜底
-                    logger.error(
-                        "旧账号 %s OPEN intent 取消失败（巡检兜底）：%s", previous_id, exc
-                    )
+                    logger.error("旧账号 %s OPEN intent 取消失败（巡检兜底）：%s", previous_id, exc)
             retained_previous_ids = await self._retained_ids(previous_account_ids)
         view["changed"] = changed
         view["draining_instance_ids"] = draining_instance_ids
         view["retained_previous_ids"] = retained_previous_ids
         return view
 
-    @staticmethod
-    async def _retained_ids(account_ids: Sequence[int]) -> list[int]:
+    async def _retained_ids(self, account_ids: Sequence[int]) -> list[int]:
         """切换后旧账号中仍 retained 的 id（判定失败返回空，不阻断切换结果）。"""
         if not account_ids:
             return []
         try:
-            snapshot = await AccountRuntimeRegistry().snapshot(force=True)
+            snapshot = await self._registry.snapshot(force=True)
         except Exception as exc:  # noqa: BLE001 - 展示信息失败不影响切换
             logger.warning("切换后 retained 判定失败（不回滚切换）：%s", exc)
             return []
@@ -1313,18 +1151,20 @@ class AccountService:
             _ensure_access(target, owner_id, is_admin)
             target_owner_id = target.owner_id
             owner_filter = (
-                TradeAccount.owner_id.is_(None)
-                if target_owner_id is None
-                else TradeAccount.owner_id == target_owner_id
+                TradeAccount.owner_id.is_(None) if target_owner_id is None else TradeAccount.owner_id == target_owner_id
             )
             current_account_id = (
-                await session.execute(
-                    select(TradeAccount.id)
-                    .where(owner_filter, TradeAccount.is_active.is_(True))
-                    .order_by(TradeAccount.id)
-                    .limit(1)
+                (
+                    await session.execute(
+                        select(TradeAccount.id)
+                        .where(owner_filter, TradeAccount.is_active.is_(True))
+                        .order_by(TradeAccount.id)
+                        .limit(1)
+                    )
                 )
-            ).scalars().first()
+                .scalars()
+                .first()
+            )
             instance_filter = (
                 StrategyInstance.owner_id.is_(None)
                 if target_owner_id is None
@@ -1338,9 +1178,7 @@ class AccountService:
                             select(StrategyInstance)
                             .where(
                                 instance_filter,
-                                StrategyInstance.status.in_(
-                                    (*ACTIVE_STATUSES, DRAINING_STATUS)
-                                ),
+                                StrategyInstance.status.in_((*ACTIVE_STATUSES, DRAINING_STATUS)),
                             )
                             .order_by(StrategyInstance.instance_id)
                         )
@@ -1351,9 +1189,7 @@ class AccountService:
             ]
             owner_status = (
                 (
-                    await session.execute(
-                        select(WebUser.status).where(WebUser.id == target_owner_id)
-                    )
+                    await session.execute(select(WebUser.status).where(WebUser.id == target_owner_id))
                 ).scalar_one_or_none()
                 if target_owner_id is not None
                 else None
@@ -1368,23 +1204,13 @@ class AccountService:
             pending_available = True
             if current_account_id is not None:
                 account_id = int(current_account_id)
-                positions_available, current_positions_count = await _count_account_positions(
-                    session, account_id
-                )
-                orders_available, current_orders_count = await _count_account_orders(
-                    session, account_id
-                )
-                protective_available, current_protective_count = (
-                    await _count_account_protective(session, account_id)
-                )
-                pending_available, current_pending_count = await _count_account_pending(
-                    session, account_id
-                )
+                positions_available, current_positions_count = await self._count_account_positions(session, account_id)
+                orders_available, current_orders_count = await _count_account_orders(session, account_id)
+                protective_available, current_protective_count = await _count_account_protective(session, account_id)
+                pending_available, current_pending_count = await self._count_account_pending(session, account_id)
             current_id = int(current_account_id) if current_account_id is not None else None
             snapshot = await self._runtime_snapshot_with_assumed_inactive(current_id)
-            runtime_available = bool(
-                snapshot is not None and snapshot.accounts_available
-            )
+            runtime_available = bool(snapshot is not None and snapshot.accounts_available)
             if not runtime_available:
                 # 判定不可用：预检按“切换后旧账号仍保留”保守展示，容量未知即阻断，
                 # 绝不用“只知道 target”的低估值放行（reviewer 一般项 1）。
@@ -1395,14 +1221,8 @@ class AccountService:
                 blocked_reason: str | None = "UNKNOWN"
             else:
                 assert snapshot is not None
-                retained_after_switch = (
-                    current_id is not None and snapshot.is_retained(current_id)
-                )
-                retained_reasons = (
-                    list(snapshot.reasons_for(current_id))
-                    if current_id is not None
-                    else []
-                )
+                retained_after_switch = current_id is not None and snapshot.is_retained(current_id)
+                retained_reasons = list(snapshot.reasons_for(current_id)) if current_id is not None else []
                 projected_ids = set(snapshot.retained_ids) | {target_account_id}
                 projected_md_sessions = len(projected_ids)
                 capacity_ok = projected_md_sessions <= settings.md_max_accounts
@@ -1430,17 +1250,15 @@ class AccountService:
                 "blocked_reason": blocked_reason,
             }
 
-    @staticmethod
     async def _runtime_snapshot_with_assumed_inactive(
+        self,
         account_id: int | None,
     ) -> Any:
         """预检：把当前账号按“切换后非 active”重新判定 retained。"""
         if account_id is None:
             return None
         try:
-            return await AccountRuntimeRegistry().snapshot(
-                force=True, assume_inactive={account_id}
-            )
+            return await self._registry.snapshot(force=True, assume_inactive={account_id})
         except Exception as exc:  # noqa: BLE001 - 预检降级不阻断切换
             logger.warning("切换预检 retained 判定失败：%s", exc)
             return None
@@ -1485,12 +1303,14 @@ class AccountService:
         """
         async with _session() as session:
             rows = (
-                await session.execute(
-                    select(TradeAccount)
-                    .where(TradeAccount.is_active.is_(True))
-                    .order_by(TradeAccount.id)
+                (
+                    await session.execute(
+                        select(TradeAccount).where(TradeAccount.is_active.is_(True)).order_by(TradeAccount.id)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         return [_account_config(row, is_active=True, retained_reasons=()) for row in rows]
 
     async def runtime_configs(self) -> list[dict[str, Any]]:
@@ -1507,7 +1327,7 @@ class AccountService:
         新开仓。运行态判定失败时抛错，调用方必须保留现有会话而不是当成无账号
         （INV-MA-5）。
         """
-        snapshot = await AccountRuntimeRegistry().snapshot(force=True)
+        snapshot = await self._registry.snapshot(force=True)
         if not snapshot.accounts_available:
             raise RuntimeError("账号运行态判定失败，保留现有交易会话")
         account_ids = sorted(set(snapshot.retained_ids) | set(snapshot.active_ids))
@@ -1515,12 +1335,14 @@ class AccountService:
             return [], snapshot
         async with _session() as session:
             rows = (
-                await session.execute(
-                    select(TradeAccount)
-                    .where(TradeAccount.id.in_(account_ids))
-                    .order_by(TradeAccount.id)
+                (
+                    await session.execute(
+                        select(TradeAccount).where(TradeAccount.id.in_(account_ids)).order_by(TradeAccount.id)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         return (
             [
                 _account_config(
@@ -1535,9 +1357,7 @@ class AccountService:
 
     # ---- 连接测试 ----
 
-    async def test_connection(
-        self, account_id: int, *, scope: WriteScope | None = None
-    ) -> dict[str, Any]:
+    async def test_connection(self, account_id: int, *, scope: WriteScope | None = None) -> dict[str, Any]:
         """起一次性 td worker 验证凭证（READY=认证+登录+结算单确认全过）。
 
         与生产同代码路径（run_ctp_worker mode="td"）——测试通过的账号
@@ -1570,9 +1390,7 @@ class AccountService:
                         action="account.tested",
                         actor=_scope_actor(scope),
                         detail={
-                            **_write_scope_audit_fields(
-                                scope, target_owner_id=row.owner_id
-                            ),
+                            **_write_scope_audit_fields(scope, target_owner_id=row.owner_id),
                             "account_id": account_id,
                             "owner_id": row.owner_id,
                             "ok": ok,
@@ -1583,9 +1401,7 @@ class AccountService:
                 await session.commit()
         return {"ok": ok, "msg": msg}
 
-    async def _probe_once(
-        self, account_id: int, *, scope: WriteScope | None = None
-    ) -> tuple[bool, str, Any]:
+    async def _probe_once(self, account_id: int, *, scope: WriteScope | None = None) -> tuple[bool, str, Any]:
         """单次探测：起 worker → 等 READY → 收尾。返回 (ok, msg, worker)。
 
         探测前先过冷却窗口：CTP 会话在 worker 退出后仍需一段时间才在
@@ -1620,7 +1436,7 @@ class AccountService:
         msg = ""
         runner = self._worker_runner or _default_runner
         # 用真 CtpConfig——与生产同构（自造 duck-typed config 曾导致卡死）
-        from ..infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
+        from ...infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
 
         ctp_config = CtpConfig(**config)
         # F-115：探测走 td 认证链，按交易路径全字段校验（构造期不再统一校验）。
@@ -1667,6 +1483,6 @@ class AccountService:
 
 def _default_runner(*args: Any, **kwargs: Any) -> None:
     """默认 worker 入口（延迟 import 防循环）。"""
-    from ..infrastructure.ctp.worker import run_ctp_worker
+    from ...infrastructure.ctp.worker import run_ctp_worker
 
     run_ctp_worker(*args, **kwargs)

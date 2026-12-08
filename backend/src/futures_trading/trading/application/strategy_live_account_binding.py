@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from .account_runtime import AccountRuntimeRegistry
+from .account import AccountRuntimeRegistry
 
 logger = logging.getLogger(__name__)
 

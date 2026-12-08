@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from futures_trading.common.account_environment import normalize_environment
-from futures_trading.trading.application.account_environment import (
+from futures_trading.trading.application.account.environment import (
     BROKER_NOT_IN_SIM_HINTS,
     effective_environment,
     environment_warning,

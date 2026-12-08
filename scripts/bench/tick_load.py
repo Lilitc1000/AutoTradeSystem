@@ -58,8 +58,8 @@ if _BACKEND_SRC.is_dir() and str(_BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(_BACKEND_SRC))
 try:  # 需要区分“生产聚合器可用/不可用”
     from futures_trading.common.instrument_registry import get_instrument, known_symbols
+    from futures_trading.common.market_data_dto import Tick
     from futures_trading.common.types import Price, Quantity
-    from futures_trading.trading.application.dtos import Tick
     from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator
 except Exception as _exc:  # noqa: BLE001 缺依赖时降级，不阻断 dry-run
     BarAggregator = None

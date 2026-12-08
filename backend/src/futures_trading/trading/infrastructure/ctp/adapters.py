@@ -27,6 +27,7 @@ from decimal import Decimal
 from queue import Empty
 from typing import Any
 
+from ....common.account_ports import ActiveAccountCredentialPort
 from ....common.errors import ValidationError
 from ....common.instrument_registry import get_instrument
 from ....common.market_data_dto import Bar, Tick
@@ -218,31 +219,38 @@ class CtpConfig:
         )
 
     @classmethod
-    async def from_active_account(cls, owner_id: int | None = None) -> CtpConfig | None:
-        """激活交易账号（DB，M3-e）→ CtpConfig（含 account_id）；无账号返回 None。
+    async def from_active_account(
+        cls,
+        owner_id: int | None = None,
+        *,
+        credentials: ActiveAccountCredentialPort | None = None,
+    ) -> CtpConfig | None:
+        """激活交易账号（经 kernel 凭证端口）→ CtpConfig（含 account_id）。
 
         F80-A：行情写端必须按账号隔离 Redis key，因此不再回落 .env
-        （全局配置没有账号归属，无法生成合法 CTP 快照键）。无 active 账号、
-        DB/解密失败或 account_id 非法时一律返回 None，由调用方 fail-closed。
+        （全局配置没有账号归属，无法生成合法 CTP 快照键）。无端口、无 active
+        账号、DB/解密失败或 account_id 非法时一律返回 None（fail-closed）。
         owner_id 传入时只取该用户的激活账号（M4-F-3）。
 
-        凭证在库里加密——解密只发生在构造 CtpConfig 时；本方法日志只记录
-        account_id 与失败类型，绝不打印密码/AuthCode 或异常原文。
+        G-08-C/E20：本适配层不再 import ``AccountService``；凭证端口由组合根
+        注入（实现负责解密）。本方法日志只记录 account_id 与失败类型，绝不
+        打印密码/AuthCode 或异常原文。
         """
-        from ...application.account_service import AccountService  # noqa: PLC0415 - 防循环导入
-
+        if credentials is None:
+            logger.error("未注入激活账号凭证端口，行情配置不可用（fail-closed）")
+            return None
         try:
-            configs = await AccountService().active_configs()
+            items = list(await credentials.active_credentials())
         except Exception as exc:  # noqa: BLE001 - DB/解密失败必须 fail-closed
             logger.error("读取激活交易账号失败（%s），行情配置不可用", type(exc).__name__)
             return None
         if owner_id is not None:
-            configs = [item for item in configs if item.get("owner_id") == owner_id]
-        if not configs:
+            items = [item for item in items if item.owner_id == owner_id]
+        if not items:
             logger.error("无激活交易账号，行情配置不可用（fail-closed）")
             return None
-        item = configs[0]
-        raw_account_id = item.get("account_id")
+        item = items[0]
+        raw_account_id = item.account_id
         if isinstance(raw_account_id, bool) or raw_account_id is None:
             logger.error("激活交易账号缺少合法 account_id，行情配置不可用（fail-closed）")
             return None
@@ -254,22 +262,22 @@ class CtpConfig:
         if account_id <= 0:
             logger.error("激活交易账号 account_id 非法，行情配置不可用（fail-closed）")
             return None
-        if len(configs) > 1:
+        if len(items) > 1:
             logger.warning(
                 "存在 %d 个激活交易账号，本批行情会话仍为单账号，使用 account_id=%s",
-                len(configs),
+                len(items),
                 account_id,
             )
         return cls(
-            broker_id=str(item.get("broker_id") or ""),
-            user_id=str(item.get("user_id") or ""),
-            password=str(item.get("password") or ""),
-            app_id=str(item.get("app_id") or ""),
-            auth_code=str(item.get("auth_code") or ""),
-            md_front=str(item.get("md_front") or ""),
-            trade_front=str(item.get("trade_front") or ""),
+            broker_id=item.broker_id or "",
+            user_id=item.user_id or "",
+            password=item.password or "",
+            app_id=item.app_id or "",
+            auth_code=item.auth_code or "",
+            md_front=item.md_front or "",
+            trade_front=item.trade_front or "",
             account_id=account_id,
-            ctp_session_profile=str(item.get("ctp_session_profile") or "STANDARD"),
+            ctp_session_profile=item.ctp_session_profile or "STANDARD",
         )
 
 

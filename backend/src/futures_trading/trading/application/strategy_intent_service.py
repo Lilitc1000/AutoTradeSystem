@@ -21,6 +21,14 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.account_ports import (
+    CANCEL_ACCOUNT_INACTIVE,
+    CANCEL_ACCOUNT_RETAINED_OPEN,
+    CANCEL_INSTANCE_STOPPED,
+    CANCEL_LIVE_DISABLED,
+    CANCEL_USER_DISABLED,
+    INTENT_ACTIVE_STATUSES,
+)
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     AuditLog,
@@ -39,15 +47,7 @@ from .order_outbox import (
     cancel_active_strategy_outbox,
 )
 
-# 活动 intent 状态：与 ``uq_strategy_intent_active`` 部分唯一索引一致。
-INTENT_ACTIVE_STATUSES = ("PENDING", "EXECUTING", "UNKNOWN")
-
-# 取消原因（写进 cancel_reason/reason 与审计 detail，便于人工排查）。
-CANCEL_INSTANCE_STOPPED = "实例已停止"
-CANCEL_USER_DISABLED = "用户已禁用"
-CANCEL_LIVE_DISABLED = "实盘权限已撤销"
-CANCEL_ACCOUNT_INACTIVE = "交易账号已停用/切换"
-CANCEL_ACCOUNT_RETAINED_OPEN = "交易账号已切换，未执行的开仓意图不执行"
+# G-08-C：活动 intent 状态与取消原因下沉 kernel，供 account 生命周期端口共用。
 
 AUDIT_INTENT_CANCELLED = "strategy.intent_cancelled"
 RISK_INTENT_CANCELLED = "INTENT_CANCELLED"

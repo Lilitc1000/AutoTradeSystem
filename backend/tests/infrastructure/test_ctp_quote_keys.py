@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.account_ports import AccountCredential
 from futures_trading.processes.tq_stream import _quote_payload
 from futures_trading.trading.domain.model.instrument import Instrument
 from futures_trading.trading.infrastructure.ctp import adapters as A
@@ -105,30 +106,32 @@ def _bus_with_fake_redis() -> tuple[MessageBus, FakeRedis]:
 
 def _account_item(
     *, account_id: Any = 331, owner_id: int | None = 1, password: str = "pw-secret"
-) -> dict[str, Any]:
-    return {
-        "account_id": account_id,
-        "owner_id": owner_id,
-        "user_id": "sim-user",
-        "broker_id": "9999",
-        "password": password,
-        "app_id": "simnow_client_test",
-        "auth_code": "0000000000000000",
-        "md_front": "tcp://127.0.0.1:40011",
-        "trade_front": "tcp://127.0.0.1:40001",
-    }
+) -> AccountCredential:
+    return AccountCredential(
+        account_id=account_id,
+        owner_id=owner_id,
+        environment="SIM",
+        ctp_session_profile="STANDARD",
+        user_id="sim-user",
+        broker_id="9999",
+        password=password,
+        app_id="simnow_client_test",
+        auth_code="0000000000000000",
+        md_front="tcp://127.0.0.1:40011",
+        trade_front="tcp://127.0.0.1:40001",
+    )
 
 
-class _FakeAccountService:
-    def __init__(self, configs: list[dict[str, Any]]) -> None:
-        self._configs = configs
+class _FakeCredentialPort:
+    def __init__(self, items: list[AccountCredential]) -> None:
+        self._items = items
 
-    async def active_configs(self) -> list[dict[str, Any]]:
-        return self._configs
+    async def active_credentials(self) -> list[AccountCredential]:
+        return self._items
 
 
-class _BoomAccountService:
-    async def active_configs(self) -> list[dict[str, Any]]:
+class _BoomCredentialPort:
+    async def active_credentials(self) -> list[AccountCredential]:
         raise RuntimeError("db down password=pw-secret")
 
 
@@ -318,40 +321,36 @@ def test_ctp_market_data_ready_requires_live_worker() -> None:
 # ---------------------------------------------------------------- account 解析
 
 
-async def test_from_active_account_without_active_account_is_fail_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import futures_trading.trading.application.account_service as account_module
-
-    monkeypatch.setattr(account_module, "AccountService", lambda: _FakeAccountService([]))
-
-    assert await A.CtpConfig.from_active_account() is None
+async def test_from_active_account_without_active_account_is_fail_closed() -> None:
+    assert (
+        await A.CtpConfig.from_active_account(
+            credentials=_FakeCredentialPort([])
+        )
+        is None
+    )
 
 
 async def test_from_active_account_db_failure_is_fail_closed_without_leaking_credentials(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    import futures_trading.trading.application.account_service as account_module
-
-    monkeypatch.setattr(account_module, "AccountService", _BoomAccountService)
     caplog.set_level(logging.DEBUG)
 
-    assert await A.CtpConfig.from_active_account() is None
+    assert (
+        await A.CtpConfig.from_active_account(credentials=_BoomCredentialPort())
+        is None
+    )
     assert "pw-secret" not in caplog.text
     assert "RuntimeError" in caplog.text
 
 
 async def test_from_active_account_carries_account_id_without_logging_credentials(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    import futures_trading.trading.application.account_service as account_module
-
-    monkeypatch.setattr(
-        account_module, "AccountService", lambda: _FakeAccountService([_account_item()])
-    )
     caplog.set_level(logging.DEBUG)
 
-    config = await A.CtpConfig.from_active_account()
+    config = await A.CtpConfig.from_active_account(
+        credentials=_FakeCredentialPort([_account_item()])
+    )
 
     assert config is not None
     assert config.account_id == 331
@@ -362,17 +361,16 @@ async def test_from_active_account_carries_account_id_without_logging_credential
 
 @pytest.mark.parametrize("raw_account_id", [None, 0, -1, True, "abc"])
 async def test_from_active_account_rejects_invalid_account_id(
-    monkeypatch: pytest.MonkeyPatch, raw_account_id: Any
+    raw_account_id: Any,
 ) -> None:
-    import futures_trading.trading.application.account_service as account_module
-
-    monkeypatch.setattr(
-        account_module,
-        "AccountService",
-        lambda: _FakeAccountService([_account_item(account_id=raw_account_id)]),
+    assert (
+        await A.CtpConfig.from_active_account(
+            credentials=_FakeCredentialPort(
+                [_account_item(account_id=raw_account_id)]
+            )
+        )
+        is None
     )
-
-    assert await A.CtpConfig.from_active_account() is None
 
 
 # ---------------------------------------------------------------- TQ payload

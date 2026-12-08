@@ -35,6 +35,7 @@ target_layers = [
 # B0 后 kernel 契约位于 common/，checker 只扫描 trading/application。域包根在对应成包批
 # （B–H）加入：B 批 settlement 已成包，包根为跨域唯一公开入口。
 [public]
+account = ["trading/application/account"]
 settlement = ["trading/application/settlement"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
@@ -43,12 +44,12 @@ files = []
 
 [domains.account]
 files = [
-  "trading/application/account_environment.py",
-  "trading/application/account_runtime.py",
-  "trading/application/account_service.py",
-  "trading/application/account_write_scope.py",
-  "trading/application/quota_service.py",
-  "trading/application/user_service.py",
+  "trading/application/account/environment.py",
+  "trading/application/account/runtime.py",
+  "trading/application/account/service.py",
+  "trading/application/account/write_scope.py",
+  "trading/application/account/quota.py",
+  "trading/application/account/users.py",
 ]
 
 [domains.market_data]

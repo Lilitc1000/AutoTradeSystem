@@ -33,7 +33,7 @@ from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import Price, Quantity
 from ..application import order_outbox as outbox_service
-from ..application.account_environment import effective_environment, environment_warning
+from ..application.account import effective_environment, environment_warning
 from ..application.lock_guard import (
     LockedPositionError,
     ensure_no_locked_position,

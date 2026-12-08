@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from futures_trading.common.settings import settings
-from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database

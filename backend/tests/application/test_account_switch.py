@@ -22,23 +22,24 @@ from sqlalchemy import select
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application import (
-    account_runtime as account_runtime_module,
-)
-from futures_trading.trading.application import (
-    account_service as account_service_module,
-)
-from futures_trading.trading.application import (
     strategy_intent_service,
     strategy_service,
 )
-from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
-from futures_trading.trading.application.account_service import (
+from futures_trading.trading.application.account import runtime as account_runtime_module
+from futures_trading.trading.application.account import service as account_service_module
+from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
+from futures_trading.trading.application.account.service import (
     AccountCapacityError,
     AccountRuntimeUnavailableError,
     AccountService,
     ActiveInstancesRunningError,
 )
-from futures_trading.trading.application.account_write_scope import WriteScope
+from futures_trading.trading.application.account.write_scope import WriteScope
+from futures_trading.trading.composition.account_adapters import (
+    ExecutionAccountSummary,
+    StrategyAccountLifecycle,
+)
+from futures_trading.trading.infrastructure.account_probes import DefaultRetainedProbe
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -84,9 +85,20 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
         )
 
     monkeypatch.setattr(
-        account_runtime_module, "read_broker_position_snapshot", no_broker_positions
+        account_runtime_module,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(
+            database=db, broker_reader=no_broker_positions
+        ),
     )
     return db
+
+
+def _make_service() -> AccountService:
+    return AccountService(
+        summary=ExecutionAccountSummary(),
+        lifecycle=StrategyAccountLifecycle(),
+    )
 
 
 class _FakeRedis:
@@ -379,7 +391,7 @@ class TestControlledSwitch:
             pending_id="sig-keep",
         )
         with pytest.raises(ActiveInstancesRunningError) as exc_info:
-            await AccountService().activate(102, scope=_user_scope(user))
+            await _make_service().activate(102, scope=_user_scope(user))
         assert exc_info.value.instance_ids == ["si-switch"]
         assert await _active_id(services, user.id) == 101
         assert (await _get_instance(services)).status == "RUNNING"
@@ -422,7 +434,7 @@ class TestControlledSwitch:
             symbol="hc",
         )
 
-        result = await AccountService().activate(
+        result = await _make_service().activate(
             102, scope=_user_scope(user), stop_instances=True, actor="tester"
         )
         assert result["changed"] is True
@@ -475,7 +487,7 @@ class TestControlledSwitch:
             environment="SIM",
             status="RUNNING",
         )
-        result = await AccountService().activate(
+        result = await _make_service().activate(
             101, scope=_user_scope(user), stop_instances=True, actor="tester"
         )
         assert result["changed"] is False
@@ -584,7 +596,7 @@ class TestSwitchPreflight:
         await _seed_order(services, account_id=101, suffix="live-order", status="SUBMITTED")
         await _seed_order(services, account_id=102, suffix="other", status="SUBMITTED")
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_account_id"] == 101
@@ -640,7 +652,7 @@ class TestSwitchPreflight:
             },
         )
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_positions_count"] == 2
@@ -655,7 +667,7 @@ class TestSwitchPreflight:
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         await _seed_order(services, account_id=101, suffix="local-pos", status="FILLED")
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_positions_count"] == 1
@@ -670,7 +682,7 @@ class TestSwitchPreflight:
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         _install_broker_snapshots(monkeypatch, {101: "{not-json"})
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_positions_count"] == 0
@@ -698,7 +710,7 @@ class TestSwitchPreflight:
             },
         )
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_positions_count"] == 1
@@ -713,7 +725,7 @@ class TestSwitchPreflight:
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         _install_broker_snapshots(monkeypatch, {}, broken=True)
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["current_account_id"] == 101
@@ -726,7 +738,7 @@ class TestSwitchPreflight:
     ) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=False)
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             101, owner_id=user.id, is_admin=False
         )
         assert result["current_account_id"] is None
@@ -765,7 +777,7 @@ class TestDeleteAccount:
             state="EXECUTING",
         )
 
-        await AccountService().delete_account(101, scope=_user_scope(user))
+        await _make_service().delete_account(101, scope=_user_scope(user))
 
         instance = await _get_instance(services)
         assert instance.status == "STOPPED"
@@ -829,7 +841,7 @@ class TestSwitchCapacityGuard:
             account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
         )
         with pytest.raises(AccountCapacityError, match="超过上限"):
-            await AccountService().activate(
+            await _make_service().activate(
                 102, scope=_user_scope(user), stop_instances=True
             )
         # 事务回滚：active 与实例状态都不变。
@@ -852,7 +864,7 @@ class TestSwitchCapacityGuard:
             account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
         )
         with pytest.raises(AccountRuntimeUnavailableError):
-            await AccountService().activate(102, scope=_user_scope(user))
+            await _make_service().activate(102, scope=_user_scope(user))
         assert await _active_id(services, user.id) == 101
 
     async def test_router_maps_capacity_and_unknown_to_409_422(
@@ -901,7 +913,7 @@ class TestPreflightRuntimeUnavailable:
         monkeypatch.setattr(
             account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
         )
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
         assert result["blocked_reason"] == "UNKNOWN"
@@ -938,7 +950,7 @@ class TestPreflightSnapshotGuard:
             },
         )
 
-        result = await AccountService().switch_preflight(
+        result = await _make_service().switch_preflight(
             102, owner_id=user.id, is_admin=False
         )
 

@@ -12,10 +12,10 @@ from datetime import UTC
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.beijing_time import now_cst
-from ...common.errors import ValidationError
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.beijing_time import now_cst
+from ....common.errors import ValidationError
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     BacktestRun,
     Strategy,
     StrategyInstance,
@@ -50,9 +50,7 @@ async def get_quota(user_id: int) -> dict[str, int]:
 
 
 async def _quota_or_default(session: AsyncSession, user_id: int) -> dict[str, int]:
-    row = (
-        await session.execute(select(UserQuota).where(UserQuota.user_id == user_id))
-    ).scalar_one_or_none()
+    row = (await session.execute(select(UserQuota).where(UserQuota.user_id == user_id))).scalar_one_or_none()
     return _quota_dict(row)
 
 
@@ -76,24 +74,18 @@ async def ensure_strategy_create(session: AsyncSession, user_id: int) -> None:
     await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     count = (
-        await session.execute(
-            select(func.count()).select_from(Strategy).where(Strategy.owner_id == user_id)
-        )
+        await session.execute(select(func.count()).select_from(Strategy).where(Strategy.owner_id == user_id))
     ).scalar_one()
     if count >= quota["max_strategies"]:
         raise _exceeded("策略数量", int(count), quota["max_strategies"])
 
 
-async def ensure_version_create(
-    session: AsyncSession, user_id: int, strategy_pk: int
-) -> None:
+async def ensure_version_create(session: AsyncSession, user_id: int, strategy_pk: int) -> None:
     await lock_user_quota(session, user_id)
     quota = await _quota_or_default(session, user_id)
     count = (
         await session.execute(
-            select(func.count())
-            .select_from(StrategyVersion)
-            .where(StrategyVersion.strategy_pk == strategy_pk)
+            select(func.count()).select_from(StrategyVersion).where(StrategyVersion.strategy_pk == strategy_pk)
         )
     ).scalar_one()
     if count >= quota["max_versions_per_strategy"]:
@@ -117,18 +109,14 @@ async def ensure_instance_create(
         raise _exceeded("单实例订阅品种数", symbols, quota["max_symbols_per_instance"])
     total = (
         await session.execute(
-            select(func.count())
-            .select_from(StrategyInstance)
-            .where(StrategyInstance.owner_id == user_id)
+            select(func.count()).select_from(StrategyInstance).where(StrategyInstance.owner_id == user_id)
         )
     ).scalar_one()
     if total >= quota["max_instances"]:
         raise _exceeded("实例数量", int(total), quota["max_instances"])
 
 
-async def ensure_instance_start(
-    session: AsyncSession, user_id: int, *, environment: str
-) -> None:
+async def ensure_instance_start(session: AsyncSession, user_id: int, *, environment: str) -> None:
     """启动绑定账号后的实盘实例配额（B-016 / D-16-8）。
 
     语义从“LIVE 实例创建数”改为“绑定 LIVE 账号的活动实例数”：只有

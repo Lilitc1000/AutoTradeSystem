@@ -36,8 +36,7 @@ from ...common.instrument_eligibility import (
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.trading_calendar import TradingCalendarError, previous_trading_day
-from ..application.account_environment import effective_environment
-from ..application.account_service import AccountService
+from ..application.account import AccountService, effective_environment
 from ..application.ctp_subscription_registry import (
     MANUAL_VIEW,
     CtpSubscriptionRegistry,

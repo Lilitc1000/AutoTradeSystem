@@ -34,10 +34,10 @@ forbidden_modules =
     futures_trading.trading.application
 # 只检查直接 import；间接路径由 G-01-E 拆分时评估后收紧。
 allow_indirect_imports = true
-# 存量例外（只减不增，禁止伪造修复）。G-08-B0 后 22 -> 7：
+# 存量例外（只减不增，禁止伪造修复）。G-08-C 后 22 -> 6：
 # - E01–E14、E21 已随 Bar/Tick/OrderCommand/端口/环境归一化下沉 common/ 移除；
+# - E20 已随 CTP 适配层改用 kernel 账号凭证端口移除（G-08-C）；
 # - 剩余 E15–E19：回测引擎直接复用 application 的 roll/signal_pipeline/strategy/builtin_semantics（G-08-H 处理）；
-# - 剩余 E20：CTP 适配层直连 application.account_service（G-08-C 处理）；
 # - 剩余 E22：subscription_manager 依赖 application.ctp_subscription_registry（G-08-D 处理）。
 # 在此之前的冻结期内新增 infrastructure→application 一律失败。
 ignore_imports =
@@ -47,6 +47,5 @@ ignore_imports =
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll_execution
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.signal_pipeline
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.strategy
-    # --- CTP 适配层直连 application 服务/端口（G-08-C / G-08-D）---
-    futures_trading.trading.infrastructure.ctp.adapters -> futures_trading.trading.application.account_service
+    # --- CTP 适配层直连 application 端口（G-08-D）---
     futures_trading.trading.infrastructure.ctp.subscription_manager -> futures_trading.trading.application.ctp_subscription_registry

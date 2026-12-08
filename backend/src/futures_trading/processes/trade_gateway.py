@@ -46,7 +46,7 @@ from ..common.order_dto import OrderCommand
 from ..common.settings import settings
 from ..common.types import ZERO, Price, Quantity
 from ..trading.application import reconcile_status_store, reconciliation_service
-from ..trading.application.account_environment import effective_environment, environment_warning
+from ..trading.application.account import effective_environment, environment_warning
 from ..trading.application.broker_sync import apply_broker_snapshot
 from ..trading.application.lock_guard import ensure_no_locked_position
 from ..trading.application.manual_close_runner import ManualCloseRunner
@@ -1658,7 +1658,7 @@ class TradeGateway(ProcessBase):
         方法名保留给既有调用方/测试；语义已从“仅 active”扩展为“需保留会话的
         账号集合”，每个条目带 ``is_active`` 决定是否接新单。
         """
-        from ..trading.application.account_service import AccountService  # noqa: PLC0415
+        from ..trading.application.account import AccountService  # noqa: PLC0415
 
         configs, self._runtime_snapshot = (
             await AccountService().runtime_configs_with_state()

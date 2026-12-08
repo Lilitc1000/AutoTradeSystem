@@ -24,25 +24,27 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import select
 
-from ...common.types import ZERO
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.account_ports import (
+    DRAINING_STATUS,  # noqa: F401 - 包根兼容 re-export（G-08-C）
+    INTENT_ACTIVE_STATUSES,  # noqa: F401 - 包根兼容 re-export（G-08-C）
+    ONLINE_INSTANCE_STATUSES,  # noqa: F401 - 包根兼容 re-export（G-08-C）
+    RetainedProbePort,
+)
+from ....common.types import ZERO
+from ...infrastructure.account_probes import DefaultRetainedProbe
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     Order,
     Position,
     ProtectiveOrder,
     StrategyInstance,
-    StrategyOrderIntent,
     TradeAccount,
     WebUser,
 )
-from .broker_snapshot import read_broker_position_snapshot, snapshot_is_fresh
-from .strategy_intent_service import INTENT_ACTIVE_STATUSES
-from .strategy_service import ONLINE_STATUSES as ONLINE_INSTANCE_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -123,105 +125,62 @@ async def _load_account_rows() -> list[_AccountRow]:
     ]
 
 
-async def _load_broker_position_ids(account_ids: set[int]) -> tuple[set[int], bool]:
-    """柜台持仓快照确认有敞口的账号 + 快照是否完整可用。
-
-    返回 ``(hit, complete)``：``hit`` 是快照中 ``Position > 0`` 的账号；
-    ``complete`` 表示快照 ok/新鲜且覆盖全部账号。快照缺失或不可用只说明
-    “无法确认无持仓”，不作为 retained 证据（W-MA 修订），否则 inactive
-    无快照账号会被误判为可能有持仓并持续启动 CTP 会话。
-    """
-    rows_by_account, checked_at, ok, _available, error = (
-        await read_broker_position_snapshot(sorted(account_ids))
-    )
-    if error is not None or not ok or not snapshot_is_fresh(checked_at):
-        return set(), False
-    hit: set[int] = set()
-    for account_id, rows in rows_by_account.items():
-        for row in rows:
-            try:
-                quantity = Decimal(str(row.get("Position", "0") or "0"))
-            except (InvalidOperation, ValueError):
-                # 行数据非法时整批不可信，不能少计后当成“无持仓”。
-                return set(), False
-            if quantity > ZERO:
-                hit.add(int(account_id))
-    # 缺快照的账号无法确认敞口，但也不能因此反向保留（见函数 docstring）。
-    missing = set(account_ids) - set(rows_by_account)
-    return hit, not missing
-
-
 async def _load_local_position_ids(account_ids: set[int]) -> set[int]:
     """本地持仓投影（positions 经实例绑定账号）；仅作柜台快照的宁多勿漏补充。"""
     async with database.session() as session:
         rows = (
-            await session.execute(
-                select(StrategyInstance.account_id)
-                .join(Position, Position.instance_id == StrategyInstance.instance_id)
-                .where(
-                    StrategyInstance.account_id.in_(sorted(account_ids)),
-                    Position.quantity > ZERO,
+            (
+                await session.execute(
+                    select(StrategyInstance.account_id)
+                    .join(Position, Position.instance_id == StrategyInstance.instance_id)
+                    .where(
+                        StrategyInstance.account_id.in_(sorted(account_ids)),
+                        Position.quantity > ZERO,
+                    )
+                    .distinct()
                 )
-                .distinct()
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return {int(value) for value in rows if value is not None}
 
 
 async def _load_protective_ids(account_ids: set[int]) -> set[int]:
     async with database.session() as session:
         rows = (
-            await session.execute(
-                select(ProtectiveOrder.account_id)
-                .where(
-                    ProtectiveOrder.account_id.in_(sorted(account_ids)),
-                    ProtectiveOrder.status.in_(_PROTECTIVE_ACTIVE_STATUSES),
+            (
+                await session.execute(
+                    select(ProtectiveOrder.account_id)
+                    .where(
+                        ProtectiveOrder.account_id.in_(sorted(account_ids)),
+                        ProtectiveOrder.status.in_(_PROTECTIVE_ACTIVE_STATUSES),
+                    )
+                    .distinct()
                 )
-                .distinct()
             )
-        ).scalars().all()
-    return {int(value) for value in rows if value is not None}
-
-
-async def _load_pending_ids(account_ids: set[int]) -> set[int]:
-    """待执行减仓意图（实例在线）。
-
-    W-MA-A/B 裁决：切换时旧账号 OPEN intent 一律取消，只有 ``action=CLOSE``
-    需要 retained 通道继续执行；因此这里只算减仓意图。STOPPED 实例的活动
-    intent 由停止路径取消，不算 retained。
-    """
-    async with database.session() as session:
-        rows = (
-            await session.execute(
-                select(StrategyOrderIntent.account_id)
-                .join(
-                    StrategyInstance,
-                    StrategyInstance.instance_id == StrategyOrderIntent.instance_id,
-                )
-                .where(
-                    StrategyOrderIntent.account_id.in_(sorted(account_ids)),
-                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                    StrategyOrderIntent.action == "CLOSE",
-                    StrategyInstance.status.in_(ONLINE_INSTANCE_STATUSES),
-                )
-                .distinct()
-            )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return {int(value) for value in rows if value is not None}
 
 
 async def _load_open_order_ids(account_ids: set[int]) -> set[int]:
     async with database.session() as session:
         rows = (
-            await session.execute(
-                select(Order.account_id)
-                .where(
-                    Order.account_id.in_(sorted(account_ids)),
-                    Order.status.in_(_OPEN_ORDER_STATUSES),
+            (
+                await session.execute(
+                    select(Order.account_id)
+                    .where(
+                        Order.account_id.in_(sorted(account_ids)),
+                        Order.status.in_(_OPEN_ORDER_STATUSES),
+                    )
+                    .distinct()
                 )
-                .distinct()
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return {int(value) for value in rows if value is not None}
 
 
@@ -233,8 +192,14 @@ class AccountRuntimeRegistry:
     ``unavailable_sources`` 仅供排障，不再把它当成“可能有敞口”而保留账号。
     """
 
-    def __init__(self, *, cache_ttl: float = 0.0) -> None:
+    def __init__(
+        self,
+        *,
+        cache_ttl: float = 0.0,
+        probes: RetainedProbePort | None = None,
+    ) -> None:
         self._cache_ttl = max(0.0, float(cache_ttl))
+        self._probes: RetainedProbePort = probes or DefaultRetainedProbe()
         self._cached: AccountRuntimeSnapshot | None = None
         self._cached_at = 0.0
         self._warn_at: dict[str, float] = {}
@@ -264,9 +229,7 @@ class AccountRuntimeRegistry:
             self._cached_at = now
         return snapshot
 
-    async def _build_snapshot(
-        self, assume_inactive: set[int] | None = None
-    ) -> AccountRuntimeSnapshot:
+    async def _build_snapshot(self, assume_inactive: set[int] | None = None) -> AccountRuntimeSnapshot:
         assumed = {int(value) for value in (assume_inactive or ())}
         try:
             rows = await _load_account_rows()
@@ -277,40 +240,27 @@ class AccountRuntimeRegistry:
                 accounts_available=False,
             )
 
-        disabled_ids = {
-            row.id
-            for row in rows
-            if str(row.owner_status or "").lower() == "disabled"
-        }
-        active_ids = {
-            row.id
-            for row in rows
-            if row.is_active and row.id not in assumed and row.id not in disabled_ids
-        }
+        disabled_ids = {row.id for row in rows if str(row.owner_status or "").lower() == "disabled"}
+        active_ids = {row.id for row in rows if row.is_active and row.id not in assumed and row.id not in disabled_ids}
         # active 账号永远 retained（任务裁决：会话不得因切换关闭）。
         retained_ids: set[int] = set(active_ids)
-        reasons: dict[int, list[str]] = {
-            account_id: [RETAINED_ACTIVE] for account_id in active_ids
-        }
+        reasons: dict[int, list[str]] = {account_id: [RETAINED_ACTIVE] for account_id in active_ids}
         unavailable: list[str] = []
 
         candidates = {
-            row.id
-            for row in rows
-            if row.id not in active_ids
-            and str(row.owner_status or "").lower() != "disabled"
+            row.id for row in rows if row.id not in active_ids and str(row.owner_status or "").lower() != "disabled"
         }
         if candidates:
-            broker_snapshot = await self._load_or_unavailable(
+            broker_probe = await self._load_or_unavailable(
                 SOURCE_POSITION,
-                _load_broker_position_ids,
+                self._probes.broker_position_probe,
                 candidates,
                 unavailable,
             )
             position_ids: set[int] = set()
-            if broker_snapshot is not None:
-                position_ids, snapshot_complete = broker_snapshot
-                if not snapshot_complete:
+            if broker_probe is not None:
+                position_ids = set(broker_probe.hit_ids)
+                if not broker_probe.complete:
                     # 快照缺失/不可用只记录来源用于排障，不构成 retained 证据。
                     unavailable.append(SOURCE_POSITION)
             local_position_ids = await self._load_or_unavailable(
@@ -329,7 +279,7 @@ class AccountRuntimeRegistry:
             )
             pending_ids = await self._load_or_unavailable(
                 SOURCE_PENDING,
-                _load_pending_ids,
+                self._probes.pending_close_intent_ids,
                 candidates,
                 unavailable,
                 default=set(),

@@ -953,7 +953,7 @@ class _MdSessionSupervisor:
 
 async def _load_runtime_configs() -> list[dict[str, Any]]:
     """active ∪ retained 账号配置（含解密的行情凭证）。"""
-    from ..trading.application.account_service import AccountService  # noqa: PLC0415
+    from ..trading.application.account import AccountService  # noqa: PLC0415
 
     return await AccountService().runtime_configs()
 

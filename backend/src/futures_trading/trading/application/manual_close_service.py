@@ -43,7 +43,7 @@ from ..infrastructure.persistence.models import (
     ManualCloseTask,
     Order,
 )
-from .account_service import AccountService
+from .account import AccountService
 from .broker_position_snapshot import (
     SNAPSHOT_OK,
     BrokerPositionSnapshot,

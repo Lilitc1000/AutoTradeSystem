@@ -22,9 +22,9 @@ from sqlalchemy import select
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.api_dashboard import app
 from futures_trading.processes.trade_gateway import _AccountRouter
-from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_projection as order_projection_module
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.broker_sync import (
     apply_cancelled_orders_from_snapshot,
 )

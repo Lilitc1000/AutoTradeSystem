@@ -22,7 +22,6 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from futures_trading.processes import trade_gateway as tg
-from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import order_outbox as outbox
 from futures_trading.trading.application import (
     outbox_cancel_execution,
@@ -32,6 +31,7 @@ from futures_trading.trading.application import (
 from futures_trading.trading.application import (
     outbox_consume_status as outbox_consume_status_module,
 )
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.order_outbox_consumer import consume_cancels
 from futures_trading.trading.application.outbox_consumer_support import (
     CANCEL_CHANNEL,

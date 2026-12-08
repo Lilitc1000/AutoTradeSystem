@@ -13,13 +13,18 @@ from sqlalchemy import select
 from futures_trading.common import crypto
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application import account_runtime
-from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application.account_service import (
+from futures_trading.trading.application.account import runtime as account_runtime
+from futures_trading.trading.application.account import service as account_service_module
+from futures_trading.trading.application.account.service import (
     AccountEnvironmentLockedError,
     AccountService,
 )
-from futures_trading.trading.application.account_write_scope import WriteScope
+from futures_trading.trading.application.account.write_scope import WriteScope
+from futures_trading.trading.composition.account_adapters import (
+    ExecutionAccountSummary,
+    StrategyAccountLifecycle,
+)
+from futures_trading.trading.infrastructure.account_probes import DefaultRetainedProbe
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -68,7 +73,11 @@ async def db(monkeypatch: pytest.MonkeyPatch):
         )
 
     monkeypatch.setattr(
-        account_runtime, "read_broker_position_snapshot", no_broker_positions
+        account_runtime,
+        "DefaultRetainedProbe",
+        lambda: DefaultRetainedProbe(
+            database=database, broker_reader=no_broker_positions
+        ),
     )
     yield database
     async with database.engine.begin() as conn:
@@ -80,7 +89,10 @@ async def db(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def service(db: Database, monkeypatch: pytest.MonkeyPatch) -> AccountService:
     monkeypatch.setattr(account_service_module, "database", db)
-    return AccountService()
+    return AccountService(
+        summary=ExecutionAccountSummary(),
+        lifecycle=StrategyAccountLifecycle(),
+    )
 
 
 class _FakeProcess:
@@ -702,7 +714,7 @@ class TestConnectionProbe:
         # 7x24 前置：避免非交易时段提示覆盖超时原因
         created = await service.create_account(_payload(trade_front="tcp://182.254.243.31:40001"))
         # 缩小超时避免测试等 25 秒
-        import futures_trading.trading.application.account_service as svc_module
+        import futures_trading.trading.application.account.service as svc_module
 
         monkeypatch.setattr(svc_module, "_TEST_TIMEOUT", 2)
         result = await service.test_connection(created["id"])
@@ -1472,7 +1484,7 @@ async def test_count_local_positions_is_account_level(
             )
         )
         await session.flush()
-        ok, count = await account_service_module._count_local_positions(
+        ok, count = await ExecutionAccountSummary().local_position_count(
             session, account_id
         )
     assert ok is True

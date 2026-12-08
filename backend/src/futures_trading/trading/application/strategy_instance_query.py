@@ -13,6 +13,10 @@ from typing import Any, cast
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.account_ports import (
+    ACTIVE_INSTANCE_STATUSES,
+    ONLINE_INSTANCE_STATUSES,
+)
 from ...common.errors import ValidationError
 from ...strategy_sdk import code_hash
 from ..infrastructure.persistence.database import database
@@ -25,14 +29,14 @@ from ..infrastructure.persistence.models import (
 from .strategy_contract_prepare import PreparedContract
 from .strategy_contract_schema import StrategyContractError
 
-ACTIVE_STATUSES = ("STARTING", "RECOVERING", "RUNNING")
+# G-08-C：状态集合下沉 kernel，account 运行态判定与 strategy 共用单一来源。
+ACTIVE_STATUSES = ACTIVE_INSTANCE_STATUSES
 # W-MA-A/B：账号切换后旧实例转 DRAINING（不再产生新 OPEN，但继续消费已落库
 # 减仓/保护）。DRAINING 仍属“在线实例”，其减仓 intent 不得被巡检取消；
 # 本批不把它并入 ACTIVE_STATUSES（配额口径属 W-MA-D）。
-DRAINING_STATUS = "DRAINING"
 # W-MA-D：在线实例集合 = 正常活动 + 账号切换后的 DRAINING（仍消费减仓/保护）。
 # 配额/“运行中”统计仍只用 ACTIVE_STATUSES（DRAINING 不占新 live 配额，Q3）。
-ONLINE_STATUSES = (*ACTIVE_STATUSES, DRAINING_STATUS)
+ONLINE_STATUSES = ONLINE_INSTANCE_STATUSES
 # F-102：双击/网络重试的重复提交窗口。窗口内同内容的创建请求返回已有
 # 结果，不产生第二条策略/版本/实例；超过窗口仍允许用户有意创建同配置对象。
 DUPLICATE_SUBMIT_WINDOW_SECONDS = 10

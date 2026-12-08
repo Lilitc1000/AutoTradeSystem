@@ -23,7 +23,6 @@ import asyncio
 import json
 import queue as queue_module
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -33,17 +32,22 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common import crypto
-from futures_trading.trading.application import account_runtime, strategy_intent_service
-from futures_trading.trading.application import account_service as account_service_module
-from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
-from futures_trading.trading.application.account_service import AccountService
-from futures_trading.trading.application.account_write_scope import (
+from futures_trading.trading.application import strategy_intent_service
+from futures_trading.trading.application.account import runtime as account_runtime
+from futures_trading.trading.application.account import service as account_service_module
+from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
+from futures_trading.trading.application.account.service import AccountService
+from futures_trading.trading.application.account.write_scope import (
     CROSS_OWNER_SCOPE_REQUIRED,
     GLOBAL_SCOPE_ADMIN_ONLY,
     READ_ONLY_OWNER_SCOPE,
     SCOPE_CONFLICT,
     AccountWriteScopeError,
     WriteScope,
+)
+from futures_trading.trading.composition.account_adapters import (
+    ExecutionAccountSummary,
+    StrategyAccountLifecycle,
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
@@ -286,25 +290,19 @@ async def accounts_db(
         account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
     )
     monkeypatch.setattr(accounts_module, "MessageBus", _FakeBus)
-    monkeypatch.setattr(accounts_module, "_service", AccountService(_fake_runner))
+    monkeypatch.setattr(
+        accounts_module,
+        "_service",
+        AccountService(
+            _fake_runner,
+            summary=ExecutionAccountSummary(),
+            lifecycle=StrategyAccountLifecycle(),
+        ),
+    )
     monkeypatch.setattr(account_service_module, "_PROBE_COOLDOWN", 0)
     monkeypatch.setattr(account_service_module, "_LAST_PROBE_END", 0.0)
     _PROBE_CALLS["account_ids"].clear()
 
-    async def _broker_snapshot(
-        account_ids: list[int],
-    ) -> tuple[dict[int, list[dict[str, object]]], str, bool, bool, None]:
-        return (
-            {int(account_id): [] for account_id in account_ids},
-            datetime.now(UTC).isoformat(),
-            True,
-            True,
-            None,
-        )
-
-    monkeypatch.setattr(
-        account_service_module, "read_broker_position_snapshot", _broker_snapshot
-    )
     import multiprocessing
 
     monkeypatch.setattr(multiprocessing, "get_context", lambda _name: _FakeCtx())

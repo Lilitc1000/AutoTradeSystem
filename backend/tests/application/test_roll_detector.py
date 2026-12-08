@@ -18,7 +18,7 @@ from sqlalchemy import select
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application import roll_detector as detector
-from futures_trading.trading.application.account_runtime import AccountRuntimeSnapshot
+from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.broker_position_snapshot import (
     SNAPSHOT_STALE,
     BrokerPositionSnapshot,

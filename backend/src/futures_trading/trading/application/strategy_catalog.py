@@ -26,8 +26,8 @@ from ..infrastructure.persistence.models import (
     WebUser,
 )
 from . import default_strategies
+from .account import ensure_strategy_create, lock_user_quota
 from .margin_risk import parse_risk_config
-from .quota_service import ensure_strategy_create, lock_user_quota
 from .strategy_contract_prepare import (
     PreparedContract,
     normalize_strategy_mode,

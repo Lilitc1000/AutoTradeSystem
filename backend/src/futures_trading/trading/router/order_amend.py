@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
-from ..application.account_service import AccountService
+from ..application.account import AccountService
 from ..application.order_outbox import (
     CancelTargetUnavailableError,
     enqueue,

@@ -47,7 +47,7 @@ from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.crypto import decrypt
 from ..common.settings import settings
 from ..common.trading_calendar import TradingCalendarError, is_trading_day
-from ..trading.application.account_runtime import (
+from ..trading.application.account import (
     AccountRuntimeRegistry,
     AccountRuntimeSnapshot,
 )

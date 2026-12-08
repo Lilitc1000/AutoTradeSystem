@@ -79,15 +79,10 @@ class WriteScope:
         """
         if self.mode == "global":
             if not self.is_admin:
-                raise AccountWriteScopeError(
-                    GLOBAL_SCOPE_ADMIN_ONLY, "仅管理员可使用全局写入范围"
-                )
+                raise AccountWriteScopeError(GLOBAL_SCOPE_ADMIN_ONLY, "仅管理员可使用全局写入范围")
             return
         if self.view_owner_id is not None:
-            if (
-                self.view_owner_id != self.actor_id
-                or target_owner_id != self.view_owner_id
-            ):
+            if self.view_owner_id != self.actor_id or target_owner_id != self.view_owner_id:
                 raise AccountWriteScopeError(
                     READ_ONLY_OWNER_SCOPE,
                     f"当前处于用户 {self.view_owner_id} 的只读视图，"

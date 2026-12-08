@@ -20,8 +20,8 @@ from fastapi import HTTPException
 from fastapi import Response as FastAPIResponse
 from sqlalchemy import select
 
-from futures_trading.trading.application import account_runtime as account_runtime_module
-from futures_trading.trading.application import account_service as account_service_module
+from futures_trading.trading.application.account import runtime as account_runtime_module
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.settlement import CSV_HEADERS, SettlementPosition
 from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models

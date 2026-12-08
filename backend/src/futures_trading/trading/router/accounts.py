@@ -18,18 +18,20 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 
 from ...common.errors import ValidationError
-from ..application.account_service import (
+from ..application.account import (
+    GLOBAL_SCOPE_ADMIN_ONLY,
     AccountCapacityError,
     AccountEnvironmentLockedError,
     AccountRuntimeUnavailableError,
     AccountService,
+    AccountWriteScopeError,
     ActiveInstancesRunningError,
+    WriteScope,
     record_account_write_denied,
 )
-from ..application.account_write_scope import (
-    GLOBAL_SCOPE_ADMIN_ONLY,
-    AccountWriteScopeError,
-    WriteScope,
+from ..composition.account_adapters import (
+    ExecutionAccountSummary,
+    StrategyAccountLifecycle,
 )
 from ..infrastructure.messaging.bus import MessageBus
 from .account_scope import resolve_write_scope
@@ -39,7 +41,10 @@ router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
 logger = logging.getLogger(__name__)
 
-_service: AccountService = AccountService()
+_service: AccountService = AccountService(
+    summary=ExecutionAccountSummary(),
+    lifecycle=StrategyAccountLifecycle(),
+)
 
 # 拒绝审计原因码：KeyError 既可能是账号不存在，也可能是普通用户越权
 # （service 按 404 口径合并处理，不泄露账号归属）。

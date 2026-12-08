@@ -1,64 +1,8 @@
 {
   "version": 1,
-  "commit": "d4fa8a7",
+  "commit": "a1335d2",
   "config": "backend/.module-boundaries.toml",
   "cross_domain_edges": [
-    {
-      "src": "trading/application/account_runtime.py",
-      "dst": "trading/application/broker_snapshot.py",
-      "src_domain": "account",
-      "dst_domain": "execution",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_runtime.py",
-      "dst": "trading/application/strategy_intent_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_runtime.py",
-      "dst": "trading/application/strategy_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_service.py",
-      "dst": "trading/application/broker_snapshot.py",
-      "src_domain": "account",
-      "dst_domain": "execution",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_service.py",
-      "dst": "trading/application/projections.py",
-      "src_domain": "account",
-      "dst_domain": "execution",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_service.py",
-      "dst": "trading/application/strategy_intent_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
-    },
-    {
-      "src": "trading/application/account_service.py",
-      "dst": "trading/application/strategy_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
-    },
-    {
-      "src": "trading/application/backtest_service.py",
-      "dst": "trading/application/quota_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
     {
       "src": "trading/application/backtest_service.py",
       "dst": "trading/application/roll.py",
@@ -116,13 +60,6 @@
       "upward": false
     },
     {
-      "src": "trading/application/manual_close_service.py",
-      "dst": "trading/application/account_service.py",
-      "src_domain": "execution",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
       "src": "trading/application/margin_risk.py",
       "dst": "trading/application/projections.py",
       "src_domain": "risk_protection",
@@ -176,13 +113,6 @@
       "dst": "trading/application/protective_order_service.py",
       "src_domain": "execution",
       "dst_domain": "risk_protection",
-      "upward": false
-    },
-    {
-      "src": "trading/application/roll_detector.py",
-      "dst": "trading/application/account_runtime.py",
-      "src_domain": "roll",
-      "dst_domain": "account",
       "upward": false
     },
     {
@@ -284,13 +214,6 @@
       "upward": false
     },
     {
-      "src": "trading/application/strategy_catalog.py",
-      "dst": "trading/application/quota_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
       "src": "trading/application/strategy_dto.py",
       "dst": "trading/application/margin_risk.py",
       "src_domain": "strategy",
@@ -298,38 +221,10 @@
       "upward": false
     },
     {
-      "src": "trading/application/strategy_instance_batch.py",
-      "dst": "trading/application/account_environment.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
-      "src": "trading/application/strategy_instance_lifecycle.py",
-      "dst": "trading/application/account_environment.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
       "src": "trading/application/strategy_instance_lifecycle.py",
       "dst": "trading/application/margin_risk.py",
       "src_domain": "strategy",
       "dst_domain": "risk_protection",
-      "upward": false
-    },
-    {
-      "src": "trading/application/strategy_instance_lifecycle.py",
-      "dst": "trading/application/quota_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
-      "src": "trading/application/strategy_instance_service.py",
-      "dst": "trading/application/quota_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
       "upward": false
     },
     {
@@ -354,13 +249,6 @@
       "upward": false
     },
     {
-      "src": "trading/application/strategy_live_account_binding.py",
-      "dst": "trading/application/account_runtime.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
       "src": "trading/application/strategy_live_code_protective.py",
       "dst": "trading/application/protective_order_service.py",
       "src_domain": "strategy",
@@ -379,13 +267,6 @@
       "dst": "trading/application/order_outbox.py",
       "src_domain": "strategy",
       "dst_domain": "execution",
-      "upward": false
-    },
-    {
-      "src": "trading/application/strategy_live_gate.py",
-      "dst": "trading/application/account_environment.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
       "upward": false
     },
     {
@@ -471,27 +352,6 @@
       "src_domain": "strategy",
       "dst_domain": "risk_protection",
       "upward": false
-    },
-    {
-      "src": "trading/application/strategy_version_service.py",
-      "dst": "trading/application/quota_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "account",
-      "upward": false
-    },
-    {
-      "src": "trading/application/user_service.py",
-      "dst": "trading/application/strategy_intent_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
-    },
-    {
-      "src": "trading/application/user_service.py",
-      "dst": "trading/application/strategy_service.py",
-      "src_domain": "account",
-      "dst_domain": "strategy",
-      "upward": true
     }
   ],
   "module_cycles": [

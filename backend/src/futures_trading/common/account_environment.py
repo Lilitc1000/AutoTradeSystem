@@ -3,7 +3,7 @@
 ``environment`` 是账号上显式声明的三态值（LIVE/SIM/UNKNOWN），由用户通过
 账号 API 选择，服务端归一化后落库。本模块只放无 I/O、无业务判定的枚举与
 归一化；``effective_environment``/``environment_warning`` 等 fail-closed 业务
-判定留在 account 域（``trading.application.account_environment``）。
+判定留在 account 域（``trading.application.account.environment``）。
 
 禁止用 ``md_front``/``trade_front``/账号名称推断环境；前置只用于连接与展示。
 """

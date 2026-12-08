@@ -8,7 +8,7 @@
 
 边界：
 
-- 只做观测与人工干预，复用 ``trading.application.settlement_fetch``；
+- 只做观测与人工干预，复用 ``trading.application.settlement.fetch``；
 - ``--retry`` 是 ``EXHAUSTED`` 或 ``NO_NEW_SETTLEMENT`` 的 ``EMPTY`` 作业复活
   的**唯一入口**，成功写 ``audit_log``
   （只含 job/account/trading_day/状态，不含原文/凭证/PII）；
@@ -79,7 +79,7 @@ def _emit(payload: dict[str, Any]) -> None:
 
 
 async def _run_summary() -> int:
-    from futures_trading.trading.application import settlement_fetch as jobs
+    from futures_trading.trading.application.settlement import fetch as jobs
 
     summary = await jobs.summarize()
     _emit({"summary": summary})
@@ -87,7 +87,7 @@ async def _run_summary() -> int:
 
 
 async def _run_enqueue(account_id: int, day_text: str | None) -> int:
-    from futures_trading.trading.application import settlement_fetch as jobs
+    from futures_trading.trading.application.settlement import fetch as jobs
 
     if not day_text:
         logger.error("--enqueue 需要同时提供 --day YYYY-MM-DD")
@@ -117,7 +117,7 @@ async def _run_enqueue(account_id: int, day_text: str | None) -> int:
 
 
 async def _run_retry(job_id: int, actor: str) -> int:
-    from futures_trading.trading.application import settlement_fetch as jobs
+    from futures_trading.trading.application.settlement import fetch as jobs
     from futures_trading.trading.application.strategy_service import record_audit
 
     result = await jobs.retry_exhausted(job_id)

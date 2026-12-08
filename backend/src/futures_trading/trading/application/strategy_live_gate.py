@@ -41,7 +41,7 @@ from ..infrastructure.market_data.quote_reader import (
 )
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount, WebUser
-from .account_environment import effective_environment, environment_warning
+from .account import effective_environment, environment_warning
 from .strategy_live_service import LiveInstance
 
 logger = logging.getLogger(__name__)

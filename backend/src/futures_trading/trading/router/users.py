@@ -12,7 +12,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
-from ..application.user_service import (
+from ..application.account import (
+    configure_user_service,
     create_user,
     delete_user,
     get_user_quota,
@@ -21,9 +22,13 @@ from ..application.user_service import (
     update_quota,
     update_user,
 )
+from ..composition.account_adapters import StrategyAccountLifecycle
 from .auth import AdminUser, CurrentUser
 
 router = APIRouter(prefix="/api/users", tags=["users"])
+
+# 组合根装配：用户生命周期写操作经 account 端口，避免 account 反依赖 strategy。
+configure_user_service(StrategyAccountLifecycle())
 
 
 class UserCreate(BaseModel):

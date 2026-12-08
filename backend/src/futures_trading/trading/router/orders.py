@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from ..application.account_service import AccountService
+from ..application.account import AccountService
 from ..application.order_outbox import (
     CancelTargetUnavailableError,
     enqueue_cancel,

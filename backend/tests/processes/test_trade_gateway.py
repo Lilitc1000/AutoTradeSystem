@@ -31,7 +31,6 @@ from futures_trading.processes.trade_gateway import (
     _reserve_order,
     _ScopedBus,
 )
-from futures_trading.trading.application import account_service as account_service_module
 from futures_trading.trading.application import broker_sync as broker_sync_module
 from futures_trading.trading.application import fill_writer as fill_writer_module
 from futures_trading.trading.application import lock_guard
@@ -41,6 +40,7 @@ from futures_trading.trading.application import outbox_consume_status as outbox_
 from futures_trading.trading.application import protective_order_service as po_service
 from futures_trading.trading.application import reconcile_status_store as reconcile_status_store_module
 from futures_trading.trading.application import reconciliation_service as reconciliation_service_module
+from futures_trading.trading.application.account import service as account_service_module
 from futures_trading.trading.application.fill_writer import FillWriter
 from futures_trading.trading.application.lock_guard import LockedPositionError
 from futures_trading.trading.application.order_outbox_consumer import consume_orders

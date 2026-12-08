@@ -440,6 +440,31 @@ python3 scripts/quality/module_boundaries.py baseline --update --reason "<原因
   需 reviewer 核对 diff 是否纯路径重写；
 - 3 个存量同域环未拆，只冻结；I 批域级 SCC 清零与 22 条例外清零仍待后续批次。
 
+**G-08-C（account 成包，2026-12-08）状态**：
+
+| 项 | 批前 | 批后 |
+|---|---:|---:|
+| application 模块（不含 `__init__`） | 123 | 123 |
+| 业务跨域边（baseline 冻结） | 70 | 50 |
+| 其中向上边 | 13 | 4 |
+| 存量模块级环 | 3 | 3 |
+| `infra → application` 例外（`.importlinter`） | 7 | 6 |
+
+- **包结构**：`trading/application/account/{__init__,service,runtime,write_scope,quota,users,environment}.py`；
+  旧平铺 `account_service/account_runtime/account_write_scope/quota_service/user_service/account_environment`
+  已删除，无 shim；`[public] account = ["trading/application/account"]`。
+- **向上边消除**：account 9 条（U-01～09）全部清零，经 kernel `RetainedProbePort` /
+  `AccountSummaryReadPort` / `AccountLifecyclePort` 注入；E20 `ctp/adapters -> account_service`
+  改为 kernel 账号凭证 DTO/端口，`ignore_imports` 7→6。
+- **实现落点**：默认 `RetainedProbePort` 在 `infrastructure/account_probes.py`（复用
+  `common/broker_snapshot` 与本地 ORM），execution/strategy 转发适配器在
+  `trading/composition/account_adapters.py`；account 不 import execution/strategy application。
+- **验收**：R1a 1,750 / R1b 1,432，`mypy src` 0，`ratchet.sh backend` 0
+  （file_size rename 识别通过、duplication 202 块 / 4,657 行不升），OpenAPI 批前/批后 0 diff，
+  `rg` 旧 account 路径 0。
+- **遗留**：默认端口实现位于 infrastructure/组合根而非 processes 内联；C 批未跑 R0f（按批次矩阵由
+  收口门禁执行）。
+
 ---
 
 ## 4. 不变量（逐条可检验）

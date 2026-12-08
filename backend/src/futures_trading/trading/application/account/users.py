@@ -12,23 +12,19 @@ from typing import Any, cast
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.errors import ValidationError
-from ...common.security import hash_password
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import AuditLog, UserQuota, WebUser
-from .quota_service import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
-from .strategy_intent_service import (
+from ....common.account_ports import (
     CANCEL_LIVE_DISABLED,
     CANCEL_USER_DISABLED,
-    cancel_intents_for_owner,
-)
-from .strategy_service import (
     PERMISSION_LIVE_DISABLED,
     PERMISSION_USER_DELETED,
     PERMISSION_USER_DISABLED,
-    seed_default_strategy,
-    stop_instances_by_owner,
+    AccountLifecyclePort,
 )
+from ....common.errors import ValidationError
+from ....common.security import hash_password
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import AuditLog, UserQuota, WebUser
+from .quota import DEFAULT_QUOTA, QUOTA_FIELDS, _quota_dict
 
 logger = logging.getLogger(__name__)
 VALID_ROLES = ("admin", "user")
@@ -40,6 +36,69 @@ VALID_STATUSES = ("active", "disabled")
 # (7, 1)，与配额锁命名空间 1264846501 不重叠；锁随事务提交/回滚自动释放，
 # 不跨 session 持有。
 _ADMIN_GUARD_LOCK_KEY = (7 << 32) | 1
+
+# 组合根（router / processes）装配 strategy 写操作端口；测试可显式传入。
+_configured_lifecycle: AccountLifecyclePort | None = None
+
+
+def configure_user_service(lifecycle: AccountLifecyclePort) -> None:
+    """注入用户生命周期所需的 strategy 端口（组合根调用）。"""
+    global _configured_lifecycle
+    _configured_lifecycle = lifecycle
+
+
+def _require_lifecycle(
+    lifecycle: AccountLifecyclePort | None = None,
+) -> AccountLifecyclePort:
+    resolved = lifecycle or _configured_lifecycle
+    if resolved is None:
+        raise RuntimeError("UserService 需要注入 AccountLifecyclePort（组合根装配）")
+    return resolved
+
+
+class UserService:
+    """用户管理服务；strategy 写操作通过 AccountLifecyclePort 注入。"""
+
+    def __init__(self, lifecycle: AccountLifecyclePort | None = None) -> None:
+        self._lifecycle = lifecycle
+
+    async def list_users(self) -> list[dict[str, Any]]:
+        return await list_users()
+
+    async def create_user(self, **kwargs: Any) -> dict[str, Any]:
+        return await create_user(**kwargs, lifecycle=self._lifecycle)
+
+    async def update_user(self, user_id: int, **kwargs: Any) -> dict[str, Any]:
+        return await update_user(user_id, lifecycle=self._lifecycle, **kwargs)
+
+    async def reset_password(self, user_id: int, password: str, *, actor_name: str = "system") -> None:
+        await reset_password(user_id, password, actor_name=actor_name)
+
+    async def update_quota(
+        self,
+        user_id: int,
+        values: dict[str, int],
+        *,
+        actor_name: str = "system",
+    ) -> dict[str, int]:
+        return await update_quota(user_id, values, actor_name=actor_name)
+
+    async def get_user_quota(self, user_id: int) -> dict[str, int]:
+        return await get_user_quota(user_id)
+
+    async def delete_user(
+        self,
+        user_id: int,
+        *,
+        actor_id: int,
+        actor_name: str = "system",
+    ) -> list[str]:
+        return await delete_user(
+            user_id,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            lifecycle=self._lifecycle,
+        )
 
 
 def _user_dict(user: WebUser, quota: UserQuota | None) -> dict[str, Any]:
@@ -69,9 +128,7 @@ async def _get_user(session: Any, user_id: int, *, for_update: bool = False) -> 
 async def _get_quota_row(session: Any, user_id: int) -> UserQuota | None:
     return cast(
         UserQuota | None,
-        (
-            await session.execute(select(UserQuota).where(UserQuota.user_id == user_id))
-        ).scalar_one_or_none(),
+        (await session.execute(select(UserQuota).where(UserQuota.user_id == user_id))).scalar_one_or_none(),
     )
 
 
@@ -79,9 +136,7 @@ async def _active_admin_count(session: Any) -> int:
     return int(
         (
             await session.execute(
-                select(func.count())
-                .select_from(WebUser)
-                .where(WebUser.role == "admin", WebUser.status == "active")
+                select(func.count()).select_from(WebUser).where(WebUser.role == "admin", WebUser.status == "active")
             )
         ).scalar_one()
     )
@@ -102,8 +157,7 @@ def _is_active_admin(user: WebUser) -> bool:
 def _loses_active_admin(user: WebUser, role: str | None, status: str | None) -> bool:
     """本次 patch 是否会让目标用户从 active admin 变为非 active admin。"""
     return _is_active_admin(user) and (
-        (role is not None and role != "admin")
-        or (status is not None and status != "active")
+        (role is not None and role != "admin") or (status is not None and status != "active")
     )
 
 
@@ -119,10 +173,7 @@ def _validate_password(password: str) -> None:
 async def list_users() -> list[dict[str, Any]]:
     async with database.session() as session:
         users = (await session.execute(select(WebUser).order_by(WebUser.id))).scalars().all()
-        quotas = {
-            row.user_id: row
-            for row in (await session.execute(select(UserQuota))).scalars().all()
-        }
+        quotas = {row.user_id: row for row in (await session.execute(select(UserQuota))).scalars().all()}
         return [_user_dict(user, quotas.get(user.id)) for user in users]
 
 
@@ -134,6 +185,7 @@ async def create_user(
     live_enabled: bool | None = None,
     quota: dict[str, int] | None = None,
     actor_name: str = "system",
+    lifecycle: AccountLifecyclePort | None = None,
 ) -> dict[str, Any]:
     username = username.strip()
     if not username:
@@ -143,9 +195,7 @@ async def create_user(
     _validate_password(password)
     enabled = bool(live_enabled) if live_enabled is not None else role == "admin"
     async with database.session() as session:
-        exists = (
-            await session.execute(select(WebUser.id).where(WebUser.username == username))
-        ).scalar_one_or_none()
+        exists = (await session.execute(select(WebUser.id).where(WebUser.username == username))).scalar_one_or_none()
         if exists is not None:
             raise ValidationError(f"用户名 {username} 已存在")
         user = WebUser(
@@ -177,7 +227,7 @@ async def create_user(
             },
         )
         # B7 / R-22 INV-S03：默认副本与用户创建同事务；失败整体回滚（5xx）。
-        await seed_default_strategy(session, user, actor_name=actor_name)
+        await _require_lifecycle(lifecycle).seed_default_strategy(session, user, actor_name=actor_name)
         return _user_dict(user, quota_row)
 
 
@@ -189,6 +239,7 @@ async def update_user(
     status: str | None = None,
     live_enabled: bool | None = None,
     actor_name: str = "system",
+    lifecycle: AccountLifecyclePort | None = None,
 ) -> dict[str, Any]:
     if role is not None and role not in VALID_ROLES:
         raise ValidationError(f"角色必须是 {VALID_ROLES}")
@@ -225,7 +276,11 @@ async def update_user(
         # 提交返回时该 owner 不得再存在活动实例。重新启用/恢复 live_enabled
         # 不写实例状态（INV-87-4：只能显式 start）。
         stopped_instances = await _stop_instances_for_permission_change(
-            session, user_id, changes=changes, actor_name=actor_name
+            session,
+            user_id,
+            changes=changes,
+            actor_name=actor_name,
+            lifecycle=lifecycle,
         )
         if changes:
             _audit(
@@ -235,7 +290,7 @@ async def update_user(
                 {"target_user_id": user.id, "username": user.username, **changes},
             )
         result = _user_dict(user, await _get_quota_row(session, user.id))
-    await _cancel_intents_after_user_change(user_id, changes)
+    await _cancel_intents_after_user_change(user_id, changes, lifecycle=lifecycle)
     result["stopped_instances"] = stopped_instances
     return result
 
@@ -246,6 +301,7 @@ async def _stop_instances_for_permission_change(
     *,
     changes: dict[str, Any],
     actor_name: str,
+    lifecycle: AccountLifecyclePort | None = None,
 ) -> list[str]:
     """在同一事务内停止失权实例；返回实例 id 列表（INV-87-1/2/5）。"""
     if changes.get("status") == "disabled":
@@ -256,7 +312,7 @@ async def _stop_instances_for_permission_change(
         live_only = True
     else:
         return []
-    return await stop_instances_by_owner(
+    return await _require_lifecycle(lifecycle).stop_instances_by_owner(
         user_id,
         reason=reason,
         last_error=last_error,
@@ -267,7 +323,10 @@ async def _stop_instances_for_permission_change(
 
 
 async def _cancel_intents_after_user_change(
-    user_id: int, changes: dict[str, Any]
+    user_id: int,
+    changes: dict[str, Any],
+    *,
+    lifecycle: AccountLifecyclePort | None = None,
 ) -> None:
     """F-82 A1-6c / INV-82-12：禁用或撤销实盘权限后取消其活动 intent。
 
@@ -282,16 +341,14 @@ async def _cancel_intents_after_user_change(
     else:
         return
     try:
-        await cancel_intents_for_owner(
+        await _require_lifecycle(lifecycle).cancel_intents_for_owner(
             user_id, reason=reason, live_only=live_only, actor="system"
         )
     except Exception as exc:  # noqa: BLE001 - 用户状态已提交，巡检兜底
         logger.warning("用户 %s 的 intent 取消失败（巡检重试）：%s", user_id, exc)
 
 
-async def reset_password(
-    user_id: int, password: str, *, actor_name: str = "system"
-) -> None:
+async def reset_password(user_id: int, password: str, *, actor_name: str = "system") -> None:
     _validate_password(password)
     async with database.session() as session:
         user = await _get_user(session, user_id)
@@ -306,9 +363,7 @@ async def reset_password(
         )
 
 
-async def update_quota(
-    user_id: int, values: dict[str, int], *, actor_name: str = "system"
-) -> dict[str, int]:
+async def update_quota(user_id: int, values: dict[str, int], *, actor_name: str = "system") -> dict[str, int]:
     async with database.session() as session:
         user = await _get_user(session, user_id)
         row = await _get_quota_row(session, user_id)
@@ -339,7 +394,11 @@ async def get_user_quota(user_id: int) -> dict[str, int]:
 
 
 async def delete_user(
-    user_id: int, *, actor_id: int, actor_name: str = "system"
+    user_id: int,
+    *,
+    actor_id: int,
+    actor_name: str = "system",
+    lifecycle: AccountLifecyclePort | None = None,
 ) -> list[str]:
     if user_id == actor_id:
         raise ValidationError("不能删除当前登录的自己")
@@ -354,14 +413,15 @@ async def delete_user(
                 raise ValidationError("至少保留一个可用管理员，不能删除最后一个管理员")
         # F-87 §2.3：删除前在同一事务内停实例、显式取消活动 intent 并留审计；
         # 实例行随后按 FK CASCADE 删除（intent 不能只依赖 CASCADE）。
-        stopped_instances = await stop_instances_by_owner(
+        port = _require_lifecycle(lifecycle)
+        stopped_instances = await port.stop_instances_by_owner(
             user_id,
             reason=PERMISSION_USER_DELETED,
             last_error=PERMISSION_USER_DELETED,
             actor=actor_name,
             session=session,
         )
-        await cancel_intents_for_owner(
+        await port.cancel_intents_for_owner(
             user_id,
             reason=PERMISSION_USER_DELETED,
             actor=actor_name,
@@ -383,6 +443,8 @@ async def delete_user(
 
 
 __all__ = [
+    "UserService",
+    "configure_user_service",
     "create_user",
     "delete_user",
     "get_user_quota",

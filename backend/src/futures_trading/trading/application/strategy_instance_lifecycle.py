@@ -13,6 +13,9 @@ from typing import Any, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...common.account_ports import (
+    PERMISSION_LIVE_DISABLED,
+)
 from ...common.errors import ValidationError
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
@@ -21,9 +24,8 @@ from ..infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
-from .account_environment import effective_environment, environment_warning
+from .account import effective_environment, ensure_instance_start, environment_warning
 from .margin_risk import RiskConfigError, freeze_risk_limits, parse_risk_config
-from .quota_service import ensure_instance_start
 from .strategy_contract_schema import StrategyContractError
 from .strategy_dry_run_gate import StrategyDryRunError, ensure_instance_dry_run
 from .strategy_dto import instance_brief, strategy_version_run_mode
@@ -46,14 +48,7 @@ from .strategy_runtime_state import delete_runtime_state
 from .strategy_state_service import ensure_risk_limits_frozen
 
 NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
-# F-87：权限撤销留痕（audit_log.action / risk_events.rule 共用的风险规则名）。
-PERMISSION_REVOKED_RULE = "PERMISSION_REVOKED"
-PERMISSION_USER_DISABLED = "用户已被管理员禁用"
-PERMISSION_LIVE_DISABLED = "实盘权限已关闭"
-PERMISSION_OWNER_MISSING = "实例缺少有效归属用户"
-PERMISSION_USER_DELETED = "用户已被删除"
-# B-014：手动单目标账号环境缺失/UNKNOWN/非法，按 LIVE 处理且实盘权限关闭。
-PERMISSION_ACCOUNT_ENV_UNKNOWN = "账号环境未知，已按实盘处理且实盘权限已关闭"
+# F-87 / B-014：权限撤销原因码下沉 kernel（G-08-C），account 用户生命周期共用。
 
 
 @dataclass(frozen=True)

@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
-from futures_trading.trading.application.account_service import AccountService
+from futures_trading.trading.application.account import AccountService
 from futures_trading.trading.application.strategy_ir_validate import validate_ir_payload
 from futures_trading.trading.application.strategy_service import plan_subscriptions
 from futures_trading.trading.infrastructure.persistence.database import database

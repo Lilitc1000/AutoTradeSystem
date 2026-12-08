@@ -13,11 +13,11 @@ from sqlalchemy import func, select
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application import (
     default_strategies,
-    quota_service,
     strategy_intent_service,
     strategy_service,
-    user_service,
 )
+from futures_trading.trading.application.account import quota as quota_service
+from futures_trading.trading.application.account import users as user_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
