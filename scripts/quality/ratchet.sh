@@ -82,6 +82,24 @@ run_duplication() {
   "$PYTHON" "$SCRIPT_DIR/duplication.py" check --scope "$scope" "$@"
 }
 
+run_naming_comments() {
+  local scope="$1"
+  shift
+  "$PYTHON" "$SCRIPT_DIR/naming_comments.py" check --scope "$scope" "$@"
+}
+
+run_frontend_boundaries() {
+  "$PYTHON" "$SCRIPT_DIR/frontend_boundaries.py" check
+}
+
+run_frontend_boundaries_baseline() {
+  local args=()
+  if [ -n "$UPDATE" ]; then
+    args+=(--update --reason "$REASON")
+  fi
+  "$PYTHON" "$SCRIPT_DIR/frontend_boundaries.py" baseline "${args[@]}"
+}
+
 run_module_boundaries() {
   "$PYTHON" "$SCRIPT_DIR/module_boundaries.py" check \
     --config "$ROOT/backend/.module-boundaries.toml"
@@ -133,6 +151,7 @@ run_backend() {
   run_file_size backend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics backend "${STAGED_ARGS[@]}" || status=1
   run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
+  run_naming_comments backend "${STAGED_ARGS[@]}" || status=1
   run_duplication backend "${STAGED_ARGS[@]}" || status=1
   run_module_boundaries || status=1
   run_import_contract || status=1
@@ -145,7 +164,9 @@ run_frontend() {
   run_file_size frontend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics frontend "${STAGED_ARGS[@]}" || status=1
   run_test_helpers frontend "${STAGED_ARGS[@]}" || status=1
+  run_naming_comments frontend "${STAGED_ARGS[@]}" || status=1
   run_duplication frontend "${STAGED_ARGS[@]}" || status=1
+  run_frontend_boundaries || status=1
   # 前端 ESLint/knip/madge 不在本入口：见 frontend/package.json 的 quality 脚本。
   return "$status"
 }
@@ -162,10 +183,16 @@ run_baseline() {
   "$PYTHON" "$SCRIPT_DIR/file_size.py" baseline "${fs_args[@]}" || status=1
   "$PYTHON" "$SCRIPT_DIR/metrics.py" baseline "${common_args[@]}" || status=1
   "$PYTHON" "$SCRIPT_DIR/test_helpers.py" baseline "${common_args[@]}" || status=1
+  "$PYTHON" "$SCRIPT_DIR/naming_comments.py" baseline "${common_args[@]}" || status=1
   "$PYTHON" "$SCRIPT_DIR/duplication.py" baseline "${common_args[@]}" || status=1
   case "$SCOPE" in
     backend|all)
       run_module_boundaries_baseline || status=1
+      ;;
+  esac
+  case "$SCOPE" in
+    frontend|all)
+      run_frontend_boundaries_baseline || status=1
       ;;
   esac
   return "$status"
@@ -185,6 +212,12 @@ run_explain() {
       ;;
     backend_*|frontend_*)
       "$PYTHON" "$SCRIPT_DIR/metrics.py" explain "$EXPLAIN_TARGET"
+      ;;
+    naming|naming:*)
+      local naming_scope="${EXPLAIN_TARGET#naming}"
+      naming_scope="${naming_scope#:}"
+      [ -n "$naming_scope" ] || naming_scope="$SCOPE"
+      "$PYTHON" "$SCRIPT_DIR/naming_comments.py" explain --scope "$naming_scope"
       ;;
     *)
       "$PYTHON" "$SCRIPT_DIR/file_size.py" explain "$EXPLAIN_TARGET" --scope "$SCOPE"

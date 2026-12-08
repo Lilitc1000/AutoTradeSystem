@@ -56,15 +56,13 @@
     "backend/tests/processes/test_trading_router.py": 2454,
     "backend/tests/support/backtest_equivalence_baseline.py": 1701,
     "frontend/src/components/KLineChart.vue": 1581,
+    "frontend/src/features/account/AccountsView.vue": 1537,
+    "frontend/src/features/cost/CostProfilesView.vue": 1681,
+    "frontend/src/features/market/SymbolView.vue": 1243,
+    "frontend/src/features/roll/RollsView.vue": 1386,
+    "frontend/src/features/settlement/SettlementsView.vue": 1690,
+    "frontend/src/features/strategy/StrategyWizardView.vue": 1413,
     "frontend/src/lib/strategy_ir.ts": 1204,
-    "frontend/src/stores/market.ts": 1314,
-    "frontend/src/views/AccountsView.vue": 1537,
-    "frontend/src/views/BacktestView.vue": 2344,
-    "frontend/src/views/CostProfilesView.vue": 1681,
-    "frontend/src/views/RollsView.vue": 1386,
-    "frontend/src/views/SettlementsView.vue": 1690,
-    "frontend/src/views/StrategyDetailView.vue": 2810,
-    "frontend/src/views/StrategyWizardView.vue": 1413,
-    "frontend/src/views/SymbolView.vue": 1242
+    "frontend/src/stores/market.ts": 1314
   }
 }

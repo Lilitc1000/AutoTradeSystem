@@ -31,6 +31,13 @@ bash scripts/quality/ratchet.sh baseline
 # 生成/收紧基线：存量只减不增，必须带原因
 bash scripts/quality/ratchet.sh baseline --update --reason "G-01-B 初始基线"
 
+# 命名与注释批次号（G-09-A）：check / baseline / explain
+python3 scripts/quality/naming_comments.py check --scope all
+python3 scripts/quality/naming_comments.py baseline --update --reason "<原因>"
+python3 scripts/quality/naming_comments.py explain --scope backend
+python3 scripts/quality/naming_comments.py explain identifier_batch --scope frontend
+bash scripts/quality/ratchet.sh explain naming
+
 # 解释单个指标/文件/重复 helper/重复统计
 bash scripts/quality/ratchet.sh explain backend_src_noqa
 bash scripts/quality/ratchet.sh explain backend/src/futures_trading/processes/trade_gateway.py
@@ -211,6 +218,47 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
 - 框架/协议隐式使用的符号登记在 `backend/vulture_whitelist.py`；
 - 白名单**不得**用于隐藏业务死代码。
 
+## 命名与注释（G-09-A）
+
+脚本 `naming_comments.py`，基线 `baseline/naming_comments.json`；扫描
+`backend/src`、`backend/tests`、`frontend/src`、`frontend/tests` 的 Python/TS/Vue 源码。
+
+- **标识符**：`b7_` / `f80_` / `S02_` 等批次前缀（1–2 位数字）、`_20261209` 日期后缀。
+  允许 `INV_*`、`R10_*`、`E2E_*`、`P0`–`P5`（严重级别）、`*_REVISION`（Alembic）。
+- **注释/文档/测试标题**：`Wave`、`批次N`、`B8-D`、`G-01-E3` 等开发批次号；
+  `TODO/FIXME/HACK/XXX`、`兼容`、开发语义的 `临时`（临时文件/临时库/临时账号等
+  技术短语不误报）。
+- **永久规则 allowlist**：`INV-*`、`R10*`（风控不变量）、`Q-R*`（裁决编号）、
+  裸 `P0`–`P5`（优先级/严重级别）。
+- 存量按「文件 x 类别」冻结：新增文件出现命中、同文件命中数上升即失败；
+  规则版本变化、未映射代码文件（`.js/.tsx/.jsx` 等）、基线缺失/损坏均 fail-closed。
+- `--staged` 用 git 索引快照；`ratchet.sh backend|frontend|all` 已接入。
+
+```bash
+python3 scripts/quality/naming_comments.py check --scope all
+python3 scripts/quality/naming_comments.py check --scope backend --staged
+python3 scripts/quality/naming_comments.py explain --scope all
+bash scripts/quality/ratchet.sh baseline --update --reason "<只减不增的原因>"
+```
+
+## 前端 feature 边界（G-12）
+
+脚本 `frontend_boundaries.py`，baseline `baseline/frontend_boundaries.json`；
+扫描 `frontend/src/**/*.{ts,vue}` 的静态/动态 import。
+
+- `features/A` 跨 feature 只能经 `features/B`（`index.ts`）出口，禁止 deep import；
+- feature 不得 import `views/`；`api|lib|components|stores|shared` 不得 import feature；
+- `router.ts` 只能 import feature 公开出口；
+- 新增 feature/顶层目录/业务 view 未登记、新增跨 feature 公开边、feature 依赖环均失败；
+- `views/` 只允许应用壳（Login/Setup/Password/NotFound）；迁移/新增 feature 后更新 baseline。
+
+```bash
+python3 scripts/quality/frontend_boundaries.py check
+python3 scripts/quality/frontend_boundaries.py check --json
+python3 scripts/quality/frontend_boundaries.py baseline --update --reason "<原因>"
+bash scripts/quality/ratchet.sh frontend   # 已接入
+```
+
 ## 当前基线状态（2026-12-06，commit 5066580）
 
 - `file_size.json`：后端 6 个 >=3000 文件冻结（`trade_gateway.py` 6699、
@@ -233,6 +281,8 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
 - `module_boundaries.json`（G-08-A）：125 个 application 模块全部映射；baseline 冻结 71 条
   业务跨域边（其中向上 13 条）与 3 个同域模块环；kernel 允许边 40 条只记录不冻结。
   `ratchet.sh backend` 已接入 `module_boundaries.py check`，失败即非 0。
+- `naming_comments.json`（G-09-A）：后端 386 个文件命中 1,771 处、前端 189 个文件命中 463 处
+  （批次注释 2,013、标记词 160、标识符 23、测试标题 38）；存量只减不增。
 - `vulture` / `import-linter` 已加入 `backend` dev 组；本机尚未安装、镜像未重建时
   `ratchet.sh backend` 会 fail-closed。按 `AGENTS.md #2` 重建 10 服务共用镜像后，
   用 `docker exec` 或容器内命令复核。

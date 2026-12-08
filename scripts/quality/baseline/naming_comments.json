@@ -1,0 +1,1847 @@
+{
+  "commit": "7f92c7a3740646f0c00b8dcef1933b378a050942",
+  "commit_date": "2026-12-09T00:44:17+08:00",
+  "rules_version": 1,
+  "scopes": {
+    "backend": {
+      "files": {
+        "backend/src/futures_trading/common/account_environment.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/common/account_ports.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/common/beijing_time.py": {
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/common/broker_snapshot.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/common/instrument_eligibility.py": {
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/common/market_data_dto.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/common/order_dto.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/common/ports.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/common/risk_ports.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/common/settings.py": {
+          "comment_batch": 13,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/common/subscription_demand.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/platform/sandbox.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/platform/sandbox_protocol.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/processes/api_dashboard.py": {
+          "comment_batch": 10
+        },
+        "backend/src/futures_trading/processes/base.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/processes/derived_repair.py": {
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/processes/live_sandbox_worker.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/processes/maintenance.py": {
+          "comment_batch": 3,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/processes/md_gateway.py": {
+          "comment_batch": 8,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/processes/settlement_fetcher.py": {
+          "comment_batch": 8
+        },
+        "backend/src/futures_trading/processes/strategy_core.py": {
+          "comment_batch": 17
+        },
+        "backend/src/futures_trading/processes/strategy_validation.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/processes/tq_stream.py": {
+          "comment_batch": 8,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/processes/trade_gateway.py": {
+          "comment_batch": 76,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/strategy_sdk.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/account/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/account/environment.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/account/service.py": {
+          "comment_batch": 17
+        },
+        "backend/src/futures_trading/trading/application/account/users.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/account/write_scope.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/broker_position_snapshot.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/execution/broker_snapshot.py": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/broker_sync.py": {
+          "comment_batch": 40
+        },
+        "backend/src/futures_trading/trading/application/execution/executor.py": {
+          "comment_batch": 12
+        },
+        "backend/src/futures_trading/trading/application/execution/fill_writer.py": {
+          "comment_batch": 12,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/legacy_repair.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/lock_guard.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/execution/manual_close_runner.py": {
+          "comment_batch": 8,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/manual_close_service.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/execution/order_outbox.py": {
+          "comment_batch": 18
+        },
+        "backend/src/futures_trading/trading/application/execution/order_outbox_consumer.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/execution/order_outbox_dispatch.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/execution/order_outbox_observability.py": {
+          "comment_batch": 5,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/order_projection.py": {
+          "comment_batch": 15
+        },
+        "backend/src/futures_trading/trading/application/execution/outbox_cancel_execution.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/outbox_consume_status.py": {
+          "comment_batch": 7
+        },
+        "backend/src/futures_trading/trading/application/execution/outbox_consumer_support.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/outbox_order_execution.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/position_read.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/projections.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/execution/reconcile_status.py": {
+          "comment_batch": 1,
+          "comment_marker": 4
+        },
+        "backend/src/futures_trading/trading/application/execution/reconcile_status_store.py": {
+          "comment_batch": 3,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/trading/application/execution/reconciliation.py": {
+          "comment_batch": 13,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/execution/reconciliation_service.py": {
+          "comment_batch": 13,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/application/market_data/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/market_data/main_contracts.py": {
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/market_data/subscription_registry.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/closed.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/create.py": {
+          "comment_batch": 5,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/edit.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/flat_sweep.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/margin_risk.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/models.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/order_service.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/ports.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/quantity_markers.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/quantity_sync.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/query.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/roll.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/strategy_update.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/risk_protection/trigger.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/roll/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/roll/book.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/roll/detector.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/roll/execution.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/roll/executor.py": {
+          "comment_batch": 7
+        },
+        "backend/src/futures_trading/trading/application/roll/service.py": {
+          "comment_batch": 9
+        },
+        "backend/src/futures_trading/trading/application/settlement/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/settlement/cost_profile.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/settlement/cost_profile_read.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/settlement/day_roll.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/settlement/equity_curve.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/settlement/export.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/settlement/fetch.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/settlement/import_service.py": {
+          "comment_batch": 11,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/application/settlement/sections.py": {
+          "comment_batch": 2,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/__init__.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/backtest_service.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/builtin_semantics.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/builtin_signal_runtime.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/engine.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/ir_backtest.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/report_meta.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/runner.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/scan.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/backtest/strategy_backtest.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/catalog.py": {
+          "comment_batch": 10,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/contract/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/contract/dto.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/strategy/contract/prepare.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/strategy/contract/schema.py": {
+          "comment_batch": 2,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/default_strategies.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/dry_run/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/instance/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/instance/lifecycle.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/strategy/instance/query.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/strategy/instance/service.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/strategy/intent.py": {
+          "comment_batch": 7
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_ir_runtime.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_ir_validate.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_bars.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_context.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_core.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_fills.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_gate.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_protective.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_requests.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_code_sandbox.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_execution.py": {
+          "comment_batch": 2,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_flush.py": {
+          "comment_batch": 9
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_gate.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_intent_book.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_intent_fills.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_intent_orders.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_core.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_execution.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_fills.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_gate.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_orders.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_ir_snapshot.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_outbox_plan.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_recovery.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_runtime.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_runtime_helpers.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_runtime_roll.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_runtime_spec.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_runtime_types.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_service.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_live_store.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_runtime.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_runtime_observation.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/live/strategy_runtime_state.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/pending_execution.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/application/strategy/signals.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/state/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/state/dto.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/state/payload.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/application/strategy/state/service.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/application/strategy/version.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/composition/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/composition/account_adapters.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/composition/risk_adapters.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/domain/model/order.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/domain/roll_policy.py": {
+          "comment_batch": 3,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/domain/strategy_ir/presets.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/domain/strategy_ir/validator.py": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/account_probes.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/backtest/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/backtest/backtest_broker.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/backtest/timeline_store.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/adapters.py": {
+          "comment_batch": 51,
+          "comment_marker": 5
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/ctp_session_profile.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/field_limits.py": {
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/mapping.py": {
+          "comment_batch": 8
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/subscription_manager.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/infrastructure/ctp/worker.py": {
+          "comment_batch": 15,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/infrastructure/market_data/__init__.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/market_data/bar_accumulator.py": {
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/market_data/bar_aggregation.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/infrastructure/market_data/parquet_store.py": {
+          "comment_batch": 5,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/trading/infrastructure/market_data/quote_reader.py": {
+          "comment_batch": 7,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/infrastructure/messaging/bus.py": {
+          "comment_batch": 4
+        },
+        "backend/src/futures_trading/trading/infrastructure/persistence/models.py": {
+          "comment_batch": 52,
+          "comment_marker": 5
+        },
+        "backend/src/futures_trading/trading/infrastructure/trading_sessions.py": {
+          "comment_batch": 2,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/router/account_scope.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/router/account_summary.py": {
+          "comment_batch": 6
+        },
+        "backend/src/futures_trading/trading/router/accounts.py": {
+          "comment_batch": 9
+        },
+        "backend/src/futures_trading/trading/router/auth.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/router/backtest.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/router/close_tasks.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/router/cost_profiles.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/router/heartbeat.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/router/manual_order.py": {
+          "comment_batch": 13
+        },
+        "backend/src/futures_trading/trading/router/market.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/router/order_amend.py": {
+          "comment_batch": 9
+        },
+        "backend/src/futures_trading/trading/router/orders.py": {
+          "comment_batch": 9
+        },
+        "backend/src/futures_trading/trading/router/outbox.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/router/positions.py": {
+          "comment_batch": 7,
+          "comment_marker": 1
+        },
+        "backend/src/futures_trading/trading/router/protective_orders.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/router/reconciliation.py": {
+          "comment_batch": 5,
+          "comment_marker": 3
+        },
+        "backend/src/futures_trading/trading/router/rolls.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/router/settlement_imports.py": {
+          "comment_batch": 3
+        },
+        "backend/src/futures_trading/trading/router/settlement_observability.py": {
+          "comment_batch": 5
+        },
+        "backend/src/futures_trading/trading/router/settlements.py": {
+          "comment_batch": 8,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/trading/router/strategies.py": {
+          "comment_batch": 15,
+          "comment_marker": 2
+        },
+        "backend/src/futures_trading/trading/router/stream.py": {
+          "comment_batch": 1
+        },
+        "backend/src/futures_trading/trading/router/trades.py": {
+          "comment_batch": 8
+        },
+        "backend/src/futures_trading/trading/router/trading.py": {
+          "comment_batch": 2
+        },
+        "backend/src/futures_trading/trading/router/trading_shared.py": {
+          "comment_batch": 7
+        },
+        "backend/tests/application/test_account_environment.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_account_runtime.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_account_service.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/application/test_account_switch.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_backtest_cost_report.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_backtest_service.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_backtest_service_ir.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_backtest_timeline_isolation.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_broker_sync.py": {
+          "comment_batch": 42
+        },
+        "backend/tests/application/test_builtin_signal_runtime.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_cost_profile_api.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_cost_profile_service.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_ctp_subscription_registry.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_day_roll.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_default_strategy_seed.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_equivalence_baseline.py": {
+          "comment_batch": 4,
+          "identifier_batch": 10
+        },
+        "backend/tests/application/test_execution.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/application/test_fill_writer.py": {
+          "comment_batch": 10
+        },
+        "backend/tests/application/test_legacy_repair.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_lock_guard.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/application/test_manual_close_service.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_margin_risk.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_multiperiod_equivalence.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_multiperiod_timing.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_order_outbox.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_order_outbox_cancel.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_order_outbox_dispatch.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_order_outbox_dispatch_cancel.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_order_outbox_observability.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_order_projection.py": {
+          "comment_batch": 12
+        },
+        "backend/tests/application/test_pending_execution.py": {
+          "comment_batch": 7
+        },
+        "backend/tests/application/test_pending_state_machine.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/application/test_projections.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/application/test_protective_order_status_audit.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_protective_orders.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_protective_orders_oco.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_reconcile_status.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_reconciliation.py": {
+          "comment_batch": 11
+        },
+        "backend/tests/application/test_report_meta.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_roll_api.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_roll_detector.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_roll_execution.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_roll_executor.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_roll_ownership.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_roll_protective.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_roll_service.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_scan_candidates.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_scan_equivalence.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_scan_slow_execution.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_scan_slow_execution_real_data.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_settlement.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/application/test_settlement_export.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_settlement_fetch_jobs.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_settlement_fetched_import.py": {
+          "comment_batch": 7
+        },
+        "backend/tests/application/test_settlement_sections.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_shared_mechanism_boundary.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/application/test_signal_pipeline_contract.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_backtest.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_dry_run.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_instance_binding.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_strategy_intent_service.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_ir_backtest.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_ir_cost.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_ir_legacy.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_strategy_ir_runtime.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_ir_validate.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_strategy_live_execution.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/application/test_strategy_live_gate.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_live_protective_update.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_strategy_live_recovery.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_strategy_live_runtime.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_strategy_live_store.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/application/test_strategy_runtime.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/application/test_strategy_runtime_retired.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/application/test_strategy_runtime_roll_state.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_strategy_runtime_state.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/application/test_strategy_sdk_v2.py": {
+          "comment_batch": 2,
+          "comment_marker": 1
+        },
+        "backend/tests/application/test_strategy_state_service.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/application/test_user_management.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/common/test_beijing_time.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/common/test_instrument_eligibility.py": {
+          "comment_batch": 5,
+          "comment_marker": 1
+        },
+        "backend/tests/common/test_logging.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/common/test_settings.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/conftest.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/domain/test_risk_engine.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/domain/test_roll_policy.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/domain/test_strategy_ir.py": {
+          "comment_batch": 2,
+          "comment_marker": 1
+        },
+        "backend/tests/domain/test_strategy_plan.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_backtest_cost.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_backtest_roll.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/infrastructure/test_bar_accumulator.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/infrastructure/test_bar_aggregation.py": {
+          "comment_batch": 7
+        },
+        "backend/tests/infrastructure/test_ctp_adapters.py": {
+          "comment_batch": 40
+        },
+        "backend/tests/infrastructure/test_ctp_close_probe.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/infrastructure/test_ctp_mapping.py": {
+          "comment_batch": 12
+        },
+        "backend/tests/infrastructure/test_ctp_md_worker.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_ctp_quote_keys.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/infrastructure/test_ctp_session_profile.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_ctp_settlement_query.py": {
+          "comment_batch": 10
+        },
+        "backend/tests/infrastructure/test_ctp_subscription_manager.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_ctp_worker.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/infrastructure/test_parquet_store.py": {
+          "comment_batch": 1,
+          "comment_marker": 2
+        },
+        "backend/tests/infrastructure/test_quote_reader_capability.py": {
+          "comment_batch": 3,
+          "identifier_batch": 1
+        },
+        "backend/tests/infrastructure/test_quote_snapshot_reader.py": {
+          "comment_batch": 28
+        },
+        "backend/tests/infrastructure/test_roll_adjust_series.py": {
+          "comment_batch": 9
+        },
+        "backend/tests/infrastructure/test_timeline_store.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/infrastructure/test_trading_sessions.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/persistence/conftest.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/persistence/test_broker_order_times_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_cost_profile_seed_script.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/persistence/test_ctp_session_profile_day_only_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_ctp_session_profile_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_default_strategy_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_instrument_cost_profiles_migration.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/persistence/test_manual_close_migration.py": {
+          "comment_batch": 8
+        },
+        "backend/tests/persistence/test_null_account_partial_unique_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_order_outbox_migration.py": {
+          "comment_batch": 13
+        },
+        "backend/tests/persistence/test_roll_plans_migration.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/persistence/test_settlement_documents_migration.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/persistence/test_settlement_fetch_job_profile_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_settlement_fetch_jobs_migration.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/persistence/test_strategy_code_entrypoints_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_strategy_current_version_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/persistence/test_strategy_ir_migration.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_accounts_router.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/processes/test_accounts_write_scope.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/processes/test_auth_router.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/processes/test_backfill_script.py": {
+          "comment_batch": 4
+        },
+        "backend/tests/processes/test_backtest_router.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/processes/test_build_intervals.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_cancel_outbox.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/processes/test_e2e_file_naming.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/processes/test_live_sandbox_worker.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_main_contract.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/processes/test_maintenance.py": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "backend/tests/processes/test_manual_order.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/processes/test_manual_order_outbox.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/processes/test_margin_guard.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_market_router.py": {
+          "comment_batch": 6,
+          "comment_marker": 2
+        },
+        "backend/tests/processes/test_md_gateway.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/processes/test_order_amend.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/processes/test_order_cancel.py": {
+          "comment_batch": 3
+        },
+        "backend/tests/processes/test_outbox_api.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_protective_engine.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_protective_orders_router.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_run_e2e_guard.py": {
+          "comment_batch": 1,
+          "identifier_batch": 1
+        },
+        "backend/tests/processes/test_settlement_detail_router.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/processes/test_settlement_equity_router.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/processes/test_settlement_fetch_router.py": {
+          "comment_batch": 3,
+          "comment_marker": 1
+        },
+        "backend/tests/processes/test_settlement_fetcher.py": {
+          "comment_batch": 13,
+          "comment_marker": 1
+        },
+        "backend/tests/processes/test_strategies_router.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_contract_create.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_core_account_binding.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/processes/test_strategy_core_draining.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_dry_run_bwrap.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_ir_router.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_live_core.py": {
+          "comment_batch": 12
+        },
+        "backend/tests/processes/test_strategy_live_outbox.py": {
+          "comment_batch": 7
+        },
+        "backend/tests/processes/test_strategy_retired_b8e.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_state_router.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_templates_router.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_strategy_versions.py": {
+          "comment_batch": 6
+        },
+        "backend/tests/processes/test_stream.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_tq_stream.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_tq_stream_tick_forming.py": {
+          "comment_batch": 5
+        },
+        "backend/tests/processes/test_trade_gateway.py": {
+          "comment_batch": 105
+        },
+        "backend/tests/processes/test_trade_gateway_outbox.py": {
+          "comment_batch": 8
+        },
+        "backend/tests/processes/test_trade_gateway_protective_fallback.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_trade_gateway_retained.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_trade_gateway_roll.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/processes/test_trade_gateway_settlement_fetch.py": {
+          "comment_batch": 2
+        },
+        "backend/tests/processes/test_trades_list.py": {
+          "comment_batch": 4,
+          "comment_marker": 1
+        },
+        "backend/tests/processes/test_trading_router.py": {
+          "comment_batch": 19,
+          "comment_marker": 7
+        },
+        "backend/tests/processes/test_verify_data_script.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/scripts/test_audit_roll_alignment.py": {
+          "comment_marker": 1
+        },
+        "backend/tests/scripts/test_normalize_parquet_contract_case.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/support/a2b_equivalence.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/support/backtest_equivalence_baseline.py": {
+          "comment_batch": 14
+        },
+        "backend/tests/support/builtin_runtime_equivalence.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/support/protective.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/support/replay.py": {
+          "comment_batch": 1
+        },
+        "backend/tests/support/roll.py": {
+          "comment_batch": 1
+        }
+      },
+      "totals": {
+        "comment_batch": 1654,
+        "comment_marker": 105,
+        "identifier_batch": 12
+      }
+    },
+    "frontend": {
+      "files": {
+        "frontend/src/App.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/accounts.ts": {
+          "comment_batch": 5,
+          "comment_marker": 3
+        },
+        "frontend/src/api/auth.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/backtest.ts": {
+          "comment_batch": 9,
+          "comment_marker": 2
+        },
+        "frontend/src/api/client.ts": {
+          "comment_batch": 3
+        },
+        "frontend/src/api/cost_profiles.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/manual_close.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/manual_order.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/market.ts": {
+          "comment_batch": 14,
+          "comment_marker": 4
+        },
+        "frontend/src/api/orders.ts": {
+          "comment_batch": 2
+        },
+        "frontend/src/api/protective_orders.ts": {
+          "comment_batch": 1,
+          "comment_marker": 2
+        },
+        "frontend/src/api/reconciliation.ts": {
+          "comment_marker": 2
+        },
+        "frontend/src/api/request.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/src/api/rolls.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/settlements.ts": {
+          "comment_batch": 6
+        },
+        "frontend/src/api/strategies.ts": {
+          "comment_batch": 21,
+          "comment_marker": 2
+        },
+        "frontend/src/api/stream.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/api/trades.ts": {
+          "comment_batch": 6
+        },
+        "frontend/src/api/types.ts": {
+          "comment_batch": 6
+        },
+        "frontend/src/components/AccountSwitcher.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/components/BacktestTimeline.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/components/KLineChart.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/components/OrderBook.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/components/OrderPanel.vue": {
+          "comment_batch": 17
+        },
+        "frontend/src/components/ProtectiveOrderModal.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/components/QuoteSourceBadge.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/components/SourceBadge.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/account/AccountsView.vue": {
+          "comment_batch": 5,
+          "comment_marker": 2
+        },
+        "frontend/src/features/backtest/ScanModal.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/api.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestCancelModal.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestChartTab.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestCompareModal.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestCostBlock.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestCreateModal.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestDetailHeader.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestEquityChart.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestParamFields.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestRollEvents.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestRunList.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/components/BacktestTradesTable.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/composables/useBacktestCompare.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/composables/useBacktestCreate.ts": {
+          "comment_batch": 5
+        },
+        "frontend/src/features/backtest/composables/useBacktestDetail.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/composables/useBacktestEquityChart.ts": {
+          "comment_batch": 2
+        },
+        "frontend/src/features/backtest/composables/useBacktestList.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/index.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/lib/cost_display.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/lib/create_form.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/lib/export.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/src/features/backtest/lib/markers.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/lib/selected_meta.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/lib/trade_display.ts": {
+          "comment_batch": 4
+        },
+        "frontend/src/features/backtest/reportMeta.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/backtest/scan.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/cost/CostProfilesView.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/market/SymbolView.vue": {
+          "comment_batch": 8
+        },
+        "frontend/src/features/roll/RollsView.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/settlement/SettlementsView.vue": {
+          "comment_batch": 9
+        },
+        "frontend/src/features/strategy/StrategiesView.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/features/strategy/StrategyDetailView.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/strategy/StrategyWizardView.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/features/strategy/components/CodeEditor.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/features/strategy/components/ConditionTreeEditor.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/strategy/components/InstanceStatePanel.vue": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/strategy/components/ParamSchemaEditor.vue": {
+          "comment_marker": 1
+        },
+        "frontend/src/features/strategy/components/StageChainEditor.vue": {
+          "comment_batch": 2
+        },
+        "frontend/src/features/strategy/composables/useStrategyDetailData.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/strategy/lib/detail_display.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/features/strategy/lib/detail_form.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/accountSwitch.ts": {
+          "comment_marker": 1
+        },
+        "frontend/src/lib/accountUsage.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/src/lib/ctpSessionProfile.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/errors.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/format.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/freshness.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/instance_monitor.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/instrumentGroups.ts": {
+          "comment_batch": 2,
+          "comment_marker": 5
+        },
+        "frontend/src/lib/list_sparkline.ts": {
+          "comment_marker": 1
+        },
+        "frontend/src/lib/manual_view.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/src/lib/market_diag.ts": {
+          "comment_batch": 3
+        },
+        "frontend/src/lib/order.ts": {
+          "comment_batch": 6,
+          "comment_marker": 1
+        },
+        "frontend/src/lib/paramsSchema.ts": {
+          "comment_marker": 1
+        },
+        "frontend/src/lib/protective.ts": {
+          "comment_batch": 3
+        },
+        "frontend/src/lib/quote.ts": {
+          "comment_batch": 5
+        },
+        "frontend/src/lib/quote_batch.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/src/lib/realtime_bar.ts": {
+          "comment_marker": 1
+        },
+        "frontend/src/lib/route_prefetch.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/strategy_dry_run.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/strategy_ir.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/time_display.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/lib/trading_sessions.ts": {
+          "comment_marker": 2
+        },
+        "frontend/src/router.ts": {
+          "comment_batch": 3
+        },
+        "frontend/src/stores/account.ts": {
+          "comment_batch": 7
+        },
+        "frontend/src/stores/auth.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/stores/market.ts": {
+          "comment_batch": 6
+        },
+        "frontend/src/stores/ownerScope.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/stores/tradeAccounts.ts": {
+          "comment_batch": 1
+        },
+        "frontend/src/stores/trading.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/account_switch.spec.ts": {
+          "comment_marker": 1
+        },
+        "frontend/tests/accounts_api.spec.ts": {
+          "comment_marker": 1,
+          "test_title_batch": 2
+        },
+        "frontend/tests/accounts_owner_scope.spec.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/accounts_view.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/api_client.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/tests/api_owner_params.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/backtest_cost_display.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/backtest_export.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/backtest_markers.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/backtest_routes.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/backtest_scan.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/backtest_timeline.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/condition_tree_editor.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/cost_profiles_api.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/ctp_session_profile.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/account_context.spec.ts": {
+          "comment_batch": 4,
+          "test_title_batch": 5
+        },
+        "frontend/tests/e2e/account_trading_scope.spec.ts": {
+          "comment_batch": 3,
+          "test_title_batch": 3
+        },
+        "frontend/tests/e2e/accounts.spec.ts": {
+          "comment_batch": 5,
+          "identifier_batch": 2,
+          "test_title_batch": 1
+        },
+        "frontend/tests/e2e/backtest.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/tests/e2e/backtest_cost.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 2
+        },
+        "frontend/tests/e2e/backtest_multitimeframe_scan.spec.ts": {
+          "comment_batch": 4
+        },
+        "frontend/tests/e2e/backtest_settlement.spec.ts": {
+          "comment_batch": 5
+        },
+        "frontend/tests/e2e/cost_profiles.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/e2e_helpers.ts": {
+          "comment_batch": 9,
+          "comment_marker": 2
+        },
+        "frontend/tests/e2e/error_feedback.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/follow_active_account.spec.ts": {
+          "comment_batch": 4,
+          "test_title_batch": 2
+        },
+        "frontend/tests/e2e/keepalive_soak.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/kline_window_perf.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/manual-close-async.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/manual_close_auto_cancel.spec.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/e2e/market-source.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/e2e/market_bar_source_screenshots.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/market_liquidity_groups.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/e2e/market_quotes.spec.ts": {
+          "comment_batch": 6,
+          "identifier_batch": 2
+        },
+        "frontend/tests/e2e/market_responsive.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/open_orders.spec.ts": {
+          "comment_batch": 3
+        },
+        "frontend/tests/e2e/order_confirm.spec.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/e2e/password.spec.ts": {
+          "comment_marker": 1
+        },
+        "frontend/tests/e2e/protective_order_workflow.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/protective_trigger_source.spec.ts": {
+          "comment_marker": 1
+        },
+        "frontend/tests/e2e/rolls.spec.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/e2e/settlement_detail.spec.ts": {
+          "comment_batch": 3
+        },
+        "frontend/tests/e2e/strategies-risk.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/strategies.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/strategies_ui_management.spec.ts": {
+          "comment_marker": 2
+        },
+        "frontend/tests/e2e/strategy_editor.spec.ts": {
+          "comment_batch": 5
+        },
+        "frontend/tests/e2e/strategy_editor_dry_run.spec.ts": {
+          "comment_batch": 3
+        },
+        "frontend/tests/e2e/strategy_ir_detail.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/strategy_wizard_create.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/symbol_kline_interaction.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/symbol_layout.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/symbol_layout_breakpoints.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/symbol_realtime_burst.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/trade_detail.spec.ts": {
+          "comment_batch": 2
+        },
+        "frontend/tests/e2e/ui_acceptance_helpers.ts": {
+          "comment_batch": 3,
+          "comment_marker": 2,
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/ui_regression_offline.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/e2e/workbench.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/e2e/worker_soak.spec.ts": {
+          "identifier_batch": 1
+        },
+        "frontend/tests/errors.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/format.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/freshness.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/instance_monitor.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/instance_monitor_events.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/instrument_groups.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 2
+        },
+        "frontend/tests/kline_chart_focus.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/manual_order.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/market_store.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/market_view.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/order.spec.ts": {
+          "test_title_batch": 1
+        },
+        "frontend/tests/order_amend.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/order_panel.spec.ts": {
+          "test_title_batch": 2
+        },
+        "frontend/tests/orderbook.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/owner_scope.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/owner_scope_pages.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/protective.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/quote.spec.ts": {
+          "comment_batch": 1,
+          "comment_marker": 1
+        },
+        "frontend/tests/quote_batch.spec.ts": {
+          "comment_marker": 1
+        },
+        "frontend/tests/settlements_view.spec.ts": {
+          "comment_batch": 4,
+          "test_title_batch": 1
+        },
+        "frontend/tests/store.spec.ts": {
+          "test_title_batch": 4
+        },
+        "frontend/tests/strategies_api.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/strategy_create_form.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/strategy_detail.spec.ts": {
+          "comment_batch": 2,
+          "test_title_batch": 1
+        },
+        "frontend/tests/strategy_dry_run.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/strategy_ir.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/strategy_wizard.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/symbol_view.spec.ts": {
+          "comment_batch": 1
+        },
+        "frontend/tests/time_display.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/trade_detail_modal.spec.ts": {
+          "comment_batch": 1,
+          "test_title_batch": 1
+        },
+        "frontend/tests/trading_desk_open_orders.spec.ts": {
+          "test_title_batch": 1
+        },
+        "frontend/tests/trading_sessions.spec.ts": {
+          "comment_marker": 1
+        }
+      },
+      "totals": {
+        "comment_batch": 359,
+        "comment_marker": 55,
+        "identifier_batch": 11,
+        "test_title_batch": 38
+      }
+    }
+  },
+  "version": 1
+}

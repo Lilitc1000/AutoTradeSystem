@@ -1,0 +1,46 @@
+{
+  "feature_edges": [
+    [
+      "trading-desk",
+      "protection"
+    ]
+  ],
+  "features": [
+    "account",
+    "backtest",
+    "cost",
+    "market",
+    "protection",
+    "roll",
+    "settlement",
+    "strategy",
+    "trading-desk",
+    "users"
+  ],
+  "root_files": [
+    "App.vue",
+    "env.d.ts",
+    "main.ts",
+    "router.ts",
+    "shims-vue.d.ts"
+  ],
+  "top_level_dirs": [
+    "api",
+    "components",
+    "features",
+    "lib",
+    "shared",
+    "stores",
+    "styles",
+    "views",
+    "workers"
+  ],
+  "updated_reason": "G-12 前端 feature 边界基线（迁移 market/settlement/account/roll/cost/users）",
+  "version": 1,
+  "views_shell": [
+    "LoginView.vue",
+    "NotFoundView.vue",
+    "PasswordView.vue",
+    "SetupView.vue"
+  ]
+}
