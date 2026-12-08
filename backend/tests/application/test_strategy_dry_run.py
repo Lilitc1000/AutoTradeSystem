@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import pytest
 
-from futures_trading.sandbox import SandboxUnavailable
+from futures_trading.platform.sandbox import SandboxUnavailable
 from futures_trading.trading.application.strategy.dry_run import dry_run_samples as dry_run_samples
 from futures_trading.trading.application.strategy.dry_run import strategy_dry_run as strategy_dry_run
 from futures_trading.trading.application.strategy.dry_run.dry_run_samples import SAMPLE_START

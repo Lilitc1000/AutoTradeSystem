@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .common.beijing_time import CST
+from ..common.beijing_time import CST
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,9 @@ SANDBOX_GID = 1000
 # 父进程/DB 却按 Asia/Shanghai 解释，日志与过期判断早 8 小时。沙箱必须显式
 # 继承容器时区约定（AGENTS 硬性约定 #1），不做任何 +8 偏移。
 SANDBOX_TZ = CST.key
-SANDBOX_SOURCE = Path(__file__).resolve().parent.parent
+# 平台层在 ``futures_trading/platform/`` 下：sandbox.py -> platform -> futures_trading -> src，
+# 沙箱只读挂载 backend/src，保证 worker 可 import futures_trading。
+SANDBOX_SOURCE = Path(__file__).resolve().parent.parent.parent
 SANDBOX_DATA = SANDBOX_SOURCE.parent / "data"
 
 

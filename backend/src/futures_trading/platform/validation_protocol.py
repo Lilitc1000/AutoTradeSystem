@@ -1,6 +1,6 @@
 """策略 dry-run 跨进程协议（API ↔ strategy_validation worker）。
 
-本模块是**纯协议**（同 ``sandbox_protocol.py`` 定位）：只依赖标准库，定义：
+本模块是**纯协议**（同 ``platform/sandbox_protocol.py`` 定位）：只依赖标准库，定义：
 
 - Redis key 命名（``{prefix}:validation:*``，worker 心跳沿用
   ``{prefix}:proc:strategy_validation:hb``）；

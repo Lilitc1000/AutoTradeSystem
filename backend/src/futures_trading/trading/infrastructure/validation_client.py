@@ -23,7 +23,7 @@ import redis.asyncio as redis_async
 from redis.exceptions import RedisError
 
 from ...common.settings import settings
-from ...validation_protocol import (
+from ...platform.validation_protocol import (
     ValidationProtocolError,
     ValidationRequest,
     decode_response,

@@ -1,5 +1,8 @@
 """用户策略 SDK：Strategy + Context + 代码加载/校验。
 
+本模块是用户策略的**顶层公开 API**，保持在 ``futures_trading`` 包根，不随平台内部
+设施（沙箱/跨进程协议）迁入 ``futures_trading.platform``。
+
 用户代码只依赖本模块和 Python 标准库：
 - 不直接拿 CTP 连接、不直接写数据库；
 - 通过 Context 读历史/持仓、发出交易意图；

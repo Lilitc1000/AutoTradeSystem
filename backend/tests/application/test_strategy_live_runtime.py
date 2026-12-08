@@ -16,7 +16,7 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.trading_calendar import trading_day_of
-from futures_trading.sandbox import SandboxError, SandboxUnavailable
+from futures_trading.platform.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox

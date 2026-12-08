@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from futures_trading.sandbox import SandboxUnavailable
+from futures_trading.platform.sandbox import SandboxUnavailable
 from futures_trading.trading.application.strategy.dry_run.strategy_dry_run import (
     LAYER_SANDBOX,
     LAYER_SIMULATION,

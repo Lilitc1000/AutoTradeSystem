@@ -25,7 +25,7 @@ from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.settings import settings
-from .....sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
+from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from .....strategy_sdk import load_strategy, validate_strategy_code
 from ....domain.model.strategy import StrategyType
 from ....domain.service.cost_model import CostModel

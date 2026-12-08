@@ -591,11 +591,11 @@ class _FakeRedis:
 
 
 async def test_client_missing_worker_heartbeat_is_unavailable() -> None:
+    from futures_trading.platform.validation_protocol import ValidationRequest
     from futures_trading.trading.infrastructure.validation_client import (
         RedisValidationClient,
         ValidationUnavailable,
     )
-    from futures_trading.validation_protocol import ValidationRequest
 
     redis = _FakeRedis()
     client = RedisValidationClient(
@@ -607,11 +607,11 @@ async def test_client_missing_worker_heartbeat_is_unavailable() -> None:
 
 async def test_client_timeout_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     from futures_trading.common.settings import settings
+    from futures_trading.platform.validation_protocol import ValidationRequest, worker_heartbeat_key
     from futures_trading.trading.infrastructure.validation_client import (
         RedisValidationClient,
         ValidationTimeout,
     )
-    from futures_trading.validation_protocol import ValidationRequest, worker_heartbeat_key
 
     redis = _FakeRedis()
     redis.values[worker_heartbeat_key(settings.redis_key_prefix)] = "alive"
@@ -627,14 +627,14 @@ async def test_client_timeout_is_explicit(monkeypatch: pytest.MonkeyPatch) -> No
 
 async def test_client_queue_full_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     from futures_trading.common.settings import settings
-    from futures_trading.trading.infrastructure.validation_client import (
-        RedisValidationClient,
-        ValidationBusy,
-    )
-    from futures_trading.validation_protocol import (
+    from futures_trading.platform.validation_protocol import (
         ValidationRequest,
         jobs_key,
         worker_heartbeat_key,
+    )
+    from futures_trading.trading.infrastructure.validation_client import (
+        RedisValidationClient,
+        ValidationBusy,
     )
 
     redis = _FakeRedis()
@@ -651,16 +651,16 @@ async def test_client_queue_full_is_busy(monkeypatch: pytest.MonkeyPatch) -> Non
 
 async def test_client_protocol_mismatch_is_unavailable() -> None:
     from futures_trading.common.settings import settings
-    from futures_trading.trading.infrastructure.validation_client import (
-        RedisValidationClient,
-        ValidationProtocol,
-    )
-    from futures_trading.validation_protocol import (
+    from futures_trading.platform.validation_protocol import (
         ValidationRequest,
         ValidationResponse,
         encode_response,
         response_key,
         worker_heartbeat_key,
+    )
+    from futures_trading.trading.infrastructure.validation_client import (
+        RedisValidationClient,
+        ValidationProtocol,
     )
 
     redis = _FakeRedis()
@@ -677,16 +677,16 @@ async def test_client_protocol_mismatch_is_unavailable() -> None:
 
 async def test_client_success_cleans_response_and_request() -> None:
     from futures_trading.common.settings import settings
-    from futures_trading.trading.infrastructure.validation_client import (
-        RedisValidationClient,
-    )
-    from futures_trading.validation_protocol import (
+    from futures_trading.platform.validation_protocol import (
         ValidationRequest,
         ValidationResponse,
         encode_response,
         request_key,
         response_key,
         worker_heartbeat_key,
+    )
+    from futures_trading.trading.infrastructure.validation_client import (
+        RedisValidationClient,
     )
 
     redis = _FakeRedis()

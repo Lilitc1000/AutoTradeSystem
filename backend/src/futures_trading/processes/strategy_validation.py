@@ -22,13 +22,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ..common.settings import settings
-from ..trading.application.strategy.dry_run.strategy_dry_run import (
-    STRATEGY_DRY_RUN_UNAVAILABLE,
-    DryRunLimits,
-    DryRunResult,
-    run_dry_run,
-)
-from ..validation_protocol import (
+from ..platform.validation_protocol import (
     SCHEMA_VERSION,
     ValidationProtocolError,
     ValidationResponse,
@@ -38,6 +32,12 @@ from ..validation_protocol import (
     processing_key,
     request_key,
     response_key,
+)
+from ..trading.application.strategy.dry_run.strategy_dry_run import (
+    STRATEGY_DRY_RUN_UNAVAILABLE,
+    DryRunLimits,
+    DryRunResult,
+    run_dry_run,
 )
 from .base import ProcessBase
 

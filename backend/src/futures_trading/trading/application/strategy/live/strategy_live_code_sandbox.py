@@ -10,8 +10,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from .....common.market_data_dto import Bar
-from .....sandbox import SandboxError, SandboxLimits, SandboxProcess
-from .....sandbox_protocol import bar_to_payload
+from .....platform.sandbox import SandboxError, SandboxLimits, SandboxProcess
+from .....platform.sandbox_protocol import bar_to_payload
 from .....strategy_sdk import CodeContext, SdkPrivateAccessError, Strategy, load_code_entrypoints
 from ....domain.strategy_contract import StrategyContractViolation
 from .strategy_live_runtime_helpers import _local_bar, _signal_request, _SignalRequest

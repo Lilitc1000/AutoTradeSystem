@@ -16,8 +16,8 @@ from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.security import hash_password
+from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
-from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.trading.application.strategy.live import (
     strategy_live_code_protective as strategy_live_code_protective,
 )

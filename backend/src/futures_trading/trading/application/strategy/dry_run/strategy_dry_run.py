@@ -38,7 +38,7 @@ from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import Price
-from .....sandbox import SandboxError, SandboxUnavailable
+from .....platform.sandbox import SandboxError, SandboxUnavailable
 from .....strategy_sdk import SdkPrivateAccessError
 from ....domain.service.cost_model import CommissionMode, CostModel, CostProfile, SlippageConfig, SlippageMode
 from ....domain.strategy_contract import StrategyContractViolation

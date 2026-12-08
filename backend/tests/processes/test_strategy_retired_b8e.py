@@ -11,8 +11,8 @@ import importlib.util
 import inspect
 from pathlib import Path
 
+from futures_trading.platform.sandbox import SandboxProcess, build_sandbox_command
 from futures_trading.processes import strategy_core
-from futures_trading.sandbox import SandboxProcess, build_sandbox_command
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "futures_trading"
 

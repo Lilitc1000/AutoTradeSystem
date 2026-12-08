@@ -24,7 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from .....common.errors import ValidationError
 from .....common.settings import settings
-from .....validation_protocol import ValidationRequest, encode_request
+from .....platform.validation_protocol import ValidationRequest, encode_request
 from ....infrastructure.validation_client import (
     RedisValidationClient,
     ValidationBusy,

@@ -20,8 +20,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.settings import settings
-from futures_trading.processes.strategy_validation import StrategyValidationWorker
-from futures_trading.validation_protocol import (
+from futures_trading.platform.validation_protocol import (
     MAX_REQUEST_BYTES,
     SCHEMA_VERSION,
     ValidationProtocolError,
@@ -34,6 +33,7 @@ from futures_trading.validation_protocol import (
     request_key,
     response_key,
 )
+from futures_trading.processes.strategy_validation import StrategyValidationWorker
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_SRC = REPO_ROOT / "backend" / "src" / "futures_trading"
@@ -178,7 +178,7 @@ def test_request_over_size_is_rejected() -> None:
 
 
 def test_response_request_id_must_match() -> None:
-    from futures_trading.validation_protocol import (
+    from futures_trading.platform.validation_protocol import (
         ValidationResponse,
         encode_response,
     )
@@ -332,7 +332,7 @@ def _imported_modules(path: Path) -> set[str]:
     "path",
     [
         BACKEND_SRC / "processes" / "strategy_validation.py",
-        BACKEND_SRC / "validation_protocol.py",
+        BACKEND_SRC / "platform" / "validation_protocol.py",
         BACKEND_SRC / "trading" / "infrastructure" / "validation_client.py",
         BACKEND_SRC / "trading" / "application" / "strategy" / "dry_run" / "gate.py",
     ],

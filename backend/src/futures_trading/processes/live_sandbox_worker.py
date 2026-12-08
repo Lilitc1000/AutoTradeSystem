@@ -1,6 +1,6 @@
 """B8-C3 CODE 策略沙箱 worker：每实例 bwrap 内执行用户代码，JSONL 协议。
 
-安全边界（bwrap/rlimit 见 ``sandbox.py``；旧 ``strategy_worker`` 已随 B8-E 删除）：
+安全边界（bwrap/rlimit 见 ``platform/sandbox.py``；旧 ``strategy_worker`` 已随 B8-E 删除）：
 
 - 只接收代码/参数/历史 bar/只读持仓与订单快照，不接收凭证、DB/Redis/CTP
   socket；父进程独占所有 IO 与交易出口；
@@ -32,7 +32,7 @@ from decimal import Decimal
 from typing import Any
 
 from ..common.market_data_dto import Bar as DomainBar
-from ..sandbox_protocol import bar_from_payload
+from ..platform.sandbox_protocol import bar_from_payload
 from ..strategy_sdk import (
     Bar,
     CodeContext,

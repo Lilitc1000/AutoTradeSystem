@@ -15,8 +15,8 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
+from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes import strategy_core
-from futures_trading.sandbox_protocol import bar_to_payload
 from futures_trading.trading.application.strategy.live import strategy_live_bar_source as strategy_live_bar_source
 from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
 from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrOwnership

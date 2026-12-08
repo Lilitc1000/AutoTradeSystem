@@ -14,9 +14,7 @@ import pytest
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.processes import live_sandbox_worker as worker_module
-from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
-from futures_trading.sandbox import (
+from futures_trading.platform.sandbox import (
     _NPROC_FLOOR,
     SandboxLimits,
     SandboxProcess,
@@ -24,7 +22,9 @@ from futures_trading.sandbox import (
     _probe_nproc_floor,
     build_sandbox_command,
 )
-from futures_trading.sandbox_protocol import bar_to_payload
+from futures_trading.platform.sandbox_protocol import bar_to_payload
+from futures_trading.processes import live_sandbox_worker as worker_module
+from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
 
 CODE = """
 from futures_trading.strategy_sdk import Strategy
@@ -289,7 +289,7 @@ class TestSandboxBoundary:
 
     def test_preexec_applies_rlimits(self) -> None:
         code = (
-            "from futures_trading.sandbox import ("
+            "from futures_trading.platform.sandbox import ("
             "SandboxLimits, sandbox_preexec, _ambient_process_count, _NPROC_FLOOR, _probe_nproc_floor);"
             "import resource;"
             "sandbox_preexec(SandboxLimits(memory_mb=128, processes=7))();"
@@ -322,7 +322,7 @@ class TestSandboxBoundary:
             raise SandboxUnavailable("bwrap 不存在")
 
         monkeypatch.setattr(
-            "futures_trading.sandbox.build_sandbox_command", unavailable
+            "futures_trading.platform.sandbox.build_sandbox_command", unavailable
         )
         sandbox = SandboxProcess(
             instance_id="si-no-bwrap",
