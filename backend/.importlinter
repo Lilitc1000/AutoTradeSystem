@@ -43,6 +43,6 @@ ignore_imports =
     # --- 回测引擎直接复用 application 编排/语义（G-08-H）---
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.builtin_semantics
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll
-    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll_execution
+    futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.roll.execution
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.signal_pipeline
     futures_trading.trading.infrastructure.backtest.engine -> futures_trading.trading.application.strategy

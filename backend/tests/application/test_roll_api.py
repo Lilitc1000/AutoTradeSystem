@@ -21,18 +21,13 @@ from sqlalchemy import select
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
-from futures_trading.trading.application import (
-    roll_detector as detector,
-)
-from futures_trading.trading.application import roll_executor as executor
-from futures_trading.trading.application import roll_service as service
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.broker_position_snapshot import (
     BrokerPositionSnapshot,
 )
 from futures_trading.trading.application.lock_guard import SNAPSHOT_OK
 from futures_trading.trading.application.projections import DerivedPosition
-from futures_trading.trading.application.roll_detector import OBS_RETAINED
+from futures_trading.trading.application.roll import OBS_RETAINED, detector, executor, service
 from futures_trading.trading.domain.roll_policy import ROLL_STATUS_MANUAL_REQUIRED
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (

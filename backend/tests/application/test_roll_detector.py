@@ -17,7 +17,6 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
-from futures_trading.trading.application import roll_detector as detector
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.broker_position_snapshot import (
     SNAPSHOT_STALE,
@@ -26,7 +25,7 @@ from futures_trading.trading.application.broker_position_snapshot import (
 )
 from futures_trading.trading.application.lock_guard import SNAPSHOT_OK
 from futures_trading.trading.application.projections import DerivedPosition
-from futures_trading.trading.application.roll_detector import (
+from futures_trading.trading.application.roll import (
     BLOCK_LOCAL_TOTAL_EXCEEDS_BROKER,
     BLOCK_OWNERSHIP_INCONSISTENT,
     BLOCK_PROTECTIVE_OWNERSHIP_UNMATCHED,
@@ -42,6 +41,7 @@ from futures_trading.trading.application.roll_detector import (
     RollCandidate,
     contract_is_valid,
     detect,
+    detector,
     load_validated_events,
 )
 from futures_trading.trading.domain.model.signal import Direction

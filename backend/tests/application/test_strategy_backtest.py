@@ -371,7 +371,7 @@ class TestRollAdjust:
             }
         )
         with patch(
-            "futures_trading.trading.application.roll.trading_day_of",
+            "futures_trading.trading.application.roll.book.trading_day_of",
             side_effect=TradingCalendarError("日历不可用"),
         ), pytest.raises(ValidationError, match="fail-closed"):
             book.adjust_bars([_bar(15, BASE, "3000")], mode="difference")

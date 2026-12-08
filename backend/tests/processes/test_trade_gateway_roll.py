@@ -18,9 +18,10 @@ from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as gateway_module
 from futures_trading.processes.trade_gateway import TradeGateway
 from futures_trading.trading.application import order_projection
-from futures_trading.trading.application import roll_executor as executor
+from futures_trading.trading.application import roll as roll_module
 from futures_trading.trading.application.execution import ExecutionResult
 from futures_trading.trading.application.margin_risk import MarginDenial
+from futures_trading.trading.application.roll import executor
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     QuoteQuality,
     QuoteSnapshot,
@@ -409,7 +410,7 @@ class TestAssemblyAndIsolation:
             captured["deps"] = deps
             return executor.RollExecutionReport()
 
-        monkeypatch.setattr(executor, "run_once", _fake_run)
+        monkeypatch.setattr(roll_module, "run_once", _fake_run)
         sessions = {
             account_id: SessionStub(
                 account_id,

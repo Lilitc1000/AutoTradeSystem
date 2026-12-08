@@ -3079,7 +3079,7 @@ class TradeGateway(ProcessBase):
     async def _roll_once(
         self, sessions: dict[int, GatewaySession], router: _AccountRouter
     ) -> None:
-        from ..trading.application.roll_executor import (  # noqa: PLC0415 - 仅此处需要
+        from ..trading.application.roll import (  # noqa: PLC0415 - 仅此处需要
             RollAccountState,
             RollExecutionDeps,
             run_once,
@@ -3127,7 +3127,7 @@ class TradeGateway(ProcessBase):
         不能直接调 ``router.execute``：那会跳过 ``consume_orders`` 的
         R-10 单品种限额、quote_check 与 DB 幂等占位（P0-2）。
         """
-        from ..trading.application.roll_executor import (  # noqa: PLC0415 - 受控异常
+        from ..trading.application.roll import (  # noqa: PLC0415 - 受控异常
             RollOrderBlocked,
         )
 

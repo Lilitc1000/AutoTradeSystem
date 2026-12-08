@@ -24,7 +24,7 @@ from futures_trading.trading.application.broker_position_snapshot import (
 )
 from futures_trading.trading.application.execution import ExecutionResult
 from futures_trading.trading.application.projections import DerivedPosition
-from futures_trading.trading.application.roll_executor import (
+from futures_trading.trading.application.roll import (
     RollAccountState,
     RollExecutionDeps,
 )

@@ -2,10 +2,10 @@
 只生成/查询计划与人工状态转换，不发送任何订单。
 
 边界（设计 §6/§7/§10/§12）：
-- 消费 ``roll_detector.detect()`` 的候选，调用 ``RollPolicy.decide()`` 生成数量/
+- 消费 ``detector.detect()`` 的候选，调用 ``RollPolicy.decide()`` 生成数量/
   方向/桶/保护单迁移计划；
 - 落 ``roll_plans`` + ``roll_legs``，初始状态只可能是 ``WAITING_EXEC_BAR`` 或
-  ``MANUAL_REQUIRED``；**不创建 ``roll_executor``、不发单、不改保护单/ownership**；
+  ``MANUAL_REQUIRED``；**不创建 ``executor``、不发单、不改保护单/ownership**；
 - 幂等：同一 ``(account_id, symbol, old_contract, new_contract)`` 任何状态已存在
   即复用（INV-ROLL-2）；并发插入由部分唯一索引兜底，``IntegrityError`` 回滚后
   重新查询复用；
@@ -39,13 +39,13 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...common.beijing_time import now_cst
-from ...common.errors import ValidationError
-from ...common.instrument_registry import get_instrument
-from ...common.types import ZERO, Quantity
-from ..domain.model.instrument import Exchange
-from ..domain.model.signal import Direction
-from ..domain.roll_policy import (
+from ....common.beijing_time import now_cst
+from ....common.errors import ValidationError
+from ....common.instrument_registry import get_instrument
+from ....common.types import ZERO, Quantity
+from ...domain.model.instrument import Exchange
+from ...domain.model.signal import Direction
+from ...domain.roll_policy import (
     ROLL_LEG_GROUP_MANUAL,
     ROLL_LEG_GROUP_STRATEGY,
     ROLL_LEG_TYPE_CLOSE_OLD,
@@ -60,8 +60,8 @@ from ..domain.roll_policy import (
     RollInput,
     RollPolicy,
 )
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     ROLL_PLAN_TERMINAL_STATUSES,
     AuditLog,
     RiskEvent,
@@ -69,7 +69,7 @@ from ..infrastructure.persistence.models import (
     RollPlan,
     TradeAccount,
 )
-from .roll_detector import (
+from .detector import (
     OBS_ACCOUNTS_UNAVAILABLE,
     OBS_CANDIDATE_FAILED,
     OBS_EVENT_CONFLICT,
@@ -1014,7 +1014,7 @@ async def retry_roll_plan(
 ) -> dict[str, Any]:
     """人工重试：仅 ``MANUAL_REQUIRED``/``RETRY_WAIT``（设计 §11）。"""
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .roll_executor import retry_plan
+    from .executor import retry_plan
 
     try:
         return await retry_plan(plan_id, actor=actor, reason=reason)
@@ -1031,7 +1031,7 @@ async def manual_resolve_roll_plan(
     if not str(reason).strip():
         raise ValidationError("reason 不能为空")
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .roll_executor import manual_resolve_plan
+    from .executor import manual_resolve_plan
 
     try:
         return await manual_resolve_plan(plan_id, actor=actor, reason=reason)
@@ -1051,7 +1051,7 @@ async def cancel_roll_plan(
 ) -> dict[str, Any]:
     """取消未提交平旧/无成交的计划（设计 §11/INV-ROLL-17）。"""
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .roll_executor import cancel_plan
+    from .executor import cancel_plan
 
     try:
         return await cancel_plan(plan_id, actor=actor, reason=reason)

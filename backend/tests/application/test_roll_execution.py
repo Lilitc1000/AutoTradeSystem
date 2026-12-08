@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import RollEvent
-from futures_trading.trading.application.roll_execution import (
+from futures_trading.trading.application.roll.execution import (
     ROLL_STATUS_CLOSE_ONLY,
     ROLL_STATUS_EXECUTED,
     ROLL_STATUS_PARTIAL,

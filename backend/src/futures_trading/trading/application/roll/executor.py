@@ -29,16 +29,16 @@ from typing import Any
 
 from sqlalchemy import or_, select, update
 
-from ...common.beijing_time import now_cst, to_cst
-from ...common.instrument_registry import get_instrument
-from ...common.market_data_dto import Tick
-from ...common.order_dto import OrderCommand
-from ...common.trading_calendar import TradingCalendarError, is_trading_day
-from ...common.types import ZERO, Price, Quantity
-from ..domain.model.instrument import Exchange
-from ..domain.model.order import Offset, PriceType
-from ..domain.model.signal import Direction
-from ..domain.roll_policy import (
+from ....common.beijing_time import now_cst, to_cst
+from ....common.instrument_registry import get_instrument
+from ....common.market_data_dto import Tick
+from ....common.order_dto import OrderCommand
+from ....common.trading_calendar import TradingCalendarError, is_trading_day
+from ....common.types import ZERO, Price, Quantity
+from ...domain.model.instrument import Exchange
+from ...domain.model.order import Offset, PriceType
+from ...domain.model.signal import Direction
+from ...domain.roll_policy import (
     ROLL_LEG_GROUP_STRATEGY,
     ROLL_LEG_TYPE_CLOSE_OLD,
     ROLL_LEG_TYPE_OPEN_NEW,
@@ -48,12 +48,12 @@ from ..domain.roll_policy import (
     ROLL_STATUS_WAITING_EXEC_BAR,
     migrate_trigger_price,
 )
-from ..infrastructure.ctp.ctp_session_profile import (
+from ...infrastructure.ctp.ctp_session_profile import (
     ctp_session_profile_or_default,
     trade_connection_allowed,
 )
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     Order,
     ProtectiveOrder,
     RollLeg,
@@ -61,20 +61,20 @@ from ..infrastructure.persistence.models import (
     StrategyPositionOwnership,
     TradeAccount,
 )
-from ..infrastructure.trading_sessions import is_tradable, static_sessions
-from .broker_position_snapshot import (
+from ...infrastructure.trading_sessions import is_tradable, static_sessions
+from ..broker_position_snapshot import (
     SNAPSHOT_OK,
     BrokerPositionSnapshot,
     read_broker_positions,
 )
-from .execution import ExecutionResult
-from .protective_order_service import (
+from ..execution import ExecutionResult
+from ..protective_order_service import (
     cancel_for_roll,
     create_roll_protectives,
     list_roll_protectives,
     restore_for_roll,
 )
-from .roll_service import _audit_once, _risk_once
+from .service import _audit_once, _risk_once
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +255,7 @@ def _trading_day_ok(moment: datetime) -> bool:
 
 
 def _next_trading_day_safe(day: Any) -> Any:
-    from ...common.trading_calendar import next_trading_day  # noqa: PLC0415 - 避免顶层循环
+    from ....common.trading_calendar import next_trading_day  # noqa: PLC0415 - 避免顶层循环
 
     try:
         return next_trading_day(day)

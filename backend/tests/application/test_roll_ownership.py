@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, update
 
-from futures_trading.trading.application import roll_executor as executor
-from futures_trading.trading.application.roll_executor import RollExecutor
+from futures_trading.trading.application.roll import executor
+from futures_trading.trading.application.roll.executor import RollExecutor
 from futures_trading.trading.application.strategy_live_runtime import (
     ROLL_IN_PROGRESS,
     CodeLiveRuntime,

@@ -28,8 +28,7 @@ from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
 from ..infrastructure.market_data.contract_chain import MainContractMap
 from .metrics import compute_instance_metrics
 from .report_meta import build_roll_meta
-from .roll import RollBook
-from .roll_execution import EventClockScheduler, roll_status_from_handled
+from .roll import EventClockScheduler, RollBook, roll_status_from_handled
 from .runner import BacktestReport, _json_safe
 from .signal_pipeline import SignalOutcome
 

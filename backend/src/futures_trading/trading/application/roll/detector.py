@@ -1,7 +1,7 @@
 """换月检测（Wave RC-G1）：读 16:30 validated 事件 → 按账号评估可计划性。
 
 边界（设计 §4/§5/§14.1）：
-- **只读**：不建计划、不发单、不改保护单/ownership；计划落库在 ``roll_service``。
+- **只读**：不建计划、不发单、不改保护单/ownership；计划落库在 ``service``。
 - 事件源唯一：``data/roll_events_validated.json``；只接受 ``verified=true`` 且
   ``validation`` 以 ``ok`` 开头的事件（数据中同时存在 ``ok`` 与 ``ok_tqsdk``，
   二者都是校验通过；``price_mismatch`` 等一律不判定）。
@@ -12,7 +12,7 @@
   已收盘交易日）的事件。旧事件不每日重评——否则账号仓位变化后旧事件会作用
   于新开仓；判定失败当日不补判历史事件。
 - 主力一致性（设计 §4.1）：每条 verified 事件建计划前必须与轻量主力解析器
-  （TQ 快照 → ``data/main_contracts.json``，与 ``main_contract_service.resolve``
+  （TQ 快照 → ``data/main_contracts.json``，与 ``application.market_data.resolve``
   同口径）解析出的当前主力一致，且当前主力必须等于 ``new_contract``。
   解析不可用/不一致 → 只写 P1 并跳过该事件，不生成计划。
 - 账号隔离：所有查询与候选都带 ``account_id``；计划/腿/审计/风险事件同样带账号。
@@ -41,25 +41,25 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from ...common.beijing_time import now_cst, to_cst
-from ...common.instrument_registry import get_instrument
-from ...common.types import ZERO, Quantity
-from ..domain.model.instrument import Exchange
-from ..domain.model.signal import Direction
-from ..domain.roll_policy import ProtectiveSpec
-from ..infrastructure.market_data.parquet_store import DATA_ROOT
-from ..infrastructure.market_data.quote_reader import QuotePurpose, QuoteSnapshotReader
-from ..infrastructure.persistence.database import database
-from ..infrastructure.persistence.models import (
+from ....common.beijing_time import now_cst, to_cst
+from ....common.instrument_registry import get_instrument
+from ....common.types import ZERO, Quantity
+from ...domain.model.instrument import Exchange
+from ...domain.model.signal import Direction
+from ...domain.roll_policy import ProtectiveSpec
+from ...infrastructure.market_data.parquet_store import DATA_ROOT
+from ...infrastructure.market_data.quote_reader import QuotePurpose, QuoteSnapshotReader
+from ...infrastructure.persistence.database import database
+from ...infrastructure.persistence.models import (
     ProtectiveOrder,
     StrategyInstance,
     StrategyPositionOwnership,
     TradeAccount,
 )
-from .account import AccountRuntimeRegistry
-from .broker_position_snapshot import BrokerPositionSnapshot, read_broker_positions
-from .lock_guard import SNAPSHOT_OK, local_positions
-from .projections import DerivedPosition
+from ..account import AccountRuntimeRegistry
+from ..broker_position_snapshot import BrokerPositionSnapshot, read_broker_positions
+from ..lock_guard import SNAPSHOT_OK, local_positions
+from ..projections import DerivedPosition
 
 logger = logging.getLogger(__name__)
 
@@ -272,12 +272,12 @@ def _latest_events(
 
 
 def _default_main_contract(symbol: str) -> str:
-    """轻量主力解析：TQ 快照 → 本地配置（与 ``main_contract_service.resolve`` 同口径）。
+    """轻量主力解析：TQ 快照 → 本地配置（与 ``application.market_data.resolve`` 同口径）。
 
     不 import ``main_contract_service``（顶层 pandas）；不返回交易所规则兜底或
     ``9999`` 占位——解析不可用返回空串，由检测显式写 P1，不回退猜测。
     """
-    from ..infrastructure.ctp.subscription_manager import (  # noqa: PLC0415
+    from ...infrastructure.ctp.subscription_manager import (  # noqa: PLC0415
         _default_main_contract as resolve_light,
     )
 

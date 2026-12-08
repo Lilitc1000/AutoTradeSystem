@@ -17,14 +17,14 @@ from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
-from futures_trading.trading.application import roll_service as service
-from futures_trading.trading.application.roll_detector import (
+from futures_trading.trading.application.roll import (
     BLOCK_OWNERSHIP_INCONSISTENT,
     OBS_NO_POSITION,
     OBS_RETAINED,
     DetectionReport,
     RollCandidate,
     RollObservation,
+    service,
 )
 from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.roll_policy import (

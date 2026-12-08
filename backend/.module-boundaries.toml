@@ -37,6 +37,7 @@ target_layers = [
 [public]
 account = ["trading/application/account"]
 market_data = ["trading/application/market_data"]
+roll = ["trading/application/roll"]
 settlement = ["trading/application/settlement"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
@@ -89,11 +90,11 @@ files = [
 
 [domains.roll]
 files = [
-  "trading/application/roll.py",
-  "trading/application/roll_detector.py",
-  "trading/application/roll_execution.py",
-  "trading/application/roll_executor.py",
-  "trading/application/roll_service.py",
+  "trading/application/roll/book.py",
+  "trading/application/roll/detector.py",
+  "trading/application/roll/execution.py",
+  "trading/application/roll/executor.py",
+  "trading/application/roll/service.py",
 ]
 
 [domains.execution]

@@ -53,12 +53,14 @@ from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.messaging.bus_order_port import BusOrderPort
 from ..infrastructure.trading_sessions import is_tradable
 from .projections import trading_day_start
-from .roll import ROLL_VERDICT_MAX_LAG, RollEvent, RollVerdict
-from .roll_execution import (
+from .roll import (
+    ROLL_VERDICT_MAX_LAG,
     EventRollPriceAnchor,
+    RollEvent,
     RollExecutionPlan,
     RollExecutor,
     RollLeg,
+    RollVerdict,
 )
 from .signal_pipeline import SignalOutcome, SignalPipeline
 

@@ -10,8 +10,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select, update
 
-from futures_trading.trading.application import roll_executor as executor
-from futures_trading.trading.application.roll_executor import (
+from futures_trading.trading.application.roll import executor
+from futures_trading.trading.application.roll.executor import (
     RollExecutor,
     manual_resolve_plan,
 )

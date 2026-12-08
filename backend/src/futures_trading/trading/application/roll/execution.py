@@ -12,7 +12,7 @@
 - 不复制 ``BacktestBroker`` / ``SignalPipeline`` / ``RiskEngine`` 的撮合与成本；
   本模块只调用调用方传入的 broker 的既有 ``force_fill``。
 
-与实盘 ``application/roll_executor.py`` 区分：后者是 trade_gateway 内的
+与实盘 ``application/roll/executor.py`` 区分：后者是 trade_gateway 内的
 ``roll_plans`` 异步状态机（DB/订单/保护单/ownership），这两套执行链互不复用。
 """
 
@@ -24,12 +24,12 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
-from ...common.market_data_dto import Bar
-from ...common.types import ZERO, Price, Quantity
-from ..domain.model.order import Offset, Order, PriceType
-from ..domain.model.position import Position
-from ..domain.model.signal import Direction
-from .roll import RollEvent
+from ....common.market_data_dto import Bar
+from ....common.types import ZERO, Price, Quantity
+from ...domain.model.order import Offset, Order, PriceType
+from ...domain.model.position import Position
+from ...domain.model.signal import Direction
+from .book import RollEvent
 
 # 与经典 engine 原常量同值：事件价（09:00）与执行价（当日首根 bar）天然相差
 # 约 12 小时，仅超过 5% 才视为合约/交易日错配的 suspicious 信号。

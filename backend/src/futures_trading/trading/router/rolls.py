@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
-from ..application.roll_service import (
+from ..application.roll import (
     RollError,
     cancel_roll_plan,
     create_manual_plan,

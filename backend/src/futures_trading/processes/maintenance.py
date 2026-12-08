@@ -43,7 +43,7 @@ TQ 具体合约日线 open 增量换月事件（`roll_events.json`）→ tqsdk �
 不再仅凭退出码把内部 SKIP 记成 OK。TQ 凭证只从环境继承，本进程不读取、不打印凭证值。
 
 换月检测（RC-G1）：核心维护成功且映射刷新完成后调用
-``trading.application.roll_service.run_detection``（每日 16:30，不新增轮询）。
+``trading.application.roll.run_detection``（每日 16:30，不新增轮询）。
 只读 validated 事件并生成 ``WAITING_EXEC_BAR``/``MANUAL_REQUIRED`` 计划，
 **不发任何订单**；刷新失败时只写 P1 ``ROLL_VALIDATED_UNAVAILABLE`` 不判定。
 检测异常不影响核心维护结果（写 P1 ``ROLL_DETECTION_FAILED`` + 日志）。
@@ -524,7 +524,10 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     maintenance 是同步进程，DB/Redis 检测走 ``asyncio.run`` 一次性执行；
     失败只写 P1 风险事件/日志，不改变核心维护结果（设计 §14.1 第 6 项）。
     """
-    from futures_trading.trading.application import roll_service  # noqa: PLC0415
+    from futures_trading.trading.application.roll import (  # noqa: PLC0415
+        record_detection_failure,
+        run_detection,
+    )
     from futures_trading.trading.infrastructure.persistence.database import (  # noqa: PLC0415
         database as db,
     )
@@ -533,7 +536,7 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
         # 每次都 dispose：maintenance 长驻进程每天新建 event loop，全局 engine
         # 的连接池绑定首个 loop，跨 loop 复用会报 "Event loop is closed"。
         try:
-            return await roll_service.run_detection(day, refresh_ok=refresh_ok)
+            return await run_detection(day, refresh_ok=refresh_ok)
         finally:
             await db.dispose()
 
@@ -545,7 +548,7 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
 
         async def _record_failure() -> None:
             try:
-                await roll_service.record_detection_failure(day, error_text)
+                await record_detection_failure(day, error_text)
             finally:
                 await db.dispose()
 
