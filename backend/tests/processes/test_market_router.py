@@ -19,10 +19,10 @@ import pandas as pd
 import pytest
 from fastapi import HTTPException
 
-from futures_trading.trading.infrastructure import parquet_store
 from futures_trading.trading.infrastructure.market_data import (
     QuoteQuality,
     QuoteSnapshot,
+    parquet_store,
     quote_reader,
 )
 from futures_trading.trading.infrastructure.persistence import models

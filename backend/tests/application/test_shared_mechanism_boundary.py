@@ -55,7 +55,7 @@ DEF_RE = re.compile(
 OUT_OF_SCOPE_HITS = {
     ("application/strategy_runtime.py", "_apply_fills"),
     ("application/strategy_runtime.py", "_symbol_position"),
-    ("application/main_contract_service.py", "_belongs_to"),
+    ("application/market_data/main_contracts.py", "_belongs_to"),
 }
 
 

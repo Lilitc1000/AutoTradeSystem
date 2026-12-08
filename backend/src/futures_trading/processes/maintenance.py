@@ -79,11 +79,11 @@ from futures_trading.common.trading_calendar import (
     is_trading_day,
 )
 from futures_trading.processes import derived_repair
-from futures_trading.trading.infrastructure.bar_aggregation import (
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     bucket_start,
     expected_minutes,
 )
-from futures_trading.trading.infrastructure.parquet_store import (
+from futures_trading.trading.infrastructure.market_data.parquet_store import (
     DATA_ROOT,
     load_bars_df,
 )

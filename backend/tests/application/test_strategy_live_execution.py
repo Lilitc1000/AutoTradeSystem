@@ -31,7 +31,7 @@ from futures_trading.trading.application.strategy_live_runtime import (
     load_live_spec,
 )
 from futures_trading.trading.domain.model.order import Offset
-from futures_trading.trading.infrastructure.bar_aggregation import next_interval_open
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import next_interval_open
 
 BASE = datetime(2026, 1, 5, 9, 0)
 

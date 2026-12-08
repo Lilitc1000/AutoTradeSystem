@@ -23,13 +23,13 @@ from typing import cast
 
 import pandas as pd
 
-from ...common.contract_key import contract_key
-from ...common.market_data_dto import Bar
-from ...common.types import ZERO, Price, Quantity
+from ....common.contract_key import contract_key
+from ....common.market_data_dto import Bar
+from ....common.types import ZERO, Price, Quantity
 
 logger = logging.getLogger(__name__)
 
-DATA_ROOT = Path(__file__).resolve().parents[4] / "data"  # repo/data
+DATA_ROOT = Path(__file__).resolve().parents[5] / "data"  # backend/data
 # P2-12：行情 Parquet 的 contract 标签只有一种规范大小写——小写
 # （如 RB2701→rb2701、RBL8→rbl8、KQ.m@CFFEX.IF→kq.m@cffex.if）。
 # 所有写入入口与历史数据修复脚本必须复用 normalize_contract_label，

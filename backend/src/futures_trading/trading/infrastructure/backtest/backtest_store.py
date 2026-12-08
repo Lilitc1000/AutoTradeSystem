@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 
 from ....common.errors import ValidationError
-from ..parquet_store import DATA_ROOT
+from ..market_data.parquet_store import DATA_ROOT
 
 BACKTEST_ROOT = DATA_ROOT / "backtest"
 

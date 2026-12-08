@@ -36,7 +36,7 @@ from futures_trading.processes.tq_stream import (
     _tq_source_channels,
     _tq_symbol,
 )
-from futures_trading.trading.infrastructure.bar_aggregation import interval_name
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import interval_name
 
 
 def _row(close_oi: object = 12345.0) -> pd.Series:
@@ -73,7 +73,7 @@ class TestPersistBarOpenInterest:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """写入路径抽查：落盘后的 Parquet 行 OI > 0（运行态抽查留给 test）。"""
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         bar = _bar_from_row(_row(), "rb", 1, "rb2701")
@@ -269,7 +269,7 @@ class TestFormingAndClosedBarDedup:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """forming 先落盘、完成 bar 后落盘：同 ts 只留最终 OHLCV。"""
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         forming = _bar_from_row(_row_at("2026-10-22 09:01:00", 3501.0), "rb", 1, "rb2701")
@@ -696,7 +696,7 @@ class TestLocalDaySeed:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """窗口外的脏行不得混入；窗口首根（前夜盘 21:00）必须保留。"""
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         parquet_store.append_bars(
@@ -723,7 +723,7 @@ class TestLocalDaySeed:
         assert Decimal(str(bars[0][0].open)) == Decimal("3600")
 
     def test_local_day_seed_empty_without_parquet(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         assert tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0)) == []
@@ -755,7 +755,7 @@ class TestLocalDaySeed:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """重启后 SSE day forming 与 REST 1m 聚合同口径：非 partial、open 正确。"""
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         parquet_store.append_bars(
@@ -794,7 +794,7 @@ class TestLocalDaySeed:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """本地 1m 的 source 随 seed 返回，供跨源判定；旧行按 legacy。"""
-        from futures_trading.trading.infrastructure import parquet_store
+        from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         parquet_store.append_bars(

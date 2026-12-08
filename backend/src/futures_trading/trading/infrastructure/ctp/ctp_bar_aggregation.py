@@ -46,7 +46,7 @@ from typing import Any
 from ....common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM, normalize_environment
 from ....common.market_data_dto import Bar, Tick
 from ....common.settings import settings
-from ..bar_aggregation import (
+from ..market_data.bar_aggregation import (
     AGG_INTERVALS,
     GapInfo,
     MultiIntervalAggregator,
@@ -55,7 +55,7 @@ from ..bar_aggregation import (
     expected_minutes,
     interval_name,
 )
-from ..bar_aggregator import MIN_TICK_COVERAGE, BarAggregator
+from ..market_data.bar_aggregator import MIN_TICK_COVERAGE, BarAggregator
 from .ctp_session_profile import ctp_session_profile_or_default
 
 logger = logging.getLogger(__name__)

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from futures_trading.processes import md_gateway as G
-from futures_trading.trading.application.ctp_subscription_registry import (
+from futures_trading.trading.application.market_data import (
     CtpSubscriptionRegistry,
     InMemorySubscriptionStore,
 )

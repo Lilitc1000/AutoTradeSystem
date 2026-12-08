@@ -31,7 +31,7 @@ from futures_trading.trading.application.strategy_backtest import (
 )
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT, load_bars
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from tests.support.cost import default_cost_model
 
 EVIDENCE_DIR = DATA_ROOT / "acceptance" / "202612" / "batch3" / "a2c"

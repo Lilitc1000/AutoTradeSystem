@@ -32,17 +32,17 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from ...common.contract_codes import active_contract_codes
-from ...common.instrument_registry import get_instrument, known_symbols
-from ..domain.model.instrument import Exchange
+from ....common.contract_codes import active_contract_codes
+from ....common.instrument_registry import get_instrument, known_symbols
+from ...domain.model.instrument import Exchange
 
 if TYPE_CHECKING:
-    from ..infrastructure.market_data.quote_reader import QuoteSnapshotReader
+    from ...infrastructure.market_data.quote_reader import QuoteSnapshotReader
 
 logger = logging.getLogger(__name__)
 
 # 配置文件位置：repo/backend/data/main_contracts.json
-CONFIG_PATH = Path(__file__).resolve().parents[4] / "data" / "main_contracts.json"
+CONFIG_PATH = Path(__file__).resolve().parents[5] / "data" / "main_contracts.json"
 
 # TQ 快照主力合约缓存：tq_stream 无论是否有 tick 每 30s 兜底刷新快照键，
 # 主力换月以天计——30s 足以跟随换月，又避免列表页每 5s 轮询 × 百品种直读 Redis。
@@ -155,7 +155,7 @@ def _snapshot_contract(symbol: str) -> str | None:
     if _live_reader is None:
         # 延迟导入：QuoteSnapshotReader 依赖 Redis/总线适配层；本模块也可能在
         # 仅需静态映射的进程里被加载，不应常驻更多依赖。
-        from ..infrastructure.market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415
+        from ...infrastructure.market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415
 
         _live_reader = QuoteSnapshotReader()
     try:

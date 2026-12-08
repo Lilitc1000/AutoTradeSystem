@@ -15,7 +15,7 @@ from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import GatewaySession, TradeGateway
-from futures_trading.trading.application import main_contract_service
+from futures_trading.trading.application import market_data as main_contract_service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     Order,

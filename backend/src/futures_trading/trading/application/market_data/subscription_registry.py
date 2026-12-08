@@ -16,30 +16,27 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Protocol
 
-POSITION = "POSITION"
-STRATEGY = "STRATEGY"
-PROTECTIVE = "PROTECTIVE"
-PENDING_ORDER = "PENDING_ORDER"
-MANUAL_VIEW = "MANUAL_VIEW"
-
-SOURCES = frozenset({POSITION, STRATEGY, PROTECTIVE, PENDING_ORDER, MANUAL_VIEW})
-# 账号切换/停用时可移除的来源；持仓/保护单/未完成委托是硬保留（设计 §8.2/§10.2）。
-RETIRABLE_SOURCES = frozenset({STRATEGY, MANUAL_VIEW})
-PERSISTENT_SOURCES = frozenset({POSITION, STRATEGY, PROTECTIVE, PENDING_ORDER})
-
-DEFAULT_UNSUB_GRACE_SECONDS = 300
-DEFAULT_MANUAL_VIEW_TTL_SECONDS = 60
-
-
-def normalize_contract(value: object) -> str:
-    """统一合约键：去交易所前缀（``SHFE.rb2701`` → ``rb2701``）。"""
-    text = str(value or "").strip()
-    return text.split(".")[-1] if "." in text else text
+from ....common.subscription_demand import (
+    DEFAULT_MANUAL_VIEW_TTL_SECONDS,
+    DEFAULT_UNSUB_GRACE_SECONDS,
+    MANUAL_VIEW,
+    PENDING_ORDER,
+    PERSISTENT_SOURCES,
+    POSITION,
+    PROTECTIVE,
+    RETIRABLE_SOURCES,
+    SOURCES,
+    STRATEGY,
+    AccountRetirement,
+    SubscriptionDelta,
+    SubscriptionPlan,
+    normalize_contract,
+)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -127,41 +124,6 @@ class InMemorySubscriptionStore:
 
     async def clear(self, account_id: int) -> None:
         self._data.pop(account_id, None)
-
-
-@dataclass(frozen=True)
-class SubscriptionDelta:
-    """一次来源更新带来的引用变化（用于日志/验收，不直接驱动退订）。"""
-
-    to_subscribe: tuple[str, ...] = ()
-    to_unsubscribe: tuple[str, ...] = ()
-    empty: bool = True
-
-
-@dataclass(frozen=True)
-class SubscriptionPlan:
-    """某账号当前的订阅计划（md_gateway 按它对齐 CTP 会话）。"""
-
-    account_id: int
-    contracts: tuple[str, ...] = ()
-    active: tuple[str, ...] = ()
-    sources: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    to_subscribe: tuple[str, ...] = ()
-    to_unsubscribe: tuple[str, ...] = ()
-    empty: bool = True
-
-    @property
-    def wanted(self) -> frozenset[str]:
-        return frozenset(self.contracts)
-
-
-@dataclass(frozen=True)
-class AccountRetirement:
-    """账号切换/停用后的安全退订结果。"""
-
-    removed_sources: tuple[str, ...] = ()
-    remaining: tuple[str, ...] = ()
-    close_session: bool = False
 
 
 class CtpSubscriptionRegistry:

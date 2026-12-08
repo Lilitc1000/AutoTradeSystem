@@ -81,7 +81,7 @@ from futures_trading.processes.derived_repair import (
     DERIVED_DIRTY_KEY,
     is_derived_interval,
 )
-from futures_trading.trading.infrastructure.bar_aggregation import (
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     AGG_INTERVALS,
     MultiIntervalAggregator,
     bucket_final_at,
@@ -92,15 +92,23 @@ from futures_trading.trading.infrastructure.bar_aggregation import (
     trading_day_start,
     trading_segments,
 )
-from futures_trading.trading.infrastructure.bar_aggregator import (
+from futures_trading.trading.infrastructure.market_data.bar_aggregator import (
     BarAggregator,
     TickCoverage,
 )
-from futures_trading.trading.infrastructure.bar_canonical_arbiter import (
+from futures_trading.trading.infrastructure.market_data.bar_canonical_arbiter import (
     CTP_SOURCE_CHANNEL_PREFIX,
     TQ_SOURCE_CHANNEL_PREFIX,
     CanonicalBar,
     CanonicalBarArbiter,
+)
+from futures_trading.trading.infrastructure.market_data.parquet_store import (
+    BAR_SOURCE_LEGACY,
+    append_bars,
+    df_to_bars,
+    latest_ts,
+    load_bars_range,
+    normalize_bar_source,
 )
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
     DEFAULT_DISPLAY_MAX_AGE_SECONDS,
@@ -108,14 +116,6 @@ from futures_trading.trading.infrastructure.market_data.quote_reader import (
 )
 from futures_trading.trading.infrastructure.messaging.bus import (
     QUOTE_SNAPSHOT_TTL_SECONDS,
-)
-from futures_trading.trading.infrastructure.parquet_store import (
-    BAR_SOURCE_LEGACY,
-    append_bars,
-    df_to_bars,
-    latest_ts,
-    load_bars_range,
-    normalize_bar_source,
 )
 
 if TYPE_CHECKING:

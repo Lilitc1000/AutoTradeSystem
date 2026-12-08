@@ -57,7 +57,7 @@ from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.infrastructure.backtest import engine as engine_module
 from futures_trading.trading.infrastructure.backtest.engine import BacktestConfig
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from tests.support.cost import legacy_cost_model
 
 EVIDENCE_DIR = DATA_ROOT / "acceptance" / "202612" / "batch3" / "a0"

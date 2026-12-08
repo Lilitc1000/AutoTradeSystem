@@ -22,7 +22,7 @@ from futures_trading.trading.application.strategy_runtime import (
     StrategyRuntime,
 )
 from futures_trading.trading.infrastructure.backtest import backtest_store
-from futures_trading.trading.infrastructure.parquet_store import df_to_bars
+from futures_trading.trading.infrastructure.market_data.parquet_store import df_to_bars
 from tests.support.cost import legacy_cost_model
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
@@ -535,7 +535,7 @@ class TestContractMap:
     def test_contract_for_and_roll_days(self) -> None:
         from datetime import date
 
-        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 
         mapping = MainContractMap(
             {
@@ -555,7 +555,7 @@ class TestContractMap:
     def test_bad_contract_ignored(self) -> None:
         from datetime import date
 
-        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 
         mapping = MainContractMap({"rb": {"2026-01-05": "RBL8", "2026-01-06": "rb2610"}})
         assert mapping.contract_for("rb", date(2026, 1, 5)) is None
@@ -563,7 +563,7 @@ class TestContractMap:
 
     def test_datetime_uses_trading_day_for_night_session(self) -> None:
         """夜盘 21:00 属于下一交易日，不能按自然日映射旧合约。"""
-        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 
         mapping = MainContractMap(
             {
@@ -579,7 +579,7 @@ class TestContractMap:
 
     def test_datetime_weekend_dawn_maps_next_trading_day(self) -> None:
         """周六凌晨延续周五夜盘，归属下周一。"""
-        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 
         mapping = MainContractMap(
             {
@@ -593,7 +593,7 @@ class TestContractMap:
         assert mapping.contract_for("rb", datetime(2026, 1, 10, 2, 30)) == "rb2615"
 
     def test_no_mapping_returns_none_and_strict_coverage(self) -> None:
-        from futures_trading.trading.infrastructure.contract_chain import MainContractMap
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 
         mapping = MainContractMap({"rb": {"2026-01-05": "rb2605"}})
         assert mapping.contract_for("rb", date(2026, 1, 2)) is None

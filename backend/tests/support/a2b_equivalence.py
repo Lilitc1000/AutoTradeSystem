@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from tests.support import backtest_equivalence_baseline as h
 from tests.support import builtin_runtime_equivalence as eq
 

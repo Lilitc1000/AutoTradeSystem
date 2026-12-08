@@ -41,15 +41,15 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from futures_trading.common.instrument_registry import (  # noqa: E402
+from futures_trading.common.instrument_registry import (
     NO_SOURCE_SYMBOLS as NO_SOURCE,
 )
-from futures_trading.common.trading_calendar import (  # noqa: E402
+from futures_trading.common.trading_calendar import (
     DEFAULT_CLOSE_TIME,
     is_trading_day,
 )
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT, load_bars_df  # noqa: E402
-from futures_trading.trading.infrastructure.trading_sessions import CFFEX  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars_df
+from futures_trading.trading.infrastructure.trading_sessions import CFFEX
 
 INTERVAL_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "4h": 240, "day": 1440}
 # 数据层：主层 bars + 次主连 L7 bars_l7（与 fetch_exhq/backfill 的路径规则一致）

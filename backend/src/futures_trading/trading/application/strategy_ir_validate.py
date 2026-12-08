@@ -123,7 +123,7 @@ def available_data_symbols(
     timeframes: Collection[str] | None = None,
 ) -> dict[str, set[str]]:
     """读取 ``data/bars`` 的可用品种（只列文件名，不加载 parquet 内容）。"""
-    from ..infrastructure.parquet_store import list_symbols
+    from ..infrastructure.market_data.parquet_store import list_symbols
 
     selected = list(timeframes) if timeframes is not None else list(SUPPORTED_TIMEFRAMES)
     return {timeframe: set(list_symbols(timeframe)) for timeframe in selected}

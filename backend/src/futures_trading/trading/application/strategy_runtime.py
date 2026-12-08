@@ -1970,7 +1970,7 @@ class StrategyRuntime:
             # 延迟导入：main_contract_service 依赖 pandas；沙箱 worker 的
             # 常规路径只需要静态品种元数据，避免为极少数兜底场景常驻
             # OpenBLAS/pandas 内存。
-            from .main_contract_service import resolve as resolve_main_contract
+            from .market_data import resolve as resolve_main_contract
 
             contract = resolve_main_contract(bar.symbol)
         if not contract:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from futures_trading.trading.infrastructure.parquet_store import resample_bars
+from futures_trading.trading.infrastructure.market_data.parquet_store import resample_bars
 
 
 def _minute_rows(pairs: list[tuple[str, float]]) -> pd.DataFrame:

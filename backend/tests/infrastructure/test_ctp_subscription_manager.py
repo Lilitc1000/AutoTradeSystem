@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from futures_trading.trading.application.ctp_subscription_registry import (
+from futures_trading.trading.application.market_data import (
     POSITION,
     PROTECTIVE,
     STRATEGY,

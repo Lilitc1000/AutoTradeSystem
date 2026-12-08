@@ -40,7 +40,7 @@ from ...common.market_data_dto import Bar
 from ..domain.model.strategy import StrategyType
 from ..domain.service.cost_model import CostModel
 from ..infrastructure.backtest.engine import BacktestConfig
-from ..infrastructure.parquet_store import DATA_ROOT, load_bars
+from ..infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from .backtest_service import MIN_BARS_IN_RANGE, _filter_bars_by_day, _interval_minutes
 from .builtin_signal_runtime import BuiltinSignalRuntime
 from .metrics import compute_instance_metrics

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.infrastructure.bar_canonical_arbiter import (
+from futures_trading.trading.infrastructure.market_data.bar_canonical_arbiter import (
     BAR_CANONICAL_REJECTED,
     BAR_FINAL_CONFLICT,
     BAR_LATE_SOURCE_DROPPED,
@@ -410,7 +410,7 @@ def test_sim_output_is_empty_so_canonical_never_reaches_parquet(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """SIM 候选被拒 → 仲裁无 canonical 输出 → tq_stream 不排队/不落盘。"""
-    from futures_trading.trading.infrastructure import parquet_store
+    from futures_trading.trading.infrastructure.market_data import parquet_store
 
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     arbiter, _events = _arbiter()

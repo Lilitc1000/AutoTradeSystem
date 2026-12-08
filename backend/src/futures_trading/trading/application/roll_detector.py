@@ -47,8 +47,8 @@ from ...common.types import ZERO, Quantity
 from ..domain.model.instrument import Exchange
 from ..domain.model.signal import Direction
 from ..domain.roll_policy import ProtectiveSpec
+from ..infrastructure.market_data.parquet_store import DATA_ROOT
 from ..infrastructure.market_data.quote_reader import QuotePurpose, QuoteSnapshotReader
-from ..infrastructure.parquet_store import DATA_ROOT
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import (
     ProtectiveOrder,

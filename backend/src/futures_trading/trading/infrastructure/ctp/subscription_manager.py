@@ -31,14 +31,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ....common.settings import settings
-from ...application.ctp_subscription_registry import (
+from ....common.subscription_demand import (
     MANUAL_VIEW,
     PENDING_ORDER,
     POSITION,
     PROTECTIVE,
     STRATEGY,
-    CtpSubscriptionRegistry,
     SubscriptionDelta,
+    SubscriptionDemandPort,
 )
 
 logger = logging.getLogger(__name__)
@@ -1060,7 +1060,7 @@ class CtpDemandCollector:
 
 
 async def apply_snapshot(
-    registry: CtpSubscriptionRegistry,
+    registry: SubscriptionDemandPort,
     snapshot: PersistentDemandSnapshot,
     *,
     now: datetime | None = None,

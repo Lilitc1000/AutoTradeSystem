@@ -37,19 +37,26 @@ from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
 from ...common.trading_calendar import TradingCalendarError, previous_trading_day
 from ..application.account import AccountService, effective_environment
-from ..application.ctp_subscription_registry import (
+from ..application.market_data import (
     MANUAL_VIEW,
     CtpSubscriptionRegistry,
     SubscriptionDelta,
     SubscriptionPlan,
     normalize_contract,
 )
-from ..application.main_contract_service import resolve as resolve_main_contract
+from ..application.market_data import resolve as resolve_main_contract
 from ..application.roll import RollBook, resolve_roll_events_path
-from ..infrastructure.bar_aggregation import day_window, trading_day_start
 from ..infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
     RedisSubscriptionStore,
+)
+from ..infrastructure.market_data.bar_aggregation import day_window, trading_day_start
+from ..infrastructure.market_data.parquet_store import (
+    DATA_ROOT,
+    list_symbols,
+    load_bars_df,
+    load_bars_range,
+    resample_bars,
 )
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,
@@ -58,13 +65,6 @@ from ..infrastructure.market_data.quote_reader import (
     QuoteUnavailableReason,
 )
 from ..infrastructure.messaging.bus import MessageBus
-from ..infrastructure.parquet_store import (
-    DATA_ROOT,
-    list_symbols,
-    load_bars_df,
-    load_bars_range,
-    resample_bars,
-)
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import TradeAccount
 from ..infrastructure.trading_sessions import static_has_night, static_sessions

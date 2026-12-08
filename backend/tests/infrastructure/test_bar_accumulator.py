@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from futures_trading.trading.infrastructure import bar_accumulator
-from futures_trading.trading.infrastructure.bar_accumulator import BarAccumulator
+from futures_trading.trading.infrastructure.market_data import bar_accumulator
+from futures_trading.trading.infrastructure.market_data.bar_accumulator import BarAccumulator
 
 
 class FakeBus:

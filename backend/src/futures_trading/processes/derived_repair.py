@@ -38,7 +38,7 @@ from typing import Any
 import pandas as pd
 
 from futures_trading.common.instrument_registry import NO_SOURCE_SYMBOLS
-from futures_trading.trading.infrastructure.parquet_store import load_bars_df
+from futures_trading.trading.infrastructure.market_data.parquet_store import load_bars_df
 
 logger = logging.getLogger("derived_repair")
 

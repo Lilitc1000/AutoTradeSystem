@@ -46,8 +46,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from futures_trading.common.contract_key import contract_key  # noqa: E402
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
+from futures_trading.common.contract_key import contract_key
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 
 DEFAULT_EVENTS = DATA_ROOT / "roll_events_validated.json"
 DEFAULT_BARS_DIR = DATA_ROOT / "bars" / "1m"

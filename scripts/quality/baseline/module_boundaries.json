@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "a1335d2",
+  "commit": "ee3d182",
   "config": "backend/.module-boundaries.toml",
   "cross_domain_edges": [
     {
@@ -302,13 +302,6 @@
       "dst": "trading/application/roll.py",
       "src_domain": "strategy",
       "dst_domain": "roll",
-      "upward": false
-    },
-    {
-      "src": "trading/application/strategy_runtime.py",
-      "dst": "trading/application/main_contract_service.py",
-      "src_domain": "strategy",
-      "dst_domain": "market_data",
       "upward": false
     },
     {

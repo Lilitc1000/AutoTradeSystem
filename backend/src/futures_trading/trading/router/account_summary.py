@@ -19,14 +19,14 @@ from sqlalchemy import select
 
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
-from ..application.main_contract_service import resolve as resolve_main_contract
+from ..application.market_data import resolve as resolve_main_contract
 from ..application.projections import estimate_account, project_account_trades
+from ..infrastructure.market_data.parquet_store import load_bars_df
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,
     QuoteSnapshotReader,
 )
 from ..infrastructure.messaging.bus import MessageBus
-from ..infrastructure.parquet_store import load_bars_df
 from ..infrastructure.persistence.models import DailyPnl
 from . import trading_shared as shared
 from .account_scope import resolve_account_scope

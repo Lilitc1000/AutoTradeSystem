@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from futures_trading.trading.application.ctp_subscription_registry import (
+from futures_trading.trading.application.market_data import (
     MANUAL_VIEW,
     PENDING_ORDER,
     POSITION,

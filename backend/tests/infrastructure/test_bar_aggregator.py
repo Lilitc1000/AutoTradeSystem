@@ -9,7 +9,7 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator
+from futures_trading.trading.infrastructure.market_data.bar_aggregator import BarAggregator
 
 T0 = datetime(2026, 10, 16, 9, 30, tzinfo=UTC)
 

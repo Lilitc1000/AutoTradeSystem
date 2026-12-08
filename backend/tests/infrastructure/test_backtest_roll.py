@@ -48,7 +48,7 @@ from futures_trading.trading.infrastructure.backtest.engine import (
     BacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
-from futures_trading.trading.infrastructure.parquet_store import load_bars
+from futures_trading.trading.infrastructure.market_data.parquet_store import load_bars
 from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0)

@@ -28,7 +28,7 @@ from futures_trading.trading.application.strategy_backtest import (
     MultiPeriodBacktestEngine,
 )
 from futures_trading.trading.infrastructure.backtest.engine import BacktestResult
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from tests.support import backtest_equivalence_baseline as h
 from tests.support.cost import legacy_cost_model
 

@@ -242,7 +242,7 @@ def _current_main_contract(symbol: str) -> str:
         return ""
     try:
         # 延迟导入：main_contract_service 依赖 pandas，避免进程启动即加载。
-        from ..trading.application.main_contract_service import resolve as resolve_main
+        from ..trading.application.market_data import resolve as resolve_main
 
         resolved = _normalize_contract(resolve_main(symbol))
     except Exception:  # noqa: BLE001 - 解析失败按“合约不可确认”降级

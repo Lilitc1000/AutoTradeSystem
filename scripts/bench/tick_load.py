@@ -60,7 +60,7 @@ try:  # 需要区分“生产聚合器可用/不可用”
     from futures_trading.common.instrument_registry import get_instrument, known_symbols
     from futures_trading.common.market_data_dto import Tick
     from futures_trading.common.types import Price, Quantity
-    from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator
+    from futures_trading.trading.infrastructure.market_data.bar_aggregator import BarAggregator
 except Exception as _exc:  # noqa: BLE001 缺依赖时降级，不阻断 dry-run
     BarAggregator = None
     Tick = None

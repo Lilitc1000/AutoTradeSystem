@@ -135,8 +135,8 @@ from ..trading.domain.strategy_contract import (
     TIMEFRAME_MINUTES,
     StrategyContractViolation,
 )
+from ..trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from ..trading.infrastructure.messaging.bus import MessageBus
-from ..trading.infrastructure.parquet_store import DATA_ROOT, load_bars
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.trading_sessions import in_trading_window
 from .base import ProcessBase

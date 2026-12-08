@@ -22,8 +22,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from futures_trading.common.contract_codes import contract_codes  # noqa: E402
-from futures_trading.trading.infrastructure.parquet_store import save_bars  # noqa: E402
+from futures_trading.common.contract_codes import contract_codes
+from futures_trading.trading.infrastructure.market_data.parquet_store import save_bars
 
 # 合约月份枚举（与 MainContractService 共用 common 实现）
 _contract_codes = contract_codes

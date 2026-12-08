@@ -29,7 +29,7 @@ from typing import Any, cast
 
 from ....common.beijing_time import to_cst
 from ....common.settings import settings
-from ..bar_aggregation import trading_segments
+from .bar_aggregation import trading_segments
 
 logger = logging.getLogger(__name__)
 

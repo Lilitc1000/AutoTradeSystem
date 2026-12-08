@@ -37,7 +37,7 @@ from typing import Any
 
 from ..common.instrument_registry import get_instrument
 from ..common.settings import settings
-from ..trading.application.ctp_subscription_registry import (
+from ..trading.application.market_data import (
     CtpSubscriptionRegistry,
     SubscriptionPlan,
     normalize_contract,

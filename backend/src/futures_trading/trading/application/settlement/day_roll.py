@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from ....common.beijing_time import to_cst
 from ....common.instrument_registry import get_instrument
-from ...infrastructure.parquet_store import load_bars_df
+from ...infrastructure.market_data.parquet_store import load_bars_df
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import (
     AuditLog,

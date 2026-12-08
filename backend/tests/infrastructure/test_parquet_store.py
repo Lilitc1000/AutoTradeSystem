@@ -16,7 +16,7 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.infrastructure import parquet_store
+from futures_trading.trading.infrastructure.market_data import parquet_store
 
 
 def _bar(ts: str, close: float) -> Bar:

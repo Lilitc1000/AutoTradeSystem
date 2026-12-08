@@ -41,20 +41,20 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from futures_trading.common.instrument_registry import known_symbols  # noqa: E402
-from futures_trading.trading.infrastructure.bar_aggregation import (  # noqa: E402
+from futures_trading.common.instrument_registry import known_symbols
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     AGG_INTERVALS,
     bucket_final_at,
     interval_name,
 )
-from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_SOURCE_LEGACY,
     BAR_SOURCES,
     load_bars_df,
     normalize_bar_source,
     save_bars,
 )
-from futures_trading.trading.infrastructure.trading_sessions import (  # noqa: E402
+from futures_trading.trading.infrastructure.trading_sessions import (
     static_sessions,
 )
 

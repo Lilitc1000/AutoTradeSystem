@@ -15,8 +15,8 @@ import asyncio
 from datetime import datetime
 
 from ....common.logging import setup_logging
+from ..market_data.parquet_store import load_bars_df
 from ..messaging.bus import MessageBus
-from ..parquet_store import load_bars_df
 
 
 def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str, object]:

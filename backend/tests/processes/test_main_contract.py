@@ -7,7 +7,7 @@ import time
 import pytest
 
 from futures_trading.common.instrument_registry import known_symbols
-from futures_trading.trading.application import main_contract_service as mcs
+from futures_trading.trading.application.market_data import main_contracts as mcs
 
 
 class _NoQuoteReader:

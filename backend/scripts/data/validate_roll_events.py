@@ -39,8 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from futures_trading.common.instrument_registry import get_instrument  # noqa: E402
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
+from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 
 
 def _near(price: Decimal, actual: float, tick: Decimal) -> bool:

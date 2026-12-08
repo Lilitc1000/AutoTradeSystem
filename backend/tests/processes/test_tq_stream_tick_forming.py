@@ -38,12 +38,12 @@ from futures_trading.processes.tq_stream import (
     _to_beijing,
     _watermark_from_parquet,
 )
-from futures_trading.trading.infrastructure import parquet_store
-from futures_trading.trading.infrastructure.bar_aggregation import (
+from futures_trading.trading.infrastructure.market_data import parquet_store
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     MultiIntervalAggregator,
     interval_name,
 )
-from futures_trading.trading.infrastructure.bar_aggregator import BarAggregator
+from futures_trading.trading.infrastructure.market_data.bar_aggregator import BarAggregator
 
 T0 = datetime(2026, 11, 10, 9, 0, 0)
 

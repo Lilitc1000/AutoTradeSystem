@@ -42,7 +42,7 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from futures_trading.trading.infrastructure.parquet_store import (  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.parquet_store import (
     CONTRACT_CANONICAL_CASE,
     DATA_ROOT,
     normalize_contract_label,

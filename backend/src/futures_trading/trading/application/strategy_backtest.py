@@ -25,7 +25,7 @@ from ...common.trading_calendar import trading_day_of
 from ..domain.model.order import PriceType
 from ..infrastructure.backtest.backtest_broker import BacktestBroker
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestResult
-from ..infrastructure.contract_chain import MainContractMap
+from ..infrastructure.market_data.contract_chain import MainContractMap
 from .metrics import compute_instance_metrics
 from .report_meta import build_roll_meta
 from .roll import RollBook

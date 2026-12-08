@@ -36,6 +36,7 @@ target_layers = [
 # （B–H）加入：B 批 settlement 已成包，包根为跨域唯一公开入口。
 [public]
 account = ["trading/application/account"]
+market_data = ["trading/application/market_data"]
 settlement = ["trading/application/settlement"]
 
 # kernel 层保留在 target_layers 尾部用于层序校验，但已无 application 文件。
@@ -54,8 +55,8 @@ files = [
 
 [domains.market_data]
 files = [
-  "trading/application/ctp_subscription_registry.py",
-  "trading/application/main_contract_service.py",
+  "trading/application/market_data/main_contracts.py",
+  "trading/application/market_data/subscription_registry.py",
 ]
 
 [domains.risk_protection]

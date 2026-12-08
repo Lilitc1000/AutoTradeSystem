@@ -38,7 +38,7 @@ from ....common.types import Money, Price, Quantity
 from ...domain.model.instrument import Instrument
 from ...domain.model.order import Offset, Order, OrderStatus, PriceType
 from ...domain.model.signal import Direction
-from ..bar_aggregator import BarAggregator
+from ..market_data.bar_aggregator import BarAggregator
 from . import mapping
 from .ctp_session_profile import ctp_session_profile_or_default
 from .field_limits import validate_ctp_config

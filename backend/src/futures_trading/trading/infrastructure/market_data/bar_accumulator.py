@@ -21,8 +21,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from ...common.settings import persist_bars_enabled
-from .messaging.bus import MessageBus
+from ....common.settings import persist_bars_enabled
+from ..messaging.bus import MessageBus
 from .parquet_store import (
     BAR_SOURCE_LEGACY,
     append_bars,

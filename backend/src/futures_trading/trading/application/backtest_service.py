@@ -35,8 +35,8 @@ from ..domain.strategy_plan.validator import validate_plan
 from ..infrastructure.backtest.backtest_store import save_equity_curve
 from ..infrastructure.backtest.engine import BacktestCancelled, BacktestConfig
 from ..infrastructure.backtest.timeline_store import delete_timeline, save_timeline
-from ..infrastructure.contract_chain import load_contract_map
-from ..infrastructure.parquet_store import DATA_ROOT, list_symbols, load_bars
+from ..infrastructure.market_data.contract_chain import load_contract_map
+from ..infrastructure.market_data.parquet_store import DATA_ROOT, list_symbols, load_bars
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import BacktestRun, BacktestTrade
 from .account import ensure_backtest_create

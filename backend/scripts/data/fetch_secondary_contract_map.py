@@ -50,9 +50,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from futures_trading.common.contract_key import contract_key  # noqa: E402
-from futures_trading.common.instrument_registry import get_instrument  # noqa: E402
-from futures_trading.trading.infrastructure.parquet_store import DATA_ROOT  # noqa: E402
+from futures_trading.common.contract_key import contract_key
+from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 
 DEFAULT_MAIN_MAP = DATA_ROOT / "main_contract_history.json"
 DEFAULT_OUT = DATA_ROOT / "secondary_contract_history.json"
