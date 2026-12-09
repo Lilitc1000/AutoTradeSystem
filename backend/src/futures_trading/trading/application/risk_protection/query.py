@@ -208,13 +208,13 @@ async def _require_position_and_price(
     )
 
 
-async def _latest_p0_risks(
+async def _latest_critical_risks(
     session: Any, rows: list[ProtectiveOrder]
 ) -> dict[str, dict[str, Any]]:
-    """批量取每张保护单最近一条 P0 ``PROTECTIVE_*`` 风险事件（只读）。
+    """批量取每张保护单最近一条 CRITICAL ``PROTECTIVE_*`` 风险事件（只读）。
 
     契约：
-    - 仅 ``severity='P0'`` 且 ``rule`` 以 ``PROTECTIVE`` 开头；
+    - 仅 ``severity=CRITICAL`` 且 ``rule`` 以 ``PROTECTIVE`` 开头；
     - 按 ``detail.protective_id`` 精确匹配，并以 ``detail.account_id`` 与保护单
       ``account_id`` 交叉校验，防跨账号串号；detail 缺 account_id 的历史事件
       仍按 protective_id 归属；
@@ -305,7 +305,7 @@ async def list_protective_orders(
         if group is not None:
             stmt = stmt.where(ProtectiveOrder.oco_group == group)
         rows = list((await session.execute(stmt)).scalars().all())
-        risks = await _latest_p0_risks(session, rows)
+        risks = await _latest_critical_risks(session, rows)
         return [_view(row, risk=risks.get(row.protective_id)) for row in rows]
 
 

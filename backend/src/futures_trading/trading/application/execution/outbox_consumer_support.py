@@ -20,6 +20,7 @@ from decimal import Decimal
 from typing import Any
 
 from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 
 from ....common.account_ports import PERMISSION_REVOKED_RULE
 from ....common.order_dto import OrderCommand
@@ -180,7 +181,7 @@ async def deny_order_by_permission(
             session.add(
                 RiskEvent(
                     rule=PERMISSION_REVOKED_RULE,
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=command.instance_id or None,
                     detail=detail,
                 )
@@ -234,7 +235,7 @@ async def deny_order_by_margin(
             session.add(
                 RiskEvent(
                     rule=denial.error_code,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=command.instance_id or None,
                     detail=detail,
                 )
@@ -299,7 +300,7 @@ async def deny_order_by_quote(
             session.add(
                 RiskEvent(
                     rule=QUOTE_UNAVAILABLE,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=command.instance_id or None,
                     detail=detail,
                 )

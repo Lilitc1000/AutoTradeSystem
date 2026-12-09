@@ -19,6 +19,8 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ..common.errors import ValidationError
 from ..common.market_data_dto import Bar
 from ..common.trading_calendar import TradingCalendarError, trading_day_of
@@ -340,7 +342,7 @@ class StrategySupervisor(ProcessBase):
             await record_audit("strategy.sdk_private_access", "system", payload)
         with contextlib.suppress(Exception):
             await record_risk_event(
-                "SDK_PRIVATE_ACCESS", "P0", live.instance_id, payload
+                "SDK_PRIVATE_ACCESS", RiskSeverity.CRITICAL, live.instance_id, payload
             )
         with contextlib.suppress(Exception):
             await append_state_event(
@@ -378,7 +380,7 @@ class StrategySupervisor(ProcessBase):
         with contextlib.suppress(Exception):
             await record_audit("strategy.live_rejected", "system", detail)
         with contextlib.suppress(Exception):
-            await record_risk_event(code, "P1", instance_id, detail)
+            await record_risk_event(code, RiskSeverity.HIGH, instance_id, detail)
         with contextlib.suppress(Exception):
             await set_instance_status(instance_id, "STOPPED", message)
 
@@ -1481,7 +1483,7 @@ class StrategySupervisor(ProcessBase):
             with contextlib.suppress(Exception):
                 await record_risk_event(
                     "LATE_FILL_AFTER_INTENT_TERMINAL",
-                    "P1",
+                    RiskSeverity.HIGH,
                     live.instance_id,
                     detail,
                 )
@@ -1708,7 +1710,7 @@ class StrategySupervisor(ProcessBase):
         with contextlib.suppress(Exception):
             await record_risk_event(
                 f"EXTERNAL_CLOSE_{reason}",
-                "P1",
+                RiskSeverity.HIGH,
                 live.instance_id,
                 detail,
             )
@@ -1923,7 +1925,7 @@ class StrategySupervisor(ProcessBase):
             await log_message(instance_id, str(exc), "ERROR")
             await record_audit("strategy.account_binding_changed", "system", detail)
             await record_risk_event(
-                ACCOUNT_BINDING_CHANGED_RULE, "P0", instance_id, detail
+                ACCOUNT_BINDING_CHANGED_RULE, RiskSeverity.CRITICAL, instance_id, detail
             )
             await set_instance_status(instance_id, "STOPPED", str(exc))
             raise

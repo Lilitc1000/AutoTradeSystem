@@ -33,6 +33,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.beijing_time import CST, now_cst
 from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
@@ -244,7 +246,7 @@ class FillWriter:
                     session.add(
                         RiskEvent(
                             rule=FILL_ACCOUNT_MISMATCH_RULE,
-                            severity="P0",
+                            severity=RiskSeverity.CRITICAL,
                             instance_id=existing_order.instance_id,
                             detail={
                                 "order_id": order_id,

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.trading.application.settlement import day_roll
 from futures_trading.trading.infrastructure.persistence import models
 
@@ -262,7 +263,7 @@ async def test_rollover_skips_instance_with_multiple_accounts(
             )
         ).scalars().all()
         assert len(events) == 1
-        assert events[0].severity == "P0"
+        assert events[0].severity == RiskSeverity.CRITICAL
         assert events[0].instance_id == "si-day"
         assert events[0].detail["account_ids"] == [101, 102]
         audits = (

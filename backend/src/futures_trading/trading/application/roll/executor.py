@@ -31,6 +31,7 @@ from sqlalchemy import or_, select, update
 
 from futures_trading.common.instrument import Exchange
 from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 
 from ....common.beijing_time import now_cst, to_cst
 from ....common.instrument_registry import get_instrument
@@ -390,7 +391,7 @@ class RollExecutor:
             await self._defer(
                 plan.plan_id,
                 "RETAINED_ACCOUNT",
-                risk=(RISK_RETAINED, "P1"),
+                risk=(RISK_RETAINED, RiskSeverity.HIGH),
             )
             return False
 
@@ -432,7 +433,7 @@ class RollExecutor:
             await self._risk(
                 plan,
                 RISK_EXEC_BAR_MISSED,
-                "P1",
+                RiskSeverity.HIGH,
                 f"missed:{target.isoformat()}",
                 previous_target=target.isoformat(),
                 next_target=nxt.isoformat(),
@@ -454,7 +455,7 @@ class RollExecutor:
             await self._defer(
                 plan.plan_id,
                 "QUOTE_UNAVAILABLE",
-                risk=(RISK_QUOTE_UNAVAILABLE, "P1"),
+                risk=(RISK_QUOTE_UNAVAILABLE, RiskSeverity.HIGH),
             )
             return False
 
@@ -474,7 +475,7 @@ class RollExecutor:
                 plan,
                 "OLD_POSITION_INSUFFICIENT",
                 risk_rule=RISK_OWNERSHIP_CONFLICT,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
 
@@ -485,7 +486,7 @@ class RollExecutor:
                     plan,
                     "OWNERSHIP_MISSING",
                     risk_rule=RISK_OWNERSHIP_CONFLICT,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                 )
                 return True
 
@@ -570,7 +571,7 @@ class RollExecutor:
                             plan,
                             f"PROTECTIVE_CANCEL_FAILED:{exc}",
                             risk_rule=RISK_MANUAL_REQUIRED,
-                            severity="P1",
+                            severity=RiskSeverity.HIGH,
                         )
                         return True
                     await self._defer(plan.plan_id, "PROTECTIVE_CANCEL_FAILED")
@@ -624,7 +625,7 @@ class RollExecutor:
                 plan,
                 "CLOSE_BUCKET_INSUFFICIENT",
                 risk_rule=RISK_OWNERSHIP_CONFLICT,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
 
@@ -634,7 +635,7 @@ class RollExecutor:
                 plan,
                 "OWNERSHIP_MISSING",
                 risk_rule=RISK_OWNERSHIP_CONFLICT,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
 
@@ -751,7 +752,7 @@ class RollExecutor:
             await self._defer(
                 plan.plan_id,
                 "QUOTE_UNAVAILABLE",
-                risk=(RISK_QUOTE_UNAVAILABLE, "P1"),
+                risk=(RISK_QUOTE_UNAVAILABLE, RiskSeverity.HIGH),
             )
             return False
 
@@ -761,7 +762,7 @@ class RollExecutor:
                 plan,
                 "OWNERSHIP_MISSING",
                 risk_rule=RISK_OWNERSHIP_CONFLICT,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
 
@@ -906,7 +907,7 @@ class RollExecutor:
                     await self._defer(
                         plan.plan_id,
                         "PROTECTIVE_QUOTE_UNAVAILABLE",
-                        risk=(RISK_QUOTE_UNAVAILABLE, "P1"),
+                        risk=(RISK_QUOTE_UNAVAILABLE, RiskSeverity.HIGH),
                     )
                     return False
             cost_basis = (
@@ -966,7 +967,7 @@ class RollExecutor:
                 plan,
                 "PROTECTIVE_REBUILD_FAILED:" + ";".join(failures),
                 risk_rule=RISK_PROTECTIVE_REBUILD_FAILED,
-                severity="P0",
+                severity=RiskSeverity.CRITICAL,
                 keep_rolling=True,
             )
             return True
@@ -1019,7 +1020,7 @@ class RollExecutor:
                 plan,
                 "NO_EXECUTABLE_LEGS",
                 risk_rule=RISK_PARTIAL_STUCK,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
         close_done = all(
@@ -1043,7 +1044,7 @@ class RollExecutor:
                 plan,
                 reason,
                 risk_rule=RISK_PARTIAL_STUCK,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return True
 
@@ -1103,7 +1104,7 @@ class RollExecutor:
                 await _risk_once(
                     session,
                     rule=RISK_OWNERSHIP_CONFLICT,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     dedup_key=f"roll:{plan.plan_id}:ownership_missing",
                     detail={
                         "account_id": plan.account_id,
@@ -1167,14 +1168,14 @@ class RollExecutor:
             )
             leg.status = "PARTIAL"
             await self._risk(
-                plan, RISK_PARTIAL_STUCK, "P1", f"OPEN_PARTIAL:{error}"
+                plan, RISK_PARTIAL_STUCK, RiskSeverity.HIGH, f"OPEN_PARTIAL:{error}"
             )
             return "partial"
         await self._mark_manual(
             plan,
             f"RETRY_EXHAUSTED:{error}",
             risk_rule=RISK_PARTIAL_STUCK,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
         )
         return "manual"
 
@@ -1204,7 +1205,7 @@ class RollExecutor:
                 await self._risk(
                     plan,
                     RISK_PROTECTIVE_REBUILD_FAILED,
-                    "P0",
+                    RiskSeverity.CRITICAL,
                     f"RESTORE_FAILED:{leg.protective_id}",
                 )
 
@@ -1216,7 +1217,7 @@ class RollExecutor:
             plan,
             f"OVERFILL:{plan.plan_id}:{leg.id}:{total}>{leg.quantity}",
             risk_rule=RISK_OVERFILL,
-            severity="P0",
+            severity=RiskSeverity.CRITICAL,
         )
 
     async def _mark_manual(
@@ -1225,7 +1226,7 @@ class RollExecutor:
         reason: str,
         *,
         risk_rule: str = RISK_MANUAL_REQUIRED,
-        severity: str = "P1",
+        severity: RiskSeverity = RiskSeverity.HIGH,
         keep_rolling: bool = False,
     ) -> None:
         # 保护重建失败时旧仓已平、新仓裸奔，必须保持实例 ROLLING，
@@ -1254,7 +1255,7 @@ class RollExecutor:
             await self._risk_if_absent(plan, reason)
 
     async def _risk_if_absent(self, plan: RollPlan, reason: str) -> None:
-        await self._risk(plan, RISK_MANUAL_REQUIRED, "P1", reason)
+        await self._risk(plan, RISK_MANUAL_REQUIRED, RiskSeverity.HIGH, reason)
 
     async def _restore_ownership(self, plan: RollPlan) -> None:
         """按 §9 失败口径恢复 ownership（不篡改已发生成交）。"""
@@ -1611,7 +1612,7 @@ class RollExecutor:
                             plan,
                             f"ORDER_STUCK:{order.order_id}",
                             risk_rule=RISK_PARTIAL_STUCK,
-                            severity="P1",
+                            severity=RiskSeverity.HIGH,
                         )
                         return True
         return False
@@ -1697,7 +1698,7 @@ class RollExecutor:
         plan_id: str,
         reason: str,
         *,
-        risk: tuple[str, str] | None = None,
+        risk: tuple[str, RiskSeverity] | None = None,
         detail: dict[str, Any] | None = None,
     ) -> None:
         now = self.deps.now()
@@ -1752,7 +1753,7 @@ class RollExecutor:
         self,
         plan: RollPlan,
         rule: str,
-        severity: str,
+        severity: RiskSeverity,
         reason: str,
         **extra: Any,
     ) -> None:

@@ -24,6 +24,7 @@ from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
@@ -351,7 +352,7 @@ async def test_td_unavailable_keeps_armed_and_writes_p0(
     assert (await _row(db, "po-ctp-d-0")).status == "ARMED"
     assert reader.health_calls == []
     events = await _wait_risk_event(db, "PROTECTIVE_TD_UNAVAILABLE")
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
     assert events[0].detail["account_id"] == str(account_id)
 
 
@@ -450,7 +451,7 @@ async def test_md_unhealthy_fresh_tq_triggers_reduce_only(
     row = await _row(db, "po-ctp-d-0")
     assert row.trigger_quote_source == "tq_fallback"
     events = await _wait_risk_event(db, "PROTECTIVE_QUOTE_FALLBACK")
-    assert events[0].severity == "P1"
+    assert events[0].severity == RiskSeverity.HIGH
     assert events[0].detail["quote_source"] == "tq_fallback"
 
 
@@ -486,7 +487,7 @@ async def test_tq_fallback_rejected_keeps_armed_and_writes_p1(
     assert row.status == "ARMED"
     assert row.trigger_quote_source is None
     events = await _wait_risk_event(db, "PROTECTIVE_FALLBACK_REJECTED")
-    assert events[0].severity == "P1"
+    assert events[0].severity == RiskSeverity.HIGH
     assert events[0].detail["reason"] == reason.value
     assert events[0].detail["quote_source"] == "tq_fallback"
 
@@ -521,7 +522,7 @@ async def test_tq_unavailable_keeps_armed_and_writes_p0(
     assert row.status == "ARMED"
     assert row.trigger_quote_source is None
     events = await _wait_risk_event(db, "PROTECTIVE_QUOTE_UNAVAILABLE")
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
     assert events[0].detail["reason"] == reason.value
 
 

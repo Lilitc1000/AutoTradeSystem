@@ -25,6 +25,7 @@ from sqlalchemy import func, select, update
 
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application.execution import order_outbox as outbox
 from futures_trading.trading.application.execution import order_projection as order_projection_module
@@ -853,7 +854,7 @@ async def test_strategy_outbox_inactive_intent_rejects_without_execution(
     assert audits[0].detail["outbox_id"] == row.outbox_id
     assert audits[0].detail["intent_id"] == command.signal_id
     assert len(risks) == 1
-    assert risks[0].severity == "P1"
+    assert risks[0].severity == RiskSeverity.HIGH
 
 
 async def test_strategy_outbox_missing_intent_rejects_without_execution(

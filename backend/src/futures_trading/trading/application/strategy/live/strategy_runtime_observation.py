@@ -10,6 +10,8 @@ from typing import Any
 
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import (
     AuditLog,
@@ -145,7 +147,7 @@ async def record_audit(action: str, actor: str, detail: dict[str, Any]) -> None:
 
 async def record_risk_event(
     rule: str,
-    severity: str,
+    severity: RiskSeverity,
     instance_id: str | None,
     detail: dict[str, Any],
 ) -> None:

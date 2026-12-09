@@ -12,6 +12,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.trading.application.execution import order_projection as projection_module
 from futures_trading.trading.application.execution.order_projection import (
     RESERVATION_REASON,
@@ -182,7 +183,7 @@ class TestOrderProjection:
         assert order.status == "PARTIAL"  # 不得显示为正常 FILLED
         assert len(events) == 1
         assert events[0].rule == "ORDER_OVERFILL"
-        assert events[0].severity == "P0"
+        assert events[0].severity == RiskSeverity.CRITICAL
         assert Decimal(str(events[0].detail["filled_total"])) == Decimal("3")
         assert any("超量成交" in record.getMessage() for record in caplog.records)
 

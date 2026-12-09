@@ -766,7 +766,7 @@ class RiskEvent(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     rule: Mapped[str] = mapped_column(String(32), nullable=False)
-    severity: Mapped[str] = mapped_column(String(8), nullable=False)  # P0/P1/P2
+    severity: Mapped[str] = mapped_column(String(8), nullable=False)  # RiskSeverity
     instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

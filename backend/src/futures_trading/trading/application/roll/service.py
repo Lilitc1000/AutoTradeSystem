@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common.instrument import Exchange
 from futures_trading.common.order_contract import Direction
+from futures_trading.common.risk_severity import RiskSeverity
 
 from ....common.beijing_time import now_cst
 from ....common.errors import ValidationError
@@ -118,18 +119,18 @@ ERROR_FORBIDDEN = "ROLL_FORBIDDEN"
 
 
 # 观察原因 → 风险事件（无映射的只写审计，避免噪音）。
-_OBSERVATION_RISKS: dict[str, tuple[str, str]] = {
-    OBS_RETAINED: (RISK_RETAINED, "P1"),
-    OBS_SNAPSHOT_UNAVAILABLE: (RISK_PRECHECK_UNAVAILABLE, "P1"),
-    OBS_EVENT_CONFLICT: (RISK_MANUAL_REQUIRED, "P1"),
-    OBS_EVENT_UNVERIFIED: (RISK_VALIDATED_UNAVAILABLE, "P1"),
-    OBS_INVALID_CONTRACT: (RISK_MANUAL_REQUIRED, "P1"),
-    OBS_MULTI_DIRECTION: (RISK_MANUAL_REQUIRED, "P1"),
-    OBS_ACCOUNTS_UNAVAILABLE: (RISK_VALIDATED_UNAVAILABLE, "P1"),
+_OBSERVATION_RISKS: dict[str, tuple[str, RiskSeverity]] = {
+    OBS_RETAINED: (RISK_RETAINED, RiskSeverity.HIGH),
+    OBS_SNAPSHOT_UNAVAILABLE: (RISK_PRECHECK_UNAVAILABLE, RiskSeverity.HIGH),
+    OBS_EVENT_CONFLICT: (RISK_MANUAL_REQUIRED, RiskSeverity.HIGH),
+    OBS_EVENT_UNVERIFIED: (RISK_VALIDATED_UNAVAILABLE, RiskSeverity.HIGH),
+    OBS_INVALID_CONTRACT: (RISK_MANUAL_REQUIRED, RiskSeverity.HIGH),
+    OBS_MULTI_DIRECTION: (RISK_MANUAL_REQUIRED, RiskSeverity.HIGH),
+    OBS_ACCOUNTS_UNAVAILABLE: (RISK_VALIDATED_UNAVAILABLE, RiskSeverity.HIGH),
     # 主力解析不可用/与 validated 事件不一致 → 不判定，按 validated 校验失败处理。
-    OBS_MAIN_CONTRACT_UNAVAILABLE: (RISK_VALIDATED_UNAVAILABLE, "P1"),
-    OBS_MAIN_CONTRACT_MISMATCH: (RISK_VALIDATED_UNAVAILABLE, "P1"),
-    OBS_CANDIDATE_FAILED: (RISK_PLAN_FAILED, "P1"),
+    OBS_MAIN_CONTRACT_UNAVAILABLE: (RISK_VALIDATED_UNAVAILABLE, RiskSeverity.HIGH),
+    OBS_MAIN_CONTRACT_MISMATCH: (RISK_VALIDATED_UNAVAILABLE, RiskSeverity.HIGH),
+    OBS_CANDIDATE_FAILED: (RISK_PLAN_FAILED, RiskSeverity.HIGH),
 }
 
 
@@ -549,7 +550,7 @@ async def create_or_reuse_plan(
             await _risk_once(
                 session,
                 rule=RISK_MANUAL_REQUIRED,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 dedup_key=f"roll:{plan_id}:manual_required",
                 detail=detail,
             )
@@ -565,7 +566,7 @@ async def create_or_reuse_plan(
             await _risk_once(
                 session,
                 rule=RISK_COST_UNKNOWN,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 dedup_key=f"roll:{plan_id}:cost_unknown",
                 detail=detail,
             )
@@ -573,7 +574,7 @@ async def create_or_reuse_plan(
             await _risk_once(
                 session,
                 rule=RISK_REDUCED,
-                severity="P2",
+                severity=RiskSeverity.MEDIUM,
                 dedup_key=f"roll:{plan_id}:reduced",
                 detail=detail,
             )
@@ -1051,7 +1052,7 @@ async def _record_validated_unavailable(
         await _risk_once(
             session,
             rule=RISK_VALIDATED_UNAVAILABLE,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             dedup_key=dedup_key,
             detail=detail,
         )
@@ -1086,7 +1087,7 @@ async def record_plan_failure(candidate: RollCandidate, error: str, *, day: date
             await _risk_once(
                 session,
                 rule=RISK_PLAN_FAILED,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 dedup_key=dedup_key,
                 detail=detail,
             )
@@ -1113,7 +1114,7 @@ async def record_detection_failure(day: date, error: str) -> None:
         await _risk_once(
             session,
             rule=RISK_DETECTION_FAILED,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             dedup_key=dedup_key,
             detail=detail,
         )

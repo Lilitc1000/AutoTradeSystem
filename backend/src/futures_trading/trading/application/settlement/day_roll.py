@@ -14,6 +14,8 @@ from typing import Any
 
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.beijing_time import to_cst
 from ....common.instrument_registry import get_instrument
 from ...infrastructure.market_data.parquet_store import load_bars_df
@@ -115,7 +117,7 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
                     session.add(
                         RiskEvent(
                             rule=DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE,
-                            severity="P0",
+                            severity=RiskSeverity.CRITICAL,
                             instance_id=instance.instance_id,
                             detail=detail,
                         )

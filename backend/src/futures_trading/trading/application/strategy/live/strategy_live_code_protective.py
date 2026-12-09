@@ -7,6 +7,8 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from ... import risk_protection as protective_service
@@ -51,7 +53,7 @@ class CodeProtectiveMixin(_CodeProtectiveBase):
         for request in requests:
             error_code: str
             error_reason: str
-            severity = "P1"
+            severity = RiskSeverity.HIGH
             protective_id: str | None = None
             # P2：策略传入的 symbol 必须与当前 bar 品种一致；父进程绝不
             # 静默忽略它去更新当前 bar 品种的保护单。
@@ -92,7 +94,7 @@ class CodeProtectiveMixin(_CodeProtectiveBase):
                     raw_id = exc.context.get("protective_id")
                     protective_id = str(raw_id) if raw_id is not None else None
                     if exc.code == protective_service.PROTECTIVE_STRATEGY_IDENTITY_MISMATCH:
-                        severity = "P0"
+                        severity = RiskSeverity.CRITICAL
                 except ValidationError as exc:
                     error_code = "PROTECTIVE_UPDATE_INVALID"
                     error_reason = str(exc)

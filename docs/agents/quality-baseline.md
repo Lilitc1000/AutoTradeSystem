@@ -521,7 +521,7 @@ scripts/quality/README.md                          # 命令与规则
 
 | 类别 | 规则 | 允许的永久语义 |
 |---|---|---|
-| `identifier_batch` | 标识符 `b7_`/`f80_`/`S02_`/`B8F` 等 1–2 位数字批次前缀 | `INV_*`、`R10_*`、`E2E_*`、`P0`–`P5`、`*_REVISION` |
+| `identifier_batch` | 标识符 `b7_`/`f80_`/`S02_`/`B8F` 等 1–2 位数字批次前缀 | `INV_*`、`R10_*`、`E2E_*`、`*_REVISION` |
 | `identifier_date` | 标识符 `_20261209` 日期后缀 | — |
 | `comment_batch` | 注释/docstring 中 `Wave`、`批次N`、`B8-D`、`G-01-E3` 等 | `INV-*`、`R10*`、`Q-R*`、裸 `P0`–`P5` |
 | `test_title_batch` | `describe/it/test` 标题中的批次号 | 同上 |

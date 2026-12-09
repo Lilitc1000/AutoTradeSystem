@@ -210,13 +210,13 @@ async function installRollsMock(
           ? [
               {
                 rule: "ROLL_MANUAL_REQUIRED",
-                severity: "P1",
+                severity: "HIGH",
                 detail: { reason: "PROTECTIVE_PRICE_INVALID" },
                 created_at: "2026-01-16T09:00:02",
               },
               {
                 rule: "ROLL_REDUCED_BY_POSITION_LIMIT",
-                severity: "P2",
+                severity: "MEDIUM",
                 detail: { reason: "ROLL_REDUCED_BY_POSITION_LIMIT" },
                 created_at: "2026-01-16T09:00:03",
               },

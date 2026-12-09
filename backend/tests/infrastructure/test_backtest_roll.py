@@ -26,6 +26,7 @@ from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import (
     RollBook,
@@ -1018,7 +1019,7 @@ class TestConditionalRollB6:
         missing = next(
             e for e in result.risk_events if e["code"] == "RISK_ROLL_VERDICT_MISSING"
         )
-        assert missing["severity"] == "P1"
+        assert missing["severity"] == RiskSeverity.HIGH
         assert "ROLL_CLOSE_ONLY" in codes
 
     def test_verdict_stale_beyond_three_signal_bars_is_missing(self) -> None:

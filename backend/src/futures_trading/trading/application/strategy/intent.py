@@ -21,6 +21,8 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.account_ports import (
     CANCEL_ACCOUNT_INACTIVE,
     CANCEL_ACCOUNT_RETAINED_OPEN,
@@ -81,7 +83,7 @@ async def _cancel_intent_rows(
     *,
     reason: str,
     actor: str,
-    severity: str = "P2",
+    severity: RiskSeverity = RiskSeverity.MEDIUM,
 ) -> list[dict[str, Any]]:
     """逐条把仍为活动态的 intent 置 CANCELLED，并写审计/风险事件。
 
@@ -569,7 +571,7 @@ async def converge_intents_for_terminal_outbox_in_session(
         session.add(
             RiskEvent(
                 rule=RISK_OUTBOX_NOT_DELIVERED,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 instance_id=instance_id,
                 detail=detail,
             )

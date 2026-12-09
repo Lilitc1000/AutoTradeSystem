@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
@@ -106,7 +107,6 @@ def _outbox_envelope(payload: dict[str, Any]) -> dict[str, Any]:
 
 class FakeBus:
     """最小总线替身：可注入订阅消息 + 收集发布。
-
     硬切后 ``trade.order`` 必须是 outbox 信封：本替身为缺少
     ``outbox_id`` 的旧 payload 自动补一个并登记 fake 行，供 ``get_outbox``
     返回；不改变任何执行/门控逻辑。
@@ -3589,7 +3589,7 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
             )
         ).scalars().all()
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
     assert str(account_id) in str(events[0].detail.get("account_id"))
 
 
@@ -3934,7 +3934,7 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("2")
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
 
 
 async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
@@ -3994,7 +3994,7 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
         ).scalars().all()
     assert row.status == "EXECUTING"
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
 
 
 async def test_protective_rearm_cooldown_prevents_per_second_retry(
@@ -4116,7 +4116,7 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
         ).scalars().all()
     assert row.status == "EXECUTING"
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
 
 
 async def _seed_stuck_protective(
@@ -4252,7 +4252,7 @@ async def test_restart_recovery_without_parent_keeps_executing_and_writes_p0(
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("2")
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
 
 
 async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing(
@@ -4309,7 +4309,7 @@ async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("6")
     assert len(events) == 1
-    assert events[0].severity == "P0"
+    assert events[0].severity == RiskSeverity.CRITICAL
 
 
 async def test_restart_marks_triggered_protective_without_position_filled(
@@ -5157,7 +5157,7 @@ class TestOrderPermission:
                 )
             ).scalars().all()
         assert len(risks) == 1
-        assert risks[0].severity == "P0"
+        assert risks[0].severity == RiskSeverity.CRITICAL
         assert risks[0].instance_id == "i1"
 
     async def test_active_sim_owner_is_allowed(
@@ -6101,7 +6101,7 @@ class TestExecutionQuoteGateConsume:
                 )
             ).scalars().all()
         assert len(risks) == 1
-        assert risks[0].severity == "P1"
+        assert risks[0].severity == RiskSeverity.HIGH
         assert risks[0].detail["reason"] == "CTP_NO_TICK"
         assert risks[0].detail["account_id"] == 331
         assert len(audits) == 1

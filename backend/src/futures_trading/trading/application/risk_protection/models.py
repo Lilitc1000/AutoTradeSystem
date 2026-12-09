@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.errors import ValidationError
 from ....common.instrument_registry import get_instrument
 from ...infrastructure.persistence.models import ProtectiveOrder
@@ -29,11 +31,11 @@ SNAPSHOT_MISSING = "missing"
 SNAPSHOT_UNRELIABLE = "unreliable"
 SNAPSHOT_STALE = "stale"
 
-# CTP-E：保护单页只读展示的“最近 P0”事件来源。查询按 risk_events.rule 前缀
-# + severity=P0 + detail.protective_id，取每张保护单最近一条（不判断是否恢复，
+# CTP-E：保护单页只读展示的“最近 CRITICAL”事件来源。查询按 risk_events.rule 前缀
+# + severity=CRITICAL + detail.protective_id，取每张保护单最近一条（不判断是否恢复，
 # 也不改变保护单状态机）。PROTECTIVE_* 前缀覆盖 TD/行情不可用与回退拒绝。
 PROTECTIVE_RISK_RULE_PREFIX = "PROTECTIVE"
-PROTECTIVE_RISK_SEVERITY = "P0"
+PROTECTIVE_RISK_SEVERITY = RiskSeverity.CRITICAL
 
 # 柜台持仓归零 sweep 的新单宽限：成交后 CTP 持仓查询可能尚未反映新开仓，
 # 此时旧 flat 快照会与 FillWriter 刚创建的保护单并发。刚创建（created_at
@@ -89,7 +91,7 @@ def _view(
 ) -> dict[str, Any]:
     """保护单响应视图。
 
-    ``risk`` 仅由列表接口批量注入（每张单最近一条 P0 风险事件）；单条操作
+    ``risk`` 仅由列表接口批量注入（每张单最近一条 CRITICAL 风险事件）；单条操作
     路径不查询，保持 ``None``，不额外增加写路径延迟。只读展示，不参与状态机。
     """
     return {
@@ -121,7 +123,7 @@ def _view(
         "trigger_quote_ts": (
             row.trigger_quote_ts.isoformat() if row.trigger_quote_ts else None
         ),
-        # CTP-E：最近一条 P0 风险事件（TD/行情不可用等）；无则全为 None。
+        # CTP-E：最近一条 CRITICAL 风险事件（TD/行情不可用等）；无则全为 None。
         "last_risk_rule": risk["rule"] if risk else None,
         "last_risk_severity": risk["severity"] if risk else None,
         "last_risk_detail": risk["detail"] if risk else None,

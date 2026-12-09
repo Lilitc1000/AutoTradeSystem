@@ -16,6 +16,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Price, Quantity
 from futures_trading.platform.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.platform.sandbox_protocol import bar_to_payload
@@ -874,7 +875,7 @@ async def test_external_close_fill_ignores_other_account(
     assert audited and audited[0][0] == "strategy.external_close_rejected"
     assert audited[0][1]["reason"] == "ACCOUNT_MISMATCH"
     assert risked and risked[0][0] == "EXTERNAL_CLOSE_ACCOUNT_MISMATCH"
-    assert risked[0][1] == "P1"
+    assert risked[0][1] == RiskSeverity.HIGH
 
 
 async def test_external_close_without_account_fails_closed(
@@ -1246,7 +1247,7 @@ async def test_late_fill_writes_audit_and_risk_once(
     )
     assert [item[0] for item in audited] == ["strategy.late_fill_applied"]
     assert risked and risked[0][0] == "LATE_FILL_AFTER_INTENT_TERMINAL"
-    assert risked[0][1] == "P1"
+    assert risked[0][1] == RiskSeverity.HIGH
     assert audited[0][1]["delta"] == "0.5"
     # 同一批记录已 drain；再次消费空队列不重复写。
     await supervisor._consume_live_order_status(  # type: ignore[arg-type]

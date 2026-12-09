@@ -29,6 +29,7 @@ from decimal import Decimal
 
 from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
 from futures_trading.common.order_contract import Offset
+from futures_trading.common.risk_severity import RiskSeverity
 
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
@@ -389,7 +390,7 @@ class RiskEventLog:
         return len(self.rows)
 
     def record(
-        self, code: str, detail: str, *, ts: str = "", severity: str = ""
+        self, code: str, detail: str, *, ts: str = "", severity: RiskSeverity | str = ""
     ) -> None:
         row: dict[str, object] = {"code": code, "detail": detail, "ts": ts}
         if severity:
@@ -694,7 +695,7 @@ class BuiltinRollCoordinator:
                     f"{symbol} 换月裁决{reason}，fail-closed 只平旧不开新"
                     f"（{detail}）",
                     ts=exec_ts,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                 )
         return row
 

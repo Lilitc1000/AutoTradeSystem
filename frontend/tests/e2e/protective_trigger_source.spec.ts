@@ -3,7 +3,7 @@
  *  mock 保护单列表，验证：
  *  - trigger_quote_source 正确映射；TQ 回退黄色标签；
  *  - ARMED 行显示「未触发」，不得显示「已触发」；
- *  - P0 原因说明可见（TD 不可用 / TQ 过期 / 无 CTP）。
+ *  - CRITICAL 原因说明可见（TD 不可用 / TQ 过期 / 无 CTP）。
  */
 import { expect, test } from "@playwright/test";
 import {
@@ -26,7 +26,7 @@ test.describe("CTP-E 保护单触发来源", () => {
       {
         ...mockProtectiveRow({ id: 1, contract: "rb2701", status: "ARMED" }),
         last_risk_rule: "PROTECTIVE_TD_UNAVAILABLE",
-        last_risk_severity: "P0",
+        last_risk_severity: "CRITICAL",
         last_risk_detail: "TD 健康检查失败，保持保护中不报单",
       },
       {
@@ -39,7 +39,7 @@ test.describe("CTP-E 保护单触发来源", () => {
         trigger_quote_source: "ctp",
         trigger_quote_ts: "2026-11-22T09:30:00",
         last_risk_rule: "PROTECTIVE_QUOTE_UNAVAILABLE",
-        last_risk_severity: "P1",
+        last_risk_severity: "HIGH",
         last_risk_detail: "无 CTP 且 TQ 已过期",
       },
       {
@@ -70,7 +70,7 @@ test.describe("CTP-E 保护单触发来源", () => {
         }),
         trigger_quote_source: "tq_fallback",
         last_risk_rule: "PROTECTIVE_FALLBACK_REJECTED",
-        severity: "P1",
+        severity: "HIGH",
         detail: "TQ 过期/合约不符/已收盘",
       },
     ] satisfies MockProtectiveRow[];
@@ -82,14 +82,14 @@ test.describe("CTP-E 保护单触发来源", () => {
     const rows = page.getByTestId("protective-row");
     await expect(rows).toHaveCount(5);
 
-    // ARMED：状态为保护中，触发来源为未触发（不得显示已触发）；P0 原因可见
+    // ARMED：状态为保护中，触发来源为未触发（不得显示已触发）；CRITICAL 原因可见
     const armed = rows.nth(0);
     await expect(armed).toContainText("保护中");
     await expect(armed.getByTestId("protective-trigger-source")).toHaveText("未触发");
     await expect(armed).not.toContainText("已触发");
     await expect(armed.getByTestId("protective-risk-reason")).toBeVisible();
     await expect(armed.getByTestId("protective-risk-reason")).toContainText("TD 不可用");
-    await expect(armed.getByTestId("protective-risk-reason")).toContainText("P0");
+    await expect(armed.getByTestId("protective-risk-reason")).toContainText("CRITICAL");
     await expect(armed.getByTestId("protective-risk-reason")).toContainText("TD 健康检查失败");
 
     await expect(rows.nth(1).getByTestId("protective-trigger-source")).toContainText("CTP");
@@ -103,9 +103,9 @@ test.describe("CTP-E 保护单触发来源", () => {
 
     // 兼容 severity/detail 兜底字段
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("TQ 回退被拒");
-    await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("P1");
+    await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("HIGH");
 
-    // P0 原因说明（TD 不可用 / TQ 过期 / 无 CTP）
+    // CRITICAL 原因说明（TD 不可用 / TQ 过期 / 无 CTP）
     await expect(page.getByTestId("protective-source-hint")).toContainText("TD 不可用");
     await expect(page.getByTestId("protective-source-hint")).toContainText("TQ 过期");
     await expect(page.getByTestId("protective-source-hint")).toContainText("无 CTP");

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
@@ -174,7 +175,7 @@ async def _seed_plan(
         session.add(
             RiskEvent(
                 rule="ROLL_MANUAL_REQUIRED",
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 detail={"plan_id": plan_id, "account_id": account_id},
             )
         )

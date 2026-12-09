@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ..common.instrument_registry import get_instrument
 from ..common.settings import settings
 from ..trading.application.market_data import (
@@ -943,7 +945,7 @@ class _MdSessionSupervisor:
                 session.add(
                     RiskEvent(
                         rule=rule,
-                        severity="P1",
+                        severity=RiskSeverity.HIGH,
                         detail={str(key): str(value) for key, value in detail.items()},
                     )
                 )

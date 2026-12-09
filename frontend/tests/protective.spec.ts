@@ -245,24 +245,26 @@ describe("CTP-E 保护单触发来源", () => {
   it("最近风控判定：last_risk_* 优先，severity/detail 兜底，未知码原样回显", () => {
     const risk = protectiveRiskInfo({
       last_risk_rule: "PROTECTIVE_TD_UNAVAILABLE",
-      last_risk_severity: "P0",
+      last_risk_severity: "CRITICAL",
       last_risk_detail: "TD 健康检查失败",
     });
     expect(risk.label).toBe("TD 不可用");
-    expect(risk.severity).toBe("P0");
+    expect(risk.severity).toBe("CRITICAL");
     expect(risk.detail).toBe("TD 健康检查失败");
     expect(protectiveRiskType(risk.severity)).toBe("error");
-    expect(protectiveRiskType("P1")).toBe("warning");
+    expect(protectiveRiskType("HIGH")).toBe("warning");
+    expect(protectiveRiskType("MEDIUM")).toBe("default");
+    expect(protectiveRiskType("UNKNOWN")).toBe("default");
     expect(protectiveRiskType(null)).toBe("default");
 
-    const fallback = protectiveRiskInfo({ severity: "P1", detail: "TQ 过期", last_risk_rule: "OTHER" });
+    const fallback = protectiveRiskInfo({ severity: "HIGH", detail: "TQ 过期", last_risk_rule: "OTHER" });
     expect(fallback.label).toBe("OTHER");
-    expect(fallback.severity).toBe("P1");
+    expect(fallback.severity).toBe("HIGH");
     expect(fallback.detail).toBe("TQ 过期");
     expect(protectiveRiskInfo({}).label).toBeNull();
   });
 
-  it("P0 原因码映射 TD/TQ/无 CTP，未知码不编造", () => {
+  it("CRITICAL 原因码映射 TD/TQ/无 CTP，未知码不编造", () => {
     expect(protectiveAlertText("PROTECTIVE_TD_UNAVAILABLE")).toContain("TD 不可用");
     expect(protectiveAlertText("PROTECTIVE_QUOTE_UNAVAILABLE")).toContain("无 CTP");
     expect(protectiveAlertText("PROTECTIVE_FALLBACK_REJECTED")).toContain("TQ 过期");

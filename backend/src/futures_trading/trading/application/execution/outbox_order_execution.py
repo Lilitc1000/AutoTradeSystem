@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.order_dto import OrderCommand
 from ...infrastructure.market_data.quote_reader import QuoteUnavailableReason
 from ...infrastructure.messaging.bus import MessageBus
@@ -81,7 +83,7 @@ async def record_intent_not_active(row: OrderOutbox, command: OrderCommand, logg
             session.add(
                 RiskEvent(
                     rule=OUTBOX_INTENT_NOT_ACTIVE,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=row.instance_id,
                     detail=detail,
                 )

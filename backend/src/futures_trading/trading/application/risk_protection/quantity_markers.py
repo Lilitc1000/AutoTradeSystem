@@ -18,6 +18,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.contract_key import contract_key
 from ....common.settings import settings
 from ....common.types import ZERO
@@ -47,7 +49,7 @@ QUANTITY_SYNC_DEFERRED_MARKER_UNAVAILABLE = "QUANTITY_MARKER_UNAVAILABLE"
 # 同一 scope/原因 60s 内只写一条 RiskEvent，避免高频快照刷屏；写入失败不影响收敛。
 PROTECTIVE_QUANTITY_SYNC_RULE = "PROTECTIVE_QUANTITY_SYNC"
 PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS = 60.0
-PROTECTIVE_QUANTITY_SYNC_SEVERITY = "P2"
+PROTECTIVE_QUANTITY_SYNC_SEVERITY = RiskSeverity.MEDIUM
 # B-020 P1：成交扩量短期标记。FillWriter 按累计成交量扩大 ARMED 保护单后
 # 写 `{prefix}:protective:qty_expanded:<protective_id>`，覆盖“柜台持仓快照
 # 尚未反映新成交”的窗口；TTL = 平仓宽限 + 30s 余量。仅数量扩大时写，改价/

@@ -31,6 +31,7 @@ from typing import Any
 
 from futures_trading.common.instrument import Instrument, is_contract_of
 from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 
 from .....common.contract_key import contract_key as _contract_key
 from .....common.contract_key import is_month_contract as _is_month_contract
@@ -884,7 +885,7 @@ class StrategyRuntime:
                     self.observations.append(
                         {
                             "rule": RISK_ROLL_VERDICT_MISSING,
-                            "severity": "P1",
+                            "severity": RiskSeverity.HIGH,
                             "detail": {
                                 "symbol": symbol,
                                 "old_contract": old_contract,
@@ -977,7 +978,7 @@ class StrategyRuntime:
             self.observations.append(
                 {
                     "rule": RISK_ROLL_OLD_PRICE_RETAINED,
-                    "severity": "P1",
+                    "severity": RiskSeverity.HIGH,
                     "detail": {
                         "symbol": symbol,
                         "old_contract": old_contract,
@@ -1124,7 +1125,7 @@ class StrategyRuntime:
         self.observations.append(
             {
                 "rule": RISK_BAR_MISSING_FINAL,
-                "severity": "P1",
+                "severity": RiskSeverity.HIGH,
                 "detail": {
                     "symbol": bar.symbol,
                     "interval_minutes": bar.interval_minutes,
@@ -1153,7 +1154,7 @@ class StrategyRuntime:
         self.observations.append(
             {
                 "rule": RISK_BAR_PROVISIONAL_FINAL,
-                "severity": "P2",
+                "severity": RiskSeverity.MEDIUM,
                 "detail": {
                     "symbol": bar.symbol,
                     "interval_minutes": bar.interval_minutes,
@@ -1199,7 +1200,7 @@ class StrategyRuntime:
         self.observations.append(
             {
                 "rule": RISK_BAR_FINAL_CONFLICT,
-                "severity": "P1",
+                "severity": RiskSeverity.HIGH,
                 "detail": {
                     "symbol": incoming.symbol,
                     "interval_minutes": incoming.interval_minutes,
@@ -1347,7 +1348,7 @@ class StrategyRuntime:
                 "rule": "同一 signal_id 重复挂起，忽略",
             }
             self.observations.append(
-                {"rule": RISK_PENDING_MERGED, "severity": "P2", "detail": detail}
+                {"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail}
             )
             self.log(
                 f"重复 PENDING 信号已忽略 {signal.symbol} {contract} "
@@ -1380,7 +1381,7 @@ class StrategyRuntime:
                 "rule": "同向同合约合并，保留最早",
             }
             self.observations.append(
-                {"rule": RISK_PENDING_MERGED, "severity": "P2", "detail": detail}
+                {"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail}
             )
             self.log(
                 f"同向 PENDING 已存在，合并忽略新信号 {signal.symbol} {contract} "
@@ -1408,7 +1409,7 @@ class StrategyRuntime:
                         "risk_rule": RISK_PENDING_SUPERSEDED,
                         "risk": {
                             "rule": RISK_PENDING_SUPERSEDED,
-                            "severity": "P2",
+                            "severity": RiskSeverity.MEDIUM,
                             "detail": {
                                 "pending_id": item.pending_id,
                                 "signal_id": item.signal_id,
@@ -1622,7 +1623,7 @@ class StrategyRuntime:
                 "risk_rule": RISK_PENDING_EXPIRED,
                 "risk": {
                     "rule": RISK_PENDING_EXPIRED,
-                    "severity": "P2",
+                    "severity": RiskSeverity.MEDIUM,
                     "detail": {
                         "pending_id": pending.pending_id,
                         "signal_id": pending.signal_id,
@@ -1780,7 +1781,7 @@ class StrategyRuntime:
                     "risk_rule": RISK_PENDING_REJECTED,
                     "risk": {
                         "rule": RISK_PENDING_REJECTED,
-                        "severity": "P2",
+                        "severity": RiskSeverity.MEDIUM,
                         "detail": {
                             "pending_id": pending.pending_id,
                             "signal_id": pending.signal_id,
@@ -1851,7 +1852,7 @@ class StrategyRuntime:
                 "gap_mode": gap_mode,
                 "reason": reason,
                 "risk_rule": risk_rule,
-                "risk": {"rule": risk_rule, "severity": "P1", "detail": detail},
+                "risk": {"rule": risk_rule, "severity": RiskSeverity.HIGH, "detail": detail},
             }
         )
         self.log(f"{risk_rule}：{reason} pending={pending.pending_id}", "WARNING")

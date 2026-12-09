@@ -1015,7 +1015,7 @@ onUnmounted(() => {
               <div v-if="detailRisks.length === 0" class="section-hint">无风险事件。</div>
               <ul v-else class="event-list">
                 <li v-for="(risk, index) in detailRisks" :key="`risk-${index}`">
-                  <n-tag size="tiny" :bordered="false" :type="risk.severity === 'P0' ? 'error' : risk.severity === 'P1' ? 'warning' : 'default'">
+                  <n-tag size="tiny" :bordered="false" :type="risk.severity === 'CRITICAL' ? 'error' : risk.severity === 'HIGH' ? 'warning' : 'default'">
                     {{ risk.severity }}
                   </n-tag>
                   <span class="event-name">{{ riskRuleText(risk.rule) }}</span>

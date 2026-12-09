@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
 from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 
 from ....common.beijing_time import to_cst
 from ....common.instrument_registry import get_instrument
@@ -307,7 +308,7 @@ class ManualCloseRunner:
             now=now,
             position=position,
             risk_rule=RISK_TIMEOUT,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
         )
         return True
 
@@ -427,7 +428,7 @@ class ManualCloseRunner:
                 now=now,
                 position=position,
                 risk_rule=RISK_TIMEOUT,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return
 
@@ -443,7 +444,7 @@ class ManualCloseRunner:
                     now=now,
                     position=None,
                     risk_rule=RISK_MANUAL_REQUIRED,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                 )
             else:
                 await self._defer(task, legs, kind="WAIT", code=wait_code, error=wait_reason, now=now)
@@ -1175,7 +1176,7 @@ class ManualCloseRunner:
                     now=now,
                     position=position,
                     risk_rule=RISK_SUPERSEDED,
-                    severity="P2",
+                    severity=RiskSeverity.MEDIUM,
                 )
                 return "SUPERSEDED"
 
@@ -1239,7 +1240,7 @@ class ManualCloseRunner:
                 ),
                 now=now,
                 risk_rule=RISK_PARTIAL,
-                severity="P2",
+                severity=RiskSeverity.MEDIUM,
             )
         elif outcome == "FILLED":
             await self._maybe_complete(task, legs, position=position, now=now)
@@ -1298,7 +1299,7 @@ class ManualCloseRunner:
                 now=now,
                 position=None,
                 risk_rule=RISK_MANUAL_REQUIRED,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return
         # INV-F10-09：执行器入口断言，任何非减仓 offset 不得进入。
@@ -1312,7 +1313,7 @@ class ManualCloseRunner:
                 now=now,
                 position=None,
                 risk_rule=RISK_MANUAL_REQUIRED,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
             )
             return
 
@@ -1739,7 +1740,7 @@ class ManualCloseRunner:
                 "protective_id": protective,
                 "inflight_order_ids": [str(order_id) for order_id in inflight[:10]],
             },
-            severity="P2",
+            severity=RiskSeverity.MEDIUM,
         )
         return True
 
@@ -1767,7 +1768,7 @@ class ManualCloseRunner:
         error: str,
         now: datetime,
         risk_rule: str | None = None,
-        severity: str = "P2",
+        severity: RiskSeverity = RiskSeverity.MEDIUM,
     ) -> None:
         """推迟到下一次重试；WAIT 不计数，RETRYABLE 计数并受 5 次上限。"""
         retry_count = int(task.retryable_failure_count)
@@ -1807,7 +1808,7 @@ class ManualCloseRunner:
                     now=now,
                     position=None,
                     risk_rule=RISK_MANUAL_REQUIRED,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                 )
                 return
             delay = _backoff(settings.manual_close_retry_backoff_seconds, retry_count)
@@ -1947,7 +1948,7 @@ class ManualCloseRunner:
         now: datetime,
         position: RealtimePosition | None,
         risk_rule: str | None = None,
-        severity: str = "P1",
+        severity: RiskSeverity = RiskSeverity.HIGH,
     ) -> None:
         """任务终态：写 result_remaining/source、审计、风险事件。
 
@@ -2113,7 +2114,7 @@ class ManualCloseRunner:
         await self._audit(action, detail)
         await self._audit("manual_close.task.result", detail)
         if pending_open_orders:
-            await self._persist_risk(RISK_PENDING_OPEN, detail, severity="P1")
+            await self._persist_risk(RISK_PENDING_OPEN, detail, severity=RiskSeverity.HIGH)
         if risk_rule is not None:
             await self._persist_risk(risk_rule, detail, severity=severity)
         self._logger.info(
@@ -2343,7 +2344,7 @@ class ManualCloseRunner:
             self._logger.error("人工平仓审计写入失败 action=%s: %s", action, exc)
 
     async def _persist_risk(
-        self, rule: str, detail: dict[str, Any], *, severity: str
+        self, rule: str, detail: dict[str, Any], *, severity: RiskSeverity
     ) -> None:
         try:
             async with database.session() as session:

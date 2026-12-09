@@ -252,7 +252,7 @@ from .query import (
     _get as _get,
 )
 from .query import (
-    _latest_p0_risks as _latest_p0_risks,
+    _latest_critical_risks as _latest_critical_risks,
 )
 from .query import (
     _local_avg_price as _local_avg_price,

@@ -25,6 +25,7 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from sqlalchemy import select, update
 
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.settings import settings
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application.execution.broker_position_snapshot import (
@@ -692,7 +693,7 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     assert audits[0].detail["reason"] == "PRECHECK_FAILED"
     assert audits[0].detail["published"] is False
     assert len(risks) == 1
-    assert risks[0].severity == "P1"
+    assert risks[0].severity == RiskSeverity.HIGH
 
 
 async def _expire_outbox(
@@ -775,7 +776,7 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
     assert len(audits) == 1
     assert audits[0].detail["intent_id"] == intent.intent_id
     assert len(risks) == 1
-    assert risks[0].severity == "P1"
+    assert risks[0].severity == RiskSeverity.HIGH
 
 
 async def test_terminal_outbox_does_not_override_intent_with_order_row(

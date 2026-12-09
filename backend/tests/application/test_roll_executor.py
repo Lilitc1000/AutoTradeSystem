@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from futures_trading.common.beijing_time import CST
 from futures_trading.common.order_contract import Direction, Offset
 from futures_trading.common.order_dto import OrderCommand, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import executor
 from futures_trading.trading.application.roll.executor import (
@@ -236,7 +237,7 @@ class TestNeverOpenBeforeClose:
 
 
 class TestOverfill:
-    async def test_close_overfill_is_p0_manual(self, roll_db: Database) -> None:
+    async def test_close_overfill_is_critical_manual(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db, close_legs=["5"])
         submit = support.FakeSubmit(results=[support.fill("5", "6")])
         deps = support.make_deps(account_id=account_id, submit=submit)
@@ -246,7 +247,7 @@ class TestOverfill:
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "MANUAL_REQUIRED"
         risks = await _risks(roll_db, RISK_OVERFILL)
-        assert risks and risks[0].severity == "P0"
+        assert risks and risks[0].severity == RiskSeverity.CRITICAL
 
 
 class TestMixedOwnershipFallback:

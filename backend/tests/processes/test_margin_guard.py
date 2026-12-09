@@ -730,7 +730,7 @@ async def test_manual_order_produces_no_margin_risk_audit(
         await _count(
             db,
             models.RiskEvent,
-            models.RiskEvent.rule.like("R10_%"),
+            models.RiskEvent.rule.like("MARGIN_%"),
         )
         == 0
     )

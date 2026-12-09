@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.order_contract import Direction
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import (
@@ -374,7 +375,7 @@ class TestObservationsAndRun:
         assert audits[0].detail["account_id"] == account_id
         assert await _risks(service_db) == []
 
-    async def test_retained_observation_writes_p1_and_no_plan(
+    async def test_retained_observation_writes_high_and_no_plan(
         self, service_db: Database
     ) -> None:
         owner_id, account_id = await _seed_account(service_db, username="retained")
@@ -386,7 +387,7 @@ class TestObservationsAndRun:
 
         risks = await _risks(service_db, "ROLL_RETAINED_SKIPPED")
         assert len(risks) == 1
-        assert risks[0].severity == "P1"
+        assert risks[0].severity == RiskSeverity.HIGH
         assert risks[0].detail["account_id"] == account_id
         assert await _plans(service_db) == []
 
@@ -438,7 +439,7 @@ class TestObservationsAndRun:
         assert len(await _plans(service_db)) == 1
         assert len(await _audits(service_db, "roll.observed")) == 1
 
-    async def test_validated_errors_write_p1_without_plans(
+    async def test_validated_errors_write_high_without_plans(
         self, service_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def _fake_detect(_day: date, **_kwargs: Any) -> DetectionReport:
@@ -457,7 +458,7 @@ class TestObservationsAndRun:
 
         risks = await _risks(service_db, "ROLL_DETECTION_FAILED")
         assert len(risks) == 1
-        assert risks[0].severity == "P1"
+        assert risks[0].severity == RiskSeverity.HIGH
         assert risks[0].detail["error"] == "db unavailable"
 
 
@@ -562,7 +563,7 @@ class TestCandidateIsolation:
         assert [plan.account_id for plan in plans] == [account_b]
         risks = await _risks(service_db, "ROLL_PLAN_CREATE_FAILED")
         assert len(risks) == 1
-        assert risks[0].severity == "P1"
+        assert risks[0].severity == RiskSeverity.HIGH
         assert risks[0].detail["account_id"] == account_a
 
     async def test_plan_failure_event_is_deduped(self, service_db: Database) -> None:

@@ -27,6 +27,8 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from .....common.settings import settings
 from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import AuditLog, RiskEvent
@@ -367,7 +369,7 @@ async def reserve_ownership_in_session(
                 session.add(
                     RiskEvent(
                         rule=RISK_OWNERSHIP_PRECHECK_FAILED,
-                        severity="P1",
+                        severity=RiskSeverity.HIGH,
                         instance_id=live.instance_id,
                         detail=detail,
                     )

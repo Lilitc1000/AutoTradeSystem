@@ -372,14 +372,12 @@ def _identifier_hits(path: str, line: int, name: str) -> list[Hit]:
     # 永久/正常语义 allowlist：
     # - INV_* / R10_*：风控不变量编号；
     # - E2E：端到端测试，不是 E2 批次；
-    # - P0–P5：严重级别/优先级，不是批次；
     # - *_REVISION：Alembic revision 常量，改动会破坏迁移历史。
     if (
         lowered.startswith(("inv_", "e2e_", "e2e"))
         or "e2e" in lowered
         or (("script" in path.lower() or "/scripts/" in path) and re.search(r"(?:^|_)l[789]", lowered))
         or re.search(r"(?:^|_)v\d+_", lowered)
-        or re.search(r"(?:^|_)p[0-5]_", lowered)
         or lowered.endswith("_revision")
     ):
         return []

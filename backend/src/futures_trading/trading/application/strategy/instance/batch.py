@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from .....common.account_ports import (
     PERMISSION_LIVE_DISABLED,
     PERMISSION_OWNER_MISSING,
@@ -263,7 +265,7 @@ async def _stop_instances_by_owner(
                 session.add(
                     RiskEvent(
                         rule=PERMISSION_REVOKED_RULE,
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=instance_id,
                         detail=dict(detail),
                     )

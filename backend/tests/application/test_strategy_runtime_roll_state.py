@@ -15,6 +15,7 @@ from pathlib import Path
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import (
     RollBook,
@@ -513,7 +514,7 @@ class TestOldPriceConditionalRemoval:
             for item in runtime.observations
             if item["rule"] == RISK_ROLL_OLD_PRICE_RETAINED
         ]
-        assert retained and retained[0]["severity"] == "P1"
+        assert retained and retained[0]["severity"] == RiskSeverity.HIGH
         assert retained[0]["detail"]["old_contract"] == "rb2501"
 
     def test_old_price_removed_when_no_position_on_old_contract(self) -> None:
@@ -674,7 +675,7 @@ class TestRollVerdictCloseOnlyB6:
             for obs in runtime.observations
             if obs["rule"] == "RISK_ROLL_VERDICT_MISSING"
         )
-        assert missing["severity"] == "P1"
+        assert missing["severity"] == RiskSeverity.HIGH
 
     def test_verdict_stale_beyond_three_signal_bars_is_missing(self) -> None:
         """构造 4 个信号 bar 周期前的陈旧裁决 → 视同缺失走 CLOSE_ONLY。"""

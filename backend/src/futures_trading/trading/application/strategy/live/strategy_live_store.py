@@ -28,6 +28,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from .....common.beijing_time import to_cst
 from ....infrastructure.persistence.models import (
     AuditLog,
@@ -253,7 +255,7 @@ def _record_intent_conflict(
     session.add(
         RiskEvent(
             rule=RISK_INTENT_CONFLICT,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=item.instance_id,
             detail=detail,
         )
@@ -517,7 +519,7 @@ def _record_ownership_conflict(
     session.add(
         RiskEvent(
             rule=RISK_OWNERSHIP_CONFLICT,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=item.instance_id,
             detail=detail,
         )

@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes.live_sandbox_worker import LiveCodeWorker
@@ -272,7 +273,7 @@ class TestProtectiveUpdateRuntime:
             events[-1].payload.get("error_code")
             == "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND"
         )
-        assert rejected and rejected[0]["severity"] == "P1"
+        assert rejected and rejected[0]["severity"] == RiskSeverity.HIGH
         assert rejected[0]["reason_code"] == "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND"
 
     @pytest.mark.asyncio
@@ -315,7 +316,7 @@ class TestProtectiveUpdateRuntime:
         await runtime._handle_protective_updates(
             [request], "rb", "s1", signal, BASE + timedelta(minutes=15)
         )
-        assert rejected and rejected[0]["severity"] == "P0"
+        assert rejected and rejected[0]["severity"] == RiskSeverity.CRITICAL
         assert rejected[0]["protective_id"] == "po-other"
 
     @pytest.mark.asyncio

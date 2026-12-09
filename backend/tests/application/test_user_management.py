@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password, verify_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application import strategy as strategy_service
@@ -830,7 +831,7 @@ class TestPermissionRevocation:
             "si-sim",
             "si-sim2",
         ]
-        assert {row.severity for row in risks} == {"P0"}
+        assert {row.severity for row in risks} == {RiskSeverity.CRITICAL}
 
     async def test_live_disabled_stops_only_live_instances(
         self, services: Database

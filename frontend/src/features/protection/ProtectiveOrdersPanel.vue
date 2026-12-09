@@ -904,7 +904,7 @@ watch(scopeKey, () => {
       </div>
       <div class="table-hint" data-testid="protective-source-hint">
         触发来源只展示已受理订单的触发快照；保护中（ARMED）固定「未触发」，已触发但来源缺失显示「来源未记录」。
-        P0 原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已落库原因）。
+        CRITICAL 原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已落库原因）。
       </div>
 
       <div v-if="hasScope && list.total.value > 0" class="tab-pager">

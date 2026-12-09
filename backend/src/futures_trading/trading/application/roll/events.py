@@ -12,6 +12,8 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ...infrastructure.persistence.models import AuditLog, RiskEvent
 
 
@@ -55,7 +57,7 @@ async def _risk_once(
     session: AsyncSession,
     *,
     rule: str,
-    severity: str,
+    severity: RiskSeverity,
     dedup_key: str,
     detail: dict[str, Any],
 ) -> None:

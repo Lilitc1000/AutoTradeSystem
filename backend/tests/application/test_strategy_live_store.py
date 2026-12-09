@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     CodeLiveRuntime,
     IrLiveRuntime,
@@ -1068,7 +1069,7 @@ async def test_reserve_open_ownership_allows_only_one_instance(db: Database) -> 
         )
     assert len(audits) == 1
     assert len(risks) == 1
-    assert risks[0].severity == "P1"
+    assert risks[0].severity == RiskSeverity.HIGH
 
 
 async def test_reserve_open_ownership_is_atomic_under_concurrency(

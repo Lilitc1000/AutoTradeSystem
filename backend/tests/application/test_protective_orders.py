@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.trading.application.risk_protection import (
     create as protective_create,
@@ -506,7 +507,7 @@ class TestProtectiveOrders:
                 kind="STOP_LOSS", trigger_price=3000, quantity=1, owner_id=aid,
             )
 
-    async def test_list_exposes_latest_p0_risk_per_protective(
+    async def test_list_exposes_latest_critical_risk_per_protective(
         self, holding: Database
     ) -> None:
         """CTP-E：列表只读展示每张保护单最近一条 P0（非 P0 忽略）。"""
@@ -522,17 +523,17 @@ class TestProtectiveOrders:
                 [
                     RiskEvent(
                         rule="PROTECTIVE_QUOTE_UNAVAILABLE",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         detail={**base, "reason": "CTP/TQ 均无报价"},
                     ),
                     RiskEvent(
                         rule="PROTECTIVE_TD_UNAVAILABLE",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         detail={**base, "reason": "TD 会话未 Ready"},
                     ),
                     RiskEvent(
                         rule="PROTECTIVE_FALLBACK_REJECTED",
-                        severity="P1",
+                        severity=RiskSeverity.HIGH,
                         detail={**base, "reason": "TQ 过期"},
                     ),
                 ]
@@ -543,13 +544,13 @@ class TestProtectiveOrders:
         item = items[0]
         # 按 risk_events.id 取最近一条；P1 不覆盖 P0。
         assert item["last_risk_rule"] == "PROTECTIVE_TD_UNAVAILABLE"
-        assert item["last_risk_severity"] == "P0"
+        assert item["last_risk_severity"] == RiskSeverity.CRITICAL
         assert item["last_risk_detail"]["reason"] == "TD 会话未 Ready"
         assert item["last_risk_at"] is not None
         # 只读展示不影响状态机。
         assert item["status"] == "ARMED"
 
-    async def test_list_without_p0_risk_returns_null(self, holding: Database) -> None:
+    async def test_list_without_critical_risk_returns_null(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         await service.create_protective_order(
             account_id=ca, contract="rb2701", symbol="rb", position_direction="LONG",
@@ -561,7 +562,7 @@ class TestProtectiveOrders:
         assert item["last_risk_detail"] is None
         assert item["last_risk_at"] is None
 
-    async def test_p0_risk_is_account_isolated(self, holding: Database) -> None:
+    async def test_critical_risk_is_account_isolated(self, holding: Database) -> None:
         """CTP-E：A/B 各自保护单只展示本账号事件；错配 account 的事件忽略。"""
         aid, bid, ca, cb = await _seed(holding)
         async with holding.session() as session:
@@ -579,7 +580,7 @@ class TestProtectiveOrders:
                 [
                     RiskEvent(
                         rule="PROTECTIVE_TD_UNAVAILABLE",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         detail={
                             "protective_id": row_a["protective_id"],
                             "account_id": ca,
@@ -589,7 +590,7 @@ class TestProtectiveOrders:
                     ),
                     RiskEvent(
                         rule="PROTECTIVE_QUOTE_UNAVAILABLE",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         detail={
                             "protective_id": row_b["protective_id"],
                             "account_id": cb,
@@ -600,7 +601,7 @@ class TestProtectiveOrders:
                     # 错配账号的脏事件不得挂到 A 的保护单上。
                     RiskEvent(
                         rule="PROTECTIVE_TD_UNAVAILABLE",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         detail={
                             "protective_id": row_a["protective_id"],
                             "account_id": cb,
@@ -1072,7 +1073,7 @@ class TestProtectiveOrders:
             risks = (await session.execute(select(RiskEvent))).scalars().all()
         assert len(risks) == 1
         assert risks[0].rule == "PROTECTIVE_STRATEGY_UPDATE"
-        assert risks[0].severity == "P1"
+        assert risks[0].severity == RiskSeverity.HIGH
         assert risks[0].detail["reason_code"] == kwargs["reason_code"]
         assert risks[0].detail["account_id"] == ca
 

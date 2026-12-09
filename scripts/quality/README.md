@@ -235,7 +235,7 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
 `backend/src`、`backend/tests`、`frontend/src`、`frontend/tests` 的 Python/TS/Vue 源码。
 
 - **标识符**：`b7_` / `f80_` / `S02_` 等批次前缀（1–2 位数字）、`_20261209` 日期后缀。
-  允许 `INV_*`、`R10_*`、`E2E_*`、`P0`–`P5`（严重级别）、`*_REVISION`（Alembic）。
+  允许 `INV_*`、`R10_*`、`E2E_*`、`*_REVISION`（Alembic）。
 - **注释/文档/测试标题**：`Wave`、`批次N`、`B8-D`、`G-01-E3` 等开发批次号；
   `TODO/FIXME/HACK/XXX`、`兼容`、开发语义的 `临时`（临时文件/临时库/临时账号等
   技术短语不误报）。

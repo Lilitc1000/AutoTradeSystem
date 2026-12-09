@@ -9,6 +9,7 @@ import {
   riskFormFromLimits,
   riskFormFromParams,
   riskPayload,
+  riskRejectText,
   validateRiskForm,
 } from "../src/lib/risk_limits";
 
@@ -133,5 +134,15 @@ describe("R-10 表单校验", () => {
   it("RISK_CONFIG_INVALID 映射为表单内中文文案", () => {
     expect(riskConfigErrorText("RISK_CONFIG_INVALID")).toContain("0.01%–100%");
     expect(riskConfigErrorText("OTHER")).toBeNull();
+  });
+
+  it("开仓拒绝原因码使用 MARGIN_*，不再识别旧 R10_*", () => {
+    expect(riskRejectText("MARGIN_SYMBOL_LIMIT")).toContain("单品种保证金占比上限");
+    expect(riskRejectText("MARGIN_TOTAL_LIMIT")).toContain("策略总保证金占比上限");
+    expect(riskRejectText("MARGIN_DATA_UNAVAILABLE")).toContain("数据不可用");
+    expect(riskRejectText("R10_SYMBOL_MARGIN")).toBeNull();
+    expect(riskRejectText("R10_TOTAL_MARGIN")).toBeNull();
+    expect(riskRejectText("R10_DATA_UNAVAILABLE")).toBeNull();
+    expect(riskRejectText("OTHER")).toBeNull();
   });
 });

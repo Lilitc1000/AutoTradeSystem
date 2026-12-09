@@ -272,7 +272,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   触发点是**事件所属交易日的首根 bar**（`trading_day_of(bar.ts)==trading_day_of(event.ts)`，有夜盘落前一日 21:00、无夜盘商品落 09:00、金融 CFFEX 落 09:30），
   不再是 `bar.contract` 变化；平旧价取前一根 bar close、开新价取本根 bar open（`price_source="bars"`），
   事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
-- **换月条件换月（B-6 起，回测侧）**：换月时刻只读**最近已收信号 bar 的裁决缓存**（内置 `_update_verdicts` / CODE `_update_roll_verdict`），`HOLD 同向` → 原子换月零空窗；反向/缺失/超时（lag>3）→ CLOSE_ONLY 只平旧 + 下一信号 bar 重开；缺失 fail-closed（P1 `RISK_ROLL_VERDICT_MISSING`）。硬约束：**不得**在换月分支重算/重放信号或调 CODE `on_bar`（未来函数/状态双重计数）；实盘 RollExecutor 仍无条件移仓，条件化是独立批次。报告级 `roll_status` 仍三态（兼容旧消费方）并新增 `roll_close_only_count`（CLOSE_ONLY 不计入 `roll_executed_count`）；事件行带 `verdict_action/verdict_direction/verdict_ts` 快照供归因
+- **换月条件换月（B-6 起，回测侧）**：换月时刻只读**最近已收信号 bar 的裁决缓存**（内置 `_update_verdicts` / CODE `_update_roll_verdict`），`HOLD 同向` → 原子换月零空窗；反向/缺失/超时（lag>3）→ CLOSE_ONLY 只平旧 + 下一信号 bar 重开；缺失 fail-closed（HIGH `RISK_ROLL_VERDICT_MISSING`）。硬约束：**不得**在换月分支重算/重放信号或调 CODE `on_bar`（未来函数/状态双重计数）；实盘 RollExecutor 仍无条件移仓，条件化是独立批次。报告级 `roll_status` 仍三态（兼容旧消费方）并新增 `roll_close_only_count`（CLOSE_ONLY 不计入 `roll_executed_count`）；事件行带 `verdict_action/verdict_direction/verdict_ts` 快照供归因
 - **复权口径（B-1 起，勿混用）**：指标计算吃**后复权序列**（2026-11-27 起默认 `roll_adjust=ratio`，对齐 TB 官方选择；`difference`/`none` 保留为合法配置项），撮合/平旧价取数/权益/展示吃**真实主连序列**；`Bar.adj` 打标 + 撮合/平旧价/权益三处 fail-fast（喂 adj 必抛）。平移条件是**交易日比较**（`trading_day_of`），不是 `event.ts > bar.ts` 时钟比较——后者会让夜盘品种换月日夜盘段错误 +gap。策略里把真实成交均价换算到指标空间要用**同根 bar 的 adj/raw 比值**（difference 差值、ratio 因子两式同源），禁止拿真实均价直接与 adj 序列比较（假止损）。sizing 侧止损距离一律**真实点数**：内置 engine 的 sizing ATR 吃 raw history；CODE runtime `_atr` 与 IR `_atr_value` 按当根 bar 的 `Bar.adj_factor` 折算回真实点数（ratio 同段内因子恒定 → 信号/止损/手数逐位不变）。实盘换月平移挂在 `strategy_core` per-bar 路径，重启幂等
 - 换月成本口径：`roll_cost` **只含两腿手续费**；基差 `basis` 通过真实平/开进 PnL，不单列计量（主连回测含换月基差损益）
 - 合约归一：`rbl8` 等非月份合约统一 `{symbol}9999`；同品种同一时刻只允许一个合约持仓（违反 fail-closed 记 `OPPOSITE_POSITION`）
@@ -321,7 +321,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `STANDARD` 工作日日盘 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY` 仅工作日 08:55–15:16（无夜盘）；
   `SIMNOW_7X24` 每天 16:00–次日 09:00；**三档窗口外 trade 均不启动/不重连并 INFO 下次开启**
   （`STANDARD` 亦受窗口约束，不再“交易常连”）；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
-- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 P0 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
+- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
 - 列表批量行情（2026-11-18，已提交 `75e73a1`）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
 ## CTP / 交易（踩坑定论）
@@ -394,7 +394,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `trailing_mode!=NONE` → 409 `TRAILING_LEGACY_READONLY`；**不同步 CTP**（本地条件单，下一轮
   `list_armed_protective_orders` 读取新价生效，不写 outbox）。成功写
   `audit_log(action="protective.update", actor=instance_id(writer 列上限 64), detail.source="strategy", before/after)`，
-  审计与更新**同事务**；拒绝写 `RiskEvent(rule="PROTECTIVE_STRATEGY_UPDATE", P1；身份不一致 P0，
+  审计与更新**同事务**；拒绝写 `RiskEvent(rule="PROTECTIVE_STRATEGY_UPDATE", HIGH；身份不一致 CRITICAL，
   同原因 60s 节流)` + `INTENT_REJECTED`，**策略 bar 不中断**；同值幂等返回 `changed=false`、无副作用。
   **删除 `update_protective_order`/`update_oco_group` 的 `allow_strategy_managed` 布尔旁路**（无隐藏放行开关）；
   人工 API `PATCH /{id}`、`PATCH /oco/{group}` 对 `instance_id` 非空仍 409 `PROTECTIVE_STRATEGY_MANAGED`。
@@ -437,7 +437,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `__getattribute__/__setattr__` 只放行 `_PUBLIC_API`（`_runtime` 为陷阱 data descriptor，
   连 `object.__getattribute__(ctx, "_runtime")` 也抛 `SdkPrivateAccessError`）；worker 捕获后
   返回 `private_access=true` → 父进程 `_stop_private_access`：实例 `STOPPED` + `strategy_logs(ERROR)` +
-  `audit_log(strategy.sdk_private_access)` + `RiskEvent(SDK_PRIVATE_ACCESS, P0)` +
+  `audit_log(strategy.sdk_private_access)` + `RiskEvent(SDK_PRIVATE_ACCESS, CRITICAL)` +
   `STATE_INVALID` 状态事件 + `delete_runtime_state`，**不自动重启**（防崩溃循环）。
 
 ### B8-C4 实盘同构与恢复（2026-11-17）
@@ -527,7 +527,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   独立 CTP 会话，每 5s 同步激活变更；账号停用有 **5 分钟 drain 窗口**（旧会话收延迟成交、新订单立即拒绝）
 - orders/trades/positions/settlements 全链路带 `account_id` 过滤
 - Wave 2-A 起 orders/trades/positions/settlements/daily_pnl 全链路带 account_id；日切/结算/策略恢复按账号隔离；
-  策略实例启动时绑定账号，运行中切换账号会 STOPPED + P0 RiskEvent
+  策略实例启动时绑定账号，运行中切换账号会 STOPPED + CRITICAL RiskEvent
 - `/api/trading/positions`：有柜台快照时以柜台为权威（今昨仓以柜台为准，本地差异只告警不阻断）；
   对账状态按账号写 `trade:reconcile:<account_id>`
 - 外部终端成交：Wave 1 已有重启补拉；W2-11/12/13 扩展到启动/重连/账号切换/平仓前全量回填
@@ -538,7 +538,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 策略 SDK v2 `ctx.open/close/cancel` 的保护价 `stop_loss/take_profit` 为**绝对价**；**旧 `ctx.buy/sell` 属 SDK v1 已退役**（AST 静态门禁拒绝，见「SDK v2 与 CODE 沙箱」）。策略侧更新已有保护单用 `ctx.update_protective`（只本实例 ARMED、单腿、审计、失败不中断 bar；**删除 `allow_strategy_managed` 旁路**），不走人工 API。移动止损/`trailing_ticks/trailing_percent` 旧口径保留在人工/IR 层，CODE v2 不在本批扩展。
 - 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
 - 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（旧 `/protective-orders` 已删除、深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
-- **部分平仓后数量联动（B-020，2026-12-06，永久口径）**：**不在每个成交/每个来源各写一次**，而是在 `trade_gateway` 的**成功柜台持仓快照**后统一收敛（成交后即时快照、单账号对账、周期对账三处）。同一事务内**先** `cancel_flat_armed_protectives`（scope 归零→`CANCELLED`）**再** `sync_armed_protective_quantities`（active scope→按剩余持仓缩量），避免先缩后撤。手工单（`instance_id IS NULL`）口径=账号+合约（`contract_key` 归一）+ 方向柜台快照；策略单（`instance_id` 非空）口径=实例本地 trades 投影，会话未 resync 该组 deferred。守住：只缩不增、零持仓不写 0、OCO 同组取最小后同值、换月非终态跳过、目标行 `SELECT ... FOR UPDATE`、`audit_log(action=protective.quantity.sync)`、同值幂等、异常限频 `RiskEvent(PROTECTIVE_QUANTITY_SYNC, P2, 60s)`、收敛异常不拖垮成交/对账/触发。**宽限只认 `created_at`（30s，缺失 fail-closed）+ Redis 数量扩量标记**：`{prefix}:protective:qty_expanded:<protective_id>` 仅在 `_upsert_bracket`/`upsert_bracket_from_fill`（含 resync）使数量**扩大**时写（TTL=30+30s），读失败整批 deferred（`QUANTITY_MARKER_UNAVAILABLE`）；**绝不能用 `updated_at` 做宽限**（trailing/策略高频改价持续刷新，会让部分平仓后保护单永久不缩）。`_execute_protective` 的 `min(单量, 持仓)` 仅保留为执行期兜底；同 scope 多张 ARMED 单的总量分配仍是显式非目标。
+- **部分平仓后数量联动（B-020，2026-12-06，永久口径）**：**不在每个成交/每个来源各写一次**，而是在 `trade_gateway` 的**成功柜台持仓快照**后统一收敛（成交后即时快照、单账号对账、周期对账三处）。同一事务内**先** `cancel_flat_armed_protectives`（scope 归零→`CANCELLED`）**再** `sync_armed_protective_quantities`（active scope→按剩余持仓缩量），避免先缩后撤。手工单（`instance_id IS NULL`）口径=账号+合约（`contract_key` 归一）+ 方向柜台快照；策略单（`instance_id` 非空）口径=实例本地 trades 投影，会话未 resync 该组 deferred。守住：只缩不增、零持仓不写 0、OCO 同组取最小后同值、换月非终态跳过、目标行 `SELECT ... FOR UPDATE`、`audit_log(action=protective.quantity.sync)`、同值幂等、异常限频 `RiskEvent(PROTECTIVE_QUANTITY_SYNC, MEDIUM, 60s)`、收敛异常不拖垮成交/对账/触发。**宽限只认 `created_at`（30s，缺失 fail-closed）+ Redis 数量扩量标记**：`{prefix}:protective:qty_expanded:<protective_id>` 仅在 `_upsert_bracket`/`upsert_bracket_from_fill`（含 resync）使数量**扩大**时写（TTL=30+30s），读失败整批 deferred（`QUANTITY_MARKER_UNAVAILABLE`）；**绝不能用 `updated_at` 做宽限**（trailing/策略高频改价持续刷新，会让部分平仓后保护单永久不缩）。`_execute_protective` 的 `min(单量, 持仓)` 仅保留为执行期兜底；同 scope 多张 ARMED 单的总量分配仍是显式非目标。
 
 ## 交易账本不变量（Wave 1/2 固化）
 
@@ -592,7 +592,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 给 `_TRADE_FIELDS` 加 Commission 想获得逐笔手续费 | `CThostFtdcTradeField` 无 Commission 属性；逐笔不可得，只能用资金账户汇总/结算单核对 | 2026-11-05 |
 | 移动/重命名 backend/scripts 下被进程引用的脚本 | 必须同步 `maintenance.py` 等代码引用；容器重启与运行态验证派 ops（运行中进程不会重载模块） | 2026-11-05 |
 | 平仓前只检查 `broker_positions.ok` | 还要检查 `checked_at` 新鲜度（180s）和账号级 reconcile 键；否则对账失败后 180s 内 fail-open | 2026-11-05 |
-| 策略实例每批重新取激活账号 | 启动时绑定一次；运行中切换账号必须 STOPPED + P0 RiskEvent，避免旧持仓订单发到新账号 | 2026-11-05 |
+| 策略实例每批重新取激活账号 | 启动时绑定一次；运行中切换账号必须 STOPPED + CRITICAL RiskEvent，避免旧持仓订单发到新账号 | 2026-11-05 |
 | 唯一键加 account_id 后忽略 NULL | PostgreSQL NULL 不冲突；需部分唯一索引 + IntegrityError 处理 | 2026-11-05 |
 | 用业务键关联无 OrderRef 的外部订单 | 只允许活动单 + 时间可验证 + 无三件套；历史终态回填三件套会误关联 | 2026-11-04 |
 | 用单一 `now` 重放历史 trades 判今昨仓 | 必须按成交所属交易日滚动 today→yesterday；否则跨日重放必出虚假持仓 | 2026-11-04 |
@@ -617,7 +617,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 CLOSE 只靠 `intent_key` 幂等就够 | **C2 冻结不变量**：同 `(instance_id, symbol, action=CLOSE, COALESCE(account_id,-1))` 的 `PENDING/EXECUTING/UNKNOWN` 不得并存。创建/执行 CLOSE 前必须先查 runtime 活动 CLOSE（IR 与 CODE 两条路径都要查）；存在则记 `CLOSE_IN_FLIGHT` 事件并跳过，**不得新建/不得 supersede 已发单旧 CLOSE**；DB 部分唯一索引只是最后兜底（重复平仓只会从这里漏出去） | 2026-11-17 |
 | 让活动唯一索引 `IntegrityError` 冒泡 | `persist_intents` 先查同键活动行预检，再用 savepoint 捕获并发冲突：单条插入回滚、计入 `skipped`、写 `AuditLog(strategy.intent_active_conflict)` + `RiskEvent(INTENT_ACTIVE_CONFLICT)`，**不拖垮 supervisor**；“先落库后发单”顺序不变 | 2026-11-17 |
 | 以为 CODE 沙箱 worker 会/应该自己发布 `trade.order` | worker 只回传 `actions` 声明，没有总线/凭证通道；父进程 `_consume_live_bars` 落库后才发单（断言见 `test_strategy_live_core.py`） | 2026-11-17 |
-| 以为保存时静态校验已彻底拦住私有访问 | 运行时还有第二道防线：`private_access=true` → 实例 STOPPED + RiskEvent P0 + STATE_INVALID + 删除运行态，**不重启**；新增 SDK 能力时两边都要维护 | 2026-11-17 |
+| 以为保存时静态校验已彻底拦住私有访问 | 运行时还有第二道防线：`private_access=true` → 实例 STOPPED + RiskEvent CRITICAL + STATE_INVALID + 删除运行态，**不重启**；新增 SDK 能力时两边都要维护 | 2026-11-17 |
 | 以为 state API 的 `symbols` 来自 DB | 顶层元数据取 DB，`symbols` 优先 Redis（`source=redis`）；miss/损坏/异常才回源 DB（`source=db`），Redis 仅是缓存 | 2026-11-17 |
 | 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步 SDK v2；否则 downgrade→upgrade 重放时 seed 出旧 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
 | 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |

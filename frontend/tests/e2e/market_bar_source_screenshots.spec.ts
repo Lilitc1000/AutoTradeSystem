@@ -1,4 +1,4 @@
-/** CTP-E 验收截图：bar 来源徽标 + partial 合并 / 换月详情 / 保护单触发来源与 P0 原因。
+/** CTP-E 验收截图：bar 来源徽标 + partial 合并 / 换月详情 / 保护单触发来源与 CRITICAL 原因。
  *
  *  隔离 lane：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/market_bar_source_screenshots.spec.ts`
  *  真实登录 + 真实 Chromium 渲染；业务 API 走 E2E fixture mock，不写库、不碰生产/真实账号。
@@ -430,13 +430,13 @@ async function installRollsMock(page: Page): Promise<void> {
           risks: [
             {
               rule: "ROLL_MANUAL_REQUIRED",
-              severity: "P1",
+              severity: "HIGH",
               detail: { reason: "PROTECTIVE_PRICE_INVALID" },
               created_at: "2026-01-16T09:00:02",
             },
             {
               rule: "ROLL_REDUCED_BY_POSITION_LIMIT",
-              severity: "P2",
+              severity: "MEDIUM",
               detail: { reason: "ROLL_REDUCED_BY_POSITION_LIMIT" },
               created_at: "2026-01-16T09:00:03",
             },
@@ -457,7 +457,7 @@ function protectiveRows(): MockProtectiveRow[] {
     {
       ...mockProtectiveRow({ id: 1, contract: "rb2701", status: "ARMED" }),
       last_risk_rule: "PROTECTIVE_TD_UNAVAILABLE",
-      last_risk_severity: "P0",
+      last_risk_severity: "CRITICAL",
       last_risk_detail: "TD 健康检查失败，保持保护中不报单",
     },
     {
@@ -470,7 +470,7 @@ function protectiveRows(): MockProtectiveRow[] {
       trigger_quote_source: "ctp",
       trigger_quote_ts: "2026-11-22T09:30:00",
       last_risk_rule: "PROTECTIVE_QUOTE_UNAVAILABLE",
-      last_risk_severity: "P1",
+      last_risk_severity: "HIGH",
       last_risk_detail: "无 CTP 且 TQ 已过期",
     },
     {
@@ -559,7 +559,7 @@ test.describe("CTP-E UI 截图证据", () => {
     expect(errors).toEqual([]);
   });
 
-  test("工作台保护单 Tab：触发来源 + P0 原因 1440/900/760", async ({ page }) => {
+  test("工作台保护单 Tab：触发来源 + CRITICAL 原因 1440/900/760", async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await login(page);
     await installProtectiveMock(page);
@@ -570,7 +570,7 @@ test.describe("CTP-E UI 截图证据", () => {
       const rows = page.getByTestId("protective-row");
       await expect(rows).toHaveCount(3);
       await expect(rows.nth(0).getByTestId("protective-trigger-source")).toHaveText("未触发");
-      await expect(rows.nth(0).getByTestId("protective-risk-reason")).toContainText("P0");
+      await expect(rows.nth(0).getByTestId("protective-risk-reason")).toContainText("CRITICAL");
       await expect(rows.nth(1).getByTestId("protective-trigger-source")).toContainText("CTP");
       await expect(rows.nth(2).getByTestId("protective-trigger-source")).toContainText("TQ 回退");
       await expect(page.getByTestId("protective-source-hint")).toContainText("TD 不可用");

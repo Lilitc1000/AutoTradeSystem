@@ -14,6 +14,8 @@ from typing import Any
 
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.errors import ValidationError
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, ProtectiveOrder, RiskEvent
@@ -293,7 +295,7 @@ async def record_strategy_protective_update_rejection(
     kind: str,
     contract: str | None = None,
     protective_id: str | None = None,
-    severity: str = "P1",
+    severity: RiskSeverity = RiskSeverity.HIGH,
 ) -> None:
     """写策略保护单更新拒绝的 RiskEvent（同原因 60s 节流，失败不拖垮 bar）。
 

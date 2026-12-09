@@ -257,7 +257,7 @@ class TestRiskGates:
         await _complete_close(gw_db, "roll-gw0000000010")
 
         async def _deny(_command: Any) -> MarginDenial:
-            return MarginDenial("R10_SYMBOL_LIMIT", "超过单品种限额", {})
+            return MarginDenial("MARGIN_SYMBOL_LIMIT", "超过单品种限额", {})
 
         monkeypatch.setattr(gateway_module, "_order_margin_check", _deny)
         router = RouterStub()

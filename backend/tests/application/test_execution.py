@@ -558,7 +558,7 @@ class TestCancelConfirmation:
         assert total == Decimal("10")
 
     @pytest.mark.asyncio
-    async def test_overfill_reports_p0_sink(self) -> None:
+    async def test_overfill_reports_critical_sink(self) -> None:
         """执行层发现超量时调用 P0 风险事件上报回调。"""
         port = FakeOrderPort(fill_plan=["10"])
         seen: list[dict[str, str]] = []

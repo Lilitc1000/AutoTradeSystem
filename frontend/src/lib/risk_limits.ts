@@ -174,11 +174,12 @@ export function riskConfigErrorText(code: string | null): string | null {
   return null;
 }
 
-/** 开仓超限拒绝（R-10）错误码 → 中文文案；用于后续展示拒绝摘要。 */
+/** 开仓超限拒绝（R-10）错误码 → 中文文案；用于后续展示拒绝摘要。
+ *  原因码已与后端对齐为 MARGIN_*；不再识别旧 R10_* 前缀。 */
 export function riskRejectText(code: string): string | null {
-  if (code === "R10_SYMBOL_MARGIN") return "本单超过单品种保证金占比上限，已拒绝报单";
-  if (code === "R10_TOTAL_MARGIN") return "本单超过策略总保证金占比上限，已拒绝报单";
-  if (code === "R10_DATA_UNAVAILABLE") {
+  if (code === "MARGIN_SYMBOL_LIMIT") return "本单超过单品种保证金占比上限，已拒绝报单";
+  if (code === "MARGIN_TOTAL_LIMIT") return "本单超过策略总保证金占比上限，已拒绝报单";
+  if (code === "MARGIN_DATA_UNAVAILABLE") {
     return "保证金风控数据不可用，已拒绝报单；请等待行情/账户同步恢复后重试";
   }
   return null;

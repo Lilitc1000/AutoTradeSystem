@@ -14,6 +14,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.strategy.instance import batch as strategy_instance_batch
@@ -133,7 +134,7 @@ class TestResolveRuntimeAccount:
         assert status_calls[-1][1] == "STOPPED"
         assert any(action == "strategy.live_rejected" for action, *_ in audit_calls)
         assert risk_calls[-1][0] == "LEGACY_STRATEGY_RETIRED"
-        assert risk_calls[-1][1] == "P1"
+        assert risk_calls[-1][1] == RiskSeverity.HIGH
 
     @pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
     async def test_run_instance_routes_new_kind_to_live(

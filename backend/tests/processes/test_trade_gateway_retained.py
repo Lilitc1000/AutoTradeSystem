@@ -19,6 +19,7 @@ import pytest
 
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
@@ -262,7 +263,7 @@ async def _run_hard_close(
         return []
 
     async def fake_risk(
-        rule: str, detail: dict[str, Any], *, severity: str = "P1"
+        rule: str, detail: dict[str, Any], *, severity: str = RiskSeverity.HIGH
     ) -> None:
         risks.append((rule, {**detail, "severity": severity}))
 

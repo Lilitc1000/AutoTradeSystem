@@ -36,6 +36,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import or_
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....infrastructure.persistence.models import (
     AuditLog,
     Order,
@@ -298,7 +300,7 @@ async def recover_instance_intents(
             session.add(
                 RiskEvent(
                     rule=RISK_RECOVERY_UNKNOWN,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=instance_id,
                     detail={
                         "instance_id": instance_id,
@@ -418,7 +420,7 @@ async def recover_instance_intents(
             session.add(
                 RiskEvent(
                     rule=RISK_RECOVERY_UNKNOWN,
-                    severity="P2",
+                    severity=RiskSeverity.MEDIUM,
                     instance_id=instance_id,
                     detail={"instance_id": instance_id, **detail},
                 )
@@ -572,7 +574,7 @@ def _record_recovery_ownership_conflict(
     session.add(
         RiskEvent(
             rule=RISK_OWNERSHIP_CONFLICT,
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=row.instance_id,
             detail=detail,
         )

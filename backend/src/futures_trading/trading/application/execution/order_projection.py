@@ -32,6 +32,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.risk_severity import RiskSeverity
+
 from ....common.order_dto import OrderCommand
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, Order, RiskEvent, Trade
@@ -313,7 +315,7 @@ async def _record_overfill(session: AsyncSession, order: Order, total: Decimal) 
     session.add(
         RiskEvent(
             rule=OVERFILL_RULE,
-            severity="P0",
+            severity=RiskSeverity.CRITICAL,
             instance_id=order.instance_id,
             detail={
                 "order_id": order.order_id,
@@ -471,7 +473,7 @@ async def claim_order_idempotency(record: dict[str, Any]) -> bool:
         session.add(
             RiskEvent(
                 rule=DUPLICATE_ORDER_RULE,
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 instance_id=str(values["instance_id"]) or None,
                 detail=detail,
             )

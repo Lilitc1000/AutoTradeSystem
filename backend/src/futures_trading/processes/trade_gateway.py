@@ -45,6 +45,7 @@ from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.market_data_dto import Tick
 from ..common.order_contract import Direction, Offset, PriceType
 from ..common.order_dto import OrderCommand
+from ..common.risk_severity import RiskSeverity
 from ..common.settings import settings
 from ..common.types import ZERO, Price, Quantity
 from ..trading.application.account import effective_environment, environment_warning
@@ -231,7 +232,6 @@ def _normalize_contract(contract: str) -> str:
 
 def _current_main_contract(symbol: str) -> str:
     """当前主力合约（TQ 快照 → 本地配置 → 交易所规则）；无法确认时返回空串。
-
     不能用 ``get_instrument(symbol).contract``：注册表的 contract 是
     ``{symbol}9999`` 静态占位，恒不等于真实合约，会把无 contract 的
     payload 全部误判为非主力。``resolve()`` 的兜底占位同样不视为主力。
@@ -740,7 +740,7 @@ async def _warn_margin_drift(
             alert_session.add(
                 RiskEvent(
                     rule=MARGIN_ESTIMATE_DRIFT,
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=command.instance_id or None,
                     detail=detail,
                 )
@@ -1486,7 +1486,7 @@ class TradeGateway(ProcessBase):
                     "expected_contract": row.contract,
                     "seen_contract": seen_contract or "<missing>",
                 },
-                severity="P1",
+                severity=RiskSeverity.HIGH,
                 instance_id=row.instance_id,
             )
         )
@@ -1969,7 +1969,7 @@ class TradeGateway(ProcessBase):
         await self._persist_risk_event(
             "ACCOUNT_RETAINED_HARD_CLOSED",
             {"account_id": account_id, "reason": reason, "source": "trade_gateway"},
-            severity="P1",
+            severity=RiskSeverity.HIGH,
         )
         await self._audit_account_runtime(
             account_id,
@@ -2033,7 +2033,7 @@ class TradeGateway(ProcessBase):
                 session.add(
                     RiskEvent(
                         rule="ORDER_OVERFILL",
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=str(detail.get("instance_id") or "") or None,
                         detail={key: str(value) for key, value in detail.items()},
                     )
@@ -2062,7 +2062,7 @@ class TradeGateway(ProcessBase):
         rule: str,
         detail: dict[str, Any],
         *,
-        severity: str = "P1",
+        severity: RiskSeverity = RiskSeverity.HIGH,
         instance_id: str | None = None,
     ) -> None:
         """写保护单/同步类风险事件；落库失败只告警，不影响交易链路。"""
@@ -2404,7 +2404,7 @@ class TradeGateway(ProcessBase):
                             "status": row.status,
                             "reason": "持仓/成交查询不可信，保持原状态，不自动 rearm",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     self.logger.error(
@@ -2440,7 +2440,7 @@ class TradeGateway(ProcessBase):
                             "parent_order_id": row.parent_order_id,
                             "reason": reason or "无法确认本单成交量",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     self.logger.error(
@@ -2466,7 +2466,7 @@ class TradeGateway(ProcessBase):
                                 "status": row.status,
                                 "reason": why,
                             },
-                            severity="P0",
+                            severity=RiskSeverity.CRITICAL,
                             instance_id=row.instance_id,
                         )
                         self.logger.error(
@@ -2501,7 +2501,7 @@ class TradeGateway(ProcessBase):
                             "status": row.status,
                             "reason": why,
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     self.logger.error(
@@ -2526,7 +2526,7 @@ class TradeGateway(ProcessBase):
                             "status": row.status,
                             "reason": latest_reason or "撤单后持仓/成交复核查询失败",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     continue
@@ -2571,7 +2571,7 @@ class TradeGateway(ProcessBase):
                 await self._persist_risk_event(
                     "PROTECTIVE_RECOVERY_FAILED",
                     {"protective_id": row.protective_id, "error": str(exc)},
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
 
@@ -3468,7 +3468,7 @@ class TradeGateway(ProcessBase):
         await self._persist_risk_event(
             MANUAL_CLOSE_SNAPSHOT_STALE,
             {"account_id": account_id, "reason": reason},
-            severity="P2",
+            severity=RiskSeverity.MEDIUM,
         )
 
     def _session_resynced(self, session: GatewaySession) -> bool:
@@ -3509,7 +3509,7 @@ class TradeGateway(ProcessBase):
                 "stalled_seconds": round(now - failed_since, 0),
                 "retries": self._resync_retries.get(session.account_id, 0),
             },
-            severity="P0",
+            severity=RiskSeverity.CRITICAL,
             instance_id=row.instance_id,
         )
 
@@ -3584,7 +3584,7 @@ class TradeGateway(ProcessBase):
                 await self._note_protective_alert(
                     row,
                     "PROTECTIVE_TD_UNAVAILABLE",
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     reason=(
                         "TD 会话不存在" if session is None
                         else "TD 会话未 Ready"
@@ -3781,7 +3781,7 @@ class TradeGateway(ProcessBase):
                 "quote_ts": tick.ts.isoformat(),
                 "reason": "CTP MD 不健康，TQ 快照新鲜（≤5s）",
             },
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=row.instance_id,
         )
 
@@ -3807,7 +3807,7 @@ class TradeGateway(ProcessBase):
                 "quote_ts": "",
                 "reason": reason,
             },
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=row.instance_id,
         )
 
@@ -3835,7 +3835,7 @@ class TradeGateway(ProcessBase):
                 "quote_ts": "",
                 "reason": reason,
             },
-            severity="P0",
+            severity=RiskSeverity.CRITICAL,
             instance_id=row.instance_id,
         )
 
@@ -3844,7 +3844,7 @@ class TradeGateway(ProcessBase):
         row: Any,
         rule: str,
         *,
-        severity: str,
+        severity: RiskSeverity,
         reason: str,
     ) -> None:
         """TD 不可用等 P0 告警：限频写 risk_events，但每轮仍继续尝试触发。"""
@@ -3880,7 +3880,7 @@ class TradeGateway(ProcessBase):
         rule: str,
         detail: dict[str, Any],
         *,
-        severity: str,
+        severity: RiskSeverity,
         instance_id: str | None,
     ) -> None:
         """从同步行情路径发风险事件（无事件循环时退化为仅日志）。"""
@@ -3978,7 +3978,7 @@ class TradeGateway(ProcessBase):
                         "target": target,
                         "reason": f"执行前成交投影查询失败: {exc}",
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
                 self.logger.error(
@@ -4045,7 +4045,7 @@ class TradeGateway(ProcessBase):
                         "result_filled": filled,
                         "reason": "执行后成交投影查询失败",
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
                 return
@@ -4062,7 +4062,7 @@ class TradeGateway(ProcessBase):
                         "closed_delta": closed_delta,
                         "reason": "成交投影未覆盖执行器成交量，保持 EXECUTING 不 rearm",
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
                 self.logger.error(
@@ -4083,7 +4083,7 @@ class TradeGateway(ProcessBase):
                         "target": target,
                         "closed_delta": closed_delta,
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
             actual_filled = closed_delta if closed_delta < target else target
@@ -4100,7 +4100,7 @@ class TradeGateway(ProcessBase):
                         "actual_filled": actual_filled,
                         "reason": "执行后持仓查询不可信，保持 EXECUTING 不 rearm",
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
                 return
@@ -4142,7 +4142,7 @@ class TradeGateway(ProcessBase):
                         "target": target,
                         "error": detail,
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
             else:
@@ -4160,7 +4160,7 @@ class TradeGateway(ProcessBase):
                             "target": target,
                             "reason": why,
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     self.logger.error(
@@ -4180,7 +4180,7 @@ class TradeGateway(ProcessBase):
                             "contract": row.contract,
                             "reason": "撤单确认后持仓查询不可信，保持 EXECUTING 不 rearm",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     return
@@ -4196,7 +4196,7 @@ class TradeGateway(ProcessBase):
                             "contract": row.contract,
                             "reason": f"撤单后成交投影查询失败: {exc}",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     return
@@ -4211,7 +4211,7 @@ class TradeGateway(ProcessBase):
                             "target": target,
                             "closed_delta": closed_delta_final,
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                 actual_filled = (
@@ -4229,7 +4229,7 @@ class TradeGateway(ProcessBase):
                             "closed_delta": closed_delta_final,
                             "reason": "撤单后成交投影仍不完整，保持 EXECUTING 不 rearm",
                         },
-                        severity="P0",
+                        severity=RiskSeverity.CRITICAL,
                         instance_id=row.instance_id,
                     )
                     return
@@ -4259,7 +4259,7 @@ class TradeGateway(ProcessBase):
                                 "attempts": attempts,
                                 "reason": detail or "连续 rearm 失败达到上限",
                             },
-                            severity="P0",
+                            severity=RiskSeverity.CRITICAL,
                             instance_id=row.instance_id,
                         )
                         self.logger.error(
@@ -4293,7 +4293,7 @@ class TradeGateway(ProcessBase):
                         "position_confirmed": position_after is not None,
                         "error": reason,
                     },
-                    severity="P1",
+                    severity=RiskSeverity.HIGH,
                     instance_id=row.instance_id,
                 )
                 self.logger.error(
@@ -4351,7 +4351,7 @@ class TradeGateway(ProcessBase):
                     "contract": row.contract,
                     "reason": f"执行异常且无法确认成交基数: {exc}",
                 },
-                severity="P0",
+                severity=RiskSeverity.CRITICAL,
                 instance_id=row.instance_id,
             )
             return
@@ -4366,7 +4366,7 @@ class TradeGateway(ProcessBase):
                     "contract": row.contract,
                     "reason": f"执行异常后成交投影查询失败: {query_exc}",
                 },
-                severity="P0",
+                severity=RiskSeverity.CRITICAL,
                 instance_id=row.instance_id,
             )
             return
@@ -4382,7 +4382,7 @@ class TradeGateway(ProcessBase):
                     "actual_filled": actual_filled,
                     "reason": f"执行异常后持仓查询不可信: {exc}",
                 },
-                severity="P0",
+                severity=RiskSeverity.CRITICAL,
                 instance_id=row.instance_id,
             )
             return
@@ -4418,7 +4418,7 @@ class TradeGateway(ProcessBase):
                     "contract": row.contract,
                     "reason": why,
                 },
-                severity="P0",
+                severity=RiskSeverity.CRITICAL,
                 instance_id=row.instance_id,
             )
             return
@@ -4434,7 +4434,7 @@ class TradeGateway(ProcessBase):
                         "attempts": attempts,
                         "reason": str(exc),
                     },
-                    severity="P0",
+                    severity=RiskSeverity.CRITICAL,
                     instance_id=row.instance_id,
                 )
                 return
@@ -4456,7 +4456,7 @@ class TradeGateway(ProcessBase):
                 "remaining": remaining,
                 "error": str(exc),
             },
-            severity="P1",
+            severity=RiskSeverity.HIGH,
             instance_id=row.instance_id,
         )
 

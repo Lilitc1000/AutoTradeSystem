@@ -280,7 +280,7 @@ export function triggerQuoteSourceType(
   return "default";
 }
 
-/** P0/P1 风控原因码 → 中文（只映射保护单已知码；未知码不编造）。 */
+/** CRITICAL/HIGH 风控原因码 → 中文（只映射保护单已知码；未知码不编造）。 */
 const PROTECTIVE_ALERT_TEXT: Record<string, string> = {
   PROTECTIVE_TD_UNAVAILABLE: "TD 不可用：保持保护中，无法报单",
   PROTECTIVE_QUOTE_UNAVAILABLE: "无可用报价：无 CTP 且 TQ 过期/缺失",
@@ -331,12 +331,12 @@ export function protectiveRiskInfo(row: {
   };
 }
 
-/** 风控严重度标签色：P0 红 / P1 黄 / 其他灰。 */
+/** 风控严重度标签色：CRITICAL 红 / HIGH 黄 / 其他灰（MEDIUM 与未知码均灰）。 */
 export function protectiveRiskType(
   severity: string | null | undefined,
 ): "default" | "warning" | "error" {
-  if (severity === "P0") return "error";
-  if (severity === "P1") return "warning";
+  if (severity === "CRITICAL") return "error";
+  if (severity === "HIGH") return "warning";
   return "default";
 }
 

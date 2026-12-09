@@ -250,19 +250,19 @@ async def test_ack_and_reject_terminal_states_are_not_overwritten(
 
     assert await outbox.mark_ack(acked.outbox_id, result_code="EXECUTED", now=NOW) is True
     assert await outbox.mark_ack(acked.outbox_id, result_code="OTHER", now=NOW) is False
-    assert await outbox.mark_reject(acked.outbox_id, result_code="R10_LIMIT", now=NOW) is False
+    assert await outbox.mark_reject(acked.outbox_id, result_code="MARGIN_LIMIT", now=NOW) is False
     stored_ack = await _load(db, acked.outbox_id)
     assert stored_ack.status == outbox.STATUS_ACKED
     assert stored_ack.result_code == "EXECUTED"
     # ACK 是“出口已受理”的唯一时间证据，必须落 last_ack_at。
     assert stored_ack.last_ack_at == NOW
 
-    assert await outbox.mark_reject(rejected.outbox_id, result_code="R10_LIMIT", now=NOW) is True
+    assert await outbox.mark_reject(rejected.outbox_id, result_code="MARGIN_LIMIT", now=NOW) is True
     assert await outbox.mark_reject(rejected.outbox_id, result_code="OTHER", now=NOW) is False
     assert await outbox.mark_dead(rejected.outbox_id, result_code="X", now=NOW) is False
     stored_reject = await _load(db, rejected.outbox_id)
     assert stored_reject.status == outbox.STATUS_REJECTED
-    assert stored_reject.result_code == "R10_LIMIT"
+    assert stored_reject.result_code == "MARGIN_LIMIT"
 
 
 async def test_expired_rows_are_not_claimed(

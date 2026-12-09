@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.trading.application.execution import fill_writer as fill_writer_module
 from futures_trading.trading.application.execution.fill_writer import FillWriter
 from futures_trading.trading.infrastructure.persistence import models
@@ -554,7 +555,7 @@ class TestFillAccountMismatch:
         assert order.account_id == account_a
         assert order.filled_quantity == Decimal("0")
         assert len(events) == 1
-        assert events[0].severity == "P0"
+        assert events[0].severity == RiskSeverity.CRITICAL
         assert events[0].detail["order_account_id"] == str(account_a)
         assert events[0].detail["fill_account_id"] == str(account_b)
         assert any("账号与订单归属不一致" in record.getMessage() for record in caplog.records)
