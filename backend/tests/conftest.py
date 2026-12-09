@@ -214,8 +214,16 @@ def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
     不放进 fixture：fixture 与 asyncio 事件循环都是 function scope，
     跨用例共享 engine 会绑到已关闭的 loop。
     """
+    # 防泄漏：只要进程里存在 DATABASE_URL/ATS_TEST_DATABASE_URL，就必须是测试库。
+    # 仅设置 ATS_TEST_DATABASE_URL 而 DATABASE_URL 仍指生产时，未 patch 的模块会写主库。
+    for name in ("ATS_TEST_DATABASE_URL", "DATABASE_URL"):
+        value = os.getenv(name)
+        if value and not _is_safe_test_db(value):
+            raise pytest.UsageError(
+                f"{name} 指向非测试库；拒绝运行（必须先设置 *_test 库 URL）"
+            )
     url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if not url or not _is_safe_test_db(url):
+    if not url:
         return
     import asyncio
 
