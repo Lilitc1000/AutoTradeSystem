@@ -583,7 +583,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
 | 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜窗口；窗口是 `trade_accounts.ctp_session_profile` 三档（`STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY`=工作日 08:55–15:16 无夜盘；`SIMNOW_7X24`=每天 16:00–次日 09:00；行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 同受窗口约束（**不再“交易常连”**）；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-26 |
-| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D；retained-only 会自动入队但仍只走 G（`settlements.md`、`settlement-fetch-design.md`） | 2026-11-26 |
+| 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D；retained-only 会自动入队但仍只走 G（`settlements.md`） | 2026-11-26 |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |
 | pd.to_datetime 报错 | 需 year/month/day/hour/minute 列名 | — |

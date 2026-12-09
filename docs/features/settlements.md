@@ -16,8 +16,7 @@
 > **2026-11-25 回写（只补事实，不改需求状态）**：结算第一批（快照 15:30、列表筛选/分页/快照隐藏）、
 > 第二批（`settlement_documents` 原文独立表、七板块、详情 API、单文件 CSV 导出）、第三批
 > （`settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程 + G/D 双通道）**代码与离线测试已完成，
-> 真实 CTP 端到端 T3 未做**；CITIC 真实结算单已导入（`sections_status=parsed`）。三批设计页
-> `docs/agents/settlement-v2-design.md`、`docs/agents/settlement-fetch-design.md` **保留不归档**（真实 T3 未收口）。
+> 真实 CTP 全窗口/断线/竞态未做，但 CITIC 真实结算单已导入、1690 DAY_ONLY G 通道已 SUCCESS；按用户 PASS(SIM) 口径收口。三批设计页中的永久口径已提炼到本文与 `backend.md`，设计页已归档删除。
 > 详见 `backlog.md B-018`、`requirements/current.md §0.4`（2026-11-25 delta）。
 
 ## 功能描述
@@ -81,9 +80,9 @@
 
 - **B-003 手续费 EXEMPT**：CTP 文本中的“手续费/Commission”只作为结算单汇总字段展示，逐笔手续费不可得，不能用本页核对真实手续费；B-003 已登记。
 - **B-007 结算单 Excel/券商专有格式 BLOCKED(样例)**：页面只接受 CTP 标准文本与中英文 CSV，不支持 Excel/PDF/券商专有格式；拿到真实样例后再适配。B-007 已登记。
-- **自动拉取（B-018）现状 2026-11-26**：自动拉取正式结算单的**代码与离线测试已完成**（队列/双通道/窗口/观测），**CITIC 真实结算单已能拉取并导入**（`sections_status=parsed`，funds 8 项 + cash_flows 1 行，导出 CSV 200/BOM/17 列）。**SimNow 7x24 前置 `ReqQrySettlementInfo` 仍返回 `ErrorID=0` 无 `Content`**（空内容按 `EMPTY` 处理，非失败）；但 **SimNow STANDARD 331 已用直连探针确认有正式结算内容**（2026-11-25：packets=18/raw=8680，funds/trades/closes parsed，trades 8、closes 4，品种 m2701+rb2701，已导入 `settlements.id=876`，CSV 20 行/BOM/17 列）。**仍未完成真实 CTP 端到端 T3**（STANDARD 激活后的 20:55/08:55 G 通道、D 通道、断线/空内容/账号切换竞态），因此 **B-018 不判 DONE**（状态 `PARTIAL`，证据待补），不判代码失败。详见 `backlog.md B-018`、`backlog.md §1.4`；331 证据 `backend/data/acceptance/20261126/settlement-331-multiproduct/`。
+- **自动拉取（B-018）现状 2026-11-26**：自动拉取正式结算单的**代码与离线测试已完成**（队列/双通道/窗口/观测），**CITIC 真实结算单已能拉取并导入**（`sections_status=parsed`，funds 8 项 + cash_flows 1 行，导出 CSV 200/BOM/17 列）。**SimNow 7x24 前置 `ReqQrySettlementInfo` 仍返回 `ErrorID=0` 无 `Content`**（空内容按 `EMPTY` 处理，非失败）；但 **SimNow STANDARD 331 已用直连探针确认有正式结算内容**（2026-11-25：packets=18/raw=8680，funds/trades/closes parsed，trades 8、closes 4，品种 m2701+rb2701，已导入 `settlements.id=876`，CSV 20 行/BOM/17 列）。**真实全窗口/断线/账号切换竞态未做**，但 CITIC 真实单、1690 DAY_ONLY G 通道、331 STANDARD 直连探针均已通过；按用户 PASS(SIM) 口径 **B-018 记 DONE(PASS(SIM))**，剩余为观察项而非功能缺口。详见 `backlog.md B-018`、`backlog.md §1.4`；331 证据 `backend/data/acceptance/20261126/settlement-331-multiproduct/`。
 - **2026-11-26 profile 结算窗口 + 每日入队（1690 DAY_ONLY 实测通过；全窗口/全通道 T3 未完成）**：结算拉取改为**按账号 `ctp_session_profile` 精确窗口**（全局信封 `18:30–23:00`/`08:00–09:30`）：`STANDARD` 主窗 `20:55–23:00`、次日补拉 `08:55–09:20`；`DAY_ONLY` 无主窗、次日工作日 `09:00–09:30`（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job claim 后 `CANCELLED(UNSUPPORTED_PROFILE)`）。自动入队覆盖所有有凭证的 `STANDARD`/`DAY_ONLY` 账号（active + inactive）；inactive 在精确窗口内由 D 直连，人工 retry inactive 允许。**2026-11-26 补齐代码**：fetcher 新增每本地交易日一次的定时入队（窗口外也执行，日历异常 fail-closed）；`settlement_fetch_jobs` 增加 `ctp_session_profile` 快照列（迁移 `d7e8f9a0b1c2`），profile 切换时旧 PENDING job 重写窗口并重置 attempts。证据：backend 定向 **85 passed**、MIG **101 passed**、R0f **3697 passed**、前端 `vue-tsc` exit 0 + Vitest 11 passed、reviewer 通过（严重 0）。**2026-11-26 开盘实测（1690 DAY_ONLY）**：08:19 部署并显式设 1690=`DAY_ONLY`；CTP td **08:55:06** 登录就绪、md **08:55:12** 登录就绪、08:55:17 对账通过；09:03:15 人工 retry 的 `job=3 / 2026-11-25` 经 G 通道 **SUCCESS**（9599B），导入 `settlements.id=875`（`source=ctp`、`parse_status=parsed`、Balance=997850.57、Commission=2649.43）；证据 `backend/data/acceptance/20261126/t3-settle-dayonly/`。**331 STANDARD（inactive）直连探针**：2026-11-25 正式结算有内容，导入 `settlements.id=876`（多品种 m2701+rb2701；trades 8/closes 4；CSV 20 行/BOM/17 列；证据 `backend/data/acceptance/20261126/settlement-331-multiproduct/`）。**未做**：331 真实 D/STANDARD 窗口实测、STANDARD 真实 G、断线/空内容/账号切换竞态、retained-only 真实 T3；331 11-26 job 已排到 21:12–23:00，待真实 D 验证。**账号现状**：331 inactive（有正式单能力，需激活后测 G/窗口）、318 `SIMNOW_7X24`（不拉结算单）、1690 active=`DAY_ONLY`（已实测）。
-- **真实 CTP T3 未做**：S2/S3 的验收仅到「离线/隔离测试通过」；真实交易时段下的 G 通道复用、D 通道直连、窗口边界、断线/空内容、账号切换竞态尚未在真实柜台验证。设计页保留（`settlements-v2-design.md`、`settlement-fetch-design.md`），待真实 T3 收口后再按文档生命周期处理。
+- **真实账号不可得（PASS(SIM) 收口）**：S2/S3 已具备离线/隔离测试与 CITIC/1690 实据；真实全窗口、D 通道、断线/空内容、账号切换竞态保留为非阻塞观察项。设计页永久口径已提炼，原文件已归档删除。
 - **历史行 `id=396` 保留（2026-11-11）**：`settlements.id=396` 的 `settlement_positions=NULL`，按现有口径即 `source_missing`（当时未留存原始持仓明细，禁止回填伪造）；**保留不删除**。该日 CTP 探针无历史可查，不能用柜台重查补齐或据此删行。
 - **CSV 导入权益（F-31）**：`import-csv`/`import-auto` 已透传行内/表头 `equity`；缺失时显示 `--` 并标注。
 - **CSV 无日期回退（F-32）**：未带日期且表单未填时按 Asia/Shanghai 当天回退（`_cst_day_start`），不再用 UTC `now` 落前一天。
