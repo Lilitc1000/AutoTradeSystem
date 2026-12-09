@@ -215,7 +215,6 @@ class TestMultiPeriod:
         assert data["config"]["execution_interval"] == "1m"
         assert data["config"]["signal_intervals"] == ["15m"]
         assert data["config"]["strategy_type"] == "USER"
-        assert data["config"]["sdk_version"] == 2
         assert data["config"]["roll_events"][0]["symbol"] == "rb"
 
 

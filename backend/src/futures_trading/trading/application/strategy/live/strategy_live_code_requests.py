@@ -110,7 +110,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
         bar: Bar,
         close_ts: datetime,
     ) -> None:
-        """SDK v2 声明动作 → OrderIntent；所有 ownership/风控门禁仍由父进程执行。"""
+        """SDK 声明动作 → OrderIntent；所有 ownership/风控门禁仍由父进程执行。"""
         tf = _TF_BY_MINUTES.get(bar.interval_minutes) or self._execution_tf
         ownership = self._book.ownership_for(symbol)
         for request in requests:
@@ -495,7 +495,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
         intent_id: str | None,
         ts: datetime,
     ) -> None:
-        """SDK v2 ``cancel``：只取消本规则本品种的 PENDING intent。"""
+        """SDK ``cancel``：只取消本规则本品种的 PENDING intent。"""
         target = None
         for intent in self._book.pending_intents:
             if intent.symbol != symbol or intent.rule_id != rule_id:

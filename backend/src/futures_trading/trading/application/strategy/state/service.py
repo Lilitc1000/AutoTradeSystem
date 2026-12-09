@@ -240,7 +240,7 @@ async def set_symbol_phase(
     bar_close_ts: datetime | None = None,
     account_id: int | None = None,
 ) -> dict[str, Any]:
-    """SDK v2 ``set_phase`` 的服务层写入（接线前先固化契约）。
+    """SDK ``set_phase`` 的服务层写入（接线前先固化契约）。
 
     更新 ``strategy_symbol_states.phase`` 并写 ``PHASE_CHANGED`` 事件；
     ``phase`` 只影响用户可见阶段，不改变命名状态机。返回写入的事件。
@@ -301,7 +301,7 @@ async def set_symbol_reason(
     *,
     rule_id: str,
 ) -> dict[str, Any]:
-    """SDK v2 ``set_reason`` 的服务层写入：更新当前原因，不产生交易/事件。
+    """SDK ``set_reason`` 的服务层写入：更新当前原因，不产生交易/事件。
 
     设计 §8.1.1 的 v1 事件清单没有 ``REASON_CHANGED``，本接口不发明事件类型；
     reason 的当前态落在 ``strategy_symbol_states.reason``，历史由后续 intent/

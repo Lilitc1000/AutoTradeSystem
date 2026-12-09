@@ -4,7 +4,7 @@
 
 - 只接收代码/参数/历史 bar/只读持仓与订单快照，不接收凭证、DB/Redis/CTP
   socket；父进程独占所有 IO 与交易出口；
-- 用户代码只允许 SDK v2（``open/close/cancel/set_phase/set_reason``）与只读
+- 用户代码只允许 SDK（``open/close/cancel/set_phase/set_reason``）与只读
   API；命中私有属性（``ctx._runtime`` 等）返回 ``private_access=true``，由
   父进程终止实例（INV-SDK-04）；
 - 单根 bar 的用户代码异常只影响当前 ``(symbol, rule)``，返回 ``error`` 字段，
@@ -271,9 +271,9 @@ class LiveCodeWorker:
             str(key): str(value) for key, value in raw_entrypoints.items()
         }
         # 保存与父进程一致的双重校验（静态 + 入口存在）。
-        validate_strategy_code(code, sdk_version=2)
+        validate_strategy_code(code)
         self.instances: dict[str, Strategy] = load_code_entrypoints(
-            code, self.entrypoints, sdk_version=2
+            code, self.entrypoints
         )
         raw_params = init.get("params")
         self.params: dict[str, object] = (

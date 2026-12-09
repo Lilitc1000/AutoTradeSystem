@@ -154,7 +154,7 @@ def load_live_spec(
             "CODE_INVALID", "CODE 版本缺少策略源码", instance_id=instance_id
         )
     try:
-        validate_strategy_code(source_code, sdk_version=2)
+        validate_strategy_code(source_code)
     except SdkPrivateAccessError as exc:
         raise StrategyContractViolation(
             "SDK_PRIVATE_ACCESS", str(exc), instance_id=instance_id

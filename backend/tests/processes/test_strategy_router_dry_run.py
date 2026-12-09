@@ -22,12 +22,12 @@ from futures_trading.trading.router import strategies
 from tests.support.strategy_db import patch_strategy_service_db
 
 CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, CodeContext, Bar
 
 class Demo(Strategy):
     name = "demo"
     supported_intervals = ("15m",)
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         pass
 """
 

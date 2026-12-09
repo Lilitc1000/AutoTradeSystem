@@ -77,7 +77,6 @@ class CodeSandboxMixin(_CodeSandboxBase):
             self._entrypoints = load_code_entrypoints(
                 self.spec.code,
                 self.spec.code_entrypoints,
-                sdk_version=2,
             )
         return self._entrypoints
 

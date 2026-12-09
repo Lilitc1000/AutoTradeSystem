@@ -29,12 +29,12 @@ from tests.support.strategy_db import patch_strategy_service_db
 pytestmark = pytest.mark.asyncio
 
 CODE_V1 = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, CodeContext, Bar
 
 class Demo(Strategy):
     name = "demo"
     supported_intervals = ("15m",)
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         pass
 """
 

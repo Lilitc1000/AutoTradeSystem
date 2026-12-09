@@ -95,7 +95,7 @@ class CodeLiveRuntime(
         self._states: dict[tuple[str, str], dict[str, object]] = {}
         self._closed: dict[tuple[str, int], list[Bar]] = {}
         self._decided: dict[tuple[str, str, str], datetime] = {}
-        # SDK v2 指标缓存：同一闭合 bar 重复调用不重复演进状态（与 IR 同源）。
+        # SDK 指标缓存：同一闭合 bar 重复调用不重复演进状态（与 IR 同源）。
         self._indicator_states: dict[
             tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
         ] = {}

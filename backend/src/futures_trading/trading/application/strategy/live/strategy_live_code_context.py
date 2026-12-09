@@ -64,7 +64,7 @@ class _CodeRuntimeView(Protocol):
 
 
 class _CodeContextAccess:
-    """SDK v2 Context 的只读访问适配器（父进程 replay/受控路径）。"""
+    """SDK Context 的只读访问适配器（父进程 replay/受控路径）。"""
 
     def __init__(self, runtime: _CodeRuntimeView, symbol: str, rule_id: str) -> None:
         self._runtime = runtime

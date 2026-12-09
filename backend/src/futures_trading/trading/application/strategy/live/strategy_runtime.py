@@ -6,7 +6,7 @@ live IR/CODE 走 ``strategy_live_runtime``，旧 ``strategy_worker`` live 入口
 
 职责：
 - 加载用户代码 + 参数，维护多品种/多周期历史；
-- 用 SDK v2 ``CodeContext``（与 CODE 实盘同一 API）调用 on_bar，收集声明式
+- 用 SDK ``CodeContext``（与 CODE 实盘同一 API）调用 on_bar，收集声明式
   ``open/close/cancel`` 动作；
 - 复用 SignalPipeline（仓位/风控/报单）；
 - 回测内成交/换月重放与恢复语义。
@@ -39,7 +39,6 @@ from .....common.contract_key import is_month_contract as _is_month_contract
 from .....common.instrument_registry import get_instrument
 from .....common.types import ZERO, Money, Price, Quantity
 from .....strategy_sdk import (
-    SDK_VERSION,
     Bar,
     CodeContext,
     IndicatorValue,
@@ -418,9 +417,7 @@ class StrategyRuntime:
         cost_model: CostModel | None = None,
     ) -> None:
         self.instance_id = instance_id
-        self.loaded: LoadedStrategy = load_strategy(
-            strategy_code, sdk_version=SDK_VERSION
-        )
+        self.loaded: LoadedStrategy = load_strategy(strategy_code)
         self.strategy = self.loaded.strategy
         self.params = dict(params)
         self.mode = InstanceMode(mode.upper())
@@ -506,7 +503,7 @@ class StrategyRuntime:
         self._trade_id_queue: deque[str] = deque(maxlen=5000)
         self._last_prices: dict[str, Price] = {}
         self._contract_symbols: dict[str, str] = {}
-        # SDK v2 ``ctx.indicator``：与 IR/live 同源 ``compute_indicator``，
+        # SDK ``ctx.indicator``：与 IR/live 同源 ``compute_indicator``，
         # 按 (symbol,timeframe,name,params) 缓存同一根闭合 bar 的结果，状态型
         # 指标（ema/atr/rsi/macd）不得在同一 bar 重复演进。
         self._indicator_states: dict[
@@ -600,7 +597,7 @@ class StrategyRuntime:
     def recover(self) -> list[SignalOutcome]:
         """恢复模式：用最后一根已收盘 bar 允许策略发出保护性平仓。
 
-        SDK v2 ``open`` 在恢复模式被抑制，``close`` 允许；历史 bar 不会重复
+        SDK ``open`` 在恢复模式被抑制，``close`` 允许；历史 bar 不会重复
         作为正常信号回放。
 
         F-82：最后一根 bar 若已在该实例的水位内（重启前已决策），不得再次
@@ -1304,10 +1301,10 @@ class StrategyRuntime:
     def _signals_from_actions(
         self, actions: list[IntentAction], bar: Bar
     ) -> list[Signal]:
-        """SDK v2 声明动作 → 回测 Signal。
+        """SDK 声明动作 → 回测 Signal。
 
         回测沿用既有 ``SignalPipeline`` 仓位/风控口径（ATR × stop_multiplier）；
-        ``lots`` 与 v1 ``ctx.buy/sell`` 一样不直接改写手数，``stop_loss`` /
+        ``lots`` 不直接改写手数，``stop_loss`` /
         ``take_profit`` 继续透传为成交后的本地保护单。恢复模式只允许平仓。
         """
         signals: list[Signal] = []
@@ -1368,7 +1365,7 @@ class StrategyRuntime:
         return signals
 
     def _cancel_pending_action(self, action: IntentAction, bar: Bar) -> None:
-        """SDK v2 ``cancel``：回测/影子镜像内只取消本品种 PENDING 信号。
+        """SDK ``cancel``：回测/影子镜像内只取消本品种 PENDING 信号。
 
         回测多周期引擎不 park（下一根执行 bar 直接撮合），通常无 PENDING；
         SIM 影子路径若仍挂起，这里按 ``intent_id`` 精确匹配并置 CANCELLED。
@@ -2009,7 +2006,7 @@ class StrategyRuntime:
         return atr if atr > ZERO else Decimal("1")
 
     def _context(self, bar: Bar) -> CodeContext:
-        """构造 SDK v2 ``CodeContext``（与 CODE 实盘同一公开 API）。
+        """构造 SDK ``CodeContext``（与 CODE 实盘同一公开 API）。
 
         runtime 只暴露只读视图与声明式动作；用户代码不可写 runtime，也拿不到
         ``self.bars`` / ``self.state`` 等同名可写属性。
@@ -2296,7 +2293,7 @@ class StrategyRuntime:
 
 
 class _BacktestCodeRuntimeView:
-    """``StrategyRuntime`` 的 SDK v2 只读视图适配器（CODE 回测专用）。
+    """``StrategyRuntime`` 的 SDK 只读视图适配器（CODE 回测专用）。
 
     runtime 本身有可写的 ``bars``/``state`` 同名属性；本适配器把它们隔离在
     后面，``CodeContext`` 只能通过 ``bars()``/``state()`` 读取、通过

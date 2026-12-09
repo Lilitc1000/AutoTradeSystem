@@ -1,4 +1,4 @@
-"""SDK v2 只读 API、私有属性防护与 CODE 入口校验。"""
+"""SDK 只读 API、私有属性防护与 CODE 入口校验。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from futures_trading.common.order_contract import Direction
 from futures_trading.strategy_sdk import (
     Bar,
     CodeContext,
-    Context,
     IndicatorValue,
     IntentAction,
     OrderView,
@@ -124,7 +123,7 @@ def _ctx(runtime: _Runtime | None = None) -> CodeContext:
 
 class TestStaticValidation:
     def test_valid_v2_code_passes(self) -> None:
-        validate_strategy_code(V2_CODE, sdk_version=2)
+        validate_strategy_code(V2_CODE)
         loaded = load_code_entrypoints(V2_CODE, {"s1": "S"})
         assert type(loaded["s1"]).__name__ == "S"
 
@@ -138,12 +137,12 @@ class TestStaticValidation:
             "            bar.symbol, 'STOP_LOSS', trigger_price=3490, quantity=1\n"
             "        )\n"
         )
-        validate_strategy_code(code, sdk_version=2)
+        validate_strategy_code(code)
 
     def test_private_attribute_is_422(self) -> None:
         code = "class S:\n    def on_bar(self, ctx, bar):\n        ctx._runtime\n"
         with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
-            validate_strategy_code(code, sdk_version=2)
+            validate_strategy_code(code)
 
     def test_dynamic_access_and_file_open_are_rejected(self) -> None:
         for expression in (
@@ -155,12 +154,7 @@ class TestStaticValidation:
         ):
             code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
             with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
-                validate_strategy_code(code, sdk_version=2)
-
-    def test_legacy_buy_sell_is_rejected_for_code(self) -> None:
-        code = "class S:\n    def on_bar(self, ctx, bar):\n        ctx.buy(bar.symbol)\n"
-        with pytest.raises(ValidationError, match="旧 SDK API"):
-            validate_strategy_code(code, sdk_version=2)
+                validate_strategy_code(code)
 
     @pytest.mark.parametrize(
         "body",
@@ -178,7 +172,7 @@ class TestStaticValidation:
         """别名/赋值/字符串格式化都不能绕过静态门禁（保存 422）。"""
         code = f"class S:\n    def on_bar(self, ctx, bar):\n        {body}"
         with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
-            validate_strategy_code(code, sdk_version=2)
+            validate_strategy_code(code)
 
     def test_sensitive_name_as_parameter_is_rejected(self) -> None:
         code = (
@@ -189,7 +183,7 @@ class TestStaticValidation:
             "        pass\n"
         )
         with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
-            validate_strategy_code(code, sdk_version=2)
+            validate_strategy_code(code)
 
     def test_open_lots_contract_is_rejected_at_save(self) -> None:
         for expression in (
@@ -205,7 +199,7 @@ class TestStaticValidation:
                 f"        {expression}\n"
             )
             with pytest.raises(ValidationError, match="lots"):
-                validate_strategy_code(code, sdk_version=2)
+                validate_strategy_code(code)
 
     def test_open_lots_and_stop_loss_pass_validation(self) -> None:
         for expression in (
@@ -218,14 +212,7 @@ class TestStaticValidation:
                 "    def on_bar(self, ctx, bar):\n"
                 f"        {expression}\n"
             )
-            validate_strategy_code(code, sdk_version=2)
-
-
-    def test_old_sdk_version_keeps_legacy_api(self) -> None:
-        code = "class S:\n    def on_bar(self, ctx, bar):\n        ctx.buy(bar.symbol)\n"
-        validate_strategy_code(code)  # v1 兼容旧运行时，B8-E 删除
-        with pytest.raises(ValidationError):
-            validate_strategy_code("import os\n", sdk_version=2)
+            validate_strategy_code(code)
 
 
 class TestReadOnlyApi:
@@ -378,9 +365,6 @@ class TestIntentActions:
         assert action.action == "PROTECTIVE_UPDATE"
         assert action.error
 
-    def test_sdk_v1_does_not_expose_update_protective(self) -> None:
-        assert not hasattr(Context, "update_protective")
-
 
 class TestEntrypoints:
     def test_missing_class_is_rejected(self) -> None:
@@ -442,4 +426,3 @@ def test_context_interval_uses_plan_timeframe_labels(
         now=datetime(2026, 11, 17, 9, 0),
     )
     assert ctx.interval == expected
-    assert Context._interval_name(minutes) == expected

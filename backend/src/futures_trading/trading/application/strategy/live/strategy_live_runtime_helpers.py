@@ -94,7 +94,7 @@ class _LiveEvent:
     kind: str
     bar: Bar
 class _SignalRequest:
-    """SDK v2 动作请求（父进程统一走 ownership/intent/风控）。
+    """SDK 动作请求（父进程统一走 ownership/intent/风控）。
 
     ``lots``/``stop_loss``/``take_profit`` 来自 ``IntentAction``，必须全链路
     透传到 ``LiveIntent`` 与报单 payload；解析失败时 ``error`` 非空，调用方

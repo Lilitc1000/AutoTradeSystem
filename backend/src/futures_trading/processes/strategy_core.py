@@ -327,7 +327,7 @@ class StrategySupervisor(ProcessBase):
         *,
         owner_id: object = None,
     ) -> None:
-        """SDK v2 运行时命中私有访问：终止实例并留事件/审计（不自动重启）。"""
+        """SDK 运行时命中私有访问：终止实例并留事件/审计（不自动重启）。"""
         payload = {
             "instance_id": live.instance_id,
             "owner_id": owner_id,

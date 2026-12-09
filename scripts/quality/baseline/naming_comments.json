@@ -1,6 +1,6 @@
 {
-  "commit": "afe8c7054063ce4aaa1fabb3bbdf090f9b98db5c",
-  "commit_date": "2026-12-09T21:27:52+08:00",
+  "commit": "a54f2430df11e6f6aed0d506999c259fa06f93ed",
+  "commit_date": "2026-12-09T22:40:35+08:00",
   "rules_version": 1,
   "scopes": {
     "backend": {
@@ -131,10 +131,6 @@
         "backend/src/futures_trading/trading/router/strategies.py": {
           "comment_marker": 2
         },
-        "backend/tests/application/test_strategy_sdk_v2.py": {
-          "comment_batch": 1,
-          "comment_marker": 1
-        },
         "backend/tests/common/test_beijing_time.py": {
           "comment_marker": 1
         },
@@ -191,8 +187,7 @@
         }
       },
       "totals": {
-        "comment_batch": 1,
-        "comment_marker": 105
+        "comment_marker": 104
       }
     },
     "frontend": {

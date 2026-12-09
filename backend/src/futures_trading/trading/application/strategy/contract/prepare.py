@@ -189,8 +189,8 @@ def prepare_contract(
                 path="/code/entrypoints",
             )
         try:
-            # 新建 CODE 版本必须满足 SDK v2 安全边界（INV-SDK-05）。
-            validate_strategy_code(source, sdk_version=2)
+            # 新建 CODE 版本必须满足 SDK 安全边界（INV-SDK-05）。
+            validate_strategy_code(source)
         except SdkPrivateAccessError as exc:
             raise StrategyContractError(
                 422, "SDK_PRIVATE_ACCESS", str(exc), path="/source_code"

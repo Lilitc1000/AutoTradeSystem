@@ -19,7 +19,6 @@ from decimal import Decimal
 from typing import Protocol
 
 from futures_trading.common.order_contract import PriceType
-from futures_trading.strategy_sdk import SDK_VERSION
 
 from .....common.contract_key import contract_key
 from .....common.errors import ValidationError
@@ -450,8 +449,6 @@ def build_strategy_report(
             "initial_capital": str(initial_capital),
             "risk_per_trade_pct": str(risk_per_trade_pct),
             "engine_version": "m4-d",
-            # CODE 回测执行所用 SDK 版本：与 CODE 实盘同源，便于历史报告追溯。
-            "sdk_version": SDK_VERSION,
         },
         metrics={
             "total_pnl": str(metrics.total_pnl),

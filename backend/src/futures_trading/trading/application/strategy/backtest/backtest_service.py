@@ -26,7 +26,7 @@ from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.settings import settings
 from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
-from .....strategy_sdk import SDK_VERSION, load_strategy, validate_strategy_code
+from .....strategy_sdk import load_strategy, validate_strategy_code
 from ....domain.model.strategy import StrategyType
 from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
@@ -210,9 +210,8 @@ class BacktestJobSpec:
         if self.execution_interval not in {"1m", "3m", "5m", "15m", "30m", "60m"}:
             raise ValidationError(f"不支持的执行周期：{self.execution_interval}")
         if self.strategy_code:
-            # CODE 回测与 CODE 实盘共用当前 SDK（CodeContext/open-close-cancel）；
-            # 旧 v1 buy/sell 代码在这里直接拒绝，不做 shim。
-            validate_strategy_code(self.strategy_code, sdk_version=SDK_VERSION)
+            # CODE 回测与 CODE 实盘共用同一套 SDK（CodeContext/open-close-cancel）。
+            validate_strategy_code(self.strategy_code)
             intervals = list(self.signal_intervals) or ["15m"]
         for interval in intervals:
             available = set(list_symbols(interval))
@@ -847,7 +846,7 @@ def _run_strategy_job(
     经快照传入 bwrap；缺失时 BacktestBroker fail-closed，不用旧默认值。
     """
     code = str(spec.strategy_code)
-    loaded = load_strategy(code, sdk_version=SDK_VERSION)
+    loaded = load_strategy(code)
     intervals = spec.signal_intervals or ("15m",)
     subscriptions = tuple(
         (symbol, interval) for symbol in spec.symbols for interval in intervals
