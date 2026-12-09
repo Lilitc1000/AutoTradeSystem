@@ -365,18 +365,18 @@ async def test_exact_symbol_limit_passes(db: Database) -> None:
 
 
 async def test_symbol_limit_exceeded_by_one_unit(db: Database) -> None:
-    """R10-A2：30.000001% → R10_SYMBOL_MARGIN。"""
+    """R10-A2：30.000001% → SYMBOL_MARGIN_LIMIT_RULE。"""
     instance_id = await _seed_instance(db)
     denial = await _evaluate(db, _cmd(instance_id, price="300000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert denial.detail["symbol_margin_after"] == "300000.01"
     assert denial.detail["denominator"] == "1000000"
     assert denial.detail["limits"]["max_symbol_margin_pct"] == "0.3"
 
 
 async def test_total_limit_exceeded(db: Database) -> None:
-    """R10-A3：两品种合计使 total=90.000001% → R10_TOTAL_MARGIN。"""
+    """R10-A3：两品种合计使 total=90.000001% → TOTAL_MARGIN_LIMIT_RULE。"""
     limits = {
         "max_symbol_margin_pct": "1.0",
         "max_total_margin_pct": "0.9",
@@ -392,7 +392,7 @@ async def test_total_limit_exceeded(db: Database) -> None:
     )
     denial = await _evaluate(db, _cmd(instance_id, price="300000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_TOTAL_MARGIN
+    assert denial.error_code == mr.TOTAL_MARGIN_LIMIT_RULE
 
 
 async def test_total_below_limit_passes(db: Database) -> None:
@@ -414,7 +414,7 @@ async def test_total_below_limit_passes(db: Database) -> None:
 
 
 async def test_market_order_without_quote_fails_closed(db: Database) -> None:
-    """R10-A4：市价开仓无 md:last → R10_DATA_UNAVAILABLE。"""
+    """R10-A4：市价开仓无 md:last → MARGIN_DATA_UNAVAILABLE_RULE。"""
     instance_id = await _seed_instance(db)
     with pytest.raises(mr.RiskDataUnavailable, match="行情快照缺失"):
         await _evaluate(
@@ -423,7 +423,7 @@ async def test_market_order_without_quote_fails_closed(db: Database) -> None:
 
 
 async def test_stale_quote_fails_closed(db: Database) -> None:
-    """R10-A5：行情超过 120s → R10_DATA_UNAVAILABLE。"""
+    """R10-A5：行情超过 120s → MARGIN_DATA_UNAVAILABLE_RULE。"""
     instance_id = await _seed_instance(db)
     stale = {
         "ts": (datetime.now() - timedelta(seconds=121)).isoformat(),
@@ -457,7 +457,7 @@ async def test_quote_contract_mismatch_fails_closed(db: Database) -> None:
 async def test_instrument_metadata_missing_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R10-A6：乘数元数据缺失 → R10_DATA_UNAVAILABLE（保证金率改由 profile）。"""
+    """R10-A6：乘数元数据缺失 → MARGIN_DATA_UNAVAILABLE_RULE（保证金率改由 profile）。"""
     instance_id = await _seed_instance(db)
 
     def _missing(_symbol: str) -> object:
@@ -495,7 +495,7 @@ async def test_open_inflight_orders_are_counted(db: Database) -> None:
     )
     denial = await _evaluate(db, _cmd(instance_id, price="100000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
 async def test_symbol_aggregates_across_contracts(db: Database) -> None:
@@ -508,7 +508,7 @@ async def test_symbol_aggregates_across_contracts(db: Database) -> None:
         db, _cmd(instance_id, contract="m2701", price="150000.01")
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
 async def test_long_short_are_not_netted(db: Database) -> None:
@@ -536,7 +536,7 @@ async def test_long_short_are_not_netted(db: Database) -> None:
     )
     denial = await _evaluate(db, _cmd(instance_id, price="0.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
 async def test_missing_frozen_config_fails_closed(db: Database) -> None:
@@ -572,7 +572,7 @@ async def test_multiple_instances_are_not_mixed(db: Database) -> None:
     large = await _seed_instance(db, capital_slice=Decimal("2000000"))
     denial = await _evaluate(db, _cmd(small, price="300000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert await _evaluate(db, _cmd(large, price="300000.01")) is None
 
 
@@ -600,7 +600,7 @@ async def test_profile_margin_rate_replaces_registry_estimate(db: Database) -> N
     assert await _evaluate(db, _cmd(instance_id, price="150000")) is None
     denial = await _evaluate(db, _cmd(instance_id, price="150000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert denial.detail["margin_rate"] == "0.2"
     assert denial.detail["cost_source"] == "EXCHANGE_DEFAULT"
     assert denial.detail["cost_profile_version"] == 1
@@ -614,7 +614,7 @@ async def test_holiday_margin_rate_uses_same_profile(db: Database) -> None:
     holiday = datetime(2026, 2, 13, 10, 0)
     denial = await _evaluate(db, _cmd(instance_id, price="150000.01"), now=holiday)
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert denial.detail["margin_rate"] == "0.2"
     # 2026-02-12 普通日：0.10 × 10 × 300000 = 30% 恰好通过。
     normal = datetime(2026, 2, 12, 10, 0)
@@ -644,7 +644,7 @@ async def test_positions_are_scoped_to_command_account(db: Database) -> None:
     # 账号 7 看到持仓：15% + 15.000001% > 30%。
     denial = await _evaluate(db, _cmd(instance_id, account_id=7, price="150000.01"))
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
 async def test_funds_precheck_takes_conservative_quote_and_reports_drift(

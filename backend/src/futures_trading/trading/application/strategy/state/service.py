@@ -413,7 +413,7 @@ async def ensure_risk_limits_frozen(
 
     - 只补 NULL，绝不重写已有快照（INV-R10-2）；
     - 无版本绑定的历史实例按默认 30%/90% 冻结；
-    - 历史版本配置非法时不写快照，仅告警，出口后续按 R10_DATA_UNAVAILABLE
+    - 历史版本配置非法时不写快照，仅告警，出口后续按 MARGIN_DATA_UNAVAILABLE_RULE
       fail-closed（不在恢复链路抛异常拖垮实例）。
     """
     if instance.risk_limits is not None:

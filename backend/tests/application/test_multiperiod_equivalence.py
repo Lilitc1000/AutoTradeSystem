@@ -14,12 +14,12 @@ from typing import Any
 
 import pytest
 
-from tests.support import a2b_equivalence as a2b
 from tests.support import backtest_equivalence_baseline as h
 from tests.support import builtin_runtime_equivalence as eq
+from tests.support import multiperiod_equivalence as equivalence
 
-A2B_FIXTURE = (
-    Path(__file__).resolve().parents[1] / "support" / "a2b_six_domain_baseline.json"
+SIX_DOMAIN_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "support" / "six_domain_baseline.json"
 )
 
 
@@ -78,9 +78,9 @@ def test_real_rb_day_has_executed_roll() -> None:
     assert any(row.get("status") == "EXECUTED" for row in result.roll_events)
 
 
-def test_a2b_six_domains_match_frozen_baseline() -> None:
+def test_six_domains_match_frozen_baseline() -> None:
     """A2-E02：A2b 去重前后六域业务摘要必须与冻结基线逐位一致。"""
-    fixture = json.loads(A2B_FIXTURE.read_text(encoding="utf-8"))
-    payload = a2b.collect_six_domains()
-    assert a2b.business_digest(payload) == fixture["six_domain_sha256"]
-    a2b.write_evidence(payload, "after_pytest.json")
+    fixture = json.loads(SIX_DOMAIN_FIXTURE.read_text(encoding="utf-8"))
+    payload = equivalence.collect_six_domains()
+    assert equivalence.business_digest(payload) == fixture["six_domain_sha256"]
+    equivalence.write_evidence(payload, "after_pytest.json")

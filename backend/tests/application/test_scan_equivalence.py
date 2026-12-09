@@ -16,7 +16,7 @@ from futures_trading.trading.application.strategy.backtest.scan import ScanData
 from tests.support import backtest_equivalence_baseline as harness
 
 
-def test_single_interval_scan_matches_a0_grid_scan() -> None:
+def test_single_interval_scan_matches_legacy_grid_scan() -> None:
     case = next(item for item in harness.synthetic_cases() if item.name == "trend_up")
     config = harness._case_config(case)
     grid = {"fast_window": [5, 10]}

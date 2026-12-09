@@ -6,11 +6,11 @@
 - 启动时冻结到 ``strategy_instances.risk_limits``，运行期只读冻结值；
 - 分母恒为实例 ``capital_slice``；分子 = 现有持仓 + 在途 OPEN 剩余 + 本次 OPEN；
 - 单品种按 ``symbol`` 跨合约聚合、多空双边累加；平仓/保护单/策略 PENDING 不计入；
-- 任一输入缺失/过期/非法即拒绝（``R10_DATA_UNAVAILABLE``），绝不按 0 放行；
+- 任一输入缺失/过期/非法即拒绝（``MARGIN_DATA_UNAVAILABLE_RULE``），绝不按 0 放行；
 - 比较用未量化 ``Decimal``，严格大于上限才拒绝（等于上限通过）；
 - **保证金一律由 ``CostModel.margin_required`` 估算**（Wave RC-D）：按品种 + 交易日
   解析 ``instrument_cost_profiles`` 当日版本，默认交易所标准、不加收；缺 profile /
-  坏行 / 节假日规则缺失一律 fail-closed（``R10_DATA_UNAVAILABLE``），不回落
+  坏行 / 节假日规则缺失一律 fail-closed（``MARGIN_DATA_UNAVAILABLE_RULE``），不回落
   ``instrument.margin_rate`` 近似值。
 - 实盘资金以柜台 ``Available`` / ``CurrMargin`` 为权威：出口预检只做偏差告警
   （``MARGIN_ESTIMATE_DRIFT``，P1，不阻断），不覆盖 ``trades.commission``。
@@ -57,13 +57,13 @@ DEFAULT_MAX_TOTAL_MARGIN_PCT = Decimal("0.90")
 RISK_KEYS = ("max_symbol_margin_pct", "max_total_margin_pct")
 MAX_RISK_DECIMALS = 6
 # 与保护单同一行情新鲜度口径（§8.2.4 / §8.1.6）。
-R10_TICK_MAX_AGE_SECONDS = 120.0
+MARGIN_QUOTE_MAX_AGE_SECONDS = 120.0
 # 出口拒绝错误码（同时写 risk_events.rule）。
 RISK_CONFIG_INVALID = "RISK_CONFIG_INVALID"
-R10_SYMBOL_MARGIN = "R10_SYMBOL_MARGIN"
-R10_TOTAL_MARGIN = "R10_TOTAL_MARGIN"
-R10_DATA_UNAVAILABLE = "R10_DATA_UNAVAILABLE"
-R10_AUDIT_ACTION = "strategy.order.risk_rejected"
+SYMBOL_MARGIN_LIMIT_RULE = "R10_SYMBOL_MARGIN"
+TOTAL_MARGIN_LIMIT_RULE = "R10_TOTAL_MARGIN"
+MARGIN_DATA_UNAVAILABLE_RULE = "R10_DATA_UNAVAILABLE"
+MARGIN_RISK_AUDIT_ACTION = "strategy.order.risk_rejected"
 # 出口守卫只看策略实例 OPEN；手工单不适用（§8.4.2）。
 MANUAL_INSTANCE_IDS = ("", "manual")
 OPEN_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
@@ -394,7 +394,7 @@ def _quote_last(
         raise RiskDataUnavailable("行情时间不可解析") from exc
     if ts.tzinfo is not None:
         ts = to_cst(ts).replace(tzinfo=None)
-    if abs((now - ts).total_seconds()) > R10_TICK_MAX_AGE_SECONDS:
+    if abs((now - ts).total_seconds()) > MARGIN_QUOTE_MAX_AGE_SECONDS:
         raise RiskDataUnavailable("行情快照过期")
     seen = str(payload.get("contract") or "").strip()
     if seen:
@@ -506,7 +506,7 @@ async def evaluate_open_margin(
     """评估策略 OPEN 委托；返回拒绝原因，``None`` 表示放行。
 
     手工单/平仓/保护单不适用（返回 None）；输入缺失/过期/非法抛
-    ``RiskDataUnavailable``，由出口统一转 ``R10_DATA_UNAVAILABLE`` 拒绝。
+    ``RiskDataUnavailable``，由出口统一转 ``MARGIN_DATA_UNAVAILABLE_RULE`` 拒绝。
     """
     if command.instance_id in MANUAL_INSTANCE_IDS:
         return None
@@ -676,7 +676,7 @@ async def evaluate_open_margin(
     ):
         ratio = symbol_after / denominator
         return MarginDenial(
-            R10_SYMBOL_MARGIN,
+            SYMBOL_MARGIN_LIMIT_RULE,
             f"本单使 {symbol} 保证金占比达到 {_plain(ratio)}，"
             f"超过上限 {_plain(limits.max_symbol_margin_pct)}，已拒绝报单。",
             detail,
@@ -687,7 +687,7 @@ async def evaluate_open_margin(
     ):
         ratio = total_after / denominator
         return MarginDenial(
-            R10_TOTAL_MARGIN,
+            TOTAL_MARGIN_LIMIT_RULE,
             f"本单使策略总保证金占比达到 {_plain(ratio)}，"
             f"超过上限 {_plain(limits.max_total_margin_pct)}，已拒绝报单。",
             detail,
@@ -925,7 +925,7 @@ def data_unavailable_denial(
 ) -> MarginDenial:
     """把输入不可用转成出口拒绝（文案模板见 §8.2.6）。"""
     return MarginDenial(
-        R10_DATA_UNAVAILABLE,
+        MARGIN_DATA_UNAVAILABLE_RULE,
         f"保证金风控数据不可用（{reason}），已拒绝报单；"
         "请等待行情/账户同步恢复后重试。",
         {
@@ -947,10 +947,10 @@ __all__ = [
     "MARGIN_DRIFT_AUDIT_ACTION",
     "MARGIN_DRIFT_THRESHOLD",
     "MARGIN_ESTIMATE_DRIFT",
-    "R10_AUDIT_ACTION",
-    "R10_DATA_UNAVAILABLE",
-    "R10_SYMBOL_MARGIN",
-    "R10_TOTAL_MARGIN",
+    "MARGIN_RISK_AUDIT_ACTION",
+    "MARGIN_DATA_UNAVAILABLE_RULE",
+    "SYMBOL_MARGIN_LIMIT_RULE",
+    "TOTAL_MARGIN_LIMIT_RULE",
     "RISK_CONFIG_INVALID",
     "FrozenLimits",
     "FundsPrecheck",

@@ -1042,7 +1042,7 @@ async def test_repeated_start_on_active_with_null_freezes(services: Database) ->
 
 
 # ---------------------------------------------------------------- R10-A12 全链
-async def test_r10_a12_version_change_does_not_affect_running_or_restart(
+async def test_version_change_does_not_affect_running_or_restart(
     services: Database,
 ) -> None:
     user = await _seed_user(services, "a12-user")

@@ -733,7 +733,7 @@ async def _warn_margin_drift(
     detail = dict(precheck.drift_detail)
     detail.setdefault("source", ORDER_CHANNEL)
     # RC-D P0：告警必须用独立事务。共用 R-10 的只读会话时，告警 add/commit
-    # 的异常会被外层 R-10 except 捕获并转成 R10_DATA_UNAVAILABLE，误拒已放行
+    # 的异常会被外层 R-10 except 捕获并转成 MARGIN_DATA_UNAVAILABLE_RULE，误拒已放行
     # 的报单。这里任何失败都只记日志，绝不影响 R-10 结论。
     try:
         async with database.session() as alert_session:

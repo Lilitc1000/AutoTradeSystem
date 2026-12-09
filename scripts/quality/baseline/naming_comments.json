@@ -1,6 +1,6 @@
 {
-  "commit": "cbfba321036daeb0bed26d7e00195e44f431f9cd",
-  "commit_date": "2026-12-09T01:29:06+08:00",
+  "commit": "6aa03ad8b8eec7a1ad57fc9763e0408ca98545d0",
+  "commit_date": "2026-12-09T18:10:19+08:00",
   "rules_version": 1,
   "scopes": {
     "backend": {
@@ -458,9 +458,6 @@
         "backend/src/futures_trading/trading/composition/risk_adapters.py": {
           "comment_batch": 1
         },
-        "backend/src/futures_trading/trading/domain/model/order.py": {
-          "comment_batch": 2
-        },
         "backend/src/futures_trading/trading/domain/roll_policy.py": {
           "comment_batch": 3,
           "comment_marker": 1
@@ -641,8 +638,7 @@
           "comment_batch": 1
         },
         "backend/tests/application/test_equivalence_baseline.py": {
-          "comment_batch": 3,
-          "identifier_batch": 10
+          "comment_batch": 3
         },
         "backend/tests/application/test_execution.py": {
           "comment_batch": 2
@@ -992,9 +988,8 @@
         }
       },
       "totals": {
-        "comment_batch": 811,
-        "comment_marker": 105,
-        "identifier_batch": 10
+        "comment_batch": 809,
+        "comment_marker": 105
       }
     },
     "frontend": {

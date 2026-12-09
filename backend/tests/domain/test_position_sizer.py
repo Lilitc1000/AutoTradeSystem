@@ -40,7 +40,7 @@ def make_input(**overrides: object) -> SizingInput:
 
 
 class TestLayer1:
-    def test_l1_binding_when_others_roomy(self) -> None:
+    def test_symbol_limit_binding_when_others_roomy(self) -> None:
         # risk_budget = 100000*1% = 1000
         # stop_distance = 50*2 = 100; risk_per_lot = 100*10 = 1000
         # L1 = floor(1000/1000) = 1
@@ -64,7 +64,7 @@ class TestLayer1:
 
 
 class TestLayer2:
-    def test_l2_binding_when_instrument_nearly_full(self) -> None:
+    def test_instrument_limit_binding_when_nearly_full(self) -> None:
         # 每手保证金 = 3500*10*0.12 = 4200
         # 品种上限 200000，已用 195000 -> 余 5000 -> L2 = floor(5000/4200) = 1
         # L1 = floor(100000*5%/1000) = 5（充裕，不干扰 L2）
@@ -80,7 +80,7 @@ class TestLayer2:
         assert result.lots == 1
         assert result.binding_layer == "L2"
 
-    def test_l2_exhausted_gives_zero(self) -> None:
+    def test_instrument_limit_exhausted_gives_zero(self) -> None:
         constraints = SizingConstraints(
             instrument_exposure_cap=Money(Decimal("200000")),
             current_instrument_exposure=Money(Decimal("200000")),
@@ -95,7 +95,7 @@ class TestLayer2:
 
 
 class TestLayer3:
-    def test_l3_binding_on_margin(self) -> None:
+    def test_margin_limit_binding(self) -> None:
         # 可用保证金 20000 * 50% = 10000 -> L3 = floor(10000/4200) = 2
         # L1 = 5（充裕）
         constraints = SizingConstraints(
@@ -112,7 +112,7 @@ class TestLayer3:
 
 
 class TestLayer4:
-    def test_l4_binding_on_slice(self) -> None:
+    def test_slice_limit_binding(self) -> None:
         # 切片剩余 5000 -> L4 = floor(5000/4200) = 1
         # L1 = 5（充裕）
         constraints = SizingConstraints(

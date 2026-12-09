@@ -1612,7 +1612,7 @@ def build_report(payload: Mapping[str, Any]) -> str:
             "",
             "## A0-E09 工作区边界（采集时点）",
             "- 结论：**PASS**（采集时点核心文件未改动，作为一次性门禁完成）。",
-            "- 冻结快照：`backend/tests/support/a0_workspace_snapshot.json`。",
+            "- 冻结快照：`backend/tests/support/equivalence_workspace_snapshot.json`。",
             "- 后续批次按设计修改 `runner.py` / `engine.py` / `strategy_runtime.py` 等属预期；",
             "  基线对拍仍逐项保留，但不再以当前 git status 断言 A0 边界。",
             "",

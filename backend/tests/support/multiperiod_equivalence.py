@@ -20,7 +20,7 @@ from futures_trading.trading.infrastructure.market_data.parquet_store import DAT
 from tests.support import backtest_equivalence_baseline as h
 from tests.support import builtin_runtime_equivalence as eq
 
-A2B_EVIDENCE_DIR = DATA_ROOT / "acceptance" / "202612" / "batch3" / "a2b"
+EQUIVALENCE_EVIDENCE_DIR = DATA_ROOT / "acceptance" / "202612" / "batch3" / "a2b"
 BUSINESS_SECTIONS = ("synthetic", "real")
 
 
@@ -74,8 +74,8 @@ def business_digest(payload: Mapping[str, Any]) -> str:
 
 
 def write_evidence(payload: Mapping[str, Any], name: str) -> Path:
-    A2B_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-    path = A2B_EVIDENCE_DIR / name
+    EQUIVALENCE_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    path = EQUIVALENCE_EVIDENCE_DIR / name
     path.write_text(
         json.dumps(h._jsonable(payload), ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8",
@@ -84,7 +84,7 @@ def write_evidence(payload: Mapping[str, Any], name: str) -> Path:
 
 
 def read_evidence(name: str) -> dict[str, Any]:
-    path = A2B_EVIDENCE_DIR / name
+    path = EQUIVALENCE_EVIDENCE_DIR / name
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -96,7 +96,7 @@ def replay(name: str) -> list[str]:
 
 
 __all__ = [
-    "A2B_EVIDENCE_DIR",
+    "EQUIVALENCE_EVIDENCE_DIR",
     "BUSINESS_SECTIONS",
     "business_digest",
     "collect_six_domains",

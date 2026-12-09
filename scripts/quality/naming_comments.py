@@ -118,9 +118,9 @@ _TEMP_MARKER_RE = re.compile(r"临时")
 # 标识符批次前缀只认 1–2 位数字：3–4 位在存量里多为 Alembic revision、
 # 合约/排名测试数据（B015_REVISION、R235、B2701），不是开发批次。
 _BATCH_IDENTIFIER_RE = re.compile(
-    r"(?:^|_)[bwpfrsoge]\d{1,2}_", re.IGNORECASE
+    r"(?:^|_)[a-z]\d{1,2}(?:[a-z])?_", re.IGNORECASE
 )
-_BATCH_CAMEL_RE = re.compile(r"^[BWPFRSOGE]\d{1,2}[A-Z]")
+_BATCH_CAMEL_RE = re.compile(r"^(?:A0|[A-Z]\d{1,2}[A-Z])")
 _DATE_IDENTIFIER_RE = re.compile(r"_(?:19|20)\d{6}$")
 
 _TS_TITLE_RE = re.compile(
@@ -376,7 +376,9 @@ def _identifier_hits(path: str, line: int, name: str) -> list[Hit]:
     # - *_REVISION：Alembic revision 常量，改动会破坏迁移历史。
     if (
         lowered.startswith(("inv_", "e2e_", "e2e"))
-        or re.search(r"(?:^|_)r10_", lowered)
+        or "e2e" in lowered
+        or (("script" in path.lower() or "/scripts/" in path) and re.search(r"(?:^|_)l[789]", lowered))
+        or re.search(r"(?:^|_)v\d+_", lowered)
         or re.search(r"(?:^|_)p[0-5]_", lowered)
         or lowered.endswith("_revision")
     ):

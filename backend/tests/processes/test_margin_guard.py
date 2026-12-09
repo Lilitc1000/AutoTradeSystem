@@ -322,7 +322,7 @@ async def test_margin_denial_blocks_before_reserve_with_audit(
     async def margin_check(_command: OrderCommand) -> mr.MarginDenial:
         calls.append("margin")
         return mr.MarginDenial(
-            mr.R10_SYMBOL_MARGIN,
+            mr.SYMBOL_MARGIN_LIMIT_RULE,
             "本单使 m 保证金占比达到 0.30000001，超过上限 0.3，已拒绝报单。",
             {
                 "instance_id": instance_id,
@@ -348,8 +348,8 @@ async def test_margin_denial_blocks_before_reserve_with_audit(
     status = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert len(status) == 1
     assert status[0]["status"] == "ERROR"
-    assert status[0]["error_code"] == mr.R10_SYMBOL_MARGIN
-    assert status[0]["risk_rule"] == mr.R10_SYMBOL_MARGIN
+    assert status[0]["error_code"] == mr.SYMBOL_MARGIN_LIMIT_RULE
+    assert status[0]["risk_rule"] == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert "risk_detail" in status[0]
     assert "保证金占比" in status[0]["msg"]
     assert any(
@@ -357,12 +357,12 @@ async def test_margin_denial_blocks_before_reserve_with_audit(
     )
     assert (
         await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == mr.R10_SYMBOL_MARGIN
+            db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE
         )
         == 1
     )
     assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.R10_AUDIT_ACTION)
+        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
         == 1
     )
     assert (
@@ -432,7 +432,7 @@ async def test_margin_guard_exception_fails_closed(
     assert reserved == []
     assert executor.executed == []
     status = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
-    assert status[0]["error_code"] == mr.R10_DATA_UNAVAILABLE
+    assert status[0]["error_code"] == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
 async def test_rejection_does_not_consume_idempotency_key(
@@ -455,7 +455,7 @@ async def test_rejection_does_not_consume_idempotency_key(
         attempts.append(1)
         if len(attempts) == 1:
             return mr.MarginDenial(
-                mr.R10_SYMBOL_MARGIN, "拒绝", {"instance_id": instance_id}
+                mr.SYMBOL_MARGIN_LIMIT_RULE, "拒绝", {"instance_id": instance_id}
             )
         return None
 
@@ -549,7 +549,7 @@ async def test_margin_drift_alert_write_failure_still_allows_order(
         main_contract=lambda _symbol: "",
         account_funds=_funds,
     )
-    assert denial is None  # 告警失败不得转成 R10_DATA_UNAVAILABLE
+    assert denial is None  # 告警失败不得转成 MARGIN_DATA_UNAVAILABLE_RULE
     assert (
         await _count(
             db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT
@@ -569,7 +569,7 @@ async def test_order_margin_check_returns_denial_from_db(
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
 async def test_order_margin_check_missing_frozen_config(
@@ -591,7 +591,7 @@ async def test_order_margin_check_missing_frozen_config(
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_DATA_UNAVAILABLE
+    assert denial.error_code == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
 async def test_order_margin_check_allows_below_limit(
@@ -631,7 +631,7 @@ async def test_publish_failure_does_not_break_order_loop(
 
     async def margin_check(_command: OrderCommand) -> mr.MarginDenial:
         return mr.MarginDenial(
-            mr.R10_SYMBOL_MARGIN,
+            mr.SYMBOL_MARGIN_LIMIT_RULE,
             "拒绝",
             {"instance_id": instance_id, "result": "DENIED"},
         )
@@ -642,20 +642,20 @@ async def test_publish_failure_does_not_break_order_loop(
     assert executor.executed == []
     assert (
         await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == mr.R10_SYMBOL_MARGIN
+            db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE
         )
         == 1
     )
     assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.R10_AUDIT_ACTION)
+        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
         == 1
     )
 
 
-async def test_a4_market_without_quote_through_consumer(
+async def test_quote_unavailable_through_consumer(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R10-A4 出口层：市价开仓无 md:last → R10_DATA_UNAVAILABLE，不下发柜台。"""
+    """R10-A4 出口层：市价开仓无 md:last → MARGIN_DATA_UNAVAILABLE_RULE，不下发柜台。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
     payload = _payload(instance_id)
@@ -670,13 +670,13 @@ async def test_a4_market_without_quote_through_consumer(
     assert executor.executed == []
     status = [item for channel, item in bus.published if channel == STATUS_CHANNEL]
     assert status[0]["status"] == "ERROR"
-    assert status[0]["error_code"] == mr.R10_DATA_UNAVAILABLE
+    assert status[0]["error_code"] == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_a5_stale_quote_at_gateway(
+async def test_stale_quote_at_gateway(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R10-A5 出口层：行情过期 → R10_DATA_UNAVAILABLE。"""
+    """R10-A5 出口层：行情过期 → MARGIN_DATA_UNAVAILABLE_RULE。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
     stale = {
@@ -690,14 +690,14 @@ async def test_a5_stale_quote_at_gateway(
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_DATA_UNAVAILABLE
+    assert denial.error_code == mr.MARGIN_DATA_UNAVAILABLE_RULE
     assert "过期" in denial.message
 
 
-async def test_a6_missing_metadata_at_gateway(
+async def test_missing_metadata_at_gateway(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R10-A6 出口层：乘数/保证金率缺失 → R10_DATA_UNAVAILABLE。"""
+    """R10-A6 出口层：乘数/保证金率缺失 → MARGIN_DATA_UNAVAILABLE_RULE。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
 
@@ -711,10 +711,10 @@ async def test_a6_missing_metadata_at_gateway(
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_DATA_UNAVAILABLE
+    assert denial.error_code == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_manual_order_produces_no_r10_audit(
+async def test_manual_order_produces_no_margin_risk_audit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R10-A9：手工单不评估 R-10，也不产生 risk_events/audit。"""
@@ -735,7 +735,7 @@ async def test_manual_order_produces_no_r10_audit(
         == 0
     )
     assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.R10_AUDIT_ACTION)
+        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
         == 0
     )
 
@@ -768,4 +768,4 @@ async def test_one_unit_over_limit_rejected_at_gateway(
         main_contract=lambda _symbol: "",
     )
     assert denial is not None
-    assert denial.error_code == mr.R10_SYMBOL_MARGIN
+    assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE

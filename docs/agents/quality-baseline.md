@@ -578,7 +578,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 
 ### 3.14 G-09～G-13 最终状态（2026-12-09）
 
-- G-09：`naming_comments.py` 已接入 ratchet；存量 2234→1160；前端测试标题/标识符批次前缀清零；永久规则/事故证据保留。
+- G-09：`naming_comments.py` 已接入 ratchet；存量 2234→1148；前端测试标题/标识符批次前缀清零；后端 A0 测试函数 10 个批次名已语义化，代码标识符批次前缀归零；永久规则/事故证据保留。
 - G-10：`platform/{sandbox,sandbox_protocol,validation_protocol}.py`；`strategy_sdk.py` 保持顶层公开 API。
 - G-11：`common→domain` 依赖 0；`full-layers` + `kernel-purity` 共 5 契约 0 broken；共享纯类型/CostProfile/Instrument 已归 kernel。
 - G-12：前端 10 features / 4 应用壳 views；`frontend_boundaries.py` 跨 feature deep import=0。

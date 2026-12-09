@@ -504,7 +504,7 @@ async def _insert_cancel_outbox(
     await _execute(url, _INSERT_CANCEL_OUTBOX, values)
 
 
-async def test_o4a_upgrade_adds_cancel_columns_constraints_and_indexes(
+async def test_upgrade_adds_cancel_columns_constraints_and_indexes(
     migration_url: str,
 ) -> None:
     url = migration_url
@@ -552,7 +552,7 @@ async def test_o4a_upgrade_adds_cancel_columns_constraints_and_indexes(
     assert "client_request_id IS NOT NULL" in indexes["uq_order_outbox_client_request"]
 
 
-async def test_o4a_cancel_target_check_and_active_unique(migration_url: str) -> None:
+async def test_cancel_target_check_and_active_unique(migration_url: str) -> None:
     url = migration_url
     account_id = await _insert_account(url)
 
@@ -599,7 +599,7 @@ async def test_o4a_cancel_target_check_and_active_unique(migration_url: str) -> 
     )
 
 
-async def test_o4a_client_request_id_unique_when_present(migration_url: str) -> None:
+async def test_client_request_id_unique_when_present(migration_url: str) -> None:
     url = migration_url
     account_id = await _insert_account(url)
     await _execute(
@@ -625,7 +625,7 @@ async def test_o4a_client_request_id_unique_when_present(migration_url: str) -> 
         )
 
 
-async def test_o4a_downgrade_fail_closed_with_cancel_rows(
+async def test_downgrade_fail_closed_with_cancel_rows(
     migration_url: str,
 ) -> None:
     url = migration_url
@@ -645,7 +645,7 @@ async def test_o4a_downgrade_fail_closed_with_cancel_rows(
     assert "command_type" not in await _column_names(url)
 
 
-async def test_o4a_downgrade_fail_closed_with_client_request_id(
+async def test_downgrade_fail_closed_with_client_request_id(
     migration_url: str,
 ) -> None:
     url = migration_url

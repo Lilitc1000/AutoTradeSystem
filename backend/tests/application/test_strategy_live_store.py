@@ -865,7 +865,7 @@ async def _instance_last_bar_ts(db: Database, instance_id: str) -> datetime | No
         ).scalar_one_or_none()
 
 
-async def test_c5_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
+async def test_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     """IR：首根 bar 落库后重启，restore/flush 不再 aware/naive 混比崩溃。"""
     instance_id = "si-c5-ir"
     await _seed_instance(db, instance_id)
@@ -921,7 +921,7 @@ async def test_c5_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None
     )
 
 
-async def test_c5_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
+async def test_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     """CODE：与 IR 同口径，首根 bar 落库/重启恢复不崩且水位无漂移。"""
     instance_id = "si-c5-code"
     await _seed_instance(db, instance_id)

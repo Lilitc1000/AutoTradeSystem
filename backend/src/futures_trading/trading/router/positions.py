@@ -26,7 +26,7 @@ from ..application.execution.projections import (
     project_account_trades,
     project_trades,
 )
-from ..application.risk_protection import R10_TICK_MAX_AGE_SECONDS
+from ..application.risk_protection import MARGIN_QUOTE_MAX_AGE_SECONDS
 from ..infrastructure.market_data.quote_reader import (
     QuotePurpose,
     QuoteSnapshotReader,
@@ -75,7 +75,7 @@ def _quote_last_for_position(
         return None
     if ts.tzinfo is not None:
         ts = to_cst(ts).replace(tzinfo=None)
-    if abs((datetime.now() - ts).total_seconds()) > R10_TICK_MAX_AGE_SECONDS:
+    if abs((datetime.now() - ts).total_seconds()) > MARGIN_QUOTE_MAX_AGE_SECONDS:
         return None
     seen = str(payload.get("contract") or "").strip()
     if not seen or _contract_key(seen) != _contract_key(contract):

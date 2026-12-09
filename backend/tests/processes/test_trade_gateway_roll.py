@@ -240,7 +240,7 @@ async def _complete_close(db: Database, plan_id: str) -> None:
 
 
 class TestRiskGates:
-    async def test_r10_margin_denial_blocks_open(
+    async def test_margin_denial_blocks_open(
         self,
         gw_db: Database,
         gateway: TradeGateway,

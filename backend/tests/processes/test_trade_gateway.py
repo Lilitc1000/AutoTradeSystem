@@ -5851,7 +5851,7 @@ async def test_order_margin_check_binds_quote_to_command_account(
     assert calls == [331]
 
 
-def test_r10_quote_missing_raises_for_live_without_ctp() -> None:
+def test_quote_missing_raises_for_live_without_ctp() -> None:
     """LIVE 无 CTP 时 R-10 拿到 None 必须拒绝，而不是按 TQ 价放行。"""
     gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
 

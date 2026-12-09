@@ -27,7 +27,7 @@ from ....common.types import Price, Quantity
 from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, RiskEvent, StrategyLog
-from ..risk_protection import R10_AUDIT_ACTION, MarginDenial
+from ..risk_protection import MARGIN_RISK_AUDIT_ACTION, MarginDenial
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +241,7 @@ async def deny_order_by_margin(
             )
             session.add(
                 AuditLog(
-                    action=R10_AUDIT_ACTION,
+                    action=MARGIN_RISK_AUDIT_ACTION,
                     actor="trade_gateway",
                     detail=detail,
                 )
