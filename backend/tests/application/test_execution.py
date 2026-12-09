@@ -301,7 +301,7 @@ class TestExecute:
 
 
 class TestLimitNotChased:
-    """P0-2：用户显式限价单必须原价提交，不得被对手价追价覆盖。"""
+    """用户显式限价单必须原价提交，不得被对手价追价覆盖。"""
 
     @pytest.mark.asyncio
     async def test_user_limit_price_is_submitted_unchanged(self) -> None:
@@ -365,7 +365,7 @@ class TestSyncSubmitAsOrderPort:
         assert len(port.cancelled) == 1  # 第一轮部分成交后撤单
 
     def test_sync_market_chases_with_limit_orders(self) -> None:
-        """W2-06：同步路径的 MARKET 也必须落成 LIMIT 追价（不能真发市价单）。"""
+        """同步路径的 MARKET 也必须落成 LIMIT 追价（不能真发市价单）。"""
         port = FakeOrderPort(fill_plan=["10"])
         service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()})
         service.submit(_command(price_type=PriceType.MARKET))
@@ -583,7 +583,7 @@ class TestCancelConfirmation:
 
 
 class TestW206Observability:
-    """W2-06：MARKET 追价的可观测性与 30s 终态预算（不改执行算法）。"""
+    """MARKET 追价的可观测性与 30s 终态预算（不改执行算法）。"""
 
     def test_default_chase_budget_fits_30_seconds(self) -> None:
         """最坏耗时 = 每轮等待 + 每轮撤单确认；默认参数必须 < 30s。"""

@@ -1,4 +1,4 @@
-"""B8-A migration：IR 契约列/四张运行态表/旧 pending 归档/LEGACY 回填。
+"""migration：IR 契约列/四张运行态表/旧 pending 归档/LEGACY 回填。
 
 覆盖：
 - upgrade 新增列与表、历史版本回填 LEGACY、实例 runtime_kind=LEGACY；

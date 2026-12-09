@@ -339,7 +339,7 @@ async def test_inactive_without_any_intent_is_not_retained(
 async def test_runtime_snapshot_never_queries_legacy_pending_table(
     runtime_db: Database,
 ) -> None:
-    """B8：运行态判定只查 ``strategy_order_intents``，不得触碰已归档旧表。"""
+    """运行态判定只查 ``strategy_order_intents``，不得触碰已归档旧表。"""
     owner_id = await _seed_user(runtime_db, username="runtime-no-legacy")
     await _seed_account(runtime_db, 201, owner_id=owner_id, is_active=True)
     await _seed_account(runtime_db, 202, owner_id=owner_id, is_active=False)

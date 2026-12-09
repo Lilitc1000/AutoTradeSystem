@@ -126,7 +126,7 @@ def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") 
 
 @pytest.fixture(autouse=True)
 def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """O4-D：gateway 只接受 outbox 信封；本文件用 fake 行，不连 outbox 表。"""
+    """gateway 只接受 outbox 信封；本文件用 fake 行，不连 outbox 表。"""
     _OUTBOX_ROWS.clear()
 
     async def _get(outbox_id: str) -> Any:

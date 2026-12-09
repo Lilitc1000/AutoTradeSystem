@@ -5,11 +5,11 @@
 紧急时人工要能自己决定）；全量记 audit_log（P0：actor=当前登录用户）
 并与 outbox 行同一事务提交，**不 direct publish**。
 
-O4-D 硬切：手动单只接受 ``offset=OPEN``。``CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY``
+硬切：手动单只接受 ``offset=OPEN``。``CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY``
 在任何 audit/outbox/快照读取之前一律 409 ``LEGACY_CLOSE_DISABLED``，引导走
 F-10 ``POST /api/trading/close-tasks``（多腿顺序/重试/幂等由任务表承载）。
 
-O4-B：``client_request_id`` 对手动 OPEN 单腿永远生效
+``client_request_id`` 对手动 OPEN 单腿永远生效
 （docs/agents/order-outbox-design.md §24）。命中既有行时返回既有
 ``outbox_id``、``duplicate=true``，不新建行；同 id 但参数指纹不一致 →
 409 ``CLIENT_REQUEST_ID_CONFLICT``（不写 audit/outbox）。不传该字段时
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 
 class ManualOrderIn(BaseModel):
-    # P2-02：account_id 必填——不再隐式落到“当前激活账号”，避免管理员/多账号
+    # account_id 必填——不再隐式落到“当前激活账号”，避免管理员/多账号
     # 场景把单下到非预期账号。普通用户必须归属自己，admin 必须显式指定且存在。
     account_id: int = Field(gt=0, description="交易账号（必填；普通用户须归属自己）")
     contract: str = Field(min_length=1, max_length=32, description="合约代码，如 rb2701")
@@ -66,7 +66,7 @@ class ManualOrderIn(BaseModel):
     take_profit_price: Decimal | None = Field(default=None, gt=0)
     trailing_mode: str = Field(default="NONE", pattern="^(NONE|TICKS|PERCENT)$")
     trail_distance: Decimal | None = Field(default=None, gt=0)
-    # O4-B：客户端在“打开确认框”时生成，双击/网络重试幂等（String(64)）。
+    # 客户端在“打开确认框”时生成，双击/网络重试幂等（String(64)）。
     client_request_id: str | None = Field(
         default=None,
         min_length=1,
@@ -245,7 +245,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     except LockedPositionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    # O4-D：手动单只接受 OPEN（平仓已 409），计划恒为单腿。保留列表形态以
+    # 手动单只接受 OPEN（平仓已 409），计划恒为单腿。保留列表形态以
     # 便在合约/业务变化时逐腿入队，绝不静默丢单。
     plans: list[tuple[Offset, Decimal]] = [
         (Offset(payload.offset), Decimal(payload.quantity))
@@ -253,7 +253,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
 
     # 人工单每次唯一：幂等键含 signal_id；若为 None，同合约同方向同开平
     # 的第二笔人工单会与第一笔撞键并被出口丢弃（实盘/仿真都会踩）。
-    # P0-1：orders.signal_id 是 varchar(32)，完整 UUID hex 会到 39 字符，
+    # orders.signal_id 是 varchar(32)，完整 UUID hex 会到 39 字符，
     # 导致整个提交投影 INSERT 失败（三字段/挂单状态全丢）。截断到 24 hex
     # 后为 31 字符，仍在 32 上限内，碰撞概率可忽略。
     signal_id = f"manual-{uuid4().hex[:24]}"
@@ -324,12 +324,12 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         "trail_distance": (
             str(payload.trail_distance) if payload.trail_distance is not None else None
         ),
-        # O4-D：手动单恒走 outbox，审计与行同事务（INV-O1）。
+        # 手动单恒走 outbox，审计与行同事务（INV-O1）。
         "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
         "delivery": "outbox",
     }
 
-    # O4-B：手动 OPEN 单腿永远参与 client_request_id 幂等。
+    # 手动 OPEN 单腿永远参与 client_request_id 幂等。
     client_request_id = payload.client_request_id or None
 
     if len(commands) != 1:
@@ -407,7 +407,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     _offset, _lots, command = commands[0]
     requested_payload = command_to_payload(command)  # type: ignore[arg-type]
 
-    # O4-B §24.4 第 1 步：同一事务外先查既有行，命中则直接返回，不新建、
+    # §24.4 第 1 步：同一事务外先查既有行，命中则直接返回，不新建、
     # 不 publish（并发窗口由下方 enqueue 唯一索引兜底）。
     if client_request_id is not None:
         async with database.session() as session:

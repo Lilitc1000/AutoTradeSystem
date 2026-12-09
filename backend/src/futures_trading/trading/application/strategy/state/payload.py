@@ -240,7 +240,7 @@ async def get_instance_state(
             owner_id=owner_id,
             is_admin=is_admin,
         )
-        # B8-C3：优先读 Redis 当前态；miss/损坏/Redis 异常回源 DB（source=db）。
+        # 优先读 Redis 当前态；miss/损坏/Redis 异常回源 DB（source=db）。
         cached = await read_runtime_state(instance_id)
         if cached is not None:
             cached_symbols = cached.get("symbols")

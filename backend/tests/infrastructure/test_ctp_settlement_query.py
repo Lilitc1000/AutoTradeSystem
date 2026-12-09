@@ -1,4 +1,4 @@
-"""Wave S3-A：CTP worker 正式结算单查询内核（W3-01～04、14 相关）。
+"""CTP worker 正式结算单查询内核（W3-01～04、14 相关）。
 
 Fake openctp 模块，不依赖真实 CTP/DB：
 
@@ -66,7 +66,7 @@ class _FakeTraderApi:
     instances: list[_FakeTraderApi] = []
     packets: list[Any] = []
     error: _FakeRspInfo | None = None
-    # W3-01 相关：末包是否真的 bIsLast=True（False 用于验证“不产出”）。
+    # 相关：末包是否真的 bIsLast=True（False 用于验证“不产出”）。
     last_packet_final: bool = True
 
     def __init__(self, flow_dir: str) -> None:
@@ -233,7 +233,7 @@ def _run_settlement_query(
 def test_settlement_query_aggregates_three_gbk_packets(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-01：3 包按到达顺序拼接，跨包中文无损，request_id/TradingDay 透传。"""
+    """3 包按到达顺序拼接，跨包中文无损，request_id/TradingDay 透传。"""
     raw = _TEXT.encode("gbk")
     third = len(raw) // 3
     packets = [raw[:third], raw[third : third * 2], raw[third * 2 :]]
@@ -260,7 +260,7 @@ def test_settlement_query_aggregates_three_gbk_packets(
 def test_settlement_query_empty_content_is_empty(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-02：ErrorID=0 + 全空白内容 → EMPTY，不回传原文。"""
+    """ErrorID=0 + 全空白内容 → EMPTY，不回传原文。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch, tmp_path, packets=[b"", b"  \r\n\t"]
     )
@@ -272,7 +272,7 @@ def test_settlement_query_empty_content_is_empty(
 def test_settlement_query_bad_gbk_is_decode_failed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-03：GBK 解码失败 → DECODE_FAILED，不回传原文。"""
+    """GBK 解码失败 → DECODE_FAILED，不回传原文。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch, tmp_path, packets=[b"\xff\xfe"]
     )
@@ -283,7 +283,7 @@ def test_settlement_query_bad_gbk_is_decode_failed(
 def test_settlement_query_non_latin1_str_is_decode_failed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-03：str 无法用 latin-1 还原字节 → DECODE_FAILED（不猜编码）。"""
+    """str 无法用 latin-1 还原字节 → DECODE_FAILED（不猜编码）。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch, tmp_path, packets=["€ 结算单"]
     )
@@ -294,7 +294,7 @@ def test_settlement_query_non_latin1_str_is_decode_failed(
 def test_settlement_query_over_two_mib_is_too_large(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-04：拼接后 >2 MiB → TOO_LARGE，不传原文。"""
+    """拼接后 >2 MiB → TOO_LARGE，不传原文。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch, tmp_path, packets=[b"a" * (2 * 1024 * 1024 + 1)]
     )
@@ -305,7 +305,7 @@ def test_settlement_query_over_two_mib_is_too_large(
 def test_settlement_query_over_line_limit_is_too_large(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """W3-04：拼接后 >20000 行 → TOO_LARGE，不传原文。"""
+    """拼接后 >20000 行 → TOO_LARGE，不传原文。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch, tmp_path, packets=[b"a\n" * 20001]
     )

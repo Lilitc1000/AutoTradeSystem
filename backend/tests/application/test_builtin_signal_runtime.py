@@ -1,4 +1,4 @@
-"""批次 3 A2：BuiltinSignalRuntime 双周期时序/无未来函数单测。
+"""A2：BuiltinSignalRuntime 双周期时序/无未来函数单测。
 
 覆盖设计页 A2 放行条件：
 - 同一时间戳先执行后信号、换月先于撮合；

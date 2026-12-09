@@ -1,4 +1,4 @@
-"""B8-C2/C4：IR/CODE 生产实例的加载与运行装配（SIM/LIVE 同构）。
+"""IR/CODE 生产实例的加载与运行装配（SIM/LIVE 同构）。
 
 只给 ``strategy_core`` 新路径读取冻结快照：
 

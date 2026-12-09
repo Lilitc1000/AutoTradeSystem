@@ -21,11 +21,11 @@ from ....infrastructure.persistence.models import Strategy, StrategyInstance, St
 from ..contract.prepare import PreparedContract
 from ..contract.schema import StrategyContractError
 
-# G-08-C：状态集合下沉 kernel，account 运行态判定与 strategy 共用单一来源。
+# 状态集合下沉 kernel，account 运行态判定与 strategy 共用单一来源。
 ACTIVE_STATUSES = ACTIVE_INSTANCE_STATUSES
 # W-MA-A/B：账号切换后旧实例转 DRAINING（不再产生新 OPEN，但继续消费已落库
 # 减仓/保护）。DRAINING 仍属“在线实例”，其减仓 intent 不得被巡检取消；
-# 本批不把它并入 ACTIVE_STATUSES（配额口径属 W-MA-D）。
+# 不把它并入 ACTIVE_STATUSES（配额口径属 W-MA-D）。
 # W-MA-D：在线实例集合 = 正常活动 + 账号切换后的 DRAINING（仍消费减仓/保护）。
 # 配额/“运行中”统计仍只用 ACTIVE_STATUSES（DRAINING 不占新 live 配额，Q3）。
 ONLINE_STATUSES = ONLINE_INSTANCE_STATUSES
@@ -42,7 +42,7 @@ async def _find_recent_contract_strategy(
     contract: PreparedContract,
     now: datetime,
 ) -> Strategy | None:
-    """B8-D：窗口内同 owner + 同名 + 同 kind/PLAN hash（CODE 再比源码）即重复。
+    """窗口内同 owner + 同名 + 同 kind/PLAN hash（CODE 再比源码）即重复。
 
     只看 ``current_version``：新创建策略的 current_version 必为首版；双击的第二
     次请求在窗口内能看到已提交的首版，直接返回既有策略，不新增行。
@@ -115,7 +115,7 @@ def _is_duplicate_contract_version(
     schema: dict[str, Any],
     changelog: str,
 ) -> bool:
-    """B8-D：窗口内最新版本与本次契约完全一致 → 双击/重试，不新增版本。
+    """窗口内最新版本与本次契约完全一致 → 双击/重试，不新增版本。
 
     PLAN hash 是版本身份；IR 再比 compiled_hash，CODE 再比 code_hash，
     params/schema/changelog 沿用旧规则，避免把用户有意追加的版本吞掉。
@@ -264,7 +264,7 @@ async def load_version_snapshot_for_dry_run(
 
 
 def _ensure_access(owner_id: int | None, user_id: int | None, is_admin: bool) -> None:
-    """B8-D：不存在与越权统一 404，不泄露资源存在性（设计 §10.4）。"""
+    """不存在与越权统一 404，不泄露资源存在性（设计 §10.4）。"""
     if is_admin:
         return
     if owner_id is None or owner_id != user_id:

@@ -161,7 +161,7 @@ class _Leg:
     def reduce(self, quantity: Decimal, *, offset: str = "CLOSE") -> Decimal:
         """平仓递减，返回本笔扣减的成本额（按桶均价结转）。
 
-        W2-03（M10/M11）：按成交 offset 决定扣桶，不能一律先扣昨仓：
+        （M10/M11）：按成交 offset 决定扣桶，不能一律先扣昨仓：
         - ``CLOSE_TODAY``：只扣 today，绝不误扣 yesterday；
         - ``CLOSE_YESTERDAY``：只扣 yesterday，绝不误扣 today；
         - ``CLOSE``：按交易所通用规则先昨后今（先开先平）。
@@ -261,7 +261,7 @@ def _project(
         symbols.setdefault(key, str(trade.get("symbol") or "".join(ch for ch in contract if not ch.isdigit())))
         legs = _legs(key)
         ts = _parse_ts(trade.get("ts"))
-        # B5：每笔成交按自身所属交易日滚动今昨桶，而不是拿单一 now
+        # 每笔成交按自身所属交易日滚动今昨桶，而不是拿单一 now
         # 判断全部历史成交。历史成交重放（如 11-01/11-02 成交在 11-04
         # 重启时重算）必须先回放交易日边界，否则历史 CLOSE_TODAY 会因
         # today=0 被跳过，凭空残留多头。
@@ -295,7 +295,7 @@ def _project(
                     legs["SHORT"].add(quantity, price, True)
         else:
             # 平仓：SHORT 平 LONG 腿，LONG 平 SHORT 腿。
-            # W2-03：按成交 offset 选择扣减桶；平今不扣昨、平昨不扣今。
+            # 按成交 offset 选择扣减桶；平今不扣昨、平昨不扣今。
             leg = legs["LONG"] if direction == "SHORT" else legs["SHORT"]
             if offset == "CLOSE_TODAY":
                 available = leg.today

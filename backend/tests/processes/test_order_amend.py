@@ -1,6 +1,6 @@
-"""W12-B1-C05 手工单改单（amend = 撤单 + 重下剩余量）测试。
+"""手工单改单（amend = 撤单 + 重下剩余量）测试。
 
-O4-D 硬切后 amend 两腿（CANCEL + replacement ORDER）永远写 outbox，
+硬切后 amend 两腿（CANCEL + replacement ORDER）永远写 outbox，
 由 dispatcher 投递；本文件用真实 PG + 后台模拟 gateway 推进终态。
 
 覆盖契约 §8.1.4 的失败语义：

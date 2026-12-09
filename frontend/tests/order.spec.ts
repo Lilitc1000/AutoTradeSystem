@@ -206,7 +206,7 @@ describe("可平量与校验", () => {
     expect(closeableOf(positions, "i2701")).toEqual({ long: 0, short: 0 });
   });
 
-  it("平仓超量不再由前端拦截（W3-05 以后端柜台快照为准）", () => {
+  it("平仓超量不再由前端拦截（以后端柜台快照为准）", () => {
     const error = validateOrder({
       action: "CLOSE_LONG",
       quantity: 5,

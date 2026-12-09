@@ -1,4 +1,4 @@
-"""Wave RC-B1/B2 迁移验证：instrument_cost_profiles 表/约束/索引/seed/升降级。
+"""迁移验证：instrument_cost_profiles 表/约束/索引/seed/升降级。
 
 覆盖：
 

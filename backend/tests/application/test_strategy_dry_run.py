@@ -1,4 +1,4 @@
-"""批次 2-B：策略 dry-run 核心（静态/沙箱替身/IR replay/fake broker/零副作用）。
+"""策略 dry-run 核心（静态/沙箱替身/IR replay/fake broker/零副作用）。
 
 真实 bwrap 用例在 ``tests/processes/test_strategy_dry_run_bwrap.py``；本文件
 用替身 sandbox 覆盖分层结果与错误映射，并断言不调用父进程执行路径、不引入

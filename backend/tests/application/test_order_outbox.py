@@ -1,4 +1,4 @@
-"""O1-A：order_outbox 应用服务骨架（真实 PG，假 DB 注入）。
+"""order_outbox 应用服务骨架（真实 PG，假 DB 注入）。
 
 覆盖设计页 §5 状态机与 §12.1 相关项：
 - enqueue 写 PENDING + payload 信封 + 幂等键不覆盖；
@@ -254,7 +254,7 @@ async def test_ack_and_reject_terminal_states_are_not_overwritten(
     stored_ack = await _load(db, acked.outbox_id)
     assert stored_ack.status == outbox.STATUS_ACKED
     assert stored_ack.result_code == "EXECUTED"
-    # O1-P1：ACK 是“出口已受理”的唯一时间证据，必须落 last_ack_at。
+    # ACK 是“出口已受理”的唯一时间证据，必须落 last_ack_at。
     assert stored_ack.last_ack_at == NOW
 
     assert await outbox.mark_reject(rejected.outbox_id, result_code="R10_LIMIT", now=NOW) is True

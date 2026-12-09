@@ -105,7 +105,7 @@ class TestBacktestRuntime:
 
 class TestDayRoll:
     def test_live_bar_before_21_does_not_reset(self) -> None:
-        """P1-5：运行期日切与 DB 日切同一 21:00 判定——20:59 不清零。"""
+        """运行期日切与 DB 日切同一 21:00 判定——20:59 不清零。"""
         runtime = _runtime(BUY_CODE, mode="SIM")
         runtime.preload({("rb", 15): [_bar()]})
         runtime.instance.daily_pnl = Money(Decimal("100"))
@@ -302,7 +302,7 @@ def test_duplicate_live_fill_does_not_double_position() -> None:
 
 
 def test_close_today_fill_reduces_today_quantity() -> None:
-    """W2-03：成交 offset=CLOSE_TODAY 时策略持仓必须扣今仓（不能只扣总量）。"""
+    """成交 offset=CLOSE_TODAY 时策略持仓必须扣今仓（不能只扣总量）。"""
     runtime = _runtime(CLOSE_CODE, mode="SIM")
     runtime.restore_positions(
         [
@@ -377,7 +377,7 @@ def test_duplicate_live_close_fill_does_not_double_daily_pnl() -> None:
 async def test_load_runtime_payload_filters_positions_by_account(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W2-02：恢复载荷带 account_id 时只返回该账号的持仓。"""
+    """恢复载荷带 account_id 时只返回该账号的持仓。"""
     async with db.session() as session:
         strategy = models.Strategy(
             strategy_id="stg-restore",

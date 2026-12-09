@@ -1,4 +1,4 @@
-"""B8-A 补丁迁移：幂等补齐 ``strategy_versions.code_entrypoints``。
+"""补丁迁移：幂等补齐 ``strategy_versions.code_entrypoints``。
 
 覆盖：
 - b8a1 stamp 为 head 但列缺失时，新迁移 upgrade 补建 ``JSONB NULL`` 并打标记；

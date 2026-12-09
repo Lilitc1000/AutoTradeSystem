@@ -33,7 +33,7 @@ from .projections import trading_day_start
 
 logger = logging.getLogger(__name__)
 
-# P0-4：历史重复行（提交投影失败期间生成的 ctp:* 行）完成合并/标记后，
+# 历史重复行（提交投影失败期间生成的 ctp:* 行）完成合并/标记后，
 # 对账必须排除，不能让它阻断活动委托核对。只标记，不删除账本。
 LEGACY_DUPLICATE_REASON = "legacy_duplicate"
 
@@ -79,7 +79,7 @@ class BrokerOrder:
     # CTP 撤单/对账定位三件套（旧数据/测试可缺省为 0）
     front_id: int = 0
     session_id: int = 0
-    # B7：柜台原始 OrderStatus。SimNow 7x24 撤单终态为 5，但 5 也可能是
+    # 柜台原始 OrderStatus。SimNow 7x24 撤单终态为 5，但 5 也可能是
     # 未成交过渡；对账只在“本地已 CANCELLED 且柜台原始状态为 5”时认为一致，
     # 不用本地终态掩盖柜台真实的 2/3 挂单。
     raw_status: str = ""
@@ -104,7 +104,7 @@ class ReconciliationReport:
     position_diffs: tuple[str, ...]
     order_diffs: tuple[str, ...]
     trade_diffs: tuple[str, ...]
-    # B8：今昨仓不一致只作诊断告警，不进入 position_diffs、不阻断报单。
+    # 今昨仓不一致只作诊断告警，不进入 position_diffs、不阻断报单。
     position_warnings: tuple[str, ...] = ()
 
     @property
@@ -229,7 +229,7 @@ def compare_position_buckets(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """比较持仓 → (阻断差异, 诊断告警)。
 
-    B8：只有**总持仓**不一致才阻断对账；今昨仓不一致只作 warning。原因：
+    只有**总持仓**不一致才阻断对账；今昨仓不一致只作 warning。原因：
     SimNow 7x24 的成交 TradeDate 是虚拟交易日（如 20261102），本地按自然
     时间投影无法可靠判断“今仓”，柜台 TodayPosition/YdPosition 才是权威。
     完全忽略今昨差异会让展示口径失真，因此保留 warning 供定位；但不能
@@ -286,7 +286,7 @@ def compare_orders(
     ``order_id[-12:]`` 当 OrderRef 永不匹配（order_id 是 hash，OrderRef 是
     会话递增数字），且会串单。本地缺三件套时明确报错，不伪装匹配。
 
-    B7：柜台原始 ``OrderStatus=5`` 是 SimNow 7x24 撤单终态。本地活动委托
+    柜台原始 ``OrderStatus=5`` 是 SimNow 7x24 撤单终态。本地活动委托
     与柜台 5 匹配时视为“已撤/一致”，不报状态差异；数量和成交量仍必须
     一致（不能借撤单掩盖超量/漏成交）。
     """
@@ -296,7 +296,7 @@ def compare_orders(
         for order in broker
         if order.order_ref
     }
-    # B7：本地已撤单的三件套。柜台 OrderStatus=5 在 SimNow 7x24 上既是
+    # 本地已撤单的三件套。柜台 OrderStatus=5 在 SimNow 7x24 上既是
     # 撤单终态也是可能的过渡态；只有本地明确 CANCELLED 时才把柜台的 5
     # 视为已撤，避免“本地已撤、柜台 5”被误报为活动委托不一致。
     local_cancelled: set[tuple[int, int, str]] = set()
@@ -315,7 +315,7 @@ def compare_orders(
         status = str(item.get("status", "")).upper()
         if status not in active:
             continue
-        # P0-4：已合并/标记的遗留重复行不参与对账（账本行仍保留）。
+        # 已合并/标记的遗留重复行不参与对账（账本行仍保留）。
         if str(item.get("reject_reason") or "").strip() == LEGACY_DUPLICATE_REASON:
             continue
         order_id = str(item.get("order_id", ""))
@@ -353,7 +353,7 @@ def compare_orders(
             diffs.append(
                 f"委托状态不一致 {order_id} OrderRef={ref} 本地={status} 柜台={target.status}"
             )
-        # P1-1：委托量必须与柜台 VolumeTotalOriginal 一致；本地委托量被成交
+        # 委托量必须与柜台 VolumeTotalOriginal 一致；本地委托量被成交
         # 累计量撑大时在这里暴露，而不是静默通过。
         local_quantity = _dec(item.get("quantity"))
         if local_quantity != target.quantity:

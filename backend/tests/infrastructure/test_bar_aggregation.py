@@ -257,7 +257,7 @@ class TestMultiIntervalAggregator:
         assert five[0].late is False
 
     def test_realtime_missing_middle_1m_is_not_finalized(self) -> None:
-        """S1：实时缺中间 1m 不得 final/发布/落盘（与 seed 同口径），只登记 gap。"""
+        """实时缺中间 1m 不得 final/发布/落盘（与 seed 同口径），只登记 gap。"""
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb", {"5m": 5})
         for minute in (0, 1, 3):  # 缺 09:02
@@ -274,7 +274,7 @@ class TestMultiIntervalAggregator:
         assert ("5m", _at(day, 9, 2)) in agg.pop_late_bars()
 
     def test_realtime_missing_first_1m_is_not_finalized(self) -> None:
-        """S1：实时缺首根 1m 时 open 已失真，不得 final（只登记 gap）。"""
+        """实时缺首根 1m 时 open 已失真，不得 final（只登记 gap）。"""
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb", {"5m": 5})
         for minute in (1, 2, 3, 4):  # 缺首根 09:00
@@ -286,7 +286,7 @@ class TestMultiIntervalAggregator:
         assert agg.pending_buckets() == []
 
     def test_seed_skips_incomplete_bucket_and_advances_watermark(self) -> None:
-        """S1：200 根 seed 的头部截断桶不得产出 final（不落盘）。"""
+        """200 根 seed 的头部截断桶不得产出 final（不落盘）。"""
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb", {"5m": 5})
         bars = [_bar(_at(day, 9, minute), 3500 + minute) for minute in range(2, 10)]
@@ -301,7 +301,7 @@ class TestMultiIntervalAggregator:
         assert ("5m", _at(day, 9, 0)) in agg.pop_late_bars()
 
     def test_late_final_is_gap_only_and_not_republished(self) -> None:
-        """S2：桶结束超过宽限才处理到 → 只 data_gap，不发布/不重开。"""
+        """桶结束超过宽限才处理到 → 只 data_gap，不发布/不重开。"""
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb", {"5m": 5})
         agg.on_final(_bar(_at(day, 9, 5), 3505), now=_at(day, 9, 5))

@@ -40,7 +40,7 @@ class SettlementPositionIn(BaseModel):
 
 class SettlementCtpIn(BaseModel):
     text: str = Field(min_length=1)
-    # P1-4：新导入必须显式归属账号，禁止再写 NULL/跨账号 diff 的结算行。
+    # 新导入必须显式归属账号，禁止再写 NULL/跨账号 diff 的结算行。
     account_id: int = Field(description="结算单所属交易账号（必填）")
     source: str = Field(default="ctp", min_length=1, max_length=32)
 

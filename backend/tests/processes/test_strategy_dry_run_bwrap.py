@@ -1,4 +1,4 @@
-"""批次 2-B：dry-run 核心的真实 bwrap 边界（CODE 只在 worker 执行）。
+"""dry-run 核心的真实 bwrap 边界（CODE 只在 worker 执行）。
 
 本文件只在具备 bwrap 的环境（app/validation 容器）执行；无 bwrap 时 skip，
 不得用假 worker 冒充部署验收。覆盖：真实 worker 成功、用户代码异常、静态

@@ -10,7 +10,7 @@
  *  开仓保持原同步路径（不改契约）。
  *  F-03：平仓只能提交到当前品种的实际持仓合约——行情主力换月后 contract 与持仓
  *  合约可能不一致，禁止用行情 contract 覆盖；开仓仍按行情/当前合约。
- *  P2-02：手动开仓/平仓都必须显式携带当前激活 account_id；无账号时禁用并提示，
+ *  手动开仓/平仓都必须显式携带当前激活 account_id；无账号时禁用并提示，
  *  不再依赖后端“当前用户激活账号”的隐式推断。
  */
 import { onBeforeUnmount, computed, ref, watch } from "vue";
@@ -77,7 +77,7 @@ const props = withDefaults(
     /** F-03：当前品种实际持仓合约（数量>0，按持仓量降序）。平仓只提交到这些合约；
      *  为空表示无持仓合约信息，回退到面板合约并由后端拒绝（沿用 W3-05，不在前端猜）。 */
     closeContracts?: string[];
-    /** F80-C2：当前激活账号的 effective_environment；quote 未带 environment 时兜底展示。 */
+    /** 当前激活账号的 effective_environment；quote 未带 environment 时兜底展示。 */
     environment?: QuoteEnvironment | null;
   }>(),
   {
@@ -157,7 +157,7 @@ const lastPrice = computed(() => quoteDisplayLast(props.quote));
 const priceVisible = computed(() => quotePriceVisible(props.quote));
 const quoteChange = computed(() => quoteChangePct(props.quote));
 
-/** F80-C2：LIVE 且行情不可执行时，前端阻断开仓/保护单/R-10 入口（后端仍 fail-closed）。
+/** LIVE 且行情不可执行时，前端阻断开仓/保护单/R-10 入口（后端仍 fail-closed）。
  *  平仓入口保留，但必须提示「需实时柜台校验」——平仓是否允许由后端/Q-4 裁决。 */
 const openBlockedReason = computed(() =>
   liveOpenBlockedReason(props.quote, props.environment),
@@ -328,7 +328,7 @@ function _submit(action: OrderAction) {
     else errorMsg.value = text;
     return;
   }
-  // F80：实盘行情不可执行时开仓入口 fail-closed（确认框回车路径同样在 _confirm 复核）。
+  // 实盘行情不可执行时开仓入口 fail-closed（确认框回车路径同样在 _confirm 复核）。
   if (!isClose && openBlockedReason.value) {
     errorMsg.value = openBlockedReason.value;
     return;
@@ -381,7 +381,7 @@ function _confirm() {
   if (!current || submitting.value) return;
   if (current.action === "CLOSE_LONG" || current.action === "CLOSE_SHORT") {
     if (!hasAccount.value) {
-      // P2-02：账号在确认期间失效（切换/退出）→ 不关闭弹窗，提示留在弹窗内。
+      // 账号在确认期间失效（切换/退出）→ 不关闭弹窗，提示留在弹窗内。
       _rejectConfirm("未激活交易账号，无法平仓；请先在“交易账号”页激活账号");
       return;
     }
@@ -405,7 +405,7 @@ function _confirm() {
     return;
   }
   if (!hasAccount.value) {
-    // P2-02：账号在确认期间失效（切换/退出）→ 不提交，错误留在弹窗内。
+    // 账号在确认期间失效（切换/退出）→ 不提交，错误留在弹窗内。
     _rejectConfirm("未激活交易账号，无法下单；请先在“交易账号”页激活账号");
     return;
   }
@@ -435,7 +435,7 @@ async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
   try {
     const result = await placeManualOrder({
       ...payload,
-      // P2-02：显式账号，后端不再按“当前用户激活账号”隐式推断。
+      // 显式账号，后端不再按“当前用户激活账号”隐式推断。
       account_id: accountId,
     });
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
@@ -491,7 +491,7 @@ async function _submitCloseAsync(
   _lastCloseAt.set(key, now);
   try {
     const accepted = await closeTaskApi.create({
-      // P2-02：人工平仓同样显式携带当前激活账号。
+      // 人工平仓同样显式携带当前激活账号。
       account_id: accountId,
       contract: payload.contract,
       direction: payload.direction,
@@ -567,7 +567,7 @@ function _adjust(delta: number) {
       style="margin-bottom: 10px"
       data-testid="order-positions-error"
     />
-    <!-- F80-C2：实盘行情不可执行 → 开仓/保护单/R-10 前端入口阻断；平仓保留并提示柜台校验 -->
+    <!-- 实盘行情不可执行 → 开仓/保护单/R-10 前端入口阻断；平仓保留并提示柜台校验 -->
     <n-alert
       v-if="openBlockedReason"
       type="warning"

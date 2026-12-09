@@ -1,4 +1,4 @@
-"""B8-C4：重启恢复 intent 收敛与 ownership/柜台一致性。
+"""重启恢复 intent 收敛与 ownership/柜台一致性。
 
 纯函数覆盖决策矩阵；真实 PG 覆盖 PENDING 不复活、EXECUTING/UNKNOWN 按
 订单投影收敛/撤单、ownership 与柜台一致/不一致。
@@ -835,7 +835,7 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
         )
 
     assert report.unknown == 1
-    # O4-D 硬切后撤单只写 outbox，不在事务内 direct publish（INV-O4A-7）。
+    # 硬切后撤单只写 outbox，不在事务内 direct publish（INV-O4A-7）。
     async with recovery_db.session() as session:
         rows = list(
             (

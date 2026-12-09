@@ -1,4 +1,4 @@
-/** B8-D 条件树编辑器：根 CMP 统一包装、子行编辑不回弹、指标默认值一致。 */
+/** 条件树编辑器：根 CMP 统一包装、子行编辑不回弹、指标默认值一致。 */
 
 import { mount } from "@vue/test-utils";
 import { NInputNumber, NSelect } from "naive-ui";
@@ -40,7 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("条件树编辑器（B8-D）", () => {
+describe("条件树编辑器", () => {
   it("根是单个 CMP 时自动包成 AND 组，条件行仍可编辑", async () => {
     const wrapper = mount(ConditionTreeEditor, { props: { modelValue: cmpNode() } });
     await new Promise((resolve) => setTimeout(resolve, 0));

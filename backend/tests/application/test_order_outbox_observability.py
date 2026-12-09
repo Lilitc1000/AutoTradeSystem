@@ -1,4 +1,4 @@
-"""O1-D：order_outbox 只读观测服务（真实 PG）。
+"""order_outbox 只读观测服务（真实 PG）。
 
 覆盖设计页 §11.2 / §12 的观测项：
 - summary 状态计数与 SQL 一致、``dead_count``、``max_attempt``；

@@ -21,7 +21,7 @@ export interface OrdersResponse {
   page?: number;
   limit?: number;
   account_id?: number | null;
-  /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
+  /** 默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
   owner_id?: number | null;
   scope?: "self" | "owner" | "account" | "aggregate";
   aggregate?: boolean;

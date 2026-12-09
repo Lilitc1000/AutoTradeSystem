@@ -1,4 +1,4 @@
-/** P2-01 统一 owner scope：
+/** 统一 owner scope：
  *  - admin 默认本人（ownerId=null），显式筛选他人后 viewingOther/readOnly；
  *  - 普通用户不能进入他人作用域；
  *  - account store 在他人作用域按 owner_id 聚合请求，不切换 active、不把 account_id

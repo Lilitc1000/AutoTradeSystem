@@ -11,7 +11,7 @@
 - ``build_backtest_cost_model`` 供 A2 回测冻结快照（经典/IR/CODE 同源）；
   ``build_cost_model`` 供后续实盘（RC-D）取当日版本，当前未接实盘。
 
-B2 迁移已 seed 常用品种的品种级 ``EXCHANGE_DEFAULT`` 基准（合约例外只写 note）；
+迁移已 seed 常用品种的品种级 ``EXCHANGE_DEFAULT`` 基准（合约例外只写 note）；
 未 seed 品种首次使用仍然 fail-closed，后续批次补齐/校准。
 """
 

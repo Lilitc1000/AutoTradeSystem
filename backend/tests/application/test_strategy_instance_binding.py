@@ -108,7 +108,7 @@ _RUNTIME_PLAN: dict[str, object] = {
 
 
 async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
-    """B8-A：测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    """测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
     async with db.session() as session:
         strategy = (
             await session.execute(
@@ -381,7 +381,7 @@ class TestStartBinding:
     async def test_historical_instance_without_runtime_is_retired(
         self, services: Database
     ) -> None:
-        """B8-A 硬切换：无版本/无 runtime 的历史实例不得再启动或绑定账号。"""
+        """硬切换：无版本/无 runtime 的历史实例不得再启动或绑定账号。"""
         user = await _seed_user(services)
         await _seed_account(services, 807, owner_id=user.id, environment="SIM")
         async with services.session() as session:

@@ -1,6 +1,6 @@
 /** 行情快照解析与展示口径（S-02/R-16 + F80-C2 不混源）。
  *
- * F80 口径（永久口径：docs/features/inventory.md §8.8/§8.9）：
+ * 口径（永久口径：docs/features/inventory.md §8.8/§8.9）：
  * - 涨跌幅基准**只认同源 pre_settlement**；缺失显示 `--`，禁止回退 pre_close/
  *   prev_close/日线（INV-80-7）；
  * - 价格/盘口/基准不得跨源拼接：SSE tick 与当前快照 source 不同即整块切换，
@@ -24,7 +24,7 @@ import type {
 
 export type QuoteValue = number | string | null | undefined;
 
-/** F80-C2 展示时效：≤60s 实时，≤600s 延迟展示，>600s 已过期。 */
+/** 展示时效：≤60s 实时，≤600s 延迟展示，>600s 已过期。 */
 export const QUOTE_LIVE_MAX_AGE_SECONDS = 60;
 export const QUOTE_STALE_MAX_AGE_SECONDS = 600;
 

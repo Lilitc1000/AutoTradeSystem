@@ -1,9 +1,9 @@
 /** REST 客户端：对齐后端 trading router（Decimal 以 str 传输，前端原样展示）。
  *  P0：credentials: "include"——httpOnly cookie 会话随请求携带。
- *  P2-03：所有 api/*.ts 的 fetch 统一走 apiFetch——默认 15s 超时、支持调用方
+ *  所有 api/*.ts 的 fetch 统一走 apiFetch——默认 15s 超时、支持调用方
  *  AbortSignal；长请求（回测扫描/上传）按调用传 LONG_REQUEST_TIMEOUT_MS 或 null 豁免。
  *  超时/取消抛中文 Error（ApiTimeoutError/ApiAbortError），不把 API 原文暴露给用户。
- *  G-01-F1：域级 request/查询/错误解析统一在 api/request.ts + api/query.ts。
+ *  域级 request/查询/错误解析统一在 api/request.ts + api/query.ts。
  *  订单域（列表/当前挂单/撤单/改单）在 api/orders.ts，含写操作与 detail 解析。 */
 
 import type { AccountSummary, HeartbeatEntry, Position, Trade } from "./types";
@@ -22,7 +22,7 @@ export interface PositionsResponse {
   broker_ok: boolean;
   broker_checked_at: string | null;
   account_id: number | null;
-  /** P2-01：默认 scope=self；owner_id 为显式 owner 视图。 */
+  /** 默认 scope=self；owner_id 为显式 owner 视图。 */
   owner_id?: number | null;
   scope?: "self" | "owner" | "account" | "aggregate";
   /** 只有显式 aggregate=true 才为真（admin 身份不再隐含全量）。 */

@@ -117,7 +117,7 @@ class IrLiveRuntime(
         }
         self._last_rejected_bar: Bar | None = None
         self._recovering = False
-        # B8-C4：行情/交易会话不可用时的运行期阻断（只减仓）。与 DRAINING
+        # 行情/交易会话不可用时的运行期阻断（只减仓）。与 DRAINING
         # 分开记录，便于产生 DATA_GAP/DATA_GAP_RECOVERED 与保留原因。
         self._live_block_reason: str | None = None
         self._live_block_detail: str | None = None

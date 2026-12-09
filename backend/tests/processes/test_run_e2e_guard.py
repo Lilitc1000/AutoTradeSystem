@@ -120,7 +120,7 @@ def test_test_database_allowed(fake_docker: tuple[dict[str, str], Path]) -> None
     assert "-e E2E_ALLOW_DB" in _log_text(log)
 
 
-def test_explicit_user_cleans_w3_data_without_deleting_user(fake_docker: tuple[dict[str, str], Path]) -> None:
+def test_explicit_user_cleans_seeded_data_without_deleting_user(fake_docker: tuple[dict[str, str], Path]) -> None:
     env, log = fake_docker
     result = _run(
         env,

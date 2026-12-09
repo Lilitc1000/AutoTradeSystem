@@ -1,4 +1,4 @@
-"""B7.2 / R-24：策略模板 API 与常用/自定义创建契约。"""
+"""R-24：策略模板 API 与常用/自定义创建契约。"""
 
 from __future__ import annotations
 

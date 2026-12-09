@@ -1,4 +1,4 @@
-"""W1-06 系统撤单测试：API 权限/审计/幂等 + trade_gateway 总线消费 + 终态/对账。
+"""系统撤单测试：API 权限/审计/幂等 + trade_gateway 总线消费 + 终态/对账。
 
 覆盖：
 - `POST /api/trading/orders/{order_id}/cancel`：账号归属、缺省激活账号、
@@ -597,7 +597,7 @@ async def test_account_router_cancel_missing_order_ref_fails_closed(
 async def test_consume_cancel_discards_legacy_message_without_outbox(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """O4-D：无 outbox_id 的旧消息（含坏 payload）一律丢弃，不碰 CTP。"""
+    """无 outbox_id 的旧消息（含坏 payload）一律丢弃，不碰 CTP。"""
     _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-other")
     await _seed_order(db, account_id=account_id, order_id="o-other")

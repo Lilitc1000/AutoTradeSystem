@@ -1,4 +1,4 @@
-"""Wave S3-B：结算单拉取进程（W3-11/12/13/14/15 相关）。
+"""结算单拉取进程（W3-11/12/13/14/15 相关）。
 
 覆盖：
 - 窗口边界：窗口外不 claim、非交易日不建 job、日历不可用 fail-closed；
@@ -1083,7 +1083,7 @@ async def test_preflight_rejects_missing_encryption_key(
 async def test_direct_session_interval_between_accounts(
     fetcher_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3-12：进程内两次 D 会话建立间隔 ≥ settlement_fetch_session_interval。"""
+    """进程内两次 D 会话建立间隔 ≥ settlement_fetch_session_interval。"""
     await _seed_account(fetcher_db, 1)
     await _seed_account(fetcher_db, 2)
     state = {"now": 0.0}
@@ -1130,7 +1130,7 @@ async def test_direct_session_interval_between_accounts(
 
 
 async def test_runtime_unavailable_is_retryable_not_account_deleted(fetcher_db) -> None:
-    """S1：运行态查询失败（known_ids 为空）不得当成 ACCOUNT_DELETED 终态。"""
+    """运行态查询失败（known_ids 为空）不得当成 ACCOUNT_DELETED 终态。"""
     await _seed_account(fetcher_db)
     job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot(available=False, known=())))
@@ -1148,7 +1148,7 @@ async def test_runtime_unavailable_is_retryable_not_account_deleted(fetcher_db) 
 async def test_gateway_success_on_non_retained_never_falls_back_to_direct(
     fetcher_db,
 ) -> None:
-    """S3：非 retained（可能处于 300s drain）账号 G 成功时绝不 D。"""
+    """非 retained（可能处于 300s drain）账号 G 成功时绝不 D。"""
     await _seed_account(fetcher_db)
     job = await _enqueue_and_claim()
     result = json.dumps(
@@ -1182,7 +1182,7 @@ async def test_gateway_success_on_non_retained_never_falls_back_to_direct(
 
 
 async def test_direct_only_after_explicit_gateway_no_session(fetcher_db) -> None:
-    """S3：只有网关明确 NO_SESSION 才允许降级 D。"""
+    """只有网关明确 NO_SESSION 才允许降级 D。"""
     await _seed_account(fetcher_db)
     job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
@@ -1208,7 +1208,7 @@ async def test_direct_only_after_explicit_gateway_no_session(fetcher_db) -> None
 
 
 async def test_gateway_unavailable_never_falls_back_to_direct(fetcher_db) -> None:
-    """S3：网关心跳缺失/超时/查询失败回 PENDING，不降级 D。"""
+    """网关心跳缺失/超时/查询失败回 PENDING，不降级 D。"""
     await _seed_account(fetcher_db)
     job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
@@ -1258,7 +1258,7 @@ async def test_session_not_ready_never_falls_back_to_direct(fetcher_db) -> None:
 
 
 async def test_retained_no_session_never_falls_back_to_direct(fetcher_db) -> None:
-    """S3：交易连接窗口内的 active/retained NO_SESSION 属异常，不能直连掩盖。
+    """交易连接窗口内的 active/retained NO_SESSION 属异常，不能直连掩盖。
 
     窗口外（18:30–20:55）的同类 NO_SESSION 是预期状态，必须 DEFERRED 到
     下一窗口（见 ``test_no_session_before_trade_window_defers_to_next_open``），
@@ -1289,7 +1289,7 @@ async def test_retained_no_session_never_falls_back_to_direct(fetcher_db) -> Non
 
 
 async def test_direct_rechecks_service_window_after_session_gate(fetcher_db) -> None:
-    """S2：15:19:59 通过初判，SessionGate.wait 跨到 15:20 后服务窗口关闭 → DEFER。"""
+    """15:19:59 通过初判，SessionGate.wait 跨到 15:20 后服务窗口关闭 → DEFER。"""
     await _seed_account(fetcher_db)
     job = _job()
     state = {"now": datetime(2026, 11, 3, 15, 19, 59, tzinfo=CST)}

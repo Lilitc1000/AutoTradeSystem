@@ -58,7 +58,7 @@ export function useBacktestCreate(options: {
   const instruments = ref<InstrumentItem[]>([]);
   const instrumentsLoading = ref(false);
   const instrumentsError = ref<string | null>(null);
-  /** B7：流动性元信息（旧后端缺省 null）；stale 时提示手动选择。 */
+  /** 流动性元信息（旧后端缺省 null）；stale 时提示手动选择。 */
   const liquidityMeta = ref<LiquidityMeta | null>(null);
 
   /** 逆序时即时提示；提交时 validateCreate 也会再拦一次（按钮 disabled 不阻止回显）。 */
@@ -77,7 +77,7 @@ export function useBacktestCreate(options: {
   );
 
   const versionOptions = computed(() =>
-    // B8：LEGACY 版本只读，不进入回测版本下拉。
+    // LEGACY 版本只读，不进入回测版本下拉。
     (strategyDetail.value?.versions ?? [])
       .filter((item) => item.runnable !== false)
       .map((item) => ({
@@ -111,7 +111,7 @@ export function useBacktestCreate(options: {
       const seq = ++_strategiesSeq;
       // 先展示列表，避免逐条详情（可能慢/挂起）阻塞回测弹窗。
       strategies.value = list;
-      // B8：LEGACY 不可创建/重跑回测。列表 brief 目前不带 kind/runnable，
+      // LEGACY 不可创建/重跑回测。列表 brief 目前不带 kind/runnable，
       // 后台逐条拉详情补全后过滤；详情失败时保留策略，避免误伤正常策略。
       void Promise.all(
         list.map(async (item) => {

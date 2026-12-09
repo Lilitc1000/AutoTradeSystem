@@ -109,7 +109,7 @@ async def list_settlements(
     总视图——含已停用/历史账号，但绝不扩到他人；管理员 ``aggregate=true`` 仍是
     全量，``owner_id`` 仍按 owner 聚合。
 
-    本批新增：``start_date``/``end_date`` 按 Asia/Shanghai 交易日自然日过滤
+    新增：``start_date``/``end_date`` 按 Asia/Shanghai 交易日自然日过滤
     （含起止），``page`` + ``limit`` 分页，``total`` 为过滤后总数；排序固定
     ``date DESC, imported_at DESC, id DESC``。同账号同日存在正式结算单
     （``source NOT LIKE 'ctp:%'``）时，隐藏自动持仓快照行（不删数据）。

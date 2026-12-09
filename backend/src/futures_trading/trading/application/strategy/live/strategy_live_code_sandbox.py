@@ -157,7 +157,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
             instance_id=self.spec.instance_id,
             limits=LIVE_CODE_SANDBOX_LIMITS,
             event_timeout_seconds=self._sandbox_timeout,
-            # B8-C3/E：只允许显式 live CODE worker，不存在旧 worker 默认值。
+            # 只允许显式 live CODE worker，不存在旧 worker 默认值。
             worker_module=LIVE_CODE_WORKER_MODULE,
             data_dir=None,
         )

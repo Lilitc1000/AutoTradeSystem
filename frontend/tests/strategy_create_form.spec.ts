@@ -1,4 +1,4 @@
-/** B8-D：策略库「新建策略」入口改为全页向导 `/strategies/new`。
+/** 策略库「新建策略」入口改为全页向导 `/strategies/new`。
  *
  *  旧 820px 弹窗（模板 + 自定义双入口）已被向导替换，创建交互见
  *  `tests/strategy_wizard.spec.ts`；本文件只保留入口跳转与默认策略选择纯函数。
@@ -87,7 +87,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("新建策略入口（B8-D）", () => {
+describe("新建策略入口", () => {
   it("点击「新建策略」跳转全页向导 /strategies/new", async () => {
     mountStrategyCreateForm();
     await flushPromises();

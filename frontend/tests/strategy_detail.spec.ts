@@ -1,4 +1,4 @@
-/** B8-D 策略详情：规则只读链路 / 状态机表格 / 实例监控未声明 / 回测列表；
+/** 策略详情：规则只读链路 / 状态机表格 / 实例监控未声明 / 回测列表；
  *  R-01/R-03：源码与历史预览统一 CodeMirror、参数四类结构化、字段级内联错误。 */
 
 import { flushPromises, mount } from "@vue/test-utils";
@@ -484,7 +484,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("策略详情（B8-D）", () => {
+describe("策略详情", () => {
   it("规则 tab：只读链路、条件自然语言与状态机表格", async () => {
     mountDetail();
     await flushPromises();
@@ -1104,7 +1104,7 @@ describe("策略详情（B8-D）", () => {
     expect(document.body.textContent ?? "").toContain("运行检查服务不可用");
     expect(document.body.textContent ?? "").toContain("本次操作已安全拒绝");
     expect(document.body.textContent ?? "").not.toContain("API /api");
-    // B2-UI-03：dry-run 门禁失败只由运行检查卡展示，操作卡不再重复同一条错误。
+    // dry-run 门禁失败只由运行检查卡展示，操作卡不再重复同一条错误。
     expect(document.querySelector('[data-testid="action-error"]')).toBeNull();
     expect(
       document.querySelector('[data-testid="run-check-panel"]')?.textContent ?? "",

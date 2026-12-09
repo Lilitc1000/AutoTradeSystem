@@ -1,4 +1,4 @@
-"""B7.2 / R-22：默认策略副本 seed（用户创建入口、幂等、删除不重建、失败回滚）。"""
+"""R-22：默认策略副本 seed（用户创建入口、幂等、删除不重建、失败回滚）。"""
 
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ async def test_seed_failure_rolls_back_user_creation(
 async def test_e2e_seed_creates_default_copy_once(
     services: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B7 / R-22 W-B7-23：E2E 脚本与 create_user 共用 seed，重复执行不新增。"""
+    """R-22 W-B7-23：E2E 脚本与 create_user 共用 seed，重复执行不新增。"""
     monkeypatch.setattr(e2e_seed, "database", services)
     monkeypatch.setattr(
         e2e_seed,

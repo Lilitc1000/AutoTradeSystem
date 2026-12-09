@@ -158,7 +158,7 @@ def _trade_snapshot(**overrides: Any) -> dict[str, str]:
 async def test_order_snapshot_backfills_missing_front_session_without_duplicate_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-4：本地缺三件套但 OrderRef 唯一 → 复用本地行并回填，不生成外部行。"""
+    """本地缺三件套但 OrderRef 唯一 → 复用本地行并回填，不生成外部行。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -187,7 +187,7 @@ async def test_order_snapshot_backfills_missing_front_session_without_duplicate_
 async def test_order_snapshot_with_other_session_does_not_merge_local_order(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-4：本地已有完整三件套但会话不同 → 这是另一笔柜台订单，不得合并。"""
+    """本地已有完整三件套但会话不同 → 这是另一笔柜台订单，不得合并。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -214,7 +214,7 @@ async def test_order_snapshot_with_other_session_does_not_merge_local_order(
 async def test_order_snapshot_quantity_uses_volume_total_original(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-3/P1-5：修复通道的委托量来自 VolumeTotalOriginal，不是 VolumeTraded。"""
+    """修复通道的委托量来自 VolumeTotalOriginal，不是 VolumeTraded。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     stats = await apply_broker_snapshot(
@@ -246,7 +246,7 @@ async def test_order_snapshot_quantity_uses_volume_total_original(
 async def test_ambiguous_unbound_order_ref_with_full_three_tuple_creates_external_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B2：OrderRef 命中多个缺三件套旧行时不猜旧行，但完整三件套快照必须建行。"""
+    """OrderRef 命中多个缺三件套旧行时不猜旧行，但完整三件套快照必须建行。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -293,7 +293,7 @@ async def test_ambiguous_unbound_order_ref_with_full_three_tuple_creates_externa
 async def test_existing_fill_is_not_written_as_order_filled_quantity(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-5：同一 trade_id 先 FillWriter 落库 → 补拉只刷新订单，成交量不虚高。"""
+    """同一 trade_id 先 FillWriter 落库 → 补拉只刷新订单，成交量不虚高。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     order_pk = await _seed_order(
@@ -344,7 +344,7 @@ async def test_existing_fill_is_not_written_as_order_filled_quantity(
 async def test_missing_order_snapshot_creates_marked_placeholder(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-5/P0-3：成交快照无订单快照时创建占位订单，标记委托量未知且不冒充 FILLED。"""
+    """成交快照无订单快照时创建占位订单，标记委托量未知且不冒充 FILLED。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     stats = await apply_broker_snapshot(
@@ -376,7 +376,7 @@ async def test_missing_order_snapshot_creates_marked_placeholder(
 async def test_order_snapshot_persists_broker_times_verbatim(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2-05：快照的 InsertTime/TradingDay 原样落 orders，不拼日期/不转时区。"""
+    """快照的 InsertTime/TradingDay 原样落 orders，不拼日期/不转时区。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     snapshot = _order_snapshot(
@@ -400,7 +400,7 @@ async def test_order_snapshot_persists_broker_times_verbatim(
 async def test_trade_placeholder_order_keeps_broker_trading_day(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2-05：成交兜底订单无 InsertTime，但必须原样保留柜台 TradeDate。"""
+    """成交兜底订单无 InsertTime，但必须原样保留柜台 TradeDate。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     stats = await apply_broker_snapshot(
@@ -426,7 +426,7 @@ async def test_trade_placeholder_order_keeps_broker_trading_day(
 async def test_trade_snapshot_missing_commission_counts_and_warns(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """W2-07：真实 CTP 快照无 Commission，落 0 且统计 + 告警可追溯。"""
+    """真实 CTP 快照无 Commission，落 0 且统计 + 告警可追溯。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     with caplog.at_level("WARNING", logger=broker_sync_module.__name__):
@@ -575,7 +575,7 @@ async def test_broker_snapshot_without_protective_params_creates_no_bracket(
 async def test_ambiguous_trade_order_ref_is_skipped_not_merged(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-4：成交 OrderRef 对应多个本地订单时不猜测归属（跨会话误合并防护）。"""
+    """成交 OrderRef 对应多个本地订单时不猜测归属（跨会话误合并防护）。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -612,7 +612,7 @@ async def test_ambiguous_trade_order_ref_is_skipped_not_merged(
 async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-2：部分平仓重武装后 resync 不得用父单累计成交量覆盖回剩余量。"""
+    """部分平仓重武装后 resync 不得用父单累计成交量覆盖回剩余量。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
@@ -757,7 +757,7 @@ async def _seed_existing_protective(
 async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-D：父单停机期间新增成交且本单无平仓，重建后保护量必须增长。"""
+    """父单停机期间新增成交且本单无平仓，重建后保护量必须增长。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
@@ -804,7 +804,7 @@ async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
 async def test_resync_preserves_quantity_and_marks_untrusted_on_trade_skip(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-D：成交补拉有 skipped 时保留原剩余量，并写显式可信度标记。"""
+    """成交补拉有 skipped 时保留原剩余量，并写显式可信度标记。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     patch_protective_database(monkeypatch, db)
     account_id = await _seed_account(db)
@@ -900,7 +900,7 @@ async def test_order_snapshot_links_unbound_manual_order_without_duplicate_row(
 async def test_full_three_tuple_snapshot_creates_external_row_when_business_key_ambiguous(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B2：多个无 OrderRef 的同业务键旧行不得让完整三件套快照被跳过。"""
+    """多个无 OrderRef 的同业务键旧行不得让完整三件套快照被跳过。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     for index in (1, 2):
@@ -935,7 +935,7 @@ async def test_full_three_tuple_snapshot_creates_external_row_when_business_key_
 async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_ok(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B2 端到端：歧义旧行 + 完整三件套快照 → 成交挂新行，首启对账 ok。
+    """端到端：歧义旧行 + 完整三件套快照 → 成交挂新行，首启对账 ok。
 
     复现 W1-08：两个无 OrderRef 旧行使业务键歧义；旧实现跳过订单快照，
     成交补拉因此创建 ``ctp:trade:501`` 占位单（缺 FrontID/SessionID），
@@ -1056,7 +1056,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
 
 
 async def test_ctp_insert_time_is_parsed_as_beijing_time() -> None:
-    """P0-4 时间关联：CTP InsertTime 是北京时间，需转 UTC 再与 created_at 比较。"""
+    """时间关联：CTP InsertTime 是北京时间，需转 UTC 再与 created_at 比较。"""
     parsed = broker_sync_module._ctp_insert_time(  # noqa: SLF001
         {"InsertTime": "16:29:32", "TradingDay": "20261104"}
     )
@@ -1074,7 +1074,7 @@ async def test_external_key_parser_supports_negative_session_id() -> None:
 async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-4：合并后 manual 行与遗留重复行同三件套时，快照必须更新 manual 行。"""
+    """合并后 manual 行与遗留重复行同三件套时，快照必须更新 manual 行。"""
     from futures_trading.trading.application.execution.reconciliation import (
         LEGACY_DUPLICATE_REASON,
     )
@@ -1142,7 +1142,7 @@ async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
 async def test_historical_filled_order_is_not_linked_by_business_key(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B6 回归：历史 FILLED 订单（无 OrderRef）不得被同业务键外部单回填三件套。
+    """回归：历史 FILLED 订单（无 OrderRef）不得被同业务键外部单回填三件套。
 
     现场：hc2701 外部订单 FrontID/SessionID 缺失，旧实现按唯一业务键把
     OrderRef=794360016 回填到 11-02 的历史 FILLED 订单 444。
@@ -1198,7 +1198,7 @@ async def test_historical_filled_order_is_not_linked_by_business_key(
 async def test_historical_filled_order_does_not_block_external_order_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B6：完整三件套的外部单遇到同业务键历史 FILLED 行时另建外部行，不污染历史。"""
+    """完整三件套的外部单遇到同业务键历史 FILLED 行时另建外部行，不污染历史。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1257,7 +1257,7 @@ async def test_historical_filled_order_does_not_block_external_order_row(
 async def test_active_order_with_matching_time_is_linked_by_business_key(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B6：活动单（非终态）+ 唯一业务键 + 时间可校验 → 正常回填三件套。"""
+    """活动单（非终态）+ 唯一业务键 + 时间可校验 → 正常回填三件套。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1306,7 +1306,7 @@ async def test_active_order_with_matching_time_is_linked_by_business_key(
 async def test_business_key_link_without_snapshot_time_is_skipped(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B6：快照无 InsertTime/TradingDay 时无法校验时间，不得按唯一业务键猜测。"""
+    """快照无 InsertTime/TradingDay 时无法校验时间，不得按唯一业务键猜测。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1350,7 +1350,7 @@ async def test_business_key_link_without_snapshot_time_is_skipped(
 async def test_terminal_order_with_ref_is_not_backfilled_without_three_tuple(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B6：缺 FrontID/SessionID 的快照不得回填历史终态行（即使 OrderRef 相同）。
+    """缺 FrontID/SessionID 的快照不得回填历史终态行（即使 OrderRef 相同）。
 
     OrderRef 是会话内递增号，跨会话可能复用；只有活动单才可能是等待补三件套
     的提交投影行。
@@ -1405,7 +1405,7 @@ async def test_terminal_order_with_ref_is_not_backfilled_without_three_tuple(
 
 
 async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:
-    """B7：只有 5/3 视为撤单终态；3/3、5/5 不得进入撤单修复集合。"""
+    """只有 5/3 视为撤单终态；3/3、5/5 不得进入撤单修复集合。"""
     snapshot = {
         "orders": [
             {"OrderRef": "1", "FrontID": "1", "SessionID": "2",
@@ -1424,7 +1424,7 @@ async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:
 async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B7：本地活动 + 柜台 5/3 → CANCELLED；幂等，不重复写 audit、不删行。"""
+    """本地活动 + 柜台 5/3 → CANCELLED；幂等，不重复写 audit、不删行。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1492,7 +1492,7 @@ async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
 async def test_cancelled_snapshot_does_not_touch_normal_submitted_or_unmatched(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B7：3/3（正常挂单）与他单三件套不得被误标 CANCELLED。"""
+    """3/3（正常挂单）与他单三件套不得被误标 CANCELLED。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1532,7 +1532,7 @@ async def test_cancelled_snapshot_does_not_touch_normal_submitted_or_unmatched(
 async def test_external_cancelled_order_snapshot_is_created_cancelled(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B7：重启补拉遇到外部 5/3 订单，新建行即为 CANCELLED（不是 SUBMITTED）。"""
+    """重启补拉遇到外部 5/3 订单，新建行即为 CANCELLED（不是 SUBMITTED）。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     stats = await apply_broker_snapshot(
@@ -1568,7 +1568,7 @@ async def test_external_cancelled_order_snapshot_is_created_cancelled(
 async def test_external_submitted_order_snapshot_is_created_submitted(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B7：未撤单的 3/3（已接受挂单）仍落 SUBMITTED，不得误判 CANCELLED。"""
+    """未撤单的 3/3（已接受挂单）仍落 SUBMITTED，不得误判 CANCELLED。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     stats = await apply_broker_snapshot(
@@ -1604,7 +1604,7 @@ async def test_external_submitted_order_snapshot_is_created_submitted(
 async def test_resync_snapshot_cancellation_writes_audit(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2-07：重启同步（apply_broker_snapshot）把活动单置 CANCELLED 必须审计。"""
+    """重启同步（apply_broker_snapshot）把活动单置 CANCELLED 必须审计。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(
@@ -1658,7 +1658,7 @@ async def test_resync_snapshot_cancellation_writes_audit(
 async def test_snapshot_reject_without_status_msg_keeps_readable_reason(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2-04/B9：快照拒单 StatusMsg 为空时落可读占位原因，不留 NULL。"""
+    """快照拒单 StatusMsg 为空时落可读占位原因，不留 NULL。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
     await _seed_order(

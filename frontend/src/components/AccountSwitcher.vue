@@ -3,7 +3,7 @@
  *  必须渲染在 NMessageProvider 内（useMessage 依赖）。
  *  账号清单走共享 store——账号页增删改后自动同步，无需刷新。
  *
- *  Wave 3-02：切换前先清空 account/trading store，旧请求由 store epoch 丢弃，
+ *  切换前先清空 account/trading store，旧请求由 store epoch 丢弃，
  *  避免“新账号名 + 旧数据”和旧响应覆盖新账号。 */
 import { computed, onMounted, ref } from "vue";
 import { NButton, NSelect, useMessage } from "naive-ui";
@@ -35,7 +35,7 @@ async function retryIdentity() {
 async function onSwitch(id: number) {
   if (switching.value) return;
   switching.value = true;
-  // W3-02：切换瞬间清空旧账号数据（进入 loading/empty），不展示 A 的残留数据。
+  // 切换瞬间清空旧账号数据（进入 loading/empty），不展示 A 的残留数据。
   accountStore.reset();
   tradingStore.reset();
   try {

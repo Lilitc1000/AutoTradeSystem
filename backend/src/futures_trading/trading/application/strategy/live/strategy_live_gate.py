@@ -1,4 +1,4 @@
-"""B8-C4：LIVE 实盘门禁（环境/权限/能力/行情/交易会话），全部 fail-closed。
+"""LIVE 实盘门禁（环境/权限/能力/行情/交易会话），全部 fail-closed。
 
 LIVE 不另写一套运行时：与 SIM 共用 ``IrLiveRuntime``/``CodeLiveRuntime``、
 ``OrderCommand`` 与 trade_gateway；本模块只回答“这次放不放行”：
@@ -46,7 +46,7 @@ from .strategy_live_service import LiveInstance
 
 logger = logging.getLogger(__name__)
 
-# D-B8-01 tick 压测 PASS 的唯一放行值；默认 PASS（2026-11-24 用户决定），
+# tick 压测 PASS 的唯一放行值；默认 PASS（2026-11-24 用户决定），
 # 显式空/其它值视为运维关闭。
 LIVE_CAPABILITY_PASS = "PASS"
 

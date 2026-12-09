@@ -1,4 +1,4 @@
-/** B8-D 实例监控展示纯函数：行粒度、declared=false 未声明、统计与事件排序。 */
+/** 实例监控展示纯函数：行粒度、declared=false 未声明、统计与事件排序。 */
 
 import { describe, expect, it } from "vitest";
 import type {

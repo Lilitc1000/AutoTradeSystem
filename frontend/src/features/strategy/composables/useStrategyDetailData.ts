@@ -58,7 +58,7 @@ export function useStrategyDetailData(options: StrategyDetailDataOptions) {
   const legacy = computed(
     () => detail.value?.runnable === false || kind.value === "LEGACY",
   );
-  // B8-D：IR/CODE 可保存新版本（新契约必须带 PLAN）；LEGACY 只读，运行中只读。
+  // IR/CODE 可保存新版本（新契约必须带 PLAN）；LEGACY 只读，运行中只读。
   const canModifyVersion = computed(() => !running.value && !legacy.value);
   const summaryText = computed(() =>
     strategySummaryText(detail.value?.universe, strategyInstances.value),

@@ -1,4 +1,4 @@
-"""批次 3 A2b 去重门：六域 before/after 回放 harness（测试用）。
+"""A2b 去重门：六域 before/after 回放 harness（测试用）。
 
 设计页 §D0b.3 / §9.3：A2b 每个重构步骤后都用同一 harness 回放
 ``tests/support`` 里的固定样本与真实 rb，比较 D1-D6 六域输出；

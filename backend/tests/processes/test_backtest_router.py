@@ -1,4 +1,4 @@
-"""W12-C1 回测路由：C16 列表归属/strategy_name、C17 成交分页、C19 默认版本。"""
+"""回测路由：C16 列表归属/strategy_name、C17 成交分页、C19 默认版本。"""
 
 from __future__ import annotations
 
@@ -269,7 +269,7 @@ class TestRunTrades:
 
 
 class TestRunTimeline:
-    """B8-B：回测时间线 API（鉴权/参数转发/空结果）。"""
+    """回测时间线 API（鉴权/参数转发/空结果）。"""
 
     async def test_timeline_returns_parquet_payload(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
@@ -387,7 +387,7 @@ class TestCreateJobDefaultVersion:
         await strategy_service.add_version(
             strategy["strategy_id"], code=CODE, owner_id=user_id, is_admin=False
         )
-        # B8-A：旧创建路径默认 LEGACY；回测入口要求可运行 CODE 版本。
+        # 旧创建路径默认 LEGACY；回测入口要求可运行 CODE 版本。
         async with db.session() as session:
             versions = (
                 await session.execute(
@@ -614,7 +614,7 @@ def _scan_bar(ts: datetime) -> Bar:
 
 
 class TestScanDateRange:
-    """B6.5/A3：扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
+    """扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
 
     def _wire_scan(
         self, monkeypatch: pytest.MonkeyPatch, *, bars: list[Bar]
@@ -844,7 +844,7 @@ class TestScanRollAdjust:
 
 
 class TestCreateJobRuntimeGate:
-    """B8-A：回测入口不得重跑 LEGACY，也不得静默回退 IR 内置回测。"""
+    """回测入口不得重跑 LEGACY，也不得静默回退 IR 内置回测。"""
 
     async def _seed(self, db: Database, kind: str) -> tuple[int, str]:
         async with db.session() as session:
@@ -906,7 +906,7 @@ class TestCreateJobRuntimeGate:
     async def test_ir_version_creates_ir_backtest_job(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B8-B：IR 版本走 IR 引擎；universe/timeframes/execution 取冻结 PLAN。"""
+        """IR 版本走 IR 引擎；universe/timeframes/execution 取冻结 PLAN。"""
         _wire(monkeypatch, db)
         user_id, strategy_id = await self._seed(db, "IR")
         captured: dict[str, Any] = {}

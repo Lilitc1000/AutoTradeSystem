@@ -1,4 +1,4 @@
-/** B8-D 策略 IR 草稿纯函数：预设 → PLAN/IR、条件树文本、校验与 PLAN 一致性。 */
+/** 策略 IR 草稿纯函数：预设 → PLAN/IR、条件树文本、校验与 PLAN 一致性。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -209,7 +209,7 @@ describe("动作文案（规则卡与状态机表格同源）", () => {
   });
 });
 
-describe("B8 UI 修复的纯函数", () => {
+describe("UI 修复的纯函数", () => {
   it("根 CMP 统一包成 AND 组，语义不变", () => {
     const cmp = makeCmp(
       makeBarOperand("15m", "close"),

@@ -1,7 +1,7 @@
 /** 鉴权 store：会话状态 + 引导探活 / 登录 / 首启建号 / 登出。
  *  cookie 由服务端管理——这里只存用户信息与探活结果。
  *
- *  W12-B1-C01：owner 判定依赖 `/me.id`。login/bootstrap 响应不含 id，成功后
+ *  owner 判定依赖 `/me.id`。login/bootstrap 响应不含 id，成功后
  *  补一次 `/me`；该补取必须有超时（≤5s），否则登录按钮会永久 loading，
  *  bootstrap 也会卡在 `ready=false`。失败时保留 login 摘要并暴露 meStatus/meError，
  *  由 UI 提示“账号归属未知，请重试”。

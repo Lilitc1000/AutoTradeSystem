@@ -208,7 +208,7 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         "turnover": _f("amount"),
         "bids": bids,
         "asks": asks,
-        # F80-A：md:last 语义收敛为 TQ-only；source 供读端/前端区分来源。
+        # md:last 语义收敛为 TQ-only；source 供读端/前端区分来源。
         "source": "tq",
         "depth_levels": min(len(bids), len(asks)),
         "contract": getattr(quote, "underlying_symbol", "") or symbol,
@@ -1801,7 +1801,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     last_final_ts: dict[tuple[str, str], str] = {}
     last_push = 0.0
 
-    # G-03：启动水位从 Parquet 1m 的 max ts 恢复，重启后按水位补写停机缺口；
+    # 启动水位从 Parquet 1m 的 max ts 恢复，重启后按水位补写停机缺口；
     # 无历史不设水位（只写最后一根完成 bar）。
     last_closed_ts.update(_load_watermarks(klines))
     if last_closed_ts:
@@ -2195,7 +2195,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 for bar, coverage in candidates:
                     _emit_tick_final(bar, pending_final, coverage, now_dt)
                 pending_tick_closed.clear()
-            # G-03：每 (symbol, interval, source) 一次批量 append，避免逐根
+            # 每 (symbol, interval, source) 一次批量 append，避免逐根
             # “读整份 Parquet + 写回”；skip_existing 保留磁盘已有官方 K。
             _flush_pending_bars(pending_final)
             # 3) 秒级 1m forming（final=false，仅展示；内容无变化不重复发）

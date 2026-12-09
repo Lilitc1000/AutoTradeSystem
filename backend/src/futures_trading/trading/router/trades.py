@@ -125,9 +125,9 @@ async def list_trades(
 ) -> dict[str, object]:
     """成交明细（append-only，最新在前；可按账号/合约/方向/开平/时间范围过滤）。
 
-    P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
+    默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
 
-    W12-B1-C06：列表项在既有字段上补充订单维度
+    列表项在既有字段上补充订单维度
     ``order_id/instance_id/symbol/contract/direction/offset`` 与 FIFO
     ``pnl``（不可算为 null）；新增 ``contract``/``start``/``end`` 用于
     K 线按范围取标记。既有字段不变。
@@ -216,7 +216,7 @@ async def list_trades(
                 "direction": order.direction if order is not None else None,
                 "offset": order.offset if order is not None else None,
                 "pnl": pnl_map.get(int(trade.id)),
-                # P2-05：柜台时间与本地接收时间分开展示。
+                # 柜台时间与本地接收时间分开展示。
                 # - broker_trading_day：本笔成交的柜台 TradeDate（原样 YYYYMMDD）；
                 # - broker_insert_time：所属订单的柜台报单时间（成交回报本身没有
                 #   InsertTime），缺失/旧行 → null；
@@ -290,7 +290,7 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
     )
     commission = trade.commission
     unknown_fields: list[str] = []
-    # W2-07：CTP 逐笔手续费不可得，缺失时按 0 落库；0 不得当作真实值展示。
+    # CTP 逐笔手续费不可得，缺失时按 0 落库；0 不得当作真实值展示。
     if commission is None or commission == ZERO:
         unknown_fields.append("commission")
     trade_id = (trade.trade_id or "").strip() or None
@@ -318,7 +318,7 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
         "trade_id": trade_id,
         "trade_date": trade_date,
         "ts": trade.ts.isoformat() if isinstance(trade.ts, datetime) else str(trade.ts),
-        # P2-05：柜台时间与本地接收时间分开返回；成交回报无 InsertTime，
+        # 柜台时间与本地接收时间分开返回；成交回报无 InsertTime，
         # broker_insert_time 取所属订单的柜台报单时间（旧行为 null）。
         "broker_insert_time": order.broker_insert_time,
         "broker_trading_day": trade_date,

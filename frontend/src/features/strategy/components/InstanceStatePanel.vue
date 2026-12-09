@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** B8-D 实例运行监控：账号 + 品种 + 规则为行，每行独立阶段/原因/持仓。
+/** 实例运行监控：账号 + 品种 + 规则为行，每行独立阶段/原因/持仓。
  *
  *  - 数据源：`GET /api/strategies/{id}/instances/{iid}/state` 与 `/instances/{iid}/events`
  *    （事件按 seq 升序返回，页面时间线最新在上）；

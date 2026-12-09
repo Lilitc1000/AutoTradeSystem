@@ -117,7 +117,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("KLineChart 成交定位（B2）", () => {
+describe("KLineChart 成交定位", () => {
   it("首次挂载 bars 已就绪时也按 focusTs 滚动视窗", async () => {
     mountFocusChart({ bars: BARS, focusTs: BARS[2].ts });
     await flushPromises();

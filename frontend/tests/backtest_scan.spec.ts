@@ -1,4 +1,4 @@
-/** B6.5 参数扫描表单与入口权限。
+/** 参数扫描表单与入口权限。
  *
  *  覆盖：
  *  - admin 才能看到扫描入口；普通用户不渲染；
@@ -309,7 +309,7 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
   });
 });
 
-describe("参数扫描表单（B6.5 / R-11.7/11.8/11.9）", () => {
+describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
   it("弹窗没有 JSON 文本域，品种用分组多选并支持全选/清空", async () => {
     const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);

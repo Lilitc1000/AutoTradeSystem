@@ -1,4 +1,4 @@
-/** P2-05 成交详情：柜台时间与本地接收时间分开显示；缺失“未知”。 */
+/** 成交详情：柜台时间与本地接收时间分开显示；缺失“未知”。 */
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,7 +63,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("TradeDetailModal 时间展示（P2-05）", () => {
+describe("TradeDetailModal 时间展示", () => {
   it("柜台时间原样展示，本地接收时间单独展示", async () => {
     const wrapper = await mountOpen(BASE);
     const text = document.body.textContent ?? "";

@@ -1,4 +1,4 @@
-"""B8-A：/api/strategies/plan/validate、ir/validate、ir/expand 路由契约。
+"""/api/strategies/plan/validate、ir/validate、ir/expand 路由契约。
 
 路由本身只做鉴权/错误码映射；鉴权由 api_dashboard 的 include_router
 （``Depends(get_current_user)``）统一挂载，测试直接调用处理函数验证错误体。

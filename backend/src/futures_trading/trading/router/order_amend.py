@@ -44,7 +44,7 @@ from .trading_shared import _fmt, _is_admin, _session
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# W12-B1-C05：改单 = 撤单 + 重下剩余量。撤单确认必须在 10s 内从 PG
+# 改单 = 撤单 + 重下剩余量。撤单确认必须在 10s 内从 PG
 # 观察到 CANCELLED（来源是 trade_gateway 的 OnRtnOrder 投影/柜台快照兜底），
 # 超时绝不重下——旧的撤单链路本来就不在内存里臆测终态。
 ORDER_AMEND_CANCEL_CONFIRM_SECONDS = 10.0
@@ -257,7 +257,7 @@ async def _amend_via_outbox(
     new_signal_id: str,
     intent_id: int,
 ) -> dict[str, object]:
-    """O4-A2/O4-D：改单的撤单腿/重下腿永远走 outbox（不 direct publish）。
+    """改单的撤单腿/重下腿永远走 outbox（不 direct publish）。
 
     事务边界（设计页 §23.4/§30，INV-O1/O4A-1）：
     - ``order.amend.request`` 审计与 CANCEL outbox（``enqueue_cancel``，target=原订单）
@@ -532,7 +532,7 @@ async def amend_order(
     - 重下使用新 ``signal_id``（不复用旧幂等键），失败返回 502。
 
     本接口不直连 CTP：撤单/重下的 outbox 行由 dispatcher 投递给 trade_gateway。
-    O4-D 硬切后永远走 outbox：``order.amend.request`` + CANCEL outbox、
+    硬切后永远走 outbox：``order.amend.request`` + CANCEL outbox、
     ``order.amend.result`` + replacement ORDER outbox 分别同事务提交且不
     direct publish；响应含 ``queued/cancel_outbox_ids/replace_outbox_ids``。
     """
@@ -640,7 +640,7 @@ async def amend_order(
         actor=user.username,
         new_signal_id=new_signal_id,
     )
-    # O4-D 硬切：撤单腿/重下腿永远经 outbox（不 direct publish）。
+    # 硬切：撤单腿/重下腿永远经 outbox（不 direct publish）。
     return await _amend_via_outbox(
         order,
         user,

@@ -222,7 +222,7 @@ async def test_coordinator_unsubscribes_only_after_grace() -> None:
 
 
 async def test_coordinator_bootstrap_contract_is_never_unsubscribed() -> None:
-    """F80-C1 回归：bootstrap（--symbols）合约常驻，不被残留空引用退订。
+    """回归：bootstrap（--symbols）合约常驻，不被残留空引用退订。
 
     现场：md_gateway 重启后注册表里 rb2701/IF2612 的空引用已过宽限，
     协调器首轮就把启动时刚订阅的 rb2701 退订，开盘后 tick/快照归零。
@@ -485,7 +485,7 @@ async def test_gate_window_uses_dynamic_want_without_bootstrap(
 
 
 async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:
-    """F80 §8.4：行情 DISCONNECTED/READY 必须改写 capability，读端 fail-closed。"""
+    """§8.4：行情 DISCONNECTED/READY 必须改写 capability，读端 fail-closed。"""
     redis = _CoordinatorRedis()
     publisher = _Publisher()
     manager = CtpSubscriptionManager(

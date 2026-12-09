@@ -60,7 +60,7 @@ def reserve_risk_schema(
 
 
 def validate_schema_labels(params_schema: dict[str, Any]) -> None:
-    """B7 / R-24 C03：新建策略的每个 schema 字段必须有非空 label 或 title。
+    """R-24 C03：新建策略的每个 schema 字段必须有非空 label 或 title。
 
     ``risk`` 是系统保留键，前端不渲染、也不要求用户填写显示名。
     """

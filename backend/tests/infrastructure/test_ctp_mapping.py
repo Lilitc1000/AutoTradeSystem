@@ -33,7 +33,7 @@ class TestEnumMapping:
         assert mapping.ctp_to_order_status("0") is OrderStatus.FILLED
         assert mapping.ctp_to_order_status("1") is OrderStatus.PARTIAL
         assert mapping.ctp_to_order_status("2") is OrderStatus.SUBMITTED
-        # Wave 1-A：3/5 是过渡回报，不能直接置 CANCELLED；真正撤单是 4
+        # 3/5 是过渡回报，不能直接置 CANCELLED；真正撤单是 4
         assert mapping.ctp_to_order_status("3") is OrderStatus.SUBMITTED
         assert mapping.ctp_to_order_status("5") is OrderStatus.SUBMITTED
         assert mapping.ctp_to_order_status("4") is OrderStatus.CANCELLED
@@ -41,7 +41,7 @@ class TestEnumMapping:
         assert mapping.ctp_to_order_status("2", "4") is OrderStatus.REJECTED
 
     def test_status_5_after_cancel_request_is_cancelled(self) -> None:
-        """B7：已发撤单请求后 SimNow 撤单终态 5 → CANCELLED；3 仍是过渡。"""
+        """已发撤单请求后 SimNow 撤单终态 5 → CANCELLED；3 仍是过渡。"""
         assert (
             mapping.ctp_to_order_status("5", "3", pending_cancel=True)
             is OrderStatus.CANCELLED
@@ -54,7 +54,7 @@ class TestEnumMapping:
         assert mapping.ctp_to_order_status("5", "3") is OrderStatus.SUBMITTED
 
     def test_authoritative_snapshot_status_5_submit_3_is_cancelled(self) -> None:
-        """B7：柜台 ReqQryOrder 快照 5/3（撤单终态）→ CANCELLED。
+        """柜台 ReqQryOrder 快照 5/3（撤单终态）→ CANCELLED。
 
         3/3 仍是已接受挂单（B1）；5/5 等非明确组合保守保持 SUBMITTED。
         """
@@ -77,7 +77,7 @@ class TestEnumMapping:
 
 
 class TestRejectReasonMapping:
-    """P2-04/B9：任何拒单路径都必须产出可读、非空原因。"""
+    """任何拒单路径都必须产出可读、非空原因。"""
 
     def test_status_msg_preferred(self) -> None:
         assert (
@@ -155,7 +155,7 @@ class TestCommandMapping:
 
 class TestReportMapping:
     def test_trade_field_to_fill(self) -> None:
-        """W2-07：真实 CThostFtdcTradeField 无 Commission，来源必须是 missing。"""
+        """真实 CThostFtdcTradeField 无 Commission，来源必须是 missing。"""
         fill = mapping.ctp_trade_to_fill(
             {
                 "InstrumentID": "rb2510",
@@ -180,7 +180,7 @@ class TestReportMapping:
         assert fill["ts"] == "09:35:00"
 
     def test_missing_commission_marked_not_silent_zero(self) -> None:
-        """W2-07：柜台未返回 Commission 时金额为 0，但来源必须标记 missing。"""
+        """柜台未返回 Commission 时金额为 0，但来源必须标记 missing。"""
         fill = mapping.ctp_trade_to_fill(
             {
                 "InstrumentID": "rb2510",
@@ -223,7 +223,7 @@ class TestReportMapping:
         assert fill["commission_source"] == mapping.COMMISSION_SOURCE_INVALID
 
     def test_worker_trade_fields_exclude_commission(self) -> None:
-        """W2-07：CThostFtdcTradeField 没有 Commission，裁剪列表不得包含它。"""
+        """CThostFtdcTradeField 没有 Commission，裁剪列表不得包含它。"""
         assert "Commission" not in worker._TRADE_FIELDS
         snapshot = worker._snapshot(
             SimpleNamespace(Commission=12.3), worker._TRADE_FIELDS
@@ -231,7 +231,7 @@ class TestReportMapping:
         assert "Commission" not in snapshot
 
     def test_worker_position_fields_include_position_profit(self) -> None:
-        """F10 §7.5：逐持仓 PositionProfit 是浮盈浮亏的柜台权威来源。"""
+        """§7.5：逐持仓 PositionProfit 是浮盈浮亏的柜台权威来源。"""
         assert "PositionProfit" in worker._POSITION_FIELDS
         snapshot = worker._snapshot(
             SimpleNamespace(
@@ -282,7 +282,7 @@ class TestOffsetMapping:
 
 
 class TestRealDepthMarketDataField:
-    """F80-A3：用真实 CThostFtdcDepthMarketDataField 覆盖多档与昨结算。
+    """用真实 CThostFtdcDepthMarketDataField 覆盖多档与昨结算。
 
     手工 dict 可能包含 CTP 结构体实际不存在的字段，造成“字段已补”的假绿；
     本测试按真实 SWIG 结构体赋值 → worker._snapshot → mapping 全链路验证。

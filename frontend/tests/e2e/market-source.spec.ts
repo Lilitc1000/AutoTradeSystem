@@ -1,4 +1,4 @@
-/** F80-C2 行情来源/质量展示（不混源）E2E。
+/** 行情来源/质量展示（不混源）E2E。
  *
  *  行情/账号/交易快照全部 route mock：不依赖交易时段、真实 CTP 会话与 SimNow 权限。
  *  验收点（docs/features/inventory.md §8.8/§8.9）：
@@ -162,7 +162,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SHOT_DIR}/${name}.png` });
 }
 
-test.describe("F80-C2 行情来源与质量展示", () => {
+test.describe("行情来源与质量展示", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await disableSse(page);

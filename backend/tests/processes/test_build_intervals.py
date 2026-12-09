@@ -42,7 +42,7 @@ def _bars(rows: list[tuple[str, float, object, float]]) -> pd.DataFrame:
 
 
 class TestBuildIntervalsMerge:
-    """S2：默认合并保留既有官方分钟 K，只补空白 ts；--replace 才覆盖。"""
+    """默认合并保留既有官方分钟 K，只补空白 ts；--replace 才覆盖。"""
 
     def test_default_merge_keeps_existing_and_only_fills_blank_ts(
         self, monkeypatch: pytest.MonkeyPatch

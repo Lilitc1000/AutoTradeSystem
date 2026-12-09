@@ -1,4 +1,4 @@
-"""B8-C3：SDK v2 只读 API、私有属性防护与 CODE 入口校验。"""
+"""SDK v2 只读 API、私有属性防护与 CODE 入口校验。"""
 
 from __future__ import annotations
 

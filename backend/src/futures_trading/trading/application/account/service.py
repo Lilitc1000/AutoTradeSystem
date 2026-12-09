@@ -160,7 +160,7 @@ def _account_config(
     return {
         "account_id": row.id,
         "owner_id": row.owner_id,
-        # F80-B：行情读端按账号环境选源（LIVE 只读 CTP），必须随账号
+        # 行情读端按账号环境选源（LIVE 只读 CTP），必须随账号
         # 配置一起下发，禁止调用方自行推断环境。
         "environment": normalize_environment(row.environment),
         "ctp_session_profile": (row.ctp_session_profile or DEFAULT_PROFILE.value),
@@ -180,7 +180,7 @@ def _account_config(
 def _scope_actor(scope: WriteScope | None, fallback: str = "system") -> str:
     """WriteScope → 审计 actor（``role:id``，用户名变更不影响归因）。
 
-    B3.5：新增/收紧的账号写审计统一用稳定 actor；``scope=None`` 仅出现在
+    新增/收紧的账号写审计统一用稳定 actor；``scope=None`` 仅出现在
     进程内部调用（如创建账号后的自动激活），沿用调用方传入的 fallback。
     """
     if scope is None or scope.actor_id is None:
@@ -296,7 +296,7 @@ def _ensure_write_scope(scope: WriteScope | None, row: TradeAccount) -> None:
 async def _ensure_test_scope(account_id: int, *, scope: WriteScope | None) -> None:
     """连接测试的写 scope 预检：必须在冷却等待/启动 worker 之前 fail-closed。
 
-    B3-C：test 有 worker/DB 副作用，他人账号/越权请求不应被
+    test 有 worker/DB 副作用，他人账号/越权请求不应被
     ``_PROBE_COOLDOWN`` 拖住数十秒才返回 403/404，也不能先起 worker。
     探测结束写 ``last_test_*`` 前仍会再次复核（防探测期间并发转移）。
     """
@@ -703,7 +703,7 @@ class AccountService:
             if row is None:
                 raise KeyError(f"账号不存在: {account_id}")
             _ensure_write_scope(scope, row)
-            # B3-C：写权限检查后必须在锁内二次复核归属，防止并发转移/删除
+            # 写权限检查后必须在锁内二次复核归属，防止并发转移/删除
             # 让“检查时属于自己、写入时已属他人”的窗口放行。
             # populate_existing=True：必须是真正的 SELECT ... FOR UPDATE，
             # 不能命中 identity map 直接返回旧归属。
@@ -783,7 +783,7 @@ class AccountService:
                 # 关闭认证时显式空串 = 清空；空值不加密（F-57：避免非空密文伪装已配置）。
                 row.encrypted_auth_code = encrypt(auth_code_text) if auth_code_text else ""
                 changed_fields.append("auth_code")
-            # F80-D：profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
+            # profile 只影响 CTP 建连窗口；非法值 422，不静默回落。
             if payload.get("ctp_session_profile") is not None:
                 new_profile = _ctp_session_profile_value(payload["ctp_session_profile"])
                 if row.ctp_session_profile != new_profile:
@@ -794,7 +794,7 @@ class AccountService:
             row.last_test_at = None
             row.last_test_msg = None
             row.updated_at = datetime.now(UTC)
-            # B3.5：成功写与业务同事务提交；detail 只记字段名与布尔，不含值。
+            # 成功写与业务同事务提交；detail 只记字段名与布尔，不含值。
             session.add(
                 AuditLog(
                     action="account.updated",
@@ -827,7 +827,7 @@ class AccountService:
         时允许；有绑定返回明确错误，避免修改正在/曾经运行实例的环境快照。
         审计包含 actor/old/new/effective/broker/warning/instance_count。
 
-        B3-C：这是写操作——普通用户 403；``owner_id`` 只读视图 403；
+        这是写操作——普通用户 403；``owner_id`` 只读视图 403；
         跨 owner 仅 ``scope=global`` 的 admin 可写，global 不绕过“无绑定实例”。
         """
         if not scope.is_admin:
@@ -894,7 +894,7 @@ class AccountService:
 
         FK ``ON DELETE SET NULL`` 只影响历史列；运行中的实例必须在删除前
         显式 STOPPED，避免出现“实例无绑定但仍在跑”的半状态。
-        B3-C：锁前/锁内两次 owner scope 校验，反悔即回滚，不产生删除副作用。
+        锁前/锁内两次 owner scope 校验，反悔即回滚，不产生删除副作用。
         """
         async with _session() as session:
             row = await session.get(TradeAccount, account_id)
@@ -970,7 +970,7 @@ class AccountService:
             await self._require_lifecycle().cancel_intents_for_account_in_session(
                 session, account_id, reason=CANCEL_ACCOUNT_INACTIVE, actor="system"
             )
-            # B3.5：删除成功审计与业务删除同事务提交；只记 id/名称/实例清单。
+            # 删除成功审计与业务删除同事务提交；只记 id/名称/实例清单。
             session.add(
                 AuditLog(
                     action="account.deleted",
@@ -1367,7 +1367,7 @@ class AccountService:
         （密集重试必然遇到）——等一会儿重试一次再下结论，避免把时序问题
         误报成"凭证错误"。
 
-        B3-C：test 有 worker/DB 副作用，归为写操作；探测期间账号可能被
+        test 有 worker/DB 副作用，归为写操作；探测期间账号可能被
         并发转移/删除，写 ``last_test_*`` 前必须再次复核 scope（失败即不落库）。
         scope 预检必须先于冷却等待：越权/不存在立即 403/404，不等 worker 窗口。
         """
@@ -1384,7 +1384,7 @@ class AccountService:
                 row.last_test_ok = ok
                 row.last_test_at = datetime.now(UTC)
                 row.last_test_msg = msg
-                # B3.5：测试结果与审计同事务；msg 截断且不含凭证。
+                # 测试结果与审计同事务；msg 截断且不含凭证。
                 session.add(
                     AuditLog(
                         action="account.tested",

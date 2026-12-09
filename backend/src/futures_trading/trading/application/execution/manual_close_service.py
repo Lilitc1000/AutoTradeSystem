@@ -235,7 +235,7 @@ def _leg_view(leg: ManualCloseLeg, task_id: str) -> dict[str, Any]:
         "filled_quantity": _fmt(leg.filled_quantity),
         "current_attempt_no": leg.current_attempt_no,
         "last_order_id": leg.last_order_id,
-        # F10-A 尚未提交 attempt，last_signal_id 为空；按设计 §4.1 推导可读视图。
+        # 尚未提交 attempt，last_signal_id 为空；按设计 §4.1 推导可读视图。
         "last_signal_id": leg.last_signal_id or leg_signal_id(task_id, leg.leg_no),
         "last_error_code": leg.last_error_code,
         "last_error": leg.last_error,

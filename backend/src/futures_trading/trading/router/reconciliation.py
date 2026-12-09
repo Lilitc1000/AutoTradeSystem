@@ -157,7 +157,7 @@ async def reconciliation_status(
 
     有 account_id 时只读 ``trade:reconcile:<account_id>``；旧全局键仅当
     账号键不存在时兼容读取并标注 ``legacy=true``，不作为唯一判定来源。
-    P2-01：默认只读取当前用户自有账号（管理员），显式 ``owner_id``/``aggregate``
+    默认只读取当前用户自有账号（管理员），显式 ``owner_id``/``aggregate``
     才扩到他人/全量。
     """
     if not _is_admin(user):
@@ -292,7 +292,7 @@ async def reconciliation_status(
             "legacy": legacy_payload,
             "source": "account",
         }
-        # P2-13：全局预检 degraded 必须让聚合顶层 ok=false/error_class/block
+        # 全局预检 degraded 必须让聚合顶层 ok=false/error_class/block
         # 一致，不能被账号级旧 ok=true 掩盖。
         if legacy_payload is not None and legacy_payload.get("status") == "degraded":
             result.update(_degraded_overlay(legacy_payload))

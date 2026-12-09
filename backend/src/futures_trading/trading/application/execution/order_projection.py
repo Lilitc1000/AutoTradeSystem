@@ -184,7 +184,7 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
         "trail_distance": (
             _dec(record["trail_distance"]) if record.get("trail_distance") not in (None, "") else None
         ),
-        # P2-05：柜台时间原样落库；缺失保持 NULL，不做任何时区/日期推断。
+        # 柜台时间原样落库；缺失保持 NULL，不做任何时区/日期推断。
         "broker_insert_time": _broker_time(record.get("broker_insert_time"), max_length=64),
         "broker_trading_day": _broker_time(record.get("broker_trading_day"), max_length=8),
         "created_at": now,
@@ -204,7 +204,7 @@ async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
         set_={
             # 描述性字段只在本地缺失时补齐，不覆盖已落库值
             "account_id": func.coalesce(Order.account_id, excluded.account_id),
-            # P1-12：区分“占位默认值”和“真实实例”。只允许 manual/空 → 真实
+            # 区分“占位默认值”和“真实实例”。只允许 manual/空 → 真实
             # 实例的纠正；真实实例（含真实手动单）一旦落库不被覆盖。
             "instance_id": case(
                 (
@@ -223,7 +223,7 @@ async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
             "offset": func.coalesce(Order.offset, excluded.offset),
             "price_type": func.coalesce(Order.price_type, excluded.price_type),
             "limit_price": func.coalesce(Order.limit_price, excluded.limit_price),
-            # P0-4：更新已有订单时不得修改 orders.quantity（委托量只来自
+            # 更新已有订单时不得修改 orders.quantity（委托量只来自
             # 首次提交投影/委托回报；成交累计量不能撑大委托量）。成交量受
             # 既有委托量约束；超量由 refresh_order_fill 聚合 trades 后告警。
             "filled_quantity": func.least(
@@ -244,7 +244,7 @@ async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
             "take_profit_price": func.coalesce(Order.take_profit_price, excluded.take_profit_price),
             "trailing_mode": func.coalesce(Order.trailing_mode, excluded.trailing_mode),
             "trail_distance": func.coalesce(Order.trail_distance, excluded.trail_distance),
-            # P2-05：柜台报单时间/交易日只在本地缺失时补齐，不覆盖已落库原值
+            # 柜台报单时间/交易日只在本地缺失时补齐，不覆盖已落库原值
             # （成交回报没有 InsertTime，迟到回报也不能把柜台时间改成本地时间）。
             "broker_insert_time": func.coalesce(Order.broker_insert_time, excluded.broker_insert_time),
             "broker_trading_day": func.coalesce(Order.broker_trading_day, excluded.broker_trading_day),
@@ -332,7 +332,7 @@ async def refresh_order_fill(
 ) -> Decimal:
     """按 trades 聚合重算订单成交量/均价，返回累计量。
 
-    P0-4：本函数**不修改** ``orders.quantity``（委托量）。成交累计超过
+    本函数**不修改** ``orders.quantity``（委托量）。成交累计超过
     委托量时写 P0 风险事件并把 filled_quantity 限制在委托量（DB 约束），
     订单保持/推进到 PARTIAL 而非 FILLED，让对账比较能暴露超量差异。
     """
@@ -522,7 +522,7 @@ async def reject_order_reservation(order_id: str, reason: str) -> bool:
 async def persist_order_record(record: dict[str, Any]) -> int:
     """独立事务写入一条订单生命周期记录（trade_gateway 消费者调用）。
 
-    P1-1：并发/重复投影可能触发唯一键冲突；这里兜底记录并返回 0，
+    并发/重复投影可能触发唯一键冲突；这里兜底记录并返回 0，
     不让单条冲突打断订单消费者（账本行已存在即视为幂等成功语义）。
     """
     try:

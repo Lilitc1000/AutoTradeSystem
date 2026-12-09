@@ -1,4 +1,4 @@
-"""B8-C2：OrderIntent → trade_gateway 执行适配（纯函数，可单测）。
+"""OrderIntent → trade_gateway 执行适配（纯函数，可单测）。
 
 本模块不连接 Redis/DB：
 
@@ -115,7 +115,7 @@ def build_order_payload(
         limit_price=Price(limit_price),
         signal_id=intent.intent_id,
         account_id=account_id if account_id is not None else intent.account_id,
-        # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈必须随报单到 trade_gateway，
+        # CODE ``ctx.open`` 的绝对止损/止盈必须随报单到 trade_gateway，
         # 成交回报再由 FillWriter 建保护单；不能在下单链路静默丢弃。
         stop_loss_price=(
             Price(intent.stop_loss_price)

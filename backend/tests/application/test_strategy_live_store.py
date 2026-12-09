@@ -1,4 +1,4 @@
-"""B8-C1：replay/sandbox 的 intent 与状态事件持久化（幂等/终态保护）。
+"""replay/sandbox 的 intent 与状态事件持久化（幂等/终态保护）。
 
 不启动运行时 supervisor；只验证 ``strategy_order_intents`` /
 ``strategy_state_events`` 的落库投影。
@@ -676,7 +676,7 @@ async def _seed_instance(db: Database, instance_id: str, *, last_event_seq: int 
 
 
 async def test_symbol_state_version_prevents_stale_overwrite(db: Database) -> None:
-    """P0-4：旧 version 的 symbol_state 快照不得回退新状态。"""
+    """旧 version 的 symbol_state 快照不得回退新状态。"""
     latest = SymbolStateSnapshot(
         symbol="rb", rule_id="s1", machine_state="LONG", user_state={"phase": "LONG"}
     )
@@ -707,7 +707,7 @@ async def test_symbol_state_version_prevents_stale_overwrite(db: Database) -> No
 
 
 async def test_ownership_version_skips_stale_snapshot(db: Database) -> None:
-    """P0-4：旧 version 的 ownership 快照不得覆盖新 remaining_qty。"""
+    """旧 version 的 ownership 快照不得覆盖新 remaining_qty。"""
     await _seed_instance(db, "si-live-own-ver", last_event_seq=5)
     async with db.session() as session:
         await persist_ownership(
@@ -740,7 +740,7 @@ async def test_ownership_version_skips_stale_snapshot(db: Database) -> None:
 async def test_released_ownership_is_not_resurrected_by_stale_snapshot(
     db: Database,
 ) -> None:
-    """P0-4：已 FLAT 释放的 symbol 不得被旧活动快照复活。"""
+    """已 FLAT 释放的 symbol 不得被旧活动快照复活。"""
     await _seed_instance(db, "si-live-own-flat", last_event_seq=9)
     released_at = BASE + timedelta(minutes=10)
     async with db.session() as session:

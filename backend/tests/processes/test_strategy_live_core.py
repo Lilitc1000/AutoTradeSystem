@@ -1,4 +1,4 @@
-"""B8-C2：strategy_core 新 live 路径分流与 fail-closed 门禁。
+"""strategy_core 新 live 路径分流与 fail-closed 门禁。
 
 覆盖：IR/CODE 走新运行时；LEGACY 拒绝；LIVE 不启用；无绑定账号拒绝；
 R-23.5 真实 bwrap 恶意 CODE 的 trade.order 总线零发布断言。除标注
@@ -375,7 +375,7 @@ async def test_live_bar_loop_persists_before_publish(
     runtime.enable_live()
     await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]
 
-    # O4-D：执行 bar 只交出 outbox 计划（由 dispatcher 投递），父进程不直发。
+    # 执行 bar 只交出 outbox 计划（由 dispatcher 投递），父进程不直发。
     assert outbox_plans and outbox_plans[-1] is not None
     plan = outbox_plans[-1]
     assert plan is not None and plan.legs, "执行 bar 应写入 outbox 计划"
@@ -547,7 +547,7 @@ def _live() -> LiveInstance:
 async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-2：拿不到今昨明细必须取消 intent，绝不发固定 CLOSE。"""
+    """拿不到今昨明细必须取消 intent，绝不发固定 CLOSE。"""
     from futures_trading.trading.application.execution.broker_position_snapshot import (
         BrokerPositionSnapshot,
     )
@@ -637,7 +637,7 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
 async def test_trade_fill_backfills_registered_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-3：trade.fill 按 order_id 累计回填，FILLED 走终态。"""
+    """trade.fill 按 order_id 累计回填，FILLED 走终态。"""
     runtime = _FakeRuntime()
     runtime.order_map["si-live-loop-order-1"] = "key-open-1"
     bus = _OrderBus(
@@ -1107,7 +1107,7 @@ async def test_external_partial_close_emits_reduced_event(
 
 
 async def test_cancel_status_without_instance_id_matches_by_order_id() -> None:
-    """P0-3：撤单回执不带 instance_id/signal_id，仍能按 order_id 收敛 intent。"""
+    """撤单回执不带 instance_id/signal_id，仍能按 order_id 收敛 intent。"""
     runtime = _FakeRuntime()
     runtime.order_map["si-live-loop-order-1"] = "key-open-1"
     supervisor = strategy_core.StrategySupervisor()
@@ -1278,7 +1278,7 @@ async def test_flush_lock_is_not_removed_by_stale_task() -> None:
 async def test_flush_is_serialized_per_instance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-4：同一实例的并发 flush 必须串行（旧快照不得后写）。"""
+    """同一实例的并发 flush 必须串行（旧快照不得后写）。"""
     import asyncio
 
     from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
@@ -1340,7 +1340,7 @@ async def test_flush_is_serialized_per_instance(
     async def no_cancel(*_args: object, **_kwargs: object) -> int:
         return 0
 
-    # O4-D：flush 内会收敛已终态 intent 的 outbox；本用例只需验证锁串行。
+    # flush 内会收敛已终态 intent 的 outbox；本用例只需验证锁串行。
     monkeypatch.setattr(
         strategy_live_flush, "cancel_outbox_for_terminal_intents", no_cancel
     )
@@ -1620,7 +1620,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
         await runtime.stop_code_sandbox()
 
     assert sandbox.requests, "CODE 信号必须在 worker 内执行"
-    # O4-D：父亲只在落库事务里交出 outbox 计划，worker 侧始终无发布通道。
+    # 父亲只在落库事务里交出 outbox 计划，worker 侧始终无发布通道。
     assert not hasattr(sandbox, "publish_order_command")
     plans_with_legs = [
         plan for plan in flushed_plans if plan is not None and plan.legs

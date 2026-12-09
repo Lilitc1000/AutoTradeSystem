@@ -1,4 +1,4 @@
-"""W12-B1-C06 成交列表（字段 / 合约与时间范围 / 归属）测试。
+"""成交列表（字段 / 合约与时间范围 / 归属）测试。
 
 契约 §8.1.5：
 - 列表项增加 ``order_id/instance_id/symbol/contract/direction/offset/pnl``；
@@ -164,7 +164,7 @@ async def test_list_trades_includes_order_fields_and_fifo_pnl(
     assert latest["quantity"] == "1"
     assert latest["price"] == "3010"
     assert latest["account_id"] == 311
-    # P2-05：柜台时间与本地接收时间分开展示；旧/缺失行为 null。
+    # 柜台时间与本地接收时间分开展示；旧/缺失行为 null。
     assert latest["broker_insert_time"] == "21:00:01"
     assert latest["broker_trading_day"] == "20261109"
     assert latest["local_received_at"] == latest["created_at"]
@@ -304,7 +304,7 @@ async def test_list_trades_owner_coalesce_does_not_leak_cross_account(
     assert a["trades"] == []
     assert [item["trade_id"] for item in b["trades"]] == ["C-T1"]
     assert b["trades"][0]["contract"] == "rb2701"
-    # P2-05：旧订单无柜台报单时间 → broker_insert_time 为 null，但键仍返回。
+    # 旧订单无柜台报单时间 → broker_insert_time 为 null，但键仍返回。
     assert b["trades"][0]["broker_insert_time"] is None
     assert b["trades"][0]["broker_trading_day"] == "20261109"
     assert b["trades"][0]["local_received_at"] is not None

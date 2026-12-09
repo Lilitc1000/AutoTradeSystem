@@ -106,7 +106,7 @@ async function activateSeeded(page: Page, name: string): Promise<number> {
 }
 
 test.describe.serial("P2-02 下单/平仓显式 account_id（真实后端 + 截获请求）", () => {
-  test("P2-02a 无激活账号：禁用下单/平仓并提示，不发交易请求", async ({ page }) => {
+  test("无激活账号：禁用下单/平仓并提示，不发交易请求", async ({ page }) => {
     await login(page);
     const accounts = await listAccounts(page);
     expect(accounts.filter((item) => item.is_active).length, "隔离栈初始无激活账号").toBe(0);
@@ -126,7 +126,7 @@ test.describe.serial("P2-02 下单/平仓显式 account_id（真实后端 + 截�
     expect(tradePosts).toEqual([]);
   });
 
-  test("P2-02b 单账号开仓：POST /api/trading/orders 携带 account_id", async ({ page }) => {
+  test("单账号开仓：POST /api/trading/orders 携带 account_id", async ({ page }) => {
     await login(page);
     const me = (await (await page.request.get("/api/auth/me")).json()) as { role?: string };
     expect(me.role, "E2E 播种账号为 admin").toBe("admin");
@@ -151,7 +151,7 @@ test.describe.serial("P2-02 下单/平仓显式 account_id（真实后端 + 截�
     await shot(page, "P2-02-open-account-id");
   });
 
-  test("P2-02c 多账号平仓：切换后 close-tasks 携带新账号 account_id", async ({ page }) => {
+  test("多账号平仓：切换后 close-tasks 携带新账号 account_id", async ({ page }) => {
     await login(page);
     const accountId = await activateSeeded(page, "E2E-W3-B");
     const payloads: Array<Record<string, unknown>> = [];

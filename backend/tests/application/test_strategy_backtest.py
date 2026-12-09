@@ -422,7 +422,7 @@ class TestRollStats:
 
 
 class TestRollScopedRange:
-    """B6：区间裁剪后复权只依赖区间内后续事件，无需保留区间前基准。"""
+    """区间裁剪后复权只依赖区间内后续事件，无需保留区间前基准。"""
 
     def _book(self) -> RollBook:
         return RollBook(

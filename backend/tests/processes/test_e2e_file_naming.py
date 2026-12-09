@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 E2E_DIR = ROOT / "frontend" / "tests" / "e2e"
 SEED_DIR = ROOT / "backend" / "scripts" / "seed"
 
-# 批次/需求代号前缀（spec 文件名开头）：b7_/b8_、f80_、f_iu_、iu2_、ui_iu_、u15_、s02_ 等。
+# 需求代号前缀（spec 文件名开头）：b7_/b8_、f80_、f_iu_、iu2_、ui_iu_、u15_、s02_ 等。
 # 只匹配文件名开头，避免误伤 trade_detail、order_confirm 等语义名。
 _CODE_PREFIX = re.compile(
     r"^(?:b\d+_|f\d+_|f_iu_|iu\d*_|ui_iu_|u\d+_|s\d+_|p\d+_)",

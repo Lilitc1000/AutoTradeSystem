@@ -51,7 +51,7 @@ from .outbox_consumer_support import (
 # 权限校验里的基础设施暂态：不写 outbox 终态，等 dispatcher 重发。
 _OUTBOX_TRANSIENT_PERMISSION_CODES = frozenset({"PERMISSION_DB_UNAVAILABLE"})
 
-# O2-B（INV-O2-7）：策略单执行前的 intent 活动门控。outbox ``signal_id`` 即
+# （INV-O2-7）：策略单执行前的 intent 活动门控。outbox ``signal_id`` 即
 # ``strategy_order_intents.intent_id``（``build_order_payload`` 同源）。
 STRATEGY_OUTBOX_SOURCE = "STRATEGY"
 OUTBOX_INTENT_NOT_ACTIVE = "INTENT_NOT_ACTIVE"

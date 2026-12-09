@@ -1,4 +1,4 @@
-"""B8-D：策略创建/版本 PLAN+IR/CODE 契约（路由级）。
+"""策略创建/版本 PLAN+IR/CODE 契约（路由级）。
 
 覆盖：
 - IR / CODE / 模板创建与新版；自动 plan_hash/compiled_hash/code_hash 与 kind；

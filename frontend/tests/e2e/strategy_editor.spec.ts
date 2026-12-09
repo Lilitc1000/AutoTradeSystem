@@ -243,7 +243,7 @@ test.describe("策略详情编辑器（R-01/R-03）", () => {
     await expect(editor.locator(".cm-gutters")).toBeVisible();
     await expect(editor.locator(".cm-content")).toContainText("class MainRule");
     await expect(editor.locator(".cm-content")).toHaveAttribute("contenteditable", "true");
-    // P1-1：超长行必须换行完整可见，不能只在右边界截断且看不到横向滚动。
+    // 超长行必须换行完整可见，不能只在右边界截断且看不到横向滚动。
     await expectLongLineFullyViewable(editor);
     // 不得再出现源码 textarea。
     await expect(page.locator('textarea[data-testid="strategy-code"]')).toHaveCount(0);

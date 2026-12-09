@@ -36,7 +36,7 @@ PAYLOAD_MISSING = "PAYLOAD_MISSING"
 PAYLOAD_OUTBOX_MISMATCH = "PAYLOAD_OUTBOX_MISMATCH"
 PAYLOAD_KEY_MISMATCH = "PAYLOAD_KEY_MISMATCH"
 ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH"
-# O4-A：command_type 与 payload 不一致 / CANCEL 缺目标（§23.6）。
+# command_type 与 payload 不一致 / CANCEL 缺目标（§23.6）。
 COMMAND_TYPE_MISMATCH = "COMMAND_TYPE_MISMATCH"
 TARGET_MISMATCH = "TARGET_MISMATCH"
 PUBLISH_CANCEL_MISSING = "PUBLISH_CANCEL_MISSING"
@@ -134,7 +134,7 @@ async def dispatch_once(
 ) -> DispatchStats:
     """执行一轮投递（可单测；无外部循环/无 sleep）。
 
-    O4-A：``publish`` 只投递 ``command_type=ORDER``；``publish_cancel``
+    ``publish`` 只投递 ``command_type=ORDER``；``publish_cancel``
     投递 CANCEL（装配时传 ``bus.publish_order_cancel``）。CANCEL 行缺少
     回调按毒 payload 转 DEAD（配置错误必须响亮且不跨类型转发）。
     """

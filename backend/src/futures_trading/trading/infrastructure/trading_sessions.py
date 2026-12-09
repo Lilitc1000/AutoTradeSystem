@@ -232,7 +232,7 @@ def _static_sessions(symbol: str) -> tuple[TradingSession, ...]:
     """按品种返回精确 session；未知品种/空代码返回空元组（fail-closed）。
 
     数据来源仅为静态表：``instruments.sessions`` JSONB 虽已存在但当前无读写点，
-    本批（A1-6a）不新增 DB 查询/migration，允许静态表兜底（设计 §1A.5）。
+    （A1-6a）不新增 DB 查询/migration，允许静态表兜底（设计 §1A.5）。
     """
     code = _product_code(symbol)
     if not code or code not in _KNOWN_SYMBOLS:

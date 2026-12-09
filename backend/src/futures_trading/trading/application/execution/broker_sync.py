@@ -45,7 +45,7 @@ _OFFSET_MAP = {
     "4": "CLOSE_YESTERDAY",
 }
 
-# P0-4：无 OrderRef 的本地订单（提交投影失败/旧数据）按业务键关联柜台快照时，
+# 无 OrderRef 的本地订单（提交投影失败/旧数据）按业务键关联柜台快照时，
 # 报单时间允许的偏差窗口。B6：快照必须带 InsertTime/TradingDay 才能做时间
 # 校验；没有时间字段时不得按唯一业务键猜测（7x24 仿真曾把新外部单误绑到
 # 多日前的历史 FILLED 订单上）。
@@ -102,7 +102,7 @@ def _parse_trade_ts(trade_date: object, trade_time: object) -> datetime:
 
 
 def _order_status(raw: Mapping[str, Any]) -> str:
-    # B7：柜台 ReqQryOrder 快照是权威当前状态；SimNow 7x24 撤单终态为
+    # 柜台 ReqQryOrder 快照是权威当前状态；SimNow 7x24 撤单终态为
     # OrderStatus=5 & OrderSubmitStatus=3，必须落 CANCELLED。实时回报仍走
     # 保守映射（pending_cancel 才认 5），避免把正常过渡误判为撤单。
     return str(
@@ -263,7 +263,7 @@ def _ctp_insert_time(raw: Mapping[str, Any]) -> datetime | None:
 def _time_matches(raw: Mapping[str, Any], local_created_at: datetime | None) -> bool:
     """报单时间是否可验证且落在允许窗口内。
 
-    B6：不再“快照无时间字段就 return True”；无 InsertTime 或本地无
+    不再“快照无时间字段就 return True”；无 InsertTime 或本地无
     created_at 时视为不可验证，直接拒绝按业务键回填。
     """
     if local_created_at is None:
@@ -301,7 +301,7 @@ def _order_record(
 ) -> dict[str, Any] | None:
     """CTP 订单快照 → 订单投影记录；数量非法时返回 None。
 
-    P0-3/P0-4：``quantity`` 只取柜台委托量 ``VolumeTotalOriginal``，
+    ``quantity`` 只取柜台委托量 ``VolumeTotalOriginal``，
     绝不用 ``VolumeTraded`` 撑大；委托量非法（<=0）时交给成交兜底路径。
     """
     contract = str(raw.get("InstrumentID") or "")
@@ -332,7 +332,7 @@ def _order_record(
         "order_ref": ref or None,
         "front_id": _int(raw.get("FrontID")) or None,
         "session_id": _int(raw.get("SessionID")) or None,
-        # P2-05：柜台报单时间/交易日原样保存（HH:MM:SS / YYYYMMDD），
+        # 柜台报单时间/交易日原样保存（HH:MM:SS / YYYYMMDD），
         # 不做日期拼接或时区转换；缺失保持 NULL。
         "broker_insert_time": str(
             raw.get("InsertTime") or raw.get("OrderInsertTime") or ""
@@ -377,7 +377,7 @@ def _external_trade_order_record(
         "order_ref": str(raw.get("OrderRef") or "") or None,
         "front_id": None,
         "session_id": None,
-        # P2-05：成交快照只有 TradeDate（柜台成交日期），没有报单时间；
+        # 成交快照只有 TradeDate（柜台成交日期），没有报单时间；
         # broker_insert_time 保持 NULL，交易日原样落 TradeDate。
         "broker_insert_time": None,
         "broker_trading_day": str(raw.get("TradeDate") or "").strip() or None,
@@ -397,7 +397,7 @@ def _match_unbound_no_ref(
     candidates = unbound_no_ref.get(_business_key(raw), [])
     if not candidates:
         return None, False
-    # B6：业务键回填必须能验证报单时间。快照缺 InsertTime/TradingDay 时
+    # 业务键回填必须能验证报单时间。快照缺 InsertTime/TradingDay 时
     # 不得因为业务键唯一就直接关联——历史 FILLED 订单会被新外部单占用。
     has_insert_time = bool(
         str(raw.get("InsertTime") or raw.get("OrderInsertTime") or "").strip()
@@ -452,12 +452,12 @@ def _resolve_order_id(
 ) -> tuple[str | None, bool]:
     """订单快照 → (本地 order_id, 是否外部订单)。
 
-    P1-4：三件套不命中但 OrderRef 在本地唯一时，说明本地订单缺
+    三件套不命中但 OrderRef 在本地唯一时，说明本地订单缺
     FrontID/SessionID（旧数据/回填未完成）——按唯一 OrderRef 复用本地行，
     由后续 upsert 回填三件套；绝不生成 ``ctp:{front}:{session}:{ref}`` 重复行。
-    P0-4：本地订单完全没有 OrderRef（提交投影失败期间由成交补记产生）时，
+    本地订单完全没有 OrderRef（提交投影失败期间由成交补记产生）时，
     按 contract/direction/offset/quantity/时间 唯一关联，避免生成重复行。
-    B2：三件套完整的订单快照优先按三件套插入/更新；旧的无三件套行业务键
+    三件套完整的订单快照优先按三件套插入/更新；旧的无三件套行业务键
     歧义时不得跳过快照，而是按三件套创建/更新外部订单行（成交随后按
     快照 OrderRef 关联，避免生成 ctp:trade:* 占位订单）。
     """
@@ -500,7 +500,7 @@ def _resolve_order_id(
                 if matched_id is not None:
                     return matched_id, False
                 if ambiguous:
-                    # B2：旧行业务键歧义不是跳过完整三件套快照的理由；
+                    # 旧行业务键歧义不是跳过完整三件套快照的理由；
                     # 不猜旧行，直接按三件套建外部行，避免成交补拉落到占位订单。
                     logger.warning(
                         "订单快照三件套完整但业务键匹配到多个无 OrderRef 的本地订单，"
@@ -560,7 +560,7 @@ def _resolve_trade_order_id(
     if len(from_snapshot) == 1:
         return from_snapshot[0]
     if len(from_snapshot) > 1:
-        # P1-4：同一 OrderRef 在多会话订单快照中出现，不能猜成交归属。
+        # 同一 OrderRef 在多会话订单快照中出现，不能猜成交归属。
         logger.warning(
             "成交快照 OrderRef=%s 对应多个会话订单快照（%d），不猜测、已跳过",
             ref,
@@ -596,7 +596,7 @@ async def _promote_fill_status(session: Any, order_pk: int) -> None:
         # 占位订单（提交投影/订单快照缺失）：不能按 filled == quantity 提升为
         # 正常 FILLED，保持 PARTIAL 让对账/人工发现委托量未知。
         return
-    # P0-4：成交累计超过委托量时不得提升为 FILLED（否则看起来像正常全成，
+    # 成交累计超过委托量时不得提升为 FILLED（否则看起来像正常全成，
     # 对账也无法发现超量）。refresh_order_fill 已写 P0 风险事件。
     total = (
         await session.execute(
@@ -696,7 +696,7 @@ async def _rebuild_protective(
             quantity_by_kind[row.kind] = Decimal(str(row.quantity))
             continue
         closed = await _protective_closed_quantity(session, row.protective_id)
-        # P0-D：closed == 0 是正常情况（父单停机期间新增成交、尚无平仓），
+        # closed == 0 是正常情况（父单停机期间新增成交、尚无平仓），
         # 必须按父单累计成交量扩大保护；只有不可信才保留原量。
         remaining = filled - closed
         if remaining <= 0:
@@ -747,7 +747,7 @@ async def apply_broker_snapshot(
         # 成交补拉是否完整（P0-D）：缺失 TradeID/OrderRef 歧义/占位失败
         # 都会让“父单累计成交量 - 已平量”不可信，保护单重建只能保留原量。
         "trade_skipped": 0,
-        # W2-07：柜台成交快照手续费来源统计（不新增 schema）。
+        # 柜台成交快照手续费来源统计（不新增 schema）。
         # missing=快照未返回 Commission；zero=柜台明确返回 0（逐笔不可得时常见）。
         "commission_missing": 0,
         "commission_zero": 0,
@@ -782,7 +782,7 @@ async def apply_broker_snapshot(
         ] = {}
         for row in rows:
             if row.reject_reason == LEGACY_DUPLICATE_REASON:
-                # P0-4：已合并的遗留重复行不参与快照映射，否则同一三件套
+                # 已合并的遗留重复行不参与快照映射，否则同一三件套
                 # 会命中重复行，真正的 manual 行永远得不到状态更新。
                 continue
             status_by_order_id[str(row.order_id)] = str(row.status or "").upper()
@@ -791,8 +791,8 @@ async def apply_broker_snapshot(
             if is_active:
                 active_order_ids.add(str(row.order_id))
             if not ref:
-                # P0-4：完全没有 OrderRef 的本地行（提交投影失败期间的补记行）。
-                # B6：只允许非终态订单按业务键回填三件套；历史
+                # 完全没有 OrderRef 的本地行（提交投影失败期间的补记行）。
+                # 只允许非终态订单按业务键回填三件套；历史
                 # FILLED/CANCELLED/REJECTED 不得被新外部快照占用。
                 if not is_active:
                     continue
@@ -810,7 +810,7 @@ async def apply_broker_snapshot(
             if row.front_id is not None and row.session_id is not None:
                 by_key[(int(row.front_id), int(row.session_id), ref)] = row.order_id
             elif is_active:
-                # B6：缺 FrontID/SessionID 的终态行也不得被回填三件套；
+                # 缺 FrontID/SessionID 的终态行也不得被回填三件套；
                 # 只有活动单可能是“提交投影缺失、等待快照补三件套”的行。
                 by_ref_unbound.setdefault(ref, []).append(row.order_id)
 
@@ -838,7 +838,7 @@ async def apply_broker_snapshot(
                 continue
             before_status = status_by_order_id.get(str(order_id))
             await upsert_order(session, record)
-            # P2-07：重启同步的快照 upsert 同样可能把活动单置 CANCELLED；
+            # 重启同步的快照 upsert 同样可能把活动单置 CANCELLED；
             # 周期对账路径的 apply_cancelled_orders_from_snapshot 有审计，
             # 这里补齐同一 action，保证两条路径都可追溯。
             if (
@@ -877,7 +877,7 @@ async def apply_broker_snapshot(
                 )
                 by_key[external_key] = order_id
             elif ref:
-                # P0-4：业务键/唯一 ref 关联后同步内存映射，后续成交快照
+                # 业务键/唯一 ref 关联后同步内存映射，后续成交快照
                 # 不再为同一 OrderRef 生成占位订单行。
                 by_ref.setdefault(ref, [])
                 if order_id not in by_ref[ref]:
@@ -901,7 +901,7 @@ async def apply_broker_snapshot(
                     "成交快照缺少 TradeID，已跳过（无法幂等）：%s", raw.get("InstrumentID")
                 )
                 continue
-            # P1-5：先看成交是否已存在（FillWriter 可能已落库）。已存在时只
+            # 先看成交是否已存在（FillWriter 可能已落库）。已存在时只
             # 按 trades 聚合刷新订单，绝不把本轮 Volume 当 filled 写进订单。
             existing_trade = (
                 await session.execute(
@@ -951,7 +951,7 @@ async def apply_broker_snapshot(
                 )
             ).one_or_none()
             if order_row is not None:
-                # P1-2/P1-3：补拉成交的账号必须与订单归属一致；
+                # 补拉成交的账号必须与订单归属一致；
                 # 不一致时跳过并告警，绝不写跨账号成交行。
                 if order_row.account_id is not None and int(order_row.account_id) != int(
                     account_id
@@ -984,7 +984,7 @@ async def apply_broker_snapshot(
                     "成交补拉缺少订单快照，创建占位订单 %s（委托量未知，已标记）", order_id
                 )
                 order_pk = await upsert_order(session, fallback)
-            # W2-07：补拉成交同样保留柜台手续费；缺失/为 0 不得静默。
+            # 补拉成交同样保留柜台手续费；缺失/为 0 不得静默。
             raw_commission = raw.get("Commission")
             commission = _dec(raw_commission)
             if raw_commission in (None, ""):
@@ -1028,8 +1028,8 @@ async def apply_broker_snapshot(
 
         for order_pk in touched:
             await _promote_fill_status(session, order_pk)
-        # P0-2：补拉成交同样要按订单表参数重建保护单；重复补拉幂等。
-        # P0-D：成交补拉有 skipped/歧义时，数量口径不可信，只保留原剩余量。
+        # 补拉成交同样要按订单表参数重建保护单；重复补拉幂等。
+        # 成交补拉有 skipped/歧义时，数量口径不可信，只保留原剩余量。
         trades_trusted = stats["trade_skipped"] == 0
         untrusted_reason = (
             f"成交补拉跳过 {stats['trade_skipped']} 条（缺 TradeID/OrderRef 歧义等）"

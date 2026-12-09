@@ -247,14 +247,14 @@ def test_build_payload_without_backfill_stats_keeps_none() -> None:
 
 
 def test_coerce_failure_class_known_and_unknown() -> None:
-    """G-01-E2-1：字符串/枚举 → 稳定分类，未知字符串归 UNKNOWN。"""
+    """字符串/枚举 → 稳定分类，未知字符串归 UNKNOWN。"""
     assert coerce_failure_class(ReconcileFailureClass.LOCAL_DB) is ReconcileFailureClass.LOCAL_DB
     assert coerce_failure_class("BROKER_DIFF") is ReconcileFailureClass.BROKER_DIFF
     assert coerce_failure_class("not-a-class") is ReconcileFailureClass.UNKNOWN
 
 
 def test_report_checked_at_parses_iso_and_falls_back() -> None:
-    """G-01-E2-1：checked_at 缺失/非法回退调用方传入的 fallback。"""
+    """checked_at 缺失/非法回退调用方传入的 fallback。"""
     fallback = datetime(2026, 1, 1, tzinfo=UTC)
     moment = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
     assert report_checked_at(moment, fallback) is moment

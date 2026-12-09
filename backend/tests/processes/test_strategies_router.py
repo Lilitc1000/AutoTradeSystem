@@ -53,7 +53,7 @@ async def _seed_strategy(db: Database) -> tuple[SimpleNamespace, str]:
     strategy = await strategy_service.create_strategy(
         name="router", code=CODE, owner_id=user_id, is_admin=False
     )
-    # B8-A：旧创建路径默认 LEGACY；本文件测实例创建契约，标记为可运行 CODE。
+    # 旧创建路径默认 LEGACY；本文件测实例创建契约，标记为可运行 CODE。
     async with db.session() as session:
         version = (
             await session.execute(

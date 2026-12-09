@@ -1089,7 +1089,7 @@ class TestQuote:
 
 
 class TestQuoteSourceSelection:
-    """F80-B：LIVE 只读 CTP、不回落 TQ；SIM 读 TQ（整体选源，不拼接字段）。"""
+    """LIVE 只读 CTP、不回落 TQ；SIM 读 TQ（整体选源，不拼接字段）。"""
 
     @pytest.fixture(autouse=True)
     def _frozen_quote_now(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1326,7 +1326,7 @@ class TestQuoteSourceSelection:
     async def test_batch_quotes_keeps_unavailable_items_with_source_quality(
         self, fake_store: None, tmp_path, monkeypatch
     ) -> None:
-        """F80 §9.1：批量接口每项独立 source/quality，不可用也不能静默丢项。"""
+        """§9.1：批量接口每项独立 source/quality，不可用也不能静默丢项。"""
 
         class _BatchBus:
             client = None

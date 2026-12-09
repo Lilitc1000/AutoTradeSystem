@@ -108,7 +108,7 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     await page.route(/\/api\/strategies\/instances$/, (route) =>
       route.fulfill({ json: INSTANCES }),
     );
-    // B8-D：实例监控 tab 会轮询 state/events；这里返回空态，避免落到真实实例。
+    // 实例监控 tab 会轮询 state/events；这里返回空态，避免落到真实实例。
     await page.route(/\/api\/strategies\/trend\/instances\/[^/]+\/state/, (route) =>
       route.fulfill({
         json: {

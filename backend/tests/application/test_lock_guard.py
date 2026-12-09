@@ -123,7 +123,7 @@ async def test_no_position_allows_open(
 async def test_unreliable_snapshot_fails_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-8：快照存在但 ok=false 时必须 fail-closed，不得当权威或静默回退。"""
+    """快照存在但 ok=false 时必须 fail-closed，不得当权威或静默回退。"""
     monkeypatch.setattr(lock_guard, "database", db)
 
     async def broken_snapshot(_account_id: int):
@@ -144,7 +144,7 @@ async def test_unreliable_snapshot_fails_closed(
 async def test_missing_snapshot_falls_back_and_logs_unreliable_source(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """P1-8：完全缺失快照才回退本地，并记录来源不可靠。"""
+    """完全缺失快照才回退本地，并记录来源不可靠。"""
     monkeypatch.setattr(lock_guard, "database", db)
 
     async def no_broker(_account_id: int):
@@ -164,7 +164,7 @@ async def test_missing_snapshot_falls_back_and_logs_unreliable_source(
 
 
 async def test_broker_snapshot_ok_false_is_unreliable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """P1-8：Redis 快照 payload ok=false 解析为 unreliable（不是 available）。"""
+    """Redis 快照 payload ok=false 解析为 unreliable（不是 available）。"""
     import redis.asyncio as redis_async
 
     class _FakeClient:
@@ -183,7 +183,7 @@ async def test_broker_snapshot_ok_false_is_unreliable(monkeypatch: pytest.Monkey
 async def test_bucket_warning_reconcile_allows_locked_position_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B8：今昨仓 warning 不阻断对账（ok=true），锁仓检查仍能命中柜台反向持仓。
+    """今昨仓 warning 不阻断对账（ok=true），锁仓检查仍能命中柜台反向持仓。
 
     retest4 现场：本地 today/yesterday=0/1、柜台=1/0 被当成阻断差异，导致
     ``broker_ok=false``，反向开仓报“快照不可靠”而不是“已有反向持仓”。

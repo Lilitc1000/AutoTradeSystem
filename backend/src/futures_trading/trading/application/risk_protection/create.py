@@ -58,7 +58,7 @@ async def create_protective_order(
     contract = _normalize_contract(contract)
     if not contract:
         raise ValidationError("合约不能为空")
-    # W12-B：symbol 决定 tick_size 与 SHFE 平今/平昨分支，不能由客户端
+    # symbol 决定 tick_size 与 SHFE 平今/平昨分支，不能由客户端
     # 任意指定；一律从 contract 推导，客户端传入时仅校验一致。
     derived_symbol = "".join(ch for ch in contract if not ch.isdigit())
     supplied_symbol = str(symbol).strip()
@@ -68,7 +68,7 @@ async def create_protective_order(
             f"应为 {derived_symbol}"
         )
     symbol = derived_symbol
-    # W12-B1-C07：移动止损已下线（R-08/UI 入口已删）。新请求一律拒绝；
+    # 移动止损已下线（R-08/UI 入口已删）。新请求一律拒绝；
     # 旧 trailing 数据仍可读、可撤、不迁移。
     if trailing_mode not in (None, "NONE"):
         raise ProtectiveError(
@@ -179,7 +179,7 @@ async def _upsert_bracket(
     for kind, price in (("STOP_LOSS", stop_loss_price), ("TAKE_PROFIT", take_profit_price)):
         if price is None:
             continue
-        # P1-2：保护单数量语义 = 剩余保护量。resync 重建时可传入按
+        # 保护单数量语义 = 剩余保护量。resync 重建时可传入按
         # “父单累计成交量 - 该保护单已平量”算出的分 kind 数量，避免把
         # 部分平仓重武装后的剩余量又覆盖回父单累计成交量。
         kind_quantity = quantity

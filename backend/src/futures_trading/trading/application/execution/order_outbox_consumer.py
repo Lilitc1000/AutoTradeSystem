@@ -73,7 +73,7 @@ async def consume_orders(
     ``allowed``（遗留可选门控）：F-09 决策 B 起只用于新开仓（OPEN）；
     平仓/撤单等只减仓动作不受它拦截，与 ``_AccountRouter._session_for`` 一致。
 
-    O4-D 硬切：只接受 ``outbox_id`` 信封并转 ``consume_outbox_order``
+    硬切：只接受 ``outbox_id`` 信封并转 ``consume_outbox_order``
     （保持门控顺序并写回 outbox 状态）；无 ``outbox_id`` 的旧消息一律丢弃，
     不再走 legacy 直接执行分支。
     ``ready_check`` 是出口暂态门控（账号未激活/未连接/对账/resync），抛异常
@@ -82,7 +82,7 @@ async def consume_orders(
     if not dry_run:
         assert hasattr(executor, "execute")
     async for _channel, payload in bus.subscribe(ORDER_CHANNEL):
-        try:  # S1：单条消息异常不得退出消费循环
+        try:  # 单条消息异常不得退出消费循环
             try:
                 command = payload_to_command(payload)
             except (ValueError, ArithmeticError) as exc:
@@ -150,7 +150,7 @@ async def consume_cancels(
 ) -> None:
     """订阅 `trade.order.cancel` → 只接受 outbox 信封 → 三件套撤单。
 
-    O4-D 硬切：无 ``outbox_id`` 的旧消息一律丢弃；``command_type=CANCEL``
+    硬切：无 ``outbox_id`` 的旧消息一律丢弃；``command_type=CANCEL``
     的消息转 ``consume_cancel_outbox``，由 DB 行状态机承载 ack/重试/过期。
     失败/未激活/未对账一律 fail-closed：不调用 CTP，写审计/回执。成功只表示
     撤单请求已下发；订单终态 CANCELLED 由 OnRtnOrder 回报 / ReqQryOrder

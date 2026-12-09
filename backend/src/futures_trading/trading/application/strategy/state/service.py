@@ -29,7 +29,7 @@ from ..contract.dto import fmt_decimal
 from ..instance.query import _ensure_access, _get_instance_row
 from .dto import instance_universe
 
-# B8-D：实例监控可观测契约（设计 §8.1/§8.4）。时间输出统一 +08:00；
+# 实例监控可观测契约（设计 §8.1/§8.4）。时间输出统一 +08:00；
 # DB 列是 timestamptz，读出的 aware datetime 必须 astimezone 后再 isoformat，
 # 不能对 naive 时间“+8 小时”（AGENTS 硬性约定 #1）。
 STATE_EVENT_SCHEMA_VERSION = 1
@@ -191,7 +191,7 @@ async def append_state_event(
     payload: dict[str, Any] | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """B8-C 前置：通用状态事件写入接口（B8-D 本批不接实盘运行时）。
+    """前置：通用状态事件写入接口（B8-D 本批不接实盘运行时）。
 
     只做参数校验、``seq`` 分配与落库；交易/风控语义由调用方决定。开仓前
     必须等本函数提交成功（INV-OBS-04 fail-closed）。

@@ -128,11 +128,11 @@ async def local_snapshot(
             "status": row.status,
             "quantity": str(row.quantity),
             "filled_quantity": str(row.filled_quantity),
-            # Wave 1-A M3：对账/撤单必须按三件套，不能用 order_id 尾号
+            # M3：对账/撤单必须按三件套，不能用 order_id 尾号
             "order_ref": row.order_ref,
             "front_id": row.front_id,
             "session_id": row.session_id,
-            # P0-4：legacy_duplicate 标记行不参与活动委托对账。
+            # legacy_duplicate 标记行不参与活动委托对账。
             "reject_reason": row.reject_reason,
         }
         for row in order_rows
@@ -145,7 +145,7 @@ async def local_snapshot(
             "offset": order.offset,
             "quantity": str(trade.quantity),
             "price": str(trade.price),
-            # P0-3：本地 trade_date 来自 CTP 成交 TradeDate，用于匹配柜台交易日；
+            # 本地 trade_date 来自 CTP 成交 TradeDate，用于匹配柜台交易日；
             # 空值由 compare_trades 回退交易日起点。
             "trade_date": trade.trade_date,
             # 历史成交的 trade_id/trade_date 都为空时无法与柜台成交做任何
@@ -229,7 +229,7 @@ async def reconcile_once(
     """
     try:
         snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
-        # P0-3：对账口径 = 柜台资金快照 TradingDay；成交 TradeDate 仅作回退。
+        # 对账口径 = 柜台资金快照 TradingDay；成交 TradeDate 仅作回退。
         broker_trade_rows = list(snapshot["trades"])
         trade_date = reconcile_trade_date(snapshot, broker_trade_rows)
         if trade_date is None and broker_trade_rows:
@@ -317,14 +317,14 @@ async def reconcile_session(
     ``backfill_stats`` 仅重启同步路径传入（apply_broker_snapshot 统计），
     用于在状态 payload 中区分外部补账（EXTERNAL_BACKFILL）与本地一致。
 
-    P0-1：周期对账只能在 resync 已完成且 epoch 对齐的会话上放行；
+    周期对账只能在 resync 已完成且 epoch 对齐的会话上放行；
     resync 未完成/会话重建时必须保持 fail-closed，绝不能把
     ``reconciled`` 置 True 或推进 epoch（否则 60s 后的成功对账会绕过
     重连同步，造成开仓放行但保护单仍延后）。
     """
     gateway = session.gateway
     start_epoch = int(getattr(gateway, "session_epoch", session.epoch))
-    # P2-13：Redis 恢复后，本轮对账立即补写 pending dirty 状态。
+    # Redis 恢复后，本轮对账立即补写 pending dirty 状态。
     await reconcile_status_store.flush_pending_reconcile_status()
     if not from_resync:
         if not session.resync_complete:
@@ -348,7 +348,7 @@ async def reconcile_session(
             return None
     try:
         snapshot = await session.gateway.reconciliation_snapshot()
-        # B7：柜台快照明确撤单终态（OrderStatus=5 & OrderSubmitStatus=3）
+        # 柜台快照明确撤单终态（OrderStatus=5 & OrderSubmitStatus=3）
         # 就地落 CANCELLED，不依赖 pending_cancel 内存标志；否则本地会
         # 长期停在 SUBMITTED，且与柜台同源映射形成对账盲区。
         db = database if database is not None else default_database
@@ -358,7 +358,7 @@ async def reconcile_session(
                 snapshot,
                 account_id=session.account_id,
             )
-        # P0-3：柜台资金快照 TradingDay 才是成交对账口径；成交 TradeDate
+        # 柜台资金快照 TradingDay 才是成交对账口径；成交 TradeDate
         # 只是单笔所属日（SimNow 快照可能保留上一交易日成交）。
         broker_trade_rows = list(snapshot["trades"])
         trade_date = reconcile_trade_date(snapshot, broker_trade_rows)
@@ -445,7 +445,7 @@ async def reconcile_session(
             )
         warning_signature = reconcile_warning_signature(report)
         if report.position_warnings:
-            # B8：今昨仓不一致仅诊断，不阻断；柜台快照是今昨仓权威。
+            # 今昨仓不一致仅诊断，不阻断；柜台快照是今昨仓权威。
             if warning_signature != session.reconcile_warn_signature:
                 session.reconcile_warn_signature = warning_signature
                 logger.warning(

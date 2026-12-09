@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
 RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
 
-# P2-13：周期对账间隔与 trade_gateway 的 _reconcile_all_loop sleep 同源，
+# 周期对账间隔与 trade_gateway 的 _reconcile_all_loop sleep 同源，
 # 保证 payload 的 next_retry_at 与真实调度一致（不再是默认 2s 退避）。
 RECONCILE_PERIOD_SECONDS = 60.0
 
@@ -57,7 +57,7 @@ def reconcile_block_key(account_id: int) -> str:
 # 进程内维护；Redis 里的 payload 是快照，进程重启后由首轮对账重建。
 _RECONCILE_TRACKER = ReconcileStatusTracker()
 
-# P2-13：Redis 写失败补偿。key=None 表示旧全局键；value=None 表示恢复后删除
+# Redis 写失败补偿。key=None 表示旧全局键；value=None 表示恢复后删除
 # （启动预检恢复需要删掉全局 degraded），dict 表示重写该 payload。
 _RECONCILE_PENDING: dict[int | None, dict[str, Any] | None] = {}
 # 最近一次写入的 payload（调度变化时只改 next_retry_at，保留其余字段）。

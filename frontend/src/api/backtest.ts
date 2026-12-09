@@ -9,7 +9,7 @@ export interface BacktestRunSummary {
   run_id: string;
   owner_id: number | null;
   strategy_id: string;
-  /** W12-B1-C16：策略展示名（内置策略/历史任务可能为 null）。 */
+  /** 策略展示名（内置策略/历史任务可能为 null）。 */
   strategy_name: string | null;
   param_version: number;
   universe: string[];
@@ -95,7 +95,7 @@ export interface BacktestTradePage {
 
 export interface BacktestRunQuery {
   limit?: number;
-  /** W12-B1-C16：普通用户强制 mine；admin 默认 mine。 */
+  /** 普通用户强制 mine；admin 默认 mine。 */
   scope?: "mine" | "all";
   /** admin 指定 owner 时只查该用户。 */
   owner_id?: number | null;
@@ -128,7 +128,7 @@ export interface BacktestReport {
     roll_tdx?: number;
     roll_tqsdk?: number;
     roll_mapping_exceptions?: number;
-    /** B8-B：IR 回测契约标识（旧报告缺省）。 */
+    /** IR 回测契约标识（旧报告缺省）。 */
     kind?: string;
     plan_schema_version?: number;
     plan_hash?: string;
@@ -183,7 +183,7 @@ export interface BacktestJobPayload {
   roll_adjust?: RollAdjustMode;
 }
 
-/** B8-B：回测状态时间线（Parquet，与实盘事件同 schema）。 */
+/** 回测状态时间线（Parquet，与实盘事件同 schema）。 */
 export interface BacktestTimelineResponse {
   run_id: string;
   source: "parquet";
@@ -221,7 +221,7 @@ export const backtestApi = {
   create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
-  /** W12-B1-C17：交易明细分页（limit 上限 500）。 */
+  /** 交易明细分页（limit 上限 500）。 */
   trades: (runId: string, offset = 0, limit = 200) =>
     req<BacktestTradePage>(
       "GET",
@@ -237,7 +237,7 @@ export const backtestApi = {
       "GET",
       `/runs/${encodeURIComponent(runId)}/equity${queryString({ max_points: maxPoints })}`,
     ),
-  /** B8-B：状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
+  /** 状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
   timeline: (runId: string, query: BacktestTimelineQuery = {}) =>
     req<BacktestTimelineResponse>(
       "GET",

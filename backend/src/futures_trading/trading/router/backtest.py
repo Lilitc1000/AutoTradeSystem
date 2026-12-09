@@ -54,9 +54,9 @@ class JobRequest(BaseModel):
     # R-11.3：可选自然日区间（ISO date）；空 = 全部历史，与旧行为一致。
     start_date: date | None = None
     end_date: date | None = None
-    # B-5：指标序列后复权口径；默认 ratio 与引擎一致。非法值由 Pydantic
+    # 指标序列后复权口径；默认 ratio 与引擎一致。非法值由 Pydantic
     # 在请求入口直接 422（不进入任务创建）。Literal 值必须与
-    # application/roll.py::ROLL_ADJUST_MODES 一致——Pydantic 需要静态
+    # application/roll/book.py::ROLL_ADJUST_MODES 一致——Pydantic 需要静态
     # Literal，mypy 不支持 `Literal[*tuple]`，由 test_backtest_router 守护。
     roll_adjust: Literal["difference", "ratio", "none"] = DEFAULT_ROLL_ADJUST
 
@@ -129,7 +129,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             )
             if version is None:
                 raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {requested_version}")
-            # B8-A 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
+            # 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
             # 由 B8-B 的 IR 引擎执行，绝不静默回退内置趋势回测。
             kind = version.get("kind")
             if kind not in ("IR", "CODE") or not version.get("runnable"):
@@ -396,7 +396,7 @@ async def get_timeline(
     rule_id: str | None = Query(default=None, max_length=64),
     event_type: str | None = Query(default=None, max_length=40),
 ) -> dict[str, Any]:
-    """B8-B：读取回测状态时间线（Parquet，按 seq 升序，支持 symbol/rule/type 筛选）。
+    """读取回测状态时间线（Parquet，按 seq 升序，支持 symbol/rule/type 筛选）。
 
     时间线与 ``strategy_state_events`` 同字段 schema；只有 IR 回测会产出，
     LEGACY/旧回测返回空集合。

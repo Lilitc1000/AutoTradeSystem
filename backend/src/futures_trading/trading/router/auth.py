@@ -220,7 +220,7 @@ async def bootstrap(payload: BootstrapIn, response: Response) -> dict[str, Any]:
             "system",
             {"user_id": int(user.id), "username": user.username, "role": "admin"},
         )
-        # B7 / R-22 INV-S03/S08：首个管理员也必须持有默认副本；失败整体回滚。
+        # R-22 INV-S03/S08：首个管理员也必须持有默认副本；失败整体回滚。
         await seed_default_strategy(session, user, actor_name="system")
     _set_session_cookie(response, payload.username, "admin", 0)
     return {"username": payload.username, "role": "admin"}

@@ -4,7 +4,7 @@
  *  覆盖写会 EACCES。这里不依赖宿主 chown：显式传入（env）的目录优先，未设置或
  *  建目录失败时回退到容器内可写的 /tmp/e2e-shots/<name>。
  *
- *  需要把截图沉淀为仓库验收证据时，显式设置对应 env（如 S02_SHOT_DIR=/workspace/backend/...），
+ *  需要把截图沉淀为仓库验收证据时，显式设置对应 env（如 E2E_SHOT_DIR=/workspace/backend/...），
  *  并确保目标目录内无 root 属主同名文件。
  */
 import { mkdirSync } from "node:fs";

@@ -112,10 +112,10 @@ def ctp_to_order_status(
     ctp_order_submit_status（OrderSubmitStatus）：
       '0'=已经提交 '1'=撤单已提交 '2'=修改已提交 '3'=已经接受 '4'=报单已经被拒绝 '5'=刚提交
 
-    Wave 1-A（M2）：'3'/'5' 是过渡回报（TTS 7x24 会先于成交回报出现），
+    （M2）：'3'/'5' 是过渡回报（TTS 7x24 会先于成交回报出现），
     不能直接映射成 CANCELLED；真正撤单以 '4' 为准。
 
-    B7：SimNow 7x24 撤单终态是 OrderStatus=5（不是 4）：
+    SimNow 7x24 撤单终态是 OrderStatus=5（不是 4）：
     - ``pending_cancel=True``（本系统已发撤单请求）时 5 → CANCELLED；
     - ``authoritative=True``（柜台 ReqQryOrder **快照**，不是实时回报）
       且 OrderSubmitStatus='3'（已接受）时，5 → CANCELLED。快照是柜台
@@ -139,7 +139,7 @@ def ctp_to_order_status(
     }.get(ctp_status, OrderStatus.PENDING)
 
 
-# P2-04/B9：柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
+# 柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
 # 可区分的占位原因（后续 OnRspOrderInsert/OnErrRtnOrderInsert 带真实
 # ErrorID/ErrorMsg 到达时替换），否则 orders.reject_reason 为 NULL，
 # 审计与 API 展示无法解释拒单。仅用于拒单，不污染正常撤单终态。
@@ -206,7 +206,7 @@ COMMISSION_SOURCE_INVALID = "invalid"
 def _commission_from_trade(trade_field: dict[str, Any]) -> tuple[Decimal, str]:
     """CTP 成交手续费 → (金额, 来源标记)。
 
-    W2-07：运行态确认 ``CThostFtdcTradeField`` **没有 Commission 属性**，
+    运行态确认 ``CThostFtdcTradeField`` **没有 Commission 属性**，
     因此正常成交回报/查询快照都会走“缺失”分支：金额落 0（schema NOT NULL），
     来源标记 ``missing`` 随 trade.fill 透传，由 FillWriter 告警；逐笔手续费
     不可得，汇总口径走结算单/资金流水。其余分支只做防御（上游显式提供
@@ -238,7 +238,7 @@ def ctp_trade_to_fill(trade_field: dict[str, Any]) -> dict[str, Any]:
         "quantity": Decimal(str(trade_field.get("Volume", 0))),
         "price": Decimal(str(trade_field.get("Price", 0))),
         "commission": commission,
-        # W2-07：ctp / ctp_zero / missing / invalid；落库 schema 不变，
+        # ctp / ctp_zero / missing / invalid；落库 schema 不变，
         # 来源仅随 payload/日志透传，供 FillWriter 告警与对账追溯。
         "commission_source": commission_source,
         "trade_id": str(trade_field.get("TradeID", "")),

@@ -480,7 +480,7 @@ class TestCostBasisFallback:
         assert outcome.status == ROLL_STATUS_WAITING_EXEC_BAR
         plan = (await _plans(service_db))[0]
         assert plan.cost_basis_price == Decimal("3120")
-        # G1：回退本地成交均价时来源必须标 TRADES，不能仍标 OWNERSHIP。
+        # 回退本地成交均价时来源必须标 TRADES，不能仍标 OWNERSHIP。
         assert plan.cost_basis_source == "TRADES"
 
     async def test_trades_avg_fallback_labels_rebuild_leg_as_trades(

@@ -75,13 +75,13 @@ logger = logging.getLogger(__name__)
 _RESTART_BACKOFF_BASE = 2.0
 _RESTART_BACKOFF_MAX = 60.0
 
-# B3：撤单请求的“正常失败”——柜台报单已全成交/已撤销/已终结，不能再撤。
+# 撤单请求的“正常失败”——柜台报单已全成交/已撤销/已终结，不能再撤。
 # 这类结果只记录日志与投影，不得写入 reject_reason（reject_reason 仅表示
 # 拒单原因，SUBMITTED 状态残留“撤单错误”会污染 W1-06 语义）。
 _BENIGN_CANCEL_ERROR_IDS = frozenset({26})
 _BENIGN_CANCEL_KEYWORDS = ("已全成交", "已撤销", "不能再撤", "不可撤", "已终结")
 
-# P2-04/B9：柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
+# 柜台 OnRtnOrder 拒单时 StatusMsg 可能为空。拒单必须留下可读、
 # 可区分的占位原因（后续 OnRspOrderInsert/OnErrRtnOrderInsert 带真实
 # ErrorID/ErrorMsg 到达时替换），否则 orders.reject_reason 为 NULL，
 # 审计与 API 展示无法解释拒单。纯映射函数在 mapping.py，供 broker_sync 复用。
@@ -227,12 +227,12 @@ class CtpConfig:
     ) -> CtpConfig | None:
         """激活交易账号（经 kernel 凭证端口）→ CtpConfig（含 account_id）。
 
-        F80-A：行情写端必须按账号隔离 Redis key，因此不再回落 .env
+        行情写端必须按账号隔离 Redis key，因此不再回落 .env
         （全局配置没有账号归属，无法生成合法 CTP 快照键）。无端口、无 active
         账号、DB/解密失败或 account_id 非法时一律返回 None（fail-closed）。
         owner_id 传入时只取该用户的激活账号（M4-F-3）。
 
-        G-08-C/E20：本适配层不再 import ``AccountService``；凭证端口由组合根
+        本适配层不再 import ``AccountService``；凭证端口由组合根
         注入（实现负责解密）。本方法日志只记录 account_id 与失败类型，绝不
         打印密码/AuthCode 或异常原文。
         """
@@ -284,7 +284,7 @@ class CtpConfig:
 class CtpMarketData(MarketDataPort):
     """CTP 行情适配器：worker 回报 → tick/quote 快照（**不发布 canonical md.bar**）。
 
-    S3（2026-11-16 review）：``md.bar.{symbol}`` 的唯一来源是 ``tq_stream``
+    （2026-11-16 review）：``md.bar.{symbol}`` 的唯一来源是 ``tq_stream``
     （1m final + 本地聚合）。CTP 是账号级行情，只写 tick 总线与
     ``md:ctp:last:{account_id}:{contract}`` 快照；CTP-A（2026-11-22）起可由
     ``set_tick_observer`` 注入的每账号 bar 管道发布**源频道**
@@ -322,9 +322,9 @@ class CtpMarketData(MarketDataPort):
         self._subscribed: list[str] = []
         self._ready = threading.Event()
         self._consumer: asyncio.Task[None] | None = None
-        # F80-A：无 account_id 上下文时只告警一次，避免每 tick 刷屏。
+        # 无 account_id 上下文时只告警一次，避免每 tick 刷屏。
         self._missing_account_warned = False
-        # F80-C1：动态订阅/退订与能力探测（md_gateway 注入）。
+        # 动态订阅/退订与能力探测（md_gateway 注入）。
         # tick_listener(contract, epoch) 在每笔合约匹配 tick 时回调；subscription_listener
         # (contract, action, ok, error_id, error_msg) 在柜台订阅/退订结果回来时回调。
         self._tick_listener: Callable[[str, int], Any] | None = None
@@ -344,7 +344,7 @@ class CtpMarketData(MarketDataPort):
         self._worker_lifetime: float | None = None
         self._restart_count = 0
         self._stopping = False
-        # F80 会话代次：每次 down（断线/暂停/崩溃/停止）递增。TICK 必须
+        # 会话代次：每次 down（断线/暂停/崩溃/停止）递增。TICK 必须
         # 同时满足 ready 且 epoch 与 manager 当前代次一致，防止 down 后
         # 父进程队列残留 TICK 把 capability 写回 verified。
         self._session_epoch = 0
@@ -510,7 +510,7 @@ class CtpMarketData(MarketDataPort):
     async def resume(self) -> bool:
         """启动/恢复行情会话；返回是否真的（重新）拉起了 worker。
 
-        F80-D：账号行情窗口恢复后由 md_gateway 调用。worker 子进程按
+        账号行情窗口恢复后由 md_gateway 调用。worker 子进程按
         ``_subscribed``（含窗口外动态追加的合约）重新订阅，父进程聚合/消费
         协程与 bus 保持不变。幂等：worker/监督协程已存在时不重复创建。
         """
@@ -539,7 +539,7 @@ class CtpMarketData(MarketDataPort):
     async def pause(self) -> bool:
         """窗口外主动停止 worker；返回是否真的停止了进程。
 
-        F80-D：不设置 ``_stopping``（与 ``stop()`` 区分），窗口恢复可
+        不设置 ``_stopping``（与 ``stop()`` 区分），窗口恢复可
         ``resume()``。停止前先取消监督协程，避免它把主动终止误判为崩溃重启；
         保留 consumer 协程/队列/聚合器/订阅集合，恢复后状态连续。
         """
@@ -798,7 +798,7 @@ class CtpMarketData(MarketDataPort):
         tick_payload["contract"] = contract
         tick_payload["source"] = "ctp"
         tick_payload["depth_levels"] = min(len(tick.bids), len(tick.asks))
-        # F80-A：CTP 快照按账号 + 合约隔离写 md:ctp:last，禁止写 TQ 的 md:last。
+        # CTP 快照按账号 + 合约隔离写 md:ctp:last，禁止写 TQ 的 md:last。
         # 无 account_id（.env 全局配置/测试替身）时 fail-closed：不写任何快照键。
         account_id = self.snapshot_account_id
         if account_id is None:
@@ -820,7 +820,7 @@ class CtpMarketData(MarketDataPort):
                     await result
             except Exception:  # noqa: BLE001 - bar 聚合失败不能中断 tick/快照发布
                 logger.exception("CTP tick 观察者回调失败 contract=%s", contract)
-        # F80-C1：合约匹配 tick 是唯一的能力验证依据（不假设有行情权限）。
+        # 合约匹配 tick 是唯一的能力验证依据（不假设有行情权限）。
         # 只对当前实际订阅的合约上报，避免柜台推送的漂移合约伪造 verified。
         if contract in self._subscribed:
             await self._notify_tick(
@@ -868,7 +868,7 @@ class CtpTradeGateway(OrderPort):
         # 重启后从 DB 恢复的旧会话订单只进这里，避免与当前会话同 ref 串单）
         self._orders_by_key: dict[tuple[int, int, str], Order] = {}
         self._order_meta: dict[str, dict[str, Any]] = {}
-        # B7：已发出撤单请求的订单。SimNow 7x24 撤单终态为 OrderStatus=5，
+        # 已发出撤单请求的订单。SimNow 7x24 撤单终态为 OrderStatus=5，
         # 与“未成交过渡”无法仅凭字段区分；仅对撤单请求后的回报把 5 推进
         # CANCELLED，收到终态后清除。
         self._pending_cancel: set[str] = set()
@@ -999,7 +999,7 @@ class CtpTradeGateway(OrderPort):
             "SessionID": int(meta.get("session_id") or self._session_id),
         }
         self._send_cmd("cancel", values)
-        # B7：撤单指令已成功入队才记 pending；回报由事件循环稍后处理，
+        # 撤单指令已成功入队才记 pending；回报由事件循环稍后处理，
         # 同步函数内不会与 OnRtnOrder 竞争。
         if not order.is_final:
             self._pending_cancel.add(order_id)
@@ -1059,7 +1059,7 @@ class CtpTradeGateway(OrderPort):
             self._orders_by_key[(front_id, session_id, order_ref)] = order
             if front_id == int(self._front_id) and session_id == int(self._session_id):
                 self._orders_by_ref[order_ref] = order
-            # P0-2：重启后从 PG 恢复保护单参数，成交回报仍能带 stop/take
+            # 重启后从 PG 恢复保护单参数，成交回报仍能带 stop/take
             # 给 FillWriter 建保护单（不能只依赖 submit 时的进程内内存）。
             self._restore_protective(order_id, row)
 
@@ -1129,7 +1129,7 @@ class CtpTradeGateway(OrderPort):
         logger.info("CTP 交易 worker 子进程启动 pid=%s", self._worker.pid)
 
     def _reset_worker_channels(self) -> None:
-        """P1-3：重建父↔子指令/查询队列，丢弃旧会话遗留的 submit 与查询。
+        """重建父↔子指令/查询队列，丢弃旧会话遗留的 submit 与查询。
 
         worker 崩溃前已入队但未执行的 submit 若保留，新 worker 会把它当成
         当前会话的指令执行（重复报单）；旧查询响应也可能被新查询取走造成
@@ -1257,7 +1257,7 @@ class CtpTradeGateway(OrderPort):
 
     # ---- 账户/持仓/对账查询（AccountPort 由 CtpAccount 代理到此）----
     #
-    # W1-07：查询响应走独立 _query_queue，与 _consume 读取的 _mp_queue
+    # 查询响应走独立 _query_queue，与 _consume 读取的 _mp_queue
     # 完全分离。查询必须收到对应的 *_DONE；超时/柜台错误直接抛异常
     # （禁止把“没查到”当“柜台无数据”）。为空但收到 DONE 才是合法空快照。
 
@@ -1288,7 +1288,7 @@ class CtpTradeGateway(OrderPort):
             raise RuntimeError("交易会话未就绪")
         if self._query_queue is None:
             raise RuntimeError("交易 worker 缺少查询响应队列")
-        # P1-3：绑定本次查询的队列对象。worker 重启会换新队列，本查询继续
+        # 绑定本次查询的队列对象。worker 重启会换新队列，本查询继续
         # 等旧队列 → 明确超时失败，绝不会读到新会话的响应造成串响应。
         queue = self._query_queue
         request_id = self._next_request_id()
@@ -1345,9 +1345,9 @@ class CtpTradeGateway(OrderPort):
     def balance_snapshot(self) -> Money:
         """查询客户权益 Balance（同步，10 秒超时）。
 
-        W2-05：旧实现返回 Available（可用资金），展示的 equity 偏小；
+        旧实现返回 Available（可用资金），展示的 equity 偏小；
         可用资金请用 ``available_snapshot`` 或 ``account_snapshot()["Available"]``。
-        P2-08：Balance 缺失时抛错（fail-closed），不得静默回落 Available
+        Balance 缺失时抛错（fail-closed），不得静默回落 Available
         或 0；调用方不得写结算权益。
         """
         account = self.account_snapshot()
@@ -1370,7 +1370,7 @@ class CtpTradeGateway(OrderPort):
     def _reconciliation_snapshot_sync(self) -> dict[str, Any]:
         """同步查询柜台委托/成交/持仓 + 资金 TradingDay（供对账与重启同步复用）。
 
-        W2-11：查询逐项记录发起/完成与数量，日志可证明不是只查持仓；
+        查询逐项记录发起/完成与数量，日志可证明不是只查持仓；
         任一查询超时/ErrorID!=0 直接抛错，由调用方保持 fail-closed。
 
         资金查询只为取 ``TradingDay``（柜台当前交易日）：成交快照的
@@ -1455,7 +1455,7 @@ class CtpTradeGateway(OrderPort):
         values: dict[str, Any] = {
             "BrokerID": self.config.broker_id,
             "InvestorID": self.config.user_id,
-            # S3-B：job 的 DATE/ISO 在入口规范为 YYYYMMDD；char[9] 不接受 ISO。
+            # job 的 DATE/ISO 在入口规范为 YYYYMMDD；char[9] 不接受 ISO。
             "TradingDay": _ctp_trading_day(trading_day),
         }
         with self._query_lock:
@@ -1619,7 +1619,7 @@ class CtpTradeGateway(OrderPort):
                 if pTradingAccount is None:
                     return
                 payload = _field_to_dict(pTradingAccount)
-                # P2-08：Balance 才是客户权益；缺失时不得用 Available 冒充。
+                # Balance 才是客户权益；缺失时不得用 Available 冒充。
                 balance = payload.get("Balance")
                 if balance not in (None, ""):
                     owner._balance = Decimal(str(balance))
@@ -1697,7 +1697,7 @@ class CtpTradeGateway(OrderPort):
                 or ""
             )
             protective = self._protective.get(order.order_id, {})
-            # P2-05：柜台报单时间/交易日原样透传（不做日期拼接/时区转换）；
+            # 柜台报单时间/交易日原样透传（不做日期拼接/时区转换）；
             # 成交/提交投影没有这两个字段时保持 None，由 upsert 只补齐不覆盖。
             broker_insert_time = str(
                 payload.get("InsertTime") or payload.get("OrderInsertTime") or ""
@@ -1757,7 +1757,7 @@ class CtpTradeGateway(OrderPort):
     ) -> None:
         """按状态机合法路径推进；非法迁移（本地已过期）忽略。
 
-        P2-04/B9：快照拒单同样优先用 StatusMsg，缺失时落状态码占位原因。
+        快照拒单同样优先用 StatusMsg，缺失时落状态码占位原因。
         """
         try:
             if status is OrderStatus.SUBMITTED and order.status is OrderStatus.PENDING:
@@ -1907,7 +1907,7 @@ class CtpTradeGateway(OrderPort):
         elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(
             order.reject_reason
         ):
-            # P2-04/B9：OnRtnOrder 先到且 StatusMsg 为空时只落了占位原因；
+            # OnRtnOrder 先到且 StatusMsg 为空时只落了占位原因；
             # 随后到达的真实 ErrorID/ErrorMsg 必须替换占位，不能因终态丢弃。
             order.reject_reason = reason
             self._emit_order_record(order, reject_reason=reason)
@@ -1934,7 +1934,7 @@ class CtpTradeGateway(OrderPort):
         撤单失败不改变订单原状态，但必须留下 reject_reason 并刷新投影，
         避免“撤单没成功”在本地不可见。
 
-        B3：ErrorID=26（及“已全成交/已撤销/不可撤”等等价结果）不是拒单，
+        ErrorID=26（及“已全成交/已撤销/不可撤”等等价结果）不是拒单，
         只记录日志并刷新投影，绝不写 reject_reason；真正拒单错误才写。
         source 只进日志（区分 OnRspOrderAction/OnErrRtnOrderAction），不改变状态机。
         """
@@ -1978,7 +1978,7 @@ class CtpTradeGateway(OrderPort):
         if order is None:
             return
         raw_status = str(payload.get("OrderStatus", ""))
-        # B1：CTP OrderStatus=3（未成交不在队列）/5（未知）是过渡回报，
+        # CTP OrderStatus=3（未成交不在队列）/5（未知）是过渡回报，
         # mapping 已将其映射为 SUBMITTED，不能再无条件 return——否则
         # 柜台 3/3（已接受）时本地永远停在 PENDING，周期对账报状态不一致。
         # 3/5 绝不能置 CANCELLED；真正撤单只认 OrderStatus=4。
@@ -1992,7 +1992,7 @@ class CtpTradeGateway(OrderPort):
         elif status is OrderStatus.CANCELLED and not order.is_final:
             order.cancel()
         elif status is OrderStatus.REJECTED:
-            # P2-04/B9：StatusMsg 为空也要落可读占位原因；若先前的空/占位
+            # StatusMsg 为空也要落可读占位原因；若先前的空/占位
             # 原因收到带 StatusMsg 的回报，则升级为真实原因。
             reason = mapping.reject_reason_from_ctp(payload)
             if not order.is_final:
@@ -2072,7 +2072,7 @@ class CtpTradeGateway(OrderPort):
     def _on_account(self, payload: dict[str, Any]) -> None:
         """资金快照回报（balance_snapshot 等待它）。
 
-        P2-08：Balance 缺失时保留上次已知值，不用 Available 冒充客户权益。
+        Balance 缺失时保留上次已知值，不用 Available 冒充客户权益。
         """
         self._account = dict(payload)
         balance = payload.get("Balance")

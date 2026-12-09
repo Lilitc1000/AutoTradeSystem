@@ -108,7 +108,7 @@ class BacktestJobSpec:
     strategy_code: str | None = None
     signal_intervals: tuple[str, ...] = ()
     execution_interval: str = "1m"
-    # B8-B：IR 版本回测走独立引擎；LEGACY 不可进入（router 门禁）。
+    # IR 版本回测走独立引擎；LEGACY 不可进入（router 门禁）。
     strategy_kind: str | None = None
     plan: dict[str, Any] | None = None
     ir: dict[str, Any] | None = None
@@ -509,7 +509,7 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
         run.error = None
         run.finished_at = now
 
-        # B8-B：IR 时间线只落 data/backtest/{run_id}/timeline.parquet（run_job 负责），
+        # IR 时间线只落 data/backtest/{run_id}/timeline.parquet（run_job 负责），
         # 不写 strategy_state_events；实盘事件表不得用 instance_id=run_id 混入回测。
         await session.execute(delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
         for trade in report.trades:

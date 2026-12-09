@@ -39,7 +39,7 @@ export interface StrategyBrief {
   updated_at?: string;
   /** R-22/R-24：来自常用策略模板的默认副本；直接创建的自定义策略为 null。 */
   source_template_key?: string | null;
-  /** B8 可运行性提示；列表接口当前不一定返回，页面按需拉详情补齐。 */
+  /** 可运行性提示；列表接口当前不一定返回，页面按需拉详情补齐。 */
   kind?: StrategyKind;
   runnable?: boolean;
 }
@@ -67,10 +67,10 @@ interface StrategyTemplateRaw {
   default_params?: Record<string, unknown>;
 }
 
-/** B8：版本类型；LEGACY 只读（不可创建实例/回测/启动）。 */
+/** 版本类型；LEGACY 只读（不可创建实例/回测/启动）。 */
 export type StrategyKind = "IR" | "CODE" | "LEGACY";
 
-/** B8-D：后端 `_rule_summaries` 的展示摘要；前端不反向解析 PLAN/IR。 */
+/** 后端 `_rule_summaries` 的展示摘要；前端不反向解析 PLAN/IR。 */
 export interface StrategyRuleSummary {
   id: string;
   name: string;
@@ -87,7 +87,7 @@ export interface StrategyRuleSummary {
 
 export interface StrategyVersion {
   version: number;
-  /** B8：IR/CODE/LEGACY；旧后端缺省按 LEGACY 处理。 */
+  /** IR/CODE/LEGACY；旧后端缺省按 LEGACY 处理。 */
   kind?: StrategyKind;
   params: Record<string, unknown>;
   code: string;
@@ -103,7 +103,7 @@ export interface StrategyVersion {
   ir_schema_version?: number | null;
   compiled_hash?: string | null;
   preset_ref?: Record<string, unknown> | null;
-  /** B8-D：CODE 入口映射（rule_id → 类名），后端持久化；IR/LEGACY 为 null。 */
+  /** CODE 入口映射（rule_id → 类名），后端持久化；IR/LEGACY 为 null。 */
   code_entrypoints?: Record<string, string> | null;
   runnable?: boolean;
   rules?: StrategyRuleSummary[];
@@ -126,7 +126,7 @@ export interface StrategyDetail extends StrategyBrief {
   risk_source?: "version" | "default";
   /** C11：任一实例 STARTING/RECOVERING/RUNNING 时为 false（风控只读）。 */
   risk_editable?: boolean;
-  /** B8：当前版本契约快照；LEGACY 为 null 且 runnable=false。 */
+  /** 当前版本契约快照；LEGACY 为 null 且 runnable=false。 */
   kind?: StrategyKind;
   plan?: StrategyPlan | null;
   plan_schema_version?: number | null;
@@ -173,7 +173,7 @@ export interface StrategyLogItem {
   message: string;
 }
 
-/** B8-D：IR 创建（表单生成 PLAN+IR；`mode` 按后端归一化约定用大写）。 */
+/** IR 创建（表单生成 PLAN+IR；`mode` 按后端归一化约定用大写）。 */
 export interface StrategyIrCreatePayload {
   name: string;
   mode: "IR";
@@ -184,7 +184,7 @@ export interface StrategyIrCreatePayload {
   params?: Record<string, unknown>;
 }
 
-/** B8-D：自定义代码创建（CODE = PLAN + entrypoints + source_code）。
+/** 自定义代码创建（CODE = PLAN + entrypoints + source_code）。
  *
  *  `entrypoints` 在请求体里按契约放在 `code.entrypoints`（key = PLAN rule id），
  *  由 `createCode()` 统一包装；调用方只传语义上的 entrypoints 映射。
@@ -207,7 +207,7 @@ export interface StrategyTemplateCreatePayload {
   params: Record<string, unknown>;
 }
 
-/** B8-D：IR 新版本（PLAN/IR 必填，不得带代码）。 */
+/** IR 新版本（PLAN/IR 必填，不得带代码）。 */
 export interface StrategyIrVersionPayload {
   mode: "IR";
   plan: StrategyPlan;
@@ -217,7 +217,7 @@ export interface StrategyIrVersionPayload {
   changelog: string;
 }
 
-/** B8-D：CODE 新版本（PLAN + source_code + code.entrypoints）。 */
+/** CODE 新版本（PLAN + source_code + code.entrypoints）。 */
 export interface StrategyCodeVersionPayload {
   mode: "CODE";
   plan: StrategyPlan;
@@ -233,7 +233,7 @@ export type StrategyVersionPayload = StrategyIrVersionPayload | StrategyCodeVers
 
 export interface StrategyInstancePayload {
   version: number;
-  /** B8-D：可省略，由后端按 PLAN universe × (evaluation ∪ execution) 推导；
+  /** 可省略，由后端按 PLAN universe × (evaluation ∪ execution) 推导；
    *  显式传入必须与 PLAN 一致，否则 422。 */
   subscriptions?: { symbol: string; interval: string }[];
   capital_slice: string;
@@ -478,7 +478,7 @@ export class StrategyApiError extends Error {
   readonly status: number;
   readonly code: string | null;
   readonly context: Record<string, unknown> | null;
-  /** B8-A：JSON Pointer（如 /rules/0/conditions/args/1/left/tf），用于定位字段。 */
+  /** JSON Pointer（如 /rules/0/conditions/args/1/left/tf），用于定位字段。 */
   readonly path: string | null;
 
   constructor(
@@ -592,10 +592,10 @@ export const strategiesApi = {
     return out;
   },
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
-  /** B8-D：IR 创建（PLAN 必填，前端构造结构化 IR）。 */
+  /** IR 创建（PLAN 必填，前端构造结构化 IR）。 */
   createIr: (payload: StrategyIrCreatePayload) =>
     req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-  /** B8-D：CODE 创建（PLAN + source_code + code.entrypoints）。 */
+  /** CODE 创建（PLAN + source_code + code.entrypoints）。 */
   createCode: (payload: StrategyCodeCreatePayload) =>
     req<StrategyDetail>(
       "POST",
@@ -614,7 +614,7 @@ export const strategiesApi = {
   /** R-24：常用策略创建（服务端注入模板 code/schema，并按表单生成 PLAN）。 */
   createFromTemplate: (payload: StrategyTemplateCreatePayload) =>
     req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-  /** B8-A：PLAN 校验（不写库）；CODE 可传 entrypoints 校验 key 集合一致。 */
+  /** PLAN 校验（不写库）；CODE 可传 entrypoints 校验 key 集合一致。 */
   planValidate: (
     plan: StrategyPlan,
     mode: "ir" | "custom_code",
@@ -626,7 +626,7 @@ export const strategiesApi = {
       { plan, mode, ...(entrypoints ? { entrypoints } : {}) },
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
-  /** B8-A：IR 校验/编译（并校验 PLAN 一致性）。 */
+  /** IR 校验/编译（并校验 PLAN 一致性）。 */
   irValidate: (plan: StrategyPlan, ir: Record<string, unknown>, paramsSchema?: Record<string, unknown>) =>
     req<IrValidateResponse>("POST", "/ir/validate", {
       plan,
@@ -669,7 +669,7 @@ export const strategiesApi = {
       timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
-  /** B8-D：实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
+  /** 实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
   instanceState: (strategyId: string, instanceId: string, symbol?: string, signal?: AbortSignal) => {
     return req<InstanceStateResponse>(
       "GET",
@@ -678,7 +678,7 @@ export const strategiesApi = {
       { signal },
     );
   },
-  /** B8-D：实例状态事件（按 seq 升序；前端时间线展示时再倒序）。 */
+  /** 实例状态事件（按 seq 升序；前端时间线展示时再倒序）。 */
   instanceEvents: (
     instanceId: string,
     options: {

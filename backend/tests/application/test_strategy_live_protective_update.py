@@ -479,7 +479,7 @@ class TestProtectiveUpdateRuntime:
     async def test_worker_update_persists_real_pg_and_manual_patch_is_409(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """E12-4-05 PASS(SIM)：on_bar→worker→父进程→真实 PG 更新自身 ARMED 单。
+        """PASS(SIM)：on_bar→worker→父进程→真实 PG 更新自身 ARMED 单。
 
         覆盖边界：
         - ``LiveCodeWorker`` 在测试进程内真实执行 ``ctx.update_protective``（非 bwrap）；

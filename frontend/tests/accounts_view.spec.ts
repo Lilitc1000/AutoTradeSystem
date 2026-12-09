@@ -223,7 +223,7 @@ describe("AccountsView 表单字段纵向堆叠（U-15）", () => {
   });
 });
 
-describe("AccountsView 账号列表行化（P2-17）", () => {
+describe("AccountsView 账号列表行化", () => {
   it("每个账号渲染为一行（名称/环境/服务窗口/测试结果/操作），不再嵌套卡片", async () => {
     const wrapper = mountAccountsView();
     await flushPromises();

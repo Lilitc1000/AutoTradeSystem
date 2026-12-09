@@ -1,4 +1,4 @@
-"""B8-E：旧 live 入口与旧 pending 写入路径退役的静态/结构回归。
+"""旧 live 入口与旧 pending 写入路径退役的静态/结构回归。
 
 这些断言防止后续改动把旧 ``strategy_worker``、旧 sandbox supervisor 分支
 或旧 pending 表写回 live 路径。LEGACY 行为由 service/router 测试覆盖，

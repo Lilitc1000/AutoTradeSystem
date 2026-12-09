@@ -9,12 +9,12 @@
  *  - 目标：DOM/listeners 相对基线 <10%、行情 EventSource=1、KLine=1、无长期增长。
  *
  *  证据：每行 `WORKER_SOAK_SAMPLE {json}`、最终 `WORKER_SOAK_SUMMARY {json}`；
- *  S02_SHOT_DIR 指向 20261119/worker-soak。
+ *  E2E_SHOT_DIR 指向 20261119/worker-soak。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 
-const EVID_DIR = process.env.S02_SHOT_DIR || "";
+const EVID_DIR = process.env.E2E_SHOT_DIR || "";
 const ROUNDS = 20;
 const LIST_MS = 8_000;
 const DETAIL_MS = 8_000;

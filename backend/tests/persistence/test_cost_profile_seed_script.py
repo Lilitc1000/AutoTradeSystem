@@ -1,4 +1,4 @@
-"""Wave RC-B2 补 seed 脚本：已 stamp head 的库缺行/空表/幂等/不覆盖。
+"""补 seed 脚本：已 stamp head 的库缺行/空表/幂等/不覆盖。
 
 迁移 ``a9b8c7d6e5f4`` 只在 upgrade 时写 seed；已应用（stamp=head）的库不会自动
 补行。本文件验证 ``scripts/data/seed_cost_profiles.py`` 的补种入口：

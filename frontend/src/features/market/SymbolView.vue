@@ -68,7 +68,7 @@ const ownerScope = useOwnerScopeStore();
 
 /** KeepAlive include 按组件 name 匹配（路由 name 是 "symbol"，不能用路由名）。 */
 defineOptions({ name: "SymbolView" });
-/** P2-01：查看他人 owner 时交易页只读，禁止下单/保护单写；数据仍可查看。 */
+/** 查看他人 owner 时交易页只读，禁止下单/保护单写；数据仍可查看。 */
 const readOnly = computed(() => ownerScope.viewingOther);
 
 /** 路由里的详情品种：只有仍处于 symbol 路由且带 param 时才算有效。
@@ -181,7 +181,7 @@ const quoteOpenInterest = computed(() =>
   quoteVisible.value ? num(quote.value?.open_interest) : null,
 );
 
-/** F80-C2：LIVE 行情不可执行 → 保护单/开仓入口阻断（OrderPanel 内部同一判定）。
+/** LIVE 行情不可执行 → 保护单/开仓入口阻断（OrderPanel 内部同一判定）。
  *  环境优先取行情响应（后端按 active 账号判定），缺失时用账号 effective_environment 兜底。 */
 const environment = computed(() => tradeAccounts.active?.effective_environment ?? null);
 const openBlockedReason = computed(() => liveOpenBlockedReason(quote.value, environment.value));
@@ -390,7 +390,7 @@ function openProtectiveModal() {
     message.warning("未激活交易账号，无法创建保护单");
     return;
   }
-  // F80：按钮已禁用；这里兜底拦截程序化调用（实盘行情不可执行时保护单延后）。
+  // 按钮已禁用；这里兜底拦截程序化调用（实盘行情不可执行时保护单延后）。
   if (openBlockedReason.value) {
     message.warning(openBlockedReason.value);
     return;
@@ -823,7 +823,7 @@ onUnmounted(() => {
         <n-tag size="small" :bordered="false" type="info">{{ instrument?.exchange ?? "--" }}</n-tag>
         <span class="qh-symbol num text-tertiary">{{ symbol }}</span>
         <QuoteSourceBadge :quote="quote" />
-        <!-- F80-C1：CTP 手动查看订阅状态；只说明订阅登记/权限，不代表实时行情 -->
+        <!-- CTP 手动查看订阅状态；只说明订阅登记/权限，不代表实时行情 -->
         <n-tag
           v-if="manualViewDisplay"
           size="tiny"
@@ -849,7 +849,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- W3-01/W3-03：账号上下文与数据错误 -->
+    <!-- 账号上下文与数据错误 -->
     <n-alert v-if="noActiveAccount" type="warning" data-testid="no-active-account">
       <div class="guide-row">
         <span>未激活交易账号——可查看行情，但无法下单/平仓。</span>

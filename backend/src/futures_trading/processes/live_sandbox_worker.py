@@ -1,4 +1,4 @@
-"""B8-C3 CODE 策略沙箱 worker：每实例 bwrap 内执行用户代码，JSONL 协议。
+"""CODE 策略沙箱 worker：每实例 bwrap 内执行用户代码，JSONL 协议。
 
 安全边界（bwrap/rlimit 见 ``platform/sandbox.py``；旧 ``strategy_worker`` 已随 B8-E 删除）：
 

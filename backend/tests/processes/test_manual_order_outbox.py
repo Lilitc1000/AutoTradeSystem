@@ -1,4 +1,4 @@
-"""O4-D 硬切：手动 OPEN 同事务写 audit + order_outbox（真实 PG）。
+"""硬切：手动 OPEN 同事务写 audit + order_outbox（真实 PG）。
 
 覆盖设计页 §9.1/§12.2/§24 与 O4-D 硬切：
 - 手动 OPEN 永远走 outbox：同一事务写 audit 与 outbox，返回 queued/outbox_ids；
@@ -36,7 +36,7 @@ pytestmark = pytest.mark.db
 
 
 def _assert_no_direct_publish_channel() -> None:
-    """O4-D 硬切：手动路由不持有总线，不存在 direct publish 通道。"""
+    """硬切：手动路由不持有总线，不存在 direct publish 通道。"""
     assert not hasattr(manual_module, "MessageBus")
 
 
@@ -206,7 +206,7 @@ async def test_outbox_uses_id_returned_by_enqueue(
 
 
 # ---------------------------------------------------------------------------
-# O4-B：client_request_id 幂等（手动 OPEN 单腿永远生效）
+# client_request_id 幂等（手动 OPEN 单腿永远生效）
 # ---------------------------------------------------------------------------
 
 
@@ -334,7 +334,7 @@ async def test_client_request_id_concurrent_conflict_returns_existing_row(
 async def test_close_rejected_409_without_side_effects_and_ignores_client_request_id(
     manual_db: tuple[Database, int, WebUser],
 ) -> None:
-    """O4-D 硬切：CLOSE 永远 409，不读快照、不写 outbox/审计。"""
+    """硬切：CLOSE 永远 409，不读快照、不写 outbox/审计。"""
     db, account_id, user = manual_db
     payload = _payload(
         account_id,

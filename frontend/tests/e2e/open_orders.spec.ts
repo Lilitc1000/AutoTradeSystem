@@ -1,4 +1,4 @@
-/** W12-A / S-01 当前挂单卡 + 撤单 / 改价改量（定向 E2E，交易接口全 mock）。
+/** S-01 当前挂单卡 + 撤单 / 改价改量（定向 E2E，交易接口全 mock）。
  *
  *  只验证前端行为与契约消费：
  *  - 只显示 `orders?open=true` 的活动单，成交动态不混入挂单/撤单；
@@ -93,7 +93,7 @@ interface OrdersMockState {
   cancelStatus: number | null;
   cancelDetail: string;
   amendStatus: number | null;
-  /** P2-18：按后端错误码注入失败语义；缺省按状态码映射。 */
+  /** 按后端错误码注入失败语义；缺省按状态码映射。 */
   amendCode: string | null;
 }
 

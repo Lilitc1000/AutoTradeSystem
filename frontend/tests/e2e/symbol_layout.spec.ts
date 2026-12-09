@@ -132,7 +132,7 @@ test.describe("详情页布局：图表卡与右侧卡底部对齐", () => {
     expect(klineBoxes.chart!.height).toBeGreaterThan(300);
     expect(klineBoxes.chart!.bottom).toBeLessThanOrEqual(klineBoxes.card.bottom);
 
-    const shotDir = process.env.S02_SHOT_DIR ?? "";
+    const shotDir = process.env.E2E_SHOT_DIR ?? "";
     if (shotDir) {
       await page.screenshot({ path: `${shotDir}/symbol-layout-kline.png`, fullPage: true });
     }

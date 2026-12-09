@@ -1228,7 +1228,7 @@ class RollExecutor:
         severity: str = "P1",
         keep_rolling: bool = False,
     ) -> None:
-        # P0-3：保护重建失败时旧仓已平、新仓裸奔，必须保持实例 ROLLING，
+        # 保护重建失败时旧仓已平、新仓裸奔，必须保持实例 ROLLING，
         # 直到重建成功或人工确认；其余失败按 §9 恢复 ownership。
         if not keep_rolling:
             await self._restore_ownership(plan)

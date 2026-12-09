@@ -149,7 +149,7 @@ async def start_instance(
     ``FOR UPDATE`` 串行；``web_users`` 行锁与 per-user 配额 advisory lock
     共同防止并发 start 突破配额。
 
-    B8-A：LEGACY/NULL 实例返回 422 ``LEGACY_STRATEGY_RETIRED``；实例
+    LEGACY/NULL 实例返回 422 ``LEGACY_STRATEGY_RETIRED``；实例
     ``runtime_kind`` 与绑定版本 kind 不一致返回 422 ``INSTANCE_RUNTIME_MISMATCH``。
     """
     preflight = await _preflight_start_dry_run(
@@ -166,7 +166,7 @@ async def start_instance(
             if instance.strategy_version_pk is not None
             else None
         )
-        # B8-A 硬切换：旧 runtime 已无表可写（pending 已归档），LEGACY/NULL
+        # 硬切换：旧 runtime 已无表可写（pending 已归档），LEGACY/NULL
         # 实例不得启动；实例 runtime_kind 还必须与绑定版本一致。
         runtime_kind = str(instance.runtime_kind or "LEGACY").upper()
         version_mode = strategy_version_run_mode(version)
@@ -284,7 +284,7 @@ async def start_instance(
                 },
             )
             raise ValidationError("实盘权限已关闭，不能启动绑定实盘账号的实例；请联系管理员")
-        # B8-C4 P0：API 同步执行启动门禁（环境声明/权限/能力）。LIVE 能力
+        # P0：API 同步执行启动门禁（环境声明/权限/能力）。LIVE 能力
         # 未 PASS 或账号环境未声明时立即 422，不能用“先写 STARTING、等
         # supervisor 再拒绝”的异步窗口放行；supervisor 仍保留同一门禁兜底。
         if environment == "LIVE":
@@ -433,6 +433,6 @@ async def stop_instance(
             )
         )
         await session.flush()
-    # B8-C3：实例停止后清理 Redis 当前态（超出事务，失败只告警）。
+    # 实例停止后清理 Redis 当前态（超出事务，失败只告警）。
     await delete_runtime_state(instance_id)
     return instance_brief(instance)

@@ -1,4 +1,4 @@
-"""B8-D：策略详情/实例监控/事件时间线 API 契约。
+"""策略详情/实例监控/事件时间线 API 契约。
 
 覆盖：PLAN/IR/kind/runnable/preset 与规则链摘要、实例 runtime_config/universe/
 status、多品种当前态、未声明阶段、事件过滤/分页、owner/admin 权限、无实例与

@@ -20,7 +20,7 @@ export const QUOTE_BATCH_CHANNEL = "md.quotes.batch";
 export interface QuoteBatchFrame {
   /** 发布源（后端恒为 tq）；缺失/未知按 null，不猜。 */
   source: QuoteSource | null;
-  /** 本批最新行情时间；不参与展示，仅调试。 */
+  /** 最新行情时间；不参与展示，仅调试。 */
   ts: string | null;
   quotes: Record<string, QuoteSnapshot>;
 }

@@ -77,7 +77,7 @@ TERMINAL_STATUSES = (
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
 
-# O2-B：策略单 producer 侧取消口径（INV-O2-6/8）。
+# 策略单 producer 侧取消口径（INV-O2-6/8）。
 STRATEGY_SOURCE = "STRATEGY"
 # 只有未投递行（PENDING/CLAIMED）可由 producer 取消；PUBLISHED 可能已在
 # gateway 队列中，必须由 gateway intent 门控/expiry 收敛（§22.6）。
@@ -91,7 +91,7 @@ TERMINAL_INTENT_STATUSES = ("CANCELLED", "REJECTED", "SUPERSEDED")
 AUDIT_OUTBOX_CANCELLED = "order_outbox.cancelled"
 
 
-# O4-B：`client_request_id` 参数指纹覆盖所有会影响下单结果的字段（§24.3）。
+# `client_request_id` 参数指纹覆盖所有会影响下单结果的字段（§24.3）。
 # 只做“同一请求”判等，不作为业务键；不得漏掉任一可改变报单内容的字段。
 REQUEST_FINGERPRINT_FIELDS: tuple[str, ...] = (
     "account_id",

@@ -1,10 +1,10 @@
 /** 账户 store：摘要 + 持仓（柜台快照优先，缺失回退本地投影）+ 订单/成交。
  *
- *  Wave 3 不变量：
+ *  不变量：
  *  - 无激活账号（activeId=null）不发任何交易类请求，进入 empty 态；
  *  - 切换账号/退出登录 reset() 清空旧数据，并用请求序号丢弃旧响应；
  *  - 失败不静默：error + status=error，页面必须渲染并提供重试。
- *  W12-A/S-01：openOrders 只装 `orders?open=true` 的活动单（后端过滤，§7.1）；
+ *  openOrders 只装 `orders?open=true` 的活动单（后端过滤，§7.1）；
  *  挂单失败单独记 openOrdersError，不拖垮资金/持仓（挂单卡可独立重试）。
  */
 
@@ -128,7 +128,7 @@ export const useAccountStore = defineStore("account", () => {
     const scopeOwnerId = viewingOther ? ownerScope.ownerId : null;
     const activeId = tradeAccounts.activeId;
     if (!viewingOther && activeId === null) {
-      // W3-01：无激活账号不发交易类请求；W3-02：清空旧账号数据。
+      // 无激活账号不发交易类请求；W3-02：清空旧账号数据。
       _reqSeq += 1;
       accountId.value = null;
       _dataKey = null;
@@ -205,7 +205,7 @@ export const useAccountStore = defineStore("account", () => {
     _unsub?.();
     _unsub = null;
     streamError.value = null;
-    // P2-01：查看他人 owner 时没有跨账号 SSE（且只读），仅靠轮询刷新。
+    // 查看他人 owner 时没有跨账号 SSE（且只读），仅靠轮询刷新。
     // 必须先清空 _streamAccountId，否则切回本人时会被误判为“已订阅”。
     if (useOwnerScopeStore().viewingOther) {
       _streamAccountId = null;

@@ -1,4 +1,4 @@
-"""B8：新 ``strategy_order_intents`` 维护路径（停止/切换/删除/权限撤销）。
+"""新 ``strategy_order_intents`` 维护路径（停止/切换/删除/权限撤销）。
 
 覆盖：
 - 切换只取消 OPEN intent，CLOSE 减仓意图保留；

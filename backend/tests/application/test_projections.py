@@ -100,7 +100,7 @@ class TestProjectTrades:
         assert projection.realized_pnl == Decimal("200")
 
     def test_close_today_only_reduces_today_bucket(self) -> None:
-        """W2-03：今日开 2 → CLOSE_TODAY 1 → today=1/yesterday=0（不误扣昨仓）。"""
+        """今日开 2 → CLOSE_TODAY 1 → today=1/yesterday=0（不误扣昨仓）。"""
         now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
         trades = [
             _trade("LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00"),
@@ -115,7 +115,7 @@ class TestProjectTrades:
         assert projection.realized_pnl == Decimal("50")
 
     def test_close_today_does_not_touch_yesterday_bucket(self) -> None:
-        """W2-03：只有昨仓时 CLOSE_TODAY 不得误扣昨仓（只扣可扣今仓）。"""
+        """只有昨仓时 CLOSE_TODAY 不得误扣昨仓（只扣可扣今仓）。"""
         now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
         trades = [
             _trade("LONG", "OPEN", "1", "3000", "2026-10-20T01:00:00+00:00"),  # 昨仓
@@ -129,7 +129,7 @@ class TestProjectTrades:
         assert projection.realized_pnl == Decimal("0")
 
     def test_close_yesterday_only_reduces_yesterday_bucket(self) -> None:
-        """W2-03：昨 1 + 今 1 → CLOSE_YESTERDAY 1 → yesterday=0/today=1。"""
+        """昨 1 + 今 1 → CLOSE_YESTERDAY 1 → yesterday=0/today=1。"""
         now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
         trades = [
             _trade("LONG", "OPEN", "1", "3000", "2026-10-20T01:00:00+00:00"),
@@ -146,7 +146,7 @@ class TestProjectTrades:
         assert projection.realized_pnl == Decimal("200")
 
     def test_plain_close_non_shfe_does_not_misdeduct_today(self) -> None:
-        """W2-03：非 SHFE 通用 CLOSE 无昨仓时只扣今仓，不把今仓算成昨仓。"""
+        """非 SHFE 通用 CLOSE 无昨仓时只扣今仓，不把今仓算成昨仓。"""
         now = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)
         trades = [
             _trade("LONG", "OPEN", "2", "3000", "2026-10-21T01:30:00+00:00", contract="i2701"),
@@ -397,7 +397,7 @@ class TestProjectAccountTrades:
 
 
 class TestCrossDayReplay:
-    """B5：历史成交跨多个交易日重放时，今昨桶必须按成交所属交易日滚动。
+    """历史成交跨多个交易日重放时，今昨桶必须按成交所属交易日滚动。
 
     回归现场：trades.ts 为 11-01/11-02，重启时 now=11-04；旧实现用单一
     now 判断 is_today，历史 CLOSE_TODAY 全部只扣 today(0) → 3 笔平今失效，

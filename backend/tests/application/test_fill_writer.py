@@ -125,7 +125,7 @@ class TestFillWriter:
     async def test_ctp_commission_persisted_with_source(
         self, writer: FillWriter, db: Database, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-07：ctp 来源手续费原值落库，且不产生手续费告警。"""
+        """ctp 来源手续费原值落库，且不产生手续费告警。"""
         await _seed_submit_projection(db, quantity="2")
         with caplog.at_level("WARNING", logger=fill_writer_module.__name__):
             assert (
@@ -140,7 +140,7 @@ class TestFillWriter:
     async def test_missing_commission_persists_zero_with_warning(
         self, writer: FillWriter, db: Database, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-07：手续费缺失不得静默，落 0 同时带 order/trade 标识告警。"""
+        """手续费缺失不得静默，落 0 同时带 order/trade 标识告警。"""
         await _seed_submit_projection(db, quantity="2")
         payload = _fill()
         payload.pop("commission")
@@ -160,7 +160,7 @@ class TestFillWriter:
     async def test_zero_commission_persists_zero_with_warning(
         self, writer: FillWriter, db: Database, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-07：柜台明确返回 0 也要可观测，不能当成正常的非零手续费。"""
+        """柜台明确返回 0 也要可观测，不能当成正常的非零手续费。"""
         await _seed_submit_projection(db, quantity="2")
         with caplog.at_level("WARNING", logger=fill_writer_module.__name__):
             assert (
@@ -181,7 +181,7 @@ class TestFillWriter:
     async def test_missing_submit_projection_marks_quantity_unknown(
         self, writer: FillWriter, db: Database, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """P0-3：缺提交投影时成交仍落库，但明确标记委托量未知且不显示 FILLED。"""
+        """缺提交投影时成交仍落库，但明确标记委托量未知且不显示 FILLED。"""
         with caplog.at_level("WARNING", logger=fill_writer_module.__name__):
             assert await writer.persist(_fill(quantity="2", filled_quantity="2")) is True
         async with db.session() as session:
@@ -216,7 +216,7 @@ class TestFillWriter:
             order = (await session.execute(select(models.Order))).scalars().one()
             trade = (await session.execute(select(models.Trade))).scalars().one()
         assert order.account_id == account_id
-        assert trade.account_id == account_id  # W2-01：Trade 也落账号归属
+        assert trade.account_id == account_id  # Trade 也落账号归属
 
     async def test_per_fill_quantity_and_cumulative_order_total(
         self, writer: FillWriter, db: Database
@@ -317,7 +317,7 @@ class TestFillWriter:
 async def test_bracket_failure_rolls_back_fill(
     writer: FillWriter, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-10：保护单创建失败必须回滚成交，不能出现“成交成功但保护单丢失”。"""
+    """保护单创建失败必须回滚成交，不能出现“成交成功但保护单丢失”。"""
     async with db.session() as session:
         owner = models.WebUser(username="bracket-fail-owner", password_hash="x", role="user")
         session.add(owner)
@@ -421,7 +421,7 @@ async def test_persist_saves_trade_date_and_uses_it_for_ts(
 async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
     writer: FillWriter, db: Database
 ) -> None:
-    """P2-05：成交回报补订单柜台交易日，但不覆盖已有报单时间。"""
+    """成交回报补订单柜台交易日，但不覆盖已有报单时间。"""
     await _seed_submit_projection(db)
     async with db.session() as session:
         order = (await session.execute(select(models.Order))).scalars().one()
@@ -434,7 +434,7 @@ async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
 
 
 class TestTradeIdempotencyAcrossAccounts:
-    """P1-1：NULL 账号部分唯一索引 + 跨账号同 trade_id 隔离。"""
+    """NULL 账号部分唯一索引 + 跨账号同 trade_id 隔离。"""
 
     async def test_duplicate_null_account_trade_id_only_once(
         self, writer: FillWriter, db: Database
@@ -512,7 +512,7 @@ class TestTradeIdempotencyAcrossAccounts:
 
 
 class TestFillAccountMismatch:
-    """P1-3：成交账号与订单归属不一致 → fail-closed，绝不写跨账号行。"""
+    """成交账号与订单归属不一致 → fail-closed，绝不写跨账号行。"""
 
     async def test_fill_account_mismatch_rejected(
         self,

@@ -51,7 +51,7 @@ from .instance.query import (
     _strategy_updated_at,
 )
 
-# B7 / R-22：seed 副本的版本 changelog 标记；seed 副本不占用 F-102 新建重复窗口
+# R-22：seed 副本的版本 changelog 标记；seed 副本不占用 F-102 新建重复窗口
 # （否则「常用策略」默认名/默认代码会命中刚刚 seed 的副本并错误返回旧参数）。
 SEED_COPY_CHANGELOG = "默认模板副本"
 
@@ -75,7 +75,7 @@ async def create_strategy(
 ) -> dict[str, Any]:
     """创建策略 + 首版（版本 1）。
 
-    B8-D 契约优先：
+    契约优先：
     - ``mode=IR``：必须 ``plan + ir``，写 ``kind=IR`` 与自动 hash；
     - ``mode=CODE``（兼容前端 ``custom_code``）：必须 ``plan + source_code +
       code.entrypoints``，写 ``kind=CODE``；
@@ -219,7 +219,7 @@ async def create_strategy(
             for symbol in prepared.plan["universe"]["symbols"]
         ]
 
-    # 批次2/INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
+    # INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
     # 避免 20s 沙箱预算期间持有任何 DB 锁。
     if prepared is not None:
         await ensure_prepared_dry_run(
@@ -274,7 +274,7 @@ async def create_strategy(
                     owner_username=await _owner_username(session, duplicate.owner_id),
                 )
         if source_template_key is not None and owner_id is not None:
-            # B7 / R-22：同一用户同一模板最多一份副本；seed 副本也占用该约束。
+            # R-22：同一用户同一模板最多一份副本；seed 副本也占用该约束。
             existing = (
                 await session.execute(
                     select(Strategy.id)
@@ -407,7 +407,7 @@ async def seed_default_strategy(
             code_hash=code_hash(template.code),
             params_schema=schema,
             changelog=SEED_COPY_CHANGELOG,
-            # B8-A：模板副本同属旧创建路径，显式 LEGACY。
+            # 模板副本同属旧创建路径，显式 LEGACY。
             kind="LEGACY",
         )
     )

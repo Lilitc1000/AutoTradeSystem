@@ -327,7 +327,7 @@ test.describe("回测多周期扫描", () => {
     await expect(modal.getByTestId("backtest-scan-pending-created")).toHaveCount(0);
     await expect(modal.getByTestId("backtest-scan-pending-missing")).toHaveCount(0);
 
-    // P1-3：有失败候选时 toast 必须是警告语义，不能仍提示“扫描完成”成功。
+    // 有失败候选时 toast 必须是警告语义，不能仍提示“扫描完成”成功。
     await expect(page.locator(".n-message")).toContainText("部分成功");
     // 1280 宽下 toast 已在顶栏下方，不得压住账号选择器。
     await expectToastBelowAccountSwitcher(page);
@@ -339,7 +339,7 @@ test.describe("回测多周期扫描", () => {
     await expect(modal.getByTestId("backtest-scan-failures")).toContainText(
       "候选回测执行异常",
     );
-    // P1-2：失败候选必须给出下一步，且不得把预检“样本不足”伪装成候选失败。
+    // 失败候选必须给出下一步，且不得把预检“样本不足”伪装成候选失败。
     await expect(modal.getByTestId("backtest-scan-failure-next")).toContainText(
       "调整回测区间",
     );
@@ -624,11 +624,11 @@ test.describe("回测报告 meta 三态", () => {
     await expect(page.getByTestId("backtest-meta-execution")).toContainText("5m");
     await expect(page.getByTestId("backtest-meta-signals")).toContainText("15m / day");
     await expect(page.getByTestId("backtest-meta-rolls")).toContainText("3");
-    // P1-5：页头副标题必须与摘要的真实执行周期一致，不能写死 1m。
+    // 页头副标题必须与摘要的真实执行周期一致，不能写死 1m。
     const pageSub = (await page.locator(".page-head .page-sub").textContent()) ?? "";
     expect(pageSub).toContain("执行 5m");
     expect(pageSub).not.toContain("1m 执行");
-    // P1-4：已完成报告展示权益曲线，而不是“暂无权益数据”。
+    // 已完成报告展示权益曲线，而不是“暂无权益数据”。
     await expect(page.locator(".equity-dom")).toBeVisible();
     await expect(page.getByText("未保存权益曲线数据")).toHaveCount(0);
     await shot(page, "report-meta-applied");

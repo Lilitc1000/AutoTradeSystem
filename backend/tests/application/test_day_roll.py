@@ -149,7 +149,7 @@ async def _seed_account_trade(
 async def test_rollover_isolates_accounts_and_is_idempotent(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W2-02：A/B 两个账号分别写 DailyPnl，重复日切不新增行。"""
+    """A/B 两个账号分别写 DailyPnl，重复日切不新增行。"""
     async with db.session() as session:
         strategy = models.Strategy(
             strategy_id="stg-ab",
@@ -217,7 +217,7 @@ async def test_rollover_isolates_accounts_and_is_idempotent(
 async def test_rollover_skips_instance_with_multiple_accounts(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-5：跨账号实例不写 DailyPnl/不清零，同时停止实例并写 P0 风险事件。"""
+    """跨账号实例不写 DailyPnl/不清零，同时停止实例并写 P0 风险事件。"""
     await _seed(db)
     await _seed_account_trade(
         db,

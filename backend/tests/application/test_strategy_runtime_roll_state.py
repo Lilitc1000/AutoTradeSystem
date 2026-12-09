@@ -439,7 +439,7 @@ class TestCzceRollEndToEnd:
         assert executed["status"] == "EXECUTED"
         assert executed["qty"] >= 1
         assert report.config["roll_executed_count"] == 1
-        # P1-2：报告逐事件带运行期 status（输入事件行不再只有静态字段）。
+        # 报告逐事件带运行期 status（输入事件行不再只有静态字段）。
         assert [row["status"] for row in report.config["roll_events"]] == ["EXECUTED"]
         assert report.config["roll_events"][0]["qty"] == executed["qty"]
 
@@ -460,7 +460,7 @@ class TestCzceRollEndToEnd:
         assert len(roll_close) == 1
         assert len(roll_open) == 1
         assert roll_open[0]["symbol"] == "TA"
-        # P1-1：roll_events[].qty 是**手数**（与内置引擎同口径），不是仓位桶数；
+        # roll_events[].qty 是**手数**（与内置引擎同口径），不是仓位桶数；
         # 旧实现写 handled（恒 1），83 手的持仓会被报告成 1 手。
         closed_lots = Decimal(str(roll_close[0]["quantity"]))
         assert closed_lots > Decimal("1")

@@ -202,11 +202,11 @@ class Strategy(Base):
     universe: Mapped[list] = mapped_column(JSONB, nullable=False)
     code: Mapped[str | None] = mapped_column(Text, nullable=True)
     params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    # W12-C1-0：默认版本指针（新建实例/回测默认值）；不改变运行中实例已绑版本。
+    # 默认版本指针（新建实例/回测默认值）；不改变运行中实例已绑版本。
     # 历史行由 migration 回填 MAX(version)，新建策略在 create_strategy 写首版。
     current_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
-    # B7.2 / R-22：来源模板 key（seed 与常用策略创建写入；直接创建为 NULL）。
+    # R-22：来源模板 key（seed 与常用策略创建写入；直接创建为 NULL）。
     # 部分唯一索引保证同一用户同一模板最多一份副本（删除后可主动再建）。
     source_template_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
@@ -242,7 +242,7 @@ class StrategyVersion(Base):
     params_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     changelog: Mapped[str | None] = mapped_column(Text, nullable=True)
     backtest_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # B8-A：IR v1 版本类型与不可变快照。``kind`` 只由 migration/新创建入口写；
+    # IR v1 版本类型与不可变快照。``kind`` 只由 migration/新创建入口写；
     # 历史版本统一回填 LEGACY（只读、不可启动/重跑）。
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="LEGACY")
     plan: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
@@ -252,7 +252,7 @@ class StrategyVersion(Base):
     ir_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     compiled_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     preset_ref: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    # B8-D：CODE 入口映射（rule_id → 类名）持久化。不能按源码类声明顺序推断：
+    # CODE 入口映射（rule_id → 类名）持久化。不能按源码类声明顺序推断：
     # 详情/版本与新版复用均只读这一列，缺失即不可启动（fail-closed）。
     code_entrypoints: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
@@ -300,7 +300,7 @@ class StrategyInstance(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
     subscriptions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     state: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    # W12-C1-0 / R-10：启动时冻结的策略级保证金风控配置。
+    # R-10：启动时冻结的策略级保证金风控配置。
     # 历史实例为 NULL（不回填），读取方必须按“未冻结”处理而非“无上限”。
     risk_limits: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     capital_slice: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
@@ -309,7 +309,7 @@ class StrategyInstance(Base):
     last_bar_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # B8-A：实例创建时冻结的 PLAN/IR 快照与执行调度（运行时只读 runtime_config，
+    # 实例创建时冻结的 PLAN/IR 快照与执行调度（运行时只读 runtime_config，
     # 不解析 PLAN）。LEGACY 实例 runtime_kind='LEGACY'、快照全 null。
     plan_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -512,7 +512,7 @@ class StrategyOrderIntent(Base):
       WHERE status IN ('PENDING','EXECUTING','UNKNOWN')``；
     - **没有 TTL 列**：``execution_open_ts`` 就是 PENDING 的硬截止（下一根执行
       bar 开盘），v1 不产生 EXPIRED；旧 ``strategy_pending_signals`` 在
-      B8-A migration 中已归档重命名，不存在双写。
+      migration 中已归档重命名，不存在双写。
     """
 
     __tablename__ = "strategy_order_intents"
@@ -529,7 +529,7 @@ class StrategyOrderIntent(Base):
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     quantity_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     requested_lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈价随 intent 落库，供报单与
+    # CODE ``ctx.open`` 的绝对止损/止盈价随 intent 落库，供报单与
     # 保护单链路重放/审计；IR 的相对 stop/take 不写在这里。
     stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
@@ -731,7 +731,7 @@ class Trade(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_trades_quantity"),
         UniqueConstraint("account_id", "trade_id", name="uq_trades_account_trade_id"),
-        # P1-1：account_id 为空的历史/兼容成交，仍要按 trade_id 幂等。
+        # account_id 为空的历史/兼容成交，仍要按 trade_id 幂等。
         # 普通多列唯一键对 NULL 不生效（NULL != NULL），必须用部分唯一索引。
         Index(
             "uq_trades_legacy_trade_id",
@@ -795,7 +795,7 @@ class DailyPnl(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "instance_id", "date", name="uq_daily_pnl_account_instance_date"),
-        # P2-10：PostgreSQL 普通唯一键不约束 NULL——历史 account_id IS NULL
+        # PostgreSQL 普通唯一键不约束 NULL——历史 account_id IS NULL
         # 的行需部分唯一索引，防止并发重复写入同一 instance/date。
         Index(
             "uq_daily_pnl_instance_date_null_account",
@@ -835,7 +835,7 @@ class Settlement(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "date", "source", name="uq_settlements_account_date_source"),
-        # P2-10：同上，NULL account_id 的历史结算行需部分唯一索引兜底。
+        # 同上，NULL account_id 的历史结算行需部分唯一索引兜底。
         Index(
             "uq_settlements_date_source_null_account",
             "date",
@@ -1070,7 +1070,7 @@ class BacktestTrade(Base):
     quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     price: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     commission: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
-    # Wave RC-C2：逐笔成本披露（旧任务/测试夹具为 NULL，不填 0 冒充）。
+    # 逐笔成本披露（旧任务/测试夹具为 NULL，不填 0 冒充）。
     slippage_cost: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     fee_detail: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     pnl: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
@@ -1339,7 +1339,7 @@ class RollLeg(Base):
 
 
 # ---------------------------------------------------------------- 人工平仓任务（F-10）
-# F10-A 只落契约与持久化；执行器（claim/attempt/成交汇总）在 F10-B 实现。
+# 只落契约与持久化；执行器（claim/attempt/成交汇总）在 F10-B 实现。
 # 状态集合必须与设计 §3 一致：任务/leg/attempt 三层状态机，任务唯一索引只覆盖
 # 活跃态，终态行保留以便审计与结果查询。
 MANUAL_CLOSE_TASK_STATUSES = (
@@ -1577,7 +1577,7 @@ ORDER_OUTBOX_STATUSES = (
     "DEAD",
 )
 ORDER_OUTBOX_SOURCES = ("MANUAL", "STRATEGY", "ROLL", "MANUAL_CLOSE")
-# O4-A：outbox 承载的指令种类（ORDER=下单，CANCEL=撤单）。
+# outbox 承载的指令种类（ORDER=下单，CANCEL=撤单）。
 ORDER_OUTBOX_COMMAND_TYPES = ("ORDER", "CANCEL")
 
 
@@ -1591,7 +1591,7 @@ class OrderOutbox(Base):
     - 状态迁移只允许 §5.1 定义写者，服务层条件 UPDATE 必须带当前状态/lease；
     - 不设到 ``orders`` 的 FK：outbox 先于订单占位行存在。
 
-    O4-A 扩展：``command_type`` 区分下单/撤单。CANCEL 行以
+    扩展：``command_type`` 区分下单/撤单。CANCEL 行以
     ``target_order_id`` 的在途部分唯一索引作为幂等边界；``idempotency_key``
     是撤单指令键（不写 ``orders``），业务列（contract/direction/offset/
     quantity）从目标订单复制，满足既有 NOT NULL 约束。
@@ -1606,7 +1606,7 @@ class OrderOutbox(Base):
         String(16), nullable=False, default="ORDER", server_default="ORDER"
     )
     target_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # O4-B 预留：客户端请求幂等键（本批只建列/唯一索引，不暴露 API 字段）。
+    # 预留：客户端请求幂等键（本批只建列/唯一索引，不暴露 API 字段）。
     client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     leg_no: Mapped[int] = mapped_column(
@@ -1711,7 +1711,7 @@ class OrderOutbox(Base):
             "expires_at",
             postgresql_where=text("status IN ('PENDING','PUBLISHED','CLAIMED')"),
         ),
-        # O4-A：同一订单最多一个在途撤单指令（并发重复撤单返回既有行）。
+        # 同一订单最多一个在途撤单指令（并发重复撤单返回既有行）。
         Index(
             "uq_order_outbox_cancel_active",
             "target_order_id",
@@ -1726,7 +1726,7 @@ class OrderOutbox(Base):
             "created_at",
             postgresql_where=text("target_order_id IS NOT NULL"),
         ),
-        # O4-B 预留：非空 client_request_id 全局唯一（本批只建列/索引）。
+        # 预留：非空 client_request_id 全局唯一（本批只建列/索引）。
         Index(
             "uq_order_outbox_client_request",
             "client_request_id",
@@ -1790,7 +1790,7 @@ class TradeAccount(Base):
     environment: Mapped[str] = mapped_column(
         String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
     )
-    # F80-D：账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
+    # 账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
     # 由 md_gateway 与 trade_gateway 共用（窗口外不建连/不重连）；不参与交易
     # 环境/权限判定；默认 STANDARD。
     ctp_session_profile: Mapped[str] = mapped_column(
@@ -1847,7 +1847,7 @@ class WebUser(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     live_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # B7.2 / R-22：默认策略副本 seed 审计标记（只增不改；删除副本不清空）。
+    # R-22：默认策略副本 seed 审计标记（只增不改；删除副本不清空）。
     default_strategy_seeded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

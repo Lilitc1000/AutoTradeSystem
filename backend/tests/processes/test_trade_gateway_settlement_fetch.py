@@ -1,4 +1,4 @@
-"""Wave S3-A：trade_gateway 结算单只读拉取通道（fake 会话/总线/Redis）。
+"""trade_gateway 结算单只读拉取通道（fake 会话/总线/Redis）。
 
 守住的边界：
 

@@ -35,10 +35,10 @@ export interface TradeListItem {
   pnl?: string | null;
   trade_id?: string | null;
   trade_date?: string | null;
-  /** P2-05：柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
+  /** 柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
   broker_insert_time?: string | null;
   broker_trading_day?: string | null;
-  /** P2-05：本地接收时间；旧响应可能缺失。 */
+  /** 本地接收时间；旧响应可能缺失。 */
   local_received_at?: string | null;
   created_at?: string | null;
 }
@@ -50,7 +50,7 @@ export interface TradeListResponse {
   page?: number;
   limit?: number;
   account_id: number | null;
-  /** P2-01：默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
+  /** 默认 self；owner_id 为显式 owner 视图（仅 admin）。 */
   owner_id?: number | null;
   scope?: "self" | "owner" | "account" | "aggregate";
   aggregate: boolean;
@@ -73,10 +73,10 @@ export interface TradeDetail {
   ts: string;
   pnl: string | null;
   pnl_source: "fifo" | "unknown" | "not_applicable" | string;
-  /** P2-05：柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
+  /** 柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
   broker_insert_time?: string | null;
   broker_trading_day?: string | null;
-  /** P2-05：本地接收时间；旧响应可能缺失 → 展示“未知”。 */
+  /** 本地接收时间；旧响应可能缺失 → 展示“未知”。 */
   local_received_at?: string | null;
   created_at?: string | null;
   /** 后端明确缺失的字段名（commission/trade_id/trade_date/account_id/pnl）。 */

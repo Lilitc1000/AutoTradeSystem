@@ -1,4 +1,4 @@
-"""O4-A：outbox dispatcher 的 CANCEL 路由与年龄隔离（真实 PG，假 bus）。
+"""outbox dispatcher 的 CANCEL 路由与年龄隔离（真实 PG，假 bus）。
 
 覆盖设计页 §23.6 / INV-O4A-6：
 - ORDER 行仍投递 ``publish``，CANCEL 行只投递 ``publish_cancel``；

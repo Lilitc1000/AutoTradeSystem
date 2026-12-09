@@ -10,7 +10,7 @@ const routes = [
   { path: "/market", name: "market", component: () => import("./features/market").then((m) => m.MarketView) },
   { path: "/market/:symbol", name: "symbol", component: () => import("./features/market").then((m) => m.SymbolView) },
   { path: "/strategies", name: "strategies", component: () => import("./features/strategy").then((m) => m.StrategiesView) },
-  // B8-D：新建策略全页三步向导（必须放在 :strategyId 之前，避免被当成策略 id）。
+  // 新建策略全页三步向导（必须放在 :strategyId 之前，避免被当成策略 id）。
   {
     path: "/strategies/new",
     name: "strategy-new",

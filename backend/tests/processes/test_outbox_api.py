@@ -1,4 +1,4 @@
-"""O1-D：outbox 只读观测 API + healthz 摘要（真实 PG）。
+"""outbox 只读观测 API + healthz 摘要（真实 PG）。
 
 覆盖设计页 §11.2 / §12：
 - summary/list 仅 admin（普通用户 403），detail owner/admin；

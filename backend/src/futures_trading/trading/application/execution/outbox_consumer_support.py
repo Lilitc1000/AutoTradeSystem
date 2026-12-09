@@ -66,7 +66,7 @@ def payload_to_command(payload: dict[str, object]) -> OrderCommand:
         limit_price=Price(limit) if limit is not None else None,
         signal_id=(str(payload["signal_id"]) if payload.get("signal_id") else None),
         account_id=(int(str(payload["account_id"])) if payload.get("account_id") else None),
-        # P0-1：保护单字段必须在总线往返中保留，否则 trade.fill 不带止损止盈，
+        # 保护单字段必须在总线往返中保留，否则 trade.fill 不带止损止盈，
         # FillWriter 不会建保护单。
         stop_loss_price=Price(stop_loss) if stop_loss is not None else None,
         take_profit_price=Price(take_profit) if take_profit is not None else None,

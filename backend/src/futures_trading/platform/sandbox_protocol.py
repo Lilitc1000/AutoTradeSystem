@@ -71,7 +71,7 @@ class FillOrder:
         price = payload.get("price") or payload.get("avg_fill_price")
         self.avg_fill_price = Decimal(str(price)) if price else None
         self.status = str(payload.get("status", ""))
-        # P1-2：柜台成交唯一号，用于策略 runtime 去重（重连重发/重复回报）。
+        # 柜台成交唯一号，用于策略 runtime 去重（重连重发/重复回报）。
         self.trade_id = str(payload.get("trade_id") or "").strip() or None
 
 

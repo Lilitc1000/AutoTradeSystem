@@ -19,7 +19,7 @@
  *  - 旧后端响应（stopped_instance_ids / 无 retained_after_switch）按旧语义兼容展示。
  *  不自动重启实例，也不迁移/撤销旧账号持仓与挂单。
  *
- *  P2-01：admin 默认只看自己的账号；owner 筛选（仅 admin）显式切换查看他人账号。
+ *  admin 默认只看自己的账号；owner 筛选（仅 admin）显式切换查看他人账号。
  *  - 默认请求不带 owner_id（服务端默认自有）；筛选他人时显式传 owner_id；
  *  - 普通用户不渲染 owner 筛选，也不传 owner_id；
  *  - 后端尚未支持 owner_id 时，前端按 owner_id 字段做同口径过滤兜底，避免混显。
@@ -723,7 +723,7 @@ async function performSwitch(stopInstances: boolean) {
   switching.value = true;
   switchError.value = null;
   error.value = null;
-  // W3-02：切换瞬间清空旧账号数据并作废在途请求，SSE 由 store watch 换绑新作用域。
+  // 切换瞬间清空旧账号数据并作废在途请求，SSE 由 store watch 换绑新作用域。
   accountStore.reset();
   tradingStore.reset();
   try {
@@ -811,7 +811,7 @@ onMounted(() => {
         <div class="page-sub">CTP 交易账号、环境与受控切换</div>
       </div>
       <n-space align="center" :size="8">
-        <!-- P2-01：owner 筛选只对 admin 可见；普通用户固定自有范围。 -->
+        <!-- owner 筛选只对 admin 可见；普通用户固定自有范围。 -->
         <n-select
           v-if="isAdmin && myId !== null"
           :value="ownerFilterValue"
@@ -871,7 +871,7 @@ onMounted(() => {
       @refresh="refreshReconciliation"
     />
 
-    <!-- P2-17：账号按列表行展示（名称/环境/服务窗口/测试结果/操作），不再逐账号套卡片。
+    <!-- 账号按列表行展示（名称/环境/服务窗口/测试结果/操作），不再逐账号套卡片。
          760/900 下改为两列/单列换行，不产生页面横向滚动。 -->
     <n-card class="account-list-card" style="margin-bottom: var(--page-gap)" :content-style="{ padding: 0 }">
       <div v-if="accounts.length > 0" class="account-list" role="list">

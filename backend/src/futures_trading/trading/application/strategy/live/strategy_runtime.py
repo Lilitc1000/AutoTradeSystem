@@ -1,6 +1,6 @@
 """StrategyRuntime：用户代码（CODE）回测内核（无 IO）。
 
-B8-E 后仅由回测沙箱 ``backtest_sandbox_worker`` → ``_run_strategy_job`` 使用；
+后仅由回测沙箱 ``backtest_sandbox_worker`` → ``_run_strategy_job`` 使用；
 live IR/CODE 走 ``strategy_live_runtime``，旧 ``strategy_worker`` live 入口已删除。
 ``LEGACY`` 版本不可启动/不可重跑回测，本类不再承接 live 实例。
 
@@ -482,7 +482,7 @@ class StrategyRuntime:
         self.last_bar_ts: datetime | None = None
         self.logs: list[tuple[str, str, datetime]] = []
         self._protections: list[_LocalProtection] = []
-        # P1-2：SIM/LIVE 成交按柜台 trade_id 幂等，重复回报不重复加仓/计盈亏。
+        # SIM/LIVE 成交按柜台 trade_id 幂等，重复回报不重复加仓/计盈亏。
         # 有界（5000 条）防常驻进程内存无限增长。
         self._seen_trade_ids: set[str] = set()
         self._trade_id_queue: deque[str] = deque(maxlen=5000)
@@ -2023,7 +2023,7 @@ class StrategyRuntime:
                 if existing is None or existing.is_flat():
                     self.log(f"平仓找不到持仓 {contract}", "WARNING")
                     continue
-                # W2-03：平今成交必须扣今仓桶，否则本地今昨仓与柜台相反。
+                # 平今成交必须扣今仓桶，否则本地今昨仓与柜台相反。
                 # 本地今仓不足（恢复/日切偏差）时退化为只扣总量，避免异常
                 # 杀死成交回报消费；今昨桶差异留给对账暴露。
                 close_today = order.offset is Offset.CLOSE_TODAY

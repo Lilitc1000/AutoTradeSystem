@@ -1,4 +1,4 @@
-"""F80-C1 订阅控制/状态/能力探测：want、subs、capability、首 tick、幂等。
+"""订阅控制/状态/能力探测：want、subs、capability、首 tick、幂等。
 
 不依赖真实 Redis/CTP：FakeRedis 只实现 manager 与 store 使用的命令；
 时间通过 ``now`` 固定，探测窗口显式推进。

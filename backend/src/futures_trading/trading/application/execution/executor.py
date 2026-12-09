@@ -49,7 +49,7 @@ class ExecutionConfig:
     poll_interval: float = 0.2  # 轮询订单状态间隔
     max_attempts: int = 4  # 最大轮次（含首轮）
     max_slippage_ticks: int = 12  # 累计滑点上限（相对首轮参考价）
-    # P1-1：撤单是异步的，柜台可能已成交而回报未到。未等到终态/撤单确认
+    # 撤单是异步的，柜台可能已成交而回报未到。未等到终态/撤单确认
     # 时禁止直接重发（否则迟到成交叠加会让累计量超过 requested）。
     cancel_confirm_seconds: float = 2.0
 
@@ -72,7 +72,7 @@ class ExecutionResult:
     attempts: int
     avg_price: Price | None
     completed: bool
-    # P1-3：只有柜台明确拒单（订单终态 REJECTED 且零成交）才允许调用方
+    # 只有柜台明确拒单（订单终态 REJECTED 且零成交）才允许调用方
     # 把保护单置 REJECTED；撤单未确认/超时/网络异常一律为 False。
     rejected: bool = False
 
@@ -220,7 +220,7 @@ class ExecutionService:
     def _round_rejected(self, orders: list[Order]) -> bool:
         """所有轮次都被柜台明确拒单（且零成交）才返回 True。
 
-        P1-3：撤单未确认、超时、网络异常都不会把订单推进到 REJECTED，
+        撤单未确认、超时、网络异常都不会把订单推进到 REJECTED，
         因此不会误判为“柜台拒单”而关闭保护单。
         """
         if not orders:
@@ -355,7 +355,7 @@ class ExecutionService:
         return result
 
     def _execute_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
-        # P0-2：LIMIT + 用户限价是明确的挂单意图，原价提交一次，绝不追价。
+        # LIMIT + 用户限价是明确的挂单意图，原价提交一次，绝不追价。
         if self._is_resting_limit(command):
             return self._submit_resting_limit_sync(command)
         tick = self.ticks(command.contract, command.account_id)
@@ -495,7 +495,7 @@ class ExecutionService:
 
     async def execute(self, command: OrderCommand, tick: Tick | None = None) -> ExecutionResult:
         """执行指令，返回成交结果（尽量把 requested 全部成交）。"""
-        # P0-2：LIMIT + 用户限价原价提交；只有 MARKET 语义才追价。
+        # LIMIT + 用户限价原价提交；只有 MARKET 语义才追价。
         if self._is_resting_limit(command):
             return await self._submit_resting_limit(command)
         if tick is None:
@@ -558,7 +558,7 @@ class ExecutionService:
                 current.filled_quantity,
                 max(requested - self._round_filled(round_orders), ZERO),
             )
-            # P1-1：未成交/未终结则撤单，并等到终态/撤单确认后再重发；
+            # 未成交/未终结则撤单，并等到终态/撤单确认后再重发；
             # 确认不了就停止（宁可少开，不让迟到成交叠加成超量）。
             if not await self._cancel_and_wait(
                 order, execution_id=execution_id, attempt=attempt

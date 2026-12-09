@@ -47,12 +47,12 @@ from ..execution import (
     cancel_active_strategy_outbox,
 )
 
-# G-08-C：活动 intent 状态与取消原因下沉 kernel，供 account 生命周期端口共用。
+# 活动 intent 状态与取消原因下沉 kernel，供 account 生命周期端口共用。
 
 AUDIT_INTENT_CANCELLED = "strategy.intent_cancelled"
 RISK_INTENT_CANCELLED = "INTENT_CANCELLED"
 
-# O2-B：outbox 终态回灌 intent（INV-O2-8）。只有未投递/未执行的 outbox
+# outbox 终态回灌 intent（INV-O2-8）。只有未投递/未执行的 outbox
 # 终态才收敛 intent；``ACKED`` 只表示出口接管，不改变成交语义（§22.6）。
 OUTBOX_TERMINAL_STATUSES = ("EXPIRED", "REJECTED", "DEAD")
 # 单轮收敛上限：只处理仍有活动 intent 的行（join 过滤），避免每 10s 扫全表。
@@ -336,7 +336,7 @@ async def _release_instance_reservations_in_session(
 
     保守边界（防 C5 事故重演）：只有该 ``(instance, symbol)`` **没有任何
     订单行、也没有任何活动策略 outbox（含 PUBLISHED 在途）** 时才释放——
-    O2-A 未投递的占位属于这种；有单/在途的行必须保留，等成交回写或恢复
+    未投递的占位属于这种；有单/在途的行必须保留，等成交回写或恢复
     收敛，提前释放会让其它实例抢同一 ``(account, symbol)``。
     真实持仓（``remaining_qty>0``）与仍有活动 OPEN intent 的占位一律不动。
     """

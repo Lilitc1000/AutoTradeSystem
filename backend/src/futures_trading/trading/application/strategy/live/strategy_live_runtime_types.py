@@ -156,7 +156,7 @@ class LiveIntent:
     reason: str | None = None
     error_code: str | None = None
     order_ids: str | None = None
-    # B8-C3：CODE ``ctx.open`` 的绝对止损/止盈价；随 intent 落库后由
+    # CODE ``ctx.open`` 的绝对止损/止盈价；随 intent 落库后由
     # ``build_order_payload`` 写入 OrderCommand，成交时 FillWriter 建保护单。
     # IR 的 stop/take 是相对距离（在回测/本地保护单内生效），不写到这里。
     stop_loss_price: Decimal | None = None

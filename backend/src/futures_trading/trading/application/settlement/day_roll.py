@@ -29,7 +29,7 @@ from ...infrastructure.persistence.models import (
 )
 from ..execution import project_trades, trading_day_start
 
-# P1-5：实例成交跨多个账号，日切无法唯一归属时写入的 P0 风险事件。
+# 实例成交跨多个账号，日切无法唯一归属时写入的 P0 风险事件。
 DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE = "DAY_ROLL_ACCOUNT_AMBIGUOUS"
 
 
@@ -94,7 +94,7 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
             if account_id == "ambiguous":
                 ambiguous.append(instance.instance_id)
                 skipped += 1
-                # P1-5 fail-closed：跨账号实例既不写 DailyPnl、也不清零，
+                # fail-closed：跨账号实例既不写 DailyPnl、也不清零，
                 # 同时停止实例并写 P0 风险事件——不允许“DB 跳过写、运行期
                 # 清零”双轨继续跑（会丢失真实盈亏归属）。
                 ambiguous_error = (

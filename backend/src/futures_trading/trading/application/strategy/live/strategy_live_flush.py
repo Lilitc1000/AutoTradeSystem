@@ -60,10 +60,10 @@ LiveRuntime = IrLiveRuntime | CodeLiveRuntime
 ACTIVE_CLOSE_CONFLICT = "ACTIVE_CLOSE_CONFLICT"
 ACTIVE_INTENT_CONFLICT = "ACTIVE_INTENT_CONFLICT"
 
-# O2-A：策略单走 DB outbox 时的 source/证据口径（docs/agents/order-outbox-design.md
+# 策略单走 DB outbox 时的 source/证据口径（docs/agents/order-outbox-design.md
 # §22）。outbox 行与 intent/ownership 必须同一事务提交；提交后不再 direct publish。
 STRATEGY_OUTBOX_SOURCE = "STRATEGY"
-# S3/O2-B：ownership 预检 DB 异常的 fail-closed 证据必须在业务事务内提交，
+# ownership 预检 DB 异常的 fail-closed 证据必须在业务事务内提交，
 # 不能只靠提交后 suppress 的独立审计。
 AUDIT_OWNERSHIP_PRECHECK_FAILED = "strategy.ownership_precheck_failed"
 RISK_OWNERSHIP_PRECHECK_FAILED = "OWNERSHIP_PRECHECK_FAILED"
@@ -131,7 +131,7 @@ async def flush_live(
                 )
         else:
             skipped, snapshot = await flush_live_outbox(runtime, live, outbox)
-        # B8-C3：DB 落库后再刷新 Redis 当前态；缓存失败不影响交易。
+        # DB 落库后再刷新 Redis 当前态；缓存失败不影响交易。
         await write_live_runtime_state(runtime, live, snapshot, status=status)
         with contextlib.suppress(Exception):
             await heartbeat(live.instance_id)
@@ -191,7 +191,7 @@ async def flush_live_outbox(
     live: LiveInstance,
     plan: LiveOutboxPlan,
 ) -> tuple[set[str], LiveRuntimeSnapshot]:
-    """O2-A：同一事务完成 ownership 预占 + intent + outbox + 状态落库。
+    """同一事务完成 ownership 预占 + intent + outbox + 状态落库。
 
     - ownership 冲突 / 活动唯一索引冲突的 intent 只取消（同事务落终态），
       **不写 outbox、不发布**；
@@ -199,7 +199,7 @@ async def flush_live_outbox(
       ``enqueue`` 返回行（幂等冲突不覆盖终态）；
     - 事务提交后不调用 ``bus.publish_order_command``，由 dispatcher 投递。
     """
-    # O2-B 一般项：TTL 必须 > 0；否则 expires_at 立即过期，dispatcher
+    # 一般项：TTL 必须 > 0；否则 expires_at 立即过期，dispatcher
     # 永远不投递，且 intent 会一直停在 EXECUTING。事务前 fail-closed。
     ttl_seconds = int(settings.outbox_strategy_ttl_seconds)
     if ttl_seconds <= 0:

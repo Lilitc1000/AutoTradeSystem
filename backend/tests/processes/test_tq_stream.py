@@ -633,7 +633,7 @@ class TestAllPeriodPayloads:
 
 
 class TestContractFallback:
-    """S3：quote 订阅失败时写具体主力合约或空串，不得写品种码（KQ.m@rb → rb）。"""
+    """quote 订阅失败时写具体主力合约或空串，不得写品种码（KQ.m@rb → rb）。"""
 
     @staticmethod
     def _isolate_config(

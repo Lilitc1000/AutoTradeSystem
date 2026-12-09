@@ -223,7 +223,7 @@ class TestTradingRouter:
         assert pos["quantity"] == "3"  # Decimal → str 保精度
         assert pos["direction"] == "LONG"
         assert pos["today_quantity"] == "3"  # P1 今夕拆分（成交落在今桶）
-        # F10 §7.5：本地投影不是柜台快照，浮盈不得伪造 → 显式 null。
+        # §7.5：本地投影不是柜台快照，浮盈不得伪造 → 显式 null。
         assert pos["float_pnl"] is None
         assert pos["float_pnl_source"] is None
         assert result["source"] == "LOCAL"
@@ -425,7 +425,7 @@ class TestTradingRouter:
         result = await positions_module.list_positions(_admin(), account_id=1)
         assert result["source"] == "BROKER"
         assert result["positions"][0]["contract"] == "IF2612"
-        # F10 §7.5：API 原样输出后端权威浮盈来源。
+        # §7.5：API 原样输出后端权威浮盈来源。
         assert result["positions"][0]["float_pnl"] == "-2400.5"
         assert result["positions"][0]["float_pnl_source"] == "BROKER"
         assert result["broker_ok"] is True
@@ -439,7 +439,7 @@ class TestTradingRouter:
         assert len(result["orders"]) == 1
         order = result["orders"][0]
         assert order["status"] == "FILLED"
-        # P2-05：订单列表同时返回柜台时间与本地接收时间（旧行 null 兼容）。
+        # 订单列表同时返回柜台时间与本地接收时间（旧行 null 兼容）。
         assert order["broker_insert_time"] == "09:01:02"
         assert order["broker_trading_day"] == "20261114"
         assert order["local_received_at"] == order["created_at"]
@@ -447,7 +447,7 @@ class TestTradingRouter:
     async def test_account_summary_aggregate_does_not_use_single_row(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P1-6：account_id=None 不得用单行 daily_pnl 冒充账号汇总。"""
+        """account_id=None 不得用单行 daily_pnl 冒充账号汇总。"""
         monkeypatch.setattr(trading_shared, "database", trading_db)
         result = await account_summary_module.account_summary(_admin(), aggregate=True)
         assert result["aggregate"] is True
@@ -574,7 +574,7 @@ class TestAccountSummaryBalance:
     async def test_equity_uses_balance_not_available(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W2-05：柜台快照 equity=Balance，available=Available。"""
+        """柜台快照 equity=Balance，available=Available。"""
         await _seed_account(trading_db, 318, owner_id=1)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
@@ -988,7 +988,7 @@ class TestAccountIsolation:
     async def test_reconciliation_degraded_global_overrides_account_ok(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-13：全局预检 degraded 不能被账号级旧 ok=true 掩盖。"""
+        """全局预检 degraded 不能被账号级旧 ok=true 掩盖。"""
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         prefix = settings.redis_key_prefix
@@ -1066,7 +1066,7 @@ class TestAccountIsolation:
         monkeypatch: pytest.MonkeyPatch,
         raw: str,
     ) -> None:
-        """P2-13：Redis 里非 dict/非法 JSON 按 unknown 返回，不 500。"""
+        """Redis 里非 dict/非法 JSON 按 unknown 返回，不 500。"""
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         prefix = settings.redis_key_prefix
@@ -1103,7 +1103,7 @@ class TestAccountIsolation:
 
 
 class TestAccountScopeDefaults:
-    """P2-01：列表默认只返回当前用户自有账号，显式筛选才扩到他人/全量。"""
+    """列表默认只返回当前用户自有账号，显式筛选才扩到他人/全量。"""
 
     async def _seed(self, db: Database) -> None:
         async with db.session() as session:
@@ -1250,7 +1250,7 @@ class TestAccountScopeDefaults:
 
 
 class TestAccountSummaryAggregation:
-    """P1-6：account_id 明确时按账号下全部实例聚合，禁止单行冒充。"""
+    """account_id 明确时按账号下全部实例聚合，禁止单行冒充。"""
 
     async def _seed(self, db: Database, account_id: int = 501) -> None:
         async with db.session() as session:
@@ -1303,7 +1303,7 @@ class TestAccountSummaryAggregation:
     async def test_balance_missing_does_not_fall_back_to_available(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-08：Balance 缺失时保留本地权益并显式标注，不用 Available 冒充。"""
+        """Balance 缺失时保留本地权益并显式标注，不用 Available 冒充。"""
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
@@ -1339,7 +1339,7 @@ class TestAccountSummaryAggregation:
 
 
 class TestTradeAccountAttribution:
-    """P1-2：订单 A + 成交 B 的不一致历史行不得同时出现在 A/B。"""
+    """订单 A + 成交 B 的不一致历史行不得同时出现在 A/B。"""
 
     @staticmethod
     async def _seed_mismatch(db: Database) -> None:
@@ -1812,7 +1812,7 @@ class TestSettlementListFilters:
 
 
 class TestSettlementImportContract:
-    """P1-4：新导入强制 account_id；历史 NULL 行只兼容读取。"""
+    """新导入强制 account_id；历史 NULL 行只兼容读取。"""
 
     async def test_manual_import_models_require_account_id(self) -> None:
         from pydantic import ValidationError
@@ -1869,7 +1869,7 @@ class TestSettlementImportContract:
 
 
 class TestOpenOrderFilter:
-    """W12-B1-C03：open=true 只返回活动未满量订单；open+status → 422。"""
+    """open=true 只返回活动未满量订单；open+status → 422。"""
 
     async def _seed(self, db: Database) -> None:
         rows = [
@@ -1981,7 +1981,7 @@ class TestOpenOrderFilter:
 
 
 class TestTradeDetail:
-    """W12-B1-C06b：单笔成交详情（DB 主键定位，owner/admin 鉴权）。"""
+    """单笔成交详情（DB 主键定位，owner/admin 鉴权）。"""
 
     async def _seed(self, db: Database) -> dict[str, int]:
         fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
@@ -2117,7 +2117,7 @@ class TestTradeDetail:
         assert detail["price"] == "3010"
         assert detail["trade_id"] == "D-T2"
         assert detail["trade_date"] == "20261021"
-        # P2-05：详情同样返回柜台时间与本地接收时间（旧订单无报单时间为 null）。
+        # 详情同样返回柜台时间与本地接收时间（旧订单无报单时间为 null）。
         assert detail["broker_insert_time"] is None
         assert detail["broker_trading_day"] == "20261021"
         assert detail["local_received_at"] is not None
@@ -2125,7 +2125,7 @@ class TestTradeDetail:
         assert detail["pnl"] == "10"
         assert detail["pnl_source"] == "fifo"
         assert "pnl" not in detail["unknown_fields"]
-        # W2-07：逐笔手续费不可得（落 0）→ null + unknown_fields
+        # 逐笔手续费不可得（落 0）→ null + unknown_fields
         assert detail["commission"] is None
         assert "commission" in detail["unknown_fields"]
 
@@ -2237,11 +2237,11 @@ class TestBrokerSnapshotCorruption:
 
 
 class TestPositionFloatPnl:
-    """F10 §7.5：浮盈浮亏后端权威（柜台 PositionProfit 优先，缺失 DERIVED/null）。"""
+    """§7.5：浮盈浮亏后端权威（柜台 PositionProfit 优先，缺失 DERIVED/null）。"""
 
     @pytest.fixture(autouse=True)
     def _quote_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """F80-B：展示选源按 SIM 读 TQ，避免测试访问真实 DB 导致跨事件循环连接。"""
+        """展示选源按 SIM 读 TQ，避免测试访问真实 DB 导致跨事件循环连接。"""
 
         async def _sim(_account_id: int | None) -> str:
             return "SIM"

@@ -49,13 +49,13 @@ ORDER_SNAPSHOT_DONE = "order_snapshot_done"
 TRADE_SNAPSHOT = "trade_snapshot"
 TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
-# S3-A：正式结算单查询响应（子→父，查询响应通道）。Content 为多包 GBK 原文，
+# 正式结算单查询响应（子→父，查询响应通道）。Content 为多包 GBK 原文，
 # worker 先按到达顺序拼接 bytes，bIsLast 才发一条消息；raw_b64 仅 A 批网关
 # 结果通道短 TTL 中转，不落日志/不落库。
 SETTLEMENT_INFO = "settlement_info"
 ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
 ACTION_ERROR = "action_error"  # 撤单错误回报（OnRspOrderAction/OnErrRtnOrderAction）
-# F80-C1：行情动态订阅/退订结果（子→父）。父进程据此更新 md:ctp:subs 与
+# 行情动态订阅/退订结果（子→父）。父进程据此更新 md:ctp:subs 与
 # capability；柜台明确拒绝订阅 ≠ 暂时没有 tick，必须分开记录。
 SUBSCRIBE_RESULT = "subscribe_result"
 UNSUBSCRIBE_RESULT = "unsubscribe_result"
@@ -68,7 +68,7 @@ AUTH_ERROR = "auth_error"
 _TD_READY_TIMEOUT = 30.0
 _WATCHDOG_POLL = 0.5
 
-# S3-A：结算单原文上限必须与 application.settlement.sections 保持一致
+# 结算单原文上限必须与 application.settlement.sections 保持一致
 # （2 MiB / 20000 行）。worker 不 import application（避免把 SQLAlchemy 等
 # 重依赖带进子进程），故在此保留同值常量；超限直接 TOO_LARGE，不传原文。
 _SETTLEMENT_MAX_BYTES = 2 * 1024 * 1024
@@ -155,7 +155,7 @@ _FIELDS = (
     "LastPrice",
     "Volume",
     "OpenInterest",
-    # F80-A3：昨结算/昨收/当日 OHLC/均价是 LIVE 执行与涨跌幅的必需字段。
+    # 昨结算/昨收/当日 OHLC/均价是 LIVE 执行与涨跌幅的必需字段。
     # 缺这些字段时 mapping 只能得到 None，导致“CTP 有快照但无基准”的假象。
     "PreSettlementPrice",
     "PreClosePrice",
@@ -217,7 +217,7 @@ _ORDER_FIELDS = (
     "LimitPrice",
     "FrontID",
     "SessionID",
-    # B6：业务键回填必须能校验报单时间，缺这两个字段会让时间校验恒真，
+    # 业务键回填必须能校验报单时间，缺这两个字段会让时间校验恒真，
     # 新外部订单可能误占用多日前的历史 FILLED 行。
     "InsertTime",
     "TradingDay",
@@ -232,7 +232,7 @@ _TRADE_FIELDS = (
     "OffsetFlag",
     "TradeDate",
     "TradeTime",
-    # W2-07：运行态确认 CThostFtdcTradeField 没有 Commission 属性，不能在此
+    # 运行态确认 CThostFtdcTradeField 没有 Commission 属性，不能在此
     # 裁剪（getattr 只能得到 None，反而制造“字段存在但为空”的假象）。
     # 逐笔手续费不可得，mapping 按“缺失”标记，汇总口径走结算单。
 )
@@ -286,7 +286,7 @@ _POSITION_FIELDS = (
     "TodayPosition",
     "PositionCost",
     "UseMargin",
-    # F10 §7.5：逐持仓浮动盈亏是持仓表浮盈浮亏的柜台权威值；缺失时
+    # §7.5：逐持仓浮动盈亏是持仓表浮盈浮亏的柜台权威值；缺失时
     # 由 API 用快照均价 + 后端行情计算并标 DERIVED（不得前端本地计算）。
     "PositionProfit",
 )
@@ -339,11 +339,11 @@ def _handle_cmd(
     elif action == "query_trade":
         api.ReqQryTrade(qry_trade_field, state["req_id"])
     elif action == "query_settlement":
-        # S3-A：只读正式结算单查询。TradingDay 为空=柜台最近一份；
+        # 只读正式结算单查询。TradingDay 为空=柜台最近一份；
         # 父进程（trade_gateway 只读通道）负责按 job 目标日校验内容日期。
         if qry_settlement_field is None:
             raise RuntimeError("缺少结算单查询 field（worker 未初始化）")
-        # S3-B：TradingDay 必须固定 YYYYMMDD（char[9]）。父进程已规范化，
+        # TradingDay 必须固定 YYYYMMDD（char[9]）。父进程已规范化，
         # 此处第二道防线只拒绝非法值，不抛异常（避免杀死交易 worker）。
         trading_day = str(values.get("TradingDay") or "")
         if trading_day and (
@@ -554,7 +554,7 @@ def _run_td(
                 return
             _CMD_STATE["front_id"] = int(getattr(pLogin, "FrontID", 0))
             _CMD_STATE["session_id"] = int(getattr(pLogin, "SessionID", 0))
-            # S3-A：柜台当前交易日（归属日回退口径），随结算单响应透传。
+            # 柜台当前交易日（归属日回退口径），随结算单响应透传。
             _CMD_STATE["trading_day"] = str(getattr(pLogin, "TradingDay", "") or "")
             logger.info("[ctp-worker-td] 登录成功 TradingDay=%s", getattr(pLogin, "TradingDay", "?"))
             api.ReqSettlementInfoConfirm(confirm_field, 3)
@@ -856,7 +856,7 @@ def _run_md(
 
 
     logged_in = threading.Event()
-    # F80-C1：worker 侧维护“当前应订阅集合”。断线只清登录态，不清集合；
+    # worker 侧维护“当前应订阅集合”。断线只清登录态，不清集合；
     # 重连成功（OnRspUserLogin 再次回调）时按集合全量重订，否则动态追加的
     # 合约会在断线后永久丢失订阅。
     subscriptions: set[str] = {str(code) for code in contracts if code}

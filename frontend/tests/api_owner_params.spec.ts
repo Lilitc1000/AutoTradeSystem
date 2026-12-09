@@ -1,4 +1,4 @@
-/** P2-01 API 封装：owner_id / aggregate 必须显式序列化，且与 account_id 互斥。 */
+/** API 封装：owner_id / aggregate 必须显式序列化，且与 account_id 互斥。 */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountsApi } from "../src/api/accounts";

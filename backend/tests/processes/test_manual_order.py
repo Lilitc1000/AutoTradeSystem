@@ -1,4 +1,4 @@
-"""O4-D 硬切后的手动下单 API 边界测试。
+"""硬切后的手动下单 API 边界测试。
 
 手动 OPEN 的 outbox/幂等/审计落地见 ``test_manual_order_outbox.py``（真实 PG）。
 本文件只覆盖无需真实下单的边界：参数校验、CLOSE 一律 409、柜台快照新鲜度
@@ -147,7 +147,7 @@ async def test_market_with_price_rejected() -> None:
 async def test_legacy_close_is_409_without_side_effects(
     db: Database, monkeypatch: pytest.MonkeyPatch, offset: str
 ) -> None:
-    """O4-D：CLOSE* 在 audit/outbox/快照之前 409，零副作用。"""
+    """CLOSE* 在 audit/outbox/快照之前 409，零副作用。"""
     monkeypatch.setattr(manual_module, "database", db)
     async with db.session() as session:
         session.add(models.WebUser(id=1, username="manual-owner", password_hash="x"))
@@ -180,7 +180,7 @@ async def test_legacy_close_is_409_without_side_effects(
 
 
 class TestBrokerSnapshotFreshness:
-    """W2-13：快照 ok/checked_at/新鲜度门控（直接测 Redis 读取逻辑）。"""
+    """快照 ok/checked_at/新鲜度门控（直接测 Redis 读取逻辑）。"""
 
     class _FakeRedis:
         def __init__(self, values: dict[str, str | None]) -> None:
@@ -294,7 +294,7 @@ class TestBrokerSnapshotFreshness:
     async def test_reconcile_failure_makes_snapshot_unusable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W2-13：最近一次对账失败时，旧快照不得继续放行平仓。"""
+        """最近一次对账失败时，旧快照不得继续放行平仓。"""
         self._patch_redis(
             monkeypatch,
             json.dumps(
@@ -313,7 +313,7 @@ class TestBrokerSnapshotFreshness:
     async def test_missing_reconcile_state_makes_snapshot_unusable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W2-13：账号级对账状态缺失（同步停止/过期）同样 fail-closed。"""
+        """账号级对账状态缺失（同步停止/过期）同样 fail-closed。"""
         self._patch_redis(
             monkeypatch,
             json.dumps(

@@ -34,7 +34,7 @@ def strategy_brief(row: Strategy) -> dict[str, Any]:
 
 
 def strategy_version_run_mode(version: StrategyVersion | None) -> str | None:
-    """B8-A：版本可加载的运行时 kind；不可运行返回 ``None``。
+    """版本可加载的运行时 kind；不可运行返回 ``None``。
 
     规则（设计 §11）：``IR`` 必须有 PLAN + IR 快照；``CODE`` 必须有 PLAN + code；
     ``LEGACY``/NULL 或快照缺失一律不可运行。调用方据此 fail-closed（禁止静默
@@ -54,7 +54,7 @@ def runtime_config_from_version(
     version: StrategyVersion | None,
     subscriptions: list[dict[str, str]],
 ) -> dict[str, Any]:
-    """B8-A/D：从 PLAN 复制执行调度快照（``runtime_config``）。
+    """从 PLAN 复制执行调度快照（``runtime_config``）。
 
     运行时只读此列，不再解析 PLAN（INV-PLAN-03）。PLAN 缺字段时用实例订阅兜底；
     IR/CODE 版本保存时已校验 PLAN，正常路径不会走到兜底。LEGACY 不写快照。
@@ -104,7 +104,7 @@ def rule_summaries(
     plan: dict[str, Any] | None,
     ir: dict[str, Any] | None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """B8-D：PLAN 规则摘要 + 可读链路（前端只展示，不解析 PLAN/IR）。
+    """PLAN 规则摘要 + 可读链路（前端只展示，不解析 PLAN/IR）。
 
     PLAN 是展示骨架（INV-OBS-08），IR 只补 ``evaluate_on/timeframes/动作`` 等
     结构化提示；不在此推断交易语义，也不把摘要反向写入 PLAN。LEGACY 返回空。
@@ -213,7 +213,7 @@ def strategy_dict(
     data["risk_limits"] = risk_limits
     data["risk_source"] = risk_source
     data["risk_editable"] = risk_editable
-    # B8-A：详情暴露 PLAN/IR 契约快照。LEGACY 一律只读：plan/ir 为 null、
+    # 详情暴露 PLAN/IR 契约快照。LEGACY 一律只读：plan/ir 为 null、
     # runnable=false（拒绝启动/重跑由运行时门禁执行）。
     current_kind = str((current.kind if current else None) or "LEGACY").upper()
     current_run_mode = strategy_version_run_mode(current)
@@ -287,7 +287,7 @@ def instance_brief(row: StrategyInstance) -> dict[str, Any]:
         "bound_at": row.bound_at.isoformat() if row.bound_at else None,
         "status": row.status,
         "subscriptions": row.subscriptions,
-        # B8-D：实例监控以 runtime_config 为准（创建时从 PLAN 复制，不解析 PLAN）。
+        # 实例监控以 runtime_config 为准（创建时从 PLAN 复制，不解析 PLAN）。
         "runtime_kind": row.runtime_kind,
         "runtime_config": row.runtime_config,
         "universe": instance_universe(row),

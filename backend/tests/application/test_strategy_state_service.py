@@ -1,6 +1,6 @@
-"""B8-D：实例状态事件与 SDK set_phase/set_reason 服务层写入契约。
+"""实例状态事件与 SDK set_phase/set_reason 服务层写入契约。
 
-B8-C 尚未接线实盘 worker；本文件只验证服务层接口本身的 fail-closed 语义：
+尚未接线实盘 worker；本文件只验证服务层接口本身的 fail-closed 语义：
 ``seq`` 按实例单调递增、phase 变化写 ``PHASE_CHANGED``、reason 只更新当前态、
 事件时间统一 +08:00。不启动运行时、不触碰订单/风控。
 """

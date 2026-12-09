@@ -1,4 +1,4 @@
-"""B8-C2：live 执行窗口、回执回写、ownership 与重启恢复。
+"""live 执行窗口、回执回写、ownership 与重启恢复。
 
 只覆盖纯内存运行时与命令构造；不启动 supervisor、不连接 Redis/DB。
 """
@@ -722,7 +722,7 @@ def _position(direction: str, today: str, yesterday: str) -> DerivedPosition:
 
 
 class TestClosePayloadDirection:
-    """P0-1：平仓报单方向必须与持仓相反（与回测/CTP 一致）。"""
+    """平仓报单方向必须与持仓相反（与回测/CTP 一致）。"""
 
     def test_open_long_keeps_long_direction(self) -> None:
         payload = build_order_payload(
@@ -778,7 +778,7 @@ class TestClosePayloadDirection:
 
 
 class TestShfeCloseSplit:
-    """P0-2：SHFE 平仓按柜台今昨拆分；明细不足返回空（调用方必须 fail-closed）。"""
+    """SHFE 平仓按柜台今昨拆分；明细不足返回空（调用方必须 fail-closed）。"""
 
     def test_shfe_splits_yesterday_then_today(self) -> None:
         intent = _live_intent(action="CLOSE", direction="LONG", quantity="2")
@@ -848,7 +848,7 @@ class TestShfeCloseSplit:
 
 
 class TestOrderFillBackfill:
-    """P0-3：LIMIT 挂单未立即成交不得永久 EXECUTING；按 order_id 累计回填。"""
+    """LIMIT 挂单未立即成交不得永久 EXECUTING；按 order_id 累计回填。"""
 
     def _executing_open(self) -> tuple[IrLiveRuntime, Any, Bar]:
         execution = _exec_bars(count=40)

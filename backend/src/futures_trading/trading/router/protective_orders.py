@@ -1,7 +1,7 @@
 """平台保护单 API（M4-G-1）：创建/列表/修改/撤销 + OCO 组改价。
 
 触发执行在 trade_gateway 后续接入；本路由只管理 owner/account 归属和状态。
-W12-B 起新增错误统一 ``{code, message, context}`` 错误体（契约 §8.1.1）。
+起新增错误统一 ``{code, message, context}`` 错误体（契约 §8.1.1）。
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class ProtectiveCreate(BaseModel):
 class ProtectivePatch(BaseModel):
     trigger_price: Decimal | None = Field(default=None, gt=0)
     quantity: Decimal | None = Field(default=None, gt=0)
-    # W12-B1-C08：移动止损已下线；保留字段只为显式拒绝（422 TRAILING_DEPRECATED），
+    # 移动止损已下线；保留字段只为显式拒绝（422 TRAILING_DEPRECATED），
     # 旧 trailing 行由服务层返回 409，不迁移、不级联。
     trailing_mode: str | None = Field(default=None, pattern="^(NONE|TICKS|PERCENT|ATR)$")
     trail_distance: Decimal | None = Field(default=None, gt=0)

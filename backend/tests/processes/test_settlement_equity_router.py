@@ -1,4 +1,4 @@
-"""W12-C1 结算路由：C20 import-auto 识别/错误码、C21 权益曲线鉴权/日期校验。"""
+"""结算路由：C20 import-auto 识别/错误码、C21 权益曲线鉴权/日期校验。"""
 
 from __future__ import annotations
 

@@ -42,7 +42,7 @@ export interface SettlementResult {
   cash?: Record<string, string>;
 }
 
-/** W12-B1-C20：自动识别格式导入的响应。 */
+/** 自动识别格式导入的响应。 */
 export type SettlementFormat = "ctp" | "csv";
 
 export interface SettlementAutoResult {
@@ -51,7 +51,7 @@ export interface SettlementAutoResult {
   results: SettlementResult[];
 }
 
-/** W12-B1-C21：13 项指标固定顺序（null = 数据不足）；total_pnl 旧后端可能缺失。 */
+/** 13 项指标固定顺序（null = 数据不足）；total_pnl 旧后端可能缺失。 */
 export interface SettlementMetrics {
   /** 总盈亏（金额 = 期末权益 − 期初权益）；旧响应无该字段。 */
   total_pnl?: string | null;

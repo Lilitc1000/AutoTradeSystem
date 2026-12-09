@@ -1,4 +1,4 @@
-/** P2-01 owner 作用域：
+/** owner 作用域：
  *  - admin 默认只看自己的账号（请求不带 owner_id，服务端默认自有）；
  *  - admin 显式筛选 owner 后显示他人账号（请求带 owner_id，前端同口径过滤兜底）；
  *  - 普通用户没有 owner 筛选，也不传 owner_id；
@@ -111,7 +111,7 @@ beforeEach(() => {
       requests.push(path);
       if (path === "/api/users") return jsonResponse({ users });
       if (path === "/api/accounts") {
-        // P2-01 后端默认 self：不带 owner_id 只返回当前用户账号。
+        // 后端默认 self：不带 owner_id 只返回当前用户账号。
         return jsonResponse({
           accounts: accounts.filter((row) => row.owner_id === 1),
           owner_id: 1,

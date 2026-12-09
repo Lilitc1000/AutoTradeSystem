@@ -76,7 +76,7 @@ const accounts = useTradeAccountsStore();
 const ownerScope = useOwnerScopeStore();
 const theme = useThemeStore();
 const isAdmin = computed(() => auth.user?.role === "admin");
-/** P2-01：查看他人 owner 时只读，不允许导入；列表按 owner 聚合。 */
+/** 查看他人 owner 时只读，不允许导入；列表按 owner 聚合。 */
 const viewingOther = computed(() => ownerScope.viewingOther);
 const readOnly = computed(() => ownerScope.viewingOther);
 
@@ -554,7 +554,7 @@ watch(
 );
 
 
-/** W3-07：内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */
+/** 内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */
 function sourceLabel(source: string): string {
   const match = /^ctp:(\d+)$/.exec(source);
   if (!match) return source;
@@ -617,7 +617,7 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
   const accountId = selectedAccountId.value;
   const ownerId = viewingOther.value ? ownerScope.ownerId : null;
   const aggregate = aggregateView.value;
-  // W3-07：本人“当前激活账号”视图无激活账号不发结算请求；全部账号视图不需要
+  // 本人“当前激活账号”视图无激活账号不发结算请求；全部账号视图不需要
   // activeId；查看他人时按 owner 聚合（只读）。显式选中具体账号不受此限制。
   if (ownerId === null && accountId === null && !aggregate) {
     records.value = [];
@@ -1322,7 +1322,7 @@ onUnmounted(() => {
                 </n-collapse-item>
               </n-collapse>
 
-              <!-- Wave S2-C：结构化板块。只展示 parsed 且有内容的板块；旧行/快照显式降级。 -->
+              <!-- 结构化板块。只展示 parsed 且有内容的板块；旧行/快照显式降级。 -->
               <div class="sections" data-testid="settlement-sections">
                 <n-spin :show="detailLoading">
                   <div

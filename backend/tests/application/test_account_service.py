@@ -452,7 +452,7 @@ class TestAccountEnvironment:
         audits = await self._audits(db, created["id"])
         changes = [row for row in audits if row.detail["reason"] == "admin_correction"]
         assert len(changes) == 1
-        # B3.5：写审计 actor 用 WriteScope 的 role:id（用户名可变，id 稳定）。
+        # 写审计 actor 用 WriteScope 的 role:id（用户名可变，id 稳定）。
         assert changes[0].actor == "admin:999"
         detail = changes[0].detail
         assert detail["old_environment"] == "UNKNOWN"
@@ -1314,7 +1314,7 @@ class TestAccountRouterCtpFieldLimits:
 
 
 class TestCtpSessionProfile:
-    """F80-D：行情窗口 profile 的持久化、更新与 active account 下发。"""
+    """行情窗口 profile 的持久化、更新与 active account 下发。"""
 
     async def test_create_defaults_to_standard(self, service: AccountService) -> None:
         created = await service.create_account(_payload())

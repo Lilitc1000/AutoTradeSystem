@@ -1,4 +1,4 @@
-"""B8-C3：CODE 沙箱 worker 协议、异常隔离、私有访问与 bwrap 边界。"""
+"""CODE 沙箱 worker 协议、异常隔离、私有访问与 bwrap 边界。"""
 
 from __future__ import annotations
 

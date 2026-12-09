@@ -63,7 +63,7 @@ _RUNTIME_PLAN: dict[str, object] = {
 
 
 async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
-    """B8-A：测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    """测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
     async with db.session() as session:
         strategy = (
             await session.execute(
@@ -667,7 +667,7 @@ class TestQuotas:
             owner_id=user.id,
             is_admin=False,
         )
-        # B8-D：订阅由 PLAN 推导 = universe × (evaluation ∪ execution)；
+        # 订阅由 PLAN 推导 = universe × (evaluation ∪ execution)；
         # 同品种多周期只占一个品种额度。
         assert instance["subscriptions"] == [
             {"symbol": "rb", "interval": "15m"},

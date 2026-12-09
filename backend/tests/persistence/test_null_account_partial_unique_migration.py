@@ -1,4 +1,4 @@
-"""P2-10 迁移验证：NULL account_id 部分唯一索引 upgrade/downgrade。
+"""迁移验证：NULL account_id 部分唯一索引 upgrade/downgrade。
 
 在真实测试库上执行 alembic（resolve_test_db_url 负责拒绝非 _test 库）。
 只验证索引与重复 NULL 行的 fail-closed；不修改正式库、不删除历史账本行。

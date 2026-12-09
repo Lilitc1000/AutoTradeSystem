@@ -246,7 +246,7 @@ class TestClassicRollAdjust:
 
 
 class TestStrategyJobRollRange:
-    """B6：区间回测只执行/统计区间内换月，无区间保持全历史。"""
+    """区间回测只执行/统计区间内换月，无区间保持全历史。"""
 
     CODE = '''
 from futures_trading.strategy_sdk import Strategy, Context, Bar

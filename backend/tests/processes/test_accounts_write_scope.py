@@ -1,4 +1,4 @@
-"""B3-C：交易账号写接口的 owner scope 拒绝/允许矩阵。
+"""交易账号写接口的 owner scope 拒绝/允许矩阵。
 
 覆盖：
 - admin 无 scope 跨 owner 写 5 个账号写接口（update/delete/test/activate/
@@ -269,7 +269,7 @@ def _assert_scope_detail(
     cross_owner: bool,
     view_owner_id: int | None = None,
 ) -> None:
-    """B3.5 审计 detail 的公共 scope 字段断言。"""
+    """审计 detail 的公共 scope 字段断言。"""
     assert detail["owner_id"] == owner_id
     assert detail["scope_mode"] == mode
     assert detail["view_owner_id"] == view_owner_id
@@ -643,7 +643,7 @@ class TestServiceScope:
 
 
 class TestSuccessAudit:
-    """B3.5：update/delete/test 成功写审计；detail 不含凭证。"""
+    """update/delete/test 成功写审计；detail 不含凭证。"""
 
     async def test_update_writes_audit_without_secret_values(
         self, accounts_db: Database
@@ -780,7 +780,7 @@ class TestSuccessAudit:
 
 
 class TestWriteDeniedAudit:
-    """B3.5：被 scope 拒绝的写请求写 ``account.write_denied``（不含凭证）。"""
+    """被 scope 拒绝的写请求写 ``account.write_denied``（不含凭证）。"""
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
     async def test_all_write_endpoints_audit_denied(

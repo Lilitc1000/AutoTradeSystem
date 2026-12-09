@@ -185,7 +185,7 @@ class TestInvalidPrice:
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "MANUAL_REQUIRED"
         assert await _risks(roll_db, "ROLL_PROTECTIVE_REBUILD_FAILED")
-        # P0-3：重建失败期间旧仓已平、新仓裸奔 → 必须保持 ROLLING 门控，
+        # 重建失败期间旧仓已平、新仓裸奔 → 必须保持 ROLLING 门控，
         # 不能因为计划转人工就解除策略新开仓限制。
         ownership = await support.load_ownership(roll_db, account_id, "rb")
         assert ownership is not None

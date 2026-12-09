@@ -30,7 +30,7 @@ from .outbox_consumer_support import (
     write_outbox_state,
 )
 
-# O4-A：撤单 outbox 消费分支（设计 §23.5）。ACK 时机 = 撤单请求已交给
+# 撤单 outbox 消费分支（设计 §23.5）。ACK 时机 = 撤单请求已交给
 # ``_AccountRouter.cancel``（含 already_terminal），不等待订单终态。
 CANCEL_TARGET_INVALID = "CANCEL_TARGET_INVALID"
 CANCEL_TRIPLE_MISSING = "CANCEL_TRIPLE_MISSING"

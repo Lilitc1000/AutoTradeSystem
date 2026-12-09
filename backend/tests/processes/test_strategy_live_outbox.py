@@ -1,4 +1,4 @@
-"""O2-A：策略单在同一 ``_flush_live`` 事务内写 ``order_outbox``（真实 PG）。
+"""策略单在同一 ``_flush_live`` 事务内写 ``order_outbox``（真实 PG）。
 
 覆盖 docs/agents/order-outbox-design.md §22 与 O4-D 硬切：
 - 策略单永远走 outbox：intent + ownership 预占 + outbox 同事务，提交后不 direct publish；
@@ -296,7 +296,7 @@ async def test_strategy_intent_ownership_outbox_commit_in_one_transaction(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """O2-A 正向：intent/ownership/outbox 同事务提交，提交后不 direct publish。"""
+    """正向：intent/ownership/outbox 同事务提交，提交后不 direct publish。"""
     db, account_id, instance_id, _audited = seeded_db
     monkeypatch.setattr(settings, "outbox_strategy_ttl_seconds", 60)
     intent = _intent(instance_id=instance_id, account_id=account_id)
@@ -349,7 +349,7 @@ async def test_flush_opens_single_db_transaction(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """E2-AC-10：一次策略 flush 只开一个 DB 事务（ownership/intent/outbox 同事务）。"""
+    """一次策略 flush 只开一个 DB 事务（ownership/intent/outbox 同事务）。"""
     db, account_id, instance_id, _audited = seeded_db
     opens = 0
 
@@ -589,7 +589,7 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """S2：outbox 入队失败 → 全回滚，intent/ownership/outbox 均无新增、无 publish。"""
+    """outbox 入队失败 → 全回滚，intent/ownership/outbox 均无新增、无 publish。"""
     db, account_id, instance_id, _audited = seeded_db
 
     async def fail(**_kwargs: Any) -> None:
@@ -646,7 +646,7 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """S3：预检 DB 异常 → 同事务写 audit+P1（reason=PRECHECK_FAILED），不报单。"""
+    """预检 DB 异常 → 同事务写 audit+P1（reason=PRECHECK_FAILED），不报单。"""
     db, account_id, instance_id, _audited = seeded_db
 
     async def boom(*_args: object, **_kwargs: object) -> set[str]:

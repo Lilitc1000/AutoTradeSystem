@@ -1,4 +1,4 @@
-/** W12-A / S-02 定向 E2E：行情头部高低、五档列对齐、列表实时价、亮色主题、F-72 夜盘分时左侧。
+/** S-02 定向 E2E：行情头部高低、五档列对齐、列表实时价、亮色主题、F-72 夜盘分时左侧。
  *
  *  只读行情，不做任何交易写操作；截图落到 backend/data/acceptance/20261110/w12-a-frontend/。
  *  真实 tick 是否可用取决于当前交易时段：快照 `live=false` 时相关断言按 BLOCKED 跳过，
@@ -8,13 +8,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-/** compose 把 S02_SYMBOL 映射为 `${S02_SYMBOL:-}`，未设置时是空串而非 undefined；
+/** compose 把 E2E_MARKET_SYMBOL 映射为 `${E2E_MARKET_SYMBOL:-}`，未设置时是空串而非 undefined；
  *  必须用 `||` 回退，否则 `/market/` 不匹配详情路由，整组详情用例会停回列表页。 */
-const SYMBOL = process.env.S02_SYMBOL || "ag";
-const SHOT_DIR = resolveShotDir(process.env.S02_SHOT_DIR, "market-quotes");
+const SYMBOL = process.env.E2E_MARKET_SYMBOL || "ag";
+const SHOT_DIR = resolveShotDir(process.env.E2E_SHOT_DIR, "market-quotes");
 
 /** 1 档深度（SimNow 常态）：mock 单个 quote，避免真实 tick 把档位补回五档。
- *  F80-C2：必须带 source/quality/environment/depth_levels；ts 用当前时间，
+ *  必须带 source/quality/environment/depth_levels；ts 用当前时间，
  *  否则展示层按快照时效降级为「已过期」。 */
 const ONE_LEVEL_QUOTE = {
   symbol: SYMBOL,
@@ -109,7 +109,7 @@ test.describe("S-02 一档深度盘口方向色 @real-feed", () => {
     await login(page);
     await page.goto(`/market/${SYMBOL}`);
     await expect(page.locator(".orderbook")).toBeVisible({ timeout: 15_000 });
-    // F80：按实际 depth_levels 渲染固定 5 档网格，不足档位用 -- 占位（不补 TQ 档位）
+    // 按实际 depth_levels 渲染固定 5 档网格，不足档位用 -- 占位（不补 TQ 档位）
     await expect(page.locator(".ob-row")).toHaveCount(10);
     await expect(page.locator(".ob-row.ask-row")).toHaveCount(5);
     await expect(page.locator(".ob-row.bid-row")).toHaveCount(5);
@@ -148,7 +148,7 @@ test.describe("S-02 一档深度盘口方向色 @real-feed", () => {
 
 test.describe("S-02 行情详情 @real-feed", () => {
   test("最高/最低有值、五档中间价与档位行同列、价格与涨幅留空格", async ({ page }) => {
-    // F80-C2：运行态后端若未部署 source/quality，真实快照会被前端按「静态历史」显示 --。
+    // 运行态后端若未部署 source/quality，真实快照会被前端按「静态历史」显示 --。
     // 本用例只验证头部/五档布局，用真实契约形状的 mock 快照隔离后端版本差异。
     await disableSse(page);
     await page.route("**/api/market/quote?symbol=*", (route) =>
@@ -207,7 +207,7 @@ test.describe("S-02 行情详情 @real-feed", () => {
 
     // 列表轮询 5s：每次 poll 重新取当前快照，只要求同量级（盘中价格每 tick 会变，
     // 不能与某一瞬间的快照比相等）。
-    // F80-C2：运行态后端未部署 source/quality 时，快照没有来源 → 页面按「静态历史」显示 --，
+    // 运行态后端未部署 source/quality 时，快照没有来源 → 页面按「静态历史」显示 --，
     // 不得用 last/日线收盘冒充实时；部署后正常比较实时价。
     let liveLast: number | null = null;
     let hasSource = false;

@@ -10,7 +10,7 @@
 import { createApiRequester } from "./request";
 
 export interface CloseTaskIn {
-  /** P2-02：人工平仓同样必须显式指定交易账号，禁止后端隐式推断。 */
+  /** 人工平仓同样必须显式指定交易账号，禁止后端隐式推断。 */
   account_id: number;
   contract: string;
   /** 报单方向：平多 SHORT / 平空 LONG（与 ManualOrderIn 一致）。 */

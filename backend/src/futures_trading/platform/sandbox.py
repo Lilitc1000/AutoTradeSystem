@@ -1,6 +1,6 @@
 """bwrap 沙箱：单实例 worker 的命令构造、资源限制与子进程协议。
 
-B8-E 起只服务 IR/CODE 的 ``live_sandbox_worker`` 与回测的
+起只服务 IR/CODE 的 ``live_sandbox_worker`` 与回测的
 ``backtest_sandbox_worker``（请求/响应由 ``SandboxProcess.request`` 承载）；
 旧 ``strategy_worker``（SDK v1 live 入口）已删除，无默认 worker 可回退。
 

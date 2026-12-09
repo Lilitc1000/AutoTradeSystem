@@ -1,4 +1,4 @@
-"""P2-12 历史 Parquet contract 大小写修复脚本测试。
+"""历史 Parquet contract 大小写修复脚本测试。
 
 覆盖：dry-run 不写、apply 只改 contract 列、manifest 备份、原子回滚、
 备份校验失败 fail-closed、无 contract 列跳过。

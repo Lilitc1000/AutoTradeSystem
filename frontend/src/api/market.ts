@@ -3,14 +3,14 @@
 import { apiRequest } from "./client";
 import { createApiRequester, queryString } from "./request";
 
-/** W12-B1-C18 旧流动性六档（B7 兼容期保留，语义不变；勿用于新分组）。 */
+/** 旧流动性六档（B7 兼容期保留，语义不变；勿用于新分组）。 */
 export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
 
-/** B7/R-20：交易所适当性分组对外值。
+/** 交易所适当性分组对外值。
  *  后端内部 `NO_GATE` 一律序列化为 `RETAIL`；前端不接受也不展示内部值。 */
 export type LiquidityGroup = "GATE_500K" | "GATE_100K" | "RETAIL" | "UNKNOWN";
 
-/** B7/R-21：散户组评级；`UNKNOWN` 表示评分缺失（不默认勾选）。 */
+/** 散户组评级；`UNKNOWN` 表示评分缺失（不默认勾选）。 */
 export type RetailGrade = "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
 
 /** 散户评级原因码（后端 key，前端映射中文，不直接展示）。 */
@@ -22,7 +22,7 @@ export type RetailReason =
   | "NOT_ELIGIBLE"
   | "NO_MAPPING";
 
-/** B7：流动性元信息；旧后端无此字段。审计字段（source_url 等）前端不展示。 */
+/** 流动性元信息；旧后端无此字段。审计字段（source_url 等）前端不展示。 */
 export interface LiquidityMeta {
   /** 快照交易日（YYYY-MM-DD）；stale 提示用。 */
   as_of?: string | null;
@@ -44,10 +44,10 @@ export interface InstrumentItem {
   multiplier: string;
   tick_size: string;
   margin_rate?: string;
-  /** B7/R-20：适当性三组（旧后端缺失 → 前端按 `liquidity_tier` 兼容展示）。 */
+  /** 适当性三组（旧后端缺失 → 前端按 `liquidity_tier` 兼容展示）。 */
   liquidity_group?: LiquidityGroup | null;
   liquidity_group_label?: string | null;
-  /** B7/R-21：散户组 20 日日均成交额评分（原值，单位元）。 */
+  /** 散户组 20 日日均成交额评分（原值，单位元）。 */
   retail_score?: number | string | null;
   retail_rank?: number | null;
   retail_grade?: RetailGrade | null;
@@ -55,7 +55,7 @@ export interface InstrumentItem {
   retail_reason?: RetailReason | string | null;
   /** 仅散户组高/中评级为 true；门槛组恒为 false。 */
   default_selected?: boolean | null;
-  /** B7 兼容期：旧六档（语义不变），新字段缺失时前端回退它。 */
+  /** 兼容期：旧六档（语义不变），新字段缺失时前端回退它。 */
   liquidity_tier?: LiquidityTier;
   liquidity_basis?: string;
   last_close: number | null;
@@ -72,7 +72,7 @@ export interface InstrumentItem {
   has_minute: boolean;
 }
 
-/** F80-C2：行情来源/质量一等字段（与后端 QuoteSnapshot.to_payload 契约一致）。 */
+/** 行情来源/质量一等字段（与后端 QuoteSnapshot.to_payload 契约一致）。 */
 export type QuoteSource = "tq" | "ctp";
 export type QuoteEnvironment = "LIVE" | "SIM";
 /** 质量：可执行 / 仿真可执行 / 仅展示 / 研究 / 已收盘 / 过期 / 不可用（设计 §7.2）。
@@ -173,7 +173,7 @@ export interface QuoteSnapshot {
   contract?: string | null;
   ts: string | null;
   last: number | string | null;
-  /** F80：昨收仅作展示参考，**不参与涨跌幅**（INV-80-7）；历史响应可能带此字段。 */
+  /** 昨收仅作展示参考，**不参与涨跌幅**（INV-80-7）；历史响应可能带此字段。 */
   prev_close?: number | string | null;
   pre_close?: number | string | null;
   /** 昨结算价（期货涨跌幅的唯一法定基准；与快照同源，缺失即 `--`）。 */
@@ -196,7 +196,7 @@ export interface QuoteSnapshot {
   asks?: [string, string][];
   /** 实际有效档数（0–5）：CTP 有几档给几档，前端不得跨源补齐。 */
   depth_levels?: number;
-  /** F80：来源/质量/环境为展示与入口门禁的一等字段。 */
+  /** 来源/质量/环境为展示与入口门禁的一等字段。 */
   source?: QuoteSource | null;
   quality?: QuoteQuality | null;
   environment?: QuoteEnvironment | null;
@@ -226,13 +226,13 @@ export async function quotesBatch(
   return data.quotes;
 }
 
-/** F80-C1 手动查看（MANUAL_VIEW）短租响应。
+/** 手动查看（MANUAL_VIEW）短租响应。
  *  后端只保证 `(account_id, symbol)` 登记/续租语义，字段可能扩展；前端按
  *  `lib/manual_view.ts` 做宽容解析，绝不把响应当作实时行情或权限边界。 */
 export type ManualViewResult = Record<string, unknown>;
 
 export const marketApi = {
-  /** B7：`liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
+  /** `liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
   instruments: () =>
     req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>(
       "GET",
@@ -248,7 +248,7 @@ export const marketApi = {
     ),
   quote: (symbol: string) =>
     req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
-  /** F80-C1：登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
+  /** 登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
   manualView: (payload: { account_id: number; symbol: string }) =>
     req<ManualViewResult>("POST", "/ctp/manual-view", payload),
   /** B-5：当前品种的换月事件（登录用户只读）。失败/无数据均返回空事件，

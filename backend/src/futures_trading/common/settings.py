@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     web_session_days: int = 7  # 会话有效期（天）
     web_cookie_secure: bool = False  # 反代终止 TLS 后改 True（HTTPS only cookie）
 
-    # F80-C1：CTP 行情动态订阅/退订（docs/features/inventory.md §8.8）。
+    # CTP 行情动态订阅/退订（docs/features/inventory.md §8.8）。
     # 引用归零后先宽限保留，期间重新引用则取消退订；保护单/持仓来源不计入宽限例外——
     # 它们本身就让引用非空（硬保留）。
     md_ctp_unsub_grace_seconds: int = 300
@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     # 账户估算初始资金（P1：本地估算口径的起点；ATS_INITIAL_CAPITAL 可覆盖）
     initial_capital: Decimal = Decimal("1000000")
 
-    # B8-C4/D-B8-01：LIVE next_open 能力门禁（tick 压测结论）。
+    # LIVE next_open 能力门禁（tick 压测结论）。
     # 2026-11-24 用户决定：实盘不是安全禁用项，默认即允许 LIVE；
     # tick 压测已 PASS。显式空/FAIL 仍阻断（EXECUTION_CAPABILITY_UNAVAILABLE），
     # 保留为运维 kill switch，不得用 bar 收盘降级冒充。
@@ -139,7 +139,7 @@ class Settings(BaseSettings):
     manual_close_fill_snapshot_min_interval_seconds: float = 1.0
 
     # 交易指令 DB outbox（docs/agents/order-outbox-design.md §10.2）。
-    # O4-D 硬切后不再有总开关/分层开关：手动单、策略单、撤单、amend 一律
+    # 硬切后不再有总开关/分层开关：手动单、策略单、撤单、amend 一律
     # 同事务写 outbox，由 trade_gateway dispatcher 投递。以下只保留运行参数。
     outbox_poll_seconds: float = 1.0
     outbox_batch_size: int = 20

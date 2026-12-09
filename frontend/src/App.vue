@@ -64,7 +64,7 @@ const TITLES: Record<string, string> = {
 const pageTitle = computed(() => TITLES[String(route.name)] ?? "ATS 交易工作台");
 
 async function logout() {
-  // W3-02：退出登录必须停流并清空交易域 store，避免下一个会话看到上个账号数据。
+  // 退出登录必须停流并清空交易域 store，避免下一个会话看到上个账号数据。
   accountStore.stopStream();
   accountStore.reset();
   tradingStore.stopStream();

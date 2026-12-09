@@ -39,7 +39,7 @@ from .trading_shared import _fmt, _load_trade_dicts, _session
 
 router = APIRouter()
 
-# F10 §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
+# §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
 # DERIVED=后端用快照均价 + 后端行情（F80-B reader 按环境选源）计算；None=不可得，
 # 前端显示 --（不得回退 0、不得用本地 tick 兜底）。
 FLOAT_PNL_SOURCE_BROKER = "BROKER"
@@ -154,7 +154,7 @@ async def _broker_position_snapshot(
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     reader = QuoteSnapshotReader(async_client=client, capability_client=client)
-    # F10 §7.5：同一账号/合约的行情快照在一次读取内复用，避免逐行重复 GET。
+    # §7.5：同一账号/合约的行情快照在一次读取内复用，避免逐行重复 GET。
     quotes: dict[tuple[int | None, str], dict[str, Any] | None] = {}
     environments: dict[int, str | None] = {}
 
@@ -262,7 +262,7 @@ def _position_to_dict(position: DerivedPosition) -> dict[str, Any]:
         "today_quantity": _fmt(position.today_quantity),
         "yesterday_quantity": _fmt(position.yesterday_quantity),
         "avg_price": _fmt(position.avg_price),
-        # F10 §7.5：本地成交投影不是柜台快照，不参与浮盈计算；显式 null
+        # §7.5：本地成交投影不是柜台快照，不参与浮盈计算；显式 null
         # 让前端显示 --，不得用本地行情/0 兜底。
         "float_pnl": None,
         "float_pnl_source": None,
@@ -283,7 +283,7 @@ async def list_positions(
 ) -> dict[str, object]:
     """当前持仓：默认展示柜台上报仓位，缺失柜台快照时回退本地成交投影。
 
-    P2-01：默认只聚合当前用户自有账号；显式 ``account_id``/``owner_id``
+    默认只聚合当前用户自有账号；显式 ``account_id``/``owner_id``
     才扩到他人，``aggregate=true`` 才请求跨 owner 全量。
 
     本地兜底口径：无 ``instance_id`` 时用**账号级**投影（跨实例净额，
@@ -355,6 +355,6 @@ async def list_positions(
         "account_id": scope["account_id"],
         "owner_id": scope["owner_id"],
         "scope": scope["scope"],
-        # P2-01：aggregate 只在显式 aggregate=true 时为真，admin 身份不再隐含全量。
+        # aggregate 只在显式 aggregate=true 时为真，admin 身份不再隐含全量。
         "aggregate": scope["aggregate"],
     }

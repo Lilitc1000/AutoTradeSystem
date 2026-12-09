@@ -68,7 +68,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
 def _api_error(
     status_code: int, code: str, message: str, **context: object
 ) -> HTTPException:
-    """本批新增端点统一错误体（W12-B1 §8.1.1）。"""
+    """新增端点统一错误体（W12-B1 §8.1.1）。"""
     return HTTPException(
         status_code=status_code,
         detail={"code": code, "message": message, "context": dict(context)},
@@ -84,7 +84,7 @@ async def _session() -> AsyncIterator[Any]:
 async def _account_environment(account_id: int | None) -> str | None:
     """账号环境（展示选源用）；无账号/查库失败返回 None（按无 active 账号处理）。
 
-    G-01-E1-D 从聚合器下沉：positions 的柜台快照与 account-summary 的最低价
+    从聚合器下沉：positions 的柜台快照与 account-summary 的最低价
     都按账号环境选源，本函数被两域复用，放共享层而非任一子模块。
     """
     if account_id is None:
@@ -101,7 +101,7 @@ async def _account_environment(account_id: int | None) -> str | None:
 async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
     """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。
 
-    P1-2：账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
+    账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
     不能用 OR 匹配两侧——否则「订单 A + 成交 B」这类不一致历史行会同时出现
     在 A、B 两个账号的投影里（跨账号混算）。
 

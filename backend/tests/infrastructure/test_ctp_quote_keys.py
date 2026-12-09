@@ -1,4 +1,4 @@
-"""F80-A 行情快照写端隔离：TQ 写 md:last，CTP 写 md:ctp:last:{account}:{contract}。
+"""行情快照写端隔离：TQ 写 md:last，CTP 写 md:ctp:last:{account}:{contract}。
 
 不依赖真实 CTP/Redis：用 FakeRedis 与 FakeBus 断言 key、TTL、payload 元数据与
 fail-closed 行为。账号解析使用 FakeAccountService，覆盖无 active 账号、DB 失败、
@@ -82,7 +82,7 @@ def _depth_dict(contract: str = "rb2701", last: str = "3450") -> dict[str, Any]:
         "LastPrice": last,
         "Volume": 10,
         "OpenInterest": 100,
-        # F80-A3：worker 必须抓到昨结算/昨收/OHLC/均价；缺失会让 payload
+        # worker 必须抓到昨结算/昨收/OHLC/均价；缺失会让 payload
         # 出现 None 而测试仍假绿。
         "PreSettlementPrice": "3400",
         "PreClosePrice": "3390",
@@ -228,7 +228,7 @@ async def test_ctp_market_data_writes_account_scoped_snapshot_only() -> None:
     assert payload["source"] == "ctp"
     assert payload["account_id"] == 331
     assert payload["depth_levels"] == 1
-    # F80-A3/A4：CTP 快照必须带同源昨结算，不能只有 last/盘口。
+    # CTP 快照必须带同源昨结算，不能只有 last/盘口。
     assert payload["pre_settlement"] == "3400"
     assert payload["pre_close"] == "3390"
     assert payload["open"] == "3410"
@@ -241,7 +241,7 @@ async def test_ctp_market_data_writes_account_scoped_snapshot_only() -> None:
 
 
 async def test_ctp_market_data_session_listener_reports_up_and_down() -> None:
-    """F80 §8.4：worker READY/DISCONNECTED 必须回调 up/down（读端置 session_down）。"""
+    """§8.4：worker READY/DISCONNECTED 必须回调 up/down（读端置 session_down）。"""
     bus = FakeBus()
     md = A.CtpMarketData(A.CtpConfig(account_id=331), bus, {"rb": _instrument()})
     states: list[str] = []

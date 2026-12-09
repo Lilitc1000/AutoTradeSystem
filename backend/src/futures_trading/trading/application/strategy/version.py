@@ -73,7 +73,7 @@ async def add_version(
 ) -> dict[str, Any]:
     """新增不可变版本（只增不改），并更新策略当前代码。
 
-    B8-D：``mode=IR|CODE`` 必须先通过 PLAN + 执行快照校验；新契约版本必须
+    ``mode=IR|CODE`` 必须先通过 PLAN + 执行快照校验；新契约版本必须
     带 PLAN 才落库。未传 mode 且无 PLAN/IR：保留旧 LEGACY 路径（B8-E 退役）。
     """
     mode_token = normalize_strategy_mode(mode)
@@ -132,7 +132,7 @@ async def add_version(
         schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
         version_code = prepared.code
         version_code_hash = prepared.code_hash
-    # 批次2/INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
+    # INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
     if prepared is not None:
         await ensure_prepared_dry_run(
             prepared, initial_capital=settings.initial_capital

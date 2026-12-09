@@ -105,7 +105,7 @@ def test_validate_ir_payload_rejects_plan_mismatch() -> None:
     ],
 )
 def test_plan_ir_mismatch_uses_single_error_code(mutate_plan: Any, expected_path: str) -> None:
-    """B8-A：PLAN↔IR 的 universe/timeframes 不一致统一 PLAN_RULE_MISMATCH。"""
+    """PLAN↔IR 的 universe/timeframes 不一致统一 PLAN_RULE_MISMATCH。"""
     plan = _plan()
     mutate_plan(plan)
     with pytest.raises(StrategyContractViolation) as excinfo:
@@ -147,7 +147,7 @@ def test_expand_ir_payload_expands_presets_without_writing(
 
 
 def test_trend_pullback_preset_maps_atr_period_into_stop() -> None:
-    """B8-A：预设 ``atr`` 周期必须落到 ATR stop，不能被吞掉/降级为默认值。"""
+    """预设 ``atr`` 周期必须落到 ATR stop，不能被吞掉/降级为默认值。"""
     result = expand_ir_payload(
         stage={
             "preset": "trend_pullback",

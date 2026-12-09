@@ -1,4 +1,4 @@
-/** Wave 3 E2E（W3-01～W3-05）：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
+/** E2E（W3-01～W3-05）：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
  *
  *  交易/行情接口全部 mock，不依赖 SimNow 真实凭证；W3-06/07 见
  *  follow_active_account.spec.ts（使用 E2E seed 账号）。
@@ -19,7 +19,7 @@ function noActiveState() {
   return defaultMockState([{ ...A, is_active: false }, B]);
 }
 
-test.describe("W3-01 账户上下文强制化", () => {
+test.describe("账户上下文强制化", () => {
   test("无激活账号：空态 + 交易类请求 0 条 + 下单/创建/导入禁用", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -87,7 +87,7 @@ test.describe("W3-01 账户上下文强制化", () => {
   });
 });
 
-test.describe("W3-02 切换账号清空与竞态", () => {
+test.describe("切换账号清空与竞态", () => {
   test("切换瞬间清空、旧响应不覆盖新账号、连续切换不串数据、退出重置", async ({ page }) => {
     test.setTimeout(90_000);
     await login(page);
@@ -142,7 +142,7 @@ test.describe("W3-02 切换账号清空与竞态", () => {
   });
 });
 
-test.describe("W3-03 失败三态", () => {
+test.describe("失败三态", () => {
   test("error 可见 + 重试恢复；empty 与 error 可区分；失败不静默保留旧数据", async ({ page }) => {
     await login(page);
     const mock = await installMock(page, defaultMockState([A, B]));
@@ -186,7 +186,7 @@ test.describe("W3-03 失败三态", () => {
   });
 });
 
-test.describe("W3-04 来源与新鲜度", () => {
+test.describe("来源与新鲜度", () => {
   test("BROKER 新鲜 → 180s 陈旧提示 → LOCAL 不得标成 BROKER", async ({ page }) => {
     await login(page);
     const mock = await installMock(page, defaultMockState([A, B]));
@@ -212,7 +212,7 @@ test.describe("W3-04 来源与新鲜度", () => {
   });
 });
 
-test.describe("W3-05 可平量以后端为准", () => {
+test.describe("可平量以后端为准", () => {
   test("柜台有仓时按钮可用；平多 direction=SHORT；失败只 toast 剩余手数", async ({ page }) => {
     await login(page);
     const mock = await installMock(page, defaultMockState([A, B]));

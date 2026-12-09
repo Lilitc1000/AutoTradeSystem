@@ -46,7 +46,7 @@ def _position_avg_price(row: dict[str, Any]) -> Decimal | None:
             return value
     return None
 
-# W2-13：柜台持仓快照新鲜度阈值。trade_gateway 每 60s 对账写一次，
+# 柜台持仓快照新鲜度阈值。trade_gateway 每 60s 对账写一次，
 # Redis TTL 180s；超过 180s 的快照不得用于平仓决策。
 BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
 # 快照 checked_at 在未来超过该容差视为时钟异常/不可信（fail-closed）。
@@ -122,7 +122,7 @@ async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapsho
                 checked_at=checked_at,
                 detail="快照时间在未来（时钟异常）",
             )
-        # W2-13：快照 ok=true 只代表写入当时；若最近一次对账失败/停止，
+        # 快照 ok=true 只代表写入当时；若最近一次对账失败/停止，
         # trade_gateway 不会再刷新快照。必须同时确认账号级对账状态当前可用，
         # 否则旧快照会在 180s 内继续放行平仓（fail-open 窗口）。
         reconcile_raw = await client.get(

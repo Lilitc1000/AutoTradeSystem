@@ -1,4 +1,4 @@
-/** P2-05 时间展示纯函数：柜台时间原样、缺失“未知”、不换算。 */
+/** 时间展示纯函数：柜台时间原样、缺失“未知”、不换算。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -8,7 +8,7 @@ import {
   UNKNOWN_TIME_TEXT,
 } from "../src/lib/time_display";
 
-describe("P2-05 时间展示", () => {
+describe("时间展示", () => {
   it("柜台订单时间 = TradingDay + InsertTime 原样拼接", () => {
     expect(brokerOrderTime("09:30:00", "20261114")).toBe("20261114 09:30:00");
     // 只有一半时展示可得的另一半，不做日期推断

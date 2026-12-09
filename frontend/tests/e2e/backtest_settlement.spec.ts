@@ -1,4 +1,4 @@
-/** W12-C1 / S-09 + S-10 定向 E2E（fixture mock）。
+/** S-09 + S-10 定向 E2E（fixture mock）。
  *
  *  S-09：列表策略名/状态/进度/取消二次确认；新建弹窗 620 单列、品种分组默认选、
  *        参数 schema 表单（无 JSON）；详情指标/权益/分页成交/K 线买卖点。
@@ -21,7 +21,7 @@ async function shot(page: Page, name: string, dir = SHOT_DIR): Promise<void> {
   await page.screenshot({ path: `${dir}/${name}.png` });
 }
 
-/** B7/R-21：三组 + 数据不足；散户组高/中默认勾选，LOW 不默认。 */
+/** 三组 + 数据不足；散户组高/中默认勾选，LOW 不默认。 */
 const INSTRUMENTS = [
   { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
   { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 2, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
@@ -132,7 +132,7 @@ const SETTLEMENT_RECORD = {
   imported_at: "2026-11-10T15:20:00",
 };
 
-/** Wave S2-C：详情板块 mock，避免结算 route catch-all 把详情请求误判成 404。 */
+/** 详情板块 mock，避免结算 route catch-all 把详情请求误判成 404。 */
 function settlementDetailBody(id = SETTLEMENT_RECORD.id): Record<string, unknown> {
   return {
     ...SETTLEMENT_RECORD,

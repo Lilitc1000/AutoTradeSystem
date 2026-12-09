@@ -1,4 +1,4 @@
-/** B8-D 实例监控时间线：events 分页拉取 + 本地 rule 过滤 + 200 上限风险回归。
+/** 实例监控时间线：events 分页拉取 + 本地 rule 过滤 + 200 上限风险回归。
  *
  *  后端 events 路由没有 rule_id 过滤且 limit 取最早 N 条；若只拉一页再本地过滤，
  *  多规则品种会漏掉该规则最新事件。本用例固定「main 规则事件只在第 2 页」，
@@ -150,7 +150,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("实例监控时间线（B8-D events 分页）", () => {
+describe("实例监控时间线（events 分页）", () => {
   it("分页拉取后再按 rule_id 过滤：第 1 页没有该规则事件也能显示", async () => {
     await mountPanel();
     byTestId<HTMLButtonElement>("monitor-timeline-rb-main")!.click();

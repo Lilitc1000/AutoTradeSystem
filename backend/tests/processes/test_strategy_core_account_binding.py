@@ -76,7 +76,7 @@ class TestResolveRuntimeAccount:
     async def test_run_instance_stops_without_binding(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B8-E：IR/CODE 无启动绑定账号时走 live fail-closed，不启旧沙箱。"""
+        """IR/CODE 无启动绑定账号时走 live fail-closed，不启旧沙箱。"""
         status_calls, audit_calls, risk_calls, log_calls = _patch_side_effects(monkeypatch)
 
         async def fake_payload(
@@ -105,7 +105,7 @@ class TestResolveRuntimeAccount:
     async def test_run_instance_rejects_legacy_without_old_sandbox(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B8-E：LEGACY/NULL 只读；不得调用旧 sandbox/live runtime。"""
+        """LEGACY/NULL 只读；不得调用旧 sandbox/live runtime。"""
         status_calls, audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
 
         async def fake_payload(
@@ -139,7 +139,7 @@ class TestResolveRuntimeAccount:
     async def test_run_instance_routes_new_kind_to_live(
         self, monkeypatch: pytest.MonkeyPatch, runtime_kind: str
     ) -> None:
-        """B8-E：新 IR/CODE 实例仍走唯一 live 入口。"""
+        """新 IR/CODE 实例仍走唯一 live 入口。"""
         _patch_side_effects(monkeypatch)
         routed: list[str] = []
 

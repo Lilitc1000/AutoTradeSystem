@@ -1,4 +1,4 @@
-"""O4-A：撤单 outbox 的 API 生产端与 gateway 消费端（真实 PG，假 bus/router）。
+"""撤单 outbox 的 API 生产端与 gateway 消费端（真实 PG，假 bus/router）。
 
 覆盖设计页 §23.4/§23.5 / WO4A-05~07 与 O4-D 硬切：
 - API 撤单永远走 outbox：audit + CANCEL outbox 同事务，不 direct publish；

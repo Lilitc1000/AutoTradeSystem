@@ -57,7 +57,7 @@ class TestOrderProjection:
     async def test_overlong_signal_id_is_truncated_not_dropped(
         self, db: Database
     ) -> None:
-        """P0-1：任何入口传入超长 signal_id 都不得让整行投影 INSERT 失败。"""
+        """任何入口传入超长 signal_id 都不得让整行投影 INSERT 失败。"""
         await persist_order_record(_record(signal_id="manual-" + "a" * 32))
         async with db.session() as session:
             row = (await session.execute(select(models.Order))).scalars().one()
@@ -114,7 +114,7 @@ class TestOrderProjection:
         assert row.reject_reason == "CTP: 持仓不足"
 
     async def test_placeholder_reject_reason_can_be_upgraded(self, db: Database) -> None:
-        """P2-04/B9：真实错误回报必须能覆盖先前的占位拒单原因。"""
+        """真实错误回报必须能覆盖先前的占位拒单原因。"""
         await persist_order_record(
             _record(
                 status="REJECTED",
@@ -137,7 +137,7 @@ class TestOrderProjection:
         assert (row.order_ref, row.front_id, row.session_id) == ("101", 1, 2)
 
     async def test_quantity_never_grows_from_filled_quantity(self, db: Database) -> None:
-        """P0-4：更新已有订单不得用成交累计量撑大 quantity。"""
+        """更新已有订单不得用成交累计量撑大 quantity。"""
         await persist_order_record(_record(quantity="2", filled_quantity="0", status="SUBMITTED"))
         # 后续回报带错量/累计量也不得改委托量
         await persist_order_record(_record(quantity="5", filled_quantity="3", status="PARTIAL"))
@@ -148,7 +148,7 @@ class TestOrderProjection:
     async def test_overfill_is_reported_and_quantity_unchanged(
         self, db: Database, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """P0-4：quantity=2、trades 累计 3 → P0 风险事件 + PARTIAL，quantity 仍 2。"""
+        """quantity=2、trades 累计 3 → P0 风险事件 + PARTIAL，quantity 仍 2。"""
         await persist_order_record(_record(quantity="2", filled_quantity="0", status="SUBMITTED"))
         async with db.session() as session:
             order = (await session.execute(select(models.Order))).scalars().one()
@@ -189,7 +189,7 @@ class TestOrderProjection:
     async def test_instance_id_placeholder_can_be_corrected_but_real_not_overwritten(
         self, db: Database
     ) -> None:
-        """P1-12：manual → 真实实例可纠正；已有真实实例不被覆盖。"""
+        """manual → 真实实例可纠正；已有真实实例不被覆盖。"""
         await persist_order_record(_record(instance_id="manual", status="PENDING"))
         await persist_order_record(_record(instance_id="strategy-real", status="SUBMITTED"))
         async with db.session() as session:
@@ -206,7 +206,7 @@ class TestOrderProjection:
     async def test_insert_uses_passed_quantity_without_filled_max(
         self, db: Database
     ) -> None:
-        """P0-4：插入时 quantity 使用传入值，不再取 max(quantity, filled)。"""
+        """插入时 quantity 使用传入值，不再取 max(quantity, filled)。"""
         async with db.session() as session:
             await upsert_order(
                 session,
@@ -221,7 +221,7 @@ class TestOrderProjection:
 async def test_persist_order_record_contains_integrity_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1-1：订单投影 IntegrityError 不得打断订单消费者。"""
+    """订单投影 IntegrityError 不得打断订单消费者。"""
     from sqlalchemy.exc import IntegrityError
 
     async def boom(*_args: object, **_kwargs: object) -> int:
@@ -343,7 +343,7 @@ async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
 
 
 async def test_broker_times_are_persisted_verbatim(db: Database) -> None:
-    """P2-05：柜台 InsertTime/TradingDay 原样落库，不拼日期/不转时区。"""
+    """柜台 InsertTime/TradingDay 原样落库，不拼日期/不转时区。"""
     await persist_order_record(
         _record(
             broker_insert_time="09:01:02",

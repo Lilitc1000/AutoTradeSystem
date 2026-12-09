@@ -559,7 +559,7 @@ async def test_alert_is_throttled_but_retries_each_cycle(
 async def test_unknown_environment_does_not_mark_tq_fallback(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-6：环境缓存缺失时不得默认 LIVE 走 TQ 回退（否则 SIM 被误标）。"""
+    """环境缓存缺失时不得默认 LIVE 走 TQ 回退（否则 SIM 被误标）。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)

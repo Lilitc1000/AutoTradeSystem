@@ -1,4 +1,4 @@
-"""F80-B 统一行情读取：选源、同源完整性、合约/时效/账号隔离。
+"""统一行情读取：选源、同源完整性、合约/时效/账号隔离。
 
 覆盖设计 F80-B1~B7：
 
@@ -169,7 +169,7 @@ def _dumped(payload: dict[str, Any]) -> str:
 
 
 def test_live_execution_selects_only_ctp_even_when_tq_is_valid() -> None:
-    """F80-B1：LIVE 执行两源均有效时只选 CTP，价格/基准/盘口全 CTP。"""
+    """LIVE 执行两源均有效时只选 CTP，价格/基准/盘口全 CTP。"""
     snapshot = _select([_tq(_tq_payload()), _ctp(_ctp_payload())])
 
     assert snapshot.source == "ctp"
@@ -185,7 +185,7 @@ def test_live_execution_selects_only_ctp_even_when_tq_is_valid() -> None:
 
 
 def test_live_execution_without_ctp_is_unavailable_and_never_uses_tq() -> None:
-    """F80-B2：LIVE 无 CTP、TQ 有效 → 不可用且不返回 TQ 价。"""
+    """LIVE 无 CTP、TQ 有效 → 不可用且不返回 TQ 价。"""
     snapshot = _select([_tq(_tq_payload()), _ctp(None)])
 
     assert snapshot.available is False
@@ -210,7 +210,7 @@ def test_live_execution_without_active_account_is_unavailable() -> None:
 
 
 def test_sim_execution_prefers_fresh_tq() -> None:
-    """F80-B3a：SIM 下 TQ 新鲜（<=5s）时以 TQ 为主源。"""
+    """SIM 下 TQ 新鲜（<=5s）时以 TQ 为主源。"""
     snapshot = _select(
         [_tq(_tq_payload(ts=_ts(-2))), _ctp(_ctp_payload())],
         environment="SIM",
@@ -223,7 +223,7 @@ def test_sim_execution_prefers_fresh_tq() -> None:
 
 
 def test_sim_execution_switches_whole_snapshot_to_ctp_when_tq_lags() -> None:
-    """F80-B3b：TQ 滞后 >5s 时整份快照切 CTP，不把 TQ 字段拼进来。"""
+    """TQ 滞后 >5s 时整份快照切 CTP，不把 TQ 字段拼进来。"""
     snapshot = _select(
         [
             _tq(_tq_payload(last="3000", pre_settlement="2900", ts=_ts(-10))),
@@ -240,7 +240,7 @@ def test_sim_execution_switches_whole_snapshot_to_ctp_when_tq_lags() -> None:
 
 
 def test_sim_execution_uses_ctp_when_tq_is_missing_or_stale() -> None:
-    """F80-B3c：SIM TQ 缺失/过期时由 CTP 整体兜底。"""
+    """SIM TQ 缺失/过期时由 CTP 整体兜底。"""
     missing = _select([_tq(None), _ctp(_ctp_payload())], environment="SIM")
     assert missing.source == "ctp"
     assert missing.last == 4000
@@ -257,7 +257,7 @@ def test_sim_execution_uses_ctp_when_tq_is_missing_or_stale() -> None:
 
 
 def test_pre_settlement_missing_is_not_backfilled_from_other_source() -> None:
-    """F80-B4：CTP pre_settlement 缺失 → None，不取 TQ 的昨结算。"""
+    """CTP pre_settlement 缺失 → None，不取 TQ 的昨结算。"""
     snapshot = _select(
         [_tq(_tq_payload(pre_settlement="9999")), _ctp(_ctp_payload(pre_settlement=None))]
     )
@@ -270,7 +270,7 @@ def test_pre_settlement_missing_is_not_backfilled_from_other_source() -> None:
 
 
 def test_depth_is_not_filled_from_other_source() -> None:
-    """F80-B5：CTP 只有 1 档时不得用 TQ 的 5 档补齐。"""
+    """CTP 只有 1 档时不得用 TQ 的 5 档补齐。"""
     snapshot = _select(
         [_tq(_tq_payload(levels=5)), _ctp(_ctp_payload(levels=1))]
     )
@@ -286,7 +286,7 @@ def test_depth_is_not_filled_from_other_source() -> None:
 
 
 def test_contract_mismatch_is_unavailable() -> None:
-    """F80-B6：请求 rb2605、快照 rb2701 → CONTRACT_MISMATCH，无价格。"""
+    """请求 rb2605、快照 rb2701 → CONTRACT_MISMATCH，无价格。"""
     snapshot = _select(
         [_ctp(_ctp_payload(contract="rb2701"))],
         requested_contract="rb2605",
@@ -316,7 +316,7 @@ def test_contract_mismatch_is_reported_in_sim_before_switching() -> None:
 
 
 def test_stale_execution_quote_is_unavailable_with_stale_reason() -> None:
-    """F80-B7a：LIVE CTP 快照 121s 前 → 不可执行，原因为 CTP_STALE。"""
+    """LIVE CTP 快照 121s 前 → 不可执行，原因为 CTP_STALE。"""
     snapshot = _select([_ctp(_ctp_payload(ts=_ts(-121)))])
 
     assert snapshot.available is False
@@ -326,7 +326,7 @@ def test_stale_execution_quote_is_unavailable_with_stale_reason() -> None:
 
 
 def test_stale_tq_in_sim_without_ctp_is_unavailable() -> None:
-    """F80-B7a：SIM 只有过期 TQ → 不可执行（TQ_STALE），不按旧价成交。"""
+    """SIM 只有过期 TQ → 不可执行（TQ_STALE），不按旧价成交。"""
     snapshot = _select(
         [_tq(_tq_payload(ts=_ts(-121))), _ctp(None)],
         environment="SIM",
@@ -338,7 +338,7 @@ def test_stale_tq_in_sim_without_ctp_is_unavailable() -> None:
 
 
 def test_future_timestamp_is_invalid() -> None:
-    """F80-B7b：行情时间超前 now 6s（超过 5s 容差）→ 非法快照。"""
+    """行情时间超前 now 6s（超过 5s 容差）→ 非法快照。"""
     snapshot = _select([_ctp(_ctp_payload(ts=_ts(6)))])
 
     assert snapshot.quality is QuoteQuality.UNAVAILABLE

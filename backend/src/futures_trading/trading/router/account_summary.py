@@ -119,7 +119,7 @@ async def account_summary(
 ) -> dict[str, object]:
     """账户摘要：优先柜台资金快照，缺失时回退本地估算。
 
-    P2-01：默认只汇总当前用户自有账号；``aggregate=true`` 才跨 owner 全量。
+    默认只汇总当前用户自有账号；``aggregate=true`` 才跨 owner 全量。
 
     本地估算用**账号级**投影（账号 + 合约，跨策略实例）：策略实例开仓、
     保护单/手工平仓分属不同实例时能真正互抵，避免残留腿把浮盈/保证金
@@ -146,7 +146,7 @@ async def account_summary(
     async with _session() as session:
         pnl_rows: list[DailyPnl] = []
         if scoped_account_id is not None:
-            # P1-6：账号明确时聚合该账号下所有实例的最新日切快照。
+            # 账号明确时聚合该账号下所有实例的最新日切快照。
             # 不能用任意单行（某个实例）冒充实账号汇总。
             rows = (
                 (
@@ -200,8 +200,8 @@ async def account_summary(
     source = "LOCAL"
     if broker_account:
         source = "BROKER"
-        # W2-05：equity = 客户权益 Balance；available 才是 Available。
-        # P2-08：Balance 缺失时不得回落 Available（可用资金不是权益）；保留
+        # equity = 客户权益 Balance；available 才是 Available。
+        # Balance 缺失时不得回落 Available（可用资金不是权益）；保留
         # 本地日切/估算值并用 field_sources 显式标注缺失。
         balance = _broker_decimal(broker_account, "Balance")
         if balance is not None:
@@ -260,7 +260,7 @@ async def account_summary(
         "pnl_date": pnl_date.isoformat() if pnl_date else None,
         "pnl_account_id": scoped_account_id if usable_pnl else None,
         "pnl_instances": len(usable_pnl),
-        # P2-01：account=单账号；owned=自有账号汇总（默认）；aggregate=显式全量。
+        # account=单账号；owned=自有账号汇总（默认）；aggregate=显式全量。
         "pnl_scope": (
             "account"
             if scoped_account_id is not None

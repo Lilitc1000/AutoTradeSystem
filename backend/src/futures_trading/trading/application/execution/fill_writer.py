@@ -5,14 +5,14 @@ orders/trades 表无人写——持仓表、成交明细、账户摘要全部无
 本协程消费 trade.fill（单一交易出口广播），把成交投影落库；持仓/账户
 一律从 trades 推导（projections.py），双写不一致无从发生。
 
-Wave 1-A 修正（M1/M16/M3）：
+修正（M1/M16/M3）：
 - trade.fill 的 ``quantity`` 是**本笔**成交量，``filled_quantity`` 是订单
   **累计**成交量——Trade.quantity 必须落本笔量，订单累计量由 trades 聚合；
 - ``trade_id`` 是柜台成交唯一号，重复投递（重启补拉/重复对账/网络重发）
   不得重复插入，也不得重复增加订单成交量；
 - 成交时间用 CTP ``TradeDate + TradeTime`` 组合，跨零点不再用“收到当天”补日期。
 
-Wave 1-B（P0-3）：
+（P0-3）：
 - ``orders.quantity`` 是委托量，只能来自提交投影/委托回报；成交回报不得
   用累计成交量冒充委托量；
 - 提交投影缺失时仍要落成交（不能丢），但订单以本笔成交量作占位、状态置
@@ -47,7 +47,7 @@ from .order_projection import (
 
 logger = logging.getLogger(__name__)
 
-# P1-3：成交回报账号与已有订单归属不一致时的 P0 风险事件规则名。
+# 成交回报账号与已有订单归属不一致时的 P0 风险事件规则名。
 FILL_ACCOUNT_MISMATCH_RULE = "FILL_ACCOUNT_MISMATCH"
 
 
@@ -70,7 +70,7 @@ def _warn_commission(
     source: str,
     has_value: bool,
 ) -> None:
-    """W2-07：手续费缺失/非法/为 0 时告警（trades.commission 仍按 0 落库）。
+    """手续费缺失/非法/为 0 时告警（trades.commission 仍按 0 落库）。
 
     来源标记由 CTP mapping 透传（ctp/ctp_zero/missing/invalid）。不新增
     schema：来源只进日志，金额仍以 ``trades.commission`` 为准；结算/对账
@@ -231,7 +231,7 @@ class FillWriter:
                     and account_id is not None
                     and int(existing_order.account_id) != int(account_id)
                 ):
-                    # P1-3 fail-closed：成交账号与订单归属不一致时拒绝落库，
+                    # fail-closed：成交账号与订单归属不一致时拒绝落库，
                     # 不得写出跨账号成交行；写 P0 风险事件供对账/人工处置。
                     logger.error(
                         "成交账号与订单归属不一致，拒绝落库：order_id=%s trade_id=%s "
@@ -262,7 +262,7 @@ class FillWriter:
                     if existing_trade is not None:
                         return False  # M16：重复回报不落库、不加订单成交量
                 if existing_order is None:
-                    # P0-3：提交投影缺失。成交仍必须落库，但委托量未知——用本笔
+                    # 提交投影缺失。成交仍必须落库，但委托量未知——用本笔
                     # 成交量作占位数量、强制 PARTIAL + reject_reason 标记并告警，
                     # 绝不让 filled_quantity == quantity 显示成正常 FILLED。
                     order_quantity = per_fill
@@ -281,7 +281,7 @@ class FillWriter:
                     order_status = status
                     filled_value = min(cumulative, order_quantity)
                     reject_reason = None
-                # W2-07：手续费缺失/非法/为 0 必须可观测（不新增 schema）。
+                # 手续费缺失/非法/为 0 必须可观测（不新增 schema）。
                 # 放在重复成交检查之后，避免同一笔重复投递反复告警。
                 _warn_commission(
                     order_id=order_id,
@@ -313,7 +313,7 @@ class FillWriter:
                         "filled_quantity": filled_value,
                         "avg_fill_price": avg if avg > 0 else None,
                         "reject_reason": reject_reason,
-                        # P2-05：成交回报的柜台成交日期（TradeDate 原样）可补订单
+                        # 成交回报的柜台成交日期（TradeDate 原样）可补订单
                         # 的 broker_trading_day；成交回报没有 InsertTime，不写报单时间。
                         "broker_trading_day": trade_date,
                     },
@@ -350,7 +350,7 @@ class FillWriter:
                         db_session=session,
                     )
             except IntegrityError as exc:
-                # P1-1：并发重复成交/订单投影冲突。显式回滚后按重复处理，
+                # 并发重复成交/订单投影冲突。显式回滚后按重复处理，
                 # 不让单条冲突打断 trade.fill 消费协程。
                 await session.rollback()
                 logger.warning(

@@ -1,4 +1,4 @@
-"""B8-A：旧运行时硬切换边界（实例创建/启动）。
+"""旧运行时硬切换边界（实例创建/启动）。
 
 旧 worker 只能写已归档的 ``strategy_pending_signals``，因此 B8-A 必须在入口
 fail-closed：
@@ -269,7 +269,7 @@ async def test_start_instance_rejects_runtime_kind_mismatch(
 async def test_create_instance_derives_subscriptions_from_plan(
     runtime_db: Database,
 ) -> None:
-    """B8-D：省略 subscriptions 时由 PLAN 推导；显式不一致必须 422。"""
+    """省略 subscriptions 时由 PLAN 推导；显式不一致必须 422。"""
     await _seed(runtime_db, kind="CODE", plan=PLAN)
     instance = await strategy_service.create_instance(
         "stg-b8a-runtime",

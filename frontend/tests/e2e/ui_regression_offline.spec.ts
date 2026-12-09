@@ -11,7 +11,7 @@ import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(
-  process.env.S02_SHOT_DIR ? `${process.env.S02_SHOT_DIR}/f-iu` : undefined,
+  process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/f-iu` : undefined,
   "f-iu",
 );
 

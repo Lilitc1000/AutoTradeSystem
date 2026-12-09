@@ -1,4 +1,4 @@
-"""批次 3 A3：单周期等价性——新扫描对拍 A0 旧 grid_scan 基线。
+"""A3：单周期等价性——新扫描对拍 A0 旧 grid_scan 基线。
 
 ``signal_intervals=[旧 interval]`` 且 ``execution_interval=旧 interval`` 时，
 新 ``scan_candidates`` 的业务数值必须与 A0 旧 ``grid_scan`` 逐项一致；

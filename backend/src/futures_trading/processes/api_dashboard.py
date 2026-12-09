@@ -60,14 +60,14 @@ WORKER_PROCESSES = (
     "strategy_core",
     "trade_gateway",
     "backtest_worker",
-    # Wave S3-B：结算单自动拉取（生产必须同步部署，否则 healthz=degraded）。
+    # 结算单自动拉取（生产必须同步部署，否则 healthz=degraded）。
     "settlement_fetcher",
 )
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    # B7 / R-22：默认模板缺失/禁用属于启动配置错误，fail-fast（不静默创建空模板）。
+    # R-22：默认模板缺失/禁用属于启动配置错误，fail-fast（不静默创建空模板）。
     validate_template_registry()
     # P1 投影协程（失败不拖垮 API——记录后继续）
     tasks: list[asyncio.Task[None]] = []
@@ -100,16 +100,16 @@ app.include_router(manual_order_router, dependencies=[Depends(get_current_user)]
 # F-10 A：任务创建/内部查询/取消；不接入用户 UI。
 app.include_router(close_tasks_router, dependencies=[Depends(get_current_user)])
 app.include_router(trading_router, dependencies=[Depends(get_current_user)])
-# O1-D：order_outbox 只读观测（summary/list admin、detail owner/admin）。
+# order_outbox 只读观测（summary/list admin、detail owner/admin）。
 app.include_router(outbox_router, dependencies=[Depends(get_current_user)])
 app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
 app.include_router(protective_orders_router, dependencies=[Depends(get_current_user)])
-# Wave RC-G3：换月计划列表/详情/手工创建（dry_run）/人工干预；不直接下单。
+# 换月计划列表/详情/手工创建（dry_run）/人工干预；不直接下单。
 app.include_router(rolls_router, dependencies=[Depends(get_current_user)])
-# Wave RC-B1：成本配置版本（GET 只读 / POST admin）；B1 不接回测/前端。
+# 成本配置版本（GET 只读 / POST admin）；B1 不接回测/前端。
 app.include_router(cost_profiles_router, dependencies=[Depends(get_current_user)])
 app.include_router(users_router, dependencies=[Depends(get_current_user)])
 
@@ -118,7 +118,7 @@ app.include_router(users_router, dependencies=[Depends(get_current_user)])
 async def healthz() -> dict[str, object]:
     """健康检查：db / redis / 四进程心跳 + outbox 只读摘要。
 
-    O1-D：outbox 摘要只做只读聚合，内部带硬超时；查询失败/超时返回
+    outbox 摘要只做只读聚合，内部带硬超时；查询失败/超时返回
     ``{"status": "unknown"}``，**不**参与整体 ok 判定，也不改变 HTTP 200——
     观测面不可用不得把健康探针拖红。
     """

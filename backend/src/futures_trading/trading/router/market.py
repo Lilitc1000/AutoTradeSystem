@@ -551,7 +551,7 @@ async def batch_quotes(
                 contract=symbol_contract,
                 purpose=QuotePurpose.DISPLAY,
             )
-            # F80 §9.1：批量接口每项独立 source/quality；不可用也必须返回
+            # §9.1：批量接口每项独立 source/quality；不可用也必须返回
             # 该项（quality=unavailable + reason），不能静默丢品种让前端
             # 误以为“没有这个合约”。
             payload = snap.to_payload()

@@ -179,7 +179,7 @@ async def test_create_planned_task_persists_legs_audit_and_no_order(
     assert task.created_at is not None
     assert task.deadline_at - task.created_at == timedelta(minutes=30)
     assert await _count(db, ManualCloseLeg) == 2
-    assert await _count(db, Order) == 0  # F10-A 不产生报单
+    assert await _count(db, Order) == 0  # 不产生报单
 
     async with db.session() as session:
         audit = (

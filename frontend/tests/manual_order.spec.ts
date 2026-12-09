@@ -1,4 +1,4 @@
-/** P2-02 手动下单契约：请求体必须显式携带 account_id，不依赖后端隐式推断。 */
+/** 手动下单契约：请求体必须显式携带 account_id，不依赖后端隐式推断。 */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeManualOrder } from "../src/api/manual_order";

@@ -1,4 +1,4 @@
-"""B8-C4：重启恢复的 intent 收敛与 ownership/柜台一致性检查。
+"""重启恢复的 intent 收敛与 ownership/柜台一致性检查。
 
 重启时不允许“复活”未执行的 PENDING intent，也不允许把已提交但状态未知的
 订单当成没发生：
@@ -382,7 +382,7 @@ async def recover_instance_intents(
                 # 没有明确账号就不发撤单：trade_gateway 无法路由，且可能
                 # 误操作其它账号的活动单。
                 continue
-            # O4-D：同事务写 CANCEL outbox；DB 异常必须上抛让整个恢复事务
+            # 同事务写 CANCEL outbox；DB 异常必须上抛让整个恢复事务
             # 回滚，绝不出现“撤单已发但状态没落库”。
             try:
                 await enqueue_cancel(

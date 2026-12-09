@@ -1,4 +1,4 @@
-"""B8-A：GET /strategies/{id} 的 LEGACY/IR 契约字段（只读语义）。
+"""GET /strategies/{id} 的 LEGACY/IR 契约字段（只读语义）。
 
 LEGACY 版本必须返回 ``plan=null/ir=null/runnable=false``；IR 版本返回快照与
 ``runnable=true``。本测试只验证读模型，不启动运行时。
@@ -119,7 +119,7 @@ async def test_ir_version_exposes_snapshot_and_runnable(ir_db: Database) -> None
 
 
 async def test_runnable_requires_kind_specific_snapshot(ir_db: Database) -> None:
-    """B8-A：runnable 按 kind 校验执行快照，不能只看 plan 是否存在。"""
+    """runnable 按 kind 校验执行快照，不能只看 plan 是否存在。"""
     strategy_pk = await _seed_legacy(ir_db)
     plan = {
         "schema_version": 1,

@@ -27,7 +27,7 @@ const CODE = [
   "        return None",
 ].join("\n");
 
-/** B8-D：CODE 契约必须带 PLAN + code.entrypoints；旧纯 code 路径会落成 LEGACY
+/** CODE 契约必须带 PLAN + code.entrypoints；旧纯 code 路径会落成 LEGACY
  *  （历史策略只读），风控表单因此被禁用。E2E 建策略必须走新契约。 */
 const PLAN = {
   schema_version: 1,

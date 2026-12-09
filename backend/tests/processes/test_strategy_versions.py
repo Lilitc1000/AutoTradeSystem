@@ -1,4 +1,4 @@
-"""W12-C2 策略契约（C10–C15）与 R-10 配置/启动冻结。
+"""策略契约（C10–C15）与 R-10 配置/启动冻结。
 
 直接用路由/服务函数（项目同类测试风格，不绕 HTTP 栈）；错误体按
 §8.1.1 断言 ``detail={code,message,context}``。
@@ -40,7 +40,7 @@ class Demo(Strategy):
 
 CODE_V2 = CODE_V1.replace('name = "demo"', 'name = "demo-v2"')
 
-# B8-A：旧 create_strategy/add_version 显式写 LEGACY，不能再建实例/启动；
+# 旧 create_strategy/add_version 显式写 LEGACY，不能再建实例/启动；
 # 这些用例聚焦绑定/版本/风险冻结，因此把版本标记为可运行的 CODE 快照。
 _RUNTIME_PLAN: dict[str, object] = {
     "schema_version": 1,
@@ -572,7 +572,7 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "STRATEGY_IN_BACKTEST"
 
-    # B7 / R-22：只有 PENDING/RUNNING 阻塞；历史完成回测不阻塞删除，
+    # R-22：只有 PENDING/RUNNING 阻塞；历史完成回测不阻塞删除，
     # 报告里的 strategy_name 快照仍保留。
     async with services.session() as session:
         run = (
@@ -1340,7 +1340,7 @@ async def test_add_version_api_private_access_422(services: Database) -> None:
 async def test_delete_strategy_ignores_finished_backtests(
     services: Database, status: str
 ) -> None:
-    """B7 / R-22：仅 PENDING/RUNNING 阻塞；历史终态回测保留且不阻塞删除。"""
+    """R-22：仅 PENDING/RUNNING 阻塞；历史终态回测保留且不阻塞删除。"""
     user = await _seed_user(services, f"del-finished-{status.lower()}")
     strategy = await _create_strategy(user)
     strategy_id = str(strategy["strategy_id"])

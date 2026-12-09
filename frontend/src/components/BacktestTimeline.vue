@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** B8-D 回测状态时间线 tab：信号 → 下一根执行周期开盘 → 成交/取消。
+/** 回测状态时间线 tab：信号 → 下一根执行周期开盘 → 成交/取消。
  *
  *  - 有 API（`GET /api/backtest/runs/{id}/timeline`）用真实 Parquet 数据；
  *    旧报告无文件时后端返回空集合，页面显示「该报告未包含状态时间线」；

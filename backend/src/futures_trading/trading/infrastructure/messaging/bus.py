@@ -115,7 +115,7 @@ class MessageBus:
     async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
         """写 TQ 行情快照（md:last，保留期见 QUOTE_SNAPSHOT_TTL_SECONDS）。**仅 tq_stream 调用**。
 
-        F80-A：语义收敛为 TQ-only；CTP 必须走 ``save_ctp_quote_snapshot``，
+        语义收敛为 TQ-only；CTP 必须走 ``save_ctp_quote_snapshot``，
         禁止双写同一 key（后写覆盖先写会丢 pre_settlement/OHLC/盘口）。
         """
         await self.client.set(

@@ -258,7 +258,7 @@ test.describe("交易账号：添加与切换", () => {
     for (const width of [900, 760]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(row).toBeVisible();
-      // P2-17：行内容换行/堆叠，不允许页面或列表卡产生横向滚动。
+      // 行内容换行/堆叠，不允许页面或列表卡产生横向滚动。
       const overflow = await page.evaluate(() => ({
         doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         list:
@@ -675,7 +675,7 @@ test.describe("交易账号：环境（B-014）", () => {
   });
 });
 
-test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
+test.describe("交易账号：CTP 服务窗口", () => {
   let originalActiveId: number | null = null;
 
   test.beforeEach(async ({ page }) => {
@@ -799,7 +799,7 @@ test.describe("交易账号：CTP 服务窗口（F80-D）", () => {
  *  只创建/删除本用例前缀的临时账号，绝不读写真实 1458 等生产账号；
  *  数据落到真实后端（page.request 不走 mock），验证前端表单与后端 422 文案。
  */
-const R25_PREFIX = `E2E-R25-${Date.now()}`;
+const E2E_ACCOUNT_PREFIX = `E2E-R25-${Date.now()}`;
 
 async function fillAccountWithoutAuth(
   page: Page,
@@ -831,7 +831,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
     try {
       const accounts = await listAccounts(page);
       for (const account of accounts) {
-        if (account.name.startsWith(R25_PREFIX)) {
+        if (account.name.startsWith(E2E_ACCOUNT_PREFIX)) {
           await page.request.delete(`/api/accounts/${account.id}`);
         }
       }
@@ -864,7 +864,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
       page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk"),
     ).toHaveCount(0);
 
-    const name = `${R25_PREFIX}-NSIGHT`;
+    const name = `${E2E_ACCOUNT_PREFIX}-NSIGHT`;
     const userId = uniqueUserId();
     await fillAccountWithoutAuth(page, name, userId);
     const createRequest = page.waitForRequest(
@@ -889,7 +889,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
   });
 
   test("编辑回显关闭状态；打开认证缺值前端中文拦截；真实后端 422 中文提示", async ({ page }) => {
-    const name = `${R25_PREFIX}-EDIT`;
+    const name = `${E2E_ACCOUNT_PREFIX}-EDIT`;
     const userId = uniqueUserId();
     await page.getByTestId("account-create").click();
     await page.getByTestId("account-auth-required").click();

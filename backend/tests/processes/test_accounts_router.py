@@ -202,7 +202,7 @@ class TestAccountsListScope:
 
 class TestManualOrderAccountScope:
     async def test_missing_account_id_is_422(self) -> None:
-        """P2-02：account_id 必填，缺失即 Pydantic 422（不再回落到激活账号）。"""
+        """account_id 必填，缺失即 Pydantic 422（不再回落到激活账号）。"""
         with pytest.raises(PydanticValidationError):
             manual_module.ManualOrderIn(
                 contract="rb2701",

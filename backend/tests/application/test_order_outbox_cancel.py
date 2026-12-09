@@ -1,4 +1,4 @@
-"""O4-A：撤单 outbox 应用服务（真实 PG）。
+"""撤单 outbox 应用服务（真实 PG）。
 
 覆盖设计页 §23.2/§23.3 / INV-O4A-2/3：
 - CANCEL 行业务列从目标订单复制（quantity = quantity - filled）；

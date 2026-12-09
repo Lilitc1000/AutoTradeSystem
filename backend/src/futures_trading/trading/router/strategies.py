@@ -117,14 +117,14 @@ class DryRunRequest(BaseModel):
 class InstanceCreate(BaseModel):
     # B-016：不再接收 mode；执行环境由 start_instance 绑定的账号决定。
     version: int = Field(ge=1)
-    # B8-D：可省略，由 PLAN universe × (evaluation ∪ execution) 推导；
+    # 可省略，由 PLAN universe × (evaluation ∪ execution) 推导；
     # 显式传入必须与 PLAN 一致（服务层 422）。
     subscriptions: list[Any] | None = None
     capital_slice: Decimal = Decimal("1000000")
 
 
 class PlanValidateRequest(BaseModel):
-    """B8-A：PLAN v1 校验（IR/CODE 共用）；``mode`` 决定入口一致性校验。"""
+    """PLAN v1 校验（IR/CODE 共用）；``mode`` 决定入口一致性校验。"""
 
     plan: dict[str, Any] | None = None
     mode: str = "ir"
@@ -133,7 +133,7 @@ class PlanValidateRequest(BaseModel):
 
 
 class IrValidateRequest(BaseModel):
-    """B8-A：IR v1 校验，并校验 PLAN↔IR 的 rule id/universe/timeframes 一致。"""
+    """IR v1 校验，并校验 PLAN↔IR 的 rule id/universe/timeframes 一致。"""
 
     plan: dict[str, Any] | None = None
     ir: dict[str, Any] | None = None
@@ -141,7 +141,7 @@ class IrValidateRequest(BaseModel):
 
 
 class IrExpandRequest(BaseModel):
-    """B8-A：预设展开只读预览（不写库）。"""
+    """预设展开只读预览（不写库）。"""
 
     stage: dict[str, Any]
     universe: dict[str, Any] | list[Any]
@@ -385,7 +385,7 @@ async def instance_events(
     limit: int = 200,
     since_seq: int = 0,
 ) -> dict[str, Any]:
-    """B8-D：实例状态事件时间线（seq 升序；symbol/type/增量分页）。
+    """实例状态事件时间线（seq 升序；symbol/type/增量分页）。
 
     ``event_type`` 的查询参数名为 ``type``（UI 规格 §4 的筛选口径）；空结果返回
     ``{items: [], has_more: false, next_seq: since_seq}``，不返回 null。
@@ -426,7 +426,7 @@ async def remove_instance(instance_id: str, user: CurrentUser) -> dict[str, Any]
 
 @router.get("/templates")
 async def templates(_user: CurrentUser) -> dict[str, Any]:
-    """B7 / R-24：常用策略模板元数据（不含 code；登录即可读）。"""
+    """R-24：常用策略模板元数据（不含 code；登录即可读）。"""
     return {"templates": list_template_payloads()}
 
 
@@ -437,7 +437,7 @@ async def instance_state(
     user: CurrentUser,
     symbol: str | None = None,
 ) -> dict[str, Any]:
-    """B8-D：实例运行监控当前态（每品种 phase/reason/持仓/更新时间）。
+    """实例运行监控当前态（每品种 phase/reason/持仓/更新时间）。
 
     未声明字段返回 ``null`` 且在该品种 ``declared`` 中给 ``false``；不伪造 0/空串。
     实例必须属于路径中的策略，越权与不存在统一 404（不泄露存在性）。
@@ -456,7 +456,7 @@ async def instance_state(
 
 @router.post("/plan/validate")
 async def validate_plan_endpoint(payload: PlanValidateRequest, _user: CurrentUser) -> dict[str, Any]:
-    """B8-A：校验 STRATEGY_PLAN v1；不写库。"""
+    """校验 STRATEGY_PLAN v1；不写库。"""
     if payload.plan is None:
         raise _error(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
     try:
@@ -469,7 +469,7 @@ async def validate_plan_endpoint(payload: PlanValidateRequest, _user: CurrentUse
 
 @router.post("/ir/validate")
 async def validate_ir_endpoint(payload: IrValidateRequest, _user: CurrentUser) -> dict[str, Any]:
-    """B8-A：校验/编译 IR v1 并校验 PLAN 一致性；不写库。"""
+    """校验/编译 IR v1 并校验 PLAN 一致性；不写库。"""
     if payload.plan is None:
         raise _error(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
     if payload.ir is None:
@@ -484,7 +484,7 @@ async def validate_ir_endpoint(payload: IrValidateRequest, _user: CurrentUser) -
 
 @router.post("/ir/expand")
 async def expand_ir_endpoint(payload: IrExpandRequest, _user: CurrentUser) -> dict[str, Any]:
-    """B8-A：预设展开只读预览；不写库。"""
+    """预设展开只读预览；不写库。"""
     try:
         return expand_ir_payload(
             stage=payload.stage,

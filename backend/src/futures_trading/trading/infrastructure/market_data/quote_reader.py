@@ -1,4 +1,4 @@
-"""F80-B 统一行情快照读取：按环境/用途选源，禁止跨源字段拼接。
+"""统一行情快照读取：按环境/用途选源，禁止跨源字段拼接。
 
 口径（docs/features/inventory.md §8.8）：
 
@@ -96,7 +96,7 @@ class QuoteUnavailableReason(StrEnum):
     DEPTH_UNAVAILABLE = "DEPTH_UNAVAILABLE"
 
 
-# F80-C1：capability 状态 → quote_unavailable 原因码（§7.4/§8.4）。
+# capability 状态 → quote_unavailable 原因码（§7.4/§8.4）。
 # 没有 capability 记录时不改变 B 批既有原因（CTP_NO_TICK），避免把“未探测”
 # 误报成“无权限/未订阅”。
 _CAPABILITY_REASONS: dict[str, QuoteUnavailableReason] = {
@@ -712,7 +712,7 @@ class QuoteSnapshotReader:
         self._bus = bus
         self._async_client = async_client
         self._sync_client = sync_client
-        # F80-C1：显式注入才读 capability 键（B 批既有读取 key 维度不变）。
+        # 显式注入才读 capability 键（B 批既有读取 key 维度不变）。
         self._capability_client = capability_client
         self._prefix = prefix
 
@@ -855,7 +855,7 @@ class QuoteSnapshotReader:
     ) -> QuoteSnapshot:
         """用 capability 细化不可用原因；不改同源价格/盘口（INV-80-4）。
 
-        F80-C1 硬约束：
+        硬约束：
         - ``session_down`` 优先于快照新鲜度——断线后 TTL 内仍可能读到最后一笔
           快照，但执行链不得把它当成可执行行情（inventory §8.8）；
         - 只有 ``capability=verified``（收到合约匹配的首 tick）才能 available；
@@ -875,7 +875,7 @@ class QuoteSnapshotReader:
                 reason=QuoteUnavailableReason.CTP_SESSION_UNAVAILABLE,
                 capability=capability,
             )
-        # F80 交叉校验：只有 verified + subscribed 才是可执行会话状态。
+        # 交叉校验：只有 verified + subscribed 才是可执行会话状态。
         # 仅凭 capability=verified 不够——退订后/重置期间 subs 可能已不是
         # subscribed，旧 capability 键不能单独放行。
         ready = capability == "verified" and state == "subscribed"

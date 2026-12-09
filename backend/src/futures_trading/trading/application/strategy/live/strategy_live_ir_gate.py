@@ -228,7 +228,7 @@ class IrGateMixin(_IrGateBase):
     def set_draining(self, draining: bool) -> None:
         """DRAINING：只允许减仓/保护，不再产生新 OPEN。
 
-        B8-C4：进入 DRAINING 时立即取消尚未执行的 PENDING OPEN（CLOSE 保留），
+        进入 DRAINING 时立即取消尚未执行的 PENDING OPEN（CLOSE 保留），
         否则切换账号后旧实例仍可能把上一根信号的开仓意图发到旧账号。
         重复设置幂等，不重复写取消事件。
         """

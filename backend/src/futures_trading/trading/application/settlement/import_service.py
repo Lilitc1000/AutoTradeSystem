@@ -484,12 +484,12 @@ async def import_settlement(
 ) -> dict[str, Any]:
     """导入结算快照并对账；同 (account_id, date, source) 覆盖两表。
 
-    P1-4：新导入（API/自动快照）必须显式传 ``account_id``。``account_id``
+    新导入（API/自动快照）必须显式传 ``account_id``。``account_id``
     为空仅保留给历史/兼容读取：不执行跨账号 diff（避免把 A 账号结算单与
     全量本地成交比较），summary 标记 ``legacy_all_accounts=True`` 且
     ``ok=False``，不产生“对账通过”的假信号。
 
-    Wave S2-A：``document`` 非空时，结算行与 ``settlement_documents`` 在
+    ``document`` 非空时，结算行与 ``settlement_documents`` 在
     同一 DB 事务提交；document 写失败则结算行一并回滚（INV-S2-02）。
     ``document=None`` 仅用于旧调用/测试，不伪造原文（详情由后续接口推导
     ``legacy_missing``）。
@@ -589,7 +589,7 @@ def parse_ctp_settlement(
 ) -> dict[str, Any]:
     """解析 CTP/期货公司标准文本结算单。
 
-    Wave S2-A：解析固定 7 板块（资金/出入金/成交/平仓/持仓/汇总/交割），
+    解析固定 7 板块（资金/出入金/成交/平仓/持仓/汇总/交割），
     返回 ``sections/parse_status/parse_warnings`` 供 document 留存；导入对账
     仍使用 ``date/equity/cash/positions``。资金正则保留为兜底：某些文本没有
     板块标题但仍有“客户权益”行时，不让整单静默降级。文本未带日期时使用
@@ -669,7 +669,7 @@ def parse_settlement_auto(
 
 
 class FetchedSettlementError(ValueError):
-    """S3-A 柜台结算单拉取结果的有限失败分类（不落库）。
+    """柜台结算单拉取结果的有限失败分类（不落库）。
 
     code 与设计页失败枚举一致，供 B 批 fetcher 映射 job.last_error_code：
     ``EMPTY/NO_NEW_SETTLEMENT/TOO_LARGE/DECODE_FAILED/PARSE_FAILED/

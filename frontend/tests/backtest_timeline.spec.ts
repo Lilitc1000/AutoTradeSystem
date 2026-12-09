@@ -1,4 +1,4 @@
-/** B8-D 回测状态时间线 tab：旧报告空态、真实条目、点击定位事件。 */
+/** 回测状态时间线 tab：旧报告空态、真实条目、点击定位事件。 */
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +48,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("回测状态时间线（B8-D）", () => {
+describe("回测状态时间线", () => {
   it("旧报告无时间线显示明确空态", async () => {
     timelineBody = { run_id: "run-1", source: "parquet", items: [], total: 0, has_more: false };
     const wrapper = mountTimeline("LEGACY");

@@ -4,7 +4,7 @@
 import { createApiRequester } from "./request";
 
 export interface ManualOrderIn {
-  /** P2-02：必须显式指定交易账号，禁止后端按“当前激活账号”隐式推断。 */
+  /** 必须显式指定交易账号，禁止后端按“当前激活账号”隐式推断。 */
   account_id: number;
   contract: string;
   direction: "LONG" | "SHORT";

@@ -39,7 +39,7 @@ export function isBuyAction(action: OrderAction): boolean {
 
 /** 取买卖一价：优先标量 bid1/ask1，其次同源盘口数组首档，最后才回落最新价。
  *
- *  F80：CTP 快照常只给 1 档且可能不给 bid1/ask1 标量——盘口数组首档才是真实买一/卖一；
+ *  CTP 快照常只给 1 档且可能不给 bid1/ask1 标量——盘口数组首档才是真实买一/卖一；
  *  最新价兜底仅用于价格型解析，不得用来伪造盘口展示（调用方按 quality 判断可见性）。 */
 export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; ask: number | null } {
   if (!quote) return { bid: null, ask: null };
@@ -175,7 +175,7 @@ export function resolveCloseSide(
 
 /** 下单前校验：返回错误信息或 null（通过）。
  *
- *  W3-05：可平量以后端柜台快照为准——前端不再用本地投影拒绝平仓；
+ *  可平量以后端柜台快照为准——前端不再用本地投影拒绝平仓；
  *  快照缺失/过期/可平量不足由后端返回 409/422，UI 原样展示后端错误。
  *  positions/contract 参数保留用于调用方兼容，但不参与校验。 */
 export function validateOrder(params: {

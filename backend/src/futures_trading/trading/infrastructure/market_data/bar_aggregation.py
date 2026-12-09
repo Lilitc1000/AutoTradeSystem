@@ -526,7 +526,7 @@ class MultiIntervalAggregator:
         避免进程停顿后重放历史 1m，用不完整的实时桶覆盖 backfill/build
         已写的官方 K。
 
-        S1（review P0）：全部非 day 分钟桶（3m/5m/15m/30m/60m/4h）只要桶内
+        （review P0）：全部非 day 分钟桶（3m/5m/15m/30m/60m/4h）只要桶内
         缺任一应有 1m（缺首根或缺中间），一律不 final、不发布/落盘，只登记
         data_gap 并推进水位——实时路径与启动 seed 同口径；否则缺根桶的
         open/high/low 会失真并覆盖官方分钟 K、驱动策略决策。day 仍由首根
@@ -578,7 +578,7 @@ class MultiIntervalAggregator:
                 self._forget_bucket(name, start)
                 continue
             if minutes != _DAY_MINUTES and gap:
-                # S1：缺根桶（缺首根/缺中间任一根）与 seed 同口径——不 final、
+                # 缺根桶（缺首根/缺中间任一根）与 seed 同口径——不 final、
                 # 不发布/落盘（官方 K 由 build/backfill 提供），只登记 data_gap
                 # 并推进水位，防止后续迟到 1m 重开同桶再 final 一次。
                 logger.debug(

@@ -1,4 +1,4 @@
-"""O1-A 迁移验证：``order_outbox`` 表/约束/索引与降级。
+"""迁移验证：``order_outbox`` 表/约束/索引与降级。
 
 覆盖：
 
@@ -42,9 +42,9 @@ pytestmark = pytest.mark.db
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 _TABLE = "order_outbox"
 _PREVIOUS_REVISION = "c2d3e4f5a6b7"
-# O4-A 加列迁移的父版本（本表由 d3e4f5a6b7c8 创建）。
+# 加列迁移的父版本（本表由 d3e4f5a6b7c8 创建）。
 _ORDER_OUTBOX_REVISION = "d3e4f5a6b7c8"
-# O4-A 撤单/幂等列迁移（Wave S2-A 之前的 head）。
+# 撤单/幂等列迁移（Wave S2-A 之前的 head）。
 _ORDER_OUTBOX_CANCEL_REVISION = "e4f5a6b7c8d9"
 _TEST_USER = "order-outbox-migration-user"
 
@@ -447,7 +447,7 @@ async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(
     account_id = await _insert_account(url)
     await _insert_outbox(url, account_id=account_id)
 
-    # O4-A 增量迁移（加列）可回退：ORDER 行不阻止删列，版本回到建表迁移。
+    # 增量迁移（加列）可回退：ORDER 行不阻止删列，版本回到建表迁移。
     # 显式降到建表 revision，避免新 head（Wave S2-A）影响 "-1" 的落点。
     _alembic_ok("downgrade", _ORDER_OUTBOX_REVISION, url=url)
     assert await _table_exists(url) is True

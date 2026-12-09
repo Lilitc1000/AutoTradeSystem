@@ -364,7 +364,7 @@ def _set_open_action(ir: dict[str, Any], action: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("legacy", [3600, "3600"])
 def test_take_profit_absolute_price_is_rejected(legacy: object) -> None:
-    """B8-B：take_profit 与 stop 同结构，旧裸绝对价格明确 422、不兼容。"""
+    """take_profit 与 stop 同结构，旧裸绝对价格明确 422、不兼容。"""
     ir = _ir()
     _set_open_action(
         ir,

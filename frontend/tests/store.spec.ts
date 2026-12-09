@@ -223,7 +223,7 @@ describe("trading store", () => {
     expect(FakeEventSource.last).toBe(first);
   });
 
-  it("无激活账号：不发交易请求并清空旧数据（W3-01/W3-02）", async () => {
+  it("无激活账号：不发交易请求并清空旧数据", async () => {
     const store = useTradingStore();
     await store.refresh();
     expect(store.positions).toHaveLength(1);
@@ -260,7 +260,7 @@ describe("trading store", () => {
   });
 });
 
-describe("tradeAccounts 交易上下文只认本人（W12-A/S-11）", () => {
+describe("tradeAccounts 交易上下文只认本人", () => {
   function account(id: number, ownerId: number, active: boolean): TradeAccountView {
     return { ...ACTIVE_ACCOUNT, id, owner_id: ownerId, is_active: active, name: `账号${id}` };
   }
@@ -302,7 +302,7 @@ describe("tradeAccounts 交易上下文只认本人（W12-A/S-11）", () => {
   });
 });
 
-describe("SSE 错误状态（W12-A/F-11）", () => {
+describe("SSE 错误状态", () => {
   it("trading：404 停止自动重连并暴露不可重试错误", async () => {
     const store = useTradingStore();
     store.startStream();

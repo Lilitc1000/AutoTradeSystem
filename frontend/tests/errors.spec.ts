@@ -55,13 +55,13 @@ describe("parseError", () => {
   });
 });
 
-/** P2-18：改价/改量/撤单失败按后端 code 给中文主文案 + 下一步。 */
+/** 改价/改量/撤单失败按后端 code 给中文主文案 + 下一步。 */
 const amendError = (status: number, code: string, message: string) =>
   new Error(
     `API /api/trading/orders/ORD-1/amend -> ${status}: ${JSON.stringify({ detail: { code, message } })}`,
   );
 
-describe("parseError：挂单 amend/撤单错误码（P2-18）", () => {
+describe("parseError：挂单 amend/撤单错误码", () => {
   it("504 CANCEL_NOT_CONFIRMED：主文案说明未重下，下一步要求刷新确认", () => {
     const info = parseError(amendError(504, "CANCEL_NOT_CONFIRMED", "cancel not confirmed"));
     expect(info.title).toBe("撤单未确认，本次未重新下单");

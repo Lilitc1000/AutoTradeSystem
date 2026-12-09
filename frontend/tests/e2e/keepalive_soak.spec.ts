@@ -9,12 +9,12 @@
  *  - 若仍有线性增长，抓 allocation sampling top 与 detached 节点 retainer 链。
  *
  *  证据：每行 `KEEPALIVE_SAMPLE {json}`、最终 `KEEPALIVE_SUMMARY {json}`，
- *  运行脚本重定向到 20261119/keepalive-soak/。截图目录走 S02_SHOT_DIR（宿主预建）。
+ *  运行脚本重定向到 20261119/keepalive-soak/。截图目录走 E2E_SHOT_DIR（宿主预建）。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 
-const EVID_DIR = process.env.S02_SHOT_DIR || "";
+const EVID_DIR = process.env.E2E_SHOT_DIR || "";
 const ROUNDS = 20;
 const IDLE_TOTAL_MS = 300_000;
 const IDLE_STEP_MS = 60_000;

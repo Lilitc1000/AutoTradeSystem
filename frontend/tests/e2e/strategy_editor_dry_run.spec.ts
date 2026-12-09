@@ -384,7 +384,7 @@ test.describe("策略运行检查（R-09）", () => {
     const panel = page.getByTestId("run-check-panel");
     await expect(page.getByTestId("run-check-verdict")).toHaveText("检查未通过");
     const errors = page.getByTestId("run-check-errors");
-    // P1-2：错误区必须是明确的错误提示（n-alert）+ 列表，而不是像输入框的边框块。
+    // 错误区必须是明确的错误提示（n-alert）+ 列表，而不是像输入框的边框块。
     await expect(errors).toHaveClass(/n-alert/);
     await expect(errors.getByTestId("run-check-error-item")).toHaveCount(1);
     await expect(errors).toContainText("静态检查");
@@ -453,10 +453,10 @@ test.describe("策略运行检查（R-09）", () => {
     await expect.poll(() => state.startCalls).toBe(1);
     await expect(page.getByTestId("run-check-error")).toContainText("运行检查服务不可用");
     await expect(page.getByText(/运行检查服务不可用/).first()).toBeVisible();
-    // B2-UI-03：dry-run 门禁失败由运行检查卡单独展示，操作卡不再重复同一条错误。
+    // dry-run 门禁失败由运行检查卡单独展示，操作卡不再重复同一条错误。
     await expect(page.getByTestId("action-error")).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText("API /api");
-    // P1-3：错误提示出现在按钮组之后，不得把启动按钮挤走。
+    // 错误提示出现在按钮组之后，不得把启动按钮挤走。
     const boxAfter = await startButton.boundingBox();
     expect(boxBefore).not.toBeNull();
     expect(boxAfter).not.toBeNull();

@@ -146,7 +146,7 @@ class TestRollAdjustSeries:
             if is_boundary:
                 gap = gap_by_td[td]
                 boundaries_checked += 1
-                # P1-2 ①：尖峰存在于 raw——换月根跨根 TR 含 ≈|gap| 的跳变。
+                # ①：尖峰存在于 raw——换月根跨根 TR 含 ≈|gap| 的跳变。
                 # 负 gap（如 rb 2026-12-01 gap=-24）同样按幅度比较；offset
                 # 变化仍按有符号 -gap 断言（见上方 is_boundary 分支）。
                 assert raw_tr > adj_tr, f"换月根尖峰未在 raw TR 体现 @ {raw.ts}"
@@ -156,13 +156,13 @@ class TestRollAdjustSeries:
                 assert raw_tr + adj_tr >= abs(gap), (
                     f"raw 换月根 TR 未含 |gap| 量级跳变 @ {raw.ts}"
                 )
-                # P1-2 ②：尖峰在 adj 消失——换月根 TR 与邻日同量级（< |gap|）
+                # ②：尖峰在 adj 消失——换月根 TR 与邻日同量级（< |gap|）
                 assert adj_tr < abs(gap), (
                     f"adj 换月根 TR 仍有 |gap| 量级尖峰 @ {raw.ts}"
                 )
             else:
                 assert raw_tr == adj_tr, f"非换月根跨根 TR 应逐位相等 @ {raw.ts}"
-            # P1-2 ③：ATR(18) 连续性——换月根前后 adj 侧无 gap 量级跳变
+            # ③：ATR(18) 连续性——换月根前后 adj 侧无 gap 量级跳变
             if is_boundary and len(raw_trs) == raw_trs.maxlen:
                 gap = gap_by_td[td]
                 raw_atr_before = sum(raw_trs, ZERO) / Decimal(len(raw_trs))
@@ -192,7 +192,7 @@ class TestRollAdjustSeries:
 
 
 class TestSyntheticWindowStraddlesBoundary:
-    """P1-3a：合成用例——指标窗口恰好跨换月边界，证明 adj 路径真实生效。
+    """合成用例——指标窗口恰好跨换月边界，证明 adj 路径真实生效。
 
     若 adjust_bars 是恒等旁路，raw 与 adj 算出的指标完全相同。这里构造
     slow=60 窗口跨边界（事件在窗口中部）：SMA60 差值可解析计算
@@ -299,7 +299,7 @@ class _WindowProbe(SignalGenerator):
 
 
 class TestThreePathParityRealData:
-    """P2-2：真实换月日（rb 2026-09-02）三路径 MA/ATR 对拍（INV-ADJ-3）。
+    """真实换月日（rb 2026-09-02）三路径 MA/ATR 对拍（INV-ADJ-3）。
 
     三方：
     - 内置：BacktestEngine 喂给 generator 的 adj 序列（探针捕获窗口）；

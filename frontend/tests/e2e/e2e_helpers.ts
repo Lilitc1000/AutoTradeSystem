@@ -1,4 +1,4 @@
-/** Wave 3 E2E 公共工具：登录、账号切换、交易 API mock。
+/** E2E 公共工具：登录、账号切换、交易 API mock。
  *
  *  mock 只用于验证前端账号上下文/竞态/三态/来源；W3-06/07 使用
  *  scripts/seed/seed_e2e_trading_data.py 播种的真实测试账号数据。
@@ -19,7 +19,7 @@ export async function login(page: Page): Promise<void> {
 
 export interface AccountRow {
   id: number;
-  /** W12-A/S-11：交易上下文要求 owner_id === /me.id；mock 账号需注入。 */
+  /** 交易上下文要求 owner_id === /me.id；mock 账号需注入。 */
   owner_id?: number | null;
   name: string;
   broker_id: string;
@@ -89,7 +89,7 @@ export async function installAccountsMock(
 
 export interface MockAccount {
   id: number;
-  /** W12-A/S-11：交易上下文要求 owner_id === /me.id；installMock 会补齐。 */
+  /** 交易上下文要求 owner_id === /me.id；installMock 会补齐。 */
   owner_id?: number | null;
   name: string;
   broker_id: string;
@@ -152,7 +152,7 @@ export interface MockState {
   closeTaskResultRemaining: string | null;
   closeTaskGets: string[];
   closeTaskSeq: number;
-  /** W12-B S-05/S-06：保护单 mock（默认空）。 */
+  /** S-05/S-06：保护单 mock（默认空）。 */
   protectiveOrders: MockProtectiveRow[];
   protectivePostStatus: number | null;
   protectivePostDetail: unknown;
@@ -319,7 +319,7 @@ function json(route: Route, body: unknown, status = 200): Promise<void> {
 export async function installMock(page: Page, state: MockState): Promise<MockHandle> {
   const tradeRequests: string[] = [];
   // mock 账号是手写 fixture，没有 owner_id；用真实 /me.id 补齐，否则前端按
-  // W12-A/S-11 视为“他人账号”，交易上下文为空（E2E 会全挂）。
+  // 视为“他人账号”，交易上下文为空（E2E 会全挂）。
   const myId = await fetchMyId(page);
 
   const buildPositions = (accountId: number) => {

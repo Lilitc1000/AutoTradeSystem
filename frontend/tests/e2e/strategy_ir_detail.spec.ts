@@ -10,7 +10,7 @@ import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const STRATEGY_ID = "e2e-ir-detail";
-const SHOT_DIR = resolveShotDir(process.env.B8F_SHOT_DIR, "strategy-ir-detail");
+const SHOT_DIR = resolveShotDir(process.env.STRATEGY_IR_SHOT_DIR, "strategy-ir-detail");
 
 test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
   await login(page);

@@ -39,7 +39,7 @@ def _outbox_id_from_payload(payload: dict[str, object]) -> str | None:
 # 与 order_outbox.SUBMITTED_ORDER_STATUSES 同源，避免两处状态集合漂移。
 _SUBMITTED_ORDER_STATUSES = SUBMITTED_ORDER_STATUSES
 
-# O2-B（INV-O2-7）：策略单执行前的 intent 活动门控。outbox ``signal_id`` 即
+# （INV-O2-7）：策略单执行前的 intent 活动门控。outbox ``signal_id`` 即
 # ``strategy_order_intents.intent_id``（``build_order_payload`` 同源）。
 OUTBOX_STRATEGY_ACTIVE_INTENTS = frozenset({"EXECUTING", "UNKNOWN"})
 
@@ -135,7 +135,7 @@ async def _strategy_outbox_intent_state(row: OrderOutbox) -> str:
     return "active"
 
 
-# O4-A：撤单 outbox 回执的指令种类；ACK 时机 = 撤单请求已交给
+# 撤单 outbox 回执的指令种类；ACK 时机 = 撤单请求已交给
 # ``_AccountRouter.cancel``（含 already_terminal），不等待订单终态。
 CANCEL_COMMAND_TYPE = "CANCEL"
 

@@ -82,7 +82,7 @@ class AccountIn(BaseModel):
     environment: _EnvironmentChoice | None = Field(
         default=None, description="账号环境：LIVE/SIM；省略表示未分类（按实盘校验）"
     )
-    # F80-D：账号级 CTP 服务窗口（行情/交易共用）；省略默认 STANDARD。
+    # 账号级 CTP 服务窗口（行情/交易共用）；省略默认 STANDARD。
     ctp_session_profile: _SessionProfileChoice = Field(
         default="STANDARD", description="CTP 服务窗口：STANDARD / SIMNOW_7X24 / DAY_ONLY"
     )
@@ -142,7 +142,7 @@ class AccountPatch(BaseModel):
     environment: _EnvironmentChoice | None = Field(
         default=None, description="不可通过普通编辑修改；请使用管理员环境纠正接口"
     )
-    # F80-D：仅影响 CTP 建连窗口，可随账号编辑修改；非法值由 Pydantic 422。
+    # 仅影响 CTP 建连窗口，可随账号编辑修改；非法值由 Pydantic 422。
     ctp_session_profile: _SessionProfileChoice | None = Field(
         default=None, description="CTP 服务窗口：STANDARD / SIMNOW_7X24 / DAY_ONLY"
     )
@@ -187,7 +187,7 @@ async def _write_denied_audit(
     operation: str,
     request: Request | None = None,
 ) -> None:
-    """B3.5：拒绝请求尽力写 ``account.write_denied``，失败只告警。
+    """拒绝请求尽力写 ``account.write_denied``，失败只告警。
 
     拒绝审计是旁路：任何失败都不得把原 403/404/422 变成 5xx，也不得影响
     业务回滚。只记录路由 method/path（不含 query/payload），不落请求凭证。
@@ -369,7 +369,7 @@ async def correct_environment(
 ) -> dict[str, Any]:
     """管理员纠正账号环境；有绑定实例（任何状态）时 409。
 
-    B3-C：仍仅管理员；`owner_id` 视图只读，跨 owner 需显式 `scope=global`。
+    仍仅管理员；`owner_id` 视图只读，跨 owner 需显式 `scope=global`。
     """
     write_scope = await _resolve_write_scope_audited(
         user,
@@ -494,7 +494,7 @@ async def activate_account(
 ) -> dict[str, Any]:
     """设为该用户激活账号；有活动实例时默认 409，显式 stop_instances 才切换。
 
-    B3-C：admin 设他人账号为激活同样需显式 `scope=global`；预检/容量/取消
+    admin 设他人账号为激活同样需显式 `scope=global`；预检/容量/取消
     PENDING 均按目标账号 owner 执行（不切到 actor 自己的 owner）。
     """
     write_scope = await _resolve_write_scope_audited(
@@ -585,7 +585,7 @@ async def test_account(
 ) -> dict[str, Any]:
     """连接测试（同步等待 worker 就绪，约 5-25 秒）。
 
-    B3-C：test 会起 worker 并写 `last_test_*`，按写操作校验 scope。
+    test 会起 worker 并写 `last_test_*`，按写操作校验 scope。
     """
     write_scope = await _resolve_write_scope_audited(
         user,

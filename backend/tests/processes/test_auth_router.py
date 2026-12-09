@@ -212,7 +212,7 @@ class TestLogin:
     async def test_login_schedules_backfill_for_self_without_blocking(
         self, seeded_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W3-16：登录 200 立即返回；补拉只对本人、后台执行、不 spawn 进程。"""
+        """登录 200 立即返回；补拉只对本人、后台执行、不 spawn 进程。"""
         async with seeded_db.session() as session:
             user = (
                 await session.execute(
@@ -250,7 +250,7 @@ class TestLogin:
     async def test_login_backfill_failure_does_not_affect_login(
         self, seeded_db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W3-16：入队异常只记 warning，登录仍 200/cookie。"""
+        """入队异常只记 warning，登录仍 200/cookie。"""
 
         async def _boom(_owner_id: int) -> int:
             raise RuntimeError("db down")
@@ -333,7 +333,7 @@ class TestCurrentUser:
         token = create_access_token("admin", "admin")
         user = await auth_module.get_current_user(_request_with_cookie(token))
         result = await auth_module.me(user)
-        # W12-B1-C01：/me 必须带 id（前端据此判定资源归属与 owner 作用域订阅）
+        # /me 必须带 id（前端据此判定资源归属与 owner 作用域订阅）
         assert result == {
             "id": int(user.id),
             "username": "admin",

@@ -79,7 +79,7 @@ describe("普通编辑 API（环境不可变）", () => {
   });
 });
 
-describe("CTP 服务窗口 ctp_session_profile（F80-D）", () => {
+describe("CTP 服务窗口 ctp_session_profile", () => {
   const createPayload = {
     name: "账号",
     broker_id: "9999",
@@ -189,7 +189,7 @@ describe("W-MA-E 切换预检/激活 API", () => {
   });
 });
 
-describe("账号列表 owner 作用域（P2-01）", () => {
+describe("账号列表 owner 作用域", () => {
   it("默认不传 owner_id：由服务端返回当前用户自有账号", async () => {
     impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
     await accountsApi.list();

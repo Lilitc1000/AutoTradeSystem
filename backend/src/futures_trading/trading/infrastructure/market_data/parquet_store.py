@@ -30,7 +30,7 @@ from ....common.types import ZERO, Price, Quantity
 logger = logging.getLogger(__name__)
 
 DATA_ROOT = Path(__file__).resolve().parents[5] / "data"  # backend/data
-# P2-12：行情 Parquet 的 contract 标签只有一种规范大小写——小写
+# 行情 Parquet 的 contract 标签只有一种规范大小写——小写
 # （如 RB2701→rb2701、RBL8→rbl8、KQ.m@CFFEX.IF→kq.m@cffex.if）。
 # 所有写入入口与历史数据修复脚本必须复用 normalize_contract_label，
 # 禁止各脚本自行 upper()/lower() 造成混存。
@@ -272,7 +272,7 @@ def load_bars(symbol: str, interval: str) -> list[Bar] | None:
 def latest_ts(symbol: str, interval: str) -> datetime | None:
     """读取某 (symbol, interval) 的最后一根 bar 时间（启动水位恢复用）。
 
-    G-03：tq_stream 重启后据此初始化 last_closed_ts，补写停机/暂停期间的
+    tq_stream 重启后据此初始化 last_closed_ts，补写停机/暂停期间的
     缺口。只读**最后一个 row group** 的 ts 列（1m 主历史可达数百万行，整列
     反序列化会把 tq_stream 启动拖到分钟级、且期间无法 wait_update 保活）；
     文件按 ts 升序写入，最后一组即最新。文件缺失/损坏/空表返回 None

@@ -66,7 +66,7 @@ R10_AUDIT_ACTION = "strategy.order.risk_rejected"
 MANUAL_INSTANCE_IDS = ("", "manual")
 OPEN_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
 _QUANT_6 = Decimal("0.000001")
-# Wave RC-D：本地 profile 估算与柜台 CurrMargin 偏差告警阈值（设计 §6）。
+# 本地 profile 估算与柜台 CurrMargin 偏差告警阈值（设计 §6）。
 MARGIN_ESTIMATE_DRIFT = "MARGIN_ESTIMATE_DRIFT"
 MARGIN_DRIFT_THRESHOLD = Decimal("0.10")
 MARGIN_DRIFT_AUDIT_ACTION = "strategy.order.margin_estimate_drift"

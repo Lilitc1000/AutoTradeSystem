@@ -1,6 +1,6 @@
 /** 交易账号共享状态：顶栏切换器与账号管理页共用一份，增删改后自动同步。
  *
- *  W12-A/S-11：交易上下文（activeId/active/切换器选项）只认 `owner_id === /me.id`
+ *  交易上下文（activeId/active/切换器选项）只认 `owner_id === /me.id`
  *  的账号。admin 列表可含他人账号（账号管理页显式查看），但他人 active 不得成为
  *  当前交易上下文/SSE/下单依据；admin 自己没有 active 时 activeId 必须为 null。
  *  /me.id 缺失（归属未知）时同样 fail-closed：不猜测他人账号。

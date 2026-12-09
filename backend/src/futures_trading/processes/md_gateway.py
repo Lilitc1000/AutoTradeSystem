@@ -13,7 +13,7 @@ md.tick.{symbol} + 账号级快照（md:ctp:last），以及 CTP-A 起每账号�
 tq_stream 单一写者负责（CTP-B 起消费 `md.bar.ctp.*` 做源选择）。
 CTP 源：连接 → 登录 → 订阅 → tick → 发总线（CtpMarketData 封装）。
 
-F80-C1：CTP 行情按“实际引用合约”动态订阅/退订（持仓/策略实例/保护单/
+CTP 行情按“实际引用合约”动态订阅/退订（持仓/策略实例/保护单/
 未完成委托/手动查看）。
 
 W-MA-C：单进程多账号会话（active ∪ retained）。每个账号独享
@@ -71,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 # 仅用于 CtpMarketData 的 latest_bar 端口聚合（CTP 不发布 canonical md.bar）
 _INTERVAL_MINUTES = {"min1": 1, "min5": 5, "min15": 15, "day": 1440}
-# F80-D：账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
+# 账号行情窗口复查间隔；窗口外每 60s 检查一次，恢复后自动重建 worker。
 _SESSION_CHECK_SECONDS = 60
 
 # REDIS-P1：主循环停滞看门狗。主循环正常时每个 interval（默认 15s）推进一次，
@@ -97,7 +97,7 @@ def _symbol_of(contract: str) -> str:
 
 
 class _SubscriptionCoordinator:
-    """F80-C1：按实际引用合约对齐单个账号的 CTP 订阅。
+    """按实际引用合约对齐单个账号的 CTP 订阅。
 
     - 周期采集 POSITION/STRATEGY/PROTECTIVE/PENDING_ORDER → 注册表；
     - 注册表给出“应保持订阅”与“宽限到期可退订”；
@@ -124,7 +124,7 @@ class _SubscriptionCoordinator:
         self._manager = manager
         self._collector = collector
         self._md = market_data
-        # F80-C1：bootstrap 合约（--symbols / MD_CTP_BOOTSTRAP_CONTRACTS）是
+        # bootstrap 合约（--symbols / MD_CTP_BOOTSTRAP_CONTRACTS）是
         # 冷启动/排障用的基线订阅，不进入引用注册表；即使注册表里残留的空引用
         # 已过宽限期，也不得退订它们，否则开盘后行情只短暂存在随即归零。
         self._bootstrap = frozenset(
@@ -166,7 +166,7 @@ class _SubscriptionCoordinator:
     async def sync_once(self, *, now: datetime | None = None) -> None:
         moment = now or self._now()
 
-        # F80-C1：worker 未就绪时控制指令会被 _send_cmd 丢弃（队列/子进程尚未
+        # worker 未就绪时控制指令会被 _send_cmd 丢弃（队列/子进程尚未
         # 建立），但 manager 已把状态标成 pending_unsub 且不会重发。启动期
         # 先不采集/对齐计划，等 worker 登录后下一轮再同步。
         if not self._md.ready:
@@ -362,7 +362,7 @@ async def _build_coordinator(
         grace_seconds=settings.md_ctp_unsub_grace_seconds,
         manual_view_ttl_seconds=settings.md_ctp_manual_view_ttl_seconds,
     )
-    # F80-D：能力探测的 no_tick/market_closed 也用账号级窗口，避免 7x24
+    # 能力探测的 no_tick/market_closed 也用账号级窗口，避免 7x24
     # 账号在 16:00-21:00 有回放行情时被误判为 market_closed。
     def _trading_window(contracts: Iterable[str]) -> bool:
         return in_market_session_window(profile, contracts)
@@ -1127,7 +1127,7 @@ def main() -> None:
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
 
     if args.source == "ctp":
-        # F80-C1：--symbols / MD_CTP_BOOTSTRAP_CONTRACTS 只是冷启动/排障用的
+        # --symbols / MD_CTP_BOOTSTRAP_CONTRACTS 只是冷启动/排障用的
         # 可选基线；生产默认不传，期望集合完全由动态注册表按实际引用注入
         # （持仓/策略/保护单/未完成委托/手动查看）。
         bootstrap = [

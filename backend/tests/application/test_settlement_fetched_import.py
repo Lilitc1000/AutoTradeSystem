@@ -1,4 +1,4 @@
-"""Wave S3-A：柜台拉取结果解析/导入薄封装（W3-05/06/07 相关）。
+"""柜台拉取结果解析/导入薄封装（W3-05/06/07 相关）。
 
 - 解码/上限/空/解析/日期归属全部有限分类，失败两表零写入；
 - 无日期 → DAY_UNKNOWN；内容日期早于 job 目标日 → NO_NEW_SETTLEMENT，
@@ -154,7 +154,7 @@ async def test_parse_fetched_settlement_future_day_is_date_mismatch() -> None:
 
 @pytest.mark.asyncio
 async def test_parse_fetched_settlement_no_funds_no_positions_is_parse_failed() -> None:
-    """W3-05：无资金且无持仓 → PARSE_FAILED。"""
+    """无资金且无持仓 → PARSE_FAILED。"""
     text = "日期 Date：20261103\n备注：本日无交易\n"
     with pytest.raises(FetchedSettlementError) as exc:
         await parse_fetched_settlement(_b64(text), "2026-11-03")
@@ -165,7 +165,7 @@ async def test_parse_fetched_settlement_no_funds_no_positions_is_parse_failed() 
 async def test_import_fetched_settlement_writes_both_tables(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3-06：source='ctp'、raw_format='ctp_text'、结算行/document 同事务。"""
+    """source='ctp'、raw_format='ctp_text'、结算行/document 同事务。"""
     await _seed_account(db, 9001)
     monkeypatch.setattr(settlement_module, "database", db)
 
@@ -205,7 +205,7 @@ async def test_import_fetched_settlement_writes_both_tables(
 async def test_import_fetched_settlement_document_failure_rolls_back(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3-06：document 写失败 → 结算行一并回滚，两表零新行。"""
+    """document 写失败 → 结算行一并回滚，两表零新行。"""
     await _seed_account(db, 9002)
     monkeypatch.setattr(settlement_module, "database", db)
 
@@ -233,7 +233,7 @@ async def test_import_fetched_settlement_document_failure_rolls_back(
 async def test_import_fetched_settlement_already_present_skips_parse_and_write(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W3-07 相关：已有正式单 → already_present，不解析（坏 b64 也不报错）不写。"""
+    """相关：已有正式单 → already_present，不解析（坏 b64 也不报错）不写。"""
     await _seed_account(db, 9003)
     monkeypatch.setattr(settlement_module, "database", db)
     async with db.session() as session:

@@ -1,4 +1,4 @@
-"""B8-C3：Redis 运行时当前态、状态 API source 与未声明语义。"""
+"""Redis 运行时当前态、状态 API source 与未声明语义。"""
 
 from __future__ import annotations
 

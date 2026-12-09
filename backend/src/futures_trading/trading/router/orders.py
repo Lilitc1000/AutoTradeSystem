@@ -63,9 +63,9 @@ async def list_orders(
 ) -> dict[str, object]:
     """订单列表（分页；可按账号/状态/实例/活动态/合约/方向/开平/时间过滤）。
 
-    P2-01：默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
+    默认只查当前用户自有账号；``owner_id``/``aggregate`` 需管理员显式传入。
 
-    W12-B1-C03：``open=true`` 只返回 ``PENDING/SUBMITTED/PARTIAL`` 且
+    ``open=true`` 只返回 ``PENDING/SUBMITTED/PARTIAL`` 且
     ``filled_quantity < quantity`` 的订单；与 ``status`` 同时使用语义冲突，
     直接 422（不静默忽略任一条件）。
 
@@ -141,7 +141,7 @@ async def list_orders(
     orders: list[dict[str, Any]] = []
     for row in rows:
         item = _row_to_dict(row)
-        # P2-05：显式命名本地接收时间（= orders.created_at，订单建单/首次投影
+        # 显式命名本地接收时间（= orders.created_at，订单建单/首次投影
         # 接收时间）；柜台报单时间 broker_insert_time/broker_trading_day 原样
         # 由 row 列输出，旧行为 NULL。
         item["local_received_at"] = item.get("created_at")
@@ -158,7 +158,7 @@ async def list_orders(
     }
 
 
-# W1-06：仅非终态订单可撤；终态重复撤单 409 + 明确提示（幂等语义）。
+# 仅非终态订单可撤；终态重复撤单 409 + 明确提示（幂等语义）。
 CANCELLABLE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED", "PARTIAL"})
 
 
@@ -245,7 +245,7 @@ async def _cancel_via_outbox(
     status: str,
     reason: str | None,
 ) -> dict[str, object]:
-    """O4-A：audit + CANCEL outbox 同事务，不 direct publish（INV-O4A-1/2）。
+    """audit + CANCEL outbox 同事务，不 direct publish（INV-O4A-1/2）。
 
     重复“在途”撤单返回既有行（``duplicate=true``），不新增行也不 500；
     订单在事务内已转为终态/无可撤量 → 409（不建行）。
@@ -332,7 +332,7 @@ async def cancel_order(
     """系统撤单（W1-06/O4-D）：写审计 + CANCEL outbox（同事务）→ 202。
 
     本接口不直连 CTP；trade_gateway 路由到账号会话并做 fail-closed 撤单。
-    O4-D 硬切后撤单永远写 CANCEL outbox（不 direct publish），由 dispatcher
+    硬切后撤单永远写 CANCEL outbox（不 direct publish），由 dispatcher
     投递。调用方应轮询 ``GET /api/trading/orders`` 直至 ``status=CANCELLED``。
     """
     async with _session() as session:

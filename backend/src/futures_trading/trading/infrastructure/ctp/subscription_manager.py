@@ -1,4 +1,4 @@
-"""F80-C1 CTP 订阅控制通道、订阅状态与能力探测（infrastructure）。
+"""CTP 订阅控制通道、订阅状态与能力探测（infrastructure）。
 
 设计口径（docs/features/inventory.md §8.8）：
 

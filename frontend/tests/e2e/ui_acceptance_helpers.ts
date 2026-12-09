@@ -3,7 +3,7 @@
  *  拆分自原 `ui_acceptance_offline.spec.ts`；4 个分域 spec 共享同一套编排，
  *  避免登录/激活/截图/清理逻辑重复。业务接口仍走真实后端（本文件不做 page.route mock）。
  *
- *  B2-UI-05：截图前统一激活 E2E-W3-A（缺省 B），保证同一批 UI 审计截图的账号上下文一致；
+ *  截图前统一激活 E2E-W3-A（缺省 B），保证同一批 UI 审计截图的账号上下文一致；
  *  这里只影响测试编排，不改变任何业务断言。
  */
 import { expect, type Page } from "@playwright/test";
@@ -11,7 +11,7 @@ import { listAccounts, login, seedAccounts } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 export const SHOT_DIR = resolveShotDir(
-  process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.S02_SHOT_DIR,
+  process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.E2E_SHOT_DIR,
   "ui-iu",
 );
 

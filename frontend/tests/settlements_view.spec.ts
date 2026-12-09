@@ -573,7 +573,7 @@ describe("SettlementsView 记录筛选与分页", () => {
   });
 });
 
-/** Wave S2-C：自定义详情/导出响应，列表仍走默认单账号查询。 */
+/** 自定义详情/导出响应，列表仍走默认单账号查询。 */
 function installDetailFetch(
   detail: Record<string, unknown> | (() => Response),
   options: { rows?: unknown[]; exportResponse?: () => Response } = {},
@@ -635,7 +635,7 @@ function stubObjectUrl() {
   };
 }
 
-describe("SettlementsView 详情板块（S2-C）", () => {
+describe("SettlementsView 详情板块", () => {
   it("选中记录后按 id 拉详情；快速切换只保留最后一次响应", async () => {
     const pending = new Map<number, (resp: Response) => void>();
     const calls: string[] = [];

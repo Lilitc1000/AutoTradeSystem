@@ -1,8 +1,8 @@
 /** 交易域 store：REST 快照 + SSE 实时流（策略信号）。
  *
- *  Wave 3：与 account store 相同的账号上下文/epoch 规则——无 activeId 不发
+ *  与 account store 相同的账号上下文/epoch 规则——无 activeId 不发
  *  交易类请求，切换/退出清空，旧响应丢弃。
- *  W12-A（F-11/C02）：SSE 只订阅 owner 作用域频道 `signal.outcome.owner.<me.id>`，
+ *  （F-11/C02）：SSE 只订阅 owner 作用域频道 `signal.outcome.owner.<me.id>`，
  *  全局 `signal.outcome` 仅供后端内部消费者，订阅会被 400 拒绝；登出/切换
  *  owner 时必须重建或停止，旧 owner 的残留帧丢弃。
  */

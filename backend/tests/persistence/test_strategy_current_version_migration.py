@@ -1,4 +1,4 @@
-"""W12-C1-0 migration：strategies.current_version + strategy_instances.risk_limits。
+"""migration：strategies.current_version + strategy_instances.risk_limits。
 
 在真实测试库执行 alembic（``resolve_test_db_url`` 拒绝非 _test 库）。
 覆盖：加列/回填 MAX(version)、risk_limits 不回填、risk_limits 非空时

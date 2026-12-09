@@ -238,7 +238,7 @@ async def test_create_requires_effective_from() -> None:
 async def test_build_backtest_cost_model_injects_holiday_predicate(
     cost_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-6：配置了节假日费率的 profile 必须可构造，且按注入的日历谓词生效。"""
+    """配置了节假日费率的 profile 必须可构造，且按注入的日历谓词生效。"""
     await service.create_version(
         "rb",
         _payload(

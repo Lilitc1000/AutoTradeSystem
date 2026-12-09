@@ -46,9 +46,9 @@ async def create_instance(
     ``account_id/execution_environment/bound_at`` 均为 NULL，``mode`` 写 SIM
     legacy 占位（不参与任何判定）。
 
-    B8-A：只有可运行的 IR/CODE 版本能创建实例；LEGACY/NULL 或快照不完整
+    只有可运行的 IR/CODE 版本能创建实例；LEGACY/NULL 或快照不完整
     返回 422 ``LEGACY_STRATEGY_RETIRED``，防止旧 worker 写已归档的 pending 表。
-    B8-D：``subscriptions`` 可省略，由 PLAN universe × (evaluation ∪ execution)
+    ``subscriptions`` 可省略，由 PLAN universe × (evaluation ∪ execution)
     推导；显式传入则必须与 PLAN 完全一致（否则 422，禁止前端写死 rb@15m）。
     """
     if not capital_slice.is_finite() or capital_slice <= 0:
@@ -68,7 +68,7 @@ async def create_instance(
         ).scalar_one_or_none()
         if strategy_version is None:
             raise ValidationError(f"策略 {strategy_id} 不存在版本 {version}")
-        # B8-A 硬切换：LEGACY/NULL 或契约快照不完整的版本不可绑定新实例。
+        # 硬切换：LEGACY/NULL 或契约快照不完整的版本不可绑定新实例。
         # 旧 pending 表已归档停写，旧 worker 不再有可执行入口；必须在创建
         # 入口就 fail-closed，而不是等到进程运行时报错。
         run_mode = strategy_version_run_mode(strategy_version)
@@ -136,7 +136,7 @@ async def create_instance(
             capital_slice=capital_slice,
             slice_peak=capital_slice,
             daily_pnl=Decimal("0"),
-            # B8-A：实例 kind 与版本 kind 必须一致；快照冻结，启动时校验。
+            # 实例 kind 与版本 kind 必须一致；快照冻结，启动时校验。
             runtime_kind=run_mode,
             plan_snapshot=dict(strategy_version.plan or {}),
             plan_hash=strategy_version.plan_hash,
@@ -144,7 +144,7 @@ async def create_instance(
             ir_snapshot=dict(strategy_version.ir) if strategy_version.ir is not None else None,
             ir_schema_version=strategy_version.ir_schema_version,
             compiled_hash=strategy_version.compiled_hash,
-            # B8-D：从 PLAN 复制的执行调度快照；监控 API 的 universe 以此为准。
+            # 从 PLAN 复制的执行调度快照；监控 API 的 universe 以此为准。
             runtime_config=runtime_config_from_version(strategy_version, subs),
             last_event_seq=0,
         )
@@ -215,6 +215,6 @@ async def delete_instance(
         )
         await session.delete(instance)
         await session.flush()
-    # B8-C3：删除实例后清理 Redis 当前态/seq，避免残留键。
+    # 删除实例后清理 Redis 当前态/seq，避免残留键。
     await delete_runtime_state(instance_id)
     return {"ok": True}

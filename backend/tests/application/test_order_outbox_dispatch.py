@@ -1,4 +1,4 @@
-"""O1-C：outbox dispatcher（真实 PG，假 bus 发布）。
+"""outbox dispatcher（真实 PG，假 bus 发布）。
 
 覆盖设计页 §6/§12.1：
 - 抢占后 publish 成功 → PUBLISHED，lease 清除；
@@ -378,7 +378,7 @@ async def test_dispatch_loop_exits_on_stop(
 
 
 def test_default_ack_timeout_exceeds_market_execution_budget() -> None:
-    """S2：默认 ack 超时必须大于 MARKET 追单最坏耗时（4×(3+2)≈20s）。"""
+    """默认 ack 超时必须大于 MARKET 追单最坏耗时（4×(3+2)≈20s）。"""
     assert settings.outbox_ack_timeout_seconds >= 30
 
 

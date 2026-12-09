@@ -29,7 +29,7 @@ export interface TradeAccountView {
   effective_environment?: EffectiveEnvironment | null;
   /** 如 BROKER_NOT_IN_SIM_HINTS；仅提示，不阻止保存。 */
   environment_warning?: string | null;
-  /** F80-D CTP 服务窗口；旧响应缺失时渲染层按 STANDARD 兜底。 */
+  /** CTP 服务窗口；旧响应缺失时渲染层按 STANDARD 兜底。 */
   ctp_session_profile?: CtpSessionProfile | null;
   user_id: string;
   app_id: string;
@@ -57,7 +57,7 @@ export interface AccountPayload {
   broker_id: string;
   /** 仅创建时可提交 LIVE/SIM；不提交 = UNKNOWN（按实盘 fail-closed）。 */
   environment?: Exclude<AccountEnvironment, "UNKNOWN"> | null;
-  /** F80-D CTP 服务窗口；省略由后端默认 STANDARD，编辑时可修改。 */
+  /** CTP 服务窗口；省略由后端默认 STANDARD，编辑时可修改。 */
   ctp_session_profile?: CtpSessionProfile;
   user_id: string;
   password: string;
@@ -124,7 +124,7 @@ export interface AccountListOptions {
   ownerId?: number | null;
 }
 
-/** P2-01 列表响应：owner_id/owner_name/scope 是本批新增的筛选上下文。 */
+/** 列表响应：owner_id/owner_name/scope 是本批新增的筛选上下文。 */
 export interface AccountListResponse {
   accounts: TradeAccountView[];
   owner_id?: number | null;

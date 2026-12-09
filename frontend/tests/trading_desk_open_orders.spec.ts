@@ -85,7 +85,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("挂单 Tab 时间展示（P2-05）", () => {
+describe("挂单 Tab 时间展示", () => {
   it("同时展示柜台时间和本地接收时间，柜台时间原样不换算", async () => {
     const wrapper = await mountTab(false);
     const text = wrapper.text();

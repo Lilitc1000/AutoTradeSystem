@@ -182,7 +182,7 @@ async def _seed_trade(db, *, account_id: int, instance_id: str, quantity: str) -
 async def test_import_settlement_diff_only_selected_account(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """W2-02：A 的结算 diff 只含 A 持仓，B 数据不参与。"""
+    """A 的结算 diff 只含 A 持仓，B 数据不参与。"""
     await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
     await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
     monkeypatch.setattr(settlement_module, "database", db)
@@ -229,7 +229,7 @@ async def test_import_settlement_diff_only_selected_account(
 async def test_import_without_account_is_legacy_and_never_diffs(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-4：无账号导入不做跨账号 diff，显式标记 legacy_all_accounts。"""
+    """无账号导入不做跨账号 diff，显式标记 legacy_all_accounts。"""
     await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
     await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
     monkeypatch.setattr(settlement_module, "database", db)
@@ -473,7 +473,7 @@ async def test_import_overwrites_positions_idempotently(
 async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1-2：Trade.account_id 与 Order.account_id 不一致时按 coalesce 归属。
+    """Trade.account_id 与 Order.account_id 不一致时按 coalesce 归属。
 
     订单 101 + 成交 102：成交归 102（Trade 优先），101 的结算不得看到该持仓；
     若按 ``Order.account_id`` 过滤，净额会被错误算到 101。
@@ -542,7 +542,7 @@ async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
 
 
 def test_parse_ctp_exposes_seven_sections_for_document() -> None:
-    """Wave S2-A：CTP 解析结果附带固定 7 板块，供 import 写 document。"""
+    """CTP 解析结果附带固定 7 板块，供 import 写 document。"""
     text = """日期 Date：20261021
 资金状况 Account Summary
 客户权益 Client Equity：             1000000.00

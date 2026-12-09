@@ -152,7 +152,7 @@ AUDIT_BAR_LATE_SOURCE = "strategy.bar_late_source_dropped"
 # 永久 EXECUTING。5 分钟覆盖跨小节/开盘集合竞价后的迟到回报；UNKNOWN 仍
 # 阻止重复开仓，迟到成交仍可回填。
 LIVE_ORDER_ACK_TIMEOUT_SECONDS = 300.0
-# B8-C4：恢复保护期每 30s 复核订单/柜台一致性；Redis 当前态每 10s 续写
+# 恢复保护期每 30s 复核订单/柜台一致性；Redis 当前态每 10s 续写
 # （TTL 90s，覆盖无 bar 的收盘/夜盘间隔）。
 LIVE_RECOVERY_RETRY_SECONDS = 30.0
 LIVE_STATE_HEARTBEAT_SECONDS = 10.0
@@ -172,7 +172,7 @@ class StrategySupervisor(ProcessBase):
         # C2：同一实例的 bar/回执/monitor 协程会并发 flush；每实例一把锁
         # 串行化“drain + 快照 + 落库”，避免旧快照后写覆盖新状态/复活 FLAT。
         self._live_flush_locks: dict[str, asyncio.Lock] = {}
-        # B8-C4：Redis 当前态必须反映 DB 权威状态（DRAINING/STOPPED），
+        # Redis 当前态必须反映 DB 权威状态（DRAINING/STOPPED），
         # 由 monitor 每 5s 刷新；没有 bar 的时段也靠它续 90s TTL。
         self._live_status: dict[str, str] = {}
         # 绑定账号仅 retained（非 active）时只减仓；monitor 的 DB 状态是
@@ -194,7 +194,7 @@ class StrategySupervisor(ProcessBase):
                 if result["rolled"]:
                     self.logger.info("日切完成：%s 个实例写入 DailyPnl", result["rolled"])
                 if result.get("ambiguous"):
-                    # P1-5：跨账号歧义实例已在日切侧停止 + 写 P0 风险事件，
+                    # 跨账号歧义实例已在日切侧停止 + 写 P0 风险事件，
                     # 不再只是“跳过写但运行期继续清零”。
                     self.logger.error(
                         "日切账号歧义实例已停止（P0）：%s",
@@ -419,7 +419,7 @@ class StrategySupervisor(ProcessBase):
             return
         if live.status not in LIVE_ACTIVE_STATUSES:
             return
-        # B8-C4：SIM/LIVE 共用同一 runtime/OrderCommand/trade_gateway，只在
+        # SIM/LIVE 共用同一 runtime/OrderCommand/trade_gateway，只在
         # 启动门禁与执行前门禁按账号环境分开关；LIVE 任何一项不满足都
         # fail-closed（不降级 SIM、不回退旧运行时）。
         gate = await evaluate_live_gate(live)
@@ -513,7 +513,7 @@ class StrategySupervisor(ProcessBase):
             runtime.enable_live()
             runtime.set_external_positions(external_positions or set())
             runtime.seed_history(history)
-            # B8-C4：先收敛活动 intent（PENDING 不复活；EXECUTING/UNKNOWN
+            # 先收敛活动 intent（PENDING 不复活；EXECUTING/UNKNOWN
             # 查订单/撤单/收敛），再加载状态/ownership；恢复保护期由
             # 对账结论决定，不无条件解除。
             async with database.session() as session:
@@ -571,7 +571,7 @@ class StrategySupervisor(ProcessBase):
             if live.status == DRAINING_STATUS or retained_only:
                 runtime.set_draining(True)
             if live.spec.kind == "CODE":
-                # B8-C3：CODE 必须在每实例 bwrap worker 内执行；启动失败
+                # CODE 必须在每实例 bwrap worker 内执行；启动失败
                 # fail-closed（抛 SandboxUnavailable/SandboxError → supervisor 退避重试），
                 # 绝不在父进程补执行用户代码。
                 await runtime.start_code_sandbox()
@@ -635,7 +635,7 @@ class StrategySupervisor(ProcessBase):
         finally:
             if runtime is not None:
                 await runtime.stop_code_sandbox()
-            # B8-C3：实例退出（停止/崩溃/respawn）清理当前态缓存；重启后由
+            # 实例退出（停止/崩溃/respawn）清理当前态缓存；重启后由
             # 下一次 flush 从 DB 快照回填，不产生交易事件。
             with contextlib.suppress(Exception):
                 await delete_runtime_state(live.instance_id)
@@ -900,7 +900,7 @@ class StrategySupervisor(ProcessBase):
             # RC-G2：换月期间（ownership.rolling_plan_id 非空）拒绝该
             # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
             await self._refresh_roll_gate(runtime, live)
-            # B8-C4：LIVE 执行窗口前先过行情/交易会话门禁；不可用时
+            # LIVE 执行窗口前先过行情/交易会话门禁；不可用时
             # runtime 取消 PENDING OPEN（CLOSE 保留），恢复后下一根重评。
             blocked_changed = (
                 await self._apply_live_execution_gate(runtime, live, bar, bus=bus)
@@ -1400,7 +1400,7 @@ class StrategySupervisor(ProcessBase):
         # 占位，冲突的 intent 直接取消、不报单——否则两个实例的成交会争用
         # uq_strategy_ownership_active，后到者柜台有仓但 ownership 缺失。
         #
-        # O4-D 硬切：ownership 预占、intent 落库、outbox 入队与
+        # 硬切：ownership 预占、intent 落库、outbox 入队与
         # 状态/ownership/progress 落库必须在**同一事务**完成，提交后不 publish。
         await self._flush_live(
             runtime,
@@ -1888,10 +1888,10 @@ class StrategySupervisor(ProcessBase):
             return
         runtime_kind = str(payload.get("runtime_kind") or "").strip().upper()
         if runtime_kind in {"IR", "CODE"}:
-            # B8-C2：IR/CODE 一律走新 live 运行时；旧 sandbox 不再承接。
+            # IR/CODE 一律走新 live 运行时；旧 sandbox 不再承接。
             await self._run_live_instance(instance_id, payload)
             return
-        # B8-E：LEGACY / NULL（迁移前历史行）一律只读；旧 sandbox supervisor
+        # LEGACY / NULL（迁移前历史行）一律只读；旧 sandbox supervisor
         # 已删除，不得回退旧运行时，也不得加载旧 pending。
         await self._reject_live_instance(
             instance_id,

@@ -1,4 +1,4 @@
-"""B7.2 / R-22：默认策略副本迁移（已有用户 seed、幂等、downgrade 保留用户策略）。"""
+"""R-22：默认策略副本迁移（已有用户 seed、幂等、downgrade 保留用户策略）。"""
 
 from __future__ import annotations
 

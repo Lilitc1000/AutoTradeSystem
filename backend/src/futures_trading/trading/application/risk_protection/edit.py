@@ -60,12 +60,12 @@ async def update_protective_order(
 ) -> dict[str, Any]:
     async with database.session() as session:
         row = await _get(session, protective_id, owner_id, is_admin)
-        # W12-B1-C08：策略维护单只读（人工 API 锁死）；策略侧改走专用内部函数。
+        # 策略维护单只读（人工 API 锁死）；策略侧改走专用内部函数。
         _ensure_not_strategy_managed(
             [row],
             protective_id=row.protective_id,
         )
-        # W12-B1-C08：旧 trailing 行保留可读/可撤，但不再提供编辑能力；
+        # 旧 trailing 行保留可读/可撤，但不再提供编辑能力；
         # 不迁移、不级联修改。
         if row.trailing_mode != "NONE":
             raise ProtectiveError(
@@ -185,7 +185,7 @@ async def update_oco_group(
             raise ProtectiveError(
                 404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group
             )
-        # W12-B1-C09：混合组（任一脚为策略维护）整组拒绝，避免只改手工腿
+        # 混合组（任一脚为策略维护）整组拒绝，避免只改手工腿
         # 造成 OCO 两腿价格由不同来源维护；策略侧只允许更新单腿。
         _ensure_not_strategy_managed(
             rows,

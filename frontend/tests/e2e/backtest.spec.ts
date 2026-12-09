@@ -127,7 +127,7 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await page.getByRole("button", { name: "参数扫描" }).click();
   const scanModal = page.getByTestId("backtest-scan-modal");
   await expect(scanModal.getByRole("heading", { name: "参数扫描（内置策略）", exact: true })).toBeVisible();
-  // B6.5 结构化表单：品种分组多选 + 参数数字表单 + 网格行 + 可选日期，不再有 JSON textarea。
+  // 结构化表单：品种分组多选 + 参数数字表单 + 网格行 + 可选日期，不再有 JSON textarea。
   await expect(scanModal.locator("textarea")).toHaveCount(0);
   await expect(scanModal.getByTestId("backtest-scan-instruments")).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-param-fast_window")).toBeVisible();

@@ -1,4 +1,4 @@
-"""F80-C1 md worker：动态订阅集合跨断线/重连保留。
+"""md worker：动态订阅集合跨断线/重连保留。
 
 约束：openctp 的 md worker 是独立子进程（SWIG 崩溃隔离），本测试用 Fake
 ``openctp_ctp.thostmduserapi`` 模块注入，不连真柜台。重点验证：

@@ -21,7 +21,7 @@ CONTRACT_MODES = ("IR", "CODE", "TEMPLATE", "LEGACY")
 
 @dataclass(frozen=True)
 class PreparedContract:
-    """B8-D：已校验、可直接写版本的 PLAN/IR/CODE 契约快照。"""
+    """已校验、可直接写版本的 PLAN/IR/CODE 契约快照。"""
 
     kind: str
     plan: dict[str, Any]
@@ -120,7 +120,7 @@ def prepare_contract(
 ) -> PreparedContract:
     """校验 PLAN + (IR|CODE) 并生成版本快照；不写库、不生成 id。
 
-    B8-D 保存契约：IR 必须 ``plan + ir`` 且不得带代码；CODE 必须
+    保存契约：IR 必须 ``plan + ir`` 且不得带代码；CODE 必须
     ``plan + source_code + code.entrypoints`` 且不得带 IR。任何失败都在写库前
     抛出统一契约错误，保证“不落无 PLAN 版本”。
     """
@@ -189,7 +189,7 @@ def prepare_contract(
                 path="/code/entrypoints",
             )
         try:
-            # B8-C3：新建 CODE 版本必须满足 SDK v2 安全边界（INV-SDK-05）。
+            # 新建 CODE 版本必须满足 SDK v2 安全边界（INV-SDK-05）。
             validate_strategy_code(source, sdk_version=2)
         except SdkPrivateAccessError as exc:
             raise StrategyContractError(

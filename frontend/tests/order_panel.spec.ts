@@ -850,7 +850,7 @@ describe("OrderPanel 平仓合约（F-03）", () => {
   });
 });
 
-describe("OrderPanel 实盘行情门（F80-C2）", () => {
+describe("OrderPanel 实盘行情门", () => {
   const UNAVAILABLE: QuoteSnapshot = {
     ...QUOTE,
     last: null,
@@ -934,7 +934,7 @@ describe("OrderPanel 实盘行情门（F80-C2）", () => {
   });
 });
 
-describe("OrderPanel 显式交易账号（P2-02）", () => {
+describe("OrderPanel 显式交易账号", () => {
   it("开仓提交必须携带当前激活 account_id", async () => {
     manualOrderApi.placeManualOrder.mockResolvedValue({ plans: [] });
     const wrapper = mountPanel([position("LONG", "2")], { accountId: 42 });

@@ -84,7 +84,7 @@ class CodeLiveRuntime(
             execution_opens=execution_opens,
             emit=self._emit,
         )
-        # B8-C3：父进程默认不加载用户代码；同步 replay 惰性加载，生产 SIM
+        # 父进程默认不加载用户代码；同步 replay 惰性加载，生产 SIM
         # 由 bwrap worker 执行（``start_code_sandbox``）。入口 key 来自版本
         # 快照，未加载前也能回答 ``rules_for_timeframe``。
         self._entrypoints: dict[str, Strategy] | None = None
@@ -121,7 +121,7 @@ class CodeLiveRuntime(
             BAR_REJECT_PROVISIONAL: 0,
             BAR_REJECT_PARTIAL: 0,
         }
-        # B8-C4：与 IR 同口径的行情/交易链路阻断（只减仓）。
+        # 与 IR 同口径的行情/交易链路阻断（只减仓）。
         self._live_block_reason: str | None = None
         self._live_block_detail: str | None = None
         # P0：行情不可用按 (symbol, contract) 隔离；账号级会话/对账才实例级。

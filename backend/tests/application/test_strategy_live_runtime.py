@@ -1,4 +1,4 @@
-"""B8-C1：IR/CODE replay/sandbox 运行时（门禁/intent/ownership/恢复边界）。
+"""IR/CODE replay/sandbox 运行时（门禁/intent/ownership/恢复边界）。
 
 只覆盖 C1 范围：不启动生产 ``strategy_core``、不真实下单；IR 复用 B8-B
 事件语义，CODE 只产 OrderIntent。
@@ -1577,7 +1577,7 @@ class TestCodeSandboxRuntime:
 
 
 class TestB8C4LiveBlockAndDraining:
-    """B8-C4：DRAINING/链路阻断只取消未执行 OPEN，CLOSE 与恢复语义保留。"""
+    """DRAINING/链路阻断只取消未执行 OPEN，CLOSE 与恢复语义保留。"""
 
     def _pending_open(self) -> Any:
         spec = _spec(ir=_ir())

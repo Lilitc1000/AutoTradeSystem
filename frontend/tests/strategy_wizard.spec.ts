@@ -1,4 +1,4 @@
-/** B8-D 新建策略向导：三步、无 JSON 输入、条件/阶段校验、双击只提交一次。 */
+/** 新建策略向导：三步、无 JSON 输入、条件/阶段校验、双击只提交一次。 */
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { NMessageProvider } from "naive-ui";
@@ -194,7 +194,7 @@ async function goToStep3() {
   await flushPromises();
 }
 
-describe("新建策略向导（B8-D）", () => {
+describe("新建策略向导", () => {
   it("Step 1 显示三种常用预设与品种树，无 JSON 文本域", async () => {
     await fillStep1();
     expect(bodyText()).toContain("单周期");

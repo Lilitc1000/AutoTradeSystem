@@ -494,7 +494,7 @@ class TestCtpMarketData:
     async def test_tick_from_worker_publishes_quote_but_no_bar(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """S3：worker tick 只发 tick/快照，绝不发 md.bar（bar 唯一源 tq_stream）。"""
+        """worker tick 只发 tick/快照，绝不发 md.bar（bar 唯一源 tq_stream）。"""
         import asyncio as _asyncio
 
         _install_fake_mp(monkeypatch)
@@ -517,12 +517,12 @@ class TestCtpMarketData:
             if len(bus.ctp_snapshots) >= 3:
                 break
             await _asyncio.sleep(0.02)
-        # S3：CTP 不发布 bar，避免与 TQ 的 md.bar 同 channel 混源
+        # CTP 不发布 bar，避免与 TQ 的 md.bar 同 channel 混源
         assert bus.bars == []
         # P1：tick 同时上总线 + 写 Redis 快照（行情中心实时数据源）
         assert len(bus.ticks) == 3
         assert bus.ticks[-1]["symbol"] == "rb"
-        # F80-A：CTP 快照按账号 + 合约写 md:ctp:last，绝不写 TQ 的 md:last
+        # CTP 快照按账号 + 合约写 md:ctp:last，绝不写 TQ 的 md:last
         assert bus.snapshots == []
         assert len(bus.ctp_snapshots) == 3
         assert bus.ctp_snapshots[-1][0] == 331
@@ -536,7 +536,7 @@ class TestCtpMarketData:
     async def test_pause_then_resume_resubscribes_current_contracts(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """F80-D：窗口外 pause 停 worker；恢复后按当前订阅集合重新订阅。"""
+        """窗口外 pause 停 worker；恢复后按当前订阅集合重新订阅。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "trading_day": "20260101"}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -688,7 +688,7 @@ class TestCtpTradeGateway:
     async def test_pending_order_promoted_to_submitted_by_status_3_5_without_cancel(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B1：PENDING + OnRtnOrder 3/3（已接受）→ SUBMITTED；3/5 绝不置 CANCELLED。
+        """PENDING + OnRtnOrder 3/3（已接受）→ SUBMITTED；3/5 绝不置 CANCELLED。
 
         旧实现 3/5 无条件 return，柜台已接受后本地仍 PENDING，周期对账报
         ``本地=PENDING 柜台=SUBMITTED`` 并阻断报单。
@@ -714,7 +714,7 @@ class TestCtpTradeGateway:
         )
         assert order.status is OrderStatus.SUBMITTED
         assert all(record["status"] != "CANCELLED" for record in records)
-        # B1 对账：本地状态按三件套比较应与柜台一致（无 diff）
+        # 对账：本地状态按三件套比较应与柜台一致（无 diff）
         from futures_trading.trading.application.execution.reconciliation import (
             BrokerOrder,
             compare_orders,
@@ -757,7 +757,7 @@ class TestCtpTradeGateway:
     async def test_submit_emits_pending_order_record_with_three_tuple(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W1-05：提交即写订单投影（PENDING/filled=0，三件套可查）。"""
+        """提交即写订单投影（PENDING/filled=0，三件套可查）。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -777,7 +777,7 @@ class TestCtpTradeGateway:
     async def test_order_record_carries_broker_times(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-05：OnRtnOrder 的 InsertTime/TradingDay 原样进入订单投影。"""
+        """OnRtnOrder 的 InsertTime/TradingDay 原样进入订单投影。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -848,7 +848,7 @@ class TestCtpTradeGateway:
     async def test_rtn_order_reject_without_status_msg_gets_fallback_reason(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-04/B9：OnRtnOrder 拒单 StatusMsg 为空时不得落空原因。"""
+        """OnRtnOrder 拒单 StatusMsg 为空时不得落空原因。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -879,7 +879,7 @@ class TestCtpTradeGateway:
     async def test_order_error_upgrades_empty_reject_reason(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-04/B9：先到空 StatusMsg 拒单，真实错误回报必须补齐原因。"""
+        """先到空 StatusMsg 拒单，真实错误回报必须补齐原因。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -919,7 +919,7 @@ class TestCtpTradeGateway:
     async def test_order_error_without_error_msg_still_non_empty(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-04/B9：ErrorID 有值但 ErrorMsg 为空时也要可读。"""
+        """ErrorID 有值但 ErrorMsg 为空时也要可读。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -949,7 +949,7 @@ class TestCtpTradeGateway:
     async def test_snapshot_reject_uses_status_msg_reason(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-04/B9：柜台快照拒单同样用 StatusMsg，而不是固定文案。"""
+        """柜台快照拒单同样用 StatusMsg，而不是固定文案。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -970,7 +970,7 @@ class TestCtpTradeGateway:
     async def test_late_reject_status_does_not_pollute_filled_order(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-04/B9：已 FILLED 的订单收到迟到拒单状态不得写入 reject_reason。"""
+        """已 FILLED 的订单收到迟到拒单状态不得写入 reject_reason。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1125,7 +1125,7 @@ class TestCtpTradeGateway:
     async def test_execution_rounds_have_distinct_ids_and_aggregate_fills(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P0-2：同一 signal 多轮追单必须各有独立 order_id，执行器汇总全部成交。"""
+        """同一 signal 多轮追单必须各有独立 order_id，执行器汇总全部成交。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1148,7 +1148,7 @@ class TestCtpTradeGateway:
             {"rb": _instrument()},
             ExecutionConfig(timeout_seconds=0.2, poll_interval=0.01, max_attempts=3),
         )
-        # P0-2：LIMIT 原价挂单不再追价，追单场景必须用 MARKET 语义。
+        # LIMIT 原价挂单不再追价，追单场景必须用 MARKET 语义。
         command = replace(
             _command(),
             quantity=Quantity(Decimal("3")),
@@ -1182,7 +1182,7 @@ class TestCtpTradeGateway:
                 }
             )
             async def confirm_cancel_when_sent() -> None:
-                """P1-1：执行器撤单后等柜台终态；这里在收到 cancel 指令后回报撤单成功。"""
+                """执行器撤单后等柜台终态；这里在收到 cancel 指令后回报撤单成功。"""
                 for _ in range(300):
                     if any(c.get("action") == "cancel" for c in _fake_worker.commands):
                         gw._on_order(  # noqa: SLF001
@@ -1253,7 +1253,7 @@ class TestCtpTradeGateway:
     async def test_late_trade_after_cancel_publishes_and_persists(
         self, db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P1-6：撤单回报先到、成交回报后到，成交仍须发布并正确落库。"""
+        """撤单回报先到、成交回报后到，成交仍须发布并正确落库。"""
         from futures_trading.trading.infrastructure.persistence import models
 
         _install_fake_mp(monkeypatch)
@@ -1289,7 +1289,7 @@ class TestCtpTradeGateway:
             await gw.stop()
 
         monkeypatch.setattr(fill_writer_module, "database", db)
-        # P0-3：先落提交投影（委托量=2），成交只推进累计成交量。
+        # 先落提交投影（委托量=2），成交只推进累计成交量。
         async with db.session() as session:
             session.add(
                 models.Order(
@@ -1324,7 +1324,7 @@ class TestCtpTradeGateway:
     async def test_order_insert_error_marks_rejected_projection(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """P1-7：OnRspOrderInsert/OnErrRtnOrderInsert 错误必须落 REJECTED。
+        """OnRspOrderInsert/OnErrRtnOrderInsert 错误必须落 REJECTED。
 
         B-009：柜台回调来源必须进日志，便于区分 OnRspOrderInsert /
         OnErrRtnOrderInsert / OnRspError，同时不污染 reject_reason。
@@ -1360,7 +1360,7 @@ class TestCtpTradeGateway:
     async def test_action_error_26_does_not_pollute_reject_reason(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B3：ErrorID=26（已全成交/已撤销，不能再撤）不写 reject_reason。
+        """ErrorID=26（已全成交/已撤销，不能再撤）不写 reject_reason。
 
         该结果不是拒单；订单状态保持 SUBMITTED，reject_reason 必须为空，
         否则前端展示与 W1-06 的“REJECTED 才应有原因”语义被污染。
@@ -1394,7 +1394,7 @@ class TestCtpTradeGateway:
     async def test_action_error_real_cancel_failure_records_reason(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B3 对照：真正的撤单失败错误仍写 reject_reason（保证告警不丢）。"""
+        """对照：真正的撤单失败错误仍写 reject_reason（保证告警不丢）。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1474,7 +1474,7 @@ class TestCtpTradeGateway:
     async def test_cancel_request_then_status_5_marks_cancelled_without_regression(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B7：cancel() 后收到 OrderStatus=5 → CANCELLED；后续 3/2 不得回退。
+        """cancel() 后收到 OrderStatus=5 → CANCELLED；后续 3/2 不得回退。
 
         现场：SimNow 7x24 探针撤单柜台 3→5，本地 521/465 长期 SUBMITTED。
         CTP 字段本身无法区分“未成交过渡”和“撤单完成”，用 pending_cancel
@@ -1528,7 +1528,7 @@ class TestCtpAccount:
     async def test_account_balance_requires_balance_not_available(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """P2-08：Balance 缺失时不得回落 Available；权益查询 fail-closed。"""
+        """Balance 缺失时不得回落 Available；权益查询 fail-closed。"""
         _install_fake_mp(monkeypatch)
         # worker 收到查询指令后把响应写独立查询队列（W1-07）
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
@@ -1601,7 +1601,7 @@ class TestQueryChannelIsolation:
         for _ in range(20):
             rows = await asyncio.to_thread(gw.position_snapshot)
             assert [row["Position"] for row in rows] == ["3"]
-            # F10 §7.5：adapter 原样透传柜台逐持仓浮盈，供 API 标 BROKER。
+            # §7.5：adapter 原样透传柜台逐持仓浮盈，供 API 标 BROKER。
             assert rows[0]["PositionProfit"] == "-120.5"
         await gw.stop()
 
@@ -1643,7 +1643,7 @@ class TestQueryChannelIsolation:
     async def test_balance_snapshot_returns_balance_not_available(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W2-05：equity 取 Balance（客户权益），Available 单独返回。"""
+        """equity 取 Balance（客户权益），Available 单独返回。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
@@ -1666,7 +1666,7 @@ class TestQueryChannelIsolation:
     async def test_query_error_raises_and_keeps_snapshot(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """W2-08：柜台查询 ErrorID!=0 必须抛错，不能当空快照覆盖。"""
+        """柜台查询 ErrorID!=0 必须抛错，不能当空快照覆盖。"""
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
@@ -1732,7 +1732,7 @@ class TestQueryChannelIsolation:
     async def test_reconciliation_snapshot_logs_queries_with_counts(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """W2-11：DEBUG 日志逐项证明查询发起/完成及数量（含柜台交易日）。
+        """DEBUG 日志逐项证明查询发起/完成及数量（含柜台交易日）。
 
         发起/完成明细已从 INFO 降为 DEBUG（每 30s 每账号刷屏）；错误仍走
         ERROR/WARNING，由 _query 抛错后上层记录。
@@ -1971,6 +1971,6 @@ class TestWorkerRestartQueues:
 
 
 def test_order_snapshot_fields_include_insert_time_and_trading_day() -> None:
-    """B6：订单快照必须带 InsertTime/TradingDay，否则业务键时间校验恒真。"""
+    """订单快照必须带 InsertTime/TradingDay，否则业务键时间校验恒真。"""
     assert "InsertTime" in W._ORDER_FIELDS
     assert "TradingDay" in W._ORDER_FIELDS

@@ -226,7 +226,7 @@ async def create_user(
                 "live_enabled": bool(user.live_enabled),
             },
         )
-        # B7 / R-22 INV-S03：默认副本与用户创建同事务；失败整体回滚（5xx）。
+        # R-22 INV-S03：默认副本与用户创建同事务；失败整体回滚（5xx）。
         await _require_lifecycle(lifecycle).seed_default_strategy(session, user, actor_name=actor_name)
         return _user_dict(user, quota_row)
 

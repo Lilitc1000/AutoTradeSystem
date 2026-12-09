@@ -1,4 +1,4 @@
-"""F80-C1 capability 与 reader 的可选对接。
+"""capability 与 reader 的可选对接。
 
 默认不注入 ``capability_client`` 时行为必须与 F80-B 完全一致；显式注入后
 只用于细化 ``quote_unavailable`` 原因/填充 ``capability``，绝不改价格来源。
@@ -119,7 +119,7 @@ def _read(reader: QuoteSnapshotReader) -> Any:
     )
 
 
-def test_without_capability_keeps_f80_b_reason() -> None:
+def test_without_capability_keeps_ctp_no_tick_reason() -> None:
     """未注入 capability：LIVE 无快照仍是 CTP_NO_TICK，读取 key 不变。"""
     snapshot_redis = _SnapshotRedis(None)
     reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=snapshot_redis)

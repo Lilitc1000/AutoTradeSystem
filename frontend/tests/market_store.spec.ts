@@ -605,7 +605,7 @@ describe("market store closed 跨源（REST 已收盘后只能同源更新）", 
     expect(market.tickSeries.rb?.[0]).toMatchObject({ price: 3035 });
   });
 
-  it("盘中（非 closed）异源仍按 F80 整块切换", () => {
+  it("盘中（非 closed）异源仍按 整块切换", () => {
     seedAccount({ ...ACCOUNT, effective_environment: "SIM" });
     const market = useMarketStore();
     market.quotes = {

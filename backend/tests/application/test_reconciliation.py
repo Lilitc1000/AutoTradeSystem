@@ -36,7 +36,7 @@ def _local_pos(contract="rb2601", direction="LONG", qty="2", today="1", yesterda
 
 
 def test_position_bucket_mismatch_is_warning_not_blocking() -> None:
-    """B8：总持仓一致、今昨仓不一致 → ok=True + warning，不阻断报单。"""
+    """总持仓一致、今昨仓不一致 → ok=True + warning，不阻断报单。"""
     report = reconcile(
         local_positions=[_local_pos(qty="1", today="0", yesterday="1")],
         broker_positions=[
@@ -56,7 +56,7 @@ def test_position_bucket_mismatch_is_warning_not_blocking() -> None:
 
 
 def test_position_total_mismatch_still_blocks_even_if_buckets_match() -> None:
-    """B8：总持仓不一致必须继续阻断，不能被今昨仓降级逻辑吞掉。"""
+    """总持仓不一致必须继续阻断，不能被今昨仓降级逻辑吞掉。"""
     report = reconcile(
         local_positions=[_local_pos(qty="2", today="1", yesterday="1")],
         broker_positions=[
@@ -160,7 +160,7 @@ def test_orders_match_by_three_tuple() -> None:
 
 
 def test_order_quantity_mismatch_is_reported() -> None:
-    """P1-1：委托量必须比较柜台 VolumeTotalOriginal，不一致报 diff。"""
+    """委托量必须比较柜台 VolumeTotalOriginal，不一致报 diff。"""
     broker = [BrokerOrder("101", "rb2601", "SUBMITTED", Decimal("2"), Decimal("1"), 1, 2)]
     report = reconcile(
         local_positions=[],
@@ -175,7 +175,7 @@ def test_order_quantity_mismatch_is_reported() -> None:
 
 
 def test_overfilled_local_order_is_reported_by_reconciliation() -> None:
-    """P0-4：本地 quantity=2/trades 累计 3 时保持 PARTIAL，对账报成交量差异。"""
+    """本地 quantity=2/trades 累计 3 时保持 PARTIAL，对账报成交量差异。"""
     broker = [BrokerOrder("101", "rb2601", "PARTIAL", Decimal("2"), Decimal("3"), 1, 2)]
     report = reconcile(
         local_positions=[],
@@ -337,7 +337,7 @@ def test_broker_trade_parses_trade_date() -> None:
 def test_trades_match_by_broker_trade_date_not_natural_day() -> None:
     """柜台 TradeDate=20261102、本地 trade_date=20261102 → 必须匹配。
 
-    W1-02/07/08 根因：本地 ts 自然日早于当前自然日，旧逻辑按 ``now()``
+    根因：本地 ts 自然日早于当前自然日，旧逻辑按 ``now()``
     过滤为 0，trade_diffs 永久非空。
     """
     broker = [
@@ -505,7 +505,7 @@ def test_history_trade_date_not_swept_into_current_day() -> None:
 
 
 def test_marked_legacy_duplicate_rows_do_not_block_order_reconcile() -> None:
-    """P0-4：已标记 legacy_duplicate 的遗留重复行不阻断活动委托对账。"""
+    """已标记 legacy_duplicate 的遗留重复行不阻断活动委托对账。"""
     local = [
         {
             "order_id": "manual-old",
@@ -531,7 +531,7 @@ def test_marked_legacy_duplicate_rows_do_not_block_order_reconcile() -> None:
 
 
 def test_active_local_order_with_broker_raw_status_5_has_no_order_diff() -> None:
-    """B7：本地活动委托 + 柜台原始 OrderStatus=5（撤单终态）不报状态差异。"""
+    """本地活动委托 + 柜台原始 OrderStatus=5（撤单终态）不报状态差异。"""
     local = _local_order("manual-active", "794339301", front=1, session=555763164, filled="0")
     broker = BrokerOrder(
         "794339301",
@@ -559,7 +559,7 @@ def test_active_local_order_with_broker_raw_status_5_has_no_order_diff() -> None
 
 
 def test_locally_cancelled_order_is_consistent_with_broker_raw_status_5() -> None:
-    """B7：本地已撤 + 柜台原始 OrderStatus=5（SimNow 撤单终态）不算活动委托差异。"""
+    """本地已撤 + 柜台原始 OrderStatus=5（SimNow 撤单终态）不算活动委托差异。"""
     local = {
         **_local_order("manual-cancelled", "794339301", front=1, session=555763164, filled="0"),
         "status": "CANCELLED",

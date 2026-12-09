@@ -348,7 +348,7 @@ export const useMarketStore = defineStore("market", () => {
   }
 
   /** 批量刷新行情快照（行情列表页轮询用——一次请求覆盖全部品种）。
-   *  F80：后端对不可用品种可能返回 unavailable 条目，也可能直接省略；无论哪种，
+   *  后端对不可用品种可能返回 unavailable 条目，也可能直接省略；无论哪种，
    *  本次请求未返回的品种都必须从 quotes 移除，否则旧快照会一直显示为「实时」
    *  ——历史数据不得伪装实时。 */
   async function loadQuotes(symbols: string[]) {
@@ -516,7 +516,7 @@ export const useMarketStore = defineStore("market", () => {
     ) {
       return;
     }
-    // F80：按 source 分流——TQ tick 不得覆盖 CTP 主报价；两源不同即整块切换，
+    // 按 source 分流——TQ tick 不得覆盖 CTP 主报价；两源不同即整块切换，
     // 不跨源续接基准/盘口（INV-80-4/11）。合并规则在 lib/quote.mergeTickQuote（单测覆盖）。
     // 乱序 SSE 帧（ts 早于已采纳行情）不得把价格拉回旧值。
     const tickMs = quoteTsMs(tick.ts);
@@ -535,7 +535,7 @@ export const useMarketStore = defineStore("market", () => {
     }
     // 直接更新目标品种：禁止每 tick 浅拷贝整个 quotes 表（86 品种高频 tick 会拖慢渲染）。
     quotes.value[symbol] = merged;
-    // F80-C2：REST 快照已锁定不可用/过期/研究时，tick 即使 accept=true 也不能
+    // REST 快照已锁定不可用/过期/研究时，tick 即使 accept=true 也不能
     // 续画分时图；质量只能由新的 REST 快照恢复，之后 tick 才重新计入序列。
     // 同时丢弃锁定前积累的旧实时点，避免锁定后仍显示旧线（bars 历史保留）。
     if (_intradayBlocked(merged.quality)) {

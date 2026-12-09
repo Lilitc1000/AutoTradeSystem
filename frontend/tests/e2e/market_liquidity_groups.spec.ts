@@ -1,4 +1,4 @@
-/** B7 / R-21：回测品种树按交易所适当性三组展示、散户评级、默认勾选与旧响应兼容。
+/** R-21：回测品种树按交易所适当性三组展示、散户评级、默认勾选与旧响应兼容。
  *
  *  覆盖：
  *  - 新响应：50 万门槛 / 10 万门槛 / 散户可做 / 数据不足；散户组高/中默认勾选，
@@ -93,7 +93,7 @@ async function openTree(page: Page, modal: Locator) {
   return { selector, treeMenu };
 }
 
-test.describe("B7 流动性分组", () => {
+test.describe("流动性分组", () => {
   test("新响应：三组 + 散户评级 + 只默认散户高/中", async ({ page }) => {
     test.setTimeout(60_000);
     await login(page);

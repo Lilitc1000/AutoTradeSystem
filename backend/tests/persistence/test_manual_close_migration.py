@@ -228,7 +228,7 @@ async def _ensure_head(url: str) -> None:
     """把测试库对齐到 head。
 
     ``db`` fixture 的 ``Base.metadata.create_all`` 会先建出本迁移的新表（含
-    F10-B 新列/索引），但不推进 ``alembic_version``；若直接 ``upgrade head``
+    新列/索引），但不推进 ``alembic_version``；若直接 ``upgrade head``
     会 DuplicateTable。测试库专用处理：
 
     - 已在 head 且三表齐全：只跑 ``upgrade head``（no-op）；
@@ -302,7 +302,7 @@ async def test_upgrade_creates_tables_constraints_and_partial_index(
     assert "ck_manual_close_tasks_planned" in names
     assert "ck_manual_close_tasks_filled" in names
 
-    # F10-B：用户原始 offset 必须持久化（快照不可用时按显式桶规划）。
+    # 用户原始 offset 必须持久化（快照不可用时按显式桶规划）。
     assert await _column_exists(url, "manual_close_tasks", "requested_offset") is True
     columns = await _fetch_all(
         url,
@@ -312,7 +312,7 @@ async def test_upgrade_creates_tables_constraints_and_partial_index(
     assert columns[0][0] == "NO"
     assert "CLOSE" in str(columns[0][1])
 
-    # F10-B：同一 leg 最多一个未决 attempt 的部分唯一索引。
+    # 同一 leg 最多一个未决 attempt 的部分唯一索引。
     unresolved = await _index_definition(
         url, "manual_close_attempts", _UNRESOLVED_INDEX
     )

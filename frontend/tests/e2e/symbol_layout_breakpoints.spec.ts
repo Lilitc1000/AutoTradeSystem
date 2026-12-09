@@ -5,14 +5,14 @@
  *  - 页面无横向滚动（documentElement.scrollWidth <= innerWidth）
  *  - 图表绘图区有高度（>200px）且填满图表卡（不出现未解释的内部底部空白）
  *  - 有数据时图表卡与右侧栏底部差 <2px（stretch 对齐）
- *  证据截图落 S02_SHOT_DIR（默认 /tmp/e2e-shots/u15-layout）。
+ *  证据截图落 E2E_SHOT_DIR（默认 /tmp/e2e-shots/u15-layout）。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(
-  process.env.S02_SHOT_DIR ? `${process.env.S02_SHOT_DIR}/u15-layout` : undefined,
+  process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/u15-layout` : undefined,
   "u15-layout",
 );
 

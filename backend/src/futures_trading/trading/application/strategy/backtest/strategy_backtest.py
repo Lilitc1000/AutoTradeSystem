@@ -235,7 +235,7 @@ class MultiPeriodBacktestEngine:
                     trades_before = len(broker.trade_log) if broker is not None else 0
                     roll_result = self.runtime.roll_position(event)  # type: ignore[attr-defined]
                     handled = roll_result.handled
-                    # P1-1：``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
+                    # ``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
                     # roll_position 返回的是处理过的持仓桶数，报告需要实际平掉的
                     # 手数，否则 1 个 10 手桶会被写成 1。
                     roll_qty = (
@@ -367,7 +367,7 @@ def build_strategy_report(
     roll_close_only_count = sum(
         1 for row in result.roll_events if str(row.get("status")) == "CLOSE_ONLY"
     )
-    # P1-2：报告逐事件补 ``status``（与内置 runner 同口径：EXECUTED /
+    # 报告逐事件补 ``status``（与内置 runner 同口径：EXECUTED /
     # SKIPPED_NO_POSITION / SKIPPED_NO_BAR）。config.roll_events 是输入事件
     # （含区间内未触发/空仓），result.roll_events 才是运行期实际结果；按
     # (symbol, ts, old, new) 对齐后回填，禁止把“事件存在”当成“已换月”。

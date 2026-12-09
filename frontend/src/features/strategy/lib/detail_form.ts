@@ -117,7 +117,7 @@ export function buildVersionPayload(
     };
   }
   if (versionKind === "CODE") {
-    // B8-D：入口映射来自版本持久化列，禁止按源码类声明顺序推断；
+    // 入口映射来自版本持久化列，禁止按源码类声明顺序推断；
     // 旧版本未持久化 entrypoints 时只能新建 CODE 版本。
     const entrypoints = version.code_entrypoints ?? detail.code_entrypoints;
     const ruleIds = versionPlan.rules.map((rule) => rule.id);

@@ -3,7 +3,7 @@
 保护单只减仓；止损与止盈共用同一状态机。执行触发由 trade_gateway 后续接入，
 本模块先保证归属、触发价、数量、状态合法。
 
-W12-B（契约 §8.1.6 C07/C08/C09）在此补充：
+（契约 §8.1.6 C07/C08/C09）在此补充：
 - 新建/改价前必须确认该账号该合约存在对应方向持仓（柜台快照优先，快照不可用
   fail-closed），并按 tick_size 与持仓均价校验触发价；
 - 移动止损已下线（R-08）：新请求 ``trailing_mode != NONE`` 一律 422，
@@ -12,7 +12,7 @@ W12-B（契约 §8.1.6 C07/C08/C09）在此补充：
 - 策略维护的保护单（``instance_id`` 非空）禁止人工改价（C08/C09）；策略侧
   只能经 ``update_strategy_protective_order`` 更新本实例自身的 ARMED 单腿。
 
-G-01-E3-C1～C4：原实现已按职责拆分到 ``models`` / ``query`` / ``closed`` / ``quantity_markers`` / ``create``
+～C4：原实现已按职责拆分到 ``models`` / ``query`` / ``closed`` / ``quantity_markers`` / ``create``
 / ``edit`` / ``strategy_update`` / ``trigger`` / ``flat_sweep`` / ``quantity_sync``
 / ``roll``；
 本模块仅作为稳定公开命名空间 re-export，不保留任何业务定义。

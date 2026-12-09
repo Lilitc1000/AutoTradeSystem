@@ -1,4 +1,4 @@
-"""批次 3 A2：内置双周期 signal==execution 与经典单周期逐项对拍。
+"""A2：内置双周期 signal==execution 与经典单周期逐项对拍。
 
 A2 的放行门是「信号=执行」对拍 A0 基线不变。本文件用同一份 BacktestConfig/
 行情/成本，分别跑经典 ``run_backtest`` 与 ``BuiltinSignalRuntime +

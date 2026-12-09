@@ -496,7 +496,7 @@ async function installProtectiveMock(page: Page): Promise<void> {
 
 // ---------------- 用例 ----------------
 
-/** 批次 1 后 K 线周期跨页面/视角共享并持久化到 localStorage；
+/** 后 K 线周期跨页面/视角共享并持久化到 localStorage；
  *  截图用例需在每个视角打开 `/market/:symbol` 时回到默认 `day`，
  *  否则上一视角点击 5分 后的周期会泄漏到下一视角，徽标从「TQ 回退」变成「不完整」。 */
 async function resetKlineIntervalToDay(page: Page): Promise<void> {
