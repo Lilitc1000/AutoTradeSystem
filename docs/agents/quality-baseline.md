@@ -585,6 +585,13 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 - G-13：3 个域内模块环→0；`module_boundaries` baseline 0 边/0 环。
 - 门禁：ratchet all、R1a/R1b/R1c、OpenAPI 0 diff、Vitest/Vue E2E 均通过。
 
+### 3.15 域注册一致性（G-14，2026-12-09）
+
+新增业务域的机器闭环：`scripts/quality/domain_registry.py` 校验
+`.module-boundaries.toml` 的 `[domains.*]/target_layers/public`、`.importlinter` 的
+`full-layers`、实际包入口和 public 路径四者一致。新增域未同时更新、缺包、缺 public、
+缺 layer 或存在未登记域目录均失败；已接入 `ratchet.sh backend`。
+
 ---
 
 ## 4. 不变量（逐条可检验）

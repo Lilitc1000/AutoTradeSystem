@@ -49,6 +49,7 @@ trading/router/            # API 适配层
 机器门禁：
 
 ```bash
+python3 scripts/quality/domain_registry.py check    # 域/层/包/public 四者一致
 python3 scripts/quality/module_boundaries.py check   # 未映射/跨域/向上/新增环
 cd backend && PYTHONPATH=src lint-imports            # 5 条包级/分层契约（含 kernel-purity/full-layers）
 bash scripts/quality/ratchet.sh backend

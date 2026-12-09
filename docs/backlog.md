@@ -543,6 +543,7 @@
 | G-11 | kernel 纯化（2026-12-09 登记） | `common ↔ domain` 双向类型依赖，full layers 无法纳入 common/domain | 共享纯枚举/值对象上移 kernel；端口分家；instrument_registry 只依赖 kernel | **DONE（2026-12-09，owner=backend/architect）**：K1 Direction/Offset/PriceType/CostProfile/Instrument；K2 OrderPort/AccountPort→domain.ports；K3 registry 归位；K4 full-layers+kernel-purity。common→domain 0，5 契约 0 broken；R1a/R1b/R1c、OpenAPI 哈希一致。 |
 | G-12 | 前端 feature 边界闭环（2026-12-09 登记） | 前端部分 feature 化，views 遗留且无跨 feature 门禁 | feature map + checker/baseline；按 market/settlement/account/roll/cost/users 迁移；views 只留应用壳 | **DONE（2026-12-09，owner=frontend）**：10 features/4 views；跨 feature deep import 0；vue-tsc 0、Vitest 1133、定向 E2E 通过；`frontend_boundaries.py` 接入 ratchet。 |
 | G-13 | 域内模块环清理（2026-12-09 登记） | 3 个存量域内环（roll、code context/core、IR core 链） | 用共享 helper/Protocol 消环，不改行为 | **DONE（2026-12-09，owner=backend）**：3→0；module_boundaries 0 环；定向 162、R1a 1750、R1b 1432、5 契约 kept。 |
+| G-14 | 域注册一致性检查（2026-12-09 登记） | 新增业务域需人工同步 module-boundaries/full-layers/包/public，可能漏项 | `domain_registry.py` 四者一致性 fail-closed，接入 ratchet | **DONE（2026-12-09，owner=backend）**：校验 domains/target_layers/public、full-layers、实际包入口、public 路径；未登记目录/缺包/缺层/缺 public 均失败。 |
 
 
 ### 6.1 已知限制与非目标（原 wave-12 设计页收口，2026-11-22）

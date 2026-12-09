@@ -100,6 +100,10 @@ run_frontend_boundaries_baseline() {
   "$PYTHON" "$SCRIPT_DIR/frontend_boundaries.py" baseline "${args[@]}"
 }
 
+run_domain_registry() {
+  "$PYTHON" "$SCRIPT_DIR/domain_registry.py" check
+}
+
 run_module_boundaries() {
   "$PYTHON" "$SCRIPT_DIR/module_boundaries.py" check \
     --config "$ROOT/backend/.module-boundaries.toml"
@@ -153,6 +157,7 @@ run_backend() {
   run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
   run_naming_comments backend "${STAGED_ARGS[@]}" || status=1
   run_duplication backend "${STAGED_ARGS[@]}" || status=1
+  run_domain_registry || status=1
   run_module_boundaries || status=1
   run_import_contract || status=1
   run_vulture || status=1

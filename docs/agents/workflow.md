@@ -22,7 +22,7 @@
 2. 单域：只改 `application/<domain>/`，跨域只走包根 public 或 `common/` 端口；以域实体为契约的端口在 `trading/domain/ports.py`；禁止 import 对方子模块/私有函数/ORM。
 3. 新域/新公开契约：先回 architect 出 ADR/设计页并登记映射；未登记不得写业务。
 4. 无法判断归属：停止实现，回 architect；不得“先放 application 根/旧路径”或加兼容 shim。
-5. 提交前必须通过 `module_boundaries.py check` 与 `lint-imports`；未映射/跨域/向上/新增环一律失败。
+5. 提交前必须通过 `domain_registry.py check`、`module_boundaries.py check` 与 `lint-imports`；域/层/包/public 不一致、未映射/跨域/向上/新增环一律失败。
    依赖方向硬约束：`domain → kernel` 单向，`common/` 不得 import 任何 `trading.*`（G-11 `kernel-purity`）。
 
 **触发条件（本项目）：**

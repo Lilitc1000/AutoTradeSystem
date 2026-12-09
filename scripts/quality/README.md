@@ -52,6 +52,17 @@ python3 scripts/quality/module_boundaries.py explain --domain account
 python3 scripts/quality/module_boundaries.py explain account_runtime
 python3 scripts/quality/module_boundaries.py baseline                # 校验/首次生成（幂等）
 python3 scripts/quality/module_boundaries.py baseline --update --reason "<只减不增的原因>"
+
+## 域注册一致性（G-14）
+
+```bash
+python3 scripts/quality/domain_registry.py check
+```
+
+校验 `.module-boundaries.toml` 的 `[domains.*]/target_layers/public`、`.importlinter`
+的 `full-layers`、实际 `application/<domain>/__init__.py` 或 `common/__init__.py`、
+public 路径四者一致。新增域未同时更新、缺包、缺 public、缺 layer、存在未登记域目录均失败；
+已接入 `ratchet.sh backend`。
 ```
 
 ## 体量阈值（已确认）
