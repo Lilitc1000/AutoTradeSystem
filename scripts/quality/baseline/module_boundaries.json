@@ -1,24 +1,8 @@
 {
   "version": 1,
-  "commit": "16e3284",
+  "commit": "65601d6",
   "config": "backend/.module-boundaries.toml",
   "cross_domain_edges": [],
-  "module_cycles": [
-    [
-      "trading/application/roll/executor.py",
-      "trading/application/roll/service.py"
-    ],
-    [
-      "trading/application/strategy/live/strategy_live_code_context.py",
-      "trading/application/strategy/live/strategy_live_code_core.py"
-    ],
-    [
-      "trading/application/strategy/live/strategy_live_ir_core.py",
-      "trading/application/strategy/live/strategy_live_ir_execution.py",
-      "trading/application/strategy/live/strategy_live_ir_gate.py",
-      "trading/application/strategy/live/strategy_live_ir_snapshot.py",
-      "trading/application/strategy/live/strategy_live_runtime_helpers.py"
-    ]
-  ],
+  "module_cycles": [],
   "notes": "G-08-A 冻结存量：kernel 边不冻结；A 阶段业务边全部冻结；域成包后包根 public 边不冻结；只减不增，stale 即失败。"
 }

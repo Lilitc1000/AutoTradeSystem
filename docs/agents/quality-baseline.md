@@ -576,6 +576,15 @@ scripts/quality/README.md                          # 命令与规则
 长度不变；`CostProfile` 快照 JSON key/值格式不变；`instrument_catalog.json` 路径与内容不变；
 API/DB/交易状态机/账号隔离/时区口径未改。
 
+### 3.14 G-09～G-13 最终状态（2026-12-09）
+
+- G-09：`naming_comments.py` 已接入 ratchet；存量 2234→1160；前端测试标题/标识符批次前缀清零；永久规则/事故证据保留。
+- G-10：`platform/{sandbox,sandbox_protocol,validation_protocol}.py`；`strategy_sdk.py` 保持顶层公开 API。
+- G-11：`common→domain` 依赖 0；`full-layers` + `kernel-purity` 共 5 契约 0 broken；共享纯类型/CostProfile/Instrument 已归 kernel。
+- G-12：前端 10 features / 4 应用壳 views；`frontend_boundaries.py` 跨 feature deep import=0。
+- G-13：3 个域内模块环→0；`module_boundaries` baseline 0 边/0 环。
+- 门禁：ratchet all、R1a/R1b/R1c、OpenAPI 0 diff、Vitest/Vue E2E 均通过。
+
 ---
 
 ## 4. 不变量（逐条可检验）
