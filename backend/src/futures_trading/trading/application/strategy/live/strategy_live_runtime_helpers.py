@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
 
@@ -20,10 +20,6 @@ from .....common.types import ZERO, Price
 from ....domain.strategy_contract import StrategyContractViolation, timeframe_minutes
 from ..backtest.ir_backtest import IrBacktestResult
 from .strategy_ir_runtime import IrOwnership
-
-if TYPE_CHECKING:
-    from .strategy_live_ir_core import IrLiveRuntime
-
 from .strategy_live_runtime_types import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,
@@ -423,8 +419,14 @@ def _entrypoint_map(value: object) -> dict[str, str]:
     return mapped
 
 
+class _ReplayRuntime(Protocol):
+    """replay 所需的最小运行时视图（结构性类型，避免反向 import IR 核心）。"""
+
+    def replay(self, **kwargs: Any) -> IrBacktestResult: ...
+
+
 def replay_ir(
-    runtime: IrLiveRuntime,
+    runtime: _ReplayRuntime,
     *,
     progress_callback: Callable[[int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,

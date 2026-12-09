@@ -4,6 +4,7 @@
 
 - ``book``：换月事件、事件文件路径、主连归一与后复权（原 ``roll.py``）；
 - ``detector``：只读换月候选检测（原 ``roll_detector.py``）；
+- ``events``：审计/风险事件幂等写入 helper（``service``/``executor`` 共用）；
 - ``execution``：回测/实盘共用的换月调度与撮合（原 ``roll_execution.py``）；
 - ``executor``：实盘换月计划执行与保护单迁移（原 ``roll_executor.py``）；
 - ``service``：换月计划状态机、审计与风控事件（原 ``roll_service.py``）。

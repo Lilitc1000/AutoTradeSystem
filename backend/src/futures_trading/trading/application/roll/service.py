@@ -35,7 +35,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,6 +87,7 @@ from .detector import (
     detect,
     evaluate_manual_candidate,
 )
+from .events import _audit_once, _risk_once
 
 logger = logging.getLogger(__name__)
 
@@ -357,73 +358,6 @@ def _plan_detail(candidate: RollCandidate, **extra: Any) -> dict[str, Any]:
     }
     detail.update(extra)
     return detail
-
-
-async def _dedup_lock(session: AsyncSession, dedup_key: str) -> None:
-    """同一 ``dedup_key`` 的“查-插”串行化（事务级 advisory lock）。
-
-    ``audit_log``/``risk_events`` 的 ``detail.dedup_key`` 无唯一约束，仅查询在
-    并发（维护重入/多进程）下会重复写。事务级锁提交/回滚自动释放，无需迁移。
-    """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": dedup_key}
-    )
-
-
-async def _audit_once(
-    session: AsyncSession,
-    *,
-    action: str,
-    dedup_key: str,
-    detail: dict[str, Any],
-    actor: str = "system",
-) -> None:
-    """按 ``detail.dedup_key`` 幂等写审计（重复维护最多一次）。"""
-    await _dedup_lock(session, dedup_key)
-    exists = (
-        await session.execute(
-            select(AuditLog.id)
-            .where(
-                AuditLog.action == action,
-                AuditLog.detail["dedup_key"].astext == dedup_key,
-            )
-            .limit(1)
-        )
-    ).first()
-    if exists is not None:
-        return
-    session.add(AuditLog(action=action, actor=actor, detail={"dedup_key": dedup_key, **detail}))
-
-
-async def _risk_once(
-    session: AsyncSession,
-    *,
-    rule: str,
-    severity: str,
-    dedup_key: str,
-    detail: dict[str, Any],
-) -> None:
-    """按 ``detail.dedup_key`` 幂等写风险事件。"""
-    await _dedup_lock(session, dedup_key)
-    exists = (
-        await session.execute(
-            select(RiskEvent.id)
-            .where(
-                RiskEvent.rule == rule,
-                RiskEvent.detail["dedup_key"].astext == dedup_key,
-            )
-            .limit(1)
-        )
-    ).first()
-    if exists is not None:
-        return
-    session.add(
-        RiskEvent(
-            rule=rule,
-            severity=severity,
-            detail={"dedup_key": dedup_key, **detail},
-        )
-    )
 
 
 async def _find_plan(

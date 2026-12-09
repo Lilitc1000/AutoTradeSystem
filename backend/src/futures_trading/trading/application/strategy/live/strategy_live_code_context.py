@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from futures_trading.common.order_contract import Direction
 
@@ -14,15 +14,59 @@ from .....common.market_data_dto import Bar
 from .....strategy_sdk import IndicatorValue, OrderView, PositionView
 from ....domain.strategy_contract import timeframe_minutes
 from ....domain.strategy_ir.indicators import compute_indicator
+from .strategy_live_runtime_types import LiveIntent, LiveRuntimeSpec, OwnershipView
 
-if TYPE_CHECKING:
-    from .strategy_live_code_core import CodeLiveRuntime
+
+class _CodeRuntimeView(Protocol):
+    """``CodeLiveRuntime`` 的只读结构视图（仅类型，不建立运行期依赖）。
+
+    Context 适配器只读取运行时状态；用 Protocol 声明所需成员，避免
+    ``code_context`` 反向 import ``code_core`` 形成模块环。
+    """
+
+    spec: LiveRuntimeSpec
+    _evaluation_tfs: list[str]
+    _symbols: list[str]
+    _closed: dict[tuple[str, int], list[Bar]]
+    _indicator_cache: dict[
+        tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
+    ]
+    _indicator_states: dict[
+        tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
+    ]
+    _indicator_prev: dict[
+        tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
+    ]
+    _states: dict[tuple[str, str], dict[str, object]]
+    _watermark: datetime | None
+    _logs: list[tuple[str, str, datetime]]
+
+    @property
+    def ownership_view(self) -> dict[str, OwnershipView]: ...
+
+    @property
+    def pending_intents(self) -> tuple[LiveIntent, ...]: ...
+
+    def _emit(
+        self,
+        event_type: str,
+        *,
+        ts: datetime,
+        bar_close_ts: datetime | None = None,
+        symbol: str | None = None,
+        rule_id: str | None = None,
+        timeframe: str | None = None,
+        severity: str = "INFO",
+        payload: dict[str, object] | None = None,
+        reason: str | None = None,
+        intent: LiveIntent | None = None,
+    ) -> None: ...
 
 
 class _CodeContextAccess:
     """SDK v2 Context 的只读访问适配器（父进程 replay/受控路径）。"""
 
-    def __init__(self, runtime: CodeLiveRuntime, symbol: str, rule_id: str) -> None:
+    def __init__(self, runtime: _CodeRuntimeView, symbol: str, rule_id: str) -> None:
         self._runtime = runtime
         self._symbol = symbol
         self._rule_id = rule_id

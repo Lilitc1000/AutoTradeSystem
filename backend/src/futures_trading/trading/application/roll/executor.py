@@ -74,7 +74,7 @@ from ..risk_protection import (
     list_roll_protectives,
     restore_for_roll,
 )
-from .service import _audit_once, _risk_once
+from .events import _audit_once, _risk_once
 
 logger = logging.getLogger(__name__)
 

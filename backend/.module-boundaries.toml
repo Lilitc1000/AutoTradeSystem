@@ -98,6 +98,7 @@ files = [
 files = [
   "trading/application/roll/book.py",
   "trading/application/roll/detector.py",
+  "trading/application/roll/events.py",
   "trading/application/roll/execution.py",
   "trading/application/roll/executor.py",
   "trading/application/roll/service.py",
