@@ -38,11 +38,11 @@ from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from tests.support.cost import legacy_cost_model
 
 CODE = """
-from futures_trading.strategy_sdk import Bar, Context, Strategy
+from futures_trading.strategy_sdk import Bar, Strategy
 
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         return None
 """
 
@@ -51,13 +51,13 @@ TS = datetime(2026, 1, 5, 9, tzinfo=UTC)
 # CZCE 端到端：真实事件 2024-12-16 TA501→TA505（data/roll_events_validated.json），
 # 行情合约按 parquet 归一为小写 ta501/ta505。
 TA_CODE = """
-from futures_trading.strategy_sdk import Bar, Context, Strategy
+from futures_trading.strategy_sdk import Bar, Strategy
 
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("TA") is None:
-            ctx.buy("TA", reason="entry")
+            ctx.open("TA", "LONG", lots=1, reason="entry")
 """
 
 TA_TS = datetime(2024, 12, 16, 9, tzinfo=UTC)

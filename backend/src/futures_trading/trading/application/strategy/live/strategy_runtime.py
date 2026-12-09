@@ -6,7 +6,8 @@ live IR/CODE 走 ``strategy_live_runtime``，旧 ``strategy_worker`` live 入口
 
 职责：
 - 加载用户代码 + 参数，维护多品种/多周期历史；
-- 用 SDK Context 调用 on_bar，收集交易意图；
+- 用 SDK v2 ``CodeContext``（与 CODE 实盘同一 API）调用 on_bar，收集声明式
+  ``open/close/cancel`` 动作；
 - 复用 SignalPipeline（仓位/风控/报单）；
 - 回测内成交/换月重放与恢复语义。
 
@@ -37,7 +38,18 @@ from .....common.contract_key import contract_key as _contract_key
 from .....common.contract_key import is_month_contract as _is_month_contract
 from .....common.instrument_registry import get_instrument
 from .....common.types import ZERO, Money, Price, Quantity
-from .....strategy_sdk import Bar, Context, LoadedStrategy, PositionView, load_strategy, position_view
+from .....strategy_sdk import (
+    SDK_VERSION,
+    Bar,
+    CodeContext,
+    IndicatorValue,
+    IntentAction,
+    LoadedStrategy,
+    OrderView,
+    PositionView,
+    load_strategy,
+    position_view,
+)
 from ....domain.model.order import Order
 from ....domain.model.portfolio import Portfolio, PortfolioConstraints
 from ....domain.model.position import Fill, Position
@@ -45,6 +57,7 @@ from ....domain.model.signal import Signal
 from ....domain.model.strategy import InstanceMode, StrategyInstance
 from ....domain.service.cost_model import CostModel
 from ....domain.service.risk_engine import RiskEngine
+from ....domain.strategy_ir.indicators import compute_indicator
 from ....infrastructure.backtest.backtest_broker import BacktestBroker
 from ....infrastructure.messaging.bus_order_port import BusOrderPort
 from ....infrastructure.trading_sessions import is_tradable
@@ -405,7 +418,9 @@ class StrategyRuntime:
         cost_model: CostModel | None = None,
     ) -> None:
         self.instance_id = instance_id
-        self.loaded: LoadedStrategy = load_strategy(strategy_code)
+        self.loaded: LoadedStrategy = load_strategy(
+            strategy_code, sdk_version=SDK_VERSION
+        )
         self.strategy = self.loaded.strategy
         self.params = dict(params)
         self.mode = InstanceMode(mode.upper())
@@ -491,6 +506,18 @@ class StrategyRuntime:
         self._trade_id_queue: deque[str] = deque(maxlen=5000)
         self._last_prices: dict[str, Price] = {}
         self._contract_symbols: dict[str, str] = {}
+        # SDK v2 ``ctx.indicator``：与 IR/live 同源 ``compute_indicator``，
+        # 按 (symbol,timeframe,name,params) 缓存同一根闭合 bar 的结果，状态型
+        # 指标（ema/atr/rsi/macd）不得在同一 bar 重复演进。
+        self._indicator_states: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
+        ] = {}
+        self._indicator_prev: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
+        ] = {}
+        self._indicator_cache: dict[
+            tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
+        ] = {}
         # B-6：换月裁决缓存（最近一根已收信号 bar 的结论，只读不重算）。
         # 实例状态：恢复持仓（restore_positions）时初始化为缺失——换月走
         # fail-closed CLOSE_ONLY + P1，禁止臆测 HOLD。
@@ -573,7 +600,7 @@ class StrategyRuntime:
     def recover(self) -> list[SignalOutcome]:
         """恢复模式：用最后一根已收盘 bar 允许策略发出保护性平仓。
 
-        buy/sell 在 SDK Context 中被抑制，close 允许；历史 bar 不会重复
+        SDK v2 ``open`` 在恢复模式被抑制，``close`` 允许；历史 bar 不会重复
         作为正常信号回放。
 
         F-82：最后一根 bar 若已在该实例的水位内（重启前已决策），不得再次
@@ -1232,7 +1259,7 @@ class StrategyRuntime:
             raise StrategyRuntimeError(f"on_bar 异常：{type(exc).__name__}: {exc}") from exc
         suppressed = list(suppress)
         outcomes: list[SignalOutcome] = []
-        for signal in ctx.signals:
+        for signal in self._signals_from_actions(ctx.actions, bar):
             contract = self._order_contract(signal, bar)
             if any(
                 signal.direction is direction and contract == pending_contract
@@ -1273,6 +1300,111 @@ class StrategyRuntime:
             )
             outcomes.append(outcome)
         return outcomes
+
+    def _signals_from_actions(
+        self, actions: list[IntentAction], bar: Bar
+    ) -> list[Signal]:
+        """SDK v2 声明动作 → 回测 Signal。
+
+        回测沿用既有 ``SignalPipeline`` 仓位/风控口径（ATR × stop_multiplier）；
+        ``lots`` 与 v1 ``ctx.buy/sell`` 一样不直接改写手数，``stop_loss`` /
+        ``take_profit`` 继续透传为成交后的本地保护单。恢复模式只允许平仓。
+        """
+        signals: list[Signal] = []
+        for action in actions:
+            if action.action == "OPEN":
+                if action.error:
+                    self.log(
+                        f"回测忽略非法开仓动作 {action.symbol}: {action.error}",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    continue
+                direction = Direction(str(action.direction))
+                if self.recovering:
+                    self.log(
+                        f"恢复模式忽略 {action.symbol} {direction.value} 信号",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    continue
+                signals.append(
+                    Signal(
+                        instance_id=self.instance_id,
+                        symbol=action.symbol,
+                        direction=direction,
+                        ts=bar.ts,
+                        reason=action.reason or f"user-{direction.value.lower()}",
+                        stop_loss=action.stop_loss,
+                        take_profit=action.take_profit,
+                        trailing_mode="NONE",
+                    )
+                )
+            elif action.action == "CLOSE":
+                position = self.position(action.symbol)
+                if position is None or position.is_flat:
+                    continue
+                direction = position.direction.opposite
+                signals.append(
+                    Signal(
+                        instance_id=self.instance_id,
+                        symbol=action.symbol,
+                        direction=direction,
+                        ts=bar.ts,
+                        reason=action.reason or f"user-{direction.value.lower()}",
+                    )
+                )
+            elif action.action == "CANCEL":
+                self._cancel_pending_action(action, bar)
+            elif action.action == "PROTECTIVE_UPDATE":
+                # 回测本地保护单不支持策略侧改价/改量（与实盘父进程 DB 路径
+                # 不同源）；显式留日志，不静默伪装成功。
+                self.log(
+                    f"回测不支持策略更新保护单，忽略 {action.symbol} "
+                    f"{action.kind or ''}".strip(),
+                    "WARNING",
+                    bar.ts,
+                )
+        return signals
+
+    def _cancel_pending_action(self, action: IntentAction, bar: Bar) -> None:
+        """SDK v2 ``cancel``：回测/影子镜像内只取消本品种 PENDING 信号。
+
+        回测多周期引擎不 park（下一根执行 bar 直接撮合），通常无 PENDING；
+        SIM 影子路径若仍挂起，这里按 ``intent_id`` 精确匹配并置 CANCELLED。
+        """
+        targets = [
+            pending
+            for pending in self.pending.values()
+            if pending.status == "PENDING"
+            and pending.symbol == action.symbol
+            and (
+                action.intent_id is None
+                or action.intent_id in {pending.pending_id, pending.signal_id}
+            )
+        ]
+        if not targets:
+            self.log(
+                f"回测内无可取消的 PENDING intent：{action.symbol}",
+                "WARNING",
+                bar.ts,
+            )
+            return
+        for pending in targets:
+            self.pending.pop(pending.pending_id, None)
+            self._pending_ops.append(
+                {
+                    "op": "transition",
+                    "pending_id": pending.pending_id,
+                    "status": "CANCELLED",
+                    "reason": action.reason or "ACTION_CANCEL",
+                }
+            )
+        self.log(
+            f"回测取消 PENDING {action.symbol} x{len(targets)}",
+            "INFO",
+            bar.ts,
+        )
 
     # ---- PENDING（F-82 A1-6b）----
 
@@ -1876,12 +2008,17 @@ class StrategyRuntime:
         atr = sum(ranges, ZERO) / Decimal(len(ranges))
         return atr if atr > ZERO else Decimal("1")
 
-    def _context(self, bar: Bar) -> Context:
-        return Context(
-            runtime=self,
+    def _context(self, bar: Bar) -> CodeContext:
+        """构造 SDK v2 ``CodeContext``（与 CODE 实盘同一公开 API）。
+
+        runtime 只暴露只读视图与声明式动作；用户代码不可写 runtime，也拿不到
+        ``self.bars`` / ``self.state`` 等同名可写属性。
+        """
+        return CodeContext(
+            runtime=_BacktestCodeRuntimeView(self),
             bar=bar,
             params=self.params,
-            state=self.state,
+            state=dict(self.state),
             recovering=self.recovering,
             now=bar.ts + timedelta(minutes=bar.interval_minutes),
         )
@@ -2156,6 +2293,96 @@ class StrategyRuntime:
             "WARNING",
             bar.ts,
         )
+
+
+class _BacktestCodeRuntimeView:
+    """``StrategyRuntime`` 的 SDK v2 只读视图适配器（CODE 回测专用）。
+
+    runtime 本身有可写的 ``bars``/``state`` 同名属性；本适配器把它们隔离在
+    后面，``CodeContext`` 只能通过 ``bars()``/``state()`` 读取、通过
+    ``save_state``/``set_phase``/``set_reason`` 写受限字段，拿不到 runtime。
+    """
+
+    __slots__ = ("_runtime",)
+
+    def __init__(self, runtime: StrategyRuntime) -> None:
+        self._runtime = runtime
+
+    @property
+    def instance_id(self) -> str:
+        return self._runtime.instance_id
+
+    def _minutes(self, symbol: str, timeframe: str) -> int:
+        minutes = _minutes(timeframe)
+        if (symbol, minutes) not in self._runtime.subscriptions:
+            raise StrategyRuntimeError(
+                f"品种 {symbol!r} 的周期 {timeframe!r} 不在策略订阅内"
+            )
+        return minutes
+
+    def bars(self, symbol: str, timeframe: str, n: int) -> list[Bar]:
+        minutes = self._minutes(symbol, timeframe)
+        rows = self._runtime.bars.get((symbol, minutes), [])
+        return list(rows[-n:]) if n > 0 else []
+
+    def indicator(
+        self,
+        name: str,
+        symbol: str,
+        timeframe: str,
+        params: Mapping[str, object],
+    ) -> IndicatorValue | None:
+        minutes = self._minutes(symbol, timeframe)
+        rows = self._runtime.bars.get((symbol, minutes), [])
+        if not rows:
+            return None
+        params_key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
+        key = (symbol, timeframe, name, params_key)
+        close_ts = rows[-1].ts + timedelta(minutes=minutes)
+        cached = self._runtime._indicator_cache.get(key)
+        if cached is not None and cached.bar_close_ts == close_ts:
+            return cached
+        state = self._runtime._indicator_states.setdefault(key, {})
+        value = compute_indicator(name, params, rows, state)
+        if value is None:
+            # 数据不足：不写缓存（下一根继续尝试），由 SDK 转 UNKNOWN。
+            return None
+        previous = self._runtime._indicator_prev.get(key)
+        result = IndicatorValue(value=value, prev=previous, bar_close_ts=close_ts)
+        self._runtime._indicator_prev[key] = value
+        self._runtime._indicator_cache[key] = result
+        return result
+
+    def position(self, symbol: str) -> PositionView | None:
+        return self._runtime.position(symbol)
+
+    def positions(self) -> list[PositionView]:
+        return self._runtime.positions()
+
+    def orders(self) -> list[OrderView]:
+        # 回测在信号 bar 直接提交 broker，下一根执行 bar 撮合；没有实盘
+        # ``strategy_order_intents`` 那样的活动 intent 队列。
+        return []
+
+    def state(self, symbol: str | None) -> Mapping[str, Any]:
+        # 回测内核只有一份实例 state（无 per-rule 状态），symbol 仅由 SDK
+        # 用于跨品种访问约束；回测不区分品种。
+        del symbol
+        return dict(self._runtime.state)
+
+    def set_phase(self, value: str, symbol: str) -> None:
+        del symbol
+        self._runtime.state["phase"] = value
+
+    def set_reason(self, value: str, symbol: str) -> None:
+        del symbol
+        self._runtime.state["reason"] = value
+
+    def log(self, message: str, level: str = "INFO") -> None:
+        self._runtime.log(message, level)
+
+    def save_state(self, state: Mapping[str, Any]) -> None:
+        self._runtime.save_state(state)
 
 
 __all__ = [

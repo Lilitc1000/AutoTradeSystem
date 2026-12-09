@@ -29,35 +29,35 @@ from futures_trading.trading.application.strategy.live.strategy_runtime import (
 
 # 只在第一根 bar 产信号：便于隔离「PENDING 执行」与「本根新信号」两条路径。
 FIRST_ONLY_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
-        if ctx.state.get("entered"):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        if ctx.state().get("entered"):
             return
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="entry")
-            ctx.state["entered"] = True
+            ctx.open("rb", "LONG", lots=1, reason="entry")
+            ctx.save_state({**ctx.state(), "entered": True})
 """
 
 NOOP_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         pass
 """
 
 CLOSE_ONCE_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
-        if ctx.state.get("exited"):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        if ctx.state().get("exited"):
             return
         if ctx.position("rb") is not None:
             ctx.close("rb", reason="exit")
-            ctx.state["exited"] = True
+            ctx.save_state({**ctx.state(), "exited": True})
 """
 
 
@@ -388,17 +388,17 @@ class TestExecutePending:
 
 
 REVERSE_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
-        if ctx.state.get("done"):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        if ctx.state().get("done"):
             return
-        if ctx.state.get("side") == "short":
-            ctx.sell("rb", reason="entry")
+        if ctx.state().get("side") == "short":
+            ctx.open("rb", "SHORT", lots=1, reason="entry")
         else:
-            ctx.buy("rb", reason="entry")
-        ctx.state["done"] = True
+            ctx.open("rb", "LONG", lots=1, reason="entry")
+        ctx.save_state({**ctx.state(), "done": True})
 """
 
 

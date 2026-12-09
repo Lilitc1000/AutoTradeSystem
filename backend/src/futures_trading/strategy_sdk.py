@@ -9,10 +9,10 @@
 - 回测/仿真/实盘共用同一套策略代码与 Context 语义。
 
 SDK v2 新增 ``CodeContext``：只读 ``bars/indicator/position/orders/state``
-+ 声明式 ``open/close/cancel/update_protective/set_phase/set_reason``；CODE 策略
-在 bwrap worker 内执行（见 ``processes/live_sandbox_worker.py``），旧
-``Context.buy/sell`` 仅供旧运行时，CODE 保存/启动由 ``sdk_version=2``
-校验拒绝。
++ 声明式 ``open/close/cancel/update_protective/set_phase/set_reason``；CODE 实盘
+在 bwrap worker 内执行（见 ``processes/live_sandbox_worker.py``），CODE 回测由
+``StrategyRuntime`` 用同一 ``CodeContext`` 驱动。旧 ``Context.buy/sell`` 仅供
+历史 v1 代码只读加载，CODE 保存/启动/回测一律由 ``sdk_version=2`` 校验拒绝。
 
 注意：导入白名单只能防误用，不能防恶意代码；多用户场景最终仍需
 独立容器/无凭证子进程作为安全边界。
@@ -37,6 +37,11 @@ from .common.market_data_dto import Bar
 from .trading.domain.model.position import Position
 from .trading.domain.model.signal import Signal
 from .trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS
+
+# 当前 SDK 版本：CODE 回测与 CODE 实盘共用这一版本（CodeContext +
+# open/close/cancel/update_protective）。旧 v1 ``Context.buy/sell`` 仅供
+# 历史只读代码加载，生产/回测入口必须显式传本常量，不再使用默认 v1。
+SDK_VERSION = 2
 
 # 只允许标准库 + 本 SDK。需要 numpy/pandas 时由平台显式加白名单。
 ALLOWED_IMPORT_ROOTS = {
@@ -1095,6 +1100,7 @@ def position_view(position: Position, symbol: str) -> PositionView:
 
 __all__ = [
     "ALLOWED_IMPORT_ROOTS",
+    "SDK_VERSION",
     "Bar",
     "CodeContext",
     "Context",

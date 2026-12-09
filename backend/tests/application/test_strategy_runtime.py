@@ -25,19 +25,19 @@ from tests.support.cost import legacy_cost_model
 from tests.support.strategy_db import patch_strategy_service_db
 
 BUY_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="entry")
+            ctx.open("rb", "LONG", lots=1, reason="entry")
 """
 
 CLOSE_CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is not None:
             ctx.close("rb", reason="exit")
 """

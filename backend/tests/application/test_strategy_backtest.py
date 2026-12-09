@@ -20,22 +20,41 @@ from futures_trading.trading.application.strategy.live.strategy_runtime import S
 from tests.support.cost import legacy_cost_model
 
 CODE = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="15m entry")
+            ctx.open("rb", "LONG", lots=1, reason="15m entry")
 """
 
 CODE_STOP = """
 from decimal import Decimal
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="entry", stop_loss=Decimal("3400"))
+            ctx.open(
+                "rb", "LONG", lots=1, reason="entry",
+                stop_loss=Decimal("3400"),
+            )
+"""
+
+CODE_V2_API = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        closes = ctx.bars("rb", ctx.interval, 5)
+        sma = ctx.indicator("sma", "rb", ctx.interval, period=3)
+        if sma is None:
+            return
+        if not ctx.state().get("seen"):
+            ctx.save_state({**ctx.state(), "seen": len(closes)})
+        ctx.cancel("rb")
+        if ctx.position("rb") is None:
+            ctx.open("rb", "LONG", lots=1, reason="v2-api")
 """
 
 BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
@@ -127,6 +146,39 @@ class TestMultiPeriod:
         assert any(trade["offset"] == "OPEN" for trade in result.trades)
         assert any(trade["offset"] == "CLOSE" for trade in result.trades)
 
+    def test_code_context_v2_readonly_api_and_actions(self) -> None:
+        """回测与实盘共用 CodeContext：bars/indicator/state/cancel/open 全可用。"""
+        runtime = StrategyRuntime(
+            instance_id="si-v2-api",
+            strategy_code=CODE_V2_API,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
+        )
+        signal_bars = {
+            ("rb", 15): [
+                _bar(15, BASE + timedelta(minutes=15 * index), str(3500 + index))
+                for index in range(4)
+            ]
+        }
+        execution_bars = {
+            "rb": [
+                _bar(1, BASE + timedelta(minutes=index), str(3500 + index))
+                for index in range(80)
+            ]
+        }
+        engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
+        result = engine.run()
+
+        assert any(trade["offset"] == "OPEN" for trade in result.trades)
+        # ctx.bars 返回只读闭合 bar；ctx.save_state 经适配器写回 runtime.state。
+        assert runtime.state["seen"] == 3
+
     def test_report_contains_intervals(self) -> None:
         runtime = _runtime()
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
@@ -163,6 +215,7 @@ class TestMultiPeriod:
         assert data["config"]["execution_interval"] == "1m"
         assert data["config"]["signal_intervals"] == ["15m"]
         assert data["config"]["strategy_type"] == "USER"
+        assert data["config"]["sdk_version"] == 2
         assert data["config"]["roll_events"][0]["symbol"] == "rb"
 
 
@@ -475,17 +528,19 @@ class TestRollScopedRange:
 
 
 CODE_FLIP = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    sold = False
+
+    def on_bar(self, ctx, bar: Bar) -> None:
         pos = ctx.position("rb")
         if pos is None:
-            ctx.buy("rb", reason="entry")
-        elif not getattr(self, "_sold", False):
-            self._sold = True
-            ctx.sell("rb", reason="flip")
+            ctx.open("rb", "LONG", lots=1, reason="entry")
+        elif not self.sold:
+            self.sold = True
+            ctx.close("rb", reason="flip")
 """
 
 

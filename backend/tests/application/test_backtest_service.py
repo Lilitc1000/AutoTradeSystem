@@ -111,6 +111,25 @@ class TestJobSpec:
                 {"symbols": ["rb"], "interval": "day", "roll_adjust": "backward"}
             )
 
+    def test_legacy_buy_sell_code_is_rejected_for_backtest(self) -> None:
+        """CODE 回测与实盘共用 SDK v2；旧交易 API 直接拒绝，不做回退实现。"""
+        legacy = (
+            "from futures_trading.strategy_sdk import Strategy, Context, Bar\n"
+            "class Demo(Strategy):\n"
+            "    def on_bar(self, ctx: Context, bar: Bar) -> None:\n"
+            "        ctx.buy('rb', reason='legacy')\n"
+        )
+        spec = BacktestJobSpec.from_dict(
+            {
+                "symbols": ["rb"],
+                "strategy_code": legacy,
+                "signal_intervals": ["15m"],
+                "execution_interval": "1m",
+            }
+        )
+        with pytest.raises(ValidationError, match="旧 SDK API"):
+            spec.validate()
+
 
 def _extend_calendar_to_2024(cache: Path) -> None:
     """conftest 测试日历默认只覆盖 2025-2027；load_inputs 会按区间裁剪真实
@@ -249,12 +268,12 @@ class TestStrategyJobRollRange:
     """区间回测只执行/统计区间内换月，无区间保持全历史。"""
 
     CODE = '''
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="entry")
+            ctx.open("rb", "LONG", lots=1, reason="entry")
 '''
     BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
 

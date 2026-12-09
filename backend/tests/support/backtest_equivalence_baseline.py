@@ -799,13 +799,13 @@ def collect_real_rb() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 CODE_HOLD = """
-from futures_trading.strategy_sdk import Strategy, Context, Bar
+from futures_trading.strategy_sdk import Strategy, Bar
 
 
 class Demo(Strategy):
-    def on_bar(self, ctx: Context, bar: Bar) -> None:
+    def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
-            ctx.buy("rb", reason="a0 entry")
+            ctx.open("rb", "LONG", lots=1, reason="a0 entry")
 """
 
 
