@@ -1,4 +1,4 @@
-"""结算单读路由（G-01-E1-B）：列表、权益曲线、详情、CSV 导出。
+"""结算单读路由：列表、权益曲线、详情、CSV 导出。
 
 从 ``trading.py`` 原样迁出。注册顺序必须保持 ``/settlements/equity-curve``
 在 ``/settlements/{settlement_id}`` 之前，否则静态两段路径会被参数路由
@@ -103,7 +103,7 @@ async def list_settlements(
     page: Annotated[int, Query(ge=1)] = 1,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, object]:
-    """结算单列表；P2-01 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。
+    """结算单列表；P2 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。
 
     R-17.3：普通用户 ``aggregate=true``（不传 ``account_id``）是**本人全部账号**
     总视图——含已停用/历史账号，但绝不扩到他人；管理员 ``aggregate=true`` 仍是
@@ -234,7 +234,7 @@ async def settlement_equity_curve(
     start: str | None = None,
     end: str | None = None,
 ) -> dict[str, Any]:
-    """结算权益曲线 + 13 项指标（W12-B1-C21）。
+    """结算权益曲线 + 13 项指标。
 
     权益只取 ``settlements.diff_summary.equity``，不插值；数据不足返回
     200 + null 指标 + ``missing`` 标注。普通用户越权与不存在统一 404。
@@ -367,7 +367,7 @@ async def _load_visible_settlement(
 async def get_settlement_detail(
     settlement_id: int, user: CurrentUser
 ) -> dict[str, object]:
-    """结算单详情（Wave S2-B）：结算行白名单 + 结构化板块 + 导出能力。
+    """结算单详情：结算行白名单 + 结构化板块 + 导出能力。
 
     只返回 ``_SETTLEMENT_DETAIL_FIELDS`` 白名单列与 sections/状态字段，
     ``raw_text/raw_format/raw_sha256`` 永不进入响应（INV-S2-01/11）。旧行无
@@ -411,7 +411,7 @@ def _settlement_csv_day(value: datetime) -> str:
 async def export_settlement_csv(
     settlement_id: int, user: CurrentUser
 ) -> Response:
-    """单文件 CSV 导出（Wave S2-B）：与详情同权限/同可见性。
+    """单文件 CSV 导出：与详情同权限/同可见性。
 
     固定 17 列中文表头、UTF-8 BOM、CRLF；先完整构建 bytes 再一次性响应，
     构建失败抛 5xx 且不写半截文件（INV-S2-13）。无可导出内容 →

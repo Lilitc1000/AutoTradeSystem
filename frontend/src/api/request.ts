@@ -1,6 +1,6 @@
 /** 域 API 共享请求层：统一走 client.apiRequest，收敛各域重复的 fetch/错误解析。
  *
- *  设计目的（G-01-F1）：
+ *  设计目的：
  *  - 域文件只声明 BASE 与 detail 规则，不再各写一份 `req()`；
  *  - 错误文案模板、截断长度、FastAPI detail 提取策略集中维护；
  *  - 结构化错误域（策略/平仓任务）通过 `parseError` 工厂保留自己的 Error 子类。

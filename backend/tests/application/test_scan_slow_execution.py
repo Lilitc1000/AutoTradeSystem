@@ -1,4 +1,4 @@
-"""A2c/A3 慢执行扫描契约（A2c-E09）。
+"""慢执行扫描契约。
 
 覆盖：``signal<execution`` 预检放行；缺前序 confirmation 数据 422；
 候选端到端成功、响应 ``pending_stats``、重复执行一致。

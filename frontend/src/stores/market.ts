@@ -7,7 +7,7 @@
  *    可见/搜索命中优先），剩余顺延到下一 rAF 帧，避免 86 品种一次写入形成长任务；
  *  - 详情页：仍订阅 `md.tick.{symbol}` + `md.bar.{symbol}`，逐笔即时更新与 K 线。
  *
- * 账号上下文不变量（F80）：quotes/tickSeries 与 active 账号的行情环境绑定；
+ * 账号上下文不变量：quotes/tickSeries 与 active 账号的行情环境绑定；
  * activeId 变化，或 activeId 不变但生效环境变化（SIM↔LIVE），都必须同步清空并用
  * epoch 丢弃在途 REST 响应、重建 SSE，禁止「新上下文 + 旧行情」。
  * bars/instruments 是历史行情与合约元数据，与账号无关，不随切换清空。
@@ -504,7 +504,7 @@ export const useMarketStore = defineStore("market", () => {
     }
   }
 
-  /** tick → 当前快照 + 分时序列（单品种/批量订阅共用，账号隔离与 F80 合并规则唯一入口）。 */
+  /** tick → 当前快照 + 分时序列（单品种/批量订阅共用，账号隔离与合并规则唯一入口）。 */
   function _applyTick(symbol: string, tick: QuoteSnapshot, seriesCap: number) {
     const tradeAccounts = useTradeAccountsStore();
     const activeId = tradeAccounts.activeId;
@@ -807,7 +807,7 @@ export const useMarketStore = defineStore("market", () => {
     _watchedIntervals = new Set(
       intervals.length > 0 ? intervals : DEFAULT_REALTIME_INTERVALS,
     );
-    // 重新进入/切换品种：诊断计数从头统计，F12 现场判断当前品种的合并效果。
+    // 重新进入/切换品种：诊断计数从头统计，现场判断当前品种的合并效果。
     resetMarketDiag();
     const epoch = _epoch;
     const seq = ++_watchSeq;

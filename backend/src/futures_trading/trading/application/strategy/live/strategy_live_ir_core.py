@@ -1,4 +1,4 @@
-"""IR live 运行时（``IrLiveRuntime``）核心（G-01-E3-A5）。
+"""IR live 运行时（``IrLiveRuntime``）核心。
 
 含 ``super()`` 的方法（``register_bar``/``on_signal_bar``/``on_execution_bar``/
 ``seed_history``/``advance_to``/``_create_intent``/``_execute_trade_action``/
@@ -56,7 +56,7 @@ class IrLiveRuntime(
     IrOrdersMixin,
     IrRuntime,
 ):
-    """IR v1 实盘/沙箱运行时：复用 B8-B 语义 + 实盘行情门禁与 intent 投影。"""
+    """IR v1 实盘/沙箱运行时：复用回测语义 + 实盘行情门禁与 intent 投影。"""
 
     def __init__(
         self,
@@ -538,6 +538,6 @@ class IrLiveRuntime(
 
     # ---- replay ----
     def replay(self, **kwargs: Any) -> IrBacktestResult:
-        """用 B8-B 事件引擎回放已加载的 bars（sandbox 撮合）。"""
+        """用回测事件引擎回放已加载的 bars（sandbox 撮合）。"""
         return IrBacktestEngine(self, self._bars).run(**kwargs)
 

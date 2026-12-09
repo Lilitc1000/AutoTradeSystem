@@ -1,4 +1,4 @@
-"""策略运行时当前态 Redis 缓存（B8-C3 设计 §8.2）。
+"""策略运行时当前态 Redis 缓存（设计 §8.2）。
 
 - 只作当前态缓存，**任何交易判定不得只读 Redis**；DB 仍是权威；
 - key 统一 ``{redis_key_prefix}:strategy:runtime:<instance_id>[:symbol:<symbol>]``；

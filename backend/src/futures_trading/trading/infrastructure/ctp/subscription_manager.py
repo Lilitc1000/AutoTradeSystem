@@ -12,7 +12,7 @@
   交易时段区分 ``no_tick`` / ``market_closed``；柜台拒绝置 ``denied``；断线
   置 ``session_down``。不得因账号能交易就假设有 CFFEX 等行情权限。
 - 单账号会话：``served_account_id`` 之外的请求一律显式 ``session_down``，
-  不静默复用其他账号行情（多账号会话属后续批次）。
+  不静默复用其他账号行情（多账号会话暂未支持）。
 - 采集失败返回 ``None``，调用方必须跳过本轮更新——绝不能把“没读到”当成
   “来源为空”而触发退订（保护单/持仓硬保留）。
 """
@@ -234,7 +234,7 @@ class CtpSubscriptionManager:
         self._trading_window = trading_window
         self._states: dict[int, dict[str, SubscriptionStatus]] = {}
         self._loaded: set[int] = set()
-        # 会话代次（F80）：down 时由父进程传入/自增；on_tick 拒绝旧代次，
+        # 会话代次：down 时由父进程传入/自增；on_tick 拒绝旧代次，
         # 防止断线后队列残留 TICK 把 capability 写回 verified。
         self._session_epochs: dict[int, int] = {}
 

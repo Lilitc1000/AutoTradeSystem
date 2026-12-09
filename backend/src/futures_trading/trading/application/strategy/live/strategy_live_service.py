@@ -5,7 +5,7 @@
 - ``load_live_instance`` 按 ``strategy_instances.runtime_kind`` 加载 IR/CODE；
   LEGACY/NULL 一律 ``LEGACY_STRATEGY_RETIRED``（不回退旧运行时）；
 - 环境由 supervisor 的 ``strategy_live_gate`` 统一判定：SIM 走受控验证，
-  LIVE 需要账号权限 + CTP 行情 + tick 能力门禁（D-B8-01）全部满足，否则
+  LIVE 需要账号权限 + CTP 行情 + tick 能力门禁全部满足，否则
   ``EXECUTION_CAPABILITY_UNAVAILABLE`` fail-closed；
 - 不做任何行情/下单 IO；历史预热与 Redis/DB 驱动在 supervisor 内完成。
 """

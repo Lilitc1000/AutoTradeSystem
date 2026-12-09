@@ -121,7 +121,7 @@ def ctp_to_order_status(
     - ``authoritative=True``（柜台 ReqQryOrder **快照**，不是实时回报）
       且 OrderSubmitStatus='3'（已接受）时，5 → CANCELLED。快照是柜台
       当前状态，不会像实时回报那样出现“先 5 后成交”的过渡。
-    - 实时回报未发撤单、或 OrderStatus=3（B1 过渡）时仍保持 SUBMITTED。
+    - 实时回报未发撤单、或 OrderStatus=3（过渡态）时仍保持 SUBMITTED。
     """
     if ctp_order_submit_status == "4":
         return OrderStatus.REJECTED
@@ -284,7 +284,7 @@ def tick_to_payload(tick: Tick) -> dict[str, Any]:
 
     前端消费约定：last/bid1/ask1/pre_settlement/pre_close/open/high/low/avg/turnover
     为标量字符串；bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
-    ``pre_settlement`` 必须与 last 同源（F80 INV-80-4/7），不得由调用方补。
+    ``pre_settlement`` 必须与 last 同源（INV-80-4/7），不得由调用方补。
     """
     def _p(value: Decimal | None) -> str | None:
         return None if value is None else str(value)

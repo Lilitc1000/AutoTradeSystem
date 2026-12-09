@@ -961,11 +961,11 @@ class GatewaySession:
     # 仅在 retained=false 后开始计时（无敞口账号的延迟成交回报窗口）。
     deactivated_at: float | None = None
     # 与 gateway.session_epoch 对齐的代数；不一致说明 worker 重启/断线，
-    # 旧 reconciled=true 立即失效（W1-08）。
+    # 旧 reconciled=true 立即失效。
     epoch: int = 0
     # 重连后的柜台同步（订单/成交/持仓补拉 + 应用修复）是否完成。
     # 保护单依赖本地投影（有 instance_id）时必须等它为 True 才能判定持仓，
-    # 否则重连窗口会把 ARMED 误标 REJECTED（P0-5）。
+    # 否则重连窗口会把 ARMED 误标 REJECTED（P0）。
     resync_complete: bool = False
     # 本轮 resync 从何时开始失败（monotonic）；成功清零。用于在
     # 保护单被无限延后时按阈值写风险事件，而不是静默等待。
@@ -992,7 +992,7 @@ class GatewaySession:
 class _ScopedBus:
     """给 CtpTradeGateway 的成交回报补 account_id（同进程多账号隔离）。
 
-    F-11/W12-B1-C02：`trade.fill` 在发布全局频道（内部消费者：FillWriter、
+    F-11：`trade.fill` 在发布全局频道（内部消费者：FillWriter、
     strategy_core 仍订阅全局）的同时，双写账号作用域频道
     `trade.fill.acct.<account_id>` 供 SSE 使用。不改全局频道语义。
     """
@@ -1081,7 +1081,7 @@ class _AccountRouter:
         return session
 
     def ensure_ready(self, command: Any) -> None:
-        """出口暂态门控（O1-C）：复用报单会话门控但不执行。
+        """出口暂态门控：复用报单会话门控但不执行。
 
         抛异常表示账号未激活/未连接/对账/resync 未完成——outbox 分支据此
         保持 PUBLISHED 等 dispatcher 重发，不写 orders/outbox 终态。
@@ -1125,7 +1125,7 @@ class _AccountRouter:
         actor: str = "",
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """按订单账号路由撤单（W1-06）：只调 ExecutionService.cancel → 三件套撤单。"""
+        """按订单账号路由撤单：只调 ExecutionService.cancel → 三件套撤单。"""
         async with database.session() as db_session:
             row = (
                 await db_session.execute(select(Order).where(Order.order_id == order_id))
@@ -1247,7 +1247,7 @@ class TradeGateway(ProcessBase):
                 return True
             attempt += 1
             delay = min(30.0, base_delay * float(2 ** min(attempt - 1, 4)))
-            # next_retry_at 必须等于真实 sleep（10/20/30s），P2-13。
+            # next_retry_at 必须等于真实 sleep（10/20/30s），P2。
             await reconcile_status_store.write_preflight_status(result, retry_delay_seconds=delay)
             self.logger.error(
                 "启动预检失败（第 %d 次，error_class=%s）：%s；%.0fs 后重试，"
@@ -1343,7 +1343,7 @@ class TradeGateway(ProcessBase):
     ) -> None:
         """按需请求 tq_stream 订阅品种（仅 SIM），并等待 reader 读到执行快照。
 
-        LIVE 的 CTP 动态订阅属 F80-C1；本批不预订阅、也不等待 TQ（LIVE 永不
+        LIVE 的 CTP 动态订阅由行情网关负责；此处不预订阅、也不等待 TQ（LIVE 永不
         以 TQ 作为执行行情），由 reader 直接返回 quote_unavailable。
         """
         if self._account_environment(account_id) == ENVIRONMENT_LIVE:
@@ -1596,14 +1596,14 @@ class TradeGateway(ProcessBase):
                     asyncio.create_task(
                         self._fill_snapshot_loop(sessions), name="fill-snapshot"
                     ),
-                    # RC-G2：低频换月执行器（默认 30s）；启动 resync 完成后
+                    # 换月执行器（默认 30s）；启动 resync 完成后
                     # 自动恢复非终态计划，未完成 resync/对账时延后。
                     asyncio.create_task(
                         self._roll_loop(sessions, router), name="roll"
                     ),
                 ]
             )
-            # outbox 投递器与订单消费并行；O4-D 硬切后永远启动。
+            # outbox 投递器与订单消费并行；硬切后永远启动。
             # 不新增进程；gateway 离线期间 outbox 行由 DB 保留，重启后补发。
             # 放在启动预检之后，避免 DB/Redis 未就绪时刷投递错误。
             tasks.append(
@@ -1673,7 +1673,7 @@ class TradeGateway(ProcessBase):
             {
                 "account_id": 0,
                 "owner_id": None,
-                # .env 无账号归属：按 UNKNOWN → LIVE fail-closed（F80-B）。
+                # .env 无账号归属：按 UNKNOWN → LIVE fail-closed。
                 "environment": ENVIRONMENT_UNKNOWN,
                 # .env 无账号级窗口配置：按 STANDARD，走通用交易宽窗口。
                 "ctp_session_profile": CtpSessionProfile.STANDARD.value,
@@ -1767,7 +1767,7 @@ class TradeGateway(ProcessBase):
                     session.retained_since = None
                     session.deactivated_at = None
                     # 停用期间柜台可能发生成交/撤单；重新激活必须作废旧
-                    # 对账结论并重新做三类查询（W2-12），不得复用 resync_complete=True。
+                    # 对账结论并重新做三类查询，不得复用 resync_complete=True。
                     session.reconciled = False
                     session.resync_complete = False
                     session.resync_failed_since = None
@@ -1863,15 +1863,15 @@ class TradeGateway(ProcessBase):
                 continue
             scoped = _ScopedBus(bus, account_id)
 
-            # 一个进程内多账号共享记录写点，必须补 account_id（M8/Wave 2
-            # 读链路按账号隔离的前提；本批先保证新订单行带账号）。
+            # 一个进程内多账号共享记录写点，必须补 account_id（M8/账号隔离
+            # 读链路按账号隔离的前提；先保证新订单行带账号）。
             # 用具名闭包而非 lambda：默认参数在定义时绑定当前账号，
             # 同时可标注类型（mypy 无法推断带默认参数的 lambda）。
             def _record_sink(record: dict[str, Any], aid: int = account_id) -> None:
                 self._record_order_projection({**record, "account_id": aid})
 
             # worker 重启/断线重连：立即 fail-closed 并触发柜台三类查询修复
-            # （W1-08；W2-11 复用同一 _resync_session 入口）。
+            # （复用同一 _resync_session 入口）。
             def _on_session_reset(
                 aid: int = account_id, table: dict[int, GatewaySession] = sessions
             ) -> None:
@@ -1914,7 +1914,7 @@ class TradeGateway(ProcessBase):
                 epoch=0,
             )
             sessions[account_id] = session
-            # 网关进程重启也属于 W1-08「重启」：首次连接同样先查柜台
+            # 网关进程重启也属于「重启」：首次连接同样先查柜台
             # （ReqQryOrder+ReqQryTrade+ReqQryInvestorPosition）、应用订单/成交
             # 快照，再对账；否则停机期间的外部成交永远补不进本地。
             if not await self._resync_session(session):
@@ -2357,7 +2357,7 @@ class TradeGateway(ProcessBase):
             session.resync_complete = False
             return False
         # 订单/成交/持仓已补拉并应用修复。reconciled 仍可能为 False
-        # （对账差异），但本地投影已可信——保护单必须继续生效（W1-09）。
+        # （对账差异），但本地投影已可信——保护单必须继续生效。
         session.resync_complete = True
         session.resync_failed_since = None
         session.next_resync_wait_log_at = 0.0
@@ -2383,7 +2383,7 @@ class TradeGateway(ProcessBase):
         - 无持仓 → FILLED（明确终态，记录 error）；
         - 本单剩余 = 父单累计成交量 - 本单已平量，再与当前持仓取小；
         - 无父单/查询不可信/成交投影不完整 → 保持原状态 + P0 风险事件，
-          绝不按账户/实例总持仓直接 rearm（多批次会超量）；
+          绝不按账户/实例总持仓直接 rearm（多组订单会超量）；
         - rearm 前清理残留活动订单，撤单确认不了同样不自动 rearm。
         """
         try:
@@ -2452,7 +2452,7 @@ class TradeGateway(ProcessBase):
                     continue
                 if remaining <= 0:
                     # 父单已全部平仓：若仍有残留活动订单，必须先撤掉，避免
-                    # 它继续成交误平其它批次。确认不了则不终结保护单。
+                    # 它继续成交误平其它保护单。确认不了则不终结保护单。
                     cleared, why = await self._cancel_residual_protective_orders(
                         session, row
                     )
@@ -3031,7 +3031,7 @@ class TradeGateway(ProcessBase):
                 self.logger.exception("保护单检查异常: %s", exc)
             await asyncio.sleep(1)
 
-    # ------------------------------------------------------------ F10-B 人工平仓
+    # ------------------------------------------------------------ 人工平仓
     async def _manual_close_loop(self, sessions: dict[int, GatewaySession]) -> None:
         """人工平仓任务执行器（独立协程；不阻塞订单消费/对账/保护单）。
 
@@ -3058,7 +3058,7 @@ class TradeGateway(ProcessBase):
     async def _roll_loop(
         self, sessions: dict[int, GatewaySession], router: _AccountRouter
     ) -> None:
-        """低频换月执行循环（默认 30s，RC-G2）。
+        """低频换月执行循环（默认 30s）。
 
         只推进已落库的非终态 ``roll_plans``：不在 16:30 收盘后下单，等
         事件后第一个可交易执行 bar 的 open；所有订单仍经 ``_AccountRouter``
@@ -3120,7 +3120,7 @@ class TradeGateway(ProcessBase):
         """换月订单的唯一出口：复用普通订单的权限/行情/R-10/幂等占位门控。
 
         不能直接调 ``router.execute``：那会跳过 ``consume_orders`` 的
-        R-10 单品种限额、quote_check 与 DB 幂等占位（P0-2）。
+        R-10 单品种限额、quote_check 与 DB 幂等占位（P0）。
         """
         from ..trading.application.roll import (  # noqa: PLC0415 - 受控异常
             RollOrderBlocked,
@@ -3321,7 +3321,7 @@ class TradeGateway(ProcessBase):
             )
         except Exception as exc:  # noqa: BLE001 - Redis 失败保留旧快照
             await self._note_snapshot_stale(account_id, f"redis_write: {exc}")
-        # F-10-P1-C：快照成功（rows 已拿到）后统一 sweep 归零 scope 的 ARMED
+        # 快照成功（rows 已拿到）后统一 sweep 归零 scope 的 ARMED
         # 保护单；Redis 写失败不影响 DB 侧安全收敛。sweep 失败只告警。
         await self._converge_protectives(
             account_id,
@@ -3480,7 +3480,7 @@ class TradeGateway(ProcessBase):
         return bool(getattr(session, "resync_complete", False))
 
     async def _note_resync_wait(self, session: GatewaySession, row: Any) -> None:
-        """保护单等待 resync：日志限频；超过阈值写 P0 风险事件（P1-1）。"""
+        """保护单等待 resync：日志限频；超过阈值写 P0 风险事件（P1）。"""
         now = time.monotonic()
         if now >= session.next_resync_wait_log_at:
             session.next_resync_wait_log_at = now + PROTECTIVE_LOG_INTERVAL_SECONDS
@@ -3519,7 +3519,7 @@ class TradeGateway(ProcessBase):
         """判定保护单对应持仓；None 表示数据不可信，本轮延后（不得标 REJECTED）。"""
         if row.instance_id:
             # 策略实例保护单依赖本地 trades 投影：重连后先等 resync 补拉完成，
-            # 否则本地 0 持仓会把 ARMED 误标 REJECTED（P0-5）。
+            # 否则本地 0 持仓会把 ARMED 误标 REJECTED（P0）。
             if not self._session_resynced(session):
                 await self._note_resync_wait(session, row)
                 return None
@@ -3927,7 +3927,7 @@ class TradeGateway(ProcessBase):
         - **仅柜台明确拒单**（执行结果 rejected=True 且零成交）→ REJECTED。
         本单成交量只认 ``_protective_closed_quantity`` 的执行前后增量；
         账户/实例总持仓差仅做 sanity check（异常只告警，不直接改数量），
-        避免同合约同方向其它批次开/平仓污染本单剩余量。
+        避免同合约同方向其它操作开/平仓污染本单剩余量。
         rearm 前必须清理 ``signal_id=protective-{id}`` 的残留活动订单；
         撤单确认不了时保持 EXECUTING + P0 风险事件，且失败退避/限次。
         CTP-D：``quote_source=tq_fallback`` 时 ``reduce_only=True``，订单命令
@@ -4105,7 +4105,7 @@ class TradeGateway(ProcessBase):
                 )
                 return
             total_after = position_after[0]
-            # 持仓差只做 sanity check：其它批次开/平仓会造成差额失真，
+            # 持仓差只做 sanity check：其它操作开/平仓会造成差额失真，
             # 这里只告警，绝不用差额覆盖本单成交量。
             if total_before - total_after != actual_filled:
                 self.logger.warning(

@@ -1,4 +1,4 @@
-"""结算单导入路由（G-01-E1-B）：归一化 / CTP / CSV / 自动识别四个 POST。
+"""结算单导入路由：归一化 / CTP / CSV / 自动识别四个 POST。
 
 从 ``trading.py`` 原样迁出，路径、method、鉴权与错误码不变。仅管理员可导入；
 ``settlement_imports`` 不持有 ``database`` 全局，DB patch 点仍是
@@ -228,7 +228,7 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
 async def import_settlement_auto_api(
     payload: SettlementAutoIn, user: CurrentUser
 ) -> dict[str, object]:
-    """自动识别 CTP/CSV 并导入结算单（W12-B1-C20，仅管理员）。
+    """自动识别 CTP/CSV 并导入结算单（仅管理员）。
 
     复用现有 CTP/CSV 解析与 ``import_settlement``（幂等覆盖、持仓对账、
     审计）；失败按契约返回 ``SETTLEMENT_EMPTY/FORMAT_UNRECOGNIZED/PARSE_FAILED``。

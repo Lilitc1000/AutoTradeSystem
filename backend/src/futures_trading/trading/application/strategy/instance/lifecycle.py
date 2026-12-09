@@ -30,7 +30,7 @@ from ..state.service import ensure_risk_limits_frozen
 from .query import ACTIVE_STATUSES, _ensure_access, _get_instance_row
 
 NO_ACTIVE_ACCOUNT_MESSAGE = "请先创建并激活交易账号"
-# F-87 / B-014：权限撤销原因码下沉 kernel（G-08-C），account 用户生命周期共用。
+# F-87 / B-014：权限撤销原因码下沉 kernel，account 用户生命周期共用。
 
 
 @dataclass(frozen=True)
@@ -301,7 +301,7 @@ async def start_instance(
                     CODE_ACCOUNT_ENV_UNKNOWN,
                     CODE_CAPABILITY_UNAVAILABLE,
                 ):
-                    # 环境未知与能力未通过对外统一为不可执行实盘（D-B8-01）。
+                    # 环境未知与能力未通过对外统一为不可执行实盘。
                     reason_code = "EXECUTION_CAPABILITY_UNAVAILABLE"
                 reason = gate.reason or "LIVE 实盘启动门禁未通过，拒绝启动"
                 await record_audit(

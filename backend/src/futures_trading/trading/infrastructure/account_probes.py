@@ -1,4 +1,4 @@
-"""账号运行态端口的默认基础设施实现（G-08-C）。
+"""账号运行态端口的默认基础设施实现。
 
 ``RetainedProbePort`` 的默认适配器：读取 trade_gateway 写入的柜台持仓快照
 （Redis）与本地 ``strategy_order_intents`` 的活动 CLOSE 意图。行为与被替换的

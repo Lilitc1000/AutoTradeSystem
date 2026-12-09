@@ -1,6 +1,6 @@
 /** E2E：K 线拖动/滚轮缩放的交互降载（2026-11-18）。
  *
- *  验证本批行为：
+ *  验证行为：
  *  - 拖动/滚轮缩放期间不逐帧重算坐标（`interactionFrames` 增长、`overlayDeferred` 增长）；
  *  - **拖动必须真的平移**：松手 150ms idle 后 `data-visible-from/to` 或
  *    `data-window-start` 至少一项变化（不能只看 diag——实时行情也会触发 diag 计数）；

@@ -1,4 +1,4 @@
-/** 行情数值解析与展示口径（S-02/F-71/F80-C2）：不混源、基准只认昨结算。 */
+/** 行情数值解析与展示口径（S-02/F-71）：不混源、基准只认昨结算。 */
 import { describe, expect, it } from "vitest";
 import {
   liveOpenBlockedReason,

@@ -332,7 +332,7 @@ class TestLimitNotChased:
 
     @pytest.mark.asyncio
     async def test_limit_far_price_not_rewritten_even_with_tick(self) -> None:
-        """限价 2900、对手价 3084：结果价必须是 2900（W1-05 现场）。"""
+        """限价 2900、对手价 3084：结果价必须是 2900（现场）。"""
         port = FakeOrderPort(fill_plan=["0"])
         config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
         command = _command("1")
@@ -382,7 +382,7 @@ class TestSyncSubmitAsOrderPort:
         assert port.cancelled
 
 
-# ---- 新 P1-1：撤单确认与迟到成交 ----
+# ---- 新 P1：撤单确认与迟到成交 ----
 
 
 import time  # noqa: E402

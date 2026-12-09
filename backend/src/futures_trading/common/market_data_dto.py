@@ -1,6 +1,6 @@
 """行情值对象：Bar/Tick（跨模块共享契约，无业务规则）。
 
-原 ``trading.application.dtos`` 中的 Bar/Tick 原样下沉 kernel（G-08-B0）：
+原 ``trading.application.dtos`` 中的 Bar/Tick 原样下沉 kernel：
 字段、默认值、构造与序列化保持不变。仅被行情/回测/策略读取，不含交易规则。
 """
 
@@ -21,7 +21,7 @@ class Tick:
     - 当日 OHLC / 昨收 / 昨结算 / 均价 / 成交额——分时图与行情头用；
     - bids/asks 五档盘口（买一→买五 / 卖一→卖五，(价格, 挂单量)）——
       五档盘口组件用；CTP 缺失档位以哨兵值表示，映射层已过滤。
-    - ``pre_settlement`` 是 F80 涨跌幅的唯一基准（LIVE 只认 CTP 同源值）。
+    - ``pre_settlement`` 是涨跌幅的唯一基准（LIVE 只认 CTP 同源值）。
     策略链（BarAggregator / ExecutionService）只读 last_price / volume /
     open_interest / bid_price / ask_price，不受影响。
     """
@@ -88,7 +88,7 @@ class Bar:
     adj: bool = False
     # adj bar 相对真实价的累计复权因子（ratio 口径：adj = raw × adj_factor）。
     # difference/none 与真实价 bar 恒为 1。sizing 侧把 adj 空间算出的
-    # 止损距离按当根 bar 的 adj_factor 折算回真实点数（P1-1/ratio 默认）。
+    # 止损距离按当根 bar 的 adj_factor 折算回真实点数（P1/ratio 默认）。
     adj_factor: Decimal = Decimal("1")
 
     def __post_init__(self) -> None:

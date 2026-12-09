@@ -198,7 +198,7 @@ async def test_retained_session_rejects_open_and_allows_reduce_only() -> None:
         "CLOSE_YESTERDAY",
     ]
     assert prepared == ["rb", "rb", "rb"]
-    # 撤单与减仓共用 reduce_only 门控（W1-06）：retained 会话必须放行。
+    # 撤单与减仓共用 reduce_only 门控：retained 会话必须放行。
     assert router._session_for(202, reduce_only=True) is session  # noqa: SLF001
 
 

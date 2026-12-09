@@ -2,12 +2,12 @@
 
 只做纯比较，不碰 CTP/DB：
 - 持仓：按 (contract, direction) 比较净数量；**总持仓**不一致才阻断报单。
-  今仓/昨仓不一致降级为 warning（B8）：7x24 虚拟交易日下本地无法可靠推算
+  今仓/昨仓不一致降级为 warning：7x24 虚拟交易日下本地无法可靠推算
   今昨仓，柜台快照才是权威；展示/平仓拆分以柜台 TodayPosition/YdPosition 为准。
 - 委托：按 (FrontID, SessionID, OrderRef) 三件套匹配，比较活动委托状态/数量/成交量；
-  本地缺 OrderRef 时明确报错，禁止用 order_id 尾号伪装匹配（M3/Wave 1-A）。
+  本地缺 OrderRef 时明确报错，禁止用 order_id 尾号伪装匹配（M3）。
   柜台原始 OrderStatus=5 是 SimNow 7x24 撤单终态，本地活动委托尚未收到终态
-  回报时不报状态差异（B7）。
+  回报时不报状态差异。
 - 成交：按 (contract, direction, offset) 聚合数量，比较同一柜台交易日的成交；
   柜台 TradeDate（7x24 虚拟交易日）优先，本地 trade_date 为空才回退交易日起点
 
@@ -123,7 +123,7 @@ class ReconciliationReport:
 
 
 def first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
-    """柜台成交快照的首个非空 TradeDate（P0-3 回退路径）。
+    """柜台成交快照的首个非空 TradeDate（P0 回退路径）。
 
     7x24 SimNow 返回的 TradeDate 可能是虚拟交易日（如 20261102），与本地
     自然日不同；对账必须以柜台交易日为准，不能再用 ``datetime.now()``
@@ -144,7 +144,7 @@ def first_broker_trade_date(rows: list[dict[str, Any]]) -> str | None:
 def reconcile_trade_date(
     snapshot: dict[str, Any], broker_trade_rows: list[dict[str, Any]]
 ) -> str | None:
-    """成交对账的柜台交易日口径：资金快照 TradingDay 优先（P0-3 修正）。
+    """成交对账的柜台交易日口径：资金快照 TradingDay 优先（P0 修正）。
 
     柜台资金快照的 ``TradingDay`` 才是“当前交易日”；成交快照的
     ``TradeDate`` 是单笔成交所属日，可能停留在上一交易日（SimNow）。

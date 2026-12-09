@@ -1,4 +1,4 @@
-/** 当前挂单改价/改量纯函数（W12-A/S-01 · C05）：
+/** 当前挂单改价/改量纯函数（S-01 · C05）：
  *  入口条件（manual + PENDING/SUBMITTED + LIMIT）与“只发变化字段”的 payload 构造。 */
 
 import { describe, expect, it } from "vitest";

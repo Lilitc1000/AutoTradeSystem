@@ -239,7 +239,7 @@ function onEditorTabChange(value: string | number) {
   onEditorTab(value);
 }
 
-/* ---------------- B8：规则/契约展示 ---------------- */
+/* ---------------- 规则/契约展示 ---------------- */
 
 const kindLabel = computed(() => kindLabelOf(kind.value));
 const planSource = computed(() => planSourceText(detail.value?.plan_source));

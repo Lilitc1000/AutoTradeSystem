@@ -1,4 +1,4 @@
-/** MarketView 列表态：加载失败可重试、无品种与搜索无结果文案区分（F80 P1）。 */
+/** MarketView 列表态：加载失败可重试、无品种与搜索无结果文案区分（P1）。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";

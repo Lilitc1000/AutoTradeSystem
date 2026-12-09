@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的 CODE bwrap 沙箱驱动 mixin（G-01-E3-A7）。"""
+"""``CodeLiveRuntime`` 的 CODE bwrap 沙箱驱动 mixin。"""
 
 from __future__ import annotations
 
@@ -148,7 +148,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
         self._handle_requests(requests, symbol, rule_id, bar, close_ts)
 
 
-    # ---- B8-C3 CODE 沙箱 ----
+    # ---- CODE 沙箱 ----
     async def start_code_sandbox(self) -> None:
         """启动每实例 bwrap worker；失败 fail-closed，绝不在父进程执行用户代码。"""
         if self.spec.kind != LIVE_KIND_CODE or self._sandbox is not None:

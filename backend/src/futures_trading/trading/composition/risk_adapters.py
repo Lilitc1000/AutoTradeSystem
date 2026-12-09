@@ -1,4 +1,4 @@
-"""risk_protection kernel 端口的组合根适配器（G-08-G）。
+"""risk_protection kernel 端口的组合根适配器。
 
 risk_protection 位于目标层序低层，不能 import execution / settlement 的
 application 实现。本模块把两个域已有的查询/投影实现装配为 kernel 端口：

@@ -1,4 +1,4 @@
-"""对账编排服务（G-01-E2-6）：本地快照 → 柜台比对 → 状态/持仓快照 → 保护单收敛。
+"""对账编排服务：本地快照 → 柜台比对 → 状态/持仓快照 → 保护单收敛。
 
 职责：
 - ``local_snapshot`` 读取本地 PG 委托/成交并投影持仓（账号级跨实例聚合）；
@@ -149,7 +149,7 @@ async def local_snapshot(
             # 空值由 compare_trades 回退交易日起点。
             "trade_date": trade.trade_date,
             # 历史成交的 trade_id/trade_date 都为空时无法与柜台成交做任何
-            # 归属判断（Wave 1-A 之前的旧数据），不计入柜台交易日对账。
+            # 归属判断（早期旧数据），不计入柜台交易日对账。
             "trade_id": trade.trade_id,
             "ts": trade.ts.isoformat() if trade.ts else "",
         }
@@ -270,7 +270,7 @@ async def reconcile_once(
             trade_date=trade_date,
         )
         await reconcile_status_store.write_reconcile_status(report, account_id=account_id)
-        # F-10-P1-C：单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
+        #单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
         if account_id is not None:
             await converge_protectives(
                 account_id,
@@ -417,7 +417,7 @@ async def reconcile_session(
         except Exception:  # noqa: BLE001 - 资金快照失败不影响持仓展示
             account = {}
         await write_broker_positions(session.account_id, snapshot["positions"], report, account)
-        # F-10-P1-C：周期对账拿到成功柜台快照后，按归零 scope sweep 保护单。
+        #周期对账拿到成功柜台快照后，按归零 scope sweep 保护单。
         # 重新激活（retained→active）/断线重连走 _resync_session →
         # reconcile_session(from_resync=True)，同样会到这里 sweep，故不另设
         # retained 周期轮询入口。

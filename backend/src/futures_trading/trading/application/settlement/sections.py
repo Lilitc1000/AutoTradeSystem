@@ -1,4 +1,4 @@
-"""结算单板块解析与 document 输入契约（Wave S2-A）。
+"""结算单板块解析与 document 输入契约。
 
 把 CTP/期货公司标准文本拆成固定 7 板块（``sections_version=1``）：
 

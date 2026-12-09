@@ -1,4 +1,4 @@
-/** 策略库 API：策略/版本/实例/日志（W12-C2 C10–C15）。
+/** 策略库 API：策略/版本/实例/日志。
  *
  *  契约真相源：`GET /api/strategies` 系列（`docs/features/strategies.md` 版本指针/删除规则）。
  *  - 列表 `GET /api/strategies?scope=mine|all&owner_id=`；admin 默认 mine。
@@ -259,7 +259,7 @@ export interface StrategyBulkResult {
   failed?: StrategyBulkFailure[];
 }
 
-/* ---------------- B8-D：状态/事件/校验 ---------------- */
+/* ---------------- 状态/事件/校验 ---------------- */
 
 export interface PlanValidateResponse {
   valid: boolean;
@@ -375,7 +375,7 @@ export interface InstanceEventsResponse {
   next_seq: number;
 }
 
-/* ---------------- R-09/B2：运行检查（dry-run） ---------------- */
+/* ---------------- 运行检查（dry-run） ---------------- */
 
 /** 运行检查错误码（后端 `{detail:{code,message,context}}`）；413/429/503/504 由后端映射。 */
 export type StrategyDryRunErrorCode =

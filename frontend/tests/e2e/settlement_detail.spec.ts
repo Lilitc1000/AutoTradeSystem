@@ -2,7 +2,7 @@
  *
  *  覆盖：选中记录后按 id 拉详情、结构化板块展示、方向/开平中文映射、
  *  导出按钮 fetch→blob 下载（文件名来自 Content-Disposition）、旧记录降级。
- *  不覆盖真实导入（需管理员与真实结算文件，由批次门禁/真实样例验收）。
+ *  不覆盖真实导入（需管理员与真实结算文件，由真实样例验收）。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";

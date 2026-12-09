@@ -1,4 +1,4 @@
-"""RC-G2 换月执行测试共享构造器（tests/support，非 pytest 收集文件）。
+"""换月执行测试共享构造器（tests/support，非 pytest 收集文件）。
 
 只提供真实 PG 的最小数据装配与 fake 依赖，不含断言逻辑：
 - 账号/实例/ownership/计划/腿；

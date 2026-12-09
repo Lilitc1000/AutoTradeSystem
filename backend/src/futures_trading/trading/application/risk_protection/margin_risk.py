@@ -8,7 +8,7 @@
 - 单品种按 ``symbol`` 跨合约聚合、多空双边累加；平仓/保护单/策略 PENDING 不计入；
 - 任一输入缺失/过期/非法即拒绝（``MARGIN_DATA_UNAVAILABLE_RULE``），绝不按 0 放行；
 - 比较用未量化 ``Decimal``，严格大于上限才拒绝（等于上限通过）；
-- **保证金一律由 ``CostModel.margin_required`` 估算**（Wave RC-D）：按品种 + 交易日
+- **保证金一律由 ``CostModel.margin_required`` 估算**：按品种 + 交易日
   解析 ``instrument_cost_profiles`` 当日版本，默认交易所标准、不加收；缺 profile /
   坏行 / 节假日规则缺失一律 fail-closed（``MARGIN_DATA_UNAVAILABLE_RULE``），不回落
   ``instrument.margin_rate`` 近似值。

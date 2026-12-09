@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 交易数据来源徽标（W3-04）：BROKER/LOCAL + 快照时间 + 180s 陈旧提示。
+/** 交易数据来源徽标：BROKER/LOCAL + 快照时间 + 180s 陈旧提示。
  *  持仓、资金、可平量共用，避免各页面各自解释来源。 */
 import { computed } from "vue";
 import { NTag } from "naive-ui";

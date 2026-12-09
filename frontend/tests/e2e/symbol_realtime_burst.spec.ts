@@ -1,6 +1,6 @@
 /** E2E：详情页夜盘高频行情 burst 不阻塞主线程（实时帧合并 + 诊断计数）。
  *
- *  验证本批行为：
+ *  验证行为：
  *  - 一次注入 ~3000 条 md.tick/md.bar 帧，SSE 回调只入队，主线程仍可交互；
  *  - 合并后只应用少量帧（applied ≪ received），丢弃计入 dropped；
  *  - final（day 定稿）在 burst 中不丢：K 线末根收价 = final close；

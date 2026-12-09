@@ -1,4 +1,4 @@
-"""保护单创建/成交重建/移动止损推进（G-01-E3-C2）。
+"""保护单创建/成交重建/移动止损推进。
 
 人工创建保护单与 FillWriter/resync 的 ``upsert_bracket_from_fill`` 共用
 ``_upsert_bracket``：保护单数量语义是剩余保护量，成交扩量时只写 Redis 短期
@@ -250,7 +250,7 @@ async def upsert_bracket_from_fill(
     可通过 ``quantity_by_kind`` 按 kind 分别指定，避免把部分平仓量加回。
 
     ``db_session`` 传入时复用调用方事务：FillWriter 让成交落库与保护单创建
-    原子提交，避免“成交成功但保护单静默丢失”（P1-10）。不传则保持旧行为，
+    原子提交，避免“成交成功但保护单静默丢失”（P1）。不传则保持旧行为，
     自开事务（API/其它调用方兼容）。
     """
     if quantity <= 0 or (stop_loss_price is None and take_profit_price is None):

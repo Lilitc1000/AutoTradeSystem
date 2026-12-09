@@ -1,4 +1,4 @@
-"""strategy_live_runtime 的纯函数/小型辅助（G-01-E3-A1）。
+"""strategy_live_runtime 的纯函数/小型辅助。
 
 只做无 I/O 的纯函数与请求解析；类型来自 ``strategy_live_runtime_types``。
 """
@@ -431,7 +431,7 @@ def replay_ir(
     progress_callback: Callable[[int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> IrBacktestResult:
-    """IR replay：复用 B8-B 事件引擎（sandbox 用 bar.open 撮合）。"""
+    """IR replay：复用回测事件引擎（sandbox 用 bar.open 撮合）。"""
     return runtime.replay(
         progress_callback=progress_callback, cancel_check=cancel_check
     )

@@ -1,4 +1,4 @@
-"""保护单模型/常量/校验纯函数（G-01-E3-C1）。
+"""保护单模型/常量/校验纯函数。
 
 保护单的枚举、快照门槛常量、``ProtectiveError`` 与不依赖数据库的视图、
 tick/触发价校验都收在此模块；查询/写库由 ``query`` 及后续 ``create`` /
@@ -22,7 +22,7 @@ STATUSES = ("ARMED", "TRIGGERED", "EXECUTING", "FILLED", "CANCELLED", "REJECTED"
 TRAILING_MODES = ("NONE", "TICKS", "PERCENT", "ATR")
 ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")
 
-# 柜台持仓快照 TTL/新鲜度阈值：与 manual_order 的平仓校验保持一致（W2-13）。
+# 柜台持仓快照 TTL/新鲜度阈值：与 manual_order 的平仓校验保持一致。
 BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
 BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS = 5.0
 # 快照状态（与 lock_guard/manual_order 同义）；ok 之外一律 fail-closed。
@@ -186,7 +186,7 @@ def _tick_size(symbol: str) -> Decimal:
 
 
 def _check_tick_alignment(trigger_price: Decimal, tick_size: Decimal) -> None:
-    """触发价必须落在 tick_size 整数倍上（W12-B1-C07，422）。"""
+    """触发价必须落在 tick_size 整数倍上（422）。"""
     if tick_size <= 0:
         raise ProtectiveError(422, "INSTRUMENT_UNKNOWN", "tick_size 非法，无法校验触发价")
     ticks = trigger_price / tick_size
@@ -208,7 +208,7 @@ def _check_trigger_range(
     avg_price: Decimal,
     tick_size: Decimal,
 ) -> None:
-    """触发价相对持仓均价的边界（W12-B1-C07，422）。
+    """触发价相对持仓均价的边界（422）。
 
     多头：止损 ≤ 均价−1 tick；止盈 ≥ 均价+1 tick。空头反向。
     边界严格按“1 tick”计算，恰好等于均价 ± 1 tick 视为合法。

@@ -1,4 +1,4 @@
-"""settlement_fetch_jobs 迁移验证（Wave S3-B；W3-18）。
+"""settlement_fetch_jobs 迁移验证。
 
 在真实测试库上执行 alembic（``resolve_test_db_url`` 阻止非 ``_test`` 库）。
 每条用例都先从父 revision 无条件重放本迁移（只 DROP ``settlement_fetch_jobs``），

@@ -79,10 +79,10 @@ class Instrument(Base):
 
 # ---------------------------------------------------------------- 交易成本
 class InstrumentCostProfile(Base):
-    """品种成本配置版本（Wave RC-B1/B2，设计 §8）。
+    """品种成本配置版本（设计 §8）。
 
     一个 ``(symbol, effective_from)`` 唯一；按交易日取 ``effective_from <= as_of``
-    的最新版本，新增费率只插新版本、不覆盖旧行。B2 迁移已 seed 常用品种的
+    的最新版本，新增费率只插新版本、不覆盖旧行。迁移已 seed 常用品种的
     品种级 ``EXCHANGE_DEFAULT`` 基准（合约例外只写 note）；未 seed 品种首次
     使用时仍 fail-closed，不得用旧 10 元 / 1 tick / 运行时近似值冒充。
 
@@ -358,7 +358,7 @@ class StrategyLog(Base):
     __table_args__ = (Index("ix_strategy_logs_instance_ts", "instance_id", "ts"),)
 
 
-# ------------------------------------------------ Strategy IR v1 运行态（B8-A 建表；运行时写入）
+# ------------------------------------------------ Strategy IR v1 运行态（建表；运行时写入）
 class StrategySymbolState(Base):
     """IR/CODE 实例的 per-(symbol,rule) 状态（设计 §5.3 / INV-MIG-03）。
 
@@ -425,7 +425,7 @@ class StrategyPositionOwnership(Base):
     reserved_qty: Mapped[Decimal] = mapped_column(
         QTY, nullable=False, default=Decimal("0")
     )
-    # 换月（RC-F1 / INV-ROLL-10/11）：移仓期间标记计划；平旧成交只累加
+    # 换月（INV-ROLL-10/11）：移仓期间标记计划；平旧成交只累加
     # ``closed_for_roll_qty``、不递减 ``remaining_qty``，避免既有 FLAT 释放逻辑误判。
     rolling_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     closed_for_roll_qty: Mapped[Decimal] = mapped_column(
@@ -633,19 +633,19 @@ class Order(Base):
     filled_quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
     avg_fill_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # CTP 报单定位三件套（Wave 1-A M3）：OrderRef 是会话内递增数字，
+    # CTP 报单定位三件套：OrderRef 是会话内递增数字，
     # 与本地 order_id 完全无关；旧会话订单撤单也依赖这里保存的 FrontID/SessionID。
     order_ref: Mapped[str | None] = mapped_column(String(16), nullable=True)
     front_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # 保护单参数（Wave 1）：提交订单时落库，网关重启/断线补拉后仍能
-    # 恢复 _protective 内存映射并在成交时重建 OCO（P0-2）。
+    # 保护单参数：提交订单时落库，网关重启/断线补拉后仍能
+    # 恢复 _protective 内存映射并在成交时重建 OCO（P0）。
     # 全部可空：旧订单/外部终端订单没有这些参数。
     stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     trailing_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     trail_distance: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
-    # 柜台报单时间/交易日（P2-05）：原样保存 CTP InsertTime / TradingDay 字符串，
+    # 柜台报单时间/交易日（P2）：原样保存 CTP InsertTime / TradingDay 字符串，
     # 不做日期拼接或时区转换（InsertTime 只是 HH:MM:SS，没有日期；7x24 的
     # TradingDay 还可能是虚拟交易日）。本地 created_at 仍是接收/建单时间。
     # 旧行/外部订单可能为空，API 必须兼容 NULL。
@@ -662,7 +662,7 @@ class Order(Base):
 
 
 class OrderAmendIntent(Base):
-    """改单单飞租约（W12-B1-C05）：同一订单同一时刻只允许一个 amend。
+    """改单单飞租约：同一订单同一时刻只允许一个 amend。
 
     互斥必须由数据库保证（api_dashboard 可能多 worker/多进程），进程内锁无效：
 
@@ -689,7 +689,7 @@ class OrderAmendIntent(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
-        # 普通唯一键无法只约束 ACTIVE 行，必须部分唯一索引（同 trades P1-1）。
+        # 普通唯一键无法只约束 ACTIVE 行，必须部分唯一索引（同 trades P1）。
         Index(
             "uq_order_amend_intents_active",
             "order_id",
@@ -704,7 +704,7 @@ class Trade(Base):
     """成交回报（append-only，来自柜台，不可篡改）。
 
     trade_id 是柜台成交唯一号（CTP TradeID），用于幂等落库：
-    重启补拉/重复对账/网络重发不得重复插入（Wave 1-A M16）。
+    重启补拉/重复对账/网络重发不得重复插入。
     trade_date 原样保存 CTP TradeDate（YYYYMMDD），与 TradeTime 组合
     构造成交时间，避免跨零点时用“收到当天”补日期。
     唯一约束为 (account_id, trade_id)：CTP TradeID 只在账户会话内唯一，
@@ -847,7 +847,7 @@ class Settlement(Base):
 
 
 class SettlementDocument(Base):
-    """结算单原文与结构化板块（Wave S2-A；与 settlements 一对一）。
+    """结算单原文与结构化板块（与 settlements 一对一）。
 
     ``raw_text`` 只允许 DB/后端访问，不进任何 API 响应（``_row_to_dict`` 的
     泛序列化也不会触及本表）。旧结算行没有 document 行，由详情接口推导
@@ -903,7 +903,7 @@ class SettlementDocument(Base):
     )
 
 
-# 结算单自动拉取作业状态（Wave S3-B；设计 §5）。终态只允许
+# 结算单自动拉取作业状态（设计 §5）。终态只允许
 # SUCCESS/EMPTY/EXHAUSTED/CANCELLED；可重试失败回 PENDING（不设 FAILED 行状态）。
 SETTLEMENT_FETCH_STATUSES = (
     "PENDING",
@@ -918,7 +918,7 @@ SETTLEMENT_FETCH_TRIGGERS = ("schedule", "restart", "login", "manual")
 
 
 class SettlementFetchJob(Base):
-    """柜台正式结算单拉取作业（Wave S3-B；DB 租约队列）。
+    """柜台正式结算单拉取作业（DB 租约队列）。
 
     边界（docs/agents/settlement-fetch-design.md §5）：只存调度元数据，
     **不得**含原文、客户号、密码/AuthCode；原文只落
@@ -1114,7 +1114,7 @@ class ProtectiveOrder(Base):
     oco_group: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ARMED", index=True)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
-    # 换月迁移（RC-F1 / INV-ROLL-8）：新单回指计划与被替换的旧单；旧单保留历史行。
+    # 换月迁移（INV-ROLL-8）：新单回指计划与被替换的旧单；旧单保留历史行。
     roll_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     roll_source_protective_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # CTP-D（设计 §8.3）：触发成功时记录所用行情来源与触发报价时间；
@@ -1143,8 +1143,8 @@ class ProtectiveOrder(Base):
     )
 
 
-# ---------------------------------------------------------------- 换月计划（RC-F1）
-# 只落领域契约与持久化；检测/执行/API 在后续批次实现。
+# ---------------------------------------------------------------- 换月计划
+# 只落领域契约与持久化；检测/执行/API 在其它模块实现。
 # 状态集合必须与设计 §6.2 一致；终态 = COMPLETED / MANUAL_REQUIRED / CANCELLED。
 ROLL_PLAN_STATUSES = (
     "DETECTED",
@@ -1339,7 +1339,7 @@ class RollLeg(Base):
 
 
 # ---------------------------------------------------------------- 人工平仓任务（F-10）
-# 只落契约与持久化；执行器（claim/attempt/成交汇总）在 F10-B 实现。
+# 只落契约与持久化；执行器（claim/attempt/成交汇总）在执行器模块实现。
 # 状态集合必须与设计 §3 一致：任务/leg/attempt 三层状态机，任务唯一索引只覆盖
 # 活跃态，终态行保留以便审计与结果查询。
 MANUAL_CLOSE_TASK_STATUSES = (
@@ -1385,7 +1385,7 @@ class ManualCloseTask(Base):
       （部分唯一索引，只覆盖 PENDING/RUNNING/RETRY_WAIT）；
     - ``client_request_id`` 全局唯一，双击/网络重试返回同一 task；
     - ``total_planned <= requested_quantity``、``total_filled <= total_planned``；
-    - ``deadline_at`` 从创建起算（含 WAIT 时间），到点由执行器转人工（F10-B）。
+    - ``deadline_at`` 从创建起算（含 WAIT 时间），到点由执行器转人工。
     """
 
     __tablename__ = "manual_close_tasks"
@@ -1403,7 +1403,7 @@ class ManualCloseTask(Base):
     symbol: Mapped[str] = mapped_column(String(32), nullable=False)
     close_direction: Mapped[str] = mapped_column(String(8), nullable=False)
     position_direction: Mapped[str] = mapped_column(String(8), nullable=False)
-    # 用户原始 offset（F10-B 补）：UNPLANNED 任务首次实时查询后必须按显式桶
+    # 用户原始 offset：UNPLANNED 任务首次实时查询后必须按显式桶
     # 规划，不能靠 legs/audit 反推。旧行默认 CLOSE。
     requested_offset: Mapped[str] = mapped_column(
         String(16), nullable=False, default="CLOSE", server_default="CLOSE"
@@ -1465,8 +1465,8 @@ class ManualCloseTask(Base):
 class ManualCloseLeg(Base):
     """任务拆单腿（F-10）：SHFE 先昨后今，非 SHFE 单 CLOSE 腿。
 
-    legs 一旦有 attempt 禁止重写计划；只能减少/转移（F10-B 执行器负责）。
-    ``last_signal_id`` 由 F10-B 在首次提交时写入，格式 ``f10-{task[:8]}-L{leg_no}``。
+    legs 一旦有 attempt 禁止重写计划；只能减少/转移（执行器负责）。
+    ``last_signal_id`` 由执行器在首次提交时写入，格式 ``f10-{task[:8]}-L{leg_no}``。
     """
 
     __tablename__ = "manual_close_legs"
@@ -1506,7 +1506,7 @@ class ManualCloseAttempt(Base):
 
     完整追价轮次仍从 ``orders`` 按 ``signal_id`` 查询；本表只记录每次任务级
     attempt 的主订单与幂等键。``idempotency_key`` 唯一是出口幂等的第三道闸
-    （F10-B 直接执行前必须显式 claim）。
+    （直接执行前必须显式 claim）。
     """
 
     __tablename__ = "manual_close_attempts"
@@ -1582,7 +1582,7 @@ ORDER_OUTBOX_COMMAND_TYPES = ("ORDER", "CANCEL")
 
 
 class OrderOutbox(Base):
-    """交易指令 DB outbox（O1-A）：业务事务内的投递信封。
+    """交易指令 DB outbox：业务事务内的投递信封。
 
     不变量（docs/agents/order-outbox-design.md §4/§5）：
     - ``outbox_id`` / ``idempotency_key`` 全局唯一；``order_id`` 与订单占位公式
@@ -1601,12 +1601,12 @@ class OrderOutbox(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     outbox_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    # ORDER（默认，兼容 O1 历史行）/ CANCEL；CHECK 保证 CANCEL 必有 target。
+    # ORDER（默认，兼容历史行）/ CANCEL；CHECK 保证 CANCEL 必有 target。
     command_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ORDER", server_default="ORDER"
     )
     target_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # 预留：客户端请求幂等键（本批只建列/唯一索引，不暴露 API 字段）。
+    # 预留：客户端请求幂等键（此处只建列/唯一索引，不暴露 API 字段）。
     client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     leg_no: Mapped[int] = mapped_column(
@@ -1726,7 +1726,7 @@ class OrderOutbox(Base):
             "created_at",
             postgresql_where=text("target_order_id IS NOT NULL"),
         ),
-        # 预留：非空 client_request_id 全局唯一（本批只建列/索引）。
+        # 预留：非空 client_request_id 全局唯一（此处只建列/索引）。
         Index(
             "uq_order_outbox_client_request",
             "client_request_id",

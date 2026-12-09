@@ -139,12 +139,12 @@ def _install_fake_mp(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _self_scope(actor_id: int | None, role: str = "user") -> WriteScope:
-    """普通用户/管理员本人的 self 写作用域（B3-C）。"""
+    """普通用户/管理员本人的 self 写作用域。"""
     return WriteScope(mode="self", actor_id=actor_id, actor_role=role)
 
 
 def _global_scope(actor_id: int = 999) -> WriteScope:
-    """管理员显式全局写作用域（B3-C）。"""
+    """管理员显式全局写作用域。"""
     return WriteScope(mode="global", actor_id=actor_id, actor_role="admin")
 
 
@@ -1380,7 +1380,7 @@ class TestCtpSessionProfile:
                 {"ctp_session_profile": "SIMNOW_7X24"},
                 scope=_self_scope(other_id),
             )
-        # admin 跨 owner 写必须显式 global scope（B3-C）。
+        # admin 跨 owner 写必须显式 global scope。
         updated = await service.update_account(
             created["id"],
             {"ctp_session_profile": "SIMNOW_7X24"},

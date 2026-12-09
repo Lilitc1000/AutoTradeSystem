@@ -1,4 +1,4 @@
-"""回测报告 meta 统一推导（批次 3 A4 / R-11.12）。
+"""回测报告 meta 统一推导（R-11.12）。
 
 三路报告（内置 ``runner.run_backtest``、CODE ``build_strategy_report``、
 IR ``build_ir_report``）共用本模块，保证 ``execution_interval`` /

@@ -1,4 +1,4 @@
-"""保护单只读查询（G-01-E3-C1）。
+"""保护单只读查询。
 
 账号归属校验、柜台持仓快照 fail-closed、列表/详情/活动与卡死单查询、
 订单状态批量回退都集中在此模块；不写库、不改变状态机。所有查询都带
@@ -330,7 +330,7 @@ async def list_armed_protective_orders() -> list[ProtectiveOrder]:
 
 
 async def list_stuck_protective_orders(account_id: int | None = None) -> list[ProtectiveOrder]:
-    """列出崩溃后停在 TRIGGERED/EXECUTING 的保护单（P1-4 恢复扫描）。
+    """列出崩溃后停在 TRIGGERED/EXECUTING 的保护单（P1 恢复扫描）。
 
     进程在抢占 ARMED→TRIGGERED 或置 EXECUTING 后崩溃时，这些单不会被
     ``list_armed_protective_orders`` 选中，必须由 resync 完成/启动时按持仓

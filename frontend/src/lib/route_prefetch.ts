@@ -37,7 +37,7 @@ let _idlePending = false;
 
 /** 预取 SymbolView 模块：并发/重复调用共享同一次尝试；失败后清空 promise 允许重试一次。
  *  无论成功失败都不向调用方抛错。
- *  loader 由调用方注入：lib 是共享层，不得反向 import feature（G-12 边界）。 */
+ *  loader 由调用方注入：lib 是共享层，不得反向 import feature（共享层边界）。 */
 export function prefetchSymbolView(loader: ModuleLoader): Promise<void> {
   if (_loadPromise !== null) return _loadPromise;
   if (_loaded) return Promise.resolve();

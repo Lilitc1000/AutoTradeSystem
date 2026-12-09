@@ -255,7 +255,7 @@ class ReconcileStatusTracker:
     ) -> ReconcileMeta:
         """记录一次对账尝试，返回最新元数据。
 
-        ``next_retry_at`` 必须与**实际调度**一致（P2-13）：
+        ``next_retry_at`` 必须与**实际调度**一致（P2）：
         - 调用方可显式给 ``next_retry_at``（最精确）；
         - 或给 ``retry_delay_seconds``（周期对账 60s、启动预检 10/20/30s、
           resync 2/4/8/16/30s）；

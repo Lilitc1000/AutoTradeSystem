@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 换月事件折叠表（F5-B2）：只展示报告已记录的换月事件，缺失成本标“不适用”。 */
+/** 换月事件折叠表：只展示报告已记录的换月事件，缺失成本标“不适用”。 */
 
 import { NCollapse, NCollapseItem, NTag } from "naive-ui";
 import type { BacktestRollEvent } from "../lib/markers";

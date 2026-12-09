@@ -1,7 +1,7 @@
 """行情 API（P1）：品种列表 / K 线数据 / 实时快照。
 
 数据来源分层：
-- 实时：F80-B 起统一经 ``QuoteSnapshotReader`` 选源——SIM/研究读 TQ
+- 实时：统一经 ``QuoteSnapshotReader`` 选源——SIM/研究读 TQ
   ``md:last:{symbol}``，LIVE 只读当前 active 账号的 CTP
   ``md:ctp:last:{account_id}:{contract}``；响应带 source/quality/environment，
   LIVE 无 CTP 时显式 ``quote_unavailable``，绝不用 TQ/日线冒充（INV-80-5/6）。
@@ -98,7 +98,7 @@ def _f(value: object) -> float | None:
 def _apply_quote_change(payload: dict[str, Any]) -> None:
     """按快照同源 ``pre_settlement`` 计算涨跌幅（INV-80-7）。
 
-    ⚠️ 期货涨跌幅基准是**昨结算价**（不是股票那套"昨收盘"）。F80-B 起
+    ⚠️ 期货涨跌幅基准是**昨结算价**（不是股票那套"昨收盘"）。
     禁止用 ``pre_close``/``prev_close``/日线兜底；基准缺失时
     ``change_pct=null`` 并带 ``change_unavailable_reason``。
     """
@@ -538,7 +538,7 @@ async def batch_quotes(
     wanted = [s for s in symbols.split(",") if s][:100]
     resolved_account, environment = await _resolve_quote_context(user, account_id)
     bus = MessageBus()
-    # capability 与快照同源读取：session_down 优先于快照新鲜度（F80-C1）。
+    # capability 与快照同源读取：session_down 优先于快照新鲜度。
     reader = QuoteSnapshotReader(bus=bus, capability_client=bus.client)
     out: dict[str, Any] = {}
     try:

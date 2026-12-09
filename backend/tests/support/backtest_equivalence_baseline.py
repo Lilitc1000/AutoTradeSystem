@@ -98,7 +98,7 @@ def _canonical_json(value: object) -> str:
 
 
 def _report_payload(report: BacktestReport, *, bars_processed: int) -> dict[str, Any]:
-    """A0-E02 基线字段：metrics/equity/trades/roll/cost/signal/risk/bars。"""
+    """基线字段：metrics/equity/trades/roll/cost/signal/risk/bars。"""
     return {
         "run_id": report.run_id,
         "config": _jsonable(report.config),
@@ -581,9 +581,9 @@ def _legacy_grid_scan(
     *,
     max_params: int = 2,
 ) -> list[dict[str, Any]]:
-    """A0 基线专用：旧 ``grid_scan`` 的内联副本（A3 已删除生产入口）。
+    """A0 基线专用：旧 ``grid_scan`` 的内联副本（生产入口已删除）。
 
-    仅用于复现 A0-E03 基线；不进入任何生产调用路径。
+    仅用于复现该基线；不进入任何生产调用路径。
     """
     if not grid:
         raise ValueError("扫描网格不能为空")
@@ -615,7 +615,7 @@ def _scan_rows(
 
 
 def collect_scan_baseline() -> dict[str, Any]:
-    """A0-E03：旧 ``grid_scan`` 同 interval/同参数连跑两次对拍。"""
+    """旧 ``grid_scan`` 同 interval/同参数连跑两次对拍。"""
     grid = {"fast_window": [5, 10]}
     cases: list[dict[str, Any]] = []
     synthetic = next(item for item in synthetic_cases() if item.name == "trend_up")
@@ -678,7 +678,7 @@ def _real_spec(interval: str) -> BacktestJobSpec:
 
 
 def _anchor_checks(payload: Mapping[str, Any], bars: list[Bar]) -> list[dict[str, Any]]:
-    """A0-E06：校验经典换月锚 = 执行根前一根 close / 执行根 open。"""
+    """校验经典换月锚 = 执行根前一根 close / 执行根 open。"""
     by_ts = {bar.ts: index for index, bar in enumerate(bars)}
     checks: list[dict[str, Any]] = []
     for row in payload["config"].get("roll_events", []):
@@ -721,7 +721,7 @@ def _anchor_checks(payload: Mapping[str, Any], bars: list[Bar]) -> list[dict[str
 
 
 def collect_real_rb() -> dict[str, Any]:
-    """A0-E02/E04/E06：真实 rb 单周期基线 + 换月锚校验。"""
+    """真实 rb 单周期基线 + 换月锚校验。"""
     intervals: list[dict[str, Any]] = []
     for interval in REAL_RB_INTERVALS:
         parquet = DATA_ROOT / "bars" / interval / "rb.parquet"
@@ -795,7 +795,7 @@ def collect_real_rb() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# A0-E07 时序实验 / A0-E08 共享计划可行性 / CODE/IR 摘要
+# 时序实验 / 共享计划可行性 / CODE/IR 摘要
 # ---------------------------------------------------------------------------
 
 CODE_HOLD = """
@@ -817,7 +817,7 @@ class _RecordingBroker:
 
 
 class _RecordingRuntime:
-    """A0-E07 事件顺序探针：只记录引擎调用顺序。"""
+    """事件顺序探针：只记录引擎调用顺序。"""
 
     def __init__(self) -> None:
         self.external_fills: list[object] = []
@@ -1021,7 +1021,7 @@ def collect_timing_probes() -> dict[str, Any]:
 
 
 def _code_roll_result() -> dict[str, Any]:
-    """15m 信号 + 1m 执行的 CODE 现有换月结果（A0-E08 对照）。"""
+    """15m 信号 + 1m 执行的 CODE 现有换月结果（对照）。"""
     base = datetime(2026, 1, 5, 9, 0)
     runtime = StrategyRuntime(
         instance_id="a0-code-roll",
@@ -1108,7 +1108,7 @@ def _classic_roll_plan_probe() -> dict[str, Any]:
 
 
 def collect_shared_plan_probe() -> dict[str, Any]:
-    """A0-E08：同一计划结构能否表达经典与 CODE 的换月执行。"""
+    """同一计划结构能否表达经典与 CODE 的换月执行。"""
     classic = _classic_roll_plan_probe()
     code = _code_roll_result()
     code_roll = code["roll_events"][0] if code["roll_events"] else {}
@@ -1170,7 +1170,7 @@ def collect_shared_plan_probe() -> dict[str, Any]:
 
 
 def _ir_summary() -> dict[str, Any]:
-    """现有 IR 引擎最小摘要（A0-E02 的 CODE/IR 回归基线）。"""
+    """现有 IR 引擎最小摘要（CODE/IR 回归基线）。"""
     base = datetime(2026, 1, 5, 9, 0)
     plan = {
         "schema_version": 1,

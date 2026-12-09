@@ -25,7 +25,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def _manual_order(**kwargs: Any) -> manual_module.ManualOrderIn:
-    """构造手动单；P2-02 起 account_id 必填，默认用测试账号 1。"""
+    """构造手动单；P2 起 account_id 必填，默认用测试账号 1。"""
     kwargs.setdefault("account_id", 1)
     return manual_module.ManualOrderIn(**kwargs)
 

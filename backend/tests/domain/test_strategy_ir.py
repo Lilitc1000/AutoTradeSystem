@@ -1,4 +1,4 @@
-"""Strategy IR v1 契约：条件树/状态机/动作/执行/参数/预设（B8-A）。"""
+"""Strategy IR v1 契约：条件树/状态机/动作/执行/参数/预设。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""CODE live 运行时的 ``CodeLiveRuntime`` 核心（G-01-E3-A7）。
+"""CODE live 运行时的 ``CodeLiveRuntime`` 核心。
 
 构造/公开只读 API/事件写入留在这里；门控、bar、成交、请求、沙箱与保护单
 分别在 ``strategy_live_code_*`` mixin。行为与拆分前逐字等价。

@@ -1,4 +1,4 @@
-"""换月领域契约（Wave RC-F1）：``RollPolicy`` 纯决策，不依赖 DB/网络/时钟。
+"""换月领域契约：``RollPolicy`` 纯决策，不依赖 DB/网络/时钟。
 
 边界：
 - 只做纯计算：输入快照 → 输出移仓计划；不写库、不发单、不改持仓。
@@ -29,7 +29,7 @@ from ...common.errors import ValidationError
 from ...common.types import ZERO, Price, Quantity, round_to_tick
 from .model.signal import Direction
 
-# 计划初始/阻断状态（完整状态机见设计 §6.2，本批只产出初始状态）
+# 计划初始/阻断状态（完整状态机见设计 §6.2，此处只产出初始状态）
 ROLL_STATUS_WAITING_EXEC_BAR = "WAITING_EXEC_BAR"
 ROLL_STATUS_MANUAL_REQUIRED = "MANUAL_REQUIRED"
 

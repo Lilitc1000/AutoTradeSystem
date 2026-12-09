@@ -1,6 +1,6 @@
 """柜台持仓快照读取（Redis，trade_gateway 写入）。
 
-本文件由 ``trading.application.broker_snapshot`` 原样下沉 kernel（G-08-C）：
+本文件由 ``trading.application.broker_snapshot`` 原样下沉 kernel：
 读取逻辑只依赖 ``common.settings``，属于跨进程 Redis 快照契约，account 运行态
 判定与切换预检都通过该实现读取，避免 application 域向上依赖 execution。
 

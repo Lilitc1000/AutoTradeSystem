@@ -57,7 +57,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def _user_scope(user: WebUser) -> WriteScope:
-    """普通用户 self 写作用域（B3-C）：只能写本人账号。"""
+    """普通用户 self 写作用域：只能写本人账号。"""
     return WriteScope(mode="self", actor_id=int(user.id), actor_role=str(user.role))
 
 SIGNAL_TS = datetime(2026, 1, 5, 14, 45)

@@ -4,7 +4,7 @@
  *  - 新建自定义策略、策略详情源码、历史版本预览统一用本组件，不再用 textarea；
  *  - 高度由 `height` 控制，内部滚动，避免长代码撑破弹窗；
  *  - 必须开启 `EditorView.lineWrapping`：源码常见超长 import/注释，若靠横向滚动，
- *    右边界会静默截断且没有可见滚动提示（UI 审 P1-1）；换行后长行完整可读，
+ *    右边界会静默截断且没有可见滚动提示（UI 审定要求）；换行后长行完整可读，
  *    行号/高亮/缩进仍由 CodeMirror 提供；
  *  - `readonly` 必须支持运行时切换：运行中实例/历史版本预览只读，停止后恢复编辑；
  *    因此只读扩展放在 Compartment 里，watch 到变化就 reconfigure，不能只在初始化时生效；
@@ -54,7 +54,7 @@ function _extensions() {
         overflow: "auto",
       },
       ".cm-content": { minHeight: "100%" },
-      // 折行悬挂缩进（B2-UI-02）：lineWrapping 后续行默认顶格，与首行无法区分。
+      // 折行悬挂缩进：lineWrapping 后续行默认顶格，与首行无法区分。
       // 用标准悬挂缩进技巧：padding-left 让整行（含续行）右移 1.2em，
       // text-indent 负值只把首行回拉到原 6px 内边距处，续行因此相对首行缩进 1.2em
       // （mono 12px 下约 2ch）。这里不用 `ch`：Web 字体异步加载前 `ch` 会按 fallback

@@ -1,4 +1,4 @@
-"""部分平仓后按权威持仓缩量保护单（G-01-E3-C4）。
+"""部分平仓后按权威持仓缩量保护单。
 
 B-020：只在成功柜台快照后统一收敛；只缩不增、同值幂等、OCO 组取最小值
 同值、换月/新单宽限/成交扩量标记跳过，读不到权威量一律 deferred。调用方
@@ -93,7 +93,7 @@ async def sync_armed_protective_quantities(
     - 成交扩量标记：``_upsert_bracket``（经 ``upsert_bracket_from_fill``，含
       resync 路径）数量扩大时写 ``{prefix}:protective:qty_expanded:<protective_id>``
       （TTL = 宽限 + 余量），带标记的行按 ``NEW_ORDER_GRACE`` 跳过；标记不存在且
-      ``created_at`` 已超宽限 → 可缩。Redis 读取失败 → 本批全部 deferred
+      ``created_at`` 已超宽限 → 可缩。Redis 读取失败 → 本轮全部 deferred
       （``QUANTITY_MARKER_UNAVAILABLE``），宁可晚缩也不误缩；读写失败只告警/限频
       风险事件，不阻断调用方；
     - OCO 组存在非 ARMED 腿 → 整组跳过；组内取候选最小值，所有被缩腿同值；

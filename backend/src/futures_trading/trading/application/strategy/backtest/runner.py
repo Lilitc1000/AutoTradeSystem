@@ -77,7 +77,7 @@ def run_backtest(
     if config.cost_model is None:
         # INV-COST-13/16：缺成本配置即失败，不静默回退旧 1 tick/10 元默认。
         raise ValidationError("回测缺少 CostModel：必须由 backtest_service 用 DB 成本配置构建")
-    # R-11.13 / F4：单品种单标签（主连 rbl8 + 近期真实合约 → {symbol}9999）。
+    # R-11.13：单品种单标签（主连 rbl8 + 近期真实合约 → {symbol}9999）。
     # 归一必须在建时间轴之前完成，否则同品种会出现双合约持仓。
     bars_by_symbol = normalize_contracts(bars_by_symbol)
     market_data = BacktestMarketData(bars_by_symbol)
@@ -117,7 +117,7 @@ def run_backtest(
 
     # R-11.13：换月与周期字段（内置策略报告映射；不改用户策略报告字段）。
     # roll_count = 区间事件数（含空仓跳过），roll_executed_count = 实际成交数；
-    # 无事件数据与区间内 0 事件必须可区分（F6）。
+    # 无事件数据与区间内 0 事件必须可区分。
     universe = list(config.universe) or list(bars_by_symbol)
     has_roll_data = bool(
         config.roll_book is not None
@@ -157,7 +157,7 @@ def run_backtest(
         Decimal("0"),
     )
     # 事件文件整体缺失与“该品种无事件”必须分流：前者是数据缺省，报告要
-    # 显式标记 NO_ROLL_DATA；后者才是“不适用”（P1-3）。
+    # 显式标记 NO_ROLL_DATA；后者才是“不适用”（P1）。
     # 三态推导与 CODE/IR 共用 ``report_meta.build_roll_meta``（R-11.12）。
     roll_meta = build_roll_meta(
         source_present=config.roll_book is None or config.roll_book.source_present,

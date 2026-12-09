@@ -1,4 +1,4 @@
-"""IR/CODE 实盘运行时的公开命名空间（facade，G-01-E3-A7）。
+"""IR/CODE 实盘运行时的公开命名空间（facade）。
 
 实现已按职责拆分到 ``strategy_live_runtime_*`` / ``strategy_live_ir_*`` /
 ``strategy_live_code_*`` / ``strategy_live_intent_*`` 模块；本文件只 re-export，

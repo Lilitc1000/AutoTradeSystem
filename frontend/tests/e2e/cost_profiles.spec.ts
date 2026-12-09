@@ -1,4 +1,4 @@
-/** E2E：成本配置页 `/settings/costs`（Wave RC-C1，设计 §10 / W-RC-C14 前端部分）。
+/** E2E：成本配置页 `/settings/costs`（设计 §10 前端部分）。
  *
  *  隔离 lane（`scripts/test/run_e2e.sh`）用真实登录 + 真实前端，但品种/成本接口
  *  用 `page.route` mock（不依赖真实 seed 数据，不碰生产）：

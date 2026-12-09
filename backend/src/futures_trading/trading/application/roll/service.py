@@ -1,4 +1,4 @@
-"""换月计划创建/复用/预检（Wave RC-G1）与人工/运维 API 入口（Wave RC-G3）：
+"""换月计划创建/复用/预检与人工/运维 API 入口：
 只生成/查询计划与人工状态转换，不发送任何订单。
 
 边界（设计 §6/§7/§10/§12）：
@@ -19,8 +19,8 @@
 - 可恢复（16:30 行情不可执行 = 等执行 bar）→ 保持 ``WAITING_EXEC_BAR``，
   原因写 ``last_error`` 与审计，不降级用 TQ/旧价。
 
-``roll_executor``（目标 bar 执行/重试/保护单迁移）是 RC-G2；本模块只调用其
-人工入口（retry/manual-resolve/cancel，延迟导入避免循环）。RC-G3 手工创建：
+``roll_executor``（目标 bar 执行/重试/保护单迁移）是换月执行器；本模块只调用其
+人工入口（retry/manual-resolve/cancel，延迟导入避免循环）。人工创建：
 ``dry_run`` 只返回预检视图（无副作用），真实创建复用同一候选评估后落
 ``WAITING_EXEC_BAR``；权限/账号隔离在 ``_require_account``/``require_plan_access``
 单一出口，路由层只映射 HTTP 状态码。
@@ -99,7 +99,7 @@ AUDIT_OBSERVED = "roll.observed"
 AUDIT_DEFERRED = "roll.deferred"
 AUDIT_MANUAL_REQUIRED = "roll.manual_required"
 
-# 风险事件（设计 §12；本批新增 ROLL_DETECTION_FAILED 用于维护流程异常）。
+# 风险事件（设计 §12；ROLL_DETECTION_FAILED 用于维护流程异常）。
 RISK_MANUAL_REQUIRED = "ROLL_MANUAL_REQUIRED"
 RISK_COST_UNKNOWN = "ROLL_COST_UNKNOWN"
 RISK_REDUCED = "ROLL_REDUCED_BY_POSITION_LIMIT"
@@ -588,7 +588,7 @@ async def create_or_reuse_plan(
     )
 
 
-# ---------------------------------------------------------------- 人工/运维 API（Wave RC-G3）
+# ---------------------------------------------------------------- 人工/运维 API
 
 
 def _iso(moment: datetime | None) -> str | None:

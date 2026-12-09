@@ -186,7 +186,7 @@ const ownerUnknown = computed(() => myId.value === null && accounts.value.length
 /** 我的唯一激活账号：只有它显示“使用中”，他人 active 显示“其他用户使用中”。 */
 const myActiveId = computed(() => myActiveAccountId(accounts.value, myId.value));
 
-/* ---------------- P2-01 owner 作用域（共享 store，仅 admin） ---------------- */
+/* ---------------- owner 作用域（共享 store，仅 admin） ---------------- */
 
 const scope = useOwnerScopeStore();
 /** 快速切换 owner 时丢弃旧响应，避免“新筛选 + 旧列表”。 */

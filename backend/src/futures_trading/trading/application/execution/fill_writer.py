@@ -12,7 +12,7 @@ orders/trades 表无人写——持仓表、成交明细、账户摘要全部无
   不得重复插入，也不得重复增加订单成交量；
 - 成交时间用 CTP ``TradeDate + TradeTime`` 组合，跨零点不再用“收到当天”补日期。
 
-（P0-3）：
+（P0）：
 - ``orders.quantity`` 是委托量，只能来自提交投影/委托回报；成交回报不得
   用累计成交量冒充委托量；
 - 提交投影缺失时仍要落成交（不能丢），但订单以本笔成交量作占位、状态置
@@ -20,7 +20,7 @@ orders/trades 表无人写——持仓表、成交明细、账户摘要全部无
 - 同时落库的提交投影（quantity=3）优先：两笔成交 1+2 后 quantity=3、filled=3。
 
 已知边界（P1 接受，文档注明）：trade.fill 是 Redis pub/sub——api_dashboard
-停机期间的成交会丢失（对账补齐走 CTP ReqQryOrder，属 Wave 2 修复通道）。
+停机期间的成交会丢失（对账补齐走 CTP ReqQryOrder，属网关修复通道）。
 """
 
 from __future__ import annotations
@@ -336,7 +336,7 @@ class FillWriter:
                 total_filled = await refresh_order_fill(session, order_pk, status=order_status)
                 if account_id is not None and offset == "OPEN":
                     # 与成交落库同事务：保护单创建失败会回滚成交，不再出现
-                    # “成交已落库、保护单静默丢失”（P1-10）。
+                    # “成交已落库、保护单静默丢失”（P1）。
                     await upsert_bracket_from_fill(
                         parent_order_id=order_id,
                         account_id=account_id,

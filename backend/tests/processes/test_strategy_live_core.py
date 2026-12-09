@@ -234,7 +234,7 @@ async def test_live_instance_without_binding_is_rejected(
 
 
 class _FakeBus:
-    """只提供 bar/trade 订阅；O4-D 硬切后父进程不再持有报单发布通道。"""
+    """只提供 bar/trade 订阅；硬切后父进程不再持有报单发布通道。"""
 
     def __init__(self, payloads: list[dict[str, object]]) -> None:
         self._payloads = payloads
@@ -1431,7 +1431,7 @@ async def test_private_access_stops_instance_without_restart(
     assert calls["redis_deleted"] == "si-private"
 
 
-# ---------------------------------------------------------------- B8-C3 CODE 沙箱发布边界
+# ---------------------------------------------------------------- CODE 沙箱发布边界
 
 _CODE_SOURCE = """
 from futures_trading.strategy_sdk import Strategy
@@ -1544,7 +1544,7 @@ async def test_code_worker_returns_actions_without_publish_channel(
 async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """父进程在落库后交出 outbox 计划：worker 请求期间无发布通道（O4-D）。"""
+    """父进程在落库后交出 outbox 计划：worker 请求期间无发布通道。"""
     _FakeCodeSandbox.instances.clear()
     monkeypatch.setattr(
         strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox
@@ -2050,7 +2050,7 @@ async def _r235_consume(
 ) -> None:
     """走生产 supervisor 消费路径：真实 runtime + 总线，落库用替身记录。
 
-    ``orders`` 收集 flush 事务交给 outbox 的报单 payload（O4-D 后父进程不再
+    ``orders`` 收集 flush 事务交给 outbox 的报单 payload（硬切后父进程不再
     direct publish，只能从这里观察“允许发出的报单”）。
     """
     supervisor = strategy_core.StrategySupervisor()

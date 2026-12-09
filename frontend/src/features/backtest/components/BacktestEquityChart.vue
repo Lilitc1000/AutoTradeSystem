@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测权益曲线容器（F5-B2）：ECharts 生命周期由 useBacktestEquityChart 管理。
+/** 回测权益曲线容器：ECharts 生命周期由 useBacktestEquityChart 管理。
  *
  *  读取 equity 数据与空态文案；DOM 仅在有点时渲染（旧任务/未保存显示空态）。
  */

@@ -1,4 +1,4 @@
-"""R-08 保护单更新运行时测试（G-01-E3 从 ``test_strategy_live_runtime`` 迁出）。
+"""R-08 保护单更新运行时测试（从 ``test_strategy_live_runtime`` 迁出）。
 
 仅迁移测试文件位置，用例与断言不变；复用原测试模块的 bar/plan/CODE 辅助与
 ``TestCodeReplay.CODE``。

@@ -110,7 +110,7 @@ def test_account_patch_normalizes_and_omits_unset() -> None:
     assert AccountPatch().model_dump(exclude_unset=True) == {}
 
 
-# ---------------------------------------------------------------- F80-D 行情窗口 profile
+# ---------------------------------------------------------------- 行情窗口 profile
 
 
 def test_account_in_ctp_session_profile_defaults_standard() -> None:

@@ -1,6 +1,6 @@
-"""A2b：内置回测语义单一实现静态门禁 + 变异探针。
+"""内置回测语义单一实现静态门禁 + 变异探针。
 
-设计页 §D0b.3 / §9.3 A2-E03/E04：
+设计页 §D0b.3 / §9.3：
 - ``BacktestEngine`` / ``BuiltinSignalRuntime`` 不得再定义换月/成交/复权/
   ATR/裁决/风险等复制方法；源码扫描只允许 ``builtin_semantics`` 命中；
 - monkeypatch 共享实现（换月编排 / 成交入账）后，经典与内置输出必须
@@ -24,7 +24,7 @@ SHARED_MODULE = "builtin_semantics.py"
 ENGINE_FILE = TRADING_ROOT / "application" / "strategy" / "backtest" / "engine.py"
 BUILTIN_FILE = TRADING_ROOT / "application" / "strategy" / "backtest" / "builtin_signal_runtime.py"
 
-# 设计页 §D0b.3 A2-E03：这些复制方法只允许出现在共享模块。
+# 设计页 §D0b.3：这些复制方法只允许出现在共享模块。
 FORBIDDEN_METHODS = frozenset(
     {
         "_apply_fills",
@@ -51,7 +51,7 @@ DEF_RE = re.compile(
 )
 # A2b 不统一 CODE/IR（设计页 §D0b.2）：strategy_runtime 的 `_apply_fills`/
 # `_symbol_position` 是 CODE 逐仓语义；main_contract_service 的 `_belongs_to`
-# 是更严格的快照校验（3/4 位月份），均非本批复制核心，显式记录以便审计。
+# 是更严格的快照校验（3/4 位月份），均非共享复制核心，显式记录以便审计。
 OUT_OF_SCOPE_HITS = {
     ("application/strategy/live/strategy_runtime.py", "_apply_fills"),
     ("application/strategy/live/strategy_runtime.py", "_symbol_position"),

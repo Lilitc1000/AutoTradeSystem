@@ -1,4 +1,4 @@
-"""``IrLiveRuntime`` 的订单身份/终态/过期/拒单 mixin（G-01-E3-A4）。"""
+"""``IrLiveRuntime`` 的订单身份/终态/过期/拒单 mixin。"""
 
 from __future__ import annotations
 

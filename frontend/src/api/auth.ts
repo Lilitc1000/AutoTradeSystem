@@ -4,7 +4,7 @@
 
 import { createApiRequester } from "./request";
 
-/** /me 响应：`id` 是资源归属判定的唯一依据（W12-B1-C01）。
+/** /me 响应：`id` 是资源归属判定的唯一依据。
  *  login/bootstrap 响应不含 id，store 会在登录后补一次 /me；补失败时 id=null。 */
 export interface AuthUser {
   id: number | null;

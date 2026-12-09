@@ -1,7 +1,7 @@
 """F-10 A：人工平仓任务服务层（创建/幂等/重复保护/查询/取消）。
 
 真实 PG（``db`` fixture，测试库名必须含 ``_test``）+ 假柜台快照；
-不触碰 Redis/CTP，不产生任何报单。执行器（attempt/重试/租约）在 F10-B。
+不触碰 Redis/CTP，不产生任何报单。执行器（attempt/重试/租约）在独立执行器模块。
 """
 
 from __future__ import annotations

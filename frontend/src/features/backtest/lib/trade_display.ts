@@ -1,7 +1,7 @@
-/** 回测页局部展示纯函数（F5-B1，从 BacktestView 抽出，输出保持不变）。
+/** 回测页局部展示纯函数（从 BacktestView 抽出，输出保持不变）。
  *
- *  `fmtNum/metricClass` 目前是本页专属口径（与 `lib/format` 的收敛属 F2），
- *  只抽不改：锁定旧输出，后续 F2 收敛时再评估等价性。
+ *  `fmtNum/metricClass` 目前是本页专属口径（与 `lib/format` 的收敛另行评估），
+ *  只抽不改：锁定旧输出，后续收敛时再评估等价性。
  */
 
 import type { BacktestRunSummary } from "../../../api/backtest";

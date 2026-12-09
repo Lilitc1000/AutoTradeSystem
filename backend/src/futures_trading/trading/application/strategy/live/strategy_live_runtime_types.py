@@ -1,4 +1,4 @@
-"""strategy_live_runtime 的共享常量与数据类（G-01-E3-A1）。
+"""strategy_live_runtime 的共享常量与数据类。
 
 从 ``strategy_live_runtime`` 原样搬出，函数/字段定义不改；只供运行时各 mixin
 与 intent book 共享，避免把类型定义留在 facade。
@@ -38,7 +38,7 @@ BAR_SOURCE_MISSING = "BAR_SOURCE_MISSING"
 
 # 同 (instance, symbol, action=CLOSE, account) 已有活动 intent 时的阻断事件/原因码。
 CLOSE_IN_FLIGHT = "CLOSE_IN_FLIGHT"
-# RC-G2：该品种的 ownership 正处于换月计划中（roll_plans 非终态）；策略的
+# 该品种的 ownership 正处于换月计划中（roll_plans 非终态）；策略的
 # OPEN/CLOSE 一律拒绝，避免与移仓腿重复开/平（INV-ROLL-10）。
 ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
 # R-10：``risk`` 是版本级系统保留参数（JSON Schema 风格，含 properties），

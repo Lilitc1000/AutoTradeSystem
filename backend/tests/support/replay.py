@@ -120,7 +120,7 @@ class BrokerOrderEvent:
     """柜台委托事件。
 
     ``local_status`` 同时作为本地投影与柜台快照的状态口径；``raw_status``
-    用于需要区分 CTP 原始 OrderStatus 的 B7 场景（默认留空）。
+    用于需要区分 CTP 原始 OrderStatus 的场景（默认留空）。
     """
 
     order_ref: str

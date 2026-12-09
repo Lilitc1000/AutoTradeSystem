@@ -1,4 +1,4 @@
-"""结算单拉取观测 API（admin-only）与运维 CLI（W3-17）。
+"""结算单拉取观测 API（admin-only）与运维 CLI。
 
 守住的边界（docs/agents/settlement-fetch-design.md §11/§13）：
 

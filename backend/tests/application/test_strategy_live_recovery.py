@@ -810,7 +810,7 @@ async def test_recovery_close_filled_reduces_ownership(recovery_db) -> None:
     assert row.release_reason == "FLAT"
 
 
-# ---------------------------------------------------------------- O4-A 撤单 outbox
+# ---------------------------------------------------------------- 撤单 outbox
 
 
 async def test_recovery_writes_cancel_outbox_in_same_transaction(

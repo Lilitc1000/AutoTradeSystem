@@ -1,4 +1,4 @@
-"""进程心跳路由（G-01-E1-G）：三 worker 心跳快照。
+"""进程心跳路由：三 worker 心跳快照。
 
 从 ``trading.py`` 原样迁出 ``GET /heartbeat``，保持 path/method/schema/tags/
 operationId 不变。读取 key 与 ProcessBase/strategy_core 写入侧一致：

@@ -1,9 +1,9 @@
-"""A0 对拍门：固定样本 + 真实 rb 基线 + 双周期/共享计划探针。
+"""对拍门：固定样本 + 真实 rb 基线 + 双周期/共享计划探针。
 
 本模块只采集与断言现状基线，不改任何业务代码。证据写
 ``backend/data/acceptance/202612/batch3/a0/``（gitignored）。
 
-A0-E09 是采集时点的一次性门禁，已冻结为
+该门禁是采集时点的一次性门禁，已冻结为
 ``tests/support/equivalence_workspace_snapshot.json``；A1~A4 按设计修改核心文件属预期，
 不再以当前工作区 git status 断言 A0 边界。
 """
@@ -162,11 +162,11 @@ def test_shared_plan_probe(baseline_evidence: dict[str, Any]) -> None:
 
 
 def test_code_boundary(baseline_evidence: dict[str, Any]) -> None:
-    """校验 A0 采集时点冻结的边界结论，不以当前工作区改动为准。
+    """校验基线采集时点冻结的边界结论，不以当前工作区改动为准。
 
-    A0（2026-12-03）采集时核心文件未改动是当时的一次性放行门；后续 A1~A4
+    基线（2026-12-03）采集时核心文件未改动是当时的一次性放行门；后续 A1~A4
     按设计修改 runner/engine/runtime 属预期，若仍断言当前 git status 会把
-    后续批次误判为回归。历史证据仍保留在 A0_REPORT 与证据目录。
+    后续变更误判为回归。历史证据仍保留在基线报告与证据目录。
     """
     snapshot = json.loads(WORKSPACE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     assert snapshot["phase"] == "A0"
@@ -176,7 +176,7 @@ def test_code_boundary(baseline_evidence: dict[str, Any]) -> None:
     assert "后续批次" in snapshot["policy"]
     assert snapshot["evidence_report"].endswith("batch3/a0/A0_REPORT.md")
 
-    # 证据仍随每次采集刷新，并明确标注 E09 为采集时点门禁。
+    # 证据仍随每次采集刷新，并明确标注采集时点门禁。
     report = baseline_evidence["report_markdown"]
     assert "A0-E09 工作区边界（采集时点）" in report, report
     assert "后续批次" in report, report

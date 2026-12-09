@@ -165,7 +165,7 @@ async def test_rejected_result_is_audited(
     assert result.detail["error"] == "无持仓"
 
 
-# ---------------------------------------------------------------- F-10-P1-C
+# ---------------------------------------------------------------- 平仓归零 sweep
 # 柜台持仓归零统一 sweep：scope = account_id + contract + position_direction，
 # 只处理 ARMED、只改 DB（不撤交易所单）、换月 scope 跳过、幂等不重复审计。
 

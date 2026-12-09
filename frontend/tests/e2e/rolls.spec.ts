@@ -1,4 +1,4 @@
-/** E2E：换月计划页（Wave RC-H，设计 §14.4 / W-RC-R18）。
+/** E2E：换月计划页（设计 §14.4）。
  *
  *  隔离 lane（`scripts/test/run_e2e.sh`）不启动 trade_gateway，数据库里也没有可移仓持仓，
  *  因此计划列表/详情/预检用 `page.route` mock（与既有 E2E fixture 模式一致，不碰生产）；

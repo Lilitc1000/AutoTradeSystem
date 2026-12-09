@@ -1,4 +1,4 @@
-"""Strategy IR v1 回测运行时：事件/闭合 bar/三值/归属/执行窗口/lookahead（B8-B）。"""
+"""Strategy IR v1 回测运行时：事件/闭合 bar/三值/归属/执行窗口/lookahead。"""
 
 from __future__ import annotations
 

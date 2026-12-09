@@ -1,11 +1,11 @@
-"""交易账号的归属/写作用域解析（P2-01 / B3-C）。
+"""交易账号的归属/写作用域解析。
 
-读口径（P2-01）：任何角色（含管理员）默认只看**自己**的交易账号；只有显式
+读口径（P2）：任何角色（含管理员）默认只看**自己**的交易账号；只有显式
 ``account_id`` / ``owner_id`` 参数才扩到他人，``aggregate=true`` 才请求
 跨 owner 全量。普通用户传 ``owner_id``/``aggregate`` 一律 403，不静默降级
 （避免前端误以为筛选生效）。
 
-写口径（B3-C）：账号写接口的 ``owner_id`` 只表示“当前查看视图”，该视图下
+写口径：账号写接口的 ``owner_id`` 只表示“当前查看视图”，该视图下
 写操作一律只读；跨 owner 写必须显式 ``scope=global`` 且 actor 为 admin。
 ``owner_id`` 与 ``scope`` 同传或 scope 非法返回 422，不猜测优先级。
 
@@ -114,7 +114,7 @@ async def resolve_account_scope(
 def resolve_write_scope(
     user: CurrentUser, *, owner_id: int | None = None, scope: str | None = None
 ) -> WriteScope:
-    """解析账号写接口的 owner/global scope（B3-C）。
+    """解析账号写接口的 owner/global scope。
 
     - 都不传 → self：只允许写本人账号；
     - ``owner_id`` → 该 owner 的查看视图，写操作一律只读（403

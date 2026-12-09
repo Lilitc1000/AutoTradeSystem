@@ -1,4 +1,4 @@
-/** 账号 CTP 服务窗口 profile（F80-D）：与后端 trade_accounts.ctp_session_profile 枚举一致。
+/** 账号 CTP 服务窗口 profile：与后端 trade_accounts.ctp_session_profile 枚举一致。
  *
  *  - STANDARD：标准日盘/夜盘，沿用通用交易时段（默认）；
  *  - DAY_ONLY：仅日盘 08:55–15:16，不建立夜盘连接；

@@ -1,6 +1,6 @@
 """CODE 策略沙箱 worker：每实例 bwrap 内执行用户代码，JSONL 协议。
 
-安全边界（bwrap/rlimit 见 ``platform/sandbox.py``；旧 ``strategy_worker`` 已随 B8-E 删除）：
+安全边界（bwrap/rlimit 见 ``platform/sandbox.py``；旧 ``strategy_worker`` 已删除）：
 
 - 只接收代码/参数/历史 bar/只读持仓与订单快照，不接收凭证、DB/Redis/CTP
   socket；父进程独占所有 IO 与交易出口；

@@ -1,4 +1,4 @@
-"""risk_protection 的 kernel 端口装配点（G-08-G）。
+"""risk_protection 的 kernel 端口装配点。
 
 端口实现由组合根（``trading/composition/risk_adapters.py``）注入；risk 侧
 只依赖 kernel 协议，不 import execution / settlement 的 application 实现。

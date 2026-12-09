@@ -8,7 +8,7 @@
 - ``environment_warning``：声明 SIM 但 ``broker_id`` 不在 ``SIM_BROKER_HINT_IDS``
   时只产生提示码，不改变判定、不拒绝、不降级（D-87-9=A）。
 
-纯枚举与归一化已下沉 ``common.account_environment``（G-08-B0）；本模块只保留
+纯枚举与归一化已下沉 ``common.account_environment``；本模块只保留
 fail-closed 业务判定，C 批再收敛到 account 包。
 
 禁止用 ``md_front``/``trade_front``/账号名称推断环境；前置只用于连接与展示。

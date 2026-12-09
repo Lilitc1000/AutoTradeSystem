@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的成交/订单/外部平仓/快照恢复 mixin（G-01-E3-A6）。"""
+"""``CodeLiveRuntime`` 的成交/订单/外部平仓/快照恢复 mixin。"""
 
 from __future__ import annotations
 

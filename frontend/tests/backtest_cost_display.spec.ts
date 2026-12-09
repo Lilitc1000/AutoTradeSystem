@@ -1,4 +1,4 @@
-/** 回测成本展示纯函数（F5-B1）：锁定“缺失不渲染 0 / 未知枚举不回显”的旧口径。 */
+/** 回测成本展示纯函数：锁定“缺失不渲染 0 / 未知枚举不回显”的旧口径。 */
 
 import { describe, expect, it } from "vitest";
 import type { BacktestCost, BacktestTrade } from "../src/api/backtest";

@@ -4,7 +4,7 @@
 - replay：Parquet 历史数据回放（影子模式默认源，不需账号）→ md.bar.{symbol}
 - ctp：CTP 实时行情（SimNow 账号就绪后启用，需交易时段才有 tick）
 
-**canonical bar 的唯一源是 tq_stream**（S3，2026-11-16 review）：CTP 源只发
+**canonical bar 的唯一源是 tq_stream**（2026-11-16 review）：CTP 源只发
 md.tick.{symbol} + 账号级快照（md:ctp:last），以及 CTP-A 起每账号由
 ``CtpBarPipeline`` 发布的 **源频道** ``md.bar.ctp.{symbol}`` + MD 健康键
 （``md:ctp:health:{account_id}``）。**绝不发布 canonical ``md.bar.{symbol}``、

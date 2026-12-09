@@ -258,7 +258,7 @@ class TestProtectiveMigration:
 
     def test_manual_group_cost_basis_follows_declared_source(self) -> None:
         # 纯手工组（无系统外仓）腿级基准来源必须跟随调用方声明，与计划级
-        # cost_basis_source 一致；不得硬编码 TRADES（RC-G3 修复）。
+        # cost_basis_source 一致；不得硬编码 TRADES。
         decision = POLICY.decide(
             make_input(
                 strategy_qty=q("0"),

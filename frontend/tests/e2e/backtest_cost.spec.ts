@@ -1,4 +1,4 @@
-/** E2E：回测详情成本披露（Wave RC-C2 / W-RC-C15）。
+/** E2E：回测详情成本披露。
  *
  *  隔离 lane（`bash scripts/agent/test.sh e2e tests/e2e/backtest_cost.spec.ts`）：
  *  真实登录 + 真实前端，`/api/backtest/**` 全部 `page.route` mock，不写库、不碰真实

@@ -1,14 +1,14 @@
 """统一行情读取：选源、同源完整性、合约/时效/账号隔离。
 
-覆盖设计 F80-B1~B7：
+覆盖以下选源规则：
 
-- B1 LIVE EXECUTION 只选 CTP，即使 TQ 同时有效；
-- B2 LIVE 无 CTP → ``quote_unavailable``，绝不回落 TQ；
-- B3 SIM TQ 主源，TQ 滞后/缺失时整份快照切 CTP（不做字段级拼接）；
-- B4 pre_settlement 同源，缺失为 ``None``（不用另一源补）；
-- B5 盘口不跨源补齐；
-- B6 合约不匹配 → ``CONTRACT_MISMATCH``；
-- B7 过期不可执行、超前非法。
+- LIVE EXECUTION 只选 CTP，即使 TQ 同时有效；
+- LIVE 无 CTP → ``quote_unavailable``，绝不回落 TQ；
+- SIM TQ 主源，TQ 滞后/缺失时整份快照切 CTP（不做字段级拼接）；
+- pre_settlement 同源，缺失为 ``None``（不用另一源补）；
+- 盘口不跨源补齐；
+- 合约不匹配 → ``CONTRACT_MISMATCH``；
+- 过期不可执行、超前非法。
 
 不依赖真实 Redis/CTP：``select_quote`` 是纯函数；Reader 用 FakeRedis 断言 key
 维度（TQ=品种级、CTP=账号+合约级）与 Redis 故障的显式降级。
@@ -165,7 +165,7 @@ def _dumped(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-# ---------------------------------------------------------------- B1/B2 LIVE
+# ---------------------------------------------------------------- LIVE
 
 
 def test_live_execution_selects_only_ctp_even_when_tq_is_valid() -> None:
@@ -206,7 +206,7 @@ def test_live_execution_without_active_account_is_unavailable() -> None:
     assert snapshot.last is None
 
 
-# ---------------------------------------------------------------- B3 SIM
+# ---------------------------------------------------------------- SIM
 
 
 def test_sim_execution_prefers_fresh_tq() -> None:
@@ -253,7 +253,7 @@ def test_sim_execution_uses_ctp_when_tq_is_missing_or_stale() -> None:
     assert stale.last == 4000
 
 
-# ---------------------------------------------------------------- B4/B5 同源
+# ---------------------------------------------------------------- 同源
 
 
 def test_pre_settlement_missing_is_not_backfilled_from_other_source() -> None:
@@ -282,7 +282,7 @@ def test_depth_is_not_filled_from_other_source() -> None:
     assert snapshot.to_payload()["bids"] == [["4000", "1"]]
 
 
-# ---------------------------------------------------------------- B6 合约
+# ---------------------------------------------------------------- 合约
 
 
 def test_contract_mismatch_is_unavailable() -> None:
@@ -312,7 +312,7 @@ def test_contract_mismatch_is_reported_in_sim_before_switching() -> None:
     assert snapshot.last is None
 
 
-# ---------------------------------------------------------------- B7 时效
+# ---------------------------------------------------------------- 时效
 
 
 def test_stale_execution_quote_is_unavailable_with_stale_reason() -> None:

@@ -123,7 +123,7 @@ class RollVerdict:
 
 
 def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[Bar]]:
-    """回测内合约归一（设计 §3 / F4）：单品种单标签，禁止中途切真实合约。
+    """回测内合约归一（设计 §3）：单品种单标签，禁止中途切真实合约。
 
     - 序列中任一 ``contract`` 不是合法月份合约（``rbl8``/``k9999``/``kq.m@``/
       空）→ 全序列统一为 ``{symbol}9999``（与 ``Instrument.contract`` 同源）；
@@ -180,7 +180,7 @@ class RollBook:
         # 保留“有 key 但区间内 0 条”的品种，报告才能区分 NO_EVENT_DATA /
         # NO_EVENT_IN_RANGE（设计 §4 两种文案）。
         # source_present：事件文件是否存在。缺文件时报告须显式标记
-        # NO_ROLL_DATA，不能伪装成“该品种无事件/不适用”（P1-3）。
+        # NO_ROLL_DATA，不能伪装成“该品种无事件/不适用”（P1）。
         self.source_present = source_present
         self._known = set(events)
         self._events = {
@@ -279,7 +279,7 @@ class RollBook:
             for symbol, rows in self._events.items()
         }
         kept = RollBook(filtered, source_present=self.source_present)
-        # 区间裁剪不能丢“品种有没有事件数据”这一信息（F6 文案分流）。
+        # 区间裁剪不能丢“品种有没有事件数据”这一信息。
         kept._known = set(self._known)
         kept._by_lower = dict(self._by_lower)
         return kept

@@ -1,6 +1,6 @@
 """backfill 脚本测试（F-81/F-90/F-91）：目标交易日、次主连交易日缺口、失败退出码。
 
-不访问真实数据目录：目标日/缺口检测与批次排序均 mock；subprocess 用 fake 记录调用。
+不访问真实数据目录：目标日/缺口检测与分片排序均 mock；subprocess 用 fake 记录调用。
 L7 交易日用例把 ROOT/SECONDARY_ROOT 重定向到 tmp_path 后写真实 parquet。
 """
 
@@ -418,15 +418,15 @@ class TestBackfillSubprocess:
 
         assert backfill.main() == 1
         out = capsys.readouterr().out
-        # 统计仍要保留（写入/未取到），失败批次单独可见
+        # 统计仍要保留（写入/未取到），失败分片单独可见
         assert "完成：写入 2，未取到 1" in out
         assert "失败批次 1 个" in out
 
     def test_timeout_marks_failed_batch_and_continues(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """单批 subprocess 超时只记失败，不能中止后续批次（F-81）。"""
-        # 31 个品种 → 30 + 1 两个批次
+        """单批 subprocess 超时只记失败，不能中止后续分片。"""
+        # 31 个品种 → 30 + 1 两个分片
         monkeypatch.setattr(
             backfill, "find_gaps", lambda *_a, **_k: {"1m": [f"s{i}" for i in range(31)]}
         )

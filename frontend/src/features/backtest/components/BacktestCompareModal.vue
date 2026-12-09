@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测对比弹窗（F5-B2）：展示已选任务的关键指标与策略/版本。 */
+/** 回测对比弹窗：展示已选任务的关键指标与策略/版本。 */
 
 import { computed } from "vue";
 import { NAlert, NEmpty, NModal, NSpin } from "naive-ui";

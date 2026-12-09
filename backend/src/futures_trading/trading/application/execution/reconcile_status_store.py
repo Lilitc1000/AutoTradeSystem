@@ -44,7 +44,7 @@ RECONCILE_PERIOD_SECONDS = 60.0
 
 
 def reconcile_key(account_id: int) -> str:
-    """账号级对账状态键（W2-09）；旧全局键只做兼容读取。"""
+    """账号级对账状态键（账号级）；旧全局键只做兼容读取。"""
     return f"{RECONCILE_KEY}:{int(account_id)}"
 
 

@@ -1,7 +1,7 @@
 /** 策略详情展示辅助（从 StrategyDetailView 抽出）。
  *
  *  只做「数据 → 展示文案/标签色」映射，不含请求与 Vue 状态；纯函数可直接单测。
- *  注意：`fmtTime` 是 view 局部格式化，语义不与 F2 的通用格式化合并。
+ *  注意：`fmtTime` 是 view 局部格式化，语义不与通用格式化合并。
  */
 
 import type { DryRunErrorItem, StrategyInstance, StrategyKind } from "../../../api/strategies";

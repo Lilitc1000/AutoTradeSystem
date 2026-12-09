@@ -1,4 +1,4 @@
-"""strategy_live_runtime 的实盘后复权维护器（G-01-E3-A1）。"""
+"""strategy_live_runtime 的实盘后复权维护器。"""
 
 from __future__ import annotations
 

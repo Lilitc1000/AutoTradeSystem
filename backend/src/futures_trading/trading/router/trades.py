@@ -1,4 +1,4 @@
-"""成交与信号只读路由（G-01-E1-C）：成交列表/详情、信号历史。
+"""成交与信号只读路由：成交列表/详情、信号历史。
 
 从 ``trading.py`` 原样迁出，保持 path/method/schema/tags/operationId 不变。
 FIFO 盈亏与 ``unknown_fields`` 口径、账号归属 ``coalesce(trade, order)`` 均
@@ -171,7 +171,7 @@ async def list_trades(
         conditions.append(Trade.ts <= end_at)
     async with _session() as session:
         # C06：需要订单维度字段，统一 outerjoin；归属仍按
-        # coalesce(trade.account_id, order.account_id)（P1-2），历史行不串账号。
+        # coalesce(trade.account_id, order.account_id)（P1），历史行不串账号。
         total = int(
             (
                 await session.scalar(
@@ -244,7 +244,7 @@ async def list_trades(
 
 @router.get("/trades/{trade_pk}")
 async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object]:
-    """单笔成交详情（W12-B1-C06b）：DB 主键定位，owner/admin 鉴权。
+    """单笔成交详情：DB 主键定位，owner/admin 鉴权。
 
     路径参数用 ``trades.id``（DB 主键），不用柜台 TradeID——后者跨账号会
     重复。字段按契约 §8.1.5 输出；手续费/柜台成交号/盈亏等缺失项返回

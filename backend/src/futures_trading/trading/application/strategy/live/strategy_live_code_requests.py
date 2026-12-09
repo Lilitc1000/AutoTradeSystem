@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的声明动作/请求处理 mixin（G-01-E3-A7）。"""
+"""``CodeLiveRuntime`` 的声明动作/请求处理 mixin。"""
 
 from __future__ import annotations
 

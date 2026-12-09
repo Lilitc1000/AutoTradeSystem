@@ -1,6 +1,6 @@
 """Strategy IR v1 回测运行时（内存实现，与实盘共用事件/评估/ownership 语义）。
 
-本模块实现 B8-B 的**回测部分**，不访问 DB/Redis/网络：
+本模块实现**回测部分**，不访问 DB/Redis/网络：
 
 - **事件时钟**：bar 的 ``close_ts = ts + interval`` 是事件时间；排序键
   ``(close_ts, phase_rank, timeframe_minutes, symbol, rule_id)``，同一时刻

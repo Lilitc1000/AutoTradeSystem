@@ -1,4 +1,4 @@
-"""平台保护单 API（M4-G-1）：创建/列表/修改/撤销 + OCO 组改价。
+"""平台保护单 API：创建/列表/修改/撤销 + OCO 组改价。
 
 触发执行在 trade_gateway 后续接入；本路由只管理 owner/account 归属和状态。
 起新增错误统一 ``{code, message, context}`` 错误体（契约 §8.1.1）。
@@ -114,7 +114,7 @@ async def list_all(
     page: Annotated[int, Query(ge=1, description="页码（1 起）")] = 1,
     limit: Annotated[int, Query(ge=1, le=500, description="每页条数（1–500）")] = 20,
 ) -> dict[str, Any]:
-    """保护单列表；P2-01：默认只看自己的，显式 account_id/owner_id/aggregate 才扩围。
+    """保护单列表；P2：默认只看自己的，显式 account_id/owner_id/aggregate 才扩围。
 
     R-26：``total`` 为筛选后全量；服务层按 ``created_at DESC, id DESC`` 稳定
     排序，路由层按 ``page``/``limit`` 切页（保持旧字段与归属字段不变）。
@@ -181,7 +181,7 @@ async def create(payload: ProtectiveCreate, user: CurrentUser) -> dict[str, Any]
 async def patch_oco(
     oco_group: str, payload: OcoPatch, user: CurrentUser
 ) -> dict[str, Any]:
-    """OCO 组改价（W12-B1-C09）：同一事务更新全部 ARMED 腿，任一失败整体回滚。"""
+    """OCO 组改价：同一事务更新全部 ARMED 腿，任一失败整体回滚。"""
     try:
         # 策略维护（instance_id 非空）的腿在 service 层锁定为只读；
         # 人工 API 不提供任何内部放行开关。

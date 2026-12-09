@@ -1,4 +1,4 @@
-"""内置回测语义共享机制（批次 3 A2b）。
+"""内置回测语义共享机制。
 
 本模块是经典 ``BacktestEngine`` 与 ``BuiltinSignalRuntime`` 的**唯一**内置
 回测语义实现，按设计页 §D0b.1 下沉以下机制：
@@ -717,7 +717,7 @@ class BuiltinRollCoordinator:
     def _reject_roll(
         self, row: dict[str, object], code: str, detail: str
     ) -> dict[str, object]:
-        """拒绝该笔换月并记风险事件；不抛 InvariantViolationError（F5/U3）。"""
+        """拒绝该笔换月并记风险事件；不抛 InvariantViolationError。"""
         row["status"] = "REJECTED"
         existing = row.get("blocked_reasons")
         reasons = list(existing) if isinstance(existing, list) else []

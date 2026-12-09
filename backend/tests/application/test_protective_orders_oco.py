@@ -1,9 +1,9 @@
-"""OCO 组改价（W12-B1-C09）：事务原子性、归属、价格校验、审计。
+"""OCO 组改价：事务原子性、归属、价格校验、审计。
 
 契约 §8.1.6：
 - 同一 DB 事务更新组内全部 ARMED 的 STOP_LOSS/TAKE_PROFIT 腿；
 - 任一腿非 ARMED → 409 ``OCO_NOT_EDITABLE``（两腿都不变）；
-- 组不存在/越权 → 404；价格校验同 C07/C08；审计 ``protective.oco.update``。
+- 组不存在/越权 → 404；价格校验同单腿；审计 ``protective.oco.update``。
 """
 
 from __future__ import annotations

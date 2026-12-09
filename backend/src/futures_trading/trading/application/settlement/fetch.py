@@ -1,4 +1,4 @@
-"""结算单自动拉取作业队列（Wave S3-B；docs/agents/settlement-fetch-design.md §5）。
+"""结算单自动拉取作业队列（docs/agents/settlement-fetch-design.md §5）。
 
 职责边界：
 - 只维护 ``settlement_fetch_jobs`` 的入队 / 抢占 / 释放 / 收敛 / 汇总；

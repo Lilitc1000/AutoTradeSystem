@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 # 队列消息类型
 #
 # 实时回报走 ``q``（ORDER/TRADE/READY/DISCONNECTED），查询响应走独立的
-# ``query_q``（W1-07）。两类消息不得混在同一队列：父进程的消费协程会把
+# ``query_q``。两类消息不得混在同一队列：父进程的消费协程会把
 # 实时队列里的查询响应取走，导致 ``position_snapshot`` 等不到 POSITION。
 READY = "ready"
 TICK = "tick"
@@ -48,9 +48,9 @@ ORDER_SNAPSHOT = "order_snapshot"
 ORDER_SNAPSHOT_DONE = "order_snapshot_done"
 TRADE_SNAPSHOT = "trade_snapshot"
 TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
-QUERY_ERROR = "query_error"  # 柜台查询错误（W2-08 会扩展错误码语义）
+QUERY_ERROR = "query_error"  # 柜台查询错误（后续会扩展错误码语义）
 # 正式结算单查询响应（子→父，查询响应通道）。Content 为多包 GBK 原文，
-# worker 先按到达顺序拼接 bytes，bIsLast 才发一条消息；raw_b64 仅 A 批网关
+# worker 先按到达顺序拼接 bytes，bIsLast 才发一条消息；raw_b64 仅网关卡
 # 结果通道短 TTL 中转，不落日志/不落库。
 SETTLEMENT_INFO = "settlement_info"
 ORDER_ERROR = "order_error"  # 报单被柜台拒绝/错误回报（含 OnRspOrderInsert/OnErrRtnOrderInsert）
@@ -269,7 +269,7 @@ _ACTION_FIELDS = (
     "ActionFlag",
     "RequestID",
 )
-# TradingDay：柜台当前交易日，成交对账口径的唯一权威来源（见 P0-3 修复）。
+# TradingDay：柜台当前交易日，成交对账口径的唯一权威来源（见 P0 修复）。
 _ACCOUNT_FIELDS = (
     "TradingDay",
     "Available",
@@ -796,7 +796,7 @@ def run_ctp_worker(
     """子进程入口（模块级函数，spawn 可 pickle）。
 
     q：子→父实时回报队列；cmd_q：父→子指令队列（td 模式用）；
-    query_q：子→父查询响应队列（td 模式独立通道，W1-07）
+    query_q：子→父查询响应队列（td 模式独立通道）
     mode："md"=行情，"td"=交易（认证链 + 指令循环）
     """
     # 子进程入口：配置日志（spawn 子进程不继承父进程的 logging 配置）

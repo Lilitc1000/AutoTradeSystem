@@ -157,7 +157,7 @@ async def test_seed_failure_rolls_back_user_creation(
 async def test_e2e_seed_creates_default_copy_once(
     services: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R-22 W-B7-23：E2E 脚本与 create_user 共用 seed，重复执行不新增。"""
+    """R-22：E2E 脚本与 create_user 共用 seed，重复执行不新增。"""
     monkeypatch.setattr(e2e_seed, "database", services)
     monkeypatch.setattr(
         e2e_seed,

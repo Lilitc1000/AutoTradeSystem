@@ -254,7 +254,7 @@ async def test_detail_route_does_not_shadow_equity_curve() -> None:
     """
     # FastAPI 0.165 的 include_router 延迟展开，app/router.routes 顶层只有
     # ``_IncludedRouter`` 包装；用 OpenAPI 的 paths 顺序断言真实注册顺序，
-    # 再用子 router 的相对路径路由断言正则匹配语义（G-01-E1-B）。
+    # 再用子 router 的相对路径路由断言正则匹配语义。
     paths = list(app.openapi()["paths"])
     equity_index = paths.index("/api/trading/settlements/equity-curve")
     detail_index = paths.index("/api/trading/settlements/{settlement_id}")

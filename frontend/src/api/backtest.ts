@@ -27,7 +27,7 @@ export interface BacktestRunSummary {
   finished_at: string | null;
 }
 
-/** 逐笔费用构成（成本设计 §7；B2 契约）。
+/** 逐笔费用构成（成本设计 §7 契约）。
  *  后端尚未落库时字段缺失，渲染层必须显示“不适用”，不得用 0 冒充。 */
 export interface BacktestFeeDetail {
   /** 交易所标准计费模式：PER_LOT / BY_NOTIONAL / PER_LOT_PLUS_NOTIONAL。 */
@@ -56,9 +56,9 @@ export interface BacktestTrade {
   commission: string;
   pnl: string | null;
   ts: string;
-  /** 滑点成本（B2）；旧任务 / 未记录为 null。 */
+  /** 滑点成本；旧任务 / 未记录为 null。 */
   slippage_cost?: string | null;
-  /** 手续费构成明细（B2）；旧任务 / 未记录为 null。 */
+  /** 手续费构成明细；旧任务 / 未记录为 null。 */
   fee_detail?: BacktestFeeDetail | null;
 }
 

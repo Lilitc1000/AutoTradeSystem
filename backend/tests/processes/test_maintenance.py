@@ -798,7 +798,7 @@ class TestTraceabilityGate:
 
 
 class TestRollDetectionHook:
-    """RC-G1：16:30 核心维护成功后触发换月检测（只建计划，失败不影响维护）。"""
+    """16:30 核心维护成功后触发换月检测（只建计划，失败不影响维护）。"""
 
     def test_roll_detect_runs_after_core_success(self) -> None:
         runner = FakeRunner()

@@ -1,4 +1,4 @@
-"""手工单改单路由（G-01-E1-F）：撤单确认 + 重下剩余量。
+"""手工单改单路由：撤单确认 + 重下剩余量。
 
 从 ``trading.py`` 原样迁出 ``POST /orders/{order_id}/amend`` 及其专属
 helper / 常量，保持 path/method/schema/tags/operationId 与 202 状态码不变。
@@ -141,7 +141,7 @@ def _amend_error(
 
 
 class AmendOrderIn(BaseModel):
-    """改单请求：至少一项，且必须产生实际变化（契约 §8.1.4 W12-B1-C05）。
+    """改单请求：至少一项，且必须产生实际变化（契约 §8.1.4）。
 
     ``quantity`` 是**目标总数量**（不是增量），必须大于已成交量；重下量由
     后端按 ``quantity - filled_quantity`` 计算。``limit_price`` 只允许
@@ -149,7 +149,7 @@ class AmendOrderIn(BaseModel):
     """
 
     # 契约 §8.1.1：价格一律字符串传输；用 str 接收后自行解析，保证
-    # 业务 422 走本批统一错误体（而不是 FastAPI 默认校验列表）。
+    # 业务 422 走统一错误体（而不是 FastAPI 默认校验列表）。
     limit_price: str | None = Field(default=None, description="新限价字符串（仅 LIMIT 单）")
     quantity: int | None = Field(default=None, description="目标总数量（须大于已成交量）")
     reason: str | None = Field(default=None, max_length=200)
@@ -518,7 +518,7 @@ async def _amend_via_outbox(
 async def amend_order(
     order_id: str, payload: AmendOrderIn, user: CurrentUser
 ) -> dict[str, object]:
-    """手工单改价/改量（W12-B1-C05）：撤单 + 重下剩余量。
+    """手工单改价/改量：撤单 + 重下剩余量。
 
     硬约束（契约 §8.1.4 / §8.1.10）：
 

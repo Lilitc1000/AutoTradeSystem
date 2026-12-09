@@ -1,4 +1,4 @@
-"""回测报告 cost 块（Wave RC-A2）：字段齐全、无旧成本键、经典/IR 同构。"""
+"""回测报告 cost 块：字段齐全、无旧成本键、经典/IR 同构。"""
 
 from __future__ import annotations
 

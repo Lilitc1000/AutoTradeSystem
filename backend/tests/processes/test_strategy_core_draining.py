@@ -6,7 +6,7 @@
 - DRAINING 不占 max_live_instances；
 - 绑定账号 retained 继续、离线停止、判定失败保守继续。
 
-旧 sandbox ``_consume_worker``/``_monitor`` 已随 B8-E 删除，DRAINING 行为由
+旧 sandbox ``_consume_worker``/``_monitor`` 已删除，DRAINING 行为由
 新 live runtime 的 ``set_draining``/monitor 测试覆盖。
 """
 

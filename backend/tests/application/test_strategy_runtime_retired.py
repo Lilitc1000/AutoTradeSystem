@@ -1,6 +1,6 @@
 """旧运行时硬切换边界（实例创建/启动）。
 
-旧 worker 只能写已归档的 ``strategy_pending_signals``，因此 B8-A 必须在入口
+旧 worker 只能写已归档的 ``strategy_pending_signals``，因此必须在入口
 fail-closed：
 
 - ``create_instance``：LEGACY/NULL 或快照不完整的版本 → ``LEGACY_STRATEGY_RETIRED``；

@@ -11,7 +11,7 @@
 - ``position_policy.reverse/stack/adopt_external`` v1 只允许 false；
 - IR 与 PLAN 的 rule id/universe/timeframes 必须一致（INV-PLAN-05）。
 
-本模块不实现运行时求值（三值逻辑在 B8-B/C），也不读写 DB。
+本模块不实现运行时求值（三值逻辑在运行时层），也不读写 DB。
 """
 
 from __future__ import annotations

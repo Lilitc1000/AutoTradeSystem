@@ -1,4 +1,4 @@
-"""IR 回测引擎与报告：事件排序、多周期、时间线摘要、lookahead（B8-B）。"""
+"""IR 回测引擎与报告：事件排序、多周期、时间线摘要、lookahead。"""
 
 from __future__ import annotations
 

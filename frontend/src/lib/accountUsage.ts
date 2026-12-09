@@ -1,4 +1,4 @@
-/** 交易账号归属展示（S-11/W12-B1-C01）：用 `/me.id` 判定“我的账号”。
+/** 交易账号归属展示（S-11）：用 `/me.id` 判定“我的账号”。
  *
  *  - active：`is_active && owner_id === me.id`，每个用户只标记一个（取列表首个）；
  *  - other：`is_active` 但属于其他 owner（admin 视角），显示“其他用户使用中”且不可切换；
@@ -9,7 +9,7 @@
  *  me.id 已知时，“每用户最多一个 active”由 myActiveAccountId 保证：同一 owner
  *  的多个 active 只认第一个，其余按 other 展示（不提供切换入口）。
  *
- *  W-MA-E：账号状态不再只看 is_active。后端 runtime_state 区分
+ *  账号状态不再只看 is_active。后端 runtime_state 区分
  *  ACTIVE（使用中）/ RETAINED（保护中）/ IDLE（未激活），并给出 retained 原因。
  *  runtime_state 缺失（旧响应）时回退到归属判定，保持兼容。
  *  纯函数不依赖 Vue/DOM，单测直接覆盖。

@@ -1,8 +1,8 @@
-"""保护单平仓投影（G-01-E3-C1）。
+"""保护单平仓投影。
 
 按执行器 ``signal_id=protective-<id>`` 精确归集本保护单已平量与父单剩余可
 保护量，并提供残留订单查询。投影不完整时返回 ``None``/原因，调用方必须
-fail-closed，不得用账户总持仓或其它批次成交代替。
+fail-closed，不得用账户总持仓或其它订单的成交代替。
 """
 
 from __future__ import annotations
@@ -59,9 +59,9 @@ async def protective_closed_quantity(
 ) -> Decimal:
     """该保护单触发后已平仓的成交量（按执行器 signal_id 精确归集）。
 
-    同一账户/合约可能有多个批次同时持仓；只有 ``signal_id =
+    同一账户/合约可能有多个保护单同时持仓；只有 ``signal_id =
     protective-{protective_id}`` 的成交属于本保护单，不能用账户总持仓或
-    其它批次的成交量代替。
+    其它保护单的成交量代替。
     """
     if db_session is not None:
         return await _closed_quantity(db_session, protective_id)

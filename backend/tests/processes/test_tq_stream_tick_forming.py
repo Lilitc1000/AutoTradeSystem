@@ -4,7 +4,7 @@
 - quote → Tick 转换（时间/价格字段缺失 fail-closed）；
 - tick 聚合 1s forming（每轮每品种最多一条、内容不变不重发、final 水位守卫）；
 - 1m final 仍以 TQ kline 为准（emit_forming=False 时不出 forming）；
-- 批量 append_bars 幂等（G-03）；
+- 批量 append_bars 幂等；
 - 启动水位从 Parquet 恢复并补 pause/重启缺口（时区逆变换）；
 - 86 品种合成压测与离线 replay（不依赖开盘/网络）。
 """
@@ -623,7 +623,7 @@ class TestTickFinalDrivesAggregation:
             (30, datetime(2026, 11, 10, 11, 0)),
             (60, datetime(2026, 11, 10, 11, 0)),
         }
-        # day 首根（11-09 21:00）与 4h 08:00 桶缺更早的 1m → S1 不产 final
+        # day 首根（11-09 21:00）与 4h 08:00 桶缺更早的 1m → 不产 final
         assert all(bar.interval_minutes not in (240, 1440) for bar in rows)
         assert all(bar.final is True for bar in rows)
 
@@ -637,13 +637,13 @@ class TestTickFinalDrivesAggregation:
         # 已 final 桶先收到迟到 1m（TQ 后到）：默认不重写
         assert agg.on_final(corrected) == []
         rows = agg.override_final(corrected)
-        # 4h 08:00 桶缺更早的 1m 未 final（S1），不在最近定稿窗口
+        # 4h 08:00 桶缺更早的 1m 未 final，不在最近定稿窗口
         assert {bar.interval_minutes for bar in rows} == {3, 5, 15, 30, 60}
         five = next(bar for bar in rows if bar.interval_minutes == 5)
         assert Decimal(five.close) == Decimal("3600")
         # 11:25–11:28 各 10 手 + 覆盖后的 11:29 99 手
         assert Decimal(five.volume) == Decimal("139")
-        # 已按 TQ 覆盖重算的 3m–60m 不再留迟到记录；4h 缺根未 final（S1），
+        # 已按 TQ 覆盖重算的 3m–60m 不再留迟到记录；4h 缺根未 final，
         # 水位已推进，因此 11:29 仍登记为 4h 迟到 1m（不重开桶）
         assert agg.pop_late_bars() == [("4h", datetime(2026, 11, 10, 11, 29))]
         # 同值覆盖幂等：不再产生新的 final
@@ -783,5 +783,5 @@ class TestProvisionalNotPersisted:
             loaded = parquet_store.load_bars("rb", interval)
             assert loaded is not None and loaded
             assert all(bar.provisional is False for bar in loaded)
-        # 4h 08:00 桶缺更早的 1m → S1 未 final，因此没有落盘
+        # 4h 08:00 桶缺更早的 1m → 未 final，因此没有落盘
         assert parquet_store.load_bars("rb", "4h") is None

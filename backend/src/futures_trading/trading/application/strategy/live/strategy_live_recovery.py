@@ -17,7 +17,7 @@
 
 本模块只做 DB/快照读与显式状态收敛，不启动运行时、不发新单。撤单路径：
 
-- O4-D 硬切：撤单在同一事务写 CANCEL outbox，提交后由 dispatcher 投递
+- 硬切：撤单在同一事务写 CANCEL outbox，提交后由 dispatcher 投递
   （事务回滚则撤单不落，INV-O4A-7/C13）；不再 direct publish
   ``trade.order.cancel``。
 """

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测交易明细表（F5-B3）：分页、手续费展开、行点击定位 K 线。
+/** 回测交易明细表：分页、手续费展开、行点击定位 K 线。
  *
  *  组件只走 props/emits；分页加载/图表定位由父视图（useBacktestDetail）编排。
  */

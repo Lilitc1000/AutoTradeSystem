@@ -6,7 +6,7 @@
   限价买单在 bar.low <= limit 时成交，限价卖单在 bar.high >= limit 时成交
 - 成交驱动 Position 变化；手续费从虚拟余额扣除
 
-成本口径（Wave RC-A2）：
+成本口径：
 - 生产回测必须注入 ``CostModel``（``run_backtest`` 强制）；手续费/滑点/保证金
   全部走 domain 唯一出口 ``CostModel``，平今/平昨按 ``Position`` 今昨桶；
 - 开仓前校验可用保证金（权益 − 已占用 − 本笔手续费），不足时 ``REJECTED``

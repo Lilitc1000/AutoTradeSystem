@@ -1,4 +1,4 @@
-/** 回测报告 meta 展示（批次 3 A4 + A5 / R-11.12，纯函数）。
+/** 回测报告 meta 展示（纯函数）。
  *
  *  后端三路报告（内置/CODE/IR）统一输出 `execution_interval` / `signal_intervals` /
  *  `roll_applicable|roll_status|roll_reason|roll_count|roll_executed_count`；

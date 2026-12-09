@@ -1,7 +1,7 @@
 """路 A 后复权序列验收（INV-ADJ-1/2/3）：真实 rb 全历史 + 合成 + 三路径对拍。
 
 覆盖：
-- TR/ATR 连续性（P1-2：跨根 TR 含前收）。单 bar TR（不含前收）对「同根
+- TR/ATR 连续性（P1：跨根 TR 含前收）。单 bar TR（不含前收）对「同根
   四价同加 offset」逐位不变——raw 与 adj 的 TR/ATR 恒等，断言全空洞；跨根
   TR 只在 offset 变化的换月根出现差异，才能检验「换月点无 gap 尖峰」：
   ① raw 序列在换月根 TR 含 ≈gap 跳变（尖峰存在，问题真实）；
@@ -10,9 +10,9 @@
 - adj/raw 差异仅限换月交易日：offset（adj−raw）为分段常数，日间变化只
   允许发生在换月交易日首根（夜盘品种 = 前一自然日 21:00），变化量 = −gap。
 - 产物打标：被平移的 bar adj=True，未平移 bar adj=False（INV-ADJ-1）。
-- 合成用例（P1-3a）：指标窗口恰好跨换月边界——raw 与 adj 的 SMA/ATR
+- 合成用例（P1）：指标窗口恰好跨换月边界——raw 与 adj 的 SMA/ATR
   确定性地不同、adj 侧连续，证明 adj 路径真实生效而非恒等旁路。
-- 三路径对拍（P2-2）：rb 2026-09-02 真实换月日，内置 engine / CODE 回测
+- 三路径对拍（P2）：rb 2026-09-02 真实换月日，内置 engine / CODE 回测
   （adjust_bars 信号源）/ live IR runtime 三方 MA/ATR 逐位一致。
 """
 
@@ -57,7 +57,7 @@ ZERO = Decimal("0")
 
 
 def _true_range(prev_close: Decimal | None, bar: Bar) -> Decimal:
-    """跨根 TR（含前收，P1-2）：前收项让换月 gap 跳变进入 TR。
+    """跨根 TR（含前收，P1）：前收项让换月 gap 跳变进入 TR。
 
     单 bar TR 只用本根 OHLC——adj 是同根四价同加 offset，逐项抵消，raw 与
     adj 的 TR 恒等，任何尖峰断言都空洞；跨根 TR 在 offset 变化的换月根

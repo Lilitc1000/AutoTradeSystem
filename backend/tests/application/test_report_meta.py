@@ -1,4 +1,4 @@
-"""报告 meta（R-11.12 / 批次 3 A4）：周期推导与换月三态统一契约。"""
+"""报告 meta（R-11.12）：周期推导与换月三态统一契约。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""``IrLiveRuntime`` 的历史预热/执行窗口/意图创建辅助 mixin（G-01-E3-A4）。
+"""``IrLiveRuntime`` 的历史预热/执行窗口/意图创建辅助 mixin。
 
 只放**不含 ``super()``** 的方法；含 ``super()`` 的 ``register_bar`` /
 ``on_signal_bar`` / ``on_execution_bar`` / ``seed_history`` / ``advance_to`` /
@@ -212,7 +212,7 @@ class IrExecutionMixin(_IrExecutionBase):
         return tuple(handed)
 
     def _execution_blocked_reason(self, intent: IrIntent, bar: Bar) -> str | None:
-        """执行前校验（与 B8-B ``_execute_intent`` 同口径，不做撮合）。"""
+        """执行前校验（与回测 ``_execute_intent`` 同口径，不做撮合）。"""
         if intent.symbol in self._rolling_symbols:
             return ROLL_IN_PROGRESS
         if Decimal(bar.volume) <= ZERO or Decimal(bar.open) <= ZERO:

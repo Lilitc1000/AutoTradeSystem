@@ -1,4 +1,4 @@
-"""CODE live 运行时的 intent book（G-01-E3-A2）。
+"""CODE live 运行时的 intent book。
 
 存储/只读投影/create/执行窗口/过期与状态内部操作；成交与订单回执拆到
 ``strategy_live_intent_fills`` / ``strategy_live_intent_orders`` mixin。

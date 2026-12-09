@@ -1,4 +1,4 @@
-/** market store 单测：账号切换清空行情快照/分时 + 在途响应/SSE 帧隔离（F80）。 */
+/** market store 单测：账号切换清空行情快照/分时 + 在途响应/SSE 帧隔离。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computed } from "vue";

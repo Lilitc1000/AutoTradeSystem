@@ -1,4 +1,4 @@
-"""风控/保护单域 kernel 端口（G-08-G）。
+"""风控/保护单域 kernel 端口。
 
 risk_protection 位于目标层序的低层，禁止 import execution / settlement 的
 application 实现（U-11～U-13）。本模块定义唯一可依赖的只读端口与 DTO：

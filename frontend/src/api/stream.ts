@@ -1,7 +1,7 @@
 /**
  * SSE 订阅：对齐后端 /api/stream（白名单频道）。
  *
- * 事件为 data: JSON（{channel, payload}）。W12-A/F-11 起后端拒绝全局交易频道、
+ * 事件为 data: JSON（{channel, payload}）。后端拒绝全局交易频道、
  * 作用域频道越权返回 404、Redis 不可用返回 503；EventSource 对非 2xx 只会
  * 静默 fail（readyState=CLOSED）且不暴露状态码，因此这里在 CLOSED 时用一次
  * 轻量 fetch 探测状态码：

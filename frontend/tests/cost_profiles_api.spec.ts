@@ -1,4 +1,4 @@
-/** 成本配置 API（Wave RC-C1）：路径/载荷、结构化错误体交 errorText 解析。
+/** 成本配置 API：路径/载荷、结构化错误体交 errorText 解析。
  *
  *  只 mock fetch，不启动后端；验证前端不吞掉 detail JSON，也不把原始 JSON 上屏。
  */

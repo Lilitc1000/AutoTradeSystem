@@ -212,7 +212,7 @@ function isoDay(ts: number): string {
 
 const selectedDiff = computed(() => selected.value?.diff_summary.position_diffs ?? []);
 
-/* ---------------- 详情板块与导出（Wave S2-C） ---------------- */
+/* ---------------- 详情板块与导出 ---------------- */
 
 type SectionKey =
   | "funds"
@@ -599,7 +599,7 @@ function _resetPageAndReload(): void {
 }
 
 async function refresh(options: { selectLatest?: boolean } = {}) {
-  // 与权益曲线同款序号：账号切换/连续刷新时旧响应直接丢弃（W3-07/U4）。
+  // 与权益曲线同款序号：账号切换/连续刷新时旧响应直接丢弃。
   const seq = ++_listSeq;
   loading.value = true;
   error.value = null;
@@ -650,7 +650,7 @@ async function refresh(options: { selectLatest?: boolean } = {}) {
     }
   } catch (e) {
     if (seq !== _listSeq) return;
-    // 失败清空旧数据并展示错误 + 重试（W3-03）
+    // 失败清空旧数据并展示错误 + 重试。
     records.value = [];
     selected.value = null;
     total.value = 0;

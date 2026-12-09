@@ -1,4 +1,4 @@
-/** 保护单 API：止损/止盈（W12-B1-C07/C08/C09），owner/account 隔离。
+/** 保护单 API：止损/止盈，owner/account 隔离。
  *
  *  契约要点（docs/features/protective-orders.md）：
  *  - C07 创建：必须有对应方向持仓（409 NO_POSITION）、触发价按 tick 对齐

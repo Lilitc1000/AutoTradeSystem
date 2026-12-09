@@ -3,7 +3,7 @@
 职责：
 - ``consume_orders`` / ``consume_cancels``：订阅、payload 解析/毒消息丢弃、
   读取 outbox 行，然后交给 application 消费主体执行；
-- 保持 O4-D 硬切：无 ``outbox_id`` 的旧消息一律丢弃。
+- 保持硬切：无 ``outbox_id`` 的旧消息一律丢弃。
 
 边界：本模块不承载门控判定；所有业务编排在 ``outbox_order_execution`` /
 ``outbox_cancel_execution``，运行时对象（executor/router/bus/logger/回调）
@@ -51,11 +51,11 @@ async def consume_orders(
     返回拒绝原因即不下柜台，写 P0 风险事件/审计并回 ERROR 回执。查库异常
     按 DB 不可用 fail-closed 拒绝（INV-87-3）。
 
-    ``margin_check``（W12-C2 R-10）：权限校验之后、幂等占位之前评估策略
+    ``margin_check``（R-10）：权限校验之后、幂等占位之前评估策略
     OPEN 的保证金占用；拒绝不占幂等键（INV-R10-11），写 risk_events/audit_log
     并回 ERROR（含 error_code/risk_rule/risk_detail）。异常按 fail-closed 拒绝。
 
-    ``quote_check``（F80 §10.1）：所有 OPEN（含手工单、未开 R-10 的策略单）
+    ``quote_check``（§10.1）：所有 OPEN（含手工单、未开 R-10 的策略单）
     必须先拿到本账号执行源快照；LIVE 必须是 CTP ``executable``，SIM 必须是
     ``sim_executable``，否则不下柜台、写 ``risk_events(rule=QUOTE_UNAVAILABLE)``
     并回 ERROR。平仓/撤单不依赖行情，不在此拦截。

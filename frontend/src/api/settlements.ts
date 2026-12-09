@@ -1,6 +1,6 @@
 /** 结算 API：导入 CTP/CSV 结算单、查询对账记录、详情板块与 CSV 导出。
  *  导入属长请求（上传解析），显式放宽到 LONG_REQUEST_TIMEOUT_MS；
- *  详情/导出为 Wave S2-C：详情永不返回原文，导出为单文件 CSV（UTF-8 BOM）。
+ *  详情/导出：详情永不返回原文，导出为单文件 CSV（UTF-8 BOM）。
  *  看权限即可导出，导出不经过原文/其它格式（INV-S2-11/16）。 */
 
 import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
@@ -83,7 +83,7 @@ export interface SettlementEquityCurve {
   metrics_source: string;
 }
 
-/* ---------------- Wave S2-C：详情板块与 CSV 导出 ---------------- */
+/* ---------------- 详情板块与 CSV 导出 ---------------- */
 
 /** 详情整体状态：缺 document 的旧行/JSON 导入/自动快照必须显式降级，不伪造空表。 */
 export type SettlementSectionsStatus =

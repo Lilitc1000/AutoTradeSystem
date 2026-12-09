@@ -319,7 +319,7 @@ async def change_password(
 async def me(user: CurrentUser) -> dict[str, Any]:
     """当前登录用户（前端引导探活 + 顶栏展示）。
 
-    `id` 是资源归属判定的唯一依据（W12-B1-C01）：前端用它判断
+    `id` 是资源归属判定的唯一依据：前端用它判断
     `TradeAccountView.owner_id === me.id` 与订阅 `*.owner.<id>` 作用域频道。
     """
     return {

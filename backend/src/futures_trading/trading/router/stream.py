@@ -8,7 +8,7 @@ F-78 频道契约：对外只使用**逻辑频道名**（如 `md.tick.rb`），�
 频道由 `{settings.redis_key_prefix}:{逻辑名}` 构造（与 `MessageBus.channel`
 同规则）。订阅时映射为物理名，回包 `channel` 再还原为逻辑名，前端零改动。
 
-F-11 隔离（W12-B1-C02）：SSE 只允许两类逻辑频道——
+F-11 隔离：SSE 只允许两类逻辑频道——
 1. 公共行情 `md.bar.<symbol>` / `md.tick.<symbol>` / `md.quotes.batch`
    （F-78 名称不变；批量行情为精确频道，列表页一条连接即可）；
 2. 作用域频道 `trade.fill.acct.<account_id>`、`trade.order.status.acct.<account_id>`、

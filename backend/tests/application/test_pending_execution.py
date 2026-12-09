@@ -1,4 +1,4 @@
-"""A2c 慢执行 pending 重确认/成交/优先级（A2c-E02/E03/E05/E06/E07）。
+"""慢执行 pending 重确认/成交/优先级。
 
 核心断言：
 - 重确认只用 ``signal_close_ts <= exec_bar.ts`` 的截断视图（无未来函数）；
@@ -429,7 +429,7 @@ def test_pending_without_next_execution_bar_expires() -> None:
 
 
 def test_fast_execution_has_no_pending_records() -> None:
-    """A2-E09/A2c-E04：signal>=execution 保持原路径，无 pending 审计。"""
+    """signal>=execution 保持原路径，无 pending 审计。"""
     start = datetime(2026, 1, 5, 9, 0)
     signal_bars = eq.make_bars(
         interval="15m", start=start, count=8, price=Decimal("3500"), step=Decimal("1")

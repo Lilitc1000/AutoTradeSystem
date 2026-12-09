@@ -1,4 +1,4 @@
-"""交易账号写操作 owner scope（B3-C）：默认只能写本人账号。
+"""交易账号写操作 owner scope：默认只能写本人账号。
 
 HTTP 写接口的 scope 来源是 query（与读接口 ``owner_id`` 同源）：
 ``owner_id`` 表示当前查看的 owner 视图，``scope=global`` 表示显式全局

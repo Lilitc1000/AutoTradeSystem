@@ -1,4 +1,4 @@
-"""换月检测（Wave RC-G1）：读 16:30 validated 事件 → 按账号评估可计划性。
+"""换月检测：读 16:30 validated 事件 → 按账号评估可计划性。
 
 边界（设计 §4/§5/§14.1）：
 - **只读**：不建计划、不发单、不改保护单/ownership；计划落库在 ``service``。
@@ -26,7 +26,7 @@
   ``MANUAL_REQUIRED``（口径 3：差额必须被外部/未知解释）。
 
 行情口径：计划阶段只判断“是否可执行”；16:30 收盘后必然不可执行，属于可恢复
-延后（``RollPolicy`` 的 ``deferred``），不阻断建计划。执行 bar 门禁在 RC-G2。
+延后（``RollPolicy`` 的 ``deferred``），不阻断建计划。执行 bar 门禁在换月执行器。
 """
 
 from __future__ import annotations
@@ -255,7 +255,7 @@ def _latest_events(
     """只保留判定日（最近已收盘交易日）的事件 + 去重。
 
     旧事件不进入判定：账号仓位每日变化，重评过期事件会把换月计划作用到
-    新开仓上（reviewer RC-G1 P1-1）。同一事件至多判定一次，由计划幂等兜底。
+    新开仓上（reviewer P1）。同一事件至多判定一次，由计划幂等兜底。
     """
     seen: set[tuple[str, str, str, datetime]] = set()
     out: list[ValidatedRollEvent] = []
@@ -438,7 +438,7 @@ async def _position_cap(
     口径：``risk_limits.max_symbol_margin_pct × capital_slice / (价格 × 乘数 ×
     保证金率)``，向下取整。任一输入缺失（未冻结 risk_limits/无柜台均价/元数据
     缺失）→ ``None`` + ``NOT_CONFIGURED``，不静默按 0 或无限额处理。
-    计划阶段用柜台均价近似；执行前由 executor 以执行 bar 价重算（RC-G2）。
+    计划阶段用柜台均价近似；执行前由 executor 以执行 bar 价重算。
     """
     if instance_id is None or price is None or Decimal(price) <= ZERO:
         return None, "NOT_CONFIGURED"

@@ -97,7 +97,7 @@ class TestOpenOnlyRules:
 
 class TestPriorityAndFailClosed:
     def test_first_matching_rule_wins(self) -> None:
-        # 多个问题并存：对账不平 + 行情停滞 -> 返回 R01
+        # 多个问题并存：对账不平 + 行情停滞 -> 返回对账不平规则（最高优先级）
         snapshot = healthy_snapshot(instruments_reconciled=False, market_data_fresh=False)
         decision = RiskEngine().check(snapshot, is_open=True)
         assert decision.rule == "R01_RECONCILE_PENDING"

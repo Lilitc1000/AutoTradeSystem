@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测详情头（F5-B2）：标题/状态/换月提示/摘要条/report-meta/6 指标卡。
+/** 回测详情头：标题/状态/换月提示/摘要条/report-meta/6 指标卡。
  *
  *  成本折叠块由父视图经 `#cost` 插槽插入，保持原有 DOM 顺序；组件不接 store/API。
  */

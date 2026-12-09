@@ -95,7 +95,7 @@ class OrderPermissionDenial:
 
 @dataclass(frozen=True)
 class ExecutionQuoteDenial:
-    """执行行情门拒绝（F80 §10.1）：只允许本账号执行源，不可用即 fail-closed。"""
+    """执行行情门拒绝（§10.1）：只允许本账号执行源，不可用即 fail-closed。"""
 
     reason_code: str
     message: str
@@ -111,7 +111,7 @@ def is_reduce_only(command: Any) -> bool:
 
 
 async def publish_status(bus: Any, payload: dict[str, Any]) -> None:
-    """发布订单状态：全局频道 + 账号作用域频道双写（F-11/W12-B1-C02）。
+    """发布订单状态：全局频道 + 账号作用域频道双写。
 
     全局 `trade.order.status` 保留给内部消费者；SSE 只允许
     `trade.order.status.acct.<account_id>`。account_id 缺失时只发全局，
@@ -197,7 +197,7 @@ async def deny_order_by_permission(
         logger.warning(  # type: ignore[attr-defined]
             "权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
         )
-    # 回执失败只影响通知，不得让权限拒绝分支抛出并拖垮消费循环（S1）。
+    # 回执失败只影响通知，不得让权限拒绝分支抛出并拖垮消费循环。
     await safe_publish_status(
         bus,
         {

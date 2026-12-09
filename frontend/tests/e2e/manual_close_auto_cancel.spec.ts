@@ -1,4 +1,4 @@
-/** F-10-P1（W-P1-6）：人工平仓到 0 → 同 account+contract+direction 的 ARMED 保护单自动撤销。
+/** F-10：人工平仓到 0 → 同 account+contract+direction 的 ARMED 保护单自动撤销。
  *
  *  **证据口径（必读）**：本 spec 跑在隔离栈 autotrade_test + 真实 api_dashboard + 真实
  *  浏览器，没有 `page.route` 伪造任何业务接口。夹具由
@@ -7,7 +7,7 @@
  *  `ManualCloseRunner.run_once()` 推进完成——唯一被替换的是「柜台实时持仓快照」
  *  （真 CTP 才有的外部边界，返回空列表=柜台已 flat）。
  *
- *  ⇒ 这**不是 T3**，不得冒充真实 CTP 验收（W-P1-7 另排期）；也不覆盖真实报单/成交链路。
+ *  ⇒ 这**不是 T3**，不得冒充真实 CTP 验收（真实 CTP 验收另排期）；也不覆盖真实报单/成交链路。
  *
  *  覆盖点：
  *  1. 内部任务 API：任务 COMPLETED、remaining=0（证明平仓归零判定生效）；

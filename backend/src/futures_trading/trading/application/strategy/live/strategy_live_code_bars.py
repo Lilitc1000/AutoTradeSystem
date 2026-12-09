@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的 bar 注册/历史/执行窗口/replay mixin（G-01-E3-A6）。"""
+"""``CodeLiveRuntime`` 的 bar 注册/历史/执行窗口/replay mixin。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""A2c pending 状态机（A2c-E01/E05/E08）。
+"""慢执行 pending 状态机。
 
 覆盖：单键唯一、同向覆盖、反向撤销、确认/成交/失效/过期/换月、终态不可变、
 审计与统计一致、pending 实现只在共享模块定义。
@@ -191,7 +191,7 @@ def test_stats_match_audit_rows() -> None:
 
 
 def test_pending_implementation_exists_only_in_shared_module() -> None:
-    """A2c-E08：pending 状态机只在 application/strategy/pending_execution.py 定义。"""
+    """pending 状态机只在 application/strategy/pending_execution.py 定义。"""
     root = Path(__file__).resolve().parents[2] / "src" / "futures_trading"
     definitions: list[str] = []
     for path in root.rglob("*.py"):

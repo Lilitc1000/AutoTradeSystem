@@ -1,4 +1,4 @@
-/** 回测/扫描品种分组（B7 / R-20 / R-21）：按交易所适当性三组 + 散户评级展示。
+/** 回测/扫描品种分组：按交易所适当性三组 + 散户评级展示。
  *
  *  契约：
  *  - 组顺序固定为「50 万门槛 / 10 万门槛 / 散户可做 / 数据不足」，空组不返回；
@@ -7,7 +7,7 @@
  *    门槛组叶子提示「不参与默认排名」；
  *  - 默认勾选优先取 `liquidity_meta.default_symbols`（后端权威），其次取逐条
  *    `default_selected`；`stale=true` 时后端给空集合 → 默认空并提示手动选择；
- *  - 兼容：响应完全没有新字段（B7a 未上线）时按旧 `liquidity_tier` 六档分组展示，
+ *  - 兼容：响应完全没有新字段（新字段未上线）时按旧 `liquidity_tier` 六档分组展示，
  *    默认仍为高 + 中流动性，旧后端不会让页面崩。
  *
  *  纯函数，不依赖 Vue；树节点 key 加前缀，避免分组 key 与品种同名。
@@ -133,7 +133,7 @@ function _normalizeGrade(value: unknown): RetailGrade {
   return key === "HIGH" || key === "MEDIUM" || key === "LOW" ? key : "UNKNOWN";
 }
 
-/** 响应是否携带 B7 新字段；否则视为旧后端，走旧六档兼容。 */
+/** 响应是否携带新分组字段；否则视为旧后端，走旧六档兼容。 */
 export function hasLiquidityGroups(
   instruments: InstrumentItem[],
   meta?: LiquidityMeta | null,

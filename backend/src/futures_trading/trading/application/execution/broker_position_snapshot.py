@@ -1,4 +1,4 @@
-"""柜台持仓快照读取（W2-13 / F-10）：Redis 快照校验与归一化。
+"""柜台持仓快照读取：Redis 快照校验与归一化。
 
 trade_gateway 周期写入 ``trade:broker_positions:<account_id>``，后台 API/任务
 服务**不直连 CTP**（避免第二个交易会话）。快照必须同时满足：
@@ -11,7 +11,7 @@ trade_gateway 周期写入 ``trade:broker_positions:<account_id>``，后台 API/
 trades 估算可平量。本模块是 ``manual_order`` 与 F-10 任务服务的唯一实现，
 避免两套快照校验规则漂移。
 
-RC-G1 起同时映射柜台持仓均价（Q-R9：``OpenPrice`` 优先、``PositionPrice``
+读取时同时映射柜台持仓均价（Q-R9：``OpenPrice`` 优先、``PositionPrice``
 兜底，今昨按数量加权由调用方完成）；缺失保持 ``None``，供换月识别系统外仓
 成本，不得用结算价代替。
 """
@@ -56,7 +56,7 @@ SNAPSHOT_STALE = "stale"
 
 @dataclass(frozen=True)
 class BrokerPositionSnapshot:
-    """柜台持仓快照读取结果（W2-13）。"""
+    """柜台持仓快照读取结果。"""
 
     positions: list[DerivedPosition]
     state: str
@@ -65,7 +65,7 @@ class BrokerPositionSnapshot:
 
 
 async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapshot:
-    """读取柜台持仓快照并校验可用性/新鲜度（W2-13）。
+    """读取柜台持仓快照并校验可用性/新鲜度。
 
     快照来源是 Redis（周期对账写入，TTL 180s）。任一条件不满足都返回非
     ``ok`` 状态，调用方必须 fail-closed 拒绝平仓，不得回退本地 trades。

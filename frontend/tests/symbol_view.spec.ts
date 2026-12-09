@@ -1,4 +1,4 @@
-/** SymbolView 头部行情：LIVE 不可用时所有字段统一 `--`，不得部分残留混排（F80-C2）。 */
+/** SymbolView 头部行情：LIVE 不可用时所有字段统一 `--`，不得部分残留混排。 */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";

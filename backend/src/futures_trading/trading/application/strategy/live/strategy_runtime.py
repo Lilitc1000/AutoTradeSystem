@@ -221,7 +221,7 @@ def _same_bar_values(left: Bar, right: Bar) -> bool:
 
 @dataclass(frozen=True)
 class _PendingSignal:
-    """沙箱内 PENDING 镜像（旧 worker 内存态；B8 起 DB 唯一活动意图表为
+    """沙箱内 PENDING 镜像（旧 worker 内存态；DB 唯一活动意图表为
     ``strategy_order_intents``，旧 pending 表已归档停写）。
 
     执行时除 ``first_price``/gap 证据外不得重算任何快照字段（INV-82-8）。
@@ -988,7 +988,7 @@ class StrategyRuntime:
                 }
             )
             return
-        # 只删身份键一个形态（P2-2）：活价写入侧已全部归一，保留 raw 形态
+        # 只删身份键一个形态（P2）：活价写入侧已全部归一，保留 raw 形态
         # 的例外会让 TA505/ta505 出现「删了一个、留了一个」的假删除。
         self._last_prices.pop(old_key, None)
 
@@ -1935,7 +1935,7 @@ class StrategyRuntime:
                 # B-4：contract 键统一小写，避免 TA/ta 双键（行为不变）。
                 self._last_prices[_contract_key(bar.contract)] = bar.close
                 if is_contract_of(bar.symbol, bar.contract):
-                    # 反查表键也必须是身份键（P2-1）：raw 大写（TA505）会与
+                    # 反查表键也必须是身份键（P2）：raw 大写（TA505）会与
                     # _symbol_of(ta505) 分叉，CZCE 剥数字兜底得到 "ta"≠"TA"。
                     self._contract_symbols[_contract_key(bar.contract)] = bar.symbol
 

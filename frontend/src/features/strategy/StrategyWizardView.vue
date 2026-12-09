@@ -10,7 +10,7 @@
  *    求值以后端为准；
  *  - 保存前先调用 `/plan/validate` / `/ir/validate`；失败保留输入并在向导内
  *    显示中文错误，不把 API JSON 原文当用户文案；
- *  - 校验阻断项与 B8 delta 一致：执行只 `next_open`、无 TTL、末阶段不开仓、
+ *  - 校验阻断项与既有规则一致：执行只 `next_open`、无 TTL、末阶段不开仓、
  *    中间阶段不平仓、未声明不伪造。
  */
 import { computed, h, nextTick, onMounted, ref, watch } from "vue";

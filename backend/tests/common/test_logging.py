@@ -1,7 +1,7 @@
 """setup_logging 非破坏性与 root logger 状态隔离的回归测试。
 
 背景：旧实现 `root.handlers.clear()` 会清掉 pytest caplog 的捕获 handler，
-导致 R1 中 caplog 断言假红（日志只出现在 stdout）。这里锁定三条契约：
+导致回归集中 caplog 断言假红（日志只出现在 stdout）。这里锁定三条契约：
 1. setup_logging 后 caplog 仍能捕获；
 2. 重复调用不累积 ATS handler，也不动第三方 handler；
 3. conftest 的 autouse fixture 在用例间恢复 root handlers/level/disable。

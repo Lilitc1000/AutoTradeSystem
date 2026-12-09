@@ -1,4 +1,4 @@
-"""结算单拉取进程（W3-11/12/13/14/15 相关）。
+"""结算单拉取进程。
 
 覆盖：
 - 窗口边界：窗口外不 claim、非交易日不建 job、日历不可用 fail-closed；
@@ -1126,7 +1126,7 @@ async def test_direct_session_interval_between_accounts(
     assert sleeps == [20.0]
 
 
-# ---------------------------------------------------------------- review S1/S2/S3
+# ---------------------------------------------------------------- review 记录
 
 
 async def test_runtime_unavailable_is_retryable_not_account_deleted(fetcher_db) -> None:

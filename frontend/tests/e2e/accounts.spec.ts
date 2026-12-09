@@ -67,7 +67,7 @@ async function listAccounts(page: Page): Promise<AccountRow[]> {
 }
 
 /** 保存/纠正后列表刷新是异步的：等 /api/accounts 真正出现目标账号再取，
- *  避免 `find(...)!` 在账号尚未落库时变成 undefined 竞态（P2-11）。
+ *  避免 `find(...)!` 在账号尚未落库时变成 undefined 竞态。
  *  坚持查真实接口（page.request 不走 page.route），不用 mock 掩盖落库/纠正失败。 */
 async function waitForAccount(page: Page, name: string): Promise<AccountRow> {
   await expect
@@ -554,7 +554,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-row").filter({ hasText: name });
-    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
+    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库。
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("未设置");
     const account = await waitForAccount(page, name);
@@ -605,7 +605,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-row").filter({ hasText: name });
-    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库（P2-11）。
+    // 保存是异步的：先等卡片可见，再从真实列表接口确认账号已落库。
     await expect(card).toBeVisible();
     const account = await waitForAccount(page, name);
     await page.route(/\/api\/accounts\/\d+\/environment$/, (route) =>
@@ -820,7 +820,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
     // 新建账号会被后端自动激活（auto_activated）；先记录原激活账号，用例结束恢复，
-    // 避免临时账号污染后续 spec 的激活上下文（同 F80-D）。
+    // 避免临时账号污染后续 spec 的激活上下文。
     originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
     await page.goto("/accounts");
     await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();

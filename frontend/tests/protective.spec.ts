@@ -1,4 +1,4 @@
-/** 保护单纯函数单测（W12-B / S-05 / S-06）：tick 对齐、边界、合约分组、OCO 组。 */
+/** 保护单纯函数单测（S-05 / S-06）：tick 对齐、边界、合约分组、OCO 组。 */
 
 import { describe, expect, it } from "vitest";
 import {

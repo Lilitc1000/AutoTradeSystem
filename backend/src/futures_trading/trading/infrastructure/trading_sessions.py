@@ -255,7 +255,7 @@ def _static_sessions(symbol: str) -> tuple[TradingSession, ...]:
 def is_tradable(symbol: str, moment: datetime) -> bool:
     """判断信号 bar 的定稿时刻能否立即下单（精确 session，半开区间）。
 
-    语义（设计 §1A.5，Wave A1-6a）：
+    语义（设计 §1A.5）：
     - ``moment = bar.ts + interval_minutes``（bar 的结束/定稿时刻），
       使用 naive 北京本地时间，与 ``bar.ts`` 同口径；禁止 ``astimezone``/``+8``；
     - 半开区间 ``[start, end)``：收盘时刻（15:00/15:15/23:00/01:00/02:30/11:30/10:15）

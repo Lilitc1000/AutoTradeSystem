@@ -74,7 +74,7 @@ async def add_version(
     """新增不可变版本（只增不改），并更新策略当前代码。
 
     ``mode=IR|CODE`` 必须先通过 PLAN + 执行快照校验；新契约版本必须
-    带 PLAN 才落库。未传 mode 且无 PLAN/IR：保留旧 LEGACY 路径（B8-E 退役）。
+    带 PLAN 才落库。未传 mode 且无 PLAN/IR：保留旧 LEGACY 路径（已退役）。
     """
     mode_token = normalize_strategy_mode(mode)
     if mode_token == "LEGACY":
@@ -222,7 +222,7 @@ async def add_version(
         strategy.code = version_code or ""
         strategy.params_schema = schema
         # 维持既有语义：add_version 已把顶层 code/params_schema 更新为最新版本，
-        # 当前版本指针同步跟随；C2 的显式切换端点/UI 不在本批范围。
+        # 当前版本指针同步跟随；显式切换端点/UI 不在此处范围。
         strategy.current_version = next_version
         strategy.status = "READY"
         if schema_overridden:
@@ -261,7 +261,7 @@ async def switch_current_version(
     is_admin: bool = True,
     actor_name: str = "system",
 ) -> dict[str, Any]:
-    """C12：切换默认版本指针；运行中实例必须先停止（D-B1-10）。
+    """C12：切换默认版本指针；运行中实例必须先停止。
 
     只影响新建实例/详情默认版本，不改变运行实例已绑版本。
     """

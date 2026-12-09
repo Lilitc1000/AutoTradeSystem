@@ -1,4 +1,4 @@
-"""RC-F1 迁移验证：roll_plans / roll_legs 与 ownership、保护单迁移列。
+"""换月计划迁移验证：roll_plans / roll_legs 与 ownership、保护单迁移列。
 
 覆盖：
 
@@ -131,7 +131,7 @@ async def _drop_roll_objects(url: str) -> None:
     for column in ("roll_source_protective_id", "roll_plan_id"):
         await _execute(url, f"ALTER TABLE protective_orders DROP COLUMN IF EXISTS {column}")
     await _execute(url, "DROP INDEX IF EXISTS ix_strategy_position_ownership_rolling_plan_id")
-    # 历史本地测试库可能残留旧索引名（RC-F1 复审前版本）；仅清理，不作为契约。
+    # 历史本地测试库可能残留旧索引名（旧版本）；仅清理，不作为契约。
     await _execute(url, "DROP INDEX IF EXISTS ix_strategy_ownership_rolling_plan_id")
     await _execute(
         url,
@@ -163,7 +163,7 @@ async def _ensure_head(url: str) -> None:
         return
 
     await _drop_roll_objects(url)
-    # RC-B1（a9b8c7d6e5f4）在本迁移之后新增 instrument_cost_profiles；
+    # 成本配置迁移（a9b8c7d6e5f4）在本迁移之后新增 instrument_cost_profiles；
     # stamp 到上一 revision 后会重放 head，create_all 已建的表必须一并清理，
     # 否则新迁移 create_table 报 DuplicateTable。
     await _execute(url, "DROP TABLE IF EXISTS instrument_cost_profiles CASCADE")
@@ -385,7 +385,7 @@ async def test_downgrade_fail_closed_with_plan_data(migration_url: str) -> None:
     owner_id, account_id = await _insert_user_account(url)
     await _insert_plan(url, owner_id=owner_id, account_id=account_id, plan_id="roll-00000000000b")
 
-    # 不能用 -1：head 之后还有 RC-B1（a9b8）。显式降级到本迁移的上一 revision，
+    # 不能用 -1：head 之后还有成本配置迁移（a9b8）。显式降级到本迁移的上一 revision，
     # 让 c7d8 的 fail-closed 真正执行（有计划数据时整条命令失败、版本保持 head）。
     proc = _alembic("downgrade", _PREVIOUS_REVISION, url=url)
     assert proc.returncode != 0
@@ -398,7 +398,7 @@ async def test_downgrade_fail_closed_with_plan_data(migration_url: str) -> None:
 
 async def test_downgrade_and_reupgrade_round_trip(migration_url: str) -> None:
     url = migration_url
-    # 显式目标 revision（head 之后还有 RC-B1 a9b8）；-1 只会降级最新迁移。
+    # 显式目标 revision（head 之后还有成本配置迁移 a9b8）；-1 只会降级最新迁移。
     _alembic_ok("downgrade", _PREVIOUS_REVISION, url=url)
     for table in _TABLES:
         assert await _table_exists(url, table) is False

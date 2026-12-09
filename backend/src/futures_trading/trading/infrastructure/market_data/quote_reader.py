@@ -782,7 +782,7 @@ class QuoteSnapshotReader:
             )
         return cast("str | None", self._sync_client.get(key))
 
-    # ---- F80-C1 capability（可选注入，不改变默认读取路径）----
+    # ---- capability（可选注入，不改变默认读取路径）----
 
     def _capability_document(self, raw: Any) -> tuple[str | None, str | None]:
         payload = self._load(raw)
@@ -861,7 +861,7 @@ class QuoteSnapshotReader:
         - 只有 ``capability=verified``（收到合约匹配的首 tick）才能 available；
           重连后 ``pending/unknown`` 期间旧快照即使未过期也降级为
           ``CTP_SESSION_NOT_READY``，防止恢复窗口内用上一会话价格报单；
-        - 没有 capability 记录时保持 F80-B 既有行为（不把未接入 C1 的路径打死）。
+        - 没有 capability 记录时保持既有行为（不把未接入 capability 的路径打死）。
         """
         if not capability:
             return snapshot

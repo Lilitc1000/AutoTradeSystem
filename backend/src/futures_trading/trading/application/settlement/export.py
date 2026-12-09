@@ -1,4 +1,4 @@
-"""结算单详情视图与单文件 CSV 导出（Wave S2-B）。
+"""结算单详情视图与单文件 CSV 导出。
 
 职责边界：
 - 把 ``settlement_documents.sections`` 或旧行 ``settlement_positions`` 归一化为

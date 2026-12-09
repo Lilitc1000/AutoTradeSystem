@@ -1,4 +1,4 @@
-"""结算单自动拉取进程（Wave S3-B；设计 §4/§7/§8）。
+"""结算单自动拉取进程（设计 §4/§7/§8）。
 
 单实例 ``ProcessBase`` 进程，只做“作业编排”，不承载业务规则：
 
@@ -77,7 +77,7 @@ from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import TradeAccount
 from .base import ProcessBase
 
-# 与 trade_gateway S3-A 只读通道保持一致（同一 Redis 频道/key 约定）。
+# 与 trade_gateway 只读通道保持一致（同一 Redis 频道/key 约定）。
 SETTLEMENT_FETCH_REQUEST_CHANNEL = "settlement.fetch.request"
 SETTLEMENT_FETCH_RESULT_KEY = f"{settings.redis_key_prefix}:settlement.fetch.result"
 GATEWAY_HEARTBEAT_KEY = f"{settings.redis_key_prefix}:proc:trade_gateway:hb"
@@ -540,7 +540,7 @@ class SettlementFetcher(ProcessBase):
         if not self._stop.is_set():
             # 正常作业有自己的通道超时（G 15s / D READY 30s + 查询 15s），
             # 不施加 shutdown grace；否则一次正常的慢 job 会被当成停机收尾
-            # 取消，留下 CLAIMED 行等 lease 过期（review S3-B 顺带项）。
+            # 取消，留下 CLAIMED 行等 lease 过期（review 顺带项）。
             await asyncio.gather(*tasks)
             return
         try:
@@ -610,7 +610,7 @@ class SettlementFetcher(ProcessBase):
                 "账号 CTP 服务窗口 profile 不支持结算拉取",
             )
             return
-        # 已有正式单：零会话直接成功（W3-07）。
+        # 已有正式单：零会话直接成功。
         if await has_formal_settlement(job.account_id, job.trading_day):
             await job_queue.mark_success(
                 job.id,
@@ -628,7 +628,7 @@ class SettlementFetcher(ProcessBase):
 
         snapshot = await self._registry.snapshot(force=True)
         # 先看 accounts_available 再看 known_ids：运行态查询失败时 known_ids 为空，
-        # 绝不能把“查询失败”误判成“账号已删除”并写终态 CANCELLED（review S1）。
+        # 绝不能把“查询失败”误判成“账号已删除”并写终态 CANCELLED（review）。
         if not snapshot.accounts_available:
             await job_queue.fail(
                 job.id,
@@ -844,7 +844,7 @@ class SettlementFetcher(ProcessBase):
           （如 18:30 → 20:55），不得判成 GATEWAY_UNAVAILABLE 在窗口前耗尽重试；
         - G 明确 NO_SESSION：非 active/retained 账号可由 D 通道在 job 精确窗口
           内直连（交易时段也允许）；retained 账号 NO_SESSION 属异常，回
-          GATEWAY_UNAVAILABLE 等下一次重试（review S3）。
+          GATEWAY_UNAVAILABLE 等下一次重试（review）。
         """
         result = await self._gateway_query(job)
         if result.ok or result.error_code != GATEWAY_NO_SESSION:
@@ -1041,7 +1041,7 @@ class SettlementFetcher(ProcessBase):
 
         原实现把节流和读凭证放在二次复核之后，20s 的 ``SessionGate.wait`` 可能
         跨入交易时段（20:54:59 → 20:55:xx）或跨过账号被激活/删除/改凭证；现在
-        等完节流后用 ``datetime.now()`` 重新判定，失败绝不建会话（review S2）。
+        等完节流后用 ``datetime.now()`` 重新判定，失败绝不建会话（review）。
 
         窗口复核（2026-11-25 事故）：``trade_connection_allowed`` 为 False
         时直接 ``DEFERRED`` 到下一窗口，**不发** CTP READY 等待（否则 30s 超时

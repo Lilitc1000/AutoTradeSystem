@@ -1,4 +1,4 @@
-"""PLAN/IR validate/expand 用例与数据覆盖纯函数（B8-A）。"""
+"""PLAN/IR validate/expand 用例与数据覆盖纯函数。"""
 
 from __future__ import annotations
 

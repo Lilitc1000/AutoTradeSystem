@@ -70,7 +70,7 @@ async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
 async def _seed_account(
     db: Database, account_id: int, *, owner_id: int | None = None
 ) -> None:
-    """落一个交易账号（P2-01：admin 显式 account_id 也会校验账号存在）。"""
+    """落一个交易账号（P2：admin 显式 account_id 也会校验账号存在）。"""
     async with db.session() as session:
         if owner_id is not None and await session.get(models.WebUser, owner_id) is None:
             session.add(

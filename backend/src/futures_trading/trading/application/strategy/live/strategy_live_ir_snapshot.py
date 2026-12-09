@@ -1,4 +1,4 @@
-"""``IrLiveRuntime`` 的快照导出/恢复/恢复完成 mixin（G-01-E3-A3）。"""
+"""``IrLiveRuntime`` 的快照导出/恢复/恢复完成 mixin。"""
 
 from __future__ import annotations
 

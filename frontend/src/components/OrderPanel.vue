@@ -3,7 +3,7 @@
  *  价型解析与 payload 构造在 lib/order.ts（纯函数，单测覆盖）。
  *  平仓方向由当前平仓合约持仓解析（单边自动定向、双边由用户选择、无仓禁用），
  *  方向确定后仍走后端自动拆分（先开先平）——UI 不暴露今夕概念；
- *  仅 BROKER 且 brokerOk、checked_at 新鲜时按对应方向可平量截断（F-01/W3-05）。
+ *  仅 BROKER 且 brokerOk、checked_at 新鲜时按对应方向可平量截断（F-01）。
  *
  *  F-10：平仓改为异步任务——确认后立即关闭弹窗、不 loading、不 await；
  *  失败只在 toast 提示品种 + 剩余手数，任务 ID/状态/重试次数不进入 UI。
@@ -65,9 +65,9 @@ const props = withDefaults(
     positions: Position[];
     /** 紧凑模式（详情页侧栏） */
     compact?: boolean;
-    /** 当前激活交易账号 id（P2-02：下单必须显式携带；null = 无账号，禁止下单）。 */
+    /** 当前激活交易账号 id（下单必须显式携带；null = 无账号，禁止下单）。 */
     accountId?: number | null;
-    /** 可平量来源（W3-04：BROKER/LOCAL 不得混淆） */
+    /** 可平量来源（BROKER/LOCAL 不得混淆） */
     positionSource?: "LOCAL" | "BROKER";
     /** 对账/柜台快照是否可用；false 时即使来源 BROKER 也不得用可平量拦截（交后端 409）。 */
     brokerOk?: boolean | null;
@@ -75,7 +75,7 @@ const props = withDefaults(
     positionsLoading?: boolean;
     positionsError?: string | null;
     /** F-03：当前品种实际持仓合约（数量>0，按持仓量降序）。平仓只提交到这些合约；
-     *  为空表示无持仓合约信息，回退到面板合约并由后端拒绝（沿用 W3-05，不在前端猜）。 */
+     *  为空表示无持仓合约信息，回退到面板合约并由后端拒绝（不在前端猜）。 */
     closeContracts?: string[];
     /** 当前激活账号的 effective_environment；quote 未带 environment 时兜底展示。 */
     environment?: QuoteEnvironment | null;
@@ -100,7 +100,7 @@ const emit = defineEmits<{
 
 const message = useMessage();
 
-/** 交易上下文是否可用：必须有明确的 account_id（P2-02），不做隐式推断。 */
+/** 交易上下文是否可用：必须有明确的 account_id，不做隐式推断。 */
 const hasAccount = computed(
   () => typeof props.accountId === "number" && Number.isInteger(props.accountId) && props.accountId > 0,
 );
@@ -255,7 +255,7 @@ const displayPrice = computed(() => _orderPrice("OPEN_LONG"));
 
 /** 平仓方向的可平量边界；非柜台权威快照或开仓返回 null（不做前端限制）。
  *  brokerOk=false（对账不一致）或 checked_at 陈旧/缺失时同样返回 null：
- *  陈旧快照只用于展示，不据此禁用/截断平仓（W3-05 交后端 409 兜底）。
+ *  陈旧快照只用于展示，不据此禁用/截断平仓（交后端 409 兜底）。
  *  contract 显式传入：提交阶段按确认框固定的合约计算，不受确认期间持仓刷新影响。 */
 function _closeableLimit(action: OrderAction, contract = closeContract.value): number | null {
   if (props.positionSource !== "BROKER" || props.positionsError) return null;
@@ -278,7 +278,7 @@ function _applyCloseLimit(action: OrderAction, contract = closeContract.value): 
 }
 
 /** 平仓按钮提示：面向用户说明报单方向与本次手数，不暴露 direction 等内部字段；
- *  不可用时说明原因。F80：实盘行情不可执行时追加「需实时柜台校验」。 */
+ *  不可用时说明原因。实盘行情不可执行时追加「需实时柜台校验」。 */
 const closeTitle = computed<string>(() => {
   const action = resolvedCloseAction.value;
   let text: string;
@@ -409,7 +409,7 @@ function _confirm() {
     _rejectConfirm("未激活交易账号，无法下单；请先在“交易账号”页激活账号");
     return;
   }
-  // F-107 + F80：按钮 disabled 不阻止确认框回车直调，提交前必须复核行情门。
+  // F-107：按钮 disabled 不阻止确认框回车直调，提交前必须复核行情门。
   // naive-ui dialog 的 positive-click 会触发一次关闭，因此这里把原因落到面板错误
   // （confirmError 会随弹窗一起消失，用户看不到）。
   if (openBlockedReason.value) {

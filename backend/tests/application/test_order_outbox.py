@@ -8,7 +8,7 @@
 - 过期不投递（claim 前先 EXPIRED）；
 - 终态清理只删终态，DEAD 手工重放只认 DEAD。
 
-不触碰 Redis/CTP/orders：本批服务不被任何生产路径调用。
+不触碰 Redis/CTP/orders：该服务不被任何生产路径调用。
 """
 
 from __future__ import annotations

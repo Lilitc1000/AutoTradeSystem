@@ -109,7 +109,7 @@ app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
 app.include_router(protective_orders_router, dependencies=[Depends(get_current_user)])
 # 换月计划列表/详情/手工创建（dry_run）/人工干预；不直接下单。
 app.include_router(rolls_router, dependencies=[Depends(get_current_user)])
-# 成本配置版本（GET 只读 / POST admin）；B1 不接回测/前端。
+# 成本配置版本（GET 只读 / POST admin）；暂不接回测/前端。
 app.include_router(cost_profiles_router, dependencies=[Depends(get_current_user)])
 app.include_router(users_router, dependencies=[Depends(get_current_user)])
 

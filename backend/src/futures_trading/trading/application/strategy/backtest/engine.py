@@ -275,7 +275,7 @@ class BacktestEngine:
 
             # 4. 策略信号（只处理当前有新 bar 的品种，历史窗口截至当前时刻；
             #    指标吃后复权序列，换月点连续——路 A INV-ADJ-3）
-            # adj_mode 传给策略：ratio 复权时止损均价须按乘法因子折算（P1-1）
+            # adj_mode 传给策略：ratio 复权时止损均价须按乘法因子折算（P1）
             signals = self.generator.on_bars(
                 history_adj, self.instance, ts, bars_now,
                 adj_mode=self.config.roll_adjust,

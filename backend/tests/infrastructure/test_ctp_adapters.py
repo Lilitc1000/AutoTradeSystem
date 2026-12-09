@@ -1,7 +1,7 @@
 """CTP 适配器测试（Fake openctp 模块，验证回调链与聚合链路，不需真连）。
 
 覆盖：
-- 行情：订阅（bytes list）、tick → 总线/账号级快照；**绝不发布 md.bar**（S3：
+- 行情：订阅（bytes list）、tick → 总线/账号级快照；**绝不发布 md.bar**（
   bar 唯一源 tq_stream，CTP/TQ 不混源）
 - 报单：认证→登录链、submit → ReqOrderInsert、OnRtnTrade → 成交 + fill 发布
 - 账户：CtpAccount 代理 gateway 的资金/持仓快照
@@ -307,7 +307,7 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
 ) -> None:
     """Fake CTP worker：塞预设回报 + 记录父进程下发的指令。
 
-    query_q：查询响应独立队列（W1-07）；与真实 worker 一样，查询响应
+    query_q：查询响应独立队列；与真实 worker 一样，查询响应
     只写这里，实时回报只写 q。
     """
     _fake_worker.calls.append((list(contracts), lifetime, mode, query_q is not None))  # type: ignore[attr-defined]
@@ -1364,7 +1364,7 @@ class TestCtpTradeGateway:
         """ErrorID=26（已全成交/已撤销，不能再撤）不写 reject_reason。
 
         该结果不是拒单；订单状态保持 SUBMITTED，reject_reason 必须为空，
-        否则前端展示与 W1-06 的“REJECTED 才应有原因”语义被污染。
+        否则前端展示与“REJECTED 才应有原因”语义被污染。
         """
         _install_fake_mp(monkeypatch)
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
@@ -1531,7 +1531,7 @@ class TestCtpAccount:
     ) -> None:
         """Balance 缺失时不得回落 Available；权益查询 fail-closed。"""
         _install_fake_mp(monkeypatch)
-        # worker 收到查询指令后把响应写独立查询队列（W1-07）
+        # worker 收到查询指令后把响应写独立查询队列
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_account": [
@@ -1558,7 +1558,7 @@ class TestCtpAccount:
             account.balance()
 
 
-# ---- W1-07 查询独立通道 ----
+# ---- 查询独立通道 ----
 class TestQueryChannelIsolation:
     async def test_position_query_survives_realtime_consumer(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1774,7 +1774,7 @@ class TestQueryChannelIsolation:
         await gw.stop()
 
 
-# ---- W1-08 重启同步：会话代数 ----
+# ---- 重启同步：会话代数 ----
 class TestSessionEpoch:
     async def test_ready_after_restart_bumps_epoch_and_notifies(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1895,7 +1895,7 @@ class TestAuthFailureRecovery:
 
 
 
-# ---- P1-3：worker 重启队列残留 ----
+# ---- P1：worker 重启队列残留 ----
 class TestWorkerRestartQueues:
     async def test_restart_rebuilds_channels_and_discards_stale_submit(
         self, monkeypatch: pytest.MonkeyPatch

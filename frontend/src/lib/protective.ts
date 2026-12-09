@@ -1,4 +1,4 @@
-/** 保护单纯函数（W12-B / S-05 / S-06）：tick 对齐、触发价边界、合约分组、OCO 组。
+/** 保护单纯函数（S-05 / S-06）：tick 对齐、触发价边界、合约分组、OCO 组。
  *
  *  约束来源：
  *  - C07/C08/C09：触发价必须按 `tick_size` 对齐；多头止损 ≤ 均价−1tick、
@@ -22,7 +22,7 @@ import { fmt, formatGrouped, toFiniteNumber } from "./format";
  *  - 策略维护的保护单（instance_id 非空，价格由策略重算，人工改价会冲突）。
  *
  *  ⚠️ 两处入口必须同源：曾经 K 线只判断 trailing_mode，策略单在列表只读、
- *  在图上却能拖动改价（W12-B P1）。
+ *  在图上却能拖动改价（P1）。
  */
 export function canEditProtectivePrice(row: {
   status: string;
@@ -32,7 +32,7 @@ export function canEditProtectivePrice(row: {
   return row.status === "ARMED" && row.trailing_mode === "NONE" && !row.instance_id;
 }
 
-/** K 线止盈/止损线（W12-B / S-05）；editable 由 canEditProtectivePrice 判定。 */
+/** K 线止盈/止损线（S-05）；editable 由 canEditProtectivePrice 判定。 */
 export interface ProtectiveLine {
   id: number;
   contract: string;

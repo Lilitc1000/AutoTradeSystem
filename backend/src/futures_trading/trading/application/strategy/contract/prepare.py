@@ -1,4 +1,4 @@
-"""策略契约准备纯函数（G-01-E3-B1）。
+"""策略契约准备纯函数。
 
 从 ``strategy_service`` 下沉 PLAN/IR/CODE 契约校验与模板契约生成；只做
 纯计算与校验，不写库、不生成 id，失败统一抛 ``StrategyContractError``。
@@ -73,7 +73,7 @@ def normalize_code_entrypoints(
 ) -> dict[str, str]:
     """CODE 入口映射：``{rule_id: 类名}``，必须显式且类名存在于源码。
 
-    不接受 ``list``（只有 rule key，类名只能靠源码声明顺序猜）——B8-D 契约要求
+    不接受 ``list``（只有 rule key，类名只能靠源码声明顺序猜）——契约要求
     入口与 PLAN rule id 一一对应，详情/版本/新版复用都依赖持久化映射。
     """
     if not isinstance(value, dict) or not value:

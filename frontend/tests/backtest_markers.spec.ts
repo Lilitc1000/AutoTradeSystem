@@ -1,4 +1,4 @@
-/** 回测买卖点纯函数（F5-B1）：品种过滤、bar 对齐、成交+换月排序。 */
+/** 回测买卖点纯函数：品种过滤、bar 对齐、成交+换月排序。 */
 
 import { describe, expect, it } from "vitest";
 import type { BacktestTrade } from "../src/api/backtest";

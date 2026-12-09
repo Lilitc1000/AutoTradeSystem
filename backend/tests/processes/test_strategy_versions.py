@@ -111,7 +111,7 @@ async def _seed_account(db: Database, owner_id: int, account_id: int = 901) -> N
 
 
 async def _mark_code(db: Database, strategy_id: str, version: int) -> None:
-    """把测试版本标记为可运行 CODE（B8-A 旧创建路径默认 LEGACY）。"""
+    """把测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
     pk = await _strategy_pk(db, strategy_id)
     async with db.session() as session:
         row = (
@@ -1212,7 +1212,7 @@ async def test_owner_username_null_when_lookup_misses(
     assert detail["owner_username"] is None
 
 
-# ---------------------------------------------------------------- B8-C3 私有访问
+# ---------------------------------------------------------------- 私有访问
 
 
 _PRIVATE_ACCESS_CODE = """

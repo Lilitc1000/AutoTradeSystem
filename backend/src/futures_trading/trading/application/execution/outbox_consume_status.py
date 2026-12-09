@@ -1,4 +1,4 @@
-"""outbox 消费状态：信封识别、状态回执与执行前状态判定（O1-C/O2-B/O4-A）。
+"""outbox 消费状态：信封识别、状态回执与执行前状态判定。
 
 职责：
 - 识别 outbox 信封（``outbox_id``），构建订单/撤单状态回执；
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def _outbox_id_from_payload(payload: dict[str, object]) -> str | None:
-    """识别 outbox 信封；无 outbox_id 返回 None（O4-D 后视为非法并丢弃）。"""
+    """识别 outbox 信封；无 outbox_id 返回 None（无 outbox_id 视为非法并丢弃）。"""
     raw = payload.get("outbox_id")
     if raw in (None, ""):
         return None
@@ -70,7 +70,7 @@ async def _outbox_order_state(command: OrderCommand) -> str:
     - ``orphan``：仍有占位标记（``RESERVATION_REASON``）且无 OrderRef，
       即占位成功但未下发；
     - ``unknown``：行不可见或状态无法判定——保持 PUBLISHED 等重发，绝不
-      凭猜测写 DEAD（S2：执行中被重发的占位行不得被误判孤儿）。
+      凭猜测写 DEAD（执行中被重发的占位行不得被误判孤儿）。
     """
     async with database.session() as session:
         row = (

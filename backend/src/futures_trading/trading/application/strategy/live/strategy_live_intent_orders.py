@@ -1,4 +1,4 @@
-"""``LiveIntentBook`` 的订单回执/撤单/迟到成交/恢复 mixin（G-01-E3-A2）。"""
+"""``LiveIntentBook`` 的订单回执/撤单/迟到成交/恢复 mixin。"""
 
 from __future__ import annotations
 

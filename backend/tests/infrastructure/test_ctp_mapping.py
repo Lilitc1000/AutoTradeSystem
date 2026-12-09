@@ -50,13 +50,13 @@ class TestEnumMapping:
             mapping.ctp_to_order_status("3", "3", pending_cancel=True)
             is OrderStatus.SUBMITTED
         )
-        # 未发撤单的实时回报：3/5 保持 B1 语义（SUBMITTED），不能臆测撤单
+        # 未发撤单的实时回报：3/5 保持过渡态语义（SUBMITTED），不能臆测撤单
         assert mapping.ctp_to_order_status("5", "3") is OrderStatus.SUBMITTED
 
     def test_authoritative_snapshot_status_5_submit_3_is_cancelled(self) -> None:
         """柜台 ReqQryOrder 快照 5/3（撤单终态）→ CANCELLED。
 
-        3/3 仍是已接受挂单（B1）；5/5 等非明确组合保守保持 SUBMITTED。
+        3/3 仍是已接受挂单；5/5 等非明确组合保守保持 SUBMITTED。
         """
         assert (
             mapping.ctp_to_order_status("5", "3", authoritative=True)

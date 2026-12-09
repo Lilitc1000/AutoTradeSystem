@@ -1,4 +1,4 @@
-"""交易指令 outbox 只读观测 API（O1-D）。
+"""交易指令 outbox 只读观测 API。
 
 边界（docs/agents/order-outbox-design.md §11.2 / §15.2）：
 - **只读**：本路由不修改 outbox 行、不触发重放/清理/投递，也不读取开关

@@ -1,4 +1,4 @@
-"""``CostProfileReadPort`` 的 settlement 实现（G-08-G）。
+"""``CostProfileReadPort`` 的 settlement 实现。
 
 U-13：risk_protection 的保证金估算需要按交易日解析品种成本配置，但不得
 select ``InstrumentCostProfile`` ORM、也不得 import ``cost_profile_service``。

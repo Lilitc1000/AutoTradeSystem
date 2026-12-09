@@ -1,4 +1,4 @@
-"""柜台快照 → 本地账本修复（W1-08 重启同步；W2-11 复用入口）。
+"""柜台快照 → 本地账本修复（重启同步；修复通道复用同一入口）。
 
 职责：
 - 把 CTP ``ReqQryOrder`` 快照应用到订单投影（不是只 append 内存）；
@@ -7,11 +7,11 @@
 
 边界：
 - 只落 PG，**不发布** ``trade.fill``——补拉成交若重发会让策略侧重复加仓；
-  策略恢复/幂等属 W2-02。
+  策略恢复/幂等属策略侧职责。
 - 外部终端（非本系统）产生的订单/成交没有本地 ``order_id``，按柜台三件套
   生成稳定键 ``ctp:{front_id}:{session_id}:{order_ref}``（成交无会话字段时
   退回 ``ctp:trade:{order_ref}``），重复同步不会新增行。
-- 不改 W1-A 的成交契约：``trades.quantity`` 仍是本笔成交量。
+- 不改既有成交契约：``trades.quantity`` 仍是本笔成交量。
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ _OFFSET_MAP = {
 }
 
 # 无 OrderRef 的本地订单（提交投影失败/旧数据）按业务键关联柜台快照时，
-# 报单时间允许的偏差窗口。B6：快照必须带 InsertTime/TradingDay 才能做时间
+# 报单时间允许的偏差窗口：快照必须带 InsertTime/TradingDay 才能做时间
 # 校验；没有时间字段时不得按唯一业务键猜测（7x24 仿真曾把新外部单误绑到
 # 多日前的历史 FILLED 订单上）。
 ORDER_LINK_TIME_WINDOW_SECONDS = 600.0
@@ -137,7 +137,7 @@ async def apply_cancelled_orders_from_snapshot(
     account_id: int,
     actor: str = "trade_gateway",
 ) -> list[str]:
-    """把柜台撤单终态快照应用到本地活动订单（B7，幂等、不删账本）。
+    """把柜台撤单终态快照应用到本地活动订单（幂等、不删账本）。
 
     - 只处理本地 PENDING/SUBMITTED/PARTIAL 且三件套**精确匹配**柜台
       ``OrderStatus=5 & OrderSubmitStatus=3`` 的订单；
@@ -352,7 +352,7 @@ def _external_trade_order_record(
 
     这是**占位订单**：委托量未知，数量只能用成交累计量做最小正数占位，
     并以 PARTIAL + reject_reason 显式标记；filled_quantity 置 0，真实成交量
-    由随后插入的 trades 聚合，避免把单笔 Volume 当订单累计量（P1-5）。
+    由随后插入的 trades 聚合，避免把单笔 Volume 当订单累计量（P1）。
     """
     contract = str(raw.get("InstrumentID") or "")
     quantity = max(order_quantity, _dec(raw.get("Volume")))
@@ -389,7 +389,7 @@ def _match_unbound_no_ref(
     *,
     unbound_no_ref: dict[tuple[str, str, str, Decimal], list[tuple[str, datetime | None]]],
 ) -> tuple[str | None, bool]:
-    """业务键唯一匹配“完全没有 OrderRef”的本地订单（P0-4）。
+    """业务键唯一匹配“完全没有 OrderRef”的本地订单（P0）。
 
     返回 (order_id, ambiguous)。ambiguous=True 表示存在多个候选，不该猜，
     也不该生成外部重复行；False + order_id=None 表示无候选或时间不匹配。
@@ -515,7 +515,7 @@ def _resolve_order_id(
         if external not in snapshot_refs[ref]:
             snapshot_refs[ref].append(external)
         return external, True
-    # 缺 FrontID/SessionID 时只能按 OrderRef 关联。B6：只允许关联活动单；
+    # 缺 FrontID/SessionID 时只能按 OrderRef 关联：只允许关联活动单；
     # 历史终态行即使 ref 相同也不得回填（OrderRef 可能被新会话复用）。
     local = [
         order_id
@@ -572,7 +572,7 @@ def _resolve_trade_order_id(
         return local[0]
     if len(local) > 1:
         # 跨会话同一 OrderRef 多候选：直接挂外部键会把成交合并到错误订单，
-        # 宁可跳过留待 W2-11 人工/后续修复通道处理。
+        # 宁可跳过留待人工/后续修复通道处理。
         logger.warning(
             "成交快照 OrderRef=%s 对应多个本地订单（%d），不猜测、已跳过",
             ref,
@@ -641,7 +641,7 @@ async def _rebuild_protective(
     trades_trusted: bool = True,
     untrusted_reason: str | None = None,
 ) -> None:
-    """按订单表持久化的保护单参数重建 OCO（P0-2，幂等）。
+    """按订单表持久化的保护单参数重建 OCO（幂等）。
 
     仅对 OPEN 且 stop_loss/take_profit 非空的订单生效；同一父订单+kind
     已存在 ARMED 保护单时只更新数量，不重复建单。补拉成交（包括 FillWriter
@@ -744,7 +744,7 @@ async def apply_broker_snapshot(
         "external_trades": 0,
         "duplicates": 0,
         "skipped": 0,
-        # 成交补拉是否完整（P0-D）：缺失 TradeID/OrderRef 歧义/占位失败
+        # 成交补拉是否完整（P0）：缺失 TradeID/OrderRef 歧义/占位失败
         # 都会让“父单累计成交量 - 已平量”不可信，保护单重建只能保留原量。
         "trade_skipped": 0,
         # 柜台成交快照手续费来源统计（不新增 schema）。

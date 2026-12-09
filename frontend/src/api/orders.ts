@@ -1,4 +1,4 @@
-/** 订单 API：列表 / 当前挂单（W12-B1-C03）/ 撤单（C04）/ 改价改量（C05）。
+/** 订单 API：列表 / 当前挂单 / 撤单 / 改价改量。
  *
  *  契约要点（docs/features/system-trading.md「挂单 amend 与撤单失败语义」）：
  *  - `open=true` 由**后端**过滤活动单（PENDING/SUBMITTED/PARTIAL 且未全成），

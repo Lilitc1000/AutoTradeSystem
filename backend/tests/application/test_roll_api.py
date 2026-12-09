@@ -1,4 +1,4 @@
-"""换月计划 API（Wave RC-G3，W-RC-R17）：权限/账号隔离/预检/幂等/状态机出口。
+"""换月计划 API：权限/账号隔离/预检/幂等/状态机出口。
 
 直接调用路由函数（测试环境无 httpx，不能使用 TestClient）验证 HTTP 契约；
 未登录 401 用最小 ASGI 调用验证 Dependencies 链。业务落库用真实 PG（db

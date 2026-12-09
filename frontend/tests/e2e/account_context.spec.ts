@@ -1,6 +1,6 @@
-/** E2E（W3-01～W3-05）：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
+/** E2E：账号上下文、切换竞态、三态、来源/新鲜度、可平量。
  *
- *  交易/行情接口全部 mock，不依赖 SimNow 真实凭证；W3-06/07 见
+ *  交易/行情接口全部 mock，不依赖 SimNow 真实凭证；账号跟随用例见
  *  follow_active_account.spec.ts（使用 E2E seed 账号）。
  */
 import { expect, test } from "@playwright/test";

@@ -1,4 +1,4 @@
-"""CTP worker 正式结算单查询内核（W3-01～04、14 相关）。
+"""CTP worker 正式结算单查询内核。
 
 Fake openctp 模块，不依赖真实 CTP/DB：
 

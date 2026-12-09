@@ -1,7 +1,7 @@
-/** 新建回测表单/数据加载/提交（F5-B3，从 BacktestView 抽出）。
+/** 新建回测表单/数据加载/提交（从 BacktestView 抽出）。
  *
  *  约束保持：策略详情快速切换用 `_strategyDetailSeq` + 当前 id 双校验（F-101）；
- *  先展示策略列表再后台补 runnable（B8；LEGACY 不可创建/重跑）；
+ *  先展示策略列表再后台补 runnable（LEGACY 不可创建/重跑）；
  *  品种默认勾选散户高/中，已有选择不覆盖，stale 时保持空并提示手动选择。
  */
 

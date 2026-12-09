@@ -1,4 +1,4 @@
-"""账户摘要路由（G-01-E1-E）：柜台资金快照优先、本地投影估算兜底。
+"""账户摘要路由：柜台资金快照优先、本地投影估算兜底。
 
 从 ``trading.py`` 原样迁出 ``GET /account-summary`` 及其专属 helper，保持
 path/method/schema/tags/operationId 与 ``field_sources`` 口径不变。本地估算

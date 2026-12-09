@@ -1,4 +1,4 @@
-"""IR/CODE replay/sandbox 的 intent 与状态事件持久化（B8-C1）。
+"""IR/CODE replay/sandbox 的 intent 与状态事件持久化。
 
 只做 **落库投影**，不接生产 supervisor、不发布交易命令：
 

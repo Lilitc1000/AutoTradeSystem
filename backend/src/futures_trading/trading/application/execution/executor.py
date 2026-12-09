@@ -90,7 +90,7 @@ class ExecutionService:
 
     tick_provider：``(contract, account_id) -> Tick | None``，返回该账号该合约
     的最新行情；无行情时返回 None（由调用方决定回落/拒绝）。LIVE 的 provider
-    必须经 ``QuoteSnapshotReader`` 只取本账号 CTP 行情（F80-B）。
+    必须经 ``QuoteSnapshotReader`` 只取本账号 CTP 行情。
     """
 
     def __init__(
@@ -167,7 +167,7 @@ class ExecutionService:
 
     @staticmethod
     def _is_resting_limit(command: OrderCommand) -> bool:
-        """用户显式限价单 = 挂单意图，必须原价提交、不追价（P0-2）。
+        """用户显式限价单 = 挂单意图，必须原价提交、不追价（P0）。
 
         只有 MARKET（以及未来 OPPONENT/LAST 语义）才需要翻译成对手价追单；
         旧实现对所有单都调用 ``_chase_price``，用户限价 2900 会被改成
@@ -204,7 +204,7 @@ class ExecutionService:
         await self._wait_fill(order, self.config.timeout_seconds)
         return self._resting_result(command, order)
 
-    # ---- 多轮订单汇总（P0-2）----
+    # ---- 多轮订单汇总（P0）----
 
     def _round_filled(self, orders: list[Order]) -> Decimal:
         """汇总本次执行所有轮次的成交（以 OrderPort 最新视图为准）。
@@ -337,7 +337,7 @@ class ExecutionService:
 
         SHFE 无市价单（错误码 79）——策略层的 MARKET 语义由这里翻译为
         "对手价 ± N tick 限价 + 未成交撤单重发"；用户显式 LIMIT 则原价
-        提交一次、保留挂单，绝不追价（P0-2）。
+        提交一次、保留挂单，绝不追价（P0）。
         """
         order, _result = self._execute_sync(command)
         return order
@@ -392,12 +392,12 @@ class ExecutionService:
                 command,
                 quantity=Quantity(remaining),
                 # MARKET/对手价语义必须落成 LIMIT 追价单（SHFE/SimNow
-                # 不支持市价单，W2-06）；LIMIT 分支已在上面拦截。
+                # 不支持市价单）；LIMIT 分支已在上面拦截。
                 price_type=PriceType.LIMIT,
                 limit_price=Price(price),
                 # F-82：第一轮沿用原始幂等键，使出口占位行（trade_gateway
                 # 按原 command 占位）与首笔柜台订单落在同一 order_id；后续
-                # 轮次才换新 round_id，保持多轮追单各自独立（P0-2）。
+                # 轮次才换新 round_id，保持多轮追单各自独立（P0）。
                 round_id=command.round_id if attempt == 1 else f"{execution_id}-{attempt}",
             )
             order = self.orders.submit(round_command)

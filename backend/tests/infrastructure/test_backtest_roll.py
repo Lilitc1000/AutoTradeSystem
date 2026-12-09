@@ -204,7 +204,7 @@ class TestRollBookLookup:
         assert [event.old_contract for event in book.events("RB")] == ["rb2601"]
 
     def test_within_preserves_symbol_presence(self) -> None:
-        """区间内 0 条 ≠ 该品种无事件数据（F6 两种文案）。"""
+        """区间内 0 条 ≠ 该品种无事件数据。"""
         book = _book(_event(datetime(2025, 12, 5, 9, 0), "rb2501", "rb2505", "3270", "3330"))
         scoped = book.within(datetime(2026, 1, 1).date(), None)
         assert scoped.events(SYMBOL) == []
@@ -242,7 +242,7 @@ class TestWithinTradingDayScope:
         """end_date=换月前一交易日：事件 td 周二 > end，不进入（旧码误含）。"""
         scoped = self._book().within(None, datetime(2026, 1, 5).date())
         assert scoped.stats([SYMBOL])["roll_count"] == 0
-        # 裁剪不丢“品种有事件数据”信息（F6 文案分流）。
+        # 裁剪不丢“品种有事件数据”信息。
         assert scoped.has_symbol(SYMBOL) is True
 
 

@@ -1,4 +1,4 @@
-"""慢执行 pending 状态机（批次 3 A2c）。
+"""慢执行 pending 状态机。
 
 职责：当 ``signal_interval < execution_interval`` 时，signal bar 只登记
 pending intent，不直接报单；下一根 execution bar **open** 时由运行时用
@@ -78,7 +78,7 @@ PENDING_STAT_KEYS = (
     "replaced",
 )
 
-# 单候选只有内置 TREND_ATR，本批不接入用户/IR 规则。
+# 单候选只有内置 TREND_ATR，此处不接入用户/IR 规则。
 DEFAULT_RULE_ID = "trend_atr"
 
 
@@ -140,7 +140,7 @@ class PendingIntent:
         return self.status in TERMINAL_STATUSES
 
     def audit_row(self) -> dict[str, Any]:
-        """逐笔审计行（E12-3-02 / §17.9 要求字段；Decimal 转字符串）。"""
+        """逐笔审计行（§17.9 要求字段；Decimal 转字符串）。"""
         return {
             "pending_key": "|".join(self.key),
             "signal_id": self.signal_id,

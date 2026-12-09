@@ -63,7 +63,7 @@ function quote(symbol: string, last = "3000") {
     pre_settlement: "3000",
     change_pct: 0,
     // 列表 SSE 为 TQ 汇总（md.quotes.batch）；REST 快照保持同源，
-    // 避免 F80「LIVE 下 TQ 不得覆盖 CTP 主报价」把批量行情整条拒绝。
+    // 避免「LIVE 下 TQ 不得覆盖 CTP 主报价」把批量行情整条拒绝。
     source: "tq",
     quality: "display_only",
     environment: "SIM",

@@ -1,4 +1,4 @@
-"""``PositionReadPort`` 的 execution 实现（G-08-G）。
+"""``PositionReadPort`` 的 execution 实现。
 
 U-11/U-12：risk_protection 需要本地成交投影的持仓只读视图，但不得 import
 projections、也不得复制投影规则。本实现直接复用既有 ``project_trades`` /

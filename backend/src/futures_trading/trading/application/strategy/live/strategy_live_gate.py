@@ -6,7 +6,7 @@ LIVE 不另写一套运行时：与 SIM 共用 ``IrLiveRuntime``/``CodeLiveRunti
 - **启动门禁**（``evaluate_live_gate``）：实例绑定账号的
   ``effective_environment`` 必须与启动快照一致；LIVE 要求 owner 可用且
   ``live_enabled``、账号环境已声明、**tick 能力门禁未显式关闭**
-  （``settings.live_execution_capability`` 默认 ``PASS``，D-B8-01；
+  （``settings.live_execution_capability`` 默认 ``PASS``；
   显式空/FAIL/其它值才阻断）。任一不满足即拒绝，不降级为 SIM/不明环境。
 - **执行前行情门禁**（``live_quote_unavailable_reason``）：LIVE 只用本账号
   CTP 快照，且必须是 ``executable``；缺失/过期/未就绪/无权限一律
@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 # 显式空/其它值视为运维关闭。
 LIVE_CAPABILITY_PASS = "PASS"
 
-# 门禁错误码（与设计 §8.4 错误码一致；新增码只在 B8-C4 内部使用）。
+# 门禁错误码（与设计 §8.4 错误码一致；错误码只在门禁内部使用）。
 CODE_CAPABILITY_UNAVAILABLE = "EXECUTION_CAPABILITY_UNAVAILABLE"
 CODE_PERMISSION_LIVE_DISABLED = "PERMISSION_LIVE_DISABLED"
 CODE_PERMISSION_USER_DISABLED = "PERMISSION_USER_DISABLED"

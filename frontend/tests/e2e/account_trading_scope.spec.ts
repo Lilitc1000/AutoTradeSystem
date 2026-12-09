@@ -1,9 +1,9 @@
-/** 离线补证（2026-11-22）：P2-02 / F-23 / F-24 真实浏览器 + 隔离栈真实后端。
+/** 离线补证（2026-11-22）：交易入口真实浏览器 + 隔离栈真实后端。
  *
  *  分层：T3-隔离 lane（`autotrade_test` + `frontend_e2e`），真实后端业务接口；
  *  仅两处 page.route 用于“不真实成交/不真实启动”的请求截获：
  *   - POST /api/trading/orders、POST /api/trading/close-tasks：记录 payload 后返回成功，
- *     断言请求显式携带 account_id（P2-02），绝不真实下单/平仓；
+ *     断言请求显式携带 account_id，绝不真实下单/平仓；
  *   - GET /api/trading/positions：隔离栈无 CTP/持仓，用夹具让“平仓”入口可用；
  *   - POST /api/strategies/instances/{id}/start：延迟响应，验证 busy 禁用（F-24），
  *     避免真实拉起策略沙箱。
@@ -23,7 +23,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SHOT_DIR}/${name}.png`, fullPage: true });
 }
 
-/* ---------------- P2-02：交易入口夹具 ---------------- */
+/* ---------------- 交易入口夹具 ---------------- */
 
 async function mockExecutableQuote(page: Page): Promise<void> {
   const quote = {

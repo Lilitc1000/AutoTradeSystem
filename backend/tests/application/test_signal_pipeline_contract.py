@@ -1,4 +1,4 @@
-"""SignalPipeline 合约身份键回归（P1-3）。
+"""SignalPipeline 合约身份键回归（P1）。
 
 CZCE（品种 ``TA`` 大写 / 合约 ``ta505`` 小写）有反向持仓时，管线的
 ``net_direction`` 传参键与持仓桶、``_emit_close`` 的可平手数统计、平仓单

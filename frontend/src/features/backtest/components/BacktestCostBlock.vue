@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测成本折叠块（F5-B2）：profile 版本、费用、校准说明；旧任务明确“未记录”。 */
+/** 回测成本折叠块：profile 版本、费用、校准说明；旧任务明确“未记录”。 */
 
 import { NCollapse, NCollapseItem, NTag, NTooltip } from "naive-ui";
 import type { BacktestCost } from "../../../api/backtest";

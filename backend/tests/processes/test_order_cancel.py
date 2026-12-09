@@ -266,7 +266,7 @@ async def test_cancel_enqueues_outbox_and_writes_request_audit(
 
 async def test_cancel_route_returns_202() -> None:
     # FastAPI 0.165 的 include_router 延迟展开，父 router 顶层只有
-    # ``_IncludedRouter`` 包装；跨子路由的注册断言走 OpenAPI（G-01-E1-C/F）。
+    # ``_IncludedRouter`` 包装；跨子路由的注册断言走 OpenAPI。
     spec = app.openapi()
     paths = set(spec["paths"])
     # 撤单接口新增不得挤掉既有查询路由（曾因装饰器被替换误删 /trades）。

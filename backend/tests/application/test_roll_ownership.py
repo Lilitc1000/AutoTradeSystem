@@ -1,4 +1,4 @@
-"""换月 ownership 迁移与策略门控（RC-G2）。
+"""换月 ownership 迁移与策略门控。
 
 真实 PG + fake 下单；覆盖平旧不递减、开新迁移、缩量 FLAT、手工仓不建
 ownership 与 ``ROLL_IN_PROGRESS`` 门控。

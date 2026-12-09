@@ -1,4 +1,4 @@
-"""交易指令 DB outbox 应用服务（O1-A 骨架）。
+"""交易指令 DB outbox 应用服务（应用服务）。
 
 边界与不变量（docs/agents/order-outbox-design.md §4/§5/§6）：
 - 只负责 outbox 行状态机与事务内抢占；不发布 Redis、不执行订单、不写 orders；
@@ -9,7 +9,7 @@
 - 非终态行永不删除；``purge_terminal`` 只清理超过保留期的终态行；
 - 时间一律带时区（DB timestamptz / ``models.utc_now`` 口径），不做 +8 转换。
 
-本模块是手动 OPEN、策略单、撤单、amend 的唯一交易指令投递入口；O4-D 硬切后
+本模块是手动 OPEN、策略单、撤单、amend 的唯一交易指令投递入口；硬切后
 不存在分层开关或旧 direct publish 回退。F-10/roll/保护单为明确例外。
 """
 
@@ -50,7 +50,7 @@ STATUS_EXPIRED = "EXPIRED"
 STATUS_CANCELLED = "CANCELLED"
 STATUS_DEAD = "DEAD"
 
-# 指令种类（O4-A）：ORDER=下单（O1/O2），CANCEL=撤单。
+# 指令种类：ORDER=下单，CANCEL=撤单。
 COMMAND_ORDER = "ORDER"
 COMMAND_CANCEL = "CANCEL"
 
@@ -109,7 +109,7 @@ REQUEST_FINGERPRINT_FIELDS: tuple[str, ...] = (
 
 # 这些字段是数值（价格/数量/距离），指纹与 payload 冲突比较都必须先做
 # Decimal 归一化：``"3500"``/``"3500.0"``/``Decimal("3500.00")`` 是同一个值，
-# 直接 ``str()`` 会把同一请求误判成参数冲突（O4-P1）。
+# 直接 ``str()`` 会把同一请求误判成参数冲突。
 _DECIMAL_IDENTITY_FIELDS = frozenset(
     {
         "quantity",
@@ -154,7 +154,7 @@ def normalize_request_payload(payload: Mapping[str, Any]) -> dict[str, str | Non
     输入是 ``command_to_payload`` 结构或 outbox 行 payload 信封；两者字段类型
     一致（价格/数量已是字符串），这里再做一次防御性归一化，避免 int/str
     混用导致同一请求被误判为参数冲突。数值字段按 Decimal 归一化，使
-    ``"3500"`` 与 ``"3500.0"`` 指纹一致（O4-P1）。
+    ``"3500"`` 与 ``"3500.0"`` 指纹一致。
     """
     return {
         field: (
@@ -316,8 +316,8 @@ async def enqueue(
 ) -> OrderOutbox:
     """写入 PENDING 行；唯一键冲突时返回既有行且不覆盖其状态。
 
-    幂等边界（O4-B）：
-    - ``idempotency_key`` 冲突 → 返回既有行（O1 语义不变）；
+    幂等边界：
+    - ``idempotency_key`` 冲突 → 返回既有行（既有语义不变）；
     - ``client_request_id``（可选，非空时全局唯一）冲突 → 返回既有行，
       由 producer 负责比较参数指纹；收到既有行时**不得**把它当作本次新建。
     两列都不允许覆盖既有终态/``expires_at``（INV-O4B-1）。
@@ -384,7 +384,7 @@ async def enqueue(
 
     async def _insert(target: AsyncSession) -> OrderOutbox:
         # 不指定冲突目标：同时覆盖 idempotency_key 与部分唯一索引
-        # uq_order_outbox_client_request（O4-B）。冲突后按两个键回查既有行；
+        # uq_order_outbox_client_request。冲突后按两个键回查既有行；
         # 两者都没有命中说明是 outbox_id 等非幂等键冲突，属编程错误。
         statement = (
             pg_insert(OrderOutbox)
@@ -670,7 +670,7 @@ async def requeue_ack_timeouts(
     ``expire_due`` 之后执行：``expires_at <= now`` 的行已被置 EXPIRED，这里
     再排除，保证过期指令绝不因 ack 超时而被重新投递（INV-O6）。
 
-    ORDER 行回退前用 ``orders.idempotency_key`` 校验出口是否已接管（S2）：
+    ORDER 行回退前用 ``orders.idempotency_key`` 校验出口是否已接管：
 
     - 订单已下发（有 OrderRef）或已是终态 → 收敛 ``ACKED``
       (``DUPLICATE_SUPPRESSED``)，不重发、不判 DEAD；
@@ -679,13 +679,13 @@ async def requeue_ack_timeouts(
       仅凭时间重发，更不能把执行中的占位行判成孤儿；
     - 占位超过最大年龄 / 无订单行 → 走原 DEAD/退避重发规则。
 
-    CANCEL 行（O4-A/INV-O4A-6）**不进入 orders 幂等收敛**：撤单键与
+    CANCEL 行（INV-O4A-6）**不进入 orders 幂等收敛**：撤单键与
     ``orders.idempotency_key`` 无对应关系；ack 超时直接按退避重发，DEAD 年龄
     用 ``OUTBOX_CANCEL_MAX_AGE_SECONDS``（默认 1800s），不能被 ORDER 的
     300s 提前判死（§23.6）。
 
     ``last_published_at`` 为空的 PUBLISHED 行无法计算超时，保持原状并由
-    dispatcher 日志告警（O1-A 一般项，本批不改语义）。
+    dispatcher 日志告警（一般项，此处不改语义）。
     """
     current = _now(now)
     timeout = (
@@ -1332,7 +1332,7 @@ async def requeue(
     expires_at: datetime | None = None,
     now: datetime | None = None,
 ) -> bool:
-    """DEAD → PENDING 的手工重放骨架（设计 §6.4，O3 才暴露接口）。
+    """DEAD → PENDING 的手工重放骨架（设计 §6.4）。
 
     只允许 DEAD；账号已删除（``account_id IS NULL``）拒绝；已过期必须
     ``force`` 二次确认。
@@ -1341,7 +1341,7 @@ async def requeue(
     ``claim`` 前的 ``expire_due`` 会立即把它再次置 EXPIRED（重放无效）。
     重开方式：
 
-    - 调用方显式传 ``expires_at``（必须晚于当前时间）→ 用新值（O3 接口
+    - 调用方显式传 ``expires_at``（必须晚于当前时间）→ 用新值（接口
       负责审计；这是重放“已过期/临期”指令的唯一正确方式）；
     - 只传 ``force=True`` → 沿用该行原始 TTL（``expires_at - created_at``）
       从当前时刻重开，保留原指令设计窗口；

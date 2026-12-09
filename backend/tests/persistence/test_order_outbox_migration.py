@@ -44,7 +44,7 @@ _TABLE = "order_outbox"
 _PREVIOUS_REVISION = "c2d3e4f5a6b7"
 # 加列迁移的父版本（本表由 d3e4f5a6b7c8 创建）。
 _ORDER_OUTBOX_REVISION = "d3e4f5a6b7c8"
-# 撤单/幂等列迁移（Wave S2-A 之前的 head）。
+# 撤单/幂等列迁移（早于当前 head）。
 _ORDER_OUTBOX_CANCEL_REVISION = "e4f5a6b7c8d9"
 _TEST_USER = "order-outbox-migration-user"
 
@@ -148,7 +148,7 @@ async def _ensure_head(url: str) -> None:
     但不推进 ``alembic_version``；若直接 ``upgrade head`` 会 DuplicateTable。
     测试库专用：表已存在但版本落后时先删表。
 
-    反向场景（本批 P0 修复）：``alembic_version`` 已越过建表迁移
+    反向场景（P0 修复）：``alembic_version`` 已越过建表迁移
     （``d3e4f5a6b7c8``），但 ``order_outbox`` 表缺失——旧逻辑直接
     ``upgrade head`` 不会重跑建表迁移，而 ``e4f5a6b7c8d9`` 的 upgrade 在表
     缺失时会 fail-closed raise，导致 fixture setup/teardown 永久卡死。
@@ -448,7 +448,7 @@ async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(
     await _insert_outbox(url, account_id=account_id)
 
     # 增量迁移（加列）可回退：ORDER 行不阻止删列，版本回到建表迁移。
-    # 显式降到建表 revision，避免新 head（Wave S2-A）影响 "-1" 的落点。
+    # 显式降到建表 revision，避免新 head（新表迁移）影响 "-1" 的落点。
     _alembic_ok("downgrade", _ORDER_OUTBOX_REVISION, url=url)
     assert await _table_exists(url) is True
     assert await _current_revision(url) == _ORDER_OUTBOX_REVISION
@@ -469,7 +469,7 @@ async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(
     assert await _current_revision(url) == current_head()
 
 
-# ---------------------------------------------------------------- O4-A 增量列
+# ---------------------------------------------------------------- 增量列
 
 _INSERT_CANCEL_OUTBOX = """
 INSERT INTO order_outbox (
@@ -632,7 +632,7 @@ async def test_downgrade_fail_closed_with_cancel_rows(
     account_id = await _insert_account(url)
     await _insert_cancel_outbox(url, account_id=account_id, outbox_id="ob-cancel-down")
 
-    # 先显式降掉 Wave S2-A 新表（测试库无原文），再验证 O4-A 降级被撤单行阻断。
+    # 先显式降掉新表迁移（测试库无原文），再验证 outbox 降级被撤单行阻断。
     _alembic_ok("downgrade", _ORDER_OUTBOX_CANCEL_REVISION, url=url)
     blocked = _alembic("downgrade", "-1", url=url)
     assert blocked.returncode != 0

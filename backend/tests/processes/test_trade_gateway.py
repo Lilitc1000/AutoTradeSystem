@@ -98,7 +98,7 @@ def _outbox_row(payload: dict[str, Any], outbox_id: str) -> SimpleNamespace:
 
 
 def _outbox_envelope(payload: dict[str, Any]) -> dict[str, Any]:
-    """把 payload 包成 O4-D outbox 信封，并登记 fake 行（供 get_outbox）。"""
+    """把 payload 包成 outbox 信封，并登记 fake 行（供 get_outbox）。"""
     outbox_id = str(payload.get("outbox_id") or f"ob-{uuid4().hex}")
     enriched = {**payload, "outbox_id": outbox_id}
     _OUTBOX_ROWS[outbox_id] = _outbox_row(enriched, outbox_id)
@@ -147,7 +147,7 @@ def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _persist_simulated_protective_fill(
     db: Database, command: OrderCommand, quantity: Decimal | str, *, seq: int
 ) -> None:
-    """模拟 FillWriter 把保护单成交落库（P0-B 的权威成交投影）。"""
+    """模拟 FillWriter 把保护单成交落库（权威成交投影）。"""
     lots = Decimal(str(quantity))
     if lots <= 0 or not command.signal_id or not str(command.signal_id).startswith(
         "protective-"
@@ -1432,7 +1432,7 @@ async def test_deactivated_session_is_drained_before_stop(
         gateway._quote_redis.close()
 
 
-# ---- W1-08 重启同步 ----
+# ---- 重启同步 ----
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
 
@@ -2009,7 +2009,7 @@ async def test_router_rejects_old_reconciled_after_session_restart() -> None:
     assert session.resync_complete is False  # 保护单不得再用旧投影
 
 
-# ---- W1-09 保护单与对账解耦 ----
+# ---- 保护单与对账解耦 ----
 
 
 class _ProtectiveGateway:
@@ -2487,7 +2487,7 @@ async def test_sync_sessions_runs_full_resync_on_first_connect(
     assert [trade.trade_id for trade in trades] == ["TR-1"]
 
 
-# ---- F80-D：CTP 服务窗口（trade_gateway）----
+# ---- CTP 服务窗口（trade_gateway）----
 
 
 class _WindowGateway:
@@ -2645,7 +2645,7 @@ async def test_sync_sessions_recovers_simnow_7x24_when_window_reopens(
         gateway._quote_redis.close()
 
 
-# ---- P1-2：启动窗口先订阅再连 CTP ----
+# ---- P1：启动窗口先订阅再连 CTP ----
 
 class _LiveBus:
     """可动态投递的消息总线替身（模拟 Redis pub/sub，无回放）。"""
@@ -2778,7 +2778,7 @@ async def test_order_consumer_starts_before_ctp_connect(
     assert executor.calls[0].contract == "rb2701"
 
 
-# ---- 新 P0-1：resync 门控不得被周期对账绕过 ----
+# ---- 新 P0：resync 门控不得被周期对账绕过 ----
 
 
 class _FlakyResyncGateway:
@@ -2845,7 +2845,7 @@ def _consistent_snapshot(*, contract: str = "rb2701", quantity: str = "2") -> di
 async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_armed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P0-1：resync 失败后即使周期对账本可成功，也不得放行新开仓；
+    """P0：resync 失败后即使周期对账本可成功，也不得放行新开仓；
     策略保护单必须保持 ARMED（延后而非 REJECTED），等待 resync 重试。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
@@ -2918,7 +2918,7 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
 async def test_failed_resync_retries_until_success_and_router_allows(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P0-1：resync 失败后按退避自动重试；重试成功恢复放行。"""
+    """P0：resync 失败后按退避自动重试；重试成功恢复放行。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
     await _silence_redis(monkeypatch)
@@ -2992,7 +2992,7 @@ class _EpochChangingGateway:
 async def test_resync_epoch_change_with_pending_ready_reschedules(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P0-1：旧任务因 epoch 变化作废时，合并等待的 READY 必须重新调度。"""
+    """P0：旧任务因 epoch 变化作废时，合并等待的 READY 必须重新调度。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
     await _silence_redis(monkeypatch)
@@ -3033,13 +3033,13 @@ async def test_resync_epoch_change_with_pending_ready_reschedules(
         gateway._quote_redis.close()  # noqa: SLF001
 
 
-# ---- 新 P0-2：保护单参数重启恢复 ----
+# ---- 新 P0：保护单参数重启恢复 ----
 
 
 async def test_restart_restores_protective_params_and_fill_creates_brackets(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P0-2：挂单时保护参数落库；网关重启后从 PG 恢复并随成交重建 OCO。"""
+    """P0：挂单时保护参数落库；网关重启后从 PG 恢复并随成交重建 OCO。"""
     from futures_trading.trading.application.execution import order_projection as order_projection_module
 
     patch_gateway_db(monkeypatch, db)
@@ -3127,13 +3127,13 @@ async def test_restart_restores_protective_params_and_fill_creates_brackets(
     assert {row.status for row in rows} == {"ARMED"}
 
 
-# ---- 新 P1-5 / P1-6：保护单部分成交与 tick 传递 ----
+# ---- 新 P1：保护单部分成交与 tick 传递 ----
 
 
 class _ScriptedExecutor:
     """按脚本返回成交/抛异常的保护单执行器替身。
 
-    ``db`` 传入时模拟 FillWriter 把成交落库（P0-B 以 DB 成交投影为准）；
+    ``db`` 传入时模拟 FillWriter 把成交落库（以 DB 成交投影为准）；
     ``query_status`` 用于模拟撤单后仍然活动的残留订单。
     """
 
@@ -3197,7 +3197,7 @@ class _ScriptedExecutor:
 async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P1-5：保护单部分成交不得标 FILLED；剩余量重新 ARMED 继续保护。"""
+    """P1：保护单部分成交不得标 FILLED；剩余量重新 ARMED 继续保护。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -3246,7 +3246,7 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
 async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P1-5：分批计划中途失败要分别记录；已成交部分不能让剩余仓位裸奔。"""
+    """P1：分批计划中途失败要分别记录；已成交部分不能让剩余仓位裸奔。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -3293,7 +3293,7 @@ async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
 async def test_protective_execution_receives_trigger_tick(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P1-6：触发时的 tick 必须传给执行器（MARKET→LIMIT 追价，不发裸市价）。"""
+    """P1：触发时的 tick 必须传给执行器（MARKET→LIMIT 追价，不发裸市价）。"""
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["2"], db=db)
@@ -3333,7 +3333,7 @@ async def test_protective_execution_receives_trigger_tick(
 async def test_protective_stale_tick_defers_without_submitting(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P1-6：行情快照过期时不得发单（继续 ARMED），避免裸 MARKET 被拒。"""
+    """P1：行情快照过期时不得发单（继续 ARMED），避免裸 MARKET 被拒。"""
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(["2"])
@@ -3373,7 +3373,7 @@ async def test_protective_stale_tick_defers_without_submitting(
 
 
 async def test_periodic_reconcile_never_advances_epoch_without_resync() -> None:
-    """新 P0-1：周期对账不得自行推进 epoch（绕过多账号/多会话重连同步）。"""
+    """P0：周期对账不得自行推进 epoch（绕过多账号/多会话重连同步）。"""
     fake = _FlakyResyncGateway([{"positions": [], "orders": [], "trades": []}], epoch=2)
     session = GatewaySession(
         account_id=7,
@@ -3400,7 +3400,7 @@ async def test_periodic_reconcile_never_advances_epoch_without_resync() -> None:
 async def test_sync_sessions_reschedules_incomplete_resync(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """新 P0-1：周期会话同步发现 resync_complete=False 且无任务时重新发起。"""
+    """P0：周期会话同步发现 resync_complete=False 且无任务时重新发起。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
     await _silence_redis(monkeypatch)
@@ -3455,7 +3455,7 @@ async def test_sync_sessions_reschedules_incomplete_resync(
 
 
 def test_order_submit_record_persists_protective_params(monkeypatch: pytest.MonkeyPatch) -> None:
-    """新 P0-2：提交投影必须携带保护单参数（供 order 表落库）。"""
+    """P0：提交投影必须携带保护单参数（供 order 表落库）。"""
     gateway = _offline_gateway(FakeBus(), monkeypatch)
     records: list[dict[str, Any]] = []
     gateway._record_sink = records.append  # noqa: SLF001
@@ -3477,7 +3477,7 @@ def test_order_submit_record_persists_protective_params(monkeypatch: pytest.Monk
     assert Decimal(records[0]["trail_distance"]) == Decimal("5")
 
 
-# ---- 本批复审修复：P0-1 / P1-1 / P1-3 / P1-4 / P1-6 / P1-8 / P2 ----
+# ---- 复审修复项：P0 / P1 / P2 ----
 
 
 def test_tick_stale_uses_local_time_for_naive_beijing_tick() -> None:
@@ -3799,13 +3799,13 @@ class _SequenceProtectiveGateway:
 async def test_protective_execution_uses_own_fill_when_other_batch_closes(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """其它批次同时平仓放大持仓差，不得把本单误判为全部成交。"""
+    """其它订单同时平仓放大持仓差，不得把本单误判为全部成交。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
-    # 执行前总持仓 5（本单 3 + 其它批次 2）；执行期间本单成交 1 手、
-    # 其它批次平掉 2 手 → 持仓差为 3，旧逻辑会把本单误算成 3 手全平。
+    # 执行前总持仓 5（本单 3 + 其它订单 2）；执行期间本单成交 1 手、
+    # 其它订单平掉 2 手 → 持仓差为 3，旧逻辑会把本单误算成 3 手全平。
     executor = _ScriptedExecutor(["1"], db=db)
     session = GatewaySession(
         account_id=account_id,
@@ -3845,12 +3845,12 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
 async def test_protective_execution_uses_own_fill_when_other_batch_opens(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """其它批次同时开仓掩盖持仓差，本单剩余量仍按本单成交计算。"""
+    """其它订单同时开仓掩盖持仓差，本单剩余量仍按本单成交计算。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
-    # 执行前总持仓 3；本单成交 1、其它批次新开 3 → 执行后总持仓 5。
+    # 执行前总持仓 3；本单成交 1、其它订单新开 3 → 执行后总持仓 5。
     executor = _ScriptedExecutor(["1"], db=db)
     session = GatewaySession(
         account_id=account_id,
@@ -4177,13 +4177,13 @@ async def test_restart_recovers_executing_protective_to_armed_by_position(
 async def test_restart_recovery_uses_parent_remaining_not_total_position(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """多批次同合约同方向，恢复数量必须=父单累计成交-本单已平量。"""
+    """多组订单同合约同方向，恢复数量必须=父单累计成交-本单已平量。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(
         db, status="EXECUTING", quantity="6", parent_order_id="parent-a"
     )
-    # 父单 6 手；本保护单已平 2 手；另有同合约同方向批次 4 手。
+    # 父单 6 手；本保护单已平 2 手；另有同合约同方向其它订单 4 手。
     await _seed_parent_fill(
         db, account_id=account_id, order_id="parent-a", quantity="6", filled="6"
     )
@@ -4197,7 +4197,7 @@ async def test_restart_recovery_uses_parent_remaining_not_total_position(
         account_id=account_id,
         owner_id=owner_id,
         user_id="u",
-        # 总持仓 8（本单剩余 4 + 其它批次 4）；旧逻辑会按 min(8, 6)=6 rearm。
+        # 总持仓 8（本单剩余 4 + 其它订单 4）；旧逻辑会按 min(8, 6)=6 rearm。
         gateway=_ProtectiveGateway(total="8", today="8"),
         executor=FakeExecutor(),
         reconciled=False,
@@ -4344,10 +4344,10 @@ async def test_restart_marks_triggered_protective_without_position_filled(
 async def test_reactivated_account_triggers_resync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """inactive→active 必须作废旧对账结论并重新调度 resync（W2-12）。
+    """inactive→active 必须作废旧对账结论并重新调度 resync。
 
     resync 成功后调用 ``_reconcile_session``，同轮执行柜台 flat 保护单 sweep
-    （F-10-P1-C 的重新激活覆盖，无需额外 retained 周期轮询）。
+    （重新激活覆盖，无需额外 retained 周期轮询）。
     """
     gateway = TradeGateway([], dry_run=True)
     session = GatewaySession(
@@ -4641,7 +4641,7 @@ async def test_cancel_resync_tasks_clears_pending_and_retries(
         gateway._quote_redis.close()  # noqa: SLF001
 
 
-# ---- P0-3：对账成交按柜台交易日（7x24 虚拟交易日） ----
+# ---- P0：对账成交按柜台交易日（7x24 虚拟交易日） ----
 
 
 async def test_local_snapshot_returns_trade_date_and_skips_natural_day_filter(
@@ -4958,7 +4958,7 @@ async def test_reconcile_legacy_skip_log_once_per_trade_day(
     assert sum("对账跳过" in message for message in messages) == 1
 
 
-# ---- B7：周期对账把柜台撤单终态落 CANCELLED ----
+# ---- 周期对账把柜台撤单终态落 CANCELLED ----
 
 
 async def test_reconcile_applies_broker_cancelled_snapshot_and_passes(
@@ -5238,7 +5238,7 @@ class TestOrderPermission:
     async def test_strategy_order_account_must_match_instance_binding(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A1-B16-10：订单账号 ≠ 实例绑定账号 → 拒绝、无占位、risk 事件。"""
+        """订单账号 ≠ 实例绑定账号 → 拒绝、无占位、risk 事件。"""
         patch_gateway_db(monkeypatch, db)
         owner_id = await self._seed_user(db, username="mismatch", live_enabled=True)
         await self._seed_account(db, account_id=9304, owner_id=owner_id, environment="SIM")
@@ -5672,7 +5672,7 @@ class TestOrderPermission:
         assert bus.published == []
 
 
-# ---------------------------------------------------------------- F80-B 行情选源
+# ---------------------------------------------------------------- 行情选源
 class _QuoteRedis:
     """trade_gateway 同步 Redis 替身：只实现 get，并记录读取 key。"""
 
@@ -5865,7 +5865,7 @@ def test_quote_missing_raises_for_live_without_ctp() -> None:
         )
 
 
-# ---------------------------------------------------------------- F80 执行行情门
+# ---------------------------------------------------------------- 执行行情门
 def _quote_snapshot(
     *,
     quality: QuoteQuality,
@@ -6163,7 +6163,7 @@ async def test_cached_broker_account_skips_stale_snapshot(
     assert await gateway._cached_broker_account(7) == {}  # noqa: SLF001
 
 
-# ---- F-10-P1-C：柜台持仓归零统一 sweep（成交后快照 + 周期对账） ----
+# ---- 柜台持仓归零统一 sweep（成交后快照 + 周期对账） ----
 
 
 async def _seed_sweep_account(db: Database) -> int:
@@ -6820,7 +6820,7 @@ async def test_fill_snapshot_none_rows_is_failure_not_flat(
     assert rules == [tg_module.MANUAL_CLOSE_SNAPSHOT_STALE]
 
 
-# ---- F-10-P1-C：触发前确认无持仓 → ARMED 直接 CANCELLED（非 REJECTED） ----
+# ---- 触发前确认无持仓 → ARMED 直接 CANCELLED（非 REJECTED） ----
 
 
 async def _trigger_without_position_gateway(

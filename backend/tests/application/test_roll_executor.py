@@ -1,4 +1,4 @@
-"""换月执行器（RC-G2）：状态机、先平后开、部分成交、超量、retained、重启恢复。
+"""换月执行器：状态机、先平后开、部分成交、超量、retained、重启恢复。
 
 真实 PG（db fixture）；下单全部走 fake submit，不触真实账号/CTP。
 """
@@ -697,7 +697,7 @@ class TestEmptyLegPlan:
     async def test_zero_leg_plan_is_manual_not_completed(
         self, roll_db: Database
     ) -> None:
-        """预检阻断计划（零腿）不得被空转标 COMPLETED（RC-G3 review P0）。"""
+        """预检阻断计划（零腿）不得被空转标 COMPLETED（review P0）。"""
         owner_id, account_id = await support.seed_account(
             roll_db, username="roll-empty"
         )

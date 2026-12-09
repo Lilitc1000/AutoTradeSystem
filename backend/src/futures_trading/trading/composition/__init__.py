@@ -1,4 +1,4 @@
-"""组合根适配器（G-08-C/G）：把 execution/settlement/strategy 实现装配为端口。"""
+"""组合根适配器：把 execution/settlement/strategy 实现装配为端口。"""
 
 from __future__ import annotations
 

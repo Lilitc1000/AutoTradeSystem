@@ -1,4 +1,4 @@
-"""品种成本配置服务（Wave RC-B1，设计 §4/§8/§9/§11）。
+"""品种成本配置服务（设计 §4/§8/§9/§11）。
 
 职责：
 - ``instrument_cost_profiles`` 版本化落库：按 ``(symbol, effective_from)`` 唯一，
@@ -12,7 +12,7 @@
   ``build_cost_model`` 供后续实盘（RC-D）取当日版本，当前未接实盘。
 
 迁移已 seed 常用品种的品种级 ``EXCHANGE_DEFAULT`` 基准（合约例外只写 note）；
-未 seed 品种首次使用仍然 fail-closed，后续批次补齐/校准。
+未 seed 品种首次使用仍然 fail-closed，后续迭代补齐/校准。
 """
 
 from __future__ import annotations

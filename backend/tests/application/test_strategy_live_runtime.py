@@ -1,6 +1,6 @@
 """IR/CODE replay/sandbox 运行时（门禁/intent/ownership/恢复边界）。
 
-只覆盖 C1 范围：不启动生产 ``strategy_core``、不真实下单；IR 复用 B8-B
+只覆盖回放/沙箱范围：不启动生产 ``strategy_core``、不真实下单；IR 复用回测
 事件语义，CODE 只产 OrderIntent。
 """
 

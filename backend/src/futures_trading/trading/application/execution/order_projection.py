@@ -1,4 +1,4 @@
-"""订单全生命周期投影（Wave 1-A）：PG orders 的唯一 upsert 入口。
+"""订单全生命周期投影：PG orders 的唯一 upsert 入口。
 
 背景（M2）：
 - 旧实现只有 FillWriter 在**成交时**才写 orders——挂单/部分成交/撤单/拒单
@@ -10,13 +10,13 @@
 双写安全：
 - 以 order_id 唯一键 `INSERT ... ON CONFLICT DO UPDATE`，幂等；
 - ``orders.quantity`` 是**委托量**：只在插入时使用传入值，更新时永不修改
-  （成交/成交累计量不能撑大委托量，P0-3/P0-4）；
+  （成交/成交累计量不能撑大委托量，P0）；
 - filled_quantity 只从 trades 聚合推进，且不超过委托量（DB 约束）；超过时
   记录 P0 风险事件并保持 PARTIAL，让对账能发现超量，不静默掩盖；
 - status 按优先级合并（PENDING < SUBMITTED < PARTIAL < CANCELLED/REJECTED
   < FILLED），迟到的过渡回报不会把终态改回中间态；
 - instance_id 允许从占位值 ``manual``/空纠正为真实实例（仅当传入的是真实
-  实例），真实实例一旦落库不再被覆盖（P1-12）；
+  实例），真实实例一旦落库不再被覆盖（P1）；
 - order_ref/front_id/session_id 只在非空时补齐，重启恢复不丢三件套。
 """
 
@@ -49,7 +49,7 @@ DUPLICATE_ORDER_AUDIT_ACTION = "order.duplicate"
 RESERVATION_REASON = "idempotency_reservation"
 RESERVATION_REJECTED_PREFIX = "idempotency_reservation_failed:"
 
-# 订单创建时提交投影缺失的显式标记（P0-3）：成交仍落库，但委托量未知，
+# 订单创建时提交投影缺失的显式标记（P0）：成交仍落库，但委托量未知，
 # 不能让 filled_quantity == quantity 看起来像正常 FILLED。
 MISSING_SUBMIT_PROJECTION = "提交投影缺失：委托量未知（成交补记）"
 # 柜台成交累计超过本地委托量时的风险事件规则名。
@@ -89,7 +89,7 @@ def _int_or_none(value: object) -> int | None:
 
 
 def _signal_id(value: object) -> str | None:
-    """signal_id 写入前统一限长（P0-1）。
+    """signal_id 写入前统一限长（P0）。
 
     人工单曾生成 39 字符 ``manual-<32hex>``，超过 varchar(32)，导致整条
     提交投影 INSERT 失败（三件套/挂单状态全部丢失）。入口侧已修复；这里
@@ -114,7 +114,7 @@ def _status_rank(column: Any) -> Any:
 
 
 def _broker_time(value: object, *, max_length: int) -> str | None:
-    """柜台时间字段 → 原样字符串（P2-05）。
+    """柜台时间字段 → 原样字符串（P2）。
 
     ``InsertTime`` 只有 HH:MM:SS 且没有日期，``TradingDay`` 是 YYYYMMDD；
     两者都**不做日期拼接/时区转换**（7x24 交易日可能是虚拟交易日）。
@@ -171,7 +171,7 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
         "order_ref": (str(record["order_ref"]) if record.get("order_ref") else None),
         "front_id": _int_or_none(record.get("front_id")),
         "session_id": _int_or_none(record.get("session_id")),
-        # 保护单参数（P0-2）：提交时落库，重启/补拉后恢复 _protective。
+        # 保护单参数（P0）：提交时落库，重启/补拉后恢复 _protective。
         "stop_loss_price": (
             _dec(record["stop_loss_price"]) if record.get("stop_loss_price") not in (None, "") else None
         ),
@@ -275,7 +275,7 @@ async def insert_trade_if_new(
     去重，不能再用全局 trade_id 唯一约束（会把 B 的合法成交误判为重复）。
     历史 NULL 账号行由部分唯一索引 ``uq_trades_legacy_trade_id`` 按 trade_id
     去重——普通 (account_id, trade_id) 唯一键对 NULL 不生效，必须显式指定
-    部分索引作为冲突目标（P1-1）。
+    部分索引作为冲突目标（P1）。
     """
     stmt: Any = pg_insert(Trade).values(
         order_pk=order_pk,

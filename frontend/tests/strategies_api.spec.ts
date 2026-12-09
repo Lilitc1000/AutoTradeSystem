@@ -1,4 +1,4 @@
-/** R-09/B2：运行检查 API 面与旧 `/validate` 清理（INV-B2-26）。
+/** 运行检查 API 面与旧 `/validate` 清理（INV-B2-26）。
  *
  *  详情页运行检查已切 `/dry-run`；`POST /validate` 仅后端 deprecated 保留，
  *  前端不得再暴露 `strategiesApi.validate` 或调用它。

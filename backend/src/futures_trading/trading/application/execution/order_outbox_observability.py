@@ -1,15 +1,15 @@
-"""order_outbox 只读观测服务（O1-D）。
+"""order_outbox 只读观测服务。
 
 边界与不变量（docs/agents/order-outbox-design.md §11.2 / §12）：
 - **只读**：本模块只执行 SELECT，绝不修改 outbox 行，不触发重放/清理/投递；
 - 状态/来源计数、`oldest_pending_age_seconds`（只统计非终态
-  PENDING/CLAIMED/PUBLISHED，过期优先口径与 O1-A 一致）、`max_attempt`、
+  PENDING/CLAIMED/PUBLISHED，过期优先口径与 outbox 一致）、`max_attempt`、
   `dead_count` 与按 source/account 汇总；
 - payload 只输出白名单摘要（``_PAYLOAD_SUMMARY_KEYS``）并硬剔除凭据/前置类
   键，任何接口都不返回完整 payload；
 - 账号归属：调用方传 ``account_ids``（普通用户=自有账号，admin=None 全部），
   本模块不读取请求上下文，保持 application 层无 HTTP 依赖；
-- 时间沿用 O1-A/models 口径（``datetime.now(UTC)`` 与 timestamptz 差值，
+- 时间沿用 models 口径（``datetime.now(UTC)`` 与 timestamptz 差值，
   不做 +8 转换）；年龄只做差值，不参与业务判定；
 - ``health_summary`` 失败/超时只返回 ``{"status": "unknown"}``，绝不向
   ``/healthz`` 抛异常（健康检查不得因 outbox 观测失败而失败）。
@@ -89,7 +89,7 @@ _PAYLOAD_FORBIDDEN_KEYS = frozenset(
 
 
 def _now(value: datetime | None = None) -> datetime:
-    """观测时间基准（aware；与 models.utc_now / O1-A 同口径，不做 +8）。"""
+    """观测时间基准（aware；与 models.utc_now 同口径，不做 +8）。"""
     return value if value is not None else datetime.now(UTC)
 
 

@@ -130,7 +130,7 @@ export function heldContractsOf(
 
 /** 可平量展示聚合（数据必须来自后端 positions，柜台快照优先）。
  *  仅当来源为 BROKER 且快照可用时，才作为平多/平空的可用性与数量边界（F-01）；
- *  LOCAL/刷新失败时不得据此拦截，由后端 409 兜底（W3-05）。 */
+ *  LOCAL/刷新失败时不得据此拦截，由后端 409 兜底。 */
 export function closeableOf(
   positions: { contract: string; direction: string; quantity: string | number }[],
   contract: string,
@@ -218,11 +218,11 @@ export function normalizeContract(value: string | null | undefined): string | nu
   return dot >= 0 ? text.slice(dot + 1) : text;
 }
 
-/** 当前挂单能否改价/改量（W12-B1-C05 / S-01 入口条件）。
+/** 当前挂单能否改价/改量（S-01 入口条件）。
  *
  *  仅手工单、仅 PENDING/SUBMITTED、仅 LIMIT：
- *  - PARTIAL 已成交部分不可回滚，先撤单再手动重下（D-B1-3）；
- *  - 策略单改单会绕过策略逻辑，只允许撤单（D-B1-4）。 */
+ *  - PARTIAL 已成交部分不可回滚，先撤单再手动重下；
+ *  - 策略单改单会绕过策略逻辑，只允许撤单。 */
 export function canAmendOrder(order: {
   instance_id: string;
   status: string;

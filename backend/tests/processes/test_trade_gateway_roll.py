@@ -1,4 +1,4 @@
-"""trade_gateway 换月循环装配（RC-G2）：账号门控与账号隔离。
+"""trade_gateway 换月循环装配：账号门控与账号隔离。
 
 不启动真实进程/CTP：直接调用 ``_roll_once``/``_account_profiles``，
 sessions/router 用最小替身；计划与账号用真实 PG。

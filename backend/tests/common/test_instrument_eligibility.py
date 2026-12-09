@@ -92,7 +92,7 @@ class TestRetailRanking:
 
     @staticmethod
     def _retail_fixture() -> list[LiquidityEntry]:
-        # 45 个散户品种，分数 1..45，最高分 R44。
+        # 45 个散户品种，分数 1..45，最高分为 rank 44。
         entries = [
             _entry(f"R{index:02d}", EligibilityGroup.NO_GATE, Decimal(index + 1))
             for index in range(45)
@@ -107,11 +107,11 @@ class TestRetailRanking:
 
         assert (result["R44"].retail_rank, result["R44"].retail_grade) == (1, RETAIL_GRADE_HIGH)
         assert result["R44"].retail_reason == REASON_TOP20
-        # rank 20 = R25；rank 21 = R24
+        # rank 20 = score 25；rank 21 = score 24
         assert (result["R25"].retail_rank, result["R25"].retail_grade) == (20, RETAIL_GRADE_HIGH)
         assert (result["R24"].retail_rank, result["R24"].retail_grade) == (21, RETAIL_GRADE_MEDIUM)
         assert result["R24"].retail_reason == REASON_RANK_21_40
-        # rank 40 = R05；rank 41 = R04
+        # rank 40 = score 5；rank 41 = score 4
         assert (result["R05"].retail_rank, result["R05"].retail_grade) == (40, RETAIL_GRADE_MEDIUM)
         assert (result["R04"].retail_rank, result["R04"].retail_grade) == (41, RETAIL_GRADE_LOW)
         assert result["R04"].retail_reason == REASON_RANK_BEYOND_40

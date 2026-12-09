@@ -1,6 +1,6 @@
-/** 回测权益曲线 ECharts 生命周期（F5-B1，从 BacktestView 抽出）。
+/** 回测权益曲线 ECharts 生命周期（从 BacktestView 抽出）。
  *
- *  关键约束（R4）：
+ *  关键约束：
  *  - 坐标轴/网格/线/提示框颜色全部读主题 CSS 变量，亮暗切换随 `data-theme` 重绘；
  *  - 数据替换后重绘；resize 监听与 dispose 必须随组件卸载清理，避免泄漏/复用旧实例。
  */

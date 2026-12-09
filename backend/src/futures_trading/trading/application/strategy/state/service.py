@@ -191,7 +191,7 @@ async def append_state_event(
     payload: dict[str, Any] | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """前置：通用状态事件写入接口（B8-D 本批不接实盘运行时）。
+    """前置：通用状态事件写入接口（此处不接实盘运行时）。
 
     只做参数校验、``seq`` 分配与落库；交易/风控语义由调用方决定。开仓前
     必须等本函数提交成功（INV-OBS-04 fail-closed）。
@@ -240,7 +240,7 @@ async def set_symbol_phase(
     bar_close_ts: datetime | None = None,
     account_id: int | None = None,
 ) -> dict[str, Any]:
-    """SDK v2 ``set_phase`` 的服务层写入（B8-C 接线前先固化契约）。
+    """SDK v2 ``set_phase`` 的服务层写入（接线前先固化契约）。
 
     更新 ``strategy_symbol_states.phase`` 并写 ``PHASE_CHANGED`` 事件；
     ``phase`` 只影响用户可见阶段，不改变命名状态机。返回写入的事件。

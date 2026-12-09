@@ -8,10 +8,10 @@
 - 通过 Context 读历史/持仓、发出交易意图；
 - 回测/仿真/实盘共用同一套策略代码与 Context 语义。
 
-SDK v2（B8-C3）新增 ``CodeContext``：只读 ``bars/indicator/position/orders/state``
+SDK v2 新增 ``CodeContext``：只读 ``bars/indicator/position/orders/state``
 + 声明式 ``open/close/cancel/update_protective/set_phase/set_reason``；CODE 策略
 在 bwrap worker 内执行（见 ``processes/live_sandbox_worker.py``），旧
-``Context.buy/sell`` 仅供 B8-E 前的旧运行时，CODE 保存/启动由 ``sdk_version=2``
+``Context.buy/sell`` 仅供旧运行时，CODE 保存/启动由 ``sdk_version=2``
 校验拒绝。
 
 注意：导入白名单只能防误用，不能防恶意代码；多用户场景最终仍需

@@ -1,6 +1,6 @@
-"""F-10 迁移验证：manual_close_tasks / legs / attempts（F10-A + F10-B）。
+"""F-10 迁移验证：manual_close_tasks / legs / attempts。
 
-覆盖当前 head（含 F80-D 账号窗口 migration）：
+覆盖当前 head（含账号窗口 migration）：
 
 1. ``upgrade head`` 后三表、活跃任务部分唯一索引、attempt 未决唯一索引、
    ``requested_offset`` 新列与约束存在；
@@ -232,7 +232,7 @@ async def _ensure_head(url: str) -> None:
     会 DuplicateTable。测试库专用处理：
 
     - 已在 head 且三表齐全：只跑 ``upgrade head``（no-op）；
-    - 三表不齐（后续 migration 可能已推进 alembic head，例如 F80-D）：
+    - 三表不齐（后续 migration 可能已推进 alembic head，例如账号窗口迁移）：
       从当前版本回退到 c1d 再重建，避免只 drop 表后 ``upgrade head`` no-op；
     - 版本停在 head/f10a：先 ``downgrade`` 到 c1d，让 alembic 自己删列/表。
     """
@@ -242,7 +242,7 @@ async def _ensure_head(url: str) -> None:
         _alembic("upgrade", "head", url=url)
         return
     if current is not None:
-        # 从当前 revision 回退到 c1d；后续 migration（包括 F80-D）会随
+        # 从当前 revision 回退到 c1d；后续 migration（包括账号窗口迁移）会随
         # upgrade head 重新应用。仅测试库会走到这里。
         _alembic("downgrade", _BASE_REVISION, url=url)
     else:

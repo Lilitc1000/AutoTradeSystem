@@ -1,4 +1,4 @@
-/** 新建回测表单的默认值与静态选项（F5-B3，纯数据/纯函数）。 */
+/** 新建回测表单的默认值与静态选项（纯数据/纯函数）。 */
 
 import type { SelectOption } from "naive-ui";
 import { DEFAULT_ROLL_ADJUST, ROLL_ADJUST_OPTIONS } from "../scan";

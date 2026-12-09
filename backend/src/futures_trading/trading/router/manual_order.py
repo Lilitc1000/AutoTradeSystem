@@ -1,4 +1,4 @@
-"""手动下单 API（P0 鉴权/审计 + O4-D 强制 outbox）：前端工作台 → order_outbox → trade_gateway。
+"""手动下单 API（P0 鉴权/审计 + 强制 outbox）：前端工作台 → order_outbox → trade_gateway。
 
 风控口径（用户选定「人工优先」）：只过基础校验（合约注册/方向/开平/
 手数/限价），**不过策略风控**（ATR 止损是策略逻辑，不该绑住人工——
@@ -81,7 +81,7 @@ def _is_admin(user: CurrentUser) -> bool:
 
 
 async def _load_order_account(user: CurrentUser, account_id: int) -> TradeAccount:
-    """校验下单账号归属（P2-02）：普通用户必须自有，admin 只要求账号存在。
+    """校验下单账号归属（P2）：普通用户必须自有，admin 只要求账号存在。
 
     越权与不存在统一 404，避免泄露他人账号是否存在。
     """
@@ -212,11 +212,11 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if payload.price_type == "MARKET" and payload.limit_price is not None:
         raise HTTPException(status_code=400, detail="市价单不带限价（由出口侧按对手价转换）")
 
-    # 1.5) P2-02：账号必须显式指定；普通用户自有、admin 只校验存在。
+    # 1.5) 账号必须显式指定；普通用户自有、admin 只校验存在。
     account = await _load_order_account(user, payload.account_id)
     account_id = int(account.id)
 
-    # 1.55) O4-D 硬切：旧同步 CLOSE 已退役，必须在任何 audit/outbox
+    # 1.55) 硬切：旧同步 CLOSE 已退役，必须在任何 audit/outbox
     #       以及持仓快照读取之前拒绝，保证零副作用。
     if payload.offset != "OPEN":
         raise HTTPException(

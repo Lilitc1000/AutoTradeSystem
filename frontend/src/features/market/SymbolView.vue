@@ -165,7 +165,7 @@ const intraday = computed(() =>
   }),
 );
 
-/** 行情展示口径（F80-C2）：价格/涨跌幅/基准全部来自当前快照，不跨源、不回退历史。 */
+/** 行情展示口径：价格/涨跌幅/基准全部来自当前快照，不跨源、不回退历史。 */
 const quotePrice = computed(() => quoteDisplayLast(quote.value));
 const quotePct = computed(() => quoteChangePct(quote.value));
 /** 头部统一门禁：行情不可展示（LIVE unavailable/无来源）时所有字段一律 `--`，
@@ -531,7 +531,7 @@ const positionLines = computed(() =>
     })),
 );
 
-// ---- F80-C1 CTP 手动查看（MANUAL_VIEW）短租 -----------------------------
+// ---- CTP 手动查看（MANUAL_VIEW）短租 -----------------------------
 /** 打开/切品种后按 active 账号登记 CTP 行情订阅，停留期间每 30s 续租；
  *  离开/切品种/切账号即停止续租，后端 TTL 60s 后自然退订。
  *

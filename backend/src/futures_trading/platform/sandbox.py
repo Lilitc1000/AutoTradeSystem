@@ -298,7 +298,7 @@ class SandboxProcess:
             yield item
 
     async def next_message(self, *, timeout: float | None = None) -> dict[str, Any]:
-        """读取下一条 worker 消息（B8-C3 CODE 请求/响应）。"""
+        """读取下一条 worker 消息（CODE 请求/响应）。"""
         try:
             item = await asyncio.wait_for(self._queue.get(), timeout)
         except TimeoutError as exc:

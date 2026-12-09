@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 取消回测任务确认弹窗（F5-B2）：提交中禁止关闭/掩码点击。 */
+/** 取消回测任务确认弹窗：提交中禁止关闭/掩码点击。 */
 
 import { NButton, NModal, NSpace } from "naive-ui";
 import type { BacktestRunSummary } from "../../../api/backtest";

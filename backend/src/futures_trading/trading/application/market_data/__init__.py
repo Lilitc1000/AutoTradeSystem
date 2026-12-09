@@ -1,4 +1,4 @@
-"""market_data application 公开入口（G-08-D）。
+"""market_data application 公开入口。
 
 跨域/ router / processes 只从本包根导入以下稳定 API：
 - 订阅需求注册表：``CtpSubscriptionRegistry`` 与相关 DTO/来源常量；

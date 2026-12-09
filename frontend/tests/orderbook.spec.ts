@@ -1,4 +1,4 @@
-/** 五档盘口（F-70/F80-C2）：档位行与中间价行同一套三列结构；档数只认当前源。 */
+/** 五档盘口（F-70）：档位行与中间价行同一套三列结构；档数只认当前源。 */
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import OrderBook from "../src/components/OrderBook.vue";

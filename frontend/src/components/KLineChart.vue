@@ -1132,7 +1132,7 @@ onMounted(async () => {
   // 命名回调：unsubscribeAction 必须传同一引用才能注销（匿名函数注销不掉）。
   _visibleRangeHandler = () => {
     if (_interacting) {
-      // 诊断：交互帧计数与帧间隔（F12 现场判断拖动是否被主线程拖住）；
+      // 诊断：交互帧计数与帧间隔（现场判断拖动是否被主线程拖住）；
       // 只统计拖动/缩放期间，程序化的 reset/定位不算
       const now = performance.now();
       diagInteractionFrame(_lastRangeAt > 0 ? now - _lastRangeAt : 0);

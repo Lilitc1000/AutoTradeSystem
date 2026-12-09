@@ -1,4 +1,4 @@
-"""柜台归零统一撤销 ARMED 保护单（G-01-E3-C3）。
+"""柜台归零统一撤销 ARMED 保护单。
 
 成交后快照与 60s 周期对账共用同一 flat sweep：按账号+合约（contract_key
 归一）+方向把不在 active scope 的 ARMED 单置 CANCELLED；非终态换月计划/
@@ -25,7 +25,7 @@ from ...infrastructure.persistence.models import (
 from .models import PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS
 from .quantity_markers import _protective_order_within_new_order_grace
 
-# F-10-P1-C：柜台持仓归零统一 sweep（成交后快照 + 60s 周期对账共用）。
+# 柜台持仓归零统一 sweep（成交后快照 + 60s 周期对账共用）。
 # scope = account_id + contract + position_direction；柜台累计持仓为 0 时把该
 # scope 下所有 ARMED 保护单置 CANCELLED，只改 DB、不调交易所撤单。
 AUDIT_PROTECTIVE_AUTO_CANCEL = "protective.auto_cancel"
@@ -118,9 +118,9 @@ async def cancel_flat_armed_protectives(
 
     两个调用方共用本 helper（逻辑/事务/审计同一实现）：
 
-    - 默认参数 = 柜台 flat 统一 sweep（F-10-P1-C）：``reason=BROKER_FLAT_CONFIRMED``、
+    - 默认参数 = 柜台 flat 统一 sweep：``reason=BROKER_FLAT_CONFIRMED``、
       ``source`` 非空时审计写 ``source/snapshot_at``、30s 新单宽限、终态换月残留可清理。
-    - 人工平仓完成（F-10-P1-A）传 ``target_scopes`` 限定 task scope、
+    - 人工平仓完成传 ``target_scopes`` 限定 task scope、
       ``active_scopes=()``、``reason=MANUAL_CLOSE_FLAT``、``min_age_seconds=0``、
       ``skip_all_roll_rows=True``、``write_audit=False``（由 ``_finish`` 统一写
       AuditLog）、``audit_extra={"manual_close_task_id": ...}``、``source=None``
@@ -134,7 +134,7 @@ async def cancel_flat_armed_protectives(
       ``roll_plan_id`` 仍属于非终态计划时跳过，避免换月保护单被撤；计划已
       终态或不存在的残留 ``roll_plan_id`` 不再永久保护，按 flat scope 撤销。
       ``skip_all_roll_rows=True``（人工路径）额外把任何非空 ``roll_plan_id``
-      行视为跳过，保持 F-10-P1-A 原有边界。
+      行视为跳过，保持原有边界。
     - 新单宽限：``created_at > now - min_age_seconds`` 的 ARMED 保持，下一轮
       sweep 再判断——成交后 CTP 持仓查询可能尚未反映新开仓，旧 flat 快照不得
       误撤 FillWriter 刚创建的保护单；``created_at`` 缺失时 fail-closed 不撤。

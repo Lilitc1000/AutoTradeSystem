@@ -264,7 +264,7 @@ async def list_accounts(
     # 不用 Query(...)：路由被测试直接调用时默认值必须是真正的 None。
     owner_id: int | None = None,
 ) -> dict[str, Any]:
-    """交易账号列表（P2-01）：默认只看自己的账号；管理员显式 owner_id 才看他人。
+    """交易账号列表（P2）：默认只看自己的账号；管理员显式 owner_id 才看他人。
 
     返回 ``owner_id``/``owner_name``/``scope`` 作为筛选上下文；普通用户传
     ``owner_id`` 一律 403（不静默忽略，避免误以为筛选生效）。
@@ -315,7 +315,7 @@ async def update_account(
     scope: str | None = None,
     request: AuditRequest = None,
 ) -> dict[str, Any]:
-    """编辑账号（B3-C）：默认只能写本人；他人视图/跨 owner 写 fail-closed。"""
+    """编辑账号：默认只能写本人；他人视图/跨 owner 写 fail-closed。"""
     write_scope = await _resolve_write_scope_audited(
         user,
         owner_id=owner_id,
@@ -440,7 +440,7 @@ async def delete_account(
     scope: str | None = None,
     request: AuditRequest = None,
 ) -> dict[str, Any]:
-    """删除账号（B3-C）：默认只能删本人；跨 owner 需 admin + scope=global。"""
+    """删除账号：默认只能删本人；跨 owner 需 admin + scope=global。"""
     write_scope = await _resolve_write_scope_audited(
         user,
         owner_id=owner_id,

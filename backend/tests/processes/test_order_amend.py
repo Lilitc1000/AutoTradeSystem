@@ -376,7 +376,7 @@ async def test_amend_without_active_account_is_409_not_404(
     assert await _intents(db) == []
 
 
-# ------------------------------------------------------------------ O4-A2 outbox 路径
+# ------------------------------------------------------------------ outbox 路径
 
 
 async def _outbox_rows(db: Database) -> list[models.OrderOutbox]:

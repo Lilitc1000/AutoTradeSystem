@@ -1,4 +1,4 @@
-"""IR/CODE 实盘 flush：事件/intent/ownership/outbox 同事务落库编排（E2-5）。
+"""IR/CODE 实盘 flush：事件/intent/ownership/outbox 同事务落库编排。
 
 本模块承载 ``strategy_core`` 的落库事务编排，不发布交易命令：
 
@@ -330,9 +330,9 @@ async def reserve_ownership_in_session(
 ) -> tuple[set[str], str | None]:
     """同事务 ownership 预占；返回 (冲突 intent_key, 预检异常原因)。
 
-    预检自身 DB 异常在 savepoint 内回滚后 fail-closed：本批 OPEN 全部
+    预检自身 DB 异常在 savepoint 内回滚后 fail-closed：本轮 OPEN 全部
     取消（同事务落终态），并在**同一事务**写 audit + P1 risk 证据
-    （S3，reason=``PRECHECK_FAILED``）。证据写失败只告警：后续 intent
+    （reason=``PRECHECK_FAILED``）。证据写失败只告警：后续 intent
     落库失败会让整个事务回滚，仍然不会发单（fail-closed）。
     """
     if not reservations:

@@ -4,7 +4,7 @@
  *        参数 schema 表单（无 JSON）；详情指标/权益/分页成交/K 线买卖点。
  *  S-10：12 指标卡 + hover 公式、缺失 `--`、日期范围、文件读取后调 import-auto。
  *
- *  真实登录 + mock 业务接口：只验证本批前端行为，不依赖真实回测/结算数据。
+ *  真实登录 + mock 业务接口：只验证前端行为，不依赖真实回测/结算数据。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount, switchViaTopBar } from "./e2e_helpers";

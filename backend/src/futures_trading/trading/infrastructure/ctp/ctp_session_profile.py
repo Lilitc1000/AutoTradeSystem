@@ -1,4 +1,4 @@
-"""CTP 账号级服务窗口 profile（F80-D）。
+"""CTP 账号级服务窗口 profile。
 
 SimNow 7x24 前置只在 **16:00–次日 09:00** 提供服务。使用该前置的账号必须
 按「CTP 服务窗口」门控：行情（md_gateway）与交易（trade_gateway）在窗口外

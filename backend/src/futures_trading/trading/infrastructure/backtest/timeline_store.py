@@ -1,4 +1,4 @@
-"""回测状态时间线：``timeline.parquet`` 读写（B8-B）。
+"""回测状态时间线：``timeline.parquet`` 读写。
 
 时间线与实盘 ``strategy_state_events`` 使用同一 event_type/字段 schema
 （INV-OBS-06），但回测是内存运行，产物只落

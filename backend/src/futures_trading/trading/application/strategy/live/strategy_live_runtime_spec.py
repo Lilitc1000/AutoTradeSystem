@@ -1,4 +1,4 @@
-"""strategy_live_runtime 的版本快照加载与校验（G-01-E3-A1）。"""
+"""strategy_live_runtime 的版本快照加载与校验。"""
 
 from __future__ import annotations
 

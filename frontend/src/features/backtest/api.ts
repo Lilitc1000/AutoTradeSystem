@@ -1,4 +1,4 @@
-/** 回测参数扫描 API（批次 3 A5）：独立于任务/报告 API。
+/** 回测参数扫描 API：独立于任务/报告 API。
  *
  *  约束（设计页 §D2/§D5）：
  *  - 只接受新契约：`signal_intervals[]` + 单值 `execution_interval`，不再发送旧 `interval`；

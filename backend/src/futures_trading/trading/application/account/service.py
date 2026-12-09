@@ -6,7 +6,7 @@
 - 激活账号唯一（设激活即原子撤销其他）
 - B-014：``environment`` 显式三态（LIVE/SIM/UNKNOWN）；创建/变更写
   ``account.environment_changed`` 审计，视图返回只读 effective/warning。
-- B3.5：账号写操作成功/拒绝均审计（``account.updated`` / ``deleted`` /
+- 账号写操作成功/拒绝均审计（``account.updated`` / ``deleted`` /
   ``tested`` / ``write_denied``），detail 只含归属/作用域/字段名，不含凭证。
 - 认证开关：``auth_required`` 默认 true（SimNow 等看穿式认证柜台），
   false（NSight 等）时允许 AppID/AuthCode 为空；开关不影响连接链，CTP
@@ -189,7 +189,7 @@ def _scope_actor(scope: WriteScope | None, fallback: str = "system") -> str:
 
 
 def _write_scope_audit_fields(scope: WriteScope | None, *, target_owner_id: int | None) -> dict[str, Any]:
-    """审计 detail 的写作用域字段（B3-C：scope/actor/跨 owner 标记）。"""
+    """审计 detail 的写作用域字段（scope/actor/跨 owner 标记）。"""
     actor_id = scope.actor_id if scope is not None else None
     return {
         "scope_mode": scope.mode if scope is not None else "system",
@@ -278,7 +278,7 @@ def _ensure_access(row: TradeAccount, owner_id: int | None, is_admin: bool) -> N
 
 
 def _ensure_write_scope(scope: WriteScope | None, row: TradeAccount) -> None:
-    """账号写操作 owner scope 校验（B3-C）。
+    """账号写操作 owner scope 校验。
 
     ``scope=None`` 只允许进程内部系统调用（如创建账号后的自动激活），
     HTTP 写接口必须显式解析 scope 后传入；普通用户越权仍抛 ``KeyError``
@@ -286,7 +286,7 @@ def _ensure_write_scope(scope: WriteScope | None, row: TradeAccount) -> None:
 
     锁内二次复核必须用 ``session.get(..., populate_existing=True)`` 重新读取：
     ``Session.get`` 命中 identity map 时默认直接返回缓存（连 SQL 都不发），
-    否则锁与复核都会落空（B3-C reviewer 一般项）。
+    否则锁与复核都会落空（reviewer 一般项）。
     """
     if scope is None:
         return
@@ -369,7 +369,7 @@ def _optional_ctp_text(field: str, value: Any, *, required: bool, strip: bool) -
 
 
 def _ctp_session_profile_value(value: Any) -> str:
-    """CTP 服务窗口 profile 校验（F80-D）：非法值 422，不静默回落。
+    """CTP 服务窗口 profile 校验：非法值 422，不静默回落。
 
     只影响 CTP 行情/交易的建连窗口，不参与账号环境/权限判定；
     未提交（None/空白）按 STANDARD。
@@ -525,7 +525,7 @@ class AccountService:
         """账号列表（含 owner 名称）。
 
         ``owner_filter`` 显式按 owner 收窄（管理员默认看全部）；普通用户固定
-        只看 ``owner_id`` 自己的账号。P2-01 的“管理员默认只看自己”由路由层
+        只看 ``owner_id`` 自己的账号。P2 的“管理员默认只看自己”由路由层
         传入 ``owner_filter`` 决定，不改本服务的既有全量语义。
         """
         async with _session() as session:

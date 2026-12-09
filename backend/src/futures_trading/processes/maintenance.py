@@ -42,7 +42,7 @@ TQ 具体合约日线 open 增量换月事件（`roll_events.json`）→ tqsdk �
 子步骤状态 `roll_map=... roll_events=... validate=...`（含 `roll_events_skipped`），
 不再仅凭退出码把内部 SKIP 记成 OK。TQ 凭证只从环境继承，本进程不读取、不打印凭证值。
 
-换月检测（RC-G1）：核心维护成功且映射刷新完成后调用
+换月检测：核心维护成功且映射刷新完成后调用
 ``trading.application.roll.run_detection``（每日 16:30，不新增轮询）。
 只读 validated 事件并生成 ``WAITING_EXEC_BAR``/``MANUAL_REQUIRED`` 计划，
 **不发任何订单**；刷新失败时只写 P1 ``ROLL_VALIDATED_UNAVAILABLE`` 不判定。
@@ -543,7 +543,7 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     try:
         summary = asyncio.run(_run())
     except Exception as exc:  # noqa: BLE001 - 换月判定失败不得拖垮每日维护
-        error_text = str(exc)  # 绑定到闭包外，避免 B023（循环/异常变量晚绑定）
+        error_text = str(exc)  # 绑定到闭包外，避免循环/异常变量晚绑定
         logger.error("roll_detect=FAIL（不影响核心维护）：%s", error_text)
 
         async def _record_failure() -> None:
@@ -734,7 +734,7 @@ def daily_maintenance(
         logger.info("roll_map=SKIP（核心维护失败，保留旧映射）")
         return core_ok
     refresh_ok = _refresh_roll_map(runner, day)
-    # 10) 换月检测（RC-G1）：只生成 WAITING_EXEC_BAR/MANUAL_REQUIRED 计划，不发单。
+    # 10) 换月检测：只生成 WAITING_EXEC_BAR/MANUAL_REQUIRED 计划，不发单。
     #     刷新失败时 detector 只写 P1 ROLL_VALIDATED_UNAVAILABLE，不猜测判定。
     if roll_detect is not None:
         try:

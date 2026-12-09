@@ -265,7 +265,7 @@ class TestFinalDecisionDedup:
 
 
 
-# ---- 新 P1-2：策略侧 trade.fill 按 trade_id 幂等 ----
+# ---- 新 P1：策略侧 trade.fill 按 trade_id 幂等 ----
 
 
 class _LiveFill:

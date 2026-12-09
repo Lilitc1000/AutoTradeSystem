@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 新建回测参数表单（F5-B3）：按版本 schema 渲染，不展示 JSON 文本域。 */
+/** 新建回测参数表单：按版本 schema 渲染，不展示 JSON 文本域。 */
 
 import type { SelectOption } from "naive-ui";
 import { NFormItem, NInput, NInputNumber, NSelect, NSwitch } from "naive-ui";

@@ -124,7 +124,7 @@ export interface AccountListOptions {
   ownerId?: number | null;
 }
 
-/** 列表响应：owner_id/owner_name/scope 是本批新增的筛选上下文。 */
+/** 列表响应：owner_id/owner_name/scope 是 owner 筛选上下文。 */
 export interface AccountListResponse {
   accounts: TradeAccountView[];
   owner_id?: number | null;
@@ -151,7 +151,7 @@ export interface ActivateAccountResult extends TradeAccountView {
 const req = createApiRequester("/api/accounts", { detail: "message" });
 
 export const accountsApi = {
-  /** 默认不传 owner_id：服务端只返回当前用户账号（P2-01）；
+  /** 默认不传 owner_id：服务端只返回当前用户账号；
    *  admin 查看他人账号时必须显式传 owner_id。 */
   list: (options: AccountListOptions = {}) =>
     req<AccountListResponse>(

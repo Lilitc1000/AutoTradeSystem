@@ -1,6 +1,6 @@
 """下单指令值对象：OrderCommand（跨模块共享契约）。
 
-原 ``trading.application.dtos`` 中的 OrderCommand 原样下沉 kernel（G-08-B0）：
+原 ``trading.application.dtos`` 中的 OrderCommand 原样下沉 kernel：
 字段、默认值、幂等键计算保持不变，依赖 domain 的枚举/键函数作为类型契约。
 """
 
@@ -32,7 +32,7 @@ class OrderCommand:
     trailing_mode: str = "NONE"
     trail_distance: Decimal | None = None
     # 追单轮次标识：ExecutionService 每轮生成唯一值，使多轮订单拥有独立
-    # order_id/幂等键（P0-2：同 key 会让后一轮覆盖前一轮的订单对象）。
+    # order_id/幂等键（P0：同 key 会让后一轮覆盖前一轮的订单对象）。
     round_id: str | None = None
     # CTP-D（设计 §8.2）：保护单触发所用行情来源（ctp/tq_fallback）。普通
     # 开仓/平仓保持 None；tq_fallback 必须同时 reduce_only=True。

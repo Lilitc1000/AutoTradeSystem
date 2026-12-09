@@ -1,4 +1,4 @@
-"""交易域 API 聚合器（G-01-E1）：按资源域 include 子路由。
+"""交易域 API 聚合器：按资源域 include 子路由。
 
 起 ``trading.py`` 只保留 prefix/tags 与 include 顺序，端点、DTO 与
 业务 helper 全部下沉到同目录资源子模块（settlements / positions / orders /

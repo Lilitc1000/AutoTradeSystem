@@ -1,4 +1,4 @@
-"""换月计划 API（Wave RC-G3）：列表/详情/手工创建（dry_run 预检）/人工干预。
+"""换月计划 API：列表/详情/手工创建（dry_run 预检）/人工干预。
 
 边界（设计 §14.3）：
 - 只做鉴权、参数校验、HTTP 状态码映射；计划创建/查询/权限在 ``roll_service``，
@@ -8,7 +8,7 @@
   ``owner_id`` 校验，非 owner 一律 403 ``ROLL_FORBIDDEN``。
 - 手工创建用于 SIM 验收/运维：``dry_run=true`` 只返回预检结果（无副作用），
   ``dry_run=false`` 只创建/复用计划（``WAITING_EXEC_BAR``），不直接下单。
-- 本批不触发执行器、不改执行器状态机。
+- 此处不触发执行器、不改执行器状态机。
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""strategy_validation：策略 dry-run 独立常驻 worker（设计 B1）。
+"""strategy_validation：策略 dry-run 独立常驻 worker（设计）。
 
 职责与边界：
 - 只从 Redis 队列 ``{prefix}:validation:jobs`` 取 ``request_id``，读取

@@ -1,4 +1,4 @@
-"""``LiveIntentBook`` 的成交/ownership/外部平仓 mixin（G-01-E3-A2）。"""
+"""``LiveIntentBook`` 的成交/ownership/外部平仓 mixin。"""
 
 from __future__ import annotations
 

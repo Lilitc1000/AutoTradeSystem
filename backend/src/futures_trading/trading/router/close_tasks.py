@@ -1,7 +1,7 @@
-"""F-10 人工平仓任务 API（F10-A）：创建 + 内部查询/取消。
+"""F-10 人工平仓任务 API：创建 + 内部查询/取消。
 
 - ``POST /api/trading/close-tasks``：受理任务并返回 ``202``；**不报单**。
-  旧端点 ``POST /api/trading/orders`` 的 CLOSE 分支本批不改（F10-C 才切换）。
+  旧端点 ``POST /api/trading/orders`` 的 CLOSE 分支此处不改（后续端点再切换）。
 - ``GET /api/trading/close-tasks[/{task_id}]`` 与 ``POST .../cancel`` 仅供
   网关恢复、运维排障与自动化测试；**不接入用户 UI**，不在导航/任务条暴露。
 - 错误体统一 ``{"code", "message", "context"}``；前端只按 ``code`` 决定

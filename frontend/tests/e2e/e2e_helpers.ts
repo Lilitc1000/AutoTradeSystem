@@ -1,6 +1,6 @@
 /** E2E 公共工具：登录、账号切换、交易 API mock。
  *
- *  mock 只用于验证前端账号上下文/竞态/三态/来源；W3-06/07 使用
+ *  mock 只用于验证前端账号上下文/竞态/三态/来源；账号跟随用例使用
  *  scripts/seed/seed_e2e_trading_data.py 播种的真实测试账号数据。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
@@ -62,7 +62,7 @@ export async function switchViaTopBar(page: Page, name: string): Promise<void> {
   await option.first().click();
 }
 
-/** 只 mock 账号列表/激活（W3-06/07 用）：
+/** 只 mock 账号列表/激活：
  *  admin 可见多个 owner 的激活账号，会干扰“当前激活账号”断言；
  *  E2E 用 seed 的 A/B 作为唯一账号集，交易/结算接口仍走真实后端。
  */
@@ -161,10 +161,10 @@ export interface MockState {
   lastProtectiveCreate: Record<string, unknown> | null;
   lastProtectivePatch: Record<string, unknown> | null;
   lastProtectiveOcoPatch: Record<string, unknown> | null;
-  /** R-12/B4-B：单腿 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
+  /** 单腿 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
    *  「只打一次 / 只打目标腿」；旧 lastProtectivePatch 保留兼容。 */
   protectivePatchCalls: { id: number; body: Record<string, unknown> }[];
-  /** R-12/B4-B：OCO 组 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
+  /** OCO 组 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
    *  「成组只走一次 /oco/{group}」；旧 lastProtectiveOcoPatch 保留兼容。 */
   ocoPatchCalls: { group: string; body: Record<string, unknown> }[];
   protectiveSeq: number;

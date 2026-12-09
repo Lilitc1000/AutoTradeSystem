@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测任务列表卡（F5-B2）：只走 props/emits，不 import store/API。
+/** 回测任务列表卡：只走 props/emits，不 import store/API。
  *
  *  admin scope/owner 选择、行点击、取消、对比勾选；分页/详情由父视图编排。
  */

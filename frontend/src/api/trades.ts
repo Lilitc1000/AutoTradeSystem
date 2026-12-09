@@ -1,4 +1,4 @@
-/** 成交 API：列表（W12-B1-C06）/ 单笔详情（C06b）。
+/** 成交 API：列表 / 单笔详情。
  *
  *  契约要点（docs/features/dashboard.md 成交详情 / market-symbol.md K 线标记）：
  *  - 列表项在既有字段上补订单维度（order_id/instance_id/symbol/contract/

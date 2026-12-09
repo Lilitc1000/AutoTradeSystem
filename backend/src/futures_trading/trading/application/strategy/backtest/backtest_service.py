@@ -384,7 +384,7 @@ def load_inputs(
         risk_per_trade_pct=spec.risk_per_trade_pct,
         stop_multiplier=spec.stop_multiplier,
         cost_model=cost_model,
-        # R-11.13 / F1：内置回测与 /scan 同源加载换月事件（按区间裁剪）；
+        # R-11.13：内置回测与 /scan 同源加载换月事件（按区间裁剪）；
         # 引擎只按事件游标换月，不再读 bar.contract 变化。
         roll_book=_load_scoped_roll_book(spec),
         interval=spec.interval,
@@ -737,7 +737,7 @@ def _run_ir_job(
     progress_callback: Callable[[int], None],
     cancel_check: Callable[[], bool],
 ) -> BacktestReport:
-    """IR v1 回测：多周期多品种事件轴 + 单根执行窗口（B8-B）。"""
+    """IR v1 回测：多周期多品种事件轴 + 单根执行窗口。"""
     if spec.plan is None or spec.ir is None:
         raise ValidationError("IR 回测缺少 PLAN/IR 快照")
     # worker 重排/重跑时也重新校验快照 hash 与数据覆盖，禁止绕过创建入口。

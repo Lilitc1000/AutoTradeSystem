@@ -13,7 +13,7 @@
 - service 层普通用户越权 404、admin 跨 owner 无 scope 拒绝；
 - 锁内复核使用 ``populate_existing=True`` 的刷新读取（真发 FOR UPDATE、刷新归属）；
 - test 的 scope 拒绝先于 ``_PROBE_COOLDOWN`` 等待（越权不等 worker 窗口）；
-- B3.5：update/delete/test 成功写审计、activate/environment 补 scope 字段、
+- update/delete/test 成功写审计、activate/environment 补 scope 字段、
   拒绝请求写 ``account.write_denied``（失败不改变 403/404）。
 """
 

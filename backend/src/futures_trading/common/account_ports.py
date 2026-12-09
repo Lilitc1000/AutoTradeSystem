@@ -1,4 +1,4 @@
-"""账号域 kernel 端口与跨域契约（G-08-C）。
+"""账号域 kernel 端口与跨域契约。
 
 account 位于目标层序的低层，禁止 import execution / strategy 的 application
 实现。本模块定义 account 唯一可依赖的端口、DTO 与跨域状态/原因常量：

@@ -1,4 +1,4 @@
-"""Settings 启动期校验：outbox 运行参数下限（O1-P1）。
+"""Settings 启动期校验：outbox 运行参数下限。
 
 配置错误必须在进程启动时 fail-closed，而不是运行期静默退化。
 ``_env_file=None`` 隔离仓库 .env；测试环境未设置 outbox 变量时只验证显式覆盖。

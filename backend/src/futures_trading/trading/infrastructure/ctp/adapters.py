@@ -79,7 +79,7 @@ _RESTART_BACKOFF_MAX = 60.0
 
 # 撤单请求的“正常失败”——柜台报单已全成交/已撤销/已终结，不能再撤。
 # 这类结果只记录日志与投影，不得写入 reject_reason（reject_reason 仅表示
-# 拒单原因，SUBMITTED 状态残留“撤单错误”会污染 W1-06 语义）。
+# 拒单原因，SUBMITTED 状态残留“撤单错误”会污染拒单语义）。
 _BENIGN_CANCEL_ERROR_IDS = frozenset({26})
 _BENIGN_CANCEL_KEYWORDS = ("已全成交", "已撤销", "不能再撤", "不可撤", "已终结")
 
@@ -124,7 +124,7 @@ def _to_field(values: dict[str, Any], field_cls: type[Any]) -> Any:
 
 
 # 结算单查询持 `_query_lock` 的最长时限。该锁同时串行资金/持仓/委托查询；
-# 30s 会让连续超时拖住对账/资金页，S3-B 收紧为 10s（work 内查询 15s 上限，
+# 30s 会让连续超时拖住对账/资金页，此处收紧为 10s（work 内查询 15s 上限，
 # 网关有独立 30s task 超时兜底）。
 SETTLEMENT_QUERY_TIMEOUT_SECONDS = 10.0
 
@@ -171,12 +171,12 @@ class CtpConfig:
         """flow_dir：CTP 流文件目录（必须本地可写；容器 /workspace 是 9p 挂载，
         CTP 在其上创建 CFlow 文件会失败，故默认放 /tmp）。
 
-        account_id：F80-A 起行情写端必须带账号上下文，用于生成
+        account_id：行情写端必须带账号上下文，用于生成
         ``md:ctp:last:{account_id}:{contract}``。来自 .env 的全局配置没有
         账号归属（None），行情适配器据此拒绝写快照（fail-closed），
         不得用 0/None 冒充账号。
 
-        ctp_session_profile：F80-D 账号级 CTP 服务窗口（STANDARD /
+        ctp_session_profile：账号级 CTP 服务窗口（STANDARD /
         SIMNOW_7X24），由 active account 行读取，行情与交易共用；未知值
         回落 STANDARD。
         """
@@ -403,7 +403,7 @@ class CtpMarketData(MarketDataPort):
         subscription: Callable[[str, str, bool, int, str], Any] | None = None,
         session: Callable[[str], Any] | None = None,
     ) -> None:
-        """注入 F80-C1 能力探测回调（均可为 async 函数）。
+        """注入能力探测回调（均可为 async 函数）。
 
         ``session`` 在 worker READY 时收到 ``"up"``、柜台 DISCONNECTED 时收到
         ``"down"``；行情会话断线必须让读端立即 fail-closed。
@@ -422,7 +422,7 @@ class CtpMarketData(MarketDataPort):
         self._tick_observer = observer
 
     def subscribe_contracts(self, contracts: Sequence[str]) -> list[str]:
-        """按合约动态订阅（F80-C1）；返回本次真正新增的合约。
+        """按合约动态订阅；返回本次真正新增的合约。
 
         未注册品种自动从 ``instrument_registry`` 补齐；无法识别的合约跳过并
         告警（不以伪合约发起订阅）。worker 未启动时只记录，启动时随初始
@@ -656,7 +656,7 @@ class CtpMarketData(MarketDataPort):
         # 主动退出同样让读端立即失效：旧快照不得在 120s 执行时效内被复用。
         await self._notify_session("down")
         if self._consumer is not None:
-            # 不 flush/发布 bar：md.bar 唯一源是 tq_stream（S3 不混源）。
+            # 不 flush/发布 bar：md.bar 唯一源是 tq_stream（不混源）。
             self._queue.put_nowait(None)
             try:
                 await asyncio.wait_for(self._consumer, timeout=5)
@@ -755,7 +755,7 @@ class CtpMarketData(MarketDataPort):
             await result
 
     async def _notify_session(self, state: str) -> None:
-        """会话状态回调（up/down）；down 递增 epoch 并清 ready（F80 会话代次）。"""
+        """会话状态回调（up/down）；down 递增 epoch 并清 ready（会话代次）。"""
         if state == "down":
             self._session_epoch += 1
             self._ready.clear()
@@ -789,7 +789,7 @@ class CtpMarketData(MarketDataPort):
             logger.debug(
                 "CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice")
             )
-        # 只维护 latest_bar 的端口读法，不发布 canonical md.bar（S3：canonical 唯一源 TQ）
+        # 只维护 latest_bar 的端口读法，不发布 canonical md.bar（canonical 唯一源 TQ）
         agg = self._aggregators.get(symbol)
         if agg is None:
             agg = BarAggregator(symbol, self.interval_minutes)
@@ -899,7 +899,7 @@ class CtpTradeGateway(OrderPort):
         self._snapshot_trade_done = threading.Event()
         # ---- CTP worker 子进程（崩溃隔离，见 worker.py）----
         self._mp_queue: Any = None  # 子→父（实时回报）
-        # 查询响应独立队列（W1-07）：position/account/order/trade 查询只从
+        # 查询响应独立队列：position/account/order/trade 查询只从
         # 这里取，消费协程只读 _mp_queue，结构上互不抢消息。
         self._query_queue: Any = None  # 子→父（查询响应）
         self._query_lock = threading.Lock()  # 查询串行化，避免响应交叉
@@ -919,7 +919,7 @@ class CtpTradeGateway(OrderPort):
     def submit(self, command: OrderCommand) -> Order:
         # api 在 worker 子进程内，就绪判据是 worker 存活 + READY。
         # 子进程已死但监督协程尚未发现（≤2s）时也必须拒绝，不能把单塞进
-        # 无人消费的 cmd_queue（W1-08 重启窗口 fail-closed）。
+        # 无人消费的 cmd_queue（重启窗口 fail-closed）。
         if self._worker is None or not self._worker.is_alive() or not self._ready.is_set():
             raise RuntimeError("交易会话未就绪，请先 await start()")
         order = Order(
@@ -1337,7 +1337,7 @@ class CtpTradeGateway(OrderPort):
             raise RuntimeError("柜台资金查询返回空快照")
         data = rows[-1]
         self._account = dict(data)
-        # Balance = 客户权益；Available = 可用资金。P2-08：缺失 Balance 时
+        # Balance = 客户权益；Available = 可用资金。P2：缺失 Balance 时
         # 只保留上次已知 Balance，绝不回落 Available 冒充权益。
         balance = data.get("Balance")
         if balance not in (None, ""):
@@ -1435,14 +1435,14 @@ class CtpTradeGateway(OrderPort):
         """主动拉取柜台四类快照（重启/重连修复通道的查询步骤）。
 
         本方法只查询，不写本地账本——应用修复由 application 层
-        ``apply_broker_snapshot`` 完成（W2-11 复用同一入口）。
+        ``apply_broker_snapshot`` 完成（复用同一入口）。
         """
         return await self.reconciliation_snapshot()
 
     def _query_settlement_sync(
         self, trading_day: str | date | datetime | None, *, timeout: float
     ) -> dict[str, Any]:
-        """同步查询正式结算单（S3-A 只读通道，独立查询队列 + request_id）。
+        """同步查询正式结算单（只读通道，独立查询队列 + request_id）。
 
         与 ``_query`` 同构，但 SETTLEMENT_INFO 是一条终态消息（worker 在
         bIsLast 时一次性发出），因此收到即返回；status 交由上层分类
@@ -1887,7 +1887,7 @@ class CtpTradeGateway(OrderPort):
         """报单错误回调（OnRspOrderInsert/OnErrRtnOrderInsert/OnRspError）→ 拒单投影。
 
         这些回调不经过 OnRtnOrder：若丢弃，柜台同步拒单在本地永远显示
-        PENDING/SUBMITTED（W1-06 盲区）。source 只进日志，不改变拒单原因/状态机。
+        PENDING/SUBMITTED（盲区）。source 只进日志，不改变拒单原因/状态机。
         """
         order = self._match_order(
             str(payload.get("OrderRef", "")),
@@ -2012,7 +2012,7 @@ class CtpTradeGateway(OrderPort):
 
         竞态：撤单回报可能先于成交回报到达（order 已 CANCELLED），旧实现
         ``partial_fill`` 抛异常后整条 fill 丢失。成交落库与状态机解耦后，
-        FillWriter 仍能按 trade_id 幂等落库并修正订单累计量（P1-6）。
+        FillWriter 仍能按 trade_id 幂等落库并修正订单累计量（P1）。
         """
         try:
             qty = Decimal(str(fill.get("quantity", "0")))

@@ -438,7 +438,7 @@ async def test_dispatch_ack_timeout_with_submitted_order_converges_acked(
 async def test_dispatch_ack_timeout_with_reservation_skips_requeue(
     dispatch_db: tuple[Database, int],
 ) -> None:
-    """超时但订单仍是占位行：跳过本轮，不重发也不判 DEAD（S2）。"""
+    """超时但订单仍是占位行：跳过本轮，不重发也不判 DEAD。"""
     db, account_id = dispatch_db
     row = await _enqueue(account_id)
     await _mark_published(

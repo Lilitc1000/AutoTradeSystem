@@ -1,4 +1,4 @@
-"""parquet_store.append_bars：skip_existing 不得覆盖磁盘已有官方 K（S2）。
+"""parquet_store.append_bars：skip_existing 不得覆盖磁盘已有官方 K。
 
 实时通道（tq_stream）重放的历史 1m / 聚合桶与 backfill/build 的官方 K
 同 ts 时，官方值优先；同一批内 TQ 定稿仍可覆盖 tick 末根（批内后值生效）。

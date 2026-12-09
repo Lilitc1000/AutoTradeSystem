@@ -3,7 +3,7 @@
 import { apiRequest } from "./client";
 import { createApiRequester, queryString } from "./request";
 
-/** 旧流动性六档（B7 兼容期保留，语义不变；勿用于新分组）。 */
+/** 旧流动性六档（兼容期保留，语义不变；勿用于新分组）。 */
 export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
 
 /** 交易所适当性分组对外值。

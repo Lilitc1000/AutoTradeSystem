@@ -1,4 +1,4 @@
-"""交易域路由共享层（G-01-E1-A/D）：DB 会话、格式化与账号 helper。
+"""交易域路由共享层：DB 会话、格式化与账号 helper。
 
 本模块只承载被多个资源域复用的**无业务分支**辅助能力：``database`` 引用、
 ``_session``、``_fmt``、``_is_admin``、``_owned_account_ids``、``_row_to_dict``、
@@ -6,7 +6,7 @@
 端点、DTO 与领域 helper 仍留在聚合器/后续资源子模块，避免共享层变成第二套业务实现。
 
 ``database`` 是测试唯一 DB patch 点：子模块必须通过 ``shared.database`` 动态
-读取，不得各自 ``from ... import database`` 持有副本（E1-INV-07）。
+读取，不得各自 ``from ... import database`` 持有副本（INV-07）。
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ async def _owned_account_ids(user: CurrentUser) -> list[int] | None:
     """当前用户自有账号 ids；管理员 → None（可跨账号）。
 
     仅用于**单条资源**（撤单/改单/成交详情）的归属校验；列表接口的默认
-    范围见 ``resolve_account_scope``（P2-01：管理员默认也只看自有账号）。
+    范围见 ``resolve_account_scope``（P2：管理员默认也只看自有账号）。
     """
     if _is_admin(user):
         return None
@@ -68,7 +68,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
 def _api_error(
     status_code: int, code: str, message: str, **context: object
 ) -> HTTPException:
-    """新增端点统一错误体（W12-B1 §8.1.1）。"""
+    """新增端点统一错误体（§8.1.1）。"""
     return HTTPException(
         status_code=status_code,
         detail={"code": code, "message": message, "context": dict(context)},

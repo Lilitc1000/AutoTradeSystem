@@ -1,6 +1,6 @@
 """capability 与 reader 的可选对接。
 
-默认不注入 ``capability_client`` 时行为必须与 F80-B 完全一致；显式注入后
+默认不注入 ``capability_client`` 时行为必须与既有路径完全一致；显式注入后
 只用于细化 ``quote_unavailable`` 原因/填充 ``capability``，绝不改价格来源。
 """
 
@@ -253,7 +253,7 @@ def test_closed_snapshot_survives_session_capability(capability_name: str) -> No
 
 
 def test_fresh_snapshot_with_session_down_is_unavailable() -> None:
-    """会话断线优先于快照 TTL：新鲜快照也不得作为可执行行情（F80 §8.4/§13）。"""
+    """会话断线优先于快照 TTL：新鲜快照也不得作为可执行行情（§8.4/§13）。"""
     payload = {
         "symbol": "rb",
         "contract": CONTRACT,

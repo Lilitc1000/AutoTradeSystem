@@ -1,7 +1,7 @@
-"""account kernel 端口的组合根适配器（G-08-C）。
+"""account kernel 端口的组合根适配器。
 
-C 批时 execution（F）/strategy（H）尚未成包，这里只转发既有实现、不含业务
-规则（设计 §4.3 注）。F/H 成包后把本文件内容归位对应域，account 端口不变。
+execution/strategy 已拆包，这里只转发既有实现、不含业务规则（设计 §4.3 注）；
+account 端口保持不变。
 
 - ``ExecutionAccountSummary``：复用 ``projections.project_account_trades`` 与
   ``broker_snapshot`` 的既有口径，行为与迁移前 ``account_service`` 一致；

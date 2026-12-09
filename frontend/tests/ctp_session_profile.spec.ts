@@ -1,4 +1,4 @@
-/** 账号 CTP 服务窗口 profile（F80-D）：归一化、中文标签与说明。 */
+/** 账号 CTP 服务窗口 profile：归一化、中文标签与说明。 */
 
 import { describe, expect, it } from "vitest";
 import {

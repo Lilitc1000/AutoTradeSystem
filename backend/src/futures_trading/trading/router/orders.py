@@ -1,4 +1,4 @@
-"""订单列表与系统撤单路由（G-01-E1-F）。
+"""订单列表与系统撤单路由。
 
 从 ``trading.py`` 原样迁出 ``GET /orders`` 与
 ``POST /orders/{order_id}/cancel`` 及其专属 helper / 常量，保持
@@ -329,7 +329,7 @@ async def cancel_order(
     user: CurrentUser,
     payload: CancelOrderIn | None = None,
 ) -> dict[str, object]:
-    """系统撤单（W1-06/O4-D）：写审计 + CANCEL outbox（同事务）→ 202。
+    """系统撤单：写审计 + CANCEL outbox（同事务）→ 202。
 
     本接口不直连 CTP；trade_gateway 路由到账号会话并做 fail-closed 撤单。
     硬切后撤单永远写 CANCEL outbox（不 direct publish），由 dispatcher

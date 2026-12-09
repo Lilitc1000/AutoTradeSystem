@@ -17,7 +17,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOT_DIR, `${name}.png`), fullPage: true, animations: "disabled" });
 }
 
-/** 超长 import 行：必须靠换行完整可见，而不是在右边界静默截断（UI 审 P1-1）。 */
+/** 超长 import 行：必须靠换行完整可见，而不是在右边界静默截断（UI 审定要求）。 */
 const LONG_LINE_TAIL = "END_OF_LONG_SOURCE_LINE";
 const LONG_SOURCE_LINE =
   "from futures_trading.strategy_sdk import Strategy, Context, Bar  # " +
@@ -32,13 +32,13 @@ const CODE_SOURCE = [
   "        ctx.set_phase(\"观察\")",
 ].join("\n");
 
-/** 读取长行折行后的视觉行几何：每个视觉行的最左起点（用于验证悬挂缩进 B2-UI-02）。 */
+/** 读取长行折行后的视觉行几何：每个视觉行的最左起点（用于验证悬挂缩进）。 */
 async function readWrappedIndent(
   container: Locator,
   marker: string,
 ): Promise<{ visualLines: { left: number; top: number }[]; tailOnFirstVisualLine: boolean; fontSize: number }> {
   // 等 Web 字体与弹窗展开动画结束再量几何：字体未就绪时字符宽度是 fallback 值；
-  // Naive UI 弹窗打开时有 scale 过渡，动画中途量到的 rect 会被整体缩放（B2-UI-02 实测踩坑）。
+  // Naive UI 弹窗打开时有 scale 过渡，动画中途量到的 rect 会被整体缩放（实测踩坑）。
   await container.page().evaluate(async () => {
     await document.fonts.ready;
     await Promise.race([
@@ -90,7 +90,7 @@ async function readWrappedIndent(
 }
 
 /** 真实浏览器验证：长行文本完整在 DOM 中，且编辑器无横向溢出（lineWrapping 生效）；
- *  并断言折行后的续行相对首行有约 2ch 悬挂缩进（B2-UI-02），行号/高亮不变。 */
+ *  并断言折行后的续行相对首行有约 2ch 悬挂缩进，行号/高亮不变。 */
 async function expectLongLineFullyViewable(container: Locator): Promise<void> {
   await expect(container.locator(".cm-line").first()).toContainText(LONG_LINE_TAIL);
   const overflow = await container

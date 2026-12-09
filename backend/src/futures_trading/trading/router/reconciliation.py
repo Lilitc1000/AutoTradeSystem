@@ -1,9 +1,9 @@
-"""对账状态路由（G-01-E1-G）：CTP 对账结果按账号隔离读取。
+"""对账状态路由：CTP 对账结果按账号隔离读取。
 
 从 ``trading.py`` 原样迁出 ``GET /reconciliation`` 及其解析/聚合 helper，保持
 path/method/schema/tags/operationId 与 Redis 不可用降级行为不变。账号键
 ``{prefix}:trade:reconcile:<account_id>`` 优先，旧全局键仅兼容读取；全局预检
-degraded 必须覆盖账号级旧 ok=true（P2-13），非 dict/非法 JSON 按 unknown 返回。
+degraded 必须覆盖账号级旧 ok=true（P2），非 dict/非法 JSON 按 unknown 返回。
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ async def reconciliation_status(
     owner_id: int | None = None,
     aggregate: bool = False,
 ) -> dict[str, object]:
-    """交易出口最近一次 CTP 对账结果（W2-09：按账号隔离）。
+    """交易出口最近一次 CTP 对账结果（按账号隔离）。
 
     有 account_id 时只读 ``trade:reconcile:<account_id>``；旧全局键仅当
     账号键不存在时兼容读取并标注 ``legacy=true``，不作为唯一判定来源。

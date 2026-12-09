@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 回测 K 线买卖点 Tab（F5-B3）：品种/周期切换、KLineChart、提示与图例。 */
+/** 回测 K 线买卖点 Tab：品种/周期切换、KLineChart、提示与图例。 */
 
 import { NAlert, NEmpty, NSelect, NSpace, NSpin } from "naive-ui";
 import type { BarRow } from "../../../api/market";

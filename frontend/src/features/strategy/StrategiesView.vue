@@ -6,7 +6,7 @@
  *  - 运行状态来自 C10 `instance_summary`（本地实例聚合兜底）；
  *  - admin 默认只看自己的策略，可切换“全部/指定用户”（C10 scope/owner_id）；
  *  - 列表启停调用 C15 批量端点；无实例时禁用并提示；
- *  - B8-D 新建策略改为全页三步向导 `/strategies/new`，本页只保留入口；
+ *  - 新建策略改为全页三步向导 `/strategies/new`，本页只保留入口；
  *  - R-22 默认策略是后端 seed 的普通用户策略（`source_template_key`），列表标「默认」。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -224,7 +224,7 @@ async function toggleStrategy(item: StrategyBrief, action: "start" | "stop") {
   }
 }
 
-/* ---------------- 新建策略（B8-D 全页向导） ---------------- */
+/* ---------------- 新建策略（全页向导） ---------------- */
 
 function openCreate() {
   void router.push("/strategies/new");

@@ -1,4 +1,4 @@
-"""应用层禁止锁仓（决策 B / Wave 1-A W1-10）。
+"""应用层禁止锁仓（决策 B）。
 
 规则：已有反向持仓时拒绝开反向仓（继续锁定敞口），必须先平；平仓不受限。
 - 手动单入口：manual_order.py 在投递前调用，转 409；
@@ -25,7 +25,7 @@ from .projections import DerivedPosition, project_account_trades
 
 logger = logging.getLogger(__name__)
 
-# 柜台持仓快照状态（P1-8）：ok=可信；missing=完全没有快照；unreliable=快照
+# 柜台持仓快照状态（P1）：ok=可信；missing=完全没有快照；unreliable=快照
 # 存在但 ok=false/损坏（对账失败、写入不完整），不能当权威。
 SNAPSHOT_OK = "ok"
 SNAPSHOT_MISSING = "missing"
@@ -61,7 +61,7 @@ async def broker_positions(account_id: int) -> tuple[list[dict[str, Any]], str]:
     - ``ok``：快照存在且 ``payload["ok"] == true``，可作权威；
     - ``missing``：没有快照/Redis 不可用，调用方可回退本地投影（须标记来源不可靠）；
     - ``unreliable``：快照存在但 ``ok=false`` 或格式损坏——不得回退或当权威，
-      锁仓检查必须 fail-closed（P1-8）。
+      锁仓检查必须 fail-closed（P1）。
     """
     import redis.asyncio as redis  # noqa: PLC0415 - 仅本函数需要
 
@@ -137,7 +137,7 @@ async def ensure_no_locked_position(
     broker_rows, state = await broker_positions(int(account_id))
     if state == SNAPSHOT_UNRELIABLE:
         # 快照存在但不可信（对账失败/写入不完整）：无法判断真实反向持仓，
-        # 反向开仓必须 fail-closed，不得拿不可靠快照当权威（P1-8）。
+        # 反向开仓必须 fail-closed，不得拿不可靠快照当权威（P1）。
         raise LockedPositionError(
             f"柜台持仓快照不可靠（对账未通过或数据不完整），无法校验锁仓，"
             f"已拒绝 {contract} 开仓；请等待对账恢复后重试"

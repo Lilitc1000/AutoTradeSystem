@@ -1,6 +1,6 @@
-/** E2E（W3-06/W3-07）：保护单/结算跟随激活账号。
+/** E2E：保护单/结算跟随激活账号。
  *
- *  数据来自 scripts/seed/seed_e2e_trading_data.py（幂等）：E2E-W3-A/B 两个假账号，
+ *  数据来自 scripts/seed/seed_e2e_trading_data.py（幂等）：两个 E2E 种子假账号，
  *  各一条保护单与结算记录；不使用 SimNow 真实凭证。
  */
 import { expect, test, type Page } from "@playwright/test";

@@ -1,4 +1,4 @@
-"""结算单导入与对账（M4-E-C + Wave S2-A）。
+"""结算单导入与对账（M4-E-C）。
 
 接受归一化 JSON、CTP 标准文本、中英文 CSV 与自动快照。结算行写入
 ``settlements``，原文/结构化板块写入一对一的 ``settlement_documents``；
@@ -758,7 +758,7 @@ def _parse_fetched_settlement_payload(
         raise FetchedSettlementError("DECODE_FAILED", "结算单 GBK 解码失败") from exc
     if not raw_text.strip():
         raise FetchedSettlementError("EMPTY", "柜台结算单内容为空")
-    # 与 S2-A 的 ensure_raw_limits 同口径（UTF-8 字节数）：GBK 原文解码后
+    # 与 ensure_raw_limits 同口径（UTF-8 字节数）：GBK 原文解码后
     # UTF-8 可能更大，必须在导入前按同一上限分类，避免落库时才抛另一类错。
     if len(raw_text.encode("utf-8")) > MAX_RAW_BYTES:
         raise FetchedSettlementError("TOO_LARGE", "结算单原文超过字节上限")
@@ -811,7 +811,7 @@ def _parse_fetched_settlement_payload(
 async def _import_parsed_fetched_settlement(
     account_id: int, parsed: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """唯一存储路径：``import_settlement`` + document 同事务（S2-A）。"""
+    """唯一存储路径：``import_settlement`` + document 同事务。"""
     return await import_settlement(
         date=parsed["date"],
         source="ctp",
@@ -831,7 +831,7 @@ async def parse_fetched_settlement(
     broker_trading_day: object = None,
     account_id: int | None = None,
 ) -> dict[str, Any]:
-    """解析（并在给出 account_id 时导入）柜台拉取的正式结算单（S3-A）。
+    """解析（并在给出 account_id 时导入）柜台拉取的正式结算单。
 
     解析部分不新增存储路径；``account_id`` 非空时成功后只调用
     ``import_settlement``（同事务写结算行 + document），失败两表零写入。

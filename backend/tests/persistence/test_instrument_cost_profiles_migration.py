@@ -4,7 +4,7 @@
 
 1. ``upgrade head`` 后建表、唯一键、CHECK（margin/source/slippage/费率）与
    ``(symbol, effective_from DESC)`` 索引；
-2. **B2 seed**：常用品种的 ``EXCHANGE_DEFAULT`` 品种级基准（数量、关键费率、
+2. **迁移 seed**：常用品种的 ``EXCHANGE_DEFAULT`` 品种级基准（数量、关键费率、
    margin、``effective_from=2020-01-01`` 回溯口径、note 官方 URL 与合约例外说明）；
    其余 registry 品种补 ``source=MANUAL`` 近似行（note 明示非逐合约官方标准）；
 3. 只有无法形成 profile 的品种不在表内（运行时 fail-closed 由 service 测试覆盖）；

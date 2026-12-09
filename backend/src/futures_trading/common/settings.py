@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://:autotrade@redis:6379"
     redis_key_prefix: str = "autotrade"
 
-    # 策略 dry-run validation 进程（批次2 B1，设计 §6.2）：
+    # 策略 dry-run validation 进程（设计 §6.2）：
     # API 只持 ``VALIDATION_REDIS_URL``（validation ACL 用户），为空即 fail-closed
     # （STRATEGY_DRY_RUN_UNAVAILABLE）；严禁回退到 API 本地执行用户代码。
     # worker 使用 ``REDIS_URL``（同一 validation 用户），两套变量互不复用避免漂移。
@@ -125,15 +125,15 @@ class Settings(BaseSettings):
     # 仍以 TQ kline 为准，forming 只做展示、不落盘。
     ats_tick_forming: bool = False
 
-    # F-10 人工平仓异步任务（F10-A 落契约；执行器 F10-B）。
+    # F-10 人工平仓异步任务（契约与执行器分属不同模块）。
     # 同一任务真实失败（RETRYABLE）上限；WAIT/UNKNOWN 不计失败次数。
     manual_close_max_retryable_failures: int = 5
     # 总时限自创建起算，等待开盘/会话/网络恢复也计入（用户决策）。
     manual_close_deadline_minutes: int = 30
-    # 退避序列（秒）：WAIT 与 RETRYABLE 分开，执行器加 ±20% 抖动（F10-B）。
+    # 退避序列（秒）：WAIT 与 RETRYABLE 分开，执行器加 ±20% 抖动。
     manual_close_wait_backoff_seconds: tuple[int, ...] = (2, 5, 10, 30, 60, 120, 300)
     manual_close_retry_backoff_seconds: tuple[int, ...] = (2, 4, 8, 16, 30, 60)
-    # 任务租约/轮询/成交后即时快照节流（F10-B 使用）。
+    # 任务租约/轮询/成交后即时快照节流（执行器使用）。
     manual_close_lease_seconds: int = 60
     manual_close_poll_seconds: int = 5
     manual_close_fill_snapshot_min_interval_seconds: float = 1.0
@@ -146,7 +146,7 @@ class Settings(BaseSettings):
     outbox_lease_seconds: int = 30
     # ACK 超时必须大于执行器最坏耗时：MARKET 追单最多 4 轮 ×（3s 等待 +
     # 2s 撤单确认）≈ 20s，30s 留 1.5 倍余量。过小会在执行期间把行退回
-    # PENDING 重发，并让仍在占位的订单被误判孤儿（S2）。
+    # PENDING 重发，并让仍在占位的订单被误判孤儿。
     outbox_ack_timeout_seconds: int = 30
     outbox_max_attempts: int = 20
     outbox_max_age_seconds: int = 300
@@ -162,7 +162,7 @@ class Settings(BaseSettings):
     # ORDER 的 300s，否则 gateway 离线 5 分钟就把合法撤单判 DEAD（§23.6）。
     outbox_cancel_max_age_seconds: int = 1800
 
-    # ---- 结算单自动拉取（Wave S3-B；docs/agents/settlement-fetch-design.md §5）----
+    # ---- 结算单自动拉取（docs/agents/settlement-fetch-design.md §5）----
     # 单实例 fetcher + DB 租约队列；默认并发 1，避免多账号同时登录 CTP 互踢。
     settlement_fetch_max_concurrency: int = 1
     # 同一进程两次 CTP 会话建立的最小间隔（秒）；配合入队错峰覆盖 30+ 账号。

@@ -175,7 +175,7 @@ async def test_stop_triggers_close_and_cancels_oco(
     assert statuses == {"STOP_LOSS": "FILLED", "TAKE_PROFIT": "CANCELLED"}
 
 
-# ---------------------------------------------------------------- W12-B 行情合约边界
+# ---------------------------------------------------------------- 行情合约边界
 
 
 def _session_for(owner_id: int, account_id: int) -> GatewaySession:

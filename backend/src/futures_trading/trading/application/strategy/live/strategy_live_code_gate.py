@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的行情/交易链路门控 mixin（G-01-E3-A6）。"""
+"""``CodeLiveRuntime`` 的行情/交易链路门控 mixin。"""
 
 from __future__ import annotations
 

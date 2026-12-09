@@ -85,7 +85,7 @@ const LEGACY_RECORD = {
   source: "legacy",
 };
 
-/** 详情默认响应（Wave S2-C）：资金有内容，其余板块 absent。 */
+/** 详情默认响应：资金有内容，其余板块 absent。 */
 function detailBody(id: number, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const base = id === 2 ? LEGACY_RECORD : RECORD;
   return {

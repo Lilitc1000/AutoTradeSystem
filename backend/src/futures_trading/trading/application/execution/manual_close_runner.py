@@ -1,4 +1,4 @@
-"""F-10 人工平仓任务执行器（F10-B）：领取/租约/attempt/重试/恢复。
+"""F-10 人工平仓任务执行器（执行器）：领取/租约/attempt/重试/恢复。
 
 本模块在 ``trade_gateway`` 进程内由独立协程驱动（``_manual_close_loop``），
 不经过 ``trade.order`` 消费循环，因此不能阻塞订单消费/对账/保护单。执行器
@@ -14,7 +14,7 @@
 预算（用户裁决）：真实失败（RETRYABLE）最多 5 次；总时限 30 分钟（含
 WAIT）；到任一上限转 MANUAL_REQUIRED。任务/attempt/审计/风控都落库；失败
 结果只保留 ``contract + remaining`` 供前端 toast，不新增任务 UI API，也不
-新增 SSE 频道（前端按 F10-C 设计查询终态）。本模块**不调用任何交易所撤单
+新增 SSE 频道（前端按设计查询终态）。本模块**不调用任何交易所撤单
 接口**；同一 scope 的 ``ARMED`` 保护单仅置 ``CANCELLED``（DB 状态，见
 ``_cancel_protectives_in_session``），交易所挂单不动。
 
@@ -160,7 +160,7 @@ OWNERSHIP_RELEASE_REASON_FLAT = "FLAT"
 AUDIT_PROTECTIVE_AUTO_CANCEL = "protective.auto_cancel"
 AUTO_CANCEL_REASON_FLAT = "MANUAL_CLOSE_FLAT"
 AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS = "ROLL_IN_PROGRESS"
-# Q2：未成交 OPEN 挂单本批只探测不处置；>0 时记 P1 风险事件。
+# Q2：未成交 OPEN 挂单此处只探测不处置；>0 时记 P1 风险事件。
 RISK_PENDING_OPEN = "MANUAL_CLOSE_PENDING_OPEN"
 PENDING_OPEN_PROBE_LIMIT = 20
 
@@ -1350,7 +1350,7 @@ class ManualCloseRunner:
         )
         try:
             async with database.session() as db_session:
-                # 取消任务/租约丢失与提交竞态（F10-B 复审）：写 attempt/leg/task
+                # 取消任务/租约丢失与提交竞态（复审）：写 attempt/leg/task
                 # 前必须原子确认任务仍由当前 runner 持有。条件 UPDATE 失败即
                 # 放弃本轮，绝不创建新 attempt 或向柜台报单。
                 claimed = await db_session.execute(
@@ -2078,7 +2078,7 @@ class ManualCloseRunner:
             and position is not None
             and position.total <= ZERO
         ):
-            # Q2：同 scope 未成交 OPEN 挂单本批只读探测，不处置。
+            # Q2：同 scope 未成交 OPEN 挂单此处只读探测，不处置。
             pending_open_orders = await self._pending_open_order_ids(task)
 
         detail = {
@@ -2218,9 +2218,9 @@ class ManualCloseRunner:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """撤销与任务同 scope 的 ARMED 保护单（调用方负责提交事务）。
 
-        实现与柜台 flat sweep（F-10-P1-C）共用
+        实现与柜台 flat sweep 共用
         ``risk_protection.cancel_flat_armed_protectives``，仅通过参数
-        保留 F-10-P1-A 的既有边界：
+        保留既有边界：
 
         - ``target_scopes`` 限定 ``task.contract + task.position_direction``，
           不跨账号/品种/合约/方向；``active_scopes=()`` 因为调用方已用实时
@@ -2290,7 +2290,7 @@ class ManualCloseRunner:
         return details, skipped
 
     async def _pending_open_order_ids(self, task: ManualCloseTask) -> list[str]:
-        """只读探测同 scope 的未成交开仓委托（Q2：本批不处置，仅留痕）。"""
+        """只读探测同 scope 的未成交开仓委托（Q2：此处不处置，仅留痕）。"""
         if task.account_id is None:
             return []
         open_direction = (

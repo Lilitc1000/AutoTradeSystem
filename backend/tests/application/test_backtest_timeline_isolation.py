@@ -1,4 +1,4 @@
-"""回测时间线隔离：只落 Parquet，绝不写入 ``strategy_state_events``（B8-B）。
+"""回测时间线隔离：只落 Parquet，绝不写入 ``strategy_state_events``。
 
 回测事件与实盘事件同 schema，但存储必须隔离：
 - 回测产物 = ``data/backtest/{run_id}/timeline.parquet``；

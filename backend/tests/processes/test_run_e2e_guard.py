@@ -4,7 +4,7 @@
 - 数据面库名必须精确等于 autotrade_test，否则拒绝；
 - E2E_ALLOW_DB 只允许 autotrade_test，不再放行生产库 autotrade；
 - 口令只传变量名（-e E2E_PASSWORD），明文不进入 argv；
-- 显式账号分支结束后清理 E2E-W3 数据但不删用户。
+- 显式账号分支结束后清理 E2E 隔离栈数据但不删用户。
 """
 
 from __future__ import annotations

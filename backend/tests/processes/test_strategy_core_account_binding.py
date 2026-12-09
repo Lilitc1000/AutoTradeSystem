@@ -1,8 +1,8 @@
-"""策略实例账号绑定与 B8-E 旧入口退役。
+"""策略实例账号绑定与旧入口退役。
 
 覆盖：
 - supervisor 只读实例持久绑定账号，不再解析 owner 当前 active（B-016）；
-- B8-E：LEGACY/NULL 只读拒绝、IR/CODE 只走 live 入口、无绑定账号 fail-closed；
+- 旧入口：LEGACY/NULL 只读拒绝、IR/CODE 只走 live 入口、无绑定账号 fail-closed；
 - ``load_runtime_payload(account_id=...)`` 只加载该账号持仓（A/B 不合并）。
 """
 
@@ -171,7 +171,7 @@ class TestResolveRuntimeAccount:
 async def test_load_runtime_payload_does_not_merge_accounts(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0/W2-02：同一实例 A/B 持仓按 account_id 分离，不合并。"""
+    """P0：同一实例 A/B 持仓按 account_id 分离，不合并。"""
     patch_strategy_service_db(monkeypatch, db)
     async with db.session() as session:
         for account_id, user_id in ((101, "bind-a"), (102, "bind-b")):

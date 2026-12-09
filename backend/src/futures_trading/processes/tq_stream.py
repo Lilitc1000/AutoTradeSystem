@@ -309,7 +309,7 @@ def _batch_payload(
     """全品种行情汇总 payload（``md.quotes.batch`` 单条频道）。
 
     ``symbols`` 中的品种即使 quote 订阅失败也输出 unavailable 占位；``quotes``
-    里按需订阅新增的品种一并纳入。顶层 ``ts`` 取本批最新 quote 时间（不用
+    里按需订阅新增的品种一并纳入。顶层 ``ts`` 取本轮最新 quote 时间（不用
     ``datetime.now()``，否则每次节拍都变化，内容去重永远失效）。
     """
     codes = list(dict.fromkeys([*(symbols or ()), *quotes]))
@@ -569,7 +569,7 @@ class LateBarLogReporter:
     一条迟到 1m 会同时落入多个已 final 的派生桶（3m/5m/…/4h），逐桶
     WARNING 会在开盘/重连补历史时刷屏。本类把一批 ``(interval, ts)`` 按
     ``ts.date()`` 汇总：INFO 只报一次根数/影响周期/最新时间；同一
-    symbol+日期的后续批次降为 DEBUG，仍保留完整 interval 明细。
+    symbol+日期的后续记录降为 DEBUG，仍保留完整 interval 明细。
     空列表不产生任何日志，也不影响 dirty 写入与聚合行为。
     """
 
@@ -709,7 +709,7 @@ def _watermark_for(symbol: str, interval: str) -> str | None:
         return None
     # 故意回退一个周期：让 Parquet 最后一根重新进入 pending，由 TQ kline
     # 定稿值重新发布。落盘用 skip_existing：磁盘已有 ts 一律保留（官方 K
-    # 优先），不再用实时值覆盖（S2）；旧版 forming 遗留需 backfill 修复。
+    # 优先），不再用实时值覆盖；旧版 forming 遗留需 backfill 修复。
     rewind = timedelta(seconds=INTERVAL_SECONDS[interval])
     return _watermark_from_parquet(ts - rewind)
 
@@ -720,7 +720,7 @@ def _load_watermarks(klines: dict[tuple[str, str], Any]) -> dict[tuple[str, str]
     只恢复 ``last_closed_ts``，不设 ``last_final_ts``：Parquet 最后一根可能
     来自旧版实时路径的 forming 写入，若把它当 final 水位，TQ kline 同一根
     将永久补不上定稿值。为此水位**故意回退一个周期**，让最后一根重新进入
-    pending 重新发布；**落盘 skip_existing 保留磁盘已有行**（S2：不覆盖
+    pending 重新发布；**落盘 skip_existing 保留磁盘已有行**（不覆盖
     官方 K），旧版 forming 遗留由 backfill 修复。
 
     首次启动无历史（文件缺失/空）的 key 不设水位，保持“只写最后一根完成
@@ -1809,7 +1809,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
 
     # 启动缺口检测：Parquet 水位落后于 TQ 序列首根且交易分钟 > 0 时标记；
     # ≤200 根由主循环水位补写，补到 gap_end 后清除标记；超窗 needs_backfill=True
-    # （本批只标记，不执行补拉，由 backfill/maintenance 处理）。
+    # （此处只标记，不执行补拉，由 backfill/maintenance 处理）。
     for symbol, _interval in klines:
         _check_gap(symbol)
 

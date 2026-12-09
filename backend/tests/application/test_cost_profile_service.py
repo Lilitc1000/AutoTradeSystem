@@ -1,4 +1,4 @@
-"""成本配置服务（Wave RC-B1，W-RC-C07）：版本解析/fail-closed/重叠/坏行。
+"""成本配置服务：版本解析/fail-closed/重叠/坏行。
 
 真实 PG（``db`` fixture）验证落库与按交易日解析；不 seed、不触网、不接回测。
 坏行断言同时覆盖 domain 转换与 DB CHECK：非法配置既不能入库，也不能被静默读取。

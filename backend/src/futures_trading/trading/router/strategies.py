@@ -1,4 +1,4 @@
-"""策略库/版本/实例 API（M4-B 基础 + W12-C2 C10–C15）。
+"""策略库/版本/实例 API（M4-B 基础）。
 
 代码只做语法/导入白名单校验；真正执行在 strategy supervisor/runner。
 R-10 风控配置随版本 ``params.risk`` 保存，路由只做入参/错误状态码映射。
@@ -58,12 +58,12 @@ router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 class StrategyCreate(BaseModel):
-    """新建策略：B8-D 契约（IR/CODE）与旧模板/代码入口二选一。
+    """新建策略：契约（IR/CODE）与旧模板/代码入口二选一。
 
     - ``mode=IR``：``plan + ir``；``mode=CODE``（兼容 ``custom_code``）：
       ``plan + source_code + code.entrypoints``；
     - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 路径（B8-E 退役）。
+    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 路径（已退役）。
     """
 
     name: str = Field(min_length=1, max_length=64)
@@ -71,7 +71,7 @@ class StrategyCreate(BaseModel):
     plan: dict[str, Any] | None = None
     ir: dict[str, Any] | None = None
     source_code: str | None = None
-    # 旧路径是源码字符串；B8-D CODE 为 ``{entrypoints: {rule_id: class_name}}``。
+    # 旧路径是源码字符串；CODE 为 ``{entrypoints: {rule_id: class_name}}``。
     code: str | dict[str, Any] = ""
     template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
@@ -80,7 +80,7 @@ class StrategyCreate(BaseModel):
 
 
 class VersionCreate(BaseModel):
-    """新增版本：旧 code 字符串兼容；B8-D 新契约必须带 PLAN。"""
+    """新增版本：旧 code 字符串兼容；新契约必须带 PLAN。"""
 
     mode: str | None = Field(default=None, max_length=32)
     plan: dict[str, Any] | None = None

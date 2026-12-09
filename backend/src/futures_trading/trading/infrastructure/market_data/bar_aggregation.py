@@ -25,7 +25,7 @@
   partial=True``，只展示、不落盘、不驱动策略），让页面日线实时跳动；
   但 day **final** 仍要求首根完整且到收盘时刻，缺失首根一律不发布/不落盘，
   由 backfill 的完整日线补齐，不完整 day 不会写入 day Parquet 冒充正式日 K。
-- 非 day 分钟桶完整性守卫（2026-11-17 review S1）：3m/5m/15m/30m/60m/4h
+- 非 day 分钟桶完整性守卫（2026-11-17 review）：3m/5m/15m/30m/60m/4h
   桶内缺任一应有 1m（含缺首根）时不产出 final、不发布/落盘，只登记
   data_gap 并推进水位；实时路径与启动 seed 同口径（官方分钟 K 由
   build/backfill 提供，缺根聚合值不得覆盖或驱动策略）。
@@ -97,7 +97,7 @@ class GapInfo:
     missing_minutes: int
     # True = 桶结束超过宽限才处理到的迟到 final：本进程未发布/未落盘该桶，
     # 数据以 backfill/build 已写的官方 K 为准（上游据此不采用实时末根）。
-    # False 且 missing_minutes>0 = 实时缺根桶（S1）：同样未发布/未落盘。
+    # False 且 missing_minutes>0 = 实时缺根桶：同样未发布/未落盘。
     late: bool = False
 
 

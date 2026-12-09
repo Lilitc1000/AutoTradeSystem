@@ -1,4 +1,4 @@
-"""settlement_fetch_jobs.ctp_session_profile 迁移验证（F80-D 后续）。
+"""settlement_fetch_jobs.ctp_session_profile 迁移验证。
 
 覆盖：
 1. ``upgrade`` 新增 ``ctp_session_profile`` 列，并按 ``account_id`` join

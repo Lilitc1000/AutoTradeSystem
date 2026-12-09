@@ -1,7 +1,7 @@
-"""新 OrderIntent 维护路径（B8）：活动态常量与取消入口。
+"""新 OrderIntent 维护路径：活动态常量与取消入口。
 
 ``strategy_order_intents`` 是唯一活动 intent 表（INV-MIG-04）；旧
-``strategy_pending_signals`` 已由 B8-A migration 归档重命名，账号/实例/用户
+``strategy_pending_signals`` 已由迁移归档重命名，账号/实例/用户
 维护路径不得再查询或双写旧表。本模块只承担“停止/切换/删除时取消尚未生效的
 intent”，运行时创建与执行归 ``strategy_ir_runtime``。
 
@@ -63,7 +63,7 @@ CANCEL_OUTBOX_NOT_DELIVERED = "OUTBOX_NOT_DELIVERED"
 AUDIT_OUTBOX_TERMINAL_CONVERGED = "strategy.outbox_terminal_converged"
 RISK_OUTBOX_NOT_DELIVERED = "OUTBOX_NOT_DELIVERED"
 # 停止路径释放“纯占位”（reserved>0、无真实持仓、无活动 OPEN intent），
-# 避免实例永久停止/删除后 ownership 永久占位挡住其它实例（O2-B）。
+# 避免实例永久停止/删除后 ownership 永久占位挡住其它实例。
 RESERVATION_RELEASE_REASON = "RESERVATION_RELEASED"
 AUDIT_RESERVATION_RELEASED = "strategy.ownership_reservation_released"
 
@@ -430,7 +430,7 @@ async def converge_intents_for_terminal_outbox_in_session(
     对应订单行”的 intent：置 ``CANCELLED/OUTBOX_NOT_DELIVERED``，
     ``error_code`` 保留 outbox 的 ``result_code``，写 audit + P1 RiskEvent。
 
-    判据是 **orders 表**而不是 ``intent.order_ids``：O2-A 在事务内按占位公式
+    判据是 **orders 表**而不是 ``intent.order_ids``：写入时在事务内按占位公式
     attach 了 order_id，但订单只有在 gateway ``claim`` 后才有 orders 行；
     用 order_ids 判会永远不收敛（INV-O2-8 的窗口）。已有订单行（含占位）
     的 intent **不得**改成 CANCELLED——订单可能已到柜台，必须由订单投影收敛。

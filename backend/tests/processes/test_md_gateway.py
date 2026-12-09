@@ -1,4 +1,4 @@
-"""md_gateway CTP 启动门：无激活交易账号必须 fail-closed（F80-A）。"""
+"""md_gateway CTP 启动门：无激活交易账号必须 fail-closed。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     CtpSubscriptionManager,
 )
 
-# ---------------------------------------------------------------- F80-C1 协调器
+# ---------------------------------------------------------------- 协调器
 
 _NOW = datetime(2026, 11, 13, 10, 0, 0)
 _ACCOUNT = 331
@@ -322,7 +322,7 @@ async def test_coordinator_subscribe_denied_marks_denied() -> None:
     assert payload["reason"] == "CTP_PERMISSION_DENIED"
 
 
-# ---------------------------------------------------------------- F80-D 账号行情窗口门控
+# ---------------------------------------------------------------- 账号行情窗口门控
 
 
 class _SilentBus:

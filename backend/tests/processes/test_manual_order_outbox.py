@@ -1,13 +1,13 @@
 """硬切：手动 OPEN 同事务写 audit + order_outbox（真实 PG）。
 
-覆盖设计页 §9.1/§12.2/§24 与 O4-D 硬切：
+覆盖设计页 §9.1/§12.2/§24 与硬切：
 - 手动 OPEN 永远走 outbox：同一事务写 audit 与 outbox，返回 queued/outbox_ids；
   producer 不持有总线通道，提交后不 direct publish；
 - 入队失败全回滚 → 503，审计不落、无 outbox 行；
 - producer 必须使用 enqueue 返回行的 outbox_id；
 - CLOSE/CLOSE_TODAY/CLOSE_YESTERDAY 永远 409 LEGACY_CLOSE_DISABLED，
   不读快照、不写 outbox/审计；
-- O4-B：`client_request_id` 重复请求返回既有行、参数不一致 409、
+- `client_request_id` 重复请求返回既有行、参数不一致 409、
   不传字段回归、预查 miss 后的唯一索引并发兜底。
 """
 

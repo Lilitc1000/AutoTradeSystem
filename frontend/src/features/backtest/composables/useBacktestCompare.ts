@@ -1,4 +1,4 @@
-/** 回测对比选择/报告加载（F5-B3，从 BacktestView 抽出；设计 §3.2 useBacktestCompare）。 */
+/** 回测对比选择/报告加载（从 BacktestView 抽出；设计 §3.2 useBacktestCompare）。 */
 
 import { ref, type Ref } from "vue";
 import { useMessage } from "naive-ui";

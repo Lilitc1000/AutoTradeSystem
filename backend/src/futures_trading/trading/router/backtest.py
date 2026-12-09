@@ -96,7 +96,7 @@ def _can_see(run: BacktestRun, user: CurrentUser) -> bool:
 
 
 def _error(status_code: int, code: str, message: str, **context: object) -> HTTPException:
-    """新端点统一错误体（B1 §8.1.1）：detail={code,message,context}。"""
+    """新端点统一错误体（§8.1.1）：detail={code,message,context}。"""
     return HTTPException(
         status_code=status_code,
         detail={"code": code, "message": message, "context": dict(context)},
@@ -130,7 +130,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             if version is None:
                 raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {requested_version}")
             # 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
-            # 由 B8-B 的 IR 引擎执行，绝不静默回退内置趋势回测。
+            # 由 IR 引擎执行，绝不静默回退内置趋势回测。
             kind = version.get("kind")
             if kind not in ("IR", "CODE") or not version.get("runnable"):
                 raise _error(

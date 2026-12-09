@@ -79,7 +79,7 @@ def test_real_rb_day_has_executed_roll() -> None:
 
 
 def test_six_domains_match_frozen_baseline() -> None:
-    """A2-E02：A2b 去重前后六域业务摘要必须与冻结基线逐位一致。"""
+    """去重前后六域业务摘要必须与冻结基线逐位一致。"""
     fixture = json.loads(SIX_DOMAIN_FIXTURE.read_text(encoding="utf-8"))
     payload = equivalence.collect_six_domains()
     assert equivalence.business_digest(payload) == fixture["six_domain_sha256"]

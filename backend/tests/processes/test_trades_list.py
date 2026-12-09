@@ -246,7 +246,7 @@ async def test_list_trades_rejects_other_users_account_as_404(
 async def test_list_trades_owner_coalesce_does_not_leak_cross_account(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """订单 A + 成交 B：归属按 coalesce，只出现在 B 账号下（P1-2）。"""
+    """订单 A + 成交 B：归属按 coalesce，只出现在 B 账号下（P1）。"""
     async with db.session() as session:
         session.add(
             models.WebUser(id=121, username="trades-coalesce", password_hash="x", role="user")

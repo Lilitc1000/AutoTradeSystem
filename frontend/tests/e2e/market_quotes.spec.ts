@@ -39,7 +39,7 @@ const ONE_LEVEL_QUOTE = {
   live: true,
 };
 
-/** 5 档完整快照：行情头部与五档布局断言不依赖运行态后端是否已部署 F80-B 字段。 */
+/** 5 档完整快照：行情头部与五档布局断言不依赖运行态后端是否已部署新行情字段。 */
 const FIVE_LEVEL_QUOTE = {
   ...ONE_LEVEL_QUOTE,
   last: "12660",

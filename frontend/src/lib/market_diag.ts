@@ -1,4 +1,4 @@
-/** 详情页实时行情链路的现场诊断计数（F12 直接看 `window.__ATS_MARKET_DIAG__`）。
+/** 详情页实时行情链路的现场诊断计数（直接看 `window.__ATS_MARKET_DIAG__`）。
  *
  * 目的：夜盘高频 tick 时，用户/值班能当场判断「是收得太多、合并太少，还是主线程被拖住」：
  *  - `received`：SSE 回调收到的帧数（md.tick + md.bar）；
@@ -20,7 +20,7 @@
  *  - `listPending`：当前仍待应用（顺延到下一帧）的品种数——为 0 表示价格已全部落地。
  *
  * ❌ 不要把计数放进 pinia state：任何组件 computed 依赖它都会让「统计」本身产生渲染开销，
- *    而且 F12 需要稳定的对象引用。这里只在 window 上挂一个长期存活的可变对象。
+ *    而且控制台诊断需要稳定的对象引用。这里只在 window 上挂一个长期存活的可变对象。
  */
 export const MARKET_DIAG_KEY = "__ATS_MARKET_DIAG__";
 
@@ -41,7 +41,7 @@ export interface MarketDiag {
   listPending: number;
 }
 
-/** 单例：reset 只清零字段，不替换对象引用（F12 里展开的引用始终有效）。 */
+/** 单例：reset 只清零字段，不替换对象引用（控制台里展开的引用始终有效）。 */
 const _state: MarketDiag = {
   received: 0,
   applied: 0,

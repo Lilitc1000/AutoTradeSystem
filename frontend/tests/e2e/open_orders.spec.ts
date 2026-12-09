@@ -73,7 +73,7 @@ const DEFAULTS: Record<number, MockOrder[]> = {
     order(1, "rb2701"),
     // 策略单：只允许撤单，不提供改价/改量入口
     order(2, "cu2701", { instance_id: "sma-1", status: "PENDING" }),
-    // 部分成交：只能撤单（D-B1-3）
+    // 部分成交：只能撤单
     order(3, "ag2701", { status: "PARTIAL", quantity: "3", filled_quantity: "1" }),
     // 终态单不得出现在当前挂单卡
     order(4, "al2701", { status: "FILLED", filled_quantity: "2" }),

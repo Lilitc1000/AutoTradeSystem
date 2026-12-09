@@ -1,4 +1,4 @@
-/** 来源/新鲜度纯函数（W3-04）：180s 阈值、缺失时间、时间展示。 */
+/** 来源/新鲜度纯函数：180s 阈值、缺失时间、时间展示。 */
 
 import { describe, expect, it } from "vitest";
 import {

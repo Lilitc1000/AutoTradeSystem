@@ -1,4 +1,4 @@
-/** 行情快照解析与展示口径（S-02/R-16 + F80-C2 不混源）。
+/** 行情快照解析与展示口径（S-02/R-16 不混源）。
  *
  * 口径（永久口径：docs/features/inventory.md §8.8/§8.9）：
  * - 涨跌幅基准**只认同源 pre_settlement**；缺失显示 `--`，禁止回退 pre_close/
@@ -212,7 +212,7 @@ const SOURCE_LABELS: Record<QuoteSource, { LIVE: string; SIM: string }> = {
 };
 
 /**
- * 行情来源/质量徽标（F80-C2）：CTP 实盘 / CTP 仿真 / TQ 仿真 / TQ 研究 /
+ * 行情来源/质量徽标：CTP 实盘 / CTP 仿真 / TQ 仿真 / TQ 研究 /
  * 行情不可用 / 已收盘 / 已过期。环境由文案承载（SIM=仿真、LIVE=实盘），无环境时按来源兜底。
  * `closed` 用中性 default（灰）——收盘是正常状态，不与 stale 的 warning 混淆。
  */
@@ -382,7 +382,7 @@ export function mergeTickQuote(
   }
   // closed 只能同源更新：收盘快照（REST 已判 closed）保留原源最后值，另一来源的
   // tick 即使更新也整条拒绝——否则 CTP 收盘价会被 TQ tick 覆盖（反之亦然），
-  // 且跨源整块切换会丢掉原源盘口/基准。盘中（非 closed）仍按 F80 整块切换。
+  // 且跨源整块切换会丢掉原源盘口/基准。盘中（非 closed）仍按来源整块切换。
   if (prev && prev.quality === "closed" && tickSource !== prevSource) {
     return _rejected(prev, tick);
   }

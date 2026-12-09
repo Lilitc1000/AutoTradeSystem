@@ -1,6 +1,6 @@
 """strategy_core：策略引擎进程。
 
-作为 supervisor 从 PG 加载活动 StrategyInstance，只接受 IR/CODE（B8-E）：
+作为 supervisor 从 PG 加载活动 StrategyInstance，只接受 IR/CODE：
 冻结快照/持仓/状态预热后订阅 Redis md.bar.*；CODE 每实例一个 bwrap
 ``live_sandbox_worker``，IR 在父进程按冻结快照求值。崩溃由 compose 重启后
 自动恢复（只恢复，不要求用户重配）；LEGACY/NULL 只读并停止。
@@ -899,7 +899,7 @@ class StrategySupervisor(ProcessBase):
             return
         handed: tuple[LiveIntent, ...] = ()
         if timeframe == live.execution_timeframe:
-            # RC-G2：换月期间（ownership.rolling_plan_id 非空）拒绝该
+            # 换月期间（ownership.rolling_plan_id 非空）拒绝该
             # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
             await self._refresh_roll_gate(runtime, live)
             # LIVE 执行窗口前先过行情/交易会话门禁；不可用时
@@ -921,7 +921,7 @@ class StrategySupervisor(ProcessBase):
             skipped = await self._flush_live(runtime, live)
         if handed:
             # CTP-C：TQ 回退 bar 只决定信号/时点，普通开仓的执行价格必须取
-            # 本账号 CTP 报价；取不到即 fail-closed，取消本批执行（不发 TQ 价单）。
+            # 本账号 CTP 报价；取不到即 fail-closed，取消本轮执行（不发 TQ 价单）。
             limit_price = Decimal(bar.open)
             if live.environment == "LIVE" and source == BAR_SOURCE_TQ_FALLBACK:
                 ctp_price = await live_execution_price(
@@ -1320,7 +1320,7 @@ class StrategySupervisor(ProcessBase):
         - ``skipped`` 是上一次 flush 因活动唯一索引冲突未落库的 intent：
           **取消执行并写审计，绝不 attach/发单**（DB 无行时发单会导致
           成交无法回写）；风险事件由 ``persist_intents`` 同事务记录；
-        - O4-D 硬切：同一事务内预占 ownership、写 intent 与
+        - 硬切：同一事务内预占 ownership、写 intent 与
           ``order_outbox(source=STRATEGY)``，提交后**不** publish，由
           dispatcher 投递；skipped/占位冲突的 intent 不写 outbox。
         """
@@ -1857,7 +1857,7 @@ class StrategySupervisor(ProcessBase):
         *,
         outbox: LiveOutboxPlan | None = None,
     ) -> set[str]:
-        """落库/outbox 同事务编排委托 application（E2-5）。
+        """落库/outbox 同事务编排委托 application。
 
         锁注册表与实例状态留在进程，显式注入；单事务/回滚语义见
         ``strategy_live_flush.flush_live``。
@@ -1873,7 +1873,7 @@ class StrategySupervisor(ProcessBase):
     async def _write_live_runtime_state(
         self, runtime: LiveRuntime, live: LiveInstance, snapshot: object
     ) -> None:
-        """Redis 当前态刷新委托 application（E2-5）；status 取进程权威状态。"""
+        """Redis 当前态刷新委托 application；status 取进程权威状态。"""
         await write_live_runtime_state(
             runtime,
             live,

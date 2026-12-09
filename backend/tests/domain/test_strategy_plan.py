@@ -1,4 +1,4 @@
-"""STRATEGY_PLAN v1 契约：正反例与入口一致性（B8-A）。"""
+"""STRATEGY_PLAN v1 契约：正反例与入口一致性。"""
 
 from __future__ import annotations
 

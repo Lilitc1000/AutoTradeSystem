@@ -1,7 +1,7 @@
 """trade_gateway 消费 outbox 信封（真实 PG，假执行器/总线）。
 
 覆盖设计页 §7/§12.2：
-- 无 outbox_id 的旧消息一律丢弃（O4-D 硬切），不执行、不回执、不落订单；
+- 无 outbox_id 的旧消息一律丢弃（硬切），不执行、不回执、不落订单；
 - 终态行只回执不执行；
 - 账号不一致/过期 → REJECTED 且不执行；
 - 业务拒绝（行情门）→ REJECTED 不无限重发；
@@ -587,14 +587,14 @@ async def test_missing_outbox_row_is_dropped_without_execution(
 
 
 class FailingPublishBus(FakeBus):
-    """Redis 发布始终失败：验证回执异常不拖垮消费循环（S1）。"""
+    """Redis 发布始终失败：验证回执异常不拖垮消费循环。"""
 
     async def publish(self, _channel: str, _payload: dict[str, Any]) -> None:
         raise ConnectionError("redis down")
 
 
 class BlockingExecutor(FakeExecutor):
-    """execute 进入后阻塞，直到测试释放，模拟 MARKET 追单耗时（S2）。"""
+    """execute 进入后阻塞，直到测试释放，模拟 MARKET 追单耗时。"""
 
     def __init__(self, started: asyncio.Event, release: asyncio.Event) -> None:
         super().__init__()
@@ -620,7 +620,7 @@ class BlockingExecutor(FakeExecutor):
 async def test_permission_deny_with_publish_failure_keeps_consuming(
     outbox_gateway_db: tuple[Database, int],
 ) -> None:
-    """权限拒绝回执发布异常：outbox 仍 REJECTED，后续消息继续消费（S1）。"""
+    """权限拒绝回执发布异常：outbox 仍 REJECTED，后续消息继续消费。"""
     db, account_id = outbox_gateway_db
     denied_command = _command(account_id, signal_id="denied-signal")
     next_command = _command(account_id, signal_id="next-signal")
@@ -666,7 +666,7 @@ async def test_permission_deny_with_publish_failure_keeps_consuming(
 async def test_execute_outlasting_ack_timeout_is_not_requeued_or_dead(
     outbox_gateway_db: tuple[Database, int],
 ) -> None:
-    """占位中执行超过 ack timeout：dispatcher 不重发/不判 DEAD，最终 ACKED（S2）。"""
+    """占位中执行超过 ack timeout：dispatcher 不重发/不判 DEAD，最终 ACKED。"""
     from futures_trading.trading.application.execution import order_outbox_dispatch as dispatch
 
     db, account_id = outbox_gateway_db
@@ -754,7 +754,7 @@ async def test_duplicate_without_reservation_marker_stays_published(
     assert stored.status == outbox.STATUS_PUBLISHED
 
 
-# --- O2-B（INV-O2-7）：策略单 gateway intent 活动门控 ---
+# --- （INV-O2-7）：策略单 gateway intent 活动门控 ---
 
 
 async def _add_strategy_intent(

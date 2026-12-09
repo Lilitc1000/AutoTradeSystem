@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的 ``PROTECTIVE_UPDATE`` 父进程执行 mixin（G-01-E3-A7）。"""
+"""``CodeLiveRuntime`` 的 ``PROTECTIVE_UPDATE`` 父进程执行 mixin。"""
 
 from __future__ import annotations
 

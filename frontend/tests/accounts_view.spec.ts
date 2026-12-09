@@ -1,4 +1,4 @@
-/** AccountsView 表单集成：CTP 服务窗口默认值/编辑回填/提交与 422 中文错误（F80-D）。
+/** AccountsView 表单集成：CTP 服务窗口默认值/编辑回填/提交与 422 中文错误。
  *
  *  只覆盖组件与 API 载荷衔接；真实下拉交互由 tests/e2e/accounts.spec.ts 覆盖。
  *  Naive UI 依赖 ResizeObserver，jsdom 未实现，需在测试前补桩。

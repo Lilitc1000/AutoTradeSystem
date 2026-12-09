@@ -1,4 +1,4 @@
-"""持仓只读路由（G-01-E1-D）：柜台快照优先、本地成交投影兜底。
+"""持仓只读路由：柜台快照优先、本地成交投影兜底。
 
 从 ``trading.py`` 原样迁出 ``GET /positions`` 及其专属 helper，保持
 path/method/schema/tags/operationId 与稳定分页语义不变。柜台快照
@@ -40,7 +40,7 @@ from .trading_shared import _fmt, _load_trade_dicts, _session
 router = APIRouter()
 
 # §7.5：持仓浮盈浮亏来源。BROKER=柜台逐持仓 PositionProfit；
-# DERIVED=后端用快照均价 + 后端行情（F80-B reader 按环境选源）计算；None=不可得，
+# DERIVED=后端用快照均价 + 后端行情（reader 按环境选源）计算；None=不可得，
 # 前端显示 --（不得回退 0、不得用本地 tick 兜底）。
 FLOAT_PNL_SOURCE_BROKER = "BROKER"
 FLOAT_PNL_SOURCE_DERIVED = "DERIVED"

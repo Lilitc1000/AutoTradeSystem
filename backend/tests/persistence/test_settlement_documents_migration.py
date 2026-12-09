@@ -1,4 +1,4 @@
-"""settlement_documents 迁移验证（Wave S2-A；WS2-01 / INV-S2-18）。
+"""settlement_documents 迁移验证（INV-S2-18）。
 
 在真实测试库上执行 alembic（``resolve_test_db_url`` 阻止非 ``_test`` 库）。
 每条用例都先从父 revision 无条件重放本迁移（只 DROP ``settlement_documents``），

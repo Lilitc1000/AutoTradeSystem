@@ -1,4 +1,4 @@
-"""Stage preset 编译（B8-A）：把预设参数展开为 IR v1 规则。
+"""Stage preset 编译：把预设参数展开为 IR v1 规则。
 
 预设只是**编译期便捷入口**（设计 §4.8）：保存时展开为 rules/conditions/
 state_machine/actions，运行时不依赖本模块。展开必须是纯函数——同一

@@ -285,7 +285,7 @@ def test_broker_position_direction_uses_posi_direction() -> None:
     assert broker_position({"InstrumentID": "rb2701", "PosiDirection": "3"}).direction == "SHORT"
 
 
-# ---- P0-3：对账成交按柜台交易日（7x24 虚拟交易日） ----
+# ---- P0：对账成交按柜台交易日（7x24 虚拟交易日） ----
 
 
 def test_reconcile_trade_date_prefers_account_trading_day() -> None:
@@ -544,7 +544,7 @@ def test_active_local_order_with_broker_raw_status_5_has_no_order_diff() -> None
         raw_status="5",
     )
     assert compare_orders([local], [broker]) == ()
-    # 柜台原始状态不是 5 时仍必须报状态差异（不能借 B7 吞掉真实差异）
+    # 柜台原始状态不是 5 时仍必须报状态差异（不能借原始状态过滤吞掉真实差异）
     broker_filled = BrokerOrder(
         "794339301",
         "rb2601",
@@ -662,7 +662,7 @@ def test_broker_event_replay_surfaces_late_fill_after_reconnect() -> None:
     assert any("成交数量不一致" in diff for diff in after_reconnect.trade_diffs)
 
 
-# ---- G-01-E2-1：对账纯函数下沉后的 application 覆盖 ----
+# ---- 对账纯函数下沉后的 application 覆盖 ----
 
 
 def test_position_direction_defaults_long_and_maps_short() -> None:

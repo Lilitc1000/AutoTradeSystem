@@ -852,7 +852,7 @@ class TestQuote:
         parquet_store.save_bars(_day_df(), "rb", "day")
 
         class _FakeBus:
-            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+            client = None  # 不注入 capability；reader 走默认原因
 
             async def get_quote_snapshot(self, symbol: str):
                 return None
@@ -894,7 +894,7 @@ class TestQuote:
         }
 
         class _FakeBus:
-            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+            client = None  # 不注入 capability；reader 走默认原因
 
             async def get_quote_snapshot(self, symbol: str):
                 return snapshot
@@ -915,7 +915,7 @@ class TestQuote:
         from fastapi import HTTPException
 
         class _FakeBus:
-            client = None  # 不注入 capability；reader 走默认 F80-B 原因
+            client = None  # 不注入 capability；reader 走默认原因
 
             async def get_quote_snapshot(self, symbol: str):
                 return None
@@ -1128,7 +1128,7 @@ class TestQuoteSourceSelection:
         def __init__(self, tq: dict | None, ctp: dict | None) -> None:
             self.tq = tq
             self.ctp = ctp
-            self.client = None  # 不注入 capability（F80-B 选源断言）
+            self.client = None  # 不注入 capability（选源断言）
 
         async def get_quote_snapshot(self, _symbol: str):
             return self.tq

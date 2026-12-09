@@ -1,4 +1,4 @@
-"""内置策略模板注册表（B7.2 / R-22、R-24）。
+"""内置策略模板注册表（R-22、R-24）。
 
 模板是「常用策略」的唯一真相源：常量模块承载 code / params_schema /
 default_params / 默认品种 / 支持周期；前端只能通过
@@ -120,7 +120,7 @@ class StrategyTemplate:
     enabled: bool = True
 
     def public_dict(self) -> dict[str, Any]:
-        """对外序列化（B7 §4.2）：不包含 code。"""
+        """对外序列化（§4.2）：不包含 code。"""
         return {
             "key": self.key,
             "name": self.name,

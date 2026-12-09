@@ -1,4 +1,4 @@
-"""A2c-E10：真实离线数据慢执行扫描（backend/data/bars，无需 CTP）。
+"""真实离线数据慢执行扫描（backend/data/bars，无需 CTP）。
 
 至少 3 个品种（rb + TA/MA）× 3 个慢执行组合（1m→15m、5m→30m、15m→60m）；
 数据缺失/区间不足记 BLOCKED，不判代码失败。证据写

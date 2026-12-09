@@ -1,4 +1,4 @@
-"""柜台快照修复通道测试（W2-11 / P1-4 / P1-5）。
+"""柜台快照修复通道测试。
 
 覆盖：
 - 本地订单只有 OrderRef、缺 FrontID/SessionID 时按唯一 ref 复用并回填，
@@ -477,7 +477,7 @@ async def test_trade_snapshot_zero_commission_counts_and_warns(
     )
 
 
-# ---- 新 P0-2：补拉成交按订单表参数重建保护单（幂等） ----
+# ---- 新 P0：补拉成交按订单表参数重建保护单（幂等） ----
 
 
 async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
@@ -717,7 +717,7 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
     assert row.quantity == Decimal("6")
 
 
-# ---- P0-D：closed == 0 时按父单累计成交量扩大保护量 ----
+# ---- P0：closed == 0 时按父单累计成交量扩大保护量 ----
 
 
 async def _seed_existing_protective(
@@ -851,7 +851,7 @@ async def test_resync_preserves_quantity_and_marks_untrusted_on_trade_skip(
     assert "成交补拉不可信" in str(row.error)
 
 
-# ---- P0-4：无 OrderRef 的本地订单关联柜台快照（不产生重复行） ----
+# ---- P0：无 OrderRef 的本地订单关联柜台快照（不产生重复行） ----
 
 
 async def test_order_snapshot_links_unbound_manual_order_without_duplicate_row(
@@ -937,7 +937,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
 ) -> None:
     """端到端：歧义旧行 + 完整三件套快照 → 成交挂新行，首启对账 ok。
 
-    复现 W1-08：两个无 OrderRef 旧行使业务键歧义；旧实现跳过订单快照，
+    复现该场景：两个无 OrderRef 旧行使业务键歧义；旧实现跳过订单快照，
     成交补拉因此创建 ``ctp:trade:501`` 占位单（缺 FrontID/SessionID），
     首启 order_diffs 非空。修复后快照建 ``ctp:1:2:501``，成交按 OrderRef
     关联该行，不产生占位订单，对账三类 diffs 为空。
@@ -1028,7 +1028,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
         )
         == ()
     )
-    # 首启对账（W1-08）：成交按订单归属聚合后无 diff（本地 trade_date 与柜台一致）。
+    # 首启对账：成交按订单归属聚合后无 diff（本地 trade_date 与柜台一致）。
     assert compare_trades(
         [
             {
@@ -1136,7 +1136,7 @@ async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     assert legacy.reject_reason == LEGACY_DUPLICATE_REASON
 
 
-# ---- B6：业务键回填必须非终态 + 时间可验证，历史终态订单不得被占用 ----
+# ---- 业务键回填必须非终态 + 时间可验证，历史终态订单不得被占用 ----
 
 
 async def test_historical_filled_order_is_not_linked_by_business_key(
@@ -1401,7 +1401,7 @@ async def test_terminal_order_with_ref_is_not_backfilled_without_three_tuple(
     assert historical.status == "FILLED"
 
 
-# ---- B7：柜台撤单终态（OrderStatus=5 & OrderSubmitStatus=3） ----
+# ---- 柜台撤单终态（OrderStatus=5 & OrderSubmitStatus=3） ----
 
 
 async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:

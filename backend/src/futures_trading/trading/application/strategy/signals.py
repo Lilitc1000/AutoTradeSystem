@@ -65,7 +65,7 @@ class SignalGenerator(ABC):
         new_bar: Bar | None,
         adj_mode: str = "ratio",
     ) -> bool | None:
-        """慢执行重确认（批次 3 A2c）：True=条件仍成立，False=失效，None=数据不足。
+        """慢执行重确认：True=条件仍成立，False=失效，None=数据不足。
 
         默认返回 ``None``（fail-closed）：策略未定义慢执行重确认时，pending
         按 ``SIGNAL_EXPIRED`` 终结，不得静默按旧信号成交。内置
@@ -261,7 +261,7 @@ class TrendATRGenerator(SignalGenerator):
 
     @staticmethod
     def _atr_real(window: list[Bar], period: int) -> Decimal:
-        """真实点数 ATR：每根 TR ÷ 该根 bar 的 adj_factor（P1-1/ratio 默认）。
+        """真实点数 ATR：每根 TR ÷ 该根 bar 的 adj_factor（P1/ratio 默认）。
 
         TR 全部是单根 bar 内的距离：ratio 段内 adj = raw × factor，difference
         平移不改距离（factor 恒 1），除以当根因子即还原 raw TR——与 raw 序列
@@ -303,7 +303,7 @@ class TrendATRGenerator(SignalGenerator):
         avg_price: Decimal,
         adj_mode: str,
     ) -> Decimal:
-        """把真实成交均价折算进 adj 价格空间（P1-1：按复权口径折算）。
+        """把真实成交均价折算进 adj 价格空间（P1：按复权口径折算）。
 
         ``history[-1]`` 与 ``new_bar`` 是同一根 bar 的 adj/raw 两种形态（引擎
         先写 adj 历史再调 generator，``new_bars`` 永远是真实价 bar）：
@@ -311,7 +311,7 @@ class TrendATRGenerator(SignalGenerator):
         - difference：``adj = raw + (adj_close - raw_close)``（平移量口径）；
         - ratio：``adj = raw * (adj_close / raw_close)``——engine/roll 的 ratio
           复权是同一根 bar 四价同乘一个因子，加法折算会算出假止损，必须按
-          乘法因子折算（P1-1）；
+          乘法因子折算（P1）；
         - none / 喂原始序列 / 无事件品种：两式均恒等，行为不变。
         """
         if new_bar is None or not history:

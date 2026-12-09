@@ -1,4 +1,4 @@
-"""内置策略双周期回测运行时适配器（批次 3 A2）。
+"""内置策略双周期回测运行时适配器。
 
 职责：把经典 ``BacktestEngine`` 的内置策略语义（TrendATR 信号、止损、
 ``RollPolicy`` 决策、交易日首根执行 bar、前一根 close / 执行根 open、
@@ -418,7 +418,7 @@ class BuiltinSignalRuntime:
             self._decide_pending(pending, bar)
 
     def _confirmation_cutoff(self, bar: Bar) -> datetime:
-        """重确认截止 = execution bar **open** 时点（A2c-E02 变异探针锚点）。
+        """重确认截止 = execution bar **open** 时点（变异探针锚点）。
 
         禁止改成 ``bar.ts + interval``（执行 bar 收盘）；yes/no 只允许改这里，
         所有重确认都必须经 ``_truncated_signal_history`` 过滤。

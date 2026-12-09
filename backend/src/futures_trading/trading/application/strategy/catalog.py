@@ -81,7 +81,7 @@ async def create_strategy(
       code.entrypoints``，写 ``kind=CODE``；
     - ``template_key`` / ``mode=TEMPLATE``：服务端从模板自动生成 PLAN 与
       entrypoints（``kind=CODE``），前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 创建路径（B8-E 退役）。
+    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 创建路径（已退役）。
     LEGACY 显式请求一律 422；任何新契约失败都在写库前拒绝，不落无 PLAN 版本。
     """
     name = require_str(name, "策略名称")
@@ -178,7 +178,7 @@ async def create_strategy(
 
     legacy_code = source
     if prepared is None:
-        # 旧兼容路径：无 PLAN 的纯代码创建，显式 LEGACY（B8-E 统一退役）。
+        # 旧兼容路径：无 PLAN 的纯代码创建，显式 LEGACY（统一退役）。
         if not legacy_code.strip():
             raise ValidationError("策略代码不能为空")
         params_dict = dict(params or {})
@@ -348,7 +348,7 @@ async def seed_default_strategy(
     *,
     actor_name: str = "system",
 ) -> dict[str, Any] | None:
-    """在用户创建事务内复制默认策略模板（B7 / R-22）。
+    """在用户创建事务内复制默认策略模板（R-22）。
 
     幂等双保险：
     1. ``(owner_id, source_template_key)`` 部分唯一索引；
@@ -364,7 +364,7 @@ async def seed_default_strategy(
             f"（template_key={default_strategies.DEFAULT_TEMPLATE_KEY}）"
         )
     owner_id = int(user.id)
-    # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额（R-22 S07）。
+    # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额（R-22）。
     await lock_user_quota(session, owner_id)
     existing = (
         await session.execute(
@@ -494,7 +494,7 @@ async def delete_strategy(
 ) -> dict[str, Any]:
     """C14：显式检查实例/进行中回测后删除策略与版本（禁止依赖 ORM 级联删实例）。
 
-    策略删除要求实例数为 0；B7 / R-22 起只有 PENDING/RUNNING 回测阻塞删除，
+    策略删除要求实例数为 0；R-22 起只有 PENDING/RUNNING 回测阻塞删除，
     COMPLETED/SUCCEEDED/FAILED/CANCELLED 等历史回测不阻塞——回测报告已保存
     策略名与参数快照，删除策略不影响历史报告可读性。
     ``strategy_logs`` 只按 ``instance_id`` 关联，因此新日志已在实例删除时清理，

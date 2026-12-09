@@ -22,7 +22,7 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 # tqsdk 依赖的 shinny_structlog 在 import 时替换全局 logging.Manager / getLogger
 # （`logging.Logger.manager = Manager(...)`）。若它发生在 ATS/测试 logger 已创建之后，
 # 旧 logger 会变成孤儿（parent 指向旧 root），而 caplog.at_level 设置的是新建的同名
-# logger，日志断言假红且与测试文件顺序相关（R1 中 test_tq_stream 之后必现）。
+# logger，日志断言假红且与测试文件顺序相关（回归集 test_tq_stream 之后必现）。
 # 在测试进程启动时先触发这次性副作用，保证所有 logger 从一开始就在同一 Manager 下。
 
 START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
@@ -30,7 +30,7 @@ START = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 @pytest.fixture(autouse=True, scope="session")
 def _risk_protection_ports() -> None:
-    """装配 risk_protection kernel 端口（G-08-G）。
+    """装配 risk_protection kernel 端口。
 
     risk 域不再 import execution/settlement application 实现；测试进程统一
     用组合根适配器注入与生产一致的实现。需要替换端口的用例用 monkeypatch

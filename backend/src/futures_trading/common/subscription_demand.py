@@ -1,8 +1,8 @@
-"""行情订阅需求 kernel 契约（G-08-D / E22）。
+"""行情订阅需求 kernel 契约。
 
 职责：定义 CTP 动态订阅的来源常量、跨域 DTO 与 ``SubscriptionDemandPort``，
 供 infrastructure 的 ``ctp.subscription_manager`` 只依赖契约而不再 import
-application 的注册表实现（E22）。
+application 的注册表实现。
 
 边界：
 - 本模块只含常量和纯数据结构，不 import 任何 application / infrastructure；

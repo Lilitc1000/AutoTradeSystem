@@ -1,4 +1,4 @@
-/** 回测导出内容纯函数（F5-B1）：JSON 字段集合与 CSV 列顺序/BOM/转义。 */
+/** 回测导出内容纯函数：JSON 字段集合与 CSV 列顺序/BOM/转义。 */
 
 import { describe, expect, it } from "vitest";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../src/api/backtest";

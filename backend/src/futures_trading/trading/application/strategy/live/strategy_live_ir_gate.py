@@ -1,4 +1,4 @@
-"""``IrLiveRuntime`` 的行情/交易链路门控 mixin（G-01-E3-A3）。
+"""``IrLiveRuntime`` 的行情/交易链路门控 mixin。
 
 DRAINING / live block / quote 与 bar source 阻断、换月与外部持仓门控。
 方法体逐字搬自原 ``IrLiveRuntime``。``_IrGateBase`` 只声明运行时属性/方法
@@ -52,7 +52,7 @@ class IrGateMixin(_IrGateBase):
     def enable_live(self) -> None:
         """启用生产 SIM 驱动语义（预测下一根执行 bar / 严格单根窗口）。
 
-        ``replay`` 仍走 B8-B 事件与撮合语义；只有 production SIM 驱动在
+        ``replay`` 仍走回测事件与撮合语义；只有 production SIM 驱动在
         执行 bar 到达时才把 intent 交给 trade_gateway（不在预测时刻提前下单）。
         """
         self._live = True

@@ -1,4 +1,4 @@
-"""ctp_session_profile 增加 DAY_ONLY 的迁移验证（F80-D 续）。
+"""ctp_session_profile 增加 DAY_ONLY 的迁移验证。
 
 在真实测试库上执行 alembic（``resolve_test_db_url`` 阻止非 ``_test`` 库）。
 覆盖：

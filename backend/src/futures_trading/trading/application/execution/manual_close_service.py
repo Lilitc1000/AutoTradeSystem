@@ -1,13 +1,13 @@
-"""F-10 人工平仓任务服务（F10-A）：创建/查询/取消 + 重复提交保护。
+"""F-10 人工平仓任务服务（契约层）：创建/查询/取消 + 重复提交保护。
 
 本模块是**契约与持久化层**，不报单、不撤单、不实现执行器：
 
 - 创建任务落 ``manual_close_tasks/legs`` 后立即返回，快照/对账不可用时仍
   创建 ``PENDING/UNPLANNED``（INV-F10-01/03/04/06/10/14/16）；
 - 重复提交三道闸只做前两道（``client_request_id`` 幂等、活跃任务/在途减仓
-  委托拦截），第三道出口幂等在 F10-B 执行器实现；
+  委托拦截），第三道出口幂等在执行器实现；
 - 查询/取消仅供内部诊断/运维，不接入用户 UI；取消不自动撤单；
-- 任务状态迁移、attempt、租约、成交汇总均由 F10-B 的 runner 在
+- 任务状态迁移、attempt、租约、成交汇总均由执行器 runner 在
   ``trade_gateway`` 内推进，本模块不提供领取/执行入口。
 
 审计 action 统一 ``manual_close.task.*``（设计 §11.1）。创建与审计必须同
@@ -708,7 +708,7 @@ async def cancel_close_task(
                 "cancelled": False,
             }
         now = datetime.now(UTC)
-        # 条件更新：执行器（F10-B）可能已把任务推进到终态，不能覆盖。
+        # 条件更新：执行器可能已把任务推进到终态，不能覆盖。
         result = await session.execute(
             update(ManualCloseTask)
             .where(

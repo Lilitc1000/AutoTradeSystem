@@ -13,13 +13,13 @@
 - md.quotes.batch    全品种行情汇总（tq_stream 每 200–500ms 一条，内容无变化
   不重发；列表页只订阅这一条频道，详情页仍用 ``md.tick.{symbol}``）
 - trade.order        OrderCommand（strategy_core → trade_gateway）
-- trade.order.cancel 撤单请求（api_dashboard → trade_gateway；W1-06）
+- trade.order.cancel 撤单请求（api_dashboard → trade_gateway）
 - trade.order.status 订单执行/撤单结果（trade_gateway → api_dashboard / SSE）
 - trade.fill         FillReport（trade_gateway → strategy_core / api_dashboard）
 - signal.outcome     SignalOutcome（观测：每个信号的最终归宿）
 - trade.account      {"account_id","user_id","broker_id"} 激活账号变更（P2 热切换）
 
-行情快照键（F80-A 起按源隔离，禁止双写同一 key）：
+行情快照键（按源隔离，禁止双写同一 key）：
 - md:last:{symbol}：**仅 tq_stream** 写入的 TQ 快照；
 - md:ctp:last:{account_id}:{contract}：**仅 md_gateway** 写入的 CTP 账号级快照。
 （pub/sub 只推给在线订阅者，REST 查询需要可读取的最新值。）
@@ -100,7 +100,7 @@ class MessageBus:
         await self.publish("trade.order", command)
 
     async def publish_order_cancel(self, payload: dict[str, Any]) -> None:
-        """撤单请求（W1-06）：API 只发总线，trade_gateway 是唯一交易出口。"""
+        """撤单请求：API 只发总线，trade_gateway 是唯一交易出口。"""
         await self.publish("trade.order.cancel", payload)
 
     async def publish_outcome(self, outcome: dict[str, Any]) -> None:

@@ -1,6 +1,6 @@
 """策略单在同一 ``_flush_live`` 事务内写 ``order_outbox``（真实 PG）。
 
-覆盖 docs/agents/order-outbox-design.md §22 与 O4-D 硬切：
+覆盖 docs/agents/order-outbox-design.md §22 与硬切：
 - 策略单永远走 outbox：intent + ownership 预占 + outbox 同事务，提交后不 direct publish；
 - 被 ``persist_intents`` 跳过（活动冲突）/ ownership 冲突的 intent 不写 outbox；
 - 多腿：``batch_id`` 由 intent_key 派生，``leg_no/leg_count`` 按 payload 顺序；
@@ -614,7 +614,7 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
     assert await _ownership_rows(db) == []
 
 
-# --- O2-B：TTL 校验 / 预检证据 / 终态回灌 / 停止重启收敛 ---
+# --- TTL 校验 / 预检证据 / 终态回灌 / 停止重启收敛 ---
 
 
 @pytest.mark.parametrize("ttl", [0, -1])

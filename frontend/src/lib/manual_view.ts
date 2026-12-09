@@ -1,4 +1,4 @@
-/** CTP 手动查看（MANUAL_VIEW）短租状态解析（F80-C1）。
+/** CTP 手动查看（MANUAL_VIEW）短租状态解析。
  *
  * 背景：SymbolView 打开/切品种时用 active 交易账号 + symbol 登记一次 CTP 动态
  * 订阅需求，页面停留期间每 30s 续租；后端 TTL 60s，离开/切品种后停止续租即

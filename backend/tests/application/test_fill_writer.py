@@ -222,7 +222,7 @@ class TestFillWriter:
     async def test_per_fill_quantity_and_cumulative_order_total(
         self, writer: FillWriter, db: Database
     ) -> None:
-        """M1/P0-3：提交投影 quantity=3 + 两笔成交 1/2 → trades 1/2，订单 3/3。"""
+        """M1/P0：提交投影 quantity=3 + 两笔成交 1/2 → trades 1/2，订单 3/3。"""
         await _seed_submit_projection(db, quantity="3")
         await writer.persist(
             _fill(quantity="1", filled_quantity="1", avg_fill_price="3066", price="3066",

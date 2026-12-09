@@ -43,7 +43,7 @@ export const useAccountStore = defineStore("account", () => {
   const status = ref<AccountDataStatus>("idle");
   /** 当前数据所属账号；null = 尚未加载/已清空（或 owner 聚合视图）。 */
   const accountId = ref<number | null>(null);
-  /** 当前数据所属 owner；null = 本人账号视图。P2-01 只读他人视图用。 */
+  /** 当前数据所属 owner；null = 本人账号视图，只读他人视图用。 */
   const viewOwnerId = ref<number | null>(null);
   let _reqSeq = 0;
   let _unsub: (() => void) | null = null;
@@ -128,7 +128,7 @@ export const useAccountStore = defineStore("account", () => {
     const scopeOwnerId = viewingOther ? ownerScope.ownerId : null;
     const activeId = tradeAccounts.activeId;
     if (!viewingOther && activeId === null) {
-      // 无激活账号不发交易类请求；W3-02：清空旧账号数据。
+      // 无激活账号不发交易类请求；清空旧账号数据。
       _reqSeq += 1;
       accountId.value = null;
       _dataKey = null;
@@ -198,7 +198,7 @@ export const useAccountStore = defineStore("account", () => {
   }
 
   /**
-   * SSE：只订阅当前激活账号的作用域频道（W12-A/F-11 C02）。
+   * SSE：只订阅当前激活账号的作用域频道（F-11 C02）。
    * 全局 trade.fill / trade.order.status 已被后端拒绝（400），且会跨用户泄露。
    */
   function _openStream(activeId: number | null) {

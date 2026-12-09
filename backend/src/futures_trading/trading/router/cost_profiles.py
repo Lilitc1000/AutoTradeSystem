@@ -1,4 +1,4 @@
-"""成本配置 API（Wave RC-B1，设计 §9；当前为 admin-only）。
+"""成本配置 API（设计 §9；当前为 admin-only）。
 
 - ``GET /api/cost-profiles?symbol=&as_of=``：指定交易日生效版本（admin only）；
 - ``GET /api/cost-profiles/{symbol}/versions``：历史版本（admin only）；
@@ -8,7 +8,7 @@
 ``{"detail": {"code", "message", "context"}}``：无版本 404
 ``COST_PROFILE_NOT_FOUND``、配置不完整 422 ``COST_PROFILE_INCOMPLETE``、
 版本重叠/乱序 409 ``COST_PROFILE_OVERLAP``、非管理员 403
-``COST_PROFILE_FORBIDDEN``。B1 只落库，不接回测/前端/实盘。
+``COST_PROFILE_FORBIDDEN``。此处只落库，不接回测/前端/实盘。
 """
 
 from __future__ import annotations

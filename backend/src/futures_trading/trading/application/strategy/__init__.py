@@ -2,7 +2,7 @@
 
 拆分后本模块只做 re-export，不再保留任何业务定义。实现分别位于
 ``catalog`` / ``version`` / ``instance`` / ``state`` / ``live`` 子包。
-本文件是 ``application/strategy`` 的公开门面（G-08-H），只 re-export 稳定 API；
+本文件是 ``application/strategy`` 的公开门面，只 re-export 稳定 API；
 新增业务必须写进对应子模块，禁止在此扩展。
 """
 

@@ -1,4 +1,4 @@
-"""回测时间线 Parquet 读写：分页/筛选/字段 schema（B8-B）。"""
+"""回测时间线 Parquet 读写：分页/筛选/字段 schema。"""
 
 from __future__ import annotations
 

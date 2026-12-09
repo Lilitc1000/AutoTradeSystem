@@ -14,7 +14,7 @@ async function login(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
-/** 下单面板要求“有激活交易账号”。run_e2e 播种的 E2E-W3 假账号默认不激活
+/** 下单面板要求“有激活交易账号”。run_e2e 播种的 E2E 假账号默认不激活
  *  （避免 trade_gateway 起真实 CTP worker）；这里只 mock 账号列表/激活，
  *  不创建也不激活真实 SIM 账号，行情等其它接口仍走真实后端。
  *  注：用例内会整页 goto，boots trap 时才能读到 mock 的激活账号。

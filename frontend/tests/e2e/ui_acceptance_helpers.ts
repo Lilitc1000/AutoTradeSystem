@@ -3,7 +3,7 @@
  *  拆分自原 `ui_acceptance_offline.spec.ts`；4 个分域 spec 共享同一套编排，
  *  避免登录/激活/截图/清理逻辑重复。业务接口仍走真实后端（本文件不做 page.route mock）。
  *
- *  截图前统一激活 E2E-W3-A（缺省 B），保证同一批 UI 审计截图的账号上下文一致；
+ *  截图前统一激活同一 E2E 种子账号（缺省 B），保证同一批 UI 审计截图的账号上下文一致；
  *  这里只影响测试编排，不改变任何业务断言。
  */
 import { expect, type Page } from "@playwright/test";
@@ -32,7 +32,7 @@ export async function activateSeededAccount(page: Page): Promise<number> {
   return target!.id;
 }
 
-/** 登录并固定激活同一播种账号：所有分域 spec 的账号上下文一致（B2-UI-05）。
+/** 登录并固定激活同一播种账号：所有分域 spec 的账号上下文一致。
  *
  *  `activate` 只改后端状态，前端账号 store 不会收到通知；重新加载页面让它拉取
  *  激活账号，避免工作台直接停在“未激活账号”而看不到播种保护单。

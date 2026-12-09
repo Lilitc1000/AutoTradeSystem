@@ -82,7 +82,7 @@ def normalize_bar_source(value: object) -> str:
 
 
 def normalize_contract_label(value: object) -> str:
-    """contract 标签 → 统一规范（小写字符串，P2-12/F-105）。
+    """contract 标签 → 统一规范（小写字符串，P2/F-105）。
 
     None/空值返回空串；只做 strip + lower，不改变 L7/L8 连续码标识，
     也不把连续码伪造成可交易真实合约。实现统一在
@@ -303,7 +303,7 @@ def latest_ts(symbol: str, interval: str) -> datetime | None:
 def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
     """domain Bar 列表 → DataFrame（与磁盘格式一致）。
 
-    ``source`` 只作用于本批新增行（ctp/tq/tdx）；None 表示不携带来源
+    ``source`` 只作用于本次新增行（ctp/tq/tdx）；None 表示不携带来源
     （启动 seed 等混合来源场景），落盘后该行按 legacy 读。
 
     ``Bar`` 领域模型没有 series 字段，这里按 ``bar.contract`` 写入 series：
@@ -393,7 +393,7 @@ def append_bars(
     新 ts：实时通道重放的历史 1m/聚合桶不得覆盖 backfill/build 已写的
     官方 K；同一批 ``new_bars`` 内同 ts 仍取后值（TQ 定稿覆盖 tick 末根）。
 
-    ``source``（CTP-B）只写入本批新增行（``ctp|tq|tdx``）；非法值直接
+    ``source``（CTP-B）只写入本次新增行（``ctp|tq|tdx``）；非法值直接
     抛 ``ValueError``（编程错误，不静默混源）。已存在行与旧文件缺失列
     保持原样，读端按 ``legacy`` 处理。``on_skipped`` 在 skip_existing
     丢弃同 ts 时回调被跳过的时间戳，供上层发 ``BAR_PERSIST_SKIPPED_EXISTING``。

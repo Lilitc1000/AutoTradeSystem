@@ -1,4 +1,4 @@
-"""策略契约 schema 校验纯函数（G-01-E3-B1）。
+"""策略契约 schema 校验纯函数。
 
 从 ``strategy_service`` 下沉的契约错误、参数 schema 校验与模板参数合并；
 零 I/O、零 DB/Redis 访问，供契约准备与创建/版本用例共用。

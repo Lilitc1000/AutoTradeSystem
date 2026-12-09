@@ -1,11 +1,11 @@
-"""PLAN/IR validate/expand 用例与数据覆盖纯函数（B8-A）。
+"""PLAN/IR validate/expand 用例与数据覆盖纯函数。
 
 路由只做鉴权/错误映射；校验语义全部在 domain（``strategy_plan`` /
 ``strategy_ir``）。本模块负责：
 
 - 组织 ``plan/validate``、``ir/validate`` 的返回结构；
 - PLAN 与 IR 的一致性（rule id/universe/timeframes/execution）；
-- ``required_data`` 与数据覆盖检查纯函数（B8-B/C 的启动/回测门禁复用）。
+- ``required_data`` 与数据覆盖检查纯函数（启动/回测门禁复用）。
 
 **不写库、不启动运行时**：validate 成功不代表已保存策略版本。
 """
@@ -130,7 +130,7 @@ def available_data_symbols(
 
 
 def check_data_coverage(plan: dict[str, Any]) -> list[dict[str, str]]:
-    """按当前磁盘数据计算缺失项（B8-A 只供调用方观测，不自动降级周期）。"""
+    """按当前磁盘数据计算缺失项（只供调用方观测，不自动降级周期）。"""
     return missing_data_coverage(required_data(plan), available_data_symbols())
 
 

@@ -1,4 +1,4 @@
-"""策略实盘报单计划：payload 腿元数据与 OPEN ownership 预占请求（O2-A/O4-D）。
+"""策略实盘报单计划：payload 腿元数据与 OPEN ownership 预占请求。
 
 纯数据类与纯函数，不碰 DB/Redis/总线；由 ``strategy_core`` 在发单前构造后
 交给 ``_flush_live`` 在同一事务落库。行为契约保持与原进程内实现逐字一致：
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class LiveOutboxLeg:
-    """一条策略报单腿：payload 与 outbox 行字段同源（O2-A）。
+    """一条策略报单腿：payload 与 outbox 行字段同源。
 
     ``batch_id`` 仅在同一 intent 拆成多腿（SHFE 平今/平昨）时非空，由
     ``intent_key`` 派生；单腿与手动单一致为 None。
@@ -78,7 +78,7 @@ def _ownership_reservations(
     handed: tuple[LiveIntent, ...],
     live: LiveInstance,
 ) -> tuple[OwnershipReservation, ...]:
-    """本次实际发单 OPEN 的 ownership 预占请求（O4-D 后唯一路径）。"""
+    """本次实际发单 OPEN 的 ownership 预占请求（唯一路径）。"""
     by_key = {intent_key for _payload, intent_key in payloads}
     return tuple(
         OwnershipReservation(

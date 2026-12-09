@@ -1,4 +1,4 @@
-/** 回测列表状态与加载（F5-B3，从 BacktestView 抽出）。
+/** 回测列表状态与加载（从 BacktestView 抽出）。
  *
  *  约束：轮询静默（不置 loading、不打断用户）；请求序号丢弃旧响应；
  *  普通用户强制 mine，admin 默认 mine（C16）。

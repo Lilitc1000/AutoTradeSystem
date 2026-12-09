@@ -1,4 +1,4 @@
-"""保护单人工改价/撤单/OCO 组改价（G-01-E3-C2）。
+"""保护单人工改价/撤单/OCO 组改价。
 
 人工 API 的写路径：单腿撤单/改价与 OCO 组同事务改价。策略维护单仍 409
 只读；OCO 任一腿非 ARMED 或含旧 trailing 腿整体回滚，不做部分更新。
@@ -140,12 +140,12 @@ async def update_oco_group(
     take_profit_price: Decimal | None = None,
     actor: str = "system",
 ) -> dict[str, Any]:
-    """OCO 组改价（W12-B1-C09）：同一事务更新组内全部 ARMED 腿。
+    """OCO 组改价：同一事务更新组内全部 ARMED 腿。
 
     任一腿由策略维护（``instance_id`` 非空）、任一腿非 ARMED、或组内存在
     旧 trailing 只读腿 → 409，整体回滚（含策略维护锁，不允许“改手工腿、
     跳过策略腿”的部分更新）；组不存在/越权 → 404（不泄露存在性）；
-    价格校验同 C07/C08。
+    价格校验与单腿一致。
     """
     if stop_loss_price is None and take_profit_price is None:
         raise ProtectiveError(
@@ -158,7 +158,7 @@ async def update_oco_group(
         requested["TAKE_PROFIT"] = take_profit_price
     group = str(oco_group).strip()
     if not group:
-        # 契约 §8.1.1：本批新增端点统一 {code,message,context} 错误体。
+        # 契约 §8.1.1：端点统一 {code,message,context} 错误体。
         raise ProtectiveError(404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group="")
     async with database.session() as session:
         rows = list(

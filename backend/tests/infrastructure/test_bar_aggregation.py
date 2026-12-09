@@ -318,7 +318,7 @@ class TestMultiIntervalAggregator:
         assert ("5m", _at(day, 9, 7)) in agg.pop_late_bars()
 
     def test_final_within_grace_is_published(self) -> None:
-        """宽限内的正常 final 不受 S2 影响（桶必须完整）。"""
+        """宽限内的正常 final 不受影响（桶必须完整）。"""
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb", {"5m": 5})
         for minute in range(4):
@@ -422,7 +422,7 @@ class TestExtendedIntervalBoundaries:
 
     def test_4h_gap_bucket_not_finalized_but_gap_end_is_session_close(self) -> None:
         agg = MultiIntervalAggregator("rb", {"4h": 240})
-        # 08:00 桶 [08:00,12:00) 的交易段到 11:30 结束，但 1m 严重缺根 → S1 不 final
+        # 08:00 桶 [08:00,12:00) 的交易段到 11:30 结束，但 1m 严重缺根 → 不 final
         agg.on_final(_bar(_at("2026-11-10", 9, 0), 3500))
         rows = agg.on_final(_bar(_at("2026-11-10", 11, 29), 3530))
         assert [bar for bar in rows if bar.interval_minutes == 240] == []
@@ -689,7 +689,7 @@ class TestProvisionalPropagation:
                 provisional=True,
             )
             rows = agg.on_final(bar)
-        # 11:25–11:29 完整闭合 5m + 3m 11:27 桶；15m/60m 桶缺更早的 1m → S1 不 final
+        # 11:25–11:29 完整闭合 5m + 3m 11:27 桶；15m/60m 桶缺更早的 1m → 不 final
         assert {bar.interval_minutes for bar in rows} == {3, 5}
         assert all(bar.final is True for bar in rows)
         assert all(bar.provisional is True for bar in rows)

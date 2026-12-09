@@ -1,4 +1,4 @@
-"""结算单拉取观测路由（G-01-E1-B）：summary / jobs + fetcher 心跳读取。
+"""结算单拉取观测路由：summary / jobs + fetcher 心跳读取。
 
 从 ``trading.py`` 原样迁出。admin-only、字段白名单、Redis 不可用降级行为不变；
 ``redis`` / ``_settlement_fetcher_heartbeat`` 等 patch 目标随符号迁移到本模块。
@@ -26,7 +26,7 @@ from .trading_shared import _api_error, _is_admin, _session
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# 结算单拉取观测（Wave S3-C）：admin-only，白名单字段，不含原文/凭证/PII。
+# 结算单拉取观测：admin-only，白名单字段，不含原文/凭证/PII。
 _SETTLEMENT_FETCH_JOB_FIELDS: tuple[str, ...] = (
     "account_id",
     "trading_day",
@@ -86,7 +86,7 @@ async def _settlement_fetcher_heartbeat() -> dict[str, Any]:
 
 @router.get("/settlements/fetch/summary")
 async def settlement_fetch_summary(user: CurrentUser) -> dict[str, Any]:
-    """结算单自动拉取摘要（admin-only；W3-17）。
+    """结算单自动拉取摘要（admin-only）。
 
     计数/成功率来自 ``settlement_fetch.summarize``；fetcher 心跳来自 Redis。
     **绝不返回**原文、凭证、客户号或账号 PII（INV-S3-01）。
@@ -104,7 +104,7 @@ async def settlement_fetch_jobs_list(
     page: Annotated[int, Query(ge=1)] = 1,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
-    """结算单拉取作业分页（admin-only；W3-17）。
+    """结算单拉取作业分页（admin-only）。
 
     ``status`` 只接受合法状态枚举（大小写不敏感），非法值 422；响应字段是
     严格白名单——不含租约、hash、trigger，也不含原文/凭证/PII；

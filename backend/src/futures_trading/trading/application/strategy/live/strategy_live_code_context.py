@@ -1,4 +1,4 @@
-"""``CodeLiveRuntime`` 的 SDK Context 只读访问适配器（G-01-E3-A6）。"""
+"""``CodeLiveRuntime`` 的 SDK Context 只读访问适配器。"""
 
 from __future__ import annotations
 
