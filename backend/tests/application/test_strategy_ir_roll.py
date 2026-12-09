@@ -8,6 +8,7 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.backtest.engine import (
@@ -21,8 +22,7 @@ from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     build_ir_report,
 )
 from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
-from futures_trading.trading.domain.model.order import Offset, Order, PriceType
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import Order
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.service.cost_model import CostModel
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir

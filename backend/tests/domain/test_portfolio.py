@@ -7,14 +7,14 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.errors import InvariantViolationError
+from futures_trading.common.instrument import Exchange, Instrument
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.domain.model.instrument import Exchange, Instrument
 from futures_trading.trading.domain.model.portfolio import (
     Portfolio,
     PortfolioConstraints,
 )
 from futures_trading.trading.domain.model.position import Fill
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.model.strategy import (
     InstanceMode,
     StrategyInstance,

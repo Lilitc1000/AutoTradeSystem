@@ -27,6 +27,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ...common.account_environment import ENVIRONMENT_SIM, normalize_environment
 from ...common.instrument_registry import get_instrument
 from ...common.order_dto import OrderCommand
@@ -38,7 +40,6 @@ from ..application.execution.lock_guard import (
     LockedPositionError,
     ensure_no_locked_position,
 )
-from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.database import database
 from ..infrastructure.persistence.models import AuditLog, OrderOutbox, TradeAccount

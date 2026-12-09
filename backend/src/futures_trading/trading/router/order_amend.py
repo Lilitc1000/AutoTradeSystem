@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import ZERO, Price, Quantity
@@ -31,7 +33,6 @@ from ..application.execution.order_outbox import (
     enqueue_cancel,
 )
 from ..application.strategy import record_audit
-from ..domain.model.order import Direction, Offset, PriceType
 from ..infrastructure.messaging.bus_order_port import command_to_payload
 from ..infrastructure.persistence.models import (
     AuditLog,

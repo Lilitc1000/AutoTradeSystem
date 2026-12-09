@@ -17,13 +17,14 @@ import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
 from futures_trading.trading.application.strategy.backtest.signal_pipeline import SignalPipeline
-from futures_trading.trading.domain.model.order import Offset, Order, PriceType
+from futures_trading.trading.domain.model.order import Order
 from futures_trading.trading.domain.model.portfolio import Portfolio
 from futures_trading.trading.domain.model.position import Fill, Position
-from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.domain.model.signal import Signal
 from futures_trading.trading.domain.model.strategy import InstanceMode, StrategyInstance
 from futures_trading.trading.domain.service.risk_engine import RiskEngine
 

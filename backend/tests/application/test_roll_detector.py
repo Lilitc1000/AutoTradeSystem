@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
@@ -44,7 +45,6 @@ from futures_trading.trading.application.roll import (
     detector,
     load_validated_events,
 )
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,

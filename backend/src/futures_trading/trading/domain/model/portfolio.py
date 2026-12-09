@@ -16,10 +16,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from ....common.errors import InvariantViolationError
+from ....common.instrument import is_contract_of
+from ....common.order_contract import Direction
 from ....common.types import ZERO, Money, Price
-from .instrument import is_contract_of
 from .position import Position
-from .signal import Direction
 from .strategy import StrategyInstance
 
 

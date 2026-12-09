@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import (
@@ -26,7 +27,6 @@ from futures_trading.trading.application.roll import (
     RollObservation,
     service,
 )
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.roll_policy import (
     ROLL_STATUS_MANUAL_REQUIRED,
     ROLL_STATUS_WAITING_EXEC_BAR,

@@ -10,7 +10,7 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
-from futures_trading.trading.domain.model.instrument import is_contract_of
+from futures_trading.common.instrument import is_contract_of
 from scripts.data import fetch_exhq
 
 

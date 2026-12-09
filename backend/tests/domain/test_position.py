@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Money, Price, Quantity
 from futures_trading.trading.domain.errors import InsufficientPositionError, InvalidFillError
 from futures_trading.trading.domain.model.position import Fill, Position
-from futures_trading.trading.domain.model.signal import Direction
 
 
 def make_position(direction: Direction = Direction.LONG) -> Position:

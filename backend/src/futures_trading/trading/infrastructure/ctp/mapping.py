@@ -14,11 +14,12 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.market_data_dto import Tick
 from ....common.order_dto import OrderCommand
 from ....common.types import ZERO, Price, Quantity
-from ...domain.model.order import Offset, OrderStatus, PriceType
-from ...domain.model.signal import Direction
+from ...domain.model.order import OrderStatus
 
 if TYPE_CHECKING:  # pragma: no cover - 仅为类型注解
     pass

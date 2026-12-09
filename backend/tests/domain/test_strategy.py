@@ -8,8 +8,8 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.errors import InvariantViolationError
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Money
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.model.strategy import (
     InstanceMode,
     ParameterSet,

@@ -31,6 +31,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.cost_contract import SlippageConfig
+from futures_trading.common.order_contract import Offset, PriceType
+
 from ....common.beijing_time import now_cst, to_cst
 from ....common.errors import DomainError, ValidationError
 from ....common.instrument_registry import get_instrument
@@ -42,8 +45,7 @@ from ....common.trading_calendar import (
     trading_day_of,
 )
 from ....common.types import ZERO
-from ...domain.model.order import Offset, PriceType
-from ...domain.service.cost_model import CostModel, SlippageConfig
+from ...domain.service.cost_model import CostModel
 from ...infrastructure.persistence.models import Order, StrategyInstance
 from .ports import get_cost_profile_read_port, get_position_read_port
 

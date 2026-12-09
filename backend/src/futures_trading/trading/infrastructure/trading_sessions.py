@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime, time
 
-from ..domain.model.instrument import TradingSession
+from futures_trading.common.instrument import TradingSession
 
 # 夜盘到次日 01:00（有色金属）
 NIGHT_0100 = {"cu", "al", "zn", "pb", "ni", "sn", "ss", "ao", "bc", "ad"}

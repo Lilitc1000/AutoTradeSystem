@@ -24,11 +24,12 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.market_data_dto import Bar
 from ....common.types import ZERO, Price, Quantity
-from ...domain.model.order import Offset, Order, PriceType
+from ...domain.model.order import Order
 from ...domain.model.position import Position
-from ...domain.model.signal import Direction
 from .book import RollEvent
 
 # 与经典 engine 原常量同值：事件价（09:00）与执行价（当日首根 bar）天然相差

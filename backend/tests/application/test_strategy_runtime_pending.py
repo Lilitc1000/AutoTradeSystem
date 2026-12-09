@@ -8,6 +8,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.strategy.backtest.signal_pipeline import SignalOutcome
 from futures_trading.trading.application.strategy.live.strategy_runtime import (
@@ -25,7 +26,6 @@ from futures_trading.trading.application.strategy.live.strategy_runtime import (
     _PendingSignal,
     _wilder_atr14,
 )
-from futures_trading.trading.domain.model.signal import Direction
 
 # 只在第一根 bar 产信号：便于隔离「PENDING 执行」与「本根新信号」两条路径。
 FIRST_ONLY_CODE = """

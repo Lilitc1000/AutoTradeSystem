@@ -40,11 +40,20 @@ allow_indirect_imports = true
 # - E15–E19 随回测引擎上移 application/strategy/backtest/ 移除（G-08-H）。
 # 新增 infrastructure→application 一律失败，禁止再添加任何例外条目。
 
-# G-08-I：业务域包级层序（kernel/domain 仍由上方 3 条分层契约约束）。
-# import-linter 不能表达“逻辑域”，成包后这里接管包级方向；域内模块环由
-# scripts/quality/module_boundaries.py 的 3 条存量 baseline 继续冻结。
-[importlinter:contract:module-layers]
-name = 业务域目标层序
+# G-11：kernel 不得反向依赖业务层（原 4 处 common→domain import 已清零）。
+# 违反即失败；禁止添加 ignore_imports/例外。
+[importlinter:contract:kernel-purity]
+name = kernel(common) 不得依赖 trading（G-11 后 0 例外）
+type = forbidden
+source_modules =
+    futures_trading.common
+forbidden_modules =
+    futures_trading.trading
+
+# G-11：全层契约（替换 G-08-I 的 module-layers），把 common/domain 纳入同一层序。
+# 高层可依赖低层；低层反向 import 即失败。业务域包根为唯一跨域入口。
+[importlinter:contract:full-layers]
+name = 全层目标层序（7 业务域 + domain + kernel）
 type = layers
 layers =
     futures_trading.trading.application.strategy
@@ -54,3 +63,5 @@ layers =
     futures_trading.trading.application.risk_protection
     futures_trading.trading.application.market_data
     futures_trading.trading.application.account
+    futures_trading.trading.domain
+    futures_trading.common

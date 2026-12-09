@@ -16,6 +16,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.instrument_registry import get_instrument
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Money, Price, Quantity
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.backtest.builtin_signal_runtime import (
@@ -28,7 +29,7 @@ from futures_trading.trading.application.strategy.backtest.strategy_backtest imp
 )
 from futures_trading.trading.application.strategy.signals import TrendATRGenerator
 from futures_trading.trading.domain.model.position import Position
-from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.domain.model.signal import Signal
 from futures_trading.trading.domain.model.strategy import (
     InstanceMode,
     StrategyInstance,

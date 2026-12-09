@@ -31,6 +31,7 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.trading_calendar import is_trading_day
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.backtest import engine as engine_module
@@ -54,7 +55,7 @@ from futures_trading.trading.application.strategy.backtest.strategy_backtest imp
 from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
 from futures_trading.trading.application.strategy.live.strategy_runtime import StrategyRuntime
 from futures_trading.trading.application.strategy.signals import SignalGenerator
-from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.domain.model.signal import Signal
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT

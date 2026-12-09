@@ -34,13 +34,15 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from futures_trading.common.cost_contract import CommissionMode, CostProfile, SlippageConfig, SlippageMode
+
 from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import Price
 from .....platform.sandbox import SandboxError, SandboxUnavailable
 from .....strategy_sdk import SdkPrivateAccessError
-from ....domain.service.cost_model import CommissionMode, CostModel, CostProfile, SlippageConfig, SlippageMode
+from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
 from ..live.strategy_live_runtime import (
     LIVE_KIND_CODE,

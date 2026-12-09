@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Offset
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.execution.projections import DerivedPosition
 from futures_trading.trading.application.strategy.live.strategy_live_bar_source import (
@@ -30,7 +31,6 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     create_live_runtime,
     load_live_spec,
 )
-from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import next_interval_open
 
 BASE = datetime(2026, 1, 5, 9, 0)

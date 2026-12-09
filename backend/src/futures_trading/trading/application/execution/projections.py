@@ -19,9 +19,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.order_contract import Offset
+
 from ....common.beijing_time import CST, to_cst
 from ....common.types import ZERO
-from ...domain.model.order import Offset
 
 # 北京时间（期货交易日 21:00 切换）；时区常量统一取自 common.beijing_time。
 TRADING_DAY_START_HOUR = 21

@@ -26,13 +26,14 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
+from futures_trading.common.instrument import Instrument
+from futures_trading.common.order_contract import Direction, PriceType
+
 from ....common.market_data_dto import Tick
 from ....common.order_dto import OrderCommand
-from ....common.ports import OrderPort
 from ....common.types import ZERO, Price, Quantity
-from ...domain.model.instrument import Instrument
-from ...domain.model.order import Order, OrderStatus, PriceType
-from ...domain.model.signal import Direction
+from ...domain.model.order import Order, OrderStatus
+from ...domain.ports import OrderPort
 
 __all__ = ["ExecutionConfig", "ExecutionResult", "ExecutionService"]
 

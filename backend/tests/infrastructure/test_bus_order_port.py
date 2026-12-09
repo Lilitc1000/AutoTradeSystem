@@ -6,8 +6,9 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.domain.model.order import Direction, Offset, OrderStatus, PriceType
+from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.infrastructure.messaging.bus_order_port import (
     BusOrderPort,
     command_to_payload,

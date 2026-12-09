@@ -28,11 +28,13 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.instrument_registry import get_instrument
 from ....common.settings import settings
 from ....common.types import ZERO
-from ...domain.model.instrument import SHFE_LIKE_EXCHANGES
-from ...domain.model.order import Direction, Offset, OrderStatus, PriceType
+from ...domain.model.order import OrderStatus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import (
     MANUAL_CLOSE_ACTIVE_TASK_STATUSES,

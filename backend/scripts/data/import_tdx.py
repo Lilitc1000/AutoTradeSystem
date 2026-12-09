@@ -43,13 +43,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from futures_trading.common.instrument import is_contract_of
 from futures_trading.common.instrument_registry import known_symbols
 from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     previous_trading_day,
-)
-from futures_trading.trading.domain.model.instrument import (
-    is_contract_of,
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_COLUMNS,

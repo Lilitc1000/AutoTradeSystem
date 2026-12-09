@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.order_contract import Direction
 from futures_trading.strategy_sdk import (
     Bar,
     CodeContext,
@@ -23,7 +24,6 @@ from futures_trading.strategy_sdk import (
     load_code_entrypoints,
     validate_strategy_code,
 )
-from futures_trading.trading.domain.model.signal import Direction
 
 V2_CODE = """
 from futures_trading.strategy_sdk import Strategy

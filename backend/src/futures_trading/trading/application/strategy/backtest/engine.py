@@ -24,12 +24,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 
+from futures_trading.common.instrument import Instrument
+from futures_trading.common.order_contract import PriceType
+
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
 from .....common.types import ZERO, Money, Price, Quantity
-from ....domain.model.instrument import Instrument
-from ....domain.model.order import PriceType
 from ....domain.model.portfolio import Portfolio, PortfolioConstraints
 from ....domain.model.strategy import InstanceMode, StrategyInstance, StrategyType
 from ....domain.service.cost_model import CostModel

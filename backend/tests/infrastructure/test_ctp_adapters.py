@@ -20,15 +20,15 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.instrument import Instrument
 from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.execution import ExecutionConfig, ExecutionService
 from futures_trading.trading.application.execution import fill_writer as fill_writer_module
 from futures_trading.trading.application.execution.fill_writer import FillWriter
-from futures_trading.trading.domain.model.instrument import Instrument
-from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.infrastructure.ctp import adapters as A
 from futures_trading.trading.infrastructure.ctp import worker as W
 
@@ -615,7 +615,8 @@ class TestCtpTradeGateway:
         import asyncio
         from decimal import Decimal
 
-        from futures_trading.trading.domain.model.instrument import Exchange, Instrument
+        from futures_trading.common.instrument import Exchange, Instrument
+
 
         gw = A.CtpTradeGateway(
             A.CtpConfig(),

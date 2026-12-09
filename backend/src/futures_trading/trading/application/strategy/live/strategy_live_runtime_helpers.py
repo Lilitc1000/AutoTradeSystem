@@ -11,11 +11,12 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
+
 from .....common.beijing_time import to_cst
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import ZERO, Price
-from ....domain.model.instrument import SHFE_LIKE_EXCHANGES
 from ....domain.strategy_contract import StrategyContractViolation, timeframe_minutes
 from ..backtest.ir_backtest import IrBacktestResult
 from .strategy_ir_runtime import IrOwnership

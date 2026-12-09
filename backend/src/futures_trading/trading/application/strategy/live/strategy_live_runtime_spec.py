@@ -7,10 +7,11 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
+from futures_trading.common.instrument import Instrument
+
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....strategy_sdk import SdkPrivateAccessError, strategy_class_names, validate_strategy_code
-from ....domain.model.instrument import Instrument
 from ....domain.strategy_contract import StrategyContractViolation
 from ....domain.strategy_ir.validator import validate_ir
 from ....domain.strategy_plan.validator import validate_plan

@@ -40,8 +40,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM, ENVIRONMENT_UNKNOWN, normalize_environment
 from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.errors import ValidationError
+from ..common.instrument import SHFE_LIKE_EXCHANGES
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.market_data_dto import Tick
+from ..common.order_contract import Direction, Offset, PriceType
 from ..common.order_dto import OrderCommand
 from ..common.settings import settings
 from ..common.types import ZERO, Price, Quantity
@@ -122,8 +124,6 @@ from ..trading.application.strategy import (
     PERMISSION_OWNER_MISSING,
     PERMISSION_USER_DISABLED,
 )
-from ..trading.domain.model.instrument import SHFE_LIKE_EXCHANGES
-from ..trading.domain.model.order import Direction, Offset, PriceType
 from ..trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
     ctp_session_profile_or_default,

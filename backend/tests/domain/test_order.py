@@ -6,16 +6,10 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType, make_idempotency_key
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.domain.errors import InvalidOrderTransitionError
-from futures_trading.trading.domain.model.order import (
-    Offset,
-    Order,
-    OrderStatus,
-    PriceType,
-    make_idempotency_key,
-)
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import Order, OrderStatus
 
 
 def make_order(**overrides: object) -> Order:

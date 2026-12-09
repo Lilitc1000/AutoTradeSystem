@@ -24,12 +24,13 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.instrument import Instrument
+
 from .....common.contract_key import contract_key
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
 from .....common.types import Money, Price
-from ....domain.model.instrument import Instrument
 from ....domain.model.order import Order
 from ....domain.model.portfolio import Portfolio
 from ....domain.model.signal import Signal

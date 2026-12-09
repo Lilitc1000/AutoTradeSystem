@@ -12,7 +12,7 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
-from ..trading.domain.model.instrument import ContractStatus, Exchange, Instrument
+from .instrument import ContractStatus, Exchange, Instrument
 
 # 无 ExHq/tqsdk 行情源的品种（稻谷麦类，市场几乎无成交、长期停更）：
 # 取数与缺口/覆盖检查统一引用本常量，避免多处复制后口径漂移。

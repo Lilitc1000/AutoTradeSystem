@@ -8,14 +8,8 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.instrument import ContractStatus, Exchange, Instrument, TradingSession, is_contract_of
 from futures_trading.common.types import Price
-from futures_trading.trading.domain.model.instrument import (
-    ContractStatus,
-    Exchange,
-    Instrument,
-    TradingSession,
-    is_contract_of,
-)
 
 
 @pytest.fixture
@@ -120,7 +114,8 @@ class TestIsContractOf:
 
 
 def test_shfe_like_exchanges_include_ine() -> None:
-    from futures_trading.trading.domain.model.instrument import SHFE_LIKE_EXCHANGES, Exchange
+    from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES, Exchange
+
 
     assert Exchange.SHFE in SHFE_LIKE_EXCHANGES
     assert Exchange.INE in SHFE_LIKE_EXCHANGES

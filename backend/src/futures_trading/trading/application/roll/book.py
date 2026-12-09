@@ -20,12 +20,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
+from futures_trading.common.order_contract import Direction
+
 from ....common.contract_key import is_month_contract as _is_month_contract
 from ....common.errors import ValidationError
 from ....common.market_data_dto import Bar
 from ....common.trading_calendar import TradingCalendarError, trading_day_of
 from ....common.types import Price
-from ...domain.model.signal import Direction
 from ...infrastructure.market_data.contract_chain import MainContractMap
 from ...infrastructure.market_data.parquet_store import DATA_ROOT
 

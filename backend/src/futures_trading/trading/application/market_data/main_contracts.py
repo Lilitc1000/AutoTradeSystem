@@ -32,9 +32,10 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from futures_trading.common.instrument import Exchange
+
 from ....common.contract_codes import active_contract_codes
 from ....common.instrument_registry import get_instrument, known_symbols
-from ...domain.model.instrument import Exchange
 
 if TYPE_CHECKING:
     from ...infrastructure.market_data.quote_reader import QuoteSnapshotReader

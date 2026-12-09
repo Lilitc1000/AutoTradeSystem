@@ -10,20 +10,9 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
 
+from ....common.order_contract import Direction
 from ....common.types import ONE
-
-
-class Direction(StrEnum):
-    """交易方向。"""
-
-    LONG = "LONG"
-    SHORT = "SHORT"
-
-    @property
-    def opposite(self) -> Direction:
-        return Direction.SHORT if self is Direction.LONG else Direction.LONG
 
 
 @dataclass(frozen=True)

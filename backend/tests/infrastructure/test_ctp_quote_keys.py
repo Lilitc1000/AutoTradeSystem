@@ -16,8 +16,8 @@ from typing import Any
 import pytest
 
 from futures_trading.common.account_ports import AccountCredential
+from futures_trading.common.instrument import Instrument
 from futures_trading.processes.tq_stream import _quote_payload
-from futures_trading.trading.domain.model.instrument import Instrument
 from futures_trading.trading.infrastructure.ctp import adapters as A
 from futures_trading.trading.infrastructure.messaging.bus import (
     QUOTE_SNAPSHOT_TTL_SECONDS,

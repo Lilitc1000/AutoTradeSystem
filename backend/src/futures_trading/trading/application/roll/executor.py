@@ -29,15 +29,15 @@ from typing import Any
 
 from sqlalchemy import or_, select, update
 
+from futures_trading.common.instrument import Exchange
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.beijing_time import now_cst, to_cst
 from ....common.instrument_registry import get_instrument
 from ....common.market_data_dto import Tick
 from ....common.order_dto import OrderCommand
 from ....common.trading_calendar import TradingCalendarError, is_trading_day
 from ....common.types import ZERO, Price, Quantity
-from ...domain.model.instrument import Exchange
-from ...domain.model.order import Offset, PriceType
-from ...domain.model.signal import Direction
 from ...domain.roll_policy import (
     ROLL_LEG_GROUP_STRATEGY,
     ROLL_LEG_TYPE_CLOSE_OLD,

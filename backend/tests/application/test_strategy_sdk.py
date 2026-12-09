@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from futures_trading.common.errors import ValidationError
+from futures_trading.common.order_contract import Direction
 from futures_trading.strategy_sdk import (
     Bar,
     Context,
@@ -18,7 +19,6 @@ from futures_trading.strategy_sdk import (
     validate_strategy_code,
 )
 from futures_trading.trading.application.strategy.contract.prepare import parse_subscriptions
-from futures_trading.trading.domain.model.signal import Direction
 
 STRATEGY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar

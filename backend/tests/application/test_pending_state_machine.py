@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from futures_trading.common.order_contract import Direction
 from futures_trading.trading.application.strategy.pending_execution import (
     CANCELLED_REVERSE,
     CANCELLED_ROLL,
@@ -21,7 +22,7 @@ from futures_trading.trading.application.strategy.pending_execution import (
     SUPERSEDED,
     PendingBook,
 )
-from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.domain.model.signal import Signal
 
 
 def _signal(

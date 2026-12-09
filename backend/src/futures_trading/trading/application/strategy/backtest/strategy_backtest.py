@@ -18,11 +18,12 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
+from futures_trading.common.order_contract import PriceType
+
 from .....common.contract_key import contract_key
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
-from ....domain.model.order import PriceType
 from ....infrastructure.backtest.backtest_broker import BacktestBroker
 from ....infrastructure.market_data.contract_chain import MainContractMap
 from ...roll import EventClockScheduler, RollBook, roll_status_from_handled

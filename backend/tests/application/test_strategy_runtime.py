@@ -9,6 +9,7 @@ from decimal import Decimal
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset
 from futures_trading.common.types import Money
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.execution.projections import trading_day_start
@@ -19,8 +20,6 @@ from futures_trading.trading.application.strategy.live.strategy_runtime import (
     WATERMARK_STATE_KEY,
     StrategyRuntime,
 )
-from futures_trading.trading.domain.model.order import Offset
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence import models
 from tests.support.cost import legacy_cost_model
 from tests.support.strategy_db import patch_strategy_service_db

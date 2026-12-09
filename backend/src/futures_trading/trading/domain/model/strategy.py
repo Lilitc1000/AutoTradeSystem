@@ -16,9 +16,9 @@ from types import MappingProxyType
 from typing import Any
 
 from ....common.errors import InvariantViolationError
+from ....common.order_contract import Direction
 from ....common.types import ZERO, Money, Quantity
 from .position import Position
-from .signal import Direction
 
 
 class StrategyType(StrEnum):

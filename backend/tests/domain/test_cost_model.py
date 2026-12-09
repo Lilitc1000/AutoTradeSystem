@@ -7,21 +7,13 @@ from decimal import Decimal
 
 import pytest
 
-from futures_trading.common.errors import ValidationError
+from futures_trading.common.cost_contract import CloseBucket, CommissionMode, CostProfile, SlippageConfig, SlippageMode
+from futures_trading.common.errors import CostProfileIncompleteError, ValidationError
+from futures_trading.common.order_contract import Direction, Offset
 from futures_trading.common.types import ZERO, Price
-from futures_trading.trading.domain.errors import (
-    CostProfileIncompleteError,
-    CostProfileNotFoundError,
-)
-from futures_trading.trading.domain.model.order import Offset
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.errors import CostProfileNotFoundError
 from futures_trading.trading.domain.service.cost_model import (
-    CloseBucket,
-    CommissionMode,
     CostModel,
-    CostProfile,
-    SlippageConfig,
-    SlippageMode,
     cost_model_from_snapshot,
     cost_model_to_snapshot,
     cost_snapshot_hash,

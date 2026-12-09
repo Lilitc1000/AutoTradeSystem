@@ -27,11 +27,13 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
+from futures_trading.common.order_contract import Offset
+
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
 from .....common.types import ZERO, Money, Price, Quantity
-from ....domain.model.instrument import SHFE_LIKE_EXCHANGES
-from ....domain.model.order import Offset, Order
+from ....domain.model.order import Order
 from ....domain.model.position import Fill, Position
 from ....domain.model.strategy import StrategyInstance
 from ....domain.roll_policy import (

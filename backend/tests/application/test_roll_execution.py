@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import RollEvent
 from futures_trading.trading.application.roll.execution import (
@@ -32,8 +33,7 @@ from futures_trading.trading.application.roll.execution import (
     force_fill_orders,
     roll_status_from_handled,
 )
-from futures_trading.trading.domain.model.order import Offset, Order, PriceType
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import Order
 
 TS = datetime(2026, 1, 6, 9, 0)
 DAY = date(2026, 1, 6)

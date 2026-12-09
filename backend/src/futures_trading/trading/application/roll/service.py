@@ -39,12 +39,13 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.instrument import Exchange
+from futures_trading.common.order_contract import Direction
+
 from ....common.beijing_time import now_cst
 from ....common.errors import ValidationError
 from ....common.instrument_registry import get_instrument
 from ....common.types import ZERO, Quantity
-from ...domain.model.instrument import Exchange
-from ...domain.model.signal import Direction
 from ...domain.roll_policy import (
     ROLL_LEG_GROUP_MANUAL,
     ROLL_LEG_GROUP_STRATEGY,

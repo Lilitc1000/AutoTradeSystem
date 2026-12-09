@@ -24,6 +24,7 @@ import pytest
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import (
@@ -38,13 +39,8 @@ from futures_trading.trading.application.strategy.backtest.engine import (
 )
 from futures_trading.trading.application.strategy.backtest.runner import run_backtest
 from futures_trading.trading.application.strategy.signals import SignalGenerator
-from futures_trading.trading.domain.model.order import (
-    Offset,
-    Order,
-    OrderStatus,
-    PriceType,
-)
-from futures_trading.trading.domain.model.signal import Direction, Signal
+from futures_trading.trading.domain.model.order import Order, OrderStatus
+from futures_trading.trading.domain.model.signal import Signal
 from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
 from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData

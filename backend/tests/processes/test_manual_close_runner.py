@@ -28,6 +28,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.settings import settings
 from futures_trading.common.types import ZERO, Price, Quantity
@@ -44,7 +45,6 @@ from futures_trading.trading.application.execution.order_projection import (
     persist_order_record,
 )
 from futures_trading.trading.application.risk_protection import order_service as po_service
-from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

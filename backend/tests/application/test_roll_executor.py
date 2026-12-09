@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select, update
 
 from futures_trading.common.beijing_time import CST
+from futures_trading.common.order_contract import Direction, Offset
 from futures_trading.common.order_dto import OrderCommand, PriceType
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import executor
@@ -22,8 +23,6 @@ from futures_trading.trading.application.roll.executor import (
     RollExecutor,
     order_signal_id,
 )
-from futures_trading.trading.domain.model.order import Offset
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,

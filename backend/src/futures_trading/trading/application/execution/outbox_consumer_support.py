@@ -19,10 +19,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.account_ports import PERMISSION_REVOKED_RULE
 from ....common.order_dto import OrderCommand
 from ....common.types import Price, Quantity
-from ...domain.model.order import Direction, Offset, PriceType
 from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, RiskEvent, StrategyLog

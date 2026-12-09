@@ -9,8 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from ..trading.domain.model.order import Offset, PriceType, make_idempotency_key
-from ..trading.domain.model.signal import Direction
+from .order_contract import Direction, Offset, PriceType, make_idempotency_key
 from .types import Price, Quantity
 
 

@@ -18,10 +18,9 @@ from decimal import Decimal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.domain.model.order import Offset, PriceType
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway
 
 CONTRACT = sys.argv[1] if len(sys.argv) > 1 else "rb2701"

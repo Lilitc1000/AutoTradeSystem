@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
-from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.infrastructure.ctp import mapping, worker
 
 

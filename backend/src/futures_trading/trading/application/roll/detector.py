@@ -41,11 +41,12 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from futures_trading.common.instrument import Exchange
+from futures_trading.common.order_contract import Direction
+
 from ....common.beijing_time import now_cst, to_cst
 from ....common.instrument_registry import get_instrument
 from ....common.types import ZERO, Quantity
-from ...domain.model.instrument import Exchange
-from ...domain.model.signal import Direction
 from ...domain.roll_policy import ProtectiveSpec
 from ...infrastructure.market_data.parquet_store import DATA_ROOT
 from ...infrastructure.market_data.quote_reader import QuotePurpose, QuoteSnapshotReader

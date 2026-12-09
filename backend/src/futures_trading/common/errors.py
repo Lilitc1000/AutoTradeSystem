@@ -13,3 +13,10 @@ class InvariantViolationError(DomainError):
 
 class ValidationError(DomainError):
     """输入值校验失败。"""
+
+
+class CostProfileIncompleteError(DomainError):
+    """成本配置不完整：缺保证金率、缺今昨桶费率、缺乘数或无法判定节假日规则。
+
+    ``CostProfile`` 属 kernel 契约，其构造期 fail-closed 需要该错误类型。
+    """

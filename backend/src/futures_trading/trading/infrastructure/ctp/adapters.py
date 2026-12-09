@@ -27,17 +27,19 @@ from decimal import Decimal
 from queue import Empty
 from typing import Any
 
+from futures_trading.common.instrument import Instrument
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.account_ports import ActiveAccountCredentialPort
 from ....common.errors import ValidationError
 from ....common.instrument_registry import get_instrument
 from ....common.market_data_dto import Bar, Tick
 from ....common.order_dto import OrderCommand
-from ....common.ports import AccountPort, MarketDataPort, OrderPort
+from ....common.ports import MarketDataPort
 from ....common.settings import settings
 from ....common.types import Money, Price, Quantity
-from ...domain.model.instrument import Instrument
-from ...domain.model.order import Offset, Order, OrderStatus, PriceType
-from ...domain.model.signal import Direction
+from ...domain.model.order import Order, OrderStatus
+from ...domain.ports import AccountPort, OrderPort
 from ..market_data.bar_aggregator import BarAggregator
 from . import mapping
 from .ctp_session_profile import ctp_session_profile_or_default

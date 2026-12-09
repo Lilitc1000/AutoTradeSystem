@@ -54,11 +54,16 @@ module.application ──> module.domain / module.infrastructure / kernel
 module.domain ──> kernel（仅）
 module.infrastructure ──> module.domain / kernel
 module A ──> module B 的公开 application 接口（B.public / B/__init__.py）
-存在环时：端口协议放 kernel，由 processes 注入实现
+存在环时：无域实体的跨模块端口放 kernel，由 processes 注入实现；
+以域实体为契约的端口放 domain（如 OrderPort/AccountPort），由 infra 实现
 ```
 
-- **kernel 被所有模块依赖，但 kernel 不依赖任何业务模块。**
+- **kernel 被所有模块依赖，但 kernel 不依赖任何业务模块。** G-11 后
+  `common/` 对 `trading.*` 的直接 import 为 0（`kernel-purity` 契约锁定）；
+  检查命令：`cd backend && PYTHONPATH=src lint-imports --config .importlinter`。
 - **domain 纯净**：只能 import 标准库与 `kernel`、同模块 domain；禁止 application/infrastructure/api/processes。
+  以域实体为契约的端口（`OrderPort`/`AccountPort`）定义在 `trading/domain/ports.py`，
+  由 infrastructure 实现、组合根装配；kernel 只保留不依赖域实体的 `MarketDataPort`/`ClockPort`。
 - **infrastructure 不得 import application**（避免反向环）；application 可调用 infrastructure。
 - **模块间只经公开接口**：允许调用对方 application 用例/只读查询；禁止 import 对方
   domain/infrastructure/ORM model/私有函数。跨模块 JOIN/直写对方表一律禁止（模块自提供查询投影）。

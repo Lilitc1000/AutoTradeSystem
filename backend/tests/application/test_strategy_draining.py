@@ -12,12 +12,12 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.strategy.live.strategy_runtime import (
     RISK_PENDING_DRAINING_OPEN,
     StrategyRuntime,
 )
-from futures_trading.trading.domain.model.signal import Direction
 
 FIRST_ONLY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Context, Bar

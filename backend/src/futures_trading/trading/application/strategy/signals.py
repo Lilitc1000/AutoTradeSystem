@@ -11,9 +11,11 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 
+from futures_trading.common.order_contract import Direction
+
 from ....common.errors import ValidationError
 from ....common.market_data_dto import Bar
-from ...domain.model.signal import Direction, Signal
+from ...domain.model.signal import Signal
 from ...domain.model.strategy import StrategyInstance
 
 # 止损触发比较容差（只吸收 ratio 复权 ×f/÷f 的 28 位有效数字舍入残差；

@@ -19,13 +19,8 @@ from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 
-from futures_trading.trading.domain.service.cost_model import (
-    CommissionMode,
-    CostModel,
-    CostProfile,
-    SlippageConfig,
-    SlippageMode,
-)
+from futures_trading.common.cost_contract import CommissionMode, CostProfile, SlippageConfig, SlippageMode
+from futures_trading.trading.domain.service.cost_model import CostModel
 
 TEST_EFFECTIVE_FROM = date(2020, 1, 1)
 

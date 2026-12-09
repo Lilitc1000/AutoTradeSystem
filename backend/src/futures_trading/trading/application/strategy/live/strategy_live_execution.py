@@ -24,12 +24,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from .....common.instrument_registry import get_instrument
 from .....common.order_dto import OrderCommand
 from .....common.types import Price, Quantity
-from ....domain.model.instrument import SHFE_LIKE_EXCHANGES
-from ....domain.model.order import Offset, PriceType
-from ....domain.model.signal import Direction
 from ....infrastructure.messaging.bus_order_port import command_to_payload
 from ...execution import DerivedPosition, split_close_plans
 from .strategy_live_runtime import LiveIntent

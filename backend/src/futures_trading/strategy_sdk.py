@@ -30,10 +30,12 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, cast
 
+from futures_trading.common.order_contract import Direction
+
 from .common.errors import ValidationError
 from .common.market_data_dto import Bar
 from .trading.domain.model.position import Position
-from .trading.domain.model.signal import Direction, Signal
+from .trading.domain.model.signal import Signal
 from .trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS
 
 # 只允许标准库 + 本 SDK。需要 numpy/pandas 时由平台显式加白名单。

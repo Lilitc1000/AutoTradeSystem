@@ -14,6 +14,7 @@ from pathlib import Path
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.roll import (
     RollBook,
@@ -30,9 +31,8 @@ from futures_trading.trading.application.strategy.live.strategy_runtime import (
     RISK_ROLL_OLD_PRICE_RETAINED,
     StrategyRuntime,
 )
-from futures_trading.trading.domain.model.order import Offset, Order, PriceType
+from futures_trading.trading.domain.model.order import Order
 from futures_trading.trading.domain.model.position import Position
-from futures_trading.trading.domain.model.signal import Direction
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from tests.support.cost import legacy_cost_model
 

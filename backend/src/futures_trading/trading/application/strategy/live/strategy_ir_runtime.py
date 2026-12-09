@@ -33,16 +33,17 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 
+from futures_trading.common.cost_contract import CloseBucket, CostSource
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES, Instrument
+from futures_trading.common.order_contract import Direction, Offset
+
 from .....common.contract_key import contract_key as _contract_key
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....common.trading_calendar import trading_day_of
 from .....common.types import ZERO, Price, Quantity
-from ....domain.model.instrument import SHFE_LIKE_EXCHANGES, Instrument
-from ....domain.model.order import Offset
-from ....domain.model.signal import Direction
 from ....domain.roll_policy import ProtectiveSpec, RollInput, RollPolicy
-from ....domain.service.cost_model import CloseBucket, CostModel, CostSource, cost_snapshot_hash, profile_report_value
+from ....domain.service.cost_model import CostModel, cost_snapshot_hash, profile_report_value
 from ....domain.strategy_contract import FLAT_STATE, STOP_KINDS, TIMEFRAME_MINUTES, as_decimal, timeframe_minutes
 from ....domain.strategy_ir.indicators import compute_indicator
 from ...roll import RollEvent

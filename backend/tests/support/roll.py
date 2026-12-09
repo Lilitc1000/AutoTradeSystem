@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_contract import Offset
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.execution import ExecutionResult
@@ -28,7 +29,6 @@ from futures_trading.trading.application.roll import (
     RollAccountState,
     RollExecutionDeps,
 )
-from futures_trading.trading.domain.model.order import Offset
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,

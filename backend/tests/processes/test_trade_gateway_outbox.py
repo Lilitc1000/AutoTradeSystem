@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select, update
 
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.processes import trade_gateway as tg
 from futures_trading.trading.application.execution import order_outbox as outbox
@@ -37,7 +38,6 @@ from futures_trading.trading.application.execution import (
 )
 from futures_trading.trading.application.execution.order_outbox_consumer import consume_orders
 from futures_trading.trading.application.execution.outbox_consumer_support import STATUS_CHANNEL
-from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.messaging.bus_order_port import (
     command_to_payload,
 )

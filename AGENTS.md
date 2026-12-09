@@ -24,9 +24,9 @@
 后端已从 `trading/application` 平铺改为业务域包：
 
 ```text
-common/                    # kernel：类型/端口/无业务规则契约
+common/                    # kernel：类型/无域实体端口/共享契约；不 import trading.*
 processes/                 # 组合根/生命周期
-trading/domain/            # 共享领域核心
+trading/domain/            # 共享领域核心 + 域端口（OrderPort/AccountPort）
 trading/application/
   account/                 # 账号/配额/用户/owner scope
   market_data/             # 行情订阅/主力合约
@@ -42,7 +42,7 @@ trading/router/            # API 适配层
 开发前必须完成域路由：
 
 1. **单域改动**：只进对应 `application/<domain>/`；先看包根 public API，再从包内实现改。
-2. **跨域调用**：只允许 `application/<domain>` 包根公开接口，或 `common/` 端口/DTO；禁止 import 对方子模块/私有函数/ORM。
+2. **跨域调用**：只允许 `application/<domain>` 包根公开接口，或 `common/` 端口/DTO；以域实体为契约的端口在 `trading/domain/ports.py`；禁止 import 对方子模块/私有函数/ORM。
 3. **新域/新公开契约**：先由 architect 写 ADR/设计页，更新 `.module-boundaries.toml`、包根和测试；未登记不得写业务。
 4. **无法判断归属**：停止实现，回 architect，不得“先放 application 根再说”。
 
@@ -50,7 +50,7 @@ trading/router/            # API 适配层
 
 ```bash
 python3 scripts/quality/module_boundaries.py check   # 未映射/跨域/向上/新增环
-cd backend && PYTHONPATH=src lint-imports            # 4 条包级/分层契约
+cd backend && PYTHONPATH=src lint-imports            # 5 条包级/分层契约（含 kernel-purity/full-layers）
 bash scripts/quality/ratchet.sh backend
 ```
 

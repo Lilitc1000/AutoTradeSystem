@@ -1,8 +1,10 @@
-"""Instrument 聚合根：品种与合约的注册表。
+"""Instrument 元数据：品种/合约注册表的数据契约（kernel）。
 
 职责：维护合约元数据（乘数、最小变动价位、保证金比例、交易时段），
-保证这些数据的业务有效性。策略绑定 symbol，本聚合根管理合约生命周期
-（主力标记、退市状态）与换月。
+校验仅为数据完整性；策略绑定 symbol，合约生命周期（主力标记、退市状态）
+与换月由 domain 承载。
+
+注册表 ``common.instrument_registry`` 只依赖本模块，保持 kernel 自足。
 """
 
 from __future__ import annotations
@@ -12,8 +14,8 @@ from datetime import time
 from decimal import Decimal
 from enum import StrEnum
 
-from ....common.errors import ValidationError
-from ....common.types import Money, Price, round_to_tick
+from .errors import ValidationError
+from .types import Money, Price, round_to_tick
 
 
 class Exchange(StrEnum):

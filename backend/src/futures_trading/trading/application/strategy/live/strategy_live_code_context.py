@@ -7,10 +7,11 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from futures_trading.common.order_contract import Direction
+
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
 from .....strategy_sdk import IndicatorValue, OrderView, PositionView
-from ....domain.model.signal import Direction
 from ....domain.strategy_contract import timeframe_minutes
 from ....domain.strategy_ir.indicators import compute_indicator
 

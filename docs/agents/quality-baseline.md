@@ -502,8 +502,8 @@ processes/                       # 组合根/生命周期
 `workflow.md` 域路由 preflight 已生效；新代码必须先归类再实现。
 
 **残余**：3 个域内环（roll executor/service、code context/core、IR core 链）不阻塞包级层序，
-后续触碰即消；`common` 与 `domain` 的共享类型依赖保留现状（kernel 允许引用 domain 纯类型），
-完整 layers 暂不把 common/domain 纳入。
+后续触碰即消；`common` 与 `domain` 的共享类型依赖已由 G-11 清零（`common` 0 个
+`trading.*` import，完整 layers 已纳入 common/domain，见 §3.13）。
 
 ### 3.12 G-09-A 命名与注释门禁落地状态（2026-12-09）
 
@@ -555,6 +555,26 @@ scripts/quality/README.md                          # 命令与规则
   `R-xx` 仍按注释文本冻结，后续 G-09 清理批次再人工归类；
 - 词法扫描不做完整 TS AST；模板表达式/正则字面量中的批次名可能漏检，但代码标识符、
   注释与测试标题三条主路径已覆盖当前审计口径。
+
+### 3.13 G-11 kernel 解耦落地状态（2026-12-09）
+
+**范围**：解除 `common ↔ trading.domain` 双向依赖，恢复 `domain → kernel` 单向。
+
+**结果**：
+
+| 项 | 结果 |
+|---|---|
+| `common → trading.domain` 直接 import | 0（`kernel-purity` kept，0 ignore） |
+| kernel 新增契约 | `common/order_contract.py`、`common/cost_contract.py`、`common/instrument.py` |
+| domain 端口 | `trading/domain/ports.py`（`OrderPort`/`AccountPort`，以域实体为契约） |
+| kernel 端口 | `common/ports.py`（`MarketDataPort`/`ClockPort`）、`common/risk_ports.py` |
+| import-linter 契约 | 5 kept / 0 broken（`module-layers` 已被 `full-layers` 替换） |
+| 全层契约 | 7 个 application 域 + `trading.domain` + `common` 同层序 |
+| 旧定义/旧 import 路径 | 0（`domain/model/instrument.py` 已删除，无 re-export/shim） |
+
+**不变量**：枚举仍为 `StrEnum`（值/`str()` 不变）；`make_idempotency_key` 输入顺序/分隔符/截断
+长度不变；`CostProfile` 快照 JSON key/值格式不变；`instrument_catalog.json` 路径与内容不变；
+API/DB/交易状态机/账号隔离/时区口径未改。
 
 ---
 

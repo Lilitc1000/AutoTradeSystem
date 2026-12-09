@@ -21,7 +21,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
-from ..trading.domain.service.cost_model import CostProfile
+from .cost_contract import CostProfile
 
 
 @dataclass(frozen=True)

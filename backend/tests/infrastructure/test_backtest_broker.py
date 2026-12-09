@@ -7,12 +7,12 @@ from decimal import Decimal
 
 import pytest
 
+from futures_trading.common.instrument import Exchange, Instrument
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.domain.model.instrument import Exchange, Instrument
-from futures_trading.trading.domain.model.order import Offset, OrderStatus, PriceType
-from futures_trading.trading.domain.model.signal import Direction
+from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
 from tests.support.cost import legacy_cost_model
 

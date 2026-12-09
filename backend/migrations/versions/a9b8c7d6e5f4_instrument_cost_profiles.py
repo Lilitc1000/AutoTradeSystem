@@ -43,8 +43,8 @@ from decimal import Decimal
 import sqlalchemy as sa
 from alembic import op
 
+from futures_trading.common.instrument import Exchange
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
-from futures_trading.trading.domain.model.instrument import Exchange
 
 revision: str = "a9b8c7d6e5f4"
 down_revision: str | None = "c7d8e9f0a1b2"

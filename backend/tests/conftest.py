@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 import tqsdk  # noqa: F401  # 见下方“第三方 logging 副作用”说明
 
-from futures_trading.trading.domain.model.instrument import Exchange, Instrument
+from futures_trading.common.instrument import Exchange, Instrument
 from futures_trading.trading.infrastructure.persistence import models as _models  # noqa: F401
 from futures_trading.trading.infrastructure.persistence.base import Base
 from futures_trading.trading.infrastructure.persistence.database import Database

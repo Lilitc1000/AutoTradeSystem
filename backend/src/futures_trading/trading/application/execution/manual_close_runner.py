@@ -48,14 +48,16 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+
 from ....common.beijing_time import to_cst
 from ....common.instrument_registry import get_instrument
 from ....common.market_data_dto import Tick
 from ....common.order_dto import OrderCommand
 from ....common.settings import settings
 from ....common.types import ZERO, Price, Quantity
-from ...domain.model.instrument import SHFE_LIKE_EXCHANGES
-from ...domain.model.order import Direction, Offset, OrderStatus, PriceType
+from ...domain.model.order import OrderStatus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import (
     AuditLog,

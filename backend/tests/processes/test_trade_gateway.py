@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import func, select
 
 from futures_trading.common.market_data_dto import Tick
+from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
@@ -47,7 +48,6 @@ from futures_trading.trading.application.execution.reconciliation import compare
 from futures_trading.trading.application.risk_protection import margin_risk as margin_risk_module
 from futures_trading.trading.application.risk_protection import order_service as po_service
 from futures_trading.trading.application.settlement import import_service as settlement_module
-from futures_trading.trading.domain.model.order import Direction, Offset, PriceType
 from futures_trading.trading.infrastructure.ctp import adapters as adapters_module
 from futures_trading.trading.infrastructure.market_data import (
     QuoteQuality,

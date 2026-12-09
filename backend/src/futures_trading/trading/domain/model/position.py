@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from ....common.order_contract import Direction
 from ....common.types import ZERO, Money, Price, Quantity
 from ..errors import InsufficientPositionError, InvalidFillError
-from .signal import Direction
 
 
 @dataclass(frozen=True)
