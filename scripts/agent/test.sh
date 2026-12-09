@@ -106,6 +106,9 @@ case "$LEVEL" in
 esac
 
 LOG="$LOG_DIR/${LEVEL}-$(ts).log"
+# 测试进程的默认 database 也必须指向测试库：只设置 ATS_TEST_DATABASE_URL 时，
+# 未显式 patch 的模块仍会通过 DATABASE_URL 写生产库（2026-12-09 risk_events 污染）。
+CMD="export DATABASE_URL=\"\${ATS_TEST_DATABASE_URL:-\$DATABASE_URL}\"; case \"\$DATABASE_URL\" in *_test*) ;; *) echo '[test] 拒绝：DATABASE_URL 不是 *_test 库' >&2; exit 2 ;; esac; $CMD"
 rc=0
 run_capture "$MODE" "$CMD" "$LOG" || rc=$?
 if grep -q 'warnings summary' "$LOG"; then

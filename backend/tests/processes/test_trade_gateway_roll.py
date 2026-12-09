@@ -18,7 +18,11 @@ from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as gateway_module
 from futures_trading.processes.trade_gateway import TradeGateway
 from futures_trading.trading.application import roll as roll_module
-from futures_trading.trading.application.execution import ExecutionResult, order_projection
+from futures_trading.trading.application.execution import (
+    ExecutionResult,
+    order_projection,
+    outbox_consumer_support,
+)
 from futures_trading.trading.application.risk_protection import MarginDenial
 from futures_trading.trading.application.roll import executor
 from futures_trading.trading.infrastructure.market_data.quote_reader import (
@@ -98,6 +102,7 @@ async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(gateway_module, "database", db)
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(order_projection, "database", db)
+    monkeypatch.setattr(outbox_consumer_support, "database", db)
     # 固定"当前处于执行窗口内"，避免测试真实时钟决定门控（窗口外用例单独覆盖）。
     monkeypatch.setattr(executor, "_default_in_window", lambda *_: True)
 

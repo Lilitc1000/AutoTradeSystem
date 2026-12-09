@@ -54,6 +54,9 @@
 > `test.sh` 在容器内会从 `.devcontainer/.env` 按 compose 同一套公式补 `ATS_TEST_DATABASE_URL`
 > 与 `REDIS_URL`（仅当未设置时）。不补的后果是 1229 条连库用例 + 4 条 Redis 用例**静默 skip**，
 > 看起来「全绿」其实只跑了一半；现在 `r0f` 是 0 skipped。
+> 测试进程内还强制 `DATABASE_URL=$ATS_TEST_DATABASE_URL`，并拒绝非 `*_test` 库：
+> 仅设置 `ATS_TEST_DATABASE_URL` 时，未显式 patch 的模块仍会通过默认 `DATABASE_URL` 写生产库；
+> 2026-12-09 已发生 `risk_events` 测试污染，修复后 r0f 前后主库计数不变。
 > 迁移测试默认**进程内**执行 alembic（`tests/persistence/conftest.py`），子进程 710ms/次 → 进程内 31ms：
 > `mig` 624s → 412s。验证 CLI 输出文本或跨进程隔离的模块用 `ALEMBIC_SUBPROCESS_ONLY = True` 豁免。
 > 并行前置条件：补齐 `mark.db` 标记（411 个连库用例目前仅 33 个标记），见 `docs/backlog.md`。
