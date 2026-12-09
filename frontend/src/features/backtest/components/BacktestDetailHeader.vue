@@ -16,8 +16,8 @@ const props = defineProps<{
   report: BacktestReport | null;
   allTrades: BacktestTrade[];
   selectedMeta: SelectedMeta;
-  isAdmin: boolean;
-  isBuiltinRun: boolean;
+  /** 当前任务版本为 CODE 且用户是 admin 时显示扫描入口。 */
+  canScan: boolean;
   running: boolean;
 }>();
 
@@ -54,7 +54,7 @@ function reportMetric(key: string): string | number | null {
       <n-tag v-if="running" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
       <n-button v-if="report" size="small" @click="emit('export-report')">导出 JSON</n-button>
       <n-button v-if="allTrades.length" size="small" @click="emit('export-csv')">导出 CSV</n-button>
-      <n-button v-if="isBuiltinRun && report && isAdmin" size="small" data-testid="backtest-scan" @click="emit('scan')">参数扫描</n-button>
+      <n-button v-if="canScan" size="small" data-testid="backtest-scan" @click="emit('scan')">参数扫描</n-button>
       <n-button v-if="running" size="small" type="error" data-testid="backtest-detail-cancel" @click="emit('cancel')">取消</n-button>
     </div>
   </div>

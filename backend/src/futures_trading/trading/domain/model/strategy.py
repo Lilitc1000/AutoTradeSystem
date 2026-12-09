@@ -22,9 +22,8 @@ from .position import Position
 
 
 class StrategyType(StrEnum):
-    """策略类型（v1 仅实现趋势类的运行框架）。"""
+    """策略类型（用户策略统一由 CODE/IR 版本表达）。"""
 
-    TREND_ATR = "TREND_ATR"  # 趋势跟踪 + ATR 仓位管理（主线）
     GRID = "GRID"  # 震荡网格（演进项）
 
 

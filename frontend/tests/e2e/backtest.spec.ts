@@ -1,6 +1,6 @@
 /** E2E：回测工作台（容器侧 Playwright）。
  *
- *  创建一条内置日线回测 → 验证列表/报告/权益/K 线/交易明细 → 导出与参数扫描弹窗。
+ *  创建一条默认 CODE 策略的日线回测 → 验证列表/报告/权益/K 线/交易明细 → 导出与参数扫描弹窗。
  *  临时 E2E 账号由 `scripts/test/run_e2e.sh` 播种，结束时 seed_e2e_user.py 清理其回测任务。
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -16,6 +16,8 @@ async function createRun(page: Page): Promise<string> {
       initial_capital: "1000000",
       strategy_id: null,
       strategy_version: null,
+      signal_intervals: ["day"],
+      execution_interval: "60m",
     },
   });
   expect(resp.ok()).toBeTruthy();
@@ -25,7 +27,12 @@ async function createRun(page: Page): Promise<string> {
     .poll(
       async () => {
         const statusResp = await page.request.get(`/api/backtest/runs/${runId}`);
-        return statusResp.ok() ? (await statusResp.json()).status : "HTTP_ERROR";
+        if (!statusResp.ok()) return "HTTP_ERROR";
+        const body = (await statusResp.json()) as { status: string; error?: string | null };
+        if (body.status === "FAILED") {
+          throw new Error(`回测任务失败：${body.error ?? "未知错误"}`);
+        }
+        return body.status;
       },
       { timeout: 60_000, intervals: [500, 1000, 2000] },
     )
@@ -99,8 +106,8 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(page.getByText("权益曲线", { exact: true })).toBeVisible();
   await expect(page.getByText("交易明细", { exact: true })).toBeVisible();
   await expect(page.locator(".metric")).toHaveCount(6);
-  // R-11.12：内置报告由 interval_minutes 推导执行/信号周期，历史缺失不得显示 -。
-  await expect(page.getByTestId("backtest-meta-execution")).toContainText("day");
+  // R-11.12：CODE 报告使用真实执行/信号周期；历史缺失不得显示 -。
+  await expect(page.getByTestId("backtest-meta-execution")).toContainText("60m");
   await expect(page.getByTestId("backtest-meta-signals")).toContainText("day");
   await expect(page.locator(".trade-row").first()).toBeVisible();
   await expect(page.locator("canvas").first()).toBeVisible();
@@ -126,7 +133,7 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
 
   await page.getByRole("button", { name: "参数扫描" }).click();
   const scanModal = page.getByTestId("backtest-scan-modal");
-  await expect(scanModal.getByRole("heading", { name: "参数扫描（内置策略）", exact: true })).toBeVisible();
+  await expect(scanModal.getByRole("heading", { name: "参数扫描", exact: true })).toBeVisible();
   // 结构化表单：品种分组多选 + 参数数字表单 + 网格行 + 可选日期，不再有 JSON textarea。
   await expect(scanModal.locator("textarea")).toHaveCount(0);
   await expect(scanModal.getByTestId("backtest-scan-instruments")).toBeVisible();
@@ -146,10 +153,14 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await scanModal.getByRole("button", { name: "开始扫描" }).click();
   const scanBody = (await scanRequest).postDataJSON() as Record<string, unknown>;
   expect(scanBody.signal_intervals).toEqual(["day"]);
-  expect(scanBody.execution_interval).toBe("day");
+  expect(scanBody.execution_interval).toBe("60m");
+  // 扫描绑定当前回测任务的策略版本；不再走内置特殊路径。
+  expect(typeof scanBody.strategy_id).toBe("string");
+  expect(scanBody.strategy_id).not.toBe("");
+  expect(scanBody.strategy_version).toBeGreaterThan(0);
   expect(scanBody).not.toHaveProperty("interval");
   await expect(scanModal.locator(".scan-row").nth(1)).toBeVisible({ timeout: 30_000 });
-  await expect(scanModal.getByTestId("backtest-scan-result-row").first()).toContainText("day → day");
+  await expect(scanModal.getByTestId("backtest-scan-result-row").first()).toContainText("day → 60m");
   await page.getByRole("button", { name: "关闭" }).click();
 
   await page.getByRole("button", { name: "新建回测" }).click();

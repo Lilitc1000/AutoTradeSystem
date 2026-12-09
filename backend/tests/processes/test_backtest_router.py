@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -12,12 +12,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
-from futures_trading.common.market_data_dto import Bar
-from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.trading.application import strategy as strategy_service
-from futures_trading.trading.application.roll import ROLL_ADJUST_MODES, RollBook
+from futures_trading.trading.application.roll import ROLL_ADJUST_MODES
 from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
-from futures_trading.trading.application.strategy.backtest import scan as scan_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
@@ -44,6 +41,12 @@ def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(backtest, "database", db)
     monkeypatch.setattr(backtest_service, "database", db)
     patch_strategy_service_db(monkeypatch, db)
+
+    async def _default(*, owner_id: int) -> dict[str, Any]:
+        del owner_id
+        return _code_strategy()
+
+    monkeypatch.setattr(backtest, "get_default_strategy", _default)
 async def _list(
     user: SimpleNamespace,
     *,
@@ -97,7 +100,7 @@ async def _seed_runs(db: Database) -> None:
                 models.BacktestRun(
                     run_id="bt-user-b",
                     owner_id=8102,
-                    strategy_id="TREND_ATR",
+                    strategy_id="stg-test",
                     param_version=1,
                     universe=["hc"],
                     interval_minutes=1440,
@@ -485,11 +488,19 @@ class TestCreateJobDateRange:
         with pytest.raises(PydanticValidationError):
             backtest.JobRequest(symbols=["rb"], start_date="2026-13-01")
 
-    async def test_start_after_end_is_422(self) -> None:
+    async def test_start_after_end_is_422(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def _default(*, owner_id: int) -> dict[str, Any]:
+            del owner_id
+            return _code_strategy()
+
+        monkeypatch.setattr(backtest, "get_default_strategy", _default)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_job(
                 backtest.JobRequest(
                     symbols=["rb"],
+                    signal_intervals=["15m"],
                     start_date=date(2026, 1, 10),
                     end_date=date(2026, 1, 5),
                 ),
@@ -546,7 +557,9 @@ class TestCreateJobRollAdjust:
         monkeypatch.setattr(backtest, "record_audit", _noop)
 
         result = await backtest.create_job(
-            backtest.JobRequest(symbols=["rb"], roll_adjust="none"),
+            backtest.JobRequest(
+                symbols=["rb"], signal_intervals=["15m"], roll_adjust="none"
+            ),
             _user(8101),
         )
         assert result["run_id"] == "bt-roll-adjust"
@@ -554,26 +567,8 @@ class TestCreateJobRollAdjust:
         assert captured["request_roll_adjust"] == "none"
 
 
-def _extend_calendar_to_2024(cache) -> None:
-    """conftest 测试日历默认只覆盖 2025-2027；create_scan 走 load_inputs 会按
-    区间裁剪真实换月事件（2024 起），区间用例需补 2024 覆盖（与全历史 1m
-    用例同口径）。"""
-    import json
-
-    from futures_trading.common import trading_calendar
-
-    payload = json.loads(cache.read_text(encoding="utf-8"))
-    payload["holidays"] = sorted(
-        {*payload.get("holidays", []), "2024-01-01", "2024-05-01"}
-        | {f"2024-02-{day:02d}" for day in range(12, 17)}
-        | {f"2024-10-{day:02d}" for day in range(1, 8)}
-    )
-    cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    trading_calendar.reset_cache()
-
-
 def _scan_request(**overrides: Any) -> backtest.ScanRequest:
-    """新扫描契约：多信号周期 + 单执行周期（不再带旧 interval）。"""
+    """扫描契约：多信号周期 + 单执行周期；策略可从请求或默认策略解析。"""
     payload: dict[str, Any] = {
         "symbols": ["rb"],
         "signal_intervals": ["day"],
@@ -582,6 +577,76 @@ def _scan_request(**overrides: Any) -> backtest.ScanRequest:
     }
     payload.update(overrides)
     return backtest.ScanRequest(**payload)
+
+
+def _code_strategy() -> dict[str, Any]:
+    """默认/显式 CODE 策略的版本快照（供路由测试，不入库）。"""
+    plan = {
+        "schema_version": 1,
+        "source": "form_generated",
+        "universe": {"mode": "symbols", "symbols": ["rb"]},
+        "timeframes": {"execution": "day", "evaluation": ["day"]},
+        "rules": [
+            {
+                "id": "demo",
+                "name": "示例",
+                "summary": "示例规则",
+                "execution": {"timeframe": "day", "mode": "next_open"},
+            }
+        ],
+    }
+    version = {
+        "version": 1,
+        "kind": "CODE",
+        "params": {"fast_window": 12},
+        "code": CODE,
+        "code_hash": "h" * 64,
+        "params_schema": {},
+        "plan": plan,
+        "plan_schema_version": 1,
+        "plan_hash": "a" * 64,
+        "code_entrypoints": {"demo": "Demo"},
+        "runnable": True,
+    }
+    return {
+        "strategy_id": "stg-default",
+        "name": "默认策略",
+        "current_version": 1,
+        "versions": [version],
+        "source_template_key": "DEFAULT_TREND_ATR",
+    }
+
+
+async def _seed_scan_strategy(
+    db: Database, *, kind: str, plan: dict[str, Any] | None = None
+) -> tuple[SimpleNamespace, str]:
+    async with db.session() as session:
+        user = models.WebUser(
+            username=f"scan-{kind}", password_hash="x", role="admin"
+        )
+        session.add(user)
+        await session.flush()
+        user_id = int(user.id)
+    strategy = await strategy_service.create_strategy(
+        name=f"scan-{kind}", code=CODE, owner_id=user_id, is_admin=True
+    )
+    async with db.session() as session:
+        version = (
+            await session.execute(
+                select(models.StrategyVersion).where(
+                    models.StrategyVersion.strategy_pk == strategy["id"]
+                )
+            )
+        ).scalar_one()
+        version.kind = kind
+        version.plan = plan
+        version.plan_schema_version = 1 if plan is not None else None
+        version.plan_hash = "a" * 64 if plan is not None else None
+        if kind == "IR":
+            version.ir = {"schema_version": 1}
+            version.ir_schema_version = 1
+            version.compiled_hash = "b" * 64
+    return _user(user_id, "admin"), str(strategy["strategy_id"])
 
 
 class TestScanPermissions:
@@ -596,170 +661,121 @@ class TestScanPermissions:
         assert "仅管理员" in str(exc.value.detail)
 
 
-SCAN_START = datetime(2026, 1, 5, tzinfo=UTC)
-
-
-def _scan_bar(ts: datetime) -> Bar:
-    return Bar(
-        symbol="rb",
-        interval_minutes=1440,
-        ts=ts,
-        open=Price(Decimal("100")),
-        high=Price(Decimal("101")),
-        low=Price(Decimal("99")),
-        close=Price(Decimal("100")),
-        volume=Quantity(Decimal("10")),
-        open_interest=Quantity(ZERO),
-    )
-
-
-class TestScanDateRange:
-    """扫描与回测任务共用日期范围；同步执行，越界/逆序直接 422。"""
-
-    def _wire_scan(
-        self, monkeypatch: pytest.MonkeyPatch, *, bars: list[Bar]
+class TestScanStrategyDispatch:
+    async def _wire_scan(
+        self, monkeypatch: pytest.MonkeyPatch, *, result: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """替换行情与单候选执行，捕获实际传入扫描的数据/执行周期。"""
-        monkeypatch.setattr(scan_service, "load_bars", lambda _symbol, _interval: bars)
-        monkeypatch.setattr(scan_service, "get_instrument", lambda _symbol: object())
-        monkeypatch.setattr(
-            scan_service, "_load_scan_roll_book", lambda _start, _end: RollBook({})
-        )
         captured: dict[str, Any] = {}
 
-        def _fake_execute(
-            plan: Any, data: Any, cost_model: Any, candidate: Any
-        ) -> dict[str, Any]:
-            del cost_model
-            captured["bars"] = data.execution_bars["rb"]
-            captured["execution_interval"] = plan.execution_interval
-            captured["roll_adjust"] = plan.roll_adjust
-            captured["candidate"] = candidate
-            return {
-                "candidate_index": candidate.candidate_index,
-                "signal_interval": candidate.signal_interval,
-                "execution_interval": plan.execution_interval,
-                "params": {key: str(value) for key, value in candidate.params.items()},
-                "total_return_pct": "1.0",
-                "max_drawdown_pct": "-1.0",
-                "sharpe": "0.5",
-                "round_trips": 1,
-            }
-
-        monkeypatch.setattr(scan_service, "_execute_candidate", _fake_execute)
-
-        async def _fake_cost_model(_raw: dict[str, Any]):
+        async def _fake_cost(_raw: dict[str, Any]):
             return legacy_cost_model()
 
-        # 扫描是同步执行：成本模型必须由 DB profile 构建，单测注入测试口径。
-        monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost_model)
+        def _fake_scan(raw: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+            captured["raw"] = raw
+            captured["snapshot"] = snapshot
+            return result or {
+                "strategy_id": raw.get("strategy_id"),
+                "strategy_version": raw.get("strategy_version"),
+                "signal_intervals": raw.get("signal_intervals"),
+                "execution_interval": raw.get("execution_interval"),
+                "grid": {},
+                "candidate_count": 1,
+                "evaluated_count": 1,
+                "partial": False,
+                "results": [],
+                "failures": [],
+            }
+
+        monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost)
+        monkeypatch.setattr(backtest, "run_sandboxed_scan", _fake_scan)
         return captured
 
-    async def test_scan_filters_bars_by_date_range(
-        self, monkeypatch: pytest.MonkeyPatch, _trading_calendar_cache
+    async def test_code_scan_runs_in_sandbox(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _extend_calendar_to_2024(_trading_calendar_cache)
-        bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
-        captured = self._wire_scan(monkeypatch, bars=bars)
-        result = await backtest.create_scan(
-            _scan_request(start_date=date(2026, 1, 6), end_date=date(2026, 1, 8)),
-            _user(8301, "admin"),
-        )
-        assert [bar.ts.date() for bar in captured["bars"]] == [
-            date(2026, 1, 6),
-            date(2026, 1, 7),
-            date(2026, 1, 8),
-        ]
-        assert result["grid"] == {"fast_window": ["5", "10"]}
-        assert result["execution_interval"] == "day"
-        assert result["signal_intervals"] == ["day"]
-        assert len(result["results"]) == 2
-
-    async def test_scan_without_dates_keeps_all_bars(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        bars = [_scan_bar(SCAN_START + timedelta(days=offset)) for offset in range(5)]
-        captured = self._wire_scan(monkeypatch, bars=bars)
-        await backtest.create_scan(
-            _scan_request(),
-            _user(8301, "admin"),
-        )
-        assert [(bar.ts, bar.close) for bar in captured["bars"]] == [
-            (bar.ts, bar.close) for bar in bars
-        ]
-
-    async def test_scan_start_after_end_is_422(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._wire_scan(monkeypatch, bars=[_scan_bar(SCAN_START)])
-        with pytest.raises(HTTPException) as exc:
-            await backtest.create_scan(
-                _scan_request(start_date=date(2026, 1, 10), end_date=date(2026, 1, 5)),
-                _user(8301, "admin"),
-            )
-        assert exc.value.status_code == 422
-        assert "起始日期不能晚于结束日期" in str(exc.value.detail)
-
-    async def test_scan_range_without_data_is_422(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        bars = [_scan_bar(SCAN_START)]
-        self._wire_scan(monkeypatch, bars=bars)
-        with pytest.raises(HTTPException) as exc:
-            await backtest.create_scan(
-                _scan_request(start_date=date(2026, 2, 1), end_date=date(2026, 2, 10)),
-                _user(8301, "admin"),
-            )
-        assert exc.value.status_code == 422
-        assert "内无 day 历史数据" in str(exc.value.detail)
-
-    async def test_scan_invalid_date_format_is_pydantic_422(self) -> None:
-        with pytest.raises(PydanticValidationError):
-            _scan_request(start_date="2026-13-01")
-
-    async def test_scan_legacy_interval_request_is_422(self) -> None:
-        """旧单值 interval 契约删除：extra=forbid 直接 Pydantic 422。"""
-        with pytest.raises(PydanticValidationError):
-            backtest.ScanRequest(
-                symbols=["rb"],
-                interval="day",
-                grid={"fast_window": [5, 10]},
-            )
-
-    async def test_scan_signal_slower_than_execution_is_allowed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A2c/A3：慢执行合法，不再在契约层 422。"""
-        captured = self._wire_scan(monkeypatch, bars=[_scan_bar(SCAN_START)])
-        slow_signal = Bar(
-            symbol="rb",
-            interval_minutes=15,
-            ts=SCAN_START - timedelta(minutes=15),
-            open=Price(Decimal("100")),
-            high=Price(Decimal("101")),
-            low=Price(Decimal("99")),
-            close=Price(Decimal("100")),
-            volume=Quantity(Decimal("10")),
-            open_interest=Quantity(ZERO),
-        )
-        monkeypatch.setattr(
-            scan_service,
-            "load_bars",
-            lambda _symbol, interval: [slow_signal] if interval == "15m" else [_scan_bar(SCAN_START)],
+        _wire(monkeypatch, db)
+        captured = await self._wire_scan(monkeypatch)
+        user, strategy_id = await _seed_scan_strategy(
+            db,
+            kind="CODE",
+            plan=_code_strategy()["versions"][0]["plan"],
         )
         result = await backtest.create_scan(
-            _scan_request(signal_intervals=["15m"], execution_interval="day"),
-            _user(8301, "admin"),
+            _scan_request(strategy_id=strategy_id), user
         )
-        assert captured["execution_interval"] == "day"
-        assert result["signal_intervals"] == ["15m"]
-        assert result["execution_interval"] == "day"
-        assert result["pending_stats"]["created"] == 0
+        assert captured["raw"]["strategy_code"] == CODE
+        assert captured["raw"]["strategy_id"] == strategy_id
+        assert captured["raw"]["strategy_version"] == 1
+        assert captured["raw"]["base_params"] is not None
+        assert captured["snapshot"]["profiles"]
+        assert result["strategy_id"] == strategy_id
 
-    async def test_scan_structure_error_precedes_cost_model(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_ir_scan_is_422(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        await self._wire_scan(monkeypatch)
+        user, strategy_id = await _seed_scan_strategy(
+            db, kind="IR", plan=_code_strategy()["versions"][0]["plan"]
+        )
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(_scan_request(strategy_id=strategy_id), user)
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "SCAN_IR_UNSUPPORTED"
+
+    async def test_legacy_scan_is_422(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        await self._wire_scan(monkeypatch)
+        user, strategy_id = await _seed_scan_strategy(db, kind="LEGACY")
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(_scan_request(strategy_id=strategy_id), user)
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "LEGACY_BACKTEST_READONLY"
+
+    async def test_default_strategy_used_when_absent(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        captured = await self._wire_scan(monkeypatch)
+
+        async def _default(*, owner_id: int) -> dict[str, Any]:
+            del owner_id
+            return _code_strategy()
+
+        monkeypatch.setattr(backtest, "get_default_strategy", _default)
+        result = await backtest.create_scan(
+            _scan_request(), _user(8301, "admin")
+        )
+        assert captured["raw"]["strategy_id"] == "stg-default"
+        assert result["strategy_id"] == "stg-default"
+
+    async def test_no_default_strategy_is_422(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+
+        async def _none(*, owner_id: int) -> None:
+            del owner_id
+            return None
+
+        monkeypatch.setattr(backtest, "get_default_strategy", _none)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_scan(_scan_request(), _user(8301, "admin"))
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "STRATEGY_REQUIRED"
+
+    async def test_structure_error_precedes_cost_model(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """设计 §5.1：结构/周期预检先于成本模型构建。"""
+        _wire(monkeypatch, db)
+
+        async def _default(*, owner_id: int) -> dict[str, Any]:
+            del owner_id
+            return _code_strategy()
+
         called = False
 
         async def _should_not_build(_raw: dict[str, Any]):
@@ -767,6 +783,7 @@ class TestScanDateRange:
             called = True
             raise AssertionError("非法请求不应构建成本模型")
 
+        monkeypatch.setattr(backtest, "get_default_strategy", _default)
         monkeypatch.setattr(backtest, "build_job_cost_model", _should_not_build)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
@@ -791,56 +808,6 @@ class TestScanRollAdjust:
     async def test_invalid_roll_adjust_is_pydantic_422(self) -> None:
         with pytest.raises(PydanticValidationError):
             backtest.ScanRequest(symbols=["rb"], roll_adjust="backward")
-
-    async def _scan_plan(
-        self, monkeypatch: pytest.MonkeyPatch, **overrides: Any
-    ) -> dict[str, Any]:
-        bars = [_scan_bar(SCAN_START)]
-        monkeypatch.setattr(scan_service, "load_bars", lambda _symbol, _interval: bars)
-        monkeypatch.setattr(scan_service, "get_instrument", lambda _symbol: object())
-        monkeypatch.setattr(
-            scan_service, "_load_scan_roll_book", lambda _start, _end: RollBook({})
-        )
-        captured: dict[str, Any] = {}
-
-        def _fake_execute(
-            plan: Any, data: Any, cost_model: Any, candidate: Any
-        ) -> dict[str, Any]:
-            del data, cost_model
-            captured["roll_adjust"] = plan.roll_adjust
-            return {
-                "candidate_index": candidate.candidate_index,
-                "signal_interval": candidate.signal_interval,
-                "execution_interval": plan.execution_interval,
-                "params": {key: str(value) for key, value in candidate.params.items()},
-                "total_return_pct": "1.0",
-                "max_drawdown_pct": "-1.0",
-                "sharpe": "0.5",
-                "round_trips": 1,
-            }
-
-        monkeypatch.setattr(scan_service, "_execute_candidate", _fake_execute)
-
-        async def _fake_cost_model(_raw: dict[str, Any]):
-            return legacy_cost_model()
-
-        monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost_model)
-        await backtest.create_scan(_scan_request(**overrides), _user(8301, "admin"))
-        return captured
-
-    async def test_scan_legacy_request_defaults_to_ratio(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """旧请求不带 roll_adjust：默认 ratio，行为不变。"""
-        captured = await self._scan_plan(monkeypatch)
-        assert captured["roll_adjust"] == "ratio"
-
-    @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
-    async def test_scan_passes_roll_adjust_to_plan(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
-    ) -> None:
-        captured = await self._scan_plan(monkeypatch, roll_adjust=value)
-        assert captured["roll_adjust"] == value
 
 
 class TestCreateJobRuntimeGate:

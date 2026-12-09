@@ -8,13 +8,8 @@ from typing import Any
 
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.common.order_contract import Direction, Offset, PriceType
-from futures_trading.common.types import Price, Quantity
+from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import RollBook, RollEvent
-from futures_trading.trading.application.strategy.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
-)
 from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     IrBacktestConfig,
     IrBacktestEngine,
@@ -22,12 +17,8 @@ from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     build_ir_report,
 )
 from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
-from futures_trading.trading.domain.model.order import Order
-from futures_trading.trading.domain.model.strategy import StrategyType
 from futures_trading.trading.domain.service.cost_model import CostModel
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
-from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from tests.support.cost import bucket_cost_model, legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
@@ -215,46 +206,6 @@ def _run_ir(
     return runtime, result
 
 
-def _classic_engine() -> BacktestEngine:
-    """经典引擎（R-11.13 起由 RollBook 事件驱动，成交落在归一标签 rb9999）。"""
-    instrument = get_instrument("rb")
-    bars = [
-        _bar("rb", 1, bar.ts, str(bar.close), contract="rb9999")
-        for bar in _execution_bars()
-    ]
-    engine = BacktestEngine(
-        BacktestConfig(
-            strategy_type=StrategyType.TREND_ATR,
-            universe=("rb",),
-            params={},
-            cost_model=legacy_cost_model(),
-            interval="1m",
-            roll_book=_roll_book(),
-        ),
-        BacktestMarketData({"rb": bars}),
-        BacktestBroker(
-            initial_capital=Decimal("1000000"),
-            cost_model=legacy_cost_model(),
-            instruments={"rb": instrument},
-        ),
-        {"rb": instrument},
-    )
-    order = Order(
-        order_id="seed-open",
-        idempotency_key="seed-open",
-        instance_id=engine.instance.instance_id,
-        contract="rb9999",
-        symbol="rb",
-        direction=Direction.LONG,
-        offset=Offset.OPEN,
-        quantity=Quantity(Decimal("1")),
-        price_type=PriceType.MARKET,
-    )
-    engine.broker.force_fill(order, order.quantity, Price(Decimal("3500")), BASE)
-    engine._fills.apply_fills([order])  # noqa: SLF001 - 测试同步 instance 账本
-    return engine
-
-
 class TestIrRoll:
     def test_auto_roll_migrates_ownership_to_new_contract(self) -> None:
         runtime, result = _run_ir(cost_model=bucket_cost_model())
@@ -343,19 +294,6 @@ class TestIrRoll:
         )
         assert runtime.ownership["rb"].contract == "rb2605"
 
-    def test_two_engines_share_roll_event_bar_and_direction(self) -> None:
-        _runtime, ir_result = _run_ir()
-        classic_result = _classic_engine().run()
-
-        assert len(ir_result.roll_events) == len(classic_result.roll_events) == 1
-        ir_event = ir_result.roll_events[0]
-        classic_event = classic_result.roll_events[0]
-        assert ir_event["direction"] == classic_event["direction"] == "LONG"
-        # 触发口径同源（event.ts <= 收盘），但成交时点不同：经典引擎在「事件所属
-        # 交易日首根 bar」按 bar 价即时成交（R-11.13），IR 仍等下一根执行 bar 的 open。
-        assert classic_event["exec_bar_ts"] == BASE.isoformat()
-        assert ir_event["exec_bar_ts"] == (BASE + timedelta(minutes=21)).isoformat()
-        assert Decimal(str(ir_event["qty"])) == Decimal(str(classic_event["qty"]))
 
 
 def _always_true() -> dict[str, Any]:

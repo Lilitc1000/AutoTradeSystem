@@ -1,35 +1,27 @@
-"""参数扫描服务：多信号周期 × 参数网格 × 单执行周期。
+"""参数扫描服务（CODE 策略）：多信号周期 × 参数网格 × 单执行周期。
 
-契约（设计页 §D2/§D3、INV-B3-01～08/11/13～15）：
-
-- 请求只接受 ``signal_intervals``（1..4，去重后按分钟升序）与单值
-  ``execution_interval``（真实参与撮合）；旧单值 ``interval`` 已删除。
+- 扫描对象是用户/默认 **CODE** 策略版本（``strategy_id + strategy_version``）；
+  请求只接受 ``signal_intervals``（1..4，去重后按分钟升序）与单值
+  ``execution_interval``。IR 版本扫描未实现，路由明确 422，不回退内置策略。
 - 候选 = ``(signal_interval, 参数组合)`` 笛卡尔积；``execution_interval``
-  是全局单值，不作为候选维度。
+  是全局单值，不作为候选维度。基准参数来自策略版本 ``params``，请求
+  ``params`` 覆盖基准，``grid`` 再做组合。
 - 候选**线性**执行：同一时刻只跑一个候选，每个候选独立
-  ``BuiltinSignalRuntime``/``BacktestBroker``/``Portfolio``，不共享持仓、
+  ``StrategyRuntime``/``BacktestBroker``/``Portfolio``，不共享持仓、
   不写 DB/ownership。单候选失败进 ``failures``，0 成功才 422。
-- **候选信号序列隔离**（INV-B3-01/04）：``_execute_candidate`` 只把
-  ``candidate.signal_interval`` 对应分钟数的 ``signal_bars`` 传给引擎，
-  禁止把多周期候选的全量序列一并喂入（否则 15m/day 候选会混合历史）。
-- 信号周期非法 422 ``SCAN_SIGNAL_INTERVAL_INVALID``；执行周期缺失/非法
-  422 ``SCAN_EXECUTION_INTERVAL_INVALID``；**慢执行（``signal < execution``）
-  合法**，不再在预检阶段拦截。
-- 慢执行数据前序覆盖：每个品种/信号周期必须存在可撮合的 execution bar，
-  否则 422 ``SCAN_DATA_MISSING(cycle=confirmation)``，由 A2c pending 分支
-  在 execution bar open 用截断视图重确认。
+- 用户策略代码只在 bwrap 沙箱内执行（``run_sandboxed_scan``），父进程不执行
+  用户代码；沙箱内只读行情，无 DB/Redis/CTP 凭证。
 - 结果排序键固定：``(-sharpe, -total_return_pct, max_drawdown_pct,
   interval_minutes(signal_interval), params_tuple)``，同输入可复现。
-- ``roll_adjust`` 与回测任务同口径（``difference``/``ratio``/``none``，默认
-  ``ratio``）：非法值预检 422 ``SCAN_ROLL_ADJUST_INVALID``，值原样传入
-  ``BacktestConfig``/引擎，报告与结果契约不变。
 """
 
 from __future__ import annotations
 
+import json
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from itertools import product
 from typing import Any
@@ -37,26 +29,23 @@ from typing import Any
 from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
-from ....domain.model.strategy import StrategyType
+from .....common.trading_calendar import ensure_cache_readable
+from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from ....domain.service.cost_model import CostModel
+from ....infrastructure.market_data.contract_chain import load_contract_map
 from ....infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from ...roll import DEFAULT_ROLL_ADJUST, ROLL_ADJUST_MODES, RollBook, normalize_contracts
-from ..pending_execution import PENDING_STAT_KEYS, empty_pending_stats
+from ..live.strategy_runtime import StrategyRuntime
 from .backtest_service import MIN_BARS_IN_RANGE, _filter_bars_by_day, _interval_minutes
-from .builtin_signal_runtime import BuiltinSignalRuntime
-from .engine import BacktestConfig
 from .metrics import compute_instance_metrics
 from .strategy_backtest import MultiPeriodBacktestEngine
 
-GRID_PARAM_ORDER = ("fast_window", "slow_window", "atr_window")
-DEFAULT_PARAMS = {"fast_window": 10, "slow_window": 30, "atr_window": 20}
 # 与设计 §D2 / §13 #1 一致：执行周期允许集合与信号周期相同。
 SUPPORTED_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "60m", "4h", "day")
 MAX_SIGNAL_INTERVALS = 4
 MAX_GRID_PARAMS = 2
 MAX_GRID_VALUES = 20
 MAX_CANDIDATES = 100
-# B-5：扫描与回测任务同口径的指标序列复权模式；值集合见 roll.ROLL_ADJUST_MODES。
 
 CandidateHook = Callable[["ScanCandidate"], None]
 
@@ -75,11 +64,11 @@ class ScanRequestError(Exception):
 
 @dataclass(frozen=True)
 class ScanCandidate:
-    """一个待执行候选（规范化顺序 + 固定参数键顺序）。"""
+    """一个待执行候选（规范化顺序 + 参数组合）。"""
 
     candidate_index: int
     signal_interval: str
-    params: dict[str, int]
+    params: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -97,6 +86,9 @@ class ScanPlan:
     stop_multiplier: Decimal
     start_date: date | None
     end_date: date | None
+    strategy_code: str
+    strategy_name: str
+    code_hash: str
 
 
 @dataclass(frozen=True)
@@ -121,7 +113,7 @@ class ScanExecution:
 
 
 def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
-    """校验并规范化扫描请求；任何非法输入在加载/执行前 422（fail-closed）。"""
+    """校验并规范化扫描请求；任何非法输入在加载/执行前 422（fail-closed）."""
     symbols = tuple(
         dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or []) if str(symbol))
     )
@@ -129,7 +121,7 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         raise ScanRequestError("SCAN_DATA_MISSING", "请至少选择一个品种")
 
     requested = [str(interval) for interval in (raw.get("signal_intervals") or [])]
-    # 去重（保序去重）后按分钟升序规范化：候选评估顺序完全确定（INV-B3-01）。
+    # 去重（保序去重）后按分钟升序规范化：候选评估顺序完全确定。
     signals = list(dict.fromkeys(interval for interval in requested if interval))
     if not signals:
         raise ScanRequestError("SCAN_SIGNAL_INTERVALS_EMPTY", "请至少选择一个信号周期")
@@ -150,7 +142,13 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         )
     _require_interval(execution, "执行周期")
 
-    base_params = _normalize_base_params(raw.get("params"))
+    strategy_code = str(raw.get("strategy_code") or "")
+    if not strategy_code.strip():
+        raise ScanRequestError(
+            "SCAN_STRATEGY_MISSING", "扫描缺少策略代码（只支持 CODE 策略版本）"
+        )
+
+    base_params = _normalize_base_params(raw)
     grid = _normalize_grid(raw.get("grid"))
     combos = _param_combinations(grid)
     candidate_count = len(signals) * len(combos)
@@ -165,13 +163,11 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
     index = 0
     for interval in signals:
         for combo in combos:
-            params = {**base_params, **combo}
-            _validate_candidate_params(params, interval)
             candidates.append(
                 ScanCandidate(
                     candidate_index=index,
                     signal_interval=interval,
-                    params=params,
+                    params={**base_params, **combo},
                 )
             )
             index += 1
@@ -201,6 +197,9 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         stop_multiplier=_positive_decimal(raw.get("stop_multiplier"), "stop_multiplier", Decimal("2")),
         start_date=start_date,
         end_date=end_date,
+        strategy_code=strategy_code,
+        strategy_name=str(raw.get("strategy_name") or ""),
+        code_hash=str(raw.get("code_hash") or ""),
     )
 
 
@@ -215,19 +214,15 @@ def _require_interval(interval: str, label: str) -> None:
         )
 
 
-def _normalize_base_params(raw: Any) -> dict[str, int]:
-    values = dict(raw) if isinstance(raw, Mapping) else {}
-    unknown = set(values) - set(GRID_PARAM_ORDER)
-    if unknown:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID",
-            f"扫描参数只支持 {', '.join(GRID_PARAM_ORDER)}，收到 {sorted(unknown)}",
-            params=sorted(unknown),
-        )
-    base = dict(DEFAULT_PARAMS)
-    for key in GRID_PARAM_ORDER:
-        if key in values:
-            base[key] = _param_int(values[key], key)
+def _normalize_base_params(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """基准参数 = 策略版本 params，被请求 params 覆盖；非数值直接 422。"""
+    base: dict[str, Any] = {}
+    version_params = raw.get("base_params")
+    if isinstance(version_params, Mapping):
+        base.update({str(key): value for key, value in version_params.items()})
+    request_params = raw.get("params")
+    if isinstance(request_params, Mapping):
+        base.update({str(key): value for key, value in request_params.items()})
     return base
 
 
@@ -240,48 +235,28 @@ def _normalize_grid(raw: Any) -> dict[str, tuple[int, ...]]:
             "SCAN_GRID_INVALID",
             f"参数个数 {len(values)} 超过上限 {MAX_GRID_PARAMS}（防止组合空间爆炸）",
         )
-    unknown = set(values) - set(GRID_PARAM_ORDER)
-    if unknown:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID",
-            f"扫描参数只支持 {', '.join(GRID_PARAM_ORDER)}，收到 {sorted(unknown)}",
-        )
     grid: dict[str, tuple[int, ...]] = {}
-    for key in GRID_PARAM_ORDER:
-        if key not in values:
-            continue
+    for key in sorted(values):
+        name = str(key)
         raw_values = values[key]
+        if not name:
+            raise ScanRequestError("SCAN_GRID_INVALID", "扫描参数名不能为空")
         if not isinstance(raw_values, (list, tuple)) or not raw_values:
-            raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 的扫描值不能为空")
-        parsed = sorted({_param_int(value, key) for value in raw_values})
+            raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {name} 的扫描值不能为空")
+        parsed = sorted({_param_int(value, name) for value in raw_values})
         if len(parsed) > MAX_GRID_VALUES:
             raise ScanRequestError(
                 "SCAN_TOO_MANY_CANDIDATES",
-                f"参数 {key} 的扫描值 {len(parsed)} 个超过上限 {MAX_GRID_VALUES}",
-                param=key,
+                f"参数 {name} 的扫描值 {len(parsed)} 个超过上限 {MAX_GRID_VALUES}",
+                param=name,
             )
-        grid[key] = tuple(parsed)
+        grid[name] = tuple(parsed)
     return grid
 
 
 def _param_combinations(grid: Mapping[str, tuple[int, ...]]) -> list[dict[str, int]]:
-    keys = [key for key in GRID_PARAM_ORDER if key in grid]
+    keys = sorted(grid)
     return [dict(zip(keys, combo, strict=True)) for combo in product(*(grid[key] for key in keys))]
-
-
-def _validate_candidate_params(params: Mapping[str, int], interval: str) -> None:
-    if params["fast_window"] >= params["slow_window"]:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID",
-            f"快线窗口必须小于慢线窗口（{params['fast_window']} >= {params['slow_window']}）",
-            signal_interval=interval,
-        )
-    if params["atr_window"] < 2:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID",
-            f"ATR 窗口至少为 2（当前 {params['atr_window']}）",
-            signal_interval=interval,
-        )
 
 
 def _param_int(value: object, key: str) -> int:
@@ -360,7 +335,6 @@ def load_scan_data(plan: ScanPlan) -> ScanData:
             )
         execution_bars[symbol] = load(symbol, plan.execution_interval, "execution")
 
-    _validate_slow_execution_coverage(plan, signal_bars, execution_bars)
     return ScanData(
         signal_bars=signal_bars,
         execution_bars=execution_bars,
@@ -405,42 +379,8 @@ def _load_interval_bars(
                 cycle=cycle,
             )
         chosen = filtered
-    # 与单周期回测同源：回测内单品种单标签，禁止中途切真实合约。
+    # 与 CODE 回测同源：单品种单标签，禁止中途切真实合约。
     return normalize_contracts({symbol: list(chosen)})[symbol]
-
-
-def _validate_slow_execution_coverage(
-    plan: ScanPlan,
-    signal_bars: Mapping[tuple[str, int], list[Bar]],
-    execution_bars: Mapping[str, list[Bar]],
-) -> None:
-    """慢执行前序覆盖（设计 §5.1 #7）：执行序列必须能承接首根信号。
-
-    只要存在一根 ``exec_bar.ts >= 首根 signal bar 收盘`` 的执行 bar，pending
-    就有下一根 open 可重确认；若执行序列整体早于信号序列（或缺失），运行期
-    只会空转过期，必须提前 422 ``cycle=confirmation``，不得冒充成功。
-    """
-    execution_minutes = _interval_minutes(plan.execution_interval)
-    for symbol in plan.symbols:
-        exec_bars = execution_bars.get(symbol, [])
-        for interval in plan.signal_intervals:
-            minutes = _interval_minutes(interval)
-            if minutes >= execution_minutes:
-                continue
-            bars = signal_bars.get((symbol, minutes), [])
-            if not bars:
-                continue
-            first_signal_close = bars[0].ts + timedelta(minutes=minutes)
-            if not any(bar.ts >= first_signal_close for bar in exec_bars):
-                raise ScanRequestError(
-                    "SCAN_DATA_MISSING",
-                    f"品种 {symbol} 慢执行缺少可撮合的执行 bar"
-                    f"（{interval} 首根信号收盘 {first_signal_close.isoformat()} "
-                    f"晚于执行序列末根）",
-                    symbol=symbol,
-                    interval=interval,
-                    cycle="confirmation",
-                )
 
 
 def _range_label(start: date | None, end: date | None) -> str:
@@ -498,10 +438,10 @@ def _execute_candidate(
     cost_model: CostModel,
     candidate: ScanCandidate,
 ) -> dict[str, Any]:
-    """执行单个候选：独立 runtime/broker/portfolio，不共享持仓。
+    """执行单个候选：CODE ``StrategyRuntime`` + ``MultiPeriodBacktestEngine``。
 
     引擎只接收本候选 ``signal_interval`` 的信号序列（按分钟数过滤），
-    不传全部信号周期；否则 15m/day 候选会读到彼此的历史并互相污染。
+    不传全部信号周期；每个候选独立 runtime/broker/portfolio，不共享持仓。
     """
     signal_minutes = _interval_minutes(candidate.signal_interval)
     universe = set(plan.symbols)
@@ -520,26 +460,37 @@ def _execute_candidate(
         raise ValidationError(
             f"候选 {candidate.signal_interval} 缺少信号序列：{', '.join(missing)}"
         )
-    config = BacktestConfig(
-        strategy_type=StrategyType.TREND_ATR,
-        param_version=1,
-        universe=plan.symbols,
+    try:
+        contract_map = load_contract_map()
+    except ValidationError:
+        contract_map = None
+    subscriptions = [
+        {"symbol": symbol, "interval": candidate.signal_interval}
+        for symbol in plan.symbols
+    ]
+    runtime = StrategyRuntime(
+        instance_id=f"scan-{candidate.candidate_index}",
+        strategy_code=plan.strategy_code,
         params=dict(candidate.params),
-        initial_capital=plan.initial_capital,
+        subscriptions=subscriptions,
+        mode="BACKTEST",
+        capital_slice=plan.initial_capital,
+        slice_peak=plan.initial_capital,
+        daily_pnl=Decimal("0"),
+        state={},
+        recovering=False,
         risk_per_trade_pct=plan.risk_per_trade_pct,
         stop_multiplier=plan.stop_multiplier,
+        execution_interval_minutes=_interval_minutes(plan.execution_interval),
         cost_model=cost_model,
-        roll_book=data.roll_book,
-        interval=candidate.signal_interval,
-        roll_adjust=plan.roll_adjust,
     )
-    runtime = BuiltinSignalRuntime(config, data.instruments)
     engine = MultiPeriodBacktestEngine(
         runtime,
         signal_bars,
         data.execution_bars,
         roll_book=data.roll_book,
-        roll_adjust=config.roll_adjust,
+        contract_map=contract_map,
+        roll_adjust=plan.roll_adjust,
     )
     result = engine.run()
     metrics = compute_instance_metrics(
@@ -548,18 +499,20 @@ def _execute_candidate(
         plan.initial_capital,
         risk_budget_per_trade=plan.initial_capital * plan.risk_per_trade_pct,
     )
-    pending_stats = result.pending_stats or empty_pending_stats()
     return {
         "candidate_index": candidate.candidate_index,
         "signal_interval": candidate.signal_interval,
         "execution_interval": plan.execution_interval,
-        "params": {key: str(candidate.params[key]) for key in GRID_PARAM_ORDER},
+        "params": _params_payload(candidate.params),
         "total_return_pct": str(round(metrics.total_return_pct, 4)),
         "max_drawdown_pct": str(round(metrics.max_drawdown_pct, 4)),
         "sharpe": str(round(metrics.sharpe, 4)),
         "round_trips": int(metrics.round_trips),
-        "pending_stats": pending_stats,
     }
+
+
+def _params_payload(params: Mapping[str, Any]) -> dict[str, str]:
+    return {str(key): str(value) for key, value in sorted(params.items())}
 
 
 def _failure_row(
@@ -569,7 +522,7 @@ def _failure_row(
         "candidate_index": candidate.candidate_index,
         "signal_interval": candidate.signal_interval,
         "execution_interval": plan.execution_interval,
-        "params": {key: str(candidate.params[key]) for key in GRID_PARAM_ORDER},
+        "params": _params_payload(candidate.params),
         "code": "CANDIDATE_FAILED",
         "message": str(exc) or type(exc).__name__,
     }
@@ -578,7 +531,7 @@ def _failure_row(
 def _sorted_results(
     plan: ScanPlan, results: Sequence[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """稳定排序；指标不可解析视为候选失败，不参与成功排序（INV-B3-06）。"""
+    """稳定排序；指标不可解析视为候选失败，不参与成功排序。"""
     by_index = {candidate.candidate_index: candidate for candidate in plan.candidates}
     decorated: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     invalid: list[dict[str, Any]] = []
@@ -590,7 +543,7 @@ def _sorted_results(
                 -Decimal(str(row["total_return_pct"])),
                 Decimal(str(row["max_drawdown_pct"])),
                 _interval_minutes(candidate.signal_interval),
-                tuple(candidate.params[name] for name in GRID_PARAM_ORDER),
+                tuple(_params_payload(candidate.params).items()),
             )
         except (InvalidOperation, ValueError):
             invalid.append(
@@ -607,38 +560,22 @@ def _sorted_results(
 
 
 def build_scan_response(plan: ScanPlan, execution: ScanExecution) -> dict[str, Any]:
-    """扫描成功响应（旧 ``grid+四指标`` 形状已删除，不保留双路径）。"""
+    """扫描成功响应（不保留内置策略专用字段）。"""
     return {
+        "strategy_id": None,
+        "strategy_version": None,
         "signal_intervals": list(plan.signal_intervals),
         "execution_interval": plan.execution_interval,
         "grid": {
             key: [str(value) for value in plan.grid[key]]
-            for key in GRID_PARAM_ORDER
-            if key in plan.grid
+            for key in sorted(plan.grid)
         },
         "candidate_count": len(plan.candidates),
         "evaluated_count": len(plan.candidates),
         "partial": bool(execution.failures),
         "results": execution.results,
         "failures": execution.failures,
-        "pending_stats": _aggregate_pending_stats(execution.results),
     }
-
-
-def _aggregate_pending_stats(results: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """汇总各候选 pending_stats；快执行/旧 fake 行缺失按零值处理。"""
-    total = empty_pending_stats()
-    for row in results:
-        row_stats = row.get("pending_stats")
-        if not isinstance(row_stats, Mapping):
-            continue
-        for key in PENDING_STAT_KEYS:
-            value = row_stats.get(key, 0)
-            try:
-                total[key] += int(value)
-            except (TypeError, ValueError):
-                continue
-    return total
 
 
 def prepare_scan(raw: Mapping[str, Any]) -> tuple[ScanPlan, ScanData]:
@@ -664,6 +601,64 @@ def execute_scan(
     return build_scan_response(plan, execution)
 
 
+def run_sandboxed_scan(
+    raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]
+) -> dict[str, Any]:
+    """在 bwrap 内执行 CODE 参数扫描；父进程不执行用户策略代码。
+
+    子进程只读挂载行情/合约数据，无 DB/Redis/CTP 凭证、无网络；扫描结果
+    通过 JSONL stdout 回传。沙箱缺失/协议损坏即 fail-closed。
+    """
+    request = dict(raw)
+    request["cost_snapshot"] = dict(cost_snapshot)
+    request["scan"] = True
+    # data/ 只读挂载进沙箱；旧缓存 0600 会让沙箱 uid 读不到交易日历。
+    ensure_cache_readable()
+    argv = build_sandbox_command(
+        worker_module="futures_trading.processes.backtest_sandbox_worker",
+        data_dir=DATA_ROOT,
+    )
+    proc: subprocess.Popen[bytes] | None = None
+    result: dict[str, Any] | None = None
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=sandbox_preexec(SandboxLimits(memory_mb=2048)),
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(
+            (json.dumps({"run_id": "scan", "request": request}, ensure_ascii=False, default=str) + "\n").encode()
+        )
+        proc.stdin.close()
+        for line in proc.stdout:
+            try:
+                message = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValidationError(f"扫描沙箱协议损坏：{line[:200]!r}") from exc
+            kind = str(message.get("type", ""))
+            if kind == "error":
+                raise ValidationError(f"扫描沙箱失败：{message.get('error', '')}")
+            if kind == "scan_result":
+                value = message.get("result")
+                if isinstance(value, dict):
+                    result = value
+        code = proc.wait()
+        if code != 0 or result is None:
+            raise ValidationError(f"扫描沙箱未返回结果（exit={code}）")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    return result
+
+
 __all__ = [
     "CandidateHook",
     "ScanCandidate",
@@ -676,5 +671,6 @@ __all__ = [
     "load_scan_data",
     "normalize_scan",
     "prepare_scan",
+    "run_sandboxed_scan",
     "scan_candidates",
 ]

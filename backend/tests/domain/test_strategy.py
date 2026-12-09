@@ -30,7 +30,7 @@ def make_parameter_set(version: int) -> ParameterSet:
 
 
 def make_strategy() -> Strategy:
-    return Strategy(strategy_id="trend_atr_v1", type=StrategyType.TREND_ATR, universe=frozenset({"rb", "hc"}))
+    return Strategy(strategy_id="trend_atr_v1", type=StrategyType.GRID, universe=frozenset({"rb", "hc"}))
 
 
 def make_instance(**overrides: object) -> StrategyInstance:
@@ -84,7 +84,7 @@ class TestStrategy:
 
     def test_empty_universe_rejected(self) -> None:
         with pytest.raises(InvariantViolationError, match="universe 不能为空"):
-            Strategy(strategy_id="s", type=StrategyType.TREND_ATR, universe=frozenset())
+            Strategy(strategy_id="s", type=StrategyType.GRID, universe=frozenset())
 
 
 class TestStrategyInstance:

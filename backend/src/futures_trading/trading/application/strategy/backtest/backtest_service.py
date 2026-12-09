@@ -25,9 +25,9 @@ from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.settings import settings
+from .....common.trading_calendar import ensure_cache_readable
 from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from .....strategy_sdk import load_strategy, validate_strategy_code
-from ....domain.model.strategy import StrategyType
 from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
 from ....domain.strategy_ir.validator import validate_ir
@@ -44,9 +44,9 @@ from ...settlement import build_backtest_cost_model
 from ..live.strategy_ir_runtime import IrRuntime
 from ..live.strategy_ir_validate import available_data_symbols, missing_data_coverage
 from ..live.strategy_runtime import ROLL_ORDER_ID_PREFIXES, StrategyRuntime
-from .engine import BacktestCancelled, BacktestConfig
+from .engine import BacktestCancelled
 from .ir_backtest import IrBacktestConfig, IrBacktestEngine, build_ir_report
-from .runner import BacktestReport, run_backtest
+from .runner import BacktestReport
 from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
 
 QUEUE_KEY = f"{settings.redis_key_prefix}:backtest:jobs"
@@ -363,38 +363,6 @@ def _load_range_bars(
     return filtered
 
 
-def load_inputs(
-    spec: BacktestJobSpec, cost_model: CostModel | None = None
-) -> tuple[BacktestConfig, dict[str, list], dict[str, Any]]:
-    """加载行情/合约元数据并构建回测配置（worker 线程内执行）。
-
-    ``cost_model`` 由 worker 在 async 侧用 DB profile 构建后传入；缺省时配置
-    仍带 None，``run_backtest`` 会 fail-closed（不允许静默回退旧默认）。
-    """
-    bars: dict[str, list] = {}
-    instruments: dict[str, Any] = {}
-    for symbol in spec.symbols:
-        bars[symbol] = _load_range_bars(symbol, spec.interval, spec)
-        instruments[symbol] = get_instrument(symbol)
-    config = BacktestConfig(
-        strategy_type=StrategyType.TREND_ATR,
-        param_version=1,
-        universe=spec.symbols,
-        params=spec.params,
-        initial_capital=spec.initial_capital,
-        risk_per_trade_pct=spec.risk_per_trade_pct,
-        stop_multiplier=spec.stop_multiplier,
-        cost_model=cost_model,
-        # R-11.13：内置回测与 /scan 同源加载换月事件（按区间裁剪）；
-        # 引擎只按事件游标换月，不再读 bar.contract 变化。
-        roll_book=_load_scoped_roll_book(spec),
-        interval=spec.interval,
-        # B-5：经典路径与 CODE/报告共用同一复权口径（默认 ratio）。
-        roll_adjust=spec.roll_adjust,
-    )
-    return config, bars, instruments
-
-
 async def create_run(
     spec: BacktestJobSpec,
     *,
@@ -412,7 +380,7 @@ async def create_run(
             BacktestRun(
                 run_id=run_id,
                 owner_id=owner_id,
-                strategy_id=spec.strategy_id or "TREND_ATR",
+                strategy_id=spec.strategy_id or "",
                 param_version=spec.strategy_version,
                 universe=list(spec.symbols),
                 interval_minutes=spec.interval_minutes(),
@@ -671,7 +639,7 @@ def run_job(
 ) -> BacktestReport:
     """同步执行一次回测（worker 线程内）；进度/取消写 Redis。
 
-    ``cost_model`` 由 worker 的 async 侧构建后传入；经典/IR/CODE 回测缺失即
+    ``cost_model`` 由 worker 的 async 侧构建后传入；IR/CODE 回测缺失即
     fail-closed（任务 FAILED）。CODE 经纯数据快照进入 bwrap，不走旧默认值。
     """
     spec = BacktestJobSpec.from_dict(raw)
@@ -706,15 +674,8 @@ def run_job(
                 cancel_check=is_cancelled,
             )
         else:
-            config, bars, instruments = load_inputs(spec, cost_model)
-            report = run_backtest(
-                config,
-                bars,
-                instruments,
-                run_id=run_id,
-                progress_callback=on_progress,
-                cancel_check=is_cancelled,
-            )
+            # 经典内置引擎已删除：没有 IR/CODE 版本的旧任务只读、不可重跑。
+            raise ValidationError("回测缺少策略版本：只有 IR/CODE 版本可执行")
         if spec.strategy_kind == "IR":
             # 时间线是回测产物的一部分；空事件也会清理上次重跑的残留文件。
             save_timeline(run_id, report.timeline)
@@ -952,6 +913,8 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
     progress_key = _key("progress", run_id)
     cancel_key = _key("cancel", run_id)
     client.set(progress_key, 0, ex=_KEY_TTL)
+    # data/ 只读挂载进沙箱；旧缓存 0600 会让沙箱 uid 读不到交易日历。
+    ensure_cache_readable()
     limits = SandboxLimits(memory_mb=2048)
     argv = build_sandbox_command(
         worker_module="futures_trading.processes.backtest_sandbox_worker",
@@ -1034,7 +997,6 @@ __all__ = [
     "enqueue",
     "fail_run",
     "finish_run",
-    "load_inputs",
     "mark_cancelled",
     "read_progress",
     "recover_interrupted",

@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +18,7 @@ from sqlalchemy import func, select
 from ...common.errors import ValidationError
 from ..application.roll import DEFAULT_ROLL_ADJUST
 from ..application.settlement import CostProfileError
-from ..application.strategy import get_strategy, record_audit
+from ..application.strategy import get_default_strategy, get_strategy, record_audit
 from ..application.strategy.backtest.backtest_service import (
     BacktestJobSpec,
     build_job_cost_model,
@@ -27,7 +28,12 @@ from ..application.strategy.backtest.backtest_service import (
     read_progress,
     request_cancel,
 )
-from ..application.strategy.backtest.scan import ScanRequestError, execute_scan, prepare_scan
+from ..application.strategy.backtest.scan import (
+    ScanRequestError,
+    normalize_scan,
+    run_sandboxed_scan,
+)
+from ..domain.service.cost_model import cost_model_to_snapshot
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.backtest.timeline_store import load_timeline
@@ -80,6 +86,7 @@ class ScanRequest(BaseModel):
     risk_per_trade_pct: Decimal = Decimal("0.01")
     stop_multiplier: Decimal = Decimal("2")
     strategy_id: str | None = None
+    strategy_version: int | None = None
     start_date: date | None = None
     end_date: date | None = None
     # B-5：指标序列后复权口径（与 JobRequest 同枚举）；默认 ratio 与引擎一致，
@@ -103,78 +110,99 @@ def _error(status_code: int, code: str, message: str, **context: object) -> HTTP
     )
 
 
+async def _requested_strategy(user: CurrentUser, strategy_id: str | None) -> dict[str, Any]:
+    """显式 strategy_id 或当前用户默认 CODE 策略；都没有则 422。"""
+    if strategy_id:
+        return await get_strategy(
+            strategy_id, owner_id=user.id, is_admin=_is_admin(user)
+        )
+    default = await get_default_strategy(owner_id=user.id)
+    if default is None:
+        raise _error(
+            422,
+            "STRATEGY_REQUIRED",
+            "请选择策略；当前用户没有默认策略",
+        )
+    return cast(dict[str, Any], default)
+
+
+def _requested_version(strategy: dict[str, Any], requested: int | None) -> dict[str, Any]:
+    """取策略版本；未指定时用 current_version（C19）。"""
+    versions = strategy.get("versions") or []
+    version_number = requested
+    if version_number is None:
+        version_number = strategy.get("current_version")
+        if version_number is None:
+            version_number = max(
+                (int(item["version"]) for item in versions), default=None
+            )
+        if version_number is None:
+            raise ValidationError(f"策略 {strategy.get('strategy_id')} 没有可用版本")
+    version = next(
+        (item for item in versions if item["version"] == version_number), None
+    )
+    if version is None:
+        raise ValidationError(
+            f"策略 {strategy.get('strategy_id')} 不存在版本 {version_number}"
+        )
+    return cast(dict[str, Any], version)
+
+
 @router.post("/jobs", status_code=202)
 async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
     """创建后台回测任务；立即返回 run_id，前端轮询状态/进度。"""
     try:
         raw = req.model_dump(mode="json")
-        if req.strategy_id:
-            strategy = await get_strategy(
-                req.strategy_id, owner_id=user.id, is_admin=_is_admin(user)
+        strategy = await _requested_strategy(user, req.strategy_id)
+        version = _requested_version(strategy, req.strategy_version)
+        strategy_id = str(strategy["strategy_id"])
+        # 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
+        # 由 IR 引擎执行，绝不静默回退内置趋势回测。
+        kind = version.get("kind")
+        if kind not in ("IR", "CODE") or not version.get("runnable"):
+            raise _error(
+                422,
+                "LEGACY_BACKTEST_READONLY",
+                "历史策略版本只读，不能重跑回测；请迁移为 IR 或 CODE 版本",
+                strategy_id=strategy_id,
+                strategy_version=version.get("version"),
+                kind=kind,
             )
-            # C19：未显式指定版本时取策略 current_version；显式版本不存在仍 422。
-            requested_version = req.strategy_version
-            if requested_version is None:
-                requested_version = strategy.get("current_version")
-                if requested_version is None:
-                    versions = strategy.get("versions") or []
-                    requested_version = max(
-                        (int(item["version"]) for item in versions), default=None
-                    )
-                if requested_version is None:
-                    raise ValidationError(f"策略 {req.strategy_id} 没有可用版本")
-            version = next(
-                (item for item in strategy["versions"] if item["version"] == requested_version),
-                None,
-            )
-            if version is None:
-                raise ValidationError(f"策略 {req.strategy_id} 不存在版本 {requested_version}")
-            # 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
-            # 由 IR 引擎执行，绝不静默回退内置趋势回测。
-            kind = version.get("kind")
-            if kind not in ("IR", "CODE") or not version.get("runnable"):
+        raw["strategy_id"] = strategy_id
+        raw["strategy_kind"] = kind
+        raw["strategy_name"] = strategy.get("name", "")
+        raw["strategy_version"] = version["version"]
+        raw["params"] = req.params or version.get("params") or {}
+        if kind == "IR":
+            # IR 的 universe/timeframes/execution 以冻结快照为准（INV-PLAN-03）；
+            # 请求里的 symbols/signal_intervals 不允许改写执行调度。
+            plan = version.get("plan") or {}
+            timeframes = plan.get("timeframes") if isinstance(plan, dict) else None
+            universe = plan.get("universe") if isinstance(plan, dict) else None
+            raw["plan"] = plan
+            raw["ir"] = version.get("ir")
+            raw["plan_hash"] = version.get("plan_hash")
+            raw["compiled_hash"] = version.get("compiled_hash")
+            if isinstance(universe, dict) and universe.get("symbols"):
+                raw["symbols"] = list(universe["symbols"])
+            if isinstance(timeframes, dict):
+                evaluation = list(timeframes.get("evaluation") or [])
+                raw["signal_intervals"] = evaluation
+                raw["execution_interval"] = str(timeframes.get("execution") or "1m")
+                # BacktestRun.interval_minutes 只作展示；IR 以最短评估周期为准。
+                if evaluation:
+                    raw["interval"] = str(evaluation[0])
+        else:
+            if not req.signal_intervals:
                 raise _error(
                     422,
-                    "LEGACY_BACKTEST_READONLY",
-                    "历史策略版本只读，不能重跑回测；请迁移为 IR 或 CODE 版本",
-                    strategy_id=req.strategy_id,
-                    strategy_version=version.get("version"),
-                    kind=kind,
+                    "IR_INVALID",
+                    "CODE 版本回测必须选择至少一个信号周期",
+                    strategy_id=strategy_id,
                 )
-            raw["strategy_kind"] = kind
-            raw["strategy_name"] = strategy.get("name", "")
-            raw["strategy_version"] = version["version"]
-            raw["params"] = req.params or version.get("params") or {}
-            if kind == "IR":
-                # IR 的 universe/timeframes/execution 以冻结快照为准（INV-PLAN-03）；
-                # 请求里的 symbols/signal_intervals 不允许改写执行调度。
-                plan = version.get("plan") or {}
-                timeframes = plan.get("timeframes") if isinstance(plan, dict) else None
-                universe = plan.get("universe") if isinstance(plan, dict) else None
-                raw["plan"] = plan
-                raw["ir"] = version.get("ir")
-                raw["plan_hash"] = version.get("plan_hash")
-                raw["compiled_hash"] = version.get("compiled_hash")
-                if isinstance(universe, dict) and universe.get("symbols"):
-                    raw["symbols"] = list(universe["symbols"])
-                if isinstance(timeframes, dict):
-                    evaluation = list(timeframes.get("evaluation") or [])
-                    raw["signal_intervals"] = evaluation
-                    raw["execution_interval"] = str(timeframes.get("execution") or "1m")
-                    # BacktestRun.interval_minutes 只作展示；IR 以最短评估周期为准。
-                    if evaluation:
-                        raw["interval"] = str(evaluation[0])
-            else:
-                if not req.signal_intervals:
-                    raise _error(
-                        422,
-                        "IR_INVALID",
-                        "CODE 版本回测必须选择至少一个信号周期",
-                        strategy_id=req.strategy_id,
-                    )
-                raw["strategy_code"] = version["code"]
-                raw["signal_intervals"] = req.signal_intervals
-                raw["execution_interval"] = req.execution_interval
+            raw["strategy_code"] = version["code"]
+            raw["signal_intervals"] = req.signal_intervals
+            raw["execution_interval"] = req.execution_interval
         spec = BacktestJobSpec.from_dict(raw)
         run_id = await create_run(
             spec, owner_id=user.id, enforce_quota=not _is_admin(user)
@@ -195,23 +223,49 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 
 @router.post("/scan")
 async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
-    """参数扫描（同步，仅内置趋势策略，多信号周期 × 参数网格 × 单执行周期）。
+    """CODE 策略参数扫描（同步，多信号周期 × 参数网格 × 单执行周期）。
 
-    日期范围与回测任务共用语义（自然日含起止，空 = 全部历史）；候选线性
-    执行，单候选失败进 ``failures``，0 成功才 422。``execution_interval``
-    真实参与撮合；**``signal < execution`` 合法**，由 A2c pending 在下一根
-    execution bar open 用截断视图重确认后成交，不再返回 422。
+    扫描按 ``strategy_id + strategy_version`` 取版本：CODE 在 bwrap 内用
+    ``StrategyRuntime`` 跑候选；IR 版本扫描未实现，明确 422，不回退内置。
+    未传 ``strategy_id`` 时使用当前用户默认 CODE 策略。日期范围与回测任务
+    共用语义（自然日含起止，空 = 全部历史）；候选线性执行，单候选失败进
+    ``failures``，0 成功才 422。
     """
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
-    if req.strategy_id:
-        raise HTTPException(status_code=422, detail="参数扫描暂只支持内置趋势策略")
-    raw = req.model_dump(mode="json")
     try:
-        # 设计 §5.1 校验顺序：结构/参数/执行周期/候选/数据覆盖先于成本模型。
-        plan, data = prepare_scan(raw)
+        strategy = await _requested_strategy(user, req.strategy_id)
+        version = _requested_version(strategy, req.strategy_version)
+        kind = version.get("kind")
+        if kind not in ("IR", "CODE") or not version.get("runnable"):
+            raise _error(
+                422,
+                "LEGACY_BACKTEST_READONLY",
+                "历史策略版本只读，不能扫描；请迁移为 IR 或 CODE 版本",
+                strategy_id=strategy.get("strategy_id"),
+                strategy_version=version.get("version"),
+                kind=kind,
+            )
+        if kind == "IR":
+            raise _error(
+                422,
+                "SCAN_IR_UNSUPPORTED",
+                "参数扫描暂只支持 CODE 策略，IR 扫描尚未实现",
+                strategy_id=strategy.get("strategy_id"),
+                strategy_version=version.get("version"),
+            )
+        raw = req.model_dump(mode="json")
+        raw["strategy_id"] = str(strategy["strategy_id"])
+        raw["strategy_version"] = version["version"]
+        raw["strategy_name"] = strategy.get("name", "")
+        raw["strategy_code"] = version.get("code") or ""
+        raw["code_hash"] = version.get("code_hash") or ""
+        raw["base_params"] = version.get("params") or {}
+        # 设计 §5.1 校验顺序：结构/参数/执行周期/候选先于成本模型。
+        normalize_scan(raw)
         cost_model = await build_job_cost_model(raw)
-        return execute_scan(plan, data, cost_model)
+        snapshot = cost_model_to_snapshot(cost_model)
+        return await asyncio.to_thread(run_sandboxed_scan, raw, snapshot)
     except ScanRequestError as exc:
         raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc
     except CostProfileError as exc:

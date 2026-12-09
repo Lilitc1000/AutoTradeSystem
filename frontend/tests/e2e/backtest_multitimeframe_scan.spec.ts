@@ -12,6 +12,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
+import { SCAN_STRATEGY_ID, scanStrategyDetail } from "../helpers/backtest_scan";
 
 const SHOT_DIR = resolveShotDir(process.env.UI_SHOT_DIR, "batch3-backtest");
 
@@ -26,8 +27,8 @@ function runSummary(runId: string, overrides: Record<string, unknown> = {}) {
   return {
     run_id: runId,
     owner_id: 1,
-    strategy_id: "TREND_ATR",
-    strategy_name: null,
+    strategy_id: SCAN_STRATEGY_ID,
+    strategy_name: "默认趋势策略",
     param_version: 1,
     universe: ["rb"],
     interval_minutes: 1440,
@@ -42,6 +43,13 @@ function runSummary(runId: string, overrides: Record<string, unknown> = {}) {
     finished_at: "2026-12-01T02:05:00",
     ...overrides,
   };
+}
+
+/** 扫描入口资格查询；所有扫描用例必须 mock，避免打到真实策略接口。 */
+async function mockCodeStrategy(page: Page, strategyId = SCAN_STRATEGY_ID): Promise<void> {
+  await page.route(new RegExp(`/api/strategies/${strategyId}$`), (route) =>
+    route.fulfill({ json: { ...scanStrategyDetail(strategyId) } }),
+  );
 }
 
 function reportBody(runId: string, config: Record<string, unknown>) {
@@ -159,6 +167,7 @@ test.describe("回测多周期扫描", () => {
   test("多信号周期 + 单执行周期：候选/请求/结果两周期/失败列表", async ({ page }) => {
     test.setTimeout(60_000);
     await login(page);
+    await mockCodeStrategy(page);
 
     const runId = "bt-multi-scan";
     const run = runSummary(runId);
@@ -172,7 +181,7 @@ test.describe("回测多周期扫描", () => {
     await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
       route.fulfill({
         json: reportBody(runId, {
-          strategy_type: "TREND_ATR",
+          strategy_type: "USER",
           params: { fast_window: 10, slow_window: 30, atr_window: 20 },
         }),
       }),
@@ -263,7 +272,7 @@ test.describe("回测多周期扫描", () => {
     await openRun(page, runId);
     await page.getByRole("button", { name: "参数扫描" }).click();
     const modal = page.getByTestId("backtest-scan-modal");
-    await expect(modal.getByRole("heading", { name: "参数扫描（内置策略）", exact: true })).toBeVisible();
+    await expect(modal.getByRole("heading", { name: "参数扫描", exact: true })).toBeVisible();
 
     // 至少 2 个信号周期可选；默认 day，追加 15m 后候选 = 2 × 3 = 6。
     await expect(modal.getByTestId("backtest-scan-signal-15m")).toBeVisible();
@@ -380,6 +389,7 @@ test.describe("回测多周期扫描", () => {
   test("慢执行允许提交：请求发出，结果展示 pending 统计中文标签", async ({ page }) => {
     test.setTimeout(60_000);
     await login(page);
+    await mockCodeStrategy(page);
 
     const runId = "bt-slow-scan";
     const run = runSummary(runId);
@@ -393,7 +403,7 @@ test.describe("回测多周期扫描", () => {
     await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
       route.fulfill({
         json: reportBody(runId, {
-          strategy_type: "TREND_ATR",
+          strategy_type: "USER",
           params: { fast_window: 10, slow_window: 30, atr_window: 20 },
         }),
       }),
@@ -498,6 +508,7 @@ test.describe("回测多周期扫描", () => {
   test("数据预检缺失返回 422：错误文案与下一步提示，不伪装成候选失败", async ({ page }) => {
     test.setTimeout(60_000);
     await login(page);
+    await mockCodeStrategy(page);
 
     const runId = "bt-precheck-missing";
     const run = runSummary(runId);
@@ -510,7 +521,7 @@ test.describe("回测多周期扫描", () => {
     await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
       route.fulfill({
         json: reportBody(runId, {
-          strategy_type: "TREND_ATR",
+          strategy_type: "USER",
           params: { fast_window: 10, slow_window: 30, atr_window: 20 },
         }),
       }),
@@ -568,6 +579,8 @@ test.describe("回测报告 meta 三态", () => {
   test("新报告显示执行/信号/换月三态；历史报告显示不适用（历史任务未记录）", async ({ page }) => {
     test.setTimeout(60_000);
     await login(page);
+    await mockCodeStrategy(page);
+    await mockCodeStrategy(page, "STRAT-A");
 
     const newRunId = "bt-meta-new";
     const legacyRunId = "bt-meta-legacy";
@@ -590,7 +603,7 @@ test.describe("回测报告 meta 三态", () => {
     await page.route(new RegExp(`/api/backtest/reports/${newRunId}$`), (route) =>
       route.fulfill({
         json: reportBody(newRunId, {
-          strategy_type: "TREND_ATR",
+          strategy_type: "USER",
           execution_interval: "5m",
           signal_intervals: ["15m", "day"],
           execution_interval_applicable: true,

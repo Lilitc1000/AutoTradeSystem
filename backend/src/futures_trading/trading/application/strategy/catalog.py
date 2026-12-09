@@ -383,14 +383,16 @@ async def seed_default_strategy(
     if user.default_strategy_seeded_at is not None:
         # 已 seed 过但副本被用户删除：禁止 lazy seed / 重建（INV-B7-S05）。
         return None
-    schema, _ = reserve_risk_schema(template.params_schema)
+    # 默认副本是普通 CODE 策略（不是只读 LEGACY）：新用户可直接回测/扫描。
+    prepared = prepare_template_contract(template, universe=None, params=None)
+    schema, _ = reserve_risk_schema(prepared.params_schema)
     strategy = Strategy(
         strategy_id=f"stg-{uuid.uuid4().hex[:12]}",
         name=template.name,
         owner_id=owner_id,
         type="USER",
-        universe=list(template.default_universe),
-        code=template.code,
+        universe=list(prepared.plan["universe"]["symbols"]),
+        code=prepared.code or template.code,
         params_schema=schema,
         current_version=1,
         status="READY",
@@ -402,13 +404,16 @@ async def seed_default_strategy(
         StrategyVersion(
             strategy_pk=strategy.id,
             version=1,
-            params=dict(template.default_params),
-            code=template.code,
-            code_hash=code_hash(template.code),
+            params=dict(prepared.params),
+            code=prepared.code,
+            code_hash=prepared.code_hash,
             params_schema=schema,
             changelog=SEED_COPY_CHANGELOG,
-            # 模板副本同属旧创建路径，显式 LEGACY。
-            kind="LEGACY",
+            kind=prepared.kind,
+            plan=prepared.plan,
+            plan_schema_version=prepared.plan_schema_version,
+            plan_hash=prepared.plan_hash,
+            code_entrypoints=prepared.code_entrypoints,
         )
     )
     session.add(
@@ -458,6 +463,26 @@ async def list_strategies(
             data["updated_at"] = (updated.get(row.id) or row.created_at).isoformat()
             out.append(data)
         return out
+
+
+async def get_default_strategy(*, owner_id: int) -> dict[str, Any] | None:
+    """用户默认策略（seed 的模板副本）；无副本返回 None。"""
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(Strategy)
+                .where(
+                    Strategy.owner_id == owner_id,
+                    Strategy.source_template_key
+                    == default_strategies.DEFAULT_TEMPLATE_KEY,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        strategy_id = row.strategy_id
+    return await get_strategy(strategy_id, owner_id=owner_id, is_admin=False)
 
 
 async def get_strategy(

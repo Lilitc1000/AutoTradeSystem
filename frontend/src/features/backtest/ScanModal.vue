@@ -74,8 +74,13 @@ import {
 
 const props = defineProps<{
   show: boolean;
+  /** 当前回测任务的 CODE 策略版本；扫描请求必须显式携带。 */
+  strategyId: string;
+  strategyVersion: number;
   defaultSymbols: string[];
   defaultSignalInterval: string;
+  /** 报告里的真实执行周期；缺失时回退到信号周期。 */
+  defaultExecutionInterval: string;
   defaultParams: Record<string, unknown> | null;
   defaultCapital: string;
   defaultRiskPct: string;
@@ -226,11 +231,16 @@ function _defaultSignalInterval(): string {
   return SCAN_INTERVAL_OPTIONS.some((item) => item.value === candidate) ? candidate : "day";
 }
 
+function _defaultExecutionInterval(signal: string): string {
+  const candidate = props.defaultExecutionInterval;
+  return SCAN_INTERVAL_OPTIONS.some((item) => item.value === candidate) ? candidate : signal;
+}
+
 function resetForm(): void {
   const signal = _defaultSignalInterval();
   form.symbolKeys = treeKeysFromSymbols(props.defaultSymbols);
   form.signalIntervals = [signal];
-  form.executionInterval = signal;
+  form.executionInterval = _defaultExecutionInterval(signal);
   form.paramValues = builtinScanParamDefaults(props.defaultParams);
   form.gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
   form.capital = props.defaultCapital;
@@ -349,6 +359,8 @@ async function submit(): Promise<void> {
     startDate: form.startDate,
     endDate: form.endDate,
     rollAdjust: form.rollAdjust,
+    strategyId: props.strategyId,
+    strategyVersion: props.strategyVersion,
   });
   if (built.error || !built.payload) {
     // 表单本地校验失败仍留在配置视图，错误贴近字段；不制造“结果”层级。
@@ -429,7 +441,7 @@ function onShow(value: boolean): void {
   <n-modal
     v-model:show="scanOpen"
     preset="card"
-    title="参数扫描（内置策略）"
+    title="参数扫描"
     :style="{ width: '720px', maxWidth: '94vw', height: 'min(88vh, 860px)' }"
     :content-style="{
       padding: '0',
@@ -609,7 +621,7 @@ function onShow(value: boolean): void {
         </div>
       </n-form-item>
 
-      <n-form-item label="基础参数（内置 TREND_ATR）">
+      <n-form-item label="基础参数">
         <div class="field-block">
           <div class="scan-param-grid">
             <div v-for="field in BUILTIN_SCAN_PARAM_FIELDS" :key="field.key" class="scan-param-item">
@@ -625,7 +637,7 @@ function onShow(value: boolean): void {
               />
             </div>
           </div>
-          <div class="field-hint">初值取自当前任务 config.params，缺失时用内置策略默认值。</div>
+          <div class="field-hint">初值取自当前任务报告的参数与版本，缺失时用默认值。</div>
         </div>
       </n-form-item>
 

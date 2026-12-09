@@ -127,7 +127,7 @@ async def _seed_run_and_trade(url: str) -> None:
         "INSERT INTO backtest_runs ("
         "run_id, strategy_id, param_version, universe, interval_minutes, "
         "start_date, end_date, status, created_at"
-        ") VALUES ('bt-cost-mig', 'TREND_ATR', 1, '[\"rb\"]'::jsonb, 1440, "
+        ") VALUES ('bt-cost-mig', 'GRID', 1, '[\"rb\"]'::jsonb, 1440, "
         "now(), now(), 'SUCCEEDED', now()) RETURNING id",
     )
     run_pk = int(rows[0][0])

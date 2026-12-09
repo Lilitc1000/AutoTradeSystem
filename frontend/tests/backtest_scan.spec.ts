@@ -18,6 +18,7 @@ import { NDatePicker, NInput, NSelect } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
+import { SCAN_STRATEGY_ID, scanStrategyDetail } from "./helpers/backtest_scan";
 import {
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
@@ -69,8 +70,8 @@ const INSTRUMENTS = {
 const RUN: BacktestRunSummary = {
   run_id: "run-1",
   owner_id: 1,
-  strategy_id: "TREND_ATR",
-  strategy_name: null,
+  strategy_id: SCAN_STRATEGY_ID,
+  strategy_name: "默认趋势策略",
   param_version: 1,
   universe: ["rb"],
   interval_minutes: 1440,
@@ -87,7 +88,7 @@ const RUN: BacktestRunSummary = {
 
 const REPORT: BacktestReport = {
   run_id: "run-1",
-  config: { strategy_type: "TREND_ATR" },
+  config: { strategy_type: "USER" },
   metrics: {},
   signal_stats: {},
 };
@@ -160,11 +161,18 @@ let wrappers: ReturnType<typeof mount>[] = [];
 interface MountOptions {
   /** 参数扫描请求实现（默认立即返回空结果）；测试用于模拟长请求挂起。 */
   scan?: (init?: RequestInit) => Promise<Response>;
+  /** 覆盖详情/报告 fixture（用于验证旧内置任务与 IR 不可扫描）。 */
+  run?: BacktestRunSummary;
+  report?: BacktestReport;
+  /** 策略详情响应；缺省返回 CODE 版本，missing 模拟旧 TREND_ATR 已无 DB 行。 */
+  strategyDetail?: "ok" | "missing";
 }
 
 async function mountBacktestScan(role: "admin" | "user", options: MountOptions = {}) {
   calls = [];
   const pinia = createTestPinia();
+  const activeRun = options.run ?? RUN;
+  const activeReport = options.report ?? REPORT;
 
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.stubGlobal(
@@ -178,6 +186,11 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
         body: init?.body ? JSON.parse(String(init.body)) : null,
       });
       if (url.includes("/api/users")) return Promise.resolve(jsonResponse({ users: [] }));
+      if (url.includes("/api/strategies/")) {
+        return options.strategyDetail === "missing"
+          ? Promise.resolve(jsonResponse({ detail: "策略不存在" }, 404))
+          : Promise.resolve(jsonResponse(scanStrategyDetail()));
+      }
       if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
       if (url.includes("/api/backtest/scan")) {
         return options.scan
@@ -185,12 +198,12 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
           : Promise.resolve(jsonResponse(SCAN_RESPONSE));
       }
       if (url.includes("/reports/")) {
-        return Promise.resolve(jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: REPORT, trades: [] }));
+        return Promise.resolve(jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: activeReport, trades: [] }));
       }
       if (url.includes("/trades")) return Promise.resolve(jsonResponse({ run_id: "run-1", total: 0, trades: [] }));
       if (url.includes("/equity")) return Promise.resolve(jsonResponse({ run_id: "run-1", points: [] }));
-      if (url.includes("/api/backtest/runs/")) return Promise.resolve(jsonResponse(RUN));
-      if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
+      if (url.includes("/api/backtest/runs/")) return Promise.resolve(jsonResponse(activeRun));
+      if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [activeRun] }));
       return Promise.resolve(jsonResponse({}));
     }),
   );
@@ -207,6 +220,7 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
     global: { plugins: [router] },
   });
   wrappers.push(wrapper);
+  await flushPromises();
   await flushPromises();
   await flushPromises();
 
@@ -268,9 +282,38 @@ afterEach(() => {
 });
 
 describe("BacktestView 参数扫描入口（F-28）", () => {
-  it("admin 选中内置策略任务时显示参数扫描按钮", async () => {
+  it("admin 选中 CODE 策略任务时显示参数扫描按钮", async () => {
     const wrapper = await mountBacktestScan("admin");
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(true);
+  });
+
+  it("旧内置 TREND_ATR 历史任务只读展示，不显示扫描按钮", async () => {
+    const wrapper = await mountBacktestScan("admin", {
+      run: { ...RUN, strategy_id: "TREND_ATR", strategy_name: null },
+      report: {
+        run_id: "run-1",
+        config: { strategy_type: "TREND_ATR" },
+        metrics: {},
+        signal_stats: {},
+      },
+      strategyDetail: "missing",
+    });
+    // 报告仍正常渲染（导出入口存在），但执行入口不再出现。
+    expect(wrapper.text()).toContain("导出 JSON");
+    expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
+  });
+
+  it("IR 任务不显示扫描按钮，也不再请求策略详情", async () => {
+    const wrapper = await mountBacktestScan("admin", {
+      report: {
+        run_id: "run-1",
+        config: { strategy_type: "USER", kind: "IR" },
+        metrics: {},
+        signal_stats: {},
+      },
+    });
+    expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
+    expect(calls.some((call) => call.url.includes("/api/strategies/"))).toBe(false);
   });
 
   it("普通用户选中同一任务时不渲染扫描按钮，也不显示 admin 范围筛选", async () => {
@@ -422,6 +465,8 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
       start_date: "2026-01-01",
       end_date: "2026-03-31",
       grid: { fast_window: [5, 10, 20] },
+      strategy_id: SCAN_STRATEGY_ID,
+      strategy_version: 1,
     });
     // 旧单值 interval 已删除，不保留双路径。
     expect(scanPost()?.body).not.toHaveProperty("interval");
@@ -829,9 +874,21 @@ describe("扫描网格纯函数", () => {
       stopMultiplier: "2",
       startDate: null,
       endDate: null,
+      strategyId: SCAN_STRATEGY_ID,
+      strategyVersion: 1,
       ...overrides,
     };
   }
+
+  it("缺少策略 id/版本时拒绝构建请求（扫描必须绑定 CODE 版本）", () => {
+    expect(buildScanPayload(validScanInput({ strategyId: "" })).error).toContain("缺少策略信息");
+    expect(buildScanPayload(validScanInput({ strategyVersion: 0 })).error).toContain(
+      "缺少有效的策略版本",
+    );
+    expect(buildScanPayload(validScanInput({ strategyVersion: 1 })).payload?.strategy_id).toBe(
+      SCAN_STRATEGY_ID,
+    );
+  });
 
   it("复权方式三值校验：合法值原样输出，非法/缺失默认 ratio", () => {
     expect(DEFAULT_ROLL_ADJUST).toBe("ratio");
@@ -948,6 +1005,8 @@ describe("扫描网格纯函数", () => {
       stopMultiplier: "2",
       startDate: null,
       endDate: null,
+      strategyId: SCAN_STRATEGY_ID,
+      strategyVersion: 1,
     });
     expect(built.payload).toBeNull();
     expect(built.error).toContain(`上限 ${MAX_SCAN_CANDIDATES}`);

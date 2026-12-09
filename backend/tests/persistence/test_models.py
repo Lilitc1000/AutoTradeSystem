@@ -82,7 +82,7 @@ async def test_instrument_unique_constraint(db: Database) -> None:
 
 async def test_strategy_version_chain(db: Database) -> None:
     async with db.session() as session:
-        strategy = Strategy(strategy_id="trend_atr_v1", type="TREND_ATR", universe=["rb", "hc"])
+        strategy = Strategy(strategy_id="trend_atr_v1", type="GRID", universe=["rb", "hc"])
         strategy.versions.append(StrategyVersion(version=1, params={"fast": 5, "slow": 20}))
         strategy.versions.append(StrategyVersion(version=2, params={"fast": 8, "slow": 34}))
         session.add(strategy)

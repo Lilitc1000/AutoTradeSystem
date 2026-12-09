@@ -5,8 +5,10 @@
  *  - **慢执行合法**（`signal<execution`）：信号只登记 pending，等待下一根执行 bar，
  *    并在该 bar open 前用已收盘信号数据重确认；失效丢弃、不承诺立即成交；
  *    前端只提示、不阻断（不得再按旧的“执行周期不能慢于最短信号周期”拦截）；
+ *  - 扫描对象是当前任务的 CODE 策略版本（`strategy_id + strategy_version`），
+ *    不再是内置特殊路径；
  *  - 候选 = `signal_intervals × 参数组合`；候选总数上限 100，超限前端阻断；
- *  - 基础参数只按内置 TREND_ATR 的窗口参数生成数字表单，禁止 JSON 文本域；
+ *  - 基础参数按默认 CODE 策略副本的窗口参数生成数字表单，禁止 JSON 文本域；
  *  - 扫描网格最多 2 个参数，值用逗号/空格分隔正整数；
  *  - 日期范围可选，显式发送 null 表示全部历史（与新建回测口径一致）。
  *
@@ -17,7 +19,7 @@ import { validateDateRange } from "../../lib/backtest_display";
 import type { RollAdjustMode } from "../../api/backtest";
 import type { ScanPayload } from "./api";
 
-/** 内置 TREND_ATR 的可扫描窗口参数（与后端 `TrendATRGenerator.__init__` 一致）。 */
+/** 默认 CODE 策略副本的可扫描窗口参数（与默认模板的 CODE 实现一致）。 */
 export interface BuiltinScanParamField {
   key: "fast_window" | "slow_window" | "atr_window";
   label: string;
@@ -128,7 +130,7 @@ function _number(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** 以当前任务 config.params 为初值；缺失/非法时回落到内置策略默认值。 */
+/** 以当前任务 config.params 为初值；缺失/非法时回落到默认参数。 */
 export function builtinScanParamDefaults(source: unknown): Record<string, number> {
   const raw = _isPlainObject(source) ? source : {};
   const out: Record<string, number> = {};
@@ -437,6 +439,9 @@ export interface ScanPayloadInput {
   endDate: string | null;
   /** B-5 P2：复权口径；非法/缺失默认 ratio。 */
   rollAdjust?: RollAdjustMode | string | null;
+  /** 扫描对象：当前任务的 CODE 策略版本。 */
+  strategyId: string;
+  strategyVersion: number;
 }
 
 /** 组装 `/api/backtest/scan` 请求；返回 error 时调用方不得发起请求。 */
@@ -444,6 +449,12 @@ export function buildScanPayload(input: ScanPayloadInput): {
   payload: ScanPayload | null;
   error: string | null;
 } {
+  if (!input.strategyId) {
+    return { payload: null, error: "缺少策略信息，请从当前 CODE 回测任务进入扫描" };
+  }
+  if (!Number.isInteger(input.strategyVersion) || input.strategyVersion <= 0) {
+    return { payload: null, error: "缺少有效的策略版本，无法发起扫描" };
+  }
   if (input.symbols.length === 0) return { payload: null, error: "请至少选择一个品种" };
 
   const capital = Number(input.capital);
@@ -501,6 +512,8 @@ export function buildScanPayload(input: ScanPayloadInput): {
       end_date: input.endDate || null,
       grid,
       roll_adjust: normalizeRollAdjust(input.rollAdjust),
+      strategy_id: input.strategyId,
+      strategy_version: input.strategyVersion,
     },
     error: null,
   };

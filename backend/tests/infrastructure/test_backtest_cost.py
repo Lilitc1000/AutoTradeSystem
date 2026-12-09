@@ -18,19 +18,12 @@ from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Money, Price, Quantity
-from futures_trading.trading.application.strategy.backtest.engine import (
-    BacktestConfig,
-    BacktestEngine,
-)
 from futures_trading.trading.domain.errors import CostProfileNotFoundError, InsufficientPositionError
-from futures_trading.trading.domain.model.order import Order, OrderStatus
-from futures_trading.trading.domain.model.strategy import StrategyType
+from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.domain.service.cost_model import CostModel
 from futures_trading.trading.infrastructure.backtest.backtest_broker import BacktestBroker
-from futures_trading.trading.infrastructure.backtest.market_data import BacktestMarketData
 from tests.support.cost import (
     TEST_EFFECTIVE_FROM,
-    bucket_cost_model,
     default_cost_model,
 )
 
@@ -235,69 +228,6 @@ class TestCommission:
         broker.on_bar(_bar(ts=datetime(2026, 11, 13, 21, 0)))
         # 正确：21:00 属 2026-11-16 → 20 元/手；错误用 date() 会选 11-13 的 10 元。
         assert broker.commission_total == Decimal("20")
-
-
-class TestEngineTradingDayRoll:
-    """引擎生产路径日切：周五 21:00 夜盘触发今仓转昨仓，平仓按平昨计费。"""
-
-    def test_friday_night_engine_roll_uses_yesterday_rate(
-        self, instrument: Instrument
-    ) -> None:
-        cost_model = bucket_cost_model()
-        bars = [
-            _bar("3500", ts=datetime(2026, 11, 13, 14, 59)),
-            _bar("3500", ts=datetime(2026, 11, 13, 21, 0)),
-            _bar("3600", ts=datetime(2026, 11, 13, 21, 1)),
-        ]
-        broker = BacktestBroker(
-            initial_capital=Money(Decimal("1000000")),
-            cost_model=cost_model,
-            instruments={instrument.contract: instrument},
-        )
-        engine = BacktestEngine(
-            BacktestConfig(
-                strategy_type=StrategyType.TREND_ATR,
-                universe=("rb",),
-                params={},
-                cost_model=cost_model,
-            ),
-            BacktestMarketData({"rb": bars}),
-            broker,
-            {"rb": instrument},
-        )
-        seed = Order(
-            order_id="seed-open",
-            idempotency_key="seed-open",
-            instance_id="bt-cost",
-            contract="rb2510",
-            symbol="rb",
-            direction=Direction.LONG,
-            offset=Offset.OPEN,
-            quantity=Quantity(Decimal("1")),
-            price_type=PriceType.MARKET,
-        )
-        broker.force_fill(seed, seed.quantity, Price(Decimal("3500")), bars[0].ts)
-        engine._fills.apply_fills([seed])  # noqa: SLF001 - 同步引擎实例持仓
-        # 周五日盘提交平今；21:00 夜盘日切后才被撮合，必须按平昨计费。
-        close = broker.submit(
-            OrderCommand(
-                instance_id="bt-cost",
-                contract="rb2510",
-                symbol="rb",
-                direction=Direction.SHORT,
-                offset=Offset.CLOSE_TODAY,
-                quantity=Quantity(Decimal("1")),
-                price_type=PriceType.LIMIT,
-                limit_price=Price(Decimal("3601")),
-                signal_id="engine-day-roll",
-            )
-        )
-        engine.run()
-        assert broker.trade_log[-1]["order_id"] == close.order_id
-        assert broker.trade_log[-1]["close_bucket"] == "YESTERDAY"
-        # 开 10.01 + 平昨 10.01；若日切未生效会取平今 20.01 → 30.02。
-        assert broker.commission_total == Decimal("20.02")
-        assert broker.positions[("bt-cost", "rb2510")].quantity == Decimal("0")
 
 
 class TestSlippage:

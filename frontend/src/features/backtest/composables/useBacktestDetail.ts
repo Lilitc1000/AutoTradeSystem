@@ -14,7 +14,8 @@ import {
   type EquityPoint,
 } from "../../../api/backtest";
 import { marketApi, type BarRow } from "../../../api/market";
-import type { StrategyStateEvent } from "../../../api/strategies";
+import type { StrategyStateEvent, StrategyKind } from "../../../api/strategies";
+import { strategiesApi } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { alignTradeTsToBar, locateTradeBar } from "../../../lib/trade_markers";
 import { buildTradeMarkers } from "../lib/markers";
@@ -25,8 +26,10 @@ import { CHART_INTERVAL_OPTIONS, fmtTime, isRunning } from "../lib/trade_display
 export function useBacktestDetail(options: {
   runId: Ref<string | undefined>;
   runs: Ref<BacktestRunSummary[]>;
+  /** 扫描入口仅 admin 可见（后端仍 403 兜底）；非 admin 不做资格请求。 */
+  isAdmin: Ref<boolean>;
 }) {
-  const { runId, runs } = options;
+  const { runId, runs, isAdmin } = options;
 
   const run = ref<BacktestRunSummary | null>(null);
   const report = ref<BacktestReport | null>(null);
@@ -87,7 +90,53 @@ export function useBacktestDetail(options: {
    *  必须回退到当前显示的 symbols[0]。否则标记过滤条件为空，所有品种成交都会
    *  混画到同一张图（图表本身也按 symbols[0] 渲染）。 */
   const activeChartSymbol = computed(() => chartSymbol.value || symbols.value[0] || "");
-  const isBuiltinRun = computed(() => run.value?.strategy_id === "TREND_ATR");
+
+  /** 扫描入口资格：只有当前任务对应版本是 CODE 时才可扫描。
+   *  报告里有 `kind`（IR）时直接判断；CODE 报告不带 kind，回退到
+   *  `run.strategy_id + run.param_version` 查策略版本（旧内置 TREND_ATR 查不到 → 不可扫描）。 */
+  const scanKind = ref<StrategyKind | null>(null);
+  let _scanSeq = 0;
+
+  function _resetScanKind() {
+    _scanSeq += 1;
+    scanKind.value = null;
+  }
+
+  async function _resolveScanKind(
+    currentRun: BacktestRunSummary,
+    currentReport: BacktestReport | null,
+  ) {
+    const seq = ++_scanSeq;
+    scanKind.value = null;
+    if (!isAdmin.value || !currentReport) return;
+    const reportKind = currentReport.config?.kind;
+    if (reportKind === "IR" || reportKind === "LEGACY") {
+      scanKind.value = reportKind;
+      return;
+    }
+    if (reportKind === "CODE") {
+      scanKind.value = "CODE";
+      return;
+    }
+    const strategyId = currentRun.strategy_id;
+    if (!strategyId) return;
+    try {
+      const detail = await strategiesApi.get(strategyId);
+      if (seq !== _scanSeq) return;
+      const version = (detail.versions ?? []).find(
+        (item) => item.version === currentRun.param_version,
+      );
+      // 未找到具体版本时不猜当前版本类型：扫描必须绑定历史任务的版本。
+      const kind =
+        version?.kind ??
+        (currentRun.param_version === detail.current_version ? detail.kind : null) ??
+        null;
+      if (kind === "CODE" && version?.runnable !== false) scanKind.value = "CODE";
+    } catch {
+      // 旧内置任务（TREND_ATR）或策略已删除：只读展示，不提供扫描。
+      if (seq === _scanSeq) scanKind.value = null;
+    }
+  }
 
   const rollEvents = computed(() => report.value?.config.roll_events ?? []);
 
@@ -133,6 +182,7 @@ export function useBacktestDetail(options: {
     _detailSeq += 1;
     _tradeSeq += 1;
     _chartSeq += 1;
+    _resetScanKind();
     run.value = null;
     report.value = null;
     allTrades.value = [];
@@ -150,6 +200,7 @@ export function useBacktestDetail(options: {
     if (!runId.value) return;
     const currentRunId = runId.value;
     const seq = ++_detailSeq;
+    _resetScanKind();
     detailLoading.value = true;
     detailError.value = null;
     chartError.value = null;
@@ -191,6 +242,9 @@ export function useBacktestDetail(options: {
       } else {
         equity.value = [];
       }
+
+      // 报告已落定后再判定扫描资格；不阻塞详情首屏。
+      void _resolveScanKind(runResp, report.value);
 
       const universe = runResp.universe ?? [];
       if (universe.length && !universe.includes(chartSymbol.value)) {
@@ -352,6 +406,12 @@ export function useBacktestDetail(options: {
     { immediate: true },
   );
 
+  /** 登录/角色信息晚于详情加载时补一次扫描资格判定；降级为普通用户立即隐藏。 */
+  watch(isAdmin, (admin) => {
+    if (admin && run.value && report.value) void _resolveScanKind(run.value, report.value);
+    else if (!admin) _resetScanKind();
+  });
+
   return {
     run,
     report,
@@ -379,7 +439,7 @@ export function useBacktestDetail(options: {
     equityNote,
     symbols,
     activeChartSymbol,
-    isBuiltinRun,
+    scanKind,
     rollEvents,
     chartSymbolOptions,
     markers,

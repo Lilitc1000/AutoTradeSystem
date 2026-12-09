@@ -22,6 +22,9 @@ export interface ScanPayload {
   end_date: string | null;
   /** B-5 P2：换月复权口径，与新建回测一致；后端默认 ratio。 */
   roll_adjust: RollAdjustMode;
+  /** 扫描对象：必须是 CODE 策略版本（后端 IR/LEGACY 返回 422）。 */
+  strategy_id: string;
+  strategy_version: number;
 }
 
 export interface ScanResultRow {
@@ -57,6 +60,9 @@ export interface ScanResponse {
   failures: ScanFailureRow[];
   /** 各候选 pending 统计的聚合；旧响应可能缺失，前端显示“未记录”。 */
   pending_stats?: Record<string, number> | null;
+  /** 本次扫描实际使用的策略/版本（旧响应可能缺失）。 */
+  strategy_id?: string | null;
+  strategy_version?: number | null;
 }
 
 /** 扫描错误：`message` 已是面向用户的中文；`code` 供排查（不直接展示英文码）。 */

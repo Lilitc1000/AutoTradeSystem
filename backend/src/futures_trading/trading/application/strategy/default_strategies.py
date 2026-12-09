@@ -25,7 +25,7 @@ from futures_trading.strategy_sdk import Bar, CodeContext, Strategy
 
 
 class DefaultTrendAtr(Strategy):
-    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（SDK）。"""
+    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（SDK v2）。"""
 
     name = "默认趋势策略"
     supported_intervals = ("15m", "60m")

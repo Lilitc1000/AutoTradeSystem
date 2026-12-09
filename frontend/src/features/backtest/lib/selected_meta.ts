@@ -32,6 +32,8 @@ export function buildSelectedMeta(
   return {
     strategyName: String(cfg.strategy_name ?? cfg.strategy_type ?? "-"),
     reportMeta: buildReportMeta(cfg, {
+      // 仅用于历史内置任务报告缺周期时按 interval_minutes 推导展示；
+      // 不控制回测/扫描入口（旧任务只读，不可重跑/扫描）。
       isBuiltin: run?.strategy_id === "TREND_ATR",
       intervalMinutes: run?.interval_minutes ?? null,
     }),

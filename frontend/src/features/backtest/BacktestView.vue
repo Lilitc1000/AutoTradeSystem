@@ -93,7 +93,7 @@ const {
   equityNote,
   symbols,
   activeChartSymbol,
-  isBuiltinRun,
+  scanKind,
   rollEvents,
   chartSymbolOptions,
   markers,
@@ -109,7 +109,7 @@ const {
   onChartIntervalChange,
   openTradeOnChart,
   startPolling,
-} = useBacktestDetail({ runId: toRef(props, "runId"), runs });
+} = useBacktestDetail({ runId: toRef(props, "runId"), runs, isAdmin });
 
 const {
   createOpen,
@@ -232,20 +232,35 @@ function exportTradesCsv() {
   download(payload.filename, payload.content, payload.type);
 }
 
+/** 扫描入口：admin + 当前任务版本确为 CODE（IR/LEGACY/旧内置任务不可扫描）。 */
+const canScan = computed(
+  () => isAdmin.value && Boolean(report.value) && scanKind.value === "CODE",
+);
+
 function openScan() {
   // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
-  if (!isAdmin.value || !run.value || !isBuiltinRun.value) return;
+  if (!canScan.value || !run.value) return;
   scanOpen.value = true;
   // 品种树复用市场 instruments；未加载时打开弹窗即拉取，避免空白选择器。
   if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
 }
 
-/** 扫描弹窗打开时的默认值：当前任务周期/参数/资金，缺失回落到内置默认。 */
+/** 扫描弹窗默认值：当前任务报告参数/周期 + 实际策略版本，缺失回落到默认。 */
 const scanDefaults = computed(() => {
   const cfg = report.value?.config ?? {};
+  const signals = Array.isArray(cfg.signal_intervals) ? cfg.signal_intervals : [];
+  const signalInterval =
+    signals[0] ?? intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day";
+  const executionInterval =
+    typeof cfg.execution_interval === "string" && cfg.execution_interval
+      ? cfg.execution_interval
+      : signalInterval;
   return {
+    strategyId: run.value?.strategy_id ?? "",
+    strategyVersion: run.value?.param_version ?? 0,
     symbols: run.value?.universe ?? [],
-    signalInterval: intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day",
+    signalInterval,
+    executionInterval,
     params: (cfg.params as Record<string, unknown> | undefined) ?? null,
     capital: String(cfg.initial_capital ?? "1000000"),
     riskPct: String(cfg.risk_per_trade_pct ?? "0.01"),
@@ -327,8 +342,7 @@ onMounted(async () => {
               :report="report"
               :all-trades="allTrades"
               :selected-meta="selectedMeta"
-              :is-admin="isAdmin"
-              :is-builtin-run="isBuiltinRun"
+              :can-scan="canScan"
               :running="isRunning(run)"
               @export-report="exportReport"
               @export-csv="exportTradesCsv"
@@ -442,8 +456,11 @@ onMounted(async () => {
 
     <ScanModal
       v-model:show="scanOpen"
+      :strategy-id="scanDefaults.strategyId"
+      :strategy-version="scanDefaults.strategyVersion"
       :default-symbols="scanDefaults.symbols"
       :default-signal-interval="scanDefaults.signalInterval"
+      :default-execution-interval="scanDefaults.executionInterval"
       :default-params="scanDefaults.params"
       :default-capital="scanDefaults.capital"
       :default-risk-pct="scanDefaults.riskPct"

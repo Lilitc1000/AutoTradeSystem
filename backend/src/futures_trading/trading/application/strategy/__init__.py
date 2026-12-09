@@ -22,6 +22,7 @@ from ....common.account_ports import (
 from .catalog import (
     create_strategy,
     delete_strategy,
+    get_default_strategy,
     get_strategy,
     list_strategies,
     seed_default_strategy,
@@ -94,6 +95,7 @@ __all__ = [
     "ensure_risk_limits_frozen",
     "delete_version",
     "get_active_instances",
+    "get_default_strategy",
     "get_instance_state",
     "get_instance_status",
     "get_strategy",

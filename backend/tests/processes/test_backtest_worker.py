@@ -62,7 +62,7 @@ async def _seed(
         session.add(
             BacktestRun(
                 run_id=run_id,
-                strategy_id="TREND_ATR",
+                strategy_id="stg-test",
                 param_version=1,
                 universe=["rb"],
                 interval_minutes=1440,

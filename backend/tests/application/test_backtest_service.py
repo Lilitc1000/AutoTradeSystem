@@ -113,7 +113,7 @@ class TestJobSpec:
 
 
 def _extend_calendar_to_2024(cache: Path) -> None:
-    """conftest 测试日历默认只覆盖 2025-2027；load_inputs 会按区间裁剪真实
+    """conftest 测试日历默认只覆盖 2025-2027；_load_range_bars 会按区间裁剪真实
     换月事件（2024 起），区间用例需补 2024 覆盖（与全历史 1m 用例同口径）。"""
     from futures_trading.common import trading_calendar
 
@@ -165,8 +165,8 @@ class TestDateRange:
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
         monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
         spec = BacktestJobSpec.from_dict({"symbols": ["rb"]})
-        _config, loaded, _instruments = backtest_service.load_inputs(spec)
-        assert loaded["rb"] == bars
+        loaded = backtest_service._load_range_bars("rb", "day", spec)
+        assert loaded == bars
 
     def test_filter_includes_start_and_end_days(
         self, monkeypatch: pytest.MonkeyPatch, _trading_calendar_cache: Path
@@ -181,8 +181,8 @@ class TestDateRange:
                 "end_date": "2026-01-08",
             }
         )
-        _config, loaded, _instruments = backtest_service.load_inputs(spec)
-        assert [bar.ts.date() for bar in loaded["rb"]] == [
+        loaded = backtest_service._load_range_bars("rb", "day", spec)
+        assert [bar.ts.date() for bar in loaded] == [
             date(2026, 1, 6),
             date(2026, 1, 7),
             date(2026, 1, 8),
@@ -197,8 +197,8 @@ class TestDateRange:
         spec = BacktestJobSpec.from_dict(
             {"symbols": ["rb"], "start_date": "2026-01-08"}
         )
-        _config, loaded, _instruments = backtest_service.load_inputs(spec)
-        assert [bar.ts.date() for bar in loaded["rb"]] == [
+        loaded = backtest_service._load_range_bars("rb", "day", spec)
+        assert [bar.ts.date() for bar in loaded] == [
             date(2026, 1, 8),
             date(2026, 1, 9),
         ]
@@ -214,7 +214,7 @@ class TestDateRange:
             }
         )
         with pytest.raises(ValidationError, match="内无 day 历史数据"):
-            backtest_service.load_inputs(spec)
+            backtest_service._load_range_bars("rb", "day", spec)
 
     def test_single_bar_range_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bars = [_bar(START)]
@@ -227,22 +227,7 @@ class TestDateRange:
             }
         )
         with pytest.raises(ValidationError, match="不足"):
-            backtest_service.load_inputs(spec)
-
-
-class TestClassicRollAdjust:
-    """B-5：经典（内置）路径把请求口径写入 BacktestConfig，不再固定默认。"""
-
-    def test_load_inputs_passes_roll_adjust(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        bars = [_bar(START), _bar(START + timedelta(days=1))]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
-        spec = BacktestJobSpec.from_dict(
-            {"symbols": ["rb"], "interval": "day", "roll_adjust": "difference"}
-        )
-        config, _loaded, _instruments = backtest_service.load_inputs(spec)
-        assert config.roll_adjust == "difference"
+            backtest_service._load_range_bars("rb", "day", spec)
 
 
 class TestStrategyJobRollRange:
@@ -612,7 +597,7 @@ class TestRecoverOrphanPending:
             session.add(
                 BacktestRun(
                     run_id=run_id,
-                    strategy_id="TREND_ATR",
+                    strategy_id="stg-test",
                     param_version=1,
                     universe=["rb"],
                     interval_minutes=1440,
@@ -698,7 +683,7 @@ class TestBacktestTradeCostPersistence:
             session.add(
                 BacktestRun(
                     run_id="bt-cost-persist",
-                    strategy_id="TREND_ATR",
+                    strategy_id="stg-test",
                     param_version=1,
                     universe=["rb"],
                     interval_minutes=1440,
@@ -708,39 +693,6 @@ class TestBacktestTradeCostPersistence:
                     request={"symbols": ["rb"], "interval": "day"},
                 )
             )
-
-    async def test_real_backtest_trades_persist_cost_detail(
-        self, db, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from sqlalchemy import select
-
-        from futures_trading.common.instrument_registry import get_instrument
-        from futures_trading.trading.application.strategy.backtest import backtest_service as service
-        from futures_trading.trading.application.strategy.backtest.runner import run_backtest
-        from futures_trading.trading.infrastructure.persistence.models import BacktestTrade
-        from tests.application.test_runner import make_config, synthesize
-
-        await self._seed_run(db)
-        monkeypatch.setattr(service, "database", db)
-        report = run_backtest(
-            make_config(),
-            {"rb": synthesize("rb")},
-            {"rb": get_instrument("rb")},
-            run_id="bt-cost-persist",
-        )
-        assert report.trades
-        await service.finish_run("bt-cost-persist", report)
-
-        async with db.session() as session:
-            rows = list((await session.execute(select(BacktestTrade))).scalars().all())
-        assert rows
-        for row in rows:
-            assert row.slippage_cost is not None
-            assert isinstance(row.fee_detail, dict)
-            assert row.fee_detail["commission_mode"] == "PER_LOT"
-            assert "exchange_fee" in row.fee_detail
-            assert "min_applied" in row.fee_detail
-            assert row.fee_detail["close_bucket"] in (None, "TODAY", "YESTERDAY")
 
     async def test_trades_without_cost_detail_stay_null(
         self, db, monkeypatch: pytest.MonkeyPatch

@@ -6,9 +6,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.strategy.backtest.engine import BacktestConfig, BacktestResult
+from futures_trading.trading.application.strategy.backtest.engine import BacktestResult
 from futures_trading.trading.application.strategy.backtest.ir_backtest import (
     IrBacktestConfig,
     IrBacktestResult,
@@ -25,13 +24,11 @@ from futures_trading.trading.application.strategy.backtest.report_meta import (
     build_roll_meta,
     interval_label_from_minutes,
 )
-from futures_trading.trading.application.strategy.backtest.runner import run_backtest
 from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestConfig,
     build_strategy_report,
 )
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
-from tests.support.cost import legacy_cost_model
 
 BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
@@ -157,32 +154,6 @@ class TestRollMeta:
         assert meta.applicable is False
         assert meta.status == ROLL_STATUS_NOT_APPLICABLE
         assert meta.reason == ROLL_REASON_DISABLED
-
-
-class TestBuiltinReportMeta:
-    def test_execution_interval_is_derived_from_interval_minutes(self) -> None:
-        """config.interval 为空时仍按真实 bar 的 interval_minutes 推导（60m 不写 1h）。"""
-        bars = [_bar(60, index, str(3500 + index)) for index in range(120)]
-        config = BacktestConfig(
-            universe=("rb",),
-            params={"fast_window": 5, "slow_window": 20, "atr_window": 20},
-            cost_model=legacy_cost_model(),
-            interval="",
-        )
-        report = run_backtest(
-            config,
-            {"rb": bars},
-            {"rb": get_instrument("rb")},
-            run_id="report-meta-builtin",
-        )
-        cfg = report.to_dict()["config"]
-        assert cfg["execution_interval"] == "60m"
-        assert cfg["signal_intervals"] == ["60m"]
-        assert cfg["execution_interval_applicable"] is True
-        assert cfg["signal_intervals_applicable"] is True
-        assert cfg["roll_applicable"] is False
-        assert cfg["roll_status"] == ROLL_STATUS_NOT_APPLICABLE
-        assert cfg["roll_reason"] == ROLL_REASON_NO_EVENT_DATA
 
 
 class TestCodeReportMeta:

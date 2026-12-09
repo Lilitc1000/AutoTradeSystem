@@ -135,8 +135,6 @@ files = [
 [domains.strategy]
 files = [
   "trading/application/strategy/backtest/backtest_service.py",
-  "trading/application/strategy/backtest/builtin_semantics.py",
-  "trading/application/strategy/backtest/builtin_signal_runtime.py",
   "trading/application/strategy/backtest/engine.py",
   "trading/application/strategy/backtest/ir_backtest.py",
   "trading/application/strategy/backtest/metrics.py",
@@ -195,8 +193,6 @@ files = [
   "trading/application/strategy/live/strategy_runtime.py",
   "trading/application/strategy/live/strategy_runtime_observation.py",
   "trading/application/strategy/live/strategy_runtime_state.py",
-  "trading/application/strategy/pending_execution.py",
-  "trading/application/strategy/signals.py",
   "trading/application/strategy/state/dto.py",
   "trading/application/strategy/state/payload.py",
   "trading/application/strategy/state/service.py",

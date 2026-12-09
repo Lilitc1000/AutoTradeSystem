@@ -39,7 +39,6 @@ tests/application/test_strategy_ir_legacy.py
 tests/application/test_strategy_runtime_retired.py
 tests/application/test_strategy_ir_backtest.py
 tests/application/test_strategy_ir_roll.py
-tests/infrastructure/test_backtest_roll.py
 tests/application/test_strategy_ir_runtime.py
 tests/application/test_strategy_live_runtime.py
 tests/application/test_strategy_live_bar_source.py
@@ -66,17 +65,9 @@ tests/application/test_cost_profile_api.py
 tests/domain/test_cost_model.py
 tests/infrastructure/test_backtest_cost.py
 tests/application/test_strategy_ir_cost.py
-tests/application/test_backtest_cost_report.py
 
-tests/infrastructure/test_backtest_engine.py
-tests/infrastructure/test_roll_adjust_series.py
 tests/application/test_strategy_backtest.py
-tests/application/test_builtin_signal_runtime.py
-tests/application/test_multiperiod_timing.py
-tests/application/test_multiperiod_equivalence.py
-tests/application/test_shared_mechanism_boundary.py
 tests/application/test_roll_execution.py
-tests/application/test_equivalence_baseline.py
 
 tests/application/test_order_outbox.py
 

@@ -136,10 +136,22 @@ def _write_cache(path: Path, calendar: _Calendar) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
+        # 沙箱 worker 以容器 uid 运行、data 只读挂载；缓存必须可跨 uid 读取。
+        os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+
+
+def ensure_cache_readable() -> None:
+    """沙箱启动前确保交易日历缓存可被沙箱 uid 读取（旧缓存是 0600）。"""
+    try:
+        if CACHE_PATH.exists():
+            os.chmod(CACHE_PATH, 0o644)
+    except OSError:
+        # 权限不足时由调用方 fail-closed（沙箱内日历不可用），不在此吞掉业务错误。
+        return
 
 
 def _fetch_holidays(url: str) -> object:

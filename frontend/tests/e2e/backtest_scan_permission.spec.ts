@@ -8,12 +8,13 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
+import { SCAN_STRATEGY_ID, scanStrategyDetail } from "../helpers/backtest_scan";
 
 const RUN = {
   run_id: "bt-e2e-f28",
   owner_id: 1,
-  strategy_id: "TREND_ATR",
-  strategy_name: null,
+  strategy_id: SCAN_STRATEGY_ID,
+  strategy_name: "默认趋势策略",
   param_version: 1,
   universe: ["rb"],
   interval_minutes: 1440,
@@ -32,7 +33,7 @@ const REPORT = {
   error: null,
   report: {
     run_id: RUN.run_id,
-    config: { strategy_type: "TREND_ATR" },
+    config: { strategy_type: "USER", params: { fast_window: 10, slow_window: 30, atr_window: 20 } },
     metrics: {
       total_return_pct: 1.2,
       max_drawdown_pct: -0.4,
@@ -47,6 +48,9 @@ const REPORT = {
 
 /** 回测页最小 mock：列表/详情/报告/分页/权益；GT 其他请求继续走真实后端。 */
 async function installBacktestMock(page: Page): Promise<void> {
+  await page.route(/\/api\/strategies\/strat-scan$/, (route) =>
+    route.fulfill({ json: scanStrategyDetail() }),
+  );
   await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
     route.fulfill({ json: { runs: [RUN] } }),
   );
@@ -64,7 +68,7 @@ async function installBacktestMock(page: Page): Promise<void> {
   );
 }
 
-/** 选中内置策略任务并等待报告渲染完成（导出按钮出现 = report 已就绪）。 */
+/** 选中 CODE 策略任务并等待报告渲染完成（导出按钮出现 = report 已就绪）。 */
 async function openBuiltinRun(page: Page): Promise<void> {
   await page.goto("/backtest");
   const row = page.getByTestId("backtest-run-row").filter({ hasText: RUN.run_id });
@@ -91,7 +95,7 @@ test.describe("F-28 参数扫描入口角色可见性", () => {
     await expect(page.getByTestId("backtest-scope")).toHaveCount(0);
   });
 
-  test("admin 选中内置策略任务可见扫描按钮", async ({ page }) => {
+  test("admin 选中 CODE 策略任务可见扫描按钮", async ({ page }) => {
     test.setTimeout(45_000);
     await login(page);
     await installBacktestMock(page);
@@ -101,7 +105,7 @@ test.describe("F-28 参数扫描入口角色可见性", () => {
     await expect(scan).toBeVisible();
     await scan.click();
     await expect(
-      page.getByRole("heading", { name: "参数扫描（内置策略）", exact: true }),
+      page.getByRole("heading", { name: "参数扫描", exact: true }),
     ).toBeVisible();
     // R-11.9：admin 打开后可见多信号周期 + 单执行周期真实控件。
     await expect(page.getByTestId("backtest-scan-signal-intervals")).toBeVisible();
