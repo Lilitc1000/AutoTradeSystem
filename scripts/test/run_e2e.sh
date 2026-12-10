@@ -121,6 +121,7 @@ esac
 export E2E_IR_OWNER_USERNAME
 
 STACK_STARTED=0
+CLEANUP_WARNINGS=()
 
 read_data_plane_db() {
     "${COMPOSE[@]}" exec -T api_e2e python3 -c '
@@ -129,48 +130,249 @@ print(urllib.parse.urlsplit(os.environ["DATABASE_URL"]).path.lstrip("/") or "")
 '
 }
 
+# 清理步骤包装：失败不再被 `|| true` 静默吞掉，而是写日志并汇总到 CLEANUP_WARNINGS。
+# 清理是尽力而为的收尾，失败不改变测试退出码（避免掩盖真实用例结果）。
+cleanup_step() {
+    local label="$1"
+    shift
+    local out rc
+    if out="$("$@" 2>&1)"; then
+        return 0
+    else
+        rc=$?
+    fi
+    CLEANUP_WARNINGS+=("$label (rc=$rc)")
+    echo "CLEANUP_WARN: $label 失败 rc=$rc" >&2
+    if [ -n "$out" ]; then
+        printf '%s\n' "$out" | tail -n 5 >&2
+    fi
+    return 0
+}
+
+# cleanup 前确保 api_e2e 可 exec：容器可能已被 stop / 已退出。缺失时重新拉起同一
+# 隔离一次性容器（仍受 DATABASE_URL 库名断言约束），避免 `compose exec` 静默失败
+# 导致 e2e_ 临时账号残留。
+ensure_api_e2e_running() {
+    local running
+    running="$("${COMPOSE[@]}" ps --status running -q api_e2e 2>/dev/null | head -n1)"
+    if [ -n "$running" ]; then
+        return 0
+    fi
+    echo "cleanup: api_e2e 未运行，重新拉起后继续清理" >&2
+    if ! "${COMPOSE[@]}" up -d api_e2e >/dev/null 2>&1; then
+        CLEANUP_WARNINGS+=("无法启动 api_e2e 进行清理")
+        echo "CLEANUP_WARN: 无法启动 api_e2e，跳过数据清理" >&2
+        return 1
+    fi
+    local i
+    for ((i = 1; i <= 30; i++)); do
+        if "${COMPOSE[@]}" exec -T api_e2e true >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    CLEANUP_WARNINGS+=("api_e2e 启动超时")
+    echo "CLEANUP_WARN: api_e2e 启动超时，跳过数据清理" >&2
+    return 1
+}
+
 # 清理 E2E-W3 假账号/保护单/结算（不删用户）；仅脚本自动生成的临时账号才删用户本身。
 cleanup_e2e_data() {
+    if ! ensure_api_e2e_running; then
+        return 0
+    fi
     local db_name
     # 写操作前再断言一次：必须精确等于 autotrade_test。
     # 不能依赖 seed 脚本的 _test/e2e 子串默认放行（如 autotrade_test_backup 也会命中）。
     if ! db_name="$(read_data_plane_db 2>/dev/null)"; then
-        echo "cleanup 跳过：无法读取 api_e2e 的 DATABASE_URL（容器可能已停止）" >&2
+        CLEANUP_WARNINGS+=("无法读取 api_e2e 的 DATABASE_URL")
+        echo "CLEANUP_WARN: 无法读取 api_e2e 的 DATABASE_URL，跳过数据清理" >&2
         return 0
     fi
     if [ "$db_name" != "$E2E_DB" ]; then
         echo "cleanup 拒绝执行：api_e2e 库名为 '$db_name'，不是 '$E2E_DB'" >&2
         return 0
     fi
-    "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+    cleanup_step "seed_e2e_trading_data --delete" \
+        "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_trading_data.py' \
-        >/dev/null 2>&1 || true
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_trading_data.py'
     # W-MA-E 真实后端夹具（三态/owner 只读/容量不足/DRAINING）：必须在删用户前清理。
-    "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+    # 注意 seed_e2e_account_runtime 读的是 E2E_WMAE_USERNAME（WMAE 专属 owner），
+    # 不是主 E2E_USERNAME；此前误传 E2E_USERNAME 一直静默失败。
+    cleanup_step "seed_e2e_account_runtime --delete (wmae)" \
+        "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py' \
-        >/dev/null 2>&1 || true
-    "${COMPOSE[@]}" exec -T -e E2E_WMAE_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
-        api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py' \
-        >/dev/null 2>&1 || true
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_account_runtime.py'
     # F-10-P1（W-P1-6）真实后端夹具：删 task/legs/orders/positions/protective/owner。
-    "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+    cleanup_step "seed_e2e_manual_close --delete" \
+        "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py' \
-        >/dev/null 2>&1 || true
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_manual_close.py'
     # IR 详情夹具：固定 strategy/version/instance + 专用账号 + 独立 owner
     # （不依赖 E2E_USERNAME；仍在删主 E2E 用户前清理）。
-    "${COMPOSE[@]}" exec -T -e E2E_IR_OWNER_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+    cleanup_step "seed_e2e_strategy_ir --delete" \
+        "${COMPOSE[@]}" exec -T -e E2E_IR_OWNER_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
         api_e2e \
-        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_strategy_ir.py' \
-        >/dev/null 2>&1 || true
+        bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_strategy_ir.py'
     if [ "$GENERATED_USER" = "1" ]; then
-        "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
+        # 回测 equity/产物由 root 的 backtest_worker_e2e 写入，api_e2e（uid 1000）
+        # 删不掉会让 seed_e2e_user --delete 中途 PermissionError、用户残留。
+        # 删用户前先用 root worker 清掉该 owner 的 run 目录。
+        cleanup_e2e_backtest_files
+        cleanup_step "seed_e2e_user --delete" \
+            "${COMPOSE[@]}" exec -T -e E2E_USERNAME -e E2E_DELETE=1 -e E2E_ALLOW_DB \
             api_e2e \
-            bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_user.py' \
-            >/dev/null 2>&1 || true
+            bash -lc 'cd /workspace/backend && PYTHONPATH=src python3 scripts/seed/seed_e2e_user.py'
+    fi
+}
+
+# run_id 安全校验：必须 bt- 前缀，且不得含路径分隔符 / 上溯 / 空白。
+# 直接拼进 `rm -rf data/backtest/<run_id>`，任何越界字符都必须拒绝（fail-closed）。
+is_safe_run_id() {
+    local rid="$1"
+    [ -n "$rid" ] || return 1
+    case "$rid" in
+        bt-*) ;;
+        *) return 1 ;;
+    esac
+    case "$rid" in
+        */*|*..*|*[[:space:]]*) return 1 ;;
+    esac
+    return 0
+}
+
+# 以 root 删除 data/backtest/<run_id>：回测 equity 等产物由 backtest_worker_e2e
+# 以 0:0 写入，api_e2e（uid 1000）删不掉。
+# 不依赖 backtest_worker_e2e 常驻：worker 可能已被 stop/崩溃/未启动，此时 `compose
+# exec backtest_worker_e2e` 会静默失败。改用一次性 root 容器（复用 api_e2e 镜像与
+# 同一 /workspace 挂载），保证 worker 不在时仍能完成清理。
+remove_backtest_dir_as_root() {
+    local rid="$1"
+    "${COMPOSE[@]}" run --rm --no-deps -u root api_e2e \
+        rm -rf "/workspace/backend/data/backtest/$rid" >/dev/null 2>&1
+}
+
+# 删除主 E2E owner 在 data/backtest/<run_id>/ 下的回测产物（root 属主）。
+# run_id 从 DB 精确读取并逐个安全校验，只删该 e2e owner 的目录。
+cleanup_e2e_backtest_files() {
+    local raw rid
+    local -a run_ids=()
+    if ! raw="$("${COMPOSE[@]}" exec -T -e E2E_USERNAME api_e2e python3 - <<'PY' 2>/dev/null
+import asyncio
+import os
+import urllib.parse
+
+import asyncpg
+
+raw = os.environ["DATABASE_URL"]
+parsed = urllib.parse.urlsplit(raw.replace("postgresql+asyncpg://", "postgresql://", 1))
+if parsed.path.lstrip("/") != "autotrade_test":
+    raise SystemExit(2)
+dsn = urllib.parse.urlunsplit(
+    (parsed.scheme, parsed.netloc, parsed.path, parsed.query, parsed.fragment)
+)
+
+
+async def main() -> None:
+    conn = await asyncpg.connect(dsn)
+    try:
+        rows = await conn.fetch(
+            "SELECT b.run_id FROM backtest_runs b JOIN web_users u ON u.id = b.owner_id "
+            "WHERE u.username = $1",
+            os.environ["E2E_USERNAME"],
+        )
+    finally:
+        await conn.close()
+    for row in rows:
+        print(row["run_id"])
+
+
+asyncio.run(main())
+PY
+)"; then
+        CLEANUP_WARNINGS+=("查询 e2e 回测产物失败")
+        echo "CLEANUP_WARN: 查询 e2e 回测产物失败，跳过回测产物清理" >&2
+        return 0
+    fi
+    # run_id 逐行读取（不按空白分词），避免含空白的异常值被拆成多个片段绕过校验。
+    while IFS= read -r rid; do
+        [ -n "$rid" ] && run_ids+=("$rid")
+    done <<< "$raw"
+    for rid in "${run_ids[@]}"; do
+        if ! is_safe_run_id "$rid"; then
+            CLEANUP_WARNINGS+=("跳过不安全 run_id：$rid")
+            echo "CLEANUP_WARN: run_id '$rid' 未通过安全校验（需 bt- 前缀且不含 /、..、空白），跳过删除" >&2
+            continue
+        fi
+        if ! remove_backtest_dir_as_root "$rid"; then
+            CLEANUP_WARNINGS+=("删除回测产物 $rid 失败")
+            echo "CLEANUP_WARN: 删除回测产物 $rid 失败" >&2
+        fi
+    done
+}
+
+# 清理后核对 e2e_ 前缀残留（用户/账号/回测/策略/实例/保护单）。有残留只 warning，不改退出码。
+# 归属口径：六张表均通过 owner_id → web_users.id 关联到 e2e owner；owner_id 为 NULL 的
+# 历史/系统行无法安全归属到 e2e owner，不计入残留（也不应算作 e2e 创建的数据）。
+report_cleanup_residue() {
+    local out
+    if ! out="$("${COMPOSE[@]}" exec -T api_e2e python3 - <<'PY' 2>&1
+import asyncio
+import json
+import os
+import urllib.parse
+
+import asyncpg
+
+raw = os.environ["DATABASE_URL"]
+parsed = urllib.parse.urlsplit(raw.replace("postgresql+asyncpg://", "postgresql://", 1))
+if parsed.path.lstrip("/") != "autotrade_test":
+    raise SystemExit("refuse: not autotrade_test")
+dsn = urllib.parse.urlunsplit(
+    (parsed.scheme, parsed.netloc, parsed.path, parsed.query, parsed.fragment)
+)
+QUERY = """
+SELECT
+  (SELECT count(*) FROM web_users WHERE username LIKE 'e2e\\_%') AS users,
+  (SELECT count(*) FROM trade_accounts a JOIN web_users u ON u.id = a.owner_id
+     WHERE u.username LIKE 'e2e\\_%') AS accounts,
+  (SELECT count(*) FROM backtest_runs b JOIN web_users u ON u.id = b.owner_id
+     WHERE u.username LIKE 'e2e\\_%') AS backtests,
+  (SELECT count(*) FROM strategies s JOIN web_users u ON u.id = s.owner_id
+     WHERE u.username LIKE 'e2e\\_%') AS strategies,
+  (SELECT count(*) FROM strategy_instances i JOIN web_users u ON u.id = i.owner_id
+     WHERE u.username LIKE 'e2e\\_%') AS strategy_instances,
+  (SELECT count(*) FROM protective_orders p JOIN web_users u ON u.id = p.owner_id
+     WHERE u.username LIKE 'e2e\\_%') AS protective_orders
+"""
+
+
+async def main() -> None:
+    conn = await asyncpg.connect(dsn)
+    try:
+        row = await conn.fetchrow(QUERY)
+    finally:
+        await conn.close()
+    print(json.dumps({k: int(row[k]) for k in row.keys()}))
+
+
+asyncio.run(main())
+PY
+)"; then
+        CLEANUP_WARNINGS+=("残留检查失败")
+        echo "CLEANUP_WARN: 无法核对 e2e_ 残留" >&2
+        return 0
+    fi
+    echo "清理后 e2e_ 残留：$out"
+    # 键含义：users=web_users，accounts=trade_accounts，backtests=backtest_runs，
+    # strategies=strategies，strategy_instances=strategy_instances，
+    # protective_orders=protective_orders（均按 e2e_ owner/username 过滤）。
+    local total
+    total="$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(int(v) for v in d.values()))' 2>/dev/null || echo 0)"
+    if [ "${total:-0}" -gt 0 ]; then
+        CLEANUP_WARNINGS+=("e2e_ 残留：$out")
+        echo "CLEANUP_WARN: 仍有 e2e_ 残留（用户/账号/回测/策略/实例/保护单），需人工排查" >&2
     fi
 }
 
@@ -178,6 +380,14 @@ on_exit() {
     local rc=$?
     if [ "$STACK_STARTED" = "1" ]; then
         cleanup_e2e_data
+        report_cleanup_residue
+        if [ "${#CLEANUP_WARNINGS[@]}" -gt 0 ]; then
+            echo "清理完成，${#CLEANUP_WARNINGS[@]} 个警告：" >&2
+            local w
+            for w in "${CLEANUP_WARNINGS[@]}"; do
+                echo "  - $w" >&2
+            done
+        fi
         # 只停本轮 e2e 服务（-e2e 专属）；不对生产服务执行 down/rm。
         "${COMPOSE[@]}" stop "${E2E_SERVICES[@]}" >/dev/null 2>&1 || true
     fi
@@ -221,12 +431,65 @@ assert_validation_worker() {
     fi
 }
 
+# ---- 测试库 schema 重置（G-15；只动隔离库 autotrade_test）----
+# 背景：r0f 等后端测试通过 Base.metadata.create_all 建表但不写 alembic_version；
+# 若随后从 base 重放迁移会撞 "relation already exists"。这里在迁移前把测试库
+# public schema 清空再重建，使 alembic 从空库干净重放，消除 create_all 与
+# alembic 版本不一致。仅重置隔离测试库，绝不触碰 autotrade 或其他库。
+# 连接串取自容器内 DATABASE_URL，密码不经 argv/输出；库名做双重精确断言。
+reset_test_schema() {
+    "${COMPOSE[@]}" exec -T api_e2e python3 - <<'PY'
+import asyncio
+import os
+import sys
+
+import asyncpg
+import urllib.parse
+
+raw = os.environ["DATABASE_URL"]
+# SQLAlchemy 形式 postgresql+asyncpg://... -> asyncpg DSN（密码留在 DSN 内，不打印）。
+parsed = urllib.parse.urlsplit(raw.replace("postgresql+asyncpg://", "postgresql://", 1))
+db_name = parsed.path.lstrip("/")
+# 精确匹配，不能用 _test/e2e 子串：autotrade_test_backup 之类必须拒绝。
+if db_name != "autotrade_test":
+    print(f"拒绝重置：DATABASE_URL 库名为 {db_name!r}，不是 'autotrade_test'", file=sys.stderr)
+    raise SystemExit(2)
+dsn = urllib.parse.urlunsplit(
+    (parsed.scheme, parsed.netloc, parsed.path, parsed.query, parsed.fragment)
+)
+
+
+async def main() -> None:
+    conn = await asyncpg.connect(dsn)
+    try:
+        current = await conn.fetchval("SELECT current_database()")
+        if current != "autotrade_test":
+            print(f"拒绝重置：实际连接库为 {current!r}", file=sys.stderr)
+            raise SystemExit(2)
+        await conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        await conn.execute("CREATE SCHEMA public")
+        print("已重置 autotrade_test.public（DROP SCHEMA public CASCADE + CREATE SCHEMA public）")
+    finally:
+        await conn.close()
+
+
+asyncio.run(main())
+PY
+}
+
 "${COMPOSE[@]}" up -d api_e2e
 STACK_STARTED=1
 assert_data_plane api_e2e
 echo "E2E 数据面：DB=$E2E_DB Redis前缀=$E2E_REDIS_PREFIX（api_e2e 已校验）"
 
+# reset 前停掉可能残留的其他 e2e 服务：上次异常退出/手工启动的 api_dashboard_e2e 等
+# 会持有旧 schema 的连接（旧 pg_type OID），DROP SCHEMA 后它们再建同名表会撞
+# pg_type_typname_nsp_index。只停 -e2e 专属服务，不碰生产。
+"${COMPOSE[@]}" stop api_dashboard_e2e frontend_e2e backtest_worker_e2e strategy_validation_e2e \
+    >/dev/null 2>&1 || true
+
 # ---- 测试库迁移（只动 autotrade_test）----
+reset_test_schema
 echo "对 $E2E_DB 执行 alembic upgrade head ..."
 "${COMPOSE[@]}" exec -T api_e2e \
     bash -lc 'cd /workspace/backend && PYTHONPATH=src alembic upgrade head'
@@ -298,10 +561,30 @@ finally:
 '
 }
 
+# 回测 worker 心跳（{prefix}:proc:backtest_worker:hb，ProcessBase 写入）。
+# 之前只校验 env，worker 尚未进入主循环时首个扫描/回测请求可能瞬时 503。
+backtest_worker_ready() {
+    "${COMPOSE[@]}" exec -T api_e2e python3 -c '
+import os
+import redis
+url = os.environ["REDIS_URL"]
+prefix = os.environ["REDIS_KEY_PREFIX"]
+client = redis.Redis.from_url(url, decode_responses=True)
+try:
+    raise SystemExit(0 if client.exists(f"{prefix}:proc:backtest_worker:hb") else 1)
+finally:
+    client.close()
+'
+}
+
 wait_until "api_dashboard_e2e /healthz（db+redis）" 90 api_ready
 wait_until "frontend_e2e :8673" 90 frontend_ready
 # dry-run 门禁在投递前检查 worker 心跳；心跳未就绪时保存/启动会 503。
 wait_until "strategy_validation_e2e 心跳" 60 validation_worker_ready
+# 回测/扫描投递前等待 worker 心跳，避免首个请求瞬时 503。
+echo "等待 backtest_worker_e2e 心跳（${E2E_REDIS_PREFIX}:proc:backtest_worker:hb）..."
+wait_until "backtest_worker_e2e 心跳" 60 backtest_worker_ready
+echo "backtest_worker_e2e 心跳已就绪"
 
 # ---- 播种（api_e2e 容器，显式授权 autotrade_test）----
 if [ "$GENERATED_USER" = "1" ]; then

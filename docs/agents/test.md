@@ -37,8 +37,8 @@
 | 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
 |---|---|---|---|---|
 | R0 | `test.sh r0` | 3757 | **11m19s（679s）** | 2026-11-25 |
-| R0f | `test.sh r0f` | 4313 | **7m39s（458.73s）** | 2026-12-06 |
-| MIG | `test.sh mig` | 95 | **6m51s（412s）** | 2026-11-25 |
+| R0f | `test.sh r0f` | 4334 | **5m27s（327.04s）** | 2026-12-10 |
+| MIG | `test.sh mig` | 107 | **9m29s（568.95s）** | 2026-12-10 |
 | R1a | `test.sh r1a` | 1483 | 3m28s（208s，G-06-C 前实测） | 2026-11-25 |
 | R1b | `test.sh r1b` | 1166 | 2m49s（169s） | 2026-11-25 |
 | R1c | `test.sh r1c` | 488 | **21s** | 2026-11-25 |
@@ -134,6 +134,27 @@
 
 - 独立 e2e Playwright 容器执行，app 容器自动播种临时账号
 - **不要**在 frontend 容器临时安装浏览器/系统依赖（容器重建即丢）
+
+### 隔离 lane 稳定性（G-15，2026-12-10）
+
+- **迁移前重置测试库 schema**：`run_e2e.sh` 在 `alembic upgrade head` 前对 `autotrade_test`
+  精确执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public`（库名双重断言：`DATABASE_URL`
+  与实际 `current_database()`，只允许 `autotrade_test`），消除 `r0f`/`create_all` 建表但
+  无 `alembic_version` 导致的 `relation already exists`。用容器内 `asyncpg` 执行，密码不经
+  argv/输出。重置前先停掉可能残留的其他 e2e 服务，避免其活动连接持有旧 `pg_type` OID。
+- **清理兜底**：`cleanup_e2e_data` 发现 `api_e2e` 未运行会先 `up -d` 再清理，不再因
+  `compose exec` 静默失败残留 `e2e_` 临时账号；清理步骤失败写 `CLEANUP_WARN` 并汇总，
+  清理后核对 `e2e_` 用户/账号/回测/策略/实例/保护单残留并打印计数（有残留只警告，不改测试退出码）。
+  回测 `equity` 等产物由 root 的 `backtest_worker_e2e` 写入，删用户前先用**一次性 root 容器**
+  （`compose run --rm --no-deps -u root api_e2e rm -rf ...`）清对应 `data/backtest/<run_id>/` 目录；
+  **不依赖 `backtest_worker_e2e` 常驻**（worker 可能已 stop/崩溃，此时 `compose exec` 会静默失败）。
+  `run_id` 逐个校验：必须 `bt-` 前缀且不含 `/`、`..`、空白，否则跳过并 `CLEANUP_WARN`。
+- **与 pytest 共用测试库，禁止并行**：E2E 重置的就是 `autotrade_test`，与 `r0f` 等 pytest
+  套件同一库；脚本开头的 `DROP SCHEMA public CASCADE` 会摧毁并行 pytest 正在用的数据，
+  必须严格串行。E2E 在 `r0f` **之前或之后跑均可**（脚本每次都会重置 schema 后重放迁移），
+  但不得与任何共享 `ATS_TEST_DATABASE_URL`/`autotrade_test` 的 pytest 进程同时运行。
+- **回测 worker 心跳**：启动后等待 `autotrade_e2e:proc:backtest_worker:hb`（同
+  `validation_worker_ready`），就绪后再投递，避免首个扫描/回测请求瞬时 503。
 
 ### E2E 双 lane（2026-11-20）
 
@@ -323,7 +344,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 混淆 `r0` 与 `r0f` 的发布门禁口径 | `r0` 含 `tests/persistence`/迁移（发布前一次），`r0f` 排除 persistence（实现期定向）；批次 4 用 `r0f`，批次 5 发布门禁用 `r0`。需要单独验迁移才 `test.sh mig`，不重复跑 | 2026-12-05 |
 | 真实数据漂移导致既有用例红，就删断言/放宽过门禁 | r0f 偶发 `rb` 多月份/换月 gap/三路对拍漂移是 `data/bars` 真实写入新合约所致，非本批代码失败；正确做法是修正口径（`roll.normalize_contracts` 同 ts 才 fail-closed、`abs(gap)`、动态 `last_event`）后重跑 **r0f 0 failed**，改测试口径需 reviewer 二审非“放宽断言” | 2026-12-05 |
 | 拿旧 `r0f` 用例数/耗时基线判断本批是否全绿 | 用例数随批次增长：2026-12-06 B-020 实测 **4313 passed / 458.73s**，旧的 3660/3757 已过期。判据是本次日志 **0 failed/0 error、无 warnings summary**，不是 collected 数对齐；基线表只在用例集变化 >10% 时重测更新 | 2026-12-06 |
-| 先跑 `r0f` 再跑 `run_e2e.sh` | `r0f` 的 `create_all` 会建表但不写 `alembic_version`，E2E 从 base 重放会撞 `relation already exists`；门禁顺序改为先 E2E 后 `r0f`，或 E2E 前重置 `autotrade_test` | 2026-12-10 |
+| 先跑 `r0f` 再跑 `run_e2e.sh` | `r0f` 的 `create_all` 会建表但不写 `alembic_version`；**G-15 起 `run_e2e.sh` 在迁移前对 `autotrade_test` 精确执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public` 再 `alembic upgrade head`**，顺序不再受限（仍只允许重置 `autotrade_test`，禁止 `autotrade`/其他库）。详见「隔离 lane 稳定性」 | 2026-12-10 |
 
 ## E2E 数据库授权
 
