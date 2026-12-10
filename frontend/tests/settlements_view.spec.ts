@@ -75,21 +75,11 @@ const RECORD = {
   imported_at: "2026-11-10T20:00:00",
 };
 
-/** 历史已删账号行：后端 account_id/account_name 均为 null。 */
-const LEGACY_RECORD = {
-  ...RECORD,
-  id: 2,
-  account_id: null,
-  account_name: null,
-  date: "2026-11-09T00:00:00+08:00",
-  source: "legacy",
-};
-
 /** 详情默认响应：资金有内容，其余板块 absent。 */
 function detailBody(id: number, overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const base = id === 2 ? LEGACY_RECORD : RECORD;
   return {
-    ...base,
+    ...RECORD,
+    id,
     sections_status: "parsed",
     sections: {
       funds: {
@@ -206,8 +196,8 @@ async function mountSettlementsView(role: "admin" | "user" = "admin") {
 
 /** 结算列表请求：单账号返回 RECORD；aggregate 行由调用方给出。
  *
- *  普通用户 aggregate 后端只返回本人现存账号（无 account_name=null 行）；
- *  admin aggregate 才是全量，可能含 account_id/account_name 均为 null 的历史行。
+ *  普通用户与 admin 的 aggregate 都只返回现存账号（无 account_id/account_name
+ *  均为 null 的历史行）。
  */
 function installAggregateFetch(
   aggregateRows: unknown[] = [RECORD],
@@ -370,32 +360,6 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
     const rows = wrapper.findAll('[data-testid="settlement-row"]');
     expect(rows).toHaveLength(1);
     expect(rows[0].get('[data-testid="settlement-account"]').text()).toBe("我的账号");
-    // 普通用户 aggregate 不返回 account_id=NULL 历史行，页面不承诺“已删除账号”。
-    expect(wrapper.text()).not.toContain("已删除账号");
-
-    wrapper.unmount();
-  });
-
-  it("admin 全量：可以出现 account_id=null 历史行，显示“已删除账号”", async () => {
-    const calls = installAggregateFetch([RECORD, LEGACY_RECORD], "aggregate");
-    const wrapper = await mountSettlementsView("admin");
-
-    scopeSelect(wrapper).vm.$emit("update:value", "all");
-    await flushPromises();
-    await flushPromises();
-
-    const aggregateCall = calls.find(
-      (url) => url.includes("/api/trading/settlements?") && url.includes("aggregate=true"),
-    );
-    expect(aggregateCall).toBeTruthy();
-    expect(aggregateCall).not.toContain("account_id=");
-
-    const rows = wrapper.findAll('[data-testid="settlement-row"]');
-    expect(rows).toHaveLength(2);
-    expect(rows[0].get('[data-testid="settlement-account"]').text()).toBe("我的账号");
-    // account_name=null（账号已删/历史行）不得显示为空或内部 ID。
-    expect(rows[1].get('[data-testid="settlement-account"]').text()).toBe("已删除账号");
-    expect(rows[1].text()).not.toContain("#");
 
     wrapper.unmount();
   });
@@ -446,7 +410,6 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
     expect(calls.some((url) => url.includes("/api/trading/settlements?aggregate=true"))).toBe(true);
     expect(wrapper.find('[data-testid="no-active-account"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("全部账号还没有结算记录");
-    expect(wrapper.text()).not.toContain("已删除账号");
 
     wrapper.unmount();
   });

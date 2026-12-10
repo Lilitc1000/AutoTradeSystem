@@ -247,6 +247,9 @@ async def test_permission_matrix_owner_other_admin_null(
     checks = (
         lambda: settlements_module.get_settlement_detail(settlement_id, _user(OTHER_ID)),
         lambda: settlements_module.get_settlement_detail(null_id, _user(OWNER_ID)),
+        # NULL 归属历史行对 admin 也不可见（列表 aggregate 同口径）。
+        lambda: settlements_module.get_settlement_detail(null_id, _admin()),
+        lambda: settlements_module.export_settlement_csv(null_id, _admin()),
         lambda: settlements_module.get_settlement_detail(99999999, _admin()),
         lambda: settlements_module.export_settlement_csv(settlement_id, _user(OTHER_ID)),
     )
@@ -255,11 +258,6 @@ async def test_permission_matrix_owner_other_admin_null(
             await check()
         assert exc.value.status_code == 404
         assert exc.value.detail["code"] == "SETTLEMENT_NOT_FOUND"
-
-    # NULL 归属历史行仅 admin 可见（与列表 aggregate 口径一致）。
-    null_detail = await settlements_module.get_settlement_detail(null_id, _admin())
-    assert null_detail["account_id"] is None
-    assert null_detail["sections_status"] == "legacy_missing"
 
 
 async def test_snapshot_superseded_returns_404_for_detail_and_export(

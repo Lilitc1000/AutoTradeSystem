@@ -214,29 +214,6 @@ describe("切换预检：容量阻断", () => {
     await settle();
     expect(body("account-switch-blocked")).toBeNull();
   });
-
-  it("旧响应缺容量字段时不误阻断", async () => {
-    const legacy = {
-      current_account_id: 1,
-      target_account_id: 3,
-      active_instances: [],
-      current_positions_count: 2,
-      current_orders_count: 1,
-      positions_available: true,
-      orders_available: true,
-    } as SwitchPreflight;
-    preflightResponse = legacy;
-    const view = mountAccountsRetainedView();
-    await settle();
-
-    await openSwitch(view);
-
-    expect(body("account-switch-blocked")).toBeNull();
-    expect(body("account-switch-old-account-data")?.textContent).toContain(
-      "旧账号仍有 2 个持仓 / 1 个挂单",
-    );
-    expect(body("account-switch-confirm")).not.toBeNull();
-  });
 });
 
 describe("切换确认文案与 activate 载荷", () => {

@@ -180,7 +180,7 @@ class RollInput:
     protectives: tuple[ProtectiveSpec, ...] = ()
     cost_basis_price: Decimal | None = None
     # 旧仓基准价来源：BROKER_AVG（柜台均价）/ TRADES（本地成交加权）/
-    # OWNERSHIP（显式传入的归属基准）。缺省 None 时策略组按 OWNERSHIP 兼容。
+    # OWNERSHIP（显式传入的归属基准）。缺省 None 时策略组按 OWNERSHIP 处理。
     cost_basis_source: str | None = None
     broker_avg_price: Decimal | None = None
     quote_ready: bool = True

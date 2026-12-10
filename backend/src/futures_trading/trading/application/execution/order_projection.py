@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal, select, text, update
+from sqlalchemy import and_, case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -261,7 +261,7 @@ async def insert_trade_if_new(
     session: AsyncSession,
     *,
     order_pk: int,
-    account_id: int | None,
+    account_id: int,
     quantity: Decimal,
     price: Decimal,
     commission: Decimal,
@@ -273,9 +273,7 @@ async def insert_trade_if_new(
 
     CTP TradeID 只在账户会话内唯一；多账号下必须按 (account_id, trade_id)
     去重，不能再用全局 trade_id 唯一约束（会把 B 的合法成交误判为重复）。
-    历史 NULL 账号行由部分唯一索引 ``uq_trades_legacy_trade_id`` 按 trade_id
-    去重——普通 (account_id, trade_id) 唯一键对 NULL 不生效，必须显式指定
-    部分索引作为冲突目标（P1）。
+    account_id 是当前契约必填，不再支持 NULL 账号历史行的部分索引去重。
     """
     stmt: Any = pg_insert(Trade).values(
         order_pk=order_pk,
@@ -287,17 +285,9 @@ async def insert_trade_if_new(
         trade_date=trade_date,
         ts=ts,
     )
-    if account_id is None and trade_id is not None:
-        # NULL 账号：命中部分唯一索引；不同 session 并发插入同一 trade_id
-        # 时由该索引兜底，重复方 DO NOTHING。
-        stmt = stmt.on_conflict_do_nothing(
-            index_elements=[Trade.trade_id],
-            index_where=text("trade_id IS NOT NULL AND account_id IS NULL"),
-        )
-    else:
-        stmt = stmt.on_conflict_do_nothing(
-            index_elements=[Trade.account_id, Trade.trade_id]
-        )
+    stmt = stmt.on_conflict_do_nothing(
+        index_elements=[Trade.account_id, Trade.trade_id]
+    )
     stmt = stmt.returning(Trade.id)
     inserted = (await session.execute(stmt)).scalar_one_or_none()
     return inserted is not None

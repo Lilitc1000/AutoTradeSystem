@@ -228,13 +228,13 @@ class TestReadDirtyEntries:
         assert entries == [minute_entry]
         assert client.values[_key("rb")] == raw
 
-    def test_dirty_symbols_dedupes_and_accepts_strings(self) -> None:
+    def test_dirty_symbols_dedupes(self) -> None:
         assert dr.dirty_symbols(
-            [{"symbol": "rb"}, {"symbol": "rb"}, {"symbol": "i"}, "ap", ""]
-        ) == ["ap", "i", "rb"]
+            [{"symbol": "rb"}, {"symbol": "rb"}, {"symbol": "i"}, {"symbol": ""}]
+        ) == ["i", "rb"]
 
-    def test_group_dirty_entries_normalizes_strings(self) -> None:
-        grouped = dr.group_dirty_entries([_entry("rb"), "rb", _entry("i"), {"no": 1}])
+    def test_group_dirty_entries_drops_missing_symbol(self) -> None:
+        grouped = dr.group_dirty_entries([_entry("rb"), _entry("rb"), _entry("i"), {"no": 1}])
         assert sorted(grouped) == ["i", "rb"]
         assert [item["symbol"] for item in grouped["rb"]] == ["rb", "rb"]
         assert grouped["i"][0]["late_ts"] == "2026-11-06T14:55:00"
@@ -560,7 +560,7 @@ class TestClearDirtyEntries:
         assert _key("rb") in client.values
 
     def test_no_identity_entries_are_not_matched(self) -> None:
-        """无时间字段的标记（旧字符串注入）不能误删真实 entry。"""
+        """无时间字段的标记不能误删真实 entry。"""
         client = FakeRedis({_key("rb"): json.dumps([_entry("rb")])})
 
         assert dr.clear_dirty_entries(client, "rb", [{"symbol": "rb"}]) == 0

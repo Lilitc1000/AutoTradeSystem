@@ -1,7 +1,7 @@
 """交易所适当性映射与散户组评级测试（R-20/R-21）。
 
 覆盖：硬编码映射/UNKNOWN、门槛组不参与排名、Top20/21-40 边界、
-并列排序稳定、默认集合、旧六档字段兼容、元数据可审计。
+并列排序稳定、默认集合、元数据可审计。
 """
 
 from __future__ import annotations
@@ -124,7 +124,7 @@ class TestRetailRanking:
     def test_gate_groups_never_rank_even_with_higher_score(self) -> None:
         result = assess_liquidity(self._retail_fixture())
 
-        for symbol, legacy in (("G500", "TIER_500K"), ("G100", "TIER_100K")):
+        for symbol in ("G500", "G100"):
             item = result[symbol]
             assert item.retail_rank is None
             assert item.retail_grade is None
@@ -132,7 +132,6 @@ class TestRetailRanking:
             assert item.retail_reason == REASON_NOT_ELIGIBLE
             assert item.default_selected is False
             assert item.public_group != "RETAIL"
-            assert item.legacy_tier == legacy
 
     def test_default_selection_is_retail_high_plus_medium_only(self) -> None:
         result = assess_liquidity(self._retail_fixture())
@@ -175,7 +174,6 @@ class TestRetailRanking:
             assert result[symbol].retail_grade == RETAIL_GRADE_UNKNOWN
             assert result[symbol].retail_reason == REASON_NO_SCORE
             assert result[symbol].default_selected is False
-            assert result[symbol].legacy_tier == "UNKNOWN"
         assert result["OK"].retail_rank == 1
         assert result["OK"].default_selected is True
 
@@ -190,12 +188,3 @@ class TestRetailRanking:
         assert item.retail_grade is None
         assert item.retail_reason == REASON_NO_MAPPING
         assert item.default_selected is False
-        assert item.legacy_tier == "UNKNOWN"
-
-    def test_legacy_tier_keeps_six_value_contract(self) -> None:
-        result = assess_liquidity(self._retail_fixture())
-        assert result["R44"].legacy_tier == "HIGH"
-        assert result["R24"].legacy_tier == "MEDIUM"
-        assert result["R04"].legacy_tier == "LOW"
-        assert result["G500"].legacy_tier == "TIER_500K"
-        assert result["G100"].legacy_tier == "TIER_100K"

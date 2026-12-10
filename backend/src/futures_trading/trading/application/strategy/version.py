@@ -11,7 +11,6 @@ from typing import Any
 from sqlalchemy import func, select
 
 from ....common.settings import settings
-from ....strategy_sdk import code_hash, validate_strategy_code
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, BacktestRun, Strategy, StrategyInstance, StrategyVersion
 from ..account import ensure_version_create
@@ -25,7 +24,6 @@ from .instance.query import (
     _get_strategy_row,
     _has_active_instances,
     _is_duplicate_contract_version,
-    _is_duplicate_version,
     _owner_username,
 )
 
@@ -58,7 +56,7 @@ async def _latest_code_entrypoints(strategy_id: str) -> dict[str, str] | None:
 async def add_version(
     strategy_id: str,
     *,
-    code: str | dict[str, Any] = "",
+    code: dict[str, Any] | None = None,
     params_schema: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     changelog: str = "",
@@ -74,8 +72,7 @@ async def add_version(
     """新增不可变版本（只增不改），并更新策略当前代码。
 
     ``mode=IR|CODE`` 必须先通过 PLAN + 执行快照校验；新契约版本必须
-    带 PLAN 才落库。未传 mode 且无 PLAN/IR：仅接受纯代码入参，版本标记
-    LEGACY（只读）；新增版本必须 IR/CODE。
+    带 PLAN 才落库。LEGACY 显式请求或无 PLAN 入参一律 422。
     """
     mode_token = normalize_strategy_mode(mode)
     if mode_token == "LEGACY":
@@ -84,20 +81,19 @@ async def add_version(
             "LEGACY_STRATEGY_RETIRED",
             "历史策略只读，不能创建 LEGACY 版本；请使用 IR 或 CODE",
         )
-    code_text = code if isinstance(code, str) else ""
-    code_entrypoints = code.get("entrypoints") if isinstance(code, dict) else None
+    code_entrypoints = code.get("entrypoints") if code else None
     if entrypoints is None:
         entrypoints = code_entrypoints
-    source = str(source_code or code_text or "")
+    source = str(source_code or "")
 
     contract_mode = mode_token
     if contract_mode is None and (
         plan is not None
         or ir is not None
         or source_code is not None
-        or isinstance(code, dict)
+        or bool(code)
     ):
-        contract_mode = "CODE" if ir is None and (source or isinstance(code, dict)) else "IR"
+        contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
     if contract_mode == "CODE" and entrypoints is None:
         # 新版复用上一版入口映射：前端只改代码/参数时不得因缺 entrypoints 失败，
         # 也不得按类声明顺序猜；无历史映射则保持 None，由契约校验 fail-closed。
@@ -116,28 +112,19 @@ async def add_version(
         )
 
     if prepared is None:
-        if not source.strip():
-            raise StrategyContractError(
-                422, "CODE_INVALID", "策略代码不能为空", path="/code"
-            )
-        validate_strategy_code(source)
-        # INV-R10-13：``params.risk`` 非法 422 RISK_CONFIG_INVALID，版本不落库。
-        params_dict = dict(params or {})
-        parse_risk_config(params_dict)
-        schema, schema_overridden = reserve_risk_schema(params_schema)
-        version_code: str | None = source
-        version_code_hash: str | None = code_hash(source)
-    else:
-        params_dict = prepared.params
-        parse_risk_config(params_dict)
-        schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
-        version_code = prepared.code
-        version_code_hash = prepared.code_hash
-    # INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
-    if prepared is not None:
-        await ensure_prepared_dry_run(
-            prepared, initial_capital=settings.initial_capital
+        raise StrategyContractError(
+            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
         )
+    params_dict = prepared.params
+    # INV-R10-13：``params.risk`` 非法 422 RISK_CONFIG_INVALID，版本不落库。
+    parse_risk_config(params_dict)
+    schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
+    version_code = prepared.code
+    version_code_hash = prepared.code_hash
+    # INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
+    await ensure_prepared_dry_run(
+        prepared, initial_capital=settings.initial_capital
+    )
     async with database.session() as session:
         # F-102：同一策略的版本追加用行锁串行化；并发双击时后到请求
         # 能看到先到请求已提交的最新版本，命中下面的重复窗口后直接复用。
@@ -157,22 +144,12 @@ async def add_version(
             .scalars()
             .one_or_none()
         )
-        duplicate_version = (
-            _is_duplicate_contract_version(
-                latest,
-                contract=prepared,
-                params=params_dict,
-                schema=schema,
-                changelog=changelog,
-            )
-            if prepared is not None
-            else _is_duplicate_version(
-                latest,
-                code=source,
-                params=params_dict,
-                schema=schema,
-                changelog=changelog,
-            )
+        duplicate_version = _is_duplicate_contract_version(
+            latest,
+            contract=prepared,
+            params=params_dict,
+            schema=schema,
+            changelog=changelog,
         )
         if duplicate_version:
             all_versions = (
@@ -201,23 +178,15 @@ async def add_version(
             code_hash=version_code_hash,
             params_schema=schema,
             changelog=changelog,
-            kind=(prepared.kind if prepared is not None else "LEGACY"),
-            plan=(prepared.plan if prepared is not None else None),
-            plan_schema_version=(
-                prepared.plan_schema_version if prepared is not None else None
-            ),
-            plan_hash=(prepared.plan_hash if prepared is not None else None),
-            ir=(prepared.ir if prepared is not None else None),
-            ir_schema_version=(
-                prepared.ir_schema_version if prepared is not None else None
-            ),
-            compiled_hash=(
-                prepared.compiled_hash if prepared is not None else None
-            ),
-            preset_ref=(prepared.preset_ref if prepared is not None else None),
-            code_entrypoints=(
-                prepared.code_entrypoints if prepared is not None else None
-            ),
+            kind=prepared.kind,
+            plan=prepared.plan,
+            plan_schema_version=prepared.plan_schema_version,
+            plan_hash=prepared.plan_hash,
+            ir=prepared.ir,
+            ir_schema_version=prepared.ir_schema_version,
+            compiled_hash=prepared.compiled_hash,
+            preset_ref=prepared.preset_ref,
+            code_entrypoints=prepared.code_entrypoints,
         )
         session.add(version)
         strategy.code = version_code or ""

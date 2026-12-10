@@ -242,7 +242,7 @@ describe("CTP-E 保护单触发来源", () => {
     expect(triggerQuoteSourceLabel(null, "REJECTED")).toBe("—");
   });
 
-  it("最近风控判定：last_risk_* 优先，severity/detail 兜底，未知码原样回显", () => {
+  it("最近风控判定：只读 last_risk_*，未知码原样回显", () => {
     const risk = protectiveRiskInfo({
       last_risk_rule: "PROTECTIVE_TD_UNAVAILABLE",
       last_risk_severity: "CRITICAL",
@@ -257,10 +257,8 @@ describe("CTP-E 保护单触发来源", () => {
     expect(protectiveRiskType("UNKNOWN")).toBe("default");
     expect(protectiveRiskType(null)).toBe("default");
 
-    const fallback = protectiveRiskInfo({ severity: "HIGH", detail: "TQ 过期", last_risk_rule: "OTHER" });
-    expect(fallback.label).toBe("OTHER");
-    expect(fallback.severity).toBe("HIGH");
-    expect(fallback.detail).toBe("TQ 过期");
+    expect(protectiveRiskInfo({ last_risk_rule: "OTHER" }).label).toBe("OTHER");
+    expect(protectiveRiskInfo({ last_risk_rule: "OTHER" }).severity).toBeNull();
     expect(protectiveRiskInfo({}).label).toBeNull();
   });
 

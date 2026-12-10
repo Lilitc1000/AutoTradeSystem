@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
 
 from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
@@ -19,7 +18,7 @@ from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,35 +50,8 @@ async def _seed_strategy(db: Database) -> tuple[SimpleNamespace, str]:
         await session.flush()
         user_id = int(user.id)
     strategy = await strategy_service.create_strategy(
-        name="router", code=CODE, owner_id=user_id, is_admin=False
+        name="router", owner_id=user_id, is_admin=False, **code_contract_kwargs(CODE)
     )
-    # 旧创建路径默认 LEGACY；本文件测实例创建契约，标记为可运行 CODE。
-    async with db.session() as session:
-        version = (
-            await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy["id"],
-                    models.StrategyVersion.version == 1,
-                )
-            )
-        ).scalar_one()
-        version.kind = "CODE"
-        version.plan = {
-            "schema_version": 1,
-            "source": "custom_code",
-            "universe": {"mode": "symbols", "symbols": ["rb"]},
-            "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-            "rules": [
-                {
-                    "id": "demo",
-                    "name": "示例",
-                    "summary": "示例规则",
-                    "execution": {"timeframe": "1m", "mode": "next_open"},
-                }
-            ],
-        }
-        version.plan_schema_version = 1
-        version.plan_hash = "a" * 64
     student = SimpleNamespace(
         id=user_id, role="user", live_enabled=False, username="router-user"
     )

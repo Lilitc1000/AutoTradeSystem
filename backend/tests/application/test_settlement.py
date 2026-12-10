@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from futures_trading.common.errors import ValidationError
 from futures_trading.trading.application.settlement import (
     SettlementPosition,
     diff_positions,
@@ -78,6 +79,12 @@ def test_parse_csv_direction_aliases() -> None:
         ("hc2701", "LONG"): Decimal("1"),
         ("hc2701", "SHORT"): Decimal("1"),
     }
+
+
+def test_parse_csv_unknown_direction_fails_closed() -> None:
+    """未知方向不得静默落到 SHORT，解析阶段直接 fail-closed。"""
+    with pytest.raises(ValidationError, match="未知结算方向"):
+        parse_settlement_csv("合约,方向,持仓量\nrb2701,UNKNOWN,2\n")
 
 
 def test_parse_csv_carries_equity_per_group() -> None:
@@ -224,51 +231,6 @@ async def test_import_settlement_diff_only_selected_account(
         assert (
             await session.execute(select(models.Settlement))
         ).scalars().all().__len__() == 2
-
-
-async def test_import_without_account_is_legacy_and_never_diffs(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """无账号导入不做跨账号 diff，显式标记 legacy_all_accounts。"""
-    await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
-    await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
-    monkeypatch.setattr(settlement_module, "database", db)
-    day = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
-    result = await settlement_module.import_settlement(
-        date=day,
-        source="manual-legacy",
-        account_id=None,
-        positions=[SettlementPosition("rb2701", "LONG", Decimal("999"))],
-    )
-    assert result["legacy_all_accounts"] is True
-    assert result["ok"] is False
-    assert result["position_diffs"] == []  # 不做跨账号 diff
-    assert result["local_position_count"] is None
-    assert result["account_id"] is None
-    async with db.session() as session:
-        rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "manual-legacy")
-            )
-        ).scalars().all()
-    assert len(rows) == 1
-    assert rows[0].account_id is None
-    assert rows[0].diff_summary["legacy_all_accounts"] is True
-
-    # 同 (NULL, date, source) 覆盖，不新增行
-    await settlement_module.import_settlement(
-        date=day,
-        source="manual-legacy",
-        account_id=None,
-        positions=[],
-    )
-    async with db.session() as session:
-        count = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "manual-legacy")
-            )
-        ).scalars().all()
-    assert len(count) == 1
 
 
 async def _seed_extra_trade(
@@ -568,11 +530,23 @@ async def test_new_import_without_document_does_not_fabricate_raw(
     db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """旧调用/测试不传 document 时不伪造原文；后续详情推导 legacy_missing。"""
+    async with db.session() as session:
+        session.add(
+            models.TradeAccount(
+                id=403,
+                name="acct-403",
+                broker_id="9999",
+                user_id="u-403",
+                encrypted_password="x",
+                md_front="tcp://md",
+                trade_front="tcp://td-403",
+            )
+        )
     monkeypatch.setattr(settlement_module, "database", db)
     await settlement_module.import_settlement(
         date=datetime(2026, 11, 7, 16, 0, tzinfo=UTC),
         source="manual-no-doc",
-        account_id=None,
+        account_id=403,
         positions=[],
     )
     async with db.session() as session:
@@ -667,48 +641,3 @@ async def test_form_naive_and_csv_same_cst_day_upsert_single_row(
         ).scalars().all()
     assert len(rows) == 1
     assert rows[0].date == expected
-
-
-@pytest.mark.asyncio
-async def test_import_reuses_legacy_utc_midnight_row_of_same_cst_day(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """历史 UTC 00:00 行与新旧口径同属 CST 自然日时沿用旧 date，不重复插入。"""
-    await _seed_trade(db, account_id=402, instance_id="si-legacy-day", quantity="2")
-    monkeypatch.setattr(settlement_module, "database", db)
-    legacy_day = datetime(2026, 11, 3, 0, 0, tzinfo=UTC)
-    async with db.session() as session:
-        session.add(
-            models.Settlement(
-                account_id=402,
-                date=legacy_day,
-                source="broker",
-                diff_summary={"ok": True},
-                settlement_positions=[],
-            )
-        )
-
-    result = await settlement_module.import_settlement(
-        date=datetime(2026, 11, 3),  # 表单 naive = CST 11-03 00:00
-        source="broker",
-        account_id=402,
-        positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
-    )
-
-    async with db.session() as session:
-        rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "broker")
-            )
-        ).scalars().all()
-    assert len(rows) == 1
-    assert rows[0].date == legacy_day
-    assert result["date"] == legacy_day.isoformat()
-    assert rows[0].settlement_positions == [
-        {
-            "contract": "rb2701",
-            "direction": "LONG",
-            "quantity": "2",
-            "avg_price": None,
-        }
-    ]

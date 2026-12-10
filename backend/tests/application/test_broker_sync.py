@@ -311,6 +311,7 @@ async def test_existing_fill_is_not_written_as_order_filled_quantity(
         session.add(
             models.Trade(
                 order_pk=order_pk,
+                account_id=account_id,
                 quantity=Decimal("1"),
                 price=Decimal("3067"),
                 commission=Decimal("12.5"),
@@ -675,6 +676,7 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
         session.add(
             models.Trade(
                 order_pk=close_order.id,
+                account_id=account_id,
                 quantity=Decimal("4"),
                 price=Decimal("2950"),
                 trade_id="TR-CLOSE-4",

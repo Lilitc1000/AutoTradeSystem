@@ -17,6 +17,7 @@ function account(overrides: Partial<TradeAccountView>): TradeAccountView {
     md_front: "tcp://md",
     trade_front: "tcp://trade",
     is_active: true,
+    runtime_state: "ACTIVE",
     has_auth_code: true,
     last_test_ok: null,
     last_test_at: null,

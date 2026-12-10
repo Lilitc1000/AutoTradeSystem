@@ -48,7 +48,7 @@ export interface StrategyBrief {
  *  模板是后端单一真相源（INV-B7-S06）：前端不内置模板 code/schema/清单，
  *  响应也不包含 code，创建时由服务端注入。
  *  后端注册表字段名为 `key`（`default_strategies.public_dict`）；这里归一化为
- *  `id` 供选择器使用，同时保留 `key` 以兼容任务契约里的 `id` 写法。 */
+ *  `id` 供选择器使用，同时保留 `key` 以对接任务契约里的 `id` 写法。 */
 export interface StrategyTemplate {
   id: string;
   key?: string;
@@ -59,7 +59,6 @@ export interface StrategyTemplate {
 }
 
 interface StrategyTemplateRaw {
-  id?: string;
   key?: string;
   name?: string;
   description?: string;
@@ -568,17 +567,13 @@ export const strategiesApi = {
         owner_id: options?.owner_id ?? undefined,
       }),
     ),
-  /** R-24：常用策略清单只来自后端；兼容直接数组与 `{templates}` 两种包装，
-   *  并把后端 `key`/任务契约 `id` 归一化为同一 `id`。 */
+  /** R-24：常用策略清单只来自后端 `{templates}`；把后端 `key` 归一化为 `id`。 */
   templates: async (): Promise<StrategyTemplate[]> => {
-    const resp = await req<{ templates?: StrategyTemplateRaw[] } | StrategyTemplateRaw[]>(
-      "GET",
-      "/templates",
-    );
-    const raw = Array.isArray(resp) ? resp : (resp.templates ?? []);
+    const resp = await req<{ templates: StrategyTemplateRaw[] }>("GET", "/templates");
+    const raw = resp.templates;
     const out: StrategyTemplate[] = [];
     for (const item of raw) {
-      const id = String(item.key ?? item.id ?? "").trim();
+      const id = String(item.key ?? "").trim();
       if (!id) continue;
       out.push({
         id,

@@ -185,7 +185,8 @@ def _run_worker(
     )
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
-    W._run_td(q, cmd_q, _config(tmp_path), lifetime=lifetime)
+    query_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    W._run_td(q, cmd_q, _config(tmp_path), lifetime=lifetime, query_q=query_q)
     return q
 
 
@@ -211,10 +212,11 @@ def _start_worker(
     )
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    query_q: queue.Queue[dict[str, Any]] = queue.Queue()
     thread = threading.Thread(
         target=W._run_td,
         args=(q, cmd_q, _config(tmp_path)),
-        kwargs={"lifetime": lifetime},
+        kwargs={"lifetime": lifetime, "query_q": query_q},
         daemon=True,
     )
     thread.start()
@@ -357,11 +359,13 @@ def test_empty_app_id_and_auth_code_still_authenticate(
     )
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     cmd_q: queue.Queue[dict[str, Any]] = queue.Queue()
+    query_q: queue.Queue[dict[str, Any]] = queue.Queue()
     W._run_td(
         q,
         cmd_q,
         _config(tmp_path, app_id="", auth_code=""),
         lifetime=0.05,
+        query_q=query_q,
     )
 
     api = _FakeTraderApi.instances[-1]

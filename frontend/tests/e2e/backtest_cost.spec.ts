@@ -3,12 +3,12 @@
  *  隔离 lane（`bash scripts/agent/test.sh e2e tests/e2e/backtest_cost.spec.ts`）：
  *  真实登录 + 真实前端，`/api/backtest/**` 全部 `page.route` mock，不写库、不碰真实
  *  回测数据。覆盖：
- *  - 成本块兼容 `report.cost`（设计 §7 顶层，优先）与 `config.cost`（后端当前落点）：
- *    profile 版本徽标、基准未校准/已校准、滑点口径、保证金峰值均带“元”；
+ *  - 成本块只读 `config.cost`：profile 版本徽标、基准未校准/已校准、滑点口径、
+ *    保证金峰值均带“元”；
  *  - 交易明细：手续费列可展开 fee_detail、滑点列、缺失字段显示“不适用”；无 fee_detail
  *    时明确“无逐笔明细（旧任务）”；
  *  - CSV：`slippage_cost` 只追加在末尾，旧列顺序不变；
- *  - 旧任务（两者都无）：显示“旧成本口径（未记录），不可横向比较”，不把缺字段当 0；
+ *  - 旧任务（无 config.cost）：显示“旧成本口径（未记录），不可横向比较”，不把缺字段当 0；
  *  - comparable=true、未知 slippage_mode 不回显英文、窄屏布局各一条用例。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
@@ -156,7 +156,7 @@ const PARTIAL_TRADES: TradePayload[] = [
   },
 ];
 
-/** 顶层 report.cost（设计 §7），comparable=true 且来源全为券商结算单。 */
+/** 可比成本快照：comparable=true 且来源全为券商结算单。 */
 const COMPARABLE_COST: CostPayload = {
   ...NEW_COST,
   profile_versions: [
@@ -170,10 +170,8 @@ interface MockRun {
   run_id: string;
   status: string;
   universe: string[];
-  /** config.cost（后端当前落点，兼容读取）。 */
+  /** config.cost。 */
   configCost?: CostPayload | null;
-  /** report.cost（设计 §7 顶层，前端优先读取）。 */
-  reportCost?: CostPayload | null;
   trades: TradePayload[];
 }
 
@@ -209,9 +207,7 @@ const RUNS: Record<string, MockRun> = {
     run_id: COMPARABLE_RUN,
     status: "SUCCEEDED",
     universe: ["rb"],
-    // 同时给 config.cost 一个明显不同的值，验证顶层 report.cost 优先。
-    configCost: { ...NEW_COST, margin_peak: "111111.00" },
-    reportCost: COMPARABLE_COST,
+    configCost: COMPARABLE_COST,
     trades: NEW_TRADES.slice(0, 1),
   },
   [UNKNOWN_SLIPPAGE_RUN]: {
@@ -260,7 +256,6 @@ function report(run: MockRun): Record<string, unknown> {
   if (run.configCost) config.cost = run.configCost;
   return {
     run_id: run.run_id,
-    ...(run.reportCost ? { cost: run.reportCost } : {}),
     config,
     metrics: {
       total_return_pct: "12.5",
@@ -470,15 +465,13 @@ test.describe("回测成本披露", () => {
     await expect(page.getByTestId("backtest-trade-slippage").first()).toHaveText("不适用");
   });
 
-  test("comparable=true：优先读 report.cost，已校准可对照；窄屏仍完整展示", async ({ page }) => {
+  test("comparable=true：config.cost 已校准可对照；窄屏仍完整展示", async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 900 });
     await page.goto(`/backtest/${COMPARABLE_RUN}`);
     const block = page.getByTestId("backtest-cost-block");
     await expect(block).toBeVisible();
 
-    // 顶层 report.cost 优先于 config.cost（后者故意给 111,111）。
     await expect(block.getByTestId("backtest-cost-margin-peak")).toContainText("222,222 元");
-    await expect(block.getByTestId("backtest-cost-margin-peak")).not.toContainText("111");
     await expect(block.getByTestId("backtest-cost-calibration")).toContainText("已校准");
     await expect(block.getByTestId("backtest-cost-calibration")).toContainText("可用于实盘对照");
     await expect(block.getByTestId("backtest-cost-profile")).toHaveCount(1);

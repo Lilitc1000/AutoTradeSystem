@@ -6,9 +6,9 @@
  *  - 自定义策略的「参数定义行」→ `buildParamSchema()`（R-24，仍不出现 JSON 文本域）。
  *  本文件只做纯转换/校验，不依赖 Vue/DOM，可直接单测。
  *
- *  兼容两类写法（历史策略可能混用）：
- *  - 对象描述：`{ type, default, label, min, max, step, options, description }`
- *  - 裸默认值：`{"fast": 10}` → 按默认值推断 int/float
+ *  schema 写法：对象描述
+ *  `{ type, default, label, min, max, step, options, description }`；
+ *  写入端（模板/自定义策略定义行）只产对象描述，非对象项忽略。
  */
 
 export type ParamFieldType = "int" | "float" | "bool" | "string" | "enum";
@@ -95,37 +95,24 @@ export function buildParamFields(schema: Record<string, unknown> | null | undefi
   for (const [key, raw] of Object.entries(schema)) {
     // `params.risk` 由策略版本保留给 R-10 风控（C2），不渲染到回测参数表单。
     if (key === "risk") continue;
-    if (_isPlainObject(raw)) {
-      const type = normalizeParamType(raw.type, raw.default ?? raw.value);
-      fields.push({
-        key,
-        label: String(raw.label ?? raw.title ?? key),
-        type,
-        defaultValue: raw.default ?? raw.value,
-        min: _number(raw.min ?? raw.minimum),
-        max: _number(raw.max ?? raw.maximum),
-        step: _number(raw.step ?? (type === "float" ? 0.01 : 1)),
-        options: normalizeParamOptions(raw.options ?? raw.enum ?? raw.choices),
-        description:
-          typeof raw.description === "string"
-            ? raw.description
-            : typeof raw.help === "string"
-              ? raw.help
-              : null,
-      });
-      continue;
-    }
-    const type = normalizeParamType(undefined, raw);
+    // schema 只接受对象描述；非对象项不是合法字段，直接忽略。
+    if (!_isPlainObject(raw)) continue;
+    const type = normalizeParamType(raw.type, raw.default ?? raw.value);
     fields.push({
       key,
-      label: key,
+      label: String(raw.label ?? raw.title ?? key),
       type,
-      defaultValue: raw,
-      min: null,
-      max: null,
-      step: type === "float" ? 0.01 : 1,
-      options: [],
-      description: null,
+      defaultValue: raw.default ?? raw.value,
+      min: _number(raw.min ?? raw.minimum),
+      max: _number(raw.max ?? raw.maximum),
+      step: _number(raw.step ?? (type === "float" ? 0.01 : 1)),
+      options: normalizeParamOptions(raw.options ?? raw.enum ?? raw.choices),
+      description:
+        typeof raw.description === "string"
+          ? raw.description
+          : typeof raw.help === "string"
+            ? raw.help
+            : null,
     });
   }
   return fields;

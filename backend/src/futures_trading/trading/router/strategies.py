@@ -58,13 +58,12 @@ router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 class StrategyCreate(BaseModel):
-    """新建策略：契约（IR/CODE）与旧模板/代码入口二选一。
+    """新建策略：契约（IR/CODE）与模板入口二选一。
 
-    - ``mode=IR``：``plan + ir``；``mode=CODE``（兼容 ``custom_code``）：
+    - ``mode=IR``：``plan + ir``；``mode=CODE``（``custom_code`` 别名）：
       ``plan + source_code + code.entrypoints``；
     - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：仅接受纯代码入参，版本标记 LEGACY（只读）；
-      新策略必须 IR/CODE。
+    - 新策略必须 IR/CODE；无 PLAN 或 LEGACY 请求一律 422。
     """
 
     name: str = Field(min_length=1, max_length=64)
@@ -72,8 +71,8 @@ class StrategyCreate(BaseModel):
     plan: dict[str, Any] | None = None
     ir: dict[str, Any] | None = None
     source_code: str | None = None
-    # 旧路径是源码字符串；CODE 为 ``{entrypoints: {rule_id: class_name}}``。
-    code: str | dict[str, Any] = ""
+    # CODE 只承载入口映射 ``{entrypoints: {rule_id: class_name}}``。
+    code: dict[str, Any] | None = None
     template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
     universe: list[str] = Field(default_factory=list)
@@ -81,13 +80,13 @@ class StrategyCreate(BaseModel):
 
 
 class VersionCreate(BaseModel):
-    """新增版本：旧 code 字符串兼容；新契约必须带 PLAN。"""
+    """新增版本：CODE 需 ``plan + source_code + code.entrypoints``，IR 需 ``plan + ir``。"""
 
     mode: str | None = Field(default=None, max_length=32)
     plan: dict[str, Any] | None = None
     ir: dict[str, Any] | None = None
     source_code: str | None = None
-    code: str | dict[str, Any] = ""
+    code: dict[str, Any] | None = None
     params_schema: dict[str, Any] = Field(default_factory=dict)
     params: dict[str, Any] = Field(default_factory=dict)
     changelog: str = ""

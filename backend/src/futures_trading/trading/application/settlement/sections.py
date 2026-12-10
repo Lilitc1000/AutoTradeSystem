@@ -514,7 +514,7 @@ def _title_for(line: str) -> tuple[str, str] | None:
 
     规则：已知 alias 必须在行首（``startswith``）且后接空白/冒号等边界；
     含冒号的行只有确认是标题时才放行，避免把 ``日期：...`` 等数据行或
-    “出入金：0.00”资金项误判为板块。无冒号时保留历史上的子串匹配兼容。
+    “出入金：0.00”资金项误判为板块。无冒号时保留历史上的子串匹配。
     """
     stripped = line.strip()
     if not stripped or stripped.startswith("|"):

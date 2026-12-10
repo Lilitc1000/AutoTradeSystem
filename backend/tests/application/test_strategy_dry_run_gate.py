@@ -23,7 +23,7 @@ from futures_trading.trading.infrastructure.validation_client import (
     ValidationTimeout,
     ValidationUnavailable,
 )
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 CODE = """
 from futures_trading.strategy_sdk import Strategy, CodeContext, Bar
@@ -383,10 +383,10 @@ async def _version_count(db: Database, strategy_id: str) -> int:
         )
 
 
-async def _create_legacy(_db: Database, user: models.WebUser) -> dict[str, object]:
+async def _create_gate_strategy(_db: Database, user: models.WebUser) -> dict[str, object]:
     return await strategy_service.create_strategy(
         name=f"stg-{user.username}",
-        code=CODE,
+        **code_contract_kwargs(CODE),
         owner_id=int(user.id),
         is_admin=False,
         actor_name=user.username,
@@ -475,7 +475,7 @@ async def test_add_version_gate_failure_no_version(
     services: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user = await _seed_user(services, "gate-version")
-    created = await _create_legacy(services, user)
+    created = await _create_gate_strategy(services, user)
     strategy_id = str(created["strategy_id"])
     assert await _version_count(services, strategy_id) == 1
 
@@ -499,7 +499,7 @@ async def test_start_gate_failure_keeps_stopped_and_no_risk_limits(
 ) -> None:
     user = await _seed_user(services, "gate-start")
     await _seed_account(services, int(user.id))
-    created = await _create_legacy(services, user)
+    created = await _create_gate_strategy(services, user)
     strategy_id = str(created["strategy_id"])
     await _mark_code(services, strategy_id)
 

@@ -70,7 +70,7 @@ export interface BacktestCostProfileVersion {
   source: string;
 }
 
-/** 报告成本块（设计 §7 为顶层 `report.cost`；后端当前落 `config.cost`，旧任务无此块）。 */
+/** 报告成本块（落 `config.cost`；旧任务无此块）。 */
 export interface BacktestCost {
   snapshot_hash: string;
   profile_versions: BacktestCostProfileVersion[];
@@ -106,8 +106,6 @@ export type RollAdjustMode = "difference" | "ratio" | "none";
 
 export interface BacktestReport {
   run_id: string;
-  /** 设计 §7 的报告顶层成本块；后端当前落 `config.cost`，前端兼容两者并优先本字段。 */
-  cost?: BacktestCost;
   config: Record<string, unknown> & {
     strategy_type?: string;
     strategy_name?: string;
@@ -155,7 +153,7 @@ export interface BacktestReport {
        *  "NOT_APPLICABLE"；旧报告缺省 → 页面显示“不适用”，不得按 0 处理。 */
       cost?: string | null;
     }[];
-    /** W-RC-C15：成本快照（当前后端落点，兼容读取）；旧任务无此字段。 */
+    /** W-RC-C15：成本快照；旧任务无此字段。 */
     cost?: BacktestCost;
   };
   metrics: Record<string, string | number>;

@@ -93,12 +93,12 @@ const router = useRouter();
 const message = useMessage();
 
 const DEFAULT_CUSTOM_CODE = [
-  "from futures_trading.strategy_sdk import Strategy, Context, Bar",
+  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar",
   "",
   "class Rule1(Strategy):",
   '    name = "rule_1"',
   "",
-  "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
+  "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
   '        ctx.set_phase("观察")',
   '        ctx.set_reason("等待条件")',
   "        # 交易动作统一走 SDK → OrderIntent → 风控：",
@@ -126,7 +126,7 @@ const instrumentsError = ref<string | null>(null);
 const universeKeys = ref<string[]>([]);
 const liquidityNotice = computed(() => buildLiquidityNotice(liquidityMeta.value));
 const instrumentTree = computed<TreeSelectOption[]>(
-  () => buildInstrumentTree(instruments.value, liquidityMeta.value) as unknown as TreeSelectOption[],
+  () => buildInstrumentTree(instruments.value) as unknown as TreeSelectOption[],
 );
 
 function gradeTagType(grade: RetailGrade): "success" | "warning" | "default" {
@@ -153,10 +153,10 @@ async function loadInstruments() {
   try {
     const resp = await marketApi.instruments();
     instruments.value = resp.instruments;
-    liquidityMeta.value = resp.liquidity_meta ?? null;
+    liquidityMeta.value = resp.liquidity_meta;
     if (universeKeys.value.length === 0) {
       universeKeys.value = treeKeysFromSymbols(
-        defaultLiquiditySymbols(resp.instruments, resp.liquidity_meta ?? null),
+        defaultLiquiditySymbols(resp.instruments, resp.liquidity_meta),
       );
     }
   } catch (e) {

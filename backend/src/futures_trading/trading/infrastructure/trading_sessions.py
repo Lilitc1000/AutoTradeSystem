@@ -173,7 +173,7 @@ def in_trading_window(symbols: Iterable[str], now: datetime | None = None) -> bo
     但至少不会整夜/整个周末每 10 秒刷 4097。
     """
     now = now or datetime.now()
-    # 兼容合约代码（rb2701）与品种代码（rb）
+    # 接受合约代码（rb2701）与品种代码（rb）
     syms = ["".join(ch for ch in s if not ch.isdigit()) for s in symbols if s]
     minutes = now.hour * 60 + now.minute
     weekday = now.weekday()
@@ -269,7 +269,7 @@ def is_tradable(symbol: str, moment: datetime) -> bool:
 
     本函数只读、无运行期 IO，不判断周末/节假日：节假日没有 final bar → 不会产生信号，
     PENDING 的下一可交易小节由下一根 final bar 数据驱动（设计 §1A.5）。
-    兼容合约代码（``rb2701``/``IF2612``），按品种代码查表。
+    接受合约代码（``rb2701``/``IF2612``），按品种代码查表。
     """
     if moment.tzinfo is not None:
         raise ValueError("is_tradable 要求 naive 北京本地时间（moment 不得带 tzinfo）")

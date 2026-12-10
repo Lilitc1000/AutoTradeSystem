@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -21,8 +21,32 @@ from tests.support.protective import patch_protective_database
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.fixture
-def writer(db: Database, monkeypatch: pytest.MonkeyPatch) -> FillWriter:
+DEFAULT_ACCOUNT_ID = 999
+
+
+@pytest_asyncio.fixture
+async def _default_fill_account(db: Database) -> None:
+    """所有成交都必须带 account_id：预置固定账号供 ``_fill`` 默认使用。"""
+    async with db.session() as session:
+        session.add(
+            models.TradeAccount(
+                id=DEFAULT_ACCOUNT_ID,
+                name="fill-default-account",
+                broker_id="9999",
+                user_id="fill-default-user",
+                encrypted_password="x",
+                app_id="",
+                encrypted_auth_code="",
+                md_front="tcp://md",
+                trade_front="tcp://td",
+            )
+        )
+
+
+@pytest_asyncio.fixture
+async def writer(
+    db: Database, _default_fill_account: None, monkeypatch: pytest.MonkeyPatch
+) -> FillWriter:
     """FillWriter + fixture DB 注入（与 test_trading_router 同款模式）。"""
     monkeypatch.setattr(fill_writer_module, "database", db)
     return FillWriter()
@@ -44,6 +68,7 @@ def _fill(**overrides: object) -> dict[str, object]:
         "trade_id": "t-1",
         "status": "FILLED",
         "ts": "14:05:30",
+        "account_id": DEFAULT_ACCOUNT_ID,
     }
     payload.update(overrides)
     return payload
@@ -435,19 +460,15 @@ async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
 
 
 class TestTradeIdempotencyAcrossAccounts:
-    """NULL 账号部分唯一索引 + 跨账号同 trade_id 隔离。"""
+    """跨账号同 trade_id 隔离；缺 account_id 一律 fail-closed。"""
 
-    async def test_duplicate_null_account_trade_id_only_once(
+    async def test_missing_account_id_is_rejected_fail_closed(
         self, writer: FillWriter, db: Database
     ) -> None:
-        payload = _fill(account_id=None, trade_id="dup-null-1")
-        assert await writer.persist(payload) is True
-        assert await writer.persist({**payload, "ts": "14:05:31"}) is False
+        assert await writer.persist(_fill(account_id=None, trade_id="missing-acct-1")) is False
         async with db.session() as session:
             trades = (await session.execute(select(models.Trade))).scalars().all()
-        assert len(trades) == 1
-        assert trades[0].trade_id == "dup-null-1"
-        assert trades[0].account_id is None
+        assert trades == []
 
     async def test_same_trade_id_across_accounts_kept(
         self, writer: FillWriter, db: Database
@@ -474,25 +495,6 @@ class TestTradeIdempotencyAcrossAccounts:
             (account_a, "same-trade-id"),
             (account_b, "same-trade-id"),
         ]
-
-    async def test_concurrent_null_account_trade_id_only_once(
-        self, writer: FillWriter, db: Database
-    ) -> None:
-        payload = _fill(account_id=None, trade_id="concurrent-null-1")
-        results = await asyncio.gather(
-            writer.persist(payload),
-            writer.persist({**payload, "ts": "14:05:31"}),
-        )
-        assert sorted(results) == [False, True]
-        async with db.session() as session:
-            count = (
-                await session.execute(
-                    select(func.count()).select_from(models.Trade).where(
-                        models.Trade.trade_id == "concurrent-null-1"
-                    )
-                )
-            ).scalar_one()
-        assert count == 1
 
     async def test_integrity_error_is_contained(
         self, writer: FillWriter, db: Database, monkeypatch: pytest.MonkeyPatch

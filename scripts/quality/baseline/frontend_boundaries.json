@@ -35,7 +35,7 @@
     "views",
     "workers"
   ],
-  "updated_reason": "G-12 前端 feature 边界基线（迁移 market/settlement/account/roll/cost/users）",
+  "updated_reason": "G-09-D 清零兼容/临时标记，删除旧兼容路径",
   "version": 1,
   "views_shell": [
     "LoginView.vue",

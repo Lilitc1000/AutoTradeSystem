@@ -23,11 +23,11 @@ async function shot(page: Page, name: string, dir = SHOT_DIR): Promise<void> {
 
 /** 三组 + 数据不足；散户组高/中默认勾选，LOW 不默认。 */
 const INSTRUMENTS = [
-  { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
-  { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 2, retail_reason: "TOP20", default_selected: true, liquidity_tier: "HIGH", last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
-  { symbol: "cu", name: "沪铜", exchange: "SHFE", multiplier: "5", tick_size: "10", liquidity_group: "RETAIL", retail_grade: "MEDIUM", retail_grade_label: "中", retail_rank: 21, retail_reason: "RANK_21_40", default_selected: true, liquidity_tier: "MEDIUM", last_close: 70000, prev_close: 69900, change_pct: 0.1, has_minute: true },
-  { symbol: "i", name: "铁矿石", exchange: "DCE", multiplier: "100", tick_size: "0.5", liquidity_group: "RETAIL", retail_grade: "LOW", retail_grade_label: "低", retail_rank: 41, retail_reason: "RANK_BEYOND_40", default_selected: false, liquidity_tier: "LOW", last_close: 800, prev_close: 795, change_pct: 0.6, has_minute: true },
-  { symbol: "xx", name: "无数据品种", exchange: "DCE", multiplier: "10", tick_size: "1", liquidity_group: "UNKNOWN", retail_reason: "NO_MAPPING", default_selected: false, liquidity_tier: "UNKNOWN", last_close: 1, prev_close: 1, change_pct: 0, has_minute: false },
+  { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
+  { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 2, retail_reason: "TOP20", default_selected: true, last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
+  { symbol: "cu", name: "沪铜", exchange: "SHFE", multiplier: "5", tick_size: "10", liquidity_group: "RETAIL", retail_grade: "MEDIUM", retail_grade_label: "中", retail_rank: 21, retail_reason: "RANK_21_40", default_selected: true, last_close: 70000, prev_close: 69900, change_pct: 0.1, has_minute: true },
+  { symbol: "i", name: "铁矿石", exchange: "DCE", multiplier: "100", tick_size: "0.5", liquidity_group: "RETAIL", retail_grade: "LOW", retail_grade_label: "低", retail_rank: 41, retail_reason: "RANK_BEYOND_40", default_selected: false, last_close: 800, prev_close: 795, change_pct: 0.6, has_minute: true },
+  { symbol: "xx", name: "无数据品种", exchange: "DCE", multiplier: "10", tick_size: "1", liquidity_group: "UNKNOWN", retail_reason: "NO_MAPPING", default_selected: false, last_close: 1, prev_close: 1, change_pct: 0, has_minute: false },
 ];
 
 const LIQUIDITY_META = {
@@ -610,10 +610,10 @@ test.describe("S-09 新建回测", () => {
     ).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    // 选择用户策略 → 版本 → schema 参数表单（无 JSON 文本域）
+    // 选择用户策略 → 固定最新版本的 schema 参数表单（无版本下拉、无 JSON 文本域）
     await modal.getByTestId("backtest-strategy-select").click();
     await page.locator(".n-base-select-option").filter({ hasText: "趋势策略A" }).click();
-    await expect(modal.getByText("策略版本", { exact: true })).toBeVisible();
+    await expect(modal.getByTestId("backtest-version-select")).toHaveCount(0);
     await expect(modal.getByText("快线周期", { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(modal.locator("textarea")).toHaveCount(0);
     await expect(modal).not.toContainText("参数（JSON");

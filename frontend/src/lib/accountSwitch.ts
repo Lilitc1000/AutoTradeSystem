@@ -4,8 +4,7 @@
  *  - 预检查询失败只影响对应 available 字段，不阻断切换；
  *  - 只有容量上限（MD_CAPACITY）与 owner 被禁用（OWNER_DISABLED）阻断；
  *  - 旧账号有敞口不再阻断切换，而是转为 retained（保护中），继续在线执行
- *    减仓/撤单/保护/对账；
- *  - 旧响应缺失 W-MA-A 字段时按旧口径（持仓/挂单）判断，不误阻断。
+ *    减仓/撤单/保护/对账。
  *
  *  纯函数，不依赖 Vue/DOM，可直接单测。
  */
@@ -37,10 +36,9 @@ type PreflightLike = Pick<
   | "current_pending_count"
 >;
 
-/** 预检是否阻断切换；兼容旧响应：capacity_ok 缺失时不做容量断言。 */
+/** 预检是否阻断切换。 */
 export function switchBlockedInfo(p: PreflightLike): SwitchBlockInfo | null {
-  const reason =
-    p.blocked_reason ?? (p.capacity_ok === false ? "MD_CAPACITY" : null);
+  const reason = p.blocked_reason;
   if (reason === "MD_CAPACITY") {
     const projected =
       typeof p.projected_md_sessions === "number"
@@ -69,51 +67,33 @@ export function switchBlockedInfo(p: PreflightLike): SwitchBlockInfo | null {
   return null;
 }
 
-/** 切换后旧账号处理说明；旧响应（无 retained_after_switch）返回 null，不猜测。 */
+/** 切换后旧账号处理说明。 */
 export function switchRetainedText(p: PreflightLike): string | null {
   // 没有当前激活账号时不渲染“旧账号”说明（避免无中生有）。
   if (typeof p.current_account_id !== "number") return null;
   if (p.retained_after_switch === false) {
     return "旧账号没有未了敞口，将在延迟回报窗口结束后由系统自动断开。";
   }
-  if (p.retained_after_switch === true) {
-    const reasons = retainedReasonsText(p.retained_reasons);
-    return reasons
-      ? `旧账号切换后仍保持在线保护（${reasons}），继续减仓、撤单与对账；持仓/挂单不会迁移到新账号。`
-      : "旧账号切换后仍保持在线保护，继续减仓、撤单与对账；持仓/挂单不会迁移到新账号。";
-  }
-  return null;
+  const reasons = retainedReasonsText(p.retained_reasons);
+  return reasons
+    ? `旧账号切换后仍保持在线保护（${reasons}），继续减仓、撤单与对账；持仓/挂单不会迁移到新账号。`
+    : "旧账号切换后仍保持在线保护，继续减仓、撤单与对账；持仓/挂单不会迁移到新账号。";
 }
 
-/** 旧响应兜底：按持仓/挂单/保护单/待执行信号推断旧账号是否会 retained。 */
+/** 旧账号切换后是否 retained（由后端预检结果给出）。 */
 export function retainedAfterSwitch(p: PreflightLike): boolean {
-  if (typeof p.retained_after_switch === "boolean") return p.retained_after_switch;
-  return (
-    (p.current_positions_count ?? 0) > 0 ||
-    (p.current_orders_count ?? 0) > 0 ||
-    (p.current_protective_count ?? 0) > 0 ||
-    (p.current_pending_count ?? 0) > 0
-  );
+  return p.retained_after_switch;
 }
 
-/** activate 成功提示。新响应区分 DRAINING（继续保护）与旧响应的“已停止”；
- *  旧账号保留了敞口时补充“继续在线保护”，避免用户误以为已无人管理。 */
+/** activate 成功提示：DRAINING（继续保护）+ 旧账号保留敞口。 */
 export function activateNotice(
-  result: Pick<
-    ActivateAccountResult,
-    "draining_instance_ids" | "stopped_instance_ids" | "retained_previous_ids"
-  >,
+  result: Pick<ActivateAccountResult, "draining_instance_ids" | "retained_previous_ids">,
 ): string {
-  const draining = result.draining_instance_ids?.length ?? 0;
-  // 只有完全没有新字段时才按旧响应解释；新响应即使空数组也不回退旧字段。
-  const legacyStopped =
-    result.draining_instance_ids === undefined ? result.stopped_instance_ids?.length ?? 0 : 0;
-  const retained = result.retained_previous_ids?.length ?? 0;
+  const draining = result.draining_instance_ids.length;
+  const retained = result.retained_previous_ids.length;
   const parts: string[] = [];
   if (draining > 0) {
     parts.push(`${draining} 个策略实例已转入保护执行（DRAINING），请在新账号手动启动`);
-  } else if (legacyStopped > 0) {
-    parts.push(`已停止 ${legacyStopped} 个实例，请在新账号手动启动`);
   }
   if (retained > 0) {
     parts.push("旧账号仍有敞口，将继续在线保护");

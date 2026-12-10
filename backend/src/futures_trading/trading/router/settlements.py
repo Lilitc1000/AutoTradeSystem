@@ -49,8 +49,8 @@ logger = logging.getLogger(__name__)
 async def _account_name_map(session: Any, account_ids: set[int]) -> dict[int, str]:
     """账号 id → 名称（结算记录展示用）。
 
-    R-17.3：历史已删账号可能没有对应行（或 ``account_id`` 已被 FK 置空），
-    调用方按缺失落 ``None``，由前端显示“已删除”；查询本身不因历史账号报错。
+    结算列表/SQL 已只返回 ``account_id IS NOT NULL`` 的行，账号归属必须存在；
+    若账号行异常缺失，仍按缺失返回 ``None``，查询本身不因历史异常数据报错。
     """
     if not account_ids:
         return {}
@@ -75,21 +75,15 @@ def _cst_date_start(day: date) -> datetime:
 def _cst_day_expr(column: Any) -> Any:
     """timestamptz 列 → Asia/Shanghai 自然日（SQL 下推）。
 
-    同账号同日判定不能用时间戳精确相等：历史行可能落在 UTC 00:00，新行落在
-    CST 00:00 → UTC 前一日 16:00，两者其实是同一个 CST 自然日。统一按
-    ``date(timezone('Asia/Shanghai', date))`` 比较，兼顾新旧数据（INV-S2-10）。
+    结算日期按 CST 自然日 00:00 落库（即 UTC 前一日 16:00），因此同账号同日
+    判定统一按 CST 自然日比较，不拿时间戳精确相等（INV-S2-10）。
     """
     return sql_cst_date(column)
 
 
 def _business_date(value: datetime) -> date:
-    """DB 时间戳 → Asia/Shanghai 自然日（naive 按 UTC 兼容历史）。
-
-    naive 值视为 UTC 再转 CST（保留历史落库口径），因此不能直接交给
-    ``to_cst``（它把 naive 当 CST）；aware 值的转换统一走 helper。
-    """
-    moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    return to_cst(moment).date()
+    """DB 时间戳 → Asia/Shanghai 自然日；naive 按项目本地时间解释（不 +8）。"""
+    return to_cst(value).date()
 
 
 @router.get("/settlements")
@@ -103,11 +97,12 @@ async def list_settlements(
     page: Annotated[int, Query(ge=1)] = 1,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, object]:
-    """结算单列表；P2 默认只查当前用户自有账号（显式全量才含 NULL 归属行）。
+    """结算单列表；默认只查当前用户自有账号，历史 NULL 归属行一律不返回。
 
     R-17.3：普通用户 ``aggregate=true``（不传 ``account_id``）是**本人全部账号**
     总视图——含已停用/历史账号，但绝不扩到他人；管理员 ``aggregate=true`` 仍是
-    全量，``owner_id`` 仍按 owner 聚合。
+    全量，``owner_id`` 仍按 owner 聚合。``account_id IS NULL`` 的历史行对
+    普通用户与管理员都不可见（不猜归属）。
 
     新增：``start_date``/``end_date`` 按 Asia/Shanghai 交易日自然日过滤
     （含起止），``page`` + ``limit`` 分页，``total`` 为过滤后总数；排序固定
@@ -157,10 +152,12 @@ async def list_settlements(
     )
     filters: list[Any] = [
         # 自动快照 = source LIKE 'ctp:%'；同账号同日有正式单时整行不返回。
-        ~and_(row_alias.source.like("ctp:%"), formal_exists)
+        ~and_(row_alias.source.like("ctp:%"), formal_exists),
+        # 历史 NULL 归属行对普通用户与 admin 全量都不可见（新契约不读取无账号行）。
+        row_alias.account_id.is_not(None),
     ]
     if account_ids is not None:
-        # 非显式全量时只返回范围内账号；历史 NULL 归属行不返回（不猜归属）。
+        # 非显式全量时只返回范围内账号。
         filters.append(row_alias.account_id.in_(account_ids))
     if start_date is not None:
         filters.append(row_alias.date >= _cst_date_start(start_date))
@@ -188,18 +185,12 @@ async def list_settlements(
         rows = (await session.execute(stmt)).scalars().all()
         names = await _account_name_map(
             session,
-            {
-                int(row.account_id)
-                for row in rows
-                if row.account_id is not None
-            },
+            {int(row.account_id) for row in rows},
         )
     items: list[dict[str, Any]] = []
     for row in rows:
         item = _row_to_dict(row)
-        item["account_name"] = (
-            names.get(int(row.account_id)) if row.account_id is not None else None
-        )
+        item["account_name"] = names.get(int(row.account_id))
         items.append(item)
     return {
         "settlements": items,
@@ -274,7 +265,7 @@ _SETTLEMENT_DETAIL_FIELDS: tuple[str, ...] = (
 
 
 def _settlement_not_found(settlement_id: int) -> HTTPException:
-    """详情/导出统一不可见错误（不存在/越权/NULL 行普通用户不区分）。"""
+    """详情/导出统一不可见错误（不存在/越权/NULL 归属行不区分）。"""
     return _api_error(
         404,
         "SETTLEMENT_NOT_FOUND",
@@ -312,8 +303,8 @@ def _settlement_stored_positions(value: object) -> list[dict[str, Any]] | None:
 async def _settlement_snapshot_is_superseded(row: Settlement) -> bool:
     """同账号同日是否存在正式单（与列表隐藏口径一致：source NOT LIKE 'ctp:%'）。
 
-    按 CST 自然日比较，不用时间戳精确相等：兼容历史 UTC 00:00 行与新
-    CST 00:00 → UTC 行（INV-S2-10）。
+    按 CST 自然日比较，不用时间戳精确相等（结算行统一以 CST 00:00 → UTC
+    落库，INV-S2-10）。
     """
     async with _session() as session:
         formal = (
@@ -335,9 +326,9 @@ async def _load_visible_settlement(
 ) -> tuple[Settlement, SettlementDocument | None]:
     """加载单条结算记录并按 owner/admin 鉴权（INV-S2-09/10）。
 
-    普通用户仅本人 owner 账号；admin 任意；``account_id IS NULL`` 历史行仅
-    admin 可见。不可见统一 404，不区分“不存在/越权”。快照 superseded 只在
-    鉴权通过后判定，避免向他人泄露快照状态。
+    普通用户仅本人 owner 账号；admin 任意；``account_id IS NULL`` 历史行对
+    普通用户与 admin 都不可见。不可见统一 404，不区分“不存在/越权”。快照
+    superseded 只在鉴权通过后判定，避免向他人泄露快照状态。
     """
     async with _session() as session:
         row = await session.get(Settlement, settlement_id)
@@ -350,13 +341,11 @@ async def _load_visible_settlement(
                 )
             )
         ).scalar_one_or_none()
+    if row.account_id is None:
+        raise _settlement_not_found(settlement_id)
     if not _is_admin(user):
         owned = await _owned_account_ids(user)
-        if (
-            row.account_id is None
-            or owned is None
-            or int(row.account_id) not in owned
-        ):
+        if owned is None or int(row.account_id) not in owned:
             raise _settlement_not_found(settlement_id)
     if str(row.source).startswith("ctp:") and await _settlement_snapshot_is_superseded(row):
         raise _settlement_snapshot_superseded(settlement_id)

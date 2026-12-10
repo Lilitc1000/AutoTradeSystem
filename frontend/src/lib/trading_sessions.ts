@@ -198,7 +198,7 @@ export function currentTradingDay(
  *
  * ❌ 不要直接用 `new Date("YYYY-MM-DD")`：按规范它会被当作 **UTC 0 点**，在东八区
  * 会落到前一日 08:00，导致窗口整体错一天。这里只取日期部分并用本地 `Date` 构造，
- * 同时兼容 `YYYY-MM-DD`、空格 / `T` 分隔（后端可能带时间部分）。
+ * 同时接受 `YYYY-MM-DD`、空格 / `T` 分隔（后端可能带时间部分）。
  */
 export function parseDayStart(value: string | null | undefined): number | null {
   if (typeof value !== "string") return null;
@@ -221,7 +221,7 @@ export function parseDayStart(value: string | null | undefined): number | null {
 
 /** 本地时间字符串 → epoch ms；非法返回 null。
  *
- * 兼容后端 pandas `str(Timestamp)` 的空格格式（`YYYY-MM-DD HH:mm:ss`）与 ISO `T`。
+ * 接受后端 pandas `str(Timestamp)` 的空格格式（`YYYY-MM-DD HH:mm:ss`）与 ISO `T`。
  * 两者都按**本地时间**解释（容器 TZ=Asia/Shanghai）；带时区后缀的字符串回退
  * 标准 `Date.parse`。❌ 不要让 V8 以外的浏览器解析空格格式（会 NaN 丢点）。
  */

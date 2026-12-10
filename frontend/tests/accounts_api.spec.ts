@@ -176,17 +176,6 @@ describe("W-MA-E 切换预检/激活 API", () => {
     expect(result.draining_instance_ids).toEqual(["si-1"]);
     expect(result.retained_previous_ids).toEqual([1]);
   });
-
-  it("兼容旧 activate 响应：stopped_instance_ids 原样可读", async () => {
-    impl = async () =>
-      new Response(
-        JSON.stringify({ id: 2, changed: true, stopped_instance_ids: ["si-old"] }),
-        { status: 200 },
-      );
-    const result = await accountsApi.activate(2);
-    expect(result.stopped_instance_ids).toEqual(["si-old"]);
-    expect(result.draining_instance_ids).toBeUndefined();
-  });
 });
 
 describe("账号列表 owner 作用域", () => {

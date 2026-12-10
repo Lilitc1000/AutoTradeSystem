@@ -37,10 +37,10 @@ def _admin() -> models.WebUser:
     return models.WebUser(id=1, username="admin", password_hash="x", role="admin")
 
 
-async def test_business_date_preserves_naive_utc_and_aware_cst() -> None:
-    """DB 时间戳取 CST 自然日：naive 按 UTC 兼容历史，aware 按实际时区。"""
-    # naive 视为 UTC：UTC 11-02 16:00 = CST 11-03 00:00，不能按 CST naive 取成 11-02。
-    assert settlements_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 3)
+async def test_business_date_uses_cst_without_plus_eight() -> None:
+    """DB 时间戳取 CST 自然日：naive 按项目本地时间解释，aware 按实际时区。"""
+    # naive 按 CST 解释：不做 +8，11-02 16:00 仍是 11-02。
+    assert settlements_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 2)
     cst = ZoneInfo("Asia/Shanghai")
     assert settlements_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(
         2026, 11, 3
@@ -55,7 +55,7 @@ async def test_business_date_preserves_naive_utc_and_aware_cst() -> None:
 
 
 async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
-    """CSV 文件名按 CST 展示：naive 兼容历史 UTC，aware 按实际时区，不手算 +8。"""
+    """CSV 文件名按 CST 展示：naive 按历史 UTC 解释，aware 按实际时区，不手算 +8。"""
     assert settlements_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
     assert (
         settlements_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
@@ -271,7 +271,7 @@ class TestTradingRouter:
         assert account_level["positions"] == []
         assert account_level["local_positions"] == []
 
-        # 显式 instance_id 保留实例级过滤（兼容实例详情）。
+        # 显式 instance_id 保留实例级过滤（供实例详情使用）。
         instance_level = await positions_module.list_positions(
             _admin(), instance_id="i1", aggregate=True
         )
@@ -439,7 +439,7 @@ class TestTradingRouter:
         assert len(result["orders"]) == 1
         order = result["orders"][0]
         assert order["status"] == "FILLED"
-        # 订单列表同时返回柜台时间与本地接收时间（旧行 null 兼容）。
+        # 订单列表同时返回柜台时间与本地接收时间（旧行 null 仍返回）。
         assert order["broker_insert_time"] == "09:01:02"
         assert order["broker_trading_day"] == "20261114"
         assert order["local_received_at"] == order["created_at"]
@@ -921,7 +921,7 @@ class TestAccountIsolation:
         # A 失败不影响 B：两个键独立读取
         assert status_b["ok"] is True
 
-        # 旧 payload 没有新字段 → 字段仍返回默认值（向后兼容）
+        # 旧 payload 没有新字段 → 字段仍返回默认值
         for key in (
             "error_class",
             "last_sync_at",
@@ -964,7 +964,7 @@ class TestAccountIsolation:
         assert status_b_new["external_trades"] == 2
         assert status_b_new["backfill_stats"]["external_trades"] == 2
 
-        # 账号键缺失时才兼容读取旧全局键，并标注 source=legacy
+        # 账号键缺失时才回源读取旧全局键，并标注 source=legacy
         fake.data.pop(f"{legacy_key}:201")
         fake.data[legacy_key] = json.dumps(payload_b, ensure_ascii=False)
         legacy = await reconciliation_module.reconciliation_status(_admin(), account_id=201)
@@ -1551,7 +1551,7 @@ class TestSettlementAggregateScope:
             )
         assert exc.value.status_code == 403
 
-    async def test_admin_aggregate_includes_legacy_null_row(
+    async def test_admin_aggregate_excludes_legacy_null_row(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         await self._seed(trading_db)
@@ -1562,11 +1562,10 @@ class TestSettlementAggregateScope:
         )
         assert result["scope"] == "aggregate"
         by_source = {row["source"]: row for row in result["settlements"]}
-        assert set(by_source) == {"ctp:910", "ctp:911", "ctp:912", "legacy"}
+        # NULL 归属历史行对 admin 全量也不可见。
+        assert set(by_source) == {"ctp:910", "ctp:911", "ctp:912"}
         assert by_source["ctp:912"]["account_name"] == "acct-912"
-        # 历史已删账号：account_name 为 null（前端显示“已删除”），不报错。
-        assert by_source["legacy"]["account_id"] is None
-        assert by_source["legacy"]["account_name"] is None
+        assert all(row["account_id"] is not None for row in result["settlements"])
 
     async def test_admin_owner_filter_unchanged(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -1812,7 +1811,7 @@ class TestSettlementListFilters:
 
 
 class TestSettlementImportContract:
-    """新导入强制 account_id；历史 NULL 行只兼容读取。"""
+    """新导入强制 account_id；历史 NULL 结算行不再读取/展示。"""
 
     async def test_manual_import_models_require_account_id(self) -> None:
         from pydantic import ValidationError
@@ -1824,7 +1823,7 @@ class TestSettlementImportContract:
         with pytest.raises(ValidationError):
             imports_module.SettlementCsvIn(text="contract,direction\nrb2701,LONG\n")
 
-    async def test_legacy_null_settlement_only_visible_in_unscoped_read(
+    async def test_legacy_null_settlement_hidden_even_in_unscoped_read(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async with trading_db.session() as session:
@@ -1862,10 +1861,7 @@ class TestSettlementImportContract:
         unscoped = await settlements_module.list_settlements(
             _admin(), account_id=None, aggregate=True, limit=50
         )
-        assert {row["source"] for row in unscoped["settlements"]} == {
-            "ctp:701",
-            "legacy-manual",
-        }
+        assert {row["source"] for row in unscoped["settlements"]} == {"ctp:701"}
 
 
 class TestOpenOrderFilter:

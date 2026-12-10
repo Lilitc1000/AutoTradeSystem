@@ -101,11 +101,17 @@ _PERMANENT_COMMENT_RE = re.compile(
 )
 # 裸 P0–P5 是严重级别/优先级；P2-05 这类带任务号后缀仍算开发批次。
 _BARE_PRIORITY_RE = re.compile(r"\bP[0-5]\b(?!-)")
-# 只有“开发临时方案”才是债；临时文件/临时库/临时账号是正常技术语义。
+# 只有“开发临时方案”才是债；临时文件/库/账号、临时故障/休市、临时 E2E/策略等
+# 都是正常技术或测试语义，排除后不计标记。
 _TECHNICAL_TEMP_RE = re.compile(
-    r"临时(?:文件|目录|文件夹|库|数据库|表|账号|账户|端口|进程|变量|值|数据|"
-    r"快照|缓存|连接|对象|路径|证书|文件系统|容器|服务|会话|锁|环境|工作区|副本|占位)"
+    r"临时\s*(?:故障|休市|覆盖|建|注入|失败|改|绕行|设为|方案|"
+    r"库|日历|交易日历|[Ee]2[Ee]|策略|账号|态|参数|"
+    r"文件|目录|文件夹|数据库|表|账户|端口|进程|变量|值|数据|DATA_ROOT|Parquet|"
+    r"快照|缓存|连接|对象|路径|证书|文件系统|容器|服务|会话|锁|环境|工作区|副本|占位|"
+    r"[Ff]low)"
 )
+# 注意：这里只排除正常技术/测试短语；「临时兼容层」「临时补丁」「临时方案兼容」
+# 等开发债仍会命中——不要用 `临时\S+` 之类的宽泛规则放行。
 _MARKER_RES = (
     ("TODO", re.compile(r"\bTODO\b")),
     ("FIXME", re.compile(r"\bFIXME\b")),
@@ -114,6 +120,27 @@ _MARKER_RES = (
     ("兼容", re.compile(r"兼容")),
 )
 _TEMP_MARKER_RE = re.compile(r"临时")
+# lint 抑制指令（`noqa` / `noqa: BLE001,F401`）。只剥离指令本身，后面用 `-`
+# 写的真实豁免原因仍参与批次/兼容/临时检测，避免整行跳过掩盖开发债。
+_NOQA_DIRECTIVE_RE = re.compile(
+    r"\bnoqa\b(?:\s*:\s*[A-Za-z]{1,4}\d{3,4}"
+    r"(?:\s*[,\s]\s*[A-Za-z]{1,4}\d{3,4})*)?",
+    re.IGNORECASE,
+)
+# 常见 lint 规则码（ruff/flake8/bandit 等）：`F401`/`BLE001`/`SLF001` 等 3–4
+# 位规则号看起来像批次 token，剥离后避免误报；1–2 位批次（B7/F80/S02）不受影响。
+_COMMON_LINT_CODE_RE = re.compile(
+    r"\b(?:ANN|ARG|AIR|ASYNC|BLE|C4|COM|CPY|D|DJ|DTZ|E|EM|ERA|EXE|F|FA|FBT|"
+    r"FLY|FURB|G|I|ICN|INP|INT|ISC|LOG|N|NPY|PD|PERF|PGH|PIE|PL|PLC|PLE|"
+    r"PLR|PLW|PT|PTH|PYI|Q|RET|RSE|RUF|S|SIM|SLF|T|TCH|TD|TID|TRY|UP|W)"
+    r"\d{3,4}\b"
+)
+
+
+def _strip_lint_suppression(text: str) -> str:
+    """剥离 `noqa` 指令与 lint 规则码，保留真实说明文本供语义检测。"""
+    without_noqa = _NOQA_DIRECTIVE_RE.sub(" ", text)
+    return _COMMON_LINT_CODE_RE.sub(" ", without_noqa)
 
 # 标识符批次前缀只认 1–2 位数字：3–4 位在存量里多为 Alembic revision、
 # 合约/排名测试数据（B015_REVISION、R235、B2701），不是开发批次。
@@ -404,13 +431,15 @@ def _markers(text: str) -> list[str]:
 
 
 def _comment_hits(path: str, line: int, text: str) -> list[Hit]:
-    if "noqa" in text.lower():
-        # 注释里的 lint 规则码（B027/F401...）不是开发批次。
+    # 只剥离 noqa 指令与规则码，不整行跳过：`# noqa: BLE001 - <原因>` 中的
+    # 真实原因若含批次/兼容/临时语义仍要命中。
+    cleaned = _strip_lint_suppression(text)
+    if not cleaned.strip(" #\t\r\n"):
         return []
     hits: list[Hit] = []
-    for token in _batch_tokens(text):
+    for token in _batch_tokens(cleaned):
         hits.append(Hit(path, line, KIND_COMMENT_BATCH, token, text.strip()))
-    for marker in _markers(text):
+    for marker in _markers(cleaned):
         hits.append(Hit(path, line, KIND_COMMENT_MARKER, marker, text.strip()))
     return hits
 
@@ -786,6 +815,35 @@ def cmd_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_selftest(_args: argparse.Namespace) -> int:
+    """noqa 剥离口径自测：纯规则码不命中，真实豁免原因仍参与检测。"""
+    cases = (
+        ("# noqa: F401", []),
+        ("# noqa: BLE001, SLF001", []),
+        ("# 普通说明 F401", []),
+        ("# noqa: BLE001 - 兼容旧契约", [(KIND_COMMENT_MARKER, "兼容")]),
+        ("# noqa: BLE001 - 临时补丁", [(KIND_COMMENT_MARKER, "临时")]),
+        (
+            "# noqa: BLE001, SLF001 - G-09-D 暂缓",
+            [(KIND_COMMENT_BATCH, "G-09-D")],
+        ),
+        ("# noqa - 批次3 收尾", [(KIND_COMMENT_BATCH, "批次3")]),
+        ("# noqa: BLE001 - 临时文件损坏", []),
+        ("# noqa: BLE001 - 心跳异常不能拖垮主循环", []),
+    )
+    for text, expected in cases:
+        got = [(hit.kind, hit.token) for hit in _comment_hits("selftest.py", 1, text)]
+        if got != expected:
+            print(
+                f"[naming-comments] selftest FAIL: {text!r} -> {got!r}"
+                f"（期望 {expected!r}）",
+                file=sys.stderr,
+            )
+            return 1
+    print("[naming-comments] selftest OK")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="命名与注释批次号 ratchet（G-09-A）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -805,6 +863,9 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("target", nargs="?", default="")
     explain.add_argument("--scope", choices=("backend", "frontend", "all"), default="all")
     explain.set_defaults(func=cmd_explain)
+
+    selftest = sub.add_parser("selftest", help="noqa 剥离口径自测")
+    selftest.set_defaults(func=cmd_selftest)
     return parser
 
 

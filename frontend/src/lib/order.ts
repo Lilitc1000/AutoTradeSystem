@@ -176,16 +176,13 @@ export function resolveCloseSide(
 /** 下单前校验：返回错误信息或 null（通过）。
  *
  *  可平量以后端柜台快照为准——前端不再用本地投影拒绝平仓；
- *  快照缺失/过期/可平量不足由后端返回 409/422，UI 原样展示后端错误。
- *  positions/contract 参数保留用于调用方兼容，但不参与校验。 */
+ *  快照缺失/过期/可平量不足由后端返回 409/422，UI 原样展示后端错误。 */
 export function validateOrder(params: {
   action: OrderAction;
   quantity: number;
   priceType: PriceType;
   manualPrice: number | null;
   quote: QuoteSnapshot | null;
-  positions: { contract: string; direction: string; quantity: string }[];
-  contract: string;
 }): string | null {
   const { quantity, priceType, manualPrice, quote } = params;
   if (!Number.isInteger(quantity) || quantity <= 0) return "数量必须为正整数";

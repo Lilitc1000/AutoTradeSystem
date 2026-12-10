@@ -30,7 +30,7 @@ export function buildReportExport(
   };
 }
 
-/** 成交 CSV：W-RC-C15 slippage_cost 只能追加在末尾，旧列顺序保持兼容。 */
+/** 成交 CSV：W-RC-C15 slippage_cost 只能追加在末尾，列顺序是稳定外部格式。 */
 export function buildTradesCsv(run: BacktestRunSummary, trades: BacktestTrade[]): ExportPayload {
   const head = [
     "ts",

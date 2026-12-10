@@ -51,7 +51,7 @@ BAR_COLUMNS = [
     "open_interest",
     # series：实际价格来源序列（bar 的价格从哪条序列来，如 rb2701/rbl8/rb888）。
     # contract：真实合约/已确认身份（部分来源只能给标签，不保证与价格同源）。
-    # 二者分离落库：旧文件可能没有 series，读取按空值兼容，不用 contract 伪造。
+    # 二者分离落库，不用 contract 伪造 series。
     "series",
     "contract",
     "source",  # ctp|tq|tdx；旧文件缺列/NaN 按 legacy 读
@@ -141,14 +141,7 @@ def load_bars_df(symbol: str, interval: str) -> pd.DataFrame | None:
     path = _path(symbol, interval)
     if not path.exists():
         return None
-    return _with_empty_series(pd.read_parquet(path))
-
-
-def _with_empty_series(frame: pd.DataFrame) -> pd.DataFrame:
-    """旧文件缺 series 时补空列（读取兼容）；不拿 contract 伪造 series。"""
-    if "series" not in frame.columns:
-        frame["series"] = None
-    return frame
+    return pd.read_parquet(path)
 
 
 def load_bars_range(
@@ -174,7 +167,7 @@ def load_bars_range(
             "parquet 区间读取失败 %s %s: %s", symbol, interval, str(exc)[:120]
         )
         return None
-    return _with_empty_series(frame)
+    return frame
 
 
 def list_symbols(interval: str) -> list[str]:

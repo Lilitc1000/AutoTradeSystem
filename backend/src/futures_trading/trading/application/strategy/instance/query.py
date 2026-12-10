@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....common.account_ports import ACTIVE_INSTANCE_STATUSES, ONLINE_INSTANCE_STATUSES
 from .....common.errors import ValidationError
-from .....strategy_sdk import code_hash
 from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import Strategy, StrategyInstance, StrategyVersion, WebUser
 from ..contract.prepare import PreparedContract
@@ -81,32 +80,6 @@ async def _find_recent_contract_strategy(
     return cast(Strategy | None, row)
 
 
-async def _find_recent_duplicate_strategy(
-    session: AsyncSession,
-    *,
-    owner_id: int | None,
-    name: str,
-    code: str,
-    now: datetime,
-) -> Strategy | None:
-    """F-102：窗口内同 owner + 同名 + 同代码的策略视为重复提交。"""
-    cutoff = now - timedelta(seconds=DUPLICATE_SUBMIT_WINDOW_SECONDS)
-    stmt = select(Strategy).where(
-        Strategy.name == name,
-        Strategy.code == code,
-        Strategy.created_at >= cutoff,
-    )
-    stmt = (
-        stmt.where(Strategy.owner_id.is_(None))
-        if owner_id is None
-        else stmt.where(Strategy.owner_id == owner_id)
-    )
-    row = (
-        await session.execute(stmt.order_by(Strategy.created_at.desc()).limit(1))
-    ).scalars().first()
-    return cast(Strategy | None, row)
-
-
 def _is_duplicate_contract_version(
     latest: StrategyVersion | None,
     *,
@@ -133,33 +106,6 @@ def _is_duplicate_contract_version(
         and (latest.code_hash or None) == contract.code_hash
         and (latest.compiled_hash or None) == contract.compiled_hash
         and (latest.code_entrypoints or None) == contract.code_entrypoints
-        and latest.params == params
-        and (latest.params_schema or {}) == schema
-        and (latest.changelog or "") == changelog
-    )
-
-
-def _is_duplicate_version(
-    latest: StrategyVersion | None,
-    *,
-    code: str,
-    params: dict[str, Any],
-    schema: dict[str, Any],
-    changelog: str,
-) -> bool:
-    """F-102：窗口内最新版本内容完全一致 → 双击/重试，不新增版本。
-
-    changelog 也必须一致：同代码不同说明是用户有意追加的版本，不属于重复提交。
-    """
-    if latest is None:
-        return False
-    cutoff = datetime.now(UTC) - timedelta(seconds=DUPLICATE_SUBMIT_WINDOW_SECONDS)
-    created_at = latest.created_at
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=UTC)
-    return (
-        created_at >= cutoff
-        and latest.code_hash == code_hash(code)
         and latest.params == params
         and (latest.params_schema or {}) == schema
         and (latest.changelog or "") == changelog

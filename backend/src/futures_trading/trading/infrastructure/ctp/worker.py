@@ -317,8 +317,8 @@ def _handle_cmd(
     state = _CMD_STATE
     action = cmd.get("action")
     values = cmd.get("values") or {}
-    # 查询 request_id 在 values 里（父进程按它过滤响应），兼容放在 cmd 顶层
-    requested = int(values.get("request_id") or cmd.get("request_id") or 0)
+    # 查询 request_id 只在 values 里（父进程按它过滤响应）。
+    requested = int(values.get("request_id") or 0)
     if requested > 0:
         state["req_id"] = requested
     else:
@@ -389,15 +389,15 @@ def _clean_flow(config: Any, name: str) -> str:
 
 
 def _run_td(
-    q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: Any = None
+    q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: Any
 ) -> None:
     """交易子进程：认证 → 登录 → 结算单确认 → 指令循环。
 
     q：实时回报队列（ORDER/TRADE/READY/DISCONNECTED）
     query_q：查询响应队列（POSITION/ACCOUNT/ORDER_SNAPSHOT/TRADE_SNAPSHOT/
-    *_DONE/QUERY_ERROR）；未提供时回退 q（兼容旧调用/单测）。
+    *_DONE/QUERY_ERROR）；必须独立于 q，不与实时回报混在同一队列。
     """
-    query_target = query_q if query_q is not None else q
+    query_target = query_q
 
     def _request_id(value: Any) -> int:
         try:
@@ -811,6 +811,9 @@ def run_ctp_worker(
     validate_ctp_config(config, mode="md" if mode == "md" else "td")
 
     if mode == "td":
+        if query_q is None:
+            # 查询响应必须走独立队列；缺失时 fail-closed，不回退实时队列。
+            raise RuntimeError("td worker 缺少查询响应队列 query_q")
         # 约束 1 的 gc.disable() **不能用于 td**：实测会让子进程在 CTP
         # 初始化前 SIGSEGV（exitcode=-11，无任何日志）——该约束是当初为
         # md worker 的 SWIG 析构崩溃加的，只对 md 生效。

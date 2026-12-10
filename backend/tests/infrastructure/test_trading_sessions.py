@@ -246,7 +246,7 @@ def test_tz_aware_moment_raises() -> None:
 
 
 def test_is_tradable_accepts_contract_codes() -> None:
-    """兼容合约代码（rb2701）与大小写（IF2612），按品种代码查表。"""
+    """接受合约代码（rb2701）与大小写（IF2612），按品种代码查表。"""
     monday = (2026, 11, 2)
     assert is_tradable("rb2701", _at(*monday, 22, 0)) is True
     assert is_tradable("rb2701", _at(*monday, 23, 0)) is False

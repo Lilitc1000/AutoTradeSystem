@@ -16,7 +16,6 @@
  *    继续在线保护（W-MA-A/B），不再提示“切回旧账号自行处理”；
  *  - 预检不可用：提示“无法确认，请自行核对”，仍允许切换；
  *  - 容量（MD_CAPACITY）或 owner 禁用：阻断切换并给中文下一步（W-MA-E）；
- *  - 旧后端响应（stopped_instance_ids / 无 retained_after_switch）按旧语义兼容展示。
  *  不自动重启实例，也不迁移/撤销旧账号持仓与挂单。
  *
  *  admin 默认只看自己的账号；owner 筛选（仅 admin）显式切换查看他人账号。
@@ -637,26 +636,26 @@ const switchDataUnavailable = computed(
     !!preflight.value &&
     (!preflight.value.positions_available ||
       !preflight.value.orders_available ||
-      preflight.value.protective_available === false ||
-      preflight.value.pending_available === false),
+      !preflight.value.protective_available ||
+      !preflight.value.pending_available),
 );
 /** W-MA-A：容量/owner 禁用才阻断；旧账号敞口不阻断，转在线保护。 */
 const switchBlock = computed(() =>
   preflight.value ? switchBlockedInfo(preflight.value) : null,
 );
 const switchBlocked = computed(() => switchBlock.value !== null);
-/** 切换后旧账号处理说明（旧响应无该字段时返回 null，不猜测）。 */
+/** 切换后旧账号处理说明。 */
 const switchRetainedHint = computed(() =>
   preflight.value ? switchRetainedText(preflight.value) : null,
 );
 const switchRetained = computed(() =>
   preflight.value ? retainedAfterSwitch(preflight.value) : false,
 );
-/** capacity_ok 的可见化：旧响应无该字段时不显示，避免伪造容量结论。 */
+/** 容量结论由后端预检给出。 */
 const switchCapacityText = computed(() => {
   const p = preflight.value;
-  if (!p || typeof p.capacity_ok !== "boolean") return null;
-  const projected = typeof p.projected_md_sessions === "number" ? p.projected_md_sessions : "—";
+  if (!p) return null;
+  const projected = p.projected_md_sessions ?? "—";
   return `切换后预计占用 ${projected} 个账号行情会话：${p.capacity_ok ? "容量充足" : "容量不足"}`;
 });
 const switchCurrentName = computed(() => {
@@ -696,12 +695,12 @@ async function requestActivate(row: TradeAccountView) {
       result.active_instances.length > 0 ||
       result.current_positions_count > 0 ||
       result.current_orders_count > 0 ||
-      (result.current_protective_count ?? 0) > 0 ||
-      (result.current_pending_count ?? 0) > 0 ||
+      result.current_protective_count > 0 ||
+      result.current_pending_count > 0 ||
       !result.positions_available ||
       !result.orders_available ||
-      result.protective_available === false ||
-      result.pending_available === false ||
+      !result.protective_available ||
+      !result.pending_available ||
       retainedAfterSwitch(result);
     if (risky) {
       switchOpen.value = true;
@@ -728,8 +727,6 @@ async function performSwitch(stopInstances: boolean) {
   tradingStore.reset();
   try {
     const result = await accountsApi.activate(target.id, { stop_instances: stopInstances });
-    // W-MA-E 兼容：新后端返回 draining_instance_ids（转保护执行），
-    // 旧后端返回 stopped_instance_ids（已停止）；提示文案由纯函数统一生成。
     switchOpen.value = false;
     resetSwitch();
     await refresh();
@@ -891,7 +888,7 @@ onMounted(() => {
                 :type="stateOf(row).tagType"
                 size="small"
                 data-testid="account-state"
-                :data-runtime-state="row.runtime_state ?? 'UNKNOWN'"
+                :data-runtime-state="row.runtime_state"
               >
                 {{ stateOf(row).label }}
               </n-tag>

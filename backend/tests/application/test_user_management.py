@@ -32,7 +32,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     UserQuota,
     WebUser,
 )
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,42 +63,12 @@ _RUNTIME_PLAN: dict[str, object] = {
 }
 
 
-async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
-    """测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
-    async with db.session() as session:
-        strategy = (
-            await session.execute(
-                select(Strategy).where(Strategy.strategy_id == strategy_id)
-            )
-        ).scalar_one()
-        row = (
-            await session.execute(
-                select(StrategyVersion).where(
-                    StrategyVersion.strategy_pk == strategy.id,
-                    StrategyVersion.version == version,
-                )
-            )
-        ).scalar_one()
-        row.kind = "CODE"
-        row.plan = dict(_RUNTIME_PLAN)
-        row.plan_schema_version = 1
-        row.plan_hash = "a" * 64
-
-
 @pytest.fixture
 async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(user_service, "database", db)
     monkeypatch.setattr(quota_service, "database", db)
     user_service.configure_user_service(StrategyAccountLifecycle())
     patch_strategy_service_db(monkeypatch, db)
-    original_create = strategy_service.create_strategy
-
-    async def create_runnable(**kwargs: object) -> dict[str, object]:
-        result = await original_create(**kwargs)  # type: ignore[arg-type]
-        await _mark_code(db, str(result["strategy_id"]))
-        return result
-
-    monkeypatch.setattr(strategy_service, "create_strategy", create_runnable)
     return db
 
 
@@ -372,7 +342,7 @@ class TestUsers:
         admin = await _seed_admin(services)
         user = await _seed_user(services, "alice")
         await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         await user_service.delete_user(user.id, actor_id=admin.id)
         async with services.session() as session:
@@ -438,11 +408,11 @@ class TestQuotas:
     async def test_strategy_quota_blocks_second(self, services: Database) -> None:
         user = await _seed_user(services, max_strategies=1)
         await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         with pytest.raises(ValidationError, match="策略数量"):
             await strategy_service.create_strategy(
-                name="b", code=CODE, owner_id=user.id, is_admin=False
+                name="b", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
             )
 
     async def test_concurrent_strategy_create_cannot_exceed_quota(self, services: Database) -> None:
@@ -451,7 +421,7 @@ class TestQuotas:
         results = await asyncio.gather(
             *[
                 strategy_service.create_strategy(
-                    name=f"race-{i}", code=CODE, owner_id=user.id, is_admin=False
+                    name=f"race-{i}", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
                 )
                 for i in range(2)
             ],
@@ -467,10 +437,10 @@ class TestQuotas:
         user = await _seed_user(services)
         first, second = await asyncio.gather(
             strategy_service.create_strategy(
-                name="double", code=CODE, owner_id=user.id, is_admin=False
+                name="double", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
             ),
             strategy_service.create_strategy(
-                name="double", code=CODE, owner_id=user.id, is_admin=False
+                name="double", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
             ),
         )
         assert first["strategy_id"] == second["strategy_id"]
@@ -488,19 +458,19 @@ class TestQuotas:
         """F-102：同内容双击新增版本只产生一个不可变版本。"""
         user = await _seed_user(services)
         strategy = await strategy_service.create_strategy(
-            name="double-version", code=CODE, owner_id=user.id, is_admin=False
+            name="double-version", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         first, second = await asyncio.gather(
             strategy_service.add_version(
                 strategy["strategy_id"],
-                code=CODE,
+                **code_contract_kwargs(CODE),
                 params={"fast_window": 5},
                 owner_id=user.id,
                 is_admin=False,
             ),
             strategy_service.add_version(
                 strategy["strategy_id"],
-                code=CODE,
+                **code_contract_kwargs(CODE),
                 params={"fast_window": 5},
                 owner_id=user.id,
                 is_admin=False,
@@ -515,7 +485,7 @@ class TestQuotas:
         """F-102：同配置双击建实例只产生一个 STOPPED 实例。"""
         user = await _seed_user(services)
         strategy = await strategy_service.create_strategy(
-            name="double-instance", code=CODE, owner_id=user.id, is_admin=False
+            name="double-instance", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         first, second = await asyncio.gather(
             strategy_service.create_instance(
@@ -548,7 +518,7 @@ class TestQuotas:
         """F-102：admin 跳过配额也不得因双击建出两个同配置实例。"""
         admin = await _seed_admin(services, "double-admin")
         strategy = await strategy_service.create_strategy(
-            name="admin-double", code=CODE, owner_id=admin.id, is_admin=True
+            name="admin-double", owner_id=admin.id, is_admin=True, **code_contract_kwargs(CODE)
         )
         first, second = await asyncio.gather(
             strategy_service.create_instance(
@@ -569,7 +539,7 @@ class TestQuotas:
     async def test_version_quota_blocks_new_version(self, services: Database) -> None:
         user = await _seed_user(services, max_versions_per_strategy=1)
         strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         # 查看详情不能被版本配额误伤（回归：配额检查只应在写入路径）
         viewed = await strategy_service.get_strategy(
@@ -579,7 +549,7 @@ class TestQuotas:
         with pytest.raises(ValidationError, match="策略版本数"):
             await strategy_service.add_version(
                 strategy["strategy_id"],
-                code=CODE,
+                **code_contract_kwargs(CODE),
                 owner_id=user.id,
                 is_admin=False,
             )
@@ -595,7 +565,7 @@ class TestQuotas:
         )
         await _seed_account(services, 7001, owner_id=user.id, environment="LIVE")
         strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],
@@ -660,7 +630,7 @@ class TestQuotas:
         """配额按去重 symbol：同一品种多周期只占一个品种额度。"""
         user = await _seed_user(services, max_symbols_per_instance=1)
         strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],
@@ -707,7 +677,7 @@ class TestQuotas:
         user = await _seed_user(services)
         await _seed_account(services, 7002, owner_id=user.id, environment="SIM")
         strategy = await strategy_service.create_strategy(
-            name="a", code=CODE, owner_id=user.id, is_admin=False
+            name="a", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
         )
         instance = await strategy_service.create_instance(
             strategy["strategy_id"],

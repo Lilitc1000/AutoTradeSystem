@@ -5,7 +5,7 @@
   供 Redis 对账状态与 ``GET /api/trading/reconciliation`` 展示；
 - 维护每账号的对账元数据（``last_sync_at`` / ``last_success_at`` /
   ``retry_count`` / ``next_retry_at``）；
-- 构建对账 payload（保留旧字段，新增字段向后兼容）。
+- 构建对账 payload（保留旧字段，新增字段带当前默认值）。
 
 边界：本模块**不做任何 I/O**（不碰 CTP/DB/Redis）；Redis 状态写入由
 ``reconcile_status_store`` 负责。分类只影响可观测性与重试节奏，不改变
@@ -226,7 +226,7 @@ def _as_utc(value: datetime) -> datetime:
 
 @dataclass
 class ReconcileMeta:
-    """单个账号（或全局兼容键）的对账元数据。"""
+    """单个账号（或旧全局键）的对账元数据。"""
 
     last_sync_at: str | None = None
     last_success_at: str | None = None
@@ -235,7 +235,7 @@ class ReconcileMeta:
 
 
 class ReconcileStatusTracker:
-    """进程内对账元数据（按账号隔离；None 表示旧全局兼容键）。
+    """进程内对账元数据（按账号隔离；None 表示旧全局键，仅作回源）。
 
     只记录时间戳与重试计数，不参与 ``reconciled`` 判定——真正的门控在
     trade_gateway 的会话内存状态与 Redis 键读取方。
@@ -259,7 +259,7 @@ class ReconcileStatusTracker:
         - 调用方可显式给 ``next_retry_at``（最精确）；
         - 或给 ``retry_delay_seconds``（周期对账 60s、启动预检 10/20/30s、
           resync 2/4/8/16/30s）；
-        - 都不给时回退默认 2/4/8/16/30s 退避（仅旧调用兼容）。
+        - 都不给时回退默认 2/4/8/16/30s 退避（旧调用不传参数时走此分支）。
         """
         meta = self._meta.setdefault(
             None if account_id is None else int(account_id), ReconcileMeta()

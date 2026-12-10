@@ -138,35 +138,19 @@ def _parse_fill_ts(value: object, trade_date: object = None) -> datetime:
     return datetime.combine(day, parsed.time(), tzinfo=CST).astimezone(UTC)
 
 
-async def _find_trade(session: Any, *, account_id: int | None, trade_id: str) -> int | None:
-    """按 (account_id, trade_id) 查成交。
-
-    account_id 为空时只匹配历史 NULL 行；account_id 已知时额外把「成交行
-    account_id 为空但订单归属该账号」的迁移前旧行视为重复，避免补拉成交
-    在迁移后重复落库、重复累计订单成交量。
-    """
-    stmt = select(Trade.id).where(Trade.trade_id == trade_id)
-    account_filter = (
-        Trade.account_id.is_(None) if account_id is None else Trade.account_id == account_id
-    )
-    row = (await session.execute(stmt.where(account_filter).limit(1))).scalar_one_or_none()
-    if row is not None:
-        return int(row)
-    if account_id is None:
-        return None
-    legacy = (
+async def _find_trade(session: Any, *, account_id: int, trade_id: str) -> int | None:
+    """按 (account_id, trade_id) 查成交。"""
+    row = (
         await session.execute(
             select(Trade.id)
-            .join(Order, Trade.order_pk == Order.id)
             .where(
                 Trade.trade_id == trade_id,
-                Trade.account_id.is_(None),
-                Order.account_id == account_id,
+                Trade.account_id == account_id,
             )
             .limit(1)
         )
     ).scalar_one_or_none()
-    return int(legacy) if legacy is not None else None
+    return int(row) if row is not None else None
 
 
 class FillWriter:
@@ -207,7 +191,16 @@ class FillWriter:
         status = str(fill.get("status") or "FILLED")
         instance_id = str(fill.get("instance_id") or "manual")
         raw_account_id = fill.get("account_id")
-        account_id = int(str(raw_account_id)) if raw_account_id not in (None, "") else None
+        if raw_account_id in (None, ""):
+            # 账号隔离：成交必须带 account_id；缺失不得回退到订单归属或落
+            # NULL 行（旧网关路径已移除），直接拒绝该笔成交。
+            logger.error(
+                "成交缺少 account_id，拒绝落库（fail-closed）：order_id=%s trade_id=%s",
+                order_id,
+                fill.get("trade_id"),
+            )
+            return False
+        account_id = int(str(raw_account_id))
         raw_stop = fill.get("stop_loss_price")
         raw_take = fill.get("take_profit_price")
         stop_loss = Decimal(str(raw_stop)) if raw_stop not in (None, "") else None
@@ -224,13 +217,9 @@ class FillWriter:
                 existing_order = (
                     await session.execute(select(Order).where(Order.order_id == order_id))
                 ).scalar_one_or_none()
-                if account_id is None and existing_order is not None:
-                    # 成交 payload 缺 account_id（旧网关/兼容路径）时以订单归属为准。
-                    account_id = existing_order.account_id
                 if (
                     existing_order is not None
                     and existing_order.account_id is not None
-                    and account_id is not None
                     and int(existing_order.account_id) != int(account_id)
                 ):
                     # fail-closed：成交账号与订单归属不一致时拒绝落库，
@@ -334,7 +323,7 @@ class FillWriter:
                 if not inserted:
                     return False
                 total_filled = await refresh_order_fill(session, order_pk, status=order_status)
-                if account_id is not None and offset == "OPEN":
+                if offset == "OPEN":
                     # 与成交落库同事务：保护单创建失败会回滚成交，不再出现
                     # “成交已落库、保护单静默丢失”（P1）。
                     await upsert_bracket_from_fill(

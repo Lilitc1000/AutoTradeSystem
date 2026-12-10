@@ -455,7 +455,7 @@ class _MdSessionSupervisor:
 
     - ``runtime_provider`` 返回 active ∪ retained 账号配置（失败返回/抛异常时
       保留现有会话）；preset 模式（``runtime_provider=None``）只管理预置会话，
-      供单账号兼容入口与单测使用。
+      供单账号入口与单测使用。
     - 每会话独立 flow_dir/worker/manager/registry；账号切换不重建旧会话。
     - 容量 ``max_accounts``：超限不建新会话、不关旧会话，写
       ``MD_SESSION_CAPACITY`` 风险事件。
@@ -703,7 +703,7 @@ class _MdSessionSupervisor:
         ``market_data.ready`` 只表示 worker 已登录就绪，不代表已经有行情
         （节假日 CTP 可能登录成功但无 tick）；因此优先使用
         ``bar_pipeline.health_payload()["first_tick_ok"]``（会话 down 时该值
-        为 False），只有测试/单账号兼容路径没有 pipeline 时才回退到 ready。
+        为 False），只有测试/单账号路径没有 pipeline 时才回退到 ready。
         始终要求 ``worker_started``，避免未启动会话被算入。
         """
         any_window_open = False
@@ -1028,7 +1028,7 @@ async def _run_ctp(
     profile: CtpSessionProfile = CtpSessionProfile.STANDARD,
     max_runtime_minutes: int = 0,
 ) -> None:
-    """单账号兼容入口（测试/手工排障）：用一个预置会话驱动 supervisor。
+    """单账号入口（测试/手工排障）：用一个预置会话驱动 supervisor。
 
     生产多账号路径见 ``_run_ctp_multi``。单账号部署行为与旧实现等价：
     一个账号 → 一个会话，窗口外 pause、窗口内 resume，退订/键语义不变。

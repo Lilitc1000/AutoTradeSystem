@@ -30,7 +30,7 @@ def isolated_config(tmp_path, monkeypatch) -> None:
 
 class TestMainContractResolve:
     def test_placeholder_when_no_config(self) -> None:
-        """未配置时回退占位合约（保持与 Instrument 的契约兼容）。"""
+        """未配置时回退占位合约（保持与 Instrument 的契约一致）。"""
         assert mcs.resolve("zzzz") == "zzzz9999"
 
     def test_update_then_resolve(self) -> None:

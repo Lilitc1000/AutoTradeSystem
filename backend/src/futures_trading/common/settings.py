@@ -17,15 +17,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 行情 bar 落盘开关（全周期，不是只落 1m）。
 PERSIST_BARS_ENV = "ATS_PERSIST_BARS"
-# 兼容旧名：历史变量名 ``ATS_PERSIST_MIN1`` 实际控制的是全周期落盘，容易误读为
-# “只落 1m”。新变量优先、旧变量回退，等部署窗口统一改环境后删除旧分支。
-LEGACY_PERSIST_MIN1_ENV = "ATS_PERSIST_MIN1"
 _PERSIST_FALSE_VALUES = {"0", "false", "no", "off"}
 
 
 def _default_env_file() -> str:
     """定位 .env：repo 根的 .devcontainer/.env（本文件回溯 4 层），
-    回退到 cwd 的 .env（兼容直接运行场景）。"""
+    回退到 cwd 的 .env（直接运行场景）。"""
     candidate = Path(__file__).resolve().parents[4] / ".devcontainer" / ".env"
     if candidate.exists():
         return str(candidate)
@@ -258,12 +255,9 @@ def persist_bars_enabled(default: bool = False) -> bool:
     未设置时按调用方 ``default``（tq_stream 默认开启、min1 聚合层默认关闭，
     因为 SimNow 仿真价不能污染真实历史）。
 
-    兼容旧变量 ``ATS_PERSIST_MIN1``：``ATS_PERSIST_BARS`` 优先，旧变量仅作回退；
-    0/false/no/off 视为关闭。
+    只读 ``ATS_PERSIST_BARS``；0/false/no/off 视为关闭。
     """
     raw = os.getenv(PERSIST_BARS_ENV)
-    if raw is None or not raw.strip():
-        raw = os.getenv(LEGACY_PERSIST_MIN1_ENV)
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() not in _PERSIST_FALSE_VALUES

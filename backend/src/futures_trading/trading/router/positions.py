@@ -17,10 +17,10 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 
 from ...common.beijing_time import to_cst
+from ...common.broker_snapshot import read_broker_position_snapshot
 from ...common.instrument_registry import get_instrument
 from ...common.settings import settings
 from ...common.types import ZERO
-from ..application.execution.broker_snapshot import read_broker_position_snapshot
 from ..application.execution.projections import (
     DerivedPosition,
     project_account_trades,
@@ -288,7 +288,7 @@ async def list_positions(
 
     本地兜底口径：无 ``instance_id`` 时用**账号级**投影（跨实例净额，
     保护单/手工平仓能与开仓策略腿互抵）；显式 ``instance_id`` 保留
-    实例级过滤（诊断/实例详情兼容）。柜台优先的选源不变。
+    实例级过滤（供诊断/实例详情使用）。柜台优先的选源不变。
 
     R-26：``positions`` 在最终选源（BROKER 或 LOCAL）后按稳定键排序再分页；
     ``total`` 是当前归属/实例筛选后的全量行数。``local_positions``/

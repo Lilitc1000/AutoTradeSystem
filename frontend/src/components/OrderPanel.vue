@@ -344,8 +344,6 @@ function _submit(action: OrderAction) {
     priceType: priceType.value,
     manualPrice: manualPrice.value,
     quote: props.quote,
-    positions: props.positions,
-    contract,
   });
   if (validation) {
     if (isClose) message.error(validation, { duration: CLOSE_TOAST_DURATION_MS });

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ...common.errors import ValidationError
 from ..application.settlement import (
     SettlementPosition,
     SettlementTooLargeError,
@@ -29,6 +31,19 @@ from .auth import CurrentUser
 from .trading_shared import _api_error, _is_admin, _session
 
 router = APIRouter()
+
+
+async def _import_settlement_or_422(**params: Any) -> dict[str, Any]:
+    """导入结算单；方向未知等校验失败映射为 422，避免裸 DomainError 变成 500。"""
+    try:
+        return await import_settlement(**params)
+    except ValidationError as exc:
+        raise _api_error(
+            422,
+            "SETTLEMENT_INVALID",
+            str(exc),
+            account_id=params.get("account_id"),
+        ) from exc
 
 
 class SettlementPositionIn(BaseModel):
@@ -110,7 +125,7 @@ async def import_settlement_file(payload: SettlementImportIn, user: CurrentUser)
             account_id=payload.account_id,
         )
     await _ensure_account_exists(payload.account_id)
-    result = await import_settlement(
+    result = await _import_settlement_or_422(
         date=payload.date,
         source=payload.source,
         account_id=payload.account_id,
@@ -148,12 +163,12 @@ async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> 
         raise _api_error(
             422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
         ) from exc
-    except (ValueError, ArithmeticError) as exc:
+    except (ValidationError, ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"CTP 结算单解析失败：{exc}") from exc
     if parsed["equity"] is None and not parsed["positions"]:
         raise HTTPException(status_code=422, detail="CTP 结算单未识别到资金或持仓")
     await _ensure_account_exists(payload.account_id)
-    result = await import_settlement(
+    result = await _import_settlement_or_422(
         date=parsed["date"],
         source=payload.source,
         account_id=payload.account_id,
@@ -189,14 +204,14 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
         raise _api_error(
             422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
         ) from exc
-    except (ValueError, ArithmeticError) as exc:
+    except (ValidationError, ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"结算 CSV 解析失败：{exc}") from exc
     if not groups:
         raise HTTPException(status_code=422, detail="结算 CSV 没有有效持仓行")
     await _ensure_account_exists(payload.account_id)
     results = []
     for group in groups:
-        result = await import_settlement(
+        result = await _import_settlement_or_422(
             date=group["date"],
             source=group["source"],
             account_id=payload.account_id,
@@ -252,7 +267,7 @@ async def import_settlement_auto_api(
             str(exc),
             account_id=payload.account_id,
         ) from exc
-    except (ValueError, ArithmeticError) as exc:
+    except (ValidationError, ValueError, ArithmeticError) as exc:
         raise _api_error(
             422,
             "SETTLEMENT_PARSE_FAILED",
@@ -269,7 +284,7 @@ async def import_settlement_auto_api(
 
     results: list[dict[str, object]] = []
     if parsed["format"] == "ctp":
-        result = await import_settlement(
+        result = await _import_settlement_or_422(
             date=parsed["date"],
             source=payload.source or "ctp",
             account_id=payload.account_id,
@@ -292,7 +307,7 @@ async def import_settlement_auto_api(
         )
     else:
         for group in parsed["groups"]:
-            result = await import_settlement(
+            result = await _import_settlement_or_422(
                 date=group["date"],
                 source=group["source"],
                 account_id=payload.account_id,

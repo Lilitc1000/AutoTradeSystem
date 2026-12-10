@@ -9,9 +9,10 @@
  *  me.id 已知时，“每用户最多一个 active”由 myActiveAccountId 保证：同一 owner
  *  的多个 active 只认第一个，其余按 other 展示（不提供切换入口）。
  *
- *  账号状态不再只看 is_active。后端 runtime_state 区分
+ *  账号状态不只依赖 is_active。后端 runtime_state 区分
  *  ACTIVE（使用中）/ RETAINED（保护中）/ IDLE（未激活），并给出 retained 原因。
- *  runtime_state 缺失（旧响应）时回退到归属判定，保持兼容。
+ *  但 is_active 是“当前使用中”的权威：刚切换激活时 runtime snapshot 可能短暂
+ *  为 IDLE，展示必须以 usage=active 优先，避免误显示“未激活”。
  *  纯函数不依赖 Vue/DOM，单测直接覆盖。
  */
 
@@ -23,7 +24,7 @@ export type AccountStateTagType = "success" | "info" | "warning" | "default";
 type UsageRow = Pick<TradeAccountView, "id" | "is_active" | "owner_id">;
 type RuntimeRow = Pick<
   TradeAccountView,
-  "is_active" | "runtime_state" | "retained_reasons" | "runtime_state_available"
+  "runtime_state" | "retained_reasons" | "runtime_state_available"
 >;
 
 /** 当前用户在列表中的唯一激活账号；me.id 未知返回 null（调用方降级为 unknown）。 */
@@ -75,8 +76,12 @@ export function retainedReasonsText(reasons: readonly string[] | null | undefine
   return Array.from(new Set(labels)).join("、");
 }
 
-/** 账号状态标签：RETAINED 优先于 owner 归属（保护中是客观运行态）。
- *  ACTIVE 仍按归属区分“使用中/其他用户使用中/归属未知”，避免 admin 混显时误判。 */
+/** 账号状态标签：
+ *  1. RETAINED 优先于 owner 归属（保护中是客观运行态，active 也可能带敞口）；
+ *  2. 当前用户 active 时以 is_active 为权威显示“使用中”——刚激活账号的 runtime
+ *     snapshot 可能短暂停在 IDLE，不能因此显示“未激活”；
+ *  3. IDLE 只用于非 active 账号；
+ *  4. 其余按归属展示“其他用户使用中/归属未知/未激活”，避免 admin 混显时误判。 */
 export function accountStateDisplay(
   row: RuntimeRow,
   usage: AccountUsage,
@@ -84,10 +89,12 @@ export function accountStateDisplay(
   if (row.runtime_state === "RETAINED") {
     return { label: "保护中", tagType: "warning" };
   }
+  if (usage === "active") {
+    return { label: USAGE_LABELS.active, tagType: USAGE_TAG_TYPES.active };
+  }
   if (row.runtime_state === "IDLE") {
     return { label: "未激活", tagType: "default" };
   }
-  // ACTIVE 或旧响应缺失 runtime_state：保持既有归属口径。
   return { label: USAGE_LABELS[usage], tagType: USAGE_TAG_TYPES[usage] };
 }
 

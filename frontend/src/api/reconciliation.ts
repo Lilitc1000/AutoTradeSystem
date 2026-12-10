@@ -56,7 +56,7 @@ export interface AccountReconcileView {
   order_diffs?: string[] | null;
   trade_diffs?: string[] | null;
   warnings?: string[] | null;
-  /** 启动预检失败明细（仅全局兼容键）。 */
+  /** 启动预检失败明细（旧全局键仅作回源读取）。 */
   failures?: Array<{ error_class?: string | null; message?: string | null }> | null;
   last_sync_at?: string | null;
   last_success_at?: string | null;
@@ -70,7 +70,7 @@ export interface AccountReconcileView {
   scope?: string | null;
   aggregate?: boolean | null;
   source?: string | null;
-  /** account 键缺失时兼容读取的旧全局键内容。 */
+  /** account 键缺失时回源读取的旧全局键内容。 */
   legacy?: AccountReconcileView | null;
 }
 

@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -14,6 +17,27 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def run_alembic(*args: str, url: str) -> None:
+    """在指定测试库执行 alembic 命令；失败时带完整输出断言。
+
+    ``tests/persistence/conftest.py`` 会把子进程调用重定向为进程内执行；
+    这里保持标准 ``subprocess.run`` 调用形态，不感知具体执行方式。
+    """
+    env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
+        cwd=BACKEND_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
+        f"{proc.stderr}\n{proc.stdout}"
+    )
 
 
 @lru_cache(maxsize=1)

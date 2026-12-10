@@ -1,4 +1,4 @@
-/** 结算工作台（S-10 / W12-C1）：手动文件导入 + 按日权益曲线 + 13 项指标。
+/** 结算工作台：手动文件导入 + 按日权益曲线 + 13 项指标。
  *
  *  关键约束：
  *  - 文件只在浏览器读取文本，再调 `import-auto`（不做 multipart，C20）；
@@ -7,14 +7,13 @@
  *  - 顶部 tabs：权益（日期范围 + 指标 + 曲线）、结算记录（列表 + 详情/对账）；
  *  - 无激活账号时不发结算/权益请求，显示空态（W3-07）；
  *  - R-17.3：本人在“当前激活账号 / 全部账号 / 本人具体账号”间切换；全部账号请求
- *    aggregate=true 且不带 account_id。普通用户的总视图只含本人现存账号（后端不返回
- *    account_id=NULL 的历史行，无 owner 快照不能安全归属）；只有 admin 全量才可能出现
- *    account_name=null，此时按“已删除账号”展示。admin 查看他人 owner 时保持 owner_id
- *    聚合现状，不渲染该切换；
+ *    aggregate=true 且不带 account_id。普通用户与 admin 的总视图都只含现存账号
+ *    （后端不返回 account_id=NULL 的历史行，无 owner 快照不能安全归属）。admin 查看
+ *    他人 owner 时保持 owner_id 聚合现状，不渲染该切换；
  *  - 结算记录另有独立的日期范围与后端分页（page/limit）；筛选/翻页变化回到第 1 页，
  *    切换时清空旧列表避免“新筛选 + 旧数据”错乱。权益 Tab 的日期范围与记录筛选完全分离；
  *  - 账号切换与列表/权益请求使用序号丢弃旧响应；例行刷新静默。
- *  - Wave S2-C：选中行按 id 拉详情板块（同样用序号丢弃快速切换的旧响应）；
+ *  - 选中行按 id 拉详情板块；快速切换时用序号丢弃旧响应；
  *    详情永不展示原文，也不提供原文入口（INV-S2-16）。旧行/JSON/快照按
  *    sections_status 显式降级；旧后端无详情端点（404）时只保留列表摘要。
  *    导出仅 CSV（fetch→blob），无 exportable 时禁用，不伪造空文件。
@@ -562,11 +561,9 @@ function sourceLabel(source: string): string {
   return accounts.accounts.find((item) => item.id === id)?.name ?? "CTP 柜台";
 }
 
-/** R-17.3：总视图行内的账号名称。
- *  只对实际返回的行兜底：account_name=null（admin 全量的历史/已删账号行）显示“已删除账号”；
- *  普通用户 aggregate 不返回 NULL 行，页面也不承诺展示这类行。 */
+/** R-17.3：总视图行内的账号名称（后端列表只返回有账号归属的行）。 */
 function accountLabel(row: SettlementRecord): string {
-  return row.account_name ? row.account_name : "已删除账号";
+  return row.account_name;
 }
 
 function formatLabel(format: SettlementFormat): string {

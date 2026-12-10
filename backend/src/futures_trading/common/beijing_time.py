@@ -65,8 +65,8 @@ def day_bounds_cst(day: date) -> tuple[datetime, datetime]:
 def sql_cst_date(column: Any) -> Any:
     """SQL 表达式：``timestamptz`` 列 → Asia/Shanghai 自然日 ``date``。
 
-    与历史落库口径兼容：旧行可能落在 UTC 00:00，新行落在 CST 00:00 → UTC
-    前一日 16:00，两者按 CST 自然日比较才是同一天。
+    结算日期按 CST 自然日 00:00 落库（即 UTC 前一日 16:00），直接与 UTC
+    日期比较会错一天，统一按 CST 自然日比较。
     """
     from sqlalchemy import func
 

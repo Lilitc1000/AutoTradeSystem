@@ -62,7 +62,7 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import manual_order as manual_module
 from tests.support.protective import patch_protective_database
 
-from ._outbox_gateway_support import patch_gateway_db, payload_to_command, publish_status, stub_outbox_store
+from ._outbox_gateway_support import patch_gateway_db, payload_to_command, publish_status, stub_outbox_store, with_key
 
 PAYLOAD: dict[str, object] = {
     "instance_id": "i1",
@@ -100,7 +100,7 @@ def _outbox_row(payload: dict[str, Any], outbox_id: str) -> SimpleNamespace:
 def _outbox_envelope(payload: dict[str, Any]) -> dict[str, Any]:
     """把 payload 包成 outbox 信封，并登记 fake 行（供 get_outbox）。"""
     outbox_id = str(payload.get("outbox_id") or f"ob-{uuid4().hex}")
-    enriched = {**payload, "outbox_id": outbox_id}
+    enriched = {**with_key(payload), "outbox_id": outbox_id}
     _OUTBOX_ROWS[outbox_id] = _outbox_row(enriched, outbox_id)
     return enriched
 
@@ -117,7 +117,7 @@ class FakeBus:
         for channel, payload in messages or []:
             if channel == "trade.order":
                 outbox_id = str(payload.get("outbox_id") or f"ob-{uuid4().hex}")
-                payload = {**payload, "outbox_id": outbox_id}
+                payload = {**with_key(payload), "outbox_id": outbox_id}
                 _OUTBOX_ROWS[outbox_id] = _outbox_row(payload, outbox_id)
             self._messages.append((channel, payload))
         self.published: list[tuple[str, dict[str, Any]]] = []

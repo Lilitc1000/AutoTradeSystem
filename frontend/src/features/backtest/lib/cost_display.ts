@@ -147,10 +147,10 @@ export function feeDetailRows(trade: BacktestTrade): { label: string; value: str
   return rows;
 }
 
-/** 报告成本块：设计 §7 为 `report.cost`，后端当前落 `config.cost`；优先 report.cost。 */
-export function reportCost(report: { cost?: BacktestCost; config: { cost?: BacktestCost } } | null): BacktestCost | null {
+/** 报告成本块：只读 `config.cost`；旧任务两者都无 → null（页面显示不适用）。 */
+export function reportCost(report: { config: { cost?: BacktestCost } } | null): BacktestCost | null {
   if (!report) return null;
-  return report.cost ?? report.config.cost ?? null;
+  return report.config.cost ?? null;
 }
 
 /** 换月事件成本列：缺失 / NOT_APPLICABLE 显示“不适用”（不填 0 冒充）。 */

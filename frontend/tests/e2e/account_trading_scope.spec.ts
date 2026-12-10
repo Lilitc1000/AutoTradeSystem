@@ -189,14 +189,14 @@ test.describe.serial("P2-02 下单/平仓显式 account_id（真实后端 + 截�
 
 const CODE = [
   '"""E2E 策略：仅用于 UI 竞态/busy 验收，不启动真实交易链路。"""',
-  "from futures_trading.strategy_sdk import Strategy, Context, Bar",
+  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar",
   "",
   "class Iu2Strategy(Strategy):",
   '    name = "e2e-iu2"',
   '    supported_intervals = ("15m",)',
   "    params_schema = {}",
   "",
-  "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
+  "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
   "        return None",
 ].join("\n");
 

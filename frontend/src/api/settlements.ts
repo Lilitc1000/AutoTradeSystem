@@ -21,9 +21,10 @@ export interface SettlementDiff {
 
 export interface SettlementRecord {
   id: number;
-  account_id: number | null;
-  /** R-17.3：账号名称（本人总视图/管理员全量展示）；账号已删或历史行为 null。 */
-  account_name: string | null;
+  /** 列表只返回有账号归属的行；后端不返回 NULL 历史行。 */
+  account_id: number;
+  /** R-17.3：账号名称（本人总视图/管理员全量展示）。 */
+  account_name: string;
   date: string;
   source: string;
   diff_summary: SettlementDiff;
@@ -237,7 +238,7 @@ export interface SettlementListResponse {
 }
 
 export const settlementsApi = {
-  /** P2-01：默认按本人账号；admin 只读查看他人时传 ownerId 聚合该 owner。
+  /** 默认按本人账号；admin 只读查看他人时传 ownerId 聚合该 owner。
    *  日期与分页均为可选：旧调用方不传时 URL 保持原样（limit 仍默认 50）。 */
   list: (params: SettlementListQuery = {}) =>
     req<SettlementListResponse>(
@@ -249,7 +250,7 @@ export const settlementsApi = {
         page: params.page,
       })}`,
     ),
-  /** Wave 2-A：导入必须带 account_id（后端必填）。 */
+  /** 导入必须带 account_id（后端必填）。 */
   importCsv: (text: string, source: string, accountId: number, date?: string) =>
     req<{ imported: number; results: SettlementResult[] }>(
       "POST",
@@ -273,7 +274,7 @@ export const settlementsApi = {
       },
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
-  /** W12-B1-C20：前端读取文件文本后提交，不做 multipart。 */
+  /** 前端读取文件文本后提交，不做 multipart。 */
   importAuto: (payload: {
     text: string;
     account_id: number;
@@ -291,7 +292,7 @@ export const settlementsApi = {
       },
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
-  /** W12-B1-C21：结算权益曲线 + 12 项指标（后端 empyrical 计算）。 */
+  /** 结算权益曲线 + 12 项指标（后端 empyrical 计算）。 */
   equityCurve: (accountId: number, start?: string | null, end?: string | null) =>
     req<SettlementEquityCurve>(
       "GET",
@@ -301,9 +302,9 @@ export const settlementsApi = {
         end: end ?? undefined,
       })}`,
     ),
-  /** Wave S2-C：按 id 拉详情（板块 + 导出能力）；响应不含原文。 */
+  /** 按 id 拉详情（板块 + 导出能力）；响应不含原文。 */
   detail: (settlementId: number) => req<SettlementDetail>("GET", `/settlements/${settlementId}`),
-  /** Wave S2-C：单文件 CSV 下载；非 2xx 解析后端错误体后抛错，不落半截文件。 */
+  /** 单文件 CSV 下载；非 2xx 解析后端错误体后抛错，不落半截文件。 */
   exportCsv: async (settlementId: number): Promise<SettlementExportResult> => {
     const path = `/settlements/${settlementId}/export.csv`;
     const resp = await apiFetch(`/api/trading${path}`, { method: "GET" });

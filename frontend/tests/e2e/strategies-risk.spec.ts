@@ -16,14 +16,14 @@ import { login } from "./e2e_helpers";
 
 const CODE = [
   '"""E2E 策略：仅用于 R-10 UI 验收，不会被加载或执行。"""',
-  "from futures_trading.strategy_sdk import Strategy, Context, Bar",
+  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar",
   "",
   "class E2eRiskStrategy(Strategy):",
   '    name = "e2e-risk"',
   '    supported_intervals = ("15m",)',
   "    params_schema = {}",
   "",
-  "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
+  "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
   "        return None",
 ].join("\n");
 

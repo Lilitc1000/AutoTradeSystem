@@ -19,7 +19,7 @@ from futures_trading.trading.application.strategy import intent as strategy_inte
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -221,7 +221,7 @@ async def test_template_conflict_not_found_and_disabled(router_db: Database) -> 
         await strategies.create(
             strategies.StrategyCreate(
                 name="冲突",
-                code=CODE,
+                code={"entrypoints": {"demo": "Demo"}},
                 template_key=default_strategies.DEFAULT_TEMPLATE_KEY,
             ),
             view,
@@ -261,7 +261,7 @@ async def test_custom_schema_requires_label(router_db: Database) -> None:
         await strategies.create(
             strategies.StrategyCreate(
                 name="自定义",
-                code=CODE,
+                **code_contract_kwargs(CODE),
                 params_schema={"fast_window": {"type": "int"}},
             ),
             view,
@@ -292,7 +292,7 @@ async def test_existing_template_copy_returns_409(router_db: Database) -> None:
 async def test_custom_creation_still_works_and_source_key_is_null(router_db: Database) -> None:
     _, view = await _seed_user(router_db)
     result = await strategies.create(
-        strategies.StrategyCreate(name="自定义", code=CODE, universe=["rb"]),
+        strategies.StrategyCreate(name="自定义", universe=["rb"], **code_contract_kwargs(CODE)),
         view,
     )
     assert result["source_template_key"] is None

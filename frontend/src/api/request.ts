@@ -17,7 +17,7 @@ export interface ApiErrorOptions {
   displayPath?: string;
   /** 原文截断长度；缺省 200（各域历史文案 200/300 两种）。 */
   limit?: number;
-  /** detail 提取策略：none 保留 `API ...` 模板；string 直出 detail；message 兼容对象 message。 */
+  /** detail 提取策略：none 保留 `API ...` 模板；string 直出 detail；message 提取对象 message 字段。 */
   detail?: ApiErrorDetailMode;
 }
 

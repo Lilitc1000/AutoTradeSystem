@@ -1,4 +1,4 @@
-/** W-MA-E 切换预检/激活结果展示：容量阻断、旧账号保护说明、新旧响应兼容。 */
+/** W-MA-E 切换预检/激活结果展示：容量阻断、旧账号保护说明。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -15,8 +15,13 @@ function preflight(overrides: Partial<Preflight> = {}): Preflight {
     current_account_id: 1,
     blocked_reason: null,
     capacity_ok: true,
+    projected_md_sessions: 2,
+    retained_after_switch: false,
+    retained_reasons: [],
     current_positions_count: 0,
     current_orders_count: 0,
+    current_protective_count: 0,
+    current_pending_count: 0,
     ...overrides,
   };
 }
@@ -36,23 +41,14 @@ describe("switchBlockedInfo", () => {
     expect(info?.hint).toContain("请先处理其他“保护中”账号");
   });
 
-  it("仅 capacity_ok=false（旧/缺 blocked_reason）也按容量阻断", () => {
-    expect(switchBlockedInfo(preflight({ capacity_ok: false }))?.code).toBe("MD_CAPACITY");
-  });
-
   it("OWNER_DISABLED 阻断并指引恢复用户状态", () => {
     const info = switchBlockedInfo(preflight({ blocked_reason: "OWNER_DISABLED" }));
     expect(info?.title).toContain("所有者已被禁用");
     expect(info?.hint).toContain("恢复该用户状态");
   });
 
-  it("旧响应缺 capacity 字段时不阻断", () => {
-    const legacy = {
-      current_account_id: 1,
-      current_positions_count: 2,
-      current_orders_count: 1,
-    } as unknown as Preflight;
-    expect(switchBlockedInfo(legacy)).toBeNull();
+  it("blocked_reason=null 时不阻断", () => {
+    expect(switchBlockedInfo(preflight())).toBeNull();
   });
 
   it("未知阻断原因给通用中文兜底，不暴露服务端错误码", () => {
@@ -82,10 +78,6 @@ describe("switchRetainedText", () => {
     ).toContain("自动断开");
   });
 
-  it("旧响应缺该字段时返回 null（前端不猜测）", () => {
-    expect(switchRetainedText(preflight())).toBeNull();
-  });
-
   it("当前没有激活账号时不渲染旧账号说明", () => {
     expect(
       switchRetainedText(preflight({ current_account_id: null, retained_after_switch: false })),
@@ -93,26 +85,19 @@ describe("switchRetainedText", () => {
   });
 });
 
-describe("retainedAfterSwitch（旧响应兜底）", () => {
-  it("新字段优先", () => {
+describe("retainedAfterSwitch", () => {
+  it("直接使用后端 retained_after_switch，不做敞口推断", () => {
     expect(
       retainedAfterSwitch(
         preflight({ retained_after_switch: false, current_positions_count: 3 }),
       ),
     ).toBe(false);
-  });
-
-  it("旧响应按持仓/挂单/保护单/待执行信号推断", () => {
-    expect(retainedAfterSwitch(preflight({ current_positions_count: 1 }))).toBe(true);
-    expect(retainedAfterSwitch(preflight({ current_orders_count: 1 }))).toBe(true);
-    expect(retainedAfterSwitch(preflight({ current_protective_count: 1 }))).toBe(true);
-    expect(retainedAfterSwitch(preflight({ current_pending_count: 1 }))).toBe(true);
-    expect(retainedAfterSwitch(preflight())).toBe(false);
+    expect(retainedAfterSwitch(preflight({ retained_after_switch: true }))).toBe(true);
   });
 });
 
 describe("activateNotice", () => {
-  it("新响应：实例转 DRAINING + 旧账号仍保护", () => {
+  it("实例转 DRAINING + 旧账号仍保护", () => {
     expect(
       activateNotice({
         draining_instance_ids: ["si-1"],
@@ -123,17 +108,8 @@ describe("activateNotice", () => {
     );
   });
 
-  it("旧响应：stopped_instance_ids 仍提示“已停止”", () => {
-    const text = activateNotice({ stopped_instance_ids: ["si-old"] });
-    expect(text).toContain("已停止 1 个实例");
-    expect(text).not.toContain("DRAINING");
-  });
-
-  it("新响应空数组不回退旧字段（避免误报已停止）", () => {
-    const text = activateNotice({
-      draining_instance_ids: [],
-      stopped_instance_ids: ["si-old"],
-    });
+  it("空数组不误报已停止", () => {
+    const text = activateNotice({ draining_instance_ids: [], retained_previous_ids: [] });
     expect(text).not.toContain("已停止");
     expect(text).toContain("交易网关将自动重连");
   });

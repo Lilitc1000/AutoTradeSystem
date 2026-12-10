@@ -194,6 +194,22 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 # 预期仅剩 persistence/database.py 的“回滚后 raise”一处
 ```
 
+## 兼容/临时标记处理（G-09-D）
+
+门禁 `naming_comments.py` 的批次号必须为 0；`兼容/临时` 命中先按语义分类，不得直接删注释：
+
+| 类别 | 动作 |
+|---|---|
+| `DELETE_CODE` | 旧字段/旧变量/旧响应回退/shim/死代码：删代码 + 调用方 + 测试 |
+| `MIGRATE_THEN_DELETE` | 旧 DB 行/旧 Parquet/旧 Redis key/旧消息：先备份、迁移/排空、校验，再删 |
+| `REWORD` | 当前契约被误标为“兼容”：只改措辞，必须保留真实技术含义 |
+| `KEEP` | 当前必要契约/外部 CTP/结算格式/全局对账入口：保留，注释写“当前事实/旧键仅回源” |
+| `TEMP_FALSE_POSITIVE` | 临时目录/故障/休市/交易日历/测试 tmp：扩充扫描 allowlist，不按债删除 |
+| `TEMP_DELETE` | 真正开发临时逻辑：删除或转永久 |
+
+规则：数据来源不可推断时不得伪造（如 Parquet source）；不得新增无到期条件的兼容层；
+新增“兼容”必须写旧数据/旧调用来源与移除条件。细则见 `docs/agents/quality-baseline.md` §3.12。
+
 ## API 契约真相源
 
 - 前后端接口契约的真相源 = api_dashboard 运行时的 OpenAPI：`http://127.0.0.1:8000/docs`

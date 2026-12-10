@@ -522,6 +522,7 @@ async def test_plan_missing_is_rejected_before_persist(contract_db: Database) ->
     for mode, kwargs in (
         ("ir", {"ir": _ir()}),
         ("custom_code", {"source_code": CODE, "code": {"entrypoints": {"demo": "Demo"}}}),
+        (None, {"code": {"entrypoints": {"demo": "Demo"}}}),
     ):
         with pytest.raises(HTTPException) as excinfo:
             await strategies.create(
@@ -628,7 +629,7 @@ async def test_legacy_mode_is_rejected(contract_db: Database) -> None:
     admin = await _seed_user(contract_db, "legacy-admin")
     with pytest.raises(HTTPException) as excinfo:
         await strategies.create(
-            strategies.StrategyCreate(name="历史", mode="legacy", code=CODE),
+            strategies.StrategyCreate(name="历史", mode="legacy"),
             admin,
         )
     assert excinfo.value.status_code == 422

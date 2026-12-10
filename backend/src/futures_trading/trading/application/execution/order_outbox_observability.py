@@ -94,7 +94,7 @@ def _now(value: datetime | None = None) -> datetime:
 
 
 def _aware(value: datetime) -> datetime:
-    """DB timestamptz 正常返回 aware；兼容测试替身/历史 naive 值按 UTC 解释。"""
+    """DB timestamptz 正常返回 aware；测试替身/历史 naive 值按 UTC 解释。"""
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 

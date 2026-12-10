@@ -10,7 +10,8 @@
 - ``manual_close_service`` / ``manual_close_runner``：F-10 人工平仓任务；
 - ``reconciliation`` / ``reconciliation_service`` / ``reconcile_status*``：
   本地投影与柜台对账、对账状态；
-- ``broker_snapshot`` / ``broker_position_snapshot`` / ``broker_sync``：柜台快照；
+- ``broker_position_snapshot`` / ``broker_sync``：柜台快照（读取实现已下沉 kernel
+  ``common.broker_snapshot``，本包只 re-export）；
 - ``lock_guard``：应用层禁止锁仓；
 - ``legacy_repair``：历史重复订单行一次性修复。
 
@@ -23,19 +24,19 @@ from __future__ import annotations
 
 from importlib import import_module
 
-from .broker_position_snapshot import (
-    SNAPSHOT_STALE,
-    BrokerPositionSnapshot,
-    read_broker_positions,
-    snapshot_payload_for_audit,
-)
-from .broker_snapshot import (
+from ....common.broker_snapshot import (
     BROKER_SNAPSHOT_CORRUPT,
     BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS,
     BROKER_SNAPSHOT_MAX_AGE_SECONDS,
     BROKER_SNAPSHOT_REDIS_UNAVAILABLE,
     read_broker_position_snapshot,
     snapshot_is_fresh,
+)
+from .broker_position_snapshot import (
+    SNAPSHOT_STALE,
+    BrokerPositionSnapshot,
+    read_broker_positions,
+    snapshot_payload_for_audit,
 )
 from .executor import ExecutionConfig, ExecutionResult, ExecutionService
 from .legacy_repair import (

@@ -75,8 +75,7 @@ class BarAccumulator:
                 if bar is None:
                     continue
                 # 全周期落盘开关（默认关闭：SimNow 仿真价与真实市场不同基准，
-                # 落盘会污染真实历史；接真实行情源后设 ATS_PERSIST_BARS=1 开启，
-                # 旧名 ATS_PERSIST_MIN1 仅作兼容回退）
+                # 落盘会污染真实历史；接真实行情源后设 ATS_PERSIST_BARS=1 开启）
                 if not persist_bars_enabled(default=False):
                     continue
                 source = normalize_bar_source(payload.get("source"))

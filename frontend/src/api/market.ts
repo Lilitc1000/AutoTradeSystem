@@ -3,9 +3,6 @@
 import { apiRequest } from "./client";
 import { createApiRequester, queryString } from "./request";
 
-/** 旧流动性六档（兼容期保留，语义不变；勿用于新分组）。 */
-export type LiquidityTier = "HIGH" | "MEDIUM" | "TIER_100K" | "TIER_500K" | "LOW" | "UNKNOWN";
-
 /** 交易所适当性分组对外值。
  *  后端内部 `NO_GATE` 一律序列化为 `RETAIL`；前端不接受也不展示内部值。 */
 export type LiquidityGroup = "GATE_500K" | "GATE_100K" | "RETAIL" | "UNKNOWN";
@@ -22,7 +19,7 @@ export type RetailReason =
   | "NOT_ELIGIBLE"
   | "NO_MAPPING";
 
-/** 流动性元信息；旧后端无此字段。审计字段（source_url 等）前端不展示。 */
+/** 流动性元信息。审计字段（source_url 等）前端不展示。 */
 export interface LiquidityMeta {
   /** 快照交易日（YYYY-MM-DD）；stale 提示用。 */
   as_of?: string | null;
@@ -44,7 +41,7 @@ export interface InstrumentItem {
   multiplier: string;
   tick_size: string;
   margin_rate?: string;
-  /** 适当性三组（旧后端缺失 → 前端按 `liquidity_tier` 兼容展示）。 */
+  /** 适当性三组。 */
   liquidity_group?: LiquidityGroup | null;
   liquidity_group_label?: string | null;
   /** 散户组 20 日日均成交额评分（原值，单位元）。 */
@@ -55,8 +52,6 @@ export interface InstrumentItem {
   retail_reason?: RetailReason | string | null;
   /** 仅散户组高/中评级为 true；门槛组恒为 false。 */
   default_selected?: boolean | null;
-  /** 兼容期：旧六档（语义不变），新字段缺失时前端回退它。 */
-  liquidity_tier?: LiquidityTier;
   liquidity_basis?: string;
   last_close: number | null;
   prev_close: number | null;
@@ -232,9 +227,8 @@ export async function quotesBatch(
 export type ManualViewResult = Record<string, unknown>;
 
 export const marketApi = {
-  /** `liquidity_meta` 仅新后端返回；旧响应缺省时前端按旧 `liquidity_tier` 兼容。 */
   instruments: () =>
-    req<{ instruments: InstrumentItem[]; liquidity_meta?: LiquidityMeta | null }>(
+    req<{ instruments: InstrumentItem[]; liquidity_meta: LiquidityMeta }>(
       "GET",
       "/instruments",
     ),

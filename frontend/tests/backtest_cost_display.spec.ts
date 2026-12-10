@@ -66,9 +66,8 @@ describe("回测成本纯函数", () => {
     expect(costCalibrationTone("BROKER_SETTLEMENT")).toBe("success");
   });
 
-  it("报告成本块优先 report.cost，回退 config.cost", () => {
+  it("报告成本块只读 config.cost；旧任务缺省返回 null", () => {
     const configCost = { ...COST, snapshot_hash: "config" };
-    expect(reportCost({ cost: COST, config: { cost: configCost } })?.snapshot_hash).toBe("hash");
     expect(reportCost({ config: { cost: configCost } })?.snapshot_hash).toBe("config");
     expect(reportCost({ config: {} })).toBeNull();
     expect(reportCost(null)).toBeNull();

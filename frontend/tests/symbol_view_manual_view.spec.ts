@@ -48,6 +48,7 @@ function tradeAccount(id: number, isActive: boolean): TradeAccountView {
     md_front: "tcp://127.0.0.1:1",
     trade_front: "tcp://127.0.0.1:1",
     is_active: isActive,
+    runtime_state: isActive ? "ACTIVE" : "IDLE",
     has_auth_code: true,
     last_test_ok: null,
     last_test_at: null,

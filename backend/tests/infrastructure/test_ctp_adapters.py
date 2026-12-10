@@ -1261,7 +1261,8 @@ class TestCtpTradeGateway:
         _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
-        gw = A.CtpTradeGateway(A.CtpConfig(), bus)
+        # 账号隔离：成交落库要求 payload 带 account_id，使用显式账号配置。
+        gw = A.CtpTradeGateway(A.CtpConfig(account_id=331), bus)
         await gw.start()
         try:
             order = gw.submit(_command())
@@ -1286,17 +1287,31 @@ class TestCtpTradeGateway:
             })
             assert order.status is OrderStatus.FILLED
             assert len(bus.fills) == 2  # 两次成交都发布了，未被状态机吞掉
+            assert all(fill["account_id"] == 331 for fill in bus.fills)
         finally:
             await gw.stop()
 
         monkeypatch.setattr(fill_writer_module, "database", db)
-        # 先落提交投影（委托量=2），成交只推进累计成交量。
+        # 先落账号 + 提交投影（委托量=2），成交只推进累计成交量。
         async with db.session() as session:
+            if await session.get(models.TradeAccount, 331) is None:
+                session.add(
+                    models.TradeAccount(
+                        id=331,
+                        name="acct-331",
+                        user_id="u331",
+                        encrypted_password="x",
+                        md_front="tcp://127.0.0.1:1",
+                        trade_front="tcp://127.0.0.1:1",
+                    )
+                )
+                await session.flush()
             session.add(
                 models.Order(
                     order_id=order.order_id,
                     idempotency_key=f"ctp:{order.order_id}",
                     instance_id="i1",
+                    account_id=331,
                     contract="rb2601",
                     symbol="rb",
                     direction="LONG",

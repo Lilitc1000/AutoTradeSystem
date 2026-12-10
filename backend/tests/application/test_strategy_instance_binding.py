@@ -30,7 +30,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -108,7 +108,7 @@ _RUNTIME_PLAN: dict[str, object] = {
 
 
 async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
-    """测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    """测试版本确保为可运行 CODE 快照。"""
     async with db.session() as session:
         strategy = (
             await session.execute(
@@ -131,7 +131,7 @@ async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
 
 async def _create_strategy(user: WebUser) -> str:
     result = await strategy_service.create_strategy(
-        name="b016", code=CODE, owner_id=user.id, is_admin=False
+        name="b016", owner_id=user.id, is_admin=False, **code_contract_kwargs(CODE)
     )
     strategy_id = str(result["strategy_id"])
     await _mark_code(strategy_catalog.database, strategy_id)

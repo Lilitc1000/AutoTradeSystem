@@ -251,7 +251,7 @@ async def upsert_bracket_from_fill(
 
     ``db_session`` 传入时复用调用方事务：FillWriter 让成交落库与保护单创建
     原子提交，避免“成交成功但保护单静默丢失”（P1）。不传则保持旧行为，
-    自开事务（API/其它调用方兼容）。
+    自开事务（API/其它调用方不传 db_session 时走此路径）。
     """
     if quantity <= 0 or (stop_loss_price is None and take_profit_price is None):
         return

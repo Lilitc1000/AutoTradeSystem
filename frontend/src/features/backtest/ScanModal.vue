@@ -241,7 +241,7 @@ const pendingRows = computed(() => pendingStatRows(lastResult.value?.pending_sta
 
 const instrumentTree = computed<TreeSelectOption[]>(
   () =>
-    buildInstrumentTree(props.instruments, props.liquidityMeta) as unknown as TreeSelectOption[],
+    buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[],
 );
 const liquidityNotice = computed(() => buildLiquidityNotice(props.liquidityMeta));
 

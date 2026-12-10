@@ -94,7 +94,7 @@ function _baseSeries(
       };
     }
     // 无法解析的时间戳同样无法判定所属交易日，按「旧交易日」丢弃。
-    // 兼容后端空格格式（`YYYY-MM-DD HH:mm:ss`）与 ISO T，避免 Date.parse NaN 丢点。
+    // 支持后端空格格式（`YYYY-MM-DD HH:mm:ss`）与 ISO T，避免 Date.parse NaN 丢点。
     const at = parseLocalTimestamp(stamp);
     if (at === null || at < day.start || at > day.end) continue;
     values.push(value);

@@ -534,7 +534,7 @@ class StrategyOrderIntent(Base):
     stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     take_profit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     # CTP-C：产生该 intent 的 bar 来源（LIVE=ctp/tq_fallback；SIM=tq）。
-    # 可空只兼容 migration 前历史行/回测；LIVE 活动 OPEN 由运行期保证有值。
+    # 可空仅用于 migration 前历史行/回测；LIVE 活动 OPEN 由运行期保证有值。
     bar_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     signal_bar_close_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signal_bar_close: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
@@ -648,7 +648,7 @@ class Order(Base):
     # 柜台报单时间/交易日（P2）：原样保存 CTP InsertTime / TradingDay 字符串，
     # 不做日期拼接或时区转换（InsertTime 只是 HH:MM:SS，没有日期；7x24 的
     # TradingDay 还可能是虚拟交易日）。本地 created_at 仍是接收/建单时间。
-    # 旧行/外部订单可能为空，API 必须兼容 NULL。
+    # 旧行/外部订单可能为空，API 必须接受 NULL。
     broker_insert_time: Mapped[str | None] = mapped_column(String(64), nullable=True)
     broker_trading_day: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
@@ -708,9 +708,8 @@ class Trade(Base):
     trade_date 原样保存 CTP TradeDate（YYYYMMDD），与 TradeTime 组合
     构造成交时间，避免跨零点时用“收到当天”补日期。
     唯一约束为 (account_id, trade_id)：CTP TradeID 只在账户会话内唯一，
-    多账号可能出现相同 TradeID。另以部分唯一索引 ``uq_trades_legacy_trade_id``
-    保证 ``account_id IS NULL`` 的历史/兼容行仍按 trade_id 去重（普通唯一键
-    对 NULL 不生效）。
+    多账号可能出现相同 TradeID。成交落库契约要求账号归属非空；不再保留按
+    ``trade_id`` 去重的 NULL 账号历史索引。
     """
 
     __tablename__ = "trades"
@@ -731,14 +730,6 @@ class Trade(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_trades_quantity"),
         UniqueConstraint("account_id", "trade_id", name="uq_trades_account_trade_id"),
-        # account_id 为空的历史/兼容成交，仍要按 trade_id 幂等。
-        # 普通多列唯一键对 NULL 不生效（NULL != NULL），必须用部分唯一索引。
-        Index(
-            "uq_trades_legacy_trade_id",
-            "trade_id",
-            unique=True,
-            postgresql_where=text("trade_id IS NOT NULL AND account_id IS NULL"),
-        ),
     )
 
 
@@ -1601,7 +1592,7 @@ class OrderOutbox(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     outbox_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    # ORDER（默认，兼容历史行）/ CANCEL；CHECK 保证 CANCEL 必有 target。
+    # ORDER（默认，历史行沿用）/ CANCEL；CHECK 保证 CANCEL 必有 target。
     command_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ORDER", server_default="ORDER"
     )

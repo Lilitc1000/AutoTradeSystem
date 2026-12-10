@@ -324,7 +324,7 @@ async def test_list_trades_item_account_id_uses_coalesce(
         session.add(
             models.Trade(
                 order_pk=order.id,
-                account_id=None,  # 历史/兼容行：归属只能来自订单
+                account_id=None,  # 历史行：归属只能来自订单
                 quantity=Decimal("1"),
                 price=Decimal("3000"),
                 trade_id="L-NULL",

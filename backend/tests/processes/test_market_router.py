@@ -784,7 +784,7 @@ class TestInstruments:
     async def test_instruments_expose_threshold_groups_and_retail_default(
         self, fake_store: None, tmp_path
     ) -> None:
-        """R-20/R-21：三组对外值 + 旧六档兼容 + 散户组默认选择。"""
+        """R-20/R-21：三组对外值 + 散户组默认选择。"""
         parquet_store.save_bars(_liquidity_day_df("rb"), "rb", "day")
         result = await market_module.list_instruments()
         items = {item["symbol"]: item for item in result["instruments"]}
@@ -798,9 +798,9 @@ class TestInstruments:
         assert rb["retail_reason"] == "TOP20"
         assert rb["retail_score"] == 30_000_000.0
         assert rb["default_selected"] is True
-        assert rb["liquidity_tier"] == "HIGH"
+        assert "liquidity_tier" not in rb
 
-        # 50 万门槛组不参与排名、不默认，旧字段映射 TIER_500K。
+        # 50 万门槛组不参与排名、不默认。
         gate = items["IF"]
         assert gate["liquidity_group"] == "GATE_500K"
         assert gate["liquidity_group_label"] == "50 万门槛"
@@ -808,13 +808,13 @@ class TestInstruments:
         assert gate["retail_grade"] is None
         assert gate["retail_reason"] == "NOT_ELIGIBLE"
         assert gate["default_selected"] is False
-        assert gate["liquidity_tier"] == "TIER_500K"
+        assert "liquidity_tier" not in gate
 
-        # 10 万门槛组同理，旧字段映射 TIER_100K。
+        # 10 万门槛组同理。
         gate_100 = items["i"]
         assert gate_100["liquidity_group"] == "GATE_100K"
-        assert gate_100["liquidity_tier"] == "TIER_100K"
         assert gate_100["default_selected"] is False
+        assert "liquidity_tier" not in gate_100
 
         meta = result["liquidity_meta"]
         assert meta["score_basis"] == "avg_turnover_20d"
@@ -830,15 +830,14 @@ class TestInstruments:
         # 对外响应不得出现内部枚举 NO_GATE（R-20 INV-B7-L01）。
         assert "NO_GATE" not in json.dumps(result, ensure_ascii=False)
 
-    async def test_instruments_legacy_tier_still_six_values(
+    async def test_instruments_without_score_are_unknown(
         self, fake_store: None, tmp_path
     ) -> None:
-        """旧前端兼容：liquidity_tier 仍是六档之一；数据不足为 UNKNOWN。"""
+        """数据不足：retail_grade=UNKNOWN、不默认，且响应不再带 liquidity_tier。"""
         parquet_store.save_bars(_day_df("rb"), "rb", "day")  # 仅 5 日 → 无评分
         result = await market_module.list_instruments()
-        allowed = {"HIGH", "MEDIUM", "TIER_100K", "TIER_500K", "LOW", "UNKNOWN"}
         for item in result["instruments"]:
-            assert item["liquidity_tier"] in allowed
+            assert "liquidity_tier" not in item
         rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
         assert rb["liquidity_group"] == "RETAIL"
         assert rb["retail_grade"] == "UNKNOWN"

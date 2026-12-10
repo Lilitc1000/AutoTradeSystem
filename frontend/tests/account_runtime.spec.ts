@@ -9,7 +9,7 @@ import {
 
 type Row = {
   is_active: boolean;
-  runtime_state: "ACTIVE" | "RETAINED" | "IDLE" | null;
+  runtime_state: "ACTIVE" | "RETAINED" | "IDLE";
   retained_reasons: string[] | null;
   runtime_state_available: boolean | null;
 };
@@ -17,7 +17,7 @@ type Row = {
 function row(overrides: Partial<Row>): Row {
   return {
     is_active: false,
-    runtime_state: null,
+    runtime_state: "IDLE",
     retained_reasons: null,
     runtime_state_available: true,
     ...overrides,
@@ -52,6 +52,30 @@ describe("accountStateDisplay", () => {
     });
   });
 
+  it("RETAINED 优先于 active：有敞口的账号切换后仍显示保护中", () => {
+    expect(
+      accountStateDisplay(
+        row({ runtime_state: "RETAINED", is_active: true }),
+        "active",
+      ),
+    ).toEqual({
+      label: "保护中",
+      tagType: "warning",
+    });
+  });
+
+  it("active + IDLE（刚激活、runtime 未同步）显示使用中，不显示未激活", () => {
+    expect(
+      accountStateDisplay(
+        row({ runtime_state: "IDLE", is_active: true }),
+        "active",
+      ),
+    ).toEqual({
+      label: "使用中",
+      tagType: "success",
+    });
+  });
+
   it("IDLE 展示未激活（保持既有 E2E 文案）", () => {
     expect(accountStateDisplay(row({ runtime_state: "IDLE" }), "inactive")).toEqual({
       label: "未激活",
@@ -73,11 +97,6 @@ describe("accountStateDisplay", () => {
       label: "归属未知，请刷新",
       tagType: "warning",
     });
-  });
-
-  it("旧响应缺 runtime_state 时回退到归属口径", () => {
-    expect(accountStateDisplay(row({ is_active: true }), "active").label).toBe("使用中");
-    expect(accountStateDisplay(row({}), "inactive").label).toBe("未激活");
   });
 });
 

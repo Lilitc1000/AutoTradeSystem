@@ -16,11 +16,16 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
 from tests.support.cost import legacy_cost_model
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
-CODE = "class Demo:\n    pass\n"
+CODE = """
+from futures_trading.strategy_sdk import Strategy
+
+class Demo(Strategy):
+    pass
+"""
 
 IR_PARAMS_SCHEMA = {
     "lookback": {
@@ -148,7 +153,7 @@ async def _seed_ir_strategy(
         user_id = int(user.id)
     strategy = await strategy_service.create_strategy(
         name="ir-scan",
-        code=CODE,
+        **code_contract_kwargs(CODE),
         params_schema=IR_PARAMS_SCHEMA,
         owner_id=user_id,
         is_admin=True,

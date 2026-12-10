@@ -19,7 +19,7 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import backtest
 from tests.support.cost import legacy_cost_model
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -395,38 +395,11 @@ class TestCreateJobDefaultVersion:
             await session.flush()
             user_id = int(user.id)
         strategy = await strategy_service.create_strategy(
-            name="c19", code=CODE, owner_id=user_id, is_admin=False
+            name="c19", owner_id=user_id, is_admin=False, **code_contract_kwargs(CODE)
         )
         await strategy_service.add_version(
-            strategy["strategy_id"], code=CODE, owner_id=user_id, is_admin=False
+            strategy["strategy_id"], owner_id=user_id, is_admin=False, **code_contract_kwargs(CODE)
         )
-        # 旧创建路径默认 LEGACY；回测入口要求可运行 CODE 版本。
-        async with db.session() as session:
-            versions = (
-                await session.execute(
-                    select(models.StrategyVersion).where(
-                        models.StrategyVersion.strategy_pk == strategy["id"]
-                    )
-                )
-            ).scalars().all()
-            for version in versions:
-                version.kind = "CODE"
-                version.plan = {
-                    "schema_version": 1,
-                    "source": "custom_code",
-                    "universe": {"mode": "symbols", "symbols": ["rb"]},
-                    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-                    "rules": [
-                        {
-                            "id": "demo",
-                            "name": "示例",
-                            "summary": "示例规则",
-                            "execution": {"timeframe": "1m", "mode": "next_open"},
-                        }
-                    ],
-                }
-                version.plan_schema_version = 1
-                version.plan_hash = "a" * 64
         return _user(user_id), strategy["strategy_id"]
 
     async def test_missing_version_uses_current_version(
@@ -639,7 +612,7 @@ async def _seed_scan_strategy(
         user_id = int(user.id)
     strategy = await strategy_service.create_strategy(
         name=f"scan-{kind}",
-        code=CODE,
+        **code_contract_kwargs(CODE),
         params_schema=SCAN_PARAMS_SCHEMA,
         owner_id=user_id,
         is_admin=True,
@@ -829,8 +802,21 @@ class TestCreateJobRuntimeGate:
             await session.flush()
             user_id = int(user.id)
         strategy = await strategy_service.create_strategy(
-            name=f"gate-{kind}", code=CODE, owner_id=user_id, is_admin=False
+            name=f"gate-{kind}", owner_id=user_id, is_admin=False, **code_contract_kwargs(CODE)
         )
+        if kind == "LEGACY":
+            async with db.session() as session:
+                version = (
+                    await session.execute(
+                        select(models.StrategyVersion).where(
+                            models.StrategyVersion.strategy_pk == strategy["id"]
+                        )
+                    )
+                ).scalar_one()
+                version.kind = "LEGACY"
+                version.plan = None
+                version.plan_schema_version = None
+                version.plan_hash = None
         if kind == "IR":
             async with db.session() as session:
                 version = (

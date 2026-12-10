@@ -159,13 +159,11 @@ export interface MockState {
   protectivePatchStatus: number | null;
   protectivePatchDetail: unknown;
   lastProtectiveCreate: Record<string, unknown> | null;
-  lastProtectivePatch: Record<string, unknown> | null;
-  lastProtectiveOcoPatch: Record<string, unknown> | null;
   /** 单腿 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
-   *  「只打一次 / 只打目标腿」；旧 lastProtectivePatch 保留兼容。 */
+   *  「只打一次 / 只打目标腿」。 */
   protectivePatchCalls: { id: number; body: Record<string, unknown> }[];
   /** OCO 组 PATCH 的网络事实（按到达顺序，含失败请求），用于断言
-   *  「成组只走一次 /oco/{group}」；旧 lastProtectiveOcoPatch 保留兼容。 */
+   *  「成组只走一次 /oco/{group}」。 */
   ocoPatchCalls: { group: string; body: Record<string, unknown> }[];
   protectiveSeq: number;
 }
@@ -200,8 +198,6 @@ export function defaultMockState(accounts: MockAccount[]): MockState {
     protectivePatchStatus: null,
     protectivePatchDetail: null,
     lastProtectiveCreate: null,
-    lastProtectivePatch: null,
-    lastProtectiveOcoPatch: null,
     protectivePatchCalls: [],
     ocoPatchCalls: [],
     protectiveSeq: 0,
@@ -238,12 +234,10 @@ export interface MockProtectiveRow {
   /** CTP-D：触发来源（CTP-D 后端返回；未触发为 null/缺失）。 */
   trigger_quote_source?: "ctp" | "tq_fallback" | null;
   trigger_quote_ts?: string | null;
-  /** CTP-E：最近一次风控判定（后端并行补齐；可选）。 */
+  /** CTP-E：最近一次风控判定；可选。 */
   last_risk_rule?: string | null;
   last_risk_severity?: string | null;
   last_risk_detail?: string | null;
-  severity?: string | null;
-  detail?: string | null;
   executed_order_id: string | null;
   error: string | null;
   created_at: string;
@@ -536,7 +530,6 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     if (ocoPatch && req.method() === "PATCH") {
       const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
       const group = decodeURIComponent(ocoPatch[1]);
-      state.lastProtectiveOcoPatch = body;
       // 失败请求也记录：网络事实用于断言「只发一次」，不因 4xx 而丢失计数。
       state.ocoPatchCalls.push({ group, body });
       if (state.protectivePatchStatus !== null) {
@@ -568,7 +561,6 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     if (poPatch && req.method() === "PATCH") {
       const body = (req.postDataJSON() as Record<string, unknown>) ?? {};
       const id = Number(poPatch[1]);
-      state.lastProtectivePatch = body;
       // 失败请求也记录：用于断言「拖线只 PATCH 目标腿」且次数恰好一次。
       state.protectivePatchCalls.push({ id, body });
       if (state.protectivePatchStatus !== null) {
@@ -611,8 +603,11 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
             prev_close: 2990,
             change_pct: 0.33,
             has_minute: true,
+            liquidity_group: "RETAIL",
+            default_selected: true,
           },
         ],
+        liquidity_meta: { stale: false, default_symbols: ["rb"] },
       });
     }
     if (path === "/api/market/quote") return json(route, QUOTE);

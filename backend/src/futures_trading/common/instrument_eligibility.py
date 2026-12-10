@@ -180,7 +180,7 @@ class LiquidityEntry:
 
 @dataclass(frozen=True)
 class LiquidityAssessment:
-    """单个品种的对外分组、散户评级与旧字段兼容值。"""
+    """单个品种的对外分组、散户评级与散户组排名。"""
 
     public_group: str
     group_label: str
@@ -189,7 +189,6 @@ class LiquidityAssessment:
     retail_grade_label: str | None
     retail_reason: str
     default_selected: bool
-    legacy_tier: str
 
 
 def classify_exchange_eligibility(
@@ -236,7 +235,7 @@ def eligibility_metadata() -> list[dict[str, str]]:
 
 
 def assess_liquidity(entries: Iterable[LiquidityEntry]) -> dict[str, LiquidityAssessment]:
-    """计算散户组排名/评级/默认选择与旧六档兼容值。
+    """计算散户组排名/评级/默认选择。
 
     排名只在 ``NO_GATE`` 且评分有效（有限且 > 0）的品种内进行；排序键固定为
     ``(score DESC, symbol ASC)``，并列不共享名次，重复运行结果一致。
@@ -267,7 +266,6 @@ def _assess_one(entry: LiquidityEntry, rank: int | None) -> LiquidityAssessment:
             retail_grade_label=None,
             retail_reason=REASON_NOT_ELIGIBLE,
             default_selected=False,
-            legacy_tier="TIER_500K",
         )
     if group is EligibilityGroup.GATE_100K:
         return LiquidityAssessment(
@@ -278,7 +276,6 @@ def _assess_one(entry: LiquidityEntry, rank: int | None) -> LiquidityAssessment:
             retail_grade_label=None,
             retail_reason=REASON_NOT_ELIGIBLE,
             default_selected=False,
-            legacy_tier="TIER_100K",
         )
     if group is EligibilityGroup.UNKNOWN:
         return LiquidityAssessment(
@@ -289,7 +286,6 @@ def _assess_one(entry: LiquidityEntry, rank: int | None) -> LiquidityAssessment:
             retail_grade_label=None,
             retail_reason=REASON_NO_MAPPING,
             default_selected=False,
-            legacy_tier="UNKNOWN",
         )
 
     if rank is None:
@@ -312,7 +308,6 @@ def _assess_one(entry: LiquidityEntry, rank: int | None) -> LiquidityAssessment:
         retail_grade_label=RETAIL_GRADE_LABEL[grade],
         retail_reason=reason,
         default_selected=grade in (RETAIL_GRADE_HIGH, RETAIL_GRADE_MEDIUM),
-        legacy_tier=grade,
     )
 
 

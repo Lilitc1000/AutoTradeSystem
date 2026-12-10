@@ -45,6 +45,7 @@ from sqlalchemy import select, text
 
 from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.crypto import decrypt
+from ..common.errors import ValidationError
 from ..common.settings import settings
 from ..common.trading_calendar import TradingCalendarError, is_trading_day
 from ..trading.application.account import (
@@ -709,6 +710,24 @@ class SettlementFetcher(ProcessBase):
                     job.trading_day,
                     exc.code,
                 )
+            return
+        except ValidationError as exc:
+            # 未知结算方向等解析契约错误不是网络问题：写 PARSE_FAILED，按队列
+            # 单次重试语义收敛终态，绝不再落到 ERROR_NETWORK 无限退避。
+            await job_queue.fail(
+                job.id,
+                lease_owner=self._owner,
+                error_code=job_queue.ERROR_PARSE_FAILED,
+                error_msg=str(exc),
+                now=self._now(),
+            )
+            self.logger.info(
+                "结算单解析失败 job=%s account=%s day=%s code=%s",
+                job.id,
+                job.account_id,
+                job.trading_day,
+                job_queue.ERROR_PARSE_FAILED,
+            )
             return
         except Exception as exc:  # noqa: BLE001 - DB/导入临时失败按 NETWORK 退避
             await job_queue.fail(

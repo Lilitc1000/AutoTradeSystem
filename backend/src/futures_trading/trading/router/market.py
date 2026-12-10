@@ -507,8 +507,6 @@ async def list_instruments() -> dict[str, Any]:
                 "retail_grade_label": assessment.retail_grade_label,
                 "retail_reason": assessment.retail_reason,
                 "default_selected": assessment.default_selected,
-                # 兼容旧前端：六档字段保留，语义映射见 instrument_eligibility。
-                "liquidity_tier": assessment.legacy_tier,
                 "liquidity_basis": LIQUIDITY_BASIS,
             }
         )

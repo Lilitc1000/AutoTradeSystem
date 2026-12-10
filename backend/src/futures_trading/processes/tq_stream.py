@@ -1053,7 +1053,7 @@ def _collect_persist_rows(
     elif str(closed_ts.iloc[-1]) == watermark:
         pending = closed.iloc[0:0]
     else:
-        # 统一成时间戳比较：兼容 tqsdk 的纳秒纪元、历史 float 水位与 datetime64
+        # 统一成时间戳比较：同时接受 tqsdk 纳秒纪元、历史 float 水位与 datetime64
         if watermark.isdigit():
             watermark_ts = pd.Timestamp(int(watermark))
         else:
@@ -1363,7 +1363,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 return
 
     # 全周期 bar 落盘开关（1m + 聚合出的 3m/5m/15m/30m/60m/4h/day）；
-    # 默认开启，ATS_PERSIST_BARS=0 或兼容旧名 ATS_PERSIST_MIN1=0 关闭。
+    # 默认开启，ATS_PERSIST_BARS=0 关闭。
     persist = persist_bars_enabled(default=True)
     tick_forming = bool(settings.ats_tick_forming)
     # 慢路径节拍：1m 检测/大周期聚合/落盘（秒级 forming 需要 1s）。

@@ -973,7 +973,7 @@ def _check_take_profit(
 ) -> dict[str, Any]:
     """校验止盈结构：与 stop 同结构，RR 按止损距离 × ratio 推导。
 
-    旧版裸绝对价格（``take_profit: 3600``）已明确不兼容，统一 ``IR_INVALID``，
+    旧版裸绝对价格（``take_profit: 3600``）已明确拒绝，统一 ``IR_INVALID``，
     避免「距离」与「绝对价」两种语义在同一字段里混用。
     """
     if not isinstance(value, dict):

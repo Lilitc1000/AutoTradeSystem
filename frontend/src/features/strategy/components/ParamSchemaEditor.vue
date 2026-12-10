@@ -4,7 +4,7 @@
  *  - 变量名允许展示（代码里要引用），参数值表单只显示显示名称；
  *  - 行 → params_schema 的转换与中文校验在 `lib/paramsSchema.ts`，
  *    本组件只负责增删改行与类型切换；
- *  - 类型切换时清空与类型不兼容的字段，避免隐藏的脏值。
+ *  - 类型切换时清空与目标类型不匹配的字段，避免隐藏的脏值。
  */
 import { NButton, NInput, NSelect } from "naive-ui";
 import {

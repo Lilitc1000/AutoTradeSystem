@@ -1079,7 +1079,7 @@ class ManualCloseRunner:
 
         同一 attempt 可能包含多轮追价订单，只有**全部**被撤订单都由本次
         执行器撤销才允许报剩余量；任一外部撤单（含恢复时标记缺失）都视为
-        接管。兼容快照对账的 ``order.cancelled_from_broker_snapshot`` 不在
+        接管。快照对账写入的 ``order.cancelled_from_broker_snapshot`` 不在
         此查询中，归入外部未知（不可辨识 → 视为接管）。
         """
         order_ids = [order.order_id for order in orders]

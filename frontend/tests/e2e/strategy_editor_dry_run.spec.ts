@@ -21,10 +21,10 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 const CODE_SOURCE = [
-  "from futures_trading.strategy_sdk import Strategy, Context, Bar",
+  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar",
   "",
   "class MainRule(Strategy):",
-  "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
+  "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
   "        ctx.set_phase(\"观察\")",
 ].join("\n");
 

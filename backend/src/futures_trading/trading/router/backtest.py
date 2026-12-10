@@ -72,7 +72,7 @@ class ScanRequest(BaseModel):
 
     独立于 ``JobRequest``：不使用单值 ``interval``，``signal_intervals`` 与
     ``execution_interval`` 必填；``extra="forbid"`` 让带 ``interval`` 的旧请求
-    直接 422，不保留隐式兼容/双路径（INV-B3-11）。
+    直接 422，不保留隐式回退/双路径（INV-B3-11）。
     """
 
     model_config = ConfigDict(extra="forbid")

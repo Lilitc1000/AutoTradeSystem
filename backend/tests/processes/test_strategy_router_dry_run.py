@@ -19,7 +19,7 @@ from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.validation_client import ValidationUnavailable
 from futures_trading.trading.router import strategies
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 CODE = """
 from futures_trading.strategy_sdk import Strategy, CodeContext, Bar
@@ -159,7 +159,7 @@ async def _seed_version(db: Database) -> tuple[models.WebUser, str]:
         user_id = int(user.id)
     created = await strategy_service.create_strategy(
         name="dry-run",
-        code=CODE,
+        **code_contract_kwargs(CODE),
         owner_id=user_id,
         is_admin=False,
         actor_name="dry-run-user",

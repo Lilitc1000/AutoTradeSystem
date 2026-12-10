@@ -13,9 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ....common.errors import ValidationError
 from ....common.settings import settings
-from ....strategy_sdk import code_hash, validate_strategy_code
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import (
     AuditLog,
@@ -36,12 +34,11 @@ from .contract.prepare import (
     prepare_template_contract,
     require_str,
 )
-from .contract.schema import StrategyContractError, reserve_risk_schema, validate_schema_labels
+from .contract.schema import StrategyContractError, reserve_risk_schema
 from .dry_run.gate import ensure_prepared_dry_run
 from .instance.query import (
     _ensure_access,
     _find_recent_contract_strategy,
-    _find_recent_duplicate_strategy,
     _get_strategy_row,
     _has_active_instances,
     _instance_summaries,
@@ -59,7 +56,7 @@ SEED_COPY_CHANGELOG = "默认模板副本"
 async def create_strategy(
     *,
     name: str,
-    code: str | dict[str, Any] = "",
+    code: dict[str, Any] | None = None,
     template_key: str | None = None,
     params_schema: dict[str, Any] | None = None,
     universe: list[str] | None = None,
@@ -77,13 +74,12 @@ async def create_strategy(
 
     契约优先：
     - ``mode=IR``：必须 ``plan + ir``，写 ``kind=IR`` 与自动 hash；
-    - ``mode=CODE``（兼容前端 ``custom_code``）：必须 ``plan + source_code +
+    - ``mode=CODE``（接受前端 ``custom_code``）：必须 ``plan + source_code +
       code.entrypoints``，写 ``kind=CODE``；
     - ``template_key`` / ``mode=TEMPLATE``：服务端从模板自动生成 PLAN 与
-      entrypoints（``kind=CODE``），前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：仅接受纯代码入参，版本标记 LEGACY（只读）；
-      新建策略必须 IR/CODE。
-    LEGACY 显式请求一律 422；任何新契约失败都在写库前拒绝，不落无 PLAN 版本。
+      entrypoints（``kind=CODE``），前端不提交 PLAN。
+    新建策略必须是 IR/CODE；LEGACY 显式请求或无 PLAN 入参一律 422，
+    任何契约失败都在写库前拒绝。
     """
     name = require_str(name, "策略名称")
     template_key = str(template_key or "").strip() or None
@@ -95,24 +91,23 @@ async def create_strategy(
             "历史策略只读，不能创建 LEGACY 版本；请使用 IR 或 CODE",
         )
 
-    code_text = code if isinstance(code, str) else ""
-    code_entrypoints = code.get("entrypoints") if isinstance(code, dict) else None
+    code_entrypoints = code.get("entrypoints") if code else None
     if entrypoints is None:
         entrypoints = code_entrypoints
-    source = str(source_code or code_text or "")
+    source = str(source_code or "")
 
     contract_mode = mode_token
     if contract_mode is None and (
         plan is not None
         or ir is not None
         or source_code is not None
-        or isinstance(code, dict)
+        or bool(code)
     ):
-        # 兼容未显式传 mode 的新调用方：有 IR 走 IR，有代码/入口走 CODE，
+        # 未显式传 mode 时按入参推断：有 IR 走 IR，有代码/入口走 CODE，
         # 只有 plan 时按 IR 处理并报明确的缺 IR 错误。
-        contract_mode = "CODE" if ir is None and (source or isinstance(code, dict)) else "IR"
+        contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
 
-    prepared: PreparedContract | None = None
+    prepared: PreparedContract
     source_template_key: str | None = None
     if template_key is not None and contract_mode in ("IR", "CODE"):
         raise StrategyContractError(
@@ -122,18 +117,11 @@ async def create_strategy(
             template_key=template_key,
         )
     if template_key is not None or contract_mode == "TEMPLATE":
-        if source_code is not None or plan is not None or ir is not None or isinstance(code, dict):
+        if source_code is not None or plan is not None or ir is not None or bool(code):
             raise StrategyContractError(
                 422,
                 "TEMPLATE_CODE_CONFLICT",
                 "使用模板创建时不能同时提交策略代码或 PLAN/IR",
-                template_key=template_key,
-            )
-        if code_text.strip():
-            raise StrategyContractError(
-                422,
-                "TEMPLATE_CODE_CONFLICT",
-                "使用模板创建时不能同时提交策略代码",
                 template_key=template_key,
             )
         if template_key is None:
@@ -176,56 +164,36 @@ async def create_strategy(
             params_schema=params_schema,
             params=params,
         )
-
-    legacy_code = source
-    if prepared is None:
-        # 纯代码入参且无 PLAN：标记 LEGACY（只读）；新建策略必须 IR/CODE。
-        if not legacy_code.strip():
-            raise ValidationError("策略代码不能为空")
-        params_dict = dict(params or {})
-        validate_schema_labels(dict(params_schema or {}))
-        validate_strategy_code(legacy_code)
-        parse_risk_config(params_dict)
-        schema, schema_overridden = reserve_risk_schema(params_schema)
-        version_kind = "LEGACY"
-        version_plan = None
-        version_plan_schema_version = None
-        version_plan_hash = None
-        version_ir = None
-        version_ir_schema_version = None
-        version_compiled_hash = None
-        version_preset_ref = None
-        version_code: str | None = legacy_code
-        version_code_hash: str | None = code_hash(legacy_code)
-        version_code_entrypoints: dict[str, str] | None = None
-        symbols = list(dict.fromkeys(universe or []))
     else:
-        params_dict = prepared.params
-        # INV-R10-13：首版 params.risk 非法即拒绝，策略/版本都不落库。
-        parse_risk_config(params_dict)
-        schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
-        version_kind = prepared.kind
-        version_plan = prepared.plan
-        version_plan_schema_version = prepared.plan_schema_version
-        version_plan_hash = prepared.plan_hash
-        version_ir = prepared.ir
-        version_ir_schema_version = prepared.ir_schema_version
-        version_compiled_hash = prepared.compiled_hash
-        version_preset_ref = prepared.preset_ref
-        version_code = prepared.code
-        version_code_hash = prepared.code_hash
-        version_code_entrypoints = prepared.code_entrypoints
-        symbols = [
-            str(symbol)
-            for symbol in prepared.plan["universe"]["symbols"]
-        ]
+        raise StrategyContractError(
+            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
+        )
+
+    params_dict = prepared.params
+    # INV-R10-13：首版 params.risk 非法即拒绝，策略/版本都不落库。
+    parse_risk_config(params_dict)
+    schema, schema_overridden = reserve_risk_schema(prepared.params_schema)
+    version_kind = prepared.kind
+    version_plan = prepared.plan
+    version_plan_schema_version = prepared.plan_schema_version
+    version_plan_hash = prepared.plan_hash
+    version_ir = prepared.ir
+    version_ir_schema_version = prepared.ir_schema_version
+    version_compiled_hash = prepared.compiled_hash
+    version_preset_ref = prepared.preset_ref
+    version_code = prepared.code
+    version_code_hash = prepared.code_hash
+    version_code_entrypoints = prepared.code_entrypoints
+    symbols = [
+        str(symbol)
+        for symbol in prepared.plan["universe"]["symbols"]
+    ]
 
     # INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
     # 避免 20s 沙箱预算期间持有任何 DB 锁。
-    if prepared is not None:
-        await ensure_prepared_dry_run(
-            prepared, initial_capital=settings.initial_capital
-        )
+    await ensure_prepared_dry_run(
+        prepared, initial_capital=settings.initial_capital
+    )
 
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
     async with database.session() as session:
@@ -235,23 +203,13 @@ async def create_strategy(
             await lock_user_quota(session, owner_id)
         if owner_id is not None and not is_admin:
             await ensure_strategy_create(session, owner_id)
-        duplicate: Strategy | None = None
-        if prepared is not None:
-            duplicate = await _find_recent_contract_strategy(
-                session,
-                owner_id=owner_id,
-                name=name,
-                contract=prepared,
-                now=datetime.now(UTC),
-            )
-        else:
-            duplicate = await _find_recent_duplicate_strategy(
-                session,
-                owner_id=owner_id,
-                name=name,
-                code=legacy_code,
-                now=datetime.now(UTC),
-            )
+        duplicate = await _find_recent_contract_strategy(
+            session,
+            owner_id=owner_id,
+            name=name,
+            contract=prepared,
+            now=datetime.now(UTC),
+        )
         if duplicate is not None:
             versions = (
                 (

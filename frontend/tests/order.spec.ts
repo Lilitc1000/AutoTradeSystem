@@ -213,8 +213,6 @@ describe("可平量与校验", () => {
       priceType: "MARKET",
       manualPrice: null,
       quote: QUOTE,
-      positions,
-      contract: "rb2701",
     });
     expect(error).toBeNull();
   });
@@ -226,8 +224,6 @@ describe("可平量与校验", () => {
       priceType: "MARKET",
       manualPrice: null,
       quote: QUOTE,
-      positions,
-      contract: "i2701",
     });
     expect(error).toBeNull();
   });
@@ -239,21 +235,19 @@ describe("可平量与校验", () => {
       priceType: "LIMIT",
       manualPrice: null,
       quote: QUOTE,
-      positions,
-      contract: "rb2701",
     });
     expect(error).toBe("挂价必须指定有效价格");
   });
 
   it("数量非正被拒", () => {
     expect(
-      validateOrder({ action: "OPEN_LONG", quantity: 0, priceType: "MARKET", manualPrice: null, quote: QUOTE, positions, contract: "rb2701" }),
+      validateOrder({ action: "OPEN_LONG", quantity: 0, priceType: "MARKET", manualPrice: null, quote: QUOTE }),
     ).toBe("数量必须为正整数");
   });
 
   it("合法开仓通过", () => {
     expect(
-      validateOrder({ action: "OPEN_LONG", quantity: 1, priceType: "OPPONENT", manualPrice: null, quote: QUOTE, positions, contract: "rb2701" }),
+      validateOrder({ action: "OPEN_LONG", quantity: 1, priceType: "OPPONENT", manualPrice: null, quote: QUOTE }),
     ).toBeNull();
   });
 });

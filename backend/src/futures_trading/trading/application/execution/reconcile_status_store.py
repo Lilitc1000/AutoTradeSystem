@@ -44,7 +44,7 @@ RECONCILE_PERIOD_SECONDS = 60.0
 
 
 def reconcile_key(account_id: int) -> str:
-    """账号级对账状态键（账号级）；旧全局键只做兼容读取。"""
+    """账号级对账状态键；旧全局键仅作只读回源。"""
     return f"{RECONCILE_KEY}:{int(account_id)}"
 
 
@@ -176,7 +176,7 @@ async def write_reconcile_status(
 
     有 account_id 时只写 ``trade:reconcile:<account_id>`` /
     ``trade:reconcile:block:<account_id>``，A 的失败不会覆盖 B 的成功；
-    account_id 为空时写旧全局键（仅兼容单账号/旧调用）。
+    account_id 为空时写旧全局键（仅作单账号/旧调用回源）。
 
     ``retry_delay_seconds`` 必须与真实调度一致（默认周期对账 60s；启动预检
     与 resync 各自传实际退避），写入 payload 的 ``next_retry_at``。

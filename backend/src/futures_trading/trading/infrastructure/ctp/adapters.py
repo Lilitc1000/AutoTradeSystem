@@ -890,13 +890,6 @@ class CtpTradeGateway(OrderPort):
         self._account: dict[str, Any] = {}
         self._positions: list[Any] = []
         self._account_waiter = threading.Event()
-        self._deferred: list[dict[str, Any]] = []  # 兼容旧路径：缓存的回报
-        # 兼容旧 worker：查询响应若误入实时队列，先缓存不丢（正式路径走
-        # _query_queue；见 _handle_report 的告警）。
-        self._snapshot_orders: list[dict[str, Any]] = []
-        self._snapshot_trades: list[dict[str, Any]] = []
-        self._snapshot_order_done = threading.Event()
-        self._snapshot_trade_done = threading.Event()
         # ---- CTP worker 子进程（崩溃隔离，见 worker.py）----
         self._mp_queue: Any = None  # 子→父（实时回报）
         # 查询响应独立队列：position/account/order/trade 查询只从
@@ -1586,7 +1579,7 @@ class CtpTradeGateway(OrderPort):
                             "symbol": order.symbol,
                             # R-23.4：平仓成交即使 order_id 未登记在策略运行时，
                             # 也要能从 payload 判断开平并释放归属；显式补全后
-                            # 再让 fill 覆盖（值一致，兼容既有消费方）。
+                            # 再让 fill 覆盖（值一致，对既有消费方无影响）。
                             "contract": str(fill.get("contract") or order.contract),
                             "direction": str(fill.get("direction") or order.direction),
                             "offset": str(fill.get("offset") or order.offset),
@@ -1596,6 +1589,9 @@ class CtpTradeGateway(OrderPort):
                             "filled_quantity": str(order.filled_quantity),
                             "avg_fill_price": str(order.avg_fill_price),
                             **fill,
+                            # 账号隔离：FillWriter 要求成交必须带 account_id，
+                            # 缺失即 fail-closed 拒绝落库；这里以会话账号为准。
+                            "account_id": owner.config.account_id,
                         },
                     )
 
@@ -1781,9 +1777,6 @@ class CtpTradeGateway(OrderPort):
         """
         assert self._mp_queue is not None
         while True:
-            # 先处理 balance 同步轮询时缓存的回报（不丢消息）
-            while self._deferred:
-                await self._handle_report(self._deferred.pop(0))
             try:
                 item = self._mp_queue.get_nowait()
             except Empty:
@@ -1831,15 +1824,9 @@ class CtpTradeGateway(OrderPort):
             self._last_position_report = dict(item.get("data") or {})
             logger.warning("实时回报通道收到 POSITION，已缓存（查询应走独立队列）")
         elif kind == ORDER_SNAPSHOT:
-            self._snapshot_orders.append(item.get("data") or {})
-            logger.warning("实时回报通道收到 ORDER_SNAPSHOT，已缓存（查询应走独立队列）")
-        elif kind == ORDER_SNAPSHOT_DONE:
-            self._snapshot_order_done.set()
+            logger.warning("实时回报通道收到 ORDER_SNAPSHOT，查询应走独立队列，已忽略")
         elif kind == TRADE_SNAPSHOT:
-            self._snapshot_trades.append(item.get("data") or {})
-            logger.warning("实时回报通道收到 TRADE_SNAPSHOT，已缓存（查询应走独立队列）")
-        elif kind == TRADE_SNAPSHOT_DONE:
-            self._snapshot_trade_done.set()
+            logger.warning("实时回报通道收到 TRADE_SNAPSHOT，查询应走独立队列，已忽略")
         elif kind == READY:
             # worker 崩溃重启后会话号会变化；撤单三件套必须用新会话的
             # FrontID/SessionID（旧订单从 DB 恢复的会话值仍保留在 meta）。
@@ -2068,6 +2055,9 @@ class CtpTradeGateway(OrderPort):
                     else None
                 ),
                 **fill,
+                # 账号隔离：FillWriter 要求成交必须带 account_id，
+                # 缺失即 fail-closed 拒绝落库；这里以会话账号为准。
+                "account_id": self.config.account_id,
             },
         )
 

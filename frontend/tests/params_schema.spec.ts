@@ -39,7 +39,7 @@ describe("参数 schema 解析", () => {
     expect(fields[4].description).toBe("说明");
   });
 
-  it("裸默认值按类型推断；risk 命名空间不渲染", () => {
+  it("非对象项忽略；risk 命名空间不渲染", () => {
     const fields = buildParamFields({
       fast: 10,
       ratio: 1.5,
@@ -47,12 +47,7 @@ describe("参数 schema 解析", () => {
       flag: true,
       risk: { max_symbol_margin_pct: "0.30" },
     });
-    expect(fields.map((item) => [item.key, item.type])).toEqual([
-      ["fast", "int"],
-      ["ratio", "float"],
-      ["note", "string"],
-      ["flag", "bool"],
-    ]);
+    expect(fields).toEqual([]);
   });
 
   it("type 别名与 options 对象写法", () => {

@@ -171,10 +171,9 @@ test.describe("R-26 工作台保护单 Tab", () => {
     await expect(page.getByTestId("protective-confirm-summary")).toContainText("OCO 组 oco-page");
     await page.getByRole("button", { name: "确认更新" }).click();
 
-    await expect.poll(() => mock.state.lastProtectiveOcoPatch).toEqual({
-      stop_loss_price: "2890",
-      take_profit_price: "3110",
-    });
+    await expect.poll(() => mock.state.ocoPatchCalls).toEqual([
+      { group: "oco-page", body: { stop_loss_price: "2890", take_profit_price: "3110" } },
+    ]);
   });
 
   test("OCO 半组 fail-closed：读取后拒绝打开表单，零 PATCH", async ({ page }) => {
@@ -195,6 +194,6 @@ test.describe("R-26 工作台保护单 Tab", () => {
     await expect(page.locator(".n-message").filter({ hasText: "无法更新 OCO 组" })).toBeVisible();
     await expect(page.getByTestId("protective-oco-stop")).toHaveCount(0);
     await expect(page.getByTestId("protective-confirm-modal")).toHaveCount(0);
-    expect(mock.state.lastProtectiveOcoPatch).toBeNull();
+    expect(mock.state.ocoPatchCalls).toEqual([]);
   });
 });

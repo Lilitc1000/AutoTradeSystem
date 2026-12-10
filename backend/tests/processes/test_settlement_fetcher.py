@@ -180,36 +180,6 @@ async def _enqueue_and_claim(*, account_id: int = 1) -> jobs.FetchJob:
     return claimed[0]
 
 
-async def _insert_and_claim_legacy_job(
-    db,
-    *,
-    account_id: int = 1,
-    deadline: datetime = DEADLINE,
-) -> jobs.FetchJob:
-    """插入旧版入队可能遗留的 PENDING job 并 claim（用于历史数据兼容测试）。"""
-    async with db.session() as db_session:
-        db_session.add(
-            models.SettlementFetchJob(
-                account_id=account_id,
-                trading_day=DAY,
-                source="ctp",
-                status=jobs.STATUS_PENDING,
-                priority=0,
-                attempts=0,
-                max_attempts=settings_max_attempts(),
-                next_attempt_at=WINDOW_START,
-                window_deadline=deadline,
-                trigger=jobs.TRIGGER_SCHEDULE,
-                created_at=WINDOW_START,
-                updated_at=WINDOW_START,
-            )
-        )
-        await db_session.flush()
-    claimed = await jobs.claim(lease_owner="worker-1", limit=1, now=CLAIM_NOW)
-    assert len(claimed) == 1
-    return claimed[0]
-
-
 async def _job_row(db, job_id: int) -> models.SettlementFetchJob | None:
     async with db.session() as db_session:
         return await db_session.get(models.SettlementFetchJob, job_id)
@@ -1011,10 +981,10 @@ async def test_credential_decrypt_failure_cancels_without_plaintext(
     assert "not-decryptable" not in caplog.text
 
 
-async def test_process_cancels_legacy_simnow_7x24_job_without_session(fetcher_db) -> None:
-    """历史 SIMNOW_7X24 job 被 claim 后直接 CANCELLED，不发起任何会话。"""
+async def test_process_cancels_simnow_7x24_pending_job_without_session(fetcher_db) -> None:
+    """真实 PENDING job 落到 SIMNOW_7X24 账号后直接 CANCELLED，不发起会话。"""
     await _seed_account(fetcher_db, ctp_session_profile="SIMNOW_7X24")
-    job = await _insert_and_claim_legacy_job(fetcher_db)
+    job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
     called: list[str] = []
 
@@ -1067,6 +1037,47 @@ async def test_account_changed_before_import_cancels(fetcher_db) -> None:
     assert row is not None and row.status == jobs.STATUS_CANCELLED
     assert row.last_error_code == jobs.ERROR_ACCOUNT_CHANGED
     assert await _settlements(fetcher_db) == []
+
+
+async def test_import_validation_error_is_parse_failed_not_network(
+    fetcher_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """导入阶段未知结算方向等 ValidationError → PARSE_FAILED，不再落 NETWORK。
+
+    PARSE_FAILED 属队列“最多重试 1 次”语义：首次失败回 PENDING 并记录该码，
+    第二次失败即 EXHAUSTED，不按网络错误持续退避。
+    """
+    from futures_trading.common.errors import ValidationError
+
+    await _seed_account(fetcher_db)
+    job = await _enqueue_and_claim()
+    fetcher = _build_fetcher(FakeRegistry(_snapshot()))
+
+    async def _fetch(
+        _job: jobs.FetchJob, **_kwargs: Any
+    ) -> fetcher_module.ChannelResult:
+        return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="gateway")
+
+    async def _boom(**_kwargs: Any) -> Any:
+        raise ValidationError("未知结算方向: 'X'")
+
+    monkeypatch.setattr(fetcher, "_fetch", _fetch)
+    monkeypatch.setattr(fetcher_module, "import_fetched_settlement", _boom)
+    await fetcher._process(job)
+
+    row = await _job_row(fetcher_db, job.id)
+    assert row is not None
+    assert row.last_error_code == jobs.ERROR_PARSE_FAILED
+    assert row.last_error_code != jobs.ERROR_NETWORK
+    assert row.status == jobs.STATUS_PENDING
+    assert await _settlements(fetcher_db) == []
+    # 第 2 次尝试不再回 PENDING，而是终态 EXHAUSTED。
+    status, _backoff = jobs._decide_failure(
+        _job(attempts=2),
+        jobs.ERROR_PARSE_FAILED,
+        current=CLAIM_NOW,
+    )
+    assert status == jobs.STATUS_EXHAUSTED
 
 
 async def test_preflight_rejects_missing_encryption_key(

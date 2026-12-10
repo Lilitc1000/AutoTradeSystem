@@ -250,7 +250,7 @@ describe("day_start / 本地时间字符串解析", () => {
     expect(parseDayStart("2026-02-31")).toBeNull();
   });
 
-  it("parseLocalTimestamp 兼容空格与 ISO T，非法返回 null", () => {
+  it("parseLocalTimestamp 支持空格与 ISO T，非法返回 null", () => {
     const expected = new Date(2026, 10, 13, 9, 5, 7).getTime();
     expect(parseLocalTimestamp("2026-11-13T09:05:07")).toBe(expected);
     expect(parseLocalTimestamp("2026-11-13 09:05:07")).toBe(expected);

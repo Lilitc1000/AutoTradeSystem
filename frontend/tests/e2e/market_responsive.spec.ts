@@ -154,7 +154,7 @@ async function installQuoteBurst(page: Page): Promise<void> {
 
 /** 当日 09:00 起的历史分时（naive 本地时间）：保证 sparkline 无论当前是否在交易时段
  *  都能画出路径——否则收盘/夜盘间隙跑用例时走势区只有 `--`。 */
-function todaySeries(closes: number[]): { today_closes: number[]; today_ts: string[] } {
+function todaySeries(closes: number[]): { today_closes: number[]; today_ts: string[]; day_start: string } {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).getTime();
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -165,7 +165,8 @@ function todaySeries(closes: number[]): { today_closes: number[]; today_ts: stri
       `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
     );
   });
-  return { today_closes: closes, today_ts };
+  const dayStart = today_ts[0]?.slice(0, 10) ?? "";
+  return { today_closes: closes, today_ts, day_start: dayStart };
 }
 
 /** 只 mock 行情接口；slowInstrumentsMs > 0 时模拟慢 instruments 请求。 */

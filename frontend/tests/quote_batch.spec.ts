@@ -107,7 +107,7 @@ describe("parseQuoteBatch", () => {
     expect(parseQuoteBatch({ quotes: [] })).toBeNull();
   });
 
-  it("允许 type 缺省（发布端字段扩展兼容），未知 source 不猜", () => {
+  it("允许 type 缺省（发布端字段扩展容错），未知 source 不猜", () => {
     const parsed = parseQuoteBatch(
       frame({ rb: entry() }, { type: undefined, source: "weird" }),
       ["rb"],

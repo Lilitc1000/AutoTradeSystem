@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from futures_trading.trading.application.account import quota as quota_service
@@ -17,6 +18,36 @@ from futures_trading.trading.application.strategy.live import (
 )
 from futures_trading.trading.application.strategy.state import payload as strategy_state_payload
 from futures_trading.trading.application.strategy.state import service as strategy_state_service
+
+CODE_CONTRACT_PLAN: dict[str, Any] = {
+    "schema_version": 1,
+    "source": "custom_code",
+    "universe": {"mode": "symbols", "symbols": ["rb"]},
+    "timeframes": {"execution": "1m", "evaluation": ["15m"]},
+    "rules": [
+        {
+            "id": "demo",
+            "name": "示例",
+            "summary": "示例规则",
+            "execution": {"timeframe": "1m", "mode": "next_open"},
+        }
+    ],
+}
+
+
+def code_contract_kwargs(
+    source: str,
+    *,
+    rule_id: str = "demo",
+    class_name: str = "Demo",
+) -> dict[str, Any]:
+    """构造当前 CODE 契约参数：PLAN + source_code + ``code.entrypoints``。"""
+    return {
+        "mode": "CODE",
+        "plan": copy.deepcopy(CODE_CONTRACT_PLAN),
+        "source_code": source,
+        "code": {"entrypoints": {rule_id: class_name}},
+    }
 
 
 def patch_strategy_service_db(monkeypatch: Any, db: Any) -> None:

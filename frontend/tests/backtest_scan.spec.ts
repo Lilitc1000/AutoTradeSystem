@@ -67,10 +67,11 @@ function hangingFetch(init?: RequestInit): Promise<Response> {
 
 const INSTRUMENTS = {
   instruments: [
-    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_tier: "HIGH" },
-    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_tier: "HIGH" },
-    { symbol: "jm", name: "焦煤", exchange: "DCE", liquidity_tier: "LOW" },
+    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+    { symbol: "jm", name: "焦煤", exchange: "DCE", liquidity_group: "RETAIL", default_selected: true },
   ],
+  liquidity_meta: { stale: false, default_symbols: ["rb", "ag", "jm"] },
 };
 
 const RUN: BacktestRunSummary = {

@@ -162,6 +162,8 @@ async function mockSwitchPreflight(
     ordersAvailable?: boolean;
   },
 ): Promise<void> {
+  const positions = state.positions ?? 0;
+  const orders = state.orders ?? 0;
   await page.route(/\/api\/accounts\/\d+\/switch-preflight$/, (route) => {
     const path = new URL(route.request().url()).pathname;
     const targetId = Number(path.split("/")[3]);
@@ -170,10 +172,21 @@ async function mockSwitchPreflight(
         current_account_id: state.currentAccountId,
         target_account_id: targetId,
         active_instances: state.activeInstances ?? [],
-        current_positions_count: state.positions ?? 0,
-        current_orders_count: state.orders ?? 0,
+        current_positions_count: positions,
+        current_orders_count: orders,
         positions_available: state.positionsAvailable ?? true,
         orders_available: state.ordersAvailable ?? true,
+        // W-MA-A 后前端还会检查保护单/待执行信号与容量字段；漏掉会让
+        // “无风险”场景被误判为需确认（弹窗挡住 activate），这里给完整默认值。
+        current_protective_count: 0,
+        current_pending_count: 0,
+        protective_available: true,
+        pending_available: true,
+        retained_after_switch: positions > 0 || orders > 0,
+        retained_reasons: [],
+        projected_md_sessions: null,
+        capacity_ok: true,
+        blocked_reason: null,
       },
     });
   });

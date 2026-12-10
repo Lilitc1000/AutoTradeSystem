@@ -22,10 +22,11 @@ from datetime import date as date_type
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ....common.beijing_time import day_bounds_cst, now_cst, sql_cst_date, to_cst
+from ....common.errors import ValidationError
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import (
     Order,
@@ -60,15 +61,22 @@ def _dec(value: object) -> Decimal:
 
 
 _LONG_ALIASES = frozenset({"LONG", "多", "买", "BUY", "B", "0"})
+_SHORT_ALIASES = frozenset({"SHORT", "空", "卖", "SELL", "S", "1"})
 
 
 def _direction(value: object) -> str:
-    """方向别名归一化（F-56）：中文“多/空”不得静默落到 SHORT。
+    """方向别名归一化：只接受已知多/空别名，未知值 fail-closed。
 
-    未知值保持历史兼容行为（SHORT），避免旧结算单因无法识别整批失败。
+    中文“多/空”与英文多空别名必须准确映射；无法识别的方向直接抛
+    ``ValidationError``，不得再静默落到 SHORT（否则结算单会把未知方向
+    当成空头参与对账）。
     """
     text = str(value or "").strip().upper()
-    return "LONG" if text in _LONG_ALIASES else "SHORT"
+    if text in _LONG_ALIASES:
+        return "LONG"
+    if text in _SHORT_ALIASES:
+        return "SHORT"
+    raise ValidationError(f"未知结算方向: {value!r}")
 
 
 def _aggregate(rows: list[dict[str, Any]]) -> dict[tuple[str, str], Decimal]:
@@ -323,54 +331,20 @@ def build_ctp_document(raw_text: str, parsed: Mapping[str, Any]) -> SettlementDo
     )
 
 
-async def _existing_settlement_day(
-    session: Any,
-    *,
-    account_id: int | None,
-    day: datetime,
-    source: str,
-) -> datetime | None:
-    """同账号同 CST 自然日同来源的既有行 ``date``（兼容历史落库口径）。
-
-    历史行可能落在 UTC 00:00（旧表单口径）而非 CST 00:00 → UTC 前一日
-    16:00；两者在 ``(account_id, date, source)`` 上是不同时间戳。若直接
-    用新口径插入会多出一行，因此命中既有行时沿用它的 ``date`` 做 upsert
-    键，保证重复导入幂等（INV-S2-07）。
-    """
-    local_day = to_cst(day).date()
-    stmt = select(Settlement.date).where(
-        sql_cst_date(Settlement.date) == local_day,
-        Settlement.source == source,
-    )
-    if account_id is None:
-        stmt = stmt.where(Settlement.account_id.is_(None))
-    else:
-        stmt = stmt.where(Settlement.account_id == account_id)
-    value = (
-        await session.execute(stmt.order_by(Settlement.id).limit(1))
-    ).scalar_one_or_none()
-    return value if isinstance(value, datetime) else None
-
-
 async def _upsert_settlement(
     session: Any,
     *,
-    account_id: int | None,
+    account_id: int,
     day: datetime,
     source: str,
     summary: dict[str, Any],
     stored_positions: list[dict[str, Any]],
 ) -> tuple[int, datetime]:
-    """按 ``(account_id, date, source)`` upsert 结算行并返回 (id, 实际 date)。
+    """按 ``(account_id, date, source)`` upsert 结算行并返回 (id, date)。
 
     使用 PostgreSQL ``ON CONFLICT`` 而不是先查后插：并发重复导入时唯一键
     冲突走更新分支，不会 500（INV-S2-07）。
     """
-    existing_day = await _existing_settlement_day(
-        session, account_id=account_id, day=day, source=source
-    )
-    if existing_day is not None:
-        day = existing_day
     values = {
         "account_id": account_id,
         "date": day,
@@ -385,17 +359,10 @@ async def _upsert_settlement(
         if key not in ("account_id", "date", "source")
     }
     stmt: Any = pg_insert(Settlement).values(**values)
-    if account_id is None:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["date", "source"],
-            index_where=text("account_id IS NULL"),
-            set_=update_set,
-        )
-    else:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["account_id", "date", "source"],
-            set_=update_set,
-        )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["account_id", "date", "source"],
+        set_=update_set,
+    )
     stmt = stmt.returning(Settlement.id)
     return int((await session.execute(stmt)).scalar_one()), day
 
@@ -476,50 +443,33 @@ async def import_settlement(
     *,
     date: datetime,
     source: str,
+    account_id: int,
     positions: list[SettlementPosition],
     equity: Decimal | None = None,
     cash: dict[str, Decimal] | None = None,
-    account_id: int | None = None,
     document: SettlementDocumentInput | None = None,
 ) -> dict[str, Any]:
     """导入结算快照并对账；同 (account_id, date, source) 覆盖两表。
 
-    新导入（API/自动快照）必须显式传 ``account_id``。``account_id``
-    为空仅保留给历史/兼容读取：不执行跨账号 diff（避免把 A 账号结算单与
-    全量本地成交比较），summary 标记 ``legacy_all_accounts=True`` 且
-    ``ok=False``，不产生“对账通过”的假信号。
+    ``account_id`` 必填：结算单必须显式归属账号，只与同账号的 trades 投影
+    对账，禁止跨账号 diff 产生“对账通过”的假信号。
 
     ``document`` 非空时，结算行与 ``settlement_documents`` 在
     同一 DB 事务提交；document 写失败则结算行一并回滚（INV-S2-02）。
     ``document=None`` 仅用于旧调用/测试，不伪造原文（详情由后续接口推导
     ``legacy_missing``）。
     """
-    legacy_all_accounts = account_id is None
-    if legacy_all_accounts:
-        summary: dict[str, Any] = {
-            "ok": False,
-            "account_id": None,
-            "legacy_all_accounts": True,
-            "reason": "account_id_missing_no_cross_account_diff",
-            "position_diffs": [],
-            "local_position_count": None,
-            "settlement_position_count": len(positions),
-            "equity": str(equity) if equity is not None else None,
-            "cash": {k: str(v) for k, v in (cash or {}).items()},
-        }
-    else:
-        local = await _local_positions(account_id)
-        diffs = diff_positions(local, positions)
-        summary = {
-            "ok": not diffs,
-            "account_id": account_id,
-            "legacy_all_accounts": False,
-            "position_diffs": list(diffs),
-            "local_position_count": len(local),
-            "settlement_position_count": len(positions),
-            "equity": str(equity) if equity is not None else None,
-            "cash": {k: str(v) for k, v in (cash or {}).items()},
-        }
+    local = await _local_positions(account_id)
+    diffs = diff_positions(local, positions)
+    summary: dict[str, Any] = {
+        "ok": not diffs,
+        "account_id": account_id,
+        "position_diffs": list(diffs),
+        "local_position_count": len(local),
+        "settlement_position_count": len(positions),
+        "equity": str(equity) if equity is not None else None,
+        "cash": {k: str(v) for k, v in (cash or {}).items()},
+    }
     day = normalize_business_day(date)
     # 原始持仓留档：新导入写 [] 或明细；旧行保持 NULL（source_missing）。
     stored_positions = serialize_positions(positions)

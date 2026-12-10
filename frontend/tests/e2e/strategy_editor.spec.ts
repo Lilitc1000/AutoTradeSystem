@@ -20,7 +20,7 @@ async function shot(page: Page, name: string): Promise<void> {
 /** 超长 import 行：必须靠换行完整可见，而不是在右边界静默截断（UI 审定要求）。 */
 const LONG_LINE_TAIL = "END_OF_LONG_SOURCE_LINE";
 const LONG_SOURCE_LINE =
-  "from futures_trading.strategy_sdk import Strategy, Context, Bar  # " +
+  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar  # " +
   "long_import_comment_".repeat(12) +
   LONG_LINE_TAIL;
 
@@ -28,7 +28,7 @@ const CODE_SOURCE = [
   LONG_SOURCE_LINE,
   "",
   "class MainRule(Strategy):",
-  "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
+  "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
   "        ctx.set_phase(\"观察\")",
 ].join("\n");
 

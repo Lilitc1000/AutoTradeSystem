@@ -95,7 +95,7 @@ function _reason(value: unknown): string | null {
 /**
  * MANUAL_VIEW 响应 → 展示状态。
  *
- * 兼容字段：`status` / `subscribed` / `accepted` / `permission_denied` /
+ * 当前字段：`status` / `subscribed` / `accepted` / `permission_denied` /
  * `permission` / `capability` / `reason`。只做识别，不产生任何价格结论。
  */
 export function parseManualViewResult(raw: unknown): ManualViewStatus {

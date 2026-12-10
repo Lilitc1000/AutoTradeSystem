@@ -2,7 +2,7 @@
 
 职责：
 - ``local_snapshot`` 读取本地 PG 委托/成交并投影持仓（账号级跨实例聚合）；
-- ``reconcile_once`` 单账号兼容路径的对账编排；
+- ``reconcile_once`` 单账号路径的对账编排；
 - ``reconcile_session`` 会话级对账编排（epoch/resync/阻断/日志节流）；
 - ``reconcile_all`` 周期对账主体（遍历 active 会话并汇总 reconciled）；
 - ``write_broker_positions`` 把柜台持仓快照写 Redis（API 展示权威）。
@@ -222,9 +222,9 @@ async def reconcile_once(
     converge_protectives: ConvergeProtectivesFn,
     database: Database | None = None,
 ) -> bool:
-    """单账号兼容路径对账：对比本地投影与柜台快照，失败 fail-closed。
+    """单账号路径对账：对比本地投影与柜台快照，失败 fail-closed。
 
-    account_id 为空仅保留给单账号兼容调用；多账号必须逐会话走
+    account_id 为空仅保留给单账号调用；多账号必须逐会话走
     ``reconcile_session``。返回本轮是否 reconciled。
     """
     try:
@@ -270,7 +270,7 @@ async def reconcile_once(
             trade_date=trade_date,
         )
         await reconcile_status_store.write_reconcile_status(report, account_id=account_id)
-        #单账号兼容路径同样以成功柜台快照 sweep 归零保护单。
+        #单账号路径同样以成功柜台快照 sweep 归零保护单。
         if account_id is not None:
             await converge_protectives(
                 account_id,

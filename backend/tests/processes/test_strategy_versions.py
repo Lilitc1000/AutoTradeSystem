@@ -24,7 +24,7 @@ from futures_trading.trading.application.strategy import catalog as strategy_cat
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import strategies
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import code_contract_kwargs, patch_strategy_service_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -40,8 +40,8 @@ class Demo(Strategy):
 
 CODE_V2 = CODE_V1.replace('name = "demo"', 'name = "demo-v2"')
 
-# 旧 create_strategy/add_version 显式写 LEGACY，不能再建实例/启动；
-# 这些用例聚焦绑定/版本/风险冻结，因此把版本标记为可运行的 CODE 快照。
+# 这些用例聚焦绑定/版本/风险冻结；部分用例会直接改写版本行，
+# 用本 PLAN 恢复到可运行的 CODE 快照。
 _RUNTIME_PLAN: dict[str, object] = {
     "schema_version": 1,
     "source": "custom_code",
@@ -111,7 +111,7 @@ async def _seed_account(db: Database, owner_id: int, account_id: int = 901) -> N
 
 
 async def _mark_code(db: Database, strategy_id: str, version: int) -> None:
-    """把测试版本标记为可运行 CODE（旧创建路径默认 LEGACY）。"""
+    """把测试版本恢复为可运行 CODE 快照（部分用例直接改写版本行）。"""
     pk = await _strategy_pk(db, strategy_id)
     async with db.session() as session:
         row = (
@@ -136,7 +136,7 @@ async def _create_strategy(
 ) -> dict[str, object]:
     result = await strategy_service.create_strategy(
         name=f"stg-{user.username}",
-        code=CODE_V1,
+        **code_contract_kwargs(CODE_V1),
         params_schema=params_schema,
         params=params,
         owner_id=int(user.id),
@@ -342,7 +342,7 @@ async def test_detail_exposes_effective_risk_and_editable(
 
     await strategy_service.add_version(
         strategy_id,
-        code=CODE_V2,
+        **code_contract_kwargs(CODE_V2),
         params={"risk": {"max_symbol_margin_pct": "0.2", "max_total_margin_pct": None}},
         params_schema={},
         owner_id=int(user.id),
@@ -373,6 +373,25 @@ async def test_detail_exposes_effective_risk_and_editable(
     ] is None
 
 
+async def test_add_version_without_plan_is_422(services: Database) -> None:
+    """无 PLAN 的新版本直接 422 PLAN_MISSING，不再隐式建 LEGACY。"""
+    user = await _seed_user(services, "version-missing-plan")
+    strategy = await _create_strategy(user)
+    strategy_id = str(strategy["strategy_id"])
+    with pytest.raises(strategy_service.StrategyContractError) as excinfo:
+        await strategy_service.add_version(
+            strategy_id,
+            source_code=CODE_V2,
+            code={"entrypoints": {"demo": "Demo"}},
+            owner_id=int(user.id),
+            is_admin=False,
+            actor_name=user.username,
+        )
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "PLAN_MISSING"
+    assert await _version_count(services, strategy_id) == 1
+
+
 # ---------------------------------------------------------------- R-10 配置保存
 async def test_invalid_risk_config_rejected_and_version_not_saved(
     services: Database,
@@ -381,7 +400,7 @@ async def test_invalid_risk_config_rejected_and_version_not_saved(
     strategy = await _create_strategy(user)
     strategy_id = str(strategy["strategy_id"])
     payload = strategies.VersionCreate(
-        code=CODE_V2,
+        **code_contract_kwargs(CODE_V2),
         params={"risk": {"max_symbol_margin_pct": "0"}},
     )
     with pytest.raises(HTTPException) as exc:
@@ -401,7 +420,7 @@ async def test_risk_schema_reserved_and_audited(services: Database) -> None:
     result = await strategies.new_version(
         strategy_id,
         strategies.VersionCreate(
-            code=CODE_V2,
+            **code_contract_kwargs(CODE_V2),
             params_schema={"risk": {"type": "int"}},
             params={},
         ),
@@ -1068,7 +1087,7 @@ async def test_version_change_does_not_affect_running_or_restart(
     # 新增更低版本 0.20：运行实例不受影响。
     await strategy_service.add_version(
         strategy_id,
-        code=CODE_V2,
+        **code_contract_kwargs(CODE_V2),
         params={"risk": {"max_symbol_margin_pct": "0.2"}},
         owner_id=int(user.id),
         is_admin=False,
@@ -1081,7 +1100,7 @@ async def test_version_change_does_not_affect_running_or_restart(
     # 新增更高版本 0.40：运行实例仍不受影响。
     await strategy_service.add_version(
         strategy_id,
-        code=CODE_V2,
+        **code_contract_kwargs(CODE_V2),
         params={"risk": {"max_symbol_margin_pct": "0.4"}},
         owner_id=int(user.id),
         is_admin=False,

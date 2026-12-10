@@ -211,7 +211,6 @@ async function installMarketMocks(page: Page): Promise<void> {
     multiplier: "10",
     tick_size: "1",
     margin_rate: "0.1",
-    liquidity_tier: "HIGH",
     liquidity_basis: "avg_turnover_20d",
     last_close: 2900,
     prev_close: 2890,

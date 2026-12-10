@@ -18,9 +18,10 @@ const SHOT_DIR = resolveShotDir(process.env.UI_SHOT_DIR, "batch3-backtest");
 
 const INSTRUMENTS = {
   instruments: [
-    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_tier: "HIGH" },
-    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_tier: "HIGH" },
+    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
   ],
+  liquidity_meta: { stale: false, default_symbols: ["rb", "ag"] },
 };
 
 function runSummary(runId: string, overrides: Record<string, unknown> = {}) {

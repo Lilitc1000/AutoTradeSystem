@@ -92,7 +92,7 @@ describe("apiFetch：默认超时与长请求豁免", () => {
   });
 });
 
-describe("apiFetch：调用方 AbortSignal 兼容", () => {
+describe("apiFetch：合并调用方 AbortSignal", () => {
   it("外部 abort 抛 ApiAbortError，错误文案不提示超时", async () => {
     vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)));
 

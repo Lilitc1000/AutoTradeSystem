@@ -237,8 +237,18 @@ CTP `account_service/ports/ctp_subscription_registry`），**只减不增**；G-
 - **标识符**：`b7_` / `f80_` / `S02_` 等批次前缀（1–2 位数字）、`_20261209` 日期后缀。
   允许 `INV_*`、`R10_*`、`E2E_*`、`*_REVISION`（Alembic）。
 - **注释/文档/测试标题**：`Wave`、`批次N`、`B8-D`、`G-01-E3` 等开发批次号；
-  `TODO/FIXME/HACK/XXX`、`兼容`、开发语义的 `临时`（临时文件/临时库/临时账号等
-  技术短语不误报）。
+  `TODO/FIXME/HACK/XXX`、`兼容`、开发语义的 `临时`。
+- **`临时` 口径**：只把明确的开发临时债（如临时兼容层/临时补丁）计为命中；
+  `临时文件/目录/库/账号/故障/休市/日历/E2E/策略/参数/改/绕行/flow/DATA_ROOT/设为/失败/方案/Parquet`
+  等技术或测试短语由 `_TECHNICAL_TEMP_RE` 排除，不误报（根词清单以脚本为准）。排除规则只针对
+  正常技术/测试短语，禁止用宽泛规则放行开发债。
+- **`兼容` 口径**：只用于描述**真实旧路径/旧数据/旧调用**（如旧全局键只读回源、历史
+  NULL 行、旧 code 字符串）；当前协议、当前输入容错与当前 payload 必须直接描述当前语义，
+  不能写成「兼容」。
+- **`noqa` 行**：不再整行跳过。检测前先剥离 `noqa[:规则码]` 与常见 lint 规则码
+  （`F401`/`BLE001`/`SLF001` 等），只保留真实豁免原因参与批次/兼容/临时检测；
+  纯规则码不会被误当批次 token。`# noqa: BLE001 - <原因>` 的原因若含开发批次/
+  `兼容`/开发语义 `临时` 仍会命中。
 - **永久规则 allowlist**：`INV-*`、`R10*`（风控不变量）、`Q-R*`（裁决编号）、
   裸 `P0`–`P5`（优先级/严重级别）。
 - 存量按「文件 x 类别」冻结：新增文件出现命中、同文件命中数上升即失败；
@@ -250,6 +260,9 @@ python3 scripts/quality/naming_comments.py check --scope all
 python3 scripts/quality/naming_comments.py check --scope backend --staged
 python3 scripts/quality/naming_comments.py explain --scope all
 bash scripts/quality/ratchet.sh baseline --update --reason "<只减不增的原因>"
+
+# noqa 剥离口径自测（纯规则码不命中；原因里的批次/兼容/临时仍命中）
+python3 scripts/quality/naming_comments.py selftest
 ```
 
 ## 前端 feature 边界（G-12）

@@ -913,21 +913,6 @@ async def apply_broker_snapshot(
                     .limit(1)
                 )
             ).scalar_one_or_none()
-            if existing_trade is None:
-                # 迁移前旧成交 account_id 为空：订单归属当前账号时仍按重复处理，
-                # 不能让补拉把同一笔柜台成交再落一行。
-                existing_trade = (
-                    await session.execute(
-                        select(Trade)
-                        .join(Order, Trade.order_pk == Order.id)
-                        .where(
-                            Trade.trade_id == trade_id,
-                            Trade.account_id.is_(None),
-                            Order.account_id == account_id,
-                        )
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
             if existing_trade is not None:
                 stats["duplicates"] += 1
                 order_pk = int(existing_trade.order_pk)

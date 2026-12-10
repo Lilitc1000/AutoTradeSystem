@@ -39,12 +39,14 @@ const INSTRUMENTS = {
       exchange: "SHFE",
       multiplier: "10",
       tick_size: "1",
-      liquidity_tier: "HIGH",
       last_close: 3500,
       prev_close: 3480,
       change_pct: 0.5,
+      liquidity_group: "RETAIL",
+      default_selected: true,
     },
   ],
+  liquidity_meta: { stale: false, default_symbols: ["rb"] },
 };
 
 const STRATEGY = {

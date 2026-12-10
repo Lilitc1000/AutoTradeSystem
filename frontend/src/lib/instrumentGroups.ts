@@ -6,9 +6,7 @@
  *  - 只有散户组有评级（高/中/低），也只有散户组可能进入默认勾选；
  *    门槛组叶子提示「不参与默认排名」；
  *  - 默认勾选优先取 `liquidity_meta.default_symbols`（后端权威），其次取逐条
- *    `default_selected`；`stale=true` 时后端给空集合 → 默认空并提示手动选择；
- *  - 兼容：响应完全没有新字段（新字段未上线）时按旧 `liquidity_tier` 六档分组展示，
- *    默认仍为高 + 中流动性，旧后端不会让页面崩。
+ *    `default_selected`；`stale=true` 时后端给空集合 → 默认空并提示手动选择。
  *
  *  纯函数，不依赖 Vue；树节点 key 加前缀，避免分组 key 与品种同名。
  */
@@ -17,7 +15,6 @@ import type {
   InstrumentItem,
   LiquidityGroup,
   LiquidityMeta,
-  LiquidityTier,
   RetailGrade,
 } from "../api/market";
 
@@ -28,30 +25,11 @@ export const LIQUIDITY_GROUP_ORDER: LiquidityGroup[] = [
   "UNKNOWN",
 ];
 
-/** 旧六档顺序：仅用于兼容旧响应（新后端不参与展示）。 */
-export const LEGACY_TIER_ORDER: LiquidityTier[] = [
-  "HIGH",
-  "MEDIUM",
-  "TIER_100K",
-  "TIER_500K",
-  "LOW",
-  "UNKNOWN",
-];
-
 const GROUP_LABEL: Record<LiquidityGroup, string> = {
   GATE_500K: "50 万门槛",
   GATE_100K: "10 万门槛",
   RETAIL: "散户可做",
   UNKNOWN: "数据不足",
-};
-
-const LEGACY_TIER_LABEL: Record<LiquidityTier, string> = {
-  HIGH: "高流动性",
-  MEDIUM: "中流动性",
-  TIER_100K: "10 万门槛",
-  TIER_500K: "50 万门槛",
-  LOW: "低流动性",
-  UNKNOWN: "其他（数据不足）",
 };
 
 const RETAIL_GRADE_LABEL: Record<RetailGrade, string> = {
@@ -71,19 +49,11 @@ const RETAIL_REASON_LABEL: Record<string, string> = {
   NO_MAPPING: "未纳入适当性分组映射（请联系管理员）",
 };
 
-/** 旧六档默认集合（仅兼容旧响应）。 */
-const LEGACY_DEFAULT_TIERS: LiquidityTier[] = ["HIGH", "MEDIUM"];
-
 export const GROUP_KEY_PREFIX = "g:";
-/** 旧分组 key 前缀：与新品种组 key 区分，避免回填默认值时误判。 */
-export const LEGACY_GROUP_KEY_PREFIX = "gt:";
 export const SYMBOL_KEY_PREFIX = "s:";
 
 export interface InstrumentGroup {
-  /** 新适当性组；旧响应为 null。 */
-  group: LiquidityGroup | null;
-  /** 旧六档；新响应为 null。 */
-  tier: LiquidityTier | null;
+  group: LiquidityGroup;
   label: string;
   symbols: string[];
   items: InstrumentItem[];
@@ -96,7 +66,7 @@ export interface InstrumentTreeNode {
   disabled?: boolean;
   /** 分组节点标记（叶子为 false/缺省）。 */
   isGroup?: boolean;
-  /** 叶子所属新分组；旧响应为 null。 */
+  /** 叶子所属分组。 */
   group?: LiquidityGroup | null;
   /** 叶子评级（仅散户组有值，可能为 UNKNOWN）。 */
   grade?: RetailGrade | null;
@@ -105,7 +75,7 @@ export interface InstrumentTreeNode {
   hint?: string;
 }
 
-/** 后端内部值 `NO_GATE` 归一为 `RETAIL`（防御：即使旧 WIP 后端泄漏也不展示）。 */
+/** 后端内部值 `NO_GATE` 由 API 序列化为 `RETAIL`；这里再防御一次。 */
 export function normalizeLiquidityGroup(value: unknown): LiquidityGroup | null {
   const key = String(value ?? "")
     .trim()
@@ -117,15 +87,6 @@ export function normalizeLiquidityGroup(value: unknown): LiquidityGroup | null {
     : null;
 }
 
-function _normalizeTier(value: unknown): LiquidityTier {
-  const key = String(value ?? "")
-    .trim()
-    .toUpperCase();
-  return LEGACY_TIER_ORDER.includes(key as LiquidityTier)
-    ? (key as LiquidityTier)
-    : "UNKNOWN";
-}
-
 function _normalizeGrade(value: unknown): RetailGrade {
   const key = String(value ?? "")
     .trim()
@@ -133,27 +94,8 @@ function _normalizeGrade(value: unknown): RetailGrade {
   return key === "HIGH" || key === "MEDIUM" || key === "LOW" ? key : "UNKNOWN";
 }
 
-/** 响应是否携带新分组字段；否则视为旧后端，走旧六档兼容。 */
-export function hasLiquidityGroups(
-  instruments: InstrumentItem[],
-  meta?: LiquidityMeta | null,
-): boolean {
-  if (meta && typeof meta === "object") return true;
-  return instruments.some(
-    (instrument) =>
-      normalizeLiquidityGroup(instrument.liquidity_group) !== null ||
-      instrument.default_selected != null,
-  );
-}
-
-/** 新分组（空组不返回）；旧响应自动转旧六档分组。 */
-export function groupInstrumentsByLiquidity(
-  instruments: InstrumentItem[],
-  meta?: LiquidityMeta | null,
-): InstrumentGroup[] {
-  if (!hasLiquidityGroups(instruments, meta)) {
-    return groupInstrumentsByLegacyTier(instruments);
-  }
+/** 按适当性分组（空组不返回）。 */
+export function groupInstrumentsByLiquidity(instruments: InstrumentItem[]): InstrumentGroup[] {
   const buckets = new Map<LiquidityGroup, InstrumentItem[]>();
   for (const instrument of instruments) {
     const group = normalizeLiquidityGroup(instrument.liquidity_group) ?? "UNKNOWN";
@@ -166,7 +108,6 @@ export function groupInstrumentsByLiquidity(
       const items = buckets.get(group) ?? [];
       return {
         group,
-        tier: null,
         label: GROUP_LABEL[group],
         symbols: items.map((item) => item.symbol),
         items,
@@ -175,45 +116,11 @@ export function groupInstrumentsByLiquidity(
   );
 }
 
-/** 旧六档分组（仅旧后端兼容；B7a 上线后不再走此路径）。 */
-export function groupInstrumentsByLegacyTier(instruments: InstrumentItem[]): InstrumentGroup[] {
-  const buckets = new Map<LiquidityTier, InstrumentItem[]>();
-  for (const instrument of instruments) {
-    const tier = _normalizeTier(instrument.liquidity_tier);
-    const list = buckets.get(tier) ?? [];
-    list.push(instrument);
-    buckets.set(tier, list);
-  }
-  return LEGACY_TIER_ORDER.filter((tier) => (buckets.get(tier)?.length ?? 0) > 0).map(
-    (tier) => {
-      const items = buckets.get(tier) ?? [];
-      return {
-        group: null,
-        tier,
-        label: LEGACY_TIER_LABEL[tier],
-        symbols: items.map((item) => item.symbol),
-        items,
-      };
-    },
-  );
-}
-
-/**
- * 默认勾选品种。
- * 新后端：`liquidity_meta.default_symbols` 为权威（stale 时为空数组 → 默认空）；
- * 旧后端：高 + 中流动性（与旧行为一致）。
- */
+/** 默认勾选品种：`liquidity_meta.default_symbols` 为权威（stale 时为空数组）。 */
 export function defaultLiquiditySymbols(
   instruments: InstrumentItem[],
   meta?: LiquidityMeta | null,
 ): string[] {
-  if (!hasLiquidityGroups(instruments, meta)) {
-    return instruments
-      .filter((instrument) =>
-        LEGACY_DEFAULT_TIERS.includes(_normalizeTier(instrument.liquidity_tier)),
-      )
-      .map((instrument) => instrument.symbol);
-  }
   const known = new Set(instruments.map((instrument) => instrument.symbol));
   if (meta && Array.isArray(meta.default_symbols)) {
     return meta.default_symbols.filter((symbol) => known.has(symbol));
@@ -268,25 +175,16 @@ function _leafNode(instrument: InstrumentItem, parent: InstrumentGroup): Instrum
     node.hint = _retailHint(instrument);
   } else if (parent.group === "UNKNOWN") {
     node.hint = retailReasonText(instrument.retail_reason ?? "NO_MAPPING");
-  } else if (parent.group) {
+  } else {
     node.hint = "不参与默认排名";
-  } else if (parent.tier) {
-    node.hint = LEGACY_DEFAULT_TIERS.includes(parent.tier)
-      ? "默认勾选（旧流动性分档）"
-      : "不参与默认勾选（旧流动性分档）";
   }
   return node;
 }
 
 /** n-tree-select 树：分组节点 + 品种叶子；默认选中项用 SYMBOL_KEY_PREFIX。 */
-export function buildInstrumentTree(
-  instruments: InstrumentItem[],
-  meta?: LiquidityMeta | null,
-): InstrumentTreeNode[] {
-  return groupInstrumentsByLiquidity(instruments, meta).map((group) => ({
-    key: group.group
-      ? `${GROUP_KEY_PREFIX}${group.group}`
-      : `${LEGACY_GROUP_KEY_PREFIX}${group.tier}`,
+export function buildInstrumentTree(instruments: InstrumentItem[]): InstrumentTreeNode[] {
+  return groupInstrumentsByLiquidity(instruments).map((group) => ({
+    key: `${GROUP_KEY_PREFIX}${group.group}`,
     label: `${group.label}（${group.symbols.length}）`,
     isGroup: true,
     group: group.group,

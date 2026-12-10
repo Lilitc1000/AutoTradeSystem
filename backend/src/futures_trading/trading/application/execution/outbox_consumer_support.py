@@ -76,10 +76,12 @@ def payload_to_command(payload: dict[str, object]) -> OrderCommand:
         trail_distance=trail_distance,
         round_id=(str(payload["round_id"]) if payload.get("round_id") else None),
     )
-    # F-82：发送端生成幂等键，接收端校验一致；缺失按计算值兼容旧发送端，
-    # 不一致说明协议/状态被篡改，直接丢弃（fail-closed，不带病下单）。
+    # F-82：发送端生成幂等键，接收端必须校验一致；缺失或不等都说明协议/
+    # 信封被篡改，直接丢弃（fail-closed，不带病下单）。
     sent_key = payload.get("idempotency_key")
-    if sent_key not in (None, "") and str(sent_key) != command.idempotency_key:
+    if sent_key in (None, ""):
+        raise ValueError("缺少 idempotency_key，拒绝下单")
+    if str(sent_key) != command.idempotency_key:
         raise ValueError(f"idempotency_key 不一致: payload={sent_key} 计算={command.idempotency_key}")
     return command
 

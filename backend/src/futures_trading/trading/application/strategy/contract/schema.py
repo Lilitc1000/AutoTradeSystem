@@ -113,7 +113,7 @@ def enum_token(value: Any) -> str:
 
 
 def enum_values(field: dict[str, Any]) -> set[str]:
-    """收集 schema 枚举可选值；兼容 ``options``/``enum``/``choices`` 三种写法。"""
+    """收集 schema 枚举可选值；接受 ``options``/``enum``/``choices`` 三种写法。"""
     raw = field.get("options")
     if raw is None:
         raw = field.get("enum")

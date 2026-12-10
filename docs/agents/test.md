@@ -66,6 +66,7 @@
 
 ## 验收判定与证据
 
+- **兼容/临时清理验收**：批次号类命中必须为 0；`comment_marker` 按 `DELETE_CODE`/`MIGRATE_THEN_DELETE`/`REWORD`/`KEEP`/`TEMP_*` 分类核对。不能只看数字：`DELETE_CODE` 要证明调用方/测试已删，`MIGRATE_THEN_DELETE` 要有备份/迁移/校验证据，`KEEP` 要写明当前必要原因；`REWORD` 不得改变真实技术含义。
 - 判定：PASS / FAIL / SKIP / BLOCKED / EXEMPT；每条附证据（命令/退出码、日志、SQL、API JSON、截图）。
 - 外部依赖不可得（环境、时段、数据源）记 BLOCKED/EXEMPT，不判代码失败；
   P0 跳过需用户书面同意。

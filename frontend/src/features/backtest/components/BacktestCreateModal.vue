@@ -71,7 +71,7 @@ function patchForm(patch: Partial<BacktestCreateForm>) {
 
 const liquidityNotice = computed(() => buildLiquidityNotice(props.liquidityMeta));
 const instrumentTree = computed<TreeSelectOption[]>(
-  () => buildInstrumentTree(props.instruments, props.liquidityMeta) as unknown as TreeSelectOption[],
+  () => buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[],
 );
 
 /** 散户评级徽标配色：高=成功、中=警告、低=默认；UNKNOWN 不出徽标。 */

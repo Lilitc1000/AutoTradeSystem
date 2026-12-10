@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from futures_trading.common.order_contract import Direction, Offset, make_idempotency_key
+from futures_trading.common.order_dto import OrderCommand
 from futures_trading.processes import trade_gateway
 from futures_trading.trading.application.execution import (
     order_outbox_consumer,
@@ -18,11 +20,43 @@ from futures_trading.trading.application.execution import (
     outbox_order_execution,
 )
 from futures_trading.trading.application.execution.outbox_consumer_support import (
-    payload_to_command as payload_to_command,
+    payload_to_command as strict_payload_to_command,
 )
 from futures_trading.trading.application.execution.outbox_consumer_support import (
     publish_status as publish_status,
 )
+
+
+def with_key(payload: dict[str, Any]) -> dict[str, Any]:
+    """按协议补齐幂等键（模拟真实 outbox 信封；生产入口对缺失键 fail-closed）。
+
+    字段本身非法（如 direction=SIDEWAYS）时无法计算键，保持原样交给消费端
+    按“坏 payload”丢弃。
+    """
+    if payload.get("idempotency_key") not in (None, ""):
+        return payload
+    try:
+        key = make_idempotency_key(
+            str(payload.get("instance_id", "")),
+            str(payload.get("signal_id") or ""),
+            Direction(str(payload.get("direction", "LONG"))),
+            Offset(str(payload.get("offset", "OPEN"))),
+            str(payload.get("contract", "")),
+            str(payload["round_id"]) if payload.get("round_id") else None,
+        )
+    except ValueError:
+        return payload
+    return {**payload, "idempotency_key": key}
+
+
+def payload_to_command(payload: dict[str, object]) -> OrderCommand:
+    """测试便捷：缺幂等键时按协议计算补齐后再走严格入口。
+
+    严格语义（缺失即拒绝）由
+    ``test_trade_gateway_compat_removal.test_payload_without_idempotency_key_is_rejected``
+    直接断言。
+    """
+    return strict_payload_to_command(with_key(dict(payload)))
 
 
 def patch_gateway_db(monkeypatch: Any, db: Any) -> None:

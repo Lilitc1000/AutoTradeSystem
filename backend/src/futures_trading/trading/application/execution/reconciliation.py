@@ -158,7 +158,7 @@ def reconcile_trade_date(
 
 
 def position_direction(payload: dict[str, Any]) -> str:
-    """CTP 持仓方向：2=多、3=空；兼容测试/旧快照的 LONG/SHORT。"""
+    """CTP 持仓方向：2=多、3=空；测试/旧快照也接受 LONG/SHORT。"""
     raw = str(payload.get("PosiDirection") or payload.get("Direction") or "2").upper()
     return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
 

@@ -532,7 +532,7 @@ describe("SSE tick 合并（不混源）", () => {
     expect(merged).toBe(prev);
   });
 
-  it("无历史快照时接受首个 tick（向后兼容旧 payload）", () => {
+  it("无历史快照时接受首个 tick（旧 payload 无 source）", () => {
     const tick = { symbol: "rb", ts: "2026-11-13T09:59:55", last: "3035", source: "tq", live: true } as QuoteSnapshot;
     const { quote: merged, accept } = mergeTickQuote(null, tick);
     expect(accept).toBe(true);

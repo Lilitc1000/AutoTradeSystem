@@ -3,7 +3,7 @@
 本模块不连接 Redis/DB：
 
 - ``build_order_payload`` 把已经完成执行前校验的 ``LiveIntent`` 转成
-  ``trade.order`` 协议；``signal_id`` 固定为 **intent_id**（23 字符，兼容
+  ``trade.order`` 协议；``signal_id`` 固定为 **intent_id**（23 字符，适配
   ``orders.signal_id VARCHAR(32)``），使 ``trade.order.status`` 回执能精确
   回写 intent（幂等键同源，重复发布被 trade_gateway 抑制）。
 - **平仓方向必须反转**：``LiveIntent.direction`` 是持仓方向（LONG/SHORT），

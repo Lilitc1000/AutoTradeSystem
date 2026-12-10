@@ -70,8 +70,8 @@ test.describe("CTP-E 保护单触发来源", () => {
         }),
         trigger_quote_source: "tq_fallback",
         last_risk_rule: "PROTECTIVE_FALLBACK_REJECTED",
-        severity: "HIGH",
-        detail: "TQ 过期/合约不符/已收盘",
+        last_risk_severity: "HIGH",
+        last_risk_detail: "TQ 过期/合约不符/已收盘",
       },
     ] satisfies MockProtectiveRow[];
     await installMock(page, state);
@@ -101,7 +101,6 @@ test.describe("CTP-E 保护单触发来源", () => {
     await expect(missing.getByTestId("protective-trigger-source")).toHaveText("来源未记录");
     await expect(missing.getByTestId("protective-trigger-source")).not.toContainText("未触发");
 
-    // 兼容 severity/detail 兜底字段
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("TQ 回退被拒");
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("HIGH");
 

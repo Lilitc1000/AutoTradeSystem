@@ -241,7 +241,7 @@ def global_build_lock(
 
 
 def _key_symbol(key: object) -> str:
-    """从 dirty key 提取品种（兼容 bytes 客户端）。"""
+    """从 dirty key 提取品种（支持 bytes 客户端）。"""
     text = key.decode() if isinstance(key, bytes) else str(key)
     return text.rsplit(":", 1)[-1]
 
@@ -320,28 +320,27 @@ def read_dirty_entries(client: Any | None = None) -> list[dict[str, Any]]:
                 connection.close()
 
 
-def dirty_symbols(entries: Iterable[Mapping[str, Any] | str]) -> list[str]:
-    """从 dirty entry 提取去重排序后的品种列表（兼容注入旧格式字符串）。"""
+def dirty_symbols(entries: Iterable[Mapping[str, Any]]) -> list[str]:
+    """从 dirty entry 提取去重排序后的品种列表。"""
     symbols: set[str] = set()
     for entry in entries:
-        symbol = entry if isinstance(entry, str) else str(entry.get("symbol") or "")
-        symbol = symbol.strip()
+        symbol = str(entry.get("symbol") or "").strip()
         if symbol:
             symbols.add(symbol)
     return sorted(symbols)
 
 
 def group_dirty_entries(
-    entries: Iterable[Mapping[str, Any] | str],
+    entries: Iterable[Mapping[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
-    """按 symbol 分组 dirty entry；字符串条目规整为仅含 symbol 的最小结构。
+    """按 symbol 分组 dirty entry。
 
     maintenance 与 repair_worker 共用，避免各自实现一份分组逻辑。没有
     symbol 的条目丢弃（读取服务已做兜底）。
     """
     grouped: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
-        item = {"symbol": entry} if isinstance(entry, str) else dict(entry)
+        item = dict(entry)
         symbol = str(item.get("symbol") or "").strip()
         if not symbol:
             continue

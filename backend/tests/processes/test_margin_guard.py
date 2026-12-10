@@ -19,7 +19,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.order_contract import (
+    Direction,
+    Offset,
+    PriceType,
+    make_idempotency_key,
+)
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg
@@ -119,6 +124,11 @@ def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") 
         "account_id": 7,
         # R-10 单测只验证出口守卫；用 MANUAL 绕过策略 intent 门控。
         "source": "MANUAL",
+        # 真实 outbox 信封由发送端按 OrderCommand 生成幂等键；消费端
+        # 缺失/不一致即 fail-closed（F-82），fixture 必须与之一致。
+        "idempotency_key": make_idempotency_key(
+            instance_id, signal_id or "", Direction.LONG, Offset(offset), "m2701"
+        ),
     }
     _OUTBOX_ROWS[outbox_id] = _outbox_row(payload, outbox_id)
     return payload

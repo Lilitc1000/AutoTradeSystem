@@ -126,7 +126,6 @@ from ..trading.application.strategy import (
     PERMISSION_USER_DISABLED,
 )
 from ..trading.infrastructure.ctp.ctp_session_profile import (
-    CtpSessionProfile,
     ctp_session_profile_or_default,
     next_ctp_service_open,
     trade_connection_allowed,
@@ -1282,7 +1281,7 @@ class TradeGateway(ProcessBase):
         *,
         force: bool = False,
         now: datetime | None = None,
-        account_id: int | None = None,
+        account_id: int,
     ) -> dict[str, object]:
         """抓一次 CTP 日终持仓/权益，写结算快照（每日一次）。"""
         now = now or now_cst()
@@ -1302,14 +1301,9 @@ class TradeGateway(ProcessBase):
             if row.quantity > 0
         ]
         equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]
-        if account_id is not None:
-            source = f"ctp:{account_id}"
-        else:
-            user_id = str(getattr(getattr(gateway, "config", None), "user_id", "ctp"))
-            source = f"ctp:{user_id}"
         result = await import_settlement(
             date=datetime(now.year, now.month, now.day, tzinfo=CST),
-            source=source[:32],
+            source=f"ctp:{account_id}"[:32],
             account_id=account_id,
             positions=positions,
             equity=Decimal(str(equity)),
@@ -1328,9 +1322,7 @@ class TradeGateway(ProcessBase):
         )
         return result
 
-    async def _settlement_loop(
-        self, gateway: object, *, account_id: int | None = None
-    ) -> None:
+    async def _settlement_loop(self, gateway: object, *, account_id: int) -> None:
         while not self._stopping:
             try:
                 await self._settlement_once(gateway, account_id=account_id)
@@ -1661,33 +1653,9 @@ class TradeGateway(ProcessBase):
         configs, self._runtime_snapshot = (
             await AccountService().runtime_configs_with_state()
         )
-        if configs:
-            return configs
-        # 迁移期兼容：数据库没有激活账号时，沿用 .env 的 SimNow 配置。
-        from ..trading.infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
-
-        fallback = CtpConfig.from_settings()
-        if not fallback.user_id:
-            return []
-        return [
-            {
-                "account_id": 0,
-                "owner_id": None,
-                # .env 无账号归属：按 UNKNOWN → LIVE fail-closed。
-                "environment": ENVIRONMENT_UNKNOWN,
-                # .env 无账号级窗口配置：按 STANDARD，走通用交易宽窗口。
-                "ctp_session_profile": CtpSessionProfile.STANDARD.value,
-                "user_id": fallback.user_id,
-                "broker_id": fallback.broker_id,
-                "password": fallback.password,
-                "app_id": fallback.app_id,
-                "auth_code": fallback.auth_code,
-                "md_front": fallback.md_front,
-                "trade_front": fallback.trade_front,
-                "is_active": True,
-                "retained_reasons": [],
-            }
-        ]
+        # 无 active/retained 账号即无交易会话（fail-closed）；不回退到 .env
+        # 的隐式 SimNow 配置，避免无账号归属的报单绕过账号隔离。
+        return configs
 
     async def _sync_sessions(
         self,
@@ -3346,7 +3314,7 @@ class TradeGateway(ProcessBase):
 
         ``gateway_session`` 用于策略实例口径：实例持仓来自本地 trades 投影，
         会话未完成 resync 时不可信，该策略组 deferred（不缩），下一轮再试。
-        单账号兼容路径没有会话对象，策略行同样按不可得处理。
+        单账号路径没有会话对象，策略行同样按不可得处理。
         """
         snapshot_at = datetime.now(UTC)
         snapshot_rows = list(rows)

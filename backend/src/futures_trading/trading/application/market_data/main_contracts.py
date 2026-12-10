@@ -13,7 +13,7 @@
 2. 本地配置（data/main_contracts.json）——由 refresh() 用日线持仓量定期更新；
 3. 交易所主力月份规则——无 TQ 快照且无配置时的**合法合约**兜底（只保证代码
    合法，不代表按持仓量判定；真正的盘中主力判定由 TQ 完成）；
-4. ``{symbol}9999`` 占位（保持与 Instrument 的契约兼容）。
+4. ``{symbol}9999`` 占位（保持与 Instrument 的契约一致）。
 
 为什么不再用 akshare 实时接口刷新：futures_zh_spot 在当前版本存在 Length
 mismatch bug，且 TQ 快照已携带真实主力合约（以持仓量为准），本地无需重复

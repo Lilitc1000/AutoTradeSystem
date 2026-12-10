@@ -141,7 +141,7 @@ export function useBacktestCreate(options: {
     try {
       const resp = await marketApi.instruments();
       instruments.value = resp.instruments;
-      liquidityMeta.value = resp.liquidity_meta ?? null;
+      liquidityMeta.value = resp.liquidity_meta;
       // 默认勾选散户组高 + 中（后端 default_symbols 权威）；旧响应回退高/中流动性。
       // 已有用户选择时不覆盖；stale 时后端给空集合 → 保持空并提示手动选择。
       if (createForm.symbolKeys.length === 0) {

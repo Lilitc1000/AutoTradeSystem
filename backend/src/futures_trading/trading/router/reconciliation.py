@@ -2,7 +2,7 @@
 
 从 ``trading.py`` 原样迁出 ``GET /reconciliation`` 及其解析/聚合 helper，保持
 path/method/schema/tags/operationId 与 Redis 不可用降级行为不变。账号键
-``{prefix}:trade:reconcile:<account_id>`` 优先，旧全局键仅兼容读取；全局预检
+``{prefix}:trade:reconcile:<account_id>`` 优先，旧全局键仅作回源读取；全局预检
 degraded 必须覆盖账号级旧 ok=true（P2），非 dict/非法 JSON 按 unknown 返回。
 """
 
@@ -58,7 +58,7 @@ def _parse_reconcile_payload(raw: object) -> dict[str, Any] | None:
 
 
 def _reconcile_status_from_payload(payload: object) -> dict[str, Any]:
-    """补齐新字段默认值；旧 payload（无 error_class 等）原样兼容。
+    """补齐新字段默认值；旧 payload（无 error_class 等）按当前默认值返回。
 
     非 dict（``[]``/``"x"``/``123``/``null``）按 unknown 返回，不抛 500。
     """
@@ -156,7 +156,7 @@ async def reconciliation_status(
     """交易出口最近一次 CTP 对账结果（按账号隔离）。
 
     有 account_id 时只读 ``trade:reconcile:<account_id>``；旧全局键仅当
-    账号键不存在时兼容读取并标注 ``legacy=true``，不作为唯一判定来源。
+    账号键不存在时回源读取并标注 ``legacy=true``，不作为唯一判定来源。
     默认只读取当前用户自有账号（管理员），显式 ``owner_id``/``aggregate``
     才扩到他人/全量。
     """

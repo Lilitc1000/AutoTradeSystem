@@ -53,13 +53,10 @@ export interface ProtectiveOrderView {
   trigger_quote_source?: "ctp" | "tq_fallback" | null;
   /** CTP-D：触发报价时间（本地 naive 北京时间）；未触发为 null。 */
   trigger_quote_ts?: string | null;
-  /** CTP-E：最近一次保护单风控判定（后端并行补齐；旧响应缺失）。 */
+  /** CTP-E：最近一次保护单风控判定；无则全为 null。 */
   last_risk_rule?: string | null;
   last_risk_severity?: string | null;
   last_risk_detail?: string | null;
-  /** 兼容后端沿用通用字段名 severity/detail（缺失时回退）。 */
-  severity?: string | null;
-  detail?: string | null;
   executed_order_id: string | null;
   error: string | null;
   created_at: string;
@@ -115,7 +112,7 @@ export interface ProtectiveListParams {
   kind?: ProtectiveKind;
   /** F-117：只读读取完整 OCO 组（沿用 owner/account scope 与稳定排序）。 */
   oco_group?: string;
-  /** R-26 工作台分页（默认 page=1/limit=20；旧调用不传保持兼容）。 */
+  /** R-26 工作台分页（默认 page=1/limit=20；旧调用不传时使用默认值）。 */
   page?: number;
   limit?: number;
 }

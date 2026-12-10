@@ -297,7 +297,7 @@ export function protectiveAlertText(value: string | null | undefined): string | 
   return null;
 }
 
-/** CTP-E：最近一次保护单风控判定（后端并行补 last_risk_*；旧响应缺失为 null）。 */
+/** CTP-E：最近一次保护单风控判定（只读 last_risk_*；无判定时为 null）。 */
 const PROTECTIVE_RISK_LABEL: Record<string, string> = {
   PROTECTIVE_TD_UNAVAILABLE: "TD 不可用",
   PROTECTIVE_QUOTE_UNAVAILABLE: "无 CTP / TQ 过期",
@@ -317,12 +317,10 @@ export function protectiveRiskInfo(row: {
   last_risk_rule?: string | null;
   last_risk_severity?: string | null;
   last_risk_detail?: string | null;
-  severity?: string | null;
-  detail?: string | null;
 }): ProtectiveRiskInfo {
   const rule = row.last_risk_rule ?? null;
-  const severity = row.last_risk_severity ?? row.severity ?? null;
-  const detail = row.last_risk_detail ?? row.detail ?? null;
+  const severity = row.last_risk_severity ?? null;
+  const detail = row.last_risk_detail ?? null;
   return {
     rule,
     severity,

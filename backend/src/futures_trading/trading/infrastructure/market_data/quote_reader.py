@@ -238,7 +238,7 @@ class QuoteSnapshot:
         return self.quality in (QuoteQuality.EXECUTABLE, QuoteQuality.SIM_EXECUTABLE)
 
     def to_payload(self) -> dict[str, Any]:
-        """转为 API/旧消费协议兼容的 payload（带 source/quality/environment）。"""
+        """转为 API/消费方共用的 payload（带 source/quality/environment）。"""
         bids = [[_plain(price), _plain(volume)] for price, volume in self.bids]
         asks = [[_plain(price), _plain(volume)] for price, volume in self.asks]
         reason = self.reason.value if self.reason is not None else None

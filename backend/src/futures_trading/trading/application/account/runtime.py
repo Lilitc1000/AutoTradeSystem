@@ -28,12 +28,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from ....common.account_ports import (
-    DRAINING_STATUS,  # noqa: F401 - 包根兼容 re-export（G-08-C）
-    INTENT_ACTIVE_STATUSES,  # noqa: F401 - 包根兼容 re-export（G-08-C）
-    ONLINE_INSTANCE_STATUSES,  # noqa: F401 - 包根兼容 re-export（G-08-C）
-    RetainedProbePort,
-)
+from ....common.account_ports import RetainedProbePort
 from ....common.types import ZERO
 from ...infrastructure.account_probes import DefaultRetainedProbe
 from ...infrastructure.persistence.database import database

@@ -1,10 +1,9 @@
-/** R-21：回测品种树按交易所适当性三组展示、散户评级、默认勾选与旧响应兼容。
+/** R-21：回测品种树按交易所适当性三组展示、散户评级与默认勾选。
  *
  *  覆盖：
- *  - 新响应：50 万门槛 / 10 万门槛 / 散户可做 / 数据不足；散户组高/中默认勾选，
+ *  - 50 万门槛 / 10 万门槛 / 散户可做 / 数据不足；散户组高/中默认勾选，
  *    门槛组与 LOW 不默认；DOM 不出现 NO_GATE / GATE_* 等内部枚举；
- *  - stale：提示「流动性快照已过期」且默认空，仍可手动选择；
- *  - 旧响应（只有 liquidity_tier）：按旧六档展示，默认高 + 中，不崩。
+ *  - stale：提示「流动性快照已过期」且默认空，仍可手动选择。
  *
  *  fixture mock，不依赖真实回测/流动性快照；登录走真实会话。
  */
@@ -56,12 +55,6 @@ const NEW_META = {
   stale_reason: null,
   default_symbols: ["rb", "cu"],
 };
-
-const LEGACY_INSTRUMENTS: MockInstrument[] = [
-  { ...baseInstrument("rb", "螺纹钢"), liquidity_tier: "HIGH" },
-  { ...baseInstrument("cu", "沪铜"), liquidity_tier: "MEDIUM" },
-  { ...baseInstrument("jd", "鸡蛋"), liquidity_tier: "LOW" },
-];
 
 async function installBacktestRoutes(page: Page): Promise<void> {
   await page.route(/\/api\/backtest\//, (route) => {
@@ -172,26 +165,5 @@ test.describe("流动性分组", () => {
     ).toHaveCount(1);
   });
 
-  test("旧响应：按旧六档展示且默认高/中，不崩", async ({ page }) => {
-    test.setTimeout(60_000);
-    await login(page);
-    await installMock(page, defaultMockState([A]));
-    await installBacktestRoutes(page);
-    await page.route("**/api/market/instruments**", (route) =>
-      route.fulfill({ json: { instruments: LEGACY_INSTRUMENTS } }),
-    );
 
-    const modal = await openCreateModal(page);
-    const { treeMenu } = await openTree(page, modal);
-    await expect(treeMenu).toContainText("高流动性（1）");
-    await expect(treeMenu).toContainText("中流动性（1）");
-    await expect(treeMenu).toContainText("低流动性（1）");
-    await expect(treeMenu).not.toContainText("散户可做");
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(1);
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "jd · 鸡蛋" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(0);
-  });
 });

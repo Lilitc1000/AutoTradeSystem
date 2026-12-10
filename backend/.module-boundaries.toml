@@ -107,7 +107,6 @@ files = [
 [domains.execution]
 files = [
   "trading/application/execution/broker_position_snapshot.py",
-  "trading/application/execution/broker_snapshot.py",
   "trading/application/execution/broker_sync.py",
   "trading/application/execution/executor.py",
   "trading/application/execution/fill_writer.py",

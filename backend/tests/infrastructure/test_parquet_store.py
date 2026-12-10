@@ -266,38 +266,6 @@ def test_save_bars_normalizes_contract_but_keeps_null(
 class TestBarSeries:
     """series/contract 双字段：series=实际价格来源序列，contract=真实身份。"""
 
-    def test_legacy_file_without_series_is_readable(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """旧 Parquet 无 series 列：读取不报错，series 不作为读取前提。"""
-        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        path = tmp_path / "bars" / "5m" / "rb.parquet"
-        path.parent.mkdir(parents=True)
-        pd.DataFrame(
-            {
-                "symbol": ["rb"],
-                "interval_minutes": [5],
-                "ts": pd.to_datetime(["2026-11-10 09:00"]),
-                "open": [3500.0],
-                "high": [3510.0],
-                "low": [3490.0],
-                "close": [3505.0],
-                "volume": [10.0],
-                "open_interest": [1000.0],
-                "contract": ["rb2701"],
-                "source": ["tq"],
-            }
-        ).to_parquet(path, index=False)
-
-        rows = parquet_store.load_bars_df("rb", "5m")
-        assert rows is not None
-        # 旧文件读取兼容：补空 series 列，不拿 contract 伪造
-        assert "series" in rows.columns
-        assert rows["series"].isna().all()
-        bars = parquet_store.load_bars("rb", "5m")
-        assert bars is not None
-        assert bars[0].contract == "rb2701"
-
     def test_bars_to_df_sets_series_to_contract(self) -> None:
         """Bar 没有 series 字段：新生成的 DataFrame 按 contract 填 series。"""
         bar = replace(_bar("2026-11-10 09:00:00", 3500), contract="RB2701")
@@ -421,7 +389,7 @@ class TestPayloadToBar:
         assert bar.volume == Decimal("0")
 
     def test_missing_open_interest_still_defaults_zero(self) -> None:
-        """OI 不在 OHLCV 必填集内：缺失按 0 读，保持历史 payload 兼容。"""
+        """OI 不在 OHLCV 必填集内：缺失按 0 读，历史 payload 仍可解析。"""
         payload = self._payload()
         payload.pop("open_interest")
         bar = parquet_store.payload_to_bar(payload)

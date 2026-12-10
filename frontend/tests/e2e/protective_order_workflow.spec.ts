@@ -98,7 +98,6 @@ test.describe("S-06 更新止损价", () => {
     await page.getByRole("button", { name: "确认更新" }).click();
 
     await expect(page.getByTestId("protective-row")).toContainText("2,910");
-    expect(mock.state.lastProtectivePatch).toEqual({ trigger_price: "2910" });
     // R-12：单腿改价恰好一次 PATCH 目标单，且不产生 OCO 成组请求。
     expect(mock.state.protectivePatchCalls).toEqual([{ id: 7, body: { trigger_price: "2910" } }]);
     expect(mock.state.ocoPatchCalls).toEqual([]);
@@ -293,10 +292,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
     await shot(page, "s06-oco-confirm");
     await page.getByRole("button", { name: "确认更新" }).click();
 
-    await expect.poll(() => mock.state.lastProtectiveOcoPatch).toEqual({
-      stop_loss_price: "2890",
-      take_profit_price: "3110",
-    });
+    await expect.poll(() => mock.state.ocoPatchCalls.length).toBe(1);
     // R-12：整组改价只发一次 `/oco/{group}`，不得退化成逐腿 PATCH。
     expect(mock.state.ocoPatchCalls).toEqual([
       { group: "oco-e2e-1", body: { stop_loss_price: "2890", take_profit_price: "3110" } },
@@ -484,7 +480,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await expect(page.getByText("多头止损触发价需 ≤ 持仓均价−1tick（2,999）")).toBeVisible();
     await expect(modal).toBeHidden();
     await expectPointY(page, original.y);
-    expect(mock.state.lastProtectivePatch).toBeNull();
+    expect(mock.state.protectivePatchCalls).toEqual([]);
   });
 
   test("单腿拖线确认：只 PATCH 目标单一次，零 OCO 成组请求", async ({ page }) => {
@@ -584,7 +580,6 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     const dragModal = page.getByTestId("protective-drag-confirm-modal");
     await expect(dragModal).toBeHidden();
     await page.waitForTimeout(400);
-    expect(mock.state.lastProtectivePatch).toBeNull();
     expect(mock.state.protectivePatchCalls).toEqual([]);
     expect(mock.state.ocoPatchCalls).toEqual([]);
 
@@ -597,7 +592,6 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await shot(page, "p1-manual-line-still-draggable");
     await page.getByRole("button", { name: "取消" }).click();
     await expect(dragModal).toBeHidden();
-    expect(mock.state.lastProtectivePatch).toBeNull();
     expect(mock.state.protectivePatchCalls).toEqual([]);
     expect(mock.state.ocoPatchCalls).toEqual([]);
 

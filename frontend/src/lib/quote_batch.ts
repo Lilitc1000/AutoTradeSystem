@@ -40,7 +40,7 @@ export function parseQuoteBatch(
   symbols: readonly string[] | null = null,
 ): QuoteBatchFrame | null {
   if (!_isRecord(payload)) return null;
-  // type 缺省视为兼容（发布端字段扩展/旧版本）；显式给了就必须匹配。
+  // type 缺省视为字段扩展容错（发布端扩展/旧版本）；显式给了就必须匹配。
   if (payload.type !== undefined && payload.type !== "quotes.batch") return null;
   const rawQuotes = payload.quotes;
   if (!_isRecord(rawQuotes)) return null;
