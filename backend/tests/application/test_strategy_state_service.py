@@ -245,14 +245,25 @@ async def test_append_state_event_rejects_bad_severity_and_payload(
     state_db: Database,
 ) -> None:
     await _seed_instance(state_db)
-    with pytest.raises(ValidationError, match="severity"):
-        await strategy_service.append_state_event(
-            INSTANCE_ID, "RISK_REJECTED", severity="FATAL"
-        )
+    for bad_severity in ("FATAL", "P0"):
+        with pytest.raises(ValidationError, match="severity"):
+            await strategy_service.append_state_event(
+                INSTANCE_ID, "RISK_REJECTED", severity=bad_severity
+            )
     with pytest.raises(ValidationError, match="payload"):
         await strategy_service.append_state_event(
             INSTANCE_ID, "RISK_REJECTED", payload=["not", "object"]  # type: ignore[arg-type]
         )
+
+
+async def test_append_state_event_accepts_critical_severity(
+    state_db: Database,
+) -> None:
+    await _seed_instance(state_db)
+    event = await strategy_service.append_state_event(
+        INSTANCE_ID, "RISK_REJECTED", severity="critical"
+    )
+    assert event["severity"] == "CRITICAL"
 
 
 async def test_append_state_event_unknown_instance_fails_closed(state_db: Database) -> None:

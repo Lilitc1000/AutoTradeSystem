@@ -35,7 +35,7 @@ depends_on: str | Sequence[str] | None = None
 _TEMPLATE_KEY = "DEFAULT_TREND_ATR"
 _TEMPLATE_NAME = "默认趋势策略"
 _TEMPLATE_UNIVERSE = ["rb"]
-# B8-C3：默认副本必须符合 SDK v2（ctx.bars/indicator + ctx.open），否则新
+# B8-C3：默认副本必须符合当前策略 SDK（ctx.bars/indicator + ctx.open），否则新
 # CODE 运行时/保存门禁会拒绝。文本与应用层 ``default_strategies.TREND_ATR_CODE``
 # 保持一致（本迁移只 seed 模板副本；不得在这里覆盖用户已有代码）。
 _TEMPLATE_CODE = '''
@@ -45,7 +45,7 @@ from futures_trading.strategy_sdk import Bar, CodeContext, Strategy
 
 
 class DefaultTrendAtr(Strategy):
-    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（SDK v2）。"""
+    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（当前策略 SDK）。"""
 
     name = "默认趋势策略"
     supported_intervals = ("15m", "60m")

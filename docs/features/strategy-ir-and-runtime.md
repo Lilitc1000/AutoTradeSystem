@@ -827,7 +827,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `instance_id` | 是 | 实例。 |
 | `seq` | 是 | 实例内单调递增；跨重启不重置。 |
 | `event_type` | 是 | §8.1.1 清单。 |
-| `severity` | 是 | INFO/WARNING/ERROR/P0。 |
+| `severity` | 是 | INFO/WARNING/ERROR/CRITICAL。 |
 | `ts` | 是 | 事件发生时间（本地时间，ISO 带 +08:00；内部 `datetime.now()`，禁止自行 +8）。 |
 | `bar_close_ts` | 否 | 触发事件的 bar 闭合时间；非 bar 事件为 null。 |
 | `symbol` | 否 | 品种；实例级事件为 null。 |
@@ -1025,7 +1025,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `instance_id` | VARCHAR(64) NOT NULL | 实例。 |
 | `seq` | BIGINT NOT NULL | 实例内单调。 |
 | `event_type` | VARCHAR(40) NOT NULL | §8.1.1。 |
-| `severity` | VARCHAR(8) NOT NULL | INFO/WARNING/ERROR/P0。 |
+| `severity` | VARCHAR(8) NOT NULL | INFO/WARNING/ERROR/CRITICAL。 |
 | `ts` | TIMESTAMPTZ NOT NULL | 事件时间。 |
 | `bar_close_ts` | TIMESTAMPTZ NULL | bar 闭合时间。 |
 | `symbol` | VARCHAR(32) NULL | 品种。 |

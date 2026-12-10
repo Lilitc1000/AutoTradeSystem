@@ -493,7 +493,7 @@ class StrategyStateEvent(Base):
     __table_args__ = (
         UniqueConstraint("instance_id", "seq", name="uq_strategy_state_events_instance_seq"),
         CheckConstraint(
-            "severity IN ('INFO', 'WARNING', 'ERROR', 'P0')",
+            "severity IN ('INFO', 'WARNING', 'ERROR', 'CRITICAL')",
             name="ck_strategy_state_events_severity",
         ),
         CheckConstraint("schema_version >= 1", name="ck_strategy_state_events_schema_version"),

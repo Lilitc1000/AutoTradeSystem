@@ -33,7 +33,7 @@ from .dto import instance_universe
 # DB 列是 timestamptz，读出的 aware datetime 必须 astimezone 后再 isoformat，
 # 不能对 naive 时间“+8 小时”（AGENTS 硬性约定 #1）。
 STATE_EVENT_SCHEMA_VERSION = 1
-STATE_EVENT_SEVERITIES = ("INFO", "WARNING", "ERROR", "P0")
+STATE_EVENT_SEVERITIES = ("INFO", "WARNING", "ERROR", "CRITICAL")
 STATE_EVENT_LIMIT_MAX = 1000
 # 保持与原 strategy_service 相同的 logger 名，避免拆分改变日志路由。
 logger = logging.getLogger("futures_trading.trading.application.strategy")
