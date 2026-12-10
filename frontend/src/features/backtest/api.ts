@@ -22,7 +22,7 @@ export interface ScanPayload {
   end_date: string | null;
   /** B-5 P2：换月复权口径，与新建回测一致；后端默认 ratio。 */
   roll_adjust: RollAdjustMode;
-  /** 扫描对象：必须是 CODE 策略版本（后端 IR/LEGACY 返回 422）。 */
+  /** 扫描对象：策略最新 IR/CODE 版本；后端按版本识别 kind，LEGACY 返回 422。 */
   strategy_id: string;
   strategy_version: number;
 }

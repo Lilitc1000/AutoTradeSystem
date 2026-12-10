@@ -5,8 +5,8 @@
  *  - **慢执行合法**（`signal<execution`）：信号只登记 pending，等待下一根执行 bar，
  *    并在该 bar open 前用已收盘信号数据重确认；失效丢弃、不承诺立即成交；
  *    前端只提示、不阻断（不得再按旧的“执行周期不能慢于最短信号周期”拦截）；
- *  - 扫描对象是策略最新版本（`strategy_id + current_version`），
- *    与历史回测任务绑定版本无关；
+ *  - 扫描对象是策略最新版本（`strategy_id + current_version`，IR 或 CODE），
+ *    与历史回测任务绑定版本无关；LEGACY 不扫描；
  *  - 候选 = `signal_intervals × 参数组合`；候选总数上限 100，超限前端阻断；
  *  - 基础参数与网格字段由策略最新版本 `params_schema` 动态生成，只接受 int 参数，
  *    float/bool/string/enum 不进入扫描；禁止 JSON 文本域；
@@ -19,6 +19,7 @@
 import { validateDateRange } from "../../lib/backtest_display";
 import { buildParamFields } from "../../lib/paramsSchema";
 import type { RollAdjustMode } from "../../api/backtest";
+import type { StrategyKind } from "../../api/strategies";
 import type { ScanPayload } from "./api";
 
 /** 可扫描参数：schema 中 type=int 的字段，默认值优先取策略版本 params。 */
@@ -155,10 +156,21 @@ export function scanParamDefaults(
   return out;
 }
 
+/** IR 默认网格值：按字段 min/max 生成最多 3 个合法整数。
+ *  避免固定 5,10,20 在字段 max<20 时打开弹窗即触发超限；CODE 仍用固定默认。 */
+export function scanDefaultGridValues(field: ScanParamField): number[] {
+  const base = _clamp(field.defaultValue, field.min, field.max);
+  const values: number[] = [];
+  for (let offset = 0; offset < 3; offset += 1) {
+    const value = _clamp(base + offset, field.min, field.max);
+    if (!values.includes(value)) values.push(value);
+  }
+  return values;
+}
+
 /** 由策略版本 schema 生成可扫描字段：只保留 int，默认值优先取版本 params。
  *  float/bool/string/enum 一律不进入扫描（后端网格只接受整数）。 */
-export function buildScanParamFields(
-  schema: Record<string, unknown> | null | undefined,
+export function buildScanParamFields(  schema: Record<string, unknown> | null | undefined,
   baseParams: Record<string, unknown> | null | undefined,
 ): ScanParamField[] {
   const raw = baseParams ?? {};
@@ -300,14 +312,16 @@ export function parseScanGridLenient(
  *
  *  注意：**不再校验执行周期快慢**。`signal<execution`（慢执行）由后端 A2c 的
  *  pending/重确认承接，前端只通过 `slowExecutionNotice` 提示，不阻断提交。
+ *  IR 的评估周期来自 PLAN，不受 CODE 的「最多 4 个」限制；CODE 保持原上限。
  */
 export function validateScanIntervals(
   signalIntervals: string[],
   executionInterval: string,
+  strategyKind: StrategyKind | null = null,
 ): string | null {
   const signals = Array.from(new Set(signalIntervals.filter(Boolean)));
   if (signals.length === 0) return "请至少选择一个信号周期";
-  if (signals.length > MAX_SCAN_SIGNAL_INTERVALS) {
+  if (strategyKind !== "IR" && signals.length > MAX_SCAN_SIGNAL_INTERVALS) {
     return `信号周期最多 ${MAX_SCAN_SIGNAL_INTERVALS} 个（当前 ${signals.length}）`;
   }
   const invalidSignal = signals.find((item) => intervalMinutes(item) === null);
@@ -424,18 +438,23 @@ export interface CandidatePreview {
   labels: string[];
 }
 
-/** 候选组合预览：按规范化信号周期 + 参数组合生成前 `limit` 条。 */
+/** 候选组合预览：按规范化信号周期 + 参数组合生成前 `limit` 条。
+ *  IR 无信号周期维度：候选数只算网格组合，展示周期取 PLAN 最短评估周期；
+ *  CODE 保持「信号周期 × 参数组合」原口径。 */
 export function buildCandidatePreview(
   signalIntervals: string[],
   gridRows: ScanGridRow[],
   params: Record<string, number | null>,
   fields: ScanParamField[],
+  strategyKind: StrategyKind | null = null,
   limit = 8,
 ): CandidatePreview {
   const signals = normalizeSignalIntervals(signalIntervals);
   const grid = parseScanGridLenient(gridRows, fields);
   const keys = fields.map((field) => field.key).filter((key) => key in grid);
-  if (signals.length === 0 || keys.length === 0) return { count: 0, labels: [] };
+  // IR 的候选只随参数网格变化；周期仅用于展示（最短评估周期）。
+  const displaySignals = strategyKind === "IR" ? signals.slice(0, 1) : signals;
+  if (displaySignals.length === 0 || keys.length === 0) return { count: 0, labels: [] };
 
   const combos: Record<string, number>[] = [{}];
   for (const key of keys) {
@@ -446,9 +465,9 @@ export function buildCandidatePreview(
     }
     combos.splice(0, combos.length, ...next);
   }
-  const count = signals.length * combos.length;
+  const count = displaySignals.length * combos.length;
   const labels: string[] = [];
-  for (const signal of signals) {
+  for (const signal of displaySignals) {
     for (const combo of combos) {
       if (labels.length >= limit) return { count, labels };
       const merged: Record<string, number | null> = { ...params, ...combo };
@@ -476,11 +495,13 @@ export interface ScanPayloadInput {
   stopMultiplier: string;
   startDate: string | null;
   endDate: string | null;
-  /** B-5 P2：复权口径；非法/缺失默认 ratio。 */
+  /** B-5 P2：复权口径；非法/缺失默认 ratio。IR 不适用复权，构建时强制 none。 */
   rollAdjust?: RollAdjustMode | string | null;
-  /** 扫描对象：策略最新 CODE 版本。 */
+  /** 扫描对象：策略最新 IR/CODE 版本；IR 不适用复权。 */
   strategyId: string;
   strategyVersion: number;
+  /** 最新版本类型；缺省按 CODE 处理（IR 强制 roll_adjust=none，且不发 strategy_kind）。 */
+  strategyKind?: StrategyKind | null;
   /** 由最新版本 schema 生成的可扫描字段；为空时禁止提交。 */
   fields: ScanParamField[];
 }
@@ -491,7 +512,7 @@ export function buildScanPayload(input: ScanPayloadInput): {
   error: string | null;
 } {
   if (!input.strategyId) {
-    return { payload: null, error: "缺少策略信息，请从当前 CODE 回测任务进入扫描" };
+    return { payload: null, error: "缺少策略信息，请从当前策略回测任务进入扫描" };
   }
   if (!Number.isInteger(input.strategyVersion) || input.strategyVersion <= 0) {
     return { payload: null, error: "缺少有效的策略版本，无法发起扫描" };
@@ -514,7 +535,11 @@ export function buildScanPayload(input: ScanPayloadInput): {
     return { payload: null, error: "止损倍数必须大于 0" };
   }
 
-  const intervalError = validateScanIntervals(input.signalIntervals, input.executionInterval);
+  const intervalError = validateScanIntervals(
+    input.signalIntervals,
+    input.executionInterval,
+    input.strategyKind,
+  );
   if (intervalError) return { payload: null, error: intervalError };
 
   const paramError = validateScanParams(input.params, input.fields);
@@ -527,11 +552,14 @@ export function buildScanPayload(input: ScanPayloadInput): {
   if (gridValueError) return { payload: null, error: gridValueError };
 
   const signals = normalizeSignalIntervals(input.signalIntervals);
-  const candidateCount = signals.length * scanGridCombinationCount(grid);
+  const gridCount = scanGridCombinationCount(grid);
+  // IR 无信号周期维度：候选数只算网格组合；CODE 仍为信号周期 × 参数组合。
+  const candidateCount = input.strategyKind === "IR" ? gridCount : signals.length * gridCount;
   if (candidateCount > MAX_SCAN_CANDIDATES) {
+    const scope = input.strategyKind === "IR" ? "网格" : "信号周期或网格";
     return {
       payload: null,
-      error: `候选数 ${candidateCount} 超过上限 ${MAX_SCAN_CANDIDATES}，请缩小信号周期或网格`,
+      error: `候选数 ${candidateCount} 超过上限 ${MAX_SCAN_CANDIDATES}，请缩小${scope}`,
     };
   }
 
@@ -555,7 +583,8 @@ export function buildScanPayload(input: ScanPayloadInput): {
       start_date: input.startDate || null,
       end_date: input.endDate || null,
       grid,
-      roll_adjust: normalizeRollAdjust(input.rollAdjust),
+      // IR 不适用复权：前端固定 none（后端同样忽略并强制 none）；CODE 保留用户选择。
+      roll_adjust: input.strategyKind === "IR" ? "none" : normalizeRollAdjust(input.rollAdjust),
       strategy_id: input.strategyId,
       strategy_version: input.strategyVersion,
     },

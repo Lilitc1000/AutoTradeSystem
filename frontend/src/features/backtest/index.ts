@@ -37,6 +37,7 @@ export {
   rollAdjustLabel,
   rollAdjustNotApplicableText,
   scanGridCombinationCount,
+  scanDefaultGridValues,
   scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,

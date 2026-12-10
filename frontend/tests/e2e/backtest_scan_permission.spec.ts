@@ -111,4 +111,50 @@ test.describe("F-28 参数扫描入口角色可见性", () => {
     await expect(page.getByTestId("backtest-scan-signal-intervals")).toBeVisible();
     await expect(page.getByTestId("backtest-scan-execution-interval")).toBeVisible();
   });
+
+  test("admin 选中 IR 最新版本任务可见扫描入口，按 PLAN 固定品种/周期", async ({ page }) => {
+    test.setTimeout(45_000);
+    await login(page);
+    await installBacktestMock(page);
+    // 覆盖策略详情为 IR（最新版本 runnable、params_schema 含 int、plan 含 ag/rb + 15m/60m + 3m）；
+    // 后注册的路由优先。
+    await page.route(/\/api\/strategies\/strat-scan$/, (route) =>
+      route.fulfill({ json: scanStrategyDetail(SCAN_STRATEGY_ID, "IR") }),
+    );
+
+    await openBuiltinRun(page);
+    const scan = page.getByTestId("backtest-scan");
+    await expect(scan).toBeVisible();
+    await scan.click();
+    await expect(
+      page.getByRole("heading", { name: "参数扫描", exact: true }),
+    ).toBeVisible();
+
+    // IR 固定 PLAN：明确提示，品种/信号周期/执行周期只读。
+    await expect(page.getByTestId("backtest-scan-ir-plan-locked")).toContainText(
+      "PLAN 固定品种与周期",
+    );
+    await expect(page.getByTestId("backtest-scan-symbols-all")).toBeDisabled();
+    await expect(page.getByTestId("backtest-scan-symbols-clear")).toBeDisabled();
+    await expect(
+      page.getByTestId("backtest-scan-signal-15m"),
+    ).toHaveClass(/n-checkbox--disabled/);
+    await expect(
+      page.getByTestId("backtest-scan-execution-interval").locator(".n-base-selection"),
+    ).toHaveClass(/n-base-selection--disabled/);
+
+    // IR 不适用复权：不渲染复权选择器，显示简短说明。
+    await expect(page.getByTestId("backtest-scan-roll-adjust")).toHaveCount(0);
+    await expect(page.getByTestId("backtest-scan-roll-adjust-ir-note")).toBeVisible();
+
+    // 候选只算参数网格组合（默认 3 个整数），不乘 2 个评估周期。
+    await expect(page.getByTestId("backtest-scan-candidate-count")).toContainText("候选 3 组");
+    await expect(page.getByTestId("backtest-scan-candidate-preview")).toContainText("15m");
+    // IR 默认网格按字段 min/max 生成（fast_window 默认 10），不是固定 5,10,20。
+    await expect(
+      page.getByTestId("backtest-scan-grid-values-0").locator("input"),
+    ).toHaveValue("10, 11, 12");
+    // 基础参数/网格仍由 int schema 动态生成。
+    await expect(page.getByTestId("backtest-scan-grid-row").first()).toBeVisible();
+  });
 });

@@ -65,3 +65,5 @@ tests/application/test_scan_sandbox.py
 tests/processes/test_backtest_worker_scan.py
 tests/processes/test_strategy_validation_worker.py
 tests/processes/test_strategy_router_dry_run.py
+tests/application/test_scan_ir.py
+tests/processes/test_backtest_scan_ir_router.py

@@ -7,9 +7,11 @@
  *  - 成功、部分失败、预检错误都进入结果视图；预检错误可返回配置修改；
  *  - 信号周期多选（1..4，checkbox）+ 单执行周期；**慢执行合法**，只提示不阻断；
  *  - 慢执行提示：等待下一根执行 bar、open 前用已收盘信号数据重确认、失效丢弃、不承诺立即成交；
- *  - 候选组合实时展示（信号周期 × 参数网格）；空选择/候选超限在请求前中文阻断；
+ *  - 候选组合实时展示（CODE = 信号周期 × 参数网格；IR = 仅参数网格）；空选择/候选超限在请求前中文阻断；
  *  - 扫描参数来自策略最新版本 schema：只接受 int 字段，float/bool/string/enum 不进入；
  *    没有可扫描字段时明确提示并禁止提交；
+ *  - IR 最新版本可扫描：不渲染复权控件（IR 不适用复权，payload 固定 roll_adjust=none），
+ *    其余字段仍由 schema 动态生成；
  *  - 扫描请求同步等待结果，但后端只投递队列、由 `backtest_worker` 在沙箱执行；
  *    提交中禁用重复提交，关闭/取消只停止前端等待（后端继续）；
  *  - 结果行同时标注信号周期与执行周期，单候选失败独立列表，不按 0 冒充成功；
@@ -52,6 +54,7 @@ import {
 import { validateDateRange } from "../../lib/backtest_display";
 import { changeClass, fmt } from "../../lib/format";
 import type { RollAdjustMode } from "../../api/backtest";
+import type { StrategyKind } from "../../api/strategies";
 import { ScanError, scanApi, type ScanResponse } from "./api";
 import {
   DEFAULT_ROLL_ADJUST,
@@ -68,6 +71,7 @@ import {
   normalizeSignalIntervals,
   pendingStatRows,
   rollAdjustLabel,
+  scanDefaultGridValues,
   scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,
@@ -82,11 +86,15 @@ const props = defineProps<{
   strategyId: string;
   /** 策略最新版本（current_version）；扫描请求必须显式携带。 */
   strategyVersion: number;
+  /** 策略最新版本类型；IR 不适用复权，隐藏复权控件并固定 roll_adjust=none。 */
+  strategyKind: StrategyKind | null;
   /** 策略最新版本参数与 schema；用于动态生成基础参数与网格字段。 */
   scanParams: Record<string, unknown> | null;
   scanParamsSchema: Record<string, unknown> | null;
   defaultSymbols: string[];
   defaultSignalInterval: string;
+  /** IR：PLAN 的完整评估周期列表（只读全选）；CODE 可省略，回退单值。 */
+  defaultSignalIntervals?: string[];
   /** 报告里的真实执行周期；缺失时回退到信号周期。 */
   defaultExecutionInterval: string;
   defaultCapital: string;
@@ -114,11 +122,17 @@ const scanFields = computed<ScanParamField[]>(() =>
   buildScanParamFields(props.scanParamsSchema, props.scanParams),
 );
 
+/** IR 不适用复权：隐藏复权控件，提交时固定 none（后端同样忽略请求值）。 */
+const isIr = computed(() => props.strategyKind === "IR");
+
 const noScanFields = computed(() => scanFields.value.length === 0);
 
 function defaultGridRows(): ScanGridRow[] {
   const first = scanFields.value[0];
-  return first ? [{ key: first.key, values: "5, 10, 20" }] : [];
+  if (!first) return [];
+  // IR 按字段 min/max 生成默认值，避免 max<20 时固定 5,10,20 打开即超限；CODE 保持原默认。
+  const values = isIr.value ? scanDefaultGridValues(first).join(", ") : "5, 10, 20";
+  return [{ key: first.key, values }];
 }
 
 interface ScanFormState {
@@ -177,7 +191,7 @@ const rollAdjustCurrentLabel = computed(
 
 const dateError = computed(() => validateDateRange(form.startDate, form.endDate));
 const intervalError = computed(() =>
-  validateScanIntervals(form.signalIntervals, form.executionInterval),
+  validateScanIntervals(form.signalIntervals, form.executionInterval, props.strategyKind),
 );
 /** 慢执行只提示，不阻断：文案说明等待/重确认/失效丢弃/不承诺立即成交。 */
 const slowNotice = computed(() =>
@@ -189,13 +203,15 @@ const candidatePreview = computed(() =>
     form.gridRows,
     form.paramValues,
     scanFields.value,
+    props.strategyKind,
   ),
 );
-const candidateLimitError = computed(() =>
-  candidatePreview.value.count > MAX_SCAN_CANDIDATES
-    ? `候选数 ${candidatePreview.value.count} 超过上限 ${MAX_SCAN_CANDIDATES}，请缩小信号周期或网格`
-    : null,
-);
+const candidateLimitError = computed(() => {
+  if (candidatePreview.value.count <= MAX_SCAN_CANDIDATES) return null;
+  // IR 候选只随网格变化，信号周期不可调。
+  const scope = isIr.value ? "网格" : "信号周期或网格";
+  return `候选数 ${candidatePreview.value.count} 超过上限 ${MAX_SCAN_CANDIDATES}，请缩小${scope}`;
+});
 const candidateWarning = computed(() => candidateLimitError.value);
 
 /** 结果计数唯一口径：候选总数 = 成功 + 失败 + 未评估，避免摘要自相矛盾。 */
@@ -262,8 +278,12 @@ function _defaultExecutionInterval(signal: string): string {
 
 function resetForm(): void {
   const signal = _defaultSignalInterval();
+  const planned = (props.defaultSignalIntervals ?? []).filter((item) =>
+    SCAN_INTERVAL_OPTIONS.some((option) => option.value === item),
+  );
   form.symbolKeys = treeKeysFromSymbols(props.defaultSymbols);
-  form.signalIntervals = [signal];
+  // IR 用 PLAN 完整评估周期列表；CODE 回退单值默认。
+  form.signalIntervals = planned.length ? Array.from(new Set(planned)) : [signal];
   form.executionInterval = _defaultExecutionInterval(signal);
   form.paramValues = scanParamDefaults(scanFields.value, props.scanParams);
   form.gridRows = defaultGridRows();
@@ -393,6 +413,7 @@ async function submit(): Promise<void> {
     rollAdjust: form.rollAdjust,
     strategyId: props.strategyId,
     strategyVersion: props.strategyVersion,
+    strategyKind: props.strategyKind,
     fields: scanFields.value,
   });
   if (built.error || !built.payload) {
@@ -509,6 +530,15 @@ function onShow(value: boolean): void {
     >
       该策略没有可扫描的整数参数，请先在策略库为最新版本定义整数参数后再扫描。
     </n-alert>
+    <n-alert
+      v-if="isIr"
+      type="info"
+      :bordered="false"
+      class="page-alert"
+      data-testid="backtest-scan-ir-plan-locked"
+    >
+      IR 扫描按策略 PLAN 固定品种与周期，表单不可修改；参数网格仍来自最新版本 schema。
+    </n-alert>
     <n-form label-placement="top" size="small">
       <n-form-item label="品种" required>
         <div class="field-block">
@@ -522,14 +552,15 @@ function onShow(value: boolean): void {
             default-expand-all
             filterable
             :loading="props.instrumentsLoading"
+            :disabled="isIr"
             placeholder="按交易所门槛 / 散户可做分组选择品种"
             data-testid="backtest-scan-instruments"
             style="width: 100%"
           />
           <div class="scan-symbol-actions">
             <n-space :size="6">
-              <n-button size="tiny" data-testid="backtest-scan-symbols-all" @click="selectAllSymbols">全选</n-button>
-              <n-button size="tiny" data-testid="backtest-scan-symbols-clear" @click="clearSymbols">清空</n-button>
+              <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-all" @click="selectAllSymbols">全选</n-button>
+              <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-clear" @click="clearSymbols">清空</n-button>
             </n-space>
             <span class="field-hint">已选 {{ form.symbolKeys.length }} 个；至少选择 1 个</span>
           </div>
@@ -552,13 +583,18 @@ function onShow(value: boolean): void {
 
       <n-form-item label="信号周期（多选，1–4 个）" required>
         <div class="field-block">
-          <n-checkbox-group v-model:value="form.signalIntervals" data-testid="backtest-scan-signal-intervals">
+          <n-checkbox-group
+            v-model:value="form.signalIntervals"
+            :disabled="isIr"
+            data-testid="backtest-scan-signal-intervals"
+          >
             <div class="scan-interval-options">
               <n-checkbox
                 v-for="item in signalIntervalOptions"
                 :key="item.value"
                 :value="item.value"
                 :label="item.label"
+                :disabled="isIr"
                 :data-testid="`backtest-scan-signal-${item.value}`"
               />
             </div>
@@ -566,7 +602,11 @@ function onShow(value: boolean): void {
           <div v-if="intervalError" class="field-error" data-testid="backtest-scan-interval-error">
             {{ intervalError }}
           </div>
-          <div v-else class="field-hint">候选 = 信号周期 × 参数网格；执行周期真实参与成交。</div>
+          <div v-else class="field-hint">
+            {{ isIr
+              ? "候选 = 参数网格组合；IR 无信号周期维度，周期按 PLAN 固定。"
+              : "候选 = 信号周期 × 参数网格；执行周期真实参与成交。" }}
+          </div>
         </div>
       </n-form-item>
 
@@ -575,16 +615,19 @@ function onShow(value: boolean): void {
           <n-select
             v-model:value="form.executionInterval"
             :options="executionIntervalOptions"
+            :disabled="isIr"
             placeholder="选择执行周期"
             data-testid="backtest-scan-execution-interval"
           />
           <div class="field-hint">
-            执行周期可快于或慢于信号周期；慢执行由后端在下一根执行 bar open 前重确认后成交。
+            {{ isIr
+              ? "执行周期来自策略 PLAN，不可修改。"
+              : "执行周期可快于或慢于信号周期；慢执行由后端在下一根执行 bar open 前重确认后成交。" }}
           </div>
         </div>
       </n-form-item>
 
-      <n-form-item label="复权方式">
+      <n-form-item v-if="!isIr" label="复权方式">
         <div class="field-block">
           <n-select
             v-model:value="form.rollAdjust"
@@ -599,9 +642,16 @@ function onShow(value: boolean): void {
           </div>
         </div>
       </n-form-item>
+      <n-form-item v-else label="复权方式">
+        <div class="field-block">
+          <div class="field-hint" data-testid="backtest-scan-roll-adjust-ir-note">
+            IR 扫描不适用复权，内部固定不复权（roll_adjust=none）。
+          </div>
+        </div>
+      </n-form-item>
 
       <n-alert
-        v-if="slowNotice"
+        v-if="slowNotice && !isIr"
         type="info"
         :bordered="false"
         class="page-alert scan-slow-notice"
@@ -779,6 +829,13 @@ function onShow(value: boolean): void {
           成功 {{ resultStats.success }} · 失败 {{ resultStats.failed }}
           <span v-if="resultStats.notEvaluated"> · 未评估 {{ resultStats.notEvaluated }}</span>
           <span v-if="resultStats.failed" class="scan-partial">（部分成功，含失败候选）</span>
+        </div>
+        <div
+          v-if="isIr && lastResult"
+          class="field-hint scan-ir-result-note"
+          data-testid="backtest-scan-ir-result-note"
+        >
+          实际评估周期以 PLAN / 顶层 signal_intervals 为准；结果行展示最短评估周期。
         </div>
         <n-alert
           v-if="error"
@@ -1006,6 +1063,7 @@ function onShow(value: boolean): void {
 .candidate-chip { padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; color: var(--text-secondary); }
 .candidate-more { font-size: 11px; color: var(--text-tertiary); }
 .scan-summary { padding: 8px 0 6px; font-size: 12px; color: var(--text-secondary); }
+.scan-ir-result-note { margin: 0 0 6px; }
 .scan-partial { color: var(--warn); }
 .scan-slow-notice { margin: 0 0 10px; }
 .scan-pending { padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-hover); }

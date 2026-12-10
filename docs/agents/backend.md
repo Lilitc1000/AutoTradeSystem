@@ -509,11 +509,18 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   不按请求参数或历史版本回退
 - `POST /api/backtest/scan` 只投递不执行：router → `scan_dispatch.submit_scan` →
   `infrastructure/backtest/scan_client.py`（Redis 队列/心跳/超时/大小有界）→
-  `backtest_worker` 的 `processes/backtest_scan_consumer.py` 消费 → `run_sandboxed_scan`
-  在 bwrap 内执行。协议在 `platform/backtest_scan_protocol.py`（`{prefix}:backtest:scan:{jobs,req,resp}`、
+  `backtest_worker` 的 `processes/backtest_scan_consumer.py` 按 `strategy_kind` 分流：
+  CODE 走 `run_sandboxed_scan`（bwrap 内执行用户策略代码），IR 走 `run_ir_scan`
+  （worker 线程内直接执行 `IrBacktestEngine`，不建 bwrap、不执行用户代码）。
+  协议在 `platform/backtest_scan_protocol.py`（`{prefix}:backtest:scan:{jobs,req,resp}`、
   `schema_version`、TTL/大小/队列/并发上限），请求只承载 `raw + cost_snapshot`，不传凭证
-- 扫描参数按策略版本 `params_schema` 动态校验：参数名必须在 schema 中，仅支持 int，
-  并校验 `min/max`；IR 扫描 422 `SCAN_IR_UNSUPPORTED`，不回退其它策略类型
+- 扫描参数按策略版本 `params_schema` 动态校验：参数名必须在 schema 中，仅支持 int
+  （≤2 参数、单参数 ≤20 值、候选 ≤100），并校验 `min/max`；IR/CODE 最新 runnable 版本均可扫，
+  LEGACY/NULL 拒绝。IR 的品种/周期以 PLAN 冻结快照为准：请求必须显式携带 `symbols`/
+  `signal_intervals`/`execution_interval` 且与 PLAN 严格一致，缺失/不一致 422
+  `SCAN_PLAN_MISMATCH`；网格字段被 `rule.params` 覆盖 422 `SCAN_PARAM_SHADOWED`，
+  无可扫 int 参数 422 `SCAN_NO_SCANNABLE_PARAMS`。IR 扫描固定 `roll_adjust=none`，
+  响应不新增复权字段；不建任务、不写 DB/ownership、不占每日配额
 - `strategy_kind=IR` 走 `IrBacktestEngine`；`CODE` 走 `backtest_sandbox_worker` →
   `_run_strategy_job` → `StrategyRuntime`（回测专用）；`LEGACY` 在创建与执行入口均 422
   `LEGACY_BACKTEST_READONLY`，历史报告只读

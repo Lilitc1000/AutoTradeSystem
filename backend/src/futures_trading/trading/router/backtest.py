@@ -32,6 +32,7 @@ from ..application.strategy.backtest.scan import (
     normalize_scan,
 )
 from ..application.strategy.backtest.scan_dispatch import submit_scan
+from ..application.strategy.backtest.scan_ir import normalize_ir_scan
 from ..domain.service.cost_model import cost_model_to_snapshot
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
@@ -222,13 +223,15 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 
 @router.post("/scan")
 async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
-    """CODE 策略参数扫描（同步，多信号周期 × 参数网格 × 单执行周期）。
+    """策略参数扫描（同步，多信号周期/参数网格；CODE 与 IR 分流）。
 
     扫描按 ``strategy_id + strategy_version`` 取版本：CODE 在 bwrap 内用
-    ``StrategyRuntime`` 跑候选；IR 版本扫描未实现，明确 422，不回退其它策略类型。
-    未传 ``strategy_id`` 时使用当前用户默认 CODE 策略。日期范围与回测任务
-    共用语义（自然日含起止，空 = 全部历史）；候选线性执行，单候选失败进
-    ``failures``，0 成功才 422。
+    ``StrategyRuntime`` 跑候选；IR 在 ``backtest_worker`` 内直接跑
+    ``IrBacktestEngine``（不执行用户代码、不建沙箱）。IR 的品种/周期以版本
+    PLAN 冻结快照为准，请求与 PLAN 不一致 422；LEGACY/NULL 只读 422。
+    未传 ``strategy_id`` 时使用当前用户默认策略。日期范围与回测任务共用语义
+    （自然日含起止，空 = 全部历史）；候选线性执行，单候选失败进 ``failures``，
+    0 成功才 422。扫描不建任务、不写 DB、不占每日配额。
     """
     if not _is_admin(user):
         raise HTTPException(status_code=403, detail="当前版本仅管理员可使用参数扫描")
@@ -245,28 +248,45 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
                 strategy_version=version.get("version"),
                 kind=kind,
             )
-        if kind == "IR":
-            raise _error(
-                422,
-                "SCAN_IR_UNSUPPORTED",
-                "参数扫描暂只支持 CODE 策略，IR 扫描尚未实现",
-                strategy_id=strategy.get("strategy_id"),
-                strategy_version=version.get("version"),
-            )
         raw = req.model_dump(mode="json")
         raw["strategy_id"] = str(strategy["strategy_id"])
         raw["strategy_version"] = version["version"]
         raw["strategy_name"] = strategy.get("name", "")
-        raw["strategy_code"] = version.get("code") or ""
-        raw["code_hash"] = version.get("code_hash") or ""
-        raw["base_params"] = version.get("params") or {}
-        # 扫描网格按本版本参数定义校验（只允许整数参数，校验 min/max）。
-        raw["params_schema"] = version.get("params_schema") or {}
-        # 设计 §5.1 校验顺序：结构/参数/执行周期/候选先于成本模型。
-        normalize_scan(raw)
+        if kind == "IR":
+            plan = version.get("plan") or {}
+            ir_payload = version.get("ir") or {}
+            raw["strategy_kind"] = "IR"
+            raw["plan"] = plan
+            raw["ir"] = ir_payload
+            raw["plan_hash"] = version.get("plan_hash")
+            raw["compiled_hash"] = version.get("compiled_hash")
+            raw["params_schema"] = version.get("params_schema") or {}
+            raw_ir_params = ir_payload.get("params") if isinstance(ir_payload, dict) else None
+            base_params: dict[str, Any] = (
+                dict(raw_ir_params) if isinstance(raw_ir_params, dict) else {}
+            )
+            # ``risk`` 是版本级系统保留键，不属于 IR 策略参数。
+            raw["base_params"] = {
+                str(key): value
+                for key, value in base_params.items()
+                if key != "risk"
+            }
+            # IR 不适用复权：无论请求传什么，都以 none 执行（INV-S10-08）。
+            raw["roll_adjust"] = "none"
+            # 结构/PLAN 一致性/int-only 网格/遮蔽预检先于成本模型。
+            normalize_ir_scan(raw)
+        else:
+            raw["strategy_kind"] = "CODE"
+            raw["strategy_code"] = version.get("code") or ""
+            raw["code_hash"] = version.get("code_hash") or ""
+            raw["base_params"] = version.get("params") or {}
+            # 扫描网格按本版本参数定义校验（只允许整数参数，校验 min/max）。
+            raw["params_schema"] = version.get("params_schema") or {}
+            # 设计 §5.1 校验顺序：结构/参数/执行周期/候选先于成本模型。
+            normalize_scan(raw)
         cost_model = await build_job_cost_model(raw)
         snapshot = cost_model_to_snapshot(cost_model)
-        # S8b：API 只投递/等待，扫描由具备 bwrap 的 backtest_worker 执行。
+        # S8b：API 只投递/等待，扫描由具备执行能力的 backtest_worker 分流执行。
         return await submit_scan(raw, snapshot)
     except ScanRequestError as exc:
         raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc

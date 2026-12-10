@@ -2,7 +2,7 @@
 
 > **状态（2026-11-20）**：设计已按 B8-A～E 实现并提交（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`/`6c8eb37`）；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定；证据缺口见 `requirements/current.md §7.1.4`）**。**2026-11-20 R-23.4 补两个 T3 PASS**：手工平到 0 释放 ownership（`20261120/r234-limited`，`ce550b6` 基线）与外部持仓不接管（`20261120/r234-external`，恢复保护期 `RECOVERY_OPEN_BLOCKED` 阻断、实例零订单/零 ownership）；**换月 T1 探针发现 CLOSE 报单合约/价格/回填一致性问题，修复补丁仅在 `git stash@{0}`（未提交/未验收），账号隔离 BLOCKED**，故 R-23.4 仍 `PARTIAL`；**R-23.2 真实网络断线 BLOCKED**。本页保留为契约源，不是需求状态账本。
 > **范围**：R-23（多周期多规则）重写为 **STRATEGY_PLAN + Strategy IR v1 / CODE**，并覆盖 R-11.9（多周期扫描/报告映射）的承接部分。
-> **当前扫描口径**：参数扫描只支持策略最新版本为 `CODE` 且 `runnable`；扫描参数由该版本 `params_schema` 动态生成（仅 int 字段），网格值为整数并按 schema `min`/`max` 校验。
+> **当前扫描口径**：参数扫描支持策略最新版本为 `IR` 或 `CODE` 且 `runnable`。CODE 扫描参数由该版本 `params_schema` 动态生成（仅 int 字段），候选 = 信号周期 × 网格；IR 扫描为 **int-only 参数网格**，候选 = 网格组合（不乘信号周期），品种/信号/执行周期以版本 PLAN 冻结（请求不一致 422 `SCAN_PLAN_MISMATCH`），网格被 `rule.params` 覆盖 422 `SCAN_PARAM_SHADOWED`；IR 在 `backtest_worker` 内直接执行 `IrBacktestEngine`、不走 bwrap、不复权（固定 `roll_adjust=none`，响应/页面无复权字段）。网格值为整数并按 schema `min`/`max` 校验，上限 ≤2 参数、单参数 ≤20、候选 ≤100。
 > **口径替代声明（2026-11-15 用户指令）**：本设计**替代** R-23 冻结口径中的「每条规则 = context → trigger 二段式」。
 > 新口径为「**规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却**」；原 context→trigger 的语义
 > 由「条件叶子显式 `tf` + `evaluate_on` 评估时点」表达，不再有固定的 context/trigger 两级结构。

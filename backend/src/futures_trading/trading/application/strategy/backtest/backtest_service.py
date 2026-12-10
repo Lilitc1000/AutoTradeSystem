@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -312,12 +312,12 @@ class BacktestJobSpec:
                 ) from exc
 
 
-def _date_range_label(spec: BacktestJobSpec) -> str:
-    if spec.start_date and spec.end_date:
-        return f"{spec.start_date.isoformat()} 至 {spec.end_date.isoformat()}"
-    if spec.start_date:
-        return f"{spec.start_date.isoformat()} 起"
-    return f"{spec.end_date.isoformat()} 前" if spec.end_date else "全部历史"
+def _range_label(start: date | None, end: date | None) -> str:
+    if start and end:
+        return f"{start.isoformat()} 至 {end.isoformat()}"
+    if start:
+        return f"{start.isoformat()} 起"
+    return f"{end.isoformat()} 前" if end else "全部历史"
 
 
 def _filter_bars_by_day(
@@ -338,21 +338,22 @@ def _filter_bars_by_day(
 MIN_BARS_IN_RANGE = 2
 
 
-def _load_range_bars(
+def _load_bars_in_range(
     symbol: str,
     interval: str,
-    spec: BacktestJobSpec,
+    start_date: date | None,
+    end_date: date | None,
     *,
     data_label: str = "历史数据",
 ) -> list[Bar]:
-    """读取并按 spec 日期范围过滤；无数据/不足给明确 ValidationError。"""
+    """读取并按自然日区间过滤；无数据/不足给明确 ValidationError。"""
     loaded = load_bars(symbol, interval)
     if not loaded:
         raise ValidationError(f"品种 {symbol} 无 {interval} {data_label}")
-    if spec.start_date is None and spec.end_date is None:
+    if start_date is None and end_date is None:
         return loaded
-    span = _date_range_label(spec)
-    filtered = _filter_bars_by_day(loaded, spec.start_date, spec.end_date)
+    span = _range_label(start_date, end_date)
+    filtered = _filter_bars_by_day(loaded, start_date, end_date)
     if not filtered:
         raise ValidationError(f"品种 {symbol} 在 {span} 内无 {interval} {data_label}")
     if len(filtered) < MIN_BARS_IN_RANGE:
@@ -361,6 +362,23 @@ def _load_range_bars(
             f"（{len(filtered)} 根，至少需要 {MIN_BARS_IN_RANGE} 根）"
         )
     return filtered
+
+
+def _load_range_bars(
+    symbol: str,
+    interval: str,
+    spec: BacktestJobSpec,
+    *,
+    data_label: str = "历史数据",
+) -> list[Bar]:
+    """按任务 spec 的日期区间加载行情（CODE 回测路径保持原签名）。"""
+    return _load_bars_in_range(
+        symbol,
+        interval,
+        spec.start_date,
+        spec.end_date,
+        data_label=data_label,
+    )
 
 
 async def create_run(
@@ -691,6 +709,70 @@ def run_job(
         client.close()
 
 
+@dataclass(frozen=True)
+class IrBacktestInputs:
+    """IR 回测/扫描共用输入：行情、品种、合约标签、换月 book。"""
+
+    bars: dict[tuple[str, str], list[Bar]]
+    instruments: dict[str, Any]
+    roll_book: RollBook
+    contract_map: Any | None
+
+
+def load_ir_backtest_inputs(
+    required_data: Sequence[Mapping[str, str]],
+    *,
+    start_date: date | None,
+    end_date: date | None,
+    load_bar: Callable[[str, str], list[Bar]] | None = None,
+) -> IrBacktestInputs:
+    """按 IR ``required_data`` 加载行情/合约标签/区间换月（单次回测与扫描同源）。
+
+    INV-S10-11：IR 扫描与 ``_run_ir_job`` 必须走同一加载顺序——先按区间读取
+    ``(symbol, timeframe)`` bar，再用 contract_map 打真实合约标签，最后加载
+    并按区间裁剪 ``RollBook``。``load_bar`` 仅供单测/回测注入；扫描传默认加载器。
+    """
+    if load_bar is not None:
+        loader = load_bar
+    else:
+
+        def _default_loader(symbol: str, timeframe: str) -> list[Bar]:
+            return _load_bars_in_range(
+                symbol,
+                timeframe,
+                start_date,
+                end_date,
+                data_label=f"{timeframe} 数据",
+            )
+
+        loader = _default_loader
+
+    bars: dict[tuple[str, str], list[Bar]] = {}
+    instruments: dict[str, Any] = {}
+    for item in required_data:
+        symbol = str(item["symbol"])
+        timeframe = str(item["timeframe"])
+        bars[(symbol, timeframe)] = loader(symbol, timeframe)
+        instruments.setdefault(symbol, get_instrument(symbol))
+    try:
+        contract_map = load_contract_map()
+    except ValidationError:
+        contract_map = None
+    if contract_map is not None:
+        # 与 CODE 回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
+        # ownership.contract == 事件 old_contract。
+        bars = {
+            key: contract_map.apply_to_bars(rows, key[0])
+            for key, rows in bars.items()
+        }
+    return IrBacktestInputs(
+        bars=bars,
+        instruments=instruments,
+        roll_book=RollBook.load_default(DATA_ROOT).within(start_date, end_date),
+        contract_map=contract_map,
+    )
+
+
 def _run_ir_job(
     run_id: str,
     spec: BacktestJobSpec,
@@ -708,40 +790,30 @@ def _run_ir_job(
     plan = plan_result.normalized_plan
     ir_result = validate_ir(spec.ir, plan=plan)
     ir = ir_result.normalized_ir
-    bars: dict[tuple[str, str], list[Bar]] = {}
-    instruments: dict[str, Any] = {}
-    for item in ir_result.required_data:
-        symbol = str(item["symbol"])
-        timeframe = str(item["timeframe"])
-        bars[(symbol, timeframe)] = _load_range_bars(
+    inputs = load_ir_backtest_inputs(
+        ir_result.required_data,
+        start_date=spec.start_date,
+        end_date=spec.end_date,
+        load_bar=lambda symbol, timeframe: _load_range_bars(
             symbol, timeframe, spec, data_label=f"{timeframe} 数据"
-        )
-        instruments.setdefault(symbol, get_instrument(symbol))
-    # 与 CODE 回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
-    # ownership.contract == 事件 old_contract（设计 §13 BacktestRollAdapter）。
-    try:
-        contract_map = load_contract_map()
-    except ValidationError:
-        contract_map = None
-    if contract_map is not None:
-        bars = {
-            key: contract_map.apply_to_bars(rows, key[0])
-            for key, rows in bars.items()
-        }
+        ),
+    )
+    bars = inputs.bars
     runtime = IrRuntime(
         instance_id=run_id,
         ir=ir,
         plan=plan,
         bars=bars,
-        instruments=instruments,
+        instruments=inputs.instruments,
         initial_capital=spec.initial_capital,
         risk_per_trade_pct=spec.risk_per_trade_pct,
         cost_model=cost_model,
         lookahead_check=True,
     )
     # 换月默认 auto：与 IR/CODE 回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
-    roll_book = _load_scoped_roll_book(spec)
-    engine = IrBacktestEngine(runtime, bars, roll_book=roll_book, roll_mode="auto")
+    engine = IrBacktestEngine(
+        runtime, bars, roll_book=inputs.roll_book, roll_mode="auto"
+    )
     result = engine.run(
         progress_callback=progress_callback,
         cancel_check=cancel_check,

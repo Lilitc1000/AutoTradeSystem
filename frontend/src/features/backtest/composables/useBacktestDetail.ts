@@ -14,7 +14,7 @@ import {
   type EquityPoint,
 } from "../../../api/backtest";
 import { marketApi, type BarRow } from "../../../api/market";
-import type { StrategyStateEvent, StrategyKind, StrategyVersion } from "../../../api/strategies";
+import type { StrategyStateEvent, StrategyKind, StrategyPlan, StrategyVersion } from "../../../api/strategies";
 import { strategiesApi } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { alignTradeTsToBar, locateTradeBar } from "../../../lib/trade_markers";
@@ -91,12 +91,15 @@ export function useBacktestDetail(options: {
    *  混画到同一张图（图表本身也按 symbols[0] 渲染）。 */
   const activeChartSymbol = computed(() => chartSymbol.value || symbols.value[0] || "");
 
-  /** 扫描入口资格：按策略最新版本（current_version）是否为 CODE 且 runnable 判定；
-   *  扫描默认参数/schema/版本同样来自最新版本详情，报告只提供资金/风险/止损等默认值。 */
+  /** 扫描入口资格：按策略最新版本（current_version）是否为 IR/CODE 且 runnable 判定；
+   *  LEGACY/不可运行版本不提供入口。扫描默认参数/schema/版本同样来自最新版本详情，
+   *  报告只提供资金/风险/止损等默认值。 */
   const scanKind = ref<StrategyKind | null>(null);
   const scanStrategyVersion = ref<number | null>(null);
   const scanParams = ref<Record<string, unknown> | null>(null);
   const scanParamsSchema = ref<Record<string, unknown> | null>(null);
+  /** IR 扫描固定使用最新版本 PLAN 的品种/周期；CODE 不需要。 */
+  const scanPlan = ref<StrategyPlan | null>(null);
   let _scanSeq = 0;
 
   function _resetScanKind() {
@@ -105,6 +108,7 @@ export function useBacktestDetail(options: {
     scanStrategyVersion.value = null;
     scanParams.value = null;
     scanParamsSchema.value = null;
+    scanPlan.value = null;
   }
 
   /** current_version 优先；缺失时取最大版本号（扫描只面向最新版本）。 */
@@ -126,6 +130,7 @@ export function useBacktestDetail(options: {
     scanStrategyVersion.value = null;
     scanParams.value = null;
     scanParamsSchema.value = null;
+    scanPlan.value = null;
     if (!isAdmin.value) return;
     const strategyId = currentRun.strategy_id;
     if (!strategyId) return;
@@ -135,11 +140,15 @@ export function useBacktestDetail(options: {
       const version = _latestStrategyVersion(detail.current_version, detail.versions ?? []);
       if (!version) return;
       const kind = version.kind ?? detail.kind ?? null;
-      if (kind !== "CODE" || version.runnable === false) return;
-      scanKind.value = "CODE";
+      // 仅最新 IR/CODE 且可运行；LEGACY 只读，不提供扫描入口。
+      if ((kind !== "IR" && kind !== "CODE") || version.runnable === false) return;
+      // IR 必须提交与 PLAN 一致的品种/周期；缺少 PLAN 时 fail-closed，不提供入口。
+      if (kind === "IR" && !version.plan) return;
+      scanKind.value = kind;
       scanStrategyVersion.value = version.version;
       scanParams.value = version.params ?? null;
       scanParamsSchema.value = version.params_schema ?? null;
+      scanPlan.value = version.plan ?? null;
     } catch {
       // 策略详情不可用或无权限：只读展示，不提供扫描。
       if (seq === _scanSeq) scanKind.value = null;
@@ -451,6 +460,7 @@ export function useBacktestDetail(options: {
     scanStrategyVersion,
     scanParams,
     scanParamsSchema,
+    scanPlan,
     rollEvents,
     chartSymbolOptions,
     markers,

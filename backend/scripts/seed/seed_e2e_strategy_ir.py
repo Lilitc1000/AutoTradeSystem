@@ -4,6 +4,7 @@
 ``ATS_ADMIN_USER/ATS_ADMIN_PASSWORD/B8F_STRATEGY_ID`` 的固定数据：
 
 - 策略 ``e2e-ir-detail``：IR 版本 v1，规则 ``s1``（15m 评估 / 3m 下一根开盘，
+  条件 = 收盘上穿 EMA20 **且** 收盘价 > 可扫描参数 ``lookback``，
   CROSS_OVER 触发 OPEN LONG ``lots=risk``，状态机 FLAT→IN_POSITION→FLAT + 冷却）；
 - 实例 ``e2e-ir-detail-1``：``RUNNING`` / ``SIM``，绑定专用账号
   ``E2E-IR-ACCOUNT``（假前置，不连柜台）；
@@ -80,6 +81,20 @@ FAKE_FRONT = "tcp://127.0.0.1:1"
 CAPITAL_SLICE = Decimal("100000")
 CHANGELOG = "E2E IR 详情夹具 v1"
 
+# 可扫描 int 参数：供真实 IR 扫描 E2E 按 params_schema 生成网格。
+PARAM_NAME = "lookback"
+PARAM_DEFAULT = 3500
+PARAM_MIN = 1
+PARAM_LABEL = "回看阈值"
+PARAMS_SCHEMA: dict[str, dict[str, Any]] = {
+    PARAM_NAME: {
+        "label": PARAM_LABEL,
+        "type": "int",
+        "default": PARAM_DEFAULT,
+        "min": PARAM_MIN,
+    },
+}
+
 
 def _cross_over() -> dict[str, Any]:
     """15m 收盘上穿 EMA20（规则页展示为「上穿」）。"""
@@ -94,6 +109,21 @@ def _cross_over() -> dict[str, Any]:
             "tf": EVALUATION,
         },
     }
+
+
+def _param_floor() -> dict[str, Any]:
+    """15m 收盘价高于可扫描参数 ``lookback``（确保 validator 判定参数被引用）。"""
+    return {
+        "op": "CMP",
+        "left": {"kind": "BAR_FIELD", "field": "close", "tf": EVALUATION},
+        "cmp": "GT",
+        "right": {"kind": "PARAM", "name": PARAM_NAME},
+    }
+
+
+def _entry_conditions() -> dict[str, Any]:
+    """规则触发条件：上穿 EMA20 且收盘价高于参数阈值（AND，保持状态机入口不变）。"""
+    return {"op": "AND", "args": [_cross_over(), _param_floor()]}
 
 
 def _position_flat() -> dict[str, Any]:
@@ -117,7 +147,7 @@ def _contract() -> dict[str, Any]:
             {
                 "id": RULE_ID,
                 "name": "E2E IR 上穿开多",
-                "summary": "15m 收盘上穿 EMA20 → 3m 下一根开盘开多",
+                "summary": "15m 收盘上穿 EMA20 且高于回看阈值 → 3m 下一根开盘开多",
                 "execution": {"timeframe": EXECUTION, "mode": "next_open"},
             }
         ],
@@ -126,6 +156,8 @@ def _contract() -> dict[str, Any]:
         "schema_version": 1,
         "universe": {"mode": "symbols", "symbols": [SYMBOL]},
         "timeframes": {"execution": EXECUTION, "evaluation": [EVALUATION]},
+        "params_schema": dict(PARAMS_SCHEMA),
+        "params": {PARAM_NAME: PARAM_DEFAULT},
         "rules": [
             {
                 "id": RULE_ID,
@@ -133,7 +165,7 @@ def _contract() -> dict[str, Any]:
                 "symbols": None,
                 "timeframes": [EVALUATION],
                 "evaluate_on": [EVALUATION],
-                "conditions": _cross_over(),
+                "conditions": _entry_conditions(),
                 "state_machine": {
                     "initial": "FLAT",
                     "states": {
@@ -295,7 +327,12 @@ async def _restore_active_state(
             original.is_active = True
 
 
-async def _strategy(session: AsyncSession, user: WebUser, plan: dict[str, Any]) -> Strategy:
+async def _strategy(
+    session: AsyncSession,
+    user: WebUser,
+    plan: dict[str, Any],
+    params_schema: dict[str, Any],
+) -> Strategy:
     row = (await session.execute(select(Strategy).where(Strategy.strategy_id == STRATEGY_ID))).scalars().one_or_none()
     if row is None:
         row = Strategy(
@@ -305,7 +342,7 @@ async def _strategy(session: AsyncSession, user: WebUser, plan: dict[str, Any]) 
             type="USER",
             universe=list(plan["universe"]["symbols"]),
             code="",
-            params_schema={},
+            params_schema=dict(params_schema),
             current_version=1,
             status="READY",
         )
@@ -319,6 +356,7 @@ async def _strategy(session: AsyncSession, user: WebUser, plan: dict[str, Any]) 
         row.owner_id = int(user.id)
     row.name = "E2E IR 详情"
     row.universe = list(plan["universe"]["symbols"])
+    row.params_schema = dict(params_schema)
     row.current_version = 1
     row.status = "READY"
     return row
@@ -350,7 +388,7 @@ async def _version(
     row.params = params
     row.code = None
     row.code_hash = None
-    row.params_schema = None
+    row.params_schema = dict(ir.get("params_schema") or {})
     row.changelog = CHANGELOG
     row.kind = "IR"
     row.plan = plan
@@ -488,6 +526,7 @@ async def main() -> None:
         await session.commit()
         contract = _contract()
         plan = contract["normalized_plan"]
+        params_schema = dict(contract["normalized_ir"].get("params_schema") or {})
         original_active_id = (
             (
                 await session.execute(
@@ -502,7 +541,7 @@ async def main() -> None:
         )
         account = await _account(session, user)
         await _restore_active_state(session, account, int(original_active_id) if original_active_id else None)
-        strategy = await _strategy(session, user, plan)
+        strategy = await _strategy(session, user, plan, params_schema)
         version = await _version(session, strategy, contract)
         instance = await _instance(session, user, strategy, version, account, contract)
         await session.flush()
@@ -521,6 +560,7 @@ async def main() -> None:
                     "status": instance.status,
                     "execution_environment": instance.execution_environment,
                     "runtime_kind": instance.runtime_kind,
+                    "params_schema": params_schema,
                 },
                 ensure_ascii=False,
             )

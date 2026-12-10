@@ -6,8 +6,11 @@
 - **回测优先**：回测队列非空时不 BRPOP 扫描队列；取到请求后再次确认，非空则
   放回，扫描不抢共享沙箱槽；
 - 与回测共享**容量 1** 的沙箱执行槽（由 worker 注入 Semaphore）；
-- 扫描在 ``asyncio.to_thread(run_sandboxed_scan, ...)`` 执行，超时/关闭通过
-  deadline + threading.Event 终止沙箱子进程；
+- 按请求 ``raw.strategy_kind`` 分流：``CODE → run_sandboxed_scan``（bwrap）、
+  ``IR → run_ir_scan``（worker 线程内纯数据执行）；未知/缺失 kind 写 503
+  ``SCAN_PROTOCOL_INVALID``，不猜测策略类型；
+- 扫描在 ``asyncio.to_thread(runner, ...)`` 执行，超时/关闭通过 deadline +
+  threading.Event 传递（CODE 终止沙箱子进程，IR 在候选/引擎检查点协作退出）；
 - 成功/失败都写协议响应（失败带 ``status_code``，API 据此 fail-closed），
   不写 DB、不重试。
 
@@ -45,13 +48,17 @@ from ..trading.application.strategy.backtest.scan import (
     ScanRequestError,
     run_sandboxed_scan,
 )
+from ..trading.application.strategy.backtest.scan_ir import run_ir_scan
 
 BRPOP_TIMEOUT_SECONDS = 5
 
-# 扫描执行器类型：默认 run_sandboxed_scan；测试注入 fake 避免真的 spawn bwrap。
+# 扫描执行器类型：默认 CODE=run_sandboxed_scan、IR=run_ir_scan；
+# 测试注入 fake 避免真的 spawn bwrap / 重放行情。
 ScanRunner = Callable[..., dict[str, Any]]
 RedisProvider = Callable[[], Any | None]
 StoppedCheck = Callable[[], bool]
+
+_SCAN_KINDS = frozenset({"CODE", "IR"})
 
 
 class BacktestScanConsumer:
@@ -66,6 +73,7 @@ class BacktestScanConsumer:
         logger: logging.Logger,
         is_stopped: StoppedCheck,
         runner: ScanRunner | None = None,
+        ir_runner: ScanRunner | None = None,
     ) -> None:
         self._redis_provider = redis_provider
         self._slot = slot
@@ -73,6 +81,7 @@ class BacktestScanConsumer:
         self._logger = logger
         self._is_stopped = is_stopped
         self._runner: ScanRunner = runner or run_sandboxed_scan
+        self._ir_runner: ScanRunner = ir_runner or run_ir_scan
 
     async def run(self) -> None:
         """循环消费扫描队列，直到 worker 停止。"""
@@ -160,10 +169,24 @@ class BacktestScanConsumer:
             )
             await self._delete_quietly(client, req_key)
             return
+        kind = str(request.raw.get("strategy_kind") or "")
+        if kind not in _SCAN_KINDS:
+            # 旧在途请求/协议损坏：不猜测策略类型，API 按 503 fail-closed。
+            await self._write_error(
+                client,
+                prefix,
+                request_id,
+                503,
+                "SCAN_PROTOCOL_INVALID",
+                f"扫描请求 strategy_kind 缺失或未知：{kind or '-'}",
+            )
+            await self._delete_quietly(client, req_key)
+            return
+        runner = self._ir_runner if kind == "IR" else self._runner
         started = monotonic()
         try:
             result = await asyncio.to_thread(
-                self._runner,
+                runner,
                 request.raw,
                 request.cost_snapshot,
                 exec_timeout_seconds=max(

@@ -2,6 +2,8 @@
  *
  *  覆盖：
  *  - admin 才能看到扫描入口；普通用户不渲染；
+ *  - 扫描资格按策略最新版本：IR/CODE 且 runnable 可扫描，LEGACY/不可运行不出现；
+ *  - IR 固定取最新版本 PLAN：品种/周期只读、候选=网格组合、roll_adjust=none；CODE 保持原口径；
  *  - 扫描中可取消等待（U-07）；
  *  - 扫描表单：无 JSON textarea、品种分组多选（全选/清空/至少 1 个）、结构化网格行、
  *    可选起止日期，提交请求带 start_date/end_date；
@@ -14,11 +16,11 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NInput, NSelect } from "naive-ui";
+import { NCheckboxGroup, NDatePicker, NInput, NSelect, NTreeSelect } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
-import { SCAN_PARAMS, SCAN_PARAMS_SCHEMA, SCAN_STRATEGY_ID, scanStrategyDetail } from "./helpers/backtest_scan";
+import { SCAN_IR_PLAN, SCAN_PARAMS, SCAN_PARAMS_SCHEMA, SCAN_STRATEGY_ID, scanStrategyDetail } from "./helpers/backtest_scan";
 import {
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
@@ -34,6 +36,7 @@ import {
   pendingStatEntries,
   pendingStatRows,
   rollAdjustLabel,
+  scanDefaultGridValues,
   scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,
@@ -169,9 +172,9 @@ interface MountOptions {
   /** 覆盖详情/报告 fixture（用于验证旧内置任务与 IR 不可扫描）。 */
   run?: BacktestRunSummary;
   report?: BacktestReport;
-  /** 策略详情响应；missing 模拟策略已删除，ir 模拟最新版本不是 CODE，
-   *  float-only 模拟最新版本没有可扫描的整数参数。 */
-  strategyDetail?: "ok" | "missing" | "ir" | "float-only";
+  /** 策略详情响应；missing 模拟策略已删除，ir 模拟最新版本为 IR（可扫描），
+   *  ir-many-eval 模拟 IR PLAN 评估周期 >4，float-only/ir-float-only 模拟无可扫描整数参数。 */
+  strategyDetail?: "ok" | "missing" | "ir" | "ir-many-eval" | "float-only" | "ir-float-only";
 }
 
 async function mountBacktestScan(role: "admin" | "user", options: MountOptions = {}) {
@@ -209,6 +212,34 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
               ...detail,
               params_schema: schema,
               versions: detail.versions.map((version) => ({ ...version, params_schema: schema })),
+            }),
+          );
+        }
+        if (options.strategyDetail === "ir-float-only") {
+          const detail = scanStrategyDetail(SCAN_STRATEGY_ID, "IR");
+          const schema = {
+            stop_multiplier: { type: "float", label: "止损 ATR 倍数", default: 2, min: 0.5 },
+          };
+          return Promise.resolve(
+            jsonResponse({
+              ...detail,
+              params_schema: schema,
+              versions: detail.versions.map((version) => ({ ...version, params_schema: schema })),
+            }),
+          );
+        }
+        if (options.strategyDetail === "ir-many-eval") {
+          const detail = scanStrategyDetail(SCAN_STRATEGY_ID, "IR");
+          const plan = {
+            ...SCAN_IR_PLAN,
+            timeframes: { execution: "3m", evaluation: ["1m", "3m", "5m", "15m", "30m"] },
+          };
+          return Promise.resolve(
+            jsonResponse({
+              ...detail,
+              versions: detail.versions.map((version) =>
+                version.version === 2 ? { ...version, plan } : version,
+              ),
             }),
           );
         }
@@ -326,7 +357,7 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
   });
 
-  it("策略最新版本为 IR 时不显示扫描按钮", async () => {
+  it("策略最新版本为 IR 且可运行时显示扫描按钮", async () => {
     const wrapper = await mountBacktestScan("admin", {
       report: {
         run_id: "run-1",
@@ -336,8 +367,8 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
       },
       strategyDetail: "ir",
     });
-    expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
-    // 扫描资格改为检查最新版本，因此会读取策略详情而不是直接信报告 kind。
+    expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(true);
+    // 扫描资格按最新版本判定，而不是直接信报告 kind。
     expect(calls.some((call) => call.url.includes("/api/strategies/"))).toBe(true);
   });
 
@@ -526,6 +557,103 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     // 空参数库时不渲染基础参数输入。
     expect(document.querySelector('[data-testid="backtest-scan-param-stop_multiplier"]')).toBeNull();
     expect(wrapper.text()).toContain("参数扫描");
+  });
+
+  it("IR 最新版本可扫描：按 PLAN 固定品种/周期、无复权控件、候选=网格组合", async () => {
+    const wrapper = await mountBacktestScan("admin", { strategyDetail: "ir" });
+    await openScan(wrapper);
+
+    expect(document.querySelector('[data-testid="backtest-scan-modal"]')).not.toBeNull();
+    // 明确告知 IR 按 PLAN 固定品种/周期。
+    expect(
+      document.querySelector('[data-testid="backtest-scan-ir-plan-locked"]')?.textContent,
+    ).toContain("PLAN 固定品种与周期");
+    // IR 不适用复权：不渲染复权选择器，改为简短说明。
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="backtest-scan-roll-adjust-ir-note"]')?.textContent,
+    ).toContain("不适用复权");
+
+    // 品种/信号周期/执行周期全部只读；值来自最新版本 PLAN（ag/rb、15m+60m、3m）。
+    const tree = wrapper
+      .findAllComponents(NTreeSelect)
+      .find((item) => item.attributes("data-testid") === "backtest-scan-instruments");
+    expect(tree?.props("disabled")).toBe(true);
+    const group = wrapper
+      .findAllComponents(NCheckboxGroup)
+      .find((item) => item.attributes("data-testid") === "backtest-scan-signal-intervals");
+    expect(group?.props("disabled")).toBe(true);
+    const exec = selectByTestId(wrapper, "backtest-scan-execution-interval");
+    expect(exec.props("value")).toBe("3m");
+    expect(exec.props("disabled")).toBe(true);
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-all"]')?.disabled,
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-clear"]')?.disabled,
+    ).toBe(true);
+
+    // IR 候选只算参数网格组合（默认 3 个 fast_window 值），不乘两个评估周期。
+    expect(
+      document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent,
+    ).toContain("候选 3 组");
+    const previewText =
+      document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent ?? "";
+    expect(previewText).toContain("15m · fast_window=10");
+    expect(previewText).not.toContain("60m");
+
+    // 基础参数/网格仍由 schema 的 int 字段动态生成；IR 默认网格按字段 min/max（fast_window 默认 10）。
+    expect(document.querySelector('[data-testid="backtest-scan-param-fast_window"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-testid="backtest-scan-grid-row"]').length).toBe(1);
+    expect(inputByTestId(wrapper, "backtest-scan-grid-values-0").props("value")).toBe("10, 11, 12");
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const body = scanPost()?.body as Record<string, unknown>;
+    expect(body.symbols).toEqual(["ag", "rb"]);
+    expect(body.signal_intervals).toEqual(["15m", "60m"]);
+    expect(body.execution_interval).toBe("3m");
+    expect(body.roll_adjust).toBe("none");
+    // 后端按版本识别 kind，前端不新增 strategy_kind 协议字段。
+    expect(body).not.toHaveProperty("strategy_kind");
+    expect(document.querySelector('[data-testid="backtest-scan-summary"]')).not.toBeNull();
+    // IR 结果区说明：实际评估周期以 PLAN/顶层列表为准，行内展示最短周期。
+    expect(
+      document.querySelector('[data-testid="backtest-scan-ir-result-note"]')?.textContent,
+    ).toContain("实际评估周期以 PLAN");
+  });
+
+  it("IR 的 PLAN 评估周期超过 4 个不阻断（CODE 仍限 4）", async () => {
+    const wrapper = await mountBacktestScan("admin", { strategyDetail: "ir-many-eval" });
+    await openScan(wrapper);
+
+    expect(document.querySelector('[data-testid="backtest-scan-interval-error"]')).toBeNull();
+    // 候选仍只算参数网格（默认 3 组），5 个评估周期不乘入。
+    expect(
+      document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent,
+    ).toContain("候选 3 组");
+
+    clickTestId("backtest-scan-submit");
+    await flushPromises();
+    await flushPromises();
+
+    const body = scanPost()?.body as { signal_intervals: string[] };
+    expect(body.signal_intervals).toEqual(["1m", "3m", "5m", "15m", "30m"]);
+  });
+
+  it("IR 最新版本没有整数参数时提示并禁止提交，仍不渲染复权控件", async () => {
+    const wrapper = await mountBacktestScan("admin", { strategyDetail: "ir-float-only" });
+    await openScan(wrapper);
+
+    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain(
+      "该策略没有可扫描的整数参数",
+    );
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-submit"]');
+    expect(submit?.disabled).toBe(true);
+    expect(scanPost()).toBeUndefined();
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust"]')).toBeNull();
   });
 
   it("多信号周期 + 单执行周期：候选实时展示，请求含两字段且无旧 interval", async () => {
@@ -921,7 +1049,7 @@ describe("扫描网格纯函数", () => {
     };
   }
 
-  it("缺少策略 id/版本时拒绝构建请求（扫描必须绑定 CODE 版本）", () => {
+  it("缺少策略 id/版本时拒绝构建请求（扫描必须绑定策略最新版本）", () => {
     expect(buildScanPayload(validScanInput({ strategyId: "" })).error).toContain("缺少策略信息");
     expect(buildScanPayload(validScanInput({ strategyVersion: 0 })).error).toContain(
       "缺少有效的策略版本",
@@ -951,6 +1079,26 @@ describe("扫描网格纯函数", () => {
     expect(rollAdjustLabel("NOT_APPLICABLE")).toBeNull();
     expect(rollAdjustLabel("")).toBeNull();
     expect(rollAdjustLabel("future_mode")).toBe("future_mode");
+  });
+
+  it("IR 扫描强制 roll_adjust=none，CODE/缺省保留用户选择且不发 strategy_kind", () => {
+    const ir = buildScanPayload(validScanInput({ strategyKind: "IR", rollAdjust: "difference" }));
+    expect(ir.error).toBeNull();
+    expect(ir.payload?.roll_adjust).toBe("none");
+    // 后端按版本识别 kind；不新增协议字段。
+    expect(ir.payload).not.toHaveProperty("strategy_kind");
+
+    const code = buildScanPayload(validScanInput({ strategyKind: "CODE", rollAdjust: "difference" }));
+    expect(code.payload?.roll_adjust).toBe("difference");
+    // 缺省 kind 保持 CODE 旧行为（normalize 到用户选择/ratio）。
+    const legacy = buildScanPayload(validScanInput({ rollAdjust: "ratio" }));
+    expect(legacy.payload?.roll_adjust).toBe("ratio");
+  });
+
+  it("IR 没有 int 参数时与 CODE 一样拒绝构建请求", () => {
+    const built = buildScanPayload(validScanInput({ strategyKind: "IR", fields: [] }));
+    expect(built.payload).toBeNull();
+    expect(built.error).toContain("没有可扫描的整数参数");
   });
 
   it("逗号/中文逗号/空格分隔并去重", () => {
@@ -993,6 +1141,30 @@ describe("扫描网格纯函数", () => {
     expect(validateScanIntervals(["15m"], "day")).toBeNull();
     expect(validateScanIntervals(["15m", "day"], "5m")).toBeNull();
     expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m")).toContain("最多 4 个");
+    expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m", "CODE")).toContain(
+      "最多 4 个",
+    );
+    // IR 评估周期来自 PLAN，不受 CODE 的 4 个上限；仍校验非空与周期合法。
+    expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m", "IR")).toBeNull();
+    expect(validateScanIntervals([], "1m", "IR")).toContain("请至少选择一个信号周期");
+    expect(validateScanIntervals(["bogus"], "1m", "IR")).toContain("不受支持");
+  });
+
+  it("IR 默认网格值按字段 min/max 生成，避免打开弹窗即超限", () => {
+    expect(
+      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: null }),
+    ).toEqual([10, 11, 12]);
+    // max 小于默认跨步时去重并夹在 max，不再固定 5,10,20。
+    expect(
+      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: 10 }),
+    ).toEqual([10]);
+    expect(
+      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 20, min: 2, max: 16 }),
+    ).toEqual([16]);
+    // 允许 0/负数的字段按 min/max 生成合法值。
+    expect(
+      scanDefaultGridValues({ key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 }),
+    ).toEqual([0, 1, 2]);
   });
 
   it("慢执行判定与提示：只在实际存在 signal<execution 时提示", () => {
@@ -1046,6 +1218,32 @@ describe("扫描网格纯函数", () => {
     expect(preview.labels[0]).toContain("15m · fast_window=5");
   });
 
+  it("IR 候选只算参数网格组合，预览用最短评估周期展示；CODE 仍乘信号周期", () => {
+    const gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
+    const params = { fast_window: 10, slow_window: 30, atr_window: 20 };
+    const ir = buildCandidatePreview(
+      ["60m", "15m"],
+      gridRows,
+      params,
+      SCAN_FIELDS,
+      "IR",
+    );
+    // 2 个评估周期不乘入候选数，只算 3 个网格组合。
+    expect(ir.count).toBe(3);
+    expect(ir.labels[0]).toContain("15m · fast_window=5");
+    expect(ir.labels.some((label) => label.includes("60m"))).toBe(false);
+
+    const code = buildCandidatePreview(
+      ["60m", "15m"],
+      gridRows,
+      params,
+      SCAN_FIELDS,
+      "CODE",
+    );
+    expect(code.count).toBe(6);
+    expect(code.labels.some((label) => label.includes("60m"))).toBe(true);
+  });
+
   it("候选数超过上限时构建请求返回中文错误", () => {
     const fast = Array.from({ length: 20 }, (_, index) => String(index + 2)).join(",");
     const slow = Array.from({ length: 20 }, (_, index) => String(index + 101)).join(",");
@@ -1069,6 +1267,26 @@ describe("扫描网格纯函数", () => {
     });
     expect(built.payload).toBeNull();
     expect(built.error).toContain(`上限 ${MAX_SCAN_CANDIDATES}`);
+  });
+
+  it("IR 候选上限只按网格组合计算，不乘信号周期；CODE 保持原口径", () => {
+    const values = Array.from({ length: 10 }, (_, index) => String(index + 3)).join(",");
+    const input = validScanInput({
+      signalIntervals: ["1m", "3m", "5m", "15m"],
+      executionInterval: "1m",
+      gridRows: [
+        { key: "fast_window", values },
+        { key: "slow_window", values },
+      ],
+    });
+    // IR：10 × 10 = 100 个网格组合，不乘 4 个评估周期 → 不超限。
+    const ir = buildScanPayload({ ...input, strategyKind: "IR" });
+    expect(ir.error).toBeNull();
+    expect(ir.payload?.grid.fast_window).toHaveLength(10);
+    // CODE 回归：4 × 100 = 400，仍按原口径超限。
+    const code = buildScanPayload({ ...input, strategyKind: "CODE" });
+    expect(code.payload).toBeNull();
+    expect(code.error).toContain(`上限 ${MAX_SCAN_CANDIDATES}`);
   });
 
   it("扫描字段按 schema 只保留 int，默认值优先取版本 params", () => {

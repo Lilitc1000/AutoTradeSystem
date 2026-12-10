@@ -32,7 +32,18 @@ from futures_trading.trading.application.strategy.backtest.scan import (
 
 pytestmark = pytest.mark.asyncio
 
-_RAW = {"symbols": ["rb"], "signal_intervals": ["day"], "execution_interval": "day"}
+_RAW = {
+    "symbols": ["rb"],
+    "signal_intervals": ["day"],
+    "execution_interval": "day",
+    "strategy_kind": "CODE",
+}
+_IR_RAW = {
+    "symbols": ["rb"],
+    "signal_intervals": ["day"],
+    "execution_interval": "day",
+    "strategy_kind": "IR",
+}
 _COST = {"profiles": []}
 _RID = "scan-req-1"
 _PREFIX = settings.redis_key_prefix
@@ -82,9 +93,9 @@ class _ScanWorkerFakeRedis:
         return 1
 
 
-def _request_payload() -> str:
+def _request_payload(raw: dict[str, Any] | None = None) -> str:
     return encode_request(
-        ScanJobRequest(request_id=_RID, raw=_RAW, cost_snapshot=_COST)
+        ScanJobRequest(request_id=_RID, raw=raw or _RAW, cost_snapshot=_COST)
     )
 
 
@@ -99,8 +110,14 @@ def _fake_scan_runner(
     return {"candidate_count": 1, "results": [], "failures": []}
 
 
-def _scan_worker(runner: backtest_worker.ScanRunner) -> backtest_worker.BacktestWorker:
-    return backtest_worker.BacktestWorker(scan_runner=runner)
+def _scan_worker(
+    runner: backtest_worker.ScanRunner,
+    *,
+    ir_runner: backtest_worker.ScanRunner | None = None,
+) -> backtest_worker.BacktestWorker:
+    return backtest_worker.BacktestWorker(
+        scan_runner=runner, ir_scan_runner=ir_runner
+    )
 
 
 def _response(redis: _ScanWorkerFakeRedis) -> dict[str, Any]:
@@ -122,6 +139,54 @@ async def test_scan_consumes_job_and_writes_result() -> None:
     assert payload["ok"] is True
     assert payload["result"] == result
     assert request_key(_PREFIX, _RID) not in redis.values
+
+
+async def test_scan_dispatches_ir_to_ir_runner() -> None:
+    """IR 请求只走 run_ir_scan，不得落入 CODE bwrap 执行器。"""
+    calls: list[str] = []
+
+    def _code(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args, kwargs
+        calls.append("code")
+        raise AssertionError("IR 扫描不得调用 CODE 沙箱执行器")
+
+    def _ir(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args, kwargs
+        calls.append("ir")
+        return {"strategy_id": "stg-ir", "results": [], "failures": []}
+
+    redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload(_IR_RAW)})
+    await _scan_worker(_code, ir_runner=_ir)._scan_consumer.process_request(
+        _RID, redis=redis
+    )
+
+    assert calls == ["ir"]
+    payload = _response(redis)
+    assert payload["ok"] is True
+    assert payload["result"]["strategy_id"] == "stg-ir"
+
+
+async def test_scan_missing_strategy_kind_is_503() -> None:
+    """缺少/未知 strategy_kind：不猜测类型，写 503 让 API fail-closed。"""
+    raw = dict(_RAW)
+    raw.pop("strategy_kind")
+    redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload(raw)})
+    await _scan_worker(_fake_scan_runner)._scan_consumer.process_request(_RID, redis=redis)
+
+    error = _response(redis)["error"]
+    assert error["status_code"] == 503
+    assert error["code"] == "SCAN_PROTOCOL_INVALID"
+    assert request_key(_PREFIX, _RID) not in redis.values
+
+
+async def test_scan_unknown_strategy_kind_is_503() -> None:
+    raw = {**_RAW, "strategy_kind": "LEGACY"}
+    redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload(raw)})
+    await _scan_worker(_fake_scan_runner)._scan_consumer.process_request(_RID, redis=redis)
+
+    error = _response(redis)["error"]
+    assert error["status_code"] == 503
+    assert error["code"] == "SCAN_PROTOCOL_INVALID"
 
 
 async def test_scan_missing_request_is_skipped() -> None:

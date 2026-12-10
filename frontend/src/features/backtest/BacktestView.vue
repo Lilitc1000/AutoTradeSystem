@@ -97,6 +97,7 @@ const {
   scanStrategyVersion,
   scanParams,
   scanParamsSchema,
+  scanPlan,
   rollEvents,
   chartSymbolOptions,
   markers,
@@ -233,9 +234,12 @@ function exportTradesCsv() {
   download(payload.filename, payload.content, payload.type);
 }
 
-/** 扫描入口：admin + 策略最新版本为 CODE（仅 CODE 可扫描）。 */
+/** 扫描入口：admin + 策略最新版本为 IR/CODE 且可运行（LEGACY 不扫描）。 */
 const canScan = computed(
-  () => isAdmin.value && Boolean(report.value) && scanKind.value === "CODE",
+  () =>
+    isAdmin.value &&
+    Boolean(report.value) &&
+    (scanKind.value === "IR" || scanKind.value === "CODE"),
 );
 
 function openScan() {
@@ -246,22 +250,33 @@ function openScan() {
   if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
 }
 
-/** 扫描弹窗默认值：周期/资金/风险/止损取当前报告，参数/schema/版本取策略最新版本。 */
+/** 扫描弹窗默认值：CODE 周期/资金/风险/止损取当前报告，参数/schema/版本取策略最新版本；
+ *  IR 的品种/周期必须取最新版本 PLAN（只读提交），不能沿用历史报告。 */
 const scanDefaults = computed(() => {
   const cfg = report.value?.config ?? {};
   const signals = Array.isArray(cfg.signal_intervals) ? cfg.signal_intervals : [];
-  const signalInterval =
+  const codeSignalInterval =
     signals[0] ?? intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day";
-  const executionInterval =
+  const codeExecutionInterval =
     typeof cfg.execution_interval === "string" && cfg.execution_interval
       ? cfg.execution_interval
-      : signalInterval;
+      : codeSignalInterval;
+
+  const isIr = scanKind.value === "IR";
+  const plan = scanPlan.value;
+  const planSignals = plan?.timeframes?.evaluation ?? [];
+  const planExecution = plan?.timeframes?.execution ?? "";
+  const signalIntervals = isIr ? planSignals : [codeSignalInterval];
+
   return {
     strategyId: run.value?.strategy_id ?? "",
     strategyVersion: scanStrategyVersion.value ?? 0,
-    symbols: run.value?.universe ?? [],
-    signalInterval,
-    executionInterval,
+    /** 最新版本类型；IR 时弹窗隐藏复权、锁定 PLAN 品种/周期并强制 roll_adjust=none。 */
+    strategyKind: scanKind.value,
+    symbols: isIr ? (plan?.universe?.symbols ?? []) : (run.value?.universe ?? []),
+    signalInterval: isIr ? (planSignals[0] ?? codeSignalInterval) : codeSignalInterval,
+    signalIntervals,
+    executionInterval: isIr ? (planExecution || codeExecutionInterval) : codeExecutionInterval,
     params: scanParams.value,
     paramsSchema: scanParamsSchema.value,
     capital: String(cfg.initial_capital ?? "1000000"),
@@ -458,8 +473,10 @@ onMounted(async () => {
       v-model:show="scanOpen"
       :strategy-id="scanDefaults.strategyId"
       :strategy-version="scanDefaults.strategyVersion"
+      :strategy-kind="scanDefaults.strategyKind"
       :default-symbols="scanDefaults.symbols"
       :default-signal-interval="scanDefaults.signalInterval"
+      :default-signal-intervals="scanDefaults.signalIntervals"
       :default-execution-interval="scanDefaults.executionInterval"
       :scan-params="scanDefaults.params"
       :scan-params-schema="scanDefaults.paramsSchema"

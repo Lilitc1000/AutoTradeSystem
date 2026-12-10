@@ -732,19 +732,6 @@ class TestScanStrategyDispatch:
         assert captured["snapshot"]["profiles"]
         assert result["strategy_id"] == strategy_id
 
-    async def test_ir_scan_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _wire(monkeypatch, db)
-        await self._wire_scan(monkeypatch)
-        user, strategy_id = await _seed_scan_strategy(
-            db, kind="IR", plan=_code_strategy()["versions"][0]["plan"]
-        )
-        with pytest.raises(HTTPException) as exc:
-            await backtest.create_scan(_scan_request(strategy_id=strategy_id), user)
-        assert exc.value.status_code == 422
-        assert exc.value.detail["code"] == "SCAN_IR_UNSUPPORTED"
-
     async def test_legacy_scan_is_422(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:

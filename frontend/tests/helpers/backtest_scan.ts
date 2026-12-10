@@ -1,8 +1,10 @@
-/** 回测扫描共享 fixture：扫描绑定策略最新版本（current_version），IR/LEGACY 不可扫描。
+/** 回测扫描共享 fixture：扫描绑定策略最新版本（current_version），IR/CODE 可扫描、LEGACY 不可扫描。
  *  单测与 E2E 共用同一份版本结构，避免各处手写同名 STRATEGY_DETAIL 重复。
  */
 
 export const SCAN_STRATEGY_ID = "strat-scan";
+/** IR 独立策略 id：与 CODE fixture 区分，避免默认断言被 IR 场景污染。 */
+export const SCAN_IR_STRATEGY_ID = "strat-scan-ir";
 
 export const SCAN_PARAMS_SCHEMA = {
   fast_window: { type: "int", label: "快速均线窗口", default: 12, min: 2 },
@@ -16,6 +18,15 @@ export const SCAN_PARAMS = {
   slow_window: 30,
   atr_window: 20,
   stop_multiplier: 2,
+};
+
+/** IR 最新版本 PLAN：故意与报告默认（rb/day/day）不同，验证扫描固定取 PLAN 而非历史报告。 */
+export const SCAN_IR_PLAN = {
+  schema_version: 1,
+  source: "form_generated",
+  universe: { mode: "symbols", symbols: ["ag", "rb"] },
+  timeframes: { execution: "3m", evaluation: ["15m", "60m"] },
+  rules: [],
 };
 
 /** CODE 策略详情（`GET /api/strategies/:id`）；当前版本 2 为最新，v1 为历史版本。
@@ -60,7 +71,15 @@ export function scanStrategyDetail(
         changelog: "最新版本",
         created_at: "2026-11-16T00:00:00",
         runnable: true,
+        // IR 扫描固定取最新版本 PLAN；CODE 版本不需要（保持原 fixture 形状）。
+        ...(kind === "IR" ? { plan: SCAN_IR_PLAN } : {}),
       },
     ],
   };
+}
+
+/** IR 策略详情：最新版本 kind=IR 且 runnable，params_schema 保留 int 参数（可扫描）。
+ *  使用独立 strategy_id，避免 CODE 默认 fixture 的断言被 IR 场景改变。 */
+export function scanIrStrategyDetail() {
+  return scanStrategyDetail(SCAN_IR_STRATEGY_ID, "IR");
 }

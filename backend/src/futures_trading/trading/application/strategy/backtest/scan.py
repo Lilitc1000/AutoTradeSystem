@@ -2,13 +2,15 @@
 
 - 扫描对象是用户/默认 **CODE** 策略版本（``strategy_id + strategy_version``）；
   请求只接受 ``signal_intervals``（1..4，去重后按分钟升序）与单值
-  ``execution_interval``。IR 版本扫描未实现，路由明确 422，不回退内置策略。
+  ``execution_interval``。IR 版本由 ``scan_ir`` 在同结构/同响应契约下执行，
+  本模块只负责 CODE；CODE 候选在 bwrap 内执行，IR 候选不走沙箱。
 - 候选 = ``(signal_interval, 参数组合)`` 笛卡尔积；``execution_interval``
   是全局单值，不作为候选维度。基准参数来自策略版本 ``params``，请求
   ``params`` 覆盖基准，``grid`` 再做组合。
 - ``grid`` 按策略版本 ``params_schema`` 校验：参数名必须在 schema 中，
   只允许整数类型（``int``/``integer``/``long``，或裸默认值为整数），
-  扫描值须为整数并满足 schema ``min``/``max``。
+  扫描值须为整数并满足 schema ``min``/``max``。``scannable_int_fields`` /
+  ``normalize_int_grid`` 与 IR 扫描共用，避免两套网格口径漂移。
 - 候选**线性**执行：同一时刻只跑一个候选，每个候选独立
   ``StrategyRuntime``/``BacktestBroker``/``Portfolio``，不共享持仓、
   不写 DB/ownership。单候选失败进 ``failures``，0 成功才 422。
@@ -16,6 +18,8 @@
   用户代码；沙箱内只读行情，无 DB/Redis/CTP 凭证。
 - 结果排序键固定：``(-sharpe, -total_return_pct, max_drawdown_pct,
   interval_minutes(signal_interval), params_tuple)``，同输入可复现。
+- 响应 ``strategy_id``/``strategy_version`` 取实际策略版本（不再为 null），
+  IR/CODE 共用同一字段集合。
 """
 
 from __future__ import annotations
@@ -113,6 +117,11 @@ class ScanPlan:
     strategy_code: str
     strategy_name: str
     code_hash: str
+    # IR 扫描复用同一 ScanPlan/响应结构：plan/ir 为冻结快照（CODE 为 None）。
+    strategy_id: str | None = None
+    strategy_version: int | None = None
+    plan: dict[str, Any] | None = None
+    ir: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -173,8 +182,8 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         )
 
     base_params = _normalize_base_params(raw)
-    grid = _normalize_grid(raw.get("grid"), raw.get("params_schema"))
-    combos = _param_combinations(grid)
+    grid = normalize_int_grid(raw.get("grid"), raw.get("params_schema"))
+    combos = param_combinations(grid)
     candidate_count = len(signals) * len(combos)
     if candidate_count > MAX_CANDIDATES:
         raise ScanRequestError(
@@ -196,8 +205,8 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
             )
             index += 1
 
-    start_date = _optional_date(raw.get("start_date"), "start_date")
-    end_date = _optional_date(raw.get("end_date"), "end_date")
+    start_date = optional_date(raw.get("start_date"), "start_date")
+    end_date = optional_date(raw.get("end_date"), "end_date")
     if start_date and end_date and start_date > end_date:
         raise ScanRequestError("SCAN_GRID_INVALID", "起始日期不能晚于结束日期")
 
@@ -216,15 +225,27 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         roll_adjust=roll_adjust,
         grid=grid,
         candidates=tuple(candidates),
-        initial_capital=_positive_decimal(raw.get("initial_capital"), "initial_capital", Decimal("1000000")),
-        risk_per_trade_pct=_risk_pct(raw.get("risk_per_trade_pct")),
-        stop_multiplier=_positive_decimal(raw.get("stop_multiplier"), "stop_multiplier", Decimal("2")),
+        initial_capital=positive_decimal(raw.get("initial_capital"), "initial_capital", Decimal("1000000")),
+        risk_per_trade_pct=risk_pct(raw.get("risk_per_trade_pct")),
+        stop_multiplier=positive_decimal(raw.get("stop_multiplier"), "stop_multiplier", Decimal("2")),
         start_date=start_date,
         end_date=end_date,
         strategy_code=strategy_code,
         strategy_name=str(raw.get("strategy_name") or ""),
         code_hash=str(raw.get("code_hash") or ""),
+        strategy_id=str(raw.get("strategy_id") or "") or None,
+        strategy_version=optional_int(raw.get("strategy_version")),
     )
+
+
+def optional_int(raw: object) -> int | None:
+    """``strategy_version`` 兜底解析：非法/缺失返回 None，不臆测版本号。"""
+    if isinstance(raw, bool) or raw in (None, ""):
+        return None
+    try:
+        return int(str(raw))
+    except (TypeError, ValueError):
+        return None
 
 
 def _require_interval(interval: str, label: str) -> None:
@@ -250,10 +271,14 @@ def _normalize_base_params(raw: Mapping[str, Any]) -> dict[str, Any]:
     return base
 
 
-def _normalize_grid(
+def normalize_int_grid(
     raw: Any, params_schema: Any
 ) -> dict[str, tuple[int, ...]]:
-    """按策略版本 ``params_schema`` 校验扫描网格；只允许整数参数。"""
+    """按策略版本 ``params_schema`` 校验扫描网格；只允许整数参数。
+
+    CODE 与 IR 共用：参数名必须在 schema 中且为 ``int``，扫描值是整数且满足
+    ``min``/``max``；>2 参数或单参数 >20 值显式 422，不静默截断。
+    """
     values = dict(raw) if isinstance(raw, Mapping) else {}
     schema = dict(params_schema) if isinstance(params_schema, Mapping) else {}
     if not values:
@@ -281,6 +306,22 @@ def _normalize_grid(
             )
         grid[name] = tuple(parsed)
     return grid
+
+
+def scannable_int_fields(schema: Any) -> dict[str, dict[str, Any]]:
+    """返回 schema 中可扫描的整数参数；IR 用它判断“无 int 参数”。
+
+    ``risk`` 等 ``type=object`` 字段经 ``param_type`` 归一为 ``string``，
+    自然被排除；float/bool/enum/string 一律不扫描（第一期 int-only）。
+    """
+    fields: dict[str, dict[str, Any]] = {}
+    if not isinstance(schema, Mapping):
+        return fields
+    for key, raw_field in schema.items():
+        field = dict(raw_field) if isinstance(raw_field, Mapping) else {"default": raw_field}
+        if param_type(field) == "int":
+            fields[str(key)] = field
+    return fields
 
 
 def _scannable_int_field(name: str, schema: Mapping[str, Any]) -> dict[str, Any]:
@@ -320,12 +361,12 @@ def _param_int(value: object, key: str, field: dict[str, Any]) -> int:
     return parsed
 
 
-def _param_combinations(grid: Mapping[str, tuple[int, ...]]) -> list[dict[str, int]]:
+def param_combinations(grid: Mapping[str, tuple[int, ...]]) -> list[dict[str, int]]:
     keys = sorted(grid)
     return [dict(zip(keys, combo, strict=True)) for combo in product(*(grid[key] for key in keys))]
 
 
-def _positive_decimal(raw: object, field: str, default: Decimal) -> Decimal:
+def positive_decimal(raw: object, field: str, default: Decimal) -> Decimal:
     try:
         value = Decimal(str(raw if raw not in (None, "") else default))
     except (InvalidOperation, ValueError) as exc:
@@ -335,14 +376,14 @@ def _positive_decimal(raw: object, field: str, default: Decimal) -> Decimal:
     return value
 
 
-def _risk_pct(raw: object) -> Decimal:
-    value = _positive_decimal(raw, "risk_per_trade_pct", Decimal("0.01"))
+def risk_pct(raw: object) -> Decimal:
+    value = positive_decimal(raw, "risk_per_trade_pct", Decimal("0.01"))
     if value > 1:
         raise ScanRequestError("SCAN_GRID_INVALID", "risk_per_trade_pct 必须在 (0, 1] 区间")
     return value
 
 
-def _optional_date(raw: object, field: str) -> date | None:
+def optional_date(raw: object, field: str) -> date | None:
     if raw in (None, ""):
         return None
     if isinstance(raw, date):
@@ -467,12 +508,12 @@ def scan_candidates(
         try:
             results.append(_execute_candidate(plan, data, cost_model, candidate))
         except Exception as exc:  # noqa: BLE001 - 单候选隔离：失败进 failures，不丢全部
-            failures.append(_failure_row(plan, candidate, exc))
+            failures.append(failure_row(plan, candidate, exc))
         finally:
             if on_end is not None:
                 on_end(candidate)
 
-    ordered, invalid = _sorted_results(plan, results)
+    ordered, invalid = sorted_results(plan, results)
     failures.extend(invalid)
     if not ordered:
         raise ScanRequestError(
@@ -551,11 +592,18 @@ def _execute_candidate(
         plan.initial_capital,
         risk_budget_per_trade=plan.initial_capital * plan.risk_per_trade_pct,
     )
+    return candidate_result_row(candidate, plan.execution_interval, metrics)
+
+
+def candidate_result_row(
+    candidate: ScanCandidate, execution_interval: str, metrics: Any
+) -> dict[str, Any]:
+    """候选成功行（CODE/IR 共用字段集合与字符串化口径）。"""
     return {
         "candidate_index": candidate.candidate_index,
         "signal_interval": candidate.signal_interval,
-        "execution_interval": plan.execution_interval,
-        "params": _params_payload(candidate.params),
+        "execution_interval": execution_interval,
+        "params": params_payload(candidate.params),
         "total_return_pct": str(round(metrics.total_return_pct, 4)),
         "max_drawdown_pct": str(round(metrics.max_drawdown_pct, 4)),
         "sharpe": str(round(metrics.sharpe, 4)),
@@ -563,24 +611,24 @@ def _execute_candidate(
     }
 
 
-def _params_payload(params: Mapping[str, Any]) -> dict[str, str]:
+def params_payload(params: Mapping[str, Any]) -> dict[str, str]:
     return {str(key): str(value) for key, value in sorted(params.items())}
 
 
-def _failure_row(
+def failure_row(
     plan: ScanPlan, candidate: ScanCandidate, exc: Exception
 ) -> dict[str, Any]:
     return {
         "candidate_index": candidate.candidate_index,
         "signal_interval": candidate.signal_interval,
         "execution_interval": plan.execution_interval,
-        "params": _params_payload(candidate.params),
+        "params": params_payload(candidate.params),
         "code": "CANDIDATE_FAILED",
         "message": str(exc) or type(exc).__name__,
     }
 
 
-def _sorted_results(
+def sorted_results(
     plan: ScanPlan, results: Sequence[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """稳定排序；指标不可解析视为候选失败，不参与成功排序。"""
@@ -595,7 +643,7 @@ def _sorted_results(
                 -Decimal(str(row["total_return_pct"])),
                 Decimal(str(row["max_drawdown_pct"])),
                 _interval_minutes(candidate.signal_interval),
-                tuple(_params_payload(candidate.params).items()),
+                tuple(params_payload(candidate.params).items()),
             )
         except (InvalidOperation, ValueError):
             invalid.append(
@@ -612,10 +660,10 @@ def _sorted_results(
 
 
 def build_scan_response(plan: ScanPlan, execution: ScanExecution) -> dict[str, Any]:
-    """扫描成功响应（不保留内置策略专用字段）。"""
+    """扫描成功响应（CODE/IR 同结构；策略 id/版本取实际值，不为 null）。"""
     return {
-        "strategy_id": None,
-        "strategy_version": None,
+        "strategy_id": plan.strategy_id,
+        "strategy_version": plan.strategy_version,
         "signal_intervals": list(plan.signal_intervals),
         "execution_interval": plan.execution_interval,
         "grid": {
@@ -758,10 +806,21 @@ __all__ = [
     "ScanPlan",
     "ScanRequestError",
     "build_scan_response",
+    "candidate_result_row",
     "execute_scan",
+    "failure_row",
     "load_scan_data",
+    "normalize_int_grid",
     "normalize_scan",
+    "optional_date",
+    "optional_int",
+    "param_combinations",
+    "params_payload",
+    "positive_decimal",
     "prepare_scan",
+    "risk_pct",
     "run_sandboxed_scan",
+    "scannable_int_fields",
     "scan_candidates",
+    "sorted_results",
 ]

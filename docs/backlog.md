@@ -346,6 +346,17 @@
 | 真实多品种范围有限 | **OPEN（不阻塞 VD）** | test | 真实离线仅 2025-09、3 品种（rb/TA/MA）；更多品种/更长区间尚未扫描，勿据此宣称全品种覆盖 |
 | B-5 复权入口/换月日 K 线标记 | **DONE（a3d1007 + 代码卫生，2026-12-06）** | frontend/backend | 复权配置入口与 K 线换月标记已随 a3d1007 落地；后端路径/校验常量与 `/roll-events` 空事件状态已卫生化（见 §1.7 B-5） |
 
+### 1.11 S10：IR 参数扫描（2026-12-10 VERIFIED_DONE）
+
+> 需求基线见 `docs/features/ir-scan.md`；**未改 `requirements/current.md` 冻结版本号/统计口径**，本批由 `current.md §0.4` 的 2026-12-10 S10 delta 记录叶子 **R-11.9.1（扫描支持 IR 参数网格）**。**状态 `VERIFIED_DONE`**：真实浏览器 + 真实后端 IR E2E 已补齐（真实 `/api/backtest/scan` 200）。
+
+| 项 | 范围 | 状态 | 证据/结论 |
+|---|---|---|---|
+| S10 后端契约+执行 | `/api/backtest/scan` 按版本 `kind` 分流：IR/CODE 最新 `runnable` 版本可扫、LEGACY 422；IR int-only 网格、PLAN 不一致 422 `SCAN_PLAN_MISMATCH`、规则遮蔽 422 `SCAN_PARAM_SHADOWED`、无 int 参数 422 `SCAN_NO_SCANNABLE_PARAMS`；worker 内直接执行 `IrBacktestEngine`、无 bwrap；API 只投递、无 SYS_ADMIN；不复权；候选 = 网格组合；响应 `strategy_id/strategy_version` 为实际值 | **DONE** | 后端定向 **115 passed**（含 `tests/application/test_scan_ir.py` 真实 `IrBacktestEngine` 候选执行）、`r0f` **4372 passed**；代码 `scan_ir.py`、`router/backtest.py`、`backtest_scan_consumer.py` |
+| S10 前端 | 任务详情页 IR 入口、PLAN 品种/周期只读、无复权控件、无 int 参数禁用、候选数 = 网格组合、结果区复用 | **DONE** | 前端单测 **48 passed**、全量 **110 files / 1149 tests**；`useBacktestDetail.ts`、`ScanModal.vue`、`scan.ts` |
+| S10 E2E | 真实浏览器 + 真实后端：真实 IR 策略 `e2e-ir-detail` → 真实 IR 回测任务 → 页面扫描 → 真实 `/api/backtest/scan` 200；seed 新增 int 参数 `lookback` | **DONE** | `frontend/tests/e2e/backtest_ir_scan.spec.ts` **1 passed**（`15m → 3m`、`lookback=5`、308 笔、`partial=false`）；既有回测 E2E **5 passed**（含 `backtest_scan_permission.spec.ts` 3 条）；证据 `backend/data/acceptance/20261210/s10/e2e-real/` |
+| 残余 | 真实 IR 扫描端到端 | **CLOSED（2026-12-10）** | 已由 `backtest_ir_scan.spec.ts` 真实链路补齐；S10 现以真实浏览器 + 真实后端为验收口径 |
+
 ## 2. P2 优化（不阻塞主账本）
 
 > **2026-11-18 关闭移出**：`P2-16`（行情真实盘中高频 tick 性能未取得）已由真实夜盘证据
@@ -544,6 +555,8 @@
 | G-12 | 前端 feature 边界闭环（2026-12-09 登记） | 前端部分 feature 化，views 遗留且无跨 feature 门禁 | feature map + checker/baseline；按 market/settlement/account/roll/cost/users 迁移；views 只留应用壳 | **DONE（2026-12-09，owner=frontend）**：10 features/4 views；跨 feature deep import 0；vue-tsc 0、Vitest 1133、定向 E2E 通过；`frontend_boundaries.py` 接入 ratchet。 |
 | G-13 | 域内模块环清理（2026-12-09 登记） | 3 个存量域内环（roll、code context/core、IR core 链） | 用共享 helper/Protocol 消环，不改行为 | **DONE（2026-12-09，owner=backend）**：3→0；module_boundaries 0 环；定向 162、R1a 1750、R1b 1432、5 契约 kept。 |
 | G-14 | 域注册一致性检查（2026-12-09 登记） | 新增业务域需人工同步 module-boundaries/full-layers/包/public，可能漏项 | `domain_registry.py` 四者一致性 fail-closed，接入 ratchet | **DONE（2026-12-09，owner=backend）**：校验 domains/target_layers/public、full-layers、实际包入口、public 路径；未登记目录/缺包/缺层/缺 public 均失败。 |
+| G-15 | E2E 隔离 lane 稳定性（2026-12-10 登记） | `r0f` 的 `create_all` 会在 `autotrade_test` 建表但不写 `alembic_version`，随后 E2E `alembic upgrade head` 撞 `relation already exists`；`api_e2e` 退出后 cleanup 静默失败残留临时账号；回测 worker 未就绪时首个扫描/回测请求 503 | 迁移前精确重置测试库 schema；清理兜底 + 残留核对；等待 `backtest_worker_e2e` 心跳 | **DONE（2026-12-10，owner=ops，`322f326`）**：`run_e2e.sh` 迁移前对 `autotrade_test` 执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public`（库名双重断言）；`cleanup_e2e_data` 自动拉起 `api_e2e` 并核对 `e2e_` 残留、清 root 回测产物；`backtest_worker_ready` 心跳等待。证据：`backend/data/acceptance/20261210/g15-e2e-stability/`（含 `fix/`，`create_all` 后 E2E 2 passed、停 api_e2e 清理、心跳等待）；口径写入 `docs/agents/test.md`「隔离 lane 稳定性（G-15）」。 |
+| G-16 | 状态事件 severity 统一 CRITICAL（2026-12-10 登记） | 全局风险严重度已统一为 CRITICAL/HIGH/MEDIUM/LOW/INFO，`strategy_state_events` 仍保留 P0；P0 仅存在于状态事件校验/DB 约束，无写入路径依赖 | `StrategyStateEvent` check 改为 INFO/WARNING/ERROR/CRITICAL；迁移把 P0 行转 CRITICAL；服务/迁移测试 | **DONE（2026-12-10，owner=backend，`5eecebc`）**：`STATE_EVENT_SEVERITIES` 拒绝 P0、接受 CRITICAL；迁移 `e8f9a0b1c2d4` 转 P0→CRITICAL、重建约束、downgrade 可逆；定向 state service/router **21 passed**、severity migration **2 passed**、MIG **107 passed**、`r0f` **4334 passed**；ratchet/domain_registry/module_boundaries/lint-imports 全通过。 |
 
 
 ### 6.1 已知限制与非目标（原 wave-12 设计页收口，2026-11-22）

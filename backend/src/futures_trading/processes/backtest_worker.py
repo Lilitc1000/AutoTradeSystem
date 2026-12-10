@@ -52,7 +52,12 @@ ORPHAN_SWEEP_LOCK_KEY = f"{settings.redis_key_prefix}:backtest:orphan_sweep"
 class BacktestWorker(ProcessBase):
     name = "backtest_worker"
 
-    def __init__(self, *, scan_runner: ScanRunner | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        scan_runner: ScanRunner | None = None,
+        ir_scan_runner: ScanRunner | None = None,
+    ) -> None:
         super().__init__()
         # 回测与扫描共享一个沙箱槽（容量 1）：扫描执行中回测等待，回测队列
         # 非空时扫描让位（回测优先），延迟上界 = backtest_scan_exec_timeout_seconds。
@@ -65,6 +70,7 @@ class BacktestWorker(ProcessBase):
             logger=self.logger,
             is_stopped=lambda: self.stopped,
             runner=scan_runner,
+            ir_runner=ir_scan_runner,
         )
 
     async def _run(self) -> None:
