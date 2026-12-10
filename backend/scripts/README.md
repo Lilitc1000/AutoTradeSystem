@@ -57,6 +57,7 @@
 | `seed_e2e_trading_data.py` | 播种/清理假 CTP 账号、保护单、结算记录 | 只服务 Wave 3 E2E，禁止真实凭证；账号须 `e2e_` 前缀，复用 seed_e2e_user 的库守卫 |
 | `verify_env.sh` | 环境重建后一键验证（CTP import / alembic / pytest / SimNow / 回放） | 容器内运行 |
 | `kill_proc.py` | 按 cmdline 关键字杀进程 | 容器无 pkill/pgrep 的替代 |
+| `reset_strategy_domain.py` | 开发期清空策略域 10 张表，并按当前默认模板为 active 用户重新 seed 普通 CODE 策略 | 默认 dry-run；`--apply` 单事务、失败整体回滚；只读 `DATABASE_URL`；在线实例或 PENDING/RUNNING 回测需 `--force`、活动保护单（ARMED/TRIGGERED/EXECUTING）需 `--allow-orphan-protectives`（保护单不在删除范围）；只读归档 `strategy_pending_signals_archive` 不删除，受影响行数记入 audit detail |
 
 ## CTP 探针（probe，镜像直接引用）
 

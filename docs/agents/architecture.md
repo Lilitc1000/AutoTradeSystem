@@ -188,7 +188,7 @@ frontend/src/
 
 ### 6.1 策略侧更新保护单（R-08 程序入口，2026-12-05 定稿）
 
-- **唯一程序入口**：SDK v2 `ctx.update_protective`（声明动作）→ 父进程专用
+- **唯一程序入口**：当前 SDK `ctx.update_protective`（声明动作）→ 父进程专用
   `update_strategy_protective_order`；worker 只回传动作，不直连 DB；生产路径不变。
 - **身份不可伪造**：只接受父进程注入的 `spec.instance_id/spec.account_id`（账号为空 fail-closed）；
   策略请求参数不得包含 `protective_id/instance_id/account_id/contract/owner_id`。
@@ -198,7 +198,7 @@ frontend/src/
 - **成组仍只走人工**：OCO 整组改价只 `PATCH /oco/{group}`；K 线拖线只 `PATCH /{id}` 单腿，
   不改兄弟腿；策略不提供整组更新。
 - **人工只读不变**：人工 API 对策略维护单仍 409 `PROTECTIVE_STRATEGY_MANAGED`；
-  服务层 `allow_strategy_managed` 旁路已删除，禁止以任何隐藏开关复活。
+  服务层无 `allow_strategy_managed` 旁路，禁止以任何隐藏开关复活。
 
 ## 7. 跨模块不变量（INV-ARCH）
 
@@ -235,8 +235,8 @@ frontend/src/
 - **保护单真实 T3（`T3-PROTECTIVE`）**：真实 CTP 触发/成交联动/断线恢复未做，登记 `backlog.md §1.4`；
   按用户 2026-12 的 PASS(SIM) 口径接受，属非阻塞例外；不得以隔离栈/mock E2E 宣称真实实盘已验证。
 - **E2E 隔离栈**：全量 E2E 为隔离栈（mock API/真实后端混合），不是真实 CTP T3；证据口径见 `test.md`。
-- **批次 4/5 收口后无兼容旁路**：`allow_strategy_managed`、旧 `/protective-orders`、成组拖线均已删除，
-  不保留别名/重定向/隐藏开关；发现残留按 INV-ARCH-04/10 处理。
+- **批次 4/5 收口后无兼容旁路**：`allow_strategy_managed`、前端独立 `/protective-orders` 路由、
+  成组拖线均不存在，不保留别名/重定向/隐藏开关；发现残留按 INV-ARCH-04/10 处理。
 - **processes 存量业务编排**：`trade_gateway`/`strategy_core` 等仍有保护单/策略循环逻辑，
   属历史现状；不得据此把新业务继续堆进 processes，按“触碰即迁”逐步下沉。
 - **后端旧目录扁平结构**：后端 `trading/` 大包在迁移完成前继续存在；新增代码遵守目标边界即可，

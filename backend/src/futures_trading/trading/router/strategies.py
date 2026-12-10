@@ -63,7 +63,8 @@ class StrategyCreate(BaseModel):
     - ``mode=IR``：``plan + ir``；``mode=CODE``（兼容 ``custom_code``）：
       ``plan + source_code + code.entrypoints``；
     - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 路径（已退役）。
+    - 未传 mode 且无 PLAN/IR/代码对象：仅接受纯代码入参，版本标记 LEGACY（只读）；
+      新策略必须 IR/CODE。
     """
 
     name: str = Field(min_length=1, max_length=64)

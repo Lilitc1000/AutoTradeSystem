@@ -5,33 +5,30 @@
  *  - **慢执行合法**（`signal<execution`）：信号只登记 pending，等待下一根执行 bar，
  *    并在该 bar open 前用已收盘信号数据重确认；失效丢弃、不承诺立即成交；
  *    前端只提示、不阻断（不得再按旧的“执行周期不能慢于最短信号周期”拦截）；
- *  - 扫描对象是当前任务的 CODE 策略版本（`strategy_id + strategy_version`），
- *    不再是内置特殊路径；
+ *  - 扫描对象是策略最新版本（`strategy_id + current_version`），
+ *    与历史回测任务绑定版本无关；
  *  - 候选 = `signal_intervals × 参数组合`；候选总数上限 100，超限前端阻断；
- *  - 基础参数按默认 CODE 策略副本的窗口参数生成数字表单，禁止 JSON 文本域；
- *  - 扫描网格最多 2 个参数，值用逗号/空格分隔正整数；
+ *  - 基础参数与网格字段由策略最新版本 `params_schema` 动态生成，只接受 int 参数，
+ *    float/bool/string/enum 不进入扫描；禁止 JSON 文本域；
+ *  - 扫描网格最多 2 个参数，值用逗号/空格分隔整数（0/负数是否合法取决于字段 min/max）；
  *  - 日期范围可选，显式发送 null 表示全部历史（与新建回测口径一致）。
  *
  *  本文件不依赖 Vue/DOM，可直接单测；扫描弹窗只负责收集字符串并调用这里。
  */
 
 import { validateDateRange } from "../../lib/backtest_display";
+import { buildParamFields } from "../../lib/paramsSchema";
 import type { RollAdjustMode } from "../../api/backtest";
 import type { ScanPayload } from "./api";
 
-/** 默认 CODE 策略副本的可扫描窗口参数（与默认模板的 CODE 实现一致）。 */
-export interface BuiltinScanParamField {
-  key: "fast_window" | "slow_window" | "atr_window";
+/** 可扫描参数：schema 中 type=int 的字段，默认值优先取策略版本 params。 */
+export interface ScanParamField {
+  key: string;
   label: string;
   defaultValue: number;
-  min: number;
+  min: number | null;
+  max: number | null;
 }
-
-export const BUILTIN_SCAN_PARAM_FIELDS: readonly BuiltinScanParamField[] = [
-  { key: "fast_window", label: "快线窗口", defaultValue: 10, min: 1 },
-  { key: "slow_window", label: "慢线窗口", defaultValue: 30, min: 1 },
-  { key: "atr_window", label: "ATR 窗口", defaultValue: 20, min: 2 },
-];
 
 export const MAX_SCAN_GRID_PARAMS = 2;
 export const MAX_SCAN_GRID_VALUES = 20;
@@ -130,45 +127,88 @@ function _number(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** 以当前任务 config.params 为初值；缺失/非法时回落到默认参数。 */
-export function builtinScanParamDefaults(source: unknown): Record<string, number> {
+function _integer(value: unknown): number | null {
+  const parsed = _number(value);
+  return parsed !== null && Number.isInteger(parsed) ? parsed : null;
+}
+
+function _clamp(value: number, min: number | null, max: number | null): number {
+  let next = value;
+  if (min !== null && next < min) next = min;
+  if (max !== null && next > max) next = max;
+  return next;
+}
+
+/** 以策略最新版本的 `params` 为初值；缺失取 schema 默认值，再缺失给合理默认（2）。
+ *  min/max 来自 schema，最终值会夹在区间内，保证表单提交前不因默认值非法被拦。 */
+export function scanParamDefaults(
+  fields: ScanParamField[],
+  source: unknown,
+): Record<string, number> {
   const raw = _isPlainObject(source) ? source : {};
   const out: Record<string, number> = {};
-  for (const field of BUILTIN_SCAN_PARAM_FIELDS) {
-    const value = _number(raw[field.key]);
-    out[field.key] = value !== null && value >= field.min ? value : field.defaultValue;
+  for (const field of fields) {
+    const fromParams = _integer(raw[field.key]);
+    const fromSchema = _integer(field.defaultValue);
+    out[field.key] = _clamp(fromParams ?? fromSchema ?? 2, field.min, field.max);
   }
   return out;
 }
 
-/** 基础参数校验（整数、下限、快线 < 慢线）；返回第一条中文错误。 */
-export function validateScanParams(values: Record<string, number | null>): string | null {
-  for (const field of BUILTIN_SCAN_PARAM_FIELDS) {
+/** 由策略版本 schema 生成可扫描字段：只保留 int，默认值优先取版本 params。
+ *  float/bool/string/enum 一律不进入扫描（后端网格只接受整数）。 */
+export function buildScanParamFields(
+  schema: Record<string, unknown> | null | undefined,
+  baseParams: Record<string, unknown> | null | undefined,
+): ScanParamField[] {
+  const raw = baseParams ?? {};
+  return buildParamFields(schema)
+    .filter((field) => field.type === "int")
+    .map((field) => {
+      const fromParams = _integer(raw[field.key]);
+      const fromSchema = _integer(field.defaultValue);
+      return {
+        key: field.key,
+        label: field.label,
+        defaultValue: _clamp(fromParams ?? fromSchema ?? 2, field.min, field.max),
+        min: field.min,
+        max: field.max,
+      };
+    });
+}
+
+/** 基础参数校验（整数、schema 下限/上限）；返回第一条中文错误。 */
+export function validateScanParams(
+  values: Record<string, number | null>,
+  fields: ScanParamField[],
+): string | null {
+  for (const field of fields) {
     const value = values[field.key];
     if (value === null || value === undefined) return `请填写「${field.label}」`;
     if (!Number.isInteger(value)) return `「${field.label}」必须是整数`;
-    if (value < field.min) return `「${field.label}」不能小于 ${field.min}`;
-  }
-  const fast = values.fast_window;
-  const slow = values.slow_window;
-  if (fast !== null && fast !== undefined && slow !== null && slow !== undefined && fast >= slow) {
-    return "快线窗口必须小于慢线窗口";
+    if (field.min !== null && value < field.min) {
+      return `「${field.label}」不能小于 ${field.min}`;
+    }
+    if (field.max !== null && value > field.max) {
+      return `「${field.label}」不能大于 ${field.max}`;
+    }
   }
   return null;
 }
 
-/** 值列表：逗号/中文逗号/顿号/空格分隔的正整数；明确拒绝 JSON 文本。 */
+/** 值列表：逗号/中文逗号/顿号/空格分隔的整数（含 0/负数，合法性由字段 min/max 决定）；
+ *  明确拒绝 JSON 文本。 */
 export function parseScanValues(text: string): { values: number[]; error: string | null } {
   const raw = text.trim();
   if (!raw) return { values: [], error: "请至少填写一个值" };
   if (/[[\]{}"]/.test(raw)) {
-    return { values: [], error: "不支持 JSON 文本；请用逗号分隔正整数（如 5, 10, 20）" };
+    return { values: [], error: "不支持 JSON 文本；请用逗号分隔整数（如 -1, 0, 5）" };
   }
   const values: number[] = [];
   for (const token of raw.split(/[,，、\s]+/).filter(Boolean)) {
     const value = Number(token);
-    if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
-      return { values: [], error: `「${token}」不是正整数` };
+    if (!Number.isFinite(value) || !Number.isInteger(value)) {
+      return { values: [], error: `「${token}」不是整数` };
     }
     if (!values.includes(value)) values.push(value);
   }
@@ -180,7 +220,10 @@ export function parseScanValues(text: string): { values: number[]; error: string
 }
 
 /** 结构化网格行 → 后端 grid；空行忽略，重复参数/非法值给出中文错误。 */
-export function buildScanGrid(rows: ScanGridRow[]): {
+export function buildScanGrid(
+  rows: ScanGridRow[],
+  fields: ScanParamField[],
+): {
   grid: Record<string, number[]>;
   error: string | null;
 } {
@@ -190,7 +233,7 @@ export function buildScanGrid(rows: ScanGridRow[]): {
     const key = row.key.trim();
     const rawValues = row.values.trim();
     if (!key && !rawValues) continue;
-    const field = BUILTIN_SCAN_PARAM_FIELDS.find((item) => item.key === key);
+    const field = fields.find((item) => item.key === key);
     if (!field) return { grid: {}, error: "请选择扫描参数名" };
     if (key in grid) return { grid: {}, error: `参数「${field.label}」重复，请删除多余行` };
     const parsed = parseScanValues(rawValues);
@@ -205,38 +248,29 @@ export function buildScanGrid(rows: ScanGridRow[]): {
   return { grid, error: null };
 }
 
-/** 网格取值与基础参数的组合校验（后端逐组合执行，非法组合必须在请求前拦下）。
- *
- *  - atr_window 任一扫描值 < 2 → 中文错误；
- *  - fast/slow 按实际出现的取值集合做笛卡尔积，任一 fast >= slow 即非法；
- *    仅一方在网格时，另一方取基础参数值。
- */
+/** 网格取值校验：只按 schema 的 min/max 检查（min 可为 ≤0，允许 0/负数）；
+ *  参数间业务约束由后端逐组合执行时判定。前端不写死参数名或参数规则，
+ *  一切可扫描字段与边界都来自策略最新版本的 `params_schema`。 */
 export function validateScanGridValues(
   grid: Record<string, number[]>,
-  params: Record<string, number | null>,
+  fields: ScanParamField[],
 ): string | null {
-  const atrValues = grid.atr_window;
-  if (atrValues) {
-    const invalid = atrValues.find((value) => value < 2);
-    if (invalid !== undefined) {
-      return `ATR 窗口扫描值不能小于 2（当前 ${invalid}）`;
-    }
-  }
-
-  const fastValues = grid.fast_window ?? _paramList(params.fast_window);
-  const slowValues = grid.slow_window ?? _paramList(params.slow_window);
-  for (const fast of fastValues) {
-    for (const slow of slowValues) {
-      if (fast >= slow) {
-        return `快线窗口扫描值 ${fast} 必须小于慢线窗口 ${slow}`;
+  for (const [key, values] of Object.entries(grid)) {
+    const field = fields.find((item) => item.key === key);
+    if (!field) return `不支持参数「${key}」`;
+    for (const value of values) {
+      if (!Number.isInteger(value)) {
+        return `「${field.label}」扫描值必须是整数`;
+      }
+      if (field.min !== null && value < field.min) {
+        return `「${field.label}」扫描值不能小于 ${field.min}（当前 ${value}）`;
+      }
+      if (field.max !== null && value > field.max) {
+        return `「${field.label}」扫描值不能大于 ${field.max}（当前 ${value}）`;
       }
     }
   }
   return null;
-}
-
-function _paramList(value: number | null | undefined): number[] {
-  return value === null || value === undefined ? [] : [value];
 }
 
 /** 网格组合数（各扫描参数值数量的笛卡尔积）；无扫描参数返回 0。 */
@@ -247,12 +281,15 @@ export function scanGridCombinationCount(grid: Record<string, number[]>): number
 }
 
 /** 宽松解析网格行：供候选预览实时展示，不因半填写的行中断；提交仍走严格校验。 */
-export function parseScanGridLenient(rows: ScanGridRow[]): Record<string, number[]> {
+export function parseScanGridLenient(
+  rows: ScanGridRow[],
+  fields: ScanParamField[],
+): Record<string, number[]> {
   const grid: Record<string, number[]> = {};
   for (const row of rows) {
     const key = row.key.trim();
     if (!key || key in grid) continue;
-    if (!BUILTIN_SCAN_PARAM_FIELDS.some((field) => field.key === key)) continue;
+    if (!fields.some((field) => field.key === key)) continue;
     const parsed = parseScanValues(row.values);
     if (!parsed.error) grid[key] = parsed.values;
   }
@@ -392,11 +429,12 @@ export function buildCandidatePreview(
   signalIntervals: string[],
   gridRows: ScanGridRow[],
   params: Record<string, number | null>,
+  fields: ScanParamField[],
   limit = 8,
 ): CandidatePreview {
   const signals = normalizeSignalIntervals(signalIntervals);
-  const grid = parseScanGridLenient(gridRows);
-  const keys = BUILTIN_SCAN_PARAM_FIELDS.map((field) => field.key).filter((key) => key in grid);
+  const grid = parseScanGridLenient(gridRows, fields);
+  const keys = fields.map((field) => field.key).filter((key) => key in grid);
   if (signals.length === 0 || keys.length === 0) return { count: 0, labels: [] };
 
   const combos: Record<string, number>[] = [{}];
@@ -414,10 +452,11 @@ export function buildCandidatePreview(
     for (const combo of combos) {
       if (labels.length >= limit) return { count, labels };
       const merged: Record<string, number | null> = { ...params, ...combo };
-      const paramText = BUILTIN_SCAN_PARAM_FIELDS.map((field) => {
-        const value = merged[field.key];
-        return value === null || value === undefined ? null : `${field.key}=${value}`;
-      })
+      const paramText = fields
+        .map((field) => {
+          const value = merged[field.key];
+          return value === null || value === undefined ? null : `${field.key}=${value}`;
+        })
         .filter((item): item is string => item !== null)
         .join(" ");
       labels.push(`${signal} · ${paramText}`);
@@ -439,9 +478,11 @@ export interface ScanPayloadInput {
   endDate: string | null;
   /** B-5 P2：复权口径；非法/缺失默认 ratio。 */
   rollAdjust?: RollAdjustMode | string | null;
-  /** 扫描对象：当前任务的 CODE 策略版本。 */
+  /** 扫描对象：策略最新 CODE 版本。 */
   strategyId: string;
   strategyVersion: number;
+  /** 由最新版本 schema 生成的可扫描字段；为空时禁止提交。 */
+  fields: ScanParamField[];
 }
 
 /** 组装 `/api/backtest/scan` 请求；返回 error 时调用方不得发起请求。 */
@@ -454,6 +495,9 @@ export function buildScanPayload(input: ScanPayloadInput): {
   }
   if (!Number.isInteger(input.strategyVersion) || input.strategyVersion <= 0) {
     return { payload: null, error: "缺少有效的策略版本，无法发起扫描" };
+  }
+  if (input.fields.length === 0) {
+    return { payload: null, error: "该策略没有可扫描的整数参数" };
   }
   if (input.symbols.length === 0) return { payload: null, error: "请至少选择一个品种" };
 
@@ -473,13 +517,13 @@ export function buildScanPayload(input: ScanPayloadInput): {
   const intervalError = validateScanIntervals(input.signalIntervals, input.executionInterval);
   if (intervalError) return { payload: null, error: intervalError };
 
-  const paramError = validateScanParams(input.params);
+  const paramError = validateScanParams(input.params, input.fields);
   if (paramError) return { payload: null, error: paramError };
 
-  const { grid, error: gridError } = buildScanGrid(input.gridRows);
+  const { grid, error: gridError } = buildScanGrid(input.gridRows, input.fields);
   if (gridError) return { payload: null, error: gridError };
 
-  const gridValueError = validateScanGridValues(grid, input.params);
+  const gridValueError = validateScanGridValues(grid, input.fields);
   if (gridValueError) return { payload: null, error: gridValueError };
 
   const signals = normalizeSignalIntervals(input.signalIntervals);
@@ -495,7 +539,7 @@ export function buildScanPayload(input: ScanPayloadInput): {
   if (dateError) return { payload: null, error: dateError };
 
   const params: Record<string, number> = {};
-  for (const field of BUILTIN_SCAN_PARAM_FIELDS) {
+  for (const field of input.fields) {
     params[field.key] = input.params[field.key] as number;
   }
 

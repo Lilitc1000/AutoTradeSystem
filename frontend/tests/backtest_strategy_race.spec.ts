@@ -213,13 +213,14 @@ describe("BacktestView 策略快速切换竞态（F-101）", () => {
     strategySelect.vm.$emit("update:value", "strat-b");
     await flushPromises();
     expect(strategySelect.props("value")).toBe("strat-b");
-    expect(selectByTestId(wrapper, "backtest-version-select").props("value")).toBe(7);
+    // 回测固定使用策略最新版本，不再有版本下拉。
+    expect(document.querySelector('[data-testid="backtest-version-select"]')).toBeNull();
 
     // A 的迟到响应返回（版本 3）：不得覆盖 B。
     resolveDetailA!(jsonResponse(strategyDetail("strat-a", 3)));
     await flushPromises();
     expect(strategySelect.props("value")).toBe("strat-b");
-    expect(selectByTestId(wrapper, "backtest-version-select").props("value")).toBe(7);
+    expect(document.querySelector('[data-testid="backtest-version-select"]')).toBeNull();
 
     // 提交：载荷必须全部属于 B。
     // NModal 内容 teleport 到 body，DOM 查询需走 document（VTU wrapper 只含组件根内节点）。

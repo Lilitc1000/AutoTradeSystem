@@ -94,6 +94,9 @@ const {
   symbols,
   activeChartSymbol,
   scanKind,
+  scanStrategyVersion,
+  scanParams,
+  scanParamsSchema,
   rollEvents,
   chartSymbolOptions,
   markers,
@@ -121,7 +124,6 @@ const {
   strategiesLoading,
   strategiesError,
   strategyOptions,
-  versionOptions,
   createFields,
   instruments,
   instrumentsLoading,
@@ -130,7 +132,6 @@ const {
   openCreate,
   loadInstruments,
   onStrategyChange,
-  onVersionChange,
   replaceForm,
   setParam,
   onStartDateChange,
@@ -232,7 +233,7 @@ function exportTradesCsv() {
   download(payload.filename, payload.content, payload.type);
 }
 
-/** 扫描入口：admin + 当前任务版本确为 CODE（IR/LEGACY/旧内置任务不可扫描）。 */
+/** 扫描入口：admin + 策略最新版本为 CODE（仅 CODE 可扫描）。 */
 const canScan = computed(
   () => isAdmin.value && Boolean(report.value) && scanKind.value === "CODE",
 );
@@ -245,7 +246,7 @@ function openScan() {
   if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
 }
 
-/** 扫描弹窗默认值：当前任务报告参数/周期 + 实际策略版本，缺失回落到默认。 */
+/** 扫描弹窗默认值：周期/资金/风险/止损取当前报告，参数/schema/版本取策略最新版本。 */
 const scanDefaults = computed(() => {
   const cfg = report.value?.config ?? {};
   const signals = Array.isArray(cfg.signal_intervals) ? cfg.signal_intervals : [];
@@ -257,11 +258,12 @@ const scanDefaults = computed(() => {
       : signalInterval;
   return {
     strategyId: run.value?.strategy_id ?? "",
-    strategyVersion: run.value?.param_version ?? 0,
+    strategyVersion: scanStrategyVersion.value ?? 0,
     symbols: run.value?.universe ?? [],
     signalInterval,
     executionInterval,
-    params: (cfg.params as Record<string, unknown> | undefined) ?? null,
+    params: scanParams.value,
+    paramsSchema: scanParamsSchema.value,
     capital: String(cfg.initial_capital ?? "1000000"),
     riskPct: String(cfg.risk_per_trade_pct ?? "0.01"),
     stopMultiplier: String(cfg.stop_multiplier ?? "2"),
@@ -416,7 +418,6 @@ onMounted(async () => {
       :error="createError"
       :form="createForm"
       :strategy-options="strategyOptions"
-      :version-options="versionOptions"
       :create-fields="createFields"
       :strategies="strategies"
       :strategies-loading="strategiesLoading"
@@ -429,7 +430,6 @@ onMounted(async () => {
       @update:show="createOpen = $event"
       @submit="submitCreate"
       @strategy-change="onStrategyChange"
-      @version-change="onVersionChange"
       @update:form="replaceForm"
       @start-date-change="onStartDateChange"
       @end-date-change="onEndDateChange"
@@ -461,7 +461,8 @@ onMounted(async () => {
       :default-symbols="scanDefaults.symbols"
       :default-signal-interval="scanDefaults.signalInterval"
       :default-execution-interval="scanDefaults.executionInterval"
-      :default-params="scanDefaults.params"
+      :scan-params="scanDefaults.params"
+      :scan-params-schema="scanDefaults.paramsSchema"
       :default-capital="scanDefaults.capital"
       :default-risk-pct="scanDefaults.riskPct"
       :default-stop-multiplier="scanDefaults.stopMultiplier"

@@ -1,8 +1,8 @@
 """回测通用结果与取消异常。
 
-经典单周期 ``BacktestEngine`` 已删除；回测执行只保留 IR 引擎
-（``ir_backtest``）与 CODE ``StrategyRuntime`` + ``MultiPeriodBacktestEngine``。
-本模块只剩两者共用的结果容器与取消信号，避免其它模块从具体引擎导入。
+回测执行只走 IR 引擎（``ir_backtest``）与 CODE ``StrategyRuntime`` +
+``MultiPeriodBacktestEngine``；本模块是两者共用的结果容器与取消信号，
+避免其它模块从具体引擎导入。
 """
 
 from __future__ import annotations

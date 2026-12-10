@@ -14,8 +14,36 @@ from typing import Any, cast
 
 from ..common.trading_calendar import is_holiday_margin_day
 from ..trading.application.strategy.backtest.backtest_service import BacktestJobSpec, _run_strategy_job
-from ..trading.application.strategy.backtest.scan import execute_scan, prepare_scan
+from ..trading.application.strategy.backtest.scan import (
+    ScanRequestError,
+    execute_scan,
+    prepare_scan,
+)
 from ..trading.domain.service.cost_model import cost_model_from_snapshot
+
+# 沙箱回传失败明细有界：全候选失败时最多前 N 条，其余仅标记截断，
+# 防止单条 JSONL 超过父进程响应上限。
+_MAX_ERROR_FAILURES = 20
+
+
+def _scan_error_payload(exc: ScanRequestError) -> dict[str, Any]:
+    """把 `ScanRequestError` 转成结构化错误（父进程据此重建同一 code/context）。
+
+    ``status_code``/``code``/``message``/``context`` 原样保留；仅当 ``failures``
+    列过长时截断到 ``_MAX_ERROR_FAILURES`` 条并标记 ``failures_truncated``。
+    """
+    context = dict(exc.context)
+    failures = context.get("failures")
+    if isinstance(failures, list) and len(failures) > _MAX_ERROR_FAILURES:
+        context["failures"] = failures[:_MAX_ERROR_FAILURES]
+        context["failures_total"] = len(failures)
+        context["failures_truncated"] = True
+    return {
+        "status_code": int(exc.status_code),
+        "code": exc.code,
+        "message": exc.message,
+        "context": context,
+    }
 
 
 def _send(payload: dict[str, Any]) -> None:
@@ -60,9 +88,11 @@ def _run_scan(request: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     raw = json.loads(sys.stdin.readline())
     run_id = str(raw["run_id"])
+    is_scan = False
     try:
         request = dict(raw["request"])
-        if request.get("scan"):
+        is_scan = bool(request.get("scan"))
+        if is_scan:
             _send({"type": "scan_result", "result": _run_scan(request)})
             return
         spec = BacktestJobSpec.from_dict(request)
@@ -75,6 +105,14 @@ def main() -> None:
             cancel_check=lambda: False,
         )
         _send({"type": "report", "report": _report_payload(report)})
+    except ScanRequestError as exc:
+        # 扫描预检/全部候选失败：回传结构化错误，父进程重建 code/status/context。
+        _send(
+            {
+                "type": "error",
+                "error": _scan_error_payload(exc) if is_scan else f"{type(exc).__name__}: {exc}",
+            }
+        )
     except Exception as exc:  # noqa: BLE001 - 父进程落失败状态
         _send({"type": "error", "error": f"{type(exc).__name__}: {exc}"})
 

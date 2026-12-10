@@ -14,7 +14,7 @@ import {
   type EquityPoint,
 } from "../../../api/backtest";
 import { marketApi, type BarRow } from "../../../api/market";
-import type { StrategyStateEvent, StrategyKind } from "../../../api/strategies";
+import type { StrategyStateEvent, StrategyKind, StrategyVersion } from "../../../api/strategies";
 import { strategiesApi } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { alignTradeTsToBar, locateTradeBar } from "../../../lib/trade_markers";
@@ -91,49 +91,57 @@ export function useBacktestDetail(options: {
    *  混画到同一张图（图表本身也按 symbols[0] 渲染）。 */
   const activeChartSymbol = computed(() => chartSymbol.value || symbols.value[0] || "");
 
-  /** 扫描入口资格：只有当前任务对应版本是 CODE 时才可扫描。
-   *  报告里有 `kind`（IR）时直接判断；CODE 报告不带 kind，回退到
-   *  `run.strategy_id + run.param_version` 查策略版本（旧内置 TREND_ATR 查不到 → 不可扫描）。 */
+  /** 扫描入口资格：按策略最新版本（current_version）是否为 CODE 且 runnable 判定；
+   *  扫描默认参数/schema/版本同样来自最新版本详情，报告只提供资金/风险/止损等默认值。 */
   const scanKind = ref<StrategyKind | null>(null);
+  const scanStrategyVersion = ref<number | null>(null);
+  const scanParams = ref<Record<string, unknown> | null>(null);
+  const scanParamsSchema = ref<Record<string, unknown> | null>(null);
   let _scanSeq = 0;
 
   function _resetScanKind() {
     _scanSeq += 1;
     scanKind.value = null;
+    scanStrategyVersion.value = null;
+    scanParams.value = null;
+    scanParamsSchema.value = null;
   }
 
-  async function _resolveScanKind(
-    currentRun: BacktestRunSummary,
-    currentReport: BacktestReport | null,
-  ) {
+  /** current_version 优先；缺失时取最大版本号（扫描只面向最新版本）。 */
+  function _latestStrategyVersion(
+    currentVersion: number | null | undefined,
+    versions: StrategyVersion[],
+  ): StrategyVersion | null {
+    if (!versions.length) return null;
+    if (currentVersion !== null && currentVersion !== undefined) {
+      const current = versions.find((item) => item.version === currentVersion);
+      if (current) return current;
+    }
+    return [...versions].sort((a, b) => b.version - a.version)[0] ?? null;
+  }
+
+  async function _resolveScanKind(currentRun: BacktestRunSummary) {
     const seq = ++_scanSeq;
     scanKind.value = null;
-    if (!isAdmin.value || !currentReport) return;
-    const reportKind = currentReport.config?.kind;
-    if (reportKind === "IR" || reportKind === "LEGACY") {
-      scanKind.value = reportKind;
-      return;
-    }
-    if (reportKind === "CODE") {
-      scanKind.value = "CODE";
-      return;
-    }
+    scanStrategyVersion.value = null;
+    scanParams.value = null;
+    scanParamsSchema.value = null;
+    if (!isAdmin.value) return;
     const strategyId = currentRun.strategy_id;
     if (!strategyId) return;
     try {
       const detail = await strategiesApi.get(strategyId);
       if (seq !== _scanSeq) return;
-      const version = (detail.versions ?? []).find(
-        (item) => item.version === currentRun.param_version,
-      );
-      // 未找到具体版本时不猜当前版本类型：扫描必须绑定历史任务的版本。
-      const kind =
-        version?.kind ??
-        (currentRun.param_version === detail.current_version ? detail.kind : null) ??
-        null;
-      if (kind === "CODE" && version?.runnable !== false) scanKind.value = "CODE";
+      const version = _latestStrategyVersion(detail.current_version, detail.versions ?? []);
+      if (!version) return;
+      const kind = version.kind ?? detail.kind ?? null;
+      if (kind !== "CODE" || version.runnable === false) return;
+      scanKind.value = "CODE";
+      scanStrategyVersion.value = version.version;
+      scanParams.value = version.params ?? null;
+      scanParamsSchema.value = version.params_schema ?? null;
     } catch {
-      // 旧内置任务（TREND_ATR）或策略已删除：只读展示，不提供扫描。
+      // 策略详情不可用或无权限：只读展示，不提供扫描。
       if (seq === _scanSeq) scanKind.value = null;
     }
   }
@@ -244,7 +252,7 @@ export function useBacktestDetail(options: {
       }
 
       // 报告已落定后再判定扫描资格；不阻塞详情首屏。
-      void _resolveScanKind(runResp, report.value);
+      void _resolveScanKind(runResp);
 
       const universe = runResp.universe ?? [];
       if (universe.length && !universe.includes(chartSymbol.value)) {
@@ -408,7 +416,7 @@ export function useBacktestDetail(options: {
 
   /** 登录/角色信息晚于详情加载时补一次扫描资格判定；降级为普通用户立即隐藏。 */
   watch(isAdmin, (admin) => {
-    if (admin && run.value && report.value) void _resolveScanKind(run.value, report.value);
+    if (admin && run.value) void _resolveScanKind(run.value);
     else if (!admin) _resetScanKind();
   });
 
@@ -440,6 +448,9 @@ export function useBacktestDetail(options: {
     symbols,
     activeChartSymbol,
     scanKind,
+    scanStrategyVersion,
+    scanParams,
+    scanParamsSchema,
     rollEvents,
     chartSymbolOptions,
     markers,

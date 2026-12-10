@@ -8,7 +8,7 @@
  *  - 信号周期多选 + 单执行周期；慢执行只提示不阻断；空选择/候选超限在请求前中文阻断；
  *  - 配置/结果两视图：提交后结果置顶，可返回配置重新扫描；
  *  - 结果展示 pending 统计中文标签；快执行整组“不适用”，旧响应缺失显示“未记录”而非 0；
- *  - 网格值只接受逗号/空格分隔的正整数，JSON 文本/非法组合在请求前被拦截。
+ *  - 网格值只接受逗号/空格分隔的整数（0/负数按字段 min/max 判断），JSON 文本/非法组合在请求前被拦截。
  *
  *  真实权限与扫描执行由后端/E2E 覆盖；这里只验证前端表单与请求载荷。
  */
@@ -18,13 +18,14 @@ import { NDatePicker, NInput, NSelect } from "naive-ui";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
-import { SCAN_STRATEGY_ID, scanStrategyDetail } from "./helpers/backtest_scan";
+import { SCAN_PARAMS, SCAN_PARAMS_SCHEMA, SCAN_STRATEGY_ID, scanStrategyDetail } from "./helpers/backtest_scan";
 import {
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
   ROLL_ADJUST_OPTIONS,
   buildCandidatePreview,
   buildScanGrid,
+  buildScanParamFields,
   buildScanPayload,
   isSlowExecution,
   normalizeRollAdjust,
@@ -33,9 +34,11 @@ import {
   pendingStatEntries,
   pendingStatRows,
   rollAdjustLabel,
+  scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,
   validateScanIntervals,
+  type ScanParamField,
   type ScanPayloadInput,
 } from "../src/features/backtest";
 import BacktestView from "../src/features/backtest/BacktestView.vue";
@@ -92,6 +95,8 @@ const REPORT: BacktestReport = {
   metrics: {},
   signal_stats: {},
 };
+
+const SCAN_FIELDS: ScanParamField[] = buildScanParamFields(SCAN_PARAMS_SCHEMA, SCAN_PARAMS);
 
 const SCAN_RESPONSE = {
   signal_intervals: ["day"],
@@ -164,8 +169,9 @@ interface MountOptions {
   /** 覆盖详情/报告 fixture（用于验证旧内置任务与 IR 不可扫描）。 */
   run?: BacktestRunSummary;
   report?: BacktestReport;
-  /** 策略详情响应；缺省返回 CODE 版本，missing 模拟旧 TREND_ATR 已无 DB 行。 */
-  strategyDetail?: "ok" | "missing";
+  /** 策略详情响应；missing 模拟策略已删除，ir 模拟最新版本不是 CODE，
+   *  float-only 模拟最新版本没有可扫描的整数参数。 */
+  strategyDetail?: "ok" | "missing" | "ir" | "float-only";
 }
 
 async function mountBacktestScan(role: "admin" | "user", options: MountOptions = {}) {
@@ -187,9 +193,26 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
       });
       if (url.includes("/api/users")) return Promise.resolve(jsonResponse({ users: [] }));
       if (url.includes("/api/strategies/")) {
-        return options.strategyDetail === "missing"
-          ? Promise.resolve(jsonResponse({ detail: "策略不存在" }, 404))
-          : Promise.resolve(jsonResponse(scanStrategyDetail()));
+        if (options.strategyDetail === "missing") {
+          return Promise.resolve(jsonResponse({ detail: "策略不存在" }, 404));
+        }
+        if (options.strategyDetail === "ir") {
+          return Promise.resolve(jsonResponse(scanStrategyDetail(SCAN_STRATEGY_ID, "IR")));
+        }
+        if (options.strategyDetail === "float-only") {
+          const detail = scanStrategyDetail();
+          const schema = {
+            stop_multiplier: { type: "float", label: "止损 ATR 倍数", default: 2, min: 0.5 },
+          };
+          return Promise.resolve(
+            jsonResponse({
+              ...detail,
+              params_schema: schema,
+              versions: detail.versions.map((version) => ({ ...version, params_schema: schema })),
+            }),
+          );
+        }
+        return Promise.resolve(jsonResponse(scanStrategyDetail()));
       }
       if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
       if (url.includes("/api/backtest/scan")) {
@@ -303,7 +326,7 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
   });
 
-  it("IR 任务不显示扫描按钮，也不再请求策略详情", async () => {
+  it("策略最新版本为 IR 时不显示扫描按钮", async () => {
     const wrapper = await mountBacktestScan("admin", {
       report: {
         run_id: "run-1",
@@ -311,9 +334,11 @@ describe("BacktestView 参数扫描入口（F-28）", () => {
         metrics: {},
         signal_stats: {},
       },
+      strategyDetail: "ir",
     });
     expect(wrapper.find('[data-testid="backtest-scan"]').exists()).toBe(false);
-    expect(calls.some((call) => call.url.includes("/api/strategies/"))).toBe(false);
+    // 扫描资格改为检查最新版本，因此会读取策略详情而不是直接信报告 kind。
+    expect(calls.some((call) => call.url.includes("/api/strategies/"))).toBe(true);
   });
 
   it("普通用户选中同一任务时不渲染扫描按钮，也不显示 admin 范围筛选", async () => {
@@ -466,26 +491,41 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
       end_date: "2026-03-31",
       grid: { fast_window: [5, 10, 20] },
       strategy_id: SCAN_STRATEGY_ID,
-      strategy_version: 1,
+      strategy_version: 2,
     });
     // 旧单值 interval 已删除，不保留双路径。
     expect(scanPost()?.body).not.toHaveProperty("interval");
   });
 
-  it("网格快线值 >= 慢线值时中文提示且不发请求", async () => {
+  it("扫描值低于 schema 下限时中文提示且不发请求", async () => {
     const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
-    // 默认慢线窗口 30；把快线网格改为 30 即构成非法组合。
-    inputByTestId(wrapper, "backtest-scan-grid-values-0").vm.$emit("update:value", "30");
+    // 切换到 ATR 窗口（schema min=2），扫描值 1 低于下限。
+    selectByTestId(wrapper, "backtest-scan-grid-key-0").vm.$emit("update:value", "atr_window");
+    inputByTestId(wrapper, "backtest-scan-grid-values-0").vm.$emit("update:value", "1");
     await flushPromises();
     clickTestId("backtest-scan-submit");
     await flushPromises();
 
     expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
-      "必须小于慢线窗口",
+      "不能小于 2",
     );
     expect(scanPost()).toBeUndefined();
+  });
+
+  it("策略没有整数参数时提示并禁止提交", async () => {
+    const wrapper = await mountBacktestScan("admin", { strategyDetail: "float-only" });
+    await openScan(wrapper);
+    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain(
+      "该策略没有可扫描的整数参数",
+    );
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-submit"]');
+    expect(submit?.disabled).toBe(true);
+    expect(scanPost()).toBeUndefined();
+    // 空参数库时不渲染基础参数输入。
+    expect(document.querySelector('[data-testid="backtest-scan-param-stop_multiplier"]')).toBeNull();
+    expect(wrapper.text()).toContain("参数扫描");
   });
 
   it("多信号周期 + 单执行周期：候选实时展示，请求含两字段且无旧 interval", async () => {
@@ -876,6 +916,7 @@ describe("扫描网格纯函数", () => {
       endDate: null,
       strategyId: SCAN_STRATEGY_ID,
       strategyVersion: 1,
+      fields: SCAN_FIELDS,
       ...overrides,
     };
   }
@@ -887,6 +928,9 @@ describe("扫描网格纯函数", () => {
     );
     expect(buildScanPayload(validScanInput({ strategyVersion: 1 })).payload?.strategy_id).toBe(
       SCAN_STRATEGY_ID,
+    );
+    expect(buildScanPayload(validScanInput({ fields: [] })).error).toContain(
+      "没有可扫描的整数参数",
     );
   });
 
@@ -913,6 +957,16 @@ describe("扫描网格纯函数", () => {
     expect(parseScanValues("5, 10，15 10").values).toEqual([5, 10, 15]);
   });
 
+  it("接受整数（含 0/负数），仍拒绝非整数与 JSON 文本", () => {
+    expect(parseScanValues("-3, 0，3")).toEqual({ values: [-3, 0, 3], error: null });
+    expect(parseScanValues("0").values).toEqual([0]);
+    expect(parseScanValues("-3, -3, 3").values).toEqual([-3, 3]);
+    expect(parseScanValues("1.5").error).toContain("不是整数");
+    expect(parseScanValues("-0.5").error).toContain("不是整数");
+    expect(parseScanValues("abc").error).toContain("不是整数");
+    expect(parseScanValues("[5, 10]").error).toContain("不支持 JSON 文本");
+  });
+
   it("JSON 数组/对象文本被拒绝", () => {
     expect(parseScanValues("[5, 10]").error).toContain("不支持 JSON 文本");
     expect(parseScanValues('{"fast_window": [5]}').error).toContain("不支持 JSON 文本");
@@ -920,12 +974,15 @@ describe("扫描网格纯函数", () => {
 
   it("重复参数名与空网格返回中文错误", () => {
     expect(
-      buildScanGrid([
-        { key: "fast_window", values: "5" },
-        { key: "fast_window", values: "10" },
-      ]).error,
+      buildScanGrid(
+        [
+          { key: "fast_window", values: "5" },
+          { key: "fast_window", values: "10" },
+        ],
+        SCAN_FIELDS,
+      ).error,
     ).toContain("重复");
-    expect(buildScanGrid([{ key: "", values: "" }]).error).toContain("不能为空");
+    expect(buildScanGrid([{ key: "", values: "" }], SCAN_FIELDS).error).toContain("不能为空");
   });
 
   it("信号周期规范化与执行周期约束（慢执行合法）", () => {
@@ -983,13 +1040,14 @@ describe("扫描网格纯函数", () => {
       ["day", "15m"],
       [{ key: "fast_window", values: "5, 10, 20" }],
       { fast_window: 10, slow_window: 30, atr_window: 20 },
+      SCAN_FIELDS,
     );
     expect(preview.count).toBe(6);
     expect(preview.labels[0]).toContain("15m · fast_window=5");
   });
 
   it("候选数超过上限时构建请求返回中文错误", () => {
-    const fast = Array.from({ length: 20 }, (_, index) => String(index + 1)).join(",");
+    const fast = Array.from({ length: 20 }, (_, index) => String(index + 2)).join(",");
     const slow = Array.from({ length: 20 }, (_, index) => String(index + 101)).join(",");
     const built = buildScanPayload({
       symbols: ["rb"],
@@ -1007,26 +1065,62 @@ describe("扫描网格纯函数", () => {
       endDate: null,
       strategyId: SCAN_STRATEGY_ID,
       strategyVersion: 1,
+      fields: SCAN_FIELDS,
     });
     expect(built.payload).toBeNull();
     expect(built.error).toContain(`上限 ${MAX_SCAN_CANDIDATES}`);
   });
 
-  it("网格与基础参数组合校验：快线 < 慢线、ATR >= 2", () => {
-    const params = { fast_window: 10, slow_window: 30, atr_window: 20 };
-    expect(validateScanGridValues({}, params)).toBeNull();
-    // 只扫描快线：与基础慢线值比较。
-    expect(validateScanGridValues({ fast_window: [5, 10, 20] }, params)).toBeNull();
-    expect(validateScanGridValues({ fast_window: [30] }, params)).toContain("必须小于慢线窗口");
-    // 两参数同时扫描：按组合交叉校验，任一组合越界即拦截。
-    expect(validateScanGridValues({ fast_window: [15], slow_window: [10, 40] }, params)).toContain(
-      "必须小于慢线窗口",
+  it("扫描字段按 schema 只保留 int，默认值优先取版本 params", () => {
+    const fields = buildScanParamFields(SCAN_PARAMS_SCHEMA, { fast_window: 7 });
+    expect(fields.map((field) => field.key)).toEqual(["fast_window", "slow_window", "atr_window"]);
+    const defaults = scanParamDefaults(fields, { slow_window: 50 });
+    expect(defaults).toEqual({ fast_window: 7, slow_window: 50, atr_window: 18 });
+    // 缺少版本取值时回落 schema 默认值。
+    expect(scanParamDefaults(fields, null)).toEqual({
+      fast_window: 7,
+      slow_window: 34,
+      atr_window: 18,
+    });
+  });
+
+  it("网格值校验按 schema min/max，不再有快线/慢线固定规则", () => {
+    expect(validateScanGridValues({}, SCAN_FIELDS)).toBeNull();
+    expect(validateScanGridValues({ fast_window: [5, 10, 20] }, SCAN_FIELDS)).toBeNull();
+    // 快线扫描值 30 不再被“必须小于慢线”拦截；只受 schema 约束。
+    expect(validateScanGridValues({ fast_window: [30] }, SCAN_FIELDS)).toBeNull();
+    expect(validateScanGridValues({ atr_window: [1] }, SCAN_FIELDS)).toContain("不能小于 2");
+    expect(validateScanGridValues({ atr_window: [2, 5] }, SCAN_FIELDS)).toBeNull();
+    const capped: ScanParamField[] = [
+      { key: "window", label: "窗口", defaultValue: 5, min: 2, max: 10 },
+    ];
+    expect(validateScanGridValues({ window: [11] }, capped)).toContain("不能大于 10");
+    expect(validateScanGridValues({ window: [0] }, capped)).toContain("不能小于 2");
+    // 非整数仍拒绝（文案不再限定“正整数”）。
+    expect(validateScanGridValues({ window: [2.5] }, capped)).toContain("必须是整数");
+    // 字段 min≤0 时，0/负数合法，只按 min/max 判定。
+    const signed: ScanParamField[] = [
+      { key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 },
+    ];
+    expect(validateScanGridValues({ bias: [-3, 0, 3] }, signed)).toBeNull();
+    expect(validateScanGridValues({ bias: [-6] }, signed)).toContain("不能小于 -5");
+    expect(validateScanGridValues({ bias: [6] }, signed)).toContain("不能大于 5");
+    // 字段不存在仍需报错。
+    expect(validateScanGridValues({ missing: [1] }, signed)).toContain("不支持参数");
+  });
+
+  it("字段 min≤0 时负整数/0 网格值可提交（与后端 schema 一致）", () => {
+    const signed: ScanParamField[] = [
+      { key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 },
+    ];
+    const built = buildScanPayload(
+      validScanInput({
+        params: { bias: 0 },
+        gridRows: [{ key: "bias", values: "-3, 0, 3" }],
+        fields: signed,
+      }),
     );
-    expect(validateScanGridValues({ fast_window: [5, 10], slow_window: [15, 30] }, params)).toBeNull();
-    // 只扫描慢线：与基础快线值比较。
-    expect(validateScanGridValues({ slow_window: [10] }, params)).toContain("必须小于慢线窗口");
-    // ATR 扫描值下限与基础参数一致。
-    expect(validateScanGridValues({ atr_window: [1, 3] }, params)).toContain("不能小于 2");
-    expect(validateScanGridValues({ atr_window: [2, 5] }, params)).toBeNull();
+    expect(built.error).toBeNull();
+    expect(built.payload?.grid).toEqual({ bias: [-3, 0, 3] });
   });
 });

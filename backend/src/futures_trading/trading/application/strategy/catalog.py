@@ -81,7 +81,8 @@ async def create_strategy(
       code.entrypoints``，写 ``kind=CODE``；
     - ``template_key`` / ``mode=TEMPLATE``：服务端从模板自动生成 PLAN 与
       entrypoints（``kind=CODE``），前端不提交 PLAN；
-    - 未传 mode 且无 PLAN/IR/代码对象：保留旧 LEGACY 创建路径（已退役）。
+    - 未传 mode 且无 PLAN/IR/代码对象：仅接受纯代码入参，版本标记 LEGACY（只读）；
+      新建策略必须 IR/CODE。
     LEGACY 显式请求一律 422；任何新契约失败都在写库前拒绝，不落无 PLAN 版本。
     """
     name = require_str(name, "策略名称")
@@ -178,7 +179,7 @@ async def create_strategy(
 
     legacy_code = source
     if prepared is None:
-        # 旧兼容路径：无 PLAN 的纯代码创建，显式 LEGACY（统一退役）。
+        # 纯代码入参且无 PLAN：标记 LEGACY（只读）；新建策略必须 IR/CODE。
         if not legacy_code.strip():
             raise ValidationError("策略代码不能为空")
         params_dict = dict(params or {})

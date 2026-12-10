@@ -1,12 +1,29 @@
-/** 回测扫描共享 fixture：扫描必须绑定 CODE 策略版本，IR/LEGACY/旧内置任务不可扫描。
+/** 回测扫描共享 fixture：扫描绑定策略最新版本（current_version），IR/LEGACY 不可扫描。
  *  单测与 E2E 共用同一份版本结构，避免各处手写同名 STRATEGY_DETAIL 重复。
  */
 
 export const SCAN_STRATEGY_ID = "strat-scan";
 
-/** CODE 策略详情（`GET /api/strategies/:id`）；默认版本 1 但当前版本 2，
- *  用于验证扫描按 run.param_version 精确匹配历史版本而不是一律取当前版本。 */
-export function scanStrategyDetail(strategyId: string = SCAN_STRATEGY_ID) {
+export const SCAN_PARAMS_SCHEMA = {
+  fast_window: { type: "int", label: "快速均线窗口", default: 12, min: 2 },
+  slow_window: { type: "int", label: "慢速均线窗口", default: 34, min: 3 },
+  atr_window: { type: "int", label: "ATR 窗口", default: 18, min: 2 },
+  stop_multiplier: { type: "float", label: "止损 ATR 倍数", default: 2, min: 0.5, step: 0.1 },
+};
+
+export const SCAN_PARAMS = {
+  fast_window: 10,
+  slow_window: 30,
+  atr_window: 20,
+  stop_multiplier: 2,
+};
+
+/** CODE 策略详情（`GET /api/strategies/:id`）；当前版本 2 为最新，v1 为历史版本。
+ *  扫描必须按 current_version=2 取参数/schema/版本，而不是回测任务的 param_version=1。 */
+export function scanStrategyDetail(
+  strategyId: string = SCAN_STRATEGY_ID,
+  kind: "CODE" | "IR" = "CODE",
+) {
   return {
     id: 1,
     strategy_id: strategyId,
@@ -16,20 +33,32 @@ export function scanStrategyDetail(strategyId: string = SCAN_STRATEGY_ID) {
     status: "ACTIVE",
     created_at: "2026-11-15T00:00:00",
     current_version: 2,
-    kind: "CODE" as const,
+    kind,
     runnable: true,
     code: "class S: pass",
-    params_schema: {},
+    params_schema: SCAN_PARAMS_SCHEMA,
+    params: SCAN_PARAMS,
     versions: [
       {
         version: 1,
-        kind: "CODE" as const,
-        params: { fast_window: 10, slow_window: 30, atr_window: 20 },
+        kind,
+        params: { ...SCAN_PARAMS, fast_window: 8, slow_window: 26 },
         code: "class S: pass",
         code_hash: null,
-        params_schema: {},
-        changelog: "",
+        params_schema: SCAN_PARAMS_SCHEMA,
+        changelog: "历史版本",
         created_at: "2026-11-15T00:00:00",
+        runnable: true,
+      },
+      {
+        version: 2,
+        kind,
+        params: SCAN_PARAMS,
+        code: "class S: pass",
+        code_hash: null,
+        params_schema: SCAN_PARAMS_SCHEMA,
+        changelog: "最新版本",
+        created_at: "2026-11-16T00:00:00",
         runnable: true,
       },
     ],

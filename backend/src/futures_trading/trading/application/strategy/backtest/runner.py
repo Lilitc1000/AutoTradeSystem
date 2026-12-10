@@ -1,7 +1,7 @@
 """回测报告容器（IR/CODE 共用）。
 
-经典单周期 ``run_backtest`` 已删除；本模块只保留报告数据结构与 JSON 安全
-转换，供 ``ir_backtest``/``strategy_backtest`` 组装结果。
+本模块只保留报告数据结构与 JSON 安全转换，供 ``ir_backtest``/
+``strategy_backtest`` 组装结果。
 """
 
 from __future__ import annotations

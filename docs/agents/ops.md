@@ -344,6 +344,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile` 三档（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24`；318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |
 | 以为结算自动拉取对所有账号/时段都一样 | 结算窗口随账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20，`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D（`settlements.md`） | 2026-11-26 |
 | 给 validation 容器挂仓库根 `..:/workspace` | 只挂 `../backend:/workspace/backend`；仓库根会让 `Settings` 读到 `/workspace/.devcontainer/.env` 的业务密钥（JWT/加密密钥/Redis 默认密码），绕过 ACL。`environment` 无 `env_file` 仍不够——pydantic 直接读文件。改后验证容器内 `.env` 不存在且 `jwt_secret_key`/`settings_encryption_key`/`simnow_*` 为空 | 2026-12-03 |
+| 脱敏 `compose config` 只按 `PASSWORD=` 键名 | `DATABASE_URL`/`REDIS_URL` 的密码在 `://user:pass@` 内，必须用 URL 正则再次脱敏并校验 0 泄露；脱敏占位符用 `REDACTED`（YAML 中 `*` 是 alias）。若已进入会话/证据，按事故轮换 dev 凭据 | 2026-12-10 |
 
 ## OpenCTP/TTS test-only profile（2026-11-07）
 

@@ -23,3 +23,5 @@ tests/common/test_settings.py
 tests/infrastructure/test_ctp_bar_aggregation.py
 tests/infrastructure/test_bar_canonical_arbiter.py
 tests/infrastructure/test_ctp_settlement_query.py
+tests/platform/test_backtest_scan_protocol.py
+tests/infrastructure/test_backtest_scan_client.py

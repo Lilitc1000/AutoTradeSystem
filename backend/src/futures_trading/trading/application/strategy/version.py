@@ -74,7 +74,8 @@ async def add_version(
     """新增不可变版本（只增不改），并更新策略当前代码。
 
     ``mode=IR|CODE`` 必须先通过 PLAN + 执行快照校验；新契约版本必须
-    带 PLAN 才落库。未传 mode 且无 PLAN/IR：保留旧 LEGACY 路径（已退役）。
+    带 PLAN 才落库。未传 mode 且无 PLAN/IR：仅接受纯代码入参，版本标记
+    LEGACY（只读）；新增版本必须 IR/CODE。
     """
     mode_token = normalize_strategy_mode(mode)
     if mode_token == "LEGACY":

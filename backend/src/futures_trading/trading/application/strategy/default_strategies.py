@@ -1,12 +1,12 @@
-"""内置策略模板注册表（R-22、R-24）。
+"""策略模板注册表（R-22、R-24）。
 
 模板是「常用策略」的唯一真相源：常量模块承载 code / params_schema /
 default_params / 默认品种 / 支持周期；前端只能通过
-``GET /api/strategies/templates`` 读取（不返回 code），不得内置副本。
+``GET /api/strategies/templates`` 读取（不返回 code），不得保留副本。
 
 种子策略（``seed_default_strategy``）与「常用策略」创建都从这里取模板；
 模板不可用时 fail-closed（用户创建整体回滚 / 创建请求 422），禁止回退到
-前端内置模板或旧「内置策略」入口。
+前端副本或其它模板来源。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from futures_trading.strategy_sdk import Bar, CodeContext, Strategy
 
 
 class DefaultTrendAtr(Strategy):
-    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（SDK v2）。"""
+    """默认趋势策略：SMA 交叉开仓 + ATR 固定止损（当前策略 SDK）。"""
 
     name = "默认趋势策略"
     supported_intervals = ("15m", "60m")

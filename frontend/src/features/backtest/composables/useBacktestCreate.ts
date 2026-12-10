@@ -1,7 +1,7 @@
 /** 新建回测表单/数据加载/提交（从 BacktestView 抽出）。
  *
  *  约束保持：策略详情快速切换用 `_strategyDetailSeq` + 当前 id 双校验（F-101）；
- *  先展示策略列表再后台补 runnable（LEGACY 不可创建/重跑）；
+ *  先展示策略列表再后台补 runnable（历史只读版本不可创建/重跑）；
  *  品种默认勾选散户高/中，已有选择不覆盖，stale 时保持空并提示手动选择。
  */
 
@@ -66,7 +66,8 @@ export function useBacktestCreate(options: {
     validateDateRange(createForm.startDate, createForm.endDate),
   );
 
-  /** R-22/R-24：策略下拉只列本人用户策略（默认副本就是普通策略），不再提供内置入口。 */
+  /** R-22/R-24：策略下拉只列本人用户策略（默认副本就是普通策略）；
+   *  参数与版本统一取策略最新版本，不提供其他入口。 */
   const strategyOptions = computed(() =>
     strategies.value.map((item) => ({
       label: item.source_template_key
@@ -76,27 +77,26 @@ export function useBacktestCreate(options: {
     })),
   );
 
-  const versionOptions = computed(() =>
-    // LEGACY 版本只读，不进入回测版本下拉。
-    (strategyDetail.value?.versions ?? [])
-      .filter((item) => item.runnable !== false)
-      .map((item) => ({
-        label: `v${item.version}${item.changelog ? ` · ${item.changelog}` : ""}`,
-        value: item.version,
-      })),
-  );
-
+  /** 新建回测只使用策略最新版本：优先 current_version，缺失时回退最后一个可运行版本。 */
   const selectedVersion = computed<StrategyVersion | null>(() => {
-    const versions = (strategyDetail.value?.versions ?? []).filter(
-      (item) => item.runnable !== false,
-    );
-    if (!versions.length) return null;
+    const detail = strategyDetail.value;
+    if (!detail) return null;
+    const versions = detail.versions ?? [];
+    const current =
+      detail.current_version === null || detail.current_version === undefined
+        ? null
+        : versions.find(
+            (item) => item.version === detail.current_version && item.runnable !== false,
+          );
+    if (current) return current;
     return (
-      versions.find((item) => item.version === createForm.version) ?? versions[versions.length - 1]
+      [...versions]
+        .filter((item) => item.runnable !== false)
+        .sort((a, b) => b.version - a.version)[0] ?? null
     );
   });
 
-  /** 参数表单只按所选版本的 schema 渲染（不展示 JSON 文本域）。 */
+  /** 参数表单只按最新版本的 schema 渲染（不展示 JSON 文本域）。 */
   const createFields = computed<ParamField[]>(() => {
     if (!createForm.strategyId) return [];
     return buildParamFields(selectedVersion.value?.params_schema ?? {});
@@ -111,7 +111,7 @@ export function useBacktestCreate(options: {
       const seq = ++_strategiesSeq;
       // 先展示列表，避免逐条详情（可能慢/挂起）阻塞回测弹窗。
       strategies.value = list;
-      // LEGACY 不可创建/重跑回测。列表 brief 目前不带 kind/runnable，
+      // 历史只读版本不可创建/重跑回测。列表 brief 目前不带 kind/runnable，
       // 后台逐条拉详情补全后过滤；详情失败时保留策略，避免误伤正常策略。
       void Promise.all(
         list.map(async (item) => {
@@ -192,7 +192,16 @@ export function useBacktestCreate(options: {
       const detail = await strategiesApi.get(strategyId);
       if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
       strategyDetail.value = detail;
-      const latest = [...detail.versions].reverse().find((item) => item.runnable !== false);
+      const versions = detail.versions ?? [];
+      const current =
+        detail.current_version === null || detail.current_version === undefined
+          ? null
+          : versions.find(
+              (item) => item.version === detail.current_version && item.runnable !== false,
+            );
+      const latest =
+        current ??
+        [...versions].sort((a, b) => b.version - a.version).find((item) => item.runnable !== false);
       createForm.version = latest?.version ?? null;
     } catch (e) {
       if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
@@ -203,11 +212,6 @@ export function useBacktestCreate(options: {
   /** 弹窗受控字段变更：保持 reactive 对象身份，避免子组件直接改 prop。 */
   function replaceForm(next: BacktestCreateForm) {
     Object.assign(createForm, next);
-  }
-
-  function onVersionChange(value: string | number | null) {
-    createForm.version = typeof value === "number" ? value : null;
-    createForm.paramValues = {};
   }
 
   function setParam(key: string, value: unknown) {
@@ -240,7 +244,7 @@ export function useBacktestCreate(options: {
     ) {
       return "历史策略，需迁移后运行，不能创建回测";
     }
-    if (createForm.version === null) return "请选择策略版本";
+    if (createForm.version === null) return "该策略没有可运行版本，请先在策略库保存版本";
     if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
     const params = buildParamValues(
       createFields.value,
@@ -305,7 +309,6 @@ export function useBacktestCreate(options: {
     strategiesLoading,
     strategiesError,
     strategyOptions,
-    versionOptions,
     createFields,
     instruments,
     instrumentsLoading,
@@ -314,7 +317,6 @@ export function useBacktestCreate(options: {
     openCreate,
     loadInstruments,
     onStrategyChange,
-    onVersionChange,
     replaceForm,
     setParam,
     onStartDateChange,

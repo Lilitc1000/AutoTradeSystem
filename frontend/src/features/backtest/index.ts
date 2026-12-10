@@ -10,7 +10,6 @@ export type {
   ScanResultRow,
 } from "./api";
 export {
-  BUILTIN_SCAN_PARAM_FIELDS,
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
   MAX_SCAN_GRID_PARAMS,
@@ -24,8 +23,8 @@ export {
   SLOW_EXECUTION_NOTICE,
   buildCandidatePreview,
   buildScanGrid,
+  buildScanParamFields,
   buildScanPayload,
-  builtinScanParamDefaults,
   intervalLabelFromMinutes,
   intervalMinutes,
   isSlowExecution,
@@ -38,19 +37,20 @@ export {
   rollAdjustLabel,
   rollAdjustNotApplicableText,
   scanGridCombinationCount,
+  scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,
   validateScanIntervals,
   validateScanParams,
 } from "./scan";
 export type {
-  BuiltinScanParamField,
   CandidatePreview,
   PendingStatEntry,
   PendingStatField,
   PendingStatRow,
   RollAdjustOption,
   ScanGridRow,
+  ScanParamField,
   ScanPayloadInput,
 } from "./scan";
 export { LEGACY_META_TEXT, LEGACY_ROLL_NOTE, buildReportMeta } from "./reportMeta";

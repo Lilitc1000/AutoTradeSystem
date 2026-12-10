@@ -170,7 +170,8 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(strategySelect).toBeVisible();
   await expect(strategySelect).not.toContainText("内置趋势策略（TREND_ATR）");
   await expect(page.getByTestId("backtest-no-strategy")).toHaveCount(0);
-  await expect(page.getByTestId("backtest-version-select")).toBeVisible();
+  // 回测固定使用策略最新版本，不再提供历史版本下拉。
+  await expect(page.getByTestId("backtest-version-select")).toHaveCount(0);
   await page.getByRole("button", { name: "取消" }).last().click();
 });
 

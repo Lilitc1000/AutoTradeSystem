@@ -8,7 +8,10 @@
  *  - 信号周期多选（1..4，checkbox）+ 单执行周期；**慢执行合法**，只提示不阻断；
  *  - 慢执行提示：等待下一根执行 bar、open 前用已收盘信号数据重确认、失效丢弃、不承诺立即成交；
  *  - 候选组合实时展示（信号周期 × 参数网格）；空选择/候选超限在请求前中文阻断；
- *  - 扫描是同步长请求：提交中禁用重复提交，关闭/取消只停止前端等待（后端继续）；
+ *  - 扫描参数来自策略最新版本 schema：只接受 int 字段，float/bool/string/enum 不进入；
+ *    没有可扫描字段时明确提示并禁止提交；
+ *  - 扫描请求同步等待结果，但后端只投递队列、由 `backtest_worker` 在沙箱执行；
+ *    提交中禁用重复提交，关闭/取消只停止前端等待（后端继续）；
  *  - 结果行同时标注信号周期与执行周期，单候选失败独立列表，不按 0 冒充成功；
  *  - 结果展示 pending_stats（中文标签，标题不再中英混排）；快执行无慢执行组合时整组
  *    显示“不适用”，缺失字段显示“不适用”并置灰，不得用 0 冒充。
@@ -51,7 +54,6 @@ import { changeClass, fmt } from "../../lib/format";
 import type { RollAdjustMode } from "../../api/backtest";
 import { ScanError, scanApi, type ScanResponse } from "./api";
 import {
-  BUILTIN_SCAN_PARAM_FIELDS,
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
   PENDING_STATS_TITLE,
@@ -60,28 +62,33 @@ import {
   SCAN_INTERVAL_OPTIONS,
   buildCandidatePreview,
   buildScanGrid,
+  buildScanParamFields,
   buildScanPayload,
-  builtinScanParamDefaults,
   isSlowExecution,
   normalizeSignalIntervals,
   pendingStatRows,
   rollAdjustLabel,
+  scanParamDefaults,
   slowExecutionNotice,
   validateScanGridValues,
   validateScanIntervals,
   type ScanGridRow,
+  type ScanParamField,
 } from "./scan";
 
 const props = defineProps<{
   show: boolean;
-  /** 当前回测任务的 CODE 策略版本；扫描请求必须显式携带。 */
+  /** 当前回测任务的策略 id；扫描请求必须显式携带。 */
   strategyId: string;
+  /** 策略最新版本（current_version）；扫描请求必须显式携带。 */
   strategyVersion: number;
+  /** 策略最新版本参数与 schema；用于动态生成基础参数与网格字段。 */
+  scanParams: Record<string, unknown> | null;
+  scanParamsSchema: Record<string, unknown> | null;
   defaultSymbols: string[];
   defaultSignalInterval: string;
   /** 报告里的真实执行周期；缺失时回退到信号周期。 */
   defaultExecutionInterval: string;
-  defaultParams: Record<string, unknown> | null;
   defaultCapital: string;
   defaultRiskPct: string;
   defaultStopMultiplier: string;
@@ -102,6 +109,18 @@ const scanOpen = computed({
   set: (value: boolean) => emit("update:show", value),
 });
 
+/** 只把 schema 中 type=int 的字段纳入扫描；float/bool/string/enum 不进入。 */
+const scanFields = computed<ScanParamField[]>(() =>
+  buildScanParamFields(props.scanParamsSchema, props.scanParams),
+);
+
+const noScanFields = computed(() => scanFields.value.length === 0);
+
+function defaultGridRows(): ScanGridRow[] {
+  const first = scanFields.value[0];
+  return first ? [{ key: first.key, values: "5, 10, 20" }] : [];
+}
+
 interface ScanFormState {
   symbolKeys: string[];
   signalIntervals: string[];
@@ -120,8 +139,8 @@ const form = reactive<ScanFormState>({
   symbolKeys: [],
   signalIntervals: [],
   executionInterval: "",
-  paramValues: builtinScanParamDefaults(null),
-  gridRows: [{ key: "fast_window", values: "5, 10, 20" }],
+  paramValues: scanParamDefaults(scanFields.value, null),
+  gridRows: defaultGridRows(),
   capital: "1000000",
   riskPct: "0.01",
   stopMultiplier: "2",
@@ -165,7 +184,12 @@ const slowNotice = computed(() =>
   slowExecutionNotice(form.signalIntervals, form.executionInterval),
 );
 const candidatePreview = computed(() =>
-  buildCandidatePreview(form.signalIntervals, form.gridRows, form.paramValues),
+  buildCandidatePreview(
+    form.signalIntervals,
+    form.gridRows,
+    form.paramValues,
+    scanFields.value,
+  ),
 );
 const candidateLimitError = computed(() =>
   candidatePreview.value.count > MAX_SCAN_CANDIDATES
@@ -241,8 +265,8 @@ function resetForm(): void {
   form.symbolKeys = treeKeysFromSymbols(props.defaultSymbols);
   form.signalIntervals = [signal];
   form.executionInterval = _defaultExecutionInterval(signal);
-  form.paramValues = builtinScanParamDefaults(props.defaultParams);
-  form.gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
+  form.paramValues = scanParamDefaults(scanFields.value, props.scanParams);
+  form.gridRows = defaultGridRows();
   form.capital = props.defaultCapital;
   form.riskPct = props.defaultRiskPct;
   form.stopMultiplier = props.defaultStopMultiplier;
@@ -299,19 +323,21 @@ function gridKeyOptions(rowIndex: number): SelectOption[] {
     .filter((_, index) => index !== rowIndex)
     .map((row) => row.key)
     .filter(Boolean);
-  return BUILTIN_SCAN_PARAM_FIELDS.filter((field) => !used.includes(field.key)).map((field) => ({
-    label: field.label,
-    value: field.key,
-  }));
+  return scanFields.value
+    .filter((field) => !used.includes(field.key))
+    .map((field) => ({
+      label: field.label,
+      value: field.key,
+    }));
 }
 
 function addGridRow(): void {
   if (form.gridRows.length >= 2) return;
   const used = form.gridRows.map((row) => row.key);
   const next =
-    BUILTIN_SCAN_PARAM_FIELDS.find((field) => !used.includes(field.key)) ??
-    BUILTIN_SCAN_PARAM_FIELDS[0];
-  form.gridRows = [...form.gridRows, { key: next?.key ?? "", values: "" }];
+    scanFields.value.find((field) => !used.includes(field.key)) ?? scanFields.value[0];
+  if (!next) return;
+  form.gridRows = [...form.gridRows, { key: next.key, values: "" }];
 }
 
 function removeGridRow(index: number): void {
@@ -338,15 +364,21 @@ function onEndDateChange(value: string | [string, string] | null): void {
 
 function _previewError(): string | null {
   const signals = normalizeSignalIntervals(form.signalIntervals);
-  const { grid, error: gridError } = buildScanGrid(form.gridRows);
+  if (noScanFields.value) return "该策略没有可扫描的整数参数";
+  const { grid, error: gridError } = buildScanGrid(form.gridRows, scanFields.value);
   if (gridError) return gridError;
-  return validateScanGridValues(grid, form.paramValues) ?? (signals.length === 0 ? "请至少选择一个信号周期" : null);
+  return validateScanGridValues(grid, scanFields.value) ?? (signals.length === 0 ? "请至少选择一个信号周期" : null);
 }
 
 async function submit(): Promise<void> {
   if (loading.value) return;
   error.value = null;
   errorCode.value = null;
+  if (noScanFields.value) {
+    error.value = "该策略没有可扫描的整数参数";
+    view.value = "config";
+    return;
+  }
   const built = buildScanPayload({
     symbols: symbolsFromTreeKeys(form.symbolKeys),
     signalIntervals: form.signalIntervals,
@@ -361,6 +393,7 @@ async function submit(): Promise<void> {
     rollAdjust: form.rollAdjust,
     strategyId: props.strategyId,
     strategyVersion: props.strategyVersion,
+    fields: scanFields.value,
   });
   if (built.error || !built.payload) {
     // 表单本地校验失败仍留在配置视图，错误贴近字段；不制造“结果”层级。
@@ -466,6 +499,15 @@ function onShow(value: boolean): void {
       <div v-if="errorCode" class="scan-error-next">
         下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。
       </div>
+    </n-alert>
+    <n-alert
+      v-if="noScanFields"
+      type="warning"
+      :bordered="false"
+      class="page-alert"
+      data-testid="backtest-scan-no-params"
+    >
+      该策略没有可扫描的整数参数，请先在策略库为最新版本定义整数参数后再扫描。
     </n-alert>
     <n-form label-placement="top" size="small">
       <n-form-item label="品种" required>
@@ -624,11 +666,12 @@ function onShow(value: boolean): void {
       <n-form-item label="基础参数">
         <div class="field-block">
           <div class="scan-param-grid">
-            <div v-for="field in BUILTIN_SCAN_PARAM_FIELDS" :key="field.key" class="scan-param-item">
+            <div v-for="field in scanFields" :key="field.key" class="scan-param-item">
               <span class="scan-param-label">{{ field.label }}</span>
               <n-input-number
                 :value="paramValue(field.key)"
-                :min="field.min"
+                :min="field.min ?? undefined"
+                :max="field.max ?? undefined"
                 :step="1"
                 :precision="0"
                 style="width: 100%"
@@ -637,7 +680,7 @@ function onShow(value: boolean): void {
               />
             </div>
           </div>
-          <div class="field-hint">初值取自当前任务报告的参数与版本，缺失时用默认值。</div>
+          <div class="field-hint">初值取自策略最新版本参数与 schema；缺失时用默认值。</div>
         </div>
       </n-form-item>
 
@@ -675,13 +718,13 @@ function onShow(value: boolean): void {
           <div class="scan-grid-actions">
             <n-button
               size="tiny"
-              :disabled="form.gridRows.length >= 2"
+              :disabled="noScanFields || form.gridRows.length >= 2"
               data-testid="backtest-scan-grid-add"
               @click="addGridRow"
             >
               + 添加参数
             </n-button>
-            <span class="field-hint">值用逗号/空格分隔正整数；不接受 JSON 文本。</span>
+            <span class="field-hint">值用逗号/空格分隔整数（含 0/负数，按参数范围校验）；不接受 JSON 文本。</span>
           </div>
         </div>
       </n-form-item>
@@ -872,6 +915,7 @@ function onShow(value: boolean): void {
           <n-button
             size="small"
             type="primary"
+            :disabled="noScanFields"
             data-testid="backtest-scan-submit"
             @click="submit"
           >

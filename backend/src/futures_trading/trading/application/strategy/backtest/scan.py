@@ -6,6 +6,9 @@
 - 候选 = ``(signal_interval, 参数组合)`` 笛卡尔积；``execution_interval``
   是全局单值，不作为候选维度。基准参数来自策略版本 ``params``，请求
   ``params`` 覆盖基准，``grid`` 再做组合。
+- ``grid`` 按策略版本 ``params_schema`` 校验：参数名必须在 schema 中，
+  只允许整数类型（``int``/``integer``/``long``，或裸默认值为整数），
+  扫描值须为整数并满足 schema ``min``/``max``。
 - 候选**线性**执行：同一时刻只跑一个候选，每个候选独立
   ``StrategyRuntime``/``BacktestBroker``/``Portfolio``，不共享持仓、
   不写 DB/ownership。单候选失败进 ``failures``，0 成功才 422。
@@ -19,11 +22,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from itertools import product
+from time import monotonic
 from typing import Any
 
 from .....common.errors import ValidationError
@@ -35,9 +40,15 @@ from ....domain.service.cost_model import CostModel
 from ....infrastructure.market_data.contract_chain import load_contract_map
 from ....infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from ...roll import DEFAULT_ROLL_ADJUST, ROLL_ADJUST_MODES, RollBook, normalize_contracts
+from ..contract.schema import param_type, param_value_error
 from ..live.strategy_runtime import StrategyRuntime
 from .backtest_service import MIN_BARS_IN_RANGE, _filter_bars_by_day, _interval_minutes
 from .metrics import compute_instance_metrics
+from .scan_sandbox import (
+    ScanExecutionCancelled,
+    ScanExecutionTimeout,
+    iter_sandbox_messages,
+)
 from .strategy_backtest import MultiPeriodBacktestEngine
 
 # 与设计 §D2 / §13 #1 一致：执行周期允许集合与信号周期相同。
@@ -51,15 +62,28 @@ CandidateHook = Callable[["ScanCandidate"], None]
 
 
 class ScanRequestError(Exception):
-    """扫描请求预检失败；router 统一映射为 422 ``{code,message,context}``。"""
+    """扫描请求预检/执行失败；router 统一映射为 ``{code,message,context}``。
+
+    默认 ``status_code=422``；投递链路的失败（413/429/503/504）由 dispatch
+    显式传入状态码，router 不猜测、不静默降级。
+    """
 
     status_code = 422
 
-    def __init__(self, code: str, message: str, **context: object) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int | None = None,
+        **context: object,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.context = dict(context)
+        if status_code is not None:
+            self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -149,7 +173,7 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
         )
 
     base_params = _normalize_base_params(raw)
-    grid = _normalize_grid(raw.get("grid"))
+    grid = _normalize_grid(raw.get("grid"), raw.get("params_schema"))
     combos = _param_combinations(grid)
     candidate_count = len(signals) * len(combos)
     if candidate_count > MAX_CANDIDATES:
@@ -226,8 +250,12 @@ def _normalize_base_params(raw: Mapping[str, Any]) -> dict[str, Any]:
     return base
 
 
-def _normalize_grid(raw: Any) -> dict[str, tuple[int, ...]]:
+def _normalize_grid(
+    raw: Any, params_schema: Any
+) -> dict[str, tuple[int, ...]]:
+    """按策略版本 ``params_schema`` 校验扫描网格；只允许整数参数。"""
     values = dict(raw) if isinstance(raw, Mapping) else {}
+    schema = dict(params_schema) if isinstance(params_schema, Mapping) else {}
     if not values:
         raise ScanRequestError("SCAN_GRID_INVALID", "扫描网格不能为空")
     if len(values) > MAX_GRID_PARAMS:
@@ -241,9 +269,10 @@ def _normalize_grid(raw: Any) -> dict[str, tuple[int, ...]]:
         raw_values = values[key]
         if not name:
             raise ScanRequestError("SCAN_GRID_INVALID", "扫描参数名不能为空")
+        field = _scannable_int_field(name, schema)
         if not isinstance(raw_values, (list, tuple)) or not raw_values:
             raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {name} 的扫描值不能为空")
-        parsed = sorted({_param_int(value, name) for value in raw_values})
+        parsed = sorted({_param_int(value, name, field) for value in raw_values})
         if len(parsed) > MAX_GRID_VALUES:
             raise ScanRequestError(
                 "SCAN_TOO_MANY_CANDIDATES",
@@ -254,23 +283,46 @@ def _normalize_grid(raw: Any) -> dict[str, tuple[int, ...]]:
     return grid
 
 
-def _param_combinations(grid: Mapping[str, tuple[int, ...]]) -> list[dict[str, int]]:
-    keys = sorted(grid)
-    return [dict(zip(keys, combo, strict=True)) for combo in product(*(grid[key] for key in keys))]
+def _scannable_int_field(name: str, schema: Mapping[str, Any]) -> dict[str, Any]:
+    """取扫描参数的 schema 字段；不存在或非整数类型即 422。"""
+    if name not in schema:
+        raise ScanRequestError(
+            "SCAN_GRID_INVALID", f"参数 {name} 不在策略定义中，无法扫描", param=name
+        )
+    raw_field = schema[name]
+    field = dict(raw_field) if isinstance(raw_field, Mapping) else {"default": raw_field}
+    if param_type(field) != "int":
+        raise ScanRequestError(
+            "SCAN_GRID_INVALID",
+            f"参数 {name} 不是整数类型，不支持扫描（仅支持整数参数）",
+            param=name,
+        )
+    return field
 
 
-def _param_int(value: object, key: str) -> int:
+def _param_int(value: object, key: str, field: dict[str, Any]) -> int:
     if isinstance(value, bool):
-        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 必须是正整数")
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 必须是整数")
     try:
         number = Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
         raise ScanRequestError(
             "SCAN_GRID_INVALID", f"参数 {key} 的值不是整数：{value}"
         ) from exc
-    if number != number.to_integral_value() or number <= 0:
-        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 必须是正整数：{value}")
-    return int(number)
+    if number != number.to_integral_value():
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 必须是整数：{value}")
+    parsed = int(number)
+    reason = param_value_error(field, parsed)
+    if reason is not None:
+        raise ScanRequestError(
+            "SCAN_GRID_INVALID", f"参数 {key} 的扫描值 {parsed} {reason}", param=key
+        )
+    return parsed
+
+
+def _param_combinations(grid: Mapping[str, tuple[int, ...]]) -> list[dict[str, int]]:
+    keys = sorted(grid)
+    return [dict(zip(keys, combo, strict=True)) for combo in product(*(grid[key] for key in keys))]
 
 
 def _positive_decimal(raw: object, field: str, default: Decimal) -> Decimal:
@@ -601,13 +653,47 @@ def execute_scan(
     return build_scan_response(plan, execution)
 
 
+def _raise_sandbox_error(error: object) -> None:
+    """父进程重建子进程结构化扫描错误（JSONL ``type=error`` 的 ``error`` 字段）。
+
+    子进程对 ``ScanRequestError`` 回传 ``{status_code,code,message,context}``；
+    父进程重建同一异常，consumer 才能映射为 422+context 而非通用 503。
+    旧格式/未知结构（字符串）按内部错误 fail-closed，不猜测状态码。
+    """
+    if isinstance(error, Mapping):
+        raw_status = error.get("status_code")
+        status_code = (
+            raw_status
+            if isinstance(raw_status, int)
+            and not isinstance(raw_status, bool)
+            and raw_status >= 400
+            else None
+        )
+        context = error.get("context")
+        raise ScanRequestError(
+            str(error.get("code") or "SCAN_SANDBOX_FAILED"),
+            str(error.get("message") or "扫描沙箱失败"),
+            status_code=status_code,
+            **(dict(context) if isinstance(context, Mapping) else {}),
+        )
+    raise ValidationError(f"扫描沙箱失败：{error}")
+
+
 def run_sandboxed_scan(
-    raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]
+    raw: Mapping[str, Any],
+    cost_snapshot: Mapping[str, Any],
+    *,
+    exec_timeout_seconds: float | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """在 bwrap 内执行 CODE 参数扫描；父进程不执行用户策略代码。
 
     子进程只读挂载行情/合约数据，无 DB/Redis/CTP 凭证、无网络；扫描结果
     通过 JSONL stdout 回传。沙箱缺失/协议损坏即 fail-closed。
+
+    ``exec_timeout_seconds`` / ``cancel_event`` 只供 backtest_worker 使用：
+    读循环每 0.5s 检查一次，超时或收到退出信号即终止沙箱子进程并抛
+    ``ScanExecutionTimeout`` / ``ScanExecutionCancelled``（API 进程不传）。
     """
     request = dict(raw)
     request["cost_snapshot"] = dict(cost_snapshot)
@@ -617,6 +703,11 @@ def run_sandboxed_scan(
     argv = build_sandbox_command(
         worker_module="futures_trading.processes.backtest_sandbox_worker",
         data_dir=DATA_ROOT,
+    )
+    deadline = (
+        None
+        if exec_timeout_seconds is None
+        else monotonic() + max(0.1, float(exec_timeout_seconds))
     )
     proc: subprocess.Popen[bytes] | None = None
     result: dict[str, Any] | None = None
@@ -633,14 +724,12 @@ def run_sandboxed_scan(
             (json.dumps({"run_id": "scan", "request": request}, ensure_ascii=False, default=str) + "\n").encode()
         )
         proc.stdin.close()
-        for line in proc.stdout:
-            try:
-                message = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ValidationError(f"扫描沙箱协议损坏：{line[:200]!r}") from exc
+        for message in iter_sandbox_messages(
+            proc, deadline=deadline, cancel_event=cancel_event
+        ):
             kind = str(message.get("type", ""))
             if kind == "error":
-                raise ValidationError(f"扫描沙箱失败：{message.get('error', '')}")
+                _raise_sandbox_error(message.get("error"))
             if kind == "scan_result":
                 value = message.get("result")
                 if isinstance(value, dict):
@@ -664,6 +753,8 @@ __all__ = [
     "ScanCandidate",
     "ScanData",
     "ScanExecution",
+    "ScanExecutionCancelled",
+    "ScanExecutionTimeout",
     "ScanPlan",
     "ScanRequestError",
     "build_scan_response",

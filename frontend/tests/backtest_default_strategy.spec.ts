@@ -143,13 +143,14 @@ afterEach(() => {
 });
 
 describe("回测新建策略来源（R-24）", () => {
-  it("默认选中默认副本、加载其最新版本，下拉无内置趋势策略", async () => {
+  it("默认选中默认副本，不回显历史版本下拉", async () => {
     strategies = [CUSTOM, SEEDED];
     const wrapper = await mountCreate();
 
     const strategySelect = selectByTestId(wrapper, "backtest-strategy-select");
     expect(strategySelect.props("value")).toBe("strat-default");
-    expect(selectByTestId(wrapper, "backtest-version-select").props("value")).toBe(3);
+    // 回测固定使用策略最新版本，不再让用户选择历史版本。
+    expect(document.querySelector('[data-testid="backtest-version-select"]')).toBeNull();
 
     const optionLabels = (strategySelect.props("options") as { label: string }[]).map(
       (item) => item.label,

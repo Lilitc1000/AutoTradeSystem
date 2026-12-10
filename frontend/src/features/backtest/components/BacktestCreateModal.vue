@@ -1,7 +1,8 @@
 <script setup lang="ts">
-/** 新建回测弹窗：策略/版本/品种树/日期/资金/风控/参数。
+/** 新建回测弹窗：策略/品种树/日期/资金/风控/参数。
  *
  *  只走 props/emits，不接 store/API；品种树与流动性提示由传入 instruments 派生。
+ *  回测固定使用策略最新版本（current_version），不提供历史版本选择。
  */
 
 import { computed, h } from "vue";
@@ -41,7 +42,6 @@ const props = defineProps<{
   error: string | null;
   form: BacktestCreateForm;
   strategyOptions: SelectOption[];
-  versionOptions: SelectOption[];
   createFields: ParamField[];
   strategies: StrategyBrief[];
   strategiesLoading: boolean;
@@ -57,7 +57,6 @@ const emit = defineEmits<{
   "update:show": [value: boolean];
   submit: [];
   "strategy-change": [value: string | number | null];
-  "version-change": [value: string | number | null];
   "start-date-change": [value: string | [string, string] | null];
   "end-date-change": [value: string | [string, string] | null];
   "retry-instruments": [];
@@ -138,16 +137,6 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
       >
         还没有可用的用户策略，请先到「策略库」新建策略（新用户的默认策略会出现在列表中）。
       </n-alert>
-
-      <n-form-item label="策略版本" required>
-        <n-select
-          :value="form.version"
-          :options="versionOptions"
-          placeholder="选择版本"
-          data-testid="backtest-version-select"
-          @update:value="emit('version-change', $event)"
-        />
-      </n-form-item>
 
       <n-form-item label="品种" required>
         <div class="field-block">

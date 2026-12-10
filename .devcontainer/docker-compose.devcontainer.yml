@@ -535,12 +535,23 @@ services:
 
   backtest_worker_e2e:
     # E2E 隔离栈的回测执行器：只消费 autotrade_test + autotrade_e2e Redis 前缀的任务。
-    # 经典（内置）日线回测在 worker 线程内执行，不需要 bwrap/CTP；以 uid 1000 运行避免
-    # 在仓库挂载目录产生 root 属主产物。CODE 沙箱回测不在此 lane 覆盖。
+    # 覆盖 CODE 沙箱回测（bwrap 执行用户策略）：与生产 backtest_worker 对齐所需能力——
+    # 容器以 0:0 启动（沙箱内部再降 uid 1000）、SYS_ADMIN、seccomp=unconfined，并保留
+    # PYTHONPYCACHEPREFIX 避免往仓库挂载目录写字节码（不在宿主产生 root 属主产物）。
+    # init: true 让 PID 1 收割 bwrap/策略子进程，防止僵尸进程堆积。仅作用于隔离 E2E 栈，
+    # 不 privileged、不触碰生产容器/生产库。
     image: devcontainer-app:latest
+    mem_limit: ${BACKTEST_WORKER_E2E_MEM:-4g}
+    cpus: ${BACKTEST_WORKER_E2E_CPUS:-4}
+    pids_limit: 8192
+    init: true
     logging: *default-logging
     profiles: ["e2e"]
-    user: "1000:1000"
+    user: "0:0"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
     depends_on:
       db:
         condition: service_healthy

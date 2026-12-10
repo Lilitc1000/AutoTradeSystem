@@ -59,5 +59,9 @@ tests/processes/test_settlement_fetcher.py
 tests/processes/test_settlement_fetch_router.py
 tests/processes/test_auth_router.py
 tests/application/test_strategy_dry_run_gate.py
+tests/application/test_scan.py
+tests/application/test_backtest_scan_dispatch.py
+tests/application/test_scan_sandbox.py
+tests/processes/test_backtest_worker_scan.py
 tests/processes/test_strategy_validation_worker.py
 tests/processes/test_strategy_router_dry_run.py

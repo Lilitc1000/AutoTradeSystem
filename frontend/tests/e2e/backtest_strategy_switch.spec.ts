@@ -106,14 +106,13 @@ test.describe("F-101 回测新建弹窗：A→B 快速切换", () => {
     // A 在途时立即切 B。
     await strategySelect.click();
     await page.locator(".n-base-select-option").filter({ hasText: "策略 B" }).click();
-    const versionSelect = page.getByTestId("backtest-version-select");
-    await expect(versionSelect).toContainText("v7");
+    // 回测固定使用策略最新版本，不再提供版本下拉。
+    await expect(page.getByTestId("backtest-version-select")).toHaveCount(0);
 
     // 等 A 的迟到响应落地（2s 延迟 + 余量），断言仍为 B。
     await page.waitForTimeout(2_600);
     await expect(strategySelect).toContainText("策略 B");
-    await expect(versionSelect).toContainText("v7");
-    await expect(versionSelect).not.toContainText("v3");
+    await expect(page.getByTestId("backtest-version-select")).toHaveCount(0);
 
     // 等品种默认勾选加载完成（HIGH 流动性 rb）。
     await expect(page.getByTestId("backtest-instrument-select")).toContainText("rb");

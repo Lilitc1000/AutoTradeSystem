@@ -141,6 +141,8 @@ files = [
   "trading/application/strategy/backtest/report_meta.py",
   "trading/application/strategy/backtest/runner.py",
   "trading/application/strategy/backtest/scan.py",
+  "trading/application/strategy/backtest/scan_dispatch.py",
+  "trading/application/strategy/backtest/scan_sandbox.py",
   "trading/application/strategy/backtest/signal_pipeline.py",
   "trading/application/strategy/backtest/strategy_backtest.py",
   "trading/application/strategy/catalog.py",

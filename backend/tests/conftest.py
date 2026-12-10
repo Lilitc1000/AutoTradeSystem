@@ -71,6 +71,40 @@ def _strategy_dry_run_gate_pass(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _backtest_scan_dispatch_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认给扫描投递注入 fake client（S8b 测试接缝）。
+
+    router 单测需要断言投递参数时显式 monkeypatch ``backtest.submit_scan``；
+    本 fixture 只防止遗漏时打到真实 Redis。需要验证失败/超时/协议语义的用例
+    直接向 ``scan_dispatch.submit_scan`` 传 client。
+    """
+
+    from futures_trading.trading.application.strategy.backtest import (
+        scan_dispatch,
+    )
+
+    class _FakeScanClient:
+        async def submit(self, raw: object, cost_snapshot: object) -> dict[str, object]:
+            del raw, cost_snapshot
+            return {
+                "strategy_id": None,
+                "strategy_version": None,
+                "signal_intervals": [],
+                "execution_interval": "",
+                "grid": {},
+                "candidate_count": 0,
+                "evaluated_count": 0,
+                "partial": False,
+                "results": [],
+                "failures": [],
+            }
+
+    monkeypatch.setattr(
+        scan_dispatch, "default_scan_client", lambda: _FakeScanClient()
+    )
+
+
+@pytest.fixture(autouse=True)
 def _restore_root_logging() -> Iterator[None]:
     """保存/恢复 root logger 状态，防止用例间日志配置串味。
 

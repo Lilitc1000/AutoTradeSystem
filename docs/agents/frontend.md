@@ -190,8 +190,8 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    与 `theme.css` CSS 变量（暗色默认、`data-theme` 切换、`stores/theme.ts:17-28`）。
 5. **弹窗宽度陷阱**：`n-modal preset="card"` 会 teleport 到 body，scoped `.modal-card{width:…}`
    不生效（F-66，`BacktestView.vue:739,897`、`StrategiesView.vue:449,701-702`、
-   `SettlementsView.vue:265,329` 实际全宽；旧 `views/ProtectiveOrdersView.vue` 已删除，
-   工作台保护单 Tab 弹窗 881/908 已用内联宽度）。新弹窗宽度用
+   `SettlementsView.vue:265,329` 实际全宽；工作台保护单 Tab（`features/protection`，
+   替代原 `views/ProtectiveOrdersView.vue`）弹窗 881/908 已用内联宽度）。新弹窗宽度用
    内联 `style="width: 480px"` 或 `:style`（`UsersView.vue:289-345` 是现状可用写法）。
 
 ### 7. API 调用、刷新与竞态
@@ -272,6 +272,14 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    - **已知一般项**：迟到 final 落在非末根时，窗口数组/指标会更新但 klinecharts 无历史根增量 API、不 `resetData`，
      canvas 历史根可能短暂与指标不一致，直到下次全量重载。登记 `backlog.md §2 P2-14`，不要为此改成每帧 `resetData`。
 
+### 8. 回测与参数扫描（当前事实，2026-12-10 收口）
+
+1. **只使用策略最新版本**：新建回测与参数扫描都以策略 `current_version` 为准（缺失时取最大可运行版本），不提供历史版本选择，也不把历史任务绑定的版本当作扫描对象。
+2. **扫描参数动态生成**：字段来自最新版本 `params_schema` 中 `type=int` 的项（`features/backtest/scan.ts`），基础参数与网格共用；`0`/负数是否合法只看字段 `min/max`，不要写死 fast/slow/atr 或“正整数”规则；float/bool/string/enum 不进入扫描。
+3. **扫描入口按最新版本判定**：仅当策略最新版本为 `CODE` 且 runnable 时，admin 才看到入口（IR/历史只读版本不可扫描）；前端隐藏入口，后端仍以 403/422 兜底。
+4. **同步请求、worker 执行**：`POST /api/backtest/scan` 仍同步等待结果，但 API 只投递队列，实际由 `backtest_worker` 在 bwrap 沙箱执行（`scan_dispatch.py` → `run_sandboxed_scan`）；前端取消只停止等待，不保证后端停止。
+5. **E2E 沙箱**：`scripts/test/run_e2e.sh` 会启动 `backtest_worker_e2e` 提供 CODE 沙箱；缺少该服务时回测/扫描任务会一直 PENDING，不是前端轮询问题。
+
 ## klinecharts v10（踩坑定论，勿回退）
 
 - 悬停 OHLC 对齐：官方 `chart.convertFromPixel([{x,y}])` 取 dataIndex
@@ -316,7 +324,7 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 | 手工搭 Windows Playwright | 已容器化 `scripts/test/run_e2e.sh`（自动临时账号），勿再搭 | — |
 | frontend 容器访问 Vite 403 | Host 校验所致；E2E 走独立 e2e 容器，Vite 已允许 frontend Host | — |
 | 无 activeId 时省略 `account_id` | 后端缺省是"本人全部账号"，admin 是全部账号；无 `activeId` 时必须显式禁用交易请求或走空态 | 2026-11-04 |
-| 在旧总览（`views/HomeView.vue`，已删除；现工作台 `features/trading-desk/TradingDeskView.vue`）用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |
+| 在工作台（`features/trading-desk/TradingDeskView.vue`；原总览 `views/HomeView.vue` 现由它取代）用前端行情自算持仓浮盈/保证金并当权威 | 后端 `summary`/柜台 `PositionProfit`/`CurrMargin` 才是权威；自算还必须同步刷新行情 | 2026-11-04 |
 | 切换账号只 dispatch 事件、等各页面自己 refresh | 旧 store 不清空 + 无请求序号会产生"新账号名 + 旧数据"和旧响应覆盖；必须先清空/loading + 请求 epoch 丢弃旧响应 | 2026-11-04 |
 | 以为存在独立 `/orders`、`/trades` 页面 | 订单/成交列表现为工作台 `/dashboard` Tab，从未有独立页面 | 2026-11-04（2026-12 更新口径） |
 | 以为 `trade.fill` 能覆盖外部终端成交 | 不会；`_match_order` 找不到本地订单直接丢弃，只能依赖柜台快照/对账查询 | 2026-11-04 |
@@ -336,3 +344,4 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 | 详情页 bar 合并只保留一个 final 槽位 | 一轮 flush 前可能连续定稿多根；final 必须按 ts 去重存列表，flush 先应用全部 final（升序）再 latest；预算超限只回填未应用帧 | 2026-11-19 |
 | 预取失败后把 promise 永久留在缓存 | chunk 在发布瞬间 404 很常见；失败要清空 promise 允许重试（初试 + 1 次封顶），否则本会话永不加载详情页 | 2026-11-19 |
 | 页面卸载后 `loadInstruments().then(refreshList)` 仍建 SSE | await 返回时页面可能已卸载；必须加 `_disposed` guard，否则 `watchQuotes` 在离页后复活 | 2026-11-19 |
+| 扫描 UI 再写死 fast/slow/atr 或“正整数” | 扫描参数必须从策略最新版本 `params_schema` 动态生成（仅 `int`），`0`/负数按字段 `min/max` 判定；入口按最新版本 CODE 判定，请求同步但后端由 worker 执行 | 2026-12-10 |

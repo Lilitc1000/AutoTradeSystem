@@ -48,7 +48,7 @@ backend/src/futures_trading/
 ### G-08-C（account 成包，2026-12-08）
 
 - **包**：`application/account/{service,runtime,write_scope,quota,users,environment}.py`，
-  跨域只从 `application.account` 包根导入；旧平铺路径已删除、无 shim。
+  跨域只从 `application.account` 包根导入，不设兼容 shim。
 - **边界**：application 业务跨域边 70→50、向上边 13→4（account 9 条全消）、模块环 3；
   `infra→application` 例外 7→6（E20 改 kernel 账号凭证端口）。
 - **端口**：kernel `common/account_ports.py` 定义 `RetainedProbePort` /
@@ -163,7 +163,7 @@ backend/src/futures_trading/
   `autotrade:md:ctp:{want|subs}:<account_id>`、`autotrade:md:ctp:capability:<account_id>:<contract>`、
   `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`、
   `autotrade:strategy:runtime:<instance_id>[:symbol:<symbol>|:seq]`（策略运行态缓存，key/TTL 见
-  「SDK v2 与 CODE 沙箱」）。
+  「策略 SDK 与 CODE 沙箱」）。
   行情分源口径见 `inventory.md §8.8/§8.9`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
 - TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、**行情快照 14 天**（`QUOTE_SNAPSHOT_TTL_SECONDS`；只约束 Redis 保留时长，实时性由 `QuoteSnapshotReader` 按 age 判定：执行 120s / 展示 600s）、进程心跳 15s、策略运行态/品种快照 90s（`RUNTIME_STATE_TTL_SECONDS`，seq 键无 TTL）；
   key 必须有 TTL 或明确清理，避免无限增长。
@@ -266,14 +266,14 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 
 ## 回测引擎要点
 
-- 内置 TrendATR 走单品种单周期 `BacktestMarketData`；用户策略多周期走 `MultiPeriodBacktestEngine`
+- 回测执行只走 IR 引擎（`IrBacktestEngine`）与 CODE `StrategyRuntime` + `MultiPeriodBacktestEngine`
   （同一时间戳先 1m 撮合，再触发 15m/60m 信号）
-- 换月（R-11.13 起）：内置回测与用户策略**同源**加载 `data/roll_events_validated.json`（`_load_scoped_roll_book` 按区间裁剪）；
+- 换月（R-11.13 起）：IR/CODE 回测与用户策略**同源**加载 `data/roll_events_validated.json`（`_load_scoped_roll_book` 按区间裁剪）；
   触发点是**事件所属交易日的首根 bar**（`trading_day_of(bar.ts)==trading_day_of(event.ts)`，有夜盘落前一日 21:00、无夜盘商品落 09:00、金融 CFFEX 落 09:30），
   不再是 `bar.contract` 变化；平旧价取前一根 bar close、开新价取本根 bar open（`price_source="bars"`），
   事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
-- **换月条件换月（B-6 起，回测侧）**：换月时刻只读**最近已收信号 bar 的裁决缓存**（内置 `_update_verdicts` / CODE `_update_roll_verdict`），`HOLD 同向` → 原子换月零空窗；反向/缺失/超时（lag>3）→ CLOSE_ONLY 只平旧 + 下一信号 bar 重开；缺失 fail-closed（HIGH `RISK_ROLL_VERDICT_MISSING`）。硬约束：**不得**在换月分支重算/重放信号或调 CODE `on_bar`（未来函数/状态双重计数）；实盘 RollExecutor 仍无条件移仓，条件化是独立批次。报告级 `roll_status` 仍三态（兼容旧消费方）并新增 `roll_close_only_count`（CLOSE_ONLY 不计入 `roll_executed_count`）；事件行带 `verdict_action/verdict_direction/verdict_ts` 快照供归因
-- **复权口径（B-1 起，勿混用）**：指标计算吃**后复权序列**（2026-11-27 起默认 `roll_adjust=ratio`，对齐 TB 官方选择；`difference`/`none` 保留为合法配置项），撮合/平旧价取数/权益/展示吃**真实主连序列**；`Bar.adj` 打标 + 撮合/平旧价/权益三处 fail-fast（喂 adj 必抛）。平移条件是**交易日比较**（`trading_day_of`），不是 `event.ts > bar.ts` 时钟比较——后者会让夜盘品种换月日夜盘段错误 +gap。策略里把真实成交均价换算到指标空间要用**同根 bar 的 adj/raw 比值**（difference 差值、ratio 因子两式同源），禁止拿真实均价直接与 adj 序列比较（假止损）。sizing 侧止损距离一律**真实点数**：内置 engine 的 sizing ATR 吃 raw history；CODE runtime `_atr` 与 IR `_atr_value` 按当根 bar 的 `Bar.adj_factor` 折算回真实点数（ratio 同段内因子恒定 → 信号/止损/手数逐位不变）。实盘换月平移挂在 `strategy_core` per-bar 路径，重启幂等
+- **换月条件换月（B-6 起，回测侧）**：换月时刻只读**最近已收信号 bar 的裁决缓存**（CODE `_update_roll_verdict`；IR 回测按 RollPolicy 执行），`HOLD 同向` → 原子换月零空窗；反向/缺失/超时（lag>3）→ CLOSE_ONLY 只平旧 + 下一信号 bar 重开；缺失 fail-closed（HIGH `RISK_ROLL_VERDICT_MISSING`）。硬约束：**不得**在换月分支重算/重放信号或调 CODE `on_bar`（未来函数/状态双重计数）；实盘 RollExecutor 仍无条件移仓，条件化是独立批次。报告级 `roll_status` 仍三态（兼容旧消费方）并新增 `roll_close_only_count`（CLOSE_ONLY 不计入 `roll_executed_count`）；事件行带 `verdict_action/verdict_direction/verdict_ts` 快照供归因
+- **复权口径（B-1 起，勿混用）**：指标计算吃**后复权序列**（2026-11-27 起默认 `roll_adjust=ratio`，对齐 TB 官方选择；`difference`/`none` 保留为合法配置项），撮合/平旧价取数/权益/展示吃**真实主连序列**；`Bar.adj` 打标 + 撮合/平旧价/权益三处 fail-fast（喂 adj 必抛）。平移条件是**交易日比较**（`trading_day_of`），不是 `event.ts > bar.ts` 时钟比较——后者会让夜盘品种换月日夜盘段错误 +gap。策略里把真实成交均价换算到指标空间要用**同根 bar 的 adj/raw 比值**（difference 差值、ratio 因子两式同源），禁止拿真实均价直接与 adj 序列比较（假止损）。sizing 侧止损距离一律**真实点数**：CODE runtime `_atr` 与 IR `_atr_value` 按当根 bar 的 `Bar.adj_factor` 折算回真实点数（ratio 同段内因子恒定 → 信号/止损/手数逐位不变）。实盘换月平移挂在 `strategy_core` per-bar 路径，重启幂等
 - 换月成本口径：`roll_cost` **只含两腿手续费**；基差 `basis` 通过真实平/开进 PnL，不单列计量（主连回测含换月基差损益）
 - 合约归一：`rbl8` 等非月份合约统一 `{symbol}9999`；同品种同一时刻只允许一个合约持仓（违反 fail-closed 记 `OPPOSITE_POSITION`）
 - **合约身份键（B-4 起，勿再各自实现）**：所有跨模块的 contract 比较一律走 `common/contract_key.py`（strip+小写，无 pandas）——
@@ -355,35 +355,40 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - `futures_trading.strategy_sdk.Strategy + Context`：用户代码只允许标准库 + SDK 导入
 - 实例 = 策略版本 + 订阅（symbol@interval）+ 环境 + 资金切片；**B8-E 起只允许 IR/CODE**；
   LEGACY/NULL 历史行只读（不可创建实例/启动/重跑回测）
+- **默认策略 = seed 的普通 CODE 用户策略副本**：可像普通策略一样编辑；`seed_default_strategy`
+  以 `web_users.default_strategy_seeded_at` + `(owner_id, source_template_key)` 唯一约束保证
+  每用户只 seed 一次，副本被移除后不 lazy 重建（INV-B7-S05）
+- **新建回测/扫描未显式指定版本时统一取策略 `current_version`**（`router/backtest.py::_requested_version`），
+  不按请求参数或历史版本回退
 - `strategy_core --from-db` 是 supervisor：只加载 IR/CODE live 实例（`strategy_live_service`），
   预热历史后订阅 md.bar（**bar 唯一 canonical 写者仍是 tq_stream**；CTP 不发 canonical bar，2026-11-22 起只发源频道 `md.bar.ctp.{symbol}`，S3）。须忽略
   `provisional=true` 的 tick 兜底末根并等 TQ final；崩溃恢复只允许保护性平仓，
-  事故写 strategy_logs + audit_log。旧 sandbox supervisor 分支与 `strategy_worker`
-  已删除，不存在 `runtime_kind IS NULL` 回退
+  事故写 strategy_logs + audit_log。live 只走 `_run_live_instance` 路径，其它 `runtime_kind`
+  不进入 live 启动
 - API：`/api/strategies`（代码/版本/实例/start/stop/logs/validate）
 
-### SDK v2 与 CODE 沙箱（B8-C3，2026-11-17）
+### 策略 SDK 与 CODE 沙箱（B8-C3，2026-11-17）
 
-- **SDK v2 边界**：`strategy_sdk.py` 只允许标准库根模块 + `futures_trading.strategy_sdk`
+- **策略 SDK 边界**：`strategy_sdk.py` 只允许标准库根模块 + `futures_trading.strategy_sdk`
   （`ALLOWED_IMPORT_ROOTS`；numpy/pandas 需平台显式加白名单）。CODE 上下文
   `CodeContext` 只暴露只读视图 `bars/indicator/position/positions/orders/state`
   （返回 frozen dataclass/tuple/MappingProxy）与声明式动作
   `open/close/cancel/update_protective/set_phase/set_reason/log/save_state`，不持有可写 runtime。
-  保存时 `validate_strategy_code(source, sdk_version=2)` 只做 AST 静态校验（不执行用户代码）：
+  保存时 `validate_strategy_code(source)` 只做 AST 静态校验（不执行用户代码）：
   禁止 `_` 开头属性、`FORBIDDEN_CALLS`（`getattr/setattr/delattr/eval/exec/compile/open/
-  __import__/globals/locals/vars/breakpoint/input` 等动态/文件入口）与旧 `ctx.buy/sell`。
+  __import__/globals/locals/vars/breakpoint/input` 等动态/文件入口）与 `ctx.buy/sell`。
   **敏感名门禁**（`SENSITIVE_NAME_REFS`）额外拒绝 `__class__/__bases__/__mro__/__subclasses__/
   __dict__/__closure__/__globals__/__code__/__builtins__` 与 `object/type/super` 等反射入口——
   无论作为调用目标、赋值来源、别名还是参数名，出现即拒绝（防 `f = getattr; f(ctx, "_runtime")`）；
   对 `.format/.format_map` 的调用同样拒绝（`"{0.__class__}".format(ctx)` 可绕过属性访问）。
-  命中私有/动态访问 → 422 `SDK_PRIVATE_ACCESS`（`path=/source_code`），旧 `buy/sell`/lots 违规
+  命中私有/动态访问 → 422 `SDK_PRIVATE_ACCESS`（`path=/source_code`），`buy/sell`/lots 违规
   为 422 `CODE_INVALID`；`create_strategy` 与 `add_version` 共用 `_prepare_contract` 同一门禁，
   **写库前拒绝**（策略/版本都不落库）。
 - **`ctx.open` 契约（lots/保护价）**：`lots` 只接受 `"risk"` 或正整数（其它值保存 422，
   运行时 `_check_lots_value` 同样拒绝，不静默按 1 手）；`lots="risk"`（含不写 lots 的默认）
   **必须同时提供 `stop_loss`**，否则无法计算风险手数，保存即 422，固定手数必须显式 `lots=N`。
   `stop_loss/take_profit` 是**绝对价格**（不是 ATR/ticks 相对量），可为 `None` 表示不带保护单。
-- **策略侧更新已有保护单（R-08，批次 4，2026-12-05，永久口径）**：SDK v2
+- **策略侧更新已有保护单（R-08，批次 4，2026-12-05，永久口径）**：策略 SDK
   `ctx.update_protective(symbol, kind, *, trigger_price=None, quantity=None, reason="")` 只记录
   `IntentAction(action="PROTECTIVE_UPDATE")`，由父进程执行。父进程用 `self.spec.instance_id` +
   `self.spec.account_id`（`account_id` 空 → fail-closed `NO_ACCOUNT`）调专用
@@ -396,7 +401,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `audit_log(action="protective.update", actor=instance_id(writer 列上限 64), detail.source="strategy", before/after)`，
   审计与更新**同事务**；拒绝写 `RiskEvent(rule="PROTECTIVE_STRATEGY_UPDATE", HIGH；身份不一致 CRITICAL，
   同原因 60s 节流)` + `INTENT_REJECTED`，**策略 bar 不中断**；同值幂等返回 `changed=false`、无副作用。
-  **删除 `update_protective_order`/`update_oco_group` 的 `allow_strategy_managed` 布尔旁路**（无隐藏放行开关）；
+  **禁止 `update_protective_order`/`update_oco_group` 的 `allow_strategy_managed` 布尔旁路**（无隐藏放行开关）；
   人工 API `PATCH /{id}`、`PATCH /oco/{group}` 对 `instance_id` 非空仍 409 `PROTECTIVE_STRATEGY_MANAGED`。
   策略只更新**单腿**，不改兄弟腿、不改 `oco_group`；人工 OCO 成组仍只走 `PATCH /oco/{group}`。
 - **周期标签口径（`ctx.interval`/`Bar.interval`，2026-12-05，永久口径）**：返回 STRATEGY_PLAN/Parquet
@@ -410,9 +415,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   IR 的 ATR/TICKS/PERCENT 相对 stop 不写这两列（由 IR runtime 自行折算）。
 - **CODE bwrap 沙箱**：每 CODE 实例一个 `processes/live_sandbox_worker.py`（JSONL 协议
   init/bar/stop → ready/result/error；`SandboxProcess.request` 单消费者发送并等待响应）；
-  旧 `strategy_worker` 已随 B8-E 删除；`build_sandbox_command(worker_module=...,
-  data_dir=None)` 与 `SandboxProcess(...)` 的 `worker_module` **必须显式传入**，
-  不存在旧 worker 默认值。argv 固定：`--die-with-parent/--unshare-all/--unshare-net/--clearenv`、
+  `build_sandbox_command(worker_module=..., data_dir=None)` 与 `SandboxProcess(...)` 的
+  `worker_module` **必须显式传入**（live CODE=`live_sandbox_worker`，回测/扫描=`backtest_sandbox_worker`），
+  不设默认 worker。argv 固定：`--die-with-parent/--unshare-all/--unshare-net/--clearenv`、
   `/usr` + 源码只读挂载、`/tmp` tmpfs、uid/gid 1000、`--cap-drop ALL`；env 只注入 PATH/PYTHONPATH/TZ(Asia/Shanghai)/
   HOME/TMPDIR/线程数，**不传 DB/Redis/CTP 凭证、不挂 `data/`**（CODE 固定 `data_dir=None`）。
   bwrap 缺失/启动失败 → `SandboxUnavailable` fail-closed（禁止父进程执行用户代码兜底）。
@@ -480,31 +485,43 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （DRAINING/阻断/恢复）、`tests/processes/test_strategy_live_core.py`（LIVE/SIM
   分流与门禁注入）。均在 r1a/r1b 回归内。
 
-### B8-E 旧路径退役（2026-11-18）
+### 运行时收敛：IR/CODE（2026-11-18）
 
-- **只保留 IR/CODE live**：`strategy_core._run_instance` 仅将 `runtime_kind in {IR, CODE}`
-  路由到 `_run_live_instance`；`LEGACY` 与迁移前 NULL 一律 `_reject_live_instance`
+- **live 只走 IR/CODE**：`strategy_core._run_instance` 仅将 `runtime_kind in {IR, CODE}`
+  路由到 `_run_live_instance`；`LEGACY` 与 NULL 一律 `_reject_live_instance`
   （`LEGACY_STRATEGY_RETIRED`，实例 STOPPED + `strategy.live_rejected` + RiskEvent）。
-  旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除。
-- **入口删除**：`processes/strategy_worker.py`、`strategy_service.save_state`、
-  `get_active_instance` 兼容壳已删除；沙箱构造不再有默认 worker。`StrategyRuntime`
-  仅保留给 CODE 回测（`backtest_sandbox_worker`），不承接 live。
-- **旧 pending**：`strategy_pending_signals` 已由 B8-A 归档为
+  live 的消费/监控统一在 `_run_live_instance` 内，无其它运行时分派。
+- **入口边界**：`strategy_service.save_state` 与 `get_active_instance` 兼容壳不再提供；
+  沙箱构造必须显式传 `worker_module`。`StrategyRuntime` 只用于 CODE 回测
+  （`backtest_sandbox_worker`），不承接 live。
+- **pending 历史**：`strategy_pending_signals` 已由 B8-A 归档为
   `strategy_pending_signals_archive`（只读，不 DROP）；应用代码不得查询/双写。
-  live/账号维护只写 `strategy_order_intents`。Redis 无旧 pending key；运行态只用
+  live/账号维护只写 `strategy_order_intents`。Redis 运行态只用
   `strategy:runtime:*`，停止/删除由 `delete_runtime_state` 清理。
-- **回归**：`tests/processes/test_strategy_retired_b8e.py`（旧入口不存在 + 无旧表写）、
+- **回归**：`tests/processes/test_strategy_retired_b8e.py`（入口边界 + 无归档表写）、
   `tests/processes/test_strategy_core_account_binding.py`（LEGACY/NULL 拒绝、IR/CODE 路由、
   无绑定 fail-closed），均在 r1b；LEGACY 回测拒绝见 `tests/processes/test_backtest_router.py`。
 
-### 回测任务化
+### 回测与扫描任务化
 - `POST /api/backtest/jobs` 只写 PENDING + Redis 队列即返 202；`backtest_worker` 执行状态机
   PENDING → RUNNING → SUCCEEDED/FAILED/CANCELLED；进度/取消走 Redis key
-- `strategy_kind=IR` 走 `IrBacktestEngine`；`CODE` 仍走 `backtest_sandbox_worker` →
-  `_run_strategy_job` → `StrategyRuntime`（回测专用；不再承接 live）；`LEGACY` 在创建与
-  执行入口均 422 `LEGACY_BACKTEST_READONLY`，历史报告只读
+- 新建回测/扫描未显式指定版本时统一取策略 `current_version`（`_requested_version`），
+  不按请求参数或历史版本回退
+- `POST /api/backtest/scan` 只投递不执行：router → `scan_dispatch.submit_scan` →
+  `infrastructure/backtest/scan_client.py`（Redis 队列/心跳/超时/大小有界）→
+  `backtest_worker` 的 `processes/backtest_scan_consumer.py` 消费 → `run_sandboxed_scan`
+  在 bwrap 内执行。协议在 `platform/backtest_scan_protocol.py`（`{prefix}:backtest:scan:{jobs,req,resp}`、
+  `schema_version`、TTL/大小/队列/并发上限），请求只承载 `raw + cost_snapshot`，不传凭证
+- 扫描参数按策略版本 `params_schema` 动态校验：参数名必须在 schema 中，仅支持 int，
+  并校验 `min/max`；IR 扫描 422 `SCAN_IR_UNSUPPORTED`，不回退其它策略类型
+- `strategy_kind=IR` 走 `IrBacktestEngine`；`CODE` 走 `backtest_sandbox_worker` →
+  `_run_strategy_job` → `StrategyRuntime`（回测专用）；`LEGACY` 在创建与执行入口均 422
+  `LEGACY_BACKTEST_READONLY`，历史报告只读
 - 启动时遗留 RUNNING 自动重排（从零重跑，最多 3 次，超限才 FAILED）
 - 权益曲线落 `backend/data/backtest/{run_id}/equity.parquet`；报告 JSONB 只存摘要
+- E2E `backtest_worker_e2e` 与生产 `backtest_worker` 对齐：容器 `0:0` 启动（沙箱内降 uid 1000）
+  + `SYS_ADMIN` + `seccomp=unconfined`，具备 CODE 沙箱能力；`api_dashboard`/`api_dashboard_e2e`
+  不加 cap，扫描经队列投递后由 worker 执行
 
 ### 日切与结算
 - `application/settlement/day_roll.py`：21:00 后按交易日起点、按 account_id + 实例幂等写 `DailyPnl`；
@@ -535,9 +552,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 ### 保护单（止损/止盈/OCO/移动止损）
 - 表/状态机/API + owner/account/instance 隔离；手动开仓 `stop_loss_price/take_profit_price` →
   FillWriter 成交后建 OCO；trade_gateway 固定价格触发 + 只减仓平仓引擎
-- 策略 SDK v2 `ctx.open/close/cancel` 的保护价 `stop_loss/take_profit` 为**绝对价**；**旧 `ctx.buy/sell` 属 SDK v1 已退役**（AST 静态门禁拒绝，见「SDK v2 与 CODE 沙箱」）。策略侧更新已有保护单用 `ctx.update_protective`（只本实例 ARMED、单腿、审计、失败不中断 bar；**删除 `allow_strategy_managed` 旁路**），不走人工 API。移动止损/`trailing_ticks/trailing_percent` 旧口径保留在人工/IR 层，CODE v2 不在本批扩展。
+- 策略 SDK `ctx.open/close/cancel` 的保护价 `stop_loss/take_profit` 为**绝对价**；`ctx.buy/sell` 不在当前 SDK 契约内（AST 静态门禁拒绝，见「策略 SDK 与 CODE 沙箱」）。策略侧更新已有保护单用 `ctx.update_protective`（只本实例 ARMED、单腿、审计、失败不中断 bar；不提供 `allow_strategy_managed` 旁路），不走人工 API。移动止损/`trailing_ticks/trailing_percent` 旧口径保留在人工/IR 层，CODE 不在本批扩展。
 - 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
-- 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（旧 `/protective-orders` 已删除、深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
+- 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（`/protective-orders` 深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
 - **部分平仓后数量联动（B-020，2026-12-06，永久口径）**：**不在每个成交/每个来源各写一次**，而是在 `trade_gateway` 的**成功柜台持仓快照**后统一收敛（成交后即时快照、单账号对账、周期对账三处）。同一事务内**先** `cancel_flat_armed_protectives`（scope 归零→`CANCELLED`）**再** `sync_armed_protective_quantities`（active scope→按剩余持仓缩量），避免先缩后撤。手工单（`instance_id IS NULL`）口径=账号+合约（`contract_key` 归一）+ 方向柜台快照；策略单（`instance_id` 非空）口径=实例本地 trades 投影，会话未 resync 该组 deferred。守住：只缩不增、零持仓不写 0、OCO 同组取最小后同值、换月非终态跳过、目标行 `SELECT ... FOR UPDATE`、`audit_log(action=protective.quantity.sync)`、同值幂等、异常限频 `RiskEvent(PROTECTIVE_QUANTITY_SYNC, MEDIUM, 60s)`、收敛异常不拖垮成交/对账/触发。**宽限只认 `created_at`（30s，缺失 fail-closed）+ Redis 数量扩量标记**：`{prefix}:protective:qty_expanded:<protective_id>` 仅在 `_upsert_bracket`/`upsert_bracket_from_fill`（含 resync）使数量**扩大**时写（TTL=30+30s），读失败整批 deferred（`QUANTITY_MARKER_UNAVAILABLE`）；**绝不能用 `updated_at` 做宽限**（trailing/策略高频改价持续刷新，会让部分平仓后保护单永久不缩）。`_execute_protective` 的 `min(单量, 持仓)` 仅保留为执行期兜底；同 scope 多张 ARMED 单的总量分配仍是显式非目标。
 
 ## 交易账本不变量（Wave 1/2 固化）
@@ -619,23 +636,24 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 CODE 沙箱 worker 会/应该自己发布 `trade.order` | worker 只回传 `actions` 声明，没有总线/凭证通道；父进程 `_consume_live_bars` 落库后才发单（断言见 `test_strategy_live_core.py`） | 2026-11-17 |
 | 以为保存时静态校验已彻底拦住私有访问 | 运行时还有第二道防线：`private_access=true` → 实例 STOPPED + RiskEvent CRITICAL + STATE_INVALID + 删除运行态，**不重启**；新增 SDK 能力时两边都要维护 | 2026-11-17 |
 | 以为 state API 的 `symbols` 来自 DB | 顶层元数据取 DB，`symbols` 优先 Redis（`source=redis`）；miss/损坏/异常才回源 DB（`source=db`），Redis 仅是缓存 | 2026-11-17 |
-| 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步 SDK v2；否则 downgrade→upgrade 重放时 seed 出旧 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
+| 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步当前 SDK；否则 downgrade→upgrade 重放时 seed 出 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
 | 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |
-| 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被 SDK v2 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
+| 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被策略 SDK 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
 | 以为 LIVE 需要另写一套 runtime/gateway | SIM/LIVE 共用 `_run_live_loop` + runtime + OrderCommand + trade_gateway；差异只在 `strategy_live_gate`（启动权限/能力、执行前行情/对账门禁），不得在运行时写 SIM 专属分支 | 2026-11-17 |
 | 以为能力门禁默认关闭、每次部署都要加 env | 2026-11-24 起 `settings.live_execution_capability` 默认 `PASS`；只有显式空/`FAIL` 才阻断。测试用 monkeypatch，不要改回空默认 | 2026-11-24 |
 | 重启时保留 PENDING intent 或直接全部 CANCELLED | PENDING 一律 `CANCELLED/RESTART_DROPPED`；EXECUTING/UNKNOWN 必须查订单投影/撤单/收敛，无法确认保持 `UNKNOWN` 阻止重复开平仓 | 2026-11-17 |
 | 以为 DRAINING 只阻止新信号就够 | 已 PENDING 的 OPEN 必须立即取消（CLOSE 保留），monitor 检测状态变化即 flush；否则旧账号仍会开仓 | 2026-11-17 |
 | 只在有 bar 时刷新 Redis 当前态 | 无 bar 的收盘/夜盘段 90s TTL 会过期；monitor 每 10s 续写同一结构，`status` 取 DB 权威、`last_error` 写阻断原因 | 2026-11-17 |
-| 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | B8-E 已删除旧 `strategy_worker`；`worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测=`backtest_sandbox_worker`），默认值会让漏传静默回退旧协议 | 2026-11-18 |
+| 想给 `SandboxProcess`/`build_sandbox_command` 恢复 worker 默认值 | `worker_module` 必须显式传（live CODE=`live_sandbox_worker`，回测/扫描=`backtest_sandbox_worker`），默认值会让漏传静默落到错误 worker 协议 | 2026-11-18 |
 | 以为人工平仓「完成」只有一处入口 | `_finish(COMPLETED)` 由 `_maybe_complete`(:758) 与 `_plan` 的 `COMPLETED_EMPTY`(:806) 两处触发；新增「完成时」副作用必须放 `_finish` 内部（同事务），只改一处会漏掉另一半路径 | 2026-11-26 |
 | 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
-| 以为 `roll_events.ts` 是换月时刻 | `ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30，09:25 集合竞价不生成；复用旧 CFFEX 09:00/09:25 ts 会纠正为 09:30），**仅用于价格校验与前端标记，不代表执行/成交时刻**。回测/实盘执行按 `trading_day_of(bar.ts)==trading_day_of(event.ts)` 取交易日首根 bar；按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。旧的「`bar.contract` 变化触发」已整段删除 | 2026-12-06 |
-| 以为 `runtime_kind IS NULL` 还能回退旧 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；旧 `_consume_worker/_consume_bars/_consume_fills/_monitor/_watchdog` 已删除，LEGACY 不可启动/回测 | 2026-11-18 |
+| 以为 `roll_events.ts` 是换月时刻 | `ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30，09:25 集合竞价不生成；复用旧 CFFEX 09:00/09:25 ts 会纠正为 09:30），**仅用于价格校验与前端标记，不代表执行/成交时刻**。回测/实盘执行按 `trading_day_of(bar.ts)==trading_day_of(event.ts)` 取交易日首根 bar；按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。触发条件只认交易日比较，不认 `bar.contract` 变化 | 2026-12-06 |
+| 以为 `runtime_kind IS NULL` 还能回退其它 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；live 只走 `_run_live_instance` 路径，LEGACY 不可启动/回测 | 2026-11-18 |
 | 以为 `ctx.interval` 会返回 `1h` | 返回 STRATEGY_PLAN/Parquet 标准标签，**60 分钟是 `60m` 不是 `1h`**（`_interval_name`）；策略写 `ctx.bars(symbol, ctx.interval)` 时别名会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。改周期显示/扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day` | 2026-12-05 |
-| 给策略加保护单更新能力时想复用 `allow_strategy_managed` 布尔旁路 | 布尔旁路无实例/账号边界，策略可改任意策略单；必须用专用 `update_strategy_protective_order`（父进程注入 `spec.instance_id/account_id`、定位 `(instance,account,contract,symbol,kind)` 唯一、只 ARM/数量≤父单剩余、审计同事务），**删除 `allow_strategy_managed`**，人工 API 对策略单仍 409 | 2026-12-05 |
+| 给策略加保护单更新能力时想复用 `allow_strategy_managed` 布尔旁路 | 布尔旁路无实例/账号边界，策略可改任意策略单；必须用专用 `update_strategy_protective_order`（父进程注入 `spec.instance_id/account_id`、定位 `(instance,account,contract,symbol,kind)` 唯一、只 ARM/数量≤父单剩余、审计同事务），**不提供 `allow_strategy_managed`**，人工 API 对策略单仍 409 | 2026-12-05 |
 | 以为 dry-run 自动能跑任何新 SDK 动作 | 新增 `PROTECTIVE_UPDATE` 后 dry-run 复用 live runtime 会 await 真实 service/DB，无账号即 `NO_ACCOUNT` FAIL（含该动作的 CODE 策略保存/启动被阻断）且 validation 进程尝试连 DB。`strategy_dry_run._DryRunCodeRuntime` 必须对 `PROTECTIVE_UPDATE` 做 no-op（不访问 DB/不写 protective/audit/risk/不因无账号 FAIL），并补「含 update_protective 的 dry-run 零副作用」用例 | 2026-12-05 |
 | 给保护单缩量宽限用 `updated_at` 判断“新单/刚扩量” | 不行：trailing/策略高频改价会持续刷新 `updated_at`，部分平仓后保护单会被永久续期而不缩。只认 `created_at`（30s，缺失 fail-closed）；成交扩量单独写 Redis `{prefix}:protective:qty_expanded:<id>`（仅数量扩大、TTL=30+30s、读失败整批 deferred）。见 `protective_order_service._protective_order_within_new_order_grace` | 2026-12-06 |
 | 在 fill_writer/manual_close/strategy_live_runtime 各自实现保护单缩量 | B-020 选定集中式：只在 `trade_gateway` 成功柜台快照后统一收敛，同一事务先 flat sweep 再缩量；逐成交/逐来源写会重复、乱序、放大 IO。手工单用账号快照、策略单用实例投影，`min` 仅执行期兜底 | 2026-12-06 |
 | 新代码各自写 `ZoneInfo("Asia/Shanghai")` / 手算 +8 / `date(timezone('Asia/Shanghai', col))` | 统一走 `common/beijing_time.py`：`now_cst`/`to_cst`/`day_bounds_cst`/`sql_cst_date`/`trading_day_cst`；naive 一律按项目本地时间解释（不 +8），非 datetime fail-closed。B-021 已全仓收敛，禁止再保留本地时区副本/兼容常量；交易日规则只复用 `trading_calendar.trading_day_of` | 2026-12-06 |
+| 想让 API 进程执行用户策略扫描 / 依赖 bwrap | 不允许：`api_dashboard`/`api_dashboard_e2e` 不加 `SYS_ADMIN`/`seccomp`；扫描只由 API 投递（`scan_dispatch` → `scan_client`），`backtest_worker` 的 `backtest_scan_consumer` 消费并在 bwrap 内执行（`run_sandboxed_scan`）。新增扫描/用户代码执行必须复用该链路，不得在 router 内 spawn 沙箱 | 2026-12-10 |
 - CTP 认证失败 7/8 后当前 worker 仅 return，不主动重建；非服务窗口 4097 后可能 epoch 冻结、窗口恢复也不自愈（318 事件，2026-11-08）。需后续修复为强制重建 session/worker 或超时兜底重连，不能只靠上层 30s resync。

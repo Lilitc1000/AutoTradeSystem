@@ -69,6 +69,23 @@ class Settings(BaseSettings):
     validation_max_request_bytes: int = 512 * 1024
     validation_max_response_bytes: int = 512 * 1024
 
+    # 回测参数扫描跨进程投递（S8b）：API 只投递/等待，扫描只在具备 bwrap 的
+    # backtest_worker 内执行；复用 REDIS_URL/前缀，不新增 ACL 用户。
+    # 等待预算须大于执行预算，执行超时由 worker 终止沙箱子进程并写错误响应。
+    backtest_scan_request_ttl_seconds: int = 1200
+    backtest_scan_response_ttl_seconds: int = 300
+    backtest_scan_max_queue: int = 8
+    backtest_scan_wait_timeout_seconds: float = 330.0
+    backtest_scan_exec_timeout_seconds: float = 300.0
+    backtest_scan_poll_interval_seconds: float = 0.2
+    backtest_scan_busy_wait_seconds: float = 1.0
+    # 回测队列非空时扫描让出槽位的轮询间隔（回测优先，避免忙等）。
+    backtest_scan_yield_interval_seconds: float = 0.5
+    # 优雅退出：SIGTERM 后等待在途扫描自行终止的上限。
+    backtest_scan_shutdown_grace_seconds: float = 10.0
+    backtest_scan_max_request_bytes: int = 1024 * 1024
+    backtest_scan_max_response_bytes: int = 2 * 1024 * 1024
+
     # CTP / SimNow（M2-b 联调；凭证走 .env，M3 迁入 settings 页加密存储）
     # SimNow 2025-06 迁址：第一套(仿真) 30011/30001 跟随交易时段（默认）；
     # 7x24 40011/40001 仅 16:00~次日09:00 服务（深夜非交易时段联调用）

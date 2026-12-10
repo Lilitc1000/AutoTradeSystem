@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -31,8 +30,8 @@ from ..application.strategy.backtest.backtest_service import (
 from ..application.strategy.backtest.scan import (
     ScanRequestError,
     normalize_scan,
-    run_sandboxed_scan,
 )
+from ..application.strategy.backtest.scan_dispatch import submit_scan
 from ..domain.service.cost_model import cost_model_to_snapshot
 from ..domain.strategy_contract import StrategyContractViolation
 from ..infrastructure.backtest.backtest_store import load_equity_curve
@@ -70,8 +69,8 @@ class JobRequest(BaseModel):
 class ScanRequest(BaseModel):
     """参数扫描请求（多信号周期 × 参数网格 × 单执行周期；同步执行）。
 
-    独立于 ``JobRequest``：删除旧单值 ``interval``，``signal_intervals`` 与
-    ``execution_interval`` 必填；``extra="forbid"`` 让旧请求（带 ``interval``）
+    独立于 ``JobRequest``：不使用单值 ``interval``，``signal_intervals`` 与
+    ``execution_interval`` 必填；``extra="forbid"`` 让带 ``interval`` 的旧请求
     直接 422，不保留隐式兼容/双路径（INV-B3-11）。
     """
 
@@ -157,7 +156,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
         version = _requested_version(strategy, req.strategy_version)
         strategy_id = str(strategy["strategy_id"])
         # 硬切换：LEGACY/NULL 版本只读，不能重跑回测；IR 版本
-        # 由 IR 引擎执行，绝不静默回退内置趋势回测。
+        # 由 IR 引擎执行；CODE 由 StrategyRuntime 执行，不回退其它策略类型。
         kind = version.get("kind")
         if kind not in ("IR", "CODE") or not version.get("runnable"):
             raise _error(
@@ -226,7 +225,7 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
     """CODE 策略参数扫描（同步，多信号周期 × 参数网格 × 单执行周期）。
 
     扫描按 ``strategy_id + strategy_version`` 取版本：CODE 在 bwrap 内用
-    ``StrategyRuntime`` 跑候选；IR 版本扫描未实现，明确 422，不回退内置。
+    ``StrategyRuntime`` 跑候选；IR 版本扫描未实现，明确 422，不回退其它策略类型。
     未传 ``strategy_id`` 时使用当前用户默认 CODE 策略。日期范围与回测任务
     共用语义（自然日含起止，空 = 全部历史）；候选线性执行，单候选失败进
     ``failures``，0 成功才 422。
@@ -261,11 +260,14 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
         raw["strategy_code"] = version.get("code") or ""
         raw["code_hash"] = version.get("code_hash") or ""
         raw["base_params"] = version.get("params") or {}
+        # 扫描网格按本版本参数定义校验（只允许整数参数，校验 min/max）。
+        raw["params_schema"] = version.get("params_schema") or {}
         # 设计 §5.1 校验顺序：结构/参数/执行周期/候选先于成本模型。
         normalize_scan(raw)
         cost_model = await build_job_cost_model(raw)
         snapshot = cost_model_to_snapshot(cost_model)
-        return await asyncio.to_thread(run_sandboxed_scan, raw, snapshot)
+        # S8b：API 只投递/等待，扫描由具备 bwrap 的 backtest_worker 执行。
+        return await submit_scan(raw, snapshot)
     except ScanRequestError as exc:
         raise _error(exc.status_code, exc.code, exc.message, **exc.context) from exc
     except CostProfileError as exc:
@@ -453,7 +455,7 @@ async def get_timeline(
     """读取回测状态时间线（Parquet，按 seq 升序，支持 symbol/rule/type 筛选）。
 
     时间线与 ``strategy_state_events`` 同字段 schema；只有 IR 回测会产出，
-    LEGACY/旧回测返回空集合。
+    LEGACY/非 IR 回测返回空集合。
     """
     async with database.session() as session:
         run = (

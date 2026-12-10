@@ -32,6 +32,16 @@ class Demo(Strategy):
         pass
 """
 
+# 扫描网格必须是策略版本 params_schema 中的整数参数。
+SCAN_PARAMS_SCHEMA = {
+    "fast_window": {
+        "type": "int",
+        "label": "快速均线窗口",
+        "default": 12,
+        "min": 2,
+    },
+}
+
 
 def _user(user_id: int, role: str = "user") -> SimpleNamespace:
     return SimpleNamespace(id=user_id, username=f"u{user_id}", role=role, live_enabled=False)
@@ -601,7 +611,7 @@ def _code_strategy() -> dict[str, Any]:
         "params": {"fast_window": 12},
         "code": CODE,
         "code_hash": "h" * 64,
-        "params_schema": {},
+        "params_schema": SCAN_PARAMS_SCHEMA,
         "plan": plan,
         "plan_schema_version": 1,
         "plan_hash": "a" * 64,
@@ -628,7 +638,11 @@ async def _seed_scan_strategy(
         await session.flush()
         user_id = int(user.id)
     strategy = await strategy_service.create_strategy(
-        name=f"scan-{kind}", code=CODE, owner_id=user_id, is_admin=True
+        name=f"scan-{kind}",
+        code=CODE,
+        params_schema=SCAN_PARAMS_SCHEMA,
+        owner_id=user_id,
+        is_admin=True,
     )
     async with db.session() as session:
         version = (
@@ -662,6 +676,11 @@ class TestScanPermissions:
 
 
 class TestScanStrategyDispatch:
+    async def test_router_does_not_expose_sandbox_execution(self) -> None:
+        """INV-SCAN-01：router 不再持有沙箱执行入口，只经 submit_scan 投递。"""
+        assert not hasattr(backtest, "run_sandboxed_scan")
+        assert hasattr(backtest, "submit_scan")
+
     async def _wire_scan(
         self, monkeypatch: pytest.MonkeyPatch, *, result: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -670,7 +689,9 @@ class TestScanStrategyDispatch:
         async def _fake_cost(_raw: dict[str, Any]):
             return legacy_cost_model()
 
-        def _fake_scan(raw: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+        async def _fake_submit(
+            raw: dict[str, Any], snapshot: dict[str, Any]
+        ) -> dict[str, Any]:
             captured["raw"] = raw
             captured["snapshot"] = snapshot
             return result or {
@@ -687,7 +708,8 @@ class TestScanStrategyDispatch:
             }
 
         monkeypatch.setattr(backtest, "build_job_cost_model", _fake_cost)
-        monkeypatch.setattr(backtest, "run_sandboxed_scan", _fake_scan)
+        # S8b：router 只投递/等待，不再调用 run_sandboxed_scan。
+        monkeypatch.setattr(backtest, "submit_scan", _fake_submit)
         return captured
 
     async def test_code_scan_runs_in_sandbox(

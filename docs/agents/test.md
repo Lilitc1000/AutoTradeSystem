@@ -323,6 +323,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | 混淆 `r0` 与 `r0f` 的发布门禁口径 | `r0` 含 `tests/persistence`/迁移（发布前一次），`r0f` 排除 persistence（实现期定向）；批次 4 用 `r0f`，批次 5 发布门禁用 `r0`。需要单独验迁移才 `test.sh mig`，不重复跑 | 2026-12-05 |
 | 真实数据漂移导致既有用例红，就删断言/放宽过门禁 | r0f 偶发 `rb` 多月份/换月 gap/三路对拍漂移是 `data/bars` 真实写入新合约所致，非本批代码失败；正确做法是修正口径（`roll.normalize_contracts` 同 ts 才 fail-closed、`abs(gap)`、动态 `last_event`）后重跑 **r0f 0 failed**，改测试口径需 reviewer 二审非“放宽断言” | 2026-12-05 |
 | 拿旧 `r0f` 用例数/耗时基线判断本批是否全绿 | 用例数随批次增长：2026-12-06 B-020 实测 **4313 passed / 458.73s**，旧的 3660/3757 已过期。判据是本次日志 **0 failed/0 error、无 warnings summary**，不是 collected 数对齐；基线表只在用例集变化 >10% 时重测更新 | 2026-12-06 |
+| 先跑 `r0f` 再跑 `run_e2e.sh` | `r0f` 的 `create_all` 会建表但不写 `alembic_version`，E2E 从 base 重放会撞 `relation already exists`；门禁顺序改为先 E2E 后 `r0f`，或 E2E 前重置 `autotrade_test` | 2026-12-10 |
 
 ## E2E 数据库授权
 

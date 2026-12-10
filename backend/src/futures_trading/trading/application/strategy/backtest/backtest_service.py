@@ -622,7 +622,7 @@ async def recover_pending_not_queued(
 
 
 async def build_job_cost_model(raw: dict[str, Any]) -> CostModel:
-    """worker 侧（async）为经典/IR/CODE 回测构建 CostModel；缺 profile 直接 FAILED。"""
+    """worker 侧（async）为 IR/CODE 回测构建 CostModel；缺 profile 直接 FAILED。"""
     spec = BacktestJobSpec.from_dict(raw)
     return await build_backtest_cost_model(
         list(spec.symbols),
@@ -674,7 +674,7 @@ def run_job(
                 cancel_check=is_cancelled,
             )
         else:
-            # 经典内置引擎已删除：没有 IR/CODE 版本的旧任务只读、不可重跑。
+            # 只有 IR/CODE 版本可执行；没有可执行版本的历史任务只读、不可重跑。
             raise ValidationError("回测缺少策略版本：只有 IR/CODE 版本可执行")
         if spec.strategy_kind == "IR":
             # 时间线是回测产物的一部分；空事件也会清理上次重跑的残留文件。
@@ -717,7 +717,7 @@ def _run_ir_job(
             symbol, timeframe, spec, data_label=f"{timeframe} 数据"
         )
         instruments.setdefault(symbol, get_instrument(symbol))
-    # 与 CODE/经典回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
+    # 与 CODE 回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
     # ownership.contract == 事件 old_contract（设计 §13 BacktestRollAdapter）。
     try:
         contract_map = load_contract_map()
@@ -739,7 +739,7 @@ def _run_ir_job(
         cost_model=cost_model,
         lookahead_check=True,
     )
-    # 换月默认 auto：与经典回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
+    # 换月默认 auto：与 IR/CODE 回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
     roll_book = _load_scoped_roll_book(spec)
     engine = IrBacktestEngine(runtime, bars, roll_book=roll_book, roll_mode="auto")
     result = engine.run(
@@ -765,7 +765,7 @@ def _run_ir_job(
 
 
 def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
-    """加载换月事件并按回测日期区间裁剪（经典/IR/CODE 回测同源）。
+    """加载换月事件并按回测日期区间裁剪（IR/CODE 回测同源）。
 
     事件文件损坏不再静默降级为空 book（否则换月全部丢失且报告显示“不适用”），
     直接抛 ``ValidationError`` 让任务 FAILED 并带出路径（设计 §4）。
@@ -803,7 +803,7 @@ def _run_strategy_job(
 ) -> BacktestReport:
     """用户策略多周期回测（15m/60m 信号 + 1m 执行 + L7/L8 换月）。
 
-    CODE 与经典/IR 共用成本口径：``cost_model`` 由父进程按 DB profile 冻结后
+    CODE 与 IR 共用成本口径：``cost_model`` 由父进程按 DB profile 冻结后
     经快照传入 bwrap；缺失时 BacktestBroker fail-closed，不用旧默认值。
     """
     code = str(spec.strategy_code)

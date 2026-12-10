@@ -2,6 +2,7 @@
 
 > **状态（2026-11-20）**：设计已按 B8-A～E 实现并提交（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`/`6c8eb37`）；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定；证据缺口见 `requirements/current.md §7.1.4`）**。**2026-11-20 R-23.4 补两个 T3 PASS**：手工平到 0 释放 ownership（`20261120/r234-limited`，`ce550b6` 基线）与外部持仓不接管（`20261120/r234-external`，恢复保护期 `RECOVERY_OPEN_BLOCKED` 阻断、实例零订单/零 ownership）；**换月 T1 探针发现 CLOSE 报单合约/价格/回填一致性问题，修复补丁仅在 `git stash@{0}`（未提交/未验收），账号隔离 BLOCKED**，故 R-23.4 仍 `PARTIAL`；**R-23.2 真实网络断线 BLOCKED**。本页保留为契约源，不是需求状态账本。
 > **范围**：R-23（多周期多规则）重写为 **STRATEGY_PLAN + Strategy IR v1 / CODE**，并覆盖 R-11.9（多周期扫描/报告映射）的承接部分。
+> **当前扫描口径**：参数扫描只支持策略最新版本为 `CODE` 且 `runnable`；扫描参数由该版本 `params_schema` 动态生成（仅 int 字段），网格值为整数并按 schema `min`/`max` 校验。
 > **口径替代声明（2026-11-15 用户指令）**：本设计**替代** R-23 冻结口径中的「每条规则 = context → trigger 二段式」。
 > 新口径为「**规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却**」；原 context→trigger 的语义
 > 由「条件叶子显式 `tf` + `evaluate_on` 评估时点」表达，不再有固定的 context/trigger 两级结构。
@@ -11,8 +12,8 @@
 > - `strategy_sdk.py`：`Strategy + Context`，回调 `on_bar`，`ctx.history/sma/atr/position/buy/sell/close/save_state`；
 >   导入白名单 + AST 校验；`Context._runtime` 仍可被用户代码触达（B8-C 需收口）。
 > - `strategy_runtime.py`：单实例运行内核；`final` 水位去重、PENDING 挂起、gap 校验、恢复只允许保护性平仓；
->   `state` 是**实例级单一 dict**，未按 symbol/rule 隔离。**该运行时在 B8 后退役**，不承担新策略执行。
-> - `strategy_versions` 的历史 `code` 仅作只读留存；旧代码策略需迁移/重写为新 `CODE` 版本，旧实例在切换窗口统一停止。
+>   `state` 是**实例级单一 dict**，未按 symbol/rule 隔离。当前策略仅以 `IR` / `CODE` 运行时执行。
+> - `strategy_versions` 的历史 `code` 只读留存；当前策略类型为 `IR` / `CODE`，默认策略是普通 `CODE` 用户策略。
 > - `strategy_backtest.py`：`MultiPeriodBacktestEngine` 已支持「多信号周期 + 独立执行周期」，所有信号周期共用
 >   同一策略代码/state；同 `close_ts` 先执行 bar 成交、再信号回调；信号订单在下一根执行 bar 开盘成交。
 > - `backtest_service.py`：用户策略订阅 = `symbols × signal_intervals`；执行周期独立；报告 `config` 含
@@ -53,7 +54,7 @@
 3. 定义**执行语义**：trigger ≠ execution；pending 只活到下一根执行周期开盘；未到/失效/行情异常立即取消，
    不设多根 TTL、不追价、不静默顺延。
 4. 定义**自定义代码与 STRATEGY_PLAN**：自定义代码必须声明 STRATEGY_PLAN；PLAN 不参与执行，只服务
-   UI/报告/监控；自定义代码走 SDK v2，只经 OrderIntent/风控出口；禁止直接改持仓/网络/文件。
+   UI/报告/监控；自定义代码走当前 SDK（`strategy_sdk`），只经 OrderIntent/风控出口；禁止直接改持仓/网络/文件。
 5. 定义**可观测性**：状态事件 schema、Redis 当前态、DB 状态迁移历史、API、回测时间线、未声明显示；
    报告与监控以 PLAN 为展示骨架，但不得据 PLAN 推断交易语义。
 6. 定义**数据模型/迁移/版本兼容**：策略版本 PLAN/IR、实例 per-symbol state、状态事件；取消旧 pending
@@ -75,8 +76,8 @@
 | OrderIntent | 运行时产生的交易意图；只表达「想做什么」，不保证成交；由风控与执行层裁决。 |
 | Ownership | 某个持仓由哪条规则开仓并持有；平到 0 才释放。 |
 | Pending intent | 已创建但尚未到执行时点的 OrderIntent；生命周期只到下一根执行周期开盘，开盘时未提交即取消。 |
-| CODE | 自定义代码策略：必填 `STRATEGY_PLAN` + `code` + `params_schema`；由 SDK v2 在每实例沙箱执行，只产 OrderIntent。 |
-| LEGACY | 历史策略只读标记：无 PLAN/IR 或旧代码版本；可读历史报告，但不可创建、不可启动、不可重跑回测。 |
+| CODE | 自定义代码策略：必填 `STRATEGY_PLAN` + `code` + `params_schema`；由当前 SDK（`strategy_sdk`）在每实例沙箱执行，只产 OrderIntent。 |
+| LEGACY | 历史策略只读标记：无 PLAN/IR；可读历史报告，但不可创建、不可启动、不可重跑回测。 |
 
 ### 2.1 为什么替代 context→trigger 二段式
 
@@ -111,7 +112,7 @@ IR 不把周期写成固定角色，而是：
 | kind | 配置 | 运行时 | 用途 |
 |---|---|---|---|
 | `IR` | `STRATEGY_PLAN` + 可执行 IR（rules/conditions/actions） | 新 `IrRuntime`（声明式解释器） | 常用策略：表单编辑，后端编译 IR；PLAN 由表单自动生成。 |
-| `CODE` | `STRATEGY_PLAN` + `code` + `params_schema` | 新 `CodeRuntime`（每实例沙箱 + SDK v2） | 自定义代码：不出现规则表单；代码只产 OrderIntent，执行语义/归属/风控与 IR 一致。 |
+| `CODE` | `STRATEGY_PLAN` + `code` + `params_schema` | 当前 `CodeRuntime`（每实例沙箱 + 当前 SDK） | 自定义代码：不出现规则表单；代码只产 OrderIntent，执行语义/归属/风控与 IR 一致。 |
 
 约束：
 
@@ -119,8 +120,7 @@ IR 不把周期写成固定角色，而是：
 - `IR` 与 `CODE` 都必须有 `STRATEGY_PLAN`；`PLAN` 只用于 UI/报告/监控，**不作为评估/信号输入**；执行调度在实例创建时复制为 `runtime_config`，运行时不解析 PLAN。
 - `IR` 的 PLAN 由表单自动生成并与 IR 规则一一对应；`CODE` 的 PLAN 由用户声明，`code.entrypoints`
   必须与 PLAN 规则一一对应。
-- 不再支持 `IR_PLUS_CODE`（IR 规则内嵌代码扩展）与 `CODE_WRAPPED`（旧 `StrategyRuntime`）。
-  历史版本标记为 `LEGACY`，只读；旧代码策略必须新建 `CODE` 版本或在 `CODE` 中重写。
+- 当前策略类型只有 `IR` 与 `CODE`。
 
 ## 3. 不变量（设计必须始终成立，逐条可检验）
 
@@ -199,15 +199,15 @@ IR 不把周期写成固定角色，而是：
 | INV-OWN-07 | 换月（roll）时 ownership 的 `contract` 随持仓迁移更新；旧合约上的活动 intent 必须先 `CANCELLED`；迁移写 `ROLL_OWNERSHIP_MOVED`。 |
 | INV-OWN-08 | 重启恢复后 ownership 必须与柜台持仓/本地成交投影一致；不一致时实例进入 `RECOVERING`，只允许保护性平仓/减仓，禁止新开，等待对账/人工确认。 |
 
-### 3.5 SDK v2 与沙箱
+### 3.5 当前 SDK（`strategy_sdk`）与沙箱
 
 | ID | 不变量 |
 |---|---|
 | INV-SDK-01 | SDK 只暴露声明式只读/意图 API：`bars()`、`indicator()`、`position()`、`orders()`、`state()`、`set_phase()`、`set_reason()`、`open()`、`close()`、`cancel()`；返回值必须不可变（frozen/只读视图）。 |
 | INV-SDK-02 | 自定义代码可实盘，但只能通过 `OrderIntent` 出口；禁止直接改持仓/账户、发网络请求、读写文件、访问 DB/Redis、创建子进程、动态导入。保存时静态校验 + 运行时沙箱双重 fail-closed。 |
 | INV-SDK-03 | SDK 代码必须在每实例 bwrap 沙箱 worker 内执行；父进程独占 DB/Redis/CTP/文件 IO；worker 不接收凭证/socket；崩溃退避沿用 4/8/16/30s。 |
-| INV-SDK-04 | SDK v2 禁止访问 `_` 开头的内部属性（`ctx._runtime` 等）；`Context` 不得持有可写 runtime 引用；静态校验命中即 422 `SDK_PRIVATE_ACCESS`，运行时命中即终止该实例并写事件。 |
-| INV-SDK-05 | `CODE` 只允许 SDK v2 API（`open/close/cancel/set_phase/set_reason/state`），禁止旧 `buy/sell/close` 路径；旧代码策略必须迁移/重写后才能在新运行时启动。 |
+| INV-SDK-04 | 当前 SDK 禁止访问 `_` 开头的内部属性（`ctx._runtime` 等）；`Context` 不得持有可写 runtime 引用；静态校验命中即 422 `SDK_PRIVATE_ACCESS`，运行时命中即终止该实例并写事件。 |
+| INV-SDK-05 | `CODE` 只允许当前 SDK API（`open/close/cancel/set_phase/set_reason/state`），不得使用 `buy/sell/close` 路径。 |
 | INV-SDK-06 | SDK 指标只读闭合 bar，缓存与 IR 指标同源同语义；不得访问未来 bar、不得直接读 Parquet/Redis、不得自行计算未闭合 bar。 |
 | INV-SDK-07 | 用户代码异常只影响当前 `(symbol, rule)` 或当前实例，不杀死 supervisor；连续异常达到阈值 → 实例 `STOPPED/RECOVERING`，写审计与 `STATE_INVALID`。 |
 
@@ -235,7 +235,7 @@ IR 不把周期写成固定角色，而是：
 | INV-MIG-05 | downgrade 必须区分数据性质：删除/回滚状态、ownership、事件、归属、intent 类数据时先统计非空行并 fail-closed（沿用 F-108）；仅删除 `kind/ir/plan/hash` 等可从版本重新推断的元数据列时可降级，但必须备份并记录；旧 pending 归档表非空时拒绝降级。 |
 | INV-MIG-06 | 报告/事件固化 `plan_schema_version/plan_hash/ir_schema_version/compiled_hash/engine_version`；未知版本拒绝运行但历史报告仍可读。 |
 | INV-MIG-07 | 数据覆盖校验前置：保存允许（可编辑），但回测/启动前必须检查所需 `(symbol,timeframe)` 数据；缺失返回 422 `IR_DATA_COVERAGE_MISSING` 并列出缺失项，不得静默降级到其他周期。 |
-| INV-MIG-08 | 同一实例只能加载 `IR` 或 `CODE` 运行时；`LEGACY` 不可加载。切换 kind 必须新建版本/实例，旧实例保留原 kind 快照；旧实例退役由切换流程统一停止，不自动迁移运行态。 |
+| INV-MIG-08 | 同一实例只能加载 `IR` 或 `CODE` 运行时；`LEGACY` 不可加载。切换 kind 必须新建版本/实例，原实例保留原 kind 快照；切换流程统一停止原实例，不自动迁移运行态。 |
 
 ### 3.8 前后端契约
 
@@ -742,7 +742,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 - 报告必须标注 `engine_version/plan_schema_version/plan_hash/plan_source/ir_schema_version/compiled_hash/execution_price_source/intent_cancelled_reason`，禁止把回测成交直接当实盘预期。
 - 回测不允许 `adopt_external`/外部持仓；实盘外部持仓按 INV-OWN-05 阻断。
 
-## 7. 自定义代码 SDK v2
+## 7. 自定义代码（当前 SDK / `strategy_sdk`）
 
 ### 7.1 API 面（声明式、只读、意图）
 
@@ -791,12 +791,11 @@ v1 预设清单（实现批可增，但必须有 version）：
 4. 成交回报 → 更新订单/持仓/ownership → 写 `INTENT_EXECUTED`/`OWNERSHIP_ACQUIRED`。
 5. 任何拒绝/取消/过期写对应事件；不重试、不降级。
 
-### 7.4 旧代码与运行时退役
+### 7.4 CODE 运行时边界（当前）
 
-- 不保留 `CODE_WRAPPED` 运行时兼容：旧 `StrategyRuntime`/`Context.buy/sell/close` 在 B8 后不再执行任何实例。
-- 历史版本 `code` 只读留存；旧代码策略必须以 `CODE` 新建版本并按 SDK v2 重写，或改为 `IR`；旧版本不可启动、不可重跑回测。
-- 切换窗口内所有运行中的旧实例统一停止（ops 执行、migration 校验无 RUNNING），不自动恢复；需人工重建新版本实例。
-- `CODE` 与 `IR` 的指标/状态/事件 schema 必须一致，避免两套可观测性。
+- `CODE` 策略只在每实例 bwrap 沙箱 worker 内执行，父进程独占 DB/Redis/CTP/文件 IO；worker 不接收凭证/socket。
+- `CODE` 通过当前 SDK（`strategy_sdk`）只产 OrderIntent，经 ownership/风控出口；执行语义与 `IR` 一致。
+- `CODE` 与 `IR` 的指标/状态/事件 schema 一致，共用同一套可观测性。
 
 ## 8. 可观测性
 
@@ -1062,14 +1061,14 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 迁移测试：`test_*_migration.py` 覆盖 upgrade/downgrade、唯一索引、NULL 语义（PostgreSQL NULL 不冲突，必须部分唯一索引）、历史行读取、RUNNING 实例 fail-closed、旧 pending 归档与重命名；登记 `scripts/agent/regression-mig.txt`。downgrade 在归档表非空时 fail-closed，不恢复旧运行时。
 
-### 9.3 历史策略退役（LEGACY）
+### 9.3 历史策略只读数据（LEGACY）
 
-- 历史 `strategy_versions`（无 PLAN/IR 或旧 code-only）→ `kind='LEGACY'`；只读元数据，不可创建新版本沿用、不可启动实例、不可重跑回测。
+- 历史 `strategy_versions`（无 PLAN/IR）→ `kind='LEGACY'`；只读元数据，不可创建新版本沿用、不可启动实例、不可重跑回测。
 - 历史回测任务与报告只读保留（JSON/Parquet/页面可查）；重新执行返回 `LEGACY_BACKTEST_READONLY`。
-- 旧实例在切换窗口统一停止；`runtime_kind='LEGACY'`，启动返回 `LEGACY_STRATEGY_RETIRED`，不自动恢复。
-- 旧代码策略迁移：用户新建 `CODE` 版本（填写 PLAN、按 SDK v2 重写代码）或新建 `IR` 版本；旧版本保留只读。
+- LEGACY 实例 `runtime_kind='LEGACY'`，启动返回 `LEGACY_STRATEGY_RETIRED`，不自动恢复。
+- 当前可创建的策略类型为 `CODE`（填写 PLAN + 代码）与 `IR`（填写 PLAN + IR）。
 - **同一策略可以有多版本、不同 kind**；实例绑定版本，不跨 kind；`LEGACY` 不可绑定新实例。
-- `LEGACY` 不写 `strategy_state_events`/`strategy_order_intents`；没有运行时，也不存在旧 pending 双写。
+- `LEGACY` 没有运行时，不写 `strategy_state_events`/`strategy_order_intents`。
 
 ### 9.4 版本兼容
 
@@ -1282,7 +1281,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `processes/strategy_core.py` / `live_sandbox_worker.py` | IR/SDK worker 协议、intent 回传、恢复、tick 执行时钟（B8-E 删除旧 `strategy_worker.py`） | C |
 | `processes/backtest_worker.py` / `backtest_sandbox_worker.py` | IR 引擎接入、timeline、lookahead | B |
 | `trading/router/strategies.py` / `backtest.py` | validate/expand/state/events/ownership/timeline | A/B/C |
-| `strategy_sdk.py` | SDK v2、私有属性防护；旧 API 路径删除 | C |
+| `strategy_sdk.py` | 当前 SDK、私有属性防护 | C |
 | `tests/` | 契约/编译/运行时/ownership/恢复/迁移/API | 各批 |
 
 ### 13.2 前端
@@ -1310,7 +1309,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 2. migration、旧版本 `LEGACY` 回填、旧 pending 归档/重命名与新表（B8-A）。
 3. PLAN/IR 编译、validate/expand、PLAN↔IR/CODE 一致性（B8-A）。
 4. 回测 IR 引擎 + timeline + lookahead + 单根执行窗口（B8-B）。
-5. 实盘 IR/CODE runtime + SDK v2 + tick 能力门禁 + intent/ownership/恢复（B8-C）。
+5. 实盘 IR/CODE runtime + 当前 SDK + tick 能力门禁 + intent/ownership/恢复（B8-C）。
 6. 状态/事件/归属 API（B8-C/D）。
 7. 前端 IR/CODE 编辑 + PLAN 展示 + 状态面板 + 回测时间线 + LEGACY 只读（B8-D）。
 8. 旧实例停运/旧运行时删除/切换演练/全量验收（B8-E）。
@@ -1343,11 +1342,11 @@ v1 预设清单（实现批可增，但必须有 version）：
 | 门禁 | R1（交易/回测相关）+ 受影响 pytest；不要求前端。 |
 | 独立验收 | 回测 API + 报告 + timeline 可独立判定。 |
 
-### B8-C：IR 实盘运行时、SDK v2、intent 与恢复
+### B8-C：IR 实盘运行时、当前 SDK、intent 与恢复
 
 | 项 | 内容 |
 |---|---|
-| 范围 | `strategy_core/strategy_worker` IR/CODE 接入；tick 执行时钟与 2026-11-16 能力门禁；`strategy_order_intents` 单根窗口；ownership 实盘；SDK v2；私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis 当前态；风控出口。 |
+| 范围 | `strategy_core/strategy_worker` IR/CODE 接入；tick 执行时钟与 2026-11-16 能力门禁；`strategy_order_intents` 单根窗口；ownership 实盘；当前 SDK；私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis 当前态；风控出口。 |
 | 依赖 | B8-B（事件/评估/intent 语义）。 |
 | 必须守住 | INV-EX-01～09、INV-OWN-01～08、INV-SDK-01～07、INV-OBS-01～04/07、INV-MIG-02/03/04/08、INV-PLAN-03。 |
 | 交付物 | 实盘运行时；intent 单根窗口状态机；tick 压测 PASS/未 PASS 门禁证据；恢复/断线用例；SDK 安全用例；CODE PLAN↔entrypoint 校验；状态/事件写库；Redis 当前态；风控拒绝用例；supervisor 回归。 |
@@ -1438,7 +1437,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 | 编号 | 操作路径 | 判定 | 证据 |
 |---|---|---|---|
-| W-B8-37 | SDK v2 API 只读性：`position/orders/state` 返回 frozen | 修改抛错/无效；不改变运行时 | pytest |
+| W-B8-37 | 当前 SDK API 只读性：`position/orders/state` 返回 frozen | 修改抛错/无效；不改变运行时 | pytest |
 | W-B8-38 | SDK 私有访问：`ctx._runtime`、`getattr`、`__dict__` | 保存 422 `SDK_PRIVATE_ACCESS`；运行时命中终止实例 | pytest + 事件 |
 | W-B8-39 | SDK 禁止 import/网络/文件/子进程 | 保存拒绝；运行时沙箱无网络/无凭证；不产生副作用 | pytest + 沙箱证据 |
 | W-B8-40 | SDK 下单只经 OrderIntent | worker 不直接 publish `trade.order`；父进程落库后执行；风控拒绝 → REJECTED | 单测 + 日志/事件 |
@@ -1510,7 +1509,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 | R-23.2 | 多周期多品种运行时（事件排序、闭合 bar、独立状态、去重、断线、无未来函数） | §5、§3.2 | W-B8-15～22、32～36 |
 | R-23.3 | 执行语义（trigger≠execution、next_open、单根执行窗口、取消矩阵） | §6、§3.3 | W-B8-28～31 |
 | R-23.4 | 持仓归属与保守策略（ownership、reverse/stack/adopt_external） | §5.4、§3.4 | W-B8-23～27 |
-| R-23.5 | 自定义代码 PLAN + SDK v2 与实盘风控（只读 API、OrderIntent、沙箱） | §7、§3.5 | W-B8-37～41、58～63 |
+| R-23.5 | 自定义代码 PLAN + 当前 SDK 与实盘风控（只读 API、OrderIntent、沙箱） | §7、§3.5 | W-B8-37～41、58～63 |
 | R-23.6 | 可观测性（状态事件、Redis 当前态、DB 历史、API、回测时间线、未声明） | §8、§3.6 | W-B8-34～36、42～45 |
 | R-23.7 | 数据模型/迁移/版本兼容/旧策略退役 | §9、§3.7 | W-B8-12～14、53～55 |
 | R-23.8 | 回测样例与验收（15m→3m、1h→15m、报告/时间线） | §15.2/§15.4 | W-B8-19～20、51～52 |
@@ -1640,14 +1639,14 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 | 现有 | IR 路径 | 处理 |
 |---|---|---|
-| `StrategyRuntime` + `Strategy.on_bar` | `IrRuntime` / `CodeRuntime` | 新 runtime；旧 runtime 退役，`LEGACY` 不可启动。 |
-| `MultiPeriodBacktestEngine` | `IrBacktestEngine` | 新引擎；旧引擎不承接新策略；历史报告只读。 |
-| `strategy_pending_signals` | `strategy_order_intents` | 旧表重命名为 archive 只读；新 intent 单表；无双写。 |
-| `strategy_instances.state` | `strategy_symbol_states` | IR/CODE 实例的 per-symbol 状态迁移到新表。 |
-| `strategy_logs` | `strategy_state_events` + `strategy_logs` | 结构化事件与新表；用户文本日志仍写 `strategy_logs`。 |
-| `SignalPipeline` | `OrderIntent` → 风控 → `OrderCommand` | 保留风控/仓位计算；intent 作为新入口。 |
-| `BacktestReport.config.signal_intervals` | `config.rules/timeframes/ir_schema_version` | 新增字段；旧字段对 CODE 保留。 |
-| `strategy_backtest.build_strategy_report` | IR report builder | 新 builder；旧报告字段兼容。 |
+| `StrategyRuntime` + `Strategy.on_bar` | `IrRuntime` / `CodeRuntime` | 当前 runtime：`IR` 走 `IrRuntime`，`CODE` 走 `CodeRuntime`。 |
+| `MultiPeriodBacktestEngine` | `IrBacktestEngine` | 当前回测引擎；历史报告只读。 |
+| `strategy_pending_signals` | `strategy_order_intents` | 当前 intent 单表。 |
+| `strategy_instances.state` | `strategy_symbol_states` | `IR`/`CODE` 实例的 per-symbol 状态在 `strategy_symbol_states`。 |
+| `strategy_logs` | `strategy_state_events` + `strategy_logs` | 结构化事件在 `strategy_state_events`；用户文本日志在 `strategy_logs`。 |
+| `SignalPipeline` | `OrderIntent` → 风控 → `OrderCommand` | 保留风控/仓位计算；intent 为当前入口。 |
+| `BacktestReport.config.signal_intervals` | `config.rules/timeframes/ir_schema_version` | 当前报告字段。 |
+| `strategy_backtest.build_strategy_report` | IR report builder | 当前 report builder。 |
 
 ---
 
