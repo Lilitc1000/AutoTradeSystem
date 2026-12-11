@@ -17,7 +17,9 @@
    `build_intervals.py --symbols ... --replace-start <最早 late_ts 日>`，
    不整库重建；锁被
    repair_worker 占用则本轮延后）→ **contract 标签一致性门禁**（只修 contract，
-   失败即 FAIL）→ **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶
+   失败即 FAIL）→ **series 修复门禁**（只把来源已知且 contract 非空的空 series
+   补成 contract；legacy/无 contract 历史空值跳过，source 已知仍空即 FAIL）→
+   **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶
    缺失即 FAIL，跳过 lifecycle/verify）→ **可追溯性门禁**（series/contract
    非空）→ **派生内容一致性门禁**（今日最后桶的派生 OHLCV 与 1m 聚合比较，
    价格容差 0.01；不一致同样跳过 lifecycle/verify）→ 全部内容门禁通过后
@@ -37,24 +39,27 @@
 `+2/5/10/20/30` 分钟重试，成功或无目标即停；窗口（收盘 +30 分钟或下一收盘时点）结束
 停止。无状态、不写 Redis pending；进程重启后从下一收盘时点重排。16:30 内 finalize 兜底。
 
-换月映射自动刷新（F-94，云上自动化）：核心维护全部成功后，按条件调用
-`scripts/data/refresh_roll_data.py`，触发条件：
-- 每周一次（周一）；
-- 或映射最新日期落后当前自然日超过 `ROLL_MAP_MAX_LAG_DAYS`（3）天；
-- 或映射文件缺失/不可读。
+换月映射自动刷新（F-94，云上自动化）：映射刷新**前置于 build/contract_labels/
+consistency**——在 backfill 与 future 门禁通过后立即调用
+`scripts/data/refresh_roll_data.py`，保证后续 contract 标签用当天新映射修复：
+- 映射最新日期 < 当前交易日即刷新（每个交易日 16:30 都刷新到当天）；
+- 或映射文件缺失/不可读（立即刷新）。
 环境变量 `ATS_AUTO_ROLL_MAP=0`（false/no/off）可禁用，默认启用。
 刷新编排内部依次为：TQ 主力映射（需刷新且有 `TQ_USER`/`TQ_PASS` 时）→
 TQ 具体合约日线 open 增量换月事件（`roll_events.json`）→ tqsdk 校验（有凭证时）生成/更新
 `roll_events_validated.json`。失败语义：子步骤失败只保留旧文件、绝不删空或半成品
-覆盖（validate 失败会恢复调用前的 validated 内容）；刷新失败只记 ERROR
-（`roll_map=FAIL`），不改变核心维护结果。日志通过 `--status-json` 透传编排的真实
-子步骤状态 `roll_map=... roll_events=... validate=...`（含 `roll_events_skipped`），
-不再仅凭退出码把内部 SKIP 记成 OK。TQ 凭证只从环境继承，本进程不读取、不打印凭证值。
+覆盖（validate 失败或本次新增/变更事件仍有未验证时恢复调用前的 validated 内容）。
+刷新失败或 `roll_validate=FAIL` 时记 ERROR 并 **fail-closed 跳过 contract_labels /
+integrity / lifecycle / verify 与换月检测**，避免用旧映射修标签/判定；build 与
+dirty repair 不依赖映射，仍先执行。日志通过 `--status-json` 透传编排的真实
+子步骤状态 `roll_map=... roll_events=... validate=... roll_validate=...`
+（含 `roll_events_skipped`/`validate_unverified`），不再仅凭退出码把内部 SKIP
+记成 OK。TQ 凭证只从环境继承，本进程不读取、不打印凭证值。
 
 换月检测：核心维护成功且映射刷新完成后调用
 ``trading.application.roll.run_detection``（每日 16:30，不新增轮询）。
 只读 validated 事件并生成 ``WAITING_EXEC_BAR``/``MANUAL_REQUIRED`` 计划，
-**不发任何订单**；刷新失败时只写 P1 ``ROLL_VALIDATED_UNAVAILABLE`` 不判定。
+**不发任何订单**；刷新失败/映射硬门禁失败时维护提前返回，不判定。
 检测异常不影响核心维护结果（写 P1 ``ROLL_DETECTION_FAILED`` + 日志）。
 """
 
@@ -87,7 +92,12 @@ from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
 )
-from futures_trading.processes import contract_labels, derived_consistency, derived_repair
+from futures_trading.processes import (
+    bar_series,
+    contract_labels,
+    derived_consistency,
+    derived_repair,
+)
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     bucket_start,
     expected_minutes,
@@ -129,8 +139,6 @@ DERIVED_CONSISTENCY_REPORT_DIR = (
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
-ROLL_MAP_MAX_LAG_DAYS = 3
-ROLL_MAP_WEEKDAY = 0  # 周一
 
 
 def _env_switch(name: str) -> bool:
@@ -160,20 +168,29 @@ def _map_latest_day(path: Path) -> date | None:
     return latest
 
 
-def should_refresh_roll_map(today: date, map_path: Path | None = None) -> tuple[bool, str]:
-    """是否刷新换月映射及原因（env 开关、每周一次、映射落后 >N 天）。"""
+def should_refresh_roll_map(
+    today: date,
+    map_path: Path | None = None,
+    *,
+    trading_day: date | None = None,
+) -> tuple[bool, str]:
+    """是否刷新换月映射及原因。
+
+    ``trading_day`` 是当前交易日（maintenance 已用交易日历判定）；未传时按
+    ``today`` 处理。映射最新日期 < 当前交易日即刷新，保证每个交易日 16:30
+    都拿到当天映射；周末/节假日由调用方传入最近交易日，函数本身不猜日历。
+    缺失/损坏立即刷新。
+    """
     if not _env_switch(ROLL_MAP_ENV):
         return False, "disabled"
     path = map_path or ROLL_MAP_PATH
     latest = _map_latest_day(path)
     if latest is None:
         return True, "missing_or_unreadable"
-    lag = (today - latest).days
-    if today.weekday() == ROLL_MAP_WEEKDAY:
-        return True, f"weekly lag={lag}d"
-    if lag > ROLL_MAP_MAX_LAG_DAYS:
-        return True, f"lag={lag}d>max={ROLL_MAP_MAX_LAG_DAYS}d"
-    return False, f"fresh lag={lag}d"
+    target = trading_day or today
+    if latest < target:
+        return True, f"stale latest={latest.isoformat()} target={target.isoformat()}"
+    return False, f"fresh latest={latest.isoformat()}"
 
 
 def _read_refresh_status(path: Path) -> dict[str, object]:
@@ -186,16 +203,19 @@ def _read_refresh_status(path: Path) -> dict[str, object]:
 
 
 def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
-    """核心维护成功后执行映射刷新；失败只记 ERROR，不影响核心结果。
+    """在 build/contract_labels 之前刷新映射；失败返回 ``False`` 阻断依赖映射的步骤。
 
-    返回 ``False`` 表示刷新流程失败（当日不得做换月判定）；``True`` 表示刷新
-    成功或无需刷新（此时沿用旧 validated 文件，由 detector 只判定当日事件；
-    旧事件不再重评）。README 的“刷新失败保留旧文件”语义不变。
+    返回 ``False`` 表示刷新流程失败或本次新增/变更事件仍有未验证
+    （``roll_validate=FAIL``），调用方必须 fail-closed 跳过 contract_labels /
+    integrity / lifecycle / verify 与换月检测，避免用旧映射修标签。
+    返回 ``True`` 表示刷新成功或无需刷新（沿用旧 validated，由 detector 只判定
+    当日事件；旧历史 unverified 不重评）。
 
     refresh_roll_data.py 内部继续执行 TQ 日线换月事件与 validate；无凭证/校验失败时
     编排自身保留旧 `roll_events.json`/`roll_events_validated.json`。仅凭退出码会
-    把内部 `roll_map=SKIP`（如周一但映射仅落后 3 天）误报成 OK，因此通过
-    `--status-json` 读取并透传各子步骤真实状态。本进程不读取 TQ 凭证。
+    把内部 `roll_map=SKIP` 误报成 OK，因此通过 `--status-json` 读取并透传各子步骤
+    真实状态；`validate_unverified>0` 也视为硬失败（子进程可能退出 0）。
+    本进程不读取 TQ 凭证。
     """
     need, reason = should_refresh_roll_map(today)
     if not need:
@@ -213,23 +233,38 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
         status_path.unlink(missing_ok=True)
 
     if not ok:
-        logger.error("roll_map=FAIL（%s）——保留旧映射，核心维护结果不受影响", reason)
+        logger.error(
+            "roll_map=FAIL（%s）——保留旧映射；阻断 contract_labels/roll_detect", reason
+        )
         return False
     if not status:
         logger.info("roll_map=OK（%s）", reason)
         return True
+    roll_validate = status.get("roll_validate")
+    unverified = status.get("validate_unverified")
+    if isinstance(unverified, int) and unverified > 0:
+        # 本次新增/变更事件仍有未验证：无论状态字段是否写全都判硬失败。
+        roll_validate = "FAIL"
     parts = [
         f"{name}={status[name]}"
         for name in ("roll_map", "roll_events", "validate")
         if name in status
     ]
+    if roll_validate is not None:
+        parts.append(f"roll_validate={roll_validate}")
     skipped = status.get("roll_events_skipped", 0)
     if isinstance(skipped, int) and skipped:
         parts.append(f"roll_events_skipped={skipped}")
+    if isinstance(unverified, int) and unverified:
+        parts.append(f"validate_unverified={unverified}")
     summary = " ".join(parts) or "roll_map=OK"
-    failed = "FAIL" in {str(status.get(key)) for key in ("roll_map", "roll_events", "validate")}
+    failed = "FAIL" in {
+        str(status.get(key)) for key in ("roll_map", "roll_events", "validate")
+    } or str(roll_validate) == "FAIL"
     if failed:
-        logger.error("%s（%s）——保留旧文件，核心维护结果不受影响", summary, reason)
+        logger.error(
+            "%s（%s）——保留旧文件；阻断 contract_labels/roll_detect", summary, reason
+        )
     else:
         logger.info("%s（%s）", summary, reason)
     return not failed
@@ -286,7 +321,9 @@ def _run(cmd: list[str]) -> bool:
         for line in tail:
             logger.info("  %s", line)
         if result.returncode != 0:
-            logger.error("失败(%d): %s", result.returncode, (result.stderr or "")[-300:])
+            # 保留更长的 stderr 尾部：contract_labels 的 blocked symbol/day 明细
+            # 在 stderr，过短会截断到只剩退出码，无法定位缺失映射。
+            logger.error("失败(%d): %s", result.returncode, (result.stderr or "")[-800:])
             return False
         return True
     except Exception as exc:  # noqa: BLE001
@@ -738,8 +775,10 @@ def daily_maintenance(
     """执行一次每日维护；runner/control/today/roll_detect 可注入以便单测替换。
 
     非交易日返回 True（无需维护，不算失败）；交易日历不可用返回 False（fail-closed）。
-    ``roll_detect`` 仅在核心维护成功后调用（传当日与 roll_map 刷新结果）；默认
-    ``None`` 保持旧行为，生产入口 ``main()`` 显式注入 ``_run_roll_detection``。
+    换月映射刷新在 backfill/future 之后、build/contract_labels 之前执行；刷新失败或
+    本次新增事件未验证时返回 False，且不调用 ``roll_detect``（不拿旧映射判定）。
+    正常情况下 ``roll_detect`` 仅在核心维护成功后调用（传当日与 roll_map 结果）；
+    默认 ``None`` 不调用，生产入口 ``main()`` 显式注入 ``_run_roll_detection``。
     ``dirty_reader/dirty_clearer/redis_client`` 供单测注入；默认调用共享服务
     ``derived_repair``（Redis 不可用时 dirty 读取/加锁/清理 fail-soft）。
     ``build_lock_client/build_lock_wait_seconds`` 供全量 build 的全局构建锁注入；
@@ -779,6 +818,12 @@ def daily_maintenance(
         _log_summary(results)
         logger.info("roll_map=SKIP（核心维护已中止）")
         return False
+    # 4.1) 换月映射刷新（F-94，前置于 build/contract_labels/consistency）：
+    #      映射最新 < 当前交易日即刷新，保证 contract 标签用当天映射修复。
+    #      刷新失败或本次新增/变更事件未验证时 fail-closed：build 与 dirty
+    #      repair 不依赖映射仍先执行，但 contract_labels 及之后必须跳过。
+    results["roll_map"] = _refresh_roll_map(runner, day)
+    roll_map_ok = results["roll_map"]
     # 4.5) TQ 末根补拉（backfill 之后、build 之前）：只补本地缺的 session
     #      末根 1m，无状态、不落 pending；失败只日志，不阻断 build。
     #      日常末根由各收盘后短窗口重试补；这里是 16:30 兜底。
@@ -797,7 +842,7 @@ def daily_maintenance(
             "全量 build 失败或全局构建锁不可用/超时——跳过 lifecycle/verify（fail-closed）"
         )
         _log_summary(results)
-        logger.info("roll_map=SKIP（核心维护已中止）")
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
     # 5.1) 迟到 1m 派生修复（build 之后、内容门禁之前）：共享服务逐 symbol
     #      获取跨进程锁后只重建拿锁成功的品种（maintenance 与 repair_worker
@@ -834,10 +879,26 @@ def daily_maintenance(
             ",".join(repair_outcome.failed),
         )
     # 5.2) contract 标签一致性门禁（build/dirty repair 之后、integrity 之前）。
+    #      必须在 roll_map 刷新成功之后：映射失败时禁止用旧映射修标签。
+    if not roll_map_ok:
+        logger.error(
+            "roll_map=FAIL——跳过 contract_labels/integrity/lifecycle/verify"
+            "（避免用旧映射修标签）"
+        )
+        _log_summary(results)
+        return False
     results["contract_labels"] = contract_labels.run_gate(runner)
     if not results["contract_labels"]:
         _log_summary(results)
-        logger.info("roll_map=SKIP（核心维护已中止）")
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
+        return False
+    # 5.3) series 修复/门禁（contract_labels 之后、integrity 之前）：
+    #      只把“来源已知 + contract 非空”的空 series 补成 contract；
+    #      legacy/无 contract 的历史空值跳过（不猜）。source 已知仍空即 FAIL。
+    results["series"] = bar_series.run_gate(runner)
+    if not results["series"]:
+        _log_summary(results)
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
     # 6) 末根/末桶完整性门禁（backfill + build 之后）：1m 末根或任一
     #    分钟周期最后桶缺失即 fail-closed，不在异常派生数据上继续清理。
@@ -845,7 +906,7 @@ def daily_maintenance(
     results["integrity"] = _integrity_gate(day)
     if not results["integrity"]:
         _log_summary(results)
-        logger.info("roll_map=SKIP（核心维护已中止）")
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
     # 6.1) 可追溯性门禁（build 之后、lifecycle 之前）：最新交易日 1m/派生
     #      周期若存在行，series 与 contract 必须非空。失败与 integrity 同语义，
@@ -853,14 +914,14 @@ def daily_maintenance(
     results["traceability"] = _traceability_gate(day)
     if not results["traceability"]:
         _log_summary(results)
-        logger.info("roll_map=SKIP（核心维护已中止）")
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
     # 6.2) 派生内容一致性门禁：今日最后桶 OHLCV 必须与 1m 聚合一致。
     #      与 integrity/traceability 同语义 fail-closed，失败保留 dirty key。
     results["consistency"] = _derived_consistency_gate(day, loader=consistency_loader)
     if not results["consistency"]:
         _log_summary(results)
-        logger.info("roll_map=SKIP（核心维护已中止）")
+        logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
     # 6.3) 所有内容门禁通过后才清理修复成功品种的 dirty entry；失败/中断
     #      路径（上方任一 early return）保留标记。按 entry 快照 compare-and-
@@ -910,16 +971,14 @@ def daily_maintenance(
     _log_summary(results)
     # finalize 是兜底补拉：失败不改变核心维护结论（仍由 integrity 门禁暴露缺失）。
     core_ok = all(ok for name, ok in results.items() if name != "finalize")
-    # 9) 换月映射自动刷新（F-94）：只在核心维护成功后执行；失败不影响核心结果
     if not core_ok:
-        logger.info("roll_map=SKIP（核心维护失败，保留旧映射）")
+        logger.info("roll_map 刷新已完成；核心维护失败，保留旧映射并跳过换月检测")
         return core_ok
-    refresh_ok = _refresh_roll_map(runner, day)
     # 10) 换月检测：只生成 WAITING_EXEC_BAR/MANUAL_REQUIRED 计划，不发单。
-    #     刷新失败时 detector 只写 P1 ROLL_VALIDATED_UNAVAILABLE，不猜测判定。
+    #     映射刷新失败/roll_validate=FAIL 时上方已提前返回，不会用旧映射判定。
     if roll_detect is not None:
         try:
-            roll_detect(day, refresh_ok)
+            roll_detect(day, roll_map_ok)
         except Exception as exc:  # noqa: BLE001 - 判定失败不影响 maintenance 主流程
             logger.error("roll_detect=FAIL（不影响核心维护）：%s", exc)
     return core_ok

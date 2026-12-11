@@ -326,6 +326,9 @@ class TestFinalizeTarget:
         rows = frame.loc[pd.to_datetime(frame["ts"]) == pd.Timestamp(TARGET)]
         assert len(rows) == 1
         assert rows.iloc[0]["source"] == "tq"
+        # finalizer 补的末根同样 series=contract（future 写入回归，不留空 series）。
+        assert rows.iloc[0]["series"] == "rb2601"
+        assert rows.iloc[0]["contract"] == "rb2601"
         assert dirty.calls == [("rb", TARGET)]
 
 

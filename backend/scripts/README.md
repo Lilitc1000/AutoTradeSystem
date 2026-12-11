@@ -23,6 +23,7 @@
 | `build_intervals.py` | 1m 聚合 3m/5m/15m/30m/60m/4h | `maintenance.py` 调用 |
 | `finalize_last_bar.py` | TQ 无状态末根补拉：最近 12h session 末根，只补本地缺的 1m（`source=tq`） | `maintenance.py` 16:30（build 前，兜底）与各收盘后短窗口重试（收盘 +30s，失败 2/5/10/20/30 分钟）；不常驻、无 pending；`--symbols/--target-ts` 手工补 |
 | `build_roll_events.py` | 用 TQ 具体合约日线 open 生成换月事件（唯一入口） | L7/L8 仅离线校验；不覆盖生产需显式 `--out` |
+| `refresh_roll_data.py` | 换月映射刷新编排（TQ map → 换月事件 → validate） | maintenance 在 backfill/future 后、build/contract_labels 前调用；本次新增/变更事件 unverified 记 `roll_validate=FAIL` 并保留旧 validated |
 | `fetch_contract_map.py` | 主力合约历史映射 → `main_contract_history.json` | 依赖 TQ 凭证 |
 | `fetch_exhq.py` | 通达信扩展行情取数（定时任务主数据源） | 匿名协议，端口 7727 |
 | `fetch_history.py` | akshare 历史行情 → Parquet | 与 `fetch_tq.py` 分工见文件头 |
@@ -37,7 +38,8 @@
 | `verify_data.py` | OHLC/间隔/收盘覆盖/聚合一致性/跳变校验 | `maintenance.py` 调用；失败不阻断维护 |
 | `reconcile_intervals.py` | session bucket 派生 5m/15m/60m，TDX/TQ/重叠三段对账 + 差异分类 | 只读不写生产；默认报告落 `data/acceptance/20261116/reconcile-v2/`；`--days` 默认 30，`--compare-tq` 可选 |
 | `repair_bar_metadata.py` | 一次性补派生 Parquet 的 `symbol`/`interval_minutes`（默认 dry-run） | 只改这两列，OHLCV/series/contract/source 不动；`--apply` 前备份 + manifest，`--rollback` 可逆 |
-| `repair_bar_contract_labels.py` | 按主力映射只修 K 线 `contract` 标签（默认 dry-run） | 默认最近 7 天（`--days`）或 `--start/--end`；`--symbols` 默认全部（无映射/NO_SOURCE 跳过）；只改 contract，OHLCV/series/source 不动；`--apply` 前备份 + manifest，`--rollback` 可逆；maintenance 每日 build 后调用 |
+| `repair_bar_contract_labels.py` | 按主力映射只修 K 线 `contract` 标签（默认 dry-run） | 默认最近 7 天（`--days`）或 `--start/--end`；`--symbols` 默认全部（无映射/NO_SOURCE 跳过）；只改 contract，OHLCV/series/source 不动；`--apply` 前备份 + manifest，`--rollback` 可逆；apply 后仍有映射缺失行（`blocked>0`）即非零退出并列出 symbol/day；maintenance 每日在 roll_map 刷新后、build 后调用 |
+| `repair_bar_series.py` | 按来源证据补 K 线空 `series`（默认 dry-run） | 默认最近 7 天（`--days`）或 `--start/--end`；只补空/空串/NaN 且 `source∈{ctp,tq,tdx,tick}`、`contract` 非空的行成 `series=contract`；非空 series、OHLCV/contract/source 不动；`legacy`/NO_SOURCE/无 contract 跳过不猜（不算失败）；`--apply` 前备份 + manifest，`--rollback` 可逆；apply 后来源已知仍空即非零退出；maintenance 在 contract_labels 之后、integrity 之前调用 |
 
 ## 一次性脚本（oneoff）
 

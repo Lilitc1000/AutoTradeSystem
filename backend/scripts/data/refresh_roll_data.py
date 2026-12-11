@@ -8,24 +8,38 @@
    `data/roll_events.json`（子脚本通过 `--status-json` 回报 `changed_symbols`/
    `added_symbols`、added/updated/skipped 统计；汇总行带 `roll_events_skipped=N`，不让 `roll_events=OK`
    掩盖历史缺口）；
-4. 有 TQ 凭证且本次有新增事件时，调用 `validate_roll_events.py --symbols
+4. 有 TQ 凭证且本次有新增/变更事件时，调用 `validate_roll_events.py --symbols
    <changed_symbols> --merge-validated`，只校验本次变更品种并合并进旧
    `roll_events_validated.json`（回测优先加载该文件）。**不再自动全量
    `--no-resume`**：真实全量会 1800s 超时，导致新增换月永远进不了 validated；
-   全量模式仍保留给手工兜底。
+   全量模式仍保留给手工兜底。本次新增/变更事件仍有 `verified=false` 时记
+   `roll_validate=FAIL` 并**恢复调用前的 validated**（不用未验证结果覆盖旧文件）。
+
+凭证判定与本流程子进程一致：环境变量 `TQ_USER`/`TQ_PASS` 优先，缺省读
+`.devcontainer/.env`（与 `build_roll_events.py` 同源，只读、不打印）；读到的
+凭证会注入子进程 env，避免“编排判 SKIP、子脚本却能读 .env”的分裂。
+**需要刷新映射但无凭证时 `roll_map=FAIL`（不是 SKIP）**，本次有新增/变更事件
+却无凭证时 `roll_validate=FAIL`，二者都让本脚本非零退出，maintenance 据此
+阻断 contract_labels/roll_detect。
 
 `--status-json <path>` 把各步骤状态（含 `roll_events_skipped`、validate 的
-symbols/skipped/unverified 统计）原子写入指定文件，供 maintenance 透传真实
+symbols/skipped/unverified 与 `roll_validate`）原子写入指定文件，供 maintenance 透传真实
 状态（内部 SKIP 不记成 OK）。
 
 失败语义：各步骤独立；任一步失败不删除/清空旧文件，编排返回非零供 maintenance
-记 ERROR（核心维护结果不受影响）。验证步骤的 `validate` 状态：
+记 ERROR。验证步骤的 `validate` 状态：
 - `SKIP`：无 TQ 凭证、`--dry-run`、上一步 roll_events 未成功、或 build 状态里
   没有 `changed_symbols`/`added_symbols`（含无变更）——保留旧 validated，不跑全量；
+- `OK`：增量校验子进程成功；本次新增/变更事件是否全部验证由 `roll_validate`
+  单独表示（`OK` / `FAIL`）；
 - `FAIL`：校验子进程失败/超时——恢复调用前的 validated 内容（原本不存在则删除
-  半成品），`roll_events.json` 全程只读不被破坏；失败不静默当成功；
-- `OK`：增量校验完成（存在未通过事件时脚本仍退出 0，结果记入 validated 的
-  `verified/validation`，由回测报告 `roll_unverified` 体现）。
+  半成品），`roll_events.json` 全程只读不被破坏；失败不静默当成功。
+  本次新增/变更事件仍有未验证时 `validate=OK` 但 `roll_validate=FAIL`，同样恢复
+  调用前的 validated。旧历史 unverified 不重评，只检查 `changed_symbols/
+  added_symbols` 指向品种中本次新增/变更的事件。
+
+状态 JSON 额外写入 `roll_validate=OK/FAIL`（本次新增/变更事件的硬门禁）与
+`validate_unverified`；maintenance 据此阻断 contract_labels/roll_detect。
 
 不打印 TQ 凭证；状态汇总行输出 `roll_map=... roll_events=... validate=...`。
 
@@ -58,8 +72,9 @@ VALIDATE_SCRIPT = BACKEND_ROOT / "scripts" / "data" / "validate_roll_events.py"
 DEFAULT_MAP = DATA_ROOT / "main_contract_history.json"
 DEFAULT_OUT = DATA_ROOT / "roll_events.json"
 DEFAULT_BACKUP_DIR = DATA_ROOT / "backups" / "roll"
+ENV_FILE = BACKEND_ROOT.parent / ".devcontainer" / ".env"
 VALIDATED_NAME = "roll_events_validated.json"
-MAX_MAP_AGE_DAYS = 3
+MAX_MAP_AGE_DAYS = 0  # 默认只要映射不是当天就刷新（每个交易日都刷新到当天）
 STEP_TIMEOUT = 1800
 
 
@@ -94,7 +109,11 @@ def needs_map_refresh(
     max_age_days: int = MAX_MAP_AGE_DAYS,
     force: bool = False,
 ) -> tuple[bool, str]:
-    """返回 (是否需要刷新 TQ 映射, 原因)。"""
+    """返回 (是否需要刷新 TQ 映射, 原因)。
+
+    默认 ``max_age_days=0``：映射最新日期 < 当前自然日即刷新，保证 maintenance
+    每个交易日 16:30 都拿到当天映射；缺失/损坏立即刷新。
+    """
     if force:
         return True, "force"
     latest = map_latest(path)
@@ -106,14 +125,48 @@ def needs_map_refresh(
     return False, f"fresh lag={lag}d"
 
 
+def load_tq_credentials() -> tuple[str, str]:
+    """TQ 凭据：环境变量优先，其次 `.devcontainer/.env`（只读，绝不打印值）。
+
+    与 `build_roll_events.py::_load_credentials` 同源；编排与子进程必须用同一
+    判定，否则会出现“编排判无凭证 SKIP、子进程却能读 .env 取数”的分裂。
+    """
+    user = os.getenv("TQ_USER", "").strip()
+    password = os.getenv("TQ_PASS", "").strip()
+    if user and password:
+        return user, password
+    if not ENV_FILE.exists():
+        return "", ""
+    user_plain = pass_plain = ""
+    try:
+        lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return "", ""
+    for line in lines:
+        if line.startswith("TQ_USER="):
+            user_plain = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("TQ_PASS="):
+            pass_plain = line.split("=", 1)[1].strip().strip('"')
+    return user_plain, pass_plain
+
+
 def has_tq_credentials() -> bool:
-    """只判断变量是否配置，绝不回显值（AGENTS #7）。"""
-    return bool(os.getenv("TQ_USER", "").strip() and os.getenv("TQ_PASS", "").strip())
+    """只判断是否配置，绝不回显值（AGENTS #7）；含 .devcontainer/.env。"""
+    user, password = load_tq_credentials()
+    return bool(user and password)
 
 
 def _run(cmd: list[str]) -> bool:
     print("执行: " + " ".join(cmd), flush=True)
     env = dict(os.environ)
+    # fetch/validate 子脚本只读 os.environ；把 .env 凭证补进子进程 env，
+    # 与编排的凭证判定保持同源（已有环境变量优先，不覆盖）。
+    user, password = load_tq_credentials()
+    if user and password:
+        if not env.get("TQ_USER"):
+            env["TQ_USER"] = user
+        if not env.get("TQ_PASS"):
+            env["TQ_PASS"] = password
     src = str(BACKEND_ROOT / "src")
     # 子脚本 import futures_trading 不依赖调用方是否已设 PYTHONPATH（绝对路径，不含凭证）
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -186,26 +239,60 @@ def _added_symbols(build_status: dict[str, object]) -> tuple[list[str], bool]:
     return [str(symbol) for symbol in raw if str(symbol)], True
 
 
-def _validated_stats(path: Path, symbols: list[str]) -> tuple[int, int]:
-    """统计指定品种在 validated 中的 (事件数, 未验证数)；读取失败返回 (0, 0)。"""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return 0, 0
+def _event_signature(row: dict[str, object]) -> tuple[str, ...]:
+    """事件内容签名：只比较换月事实，不比较 verified/validation。"""
+    return tuple(
+        str(row.get(key, ""))
+        for key in ("ts", "old_contract", "new_contract", "old_price", "new_price")
+    )
+
+
+def _validated_rows(raw: object) -> dict[str, list[dict[str, object]]]:
+    """validated JSON → {symbol: [event]}；损坏/非 dict 返回空（fail-open 用于旧行比较）。"""
     if not isinstance(raw, dict):
-        return 0, 0
-    events = unverified = 0
-    for symbol in symbols:
-        rows = raw.get(symbol)
-        if not isinstance(rows, list):
+        return {}
+    rows: dict[str, list[dict[str, object]]] = {}
+    for symbol, events in raw.items():
+        if not isinstance(events, list):
             continue
-        for row in rows:
-            if not isinstance(row, dict):
+        rows[str(symbol)] = [event for event in events if isinstance(event, dict)]
+    return rows
+
+
+def _count_unverified_changed(
+    validated_path: Path,
+    symbols: list[str],
+    previous: bytes | None,
+) -> int:
+    """统计**本次新增/变更**事件中未验证的条数。
+
+    旧历史 unverified 不重评：按 ``ts`` 与旧 validated 行配对，内容签名未变的
+    事件跳过，只检查本次新增（旧文件无该 ts）或价格/合约变更的行。旧文件缺失/
+    损坏时视为全部新增（fail-closed，首次校验本就应全覆盖）。
+    """
+    try:
+        current_raw = json.loads(validated_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    current = _validated_rows(current_raw)
+    try:
+        previous_raw = json.loads(previous.decode("utf-8")) if previous else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        previous_raw = None
+    old_by_symbol = _validated_rows(previous_raw)
+
+    unverified = 0
+    for symbol in symbols:
+        old_by_ts = {
+            str(row.get("ts", "")): row for row in old_by_symbol.get(symbol, [])
+        }
+        for row in current.get(symbol, []):
+            old = old_by_ts.get(str(row.get("ts", "")))
+            if old is not None and _event_signature(old) == _event_signature(row):
                 continue
-            events += 1
             if not bool(row.get("verified", False)):
                 unverified += 1
-    return events, unverified
+    return unverified
 
 
 def _missing_in_events(path: Path, symbols: list[str]) -> int:
@@ -256,8 +343,16 @@ def refresh(
     if not need:
         status["roll_map"] = "SKIP"
     elif not creds:
-        status["roll_map"] = "SKIP"
-        print("[跳过] 缺少 TQ_USER/TQ_PASS，保留旧映射（不刷新 TQ）", flush=True)
+        # 需要刷新却没有凭证：不能 SKIP（SKIP 会被 maintenance 当“无需动作”），
+        # 必须 FAIL，让依赖当天映射的 contract_labels/roll_detect 全部阻断。
+        status["roll_map"] = "FAIL"
+        print(
+            "[错误] 需要刷新换月映射但缺少 TQ_USER/TQ_PASS"
+            "（环境变量或 .devcontainer/.env）——roll_map=FAIL，"
+            "不得用旧映射修标签/判定",
+            file=sys.stderr,
+            flush=True,
+        )
     else:
         cmd = [
             sys.executable,
@@ -316,9 +411,6 @@ def refresh(
         elif status["roll_events"] != "OK":
             status["validate"] = "SKIP"
             print("[跳过] roll_events 未成功更新，保留旧 validated 文件", flush=True)
-        elif not creds:
-            status["validate"] = "SKIP"
-            print("[跳过] 缺少 TQ_USER/TQ_PASS，保留旧 validated 文件", flush=True)
         elif not has_added_field:
             # 状态缺失不能当“无新增”：跳过并提示手工全量，避免静默漏校验。
             status["validate"] = "SKIP"
@@ -327,6 +419,19 @@ def refresh(
                 "（可手工跑 validate_roll_events.py --no-resume）",
                 flush=True,
             )
+        elif not creds:
+            status["validate"] = "SKIP"
+            if added_symbols:
+                # 本次确有新增/变更却无凭证校验：不能静默放行。
+                status["roll_validate"] = "FAIL"
+                print(
+                    "[失败] 缺少 TQ 凭证，本次新增/变更换月事件无法校验"
+                    "（roll_validate=FAIL），保留旧 validated",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                print("[跳过] 无变更换月事件，保留旧 validated", flush=True)
         elif not added_symbols:
             status["validate"] = "SKIP"
             print("[跳过] 无变更换月事件，validate=SKIP，保留旧 validated", flush=True)
@@ -352,9 +457,24 @@ def refresh(
                 flush=True,
             )
             if run(validate_cmd):
-                status["validate"] = "OK"
-                _events, validate_unverified = _validated_stats(validated_path, added_symbols)
+                validate_unverified = _count_unverified_changed(
+                    validated_path, added_symbols, previous
+                )
                 validate_skipped = _missing_in_events(out_path, added_symbols)
+                status["validate"] = "OK"
+                if validate_unverified:
+                    # 新映射/新事件不可信：不覆盖旧 validated，maintenance 据此
+                    # 记 roll_validate=FAIL 并阻断 contract_labels/roll_detect。
+                    _restore_validated(validated_path, previous)
+                    status["roll_validate"] = "FAIL"
+                    print(
+                        f"[失败] 本次新增/变更换月事件仍有 {validate_unverified} 条未验证，"
+                        f"已恢复调用前的 validated（{validated_path}）",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    status["roll_validate"] = "OK"
             else:
                 _restore_validated(validated_path, previous)
                 status["validate"] = "FAIL"

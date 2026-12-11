@@ -45,6 +45,7 @@ tests/processes/test_strategy_templates_router.py
 tests/processes/test_strategy_ir_router.py
 tests/processes/test_strategy_state_router.py
 tests/processes/test_maintenance.py
+tests/processes/test_maintenance_roll_map.py
 tests/processes/test_derived_repair.py
 tests/processes/test_repair_worker.py
 tests/processes/test_repair_worker_incomplete.py

@@ -15,7 +15,9 @@
 2. ``--apply`` 写前把受影响文件备份到
    ``<data-root>/backups/contract-labels/<ts>/``，写 manifest（sha256、行数、
    每 symbol/day 的 changed/blocked、样本），临时文件 + ``os.replace`` 原子替换；
-   写后重读文件核对 ``mismatch_after``（仍有不一致即退出码 3）；
+   写后重读文件核对 ``mismatch_after``（仍有不一致即退出码 3）；apply 后仍有
+   映射缺失行（``blocked>0``）即退出码 4——不能用“mismatch=0”掩盖“没映射所以
+   没校验”，maintenance 门禁据此 FAIL 并列出 blocked symbol/day；
 3. ``--rollback <manifest>`` 复用共享 manifest 回滚（备份/目标 sha256 校验，
    任一失败整体中止，fail-closed）。
 
@@ -30,7 +32,8 @@
         --rollback data/backups/contract-labels/<ts>/manifest.json
 
 maintenance 每日在 build 之后调用 ``--days 7 --apply``；apply 后仍有
-mismatch 或脚本异常时维护记 FAIL 并跳过 lifecycle/verify。
+mismatch 或 blocked（当日映射缺失）时维护记 FAIL 并跳过 lifecycle/verify；
+dry-run 只报告不失败，便于先确认影响面。
 
 @stability: oneoff（标签修复；build_intervals 入口修复后由 maintenance 门禁兜底）
 """
@@ -41,7 +44,7 @@ import argparse
 import json
 import shutil
 import sys
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
@@ -68,9 +71,13 @@ from scripts.data.repair_bar_metadata import (  # noqa: E402
     _write_json,
 )
 from scripts.repair.manifest_rollback import (  # noqa: E402
-    add_common_repair_args,
     rollback_manifest,
     sha256_file,
+)
+from scripts.repair.window_args import (  # noqa: E402
+    add_window_args,
+    resolve_intervals,
+    resolve_window,
 )
 
 MANIFEST_NAME = "manifest.json"
@@ -78,23 +85,6 @@ DEFAULT_BACKUP_SUBDIR = Path("backups") / "contract-labels"
 DEFAULT_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "60m", "4h", "day", "min1")
 DEFAULT_DAYS = 7
 SAMPLE_LIMIT = 20
-
-
-def _parse_date(value: str) -> date:
-    try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"日期必须为 YYYY-MM-DD: {value}") from exc
-
-
-def _positive_int(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"必须为正整数: {value}") from exc
-    if parsed < 1:
-        raise argparse.ArgumentTypeError(f"必须为正整数: {value}")
-    return parsed
 
 
 def _load_mapping(path: Path) -> dict[str, dict[str, str]]:
@@ -267,6 +257,58 @@ def _print_day_stats(
         )
 
 
+def _blocked_details(
+    report_files: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """汇总映射缺失（blocked）的 symbol/day/interval 明细。"""
+    details: list[dict[str, Any]] = []
+    for item in report_files:
+        relpath = Path(str(item["relpath"]))
+        symbol = relpath.stem
+        interval = relpath.parent.name
+        for day_key in sorted(item["day_stats"]):
+            blocked = int(item["day_stats"][day_key]["blocked"])
+            if blocked:
+                details.append(
+                    {
+                        "symbol": symbol,
+                        "interval": interval,
+                        "day": day_key,
+                        "blocked_rows": blocked,
+                    }
+                )
+    return details
+
+
+def _format_blocked(details: list[dict[str, Any]], limit: int = 8) -> str:
+    """按 symbol/day 聚合，供日志一行列出（超出 limit 用“等”收口）。"""
+    grouped: dict[tuple[str, str], int] = {}
+    for item in details:
+        key = (str(item["symbol"]), str(item["day"]))
+        grouped[key] = grouped.get(key, 0) + int(item["blocked_rows"])
+    labels = [
+        f"{symbol}@{day}({rows}行)" for (symbol, day), rows in sorted(grouped.items())
+    ]
+    if len(labels) > limit:
+        return "，".join(labels[:limit]) + f" 等 {len(labels)} 项"
+    return "，".join(labels)
+
+
+def _print_blocked_error(
+    details: list[dict[str, Any]],
+    blocked_rows: int,
+    *,
+    manifest: Path | None,
+) -> None:
+    suffix = f"；manifest={manifest}" if manifest is not None else ""
+    print(
+        f"[错误] apply 后仍有 {blocked_rows} 行因当日主力映射缺失未修复（blocked），"
+        f"不能当作已校验；symbol/day: {_format_blocked(details)}{suffix}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _apply_file(
     path: Path,
     data_root: Path,
@@ -310,17 +352,11 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="按主力映射修复 K 线 contract 标签（只改 contract；默认 dry-run）"
     )
-    parser.add_argument(
-        "--days",
-        type=_positive_int,
-        default=None,
-        help=f"最近 N 个自然日（默认 {DEFAULT_DAYS}；与 --start/--end 互斥）",
-    )
-    parser.add_argument(
-        "--start", type=_parse_date, required=False, help="起始交易日（含，需与 --end 同用）"
-    )
-    parser.add_argument(
-        "--end", type=_parse_date, required=False, help="结束交易日（含，需与 --start 同用）"
+    add_window_args(
+        parser,
+        default_days=DEFAULT_DAYS,
+        intervals=DEFAULT_INTERVALS,
+        backup_subdir=DEFAULT_BACKUP_SUBDIR,
     )
     parser.add_argument(
         "--symbols",
@@ -337,18 +373,6 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         default="",
         help="主力映射 JSON（默认 <data-root>/main_contract_history.json）",
     )
-    parser.add_argument(
-        "--intervals",
-        default="",
-        help=f"逗号分隔周期（默认 {','.join(DEFAULT_INTERVALS)}）",
-    )
-    parser.add_argument("--report-json", default="", help="报告 JSON 路径")
-    parser.add_argument(
-        "--backup-root",
-        default="",
-        help=f"备份根目录（默认 <data-root>/{DEFAULT_BACKUP_SUBDIR.as_posix()}）",
-    )
-    add_common_repair_args(parser)
     args = parser.parse_args(argv)
 
     if args.rollback is not None:
@@ -358,23 +382,8 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     if args.apply and args.dry_run:
         parser.error("--apply 与 --dry-run 互斥")
 
-    explicit_window = args.start is not None or args.end is not None
-    if explicit_window:
-        if args.days is not None:
-            parser.error("--days 与 --start/--end 互斥")
-        if args.start is None or args.end is None:
-            parser.error("--start/--end 必须同时提供")
-        if args.start > args.end:
-            parser.error("--start 不能晚于 --end")
-        start, end = args.start, args.end
-    else:
-        days = args.days if args.days is not None else DEFAULT_DAYS
-        end = today or datetime.now().date()
-        start = end - timedelta(days=days - 1)
-
-    intervals = {
-        item.strip() for item in args.intervals.split(",") if item.strip()
-    } or set(DEFAULT_INTERVALS)
+    start, end = resolve_window(args, parser, today, default_days=DEFAULT_DAYS)
+    intervals = resolve_intervals(args, DEFAULT_INTERVALS)
     data_root = Path(args.data_root)
     mapping_path = (
         Path(args.mapping)
@@ -482,6 +491,15 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         f"skipped_no_source={len(skipped_no_source)}",
         flush=True,
     )
+    blocked_details = _blocked_details(report_files)
+    if blocked_details:
+        # blocked = 当日映射缺失，行原样保留（不猜）；dry-run 只报告，
+        # --apply 时必须 fail-closed（不能因 mismatch=0 当作已校验）。
+        print(
+            f"[警告] {totals['blocked_rows']} 行因当日主力映射缺失未修复（blocked）；"
+            f"symbol/day: {_format_blocked(blocked_details)}",
+            flush=True,
+        )
     if skipped_no_mapping:
         print(f"[跳过] 无主力映射品种: {','.join(skipped_no_mapping)}", flush=True)
     if skipped_no_source:
@@ -495,6 +513,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         "intervals": sorted(intervals),
         "skipped_no_mapping": skipped_no_mapping,
         "skipped_no_source": skipped_no_source,
+        "blocked": blocked_details,
         "summary": totals,
         "files": report_files,
     }
@@ -515,6 +534,11 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         return 0
 
     if not changes:
+        if totals["blocked_rows"]:
+            _print_blocked_error(
+                blocked_details, totals["blocked_rows"], manifest=None
+            )
+            return 4
         print("[完成] 没有需要修正的 contract 标签，未创建备份", flush=True)
         return 0
     backup_root = (
@@ -580,6 +604,12 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
             flush=True,
         )
         return 2
+    if totals["blocked_rows"]:
+        # 映射缺失的行没被“修好也没被校验”；报错退出让 maintenance fail-closed。
+        _print_blocked_error(
+            blocked_details, totals["blocked_rows"], manifest=manifest_path
+        )
+        return 4
     if applied_mismatch:
         print(
             f"[错误] apply 后仍有 {applied_mismatch} 行 contract 与主力映射不一致"

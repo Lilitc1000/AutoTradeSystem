@@ -76,6 +76,9 @@ def test_official_overwrites_tick_and_marks_dirty(
     assert rows is not None
     assert rows["close"].tolist() == [3600.0]
     assert rows["source"].tolist() == ["tq"]
+    # tq_stream canonical 落盘未来行必须 series=contract（可追溯，不空）。
+    assert rows["series"].tolist() == ["rb2701"]
+    assert rows["contract"].tolist() == ["rb2701"]
     assert [name for name, _ in published] == ["md.bar.tick_overwritten"]
     assert dirty == [
         ("rb", "1m", datetime(2026, 11, 10, 14, 59), "tick_overwritten")

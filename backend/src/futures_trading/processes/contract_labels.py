@@ -2,8 +2,9 @@
 
 按主力映射修 K 线 ``contract`` 标签：调用
 ``scripts/data/repair_bar_contract_labels.py --days 7 --apply``，只改 contract 列，
-不碰 series/source/OHLCV。脚本非零退出（apply 中途失败或 apply 后仍有 mismatch）
-即 FAIL，由 maintenance 跳过 lifecycle/verify，保持 fail-closed。
+不碰 series/source/OHLCV。脚本非零退出（apply 中途失败、apply 后仍有 mismatch、
+或仍有当日映射缺失的 blocked 行）即 FAIL，由 maintenance 跳过 lifecycle/verify，
+保持 fail-closed；blocked symbol/day 由子脚本 stderr 透传到维护日志。
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ def run_gate(runner: Callable[[list[str]], bool]) -> bool:
     ]
     if not runner(cmd):
         logger.error(
-            "contract_labels=FAIL（修复脚本非零退出：apply 后仍有 mismatch 或执行失败）"
-            "——跳过 lifecycle/verify"
+            "contract_labels=FAIL（修复脚本非零退出：apply 失败、apply 后仍有 mismatch，"
+            "或存在当日映射缺失的 blocked 行）——跳过 lifecycle/verify；"
+            "blocked symbol/day 见子进程 stderr"
         )
         return False
     logger.info(

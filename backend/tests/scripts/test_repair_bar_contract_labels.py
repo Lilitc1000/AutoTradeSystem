@@ -146,9 +146,10 @@ def test_apply_is_idempotent(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert "changed_rows=0" in output
 
 
-def test_missing_mapping_is_blocked_and_not_guessed(
+def test_missing_mapping_is_blocked_and_apply_fails_closed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """映射缺失的 blocked 行不计 mismatch，但 apply 必须非零退出并列出 symbol/day。"""
     root = _root(tmp_path)
     _write_mapping(root, {"rb": {"2026-12-07": "RB2701"}})  # 缺 12-08
 
@@ -166,12 +167,40 @@ def test_missing_mapping_is_blocked_and_not_guessed(
         ]
     )
 
-    assert code == 0
+    assert code == 4
     after = pd.read_parquet(root / "bars/1m/rb.parquet")
     # 12-08 两行映射缺失：blocked、原值保留；12-07 两行修正
     assert after["contract"].tolist() == ["rb2701", "rb2701", "rb2701", "rb2705"]
+    captured = capsys.readouterr()
+    assert "blocked=2" in captured.out
+    assert "rb@2026-12-08" in captured.err
+    assert "blocked" in captured.err
+
+
+def test_dry_run_with_blocked_rows_still_reports_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """dry-run 只报告 blocked，不因映射缺失失败（确认影响面后再 apply）。"""
+    root = _root(tmp_path)
+    _write_mapping(root, {"rb": {"2026-12-07": "RB2701"}})
+
+    code = script.main(
+        [
+            "--data-root",
+            str(root),
+            "--start",
+            "2026-12-07",
+            "--end",
+            "2026-12-08",
+            "--symbols",
+            "rb",
+        ]
+    )
+
+    assert code == 0
     output = capsys.readouterr().out
-    assert "blocked=2" in output
+    assert "blocked_rows=4" in output
+    assert "rb@2026-12-08" in output
 
 
 def test_apply_manifest_rollback_restores_bytes(tmp_path: Path) -> None:

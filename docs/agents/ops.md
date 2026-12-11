@@ -184,35 +184,46 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 7. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
    单 worker 内存上限 512MB
 8. **换月映射新鲜度**：`backend/data/main_contract_history.json` 的最新日期是否覆盖当前交易日；
-   先看 maintenance 日志的 `roll_map=OK/SKIP/FAIL` 与 `validate=OK/SKIP/FAIL`（F-94 已自动刷新）；
+   先看 maintenance 日志的 `roll_map=OK/SKIP/FAIL`、`validate=OK/SKIP/FAIL` 与
+   `roll_validate=OK/FAIL`（F-94 已自动刷新；映射刷新失败或本次新增事件未验证都会阻断
+   contract_labels/roll_detect）；
    自动刷新失败或需立即刷新时，按下方「换月映射维护」手工兜底处理
 
 ## 换月映射维护（自动刷新 + 手工兜底，owner=ops）
 
-换月映射由 maintenance 自动刷新（F-94）：每日核心维护（补缺/门禁/聚合/清理/校验）全部成功后，
-按条件调用 `scripts/data/refresh_roll_data.py`。`processes/maintenance.py` docstring 与本 SOP 一致。
+换月映射由 maintenance 自动刷新（F-94）：**在 backfill/future 门禁通过后、build/contract_labels/
+consistency 之前**调用 `scripts/data/refresh_roll_data.py`，保证后续 contract 标签用当天新映射修复。
+`processes/maintenance.py` docstring 与本 SOP 一致。
 
 - 触发条件（任一，满足即刷新）：
-  - 每周一次（周一）；
-  - 映射最新日期落后当前自然日超过 3 天（`ROLL_MAP_MAX_LAG_DAYS`）；
-  - 映射文件缺失/不可读。
+  - 映射最新日期 < **当前交易日**（每个交易日 16:30 都刷新到当天；不再只周一/落后>3 天）；
+  - 映射文件缺失/不可读（立即刷新）。
   - 环境变量 `ATS_AUTO_ROLL_MAP=0`（false/no/off）可禁用自动刷新（默认启用）。
-- 自动步骤（`refresh_roll_data.py` 编排）：
+- 自动步骤（`refresh_roll_data.py` 编排；在 maintenance 中位于 build 之前）：
   1. `fetch_contract_map.py` 刷新 tqsdk KQ.m 主力映射 → `main_contract_history.json`
-     （与旧映射**增量合并**，旧品种/日期保留；需 `TQ_USER`/`TQ_PASS`；无需刷新或无凭证时 SKIP）；
+     （与旧映射**增量合并**，旧品种/日期保留；需 `TQ_USER`/`TQ_PASS`；**需要刷新但无凭证**
+     时 `roll_map=FAIL`，不 SKIP）；
   2. `build_roll_events.py --symbols all` 用 **TQ 具体合约日线 open** 增量补充换月事件 →
      `roll_events.json`（先读旧文件再合并，缺日线/缺日历的品种保留旧事件并记入
      `skipped`，汇总行带 `roll_events_skipped=N`，不用 OK 掩盖；L7/L8 仅离线校验，
      不在生产主路径）；
-  3. `validate_roll_events.py --symbols <added_symbols> --merge-validated` 只校验本次
-     新增品种并合并进 `roll_events_validated.json`（回测优先加载；需 TQ 凭证，无凭证
-     SKIP）。**不再自动全量 `--no-resume`**：真实全量会超时，导致新增换月永远进不了
-     validated；全量模式仅保留给手工兜底。
-- 失败语义：任一步失败都保留旧文件、不清空/不覆盖半成品；validate 失败会恢复调用前的
-  validated 内容（tmp + 原子替换），`roll_events.json` 全程只读；失败不会静默当成功。
-  maintenance 通过 `--status-json` 透传真实子状态，日志为
-  `roll_map=... roll_events=... validate=... [roll_events_skipped=N]`（内部 SKIP 不记成 OK），
-  失败只记 ERROR，不影响核心维护结果。
+  3. `validate_roll_events.py --symbols <changed_symbols> --merge-validated` 只校验本次
+     新增/变更品种并合并进 `roll_events_validated.json`（回测优先加载；需 TQ 凭证；
+     **有变更但无凭证**时 `validate=SKIP` 且 `roll_validate=FAIL`，不静默放行）。**不再自动全量
+     `--no-resume`**：真实全量会超时，导致新增换月永远进不了
+     validated；全量模式仅保留给手工兜底。**旧历史 unverified 不重评**：只检查本次
+     changed/added 事件；本次仍有未验证时记 `roll_validate=FAIL`。
+- 凭证判定：环境变量 `TQ_USER`/`TQ_PASS` 优先，缺省读 `.devcontainer/.env`（与
+  `build_roll_events.py` 同源，只读不打印）；编排会把读到的凭证注入子进程 env，
+  避免“编排判无凭证、子脚本却能读 .env”的分裂。有 `.env` 凭证的正常场景不得误判为 FAIL。
+- 失败语义：任一步失败都保留旧文件、不清空/不覆盖半成品；validate 失败或本次新增/变更
+  事件未验证都会恢复调用前的 validated 内容（tmp + 原子替换），`roll_events.json`
+  全程只读；失败不会静默当成功。maintenance 通过 `--status-json` 透传真实子状态，日志为
+  `roll_map=... roll_events=... validate=... roll_validate=... [roll_events_skipped=N]
+  [validate_unverified=N]`（内部 SKIP 不记成 OK）。**刷新失败或 roll_validate=FAIL 时
+  fail-closed**：build/dirty repair 可继续，但跳过 contract_labels/integrity/lifecycle/
+  verify 与换月检测，维护返回失败；不得用旧映射修标签或做换月判定。
+
 ### 手工兜底
 
 适用：自动刷新失败、需立即刷新、或回测报告 `roll_mapping_exceptions` 非空 /

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import date
@@ -85,12 +86,17 @@ def _refresh(
 
 def test_fresh_map_skips_tq_and_runs_api_build(tmp_path: Path) -> None:
     map_path = tmp_path / "main_contract_history.json"
-    _write_map(map_path, "2026-11-07")
+    _write_map(map_path, TODAY.isoformat())
     runner = FakeRunner()
 
     status = _refresh(map_path, runner)
 
-    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    assert status == {
+        "roll_map": "SKIP",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    }
     assert len(runner.calls) == 2
     assert "build_roll_events.py" in runner.steps[0]
     assert "--symbols all" in runner.steps[0]
@@ -112,7 +118,12 @@ def test_stale_map_with_credentials_refreshes_then_builds(tmp_path: Path) -> Non
 
     status = _refresh(map_path, runner, credentials=True)
 
-    assert status == {"roll_map": "OK", "roll_events": "OK", "validate": "OK"}
+    assert status == {
+        "roll_map": "OK",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    }
     assert len(runner.calls) == 3
     assert "fetch_contract_map.py" in runner.steps[0]
     assert "build_roll_events.py" in runner.steps[1]
@@ -121,15 +132,22 @@ def test_stale_map_with_credentials_refreshes_then_builds(tmp_path: Path) -> Non
     assert "validate_roll_events.py" in runner.steps[2]
 
 
-def test_missing_credentials_skips_tq_but_still_builds(tmp_path: Path) -> None:
+def test_missing_credentials_needing_refresh_fails_closed(tmp_path: Path) -> None:
+    """需要刷新但没有 TQ 凭证：roll_map 必须 FAIL（不能 SKIP），阻断依赖映射的步骤。"""
     map_path = tmp_path / "main_contract_history.json"
     _write_map(map_path, "2026-10-20")
     runner = FakeRunner()
 
     status = _refresh(map_path, runner, credentials=False)
 
-    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "SKIP"}
+    assert status == {
+        "roll_map": "FAIL",
+        "roll_events": "OK",
+        "validate": "SKIP",
+        "roll_validate": "FAIL",
+    }
     assert len(runner.calls) == 1
+    assert "fetch_contract_map.py" not in runner.steps[0]
     assert "build_roll_events.py" in runner.steps[0]
     assert "validate_roll_events.py" not in runner.steps[0]
 
@@ -160,6 +178,71 @@ def test_force_map_refreshes_even_when_fresh(tmp_path: Path) -> None:
     assert "fetch_contract_map.py" in runner.steps[0]
 
 
+def test_credentials_loaded_from_devcontainer_env(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """无环境变量时从 .devcontainer/.env 读凭证；编排不得误判为无凭证。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
+    monkeypatch.setattr(script, "ENV_FILE", env_file)
+    monkeypatch.delenv("TQ_USER", raising=False)
+    monkeypatch.delenv("TQ_PASS", raising=False)
+
+    assert script.load_tq_credentials() == ("envuser", "envpass")
+    assert script.has_tq_credentials() is True
+
+
+def test_refresh_uses_env_file_credentials_for_stale_map(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """.env 有凭证时，需要刷新必须走 fetch 而不是 SKIP/FAIL。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
+    monkeypatch.setattr(script, "ENV_FILE", env_file)
+    monkeypatch.delenv("TQ_USER", raising=False)
+    monkeypatch.delenv("TQ_PASS", raising=False)
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, "2026-10-20")
+    runner = FakeRunner()
+
+    status = script.refresh(
+        map_path=map_path,
+        out_path=tmp_path / "roll_events.json",
+        backup_dir=tmp_path / "backups",
+        today=TODAY,
+        runner=runner,
+        credentials=None,
+    )
+
+    assert status["roll_map"] == "OK"
+    assert status["roll_validate"] == "OK"
+    assert "fetch_contract_map.py" in runner.steps[0]
+
+
+def test_run_injects_env_file_credentials_into_subprocess(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """fetch/validate 子脚本只读 env：编排必须把 .env 凭证注入，且环境变量优先。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
+    monkeypatch.setattr(script, "ENV_FILE", env_file)
+    monkeypatch.delenv("TQ_USER", raising=False)
+    monkeypatch.delenv("TQ_PASS", raising=False)
+    captured: dict[str, str] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        captured.update({str(key): str(value) for key, value in env.items()})
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(script.subprocess, "run", fake_run)
+
+    assert script._run(["python3", "noop.py"]) is True
+    assert captured["TQ_USER"] == "envuser"
+    assert captured["TQ_PASS"] == "envpass"
+
+
 def test_map_failure_preserves_old_file_and_still_builds(tmp_path: Path) -> None:
     map_path = tmp_path / "main_contract_history.json"
     _write_map(map_path, "2026-10-20")
@@ -168,7 +251,12 @@ def test_map_failure_preserves_old_file_and_still_builds(tmp_path: Path) -> None
 
     status = _refresh(map_path, runner)
 
-    assert status == {"roll_map": "FAIL", "roll_events": "OK", "validate": "OK"}
+    assert status == {
+        "roll_map": "FAIL",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    }
     assert map_path.read_bytes() == before
     assert "build_roll_events.py" in runner.steps[1]
 
@@ -204,7 +292,12 @@ def test_main_returns_nonzero_when_any_step_fails(monkeypatch) -> None:
     monkeypatch.setattr(
         script,
         "refresh",
-        lambda **_kwargs: {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"},
+        lambda **_kwargs: {
+        "roll_map": "SKIP",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    },
     )
     assert script.main() == 0
 
@@ -250,7 +343,12 @@ def test_validate_success_writes_validated(tmp_path: Path) -> None:
 
     status = _refresh(map_path, runner)
 
-    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    assert status == {
+        "roll_map": "SKIP",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    }
     cmd = " ".join(calls[-1])
     assert "validate_roll_events.py" in cmd
     assert f"--events {tmp_path / 'roll_events.json'}" in cmd
@@ -305,6 +403,7 @@ def test_validate_skipped_without_credentials_keeps_old_validated(tmp_path: Path
     status = _refresh(map_path, runner, credentials=False)
 
     assert status["validate"] == "SKIP"
+    assert status["roll_validate"] == "FAIL"
     assert len(runner.calls) == 1
     assert validated.read_text(encoding="utf-8") == previous
 
@@ -327,7 +426,7 @@ def test_validate_skipped_when_build_fails_keeps_old_validated(tmp_path: Path) -
 def test_status_json_reports_internal_skip_for_maintenance(tmp_path: Path) -> None:
     """maintenance 不能只看退出码：映射新鲜时内部 roll_map=SKIP 必须可见。"""
     map_path = tmp_path / "main_contract_history.json"
-    _write_map(map_path, "2026-11-07")
+    _write_map(map_path, TODAY.isoformat())
     status_file = tmp_path / "refresh-status.json"
 
     status = script.refresh(
@@ -335,7 +434,15 @@ def test_status_json_reports_internal_skip_for_maintenance(tmp_path: Path) -> No
         out_path=tmp_path / "roll_events.json",
         backup_dir=tmp_path / "backups",
         today=TODAY,
-        runner=FakeRunner(),
+        runner=FakeRunner(
+            build_status={
+                "status": "NO_CHANGE",
+                "added": 0,
+                "added_symbols": [],
+                "changed_symbols": [],
+                "skipped": [],
+            }
+        ),
         credentials=False,
         status_path=status_file,
     )
@@ -346,8 +453,8 @@ def test_status_json_reports_internal_skip_for_maintenance(tmp_path: Path) -> No
         "roll_events": "OK",
         "validate": "SKIP",
         "roll_events_skipped": 0,
-        "added_symbols": ["rb"],
-        "validate_symbols": 1,
+        "added_symbols": [],
+        "validate_symbols": 0,
         "validate_skipped": 0,
         "validate_unverified": 0,
     }
@@ -452,6 +559,7 @@ def test_validate_only_runs_added_symbols_and_reports_stats(tmp_path: Path) -> N
     )
 
     assert status["validate"] == "OK"
+    assert status["roll_validate"] == "FAIL"
     cmd = " ".join(calls[-1])
     assert "--symbols rb,hc" in cmd
     assert "--merge-validated" in cmd
@@ -461,6 +569,8 @@ def test_validate_only_runs_added_symbols_and_reports_stats(tmp_path: Path) -> N
     assert data["validate_symbols"] == 2
     assert data["validate_skipped"] == 0
     assert data["validate_unverified"] == 1  # 只统计本次品种，cu 不计入
+    # 未验证事件不得覆盖旧 validated（原本不存在 → 不留下新文件）
+    assert not validated.exists()
 
 
 def test_changed_symbols_drive_validate_for_updated_events(tmp_path: Path) -> None:
@@ -480,7 +590,12 @@ def test_changed_symbols_drive_validate_for_updated_events(tmp_path: Path) -> No
 
     status = _refresh(map_path, runner)
 
-    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "OK"}
+    assert status == {
+        "roll_map": "SKIP",
+        "roll_events": "OK",
+        "validate": "OK",
+        "roll_validate": "OK",
+    }
     assert "--symbols rb" in runner.steps[-1]
     assert "--merge-validated" in runner.steps[-1]
 
@@ -516,6 +631,8 @@ def test_validate_skipped_counts_symbols_missing_from_events(tmp_path: Path) -> 
     )
 
     assert status["validate"] == "OK"
+    assert status["roll_validate"] == "FAIL"
     data = json.loads(status_file.read_text(encoding="utf-8"))
     assert data["validate_skipped"] == 1
     assert data["validate_unverified"] == 1
+    assert not validated.exists()

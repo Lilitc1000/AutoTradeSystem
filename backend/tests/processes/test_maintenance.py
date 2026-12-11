@@ -21,114 +21,21 @@ from futures_trading.processes import maintenance
 from futures_trading.processes.maintenance import (
     _check_last_bar_integrity,
 )
+from tests.processes.maintenance_fakes import (
+    FakeLockRedis,
+    FakeRunner,
+    _control,
+    _recording_clearer,
+)
+from tests.processes.maintenance_fakes import (
+    _isolated_roll_map as _isolated_roll_map,
+)
 
 TRADING_DAY = date(2026, 11, 6)  # 周五
 
 
 def _global_build_lock_key() -> str:
     return f"{settings.redis_key_prefix}:md:derived_build_lock"
-
-
-@pytest.fixture(autouse=True)
-def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """映射默认指向 tmp 新鲜文件，避免测试依赖仓库真实 data/ 与网络。
-
-    映射日期与 TRADING_DAY 一致 → 默认 SKIP；需要触发的用例自行覆盖。
-    末根/末桶完整性默认通过：真实检查会读仓库 data/bars 且依赖当日实盘数据，
-    流程单测只关心门禁分支；检查逻辑本身由 TestLastBarIntegrity 直接测函数。
-    """
-    path = tmp_path / "main_contract_history.json"
-    path.write_text(json.dumps({"rb": {"2026-11-06": "rb2601"}}), encoding="utf-8")
-    monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
-    # 一致性完整报告默认写真实 data/acceptance；单测隔离到 tmp，避免污染。
-    monkeypatch.setattr(
-        maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency"
-    )
-    monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
-    monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
-    # 可追溯性门禁默认不扫描真实 data/bars：品种列表置空即快速通过；
-    # 语义/失败分支由 TestTraceabilityGate 注入 loader 直接测。
-    monkeypatch.setattr(maintenance, "known_symbols", lambda: [])
-    # 不读真实 Redis（生产 dirty key 可能真实存在）：默认视为无待修复品种；
-    # repair 语义由 TestDerivedDirtyRepair 注入 reader/runner 直接测。
-    monkeypatch.setattr(maintenance.derived_repair, "read_dirty_entries", lambda *_a, **_k: [])
-    # repair_symbols 默认会建 Redis 连接取 per-symbol 锁：测试用最小替身。
-    monkeypatch.setattr(
-        maintenance.derived_repair, "_redis_connection", lambda: FakeLockRedis()
-    )
-
-
-class FakeLockRedis:
-    """最小锁 Redis 替身：SET NX EX + token compare-delete。"""
-
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.deleted: list[str] = []
-        self.set_error: Exception | None = None
-
-    def set(self, key: str, value: str, **_options: object) -> bool:
-        if self.set_error is not None:
-            raise self.set_error
-        if _options.get("nx") and key in self.values:
-            return False
-        self.values[key] = value
-        return True
-
-    def eval(self, _script: str, _numkeys: int, key: str, token: str) -> int:
-        if self.values.get(key) == token:
-            self.values.pop(key, None)
-            return 1
-        return 0
-
-    def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-    def delete(self, key: str) -> int:
-        self.deleted.append(key)
-        self.values.pop(key, None)
-        return 1
-
-    def close(self) -> None:
-        return None
-
-
-def _recording_clearer(
-    cleared: list[tuple[str, list[dict[str, Any]]]],
-) -> Callable[[Any, str, list[dict[str, Any]]], int]:
-    def clearer(_client: Any, symbol: str, snapshot: list[dict[str, Any]]) -> int:
-        cleared.append((symbol, snapshot))
-        return 1
-
-    return clearer
-
-
-class FakeRunner:
-    """按命令关键词返回预设结果并记录调用顺序。"""
-
-    def __init__(self, results: dict[str, bool] | None = None) -> None:
-        self.results = results or {}
-        self.calls: list[list[str]] = []
-
-    def __call__(self, cmd: list[str]) -> bool:
-        self.calls.append(cmd)
-        text = " ".join(cmd)
-        for key, ok in self.results.items():
-            if key in text:
-                return ok
-        return True
-
-    @property
-    def steps(self) -> list[str]:
-        return [" ".join(cmd) for cmd in self.calls]
-
-
-def _control() -> tuple[list[str], object]:
-    actions: list[str] = []
-
-    def control(action: str) -> None:
-        actions.append(action)
-
-    return actions, control
 
 
 def test_all_steps_ok_runs_in_order() -> None:
@@ -144,6 +51,7 @@ def test_all_steps_ok_runs_in_order() -> None:
         "scripts/data/finalize_last_bar.py",
         "scripts/data/build_intervals.py",
         "scripts/data/repair_bar_contract_labels.py",
+        "scripts/data/repair_bar_series.py",
         "scripts/data/lifecycle.py",
         "scripts/data/verify_data.py",
     ]
@@ -217,6 +125,7 @@ def test_summary_log_uses_real_steps_not_fetch_tq(
     assert "future=OK" in text
     assert "finalize=OK" in text
     assert "contract_labels=OK" in text
+    assert "series=OK" in text
     assert "verify=OK" in text
 
 
@@ -471,146 +380,6 @@ class TestCloseRetryWindow:
         assert [call.strftime("%H:%M:%S") for call in calls] == expected
 
 
-class TestRollMapRefresh:
-    """F-94：核心维护成功后的换月映射自动刷新（条件触发、失败不影响核心）。"""
-
-    def _stale_map(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-        path = tmp_path / "stale_map.json"
-        path.write_text(json.dumps({"rb": {"2026-10-20": "rb2611"}}), encoding="utf-8")
-        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
-        return path
-
-    def test_fresh_map_skips(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        runner = FakeRunner()
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
-
-        assert not any("refresh_roll_data.py" in step for step in runner.steps)
-        text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "roll_map=SKIP" in text
-
-    def test_lag_triggers_refresh_after_core_steps(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        self._stale_map(tmp_path, monkeypatch)
-        runner = FakeRunner()
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
-
-        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
-        # 核心步骤仍全部先于映射刷新执行
-        assert [s.split()[1] for s in runner.steps[:-1]] == [
-            "scripts/data/backfill.py",
-            "scripts/data/verify_data.py",
-            "scripts/data/finalize_last_bar.py",
-            "scripts/data/build_intervals.py",
-            "scripts/data/repair_bar_contract_labels.py",
-            "scripts/data/lifecycle.py",
-            "scripts/data/verify_data.py",
-        ]
-        text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "roll_map=OK" in text
-
-    def test_monday_triggers_even_when_fresh(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        runner = FakeRunner()
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=date(2026, 11, 9)  # 周一
-            ) is True
-
-        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
-        assert any("roll_map=OK" in rec.getMessage() for rec in caplog.records)
-
-    def test_missing_map_triggers_refresh(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", tmp_path / "missing.json")
-        runner = FakeRunner()
-        _, control = _control()
-
-        assert maintenance.daily_maintenance(
-            runner=runner, control=control, today=TRADING_DAY
-        ) is True
-        assert runner.steps[-1].startswith("python3 scripts/data/refresh_roll_data.py")
-
-    def test_refresh_failure_does_not_break_core_result(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        self._stale_map(tmp_path, monkeypatch)
-        runner = FakeRunner({"refresh_roll_data.py": False})
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            ok = maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            )
-
-        assert ok is True
-        text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "每日维护完成" in text
-        assert "roll_map=FAIL" in text
-
-    def test_env_switch_disables(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        self._stale_map(tmp_path, monkeypatch)
-        monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "0")
-        runner = FakeRunner()
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
-
-        assert not any("refresh_roll_data.py" in step for step in runner.steps)
-        text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "roll_map=SKIP" in text
-        assert "disabled" in text
-
-    def test_core_failure_skips_refresh_without_error(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        self._stale_map(tmp_path, monkeypatch)
-        runner = FakeRunner({"verify_data.py --cross": False})
-        _, control = _control()
-
-        with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is False
-
-        assert not any("refresh_roll_data.py" in step for step in runner.steps)
-        text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "roll_map=SKIP" in text
-
-
 class TestRollMapStatusPropagation:
     """复审一般项 1：maintenance 必须透传 refresh 内部真实状态，不能只看退出码。"""
 
@@ -672,11 +441,10 @@ class TestRollMapStatusPropagation:
         with caplog.at_level(logging.ERROR, logger="maintenance"):
             assert maintenance.daily_maintenance(
                 runner=runner, control=control, today=TRADING_DAY
-            ) is True
+            ) is False
 
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "validate=FAIL" in text
-
 
 class TestLastBarIntegrity:
     """末根/末桶完整性门禁：1m 末根与全部分钟周期（3m/5m/15m/30m/60m/4h）
@@ -922,7 +690,30 @@ class TestContractLabelsGate:
         assert "--days 7" in cmd
         assert cmd.endswith("--apply")
 
-    def test_runs_after_build_and_before_integrity(
+    def test_failure_fails_closed_and_skips_lifecycle(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """脚本非零退出（apply 失败、blocked>0 或 mismatch_after>0）必须让维护 FAIL。"""
+        runner = FakeRunner({"repair_bar_contract_labels.py": False})
+        actions, control = _control()
+
+        with caplog.at_level(logging.ERROR, logger="maintenance"):
+            ok = maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            )
+
+        assert ok is False
+        assert actions == ["pause", "resume"]
+        assert not any("lifecycle.py" in step for step in runner.steps)
+        assert not any("verify_data.py --cross" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "contract_labels=FAIL" in text
+
+
+class TestGateOrder:
+    """内容门禁顺序：build → contract_labels → series → integrity。"""
+
+    def test_build_then_labels_then_series_then_integrity(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         order: list[str] = []
@@ -941,21 +732,46 @@ class TestContractLabelsGate:
             runner=runner, control=_control()[1], today=TRADING_DAY
         ) is True
 
+        build_index = next(
+            index for index, item in enumerate(order) if "build_intervals.py" in item
+        )
         labels_index = next(
             index
             for index, item in enumerate(order)
             if "repair_bar_contract_labels.py" in item
         )
-        build_index = next(
-            index for index, item in enumerate(order) if "build_intervals.py" in item
+        series_index = next(
+            index
+            for index, item in enumerate(order)
+            if "repair_bar_series.py" in item
         )
-        assert build_index < labels_index < order.index("integrity")
+        assert build_index < labels_index < series_index < order.index("integrity")
+
+
+class TestBarSeriesGate:
+    """series 修复门禁：contract_labels 之后、integrity 之前；失败即 FAIL。"""
+
+    def test_command_uses_days_7_and_apply(self) -> None:
+        runner = FakeRunner()
+        _, control = _control()
+
+        assert maintenance.daily_maintenance(
+            runner=runner, control=control, today=TRADING_DAY
+        ) is True
+
+        cmd = next(
+            step
+            for step in runner.steps
+            if "scripts/data/repair_bar_series.py" in step
+        )
+        assert "--days 7" in cmd
+        assert cmd.endswith("--apply")
 
     def test_failure_fails_closed_and_skips_lifecycle(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """脚本非零退出（apply 失败或 mismatch_after>0）必须让维护 FAIL。"""
-        runner = FakeRunner({"repair_bar_contract_labels.py": False})
+        """脚本非零退出（apply 失败或来源已知仍空）必须让维护 FAIL。"""
+        runner = FakeRunner({"repair_bar_series.py": False})
         actions, control = _control()
 
         with caplog.at_level(logging.ERROR, logger="maintenance"):
@@ -965,10 +781,11 @@ class TestContractLabelsGate:
 
         assert ok is False
         assert actions == ["pause", "resume"]
+        assert any("repair_bar_contract_labels.py" in step for step in runner.steps)
         assert not any("lifecycle.py" in step for step in runner.steps)
         assert not any("verify_data.py --cross" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
-        assert "contract_labels=FAIL" in text
+        assert "series=FAIL" in text
 
 
 class TestRollDetectionHook:
@@ -1021,7 +838,8 @@ class TestRollDetectionHook:
         )
         assert calls == []
 
-    def test_refresh_failure_is_passed_to_detector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_refresh_failure_blocks_detector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """映射刷新失败时不得用旧映射做换月判定（fail-closed 提前返回）。"""
         monkeypatch.setattr(maintenance, "_refresh_roll_map", lambda *_a, **_k: False)
         runner = FakeRunner()
         _actions, control = _control()
@@ -1030,10 +848,10 @@ class TestRollDetectionHook:
         def roll_detect(day: date, refresh_ok: bool) -> None:
             calls.append((day, refresh_ok))
 
-        assert maintenance.daily_maintenance(
+        assert not maintenance.daily_maintenance(
             runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
         )
-        assert calls == [(TRADING_DAY, False)]
+        assert calls == []
 
 
 class TestDerivedDirtyRepair:
