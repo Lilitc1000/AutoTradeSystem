@@ -40,6 +40,10 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "main_contract_history.json"
     path.write_text(json.dumps({"rb": {"2026-11-06": "rb2601"}}), encoding="utf-8")
     monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+    # 一致性完整报告默认写真实 data/acceptance；单测隔离到 tmp，避免污染。
+    monkeypatch.setattr(
+        maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency"
+    )
     monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
     monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
     # 可追溯性门禁默认不扫描真实 data/bars：品种列表置空即快速通过；
@@ -138,6 +142,7 @@ def test_all_steps_ok_runs_in_order() -> None:
         "scripts/data/backfill.py",
         "scripts/data/verify_data.py",
         "scripts/data/build_intervals.py",
+        "scripts/data/repair_bar_contract_labels.py",
         "scripts/data/lifecycle.py",
         "scripts/data/verify_data.py",
     ]
@@ -208,6 +213,7 @@ def test_summary_log_uses_real_steps_not_fetch_tq(
     assert "fetch_tq" not in text
     assert "backfill=OK" in text
     assert "future=OK" in text
+    assert "contract_labels=OK" in text
     assert "verify=OK" in text
 
 
@@ -412,6 +418,7 @@ class TestRollMapRefresh:
             "scripts/data/backfill.py",
             "scripts/data/verify_data.py",
             "scripts/data/build_intervals.py",
+            "scripts/data/repair_bar_contract_labels.py",
             "scripts/data/lifecycle.py",
             "scripts/data/verify_data.py",
         ]
@@ -797,6 +804,74 @@ class TestTraceabilityGate:
         assert "series 为空" in text
 
 
+class TestContractLabelsGate:
+    """contract 标签一致性门禁：build 后 apply 修复，失败/仍有 mismatch 即 FAIL。"""
+
+    def test_command_uses_days_7_and_apply(self) -> None:
+        runner = FakeRunner()
+        _, control = _control()
+
+        assert maintenance.daily_maintenance(
+            runner=runner, control=control, today=TRADING_DAY
+        ) is True
+
+        cmd = next(
+            step
+            for step in runner.steps
+            if "scripts/data/repair_bar_contract_labels.py" in step
+        )
+        assert "--days 7" in cmd
+        assert cmd.endswith("--apply")
+
+    def test_runs_after_build_and_before_integrity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        order: list[str] = []
+
+        def integrity(*_args: Any, **_kwargs: Any) -> list[str]:
+            order.append("integrity")
+            return []
+
+        monkeypatch.setattr(maintenance, "_check_last_bar_integrity", integrity)
+
+        def runner(cmd: list[str]) -> bool:
+            order.append(" ".join(cmd))
+            return True
+
+        assert maintenance.daily_maintenance(
+            runner=runner, control=_control()[1], today=TRADING_DAY
+        ) is True
+
+        labels_index = next(
+            index
+            for index, item in enumerate(order)
+            if "repair_bar_contract_labels.py" in item
+        )
+        build_index = next(
+            index for index, item in enumerate(order) if "build_intervals.py" in item
+        )
+        assert build_index < labels_index < order.index("integrity")
+
+    def test_failure_fails_closed_and_skips_lifecycle(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """脚本非零退出（apply 失败或 mismatch_after>0）必须让维护 FAIL。"""
+        runner = FakeRunner({"repair_bar_contract_labels.py": False})
+        actions, control = _control()
+
+        with caplog.at_level(logging.ERROR, logger="maintenance"):
+            ok = maintenance.daily_maintenance(
+                runner=runner, control=control, today=TRADING_DAY
+            )
+
+        assert ok is False
+        assert actions == ["pause", "resume"]
+        assert not any("lifecycle.py" in step for step in runner.steps)
+        assert not any("verify_data.py --cross" in step for step in runner.steps)
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "contract_labels=FAIL" in text
+
+
 class TestRollDetectionHook:
     """16:30 核心维护成功后触发换月检测（只建计划，失败不影响维护）。"""
 
@@ -863,7 +938,31 @@ class TestRollDetectionHook:
 
 
 class TestDerivedDirtyRepair:
+    @pytest.fixture(autouse=True)
+    def _complete_last_1m(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认前置检查读生产 1m；本类统一放行，避免依赖磁盘状态。"""
+        monkeypatch.setattr(
+            maintenance.derived_repair,
+            "incomplete_last_minute",
+            lambda _s, _e: None,
+        )
+
     """迟到 1m 派生修复：逐 symbol 加锁重建，门禁通过后按 entry 快照清 dirty。"""
+
+    @pytest.fixture(autouse=True)
+    def _affected_day_consistency_ok(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认 affected-day 检查返回空报告（numeric/skipped 均空）。
+
+        真实 loader 在单测环境读不到 parquet，会得到 skipped；本类默认隔离，
+        需要 skipped/numeric 的用例在测试体内覆盖此断言。
+        """
+        monkeypatch.setattr(
+            maintenance.derived_consistency,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: maintenance.derived_consistency.ConsistencyReport(
+                day=day
+            ),
+        )
 
     @staticmethod
     def _entry(symbol: str, late_ts: str = "2026-11-06T14:55:00") -> dict[str, str]:
@@ -1033,9 +1132,20 @@ class TestDerivedDirtyRepair:
         monkeypatch.setattr(maintenance, "known_symbols", lambda: ["rb"])
         monkeypatch.setattr(maintenance, "_check_traceability", lambda *_a, **_k: [])
         monkeypatch.setattr(
-            maintenance.derived_repair,
-            "consistency_issues",
-            lambda *_a, **_k: ["rb: 5m 最后桶 close 不一致"],
+            maintenance,
+            "_derived_consistency_report",
+            lambda *_a, **_k: maintenance.derived_consistency.ConsistencyReport(
+                day=TRADING_DAY,
+                numeric=(
+                    maintenance.derived_consistency.ConsistencyIssue(
+                        "rb",
+                        "5m",
+                        "2026-11-06 14:55",
+                        "numeric",
+                        "rb: 5m 最后桶 close 不一致",
+                    ),
+                ),
+            ),
         )
         runner = FakeRunner()
         _, control = _control()
@@ -1057,6 +1167,104 @@ class TestDerivedDirtyRepair:
         assert not any("verify_data.py --cross" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "consistency=FAIL" in text
+
+    def test_affected_day_numeric_keeps_dirty_even_when_today_passes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """清 dirty 前逐 affected day 用 numeric 复核；lineage 不阻止清理。"""
+        monkeypatch.setattr(
+            maintenance,
+            "_derived_consistency_report",
+            lambda *_a, **_k: maintenance.derived_consistency.ConsistencyReport(day=TRADING_DAY),
+        )
+        monkeypatch.setattr(
+            maintenance.derived_consistency,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: maintenance.derived_consistency.ConsistencyReport(
+                day=day,
+                numeric=(
+                    maintenance.derived_consistency.ConsistencyIssue(
+                        "rb", "5m", "", "numeric", "rb: 历史 affected-day numeric 不一致"
+                    ),
+                ),
+            ),
+        )
+        runner = FakeRunner()
+        _, control = _control()
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        ok = maintenance.daily_maintenance(
+            runner=runner,
+            control=control,
+            today=TRADING_DAY,
+            dirty_reader=lambda: [self._entry("rb", "2026-11-05T14:55:00")],
+            dirty_clearer=_recording_clearer(cleared),
+        )
+
+        assert ok is True
+        assert cleared == []
+
+    def test_skipped_affected_day_keeps_dirty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """无交易日窗口/1m 无数据（skipped）时不得清 dirty（INV-D-6）。"""
+        monkeypatch.setattr(
+            maintenance.derived_consistency,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: maintenance.derived_consistency.ConsistencyReport(
+                day=day,
+                skipped=(
+                    maintenance.derived_consistency.ConsistencyIssue(
+                        "rb", "1m", "", "skipped", "rb: 1m 无数据，跳过"
+                    ),
+                ),
+            ),
+        )
+        runner = FakeRunner()
+        _, control = _control()
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        ok = maintenance.daily_maintenance(
+            runner=runner,
+            control=control,
+            today=TRADING_DAY,
+            dirty_reader=lambda: [self._entry("rb")],
+            dirty_clearer=_recording_clearer(cleared),
+        )
+
+        assert ok is True
+        assert cleared == []
+
+    def test_no_source_skipped_is_whitelisted_for_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """NO_SOURCE 品种无行情源，历史遗留 dirty 允许清理（显式白名单）。"""
+        monkeypatch.setattr(
+            maintenance.derived_consistency,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: maintenance.derived_consistency.ConsistencyReport(
+                day=day,
+                skipped=(
+                    maintenance.derived_consistency.ConsistencyIssue(
+                        "jr", "*", "", "skipped", "jr: NO_SOURCE 品种跳过"
+                    ),
+                ),
+            ),
+        )
+        runner = FakeRunner()
+        _, control = _control()
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        ok = maintenance.daily_maintenance(
+            runner=runner,
+            control=control,
+            today=TRADING_DAY,
+            dirty_reader=lambda: [self._entry("jr")],
+            dirty_clearer=_recording_clearer(cleared),
+        )
+
+        assert ok is True
+        assert [symbol for symbol, _ in cleared] == ["jr"]
 
     def test_integrity_failure_keeps_dirty(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1174,159 +1382,3 @@ class TestFullBuildGlobalLock:
             is False
         )
         assert _global_build_lock_key() not in client.values
-
-
-class TestDerivedConsistencyGate:
-    """派生内容一致性：只查今日最后桶，OHLC 容差 0.01、volume 精确收敛。"""
-
-    @staticmethod
-    def _one_minute_frame(
-        *,
-        day: date = TRADING_DAY,
-        close: float = 3505.0,
-        volume: float = 10.0,
-        count: int = 5,
-    ) -> pd.DataFrame:
-        start = datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)
-        return pd.DataFrame(
-            {
-                "ts": pd.to_datetime(
-                    [start + timedelta(minutes=i) for i in range(count)]
-                ),
-                "open": [3500.0 + i for i in range(count)],
-                "high": [3502.0 + i for i in range(count)],
-                "low": [3498.0 + i for i in range(count)],
-                "close": [
-                    close if i == count - 1 else 3501.0 + i for i in range(count)
-                ],
-                "volume": [volume for _ in range(count)],
-            }
-        )
-
-    @staticmethod
-    def _derived_frame(
-        *,
-        day: date = TRADING_DAY,
-        close: float = 3505.0,
-        volume: float = 50.0,
-    ) -> pd.DataFrame:
-        return pd.DataFrame(
-            {
-                "ts": pd.to_datetime(
-                    [datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)]
-                ),
-                "open": [3500.0],
-                "high": [3506.0],
-                "low": [3498.0],
-                "close": [close],
-                "volume": [volume],
-            }
-        )
-
-    @classmethod
-    def _loader(
-        cls, one: pd.DataFrame, derived: pd.DataFrame
-    ) -> Callable[[str, str], pd.DataFrame | None]:
-        def load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return one
-            if interval == "5m":
-                return derived
-            return None
-
-        return load
-
-    @classmethod
-    def inconsistent_loader(cls) -> Callable[[str, str], pd.DataFrame | None]:
-        return cls._loader(cls._one_minute_frame(), cls._derived_frame(close=3510.0))
-
-    def test_matching_last_bucket_passes(self) -> None:
-        loader = self._loader(self._one_minute_frame(), self._derived_frame())
-        assert (
-            maintenance._check_derived_consistency(
-                TRADING_DAY, symbols=["rb"], loader=loader
-            )
-            == []
-        )
-        assert maintenance._derived_consistency_gate(
-            TRADING_DAY, symbols=["rb"], loader=loader
-        )
-
-    def test_price_difference_over_tolerance_fails(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(close=3505.02)
-        )
-        problems = maintenance._check_derived_consistency(
-            TRADING_DAY, symbols=["rb"], loader=loader
-        )
-        assert any("5m 最后桶 14:55 close 不一致" in problem for problem in problems)
-        assert not maintenance._derived_consistency_gate(
-            TRADING_DAY, symbols=["rb"], loader=loader
-        )
-
-    def test_price_difference_within_tolerance_passes(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(close=3505.01)
-        )
-        assert (
-            maintenance._check_derived_consistency(
-                TRADING_DAY, symbols=["rb"], loader=loader
-            )
-            == []
-        )
-
-    def test_volume_difference_fails(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(volume=51.0)
-        )
-        problems = maintenance._check_derived_consistency(
-            TRADING_DAY, symbols=["rb"], loader=loader
-        )
-        assert any("volume 不一致" in problem for problem in problems)
-
-    def test_empty_or_no_today_rows_are_skipped(self) -> None:
-        stale = self._derived_frame(day=date(2026, 11, 5))
-        loader = self._loader(self._one_minute_frame(), stale)
-        assert (
-            maintenance._check_derived_consistency(
-                TRADING_DAY, symbols=["rb"], loader=loader
-            )
-            == []
-        )
-
-        empty_loader = self._loader(pd.DataFrame(), self._derived_frame())
-        assert (
-            maintenance._check_derived_consistency(
-                TRADING_DAY, symbols=["rb"], loader=empty_loader
-            )
-            == []
-        )
-
-    def test_derived_today_row_without_matching_1m_bucket_fails(self) -> None:
-        one = self._one_minute_frame().assign(
-            ts=pd.to_datetime(
-                [
-                    datetime.combine(TRADING_DAY, datetime.min.time()).replace(
-                        hour=9, minute=minute
-                    )
-                    for minute in range(5)
-                ]
-            )
-        )
-        loader = self._loader(one, self._derived_frame())
-        problems = maintenance._check_derived_consistency(
-            TRADING_DAY, symbols=["rb"], loader=loader
-        )
-        assert any("无对应 1m 数据" in problem for problem in problems)
-
-    def test_loader_exception_is_fail_closed(self) -> None:
-        def boom(_symbol: str, _interval: str) -> pd.DataFrame | None:
-            raise OSError("坏文件")
-
-        problems = maintenance._check_derived_consistency(
-            TRADING_DAY, symbols=["rb"], loader=boom
-        )
-        assert any("一致性检查异常" in problem for problem in problems)
-        assert not maintenance._derived_consistency_gate(
-            TRADING_DAY, symbols=["rb"], loader=boom
-        )

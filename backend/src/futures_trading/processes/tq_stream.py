@@ -32,13 +32,16 @@ SimNow/实盘（trade_gateway）。天勤账号本身就是行情源（免费）
   `now >= ts + 1m`。ATS_TICK_FORMING 开启时还会 flush tick 聚合兜底末根：
   同 (symbol, ts) 以 TQ final 优先，tick flush 只补 TQ 未到的末根；TQ 后到且
   值不同时记录审计并覆盖（1m 与大周期同 ts 覆盖，不产生重复行）。
-- **tick 兜底 = provisional**：tick 聚合出的 1m final 及由其驱动的大周期
-  payload 标记 `provisional=true, source=tick`，策略运行时必须忽略并等 TQ
-  final；一个桶至少 ``MIN_TICK_COVERAGE`` 个实时 tick（启动基准 quote 不算）
-  才允许 flush，不足则保持 forming 并发布 `md.data_gap`（TQ final 到达后清除）。
-  provisional **只发布 Redis 展示，不落 Parquet**（1m 与大周期一致）：
-  Parquet 只写 TQ final / maintenance build，TQ final 缺失时由 backfill 补齐；
-  重启后的策略恢复/回测/启动水位因此不会读到暂定末根。
+- **tick 兜底 = provisional，source=tick 是唯一可落盘的例外**：tick 聚合出的
+  1m final 及由其驱动的大周期 payload 标记 `provisional=true, source=tick`，
+  策略运行时必须忽略并等 TQ final；一个桶至少 ``MIN_TICK_COVERAGE`` 个实时
+  tick（启动基准 quote 不算）、末根有成交且 contract 非空才允许 flush，否则
+  保持 forming 并发布 `md.data_gap`（TQ final 到达后清除）。
+  **唯一例外**：session 末根 1m 及其所属派生桶以 `source=tick` **先落盘再
+  发布 Parquet**（受 `ATS_PERSIST_BARS` 控制），供收盘后/重启后 REST 展示；
+  其余 provisional/partial 仍只发布 Redis。读端按 `source=tick` 映射
+  provisional，策略/回测默认过滤，TQ final 后到同 ts 覆盖并清 provisional。
+  TQ final 缺失的其他周期仍由 backfill 补齐。
 
 重要实现说明：
 - **TQSDK 3.x 的同步 API（get_quote_list/get_kline_serial/wait_update）不能
@@ -62,8 +65,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -77,14 +79,30 @@ from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.settings import persist_bars_enabled
 from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.common.types import Price, Quantity
+from futures_trading.processes.bar_persist import (
+    append_canonical_bars,
+    persist_tick_bar,
+    publish_bar_persist_failed,
+)
 from futures_trading.processes.derived_repair import (
-    DERIVED_DIRTY_KEY,
+    DERIVED_DIRTY_MAX_ENTRIES,
+    DERIVED_DIRTY_TTL_SECONDS,
     is_derived_interval,
+    mark_dirty,
+    merge_dirty_entries,
+    record_dirty_entries,
+)
+from futures_trading.processes.tick_final import (
+    LateBarLogReporter,
+    TickFinalState,
+    _emit_tick_final,
+    _is_session_last_bar,
+    _should_persist_tick_derived,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     AGG_INTERVALS,
+    GapInfo,
     MultiIntervalAggregator,
-    bucket_final_at,
     bucket_start,
     day_window,
     expected_minutes,
@@ -104,6 +122,7 @@ from futures_trading.trading.infrastructure.market_data.bar_canonical_arbiter im
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_SOURCE_LEGACY,
+    BAR_SOURCE_TICK,
     append_bars,
     df_to_bars,
     latest_ts,
@@ -139,12 +158,8 @@ SUBSCRIBE_RETRY_INTERVAL_SECONDS = 60
 _CTP_BAR_DRAIN_LIMIT = 500
 # 1m 缺口标记 TTL：覆盖一个长假，避免标记过早过期导致上层误评估
 DATA_GAP_TTL_SECONDS = 7 * 24 * 3600
-# 迟到 1m 落入已 final 桶后，该品种的派生周期需要重建。标记按品种合并
-# 多条 entry（同一品种可能有多个迟到桶），TTL 与缺口标记一致覆盖一个长假；
-# 每日 maintenance 修复成功且内容门禁通过后才清除。
-DERIVED_DIRTY_TTL_SECONDS = 7 * 24 * 3600
-# 防止同一品种 7 天内迟到次数异常导致 Redis 值无限增长；维护每天消费。
-DERIVED_DIRTY_MAX_ENTRIES = 500
+# 迟到 1m / 缺根 data_gap 的派生重建标记统一由 derived_repair 写入
+# （DERIVED_DIRTY_TTL_SECONDS / DERIVED_DIRTY_MAX_ENTRIES 同源）。
 # 收盘末根 tick flush 探测窗口：session 结束后仍在窗口内检查（幂等守卫防重复）。
 # 主循环唤醒 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
 SESSION_FLUSH_GRACE = timedelta(minutes=5)
@@ -516,30 +531,11 @@ def _merge_derived_dirty_entries(
     *,
     limit: int = DERIVED_DIRTY_MAX_ENTRIES,
 ) -> list[dict[str, Any]]:
-    """把一条迟到 1m 记录合并进品种级 dirty list（纯函数，便于单测）。
+    """薄委托：dirty list 合并唯一实现在 ``derived_repair.merge_dirty_entries``。
 
-    同一 ``(late_interval, late_ts)`` 只保留首次记录（含首次 created_at）；
-    不同桶追加。旧值损坏/类型不符按空列表处理，不能因为一条坏记录丢弃
-    本次标记。超过 ``limit`` 时保留最新条目，防 7 天内异常迟到刷爆 value。
+    保留本函数名供既有单测/调用方使用；tq_stream 不再维护第二份合并逻辑。
     """
-    entries: list[dict[str, Any]] = []
-    if existing_raw:
-        try:
-            parsed = json.loads(existing_raw)
-        except (TypeError, ValueError):
-            parsed = None
-        if isinstance(parsed, list):
-            entries = [item for item in parsed if isinstance(item, dict)]
-
-    identity = (str(entry.get("late_interval")), str(entry.get("late_ts")))
-    if not any(
-        (str(item.get("late_interval")), str(item.get("late_ts"))) == identity
-        for item in entries
-    ):
-        entries.append(dict(entry))
-    if limit > 0 and len(entries) > limit:
-        entries = entries[-limit:]
-    return entries
+    return merge_dirty_entries(existing_raw, entry, limit=limit)
 
 
 def _record_derived_dirty(
@@ -549,81 +545,46 @@ def _record_derived_dirty(
     *,
     ttl: int = DERIVED_DIRTY_TTL_SECONDS,
 ) -> list[dict[str, Any]]:
-    """读取-合并-写回品种级 dirty key；返回合并后的完整列表。
+    """薄委托：dirty 写回唯一实现在 ``derived_repair.record_dirty_entries``。"""
+    return record_dirty_entries(client, key, entry, ttl=ttl)
 
-    调用方负责捕获 Redis 异常（标记失败不得影响行情主循环）。TTL 每次写回
-    刷新，保证修复前标记不会先于长假过期。
+
+def _gap_dirty_marks(
+    payload: Mapping[str, Any],
+) -> list[tuple[str, datetime, str]]:
+    """缺根/late_final data_gap 需要写 dirty 的 (interval, bucket_ts, reason)。
+
+    ``_mark_data_gap`` 是嵌套闭包，把“哪些 gap 需要触发派生重建”抽成纯函数
+    便于单测；1m/day 等非派生周期不写（1m 由 backfill 补，day 不在修复链）。
     """
-    entries = _merge_derived_dirty_entries(client.get(key), entry)
-    client.set(
-        key,
-        json.dumps(entries, ensure_ascii=False, default=str),
-        ex=ttl,
-    )
-    return entries
+    interval = str(payload.get("interval") or "1m")
+    if not is_derived_interval(interval):
+        return []
+    raw = payload.get("gap_start")
+    if not raw:
+        return []
+    try:
+        bucket_ts = datetime.fromisoformat(str(raw))
+    except ValueError:
+        logger.warning("data_gap 的 gap_start 非法（不写 dirty）：%r", raw)
+        return []
+    reason = "late_final" if payload.get("late_final") else "data_gap"
+    return [(interval, bucket_ts, reason)]
 
 
-class LateBarLogReporter:
-    """迟到 1m 日志聚合：同 symbol + 自然日每进程只打一次 INFO。
+def _seed_dirty_marks(
+    gaps: Sequence[GapInfo],
+) -> list[tuple[str, datetime, str]]:
+    """seed 丢弃的迟到 final 缺口 → dirty (interval, bucket_ts, reason)。
 
-    一条迟到 1m 会同时落入多个已 final 的派生桶（3m/5m/…/4h），逐桶
-    WARNING 会在开盘/重连补历史时刷屏。本类把一批 ``(interval, ts)`` 按
-    ``ts.date()`` 汇总：INFO 只报一次根数/影响周期/最新时间；同一
-    symbol+日期的后续记录降为 DEBUG，仍保留完整 interval 明细。
-    空列表不产生任何日志，也不影响 dirty 写入与聚合行为。
+    seed 的普通启动截断缺口（TQ 200 根窗口）不写 dirty，避免重启即刷修复；
+    但迟到 final 表示桶本该定稿而 1m 迟到，必须重建。
     """
-
-    def __init__(self) -> None:
-        self._announced: set[tuple[str, date]] = set()
-
-    def report(
-        self,
-        symbol: str,
-        source: str,
-        late: Sequence[tuple[str, datetime]],
-    ) -> None:
-        """记录一批迟到桶；``source`` 只用于 DEBUG 明细标注调用路径。"""
-        if not late:
-            return
-        grouped: dict[date, list[tuple[str, datetime]]] = {}
-        for interval, ts in late:
-            grouped.setdefault(ts.date(), []).append((interval, ts))
-        for day, entries in sorted(grouped.items()):
-            detail = ", ".join(
-                f"{interval}@{ts.isoformat()}" for interval, ts in entries
-            )
-            key = (symbol, day)
-            if key in self._announced:
-                logger.debug(
-                    "迟到明细 %s %s（%s）：%s",
-                    symbol,
-                    day.isoformat(),
-                    source,
-                    detail,
-                )
-                continue
-            self._announced.add(key)
-            # bar.ts 是迟到 1m 时间戳，同一根会在多个派生周期各登记一次；
-            # 按 1m 去重计数才是“迟到 1m 根数”，不是周期条目数。
-            timestamps = sorted({ts for _interval, ts in entries})
-            affected = {interval for interval, _ts in entries}
-            ordered = [name for name in AGG_INTERVALS if name in affected]
-            ordered += sorted(affected.difference(ordered))
-            logger.info(
-                "%s %s：迟到 1m %d 根，影响 %s，最新 %s，已写 dirty",
-                symbol,
-                day.isoformat(),
-                len(timestamps),
-                "/".join(ordered),
-                timestamps[-1].strftime("%H:%M"),
-            )
-            logger.debug(
-                "迟到明细 %s %s（%s）：%s",
-                symbol,
-                day.isoformat(),
-                source,
-                detail,
-            )
+    return [
+        (gap.interval, gap.bucket_ts, "seed_late_final")
+        for gap in gaps
+        if is_derived_interval(gap.interval) and gap.late
+    ]
 
 
 def _record_late_bars(
@@ -778,11 +739,12 @@ def _local_day_seed_bars(
     except (TypeError, ValueError) as exc:
         logger.warning("%s: 本地 1m seed 解析失败：%s", symbol, str(exc)[:120])
         return []
-    # 脏行（非本窗口 ts/NaT）不得混入 day 桶
+    # 脏行（非本窗口 ts/NaT）不得混入 day 桶；tick provisional 末根不是
+    # 定稿历史，不得作为启动 seed（避免 day open/high/volume 被暂定值污染）。
     return [
         (bar, source)
         for bar, source in zip(bars, sources, strict=True)
-        if start <= bar.ts < end
+        if start <= bar.ts < end and source != BAR_SOURCE_TICK
     ]
 
 
@@ -852,37 +814,6 @@ def _is_new_bar(seen: dict[tuple[str, str], str], key: tuple[str, str], ts: str)
     return True
 
 
-def _session_segment_end(symbol: str, moment: datetime) -> datetime | None:
-    """moment 所在精确 session 段的结束时刻；非交易时刻返回 None。
-
-    以 `bar_aggregation.trading_segments` 的精确 session 表为准：
-    09:01 → 10:15（小节休息）、11:29 → 11:30（午休）、14:59 → 15:00、
-    T 的 15:14 → 15:15、夜盘 22:59 → 23:00 / 00:59 → 01:00 / 02:29 → 02:30。
-    不能用 `bucket_final_at(moment, 1)`：对普通 1m 它总等于 moment+1，无法
-    区分“段内普通分钟”与“段的最后一分钟”。
-    """
-    for lo, hi in trading_segments(symbol, moment, moment + timedelta(days=1)):
-        if lo == moment:
-            return hi
-    return None
-
-
-def _is_session_last_bar(symbol: str, bar_ts: datetime, minutes: int = 1) -> bool:
-    """bar [ts, ts+minutes) 是否恰好结束于一个 session 段结束时刻。
-
-    用于收盘末根 final 兜底：只有段末那根才允许在“等不到下一根”时补发
-    final；断线/停更的中间根保持非 final（宁可该根不决策）。
-    """
-    if minutes <= 0:
-        return False
-    closed_at = bar_ts + timedelta(minutes=minutes)
-    if minutes == 1:
-        end = _session_segment_end(symbol, bar_ts)
-        return end is not None and end == closed_at
-    final_at = bucket_final_at(symbol, bar_ts, minutes)
-    return final_at is not None and final_at == closed_at
-
-
 def _recent_session_end(
     symbol: str, now: datetime, grace: timedelta = SESSION_FLUSH_GRACE
 ) -> datetime | None:
@@ -900,85 +831,6 @@ def _recent_session_end(
     return max(ends) if ends else None
 
 
-def _final_values(bar: Bar) -> tuple[Decimal, ...]:
-    """final 去重比较口径：OHLCV + 持仓（不含 contract——tick 聚合无合约）。"""
-    return (
-        Decimal(bar.open),
-        Decimal(bar.high),
-        Decimal(bar.low),
-        Decimal(bar.close),
-        Decimal(bar.volume),
-        Decimal(bar.open_interest),
-    )
-
-
-class TickFinalState:
-    """收盘末根 tick final 的进程内去重/审计状态（只在同步主循环里用）。
-
-    规则：
-    - 同 (symbol, ts) TQ final 优先：TQ 已 final 到该 ts（或更晚）时不再发
-      tick final；
-    - tick flush 只补当段最后一分钟的 1m（`_is_session_last_bar`），无成交
-      品种的旧桶不会被误发；
-    - **覆盖不足不 flush**：由调用方用 `BarAggregator.tick_coverage()` 判定
-      至少 ``MIN_TICK_COVERAGE`` 个实时 tick；不足只上报一次 data_gap，
-      TQ final 后到同 ts 时清除标记（不静默、也不发伪 final）；
-    - 同一 ts 的 tick final 幂等（每个 symbol 只记最后一次已发 ts）；
-    - TQ 后到：tick 兜底块为 provisional；即使值相同也要由调用方重算大周期，
-      清掉 provisional；值不同时额外返回旧 tick bar 供审计。
-    """
-
-    def __init__(self) -> None:
-        self._flushed: dict[str, datetime] = {}
-        self._tq_last: dict[str, datetime] = {}
-        self._tick_bars: dict[tuple[str, datetime], Bar] = {}
-        # symbol → 最近一次覆盖不足的桶（同一 ts 只上报一次）
-        self._insufficient: dict[str, datetime] = {}
-
-    def should_emit(self, bar: Bar) -> bool:
-        """该 tick 1m 是否可发 final（TQ 未到 + 段末 + 未发过）。"""
-        if not _is_session_last_bar(bar.symbol, bar.ts, bar.interval_minutes):
-            return False
-        tq_last = self._tq_last.get(bar.symbol)
-        if tq_last is not None and tq_last >= bar.ts:
-            return False
-        return self._flushed.get(bar.symbol) != bar.ts
-
-    def mark_emitted(self, bar: Bar) -> None:
-        """登记已发的 tick final，并清理两天前的对比记录防内存增长。"""
-        self._flushed[bar.symbol] = bar.ts
-        self._tick_bars[(bar.symbol, bar.ts)] = bar
-        self._insufficient.pop(bar.symbol, None)
-        cutoff = bar.ts - timedelta(days=2)
-        for key in [key for key in self._tick_bars if key[1] < cutoff]:
-            del self._tick_bars[key]
-
-    def should_report_insufficient(self, bar: Bar) -> bool:
-        """覆盖不足的 data_gap 是否尚未上报（同一 symbol+ts 只报一次）。"""
-        return self._insufficient.get(bar.symbol) != bar.ts
-
-    def mark_insufficient(self, bar: Bar) -> None:
-        """登记覆盖不足的桶，避免每次循环重复发布 data_gap。"""
-        self._insufficient[bar.symbol] = bar.ts
-
-    def take_insufficient(self, symbol: str, ts: datetime) -> bool:
-        """TQ final 到达同 ts：取走覆盖不足标记（调用方清除 data_gap）。"""
-        if self._insufficient.get(symbol) == ts:
-            self._insufficient.pop(symbol, None)
-            return True
-        return False
-
-    def note_tq_final(self, bar: Bar) -> Bar | None:
-        """登记 TQ final；若覆盖了值不同的 tick final，返回旧 tick bar。"""
-        current = self._tq_last.get(bar.symbol)
-        if current is None or bar.ts > current:
-            self._tq_last[bar.symbol] = bar.ts
-        prior = self._tick_bars.pop((bar.symbol, bar.ts), None)
-        if prior is not None and _final_values(prior) != _final_values(bar):
-            return prior
-        return None
-
-
 def _queue_persist_bars(
     pending: dict[tuple[str, str, str], list[Bar]],
     symbol: str,
@@ -986,19 +838,25 @@ def _queue_persist_bars(
     bars: list[Bar],
     *,
     source: str | None = None,
+    allow_provisional_tick: bool = False,
 ) -> int:
-    """把 TQ 定稿 final 加入落盘队列；provisional/partial 只展示，永不写 Parquet。
+    """把 bar 加入落盘队列；默认 provisional/partial 只展示，不写 Parquet。
 
-    2026-11-16：tick 兜底的 provisional 末根没有 TQ 定稿值，一旦写进
-    Parquet，重启后的策略恢复/回测/启动水位会把暂定 OHLCV 当成历史决策
-    依据。2026-11-17：day 缺首根的 partial forming 同样不得落盘。这里统一
-    过滤 ``provisional``/``partial``（及非 final）；缺失的 TQ final 由
-    backfill/maintenance 补齐，页面继续消费 Redis 里的 provisional 展示。
-    ``source``（CTP-B）随批落盘，同一 (symbol, interval) 的不同来源不会合并
-    成一批（避免把 ctp 行写成 tq 来源）。返回实际入队根数。
+    tick 末根（2026-12-11）：``source=tick`` 的 session 末根是**唯一**允许落盘
+    的 provisional 终态。只有调用方显式传 ``allow_provisional_tick=True``
+    且 ``source="tick"`` 时才放行；TQ/CTP 的 provisional、day partial
+    forming 仍一律拒绝。tick 自身写入使用 skip_existing，不覆盖任何已有行。
+    缺失的 TQ final 由 backfill/maintenance 补齐，页面继续消费 Redis 里的
+    provisional 展示。``source``（CTP-B）随批落盘，同一 (symbol, interval)
+    的不同来源不会合并成一批（避免把 ctp 行写成 tq 来源）。返回入队根数。
     """
+    tick_source = source == BAR_SOURCE_TICK
     persistable = [
-        bar for bar in bars if bar.final and not bar.provisional and not bar.partial
+        bar
+        for bar in bars
+        if bar.final
+        and not bar.partial
+        and (not bar.provisional or (allow_provisional_tick and tick_source))
     ]
     if not persistable:
         return 0
@@ -1404,7 +1262,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         """数据层缺口标记（上层读到后不评估；补齐前不清除，TTL 7 天）。
 
         同时写 symbol 级与 symbol+interval 级：清 1m 缺口时不能误删仍存在的
-        各周期缺口标记。
+        各周期缺口标记。派生周期缺根桶 / late_final 额外写 derived_dirty，
+        确保 backfill 后由修复链重建，不能只留 data_gap 静默等待。
         """
         symbol = str(payload["symbol"])
         interval = str(payload.get("interval", "1m"))
@@ -1437,6 +1296,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 payload.get("missing_minutes"),
                 payload.get("needs_backfill"),
             )
+        for interval, bucket_ts, reason in _gap_dirty_marks(payload):
+            _mark_derived_dirty(symbol, interval, bucket_ts, reason=reason)
 
     def _clear_data_gap(symbol: str, interval: str, *, reason: str) -> None:
         """清除某周期缺口标记；symbol 级标记仅在无其他周期缺口时删除。"""
@@ -1458,25 +1319,41 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             },
         )
 
-    def _mark_derived_dirty(symbol: str, interval: str, ts: datetime) -> None:
-        """迟到 1m 已无法回写已 final 桶：标记该品种派生周期待 maintenance 重建。
+    def _mark_derived_dirty(
+        symbol: str,
+        interval: str,
+        ts: datetime,
+        *,
+        reason: str = "late_1m",
+    ) -> None:
+        """标记该品种派生周期待 maintenance/repair_worker 重建。
 
-        key 形如 ``{prefix}:md:derived_dirty:{symbol}``，值为带 created_at 的
-        JSON list（同品种多个迟到桶合并）；写入失败只告警，不影响行情主循环。
-        仅 ``DERIVED_INTERVALS`` 写 dirty：day 由 backfill 提供，不在修复链内。
+        key 形如 ``{prefix}:md:derived_dirty:{symbol}``，值为带 created_at/
+        reason 的 JSON list（同品种多个迟到桶合并）；写入失败只告警，不影响
+        行情主循环。派生周期与 ``1m`` 可写 dirty：day 由 backfill 提供，
+        不在修复链内。
         """
-        if not is_derived_interval(interval):
+        if not is_derived_interval(interval) and str(interval) != "1m":
             return
-        entry = {
-            "symbol": symbol,
-            "late_interval": interval,
-            "late_ts": ts.isoformat(),
-            "created_at": datetime.now().isoformat(),
-        }
         try:
-            _record_derived_dirty(r, channel(f"{DERIVED_DIRTY_KEY}:{symbol}"), entry)
+            mark_dirty(
+                r,
+                symbol,
+                late_interval=interval,
+                late_ts=ts,
+                reason=reason,
+            )
         except Exception as exc:  # noqa: BLE001 - 标记失败不得打断行情主循环
             logger.warning("派生修复标记写入失败 %s %s：%s", symbol, interval, exc)
+
+    def _persist_tick_bar(bar: Bar, interval: str) -> int:
+        return persist_tick_bar(
+            bar,
+            interval,
+            on_error=lambda message: publish_bar_persist_failed(
+                publish, bar.symbol, interval, BAR_SOURCE_TICK, message
+            ),
+        )
 
     aggregators: dict[str, MultiIntervalAggregator] = {}
 
@@ -1487,12 +1364,16 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         pending: dict[tuple[str, str, str], list[Bar]],
         *,
         now: datetime | None = None,
+        persist_provisional_tick: bool = False,
     ) -> None:
         """发布大周期 bar：TQ 源频道恒发；定稿 final 交 canonical 仲裁。
 
         CTP-B：canonical 不再无条件等于 TQ——定稿 final 先进入仲裁器
         （宽限内 CTP 优先），落盘也由仲裁结果驱动。forming / tick provisional /
         day partial 只展示，保持直通 canonical（不落盘、不驱动策略）。
+
+        tick 末根：``persist_provisional_tick=True`` 时，含 tick 末根的派生桶
+        （3m–4h/day）**先落盘再发布**（source=tick）；TQ/CTP provisional 仍不落盘。
         """
         for aggregated in bars:
             payload = _payload_from_bar(aggregated, contract)
@@ -1505,7 +1386,37 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 or aggregated.provisional
                 or aggregated.partial
             ):
-                # 非定稿只展示：不落盘（_queue_persist_bars 也会过滤，无需入队）
+                # 非定稿只展示：默认不落盘（_queue_persist_bars 也会过滤）。
+                # 唯一例外是 session 末根 tick 1m 驱动的派生桶：先落盘再发布，
+                # 保证重启后 REST 仍可见（读端按 source=tick 映射 provisional）。
+                # 受 ATS_PERSIST_BARS 约束：persist=False 时 1m 与派生桶都不写，
+                # 保持与关闭落盘时的全局一致性。
+                if _should_persist_tick_derived(
+                    aggregated,
+                    persist=persist,
+                    persist_provisional_tick=persist_provisional_tick,
+                ):
+                    interval = interval_name(aggregated.interval_minutes)
+                    if aggregated.contract.strip():
+                        _persist_tick_bar(aggregated, interval)
+                    else:
+                        # INV-T-01：派生桶 contract 必须来自 1m；空值不落盘，
+                        # 否则 series/contract 为空、换月末根可能回退旧合约。
+                        _mark_data_gap(
+                            {
+                                "symbol": symbol,
+                                "interval": interval,
+                                "gap_start": aggregated.ts.isoformat(),
+                                "gap_end": (
+                                    aggregated.ts
+                                    + timedelta(minutes=aggregated.interval_minutes)
+                                ).isoformat(),
+                                "missing_minutes": aggregated.interval_minutes,
+                                "tq_window": TQ_KLINE_LENGTH,
+                                "needs_backfill": False,
+                            },
+                            source="tick_no_contract",
+                        )
                 publish(f"md.bar.{symbol}", payload)
                 continue
             _emit_canonical(arbiter.on_tq_final(payload, now=now), pending)
@@ -1582,7 +1493,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     def _emit_canonical(
         items: list[CanonicalBar], pending: dict[tuple[str, str, str], list[Bar]]
     ) -> None:
-        """发布仲裁产出的 canonical final，并按来源排队落盘（skip_existing）。"""
+        """发布仲裁产出的 canonical final，并按来源排队落盘。"""
         for item in items:
             publish(f"md.bar.{item.bar.symbol}", item.payload)
             if persist:
@@ -1595,41 +1506,16 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 )
 
     def _flush_pending_bars(pending: dict[tuple[str, str, str], list[Bar]]) -> None:
-        """批量落盘 canonical final；同 ts 已存在不覆盖并发跳过事件。"""
+        """批量落盘 canonical final；定稿来源可覆盖 tick，其余同 ts 不覆盖。"""
         for (symbol, interval, source), bars in pending.items():
-            def _on_skipped(
-                stamps: list[datetime],
-                *,
-                _symbol: str = symbol,
-                _interval: str = interval,
-                _source: str = source,
-            ) -> None:
-                publish(
-                    "md.bar.persist_skipped_existing",
-                    {
-                        "event": "BAR_PERSIST_SKIPPED_EXISTING",
-                        "symbol": _symbol,
-                        "interval": _interval,
-                        "source": _source or None,
-                        "skipped": [stamp.isoformat() for stamp in stamps],
-                        "count": len(stamps),
-                        "detected_at": datetime.now().isoformat(),
-                    },
-                )
-
-            try:
-                append_bars(
-                    bars,
-                    symbol,
-                    interval,
-                    skip_existing=True,
-                    source=source or None,
-                    on_skipped=_on_skipped,
-                )
-            except Exception as exc:  # noqa: BLE001 - 落盘失败不影响推送
-                logger.warning(
-                    "bar 落盘失败 %s %s: %s", symbol, interval, str(exc)[:80]
-                )
+            append_canonical_bars(
+                bars,
+                symbol,
+                interval,
+                source,
+                publish=publish,
+                mark_derived_dirty=_mark_derived_dirty,
+            )
 
     def _drain_ctp_bars(
         pending: dict[tuple[str, str, str], list[Bar]], *, now: datetime
@@ -1692,8 +1578,31 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         finals = aggregator.seed([bar for bar, _source in entries])
         # seed 只做启动补写：TQ 窗口截断/本地窗口之外缺的桶不作为盘中缺口标记
         # （实时路径的缺根桶仍由 on_final/on_forming 正常登记 data_gap）。
-        aggregator.pop_gaps()
-        aggregator.pop_late_bars()
+        # 但 seed 丢弃的**迟到** 1m 不得静默：它们落入已 final 桶，必须写
+        # dirty 让修复链重建；非迟到的启动截断缺口只记日志（正常截断，不刷
+        # dirty），仍完整登记到观测日志。
+        seed_gaps = aggregator.pop_gaps()
+        for interval, bucket_ts, reason in _seed_dirty_marks(seed_gaps):
+            _mark_derived_dirty(symbol, interval, bucket_ts, reason=reason)
+        for gap_info in seed_gaps:
+            if is_derived_interval(gap_info.interval) and not gap_info.late:
+                logger.info(
+                    "%s seed 启动截断桶 %s %s 缺 %d 根（等 backfill/build，不写 dirty）",
+                    symbol,
+                    gap_info.interval,
+                    gap_info.bucket_ts.isoformat(),
+                    gap_info.missing_minutes,
+                )
+        seed_late_bars = aggregator.pop_late_bars()
+        _record_late_bars(
+            symbol,
+            "seed",
+            seed_late_bars,
+            mark_dirty=lambda sym, interval, ts: _mark_derived_dirty(
+                sym, interval, ts, reason="seed_late_1m"
+            ),
+            reporter=late_log_reporter,
+        )
         if not finals:
             return
         grouped: dict[str, list[Bar]] = {}
@@ -1813,6 +1722,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     for symbol, _interval in klines:
         _check_gap(symbol)
 
+    # tick final / TQ final 两条路径共用，按 symbol+自然日只汇总一次 INFO。
+    late_log_reporter = LateBarLogReporter()
     # 启动聚合补写：大周期水位之后、TQ 200 根 1m 覆盖的已结束桶
     for symbol in sorted({symbol for symbol, _interval in klines}):
         _seed_symbol(symbol)
@@ -1823,8 +1734,6 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         {symbol: BarAggregator(symbol, 1) for symbol in quotes} if tick_forming else {}
     )
     tick_final_state = TickFinalState() if tick_forming else None
-    # tick final / TQ final 两条路径共用，按 symbol+自然日只汇总一次 INFO。
-    late_log_reporter = LateBarLogReporter()
     last_final_dt: dict[str, datetime] = {}
     last_forming_sig: dict[str, tuple[Any, ...]] = {}
 
@@ -1841,79 +1750,32 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             return None
         return tick_aggs[symbol].on_tick(tick, seed=seed)
 
-    def _emit_tick_final(
+    def _emit_tick_final_bar(
         bar: Bar,
         pending: dict[tuple[str, str, str], list[Bar]],
         coverage: TickCoverage | None,
         now: datetime,
     ) -> None:
-        """tick 汇总的 1m provisional final：覆盖足 + TQ 优先 + 段末 + 幂等。
-
-        覆盖不足（启动单 tick / 稀疏品种）不发伪 final：只上报一次 data_gap，
-        等 TQ final 或回补；该桶保持 forming（flush 不重置聚合状态）。
-
-        2026-11-16：provisional 只发布到 Redis 供页面展示，**不排队落盘**
-        （1m 与由它驱动的大周期都一样）。Parquet 只写 TQ final / maintenance
-        build，避免重启后的策略恢复按暂定末根决策；TQ final 缺失时保留
-        data_gap，由 backfill/maintenance 补齐。
-        """
-        if tick_final_state is None or not tick_final_state.should_emit(bar):
-            return
-        if coverage is None or not coverage.is_valid():
-            if tick_final_state.should_report_insufficient(bar):
-                tick_final_state.mark_insufficient(bar)
-                _mark_data_gap(
-                    {
-                        "symbol": bar.symbol,
-                        "interval": "1m",
-                        "gap_start": bar.ts.isoformat(),
-                        "gap_end": (bar.ts + timedelta(minutes=1)).isoformat(),
-                        "missing_minutes": 1,
-                        "tq_window": TQ_KLINE_LENGTH,
-                        "needs_backfill": False,
-                        "ticks": getattr(coverage, "ticks", 0),
-                        "seeded": bool(getattr(coverage, "seeded", False)),
-                    },
-                    source="tick_insufficient",
-                )
-            return
-        tick_final_state.mark_emitted(bar)
-        symbol = bar.symbol
-        contract = _contract_for(symbol)
-        # 暂定终态：策略运行时忽略；只发布展示，不落盘（TQ final 后到同 ts
-        # 覆盖并驱动大周期重算）。pending 不接收 provisional。
-        provisional_bar = replace(bar, final=True, provisional=True)
-        publish(f"md.bar.{symbol}", _payload_from_bar(provisional_bar, contract))
-        last_final_dt[symbol] = bar.ts
-        aggregator = _ensure_aggregator(symbol)
-        _publish_aggregated(
-            symbol,
-            contract,
-            aggregator.on_final(provisional_bar, now=now),
+        """薄包装：注入主循环依赖；核心语义在模块级 ``_emit_tick_final``。"""
+        _emit_tick_final(
+            bar,
             pending,
-            now=now,
-        )
-        for gap_info in aggregator.pop_gaps():
-            _mark_data_gap(
-                {
-                    "symbol": gap_info.symbol,
-                    "interval": gap_info.interval,
-                    "gap_start": gap_info.bucket_ts.isoformat(),
-                    "gap_end": gap_info.bucket_end.isoformat(),
-                    "missing_minutes": gap_info.missing_minutes,
-                    "late_final": gap_info.late,
-                    "tq_window": TQ_KLINE_LENGTH,
-                    "needs_backfill": False,
-                },
-                source="tick_final",
-            )
-        late_bars = aggregator.pop_late_bars()
-        _record_late_bars(
-            symbol,
-            "tick_final",
-            late_bars,
-            mark_dirty=_mark_derived_dirty,
-            reporter=late_log_reporter,
+            coverage,
+            now,
+            state=tick_final_state,
+            contract_for=_contract_for,
+            persist=persist,
+            persist_bar=_persist_tick_bar,
+            publish=publish,
+            mark_data_gap=_mark_data_gap,
+            ensure_aggregator=_ensure_aggregator,
+            publish_aggregated=_publish_aggregated,
+            record_late_bars=_record_late_bars,
+            late_reporter=late_log_reporter,
+            mark_derived_dirty=_mark_derived_dirty,
+            last_final_dt=last_final_dt,
+            payload_from_bar=_payload_from_bar,
+            tq_window=TQ_KLINE_LENGTH,
         )
 
     try:
@@ -2174,9 +2036,10 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # 2b) 收盘末根 tick 兜底：TQ 最后一根尚未到达/未滚动时，用 tick
             #     聚合补 1m **provisional** final，并由它驱动全部大周期 final。
             #     同 ts 以 TQ final 优先；只在精确 session 段末发；覆盖不足
-            #     （启动单 tick/稀疏品种）不发伪 final，改发 data_gap 并保持 forming。
-            #     provisional 只发布展示，不进入 pending_final：Parquet 只写
-            #     TQ final / maintenance build，缺失部分由 backfill 补齐。
+            #     （启动单 tick/稀疏品种）或无成交/contract 空不发伪 final，
+            #     改发 data_gap 并保持 forming。
+            #     session 末根 1m 与派生桶以 source=tick 先落盘再发布（受
+            #     ATS_PERSIST_BARS 控制）；其他 provisional 只发布展示。
             if tick_final_state is not None:
                 candidates: list[tuple[Bar, TickCoverage | None]] = [
                     (bar, tick_aggs[bar.symbol].last_closed_coverage())
@@ -2193,7 +2056,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         continue
                     candidates.append((tick_bar, tick_aggregator.tick_coverage()))
                 for bar, coverage in candidates:
-                    _emit_tick_final(bar, pending_final, coverage, now_dt)
+                    _emit_tick_final_bar(bar, pending_final, coverage, now_dt)
                 pending_tick_closed.clear()
             # 每 (symbol, interval, source) 一次批量 append，避免逐根
             # “读整份 Parquet + 写回”；skip_existing 保留磁盘已有官方 K。

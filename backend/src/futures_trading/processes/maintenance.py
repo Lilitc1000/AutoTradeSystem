@@ -13,7 +13,8 @@
    逐 symbol 获取跨进程锁后只对拿锁成功的受影响品种调用
    `build_intervals.py --symbols ... --replace-start <最早 late_ts 日>`，
    不整库重建；锁被
-   repair_worker 占用则本轮延后）→ **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶
+   repair_worker 占用则本轮延后）→ **contract 标签一致性门禁**（只修 contract，
+   失败即 FAIL）→ **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶
    缺失即 FAIL，跳过 lifecycle/verify）→ **可追溯性门禁**（series/contract
    非空）→ **派生内容一致性门禁**（今日最后桶的派生 OHLCV 与 1m 聚合比较，
    价格容差 0.01；不一致同样跳过 lifecycle/verify）→ 全部内容门禁通过后
@@ -78,7 +79,7 @@ from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
 )
-from futures_trading.processes import derived_repair
+from futures_trading.processes import contract_labels, derived_consistency, derived_repair
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     bucket_start,
     expected_minutes,
@@ -104,11 +105,15 @@ FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m �
 # **全部**分钟周期。day 不在门禁内——day 由 backfill 的真实日线提供，
 # 16:30 运行时当日日线尚未落盘（不能按 1m 聚合冒充日线）。
 # 派生周期定义与修复服务共用一份，避免 maintenance 与 repair_worker 漂移。
-INTEGRITY_INTERVALS = derived_repair.DERIVED_INTERVALS
+INTEGRITY_INTERVALS = derived_consistency.DERIVED_INTERVALS
 # 可追溯性门禁：与完整性门禁同口径覆盖 1m + 全部分钟派生周期。只要求
 # **最新交易日有数据的**品种/周期 series 与 contract 非空；day 不在此列
 # （16:30 当日日线尚未落盘，且 day 由 backfill 提供，不由 build 派生）。
 TRACEABILITY_INTERVALS = ("1m", *INTEGRITY_INTERVALS)
+# 一致性完整问题清单落盘目录（日志可截断，报告不可截断）。
+DERIVED_CONSISTENCY_REPORT_DIR = (
+    DATA_ROOT / "acceptance" / "20261211" / "derived-consistency"
+)
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
@@ -475,46 +480,119 @@ def _traceability_gate(
     return True
 
 
-def _check_derived_consistency(
+def _derived_consistency_report(
     today: date,
     symbols: list[str] | None = None,
     loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
-) -> list[str]:
-    """薄委托：一致性实现唯一在 ``derived_repair.consistency_issues``。"""
-    return derived_repair.consistency_issues(
+) -> derived_consistency.ConsistencyReport:
+    """交易日窗口一致性结构化报告（numeric/lineage/skipped 分开）。"""
+    return derived_consistency.consistency_report(
         symbols if symbols is not None else known_symbols(),
         today,
         loader=loader,
     )
 
 
+def _check_derived_consistency(
+    today: date,
+    symbols: list[str] | None = None,
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> list[str]:
+    """薄委托：只返回 numeric 问题（lineage mismatch 不计入 FAIL）。"""
+    return _derived_consistency_report(today, symbols=symbols, loader=loader).numeric_messages
+
+
+def _persist_consistency_report(
+    report: derived_consistency.ConsistencyReport,
+    directory: Path | None = None,
+) -> Path | None:
+    """把完整一致性报告原子落盘；写失败只告警，不改变门禁结果。"""
+    target_dir = directory or DERIVED_CONSISTENCY_REPORT_DIR
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / f"{report.day.isoformat()}.json"
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        payload = {
+            "generated_at": datetime.now().isoformat(),
+            **report.to_dict(),
+        }
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        return path
+    except OSError as exc:  # noqa: BLE001 - 报告落盘失败不能拖垮维护门禁
+        logger.warning("一致性报告落盘失败（不影响门禁）：%s", exc)
+        return None
+
+
+def _symbol_affected_day_problems(
+    symbol: str,
+    entries: list[dict[str, Any]],
+    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+) -> list[str]:
+    """清 dirty 前的逐 affected-day 检查（lineage 不阻止清理）。
+
+    必须同时看 ``numeric`` 与 ``skipped``：无交易日窗口/日历不可用/1m 无数据
+    意味着修复未被验证，保留 dirty（skip 只会让 compare-delete 清标记，违反
+    INV-D-6）；``NO_SOURCE`` 品种由 ``blocking_skipped`` 白名单排除。
+    """
+    problems: list[str] = []
+    for affected_day in derived_consistency.entry_days(entries):
+        try:
+            report = derived_consistency.consistency_report(
+                [symbol], affected_day, loader=loader
+            )
+        except Exception as exc:  # noqa: BLE001 - 检查异常按保留 dirty 处理
+            problems.append(f"{symbol}: {affected_day} 一致性检查异常 {exc}")
+            continue
+        problems.extend(report.clear_blocking_messages)
+    return problems
+
+
 def _derived_consistency_gate(
     today: date,
     symbols: list[str] | None = None,
     loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
+    report_dir: Path | None = None,
 ) -> bool:
-    """派生内容一致性门禁：今日最后桶与 1m 聚合不一致即 fail-closed。
+    """派生内容一致性门禁：**numeric > 0 才 FAIL**，lineage 只 WARN。
 
-    具体比较逻辑在共享服务 ``derived_repair.consistency_issues``；本函数只
-    负责 maintenance 的日志与门禁语义：失败时调用方跳过 lifecycle/verify，
-    dirty key 保留待下次修复。
+    报告完整写入 ``DERIVED_CONSISTENCY_REPORT_DIR/<day>.json``（或注入目录）；
+    日志只打印前 10 条，避免刷屏。失败时调用方跳过 lifecycle/verify，dirty
+    key 保留待下次修复。
     """
     try:
-        problems = _check_derived_consistency(today, symbols=symbols, loader=loader)
+        report = _derived_consistency_report(today, symbols=symbols, loader=loader)
     except Exception as exc:  # noqa: BLE001 - 检查本身异常也必须 fail-closed
         logger.error("consistency=FAIL 检查异常：%s", exc)
         return False
-    if problems:
-        for problem in problems[:10]:
-            logger.error("  %s", problem)
-        if len(problems) > 10:
-            logger.error("  ...另有 %d 项未列出", len(problems) - 10)
+    report_path = _persist_consistency_report(report, report_dir)
+    for issue in report.lineage[:10]:
+        logger.warning("  %s", issue.message)
+    if len(report.lineage) > 10:
+        logger.warning("  ...另有 %d 项 lineage mismatch 未列出", len(report.lineage) - 10)
+    if report.lineage:
+        logger.warning(
+            "consistency=WARN（lineage mismatch %d 项，不判 FAIL；完整清单见 %s）",
+            len(report.lineage),
+            report_path or "日志",
+        )
+    if report.numeric:
+        for issue in report.numeric[:10]:
+            logger.error("  %s", issue.message)
+        if len(report.numeric) > 10:
+            logger.error("  ...另有 %d 项未列出", len(report.numeric) - 10)
         logger.error(
-            "consistency=FAIL（今日最后桶与 1m 聚合不一致 %d 项）——暂停 lifecycle/verify",
-            len(problems),
+            "consistency=FAIL（numeric %d 项，lineage %d 项）——暂停 lifecycle/verify；完整清单见 %s",
+            len(report.numeric),
+            len(report.lineage),
+            report_path or "日志",
         )
         return False
-    logger.info("consistency=OK（今日最后桶派生 OHLCV 与 1m 聚合一致）")
+    logger.info(
+        "consistency=OK（numeric=0，lineage=%d；完整清单见 %s）",
+        len(report.lineage),
+        report_path or "日志",
+    )
     return True
 
 
@@ -674,6 +752,12 @@ def daily_maintenance(
             len(repair_outcome.failed),
             ",".join(repair_outcome.failed),
         )
+    # 5.2) contract 标签一致性门禁（build/dirty repair 之后、integrity 之前）。
+    results["contract_labels"] = contract_labels.run_gate(runner)
+    if not results["contract_labels"]:
+        _log_summary(results)
+        logger.info("roll_map=SKIP（核心维护已中止）")
+        return False
     # 6) 末根/末桶完整性门禁（backfill + build 之后）：1m 末根或任一
     #    分钟周期最后桶缺失即 fail-closed，不在异常派生数据上继续清理。
     #    resume 已在 backfill 的 finally 中完成，此处失败不影响实时推送恢复。
@@ -704,6 +788,21 @@ def daily_maintenance(
         clearer = dirty_clearer or derived_repair.clear_dirty_entries
         cleared = 0
         for symbol in repair_outcome.repaired:
+            # 清 dirty 前必须逐 affected day 用 numeric 结果复核；lineage
+            # mismatch 不阻止清理（12-07~09 历史 L8 血缘本就不同）。
+            affected_problems = _symbol_affected_day_problems(
+                symbol,
+                dirty_groups.get(symbol, []),
+                loader=consistency_loader,
+            )
+            if affected_problems:
+                logger.warning(
+                    "保留派生脏标记 %s（affected-day numeric 未通过 %d 项）：%s",
+                    symbol,
+                    len(affected_problems),
+                    affected_problems[0],
+                )
+                continue
             try:
                 removed = clearer(redis_client, symbol, dirty_groups.get(symbol, []))
             except Exception as exc:  # noqa: BLE001 - 清标记失败只保留，不影响核心维护

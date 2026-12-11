@@ -16,6 +16,7 @@ tests/processes/test_protective_engine.py
 tests/processes/test_trade_gateway_protective_fallback.py
 tests/processes/test_strategy_core_account_binding.py
 tests/processes/test_tq_stream.py
+tests/processes/test_bar_persist.py
 tests/processes/test_tq_stream_tick_forming.py
 tests/processes/test_tq_stream_subscription.py
 tests/processes/test_tq_stream_quote_batch.py

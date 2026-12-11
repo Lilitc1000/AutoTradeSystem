@@ -5,10 +5,9 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import date
 from typing import Any
 
-import pandas as pd
 import pytest
 
 from futures_trading.common.settings import settings
@@ -239,16 +238,14 @@ class TestReadDirtyEntries:
         assert [item["symbol"] for item in grouped["rb"]] == ["rb", "rb"]
         assert grouped["i"][0]["late_ts"] == "2026-11-06T14:55:00"
 
-    def test_entry_days_uses_late_ts_and_today(self) -> None:
-        entries = [
-            {"symbol": "rb", "late_ts": "2026-11-05T21:15:00"},
-            {"symbol": "rb", "late_ts": "bad-value"},
-        ]
-        assert dr.entry_days(entries, TRADING_DAY) == [date(2026, 11, 5), TRADING_DAY]
-
 
 class TestRepairSymbols:
     """逐 symbol 加锁；锁占用延后、失败保留、成功释放。"""
+
+    @pytest.fixture(autouse=True)
+    def _complete_last_1m(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认前置检查读生产 1m；单测统一注入“完整”，避免依赖磁盘数据。"""
+        monkeypatch.setattr(dr, "incomplete_last_minute", lambda _s, _e: None)
 
     def test_only_acquired_symbols_are_rebuilt_with_replace_start(self) -> None:
         calls: list[list[str]] = []
@@ -528,6 +525,74 @@ class TestRepairSymbols:
         assert "dayonly" not in command
 
 
+class TestRepairSymbolsIncomplete1m:
+    """P1：1m 末根未补齐时不得 build，deferred 保留 dirty；补齐后恢复。"""
+
+    def test_incomplete_last_1m_defers_without_running_build(self) -> None:
+        calls: list[list[str]] = []
+
+        outcome = dr.repair_symbols(
+            ["rb"],
+            runner=_success_runner(calls),
+            lock_client=FakeRedis(),
+            entries=[_entry("rb")],
+            completeness_checker=lambda symbol, _entries: (
+                "2026-11-06 最后 1m 桶 14:59 缺失" if symbol == "rb" else None
+            ),
+        )
+
+        assert outcome == dr.RepairOutcome(repaired=[], deferred=["rb"], failed=[])
+        assert calls == []
+
+    def test_complete_last_1m_runs_build(self) -> None:
+        calls: list[list[str]] = []
+
+        outcome = dr.repair_symbols(
+            ["rb"],
+            runner=_success_runner(calls),
+            lock_client=FakeRedis(),
+            entries=[_entry("rb")],
+            completeness_checker=lambda _symbol, _entries: None,
+        )
+
+        assert outcome.repaired == ["rb"]
+        assert len(calls) == 1
+
+    def test_only_complete_symbols_are_rebuilt(self) -> None:
+        calls: list[list[str]] = []
+
+        outcome = dr.repair_symbols(
+            ["rb", "i"],
+            runner=_success_runner(calls),
+            lock_client=FakeRedis(),
+            entries=[_entry("rb"), _entry("i")],
+            completeness_checker=lambda symbol, _entries: (
+                "2026-11-06 最后 1m 桶 14:59 缺失" if symbol == "rb" else None
+            ),
+        )
+
+        assert outcome.repaired == ["i"]
+        assert outcome.deferred == ["rb"]
+        assert calls[0][calls[0].index("--symbols") + 1] == "i"
+
+    def test_check_exception_is_deferred_not_rebuilt(self) -> None:
+        calls: list[list[str]] = []
+
+        def boom(_symbol: str, _entries: list[dict[str, Any]]) -> str | None:
+            raise OSError("read failed")
+
+        outcome = dr.repair_symbols(
+            ["rb"],
+            runner=_success_runner(calls),
+            lock_client=FakeRedis(),
+            entries=[_entry("rb")],
+            completeness_checker=boom,
+        )
+
+        assert outcome == dr.RepairOutcome(repaired=[], deferred=["rb"], failed=[])
+        assert calls == []
+
+
 class TestClearDirtyEntries:
     """compare-and-delete：只删本轮快照 entry，保留新写入；空则 DEL。"""
 
@@ -603,127 +668,6 @@ class TestClearDirtyEntries:
 
         assert removed is None
         assert any("清理派生脏标记失败" in rec.getMessage() for rec in caplog.records)
-
-
-class TestConsistency:
-    """只比较指定日最后桶：价格容差 0.01、volume 精确收敛。"""
-
-    @staticmethod
-    def _one_minute_frame(
-        *,
-        day: date = TRADING_DAY,
-        close: float = 3505.0,
-        volume: float = 10.0,
-        count: int = 5,
-    ) -> pd.DataFrame:
-        start = datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)
-        return pd.DataFrame(
-            {
-                "ts": pd.to_datetime(
-                    [start + timedelta(minutes=i) for i in range(count)]
-                ),
-                "open": [3500.0 + i for i in range(count)],
-                "high": [3502.0 + i for i in range(count)],
-                "low": [3498.0 + i for i in range(count)],
-                "close": [
-                    close if i == count - 1 else 3501.0 + i for i in range(count)
-                ],
-                "volume": [volume for _ in range(count)],
-            }
-        )
-
-    @staticmethod
-    def _derived_frame(
-        *,
-        day: date = TRADING_DAY,
-        close: float = 3505.0,
-        volume: float = 50.0,
-    ) -> pd.DataFrame:
-        return pd.DataFrame(
-            {
-                "ts": pd.to_datetime(
-                    [datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)]
-                ),
-                "open": [3500.0],
-                "high": [3506.0],
-                "low": [3498.0],
-                "close": [close],
-                "volume": [volume],
-            }
-        )
-
-    @classmethod
-    def _loader(
-        cls, one: pd.DataFrame, derived: pd.DataFrame
-    ) -> Callable[[str, str], pd.DataFrame | None]:
-        def load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return one
-            if interval == "5m":
-                return derived
-            return None
-
-        return load
-
-    def test_matching_last_bucket_passes(self) -> None:
-        loader = self._loader(self._one_minute_frame(), self._derived_frame())
-        assert dr.consistency_issues(["rb"], TRADING_DAY, loader=loader) == []
-        assert dr.consistency_ok(["rb"], TRADING_DAY, loader=loader)
-
-    def test_price_difference_over_tolerance_fails(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(close=3505.02)
-        )
-        problems = dr.consistency_issues(["rb"], TRADING_DAY, loader=loader)
-        assert any("5m 最后桶 14:55 close 不一致" in problem for problem in problems)
-        assert not dr.consistency_ok(["rb"], TRADING_DAY, loader=loader)
-
-    def test_price_difference_within_tolerance_passes(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(close=3505.01)
-        )
-        assert dr.consistency_issues(["rb"], TRADING_DAY, loader=loader) == []
-
-    def test_volume_difference_fails(self) -> None:
-        loader = self._loader(
-            self._one_minute_frame(), self._derived_frame(volume=51.0)
-        )
-        problems = dr.consistency_issues(["rb"], TRADING_DAY, loader=loader)
-        assert any("volume 不一致" in problem for problem in problems)
-
-    def test_empty_or_no_today_rows_are_skipped(self) -> None:
-        stale = self._derived_frame(day=date(2026, 11, 5))
-        loader = self._loader(self._one_minute_frame(), stale)
-        assert dr.consistency_issues(["rb"], TRADING_DAY, loader=loader) == []
-
-        empty_loader = self._loader(pd.DataFrame(), self._derived_frame())
-        assert dr.consistency_issues(["rb"], TRADING_DAY, loader=empty_loader) == []
-
-    def test_derived_today_row_without_matching_1m_bucket_fails(self) -> None:
-        one = self._one_minute_frame().assign(
-            ts=pd.to_datetime(
-                [
-                    datetime.combine(TRADING_DAY, datetime.min.time()).replace(
-                        hour=9, minute=minute
-                    )
-                    for minute in range(5)
-                ]
-            )
-        )
-        loader = self._loader(one, self._derived_frame())
-        problems = dr.consistency_issues(["rb"], TRADING_DAY, loader=loader)
-        assert any("无对应 1m 数据" in problem for problem in problems)
-
-    def test_loader_exception_is_fail_closed(self) -> None:
-        def boom(_symbol: str, _interval: str) -> pd.DataFrame | None:
-            raise OSError("坏文件")
-
-        problems = dr.consistency_issues(["rb"], TRADING_DAY, loader=boom)
-        assert any("一致性检查异常" in problem for problem in problems)
-        assert not dr.consistency_ok(["rb"], TRADING_DAY, loader=boom)
-
-    def test_no_source_symbol_is_skipped(self) -> None:
-        assert dr.consistency_issues(["WH"], TRADING_DAY, loader=lambda *_a: None) == []
 
 
 class TestGlobalBuildLock:

@@ -22,9 +22,11 @@
 
 import argparse
 import contextlib
+import json
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -44,7 +46,9 @@ from futures_trading.common.trading_calendar import (
     is_trading_day,
     latest_completed_trading_day,
     next_trading_day,
+    trading_day_of,
 )
+from futures_trading.processes import derived_repair
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_COLUMNS,
     DATA_ROOT,
@@ -286,6 +290,78 @@ def merge_save(
     import_tdx.save_bars_atomic(df, symbol, interval)
 
 
+def _open_dirty_client() -> Any:
+    """建立 dirty 写入 Redis 连接；失败返回 None（调用方按 dirty_mark_failed 处理）。"""
+    try:
+        import redis
+
+        from futures_trading.common.settings import settings
+
+        return redis.from_url(settings.redis_url, decode_responses=True)
+    except Exception as exc:  # noqa: BLE001 - 由调用方计入 dirty_mark_failed
+        print(f"[错误] 派生 dirty Redis 连接失败：{exc}", flush=True)
+        return None
+
+
+def _dirty_late_moments(df: pd.DataFrame) -> list[datetime]:
+    """按交易日分组，取每组最早 1m ts 作为 dirty ``late_ts``。
+
+    单个交易日的 1m 写入常含**前一晚 21:00 起夜盘**；若只取 ``df["ts"].max()``
+    （日盘 14:59），``dirty_start_days`` 会以日盘自然日为下界，漏掉前夜盘桶
+    （INV-D-3/6 的 12-10 夜盘覆盖 bug）。按交易日取 min 保证每个受影响交易
+    日的 ``--replace-start`` 都覆盖其窗口起点；跨多交易日的长区间写入各生成
+    一条 entry，``dirty_start_days`` 取最早者。
+    """
+    stamps = pd.to_datetime(df["ts"]).dropna()
+    if stamps.empty:
+        raise ValueError("写入 1m 无有效 ts")
+    earliest: dict[date, datetime] = {}
+    for stamp in stamps:
+        moment = pd.Timestamp(stamp).to_pydatetime()
+        try:
+            day = trading_day_of(moment)
+        except TradingCalendarError as exc:
+            raise ValueError(f"交易日历不可用：{exc}") from exc
+        current = earliest.get(day)
+        if current is None or moment < current:
+            earliest[day] = moment
+    return [earliest[day] for day in sorted(earliest)]
+
+
+def mark_backfill_dirty(client: Any, symbol: str, df: pd.DataFrame) -> bool:
+    """1m 补写/更新后写 dirty（触发派生周期重建）；返回是否成功。
+
+    ``late_ts`` 按交易日取该日最早写入的 1m（含前夜盘），修复下界才能覆盖
+    整个交易日窗口；幂等由 ``derived_repair.mark_dirty`` 的
+    (interval, late_ts) 合并保证。
+    """
+    if client is None:
+        return False
+    try:
+        moments = _dirty_late_moments(df)
+        for moment in moments:
+            derived_repair.mark_dirty(
+                client,
+                symbol,
+                late_interval="1m",
+                late_ts=moment,
+                reason="backfill_1m",
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - dirty 失败必须上报，不能静默
+        print(f"  [错误] dirty_mark_failed {symbol}：{exc}", flush=True)
+        return False
+
+
+def _write_report(path: str, payload: dict[str, object]) -> None:
+    """原子写 --report-json（回报 writes，便于 backfill/运维核对）。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="通达信扩展行情取数（匿名，主力连续 L8）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种；缺省=全部注册品种")
@@ -301,6 +377,11 @@ def main() -> int:
     )
     parser.add_argument("--replace", action="store_true", help="整段覆盖（默认与现有数据合并）")
     parser.add_argument("--with-secondary", action="store_true", help="同时抓取次主连 L7 到 data/bars_l7")
+    parser.add_argument(
+        "--report-json",
+        default="",
+        help="写入回报 JSON 路径（symbol/interval/ts/rows + dirty 结果）",
+    )
     args = parser.parse_args()
 
     from futures_trading.common.instrument_registry import known_symbols
@@ -319,6 +400,10 @@ def main() -> int:
     rejected = 0
     consec = 0
     breaker = False
+    writes: list[dict[str, object]] = []
+    dirty_marked: list[str] = []
+    dirty_failed: list[str] = []
+    dirty_client = _open_dirty_client()
     try:
         for symbol in symbols:
             for interval in intervals:
@@ -357,6 +442,21 @@ def main() -> int:
                         rejected += 1
                         continue
                     ok += 1
+                    write_info = {
+                        "symbol": symbol,
+                        "suffix": suffix,
+                        "interval": interval,
+                        "rows": int(len(df)),
+                        "ts_min": str(pd.to_datetime(df["ts"]).min()),
+                        "ts_max": str(pd.to_datetime(df["ts"]).max()),
+                    }
+                    writes.append(write_info)
+                    # 1m 补写/更新后必须写 dirty；L7 不驱动派生周期，不写。
+                    if interval == "1m" and suffix == "L8":
+                        if mark_backfill_dirty(dirty_client, symbol, df):
+                            dirty_marked.append(symbol)
+                        else:
+                            dirty_failed.append(symbol)
                     print(
                         f"  [进度 {ok}] {symbol} {suffix} {interval}"
                         f" {len(df)} 根 {df['ts'].min()} ~ {df['ts'].max()}",
@@ -367,12 +467,42 @@ def main() -> int:
     finally:
         with contextlib.suppress(Exception):
             api.close()
+        if dirty_client is not None:
+            with contextlib.suppress(Exception):
+                dirty_client.close()
 
     print(f"[完成] ExHq 写入 {ok} 个组合，未取到 {len(misses)} 个", flush=True)
     if misses:
         print("  未取到: " + ", ".join(misses), flush=True)
+    if dirty_marked:
+        print(f"[dirty] 1m 补写已标记 {len(dirty_marked)} 个品种", flush=True)
+    if dirty_failed:
+        print(
+            f"[失败] dirty_mark_failed {len(dirty_failed)} 个品种："
+            + ",".join(sorted(set(dirty_failed))),
+            flush=True,
+        )
+    if args.report_json:
+        try:
+            _write_report(
+                args.report_json,
+                {
+                    "generated_at": datetime.now().isoformat(),
+                    "writes": writes,
+                    "dirty_marked": sorted(set(dirty_marked)),
+                    "dirty_failed": sorted(set(dirty_failed)),
+                    "misses": misses,
+                    "rejected": rejected,
+                },
+            )
+        except OSError as exc:  # noqa: BLE001 - 报告失败必须让调用方看到
+            print(f"[失败] 写入 report-json 失败：{exc}", flush=True)
+            return 1
     if rejected:
         print(f"[失败] 拒绝写入未来日期 {rejected} 个组合", flush=True)
+        return 1
+    if dirty_failed:
+        # backfill 以退出码判断批次失败：Redis 不可用时必须 exit 1，不能静默。
         return 1
     return 0
 

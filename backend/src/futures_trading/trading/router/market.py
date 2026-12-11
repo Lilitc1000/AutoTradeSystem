@@ -52,10 +52,12 @@ from ..infrastructure.ctp.subscription_manager import (
 )
 from ..infrastructure.market_data.bar_aggregation import day_window, trading_day_start
 from ..infrastructure.market_data.parquet_store import (
+    BAR_SOURCE_TICK,
     DATA_ROOT,
     list_symbols,
     load_bars_df,
     load_bars_range,
+    normalize_bar_source,
     resample_bars,
 )
 from ..infrastructure.market_data.quote_reader import (
@@ -706,6 +708,12 @@ def _rows(df: Any) -> list[dict[str, Any]]:
         partial = getattr(row, "partial", None)
         if partial is None or pd.isna(partial):
             partial = False
+        # tick 末根：REST 必须显式返回来源，tick 行是 session 末根 provisional
+        # 终态（final=true）；前端据此显示暂定徽标，不得当作 TQ 定稿。
+        # 磁盘旧文件缺 source 列 → legacy；没有 source 属性的 forming 行 → None。
+        raw_source = getattr(row, "source", None)
+        source = None if raw_source is None else normalize_bar_source(raw_source)
+        provisional = source == BAR_SOURCE_TICK
         rows.append(
             {
                 "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
@@ -717,6 +725,8 @@ def _rows(df: Any) -> list[dict[str, Any]]:
                 "open_interest": _f(getattr(row, "open_interest", None)),
                 "final": bool(final),
                 "partial": bool(partial),
+                "source": source,
+                "provisional": provisional,
             }
         )
     return rows

@@ -45,10 +45,12 @@ from futures_trading.common.instrument_registry import known_symbols
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     AGG_INTERVALS,
     bucket_final_at,
+    expected_minutes,
     interval_name,
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_SOURCE_LEGACY,
+    BAR_SOURCE_TICK,
     BAR_SOURCES,
     load_bars_df,
     normalize_bar_source,
@@ -118,6 +120,25 @@ def _empty_agg(columns: tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype="float64") for column in columns})
 
 
+def _with_bar_identity(
+    frame: pd.DataFrame, symbol: str, minutes: int
+) -> pd.DataFrame:
+    """给聚合结果补 ``symbol`` / ``interval_minutes`` 两列。
+
+    ``save_bars`` 对缺列只补 None（通用容错），但派生文件的新行必须自带
+    身份：否则下游按 symbol/interval 过滤/校验会看到 NaN，且再次落盘会把
+    身份永久丢失。值只由本次聚合的品种与目标周期决定，不依赖源 1m 列。
+    """
+    result = frame.copy()
+    if result.empty:
+        result["symbol"] = pd.Series(dtype="object")
+        result["interval_minutes"] = pd.Series(dtype="int64")
+        return result
+    result["symbol"] = symbol
+    result["interval_minutes"] = int(minutes)
+    return result
+
+
 def _normalized_sources(frame: pd.DataFrame) -> pd.Series:
     """1m 行的受控来源（CTP-B）：缺列/NaN/未知值按 legacy。"""
     if "source" not in frame.columns:
@@ -145,11 +166,19 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
     d = d.sort_values("ts", kind="stable")
     d = d[d["ts"].notna()]
     if d.empty:
-        return _empty_agg(("ts", "open", "high", "low", "close", "volume"))
+        return _with_bar_identity(
+            _empty_agg(("ts", "open", "high", "low", "close", "volume")),
+            symbol,
+            minutes,
+        )
     d["_bucket"] = d["ts"].dt.floor(f"{minutes}min")
     d = d[_session_trading_mask(d["_bucket"], symbol, minutes).to_numpy()]
     if d.empty:
-        return _empty_agg(("ts", "open", "high", "low", "close", "volume"))
+        return _with_bar_identity(
+            _empty_agg(("ts", "open", "high", "low", "close", "volume")),
+            symbol,
+            minutes,
+        )
     # CTP-B：桶内 1m 跨 source 时不出 final（不得写 mixed 行），整桶留 gap；
     # 旧文件无 source 列时全部按 legacy，不会误判混源。
     d["_source"] = _normalized_sources(d)
@@ -196,10 +225,12 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
         .reindex(base.index)
         .fillna(False)
         .to_numpy()
-        for source in ("ctp", "tq", "tdx")
+        for source in ("ctp", "tq", "tdx", BAR_SOURCE_TICK)
     }
     agg["source"] = BAR_SOURCE_LEGACY
-    for source in ("tdx", "tq", "ctp"):
+    # Wave T：桶内含 tick 末根 → 派生桶也是 provisional 终态（source=tick），
+    # 定稿来源（tq/ctp/tdx）不得把同桶 tick 冒充成已定稿；mixed ctp/tq 仍剔除。
+    for source in ("tdx", "tq", "ctp", BAR_SOURCE_TICK):
         agg.loc[flags[source], "source"] = source
     mixed = flags["ctp"] & flags["tq"]
     if mixed.any():
@@ -210,7 +241,9 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
             int(mixed.sum()),
         )
         agg = agg[~mixed]
-    return agg.reset_index().rename(columns={"_bucket": "ts"})
+    return _with_bar_identity(
+        agg.reset_index().rename(columns={"_bucket": "ts"}), symbol, minutes
+    )
 
 
 def _attach_source_columns(
@@ -243,7 +276,7 @@ def _attach_source_columns(
     # mixed 判定。只有同桶同时出现 ctp 与 tq 才整桶剔除（留 gap），不得生成
     # mixed 行；旧 legacy 行不会导致该桶永久缺失。
     flags: dict[str, pd.Series] = {}
-    for source in ("ctp", "tq", "tdx"):
+    for source in ("ctp", "tq", "tdx", BAR_SOURCE_TICK):
         flags[source] = (
             (work["_source"] == source)
             .resample(f"{minutes}min", label="left", closed="left")
@@ -253,7 +286,7 @@ def _attach_source_columns(
             .astype(bool)
         )
     agg["source"] = BAR_SOURCE_LEGACY
-    for source in ("tdx", "tq", "ctp"):
+    for source in ("tdx", "tq", "ctp", BAR_SOURCE_TICK):
         agg.loc[flags[source].to_numpy(), "source"] = source
     mixed = (flags["ctp"] & flags["tq"]).to_numpy()
     if mixed.any():
@@ -306,7 +339,41 @@ def _aggregate_intervals(df1: pd.DataFrame, symbol: str) -> dict[str, pd.DataFra
             result[interval] = _attach_source_columns(
                 df1, _resample(df1, minutes), minutes, symbol
             )
+        # fallback 路径同样必须带身份列；已知品种在 _aggregate_session 内已设置，
+        # 这里统一兜底一次，保证所有新写行 symbol/interval_minutes 非空。
+        result[interval] = _with_bar_identity(result[interval], symbol, minutes)
     return result
+
+
+def _incomplete_last_bucket(
+    df1: pd.DataFrame,
+    symbol: str,
+    minutes: int,
+    agg: pd.DataFrame,
+) -> tuple[pd.Timestamp, list[datetime]] | None:
+    """最后桶 1m 是否完整；不完整返回 (bucket, missing)，完整/不可判返回 None。
+
+    只守卫**最后桶**，不做全库行为变化：完整历史桶仍按既有合并逻辑处理。
+    未知品种（无静态 session）无法枚举 expected，返回 None（保持原行为）。
+    """
+    if agg.empty or "ts" not in agg.columns or not static_sessions(symbol):
+        return None
+    last_ts = pd.to_datetime(agg["ts"]).max()
+    if pd.isna(last_ts):
+        return None
+    bucket = pd.Timestamp(last_ts).floor(f"{minutes}min")
+    bucket_end = bucket + pd.Timedelta(minutes=minutes)
+    one_ts = pd.to_datetime(df1["ts"]).dropna()
+    actual = {
+        stamp.to_pydatetime()
+        for stamp in one_ts
+        if bucket <= stamp < bucket_end
+    }
+    expected = expected_minutes(
+        symbol, bucket.to_pydatetime(), bucket_end.to_pydatetime()
+    )
+    missing = sorted(expected - actual)
+    return (bucket, missing) if missing else None
 
 
 def _coerce_replace_start(
@@ -385,11 +452,38 @@ def build_symbol(
     for interval, agg in _aggregate_intervals(df1, symbol).items():
         if agg.empty:
             continue
+        minutes = TARGETS_1M[interval]
+        incomplete = _incomplete_last_bucket(df1, symbol, minutes, agg)
+        merge_agg = agg
+        if incomplete is not None:
+            bucket, missing = incomplete
+            logger.warning(
+                "incomplete_bucket %s %s %s 缺 %d 根 1m（首个 %s）："
+                "不写/不覆盖最后桶，保留既有行",
+                symbol,
+                interval,
+                bucket.isoformat(),
+                len(missing),
+                missing[0].strftime("%H:%M") if missing else "-",
+            )
+            merge_agg = agg[pd.to_datetime(agg["ts"]) != bucket]
         # S2（review P0）：默认合并 = 既有官方分钟 K 优先，1m 聚合只补
         # 既有数据没有的 ts。1m 缺根时聚合出的 open/high/low 已失真，绝不
         # 覆盖已有行；--replace 才按 1m 聚合整文件重建（1m 时间约定修正后）。
         # --replace-start 只覆盖 start 之后的派生行，自动修复链路必须使用它。
+        #
+        # 已知限制（D2 review）：``--replace`` 下 ``existing=None``，若最后桶
+        # 因 1m 不完整被移除，整文件写入会连带删除既有该桶行（与 INV-D-4
+        # 的“不覆盖既有行”相悖）。设计页已禁用 ``--replace`` 走自动修复
+        # 链路（只用 ``--replace-start``），此处不改变行为，仅记录风险。
         existing = None if replace else load_bars_df(symbol, interval)
+        if merge_agg.empty and (existing is None or existing.empty):
+            logger.warning(
+                "%s %s：最后桶 1m 不完整且无既有数据，跳过写入（不生成半成品桶）",
+                symbol,
+                interval,
+            )
+            continue
         if existing is not None and not existing.empty:
             existing = existing.copy()
             existing["ts"] = pd.to_datetime(existing["ts"])
@@ -407,7 +501,7 @@ def build_symbol(
             else:
                 existing["source"] = BAR_SOURCE_LEGACY
             existing_source = existing["source"].copy()
-            agg_indexed = agg.set_index("ts")
+            agg_indexed = merge_agg.set_index("ts")
             added = int((~agg_indexed.index.isin(existing.index)).sum())
             kept = int(existing.index.isin(agg_indexed.index).sum())
             if start is None:
@@ -434,16 +528,16 @@ def build_symbol(
                 kept,
                 added,
             )
-            agg = merged.reset_index().sort_values("ts").reset_index(drop=True)
+            merge_agg = merged.reset_index().sort_values("ts").reset_index(drop=True)
         else:
             logger.info(
                 "%s %s：%s %d 行",
                 symbol,
                 interval,
                 "--replace 整文件替换" if replace else "无既有数据，写入",
-                len(agg),
+                len(merge_agg),
             )
-        save_bars(agg, symbol, interval)
+        save_bars(merge_agg, symbol, interval)
         written += 1
     return written
 

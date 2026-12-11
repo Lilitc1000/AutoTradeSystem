@@ -17,9 +17,9 @@ import pytest
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import tq_stream
+from futures_trading.processes.tick_final import LateBarLogReporter
 from futures_trading.processes.tq_stream import (
     DERIVED_DIRTY_TTL_SECONDS,
-    LateBarLogReporter,
     _bar_from_row,
     _bar_payload,
     _collect_persist_rows,
@@ -37,6 +37,8 @@ from futures_trading.processes.tq_stream import (
     _tq_symbol,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import interval_name
+
+from ._derived_dirty_redis import FakeDirtyRedis as _FakeRedis
 
 
 def _row(close_oi: object = 12345.0) -> pd.Series:
@@ -882,21 +884,6 @@ class TestTqSourceChannel:
         assert set(pending) == {("rb", "1m", "ctp"), ("rb", "1m", "tq")}
 
 
-class _FakeRedis:
-    """最小 Redis 替身：只覆盖 dirty 标记用到的 get/set。"""
-
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.ttls: dict[str, int | None] = {}
-
-    def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-    def set(self, key: str, value: str, ex: int | None = None) -> None:
-        self.values[key] = value
-        self.ttls[key] = ex
-
-
 class TestDerivedDirtyMarkers:
     """迟到 1m 派生修复标记：同品种多桶合并、TTL 7 天、坏值容错。"""
 
@@ -984,6 +971,78 @@ class TestDerivedDirtyMarkers:
 
         assert len(entries) == 3
         assert entries[-1]["late_ts"] == "2026-11-06T15:00:00"
+
+
+class TestGapDirtyMarks:
+    """缺根 / late_final / 1m 补写 dirty 闭环。"""
+
+    def test_late_final_gap_marks_dirty(self) -> None:
+        marks = tq_stream._gap_dirty_marks(
+            {
+                "symbol": "ap",
+                "interval": "3m",
+                "gap_start": "2026-12-10T14:57:00",
+                "late_final": True,
+            }
+        )
+        assert marks == [("3m", datetime(2026, 12, 10, 14, 57), "late_final")]
+
+    def test_missing_minute_gap_marks_dirty(self) -> None:
+        marks = tq_stream._gap_dirty_marks(
+            {
+                "symbol": "ap",
+                "interval": "5m",
+                "gap_start": "2026-12-10T14:55:00",
+                "late_final": False,
+            }
+        )
+        assert marks == [("5m", datetime(2026, 12, 10, 14, 55), "data_gap")]
+
+    def test_non_derived_and_bad_gap_do_not_mark(self) -> None:
+        assert tq_stream._gap_dirty_marks({"interval": "day", "gap_start": "2026-12-10T00:00:00"}) == []
+        assert tq_stream._gap_dirty_marks({"interval": "1m", "gap_start": "2026-12-10T14:55:00"}) == []
+        assert tq_stream._gap_dirty_marks({"interval": "3m", "gap_start": "bad"}) == []
+
+    def test_mark_dirty_supports_1m_trigger_with_reason(self) -> None:
+        client = _FakeRedis()
+        entries = tq_stream.mark_dirty(
+            client,
+            "ap",
+            late_interval="1m",
+            late_ts=datetime(2026, 12, 10, 14, 59),
+            reason="backfill_1m",
+        )
+
+        assert len(entries) == 1
+        assert entries[0]["late_interval"] == "1m"
+        assert entries[0]["late_ts"] == "2026-12-10T14:59:00"
+        assert entries[0]["reason"] == "backfill_1m"
+        assert client.ttls["autotrade:md:derived_dirty:ap"] == DERIVED_DIRTY_TTL_SECONDS
+
+
+class TestSeedDirtyMarks:
+    """启动 seed 丢弃的迟到桶必须写 dirty；普通截断不写。"""
+
+    @staticmethod
+    def _gap(interval: str, *, late: bool) -> object:
+        from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
+            GapInfo,
+        )
+
+        return GapInfo(
+            symbol="ap",
+            interval=interval,
+            bucket_ts=datetime(2026, 12, 10, 14, 55),
+            bucket_end=datetime(2026, 12, 10, 15, 0),
+            missing_minutes=4,
+            late=late,
+        )
+
+    def test_seed_late_gap_marks_dirty(self) -> None:
+        marks = tq_stream._seed_dirty_marks(
+            [self._gap("3m", late=True), self._gap("5m", late=False), self._gap("day", late=True)]
+        )
+        assert marks == [("3m", datetime(2026, 12, 10, 14, 55), "seed_late_final")]
 
 
 class TestLateBarLogReporter:
@@ -1137,7 +1196,7 @@ class TestLateBarLogReporter:
         assert len(infos) == 1
         assert "影响 day" in infos[0].getMessage()
 
-    @pytest.mark.parametrize("source", ["tick_final", "aggregation"])
+    @pytest.mark.parametrize("source", ["tick_final", "aggregation", "seed"])
     def test_derived_late_still_writes_dirty_when_mixed_with_day(
         self, caplog: pytest.LogCaptureFixture, source: str
     ) -> None:

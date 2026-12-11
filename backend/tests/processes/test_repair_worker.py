@@ -5,17 +5,16 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from futures_trading.common.settings import settings
-from futures_trading.processes import derived_repair, repair_worker
+from futures_trading.processes import derived_consistency, derived_repair, repair_worker
 from futures_trading.processes.derived_repair import RepairOutcome
 
-TRADING_DAY = date(2026, 11, 6)
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMPOSE = REPO_ROOT / ".devcontainer" / "docker-compose.devcontainer.yml"
 
@@ -181,6 +180,13 @@ class _FakePipeline:
 
 
 class TestRepairCycle:
+    @pytest.fixture(autouse=True)
+    def _complete_last_1m(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认前置检查读生产 1m；本类用显式覆盖或统一放行，避免依赖磁盘状态。"""
+        monkeypatch.setattr(
+            derived_repair, "incomplete_last_minute", lambda _s, _e: None
+        )
+
     def test_symbol_in_trading_window_is_deferred(self) -> None:
         repaired: list[list[str]] = []
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
@@ -191,7 +197,6 @@ class TestRepairCycle:
             repairer=_repairer_recording(repaired),
             consistency_checker=lambda *_a: [],
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert repaired == []
@@ -217,17 +222,40 @@ class TestRepairCycle:
             repairer=_repairer_recording(repaired),
             consistency_checker=_consistency_recording(checks),
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert repaired == [["rb"]]
-        # 至少检查 dirty late_ts 所属日与今日，全部通过才清。
-        assert checks == [
-            (["rb"], date(2026, 11, 5)),
-            (["rb"], TRADING_DAY),
-        ]
+        # 只检查 dirty late_ts 所属交易日，无 entry 的今天不再顺带检查。
+        assert checks == [(["rb"], date(2026, 11, 5))]
         assert cleared == [("rb", entries)]
         assert counts["repaired"] == 1
+        assert counts["cleared"] == 1
+
+    @pytest.mark.parametrize(
+        ("late_ts", "expected_day"),
+        [
+            ("2026-12-10T14:55:00", date(2026, 12, 10)),
+            ("2026-12-11T14:55:00", date(2026, 12, 11)),
+        ],
+    )
+    def test_only_late_ts_day_is_checked_and_cleared(
+        self, late_ts: str, expected_day: date
+    ) -> None:
+        """只查 dirty late_ts 所属日：12-11 无 1m 不阻断 12-10 的清理。"""
+        entries = [_entry("rb", late_ts)]
+        checks: list[tuple[list[str], date]] = []
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: entries,
+            window_checker=lambda _symbols: False,
+            repairer=_repairer_recording([]),
+            consistency_checker=_consistency_recording(checks),
+            clearer=_clearer_recording(cleared),
+        )
+
+        assert checks == [(["rb"], expected_day)]
+        assert cleared == [("rb", entries)]
         assert counts["cleared"] == 1
 
     def test_repair_failure_keeps_dirty(self) -> None:
@@ -239,7 +267,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(failed=symbols),
             consistency_checker=lambda *_a: [],
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert cleared == []
@@ -255,7 +282,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(deferred=symbols),
             consistency_checker=lambda *_a: [],
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert cleared == []
@@ -272,7 +298,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(repaired=symbols),
             consistency_checker=lambda *_a: ["rb: 5m 最后桶 close 不一致"],
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert cleared == []
@@ -289,7 +314,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(repaired=symbols),
             consistency_checker=lambda *_a: [],
             clearer=boom,
-            today=TRADING_DAY,
         )
 
         assert counts["cleared"] == 0
@@ -301,7 +325,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(repaired=symbols),
             consistency_checker=lambda *_a: [],
             clearer=lambda _client, _symbol, _entries: None,
-            today=TRADING_DAY,
         )
 
         assert counts["cleared"] == 0
@@ -324,7 +347,6 @@ class TestRepairCycle:
             repairer=lambda symbols: _outcome(repaired=symbols),
             consistency_checker=lambda *_a: [],
             redis_client=client,
-            today=TRADING_DAY,
         )
 
         assert counts["cleared"] == 1
@@ -348,7 +370,6 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=client,
-            today=TRADING_DAY,
         )
 
         assert built == []
@@ -374,7 +395,6 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=client,
-            today=TRADING_DAY,
         )
 
         assert built == []
@@ -400,7 +420,6 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=client,
-            today=TRADING_DAY,
         )
 
         assert inside == [True]
@@ -428,7 +447,6 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=_BrokenRedis(),
-            today=TRADING_DAY,
         )
 
         assert built == []
@@ -445,7 +463,6 @@ class TestRepairCycle:
             repairer=lambda _symbols: _outcome(),
             consistency_checker=lambda *_a: [],
             clearer=_clearer_recording(cleared),
-            today=TRADING_DAY,
         )
 
         assert cleared == []
@@ -462,7 +479,6 @@ class TestRepairCycle:
             repairer=_repairer_recording(repaired),
             consistency_checker=lambda *_a: [],
             clearer=lambda _client, _symbol, _entries: 1,
-            today=TRADING_DAY,
         )
 
         assert repaired == []
@@ -476,7 +492,6 @@ class TestRepairCycle:
                 repairer=lambda symbols: _outcome(repaired=symbols),
                 consistency_checker=lambda *_a: [],
                 clearer=lambda _client, _symbol, _entries: 1,
-                today=TRADING_DAY,
             )
 
         summaries = [
@@ -493,7 +508,6 @@ class TestRepairCycle:
         counts = repair_worker.repair_cycle(
             entries_reader=lambda: [],
             repairer=_repairer_recording(repaired),
-            today=TRADING_DAY,
         )
         assert repaired == []
         assert counts["dirty"] == 0
@@ -511,7 +525,6 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=client,
-            today=TRADING_DAY,
         )
 
         assert built == [
@@ -538,12 +551,98 @@ class TestRepairCycle:
             window_checker=lambda _symbols: False,
             consistency_checker=lambda *_a: [],
             redis_client=_FakeRedis(),
-            today=TRADING_DAY,
         )
 
         assert built == []
         assert counts["repair_failed"] == 1
         assert counts["repaired"] == 0
+
+    def test_default_checker_keeps_dirty_on_skipped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """默认一致性检查遇到 skipped（无法验证）不得 compare-delete。"""
+        monkeypatch.setattr(
+            repair_worker,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: derived_consistency.ConsistencyReport(
+                day=day,
+                skipped=(
+                    derived_consistency.ConsistencyIssue(
+                        "rb", "1m", "", "skipped", "rb: 1m 无数据，跳过"
+                    ),
+                ),
+            ),
+        )
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: [_entry("rb")],
+            window_checker=lambda _symbols: False,
+            repairer=_repairer_recording([]),
+            clearer=_clearer_recording(cleared),
+        )
+
+        assert counts["consistency_failed"] == 1
+        assert cleared == []
+
+    def test_default_checker_allows_no_source_whitelist(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """NO_SOURCE 品种的 skipped 不阻塞 cleanup（显式白名单）。"""
+        monkeypatch.setattr(
+            repair_worker,
+            "consistency_report",
+            lambda _symbols, day, **_kwargs: derived_consistency.ConsistencyReport(
+                day=day,
+                skipped=(
+                    derived_consistency.ConsistencyIssue(
+                        "jr", "*", "", "skipped", "jr: NO_SOURCE 品种跳过"
+                    ),
+                ),
+            ),
+        )
+        entries = [_entry("jr")]
+        cleared: list[tuple[str, list[dict[str, Any]]]] = []
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: entries,
+            window_checker=lambda _symbols: False,
+            repairer=_repairer_recording([]),
+            clearer=_clearer_recording(cleared),
+        )
+
+        assert counts["cleared"] == 1
+        assert cleared == [("jr", entries)]
+
+
+class TestExactSessionWindow:
+    """修复窗口用 exact static_sessions + is_tradable，不用宽窗口。"""
+
+    def _run(self, symbol: str, moment: datetime) -> tuple[list[list[str]], dict[str, int]]:
+        repaired: list[list[str]] = []
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: [_entry(symbol)],
+            now=moment,
+            repairer=_repairer_recording(repaired),
+            consistency_checker=lambda *_a: [],
+            clearer=lambda _client, _symbol, _entries: 1,
+        )
+        return repaired, counts
+
+    def test_ap_2100_has_no_night_session_and_is_repairable(self) -> None:
+        repaired, counts = self._run("ap", datetime(2026, 12, 10, 21, 0))
+        assert repaired == [["ap"]]
+        assert counts["deferred"] == 0
+
+    def test_au_0200_still_in_night_session_is_deferred(self) -> None:
+        repaired, counts = self._run("au", datetime(2026, 12, 11, 2, 0))
+        assert repaired == []
+        assert counts["deferred"] == 1
+
+    def test_unknown_symbol_is_deferred_conservatively(self) -> None:
+        repaired, counts = self._run("zz", datetime(2026, 12, 10, 21, 0))
+        assert repaired == []
+        assert counts["deferred"] == 1
 
 
 class TestComposeRepairWorker:

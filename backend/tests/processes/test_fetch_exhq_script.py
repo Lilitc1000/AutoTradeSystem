@@ -5,13 +5,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import json
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
 
 from futures_trading.common.instrument import is_contract_of
+from futures_trading.processes import derived_consistency
 from scripts.data import fetch_exhq
+
+from ._derived_dirty_redis import FakeDirtyRedis as _DirtyRedis
 
 
 def _bar(day: int, hour: int, minute: int, price: float) -> dict:
@@ -313,3 +317,83 @@ class TestTargetDayMaxBarsFloor:
         assert pd.Timestamp("2026-10-22 14:59") in ts
         assert len(df) > 400
         assert pd.Timestamp("2026-10-21 09:00") not in ts  # 前一日日盘仍被过滤
+
+
+class TestBackfillDirty:
+    """1m 补写后必须写 dirty；Redis 不可用不能静默成功。"""
+
+    def test_1m_write_marks_dirty_with_reason(self) -> None:
+        client = _DirtyRedis()
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-12-10 14:58", "2026-12-10 14:59"]),
+                "open": [1.0, 1.0],
+                "high": [1.0, 1.0],
+                "low": [1.0, 1.0],
+                "close": [1.0, 1.0],
+                "volume": [1.0, 1.0],
+            }
+        )
+
+        assert fetch_exhq.mark_backfill_dirty(client, "ap", df) is True
+
+        key = next(iter(client.values))
+        assert key.endswith("md:derived_dirty:ap")
+        entry = json.loads(client.values[key])[0]
+        assert entry["late_interval"] == "1m"
+        # 同一交易日取最早写入 ts，使 replace-start 从该交易日窗口起点开始。
+        assert entry["late_ts"] == "2026-12-10T14:58:00"
+        assert entry["reason"] == "backfill_1m"
+
+    def test_night_session_entry_covers_previous_night_bucket(self) -> None:
+        """整交易日写入含前夜 21:00 时，dirty 下界必须回退到夜盘起点。"""
+        client = _DirtyRedis()
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(
+                    ["2026-12-09 21:00", "2026-12-09 23:00", "2026-12-10 14:59"]
+                ),
+                "open": [1.0, 1.0, 1.0],
+                "high": [1.0, 1.0, 1.0],
+                "low": [1.0, 1.0, 1.0],
+                "close": [1.0, 1.0, 1.0],
+                "volume": [1.0, 1.0, 1.0],
+            }
+        )
+
+        assert fetch_exhq.mark_backfill_dirty(client, "ap", df) is True
+
+        key = next(iter(client.values))
+        entries = json.loads(client.values[key])
+        assert [entry["late_ts"] for entry in entries] == ["2026-12-09T21:00:00"]
+        # 夜盘 12-09 21:00 归属 12-10 交易日；下界必须覆盖 12-09 的夜盘桶。
+        assert derived_consistency.dirty_start_days(entries)["ap"] == date(2026, 12, 9)
+
+    def test_cross_trading_day_write_emits_one_entry_per_day(self) -> None:
+        client = _DirtyRedis()
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(
+                    [
+                        "2026-12-08 21:00",
+                        "2026-12-09 14:59",
+                        "2026-12-09 21:00",
+                        "2026-12-10 14:59",
+                    ]
+                )
+            }
+        )
+
+        assert fetch_exhq.mark_backfill_dirty(client, "ap", df) is True
+
+        key = next(iter(client.values))
+        entries = json.loads(client.values[key])
+        assert [entry["late_ts"] for entry in entries] == [
+            "2026-12-08T21:00:00",
+            "2026-12-09T21:00:00",
+        ]
+        assert derived_consistency.dirty_start_days(entries)["ap"] == date(2026, 12, 8)
+
+    def test_missing_client_is_failure_not_silent(self) -> None:
+        df = pd.DataFrame({"ts": pd.to_datetime(["2026-12-10 14:59"])})
+        assert fetch_exhq.mark_backfill_dirty(None, "ap", df) is False

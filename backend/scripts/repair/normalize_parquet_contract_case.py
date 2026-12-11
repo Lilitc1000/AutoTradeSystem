@@ -32,7 +32,6 @@ import json
 import os
 import shutil
 import sys
-from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +45,12 @@ from futures_trading.trading.infrastructure.market_data.parquet_store import (
     CONTRACT_CANONICAL_CASE,
     DATA_ROOT,
     normalize_contract_label,
+)
+from scripts.repair.manifest_rollback import (
+    add_common_repair_args,
+    print_scan_summary,
+    rollback_manifest,
+    scan_changes,
 )
 
 DEFAULT_BACKUP_ROOT = DATA_ROOT / "backups" / "contract_case"
@@ -179,63 +184,6 @@ def _apply_file(
     }
 
 
-def _rollback(manifest_path: Path, *, dry_run: bool) -> int:
-    if not manifest_path.exists():
-        print(f"[错误] manifest 不存在: {manifest_path}", flush=True)
-        return 2
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        data_root = Path(str(payload["data_root"]))
-        entries = list(payload["entries"])
-    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        print(f"[错误] manifest 无法解析: {exc}", flush=True)
-        return 2
-
-    # 先整体校验全部备份，任一失败即不恢复任何文件（fail-closed）。
-    verified: list[tuple[dict[str, Any], Path, Path]] = []
-    for entry in entries:
-        backup_path = manifest_path.parent / str(entry["backup"])
-        target = data_root / str(entry["relpath"])
-        if not backup_path.exists():
-            print(f"[错误] 备份缺失，已中止全部回滚: {backup_path}", flush=True)
-            return 2
-        actual = _sha256(backup_path)
-        if actual != entry["sha256_before"]:
-            print(
-                f"[错误] 备份校验失败，已中止全部回滚: {backup_path} "
-                f"(期望 {entry['sha256_before']}，实际 {actual})",
-                flush=True,
-            )
-            return 2
-        verified.append((entry, backup_path, target))
-
-    for entry, backup_path, target in verified:
-        print(
-            f"[{'预览' if dry_run else '恢复'}] {entry['relpath']} "
-            f"← {backup_path}（{entry['changed_rows']} 行）",
-            flush=True,
-        )
-        if dry_run:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.rollback.tmp")
-        try:
-            shutil.copyfile(backup_path, tmp)
-            os.replace(tmp, target)
-        finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
-        if _sha256(target) != entry["sha256_before"]:
-            print(f"[错误] 恢复后校验失败: {target}", flush=True)
-            return 2
-    print(
-        f"[完成] {'预览' if dry_run else '回滚'} {len(verified)} 个文件"
-        f"（manifest={manifest_path}）",
-        flush=True,
-    )
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="P2-12 data/bars Parquet contract 列大小写归一（默认 dry-run）"
@@ -248,15 +196,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--intervals", default="", help="逗号分隔周期（如 1m,day；默认全部）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部）")
     parser.add_argument("--backup-root", default=str(DEFAULT_BACKUP_ROOT), help="备份根目录")
-    parser.add_argument("--apply", action="store_true", help="实际写入（默认 dry-run）")
-    parser.add_argument("--dry-run", action="store_true", help="只统计不写入（默认行为）")
-    parser.add_argument("--rollback", type=Path, default=None, help="按 manifest 回滚")
+    add_common_repair_args(parser)
     args = parser.parse_args(argv)
 
     if args.rollback is not None:
         if args.apply:
             parser.error("--rollback 不能与 --apply 同时使用")
-        return _rollback(args.rollback, dry_run=args.dry_run)
+        return rollback_manifest(args.rollback, dry_run=args.dry_run)
     if args.apply and args.dry_run:
         parser.error("--apply 与 --dry-run 互斥")
 
@@ -268,38 +214,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[错误] 未找到 Parquet 文件: {data_root / 'bars'}", flush=True)
         return 2
 
-    totals: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"files": 0, "changed_files": 0, "rows": 0, "changed_rows": 0}
-    )
-    changes: list[tuple[Path, int, int, list[list[str]]]] = []
-    for path in files:
-        interval = path.parent.name
-        scanned = _scan_contract_column(path)
-        totals[interval]["files"] += 1
-        if scanned is None:
-            continue
-        rows, changed, samples = scanned
-        totals[interval]["rows"] += rows
-        if changed:
-            totals[interval]["changed_files"] += 1
-            totals[interval]["changed_rows"] += changed
-            changes.append((path, rows, changed, samples))
-
-    for interval in sorted(totals):
-        stat = totals[interval]
-        print(
-            f"[{interval}] files={stat['files']} changed_files={stat['changed_files']} "
-            f"rows={stat['rows']} changed_rows={stat['changed_rows']}",
-            flush=True,
-        )
-    for path, rows, changed, samples in changes[:20]:
-        print(
-            f"  {path.relative_to(data_root)}: {changed}/{rows} 行 "
-            f"样本={samples[:5]}",
-            flush=True,
-        )
-    if len(changes) > 20:
-        print(f"  ... 其余 {len(changes) - 20} 个变更文件未展开", flush=True)
+    totals, changes = scan_changes(files, _scan_contract_column)
+    print_scan_summary(totals, changes, data_root)
 
     if not args.apply:
         print(

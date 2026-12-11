@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -37,8 +37,11 @@ DATA_ROOT = Path(__file__).resolve().parents[5] / "data"  # backend/data
 CONTRACT_CANONICAL_CASE = "lower"
 # CTP-B（2026-11-22）：bar 来源列。只允许实时/离线明确来源；旧文件缺列按
 # ``legacy`` 读（见 normalize_bar_source），不重写历史行。
+# tick 末根（2026-12-11）：``tick`` 是唯一允许落盘的 provisional 终态（session
+# 末根 1m 及其派生桶），读端一律映射 provisional=True；定稿来源可覆盖 tick。
 BAR_SOURCE_LEGACY = "legacy"
-BAR_SOURCES = frozenset({"ctp", "tq", "tdx"})
+BAR_SOURCE_TICK = "tick"
+BAR_SOURCES = frozenset({"ctp", "tq", "tdx", BAR_SOURCE_TICK})
 BAR_COLUMNS = [
     "symbol",
     "interval_minutes",
@@ -54,7 +57,7 @@ BAR_COLUMNS = [
     # 二者分离落库，不用 contract 伪造 series。
     "series",
     "contract",
-    "source",  # ctp|tq|tdx；旧文件缺列/NaN 按 legacy 读
+    "source",  # ctp|tq|tdx|tick；旧文件缺列/NaN 按 legacy 读
 ]
 
 
@@ -66,8 +69,8 @@ def _path(symbol: str, interval: str) -> Path:
 def normalize_bar_source(value: object) -> str:
     """bar 来源 → 受控值（CTP-B）。
 
-    ``ctp|tq|tdx`` 是合法来源；None/NaN/空串/其它值一律按 ``legacy``（旧
-    文件缺列、历史行、无来源上下文）读取。写入端只接受合法来源（见
+    ``ctp|tq|tdx|tick`` 是合法来源；None/NaN/空串/其它值一律按 ``legacy``
+    （旧文件缺列、历史行、无来源上下文）读取。写入端只接受合法来源（见
     ``append_bars``），不允许把 ``legacy`` 写进新行。
     """
     if value is None:
@@ -206,6 +209,7 @@ def df_to_bars(
     *,
     symbol: str | None = None,
     interval_minutes: int | None = None,
+    include_provisional: bool = True,
 ) -> list[Bar]:
     """DataFrame → domain Bar 列表（按 ts 升序）。
 
@@ -214,12 +218,20 @@ def df_to_bars(
     ``series`` 是 Parquet 双字段之一，但 ``Bar`` 领域模型没有该字段（保持
     领域层不变），因此这里只读取 contract，忽略 series；旧文件缺 series 也
     不影响读取。
+
+    tick 末根：``source=tick`` 的磁盘行是 session 末根的 provisional 终态，
+    读端映射为 ``final=True, provisional=True``（不落盘 partial/forming）。
+    ``include_provisional=False`` 时直接剔除这些行，供策略/回测历史入口使用。
     """
     bars: list[Bar] = []
     for row in df.sort_values("ts").itertuples(index=False):
         bar_symbol = symbol or _str_or_empty(getattr(row, "symbol", None))
         if not bar_symbol:
             raise ValueError("bar symbol 为空（文件缺少 symbol 且未显式传入）")
+        source = normalize_bar_source(getattr(row, "source", None))
+        provisional = source == BAR_SOURCE_TICK
+        if provisional and not include_provisional:
+            continue
         minutes = interval_minutes or int(row.interval_minutes)
         bars.append(
             Bar(
@@ -233,6 +245,8 @@ def df_to_bars(
                 close=Price(_dec(row.close)),
                 volume=Quantity(_dec(row.volume)),
                 open_interest=Quantity(_dec(row.open_interest)),
+                final=True,
+                provisional=provisional,
             )
         )
     return bars
@@ -250,8 +264,15 @@ def _dec(value: object) -> Decimal:
     return Decimal(str(value))
 
 
-def load_bars(symbol: str, interval: str) -> list[Bar] | None:
-    """便捷入口：直接读成 domain Bar 列表。"""
+def load_bars(
+    symbol: str, interval: str, *, include_provisional: bool = False
+) -> list[Bar] | None:
+    """便捷入口：直接读成 domain Bar 列表。
+
+    默认剔除 ``source=tick`` 的 provisional 末根：策略、回测、扫描与启动
+    历史入口不得把暂定 OHLCV 当真。REST/诊断需要展示时显式传入
+    ``include_provisional=True``。
+    """
     df = load_bars_df(symbol, interval)
     if df is None:
         return None
@@ -259,6 +280,7 @@ def load_bars(symbol: str, interval: str) -> list[Bar] | None:
         df,
         symbol=symbol,
         interval_minutes=_interval_to_minutes(interval),
+        include_provisional=include_provisional,
     )
 
 
@@ -296,7 +318,7 @@ def latest_ts(symbol: str, interval: str) -> datetime | None:
 def bars_to_df(bars: list[Bar], *, source: str | None = None) -> pd.DataFrame:
     """domain Bar 列表 → DataFrame（与磁盘格式一致）。
 
-    ``source`` 只作用于本次新增行（ctp/tq/tdx）；None 表示不携带来源
+    ``source`` 只作用于本次新增行（ctp/tq/tdx/tick）；None 表示不携带来源
     （启动 seed 等混合来源场景），落盘后该行按 legacy 读。
 
     ``Bar`` 领域模型没有 series 字段，这里按 ``bar.contract`` 写入 series：
@@ -378,7 +400,10 @@ def append_bars(
     *,
     skip_existing: bool = False,
     source: str | None = None,
+    overwrite_sources: Collection[str] = (),
     on_skipped: Callable[[list[datetime]], None] | None = None,
+    on_overwrote: Callable[[list[datetime]], None] | None = None,
+    on_error: Callable[[str], None] | None = None,
 ) -> int:
     """增量追加（按 ts 去重，保留后到值）——实时 bar 落盘。
 
@@ -386,18 +411,34 @@ def append_bars(
     新 ts：实时通道重放的历史 1m/聚合桶不得覆盖 backfill/build 已写的
     官方 K；同一批 ``new_bars`` 内同 ts 仍取后值（TQ 定稿覆盖 tick 末根）。
 
-    ``source``（CTP-B）只写入本次新增行（``ctp|tq|tdx``）；非法值直接
+    ``overwrite_sources``（tick 末根）是 ``skip_existing`` 的**唯一例外**：
+    已存在行只有 source 在该集合内时，才允许本次同 ts 行覆盖（用于 TQ/CTP
+    定稿覆盖 session 末根 tick 行）。默认空 = 旧行为不变；tick 自身写入
+    必须保持空集合，不得覆盖任何已有行。覆盖时 ``on_overwrote`` 回调被
+    覆盖的 ts，供上层写 derived_dirty。
+
+    ``source``（CTP-B）只写入本次新增行（``ctp|tq|tdx|tick``）；非法值直接
     抛 ``ValueError``（编程错误，不静默混源）。已存在行与旧文件缺失列
     保持原样，读端按 ``legacy`` 处理。``on_skipped`` 在 skip_existing
     丢弃同 ts 时回调被跳过的时间戳，供上层发 ``BAR_PERSIST_SKIPPED_EXISTING``。
+    ``on_error`` 在落盘异常时回调错误文本；行情主循环据此发
+    ``md.bar.persist_failed``（不静默）。
 
-    返回新增根数。单写者假设（api_dashboard 单实例）；写坏不抛，只
-    ``logger.warning`` 后返回 0——积累是增强功能，不能拖垮调用方进程。
+    返回新增根数（覆盖不算新增）。单写者假设（api_dashboard 单实例）；写坏
+    不抛，只 ``logger.error`` + ``on_error`` 后返回 0——积累是增强功能，
+    不能拖垮调用方进程。
     """
     if not new_bars:
         return 0
     if source is not None and source not in BAR_SOURCES:
         raise ValueError(f"非法 bar source={source!r}，只允许 {sorted(BAR_SOURCES)}")
+    overwrite = set(overwrite_sources)
+    invalid_overwrite = overwrite - BAR_SOURCES
+    if invalid_overwrite:
+        raise ValueError(
+            f"非法 overwrite_sources={sorted(invalid_overwrite)}，"
+            f"只允许 {sorted(BAR_SOURCES)}"
+        )
     try:
         fresh = bars_to_df(new_bars, source=source)
         path = _path(symbol, interval)
@@ -405,12 +446,40 @@ def append_bars(
             existing = pd.read_parquet(path)
             if skip_existing and "ts" in existing.columns:
                 # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
-                kept_ts = pd.to_datetime(existing["ts"])
+                existing_ts = pd.to_datetime(existing["ts"])
                 fresh_ts = pd.to_datetime(fresh["ts"])
-                skipped = fresh_ts.isin(kept_ts)
+                duplicates = fresh_ts.isin(existing_ts)
+                overwritten = pd.Series(False, index=fresh.index).to_numpy()
+                if duplicates.any() and overwrite:
+                    existing_frame = pd.DataFrame(
+                        {
+                            "ts": existing_ts.to_numpy(),
+                            "_source": (
+                                existing["source"].map(normalize_bar_source)
+                                if "source" in existing.columns
+                                else pd.Series(
+                                    [BAR_SOURCE_LEGACY] * len(existing),
+                                    index=existing.index,
+                                    dtype="object",
+                                )
+                            ).to_numpy(),
+                        }
+                    )
+                    source_by_ts = (
+                        existing_frame.drop_duplicates("ts", keep="last")
+                        .set_index("ts")["_source"]
+                    )
+                    overwritten = duplicates.to_numpy() & fresh_ts.map(
+                        source_by_ts
+                    ).isin(overwrite).to_numpy()
+                skipped = duplicates.to_numpy() & ~overwritten
                 if skipped.any() and on_skipped is not None:
                     on_skipped(
                         [stamp.to_pydatetime() for stamp in fresh_ts[skipped]]
+                    )
+                if overwritten.any() and on_overwrote is not None:
+                    on_overwrote(
+                        [stamp.to_pydatetime() for stamp in fresh_ts[overwritten]]
                     )
                 fresh = fresh[~skipped]
                 if fresh.empty:
@@ -436,9 +505,13 @@ def append_bars(
     except Exception as exc:  # noqa: BLE001  # 落盘失败不拖垮调用方
         # 只记录品种/周期与截断后的异常文本，不打印 bar 内容（避免日志膨胀；
         # 调用方按返回 0 视为本次未新增）
-        logger.warning(
-            "parquet 增量落盘失败 %s %s: %s", symbol, interval, str(exc)[:120]
-        )
+        message = str(exc)[:120]
+        logger.error("parquet 增量落盘失败 %s %s: %s", symbol, interval, message)
+        if on_error is not None:
+            try:
+                on_error(message)
+            except Exception:  # noqa: BLE001 - 事件回调失败不得再抛
+                logger.warning("parquet 落盘失败回调异常 %s %s", symbol, interval)
         return 0
 
 

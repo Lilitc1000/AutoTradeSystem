@@ -1,12 +1,13 @@
 """派生周期修复共享服务（maintenance 与 repair_worker 的唯一实现）。
 
 职责边界：
-- 读取 tq_stream 写入的迟到 1m 脏标记（``{prefix}:md:derived_dirty:{symbol}``，
-  值为 JSON list）；
+- 统一写入/读取 tq_stream、backfill 的 dirty 标记
+  （``{prefix}:md:derived_dirty:{symbol}``，值为 JSON list，含 reason）；
 - 只对 dirty 品种调用 ``build_intervals.py --symbols ... --replace-start``，
   并以 dirty entry 最早 late_ts 日期为下界，禁止退化成全库重建或全量
   ``--replace``；
-- 比较指定交易日最后桶的派生 OHLCV 与 1m 聚合，供内容门禁复用；
+- 派生内容/血缘检查与交易日窗口推导委托 ``derived_consistency``（numeric/
+  lineage/skipped 结构化报告），本模块只负责 dirty 生命周期与重建调度；
 - 清除已修复且通过一致性检查的品种脏标记（compare-and-delete，保留期间新写入）。
 
 并发安全：maintenance 与 repair_worker 共用本服务。
@@ -32,35 +33,31 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
-import pandas as pd
-
-from futures_trading.common.instrument_registry import NO_SOURCE_SYMBOLS
-from futures_trading.trading.infrastructure.market_data.parquet_store import load_bars_df
+from futures_trading.processes.derived_consistency import (
+    DERIVED_INTERVALS,
+    dirty_start_days,
+    incomplete_last_minute,
+)
 
 logger = logging.getLogger("derived_repair")
 
 # 迟到 1m 待重建派生周期的品种标记（tq_stream 写、本服务清）。
 DERIVED_DIRTY_KEY = "md:derived_dirty"
+# dirty entry TTL：覆盖一个长假；每次写回刷新，修复前不会提前过期。
+DERIVED_DIRTY_TTL_SECONDS = 7 * 24 * 3600
+# 同一品种 7 天内迟到次数异常时保留最新条目，防 Redis 值无限增长。
+DERIVED_DIRTY_MAX_ENTRIES = 500
 # 跨进程 per-symbol 修复锁：maintenance 与 repair_worker 共用同一 key。
 DERIVED_REPAIR_LOCK_KEY = "md:derived_repair_lock"
 # 全局构建锁：全量 build_intervals 与逐品种 --replace-start 修复互斥，避免并发写同一
 # 品种的派生文件。只由 maintenance 全量构建与 repair_symbols 顶层获取。
 DERIVED_BUILD_LOCK_KEY = "md:derived_build_lock"
-# build_intervals 产出的全部分钟周期（day 由 backfill 提供，不在此列）。
-DERIVED_INTERVALS: dict[str, int] = {
-    "3m": 3,
-    "5m": 5,
-    "15m": 15,
-    "30m": 30,
-    "60m": 60,
-    "4h": 240,
-}
-# 派生内容一致性容差：价格按最小变动单位留 0.01；成交量按累加误差收敛。
-DERIVED_CONSISTENCY_PRICE_TOLERANCE = 0.01
-DERIVED_CONSISTENCY_VOLUME_TOLERANCE = 1e-6
+# 1m 补写同样需要重建依赖它的派生周期：dirty entry 允许用 ``1m`` 作为触发
+# 周期，但不允许 day（day 由 backfill 提供，不在本修复链内）。
+DIRTY_TRIGGER_INTERVALS = frozenset({*DERIVED_INTERVALS, "1m"})
 BUILD_INTERVALS_SCRIPT = "scripts/data/build_intervals.py"
 REPAIR_TIMEOUT_SECONDS = 3600
 # 锁 TTL 必须覆盖一次重建子进程的最长执行时间，避免重建过程中锁提前过期。
@@ -132,6 +129,104 @@ def is_derived_interval(value: object) -> bool:
     写 dirty，历史残留的 day entry 也不能触发修复命令或清理其它周期。
     """
     return str(value or "").strip() in DERIVED_INTERVALS
+
+
+def is_dirty_trigger_interval(value: object) -> bool:
+    """dirty entry 是否能触发修复：派生周期或 ``1m``（1m 补写触发全派生重建）。
+
+    ``day`` 永远不参与：day 由 backfill 的真实日线提供，重建派生分钟周期
+    不能修 day，留着 day entry 只会让脏标记永远无法清除。
+    """
+    return str(value or "").strip() in DIRTY_TRIGGER_INTERVALS
+
+
+def merge_dirty_entries(
+    existing_raw: object,
+    entry: Mapping[str, Any],
+    *,
+    limit: int = DERIVED_DIRTY_MAX_ENTRIES,
+) -> list[dict[str, Any]]:
+    """把一条 dirty entry 合并进品种级 list（纯函数，tq_stream/scripts 共用）。
+
+    同一 ``(late_interval, late_ts)`` 只保留首次记录（含首次 created_at 与
+    reason）；不同桶追加。旧值损坏/类型不符按空列表处理，不能因为一条坏
+    记录丢弃本次标记。超过 ``limit`` 时保留最新条目，防 7 天内异常迟到刷爆
+    value。
+    """
+    entries: list[dict[str, Any]] = []
+    if existing_raw:
+        try:
+            parsed = json.loads(_decode_value(existing_raw))
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            entries = [item for item in parsed if isinstance(item, dict)]
+
+    identity = (str(entry.get("late_interval")), str(entry.get("late_ts")))
+    if not any(
+        (str(item.get("late_interval")), str(item.get("late_ts"))) == identity
+        for item in entries
+    ):
+        entries.append(dict(entry))
+    if limit > 0 and len(entries) > limit:
+        entries = entries[-limit:]
+    return entries
+
+
+def record_dirty_entries(
+    client: Any,
+    key: str,
+    entry: Mapping[str, Any],
+    *,
+    ttl: int = DERIVED_DIRTY_TTL_SECONDS,
+) -> list[dict[str, Any]]:
+    """读取-合并-写回品种级 dirty key；返回合并后的完整列表。
+
+    调用方负责捕获 Redis 异常（标记失败不得影响行情主循环）。TTL 每次写回
+    刷新，保证修复前标记不会先于长假过期。
+    """
+    entries = merge_dirty_entries(client.get(key), entry)
+    client.set(
+        key,
+        json.dumps(entries, ensure_ascii=False, default=str),
+        ex=ttl,
+    )
+    return entries
+
+
+def mark_dirty(
+    client: Any,
+    symbol: str,
+    *,
+    late_interval: str,
+    late_ts: datetime | str,
+    reason: str = "",
+    ttl: int = DERIVED_DIRTY_TTL_SECONDS,
+) -> list[dict[str, Any]]:
+    """统一 dirty 写入入口（symbol/late_interval/late_ts/reason）。
+
+    复用既有 ``{prefix}:md:derived_dirty:{symbol}`` JSON list 格式；同一
+    ``(late_interval, late_ts)`` 幂等合并，TTL 刷新。``reason`` 只用于归因
+    （late_1m/data_gap/late_final/seed_late/backfill_1m），不参与幂等键。
+    """
+    clean_symbol = str(symbol or "").strip()
+    interval = str(late_interval or "").strip()
+    if not clean_symbol:
+        raise ValueError("mark_dirty 缺少 symbol")
+    if not is_dirty_trigger_interval(interval):
+        raise ValueError(f"mark_dirty 不支持的 late_interval={interval!r}（不允许 day）")
+    ts_text = late_ts.isoformat() if isinstance(late_ts, datetime) else str(late_ts).strip()
+    if not ts_text:
+        raise ValueError("mark_dirty 缺少 late_ts")
+    entry: dict[str, Any] = {
+        "symbol": clean_symbol,
+        "late_interval": interval,
+        "late_ts": ts_text,
+        "created_at": datetime.now().isoformat(),
+    }
+    if reason:
+        entry["reason"] = str(reason)
+    return record_dirty_entries(client, _dirty_key(clean_symbol), entry, ttl=ttl)
 
 
 # 释放锁只在 token 匹配时删除，避免 TTL 过期后误删其它进程重新获取的锁。
@@ -253,8 +348,8 @@ def _normalize_entry(raw: Mapping[str, Any], key_symbol: str) -> dict[str, Any] 
     if not symbol:
         return None
     entry["symbol"] = symbol
-    for field in ("late_interval", "late_ts", "created_at"):
-        entry.setdefault(field, "")
+    for field_name in ("late_interval", "late_ts", "created_at"):
+        entry.setdefault(field_name, "")
     return entry
 
 
@@ -292,10 +387,11 @@ def read_dirty_entries(client: Any | None = None) -> list[dict[str, Any]]:
                 entry = _normalize_entry(item, symbol_key)
                 if entry is None:
                     continue
-                # 防御历史残留：day 等非派生周期不参与修复（day 由 backfill
-                # 提供），只过滤不放回写，保留原 key 由 TTS 7 天自然过期。
+                # 防御历史残留：day 不参与修复（day 由 backfill 提供），
+                # 只过滤不放回写，保留原 key 由 TTL 自然过期。``1m`` 是合法
+                # 触发周期（补写 1m 需要重建全部派生周期）。
                 late_interval = str(entry.get("late_interval") or "").strip()
-                if late_interval and not is_derived_interval(late_interval):
+                if late_interval and not is_dirty_trigger_interval(late_interval):
                     logger.warning(
                         "跳过非派生周期脏标记 %s:%s（不触发修复，等待 TTL）",
                         symbol_key,
@@ -379,6 +475,9 @@ def repair_symbols(
     lock_client: Any | None = None,
     global_lock_wait_seconds: float = 0.0,
     entries: Iterable[Mapping[str, Any]] | None = None,
+    completeness_checker: (
+        Callable[[str, list[dict[str, Any]]], str | None] | None
+    ) = None,
 ) -> RepairOutcome:
     """逐 symbol 加锁后，用 dirty entry 最早日期做 ``--replace-start`` 修复。
 
@@ -471,6 +570,42 @@ def repair_symbols(
                 deferred=sorted(deferred),
                 failed=sorted(missing_days),
             )
+        # 前置完整性检查：1m 末根未补齐时 build 的最后桶守卫不会写末桶，
+        # 一致性必然 numeric FAIL、dirty 保留、下一轮又整批重建（同输入死循环）。
+        # 这里在 build 前按精确交易日窗口检查最后 1m；缺失则本轮 deferred，
+        # 保留 dirty，等 backfill/实时补齐后自动恢复。
+        check_complete = completeness_checker or incomplete_last_minute
+        grouped_entries = group_dirty_entries(entry_list)
+        ready: list[str] = []
+        incomplete: list[str] = []
+        for symbol in repairable:
+            try:
+                reason = check_complete(symbol, grouped_entries.get(symbol, []))
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                # 检查失败按不完整处理：无法确认 1m 完整时不得重建（fail-closed）。
+                reason = f"检查异常：{str(exc)[:120]}"
+            if reason:
+                incomplete.append(symbol)
+                logger.warning(
+                    "derived_repair=DEFERRED reason=incomplete_1m symbol=%s：%s",
+                    symbol,
+                    reason,
+                )
+            else:
+                ready.append(symbol)
+        if not ready:
+            logger.info(
+                "derived_repair=DEFERRED（%d 品种最后 1m 不完整，等补齐后修复：%s）",
+                len(incomplete),
+                ",".join(incomplete),
+            )
+            return RepairOutcome(
+                repaired=[],
+                deferred=sorted(set(deferred) | set(incomplete)),
+                failed=sorted(missing_days),
+            )
+        repairable = ready
+        deferred.extend(incomplete)
         replace_start = min(start_days[symbol] for symbol in repairable)
         command = [
             "python3",
@@ -495,7 +630,7 @@ def repair_symbols(
             return RepairOutcome(
                 repaired=[],
                 deferred=sorted(deferred),
-                failed=sorted(set(targets)),
+                failed=sorted(set(repairable) | set(missing_days)),
             )
         logger.info(
             "derived_repair=OK（%d 品种：%s，replace-start=%s）"
@@ -628,7 +763,7 @@ def clear_dirty_entries(
     expected = {
         identity
         for entry in expected_entries
-        if isinstance(entry, Mapping) and is_derived_interval(entry.get("late_interval"))
+        if isinstance(entry, Mapping) and is_dirty_trigger_interval(entry.get("late_interval"))
         for identity in [_entry_identity(entry)]
         if identity != ("", "", "")
     }
@@ -698,152 +833,3 @@ def clear_dirty_entries(
         if created and connection is not None:
             with contextlib.suppress(Exception):  # 关闭连接失败无需处理
                 connection.close()
-
-
-def _symbol_consistency_issues(
-    symbol: str,
-    day: date,
-    loader: Callable[[str, str], pd.DataFrame | None],
-) -> list[str]:
-    """单品种派生内容一致性：只比较指定日**最后桶**的 OHLC/volume。
-
-    成本可控：仅读 1m 与各派生周期文件，取当日最后一行与同桶 1m 聚合比较。
-    派生文件不存在/为空/当日无数据跳过（停更品种与完整性门禁同口径）；
-    1m 当日无数据则整体跳过（无法验证）；派生有当日行但 1m 无对应桶视为
-    不一致（fail-closed，不能因缺对照数据静默放行）。
-    """
-    if symbol.upper() in NO_SOURCE_SYMBOLS:
-        return []
-    df1 = loader(symbol, "1m")
-    if df1 is None or df1.empty or "ts" not in df1.columns:
-        return []
-    ts1 = pd.to_datetime(df1["ts"])
-    one_mask = ts1.dt.normalize() == pd.Timestamp(day)
-    if not bool(one_mask.any()):
-        return []
-    one_today = df1.loc[one_mask].copy()
-    one_today["ts"] = ts1[one_mask].to_numpy()
-    one_today = one_today.sort_values("ts", kind="stable")
-
-    issues: list[str] = []
-    for interval, minutes in DERIVED_INTERVALS.items():
-        frame = loader(symbol, interval)
-        if frame is None or frame.empty or "ts" not in frame.columns:
-            continue
-        interval_ts = pd.to_datetime(frame["ts"])
-        mask = interval_ts.dt.normalize() == pd.Timestamp(day)
-        if not bool(mask.any()):
-            continue
-        rows = frame.loc[mask].copy()
-        rows["ts"] = interval_ts[mask].to_numpy()
-        rows = rows.sort_values("ts", kind="stable")
-        last = rows.iloc[-1]
-        bucket = pd.Timestamp(last["ts"]).floor(f"{minutes}min")
-        window = one_today[
-            (one_today["ts"] >= bucket)
-            & (one_today["ts"] < bucket + pd.Timedelta(minutes=minutes))
-        ]
-        if window.empty:
-            issues.append(
-                f"{symbol}: {interval} 当日最后桶 {bucket:%H:%M} 无对应 1m 数据"
-            )
-            continue
-        expected = {
-            "open": float(window.iloc[0]["open"]),
-            "high": float(window["high"].max()),
-            "low": float(window["low"].min()),
-            "close": float(window.iloc[-1]["close"]),
-            "volume": float(window["volume"].sum()),
-        }
-        for field, expected_value in expected.items():
-            if field not in rows.columns:
-                issues.append(f"{symbol}: {interval} 当日最后桶缺 {field} 列")
-                continue
-            actual_raw = last[field]
-            if pd.isna(actual_raw) or pd.isna(expected_value):
-                issues.append(
-                    f"{symbol}: {interval} 最后桶 {bucket:%H:%M} {field} 为空"
-                    "（派生或 1m 聚合缺值）"
-                )
-                continue
-            actual = float(actual_raw)
-            tolerance = (
-                DERIVED_CONSISTENCY_VOLUME_TOLERANCE
-                if field == "volume"
-                else DERIVED_CONSISTENCY_PRICE_TOLERANCE
-            )
-            if abs(actual - expected_value) > tolerance + 1e-9:
-                issues.append(
-                    f"{symbol}: {interval} 最后桶 {bucket:%H:%M} {field} 不一致"
-                    f"（派生={actual:.4f} 1m={expected_value:.4f} 容差={tolerance}）"
-                )
-    return issues
-
-
-def consistency_issues(
-    symbols: Iterable[str],
-    day: date,
-    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
-) -> list[str]:
-    """全部给定品种在指定日最后桶的派生内容问题（空 = 一致）。"""
-    problems: list[str] = []
-    for symbol in symbols:
-        try:
-            problems.extend(_symbol_consistency_issues(symbol, day, loader))
-        except Exception as exc:  # noqa: BLE001 - 单品种坏文件不能拖垮整轮检查
-            problems.append(f"{symbol}: 派生内容一致性检查异常 {exc}")
-    return problems
-
-
-def consistency_ok(
-    symbols: Iterable[str],
-    day: date,
-    loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
-) -> bool:
-    """指定日最后桶派生内容是否全部一致；检查异常按 fail-closed 返回 False。"""
-    try:
-        return not consistency_issues(symbols, day, loader=loader)
-    except Exception as exc:  # noqa: BLE001 - 检查本身异常也必须 fail-closed
-        logger.error("consistency=FAIL 检查异常：%s", exc)
-        return False
-
-
-def parse_late_day(entry: Mapping[str, Any]) -> date | None:
-    """解析 entry 的 late_ts 所属自然日；缺失/损坏返回 None。"""
-    raw = entry.get("late_ts")
-    if isinstance(raw, datetime):
-        return raw.date()
-    if not raw:
-        return None
-    try:
-        return datetime.fromisoformat(str(raw)).date()
-    except ValueError:
-        return None
-
-
-def entry_days(entries: Iterable[Mapping[str, Any]], today: date) -> list[date]:
-    """需要做一致性检查的日期：entry late_ts 所属日 + 今天（去重排序）。"""
-    days = {today}
-    for entry in entries:
-        parsed = parse_late_day(entry)
-        if parsed is not None:
-            days.add(parsed)
-    return sorted(days)
-
-
-def dirty_start_days(entries: Iterable[Mapping[str, Any]]) -> dict[str, date]:
-    """按 symbol 汇总 dirty entry 的最早 late_ts 所属日（缺失/损坏的条目忽略）。
-
-    ``repair_symbols`` 用该日期作为 ``--replace-start`` 的下界：只有迟到
-    1m 影响范围内的派生行才允许被 1m 聚合覆盖，更早的健康历史原样保留。
-    """
-    days: dict[str, date] = {}
-    for entry in entries:
-        symbol = str(entry.get("symbol") or "").strip()
-        parsed = parse_late_day(entry)
-        if not symbol or parsed is None:
-            continue
-        current = days.get(symbol)
-        if current is None or parsed < current:
-            days[symbol] = parsed
-    return days

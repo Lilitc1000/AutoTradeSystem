@@ -219,6 +219,22 @@ class TestBars:
         assert result["source"] == "none"
         assert "hint" in result
 
+    async def test_rest_returns_tick_source_and_provisional(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """1m 末根 tick 行 REST 可见（source=tick, provisional=true, final=true）。"""
+        frame = _intraday_df(
+            [("2026-11-10 14:58", 3499.0), ("2026-11-10 14:59", 3500.0)]
+        )
+        frame["source"] = ["tq", "tick"]
+        parquet_store.save_bars(frame, "rb", "1m")
+
+        result = await market_module.get_bars(symbol="rb", interval="1m", limit=10)
+        bars = result["bars"]
+        assert [bar["source"] for bar in bars] == ["tq", "tick"]
+        assert [bar["provisional"] for bar in bars] == [False, True]
+        assert bars[-1]["final"] is True
+
     async def test_unknown_symbol_400(self, fake_store: None, tmp_path) -> None:
         from fastapi import HTTPException
 

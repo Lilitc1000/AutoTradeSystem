@@ -15,7 +15,6 @@ from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     bucket_start,
 )
 from scripts.data.build_intervals import (
-    TARGETS_1M,
     _aggregate_intervals,
     _aggregate_session,
     _check_no_nan_overwrite,
@@ -39,6 +38,38 @@ def _bars(rows: list[tuple[str, float, object, float]]) -> pd.DataFrame:
             "contract": [r[2] for r in rows],
         }
     )
+
+
+def _capture_build(
+    monkeypatch: pytest.MonkeyPatch,
+    df1: pd.DataFrame,
+    existing: pd.DataFrame,
+    *,
+    replace: bool = False,
+    replace_start: str | None = None,
+) -> tuple[dict[str, pd.DataFrame], int]:
+    """注入 load/save，执行 build_symbol("rb") 并返回捕获的写入结果。"""
+    saved: dict[str, pd.DataFrame] = {}
+
+    def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
+        if interval == "1m":
+            return df1
+        if interval == "5m":
+            return existing
+        return None
+
+    def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
+        saved[interval] = df
+
+    monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
+    monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
+    if replace:
+        written = build_symbol("rb", replace=True)
+    elif replace_start is not None:
+        written = build_symbol("rb", replace_start=replace_start)
+    else:
+        written = build_symbol("rb")
+    return saved, written
 
 
 class TestBuildIntervalsMerge:
@@ -84,7 +115,8 @@ class TestBuildIntervalsMerge:
         monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
         monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
 
-        assert build_symbol("rb") == len(TARGETS_1M)
+        # 不完整最后桶按守卫跳过写入，因此写入周期数不再恒等于全部周期。
+        assert build_symbol("rb") > 0
 
         out = saved["5m"].set_index("ts")
         # 历史长尾（1m 未覆盖）：contract/OI 原样保留
@@ -141,6 +173,41 @@ class TestBuildIntervalsMerge:
         assert kept["close"] == 3490.0
         assert kept["contract"] == "rb2610"
         assert kept["open_interest"] == 500.0
+
+    def test_incomplete_last_bucket_guard_applies_to_replace_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """replace-start 不得用缺 09:04 的半成品桶覆盖 10-22 既有官方行。"""
+        df1 = _bars(
+            [
+                ("2026-10-21 09:00", 3400.0, "rb2701", 600.0),
+                ("2026-10-21 09:01", 3401.0, "rb2701", 601.0),
+                ("2026-10-21 09:02", 3402.0, "rb2701", 602.0),
+                ("2026-10-21 09:03", 3403.0, "rb2701", 603.0),
+                ("2026-10-21 09:04", 3404.0, "rb2701", 604.0),
+                ("2026-10-22 09:00", 3500.0, "rb2701", 1000.0),
+                ("2026-10-22 09:01", 3501.0, "rb2701", 1001.0),
+                ("2026-10-22 09:02", 3502.0, "rb2701", 1002.0),
+                ("2026-10-22 09:03", 3503.0, "rb2701", 1003.0),
+            ]
+        )
+        existing = _bars(
+            [
+                ("2026-10-21 09:00", 3390.0, "rb2610", 500.0),
+                ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
+                ("2026-10-22 09:05", 3495.0, "rb2610", 500.0),
+            ]
+        )
+        saved, _written = _capture_build(
+            monkeypatch, df1, existing, replace_start="2026-10-22"
+        )
+
+        out = saved["5m"].set_index("ts")
+        assert out.loc[pd.Timestamp("2026-10-21 09:00"), "close"] == 3390.0
+        assert out.loc[pd.Timestamp("2026-10-22 09:00"), "close"] == 3490.0
+        assert out.loc[pd.Timestamp("2026-10-22 09:05"), "close"] == 3495.0
+        # 缺根 10-22 09:00 桶没有被 1m 聚合新增/覆盖
+        assert out.loc[pd.Timestamp("2026-10-22 09:00"), "contract"] == "rb2610"
 
     def test_existing_rows_keep_legacy_source_and_new_rows_use_agg_source(
         self, monkeypatch: pytest.MonkeyPatch
@@ -340,7 +407,7 @@ class TestBuildIntervalsMerge:
     def test_swap_boundary_nan_stays_nan_without_history(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """无历史值时不 ffill，NaN 保持并交给数据校验暴露。"""
+        """无历史值时不 ffill，NaN 保持并交给数据校验暴露（最后桶须完整）。"""
         df1 = _bars(
             [
                 ("2026-10-22 09:00", 3500.0, "rb2701", 1000.0),
@@ -349,6 +416,10 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:03", 3503.0, "rb2701", 1003.0),
                 ("2026-10-22 09:04", 3504.0, "rb2701", 1004.0),
                 ("2026-10-22 09:05", 3505.0, float("nan"), float("nan")),
+                ("2026-10-22 09:06", 3506.0, float("nan"), float("nan")),
+                ("2026-10-22 09:07", 3507.0, float("nan"), float("nan")),
+                ("2026-10-22 09:08", 3508.0, float("nan"), float("nan")),
+                ("2026-10-22 09:09", 3509.0, float("nan"), float("nan")),
             ]
         )
         existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0)])
@@ -709,3 +780,20 @@ class TestCrossSourceBuckets:
         aggregated = _aggregate_session(frame, "rb", 5)
         assert len(aggregated) == 1
         assert aggregated["source"].tolist() == ["ctp"]
+
+    def test_bucket_with_tick_propagates_tick_source(self) -> None:
+        """桶内含 tick 末根 → 派生桶 source=tick（读端映射 provisional）。"""
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["tq", "tq", "tq", "tq", "tick"]
+        aggregated = _aggregate_session(frame, "rb", 5)
+        assert len(aggregated) == 1
+        assert aggregated["source"].tolist() == ["tick"]
+
+    def test_mixed_ctp_tq_with_tick_still_dropped(self) -> None:
+        """tick 不改变 mixed ctp/tq 规则：跨源桶仍整桶剔除留 gap。"""
+        timestamps = _minute_range("2026-11-10 09:00", "2026-11-10 09:05")
+        frame = _bars_frame(_live_bars("rb", timestamps))
+        frame["source"] = ["ctp", "tq", "tq", "tq", "tick"]
+        aggregated = _aggregate_session(frame, "rb", 5)
+        assert aggregated.empty

@@ -23,13 +23,15 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.types import Price, Quantity
-from futures_trading.processes.tq_stream import (
+from futures_trading.processes.tick_final import (
     TickFinalState,
+    _is_session_last_bar,
+)
+from futures_trading.processes.tq_stream import (
     _bar_from_row,
     _bar_payload,
     _collect_forming_bars,
     _collect_persist_rows,
-    _is_session_last_bar,
     _load_watermarks,
     _payload_from_bar,
     _queue_persist_bars,
@@ -44,6 +46,8 @@ from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     interval_name,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregator import BarAggregator
+from tests.support.tick_bars import make_minute_bar as _minute_bar
+from tests.support.tick_bars import make_tick as _tick
 
 T0 = datetime(2026, 11, 10, 9, 0, 0)
 
@@ -56,16 +60,6 @@ def _quote(ts: str, last: object = 3500.0, volume: object = 1000, oi: object = 5
         volume=volume,
         open_interest=oi,
         underlying_symbol="SHFE.rb2701",
-    )
-
-
-def _tick(ts: datetime, price: str = "3500", volume: int = 1000, oi: int = 500) -> Tick:
-    return Tick(
-        symbol="rb",
-        ts=ts,
-        last_price=Price(Decimal(price)),
-        volume=Quantity(Decimal(volume)),
-        open_interest=Quantity(Decimal(oi)),
     )
 
 
@@ -509,31 +503,6 @@ class TestTimestampAlignment:
         forming_payload = _payload_from_bar(forming, "rb2701")
 
         assert final_payload["ts"] == forming_payload["ts"] == "2026-11-10T09:00:00"
-
-
-def _minute_bar(
-    ts: datetime,
-    close: int = 3500,
-    *,
-    volume: int = 10,
-    oi: int = 500,
-    symbol: str = "rb",
-    final: bool = True,
-) -> Bar:
-    """构造一根 1m final（测试用；OHLC 与 close 保持简单单调关系）。"""
-    return Bar(
-        symbol=symbol,
-        interval_minutes=1,
-        ts=ts,
-        open=Price(Decimal(str(close - 1))),
-        high=Price(Decimal(str(close + 1))),
-        low=Price(Decimal(str(close - 2))),
-        close=Price(Decimal(str(close))),
-        volume=Quantity(Decimal(volume)),
-        open_interest=Quantity(Decimal(oi)),
-        contract=f"{symbol}2701",
-        final=final,
-    )
 
 
 class TestSessionEndDetection:

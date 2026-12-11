@@ -3,6 +3,7 @@
 tests/infrastructure/test_bar_aggregation.py
 tests/infrastructure/test_trading_sessions.py
 tests/infrastructure/test_parquet_store.py
+tests/infrastructure/test_parquet_store_tick.py
 tests/infrastructure/test_bar_accumulator.py
 tests/infrastructure/test_bar_aggregator.py
 tests/infrastructure/test_ctp_adapters.py

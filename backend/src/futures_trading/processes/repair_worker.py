@@ -29,17 +29,17 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from futures_trading.processes.derived_consistency import consistency_report, entry_days
 from futures_trading.processes.derived_repair import (
     RepairOutcome,
     clear_dirty_entries,
-    consistency_issues,
-    entry_days,
     group_dirty_entries,
     read_dirty_entries,
     repair_symbols,
 )
 from futures_trading.trading.infrastructure.trading_sessions import (
-    in_trading_window,
+    is_tradable,
+    static_sessions,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [repair_worker] %(message)s")
@@ -63,6 +63,32 @@ def _configured_interval() -> int:
     return value
 
 
+def _default_consistency_checker(symbols: list[str], day: date) -> list[str]:
+    """默认一致性检查：numeric + 未检查（NO_SOURCE 白名单除外）。
+
+    只返回 numeric 会漏掉 ``skipped``（无交易日窗口/日历不可用/1m 无数据）：
+    修复结果未被验证却仍 compare-delete，违反 INV-D-6。``NO_SOURCE`` 品种
+    由 ``ConsistencyReport.blocking_skipped`` 排除。
+    """
+    return consistency_report(symbols, day).clear_blocking_messages
+
+
+def _defer_for_session(symbol: str, moment: datetime) -> bool:
+    """精确 session 判定：是否应延后修复（True = 交易中/未知/异常）。
+
+    不能用宽窗口 ``in_trading_window``（15:00–15:05 仍判交易中）；必须
+    ``static_sessions`` 非空 + ``is_tradable``。未知品种与判断异常一律保守
+    延后，避免与实时聚合/落盘竞争。
+    """
+    try:
+        if not static_sessions(symbol):
+            return True
+        return bool(is_tradable(symbol, moment))
+    except Exception as exc:  # noqa: BLE001 - 窗口未知保守延后
+        logger.warning("精确 session 判断失败 %s（本轮延后）：%s", symbol, exc)
+        return True
+
+
 def repair_cycle(
     *,
     entries_reader: Callable[[], list[dict[str, Any]]] | None = None,
@@ -70,7 +96,7 @@ def repair_cycle(
     repairer: Callable[[list[str]], RepairOutcome] | None = None,
     consistency_checker: Callable[[list[str], date], list[str]] | None = None,
     clearer: Callable[[Any, str, list[dict[str, Any]]], int | None] | None = None,
-    today: date | None = None,
+    now: datetime | None = None,
     redis_client: Any | None = None,
 ) -> dict[str, int]:
     """执行一轮修复并汇总计数（所有依赖可注入以便单测）。
@@ -83,12 +109,14 @@ def repair_cycle(
     ``--replace-start``，不猜全量替换。
     """
     read = entries_reader or read_dirty_entries
-    in_window = window_checker or in_trading_window
-    check_consistency = consistency_checker or consistency_issues
+    moment = now or datetime.now()
+    in_window = window_checker or (
+        lambda symbols: any(_defer_for_session(symbol, moment) for symbol in symbols)
+    )
+    check_consistency = consistency_checker or _default_consistency_checker
     clear = clearer or (
         lambda client, symbol, entries: clear_dirty_entries(client, symbol, entries)
     )
-    current_day = today or datetime.now().date()
 
     entries = read()
     grouped = group_dirty_entries(entries)
@@ -137,7 +165,7 @@ def repair_cycle(
     cleared: list[str] = []
     for symbol in sorted(repaired_set):
         problems: list[str] = []
-        for affected_day in entry_days(grouped[symbol], current_day):
+        for affected_day in entry_days(grouped[symbol]):
             try:
                 problems.extend(check_consistency([symbol], affected_day))
             except Exception as exc:  # noqa: BLE001 - 检查异常按失败保留

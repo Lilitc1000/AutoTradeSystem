@@ -25,6 +25,9 @@ CFFEX 金融 09:30（09:25 集合竞价不生成事件）。
   品种的行替换对应品种（包含本次新增事件），其他品种原样保留；指定品种在
   roll_events 中缺失/为空时保留旧行并标 `validation=not_in_roll_events`，
   绝不整文件删除其他品种。自动刷新只走这条增量路径，避免全量超时。
+  **增量语义（2026-12-11 修复）**：同 `(ts, old_contract, new_contract,
+  old_price, new_price)` 的旧已验证结果原样沿用，只有新增或价格/合约变更
+  的事件才重新走 15m/3m 校验；不因重跑整品种把历史 `ok_tq_daily` 降级。
 - `--no-resume`：从 roll_events 全量重校验（手工兜底，可能耗时数十分钟）。
 """
 
@@ -74,6 +77,30 @@ def load_validated(path: Path) -> dict[str, list[dict[str, object]]]:
     }
 
 
+def _event_key(event: dict[str, object]) -> tuple[str, str, str, str, str]:
+    """事件身份键：ts + 旧/新合约 + 旧/新价格（任一变化都视为新事件）。"""
+    return (
+        str(event.get("ts")),
+        str(event.get("old_contract")),
+        str(event.get("new_contract")),
+        str(event.get("old_price")),
+        str(event.get("new_price")),
+    )
+
+
+def _carry_previous_validation(
+    target: dict[str, object], source: dict[str, object]
+) -> None:
+    """同 key 的旧结果原样沿用；旧行缺 verified 时不伪造，留给本次校验。"""
+    if "verified" not in source:
+        return
+    target["verified"] = source["verified"]
+    if "validation" in source:
+        target["validation"] = source["validation"]
+    if "validation_note" in source:
+        target["validation_note"] = source["validation_note"]
+
+
 def merge_validated_events(
     events: dict[str, list[dict[str, object]]],
     previous: dict[str, list[dict[str, object]]],
@@ -86,6 +113,10 @@ def merge_validated_events(
     - empty：wanted 中该品种存在但没有事件。
     这两类保留旧 validated 行并显式标 `not_in_roll_events`（fail-closed），
     绝不删除未点名或其他品种；未点名品种原样保留。
+
+    增量语义：wanted 品种中与旧 validated 同 `(ts, old_contract,
+    new_contract, old_price, new_price)` 的事件沿用旧 verified/validation/
+    validation_note；main 只校验仍缺 verified 的新增/变更事件。
     """
     merged = {symbol: [dict(row) for row in rows] for symbol, rows in previous.items()}
     missing: list[str] = []
@@ -97,7 +128,17 @@ def merge_validated_events(
         elif not rows:
             empty.append(symbol)
         else:
-            merged[symbol] = [dict(row) for row in rows]
+            previous_by_key = {
+                _event_key(row): row for row in previous.get(symbol, [])
+            }
+            merged_rows: list[dict[str, object]] = []
+            for row in rows:
+                new_row = dict(row)
+                old_row = previous_by_key.get(_event_key(row))
+                if old_row is not None:
+                    _carry_previous_validation(new_row, old_row)
+                merged_rows.append(new_row)
+            merged[symbol] = merged_rows
             continue
         # 指定品种本次无法校验：保留旧行但明确置为未验证，回测会计入 unverified。
         for event in merged.get(symbol, []):
@@ -180,6 +221,28 @@ def main() -> int:
             print(f"[警告] roll_events 这些品种无事件：{','.join(empty)}（保留旧行并标 not_in_roll_events）")
     else:
         raw = load_events_for_validation(path, out_path, wanted, no_resume=args.no_resume)
+
+    def save() -> None:
+        """每个品种结束即落盘，避免大品种池校验被 OOM 杀掉后全部丢失。"""
+        tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, out_path)
+
+    if args.merge_validated:
+        pending_events = [
+            (symbol, event)
+            for symbol, rows in raw.items()
+            if symbol not in skipped_symbols
+            and (wanted is None or symbol in wanted)
+            for event in rows
+            if "verified" not in event
+        ]
+        if not pending_events:
+            # 点名品种全部是旧事件（同 key 结果已沿用）：不启动 tqsdk，也不重跑。
+            save()
+            print(f"已写入 {out_path}；无新增/变更事件，跳过 tqsdk 校验")
+            return 0
+
     user = os.getenv("TQ_USER", "")
     password = os.getenv("TQ_PASS", "")
     if not user or not password:
@@ -216,12 +279,6 @@ def main() -> int:
             cache[key] = {}
             return {}
 
-    def save() -> None:
-        """每个品种结束即落盘，避免大品种池校验被 OOM 杀掉后全部丢失。"""
-        tmp = out_path.with_suffix(out_path.suffix + ".tmp")
-        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, out_path)
-
     verified = unverified = checked_symbols = 0
     try:
         for symbol, rows in raw.items():
@@ -237,6 +294,9 @@ def main() -> int:
             except KeyError:
                 tick = Decimal("1")
             for event in rows:
+                if args.merge_validated and "verified" in event:
+                    # 同 key 旧结果已由 merge 沿用，不重新校验（防历史结果被降级）。
+                    continue
                 event_date = str(event["ts"])[:10]
                 event_ts = str(event["ts"])
                 old_ts = event_ts

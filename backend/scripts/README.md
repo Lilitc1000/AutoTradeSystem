@@ -35,6 +35,8 @@
 | `audit_roll_alignment.py` | 只读审计换月事件与 1m bar 价格对齐（new/old/both/unknown/no_bar） | 输出 JSON+Markdown；不修改 Parquet；无 1m 的旧事件记 no_bar |
 | `verify_data.py` | OHLC/间隔/收盘覆盖/聚合一致性/跳变校验 | `maintenance.py` 调用；失败不阻断维护 |
 | `reconcile_intervals.py` | session bucket 派生 5m/15m/60m，TDX/TQ/重叠三段对账 + 差异分类 | 只读不写生产；默认报告落 `data/acceptance/20261116/reconcile-v2/`；`--days` 默认 30，`--compare-tq` 可选 |
+| `repair_bar_metadata.py` | 一次性补派生 Parquet 的 `symbol`/`interval_minutes`（默认 dry-run） | 只改这两列，OHLCV/series/contract/source 不动；`--apply` 前备份 + manifest，`--rollback` 可逆 |
+| `repair_bar_contract_labels.py` | 按主力映射只修 K 线 `contract` 标签（默认 dry-run） | 默认最近 7 天（`--days`）或 `--start/--end`；`--symbols` 默认全部（无映射/NO_SOURCE 跳过）；只改 contract，OHLCV/series/source 不动；`--apply` 前备份 + manifest，`--rollback` 可逆；maintenance 每日 build 后调用 |
 
 ## 一次性脚本（oneoff）
 
