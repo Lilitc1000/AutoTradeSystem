@@ -190,7 +190,7 @@ class LateBarLogReporter:
     WARNING 会在开盘/重连补历史时刷屏。本类把一批 ``(interval, ts)`` 按
     ``ts.date()`` 汇总：INFO 只报一次根数/影响周期/最新时间；同一
     symbol+日期的后续记录降为 DEBUG，仍保留完整 interval 明细。
-    空列表不产生任何日志，也不影响 dirty 写入与聚合行为。
+    空列表不产生任何日志；``dirty`` 只影响文案，seed 路径不写 dirty。
     """
 
     def __init__(self) -> None:
@@ -201,8 +201,14 @@ class LateBarLogReporter:
         symbol: str,
         source: str,
         late: Sequence[tuple[str, datetime]],
+        *,
+        dirty: bool = True,
     ) -> None:
-        """记录一批迟到桶；``source`` 只用于 DEBUG 明细标注调用路径。"""
+        """记录一批迟到桶；``source`` 只用于 DEBUG 明细标注调用路径。
+
+        ``dirty=False`` 用于启动 seed 的历史迟到：seed 已补写水位之后的
+        final，这类迟到只记日志、不进入 repair，文案如实标注。
+        """
         if not late:
             return
         grouped: dict[date, list[tuple[str, datetime]]] = {}
@@ -230,12 +236,13 @@ class LateBarLogReporter:
             ordered = [name for name in AGG_INTERVALS if name in affected]
             ordered += sorted(affected.difference(ordered))
             logger.info(
-                "%s %s：迟到 1m %d 根，影响 %s，最新 %s，已写 dirty",
+                "%s %s：迟到 1m %d 根，影响 %s，最新 %s，%s",
                 symbol,
                 day.isoformat(),
                 len(timestamps),
                 "/".join(ordered),
                 timestamps[-1].strftime("%H:%M"),
+                "已写 dirty" if dirty else "仅记日志（seed 已补写 final）",
             )
             logger.debug(
                 "迟到明细 %s %s（%s）：%s",

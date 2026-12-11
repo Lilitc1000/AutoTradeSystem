@@ -319,10 +319,19 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   交易日历不可用（无缓存且刷新失败）fail-closed 跳过当天（K-04）。交易日流程：pause tq_stream →
   `scripts/data/backfill.py --with-secondary`（只补 day/1m + 次主连 L7 的 1m，子进程
   `fetch_exhq.py --only-today`）→ resume → `verify_data.py --future-only` 门禁（未来日期即中止后续）
+  → `scripts/data/finalize_last_bar.py` 一次无状态末根补拉（只补本地缺的 session 末根 1m，
+  附 `source=tq`；失败只日志、不阻断 build；同日盘末根 11:29/14:59/15:14）
   → `build_intervals.py`（1m 按精确 session 分桶聚合 3m/5m/15m/30m/60m/4h，与实时 `MultiIntervalAggregator` 同口径）
   → **末根/末桶完整性门禁 `_integrity_gate`**（1m 末根与全部分钟周期最后桶缺失即 FAIL，跳过 lifecycle/verify）
   → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
   backfill 或 future 门禁失败会跳过 build/lifecycle，integrity 失败会跳过 lifecycle/verify，不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合
+- **收盘后短窗口末根补拉**（maintenance 进程内，与 16:30 共用调度循环，不新增容器）：收盘时点
+  `11:30/15:00/15:15/23:00/01:00/02:30` 后 **+30s 首次**执行 `finalize_last_bar.py`；失败/仍有
+  缺失按 **+2/5/10/20/30 分钟**重试，成功或无目标（CLI 退出 0）即结束本轮，窗口结束
+  （收盘 +30 分钟或下一收盘首枪前）停止；15:00 窗口让位 15:15 CFFEX 收盘。无状态、不写
+  Redis pending/退避/deadline；进程重启后从下一个收盘时点重新调度（不追当前窗口）。16:30 全量
+  维护内的 `finalize` 作为兜底保留。不覆盖已有 `tq/ctp/tdx`，零成交量接受，`contract` 必须来自
+  `MainContractMap` 的具体月份合约（KQ.m/L8/888 拒绝）。
 - lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`lifecycle.py` 模块 docstring
   与 argparse 描述已同步为“min1 聚合层短期保留、1m 主历史不清理”，以 `--interval min1` 的实际调用为准（K-05/F-21）
 - tq_stream 启动配置：默认 **全部注册品种（当前 86）× 只订阅 1m**（`TQ_SYMBOLS` 可覆盖；`--intervals` 只接受 1m）。
@@ -337,7 +346,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `STANDARD` 工作日日盘 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY` 仅工作日 08:55–15:16（无夜盘）；
   `SIMNOW_7X24` 每天 16:00–次日 09:00；**三档窗口外 trade 均不启动/不重连并 INFO 下次开启**
   （`STANDARD` 亦受窗口约束，不再“交易常连”）；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
-- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
+- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。**CTP 末根由本地 `CtpMinuteAggregator.flush_due` 在段末闭合**（无 TQ/CTP finalizer），断线/重启 `reset()` 丢弃未闭合桶、零 tick 不产 final，均为 gap；CTP 历史缺口由 TQ/ExHq backfill 回补，不作为 CTP 实时 final。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
 - 列表批量行情（2026-11-18，已提交 `75e73a1`）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
 ## CTP / 交易（踩坑定论）

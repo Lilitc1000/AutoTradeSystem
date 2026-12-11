@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -395,3 +397,56 @@ class TestPayloadToBar:
         bar = parquet_store.payload_to_bar(payload)
         assert bar is not None
         assert bar.open_interest == Decimal("0")
+
+
+def test_concurrent_appends_keep_all_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """per-file flock：并发读-改-写不得丢行（末根补拉 + tq_stream）。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    barrier = threading.Barrier(4)
+
+    def writer(worker: int) -> None:
+        barrier.wait()
+        for index in range(40):
+            ts = datetime(2026, 11, 10, 9, 0) + timedelta(
+                minutes=worker * 40 + index
+            )
+            parquet_store.append_bars(
+                [_bar(ts.isoformat(), 3500 + index)], "rb", "5m"
+            )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(writer, range(4)))
+
+    rows = _read(tmp_path)
+    assert len(rows) == 160
+    assert rows["ts"].is_unique
+
+
+def test_bar_source_at_reads_only_target_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    target = datetime(2026, 11, 10, 9, 0)
+    parquet_store.append_bars(
+        [_bar(target.isoformat(), 3500)], "rb", "5m", source="tick"
+    )
+    assert parquet_store.bar_source_at("rb", "5m", target) == "tick"
+    assert parquet_store.bar_source_at(
+        "rb", "5m", target + timedelta(minutes=5)
+    ) is None
+
+
+def test_nested_file_lock_fails_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """flock 对同进程不同 fd 仍互斥：同一线程重入直接报错，避免自死锁。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    path = tmp_path / "bars" / "5m" / "rb.parquet"
+    with (
+        parquet_store._file_lock(path),
+        pytest.raises(RuntimeError, match="重复获取"),
+        parquet_store._file_lock(path),
+    ):
+        pass

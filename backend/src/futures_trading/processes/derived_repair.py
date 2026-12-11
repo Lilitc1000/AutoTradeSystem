@@ -33,7 +33,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from futures_trading.processes.derived_consistency import (
@@ -70,6 +70,29 @@ GLOBAL_BUILD_LOCK_TTL_SECONDS = 4 * 3600
 GLOBAL_BUILD_LOCK_WAIT_SECONDS = 600.0
 GLOBAL_BUILD_LOCK_POLL_SECONDS = 1.0
 FULL_BUILD_COMMAND = ["python3", BUILD_INTERVALS_SCRIPT]
+# 同一品种 1m/末桶缺口日志的进程内节流（30 分钟一条，不引入 Redis 状态）。
+# 进程重启后从零计时；缺口本身由 dirty 保留，节流只影响日志量。
+INCOMPLETE_LOG_INTERVAL_SECONDS = 30 * 60
+_INCOMPLETE_LOG_AT: dict[str, datetime] = {}
+
+
+def _log_incomplete_deferred(
+    symbol: str, reason: str, *, now: datetime | None = None
+) -> bool:
+    """记录一次 1m/末桶缺口 deferred；同品种 30 分钟内只打印一条。
+
+    返回是否实际打印。缺口不 build、不清 dirty，由 backfill/实时补写或
+    TQ 末根补拉后自动恢复；节流仅避免 repair_worker 每 60s 对同一缺口刷屏。
+    """
+    moment = now or datetime.now()
+    previous = _INCOMPLETE_LOG_AT.get(symbol)
+    if previous is not None and moment - previous < timedelta(
+        seconds=INCOMPLETE_LOG_INTERVAL_SECONDS
+    ):
+        return False
+    _INCOMPLETE_LOG_AT[symbol] = moment
+    logger.warning("derived_repair=DEFERRED reason=incomplete_1m symbol=%s：%s", symbol, reason)
+    return True
 
 
 @dataclass(frozen=True)
@@ -586,11 +609,7 @@ def repair_symbols(
                 reason = f"检查异常：{str(exc)[:120]}"
             if reason:
                 incomplete.append(symbol)
-                logger.warning(
-                    "derived_repair=DEFERRED reason=incomplete_1m symbol=%s：%s",
-                    symbol,
-                    reason,
-                )
+                _log_incomplete_deferred(symbol, reason)
             else:
                 ready.append(symbol)
         if not ready:

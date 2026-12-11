@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -46,6 +47,35 @@ class TestRepairCycleIncomplete1m:
         assert counts["deferred"] == 1
         assert counts["repaired"] == 0
         assert counts["cleared"] == 0
+
+    def test_incomplete_gap_log_is_emitted_once_per_window(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """同一品种连续多轮缺口只打一条（进程内 30 分钟节流，不需要 Redis）。"""
+        monkeypatch.setattr(derived_repair, "_INCOMPLETE_LOG_AT", {})
+        monkeypatch.setattr(
+            derived_repair,
+            "incomplete_last_minute",
+            lambda _symbol, _entries: "2026-11-06 最后 1m 桶 14:59 缺失",
+        )
+        monkeypatch.setattr(derived_repair, "_run_command", lambda _c: True)
+
+        with caplog.at_level(logging.WARNING, logger="derived_repair"):
+            for _ in range(3):
+                repair_worker.repair_cycle(
+                    entries_reader=lambda: [_entry("rb")],
+                    window_checker=lambda _symbols: False,
+                    redis_client=_FakeRedis(),
+                )
+
+        logs = [
+            record
+            for record in caplog.records
+            if "reason=incomplete_1m" in record.getMessage()
+        ]
+        assert len(logs) == 1
 
     def test_complete_last_1m_resumes_build(
         self, monkeypatch: pytest.MonkeyPatch

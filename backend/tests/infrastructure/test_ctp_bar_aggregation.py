@@ -2,7 +2,7 @@
 
 覆盖：1m OHLCV/量/OI、首 tick/间隔/覆盖守卫、段末 flush、午休不混桶、
 集合竞价过滤、缺分钟 data_gap、换月合约隔离、1m partial 不派生、
-day 缺首根 partial、重连 reset。
+day 缺首根 partial、重连 reset、零 tick 不产 final。
 """
 
 from __future__ import annotations
@@ -137,6 +137,14 @@ class TestCtpMinuteAggregator:
         assert closed.bar.final is True
         assert agg.flush_due(_at(day, 15, 0, 2)) is None
 
+    def test_flush_due_without_any_tick_produces_no_final(self) -> None:
+        """零 tick 不产 final：没有未闭合桶时 flush_due 直接返回 None。"""
+        agg = CtpMinuteAggregator("rb", "rb2701")
+
+        assert agg.flush_due(_at("2026-11-10", 15, 0, 1)) is None
+        assert agg.open_bucket() is None
+        assert agg.pop_gaps() == []
+
     def test_missing_minute_records_gap_without_fake_bar(self) -> None:
         agg = CtpMinuteAggregator("rb", "rb2701")
         day = "2026-11-10"
@@ -252,6 +260,14 @@ class TestCtpSymbolBarAggregator:
         assert set(by_contract) == {"rb2601", "rb2701"}
         assert by_contract["rb2601"].bar.close == Price(Decimal("3502"))
         assert by_contract["rb2701"].bar.close == Price(Decimal("3603"))
+
+    def test_flush_due_without_ticks_produces_no_events(self) -> None:
+        """零 tick 的品种段末无桶、无 final；不伪造空 bar。"""
+        agg = CtpSymbolBarAggregator("rb")
+
+        assert agg.flush_due(_at("2026-11-10", 15, 0, 1)) == []
+        assert agg.pending_buckets() == []
+        assert agg.open_minute_buckets() == []
 
     def test_reset_discards_unfinished_bucket(self) -> None:
         agg = CtpSymbolBarAggregator("rb")

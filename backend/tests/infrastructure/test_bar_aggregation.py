@@ -243,6 +243,44 @@ class TestMultiIntervalAggregator:
             _at("2026-11-10", 9, 5)
         ]
 
+    def test_seeded_1m_replay_is_not_late(self) -> None:
+        """seed 已补写 14:59 派生桶后，实时回放同一 1m 不得再判 late。
+
+        夜盘 21:00 启动：seed 用 TQ 200 根补写 14:59 派生桶并推进水位，
+        1m 水位回退一根使实时路径再次发布 14:59；这不是真正的新迟到，
+        不得为每个派生周期重复写 ``late_1m`` dirty（54 个伪脏）。
+        """
+        day = "2026-11-10"
+        agg = MultiIntervalAggregator("rb", {"5m": 5})
+        bars = [_bar(_at(day, 14, minute), 3500 + minute) for minute in range(55, 60)]
+        agg.seed(bars)
+        assert agg.pop_late_bars() == []
+
+        assert agg.on_final(_bar(_at(day, 14, 59), 3599), now=_at(day, 15, 0)) == []
+        assert agg.pop_late_bars() == []
+
+    def test_new_late_1m_after_seed_is_still_recorded(self) -> None:
+        """seed 未消费过的真正新迟到 1m 仍必须登记（供调用方写 dirty）。"""
+        day = "2026-11-10"
+        agg = MultiIntervalAggregator("rb", {"5m": 5})
+        # seed 09:00 桶缺首根 → 跳过并推进水位；09:00 从未被 seed 消费
+        agg.seed([_bar(_at(day, 9, minute), 3500 + minute) for minute in range(2, 10)])
+        assert agg.pop_late_bars() == []
+
+        agg.on_final(_bar(_at(day, 9, 0), 3500), now=_at(day, 9, 6))
+        assert ("5m", _at(day, 9, 0)) in agg.pop_late_bars()
+
+    def test_repeated_seed_of_same_1m_does_not_record_late(self) -> None:
+        """重连/重复订阅再次 seed 同一 1m 时不得重复登记 seed 迟到。"""
+        day = "2026-11-10"
+        agg = MultiIntervalAggregator("rb", {"5m": 5})
+        bars = [_bar(_at(day, 14, minute), 3500 + minute) for minute in range(55, 60)]
+        agg.seed(bars)
+        assert agg.pop_late_bars() == []
+
+        agg.seed(bars)
+        assert agg.pop_late_bars() == []
+
     def test_missing_1m_is_recorded_as_gap(self) -> None:
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb")

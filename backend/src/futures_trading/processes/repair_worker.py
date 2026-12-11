@@ -9,6 +9,8 @@ compare-and-delete 清 dirty（保留期间 tq_stream 新写入），失败保�
 
 边界：
 - 不读 TQ/CTP、不连 DB、不写 1m，只重建派生周期（3m/5m/15m/30m/60m/4h）；
+- 1m/末桶未补齐时由共享服务 ``repair_symbols`` 前置检查直接 deferred：不 build、
+  不清 dirty，等 backfill/实时补写后自动恢复（同一品种缺口日志 30 分钟最多一条）；
 - 交易中的品种、锁被 maintenance/其它 worker 占用的品种延后，避免与
   实时聚合/落盘竞争；maintenance 全量 build 持有全局构建锁时整轮延后，不 build；
 - 轮询间隔由 ``ATS_DERIVED_REPAIR_INTERVAL`` 覆盖（秒，默认 60）；
@@ -29,6 +31,9 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from redis.exceptions import RedisError
+
+from futures_trading.common.instrument_registry import NO_SOURCE_SYMBOLS
 from futures_trading.processes.derived_consistency import consistency_report, entry_days
 from futures_trading.processes.derived_repair import (
     RepairOutcome,
@@ -102,11 +107,15 @@ def repair_cycle(
     """执行一轮修复并汇总计数（所有依赖可注入以便单测）。
 
     返回 ``dirty/deferred/repaired/repair_failed/consistency_failed/cleared``
-    计数；没有 dirty 时也返回全零。交易窗口内、锁被其它进程占用或 Redis
-    不可用都计入 ``deferred``；修复失败或一致性失败都不清 dirty。清 dirty
-    走 compare-and-delete，只删本轮读取到的 entry 快照，保留期间新写入。
-    默认修复器会把本轮 dirty entry 交给共享服务，以最早 late_ts 日期做
-    ``--replace-start``，不猜全量替换。
+    计数；没有 dirty 时也返回全零。交易窗口内、锁被其它进程占用、Redis
+    不可用或 1m/末桶未补齐都计入 ``deferred``；修复失败或一致性失败都不清
+    dirty。清 dirty 走 compare-and-delete，只删本轮读取到的 entry 快照，
+    保留期间新写入。默认修复器会把本轮 dirty entry 交给共享服务，以最早
+    late_ts 日期做 ``--replace-start``，不猜全量替换。
+
+    ``NO_SOURCE`` 品种没有行情源，本不该有 dirty（与 ``derived_consistency``
+    白名单同口径）：残留 dirty 直接 compare-and-delete 清掉（不 build、不计
+    dirty/deferred），避免停更品种每轮空转/刷屏。
     """
     read = entries_reader or read_dirty_entries
     moment = now or datetime.now()
@@ -120,6 +129,28 @@ def repair_cycle(
 
     entries = read()
     grouped = group_dirty_entries(entries)
+
+    # NO_SOURCE 品种没有行情源、长期无 1m：本不该有 dirty（历史遗留也应
+    # 清掉）。直接 compare-and-delete，不 build、不计入 dirty/deferred，
+    # 避免每轮对停更品种空转/刷屏。
+    cleared: list[str] = []
+    for symbol in sorted(grouped):
+        if symbol.upper() not in NO_SOURCE_SYMBOLS:
+            continue
+        no_source_entries = grouped.pop(symbol)
+        try:
+            removed = clear(redis_client, symbol, no_source_entries)
+        except (RedisError, OSError, ValueError, RuntimeError) as exc:
+            logger.warning(
+                "清除 NO_SOURCE 品种脏标记异常 %s（保留待下次重试）：%s", symbol, exc
+            )
+            continue
+        if removed is None:
+            logger.warning(
+                "清除 NO_SOURCE 品种脏标记失败 %s（保留待下次重试）", symbol
+            )
+            continue
+        cleared.append(symbol)
     if repairer is not None:
         repair = repairer
     else:
@@ -162,7 +193,6 @@ def repair_cycle(
     repair_failed.extend(sorted(unaccounted))
 
     consistency_failed: list[str] = []
-    cleared: list[str] = []
     for symbol in sorted(repaired_set):
         problems: list[str] = []
         for affected_day in entry_days(grouped[symbol]):
@@ -179,7 +209,7 @@ def repair_cycle(
             continue
         try:
             removed = clear(redis_client, symbol, grouped[symbol])
-        except Exception as exc:  # noqa: BLE001 - 清标记失败保留 dirty
+        except (RedisError, OSError, ValueError, RuntimeError) as exc:
             logger.warning("清除派生脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
             continue
         if removed is None:
@@ -231,9 +261,20 @@ def main() -> int:
         interval,
         REPAIR_INTERVAL_ENV if os.getenv(REPAIR_INTERVAL_ENV) else "默认",
     )
+    # 常驻模式需要 Redis 做跨进程锁与 NO_SOURCE dirty 清理；连接失败仍继续
+    # 正常修复（加锁/清理 fail-soft，由共享服务降级为 deferred）。
+    redis_client: Any | None = None
+    try:
+        import redis
+
+        from futures_trading.common.settings import settings
+
+        redis_client = redis.from_url(settings.redis_url, decode_responses=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("repair_worker 初始 Redis 连接失败（锁/清理降级）：%s", exc)
     while not stop.is_set():
         try:
-            repair_cycle()
+            repair_cycle(redis_client=redis_client)
         except Exception as exc:  # noqa: BLE001 - 单轮失败不退出，下一轮重试
             logger.error("修复轮次异常（下一轮重试）：%s", exc)
         stop.wait(interval)

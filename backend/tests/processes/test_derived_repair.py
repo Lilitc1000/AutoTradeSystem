@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -557,6 +557,38 @@ class TestRepairSymbolsIncomplete1m:
 
         assert outcome.repaired == ["rb"]
         assert len(calls) == 1
+
+    def test_incomplete_log_is_throttled_per_symbol(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """同一品种缺口日志 30 分钟一条；跨窗口/换品种重新记录。"""
+        monkeypatch.setattr(dr, "_INCOMPLETE_LOG_AT", {})
+        now = datetime(2026, 11, 6, 16, 30)
+
+        with caplog.at_level(logging.WARNING, logger="derived_repair"):
+            assert dr._log_incomplete_deferred("rb", "缺 14:59", now=now) is True
+            assert (
+                dr._log_incomplete_deferred(
+                    "rb", "缺 14:59", now=now + timedelta(minutes=29)
+                )
+                is False
+            )
+            assert dr._log_incomplete_deferred("i", "缺 14:59", now=now) is True
+            assert (
+                dr._log_incomplete_deferred(
+                    "rb", "缺 14:59", now=now + timedelta(minutes=30)
+                )
+                is True
+            )
+
+        logs = [
+            record
+            for record in caplog.records
+            if "reason=incomplete_1m" in record.getMessage()
+        ]
+        assert len(logs) == 3
 
     def test_only_complete_symbols_are_rebuilt(self) -> None:
         calls: list[list[str]] = []

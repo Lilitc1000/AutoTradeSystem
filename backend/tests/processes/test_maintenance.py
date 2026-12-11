@@ -141,12 +141,14 @@ def test_all_steps_ok_runs_in_order() -> None:
     assert [s.split()[1] for s in steps] == [
         "scripts/data/backfill.py",
         "scripts/data/verify_data.py",
+        "scripts/data/finalize_last_bar.py",
         "scripts/data/build_intervals.py",
         "scripts/data/repair_bar_contract_labels.py",
         "scripts/data/lifecycle.py",
         "scripts/data/verify_data.py",
     ]
     assert "--future-only" in steps[1]
+    assert "finalize_last_bar.py" in steps[2]
     assert "--cross" in steps[-1]
     assert actions == ["pause", "resume"]
 
@@ -213,8 +215,31 @@ def test_summary_log_uses_real_steps_not_fetch_tq(
     assert "fetch_tq" not in text
     assert "backfill=OK" in text
     assert "future=OK" in text
+    assert "finalize=OK" in text
     assert "contract_labels=OK" in text
     assert "verify=OK" in text
+
+
+def test_finalize_failure_does_not_block_build_or_fail_core(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """末根补拉是兜底：失败只日志/WARNING，继续 build，不改变核心维护结论。"""
+    runner = FakeRunner({"finalize_last_bar.py": False})
+    _, control = _control()
+
+    with caplog.at_level(logging.INFO, logger="maintenance"):
+        ok = maintenance.daily_maintenance(
+            runner=runner, control=control, today=TRADING_DAY
+        )
+
+    assert ok is True
+    assert any("build_intervals.py" in step for step in runner.steps)
+    assert any("lifecycle.py" in step for step in runner.steps)
+    text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "finalize=FAIL" in text
+    # 汇总不得把非核心 finalize 失败报成“每日维护失败”。
+    assert "每日维护失败" not in text
+    assert "非核心" in text
 
 
 class TestNonTradingDay:
@@ -358,7 +383,11 @@ class TestRunAtConfig:
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.setenv(maintenance.RUN_AT_ENV, "09:15")
-        monkeypatch.setattr(maintenance, "_seconds_until_next_run", lambda _run_at: 0)
+        monkeypatch.setattr(
+            maintenance,
+            "_seconds_until_next_run",
+            lambda _run_at, _now=None: 0,
+        )
 
         def _stop(_seconds: float) -> None:
             raise SystemExit
@@ -371,6 +400,75 @@ class TestRunAtConfig:
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "09:15" in text
         assert maintenance.RUN_AT_ENV in text
+
+
+class _FakeClock:
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        return self._now
+
+    def sleep(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
+class TestCloseRetryWindow:
+    """收盘后短窗口重试：+30s 首枪，失败 2/5/10/20/30 分钟，成功/窗口结束即停。"""
+
+    def test_offsets_and_next_close_time(self) -> None:
+        offsets = [int(o.total_seconds()) for o in maintenance.CLOSE_RETRY_OFFSETS]
+        assert offsets == [30, 120, 300, 600, 1200, 1800]
+        expected = [
+            (datetime(2026, 12, 11, 21, 55), datetime(2026, 12, 11, 23, 0)),
+            # 23:00 后（即使仍在窗口内）下一次是次日 01:00
+            (datetime(2026, 12, 11, 23, 0, 10), datetime(2026, 12, 12, 1, 0)),
+            (datetime(2026, 12, 12, 2, 31), datetime(2026, 12, 12, 11, 30)),
+        ]
+        assert [maintenance._next_close_time(now) for now, _ in expected] == [
+            want for _, want in expected
+        ]
+
+    @pytest.mark.parametrize(
+        ("failures", "expected"),
+        [(0, ["23:00:30"]), (1, ["23:00:30", "23:02:00"])],
+    )
+    def test_2300_success_stops(self, failures: int, expected: list[str]) -> None:
+        clock = _FakeClock(datetime(2026, 12, 11, 22, 59))
+        calls: list[datetime] = []
+
+        def runner(_cmd: list[str]) -> bool:
+            calls.append(clock())
+            return len(calls) > failures
+
+        assert maintenance.run_close_retry_window(
+            datetime(2026, 12, 11, 23, 0), runner=runner, clock=clock, sleep=clock.sleep
+        )
+        assert [call.strftime("%H:%M:%S") for call in calls] == expected
+
+    @pytest.mark.parametrize(
+        ("close_at", "stop_before", "expected"),
+        [
+            (datetime(2026, 12, 11, 23, 0), None,
+             ["23:00:30", "23:02:00", "23:05:00", "23:10:00", "23:20:00", "23:30:00"]),
+            (datetime(2026, 12, 11, 15, 0), datetime(2026, 12, 11, 15, 15, 30),
+             ["15:00:30", "15:02:00", "15:05:00", "15:10:00"]),
+        ],
+    )
+    def test_window_stops_after_last_offset(
+        self, close_at: datetime, stop_before: datetime | None, expected: list[str]
+    ) -> None:
+        clock = _FakeClock(close_at)
+        calls: list[datetime] = []
+
+        def runner(_cmd: list[str]) -> bool:
+            calls.append(clock())
+            return False
+
+        assert not maintenance.run_close_retry_window(
+            close_at, stop_before=stop_before, runner=runner, clock=clock, sleep=clock.sleep
+        )
+        assert [call.strftime("%H:%M:%S") for call in calls] == expected
 
 
 class TestRollMapRefresh:
@@ -417,6 +515,7 @@ class TestRollMapRefresh:
         assert [s.split()[1] for s in runner.steps[:-1]] == [
             "scripts/data/backfill.py",
             "scripts/data/verify_data.py",
+            "scripts/data/finalize_last_bar.py",
             "scripts/data/build_intervals.py",
             "scripts/data/repair_bar_contract_labels.py",
             "scripts/data/lifecycle.py",

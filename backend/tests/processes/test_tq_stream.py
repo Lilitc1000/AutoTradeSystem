@@ -1020,29 +1020,128 @@ class TestGapDirtyMarks:
         assert client.ttls["autotrade:md:derived_dirty:ap"] == DERIVED_DIRTY_TTL_SECONDS
 
 
-class TestSeedDirtyMarks:
-    """启动 seed 丢弃的迟到桶必须写 dirty；普通截断不写。"""
+class TestSeedObservationsDoNotMarkDirty:
+    """2026-12-11：seed 历史迟到只记日志，不写 derived_dirty（不进入 repair）。
+
+    seed 已用启动 1m 序列补写水位之后的 final；水位之前（已 final 桶）的
+    迟到 1m 以 backfill/build 官方 K 为准，写 dirty 会让每次重启刷 16 key/
+    6000 条 ``seed_late_1m``。真正实时迟到仍由 ``_record_late_bars`` 写。
+    """
 
     @staticmethod
-    def _gap(interval: str, *, late: bool) -> object:
-        from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
-            GapInfo,
+    def _aggregator_with_finalized_3m() -> tq_stream.MultiIntervalAggregator:
+        # 3m 水位恢复到 09:00 → 09:01 的 1m 落入已 final 桶，登记为迟到
+        aggregator = tq_stream.MultiIntervalAggregator("rb")
+        aggregator.restore_watermarks({"3m": datetime(2026, 11, 10, 9, 0)})
+        return aggregator
+
+    @staticmethod
+    def _infos(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [
+            record
+            for record in caplog.records
+            if record.name == "tq_stream" and record.levelno == logging.INFO
+        ]
+
+    def test_seed_late_bars_are_logged_without_dirty(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        aggregator = self._aggregator_with_finalized_3m()
+        aggregator.seed([_seed_bar("2026-11-10T09:01:00", 3500)])
+        late = aggregator.pop_late_bars()
+        assert late == [("3m", datetime(2026, 11, 10, 9, 1))]
+
+        writes: list[tuple[str, str, datetime]] = []
+        monkeypatch.setattr(
+            tq_stream,
+            "_record_derived_dirty",
+            lambda *args, **_kwargs: writes.append(args),
         )
 
-        return GapInfo(
-            symbol="ap",
-            interval=interval,
-            bucket_ts=datetime(2026, 12, 10, 14, 55),
-            bucket_end=datetime(2026, 12, 10, 15, 0),
-            missing_minutes=4,
-            late=late,
+        with caplog.at_level(logging.INFO, logger="tq_stream"):
+            tq_stream._report_seed_observations(
+                "rb", [], late, reporter=LateBarLogReporter()
+            )
+
+        # late 已被消费（不会在实时主循环再被当作 live 迟到写 dirty）
+        assert aggregator.pop_late_bars() == []
+        assert writes == []
+        infos = self._infos(caplog)
+        assert len(infos) == 1
+        message = infos[0].getMessage()
+        assert "迟到 1m 1 根" in message
+        assert "仅记日志" in message
+        assert "已写 dirty" not in message
+
+    def test_normal_seed_startup_has_no_late_and_no_dirty(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        aggregator = tq_stream.MultiIntervalAggregator("rb", {"3m": 3, "5m": 5})
+        aggregator.seed(
+            [_seed_bar(f"2026-11-10T09:0{minute}:00", 3500) for minute in range(6)]
         )
 
-    def test_seed_late_gap_marks_dirty(self) -> None:
-        marks = tq_stream._seed_dirty_marks(
-            [self._gap("3m", late=True), self._gap("5m", late=False), self._gap("day", late=True)]
+        writes: list[tuple[str, str, datetime]] = []
+        monkeypatch.setattr(
+            tq_stream,
+            "_record_derived_dirty",
+            lambda *args, **_kwargs: writes.append(args),
         )
-        assert marks == [("3m", datetime(2026, 12, 10, 14, 55), "seed_late_final")]
+        with caplog.at_level(logging.INFO, logger="tq_stream"):
+            tq_stream._report_seed_observations(
+                "rb",
+                aggregator.pop_gaps(),
+                aggregator.pop_late_bars(),
+                reporter=LateBarLogReporter(),
+            )
+
+        assert writes == []
+        assert not [
+            record
+            for record in self._infos(caplog)
+            if "迟到 1m" in record.getMessage()
+        ]
+
+    def test_live_late_final_still_writes_dirty(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """实时 on_final 的真迟到仍走 _record_late_bars 写 dirty。"""
+        aggregator = self._aggregator_with_finalized_3m()
+        aggregator.on_final(
+            _seed_bar("2026-11-10T09:01:00", 3500),
+            now=datetime(2026, 11, 10, 9, 10),
+        )
+        late = aggregator.pop_late_bars()
+        assert late == [("3m", datetime(2026, 11, 10, 9, 1))]
+
+        client = _FakeRedis()
+
+        def mark_dirty(symbol: str, interval: str, ts: datetime) -> None:
+            _record_derived_dirty(
+                client,
+                f"autotrade:md:derived_dirty:{symbol}",
+                {
+                    "symbol": symbol,
+                    "late_interval": interval,
+                    "late_ts": ts.isoformat(),
+                    "created_at": "2026-11-10T09:10:00",
+                },
+            )
+
+        with caplog.at_level(logging.INFO, logger="tq_stream"):
+            _record_late_bars(
+                "rb", "aggregation", late, mark_dirty=mark_dirty,
+                reporter=LateBarLogReporter(),
+            )
+
+        key = "autotrade:md:derived_dirty:rb"
+        stored = json.loads(client.values[key])
+        assert [(item["late_interval"], item["late_ts"]) for item in stored] == [
+            ("3m", "2026-11-10T09:01:00")
+        ]
+        infos = self._infos(caplog)
+        assert len(infos) == 1
+        assert "已写 dirty" in infos[0].getMessage()
 
 
 class TestLateBarLogReporter:

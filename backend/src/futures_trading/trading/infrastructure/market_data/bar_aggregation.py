@@ -79,6 +79,9 @@ _KEEP_RECENT_FINALIZED = 2
 # 与 5 分钟的较小值，长周期不放大宽限）。进程停顿/重连后重放历史 1m 时不得
 # 再用不完整的实时桶覆盖 backfill/build 已写的官方 day/分钟 K。
 _LATE_FINAL_GRACE = timedelta(minutes=5)
+# seed 已消费 1m ts 的保留上限（有序 dict 兼作集合）：只用于识别实时回放，
+# 超过后丢弃最早，避免长期运行无界增长。
+_MAX_SEEDED_1M = 5000
 # 集合竞价起点（商品日盘 08:55 / 夜盘 20:55 / CFFEX 09:25）之后 5 分钟才有
 # 首根 1m K 线；午后 13:00 是直接开盘，不能统一 +5。
 _AUCTION_STARTS = {time(8, 55), time(20, 55), time(9, 25)}
@@ -429,6 +432,9 @@ class MultiIntervalAggregator:
         # 已 final 桶的 gap 与迟到 1m（由 tq_stream 取走做数据层标记）
         self._pending_gaps: list[GapInfo] = []
         self._late_bars: list[tuple[str, datetime]] = []
+        # seed 已消费的 1m ts（有序 dict 兼作集合）：实时路径回放同一 1m 时
+        # 桶已由 seed 定稿，不得再判 late/写 dirty（夜盘启动 54 个伪脏修复）。
+        self._seeded_1m: dict[datetime, None] = {}
         # interval → 最近已 final 的 [(桶起点, {1m ts: Bar})]，供 TQ 后到覆盖重算
         self._recent_finalized: dict[str, list[tuple[datetime, dict[datetime, Bar]]]] = {}
         # 首根缺失被放弃的 day 桶（保序，限制长度）；同交易日不再重复尝试/告警
@@ -475,8 +481,19 @@ class MultiIntervalAggregator:
         self._forming_sig.pop((name, start), None)
         self._forming_first_seen.pop((name, start), None)
 
-    def _ingest_final(self, bar: Bar) -> None:
-        """把 1m final 放入所属大周期桶（已 final 桶只登记迟到，不重开）。"""
+    def _ingest_final(
+        self, bar: Bar, *, from_seed: bool = False, record_late: bool = True
+    ) -> None:
+        """把 1m final 放入所属大周期桶（已 final 桶只登记迟到，不重开）。
+
+        ``from_seed=True`` 是启动 seed 自己的处理；seed 首次消费的 1m 若落入
+        已 final 桶仍登记为迟到（由调用方写 seed dirty），但同一 ts 被重复
+        seed（重连/重复订阅）时 ``record_late=False``，不重复写 dirty。
+        实时路径回放 **seed 已消费过** 的同一 1m（TQ 200 根窗口 + 1m 水位
+        回退一根）时桶已由 seed 定稿，不是真正的新迟到，不再登记——否则
+        夜盘启动会为每个派生周期重复写 ``late_1m``。真正未 seed 过的迟到
+        1m 仍照旧登记。
+        """
         for name, minutes in self.intervals.items():
             try:
                 start = bucket_start(bar.ts, minutes)
@@ -485,7 +502,8 @@ class MultiIntervalAggregator:
                 continue
             finalized = self._finalized.get(name)
             if finalized is not None and start <= finalized:
-                self._late_bars.append((name, bar.ts))
+                if record_late and (from_seed or bar.ts not in self._seeded_1m):
+                    self._late_bars.append((name, bar.ts))
                 continue
             if (name, start) in self._abandoned:
                 continue
@@ -673,7 +691,16 @@ class MultiIntervalAggregator:
             # seed 只接受 TQ 定稿 1m：tick 兜底的 provisional 不得作为启动历史
             if bar.final is False or bar.provisional:
                 continue
-            self._ingest_final(bar)
+            # 记录 seed 已消费的 1m ts：实时路径可能回放同一根（水位回退/TQ
+            # 200 根窗口），不得把它当新迟到重复写 dirty；重复 seed 同一 ts
+            # 也不再重复登记 seed dirty。
+            already_seeded = bar.ts in self._seeded_1m
+            self._seeded_1m[bar.ts] = None
+            while len(self._seeded_1m) > _MAX_SEEDED_1M:
+                self._seeded_1m.pop(next(iter(self._seeded_1m)))
+            self._ingest_final(
+                bar, from_seed=True, record_late=not already_seeded
+            )
             rows.extend(self._drain(bar.ts + timedelta(minutes=1)))
         return rows
 

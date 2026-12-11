@@ -7,7 +7,10 @@
   `scripts/data/backfill.py --with-secondary` 补缺（day/1m + 次主连 L7 的 1m）→ resume；
   → `verify_data.py --future-only` 门禁：补缺后发现未来日期/占位日立即 FAIL，
   **跳过**后续 build_intervals/lifecycle（防止在异常数据上继续聚合/清理）；
-   → `build_intervals.py` 由 1m 本地派生全部分钟周期（3m/5m/15m/30m/60m/4h
+   → `finalize_last_bar.py` 一次无状态末根补拉（backfill 之后、build 之前：
+   只补本地缺的 session 末根 1m，附 `source=tq`；有失败时 CLI 非零退出并记
+   WARNING，但不阻断 build，仍缺失的末根由完整性门禁暴露）→
+   `build_intervals.py` 由 1m 本地派生全部分钟周期（3m/5m/15m/30m/60m/4h
    按 session 边界聚合，与实时 `MultiIntervalAggregator` 同口径）→
    **迟到 1m 派生修复**（读取 tq_stream 写入的 `md:derived_dirty:{symbol}`，
    逐 symbol 获取跨进程锁后只对拿锁成功的受影响品种调用
@@ -28,6 +31,11 @@
 
 执行时刻默认每日 16:30，可用环境变量 `ATS_MAINTENANCE_RUN_AT`（HH:MM）临时覆盖，
 便于 ops 验证/补跑；非法值 fail-closed（启动即失败），不静默回退默认时刻。
+
+**收盘后短窗口重试**（复用本进程调度，不新增容器）：收盘时点（11:30/15:00/15:15/
+23:00/01:00/02:30）后 `+30s` 首次执行 `finalize_last_bar.py`，失败/仍有缺失再按
+`+2/5/10/20/30` 分钟重试，成功或无目标即停；窗口（收盘 +30 分钟或下一收盘时点）结束
+停止。无状态、不写 Redis pending；进程重启后从下一收盘时点重排。16:30 内 finalize 兜底。
 
 换月映射自动刷新（F-94，云上自动化）：核心维护全部成功后，按条件调用
 `scripts/data/refresh_roll_data.py`，触发条件：
@@ -97,6 +105,10 @@ logger = logging.getLogger("maintenance")
 
 DEFAULT_RUN_AT = (16, 30)  # 每日 16:30
 RUN_AT_ENV = "ATS_MAINTENANCE_RUN_AT"
+FINALIZE_COMMAND = ["python3", "scripts/data/finalize_last_bar.py"]
+# 收盘后短窗口重试：11:30/15:00/15:15/23:00/01:00/02:30；+30s 首枪，失败按 2/5/10/20/30 分钟重试。
+CLOSE_RETRY_TIMES: tuple[tuple[int, int], ...] = ((11, 30), (15, 0), (15, 15), (23, 0), (1, 0), (2, 30))
+CLOSE_RETRY_OFFSETS = tuple(timedelta(seconds=s) for s in (30, 120, 300, 600, 1200, 1800))
 _RUN_AT_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m 已拿到最新）
 # 3m/5m/15m/30m/60m/4h 由本地 1m 聚合生成（按 session 边界与实时一致），
@@ -253,6 +265,19 @@ def _seconds_until_next_run(
     return (target - moment).total_seconds()
 
 
+def _next_close_time(
+    now: datetime, close_times: tuple[tuple[int, int], ...] = CLOSE_RETRY_TIMES
+) -> datetime:
+    """严格晚于 ``now`` 的最近收盘时点（按自然日，01:00/02:30 属次日凌晨）。"""
+    targets = [now.replace(hour=h, minute=m, second=0, microsecond=0) for h, m in close_times]
+    return min(target if target > now else target + timedelta(days=1) for target in targets)
+
+
+def _offset_label(offset: timedelta) -> str:
+    seconds = int(offset.total_seconds())
+    return f"+{seconds // 60}m" if seconds % 60 == 0 else f"+{seconds}s"
+
+
 def _run(cmd: list[str]) -> bool:
     logger.info("执行: %s", " ".join(cmd))
     try:
@@ -267,6 +292,41 @@ def _run(cmd: list[str]) -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.error("异常: %s", exc)
         return False
+
+
+def run_close_retry_window(
+    close_at: datetime,
+    *,
+    stop_before: datetime | None = None,
+    runner: Callable[[list[str]], bool] = _run,
+    clock: Callable[[], datetime] = datetime.now,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """执行收盘后短窗口重试；成功/无目标即停，窗口结束返回 False。
+
+    ``stop_before`` 让 15:00 窗口在 15:15 CFFEX 首枪前收口；``clock/sleep/runner``
+    可注入便于单测。
+    """
+    events = [(offset, close_at + offset) for offset in CLOSE_RETRY_OFFSETS]
+    if stop_before is not None:
+        events = [(offset, event) for offset, event in events if event < stop_before]
+    if not events:
+        return False
+    tag = f"{close_at.hour:02d}:{close_at.minute:02d}"
+    for offset, event in events:
+        wait = (event - clock()).total_seconds()
+        if wait > 0:
+            sleep(wait)
+        if runner(list(FINALIZE_COMMAND)):
+            logger.info("close_retry=OK（%s 收盘 %s 补拉成功，结束本轮）", tag, _offset_label(offset))
+            return True
+        logger.warning("close_retry=FAIL（%s 收盘 %s 仍有缺失，重试）", tag, _offset_label(offset))
+    logger.warning(
+        "close_retry=EXHAUSTED（%s 收盘 %s 窗口结束仍有缺失；16:30 兜底）",
+        tag,
+        _offset_label(events[-1][0]),
+    )
+    return False
 
 
 def _publish_control(action: str) -> None:
@@ -284,9 +344,12 @@ def _publish_control(action: str) -> None:
 
 
 def _log_summary(results: dict[str, bool]) -> None:
+    """打印每步 OK/FAIL；finalize 是兜底补拉，失败不算“每日维护失败”。"""
     summary = " / ".join(f"{name}={'OK' if ok else 'FAIL'}" for name, ok in results.items())
-    if all(results.values()):
-        logger.info("每日维护完成（%s）", summary)
+    core_ok = all(ok for name, ok in results.items() if name != "finalize")
+    if core_ok:
+        suffix = "；finalize 为非核心兜底，不影响核心结论" if results.get("finalize") is False else ""
+        logger.info("每日维护完成（%s%s）", summary, suffix)
     else:
         logger.error("每日维护失败（%s）", summary)
 
@@ -596,6 +659,20 @@ def _derived_consistency_gate(
     return True
 
 
+def run_finalize_once(runner: Callable[[list[str]], bool] = _run) -> bool:
+    """执行一次无状态末根补拉；失败只返回 False（调用方决定是否阻断）。
+
+    16:30 全量维护与收盘后短窗口重试共用；CLI 无目标退出 0，有失败非零退出
+    并在此记 WARNING（调度可观测）；不写 pending/state，也不改变 TQ/CTP 选源口径。
+    """
+    ok = runner(list(FINALIZE_COMMAND))
+    if not ok:
+        logger.warning(
+            "finalize=FAIL（TQ 末根补拉失败；缺失由 integrity 门禁暴露，继续后续步骤）"
+        )
+    return ok
+
+
 def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     """16:30 换月判定入口：只建计划（WAITING_EXEC_BAR），不发任何订单。
 
@@ -702,6 +779,10 @@ def daily_maintenance(
         _log_summary(results)
         logger.info("roll_map=SKIP（核心维护已中止）")
         return False
+    # 4.5) TQ 末根补拉（backfill 之后、build 之前）：只补本地缺的 session
+    #      末根 1m，无状态、不落 pending；失败只日志，不阻断 build。
+    #      日常末根由各收盘后短窗口重试补；这里是 16:30 兜底。
+    results["finalize"] = run_finalize_once(runner)
     # 5) 大周期由 1m 本地聚合（3m/5m/15m/30m/60m/4h，按 session 边界，
     #    与实时 MultiIntervalAggregator 同口径）。全量 build 与逐品种修复共用
     #    全局构建锁：取锁 → 执行 → 释放；dirty repair 在其后另行取锁，不嵌套。
@@ -827,7 +908,8 @@ def daily_maintenance(
     # 8) 数据质量自动校验（不依赖人工复查——问题清单进日志）
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
     _log_summary(results)
-    core_ok = all(results.values())
+    # finalize 是兜底补拉：失败不改变核心维护结论（仍由 integrity 门禁暴露缺失）。
+    core_ok = all(ok for name, ok in results.items() if name != "finalize")
     # 9) 换月映射自动刷新（F-94）：只在核心维护成功后执行；失败不影响核心结果
     if not core_ok:
         logger.info("roll_map=SKIP（核心维护失败，保留旧映射）")
@@ -850,19 +932,37 @@ def main() -> int:
         logger.error("维护时刻配置非法，拒绝启动（fail-closed）：%s", exc)
         return 2
     logger.info(
-        "maintenance 启动：每日 %02d:%02d 执行补缺导入 + 生命周期清理（%s）",
-        run_at[0],
-        run_at[1],
+        "maintenance 启动：每日 %02d:%02d 维护（%s）；收盘后 %s 短窗口重试末根"
+        "（+%ds，失败重试 2/5/10/20/30 分钟）",
+        *run_at,
         f"来源 {RUN_AT_ENV}" if os.getenv(RUN_AT_ENV) else "默认时刻",
+        "/".join(f"{h:02d}:{m:02d}" for h, m in CLOSE_RETRY_TIMES),
+        CLOSE_RETRY_OFFSETS[0].seconds,
     )
     while True:
-        wait = _seconds_until_next_run(run_at)
-        logger.info("距下次执行 %.1f 小时（%02d:%02d）", wait / 3600, run_at[0], run_at[1])
-        time.sleep(wait)
+        now = datetime.now()
+        close_at = _next_close_time(now)
+        close_wait = ((close_at + CLOSE_RETRY_OFFSETS[0]) - now).total_seconds()
+        maint_wait = _seconds_until_next_run(run_at, now)
+        if maint_wait <= close_wait:
+            logger.info("距下次维护 %.1f 小时（%02d:%02d）", maint_wait / 3600, *run_at)
+            time.sleep(maint_wait)
+            try:
+                daily_maintenance(roll_detect=_run_roll_detection)
+            except Exception as exc:  # noqa: BLE001 单日失败不退出进程（明天再试）
+                logger.error("每日维护异常: %s", exc)
+            continue
+        # 15:00/15:15 相邻收盘窗口不重叠：本轮只跑到下一收盘首枪之前。
+        stop_before = _next_close_time(close_at) + CLOSE_RETRY_OFFSETS[0]
+        logger.info(
+            "距下次收盘后补拉 %.1f 分钟（%02d:%02d 收盘 +%ds）",
+            close_wait / 60, close_at.hour, close_at.minute, CLOSE_RETRY_OFFSETS[0].seconds,
+        )
+        time.sleep(close_wait)
         try:
-            daily_maintenance(roll_detect=_run_roll_detection)
-        except Exception as exc:  # noqa: BLE001 单日失败不退出进程（明天再试）
-            logger.error("每日维护异常: %s", exc)
+            run_close_retry_window(close_at, stop_before=stop_before)
+        except Exception as exc:  # noqa: BLE001 单轮失败不退出进程
+            logger.error("收盘后补拉异常: %s", exc)
 
 
 if __name__ == "__main__":

@@ -13,10 +13,13 @@ P1 扩展：
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
-from collections.abc import Callable, Collection
-from datetime import datetime
+import threading
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
@@ -64,6 +67,65 @@ BAR_COLUMNS = [
 def _path(symbol: str, interval: str) -> Path:
     safe = symbol.replace("/", "_")
     return DATA_ROOT / "bars" / interval / f"{safe}.parquet"
+
+
+def _lock_path(path: Path) -> Path:
+    """独立锁文件路径（不能锁 parquet inode：``os.replace`` 会换 inode）。"""
+    return path.with_name(f".{path.name}.lock")
+
+
+# 当前线程已持有的锁路径：flock 对同一进程的不同 open fd 仍互斥，同一线程
+# 嵌套获取同一路径会等待自己而死锁，用 thread-local 在进入前 fail-fast。
+_HELD_LOCKS = threading.local()
+
+
+def _held_lock_paths() -> set[str]:
+    held = getattr(_HELD_LOCKS, "paths", None)
+    if held is None:
+        held = set()
+        _HELD_LOCKS.paths = held
+    return held
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """per-file 跨进程排他锁（``flock``），覆盖读-改-写全程。
+
+    锁对象是独立的 ``.<file>.lock`` 文件，而不是 parquet 本身：写入走
+    ``tmp + os.replace``，parquet inode 每次都会变，锁 inode 等于没锁。
+    进程崩溃时内核自动释放，无需清理。追加与整文件覆盖共用同一把锁，
+    保证末根补拉 / tq_stream / build / backfill 对同一文件串行。
+
+    ``flock`` 绑定 open file description，同一进程内不同 fd 之间仍然
+    互斥（不是进程级可重入锁）；因此同一线程嵌套获取同一路径会自死锁，
+    这里检测到重入直接抛 ``RuntimeError`` 暴露调用错误。
+    """
+    lock_path = _lock_path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    identity = str(lock_path.resolve())
+    held = _held_lock_paths()
+    if identity in held:
+        raise RuntimeError(
+            f"重复获取同一文件锁（嵌套调用会自死锁）：{lock_path}"
+        )
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    except PermissionError:
+        # 锁文件可能由其它用户（如 app 容器 root）创建且只读；flock 不要求
+        # 写权限，用只读 fd 仍可取得独占锁，避免 1000 用户无法补根。
+        fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        held.add(identity)
+        try:
+            yield
+        finally:
+            held.discard(identity)
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def normalize_bar_source(value: object) -> str:
@@ -130,13 +192,16 @@ def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
     } - BAR_SOURCES - {BAR_SOURCE_LEGACY}
     if invalid:
         raise ValueError(f"非法 bar source={sorted(invalid)}，只允许 {sorted(BAR_SOURCES)}")
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        out.to_parquet(tmp, index=False)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():  # 写入失败时清理临时文件
-            tmp.unlink(missing_ok=True)
+    # 与 append_bars 共用 per-file flock：任何写完整个文件的调用都不能与
+    # 实时追加交错（否则后写者会覆盖对方刚写入的行）。
+    with _file_lock(path):
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            out.to_parquet(tmp, index=False)
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():  # 写入失败时清理临时文件
+                tmp.unlink(missing_ok=True)
     return path
 
 
@@ -284,6 +349,24 @@ def load_bars(
     )
 
 
+def bar_source_at(symbol: str, interval: str, ts: datetime) -> str | None:
+    """读取指定 ts 的 bar 来源；该 ts 不存在返回 None。
+
+    末根补拉 CLI 用它判断目标 ts 是否已有定稿行（非 ``tick`` 即完成）。
+    只下推读目标分钟，不整份反序列化 1m 历史。
+    """
+    frame = load_bars_range(symbol, interval, ts, ts + timedelta(minutes=1))
+    if frame is None or frame.empty or "ts" not in frame.columns:
+        return None
+    stamps = pd.to_datetime(frame["ts"])
+    rows = frame.loc[stamps == pd.Timestamp(ts)]
+    if rows.empty:
+        return None
+    last = rows.iloc[-1]
+    source = last["source"] if "source" in rows.columns else None
+    return normalize_bar_source(source)
+
+
 def latest_ts(symbol: str, interval: str) -> datetime | None:
     """读取某 (symbol, interval) 的最后一根 bar 时间（启动水位恢复用）。
 
@@ -424,8 +507,10 @@ def append_bars(
     ``on_error`` 在落盘异常时回调错误文本；行情主循环据此发
     ``md.bar.persist_failed``（不静默）。
 
-    返回新增根数（覆盖不算新增）。单写者假设（api_dashboard 单实例）；写坏
-    不抛，只 ``logger.error`` + ``on_error`` 后返回 0——积累是增强功能，
+    返回新增根数（覆盖不算新增）。本函数与 ``save_bars`` 共用 per-file
+    ``flock``（独立 ``.lock`` 文件），读-合并-原子替换全程串行：tq_stream
+    实时写入与末根补拉 CLI 受控补末根可并发调用而不丢行。写坏不抛，
+    只 ``logger.error`` + ``on_error`` 后返回 0——积累是增强功能，
     不能拖垮调用方进程。
     """
     if not new_bars:
@@ -442,65 +527,70 @@ def append_bars(
     try:
         fresh = bars_to_df(new_bars, source=source)
         path = _path(symbol, interval)
-        if path.exists():
-            existing = pd.read_parquet(path)
-            if skip_existing and "ts" in existing.columns:
-                # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
-                existing_ts = pd.to_datetime(existing["ts"])
-                fresh_ts = pd.to_datetime(fresh["ts"])
-                duplicates = fresh_ts.isin(existing_ts)
-                overwritten = pd.Series(False, index=fresh.index).to_numpy()
-                if duplicates.any() and overwrite:
-                    existing_frame = pd.DataFrame(
-                        {
-                            "ts": existing_ts.to_numpy(),
-                            "_source": (
-                                existing["source"].map(normalize_bar_source)
-                                if "source" in existing.columns
-                                else pd.Series(
-                                    [BAR_SOURCE_LEGACY] * len(existing),
-                                    index=existing.index,
-                                    dtype="object",
-                                )
-                            ).to_numpy(),
-                        }
-                    )
-                    source_by_ts = (
-                        existing_frame.drop_duplicates("ts", keep="last")
-                        .set_index("ts")["_source"]
-                    )
-                    overwritten = duplicates.to_numpy() & fresh_ts.map(
-                        source_by_ts
-                    ).isin(overwrite).to_numpy()
-                skipped = duplicates.to_numpy() & ~overwritten
-                if skipped.any() and on_skipped is not None:
-                    on_skipped(
-                        [stamp.to_pydatetime() for stamp in fresh_ts[skipped]]
-                    )
-                if overwritten.any() and on_overwrote is not None:
-                    on_overwrote(
-                        [stamp.to_pydatetime() for stamp in fresh_ts[overwritten]]
-                    )
-                fresh = fresh[~skipped]
-                if fresh.empty:
-                    return 0
-            combined = pd.concat([existing, fresh], ignore_index=True)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            combined = fresh
-        before = len(combined)
-        combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values("ts")
-        added = len(combined) - (before - len(fresh))
-        # 原子写（与 save_bars 同款）：tq_stream 写入中途进程被杀会留下截断的
-        # parquet（2026-10-30 hc 1m "magic bytes not found" 实证），build_intervals
-        # /API 读取方随机踩雷——必须 tmp + os.replace
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        try:
-            combined.to_parquet(tmp, index=False)
-            os.replace(tmp, path)
-        finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
+        # per-file flock 覆盖读-合并-原子替换全程：末根补拉 CLI 与 tq_stream
+        # 并发写同一 1m 文件时，不能各自读到旧快照再互相覆盖（INV-CF-05）。
+        with _file_lock(path):
+            if path.exists():
+                existing = pd.read_parquet(path)
+                if skip_existing and "ts" in existing.columns:
+                    # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
+                    existing_ts = pd.to_datetime(existing["ts"])
+                    fresh_ts = pd.to_datetime(fresh["ts"])
+                    duplicates = fresh_ts.isin(existing_ts)
+                    overwritten = pd.Series(False, index=fresh.index).to_numpy()
+                    if duplicates.any() and overwrite:
+                        existing_frame = pd.DataFrame(
+                            {
+                                "ts": existing_ts.to_numpy(),
+                                "_source": (
+                                    existing["source"].map(normalize_bar_source)
+                                    if "source" in existing.columns
+                                    else pd.Series(
+                                        [BAR_SOURCE_LEGACY] * len(existing),
+                                        index=existing.index,
+                                        dtype="object",
+                                    )
+                                ).to_numpy(),
+                            }
+                        )
+                        source_by_ts = (
+                            existing_frame.drop_duplicates("ts", keep="last")
+                            .set_index("ts")["_source"]
+                        )
+                        overwritten = duplicates.to_numpy() & fresh_ts.map(
+                            source_by_ts
+                        ).isin(overwrite).to_numpy()
+                    skipped = duplicates.to_numpy() & ~overwritten
+                    if skipped.any() and on_skipped is not None:
+                        on_skipped(
+                            [stamp.to_pydatetime() for stamp in fresh_ts[skipped]]
+                        )
+                    if overwritten.any() and on_overwrote is not None:
+                        on_overwrote(
+                            [stamp.to_pydatetime() for stamp in fresh_ts[overwritten]]
+                        )
+                    fresh = fresh[~skipped]
+                    if fresh.empty:
+                        return 0
+                combined = pd.concat([existing, fresh], ignore_index=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                combined = fresh
+            before = len(combined)
+            combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values(
+                "ts"
+            )
+            added = len(combined) - (before - len(fresh))
+            # 原子写（与 save_bars 同款）：tq_stream 写入中途进程被杀会留下截断的
+            # parquet（2026-10-30 hc 1m "magic bytes not found" 实证），build_intervals
+            # /API 读取方随机踩雷——必须 tmp + os.replace
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            try:
+                combined.to_parquet(tmp, index=False)
+                os.replace(tmp, path)
+            finally:
+                if tmp.exists():
+                    tmp.unlink(missing_ok=True)
         return max(added, 0)
     except Exception as exc:  # noqa: BLE001  # 落盘失败不拖垮调用方
         # 只记录品种/周期与截断后的异常文本，不打印 bar 内容（避免日志膨胀；

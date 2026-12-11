@@ -21,6 +21,7 @@
 |---|---|---|
 | `backfill.py` | 校验数据新鲜度，只补缺口，不重拿已最新数据 | `maintenance.py` 每日 16:30 调用 |
 | `build_intervals.py` | 1m 聚合 3m/5m/15m/30m/60m/4h | `maintenance.py` 调用 |
+| `finalize_last_bar.py` | TQ 无状态末根补拉：最近 12h session 末根，只补本地缺的 1m（`source=tq`） | `maintenance.py` 16:30（build 前，兜底）与各收盘后短窗口重试（收盘 +30s，失败 2/5/10/20/30 分钟）；不常驻、无 pending；`--symbols/--target-ts` 手工补 |
 | `build_roll_events.py` | 用 TQ 具体合约日线 open 生成换月事件（唯一入口） | L7/L8 仅离线校验；不覆盖生产需显式 `--out` |
 | `fetch_contract_map.py` | 主力合约历史映射 → `main_contract_history.json` | 依赖 TQ 凭证 |
 | `fetch_exhq.py` | 通达信扩展行情取数（定时任务主数据源） | 匿名协议，端口 7727 |
