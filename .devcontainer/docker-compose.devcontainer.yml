@@ -425,9 +425,11 @@ services:
       - ..:/workspace:delegated
     ports:
       - "8673:8673"
+    # 直接以 node 启动 vite（不经 npx 包装），Docker stop 的 SIGTERM
+    # 不会留下 npm error，容器退出码也更干净。
     command:
-      - "npx"
-      - "vite"
+      - "node"
+      - "./node_modules/vite/bin/vite.js"
       - "--host"
       - "0.0.0.0"
       - "--port"
@@ -494,9 +496,10 @@ services:
     # node_modules 属 root 且本服务以 uid 1000 运行，用 tmpfs 提供可写临时目录。
     tmpfs:
       - /workspace/frontend/node_modules/.vite-temp:mode=1777,size=64m
+    # 直接以 node 启动 vite，避免 npx wrapper 把 SIGTERM 记成 npm error。
     command:
-      - "npx"
-      - "vite"
+      - "node"
+      - "./node_modules/vite/bin/vite.js"
       - "--host"
       - "0.0.0.0"
       - "--port"

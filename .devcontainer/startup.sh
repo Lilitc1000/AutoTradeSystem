@@ -37,15 +37,22 @@ fi
 
 
 # 测试库日志降噪：约束/幂等测试会产生 ERROR server log，但属于测试预期。
-# 仅对 autotrade_test 设置 log_min_messages=fatal；生产库保持默认。
+# 覆盖共享测试库、迁移模板库及崩溃残留的 autotrade_test_mig_* 临时库；
+# 生产库保持默认。迁移 conftest 新建库时也会显式设置，这里负责历史残留。
 if command -v psql > /dev/null 2>&1 && [ -f /workspace/.devcontainer/.env ]; then
     set -a
     . /workspace/.devcontainer/.env
     set +a
+    TEST_DB_PREFIX="${POSTGRES_DB:-autotrade}_test"
     PGPASSWORD="${POSTGRES_PASSWORD}" psql -h db -U "${POSTGRES_USER:-autotrade}" -d postgres \
-        -c "ALTER DATABASE ${POSTGRES_DB:-autotrade}_test SET log_min_messages = 'fatal'" \
-        >> "$LOG_DIR/startup.log" 2>&1 \
-        || echo "[startup] 测试库日志级别设置失败（不影响容器存活）" >> "$LOG_DIR/startup.log"
+        -Atc "SELECT datname FROM pg_database WHERE datname LIKE '${TEST_DB_PREFIX}%'" \
+        | while IFS= read -r db; do
+            [ -n "$db" ] || continue
+            PGPASSWORD="${POSTGRES_PASSWORD}" psql -h db -U "${POSTGRES_USER:-autotrade}" -d postgres \
+                -c "ALTER DATABASE \"${db}\" SET log_min_messages = 'fatal'" \
+                >> "$LOG_DIR/startup.log" 2>&1 \
+                || echo "[startup] 测试库 ${db} 日志级别设置失败（不影响容器存活）" >> "$LOG_DIR/startup.log"
+        done
 fi
 
 # 保持前台（PID 1 不得退出）

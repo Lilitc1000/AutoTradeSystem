@@ -280,6 +280,7 @@ async def _prepare_template(base_url: str) -> None:
     await _admin_exec(
         _swap_db(base_url, "postgres"),
         f'CREATE DATABASE "{_MIG_TEMPLATE_DB}"',
+        f'ALTER DATABASE "{_MIG_TEMPLATE_DB}" SET log_min_messages = \'fatal\'',
     )
     rc, output = _run_inprocess(
         "upgrade",
@@ -336,6 +337,7 @@ async def _mig_isolated_db(
     await _admin_exec(
         _swap_db(base_url, "postgres"),
         f'CREATE DATABASE "{dbname}" TEMPLATE "{_MIG_TEMPLATE_DB}"',
+        f'ALTER DATABASE "{dbname}" SET log_min_messages = \'fatal\'',
     )
     url = _swap_db(base_url, dbname)
     monkeypatch.setattr(request.module, "resolve_test_db_url", lambda: url, raising=False)

@@ -145,7 +145,7 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 - 日志统一用 `bash scripts/agent/logs.sh --service <name> [--tail N] [--grep RE]` 采集：
   完整日志落 `/tmp/ats-agent/`，上下文只回显尾部，避免长日志进上下文。
 
-- **测试库日志降噪**：`.devcontainer/startup.sh` 启动时对 `autotrade_test` 设置 `log_min_messages=fatal`，避免约束/幂等测试的预期 ERROR 污染 PostgreSQL 日志；生产库 `autotrade` 不设置。验证据：`psql -d postgres -c "SELECT datname,setconfig FROM pg_db_role_setting ..."`。
+- **测试库日志降噪**：`.devcontainer/startup.sh` 启动时对 `autotrade_test*`（含迁移模板/残留临时库）设置 `log_min_messages=fatal`；`tests/persistence/conftest.py` 新建模板库和每个 `autotrade_test_mig_*` 克隆库时也显式设置，避免约束/幂等/迁移测试的预期 ERROR 污染 PostgreSQL 日志。生产库 `autotrade` 不设置。验证据：`psql -d postgres -c "SELECT datname,setconfig FROM pg_db_role_setting ..."`。
 
 1. **容器与进程新鲜度**：`docker compose ps`；**进程启动时间 vs 源码 mtime**——
    容器 Up 时间不是新代码的证据（高频坑）
