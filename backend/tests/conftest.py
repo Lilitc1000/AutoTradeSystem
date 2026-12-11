@@ -278,7 +278,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
                     await conn.exec_driver_sql(
                         f'ALTER DATABASE "{dbname}" SET synchronous_commit = off'
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 测试库关闭 synchronous_commit 失败仅告警，测试继续
                 print(
                     f"[conftest] 测试库 synchronous_commit=off 设置失败，继续以默认值运行："
                     f"{exc.__class__.__name__}: {exc}"

@@ -719,7 +719,7 @@ def fetch_tq_data(
         quotes = api.query_quotes(
             ins_class="FUTURE", exchange_id=exchange, product_id=symbol
         )
-    except Exception as exc:  # noqa: BLE001 - 拉取失败由调用方跳过该品种
+    except Exception as exc:
         raise ValueError(f"query_quotes 失败：{str(exc)[:120]}") from exc
 
     minute_index: dict[str, Mapping[datetime, TqMinute]] = {}

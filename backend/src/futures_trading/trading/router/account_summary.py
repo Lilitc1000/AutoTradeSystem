@@ -104,7 +104,7 @@ async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | No
         payload = json.loads(raw)
         account = payload.get("account") or {}
         return (account if account else None), payload.get("checked_at")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - 柜台快照读/解析失败返回空，页面降级不报错
         return None, None
     finally:
         await client.aclose()

@@ -811,7 +811,7 @@ class QuoteSnapshotReader:
             return None, None
         try:
             raw = await self._capability_client.get(self.capability_key(account_id, contract))
-        except Exception as exc:  # noqa: BLE001 - 同上
+        except Exception as exc:  # noqa: BLE001 - capability 缓存读取失败按未知返回，由调用方 fail-closed
             logger.debug("读取 CTP capability 失败: %s", exc)
             return None, None
         return self._capability_document(raw)

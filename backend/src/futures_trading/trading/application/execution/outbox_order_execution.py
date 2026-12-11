@@ -429,7 +429,7 @@ async def consume_outbox_order(
         if prepare is not None:
             await prepare(command.symbol, command.account_id)
         result = await executor.execute(command)  # type: ignore[attr-defined]
-    except Exception as exc:  # noqa: BLE001 - 单笔失败不拖垮出口
+    except Exception as exc:
         logger.exception("outbox 指令执行异常 outbox_id=%s: %s", row.outbox_id, exc)  # type: ignore[attr-defined]
         probe = getattr(executor, "has_submitted", None)
         submitted = bool(probe(command)) if callable(probe) else False

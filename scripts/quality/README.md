@@ -140,6 +140,32 @@ bash scripts/quality/ratchet.sh backend --base origin/dev         # 已接入 ch
 .devcontainer 4 / scripts/quality 1；其中无有效原因 src 75、tests 76、scripts 50。
 实际触发点数据以 `report` 输出为准，不在文档硬编码。
 
+## 前端抑制语法门禁（WQ-FE）
+
+脚本 `suppression_policy.py`，扫描 `frontend/src`、`frontend/tests` 的
+`.ts/.tsx/.js/.vue`。ESLint 的 `@typescript-eslint/ban-ts-comment` 仍在 ESLint 层；
+本脚本是独立的标准库门禁，不依赖 npm/ESLint 配置。
+
+- **行级**：`eslint-disable-next-line` / `eslint-disable-line` / `@ts-ignore` /
+  `@ts-expect-error` 必须写成 `-- <原因>`；原因去空白后 ≥8 字符，且不能只是
+  TODO/暂缓/规则码/开发批次号。
+- **文件级**：`eslint-disable`（非 next-line/line）与 `@ts-nocheck` 一律禁止。
+- 只认注释中的指令（`//`、`/* */`、Vue `<!-- -->`）；字符串、模板字符串、正则字面量
+  与普通注释中的同名文本不计。当前存量 **0**；不提供 baseline，发现存量先报告，
+  不得放宽规则或写入基线绕过。
+- `--staged` 读 git 索引（pre-commit）；`--report-only` 只用于本地观察，禁止与
+  `--staged` 同用或在 CI/pre-commit 环境使用。
+
+```bash
+python3 scripts/quality/suppression_policy.py check
+python3 scripts/quality/suppression_policy.py check --staged
+python3 scripts/quality/suppression_policy.py report --json
+python3 scripts/quality/tests/test_suppression_policy.py
+```
+
+已接入 `bash scripts/quality/ratchet.sh frontend` 与 `.husky/pre-commit`
+（`frontend/(src|tests)` 的 ts/tsx/js/vue staged 文件存在时）。
+
 ## 重复代码（jscpd，G-01-D 前端部分）
 
 配置：`frontend/.jscpd.json`；`minTokens=100`、`minLines=10`；扫描 `frontend/src` 与

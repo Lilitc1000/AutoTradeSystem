@@ -1,19 +1,17 @@
 {
-  "commit": "d421d2be6a3399ed0a0e9f68d4254b70f3bf6c7e",
-  "commit_date": "2026-12-12T01:39:51+08:00",
+  "commit": "ce4418167d13b536573cb27a777ebc573c79c6f3",
+  "commit_date": "2026-12-12T04:23:35+08:00",
   "metrics": {
     "backend_migrations_noqa": 1,
-    "backend_scripts_noqa": 85,
-    "backend_src_noqa": 444,
+    "backend_scripts_noqa": 71,
+    "backend_src_noqa": 378,
     "backend_src_type_ignore": 95,
-    "backend_tests_noqa": 113,
+    "backend_tests_noqa": 108,
     "backend_tests_type_ignore": 261,
     "frontend_bare_fetch": 7,
     "frontend_dup_req": 0
   },
   "ruff_external": [
-    "ANN",
-    "BLE",
     "PLC",
     "PLR",
     "PLW",

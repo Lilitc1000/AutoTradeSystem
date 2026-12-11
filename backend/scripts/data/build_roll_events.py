@@ -521,7 +521,7 @@ def write_events(
     try:
         backup_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(backup_dir / AUDIT_NAME, record)
-    except OSError as exc:  # noqa: BLE001 - 审计非关键路径，不能回滚已写入事件
+    except OSError as exc:
         print(f"[警告] 审计写入失败：{exc}", file=sys.stderr)
     print(
         f"已写入 {out}：品种={len(events)} 事件={total} "
@@ -592,7 +592,7 @@ def write_status(path_text: str, payload: Mapping[str, object]) -> None:
             json.dumps(dict(payload), ensure_ascii=False, indent=2), encoding="utf-8"
         )
         os.replace(tmp, path)
-    except OSError as exc:  # noqa: BLE001 - 状态文件仅辅助观测
+    except OSError as exc:
         print(f"[警告] 状态文件写入失败：{exc}", file=sys.stderr)
 
 

@@ -238,7 +238,7 @@ def _load_calendar(
 
         try:
             refreshed = _refresh(path, url, fetch, moment)
-        except Exception as exc:  # noqa: BLE001 - 网络/解析失败统一回退或 fail-closed
+        except Exception as exc:
             _refresh_cooldown_until = time.monotonic() + REFRESH_RETRY_SECONDS
             if cached is not None and _covers_year(cached, moment.year):
                 logger.warning(

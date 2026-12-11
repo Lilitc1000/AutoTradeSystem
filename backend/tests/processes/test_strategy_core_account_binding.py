@@ -46,7 +46,7 @@ def _patch_side_effects(
     async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict) -> None:
         risk_calls.append((rule, severity, instance_id, detail))
 
-    async def fake_log(  # noqa: ANN001
+    async def fake_log(
         instance_id: str,
         message: str,
         level: str = "INFO",
@@ -124,7 +124,7 @@ class TestResolveRuntimeAccount:
                 "subscriptions": [],
             }
 
-        async def forbidden_live(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        async def forbidden_live(*_args, **_kwargs):
             raise AssertionError("LEGACY/NULL 不得进入 live runtime")
 
         monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
@@ -159,7 +159,7 @@ class TestResolveRuntimeAccount:
                 "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             }
 
-        async def fake_live(_self, instance_id, payload):  # noqa: ANN001
+        async def fake_live(_self, instance_id, payload):
             routed.append(f"{instance_id}:{payload['runtime_kind']}")
 
         monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)

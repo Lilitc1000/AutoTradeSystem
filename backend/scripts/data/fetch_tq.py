@@ -148,7 +148,7 @@ def _load_env() -> tuple[str, str]:
 
             return decrypt(user_enc), decrypt(pass_enc)
 
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - 凭证解密失败按未配置返回空，脚本提示缺凭据
 
             return "", ""
 
@@ -182,7 +182,7 @@ def fetch_one(
 
         klines = api.get_kline_serial(tq_symbol, INTERVALS[interval], data_length=max_bars)
 
-    except Exception as exc:  # noqa: BLE001 该品种/周期不可用
+    except Exception as exc:  # noqa: BLE001 - 该品种/周期不可用时返回 None，由主循环跳过
 
         print(f"  [跳过] {symbol} {interval}: {str(exc)[:80]}")
 
@@ -387,7 +387,7 @@ def main() -> int:
                 signal.alarm(45)
                 try:
                     df = fetch_one(api, symbol, interval, max_bars=args.max_bars, only_today=args.only_today)
-                except Exception as exc:  # noqa: BLE001 会话仍被限流
+                except Exception as exc:  # noqa: BLE001 - 会话仍被限流时记录并跳过多品种抓取
                     print(f"  [仍失败] {symbol} {interval}: {str(exc)[:60]}", flush=True)
                     continue
                 finally:

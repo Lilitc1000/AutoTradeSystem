@@ -257,7 +257,7 @@ class ManualCloseRunner:
             return 0
         try:
             await self._advance(task_pk, now)
-        except Exception as exc:  # noqa: BLE001 - 单任务异常不能拖垮网关
+        except Exception as exc:
             self._logger.exception("人工平仓任务推进异常 task_pk=%s: %s", task_pk, exc)
             # 异常保持上抛（不吞），但 deadline 到点后必须转 MANUAL_REQUIRED：
             # `_defer` 把 next_retry_at 截断到 deadline_at，过点后 `_claim`
@@ -265,7 +265,7 @@ class ManualCloseRunner:
             try:
                 if await self._escalate_deadline(task_pk, self._clock()):
                     return 1
-            except Exception:  # noqa: BLE001 - 兜底失败仍按原路径 defer
+            except Exception:
                 self._logger.exception("人工平仓 deadline 兜底失败 task_pk=%s", task_pk)
             try:
                 await self._defer_by_pk(
@@ -275,7 +275,7 @@ class ManualCloseRunner:
                     error=f"执行器内部异常: {exc}",
                     now=self._clock(),
                 )
-            except Exception:  # noqa: BLE001 - 数据库不可用时等租约过期
+            except Exception:
                 self._logger.exception("人工平仓任务异常落库失败 task_pk=%s", task_pk)
         return 1
 
@@ -1447,7 +1447,7 @@ class ManualCloseRunner:
                     error_code=ERR_ORDER_UNKNOWN,
                     error=f"出口占位异常，未报单: {exc}",
                 )
-            except Exception:  # noqa: BLE001 - DB 仍不可用时由下一轮按未决解析
+            except Exception:
                 self._logger.exception("占位异常后 attempt 置终态失败")
             await self._defer(
                 task,
@@ -1467,7 +1467,7 @@ class ManualCloseRunner:
                 # attempt 用新键报价，不重复使用已占位键。
                 try:
                     await reject_order_reservation(order_id, "manual close attempt restart")
-                except Exception:  # noqa: BLE001 - 对账按占位标记跳过
+                except Exception:
                     self._logger.exception("置 REJECTED 失败 order_id=%s", order_id)
                 await self._mark_attempt_resolved(
                     attempt,
@@ -1542,7 +1542,7 @@ class ManualCloseRunner:
         if execute_error is not None and not submitted:
             try:
                 await reject_order_reservation(order_id, f"submit failed: {execute_error}")
-            except Exception:  # noqa: BLE001 - 对账按占位标记跳过
+            except Exception:
                 self._logger.exception("占位行置 REJECTED 失败 order_id=%s", order_id)
             await self._mark_attempt_resolved(
                 attempt,
@@ -1626,7 +1626,7 @@ class ManualCloseRunner:
         ):
             try:
                 await self._on_filled(int(task.account_id))
-            except Exception:  # noqa: BLE001 - 快照失败不得影响任务推进
+            except Exception:
                 self._logger.exception(
                     "人工平仓成交后即时快照失败 account_id=%s", task.account_id
                 )
@@ -2321,7 +2321,7 @@ class ManualCloseRunner:
                     )
                 ).scalars()
                 return [str(order_id) for order_id in rows]
-        except SQLAlchemyError as exc:  # noqa: BLE001 - 只读观测失败不得阻断完成
+        except SQLAlchemyError as exc:
             self._logger.warning(
                 "人工平仓探测未成交开仓委托失败 task_id=%s: %s", task.task_id, exc
             )
@@ -2340,7 +2340,7 @@ class ManualCloseRunner:
             async with database.session() as session:
                 session.add(AuditLog(action=action, actor=self._lease_owner, detail=detail))
                 await session.flush()
-        except SQLAlchemyError as exc:  # noqa: BLE001 - 审计失败只记录
+        except SQLAlchemyError as exc:
             self._logger.error("人工平仓审计写入失败 action=%s: %s", action, exc)
 
     async def _persist_risk(
@@ -2357,5 +2357,5 @@ class ManualCloseRunner:
                     )
                 )
                 await session.flush()
-        except SQLAlchemyError as exc:  # noqa: BLE001 - 风险事件失败只记录
+        except SQLAlchemyError as exc:
             self._logger.error("人工平仓风险事件写入失败 rule=%s: %s", rule, exc)

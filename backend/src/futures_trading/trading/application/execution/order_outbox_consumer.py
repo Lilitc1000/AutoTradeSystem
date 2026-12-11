@@ -135,7 +135,7 @@ async def consume_orders(
                 margin_check=margin_check,
                 ready_check=ready_check,
             )
-        except Exception as exc:  # noqa: BLE001 - 单条消息异常不得退出消费循环
+        except Exception as exc:
             logger.error(  # type: ignore[attr-defined]
                 "处理交易指令异常（继续消费）: %s", exc, exc_info=True
             )

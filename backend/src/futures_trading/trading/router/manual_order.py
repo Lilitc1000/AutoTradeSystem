@@ -205,7 +205,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     symbol = "".join(ch for ch in payload.contract if not ch.isdigit())
     try:
         instrument = get_instrument(symbol)
-    except Exception as exc:  # noqa: BLE001  # 注册表查不到 → 400
+    except Exception as exc:  # 注册表查不到 → 400
         raise HTTPException(status_code=400, detail=f"未知合约: {payload.contract}（{exc}）") from exc
     if payload.price_type == "LIMIT" and payload.limit_price is None:
         raise HTTPException(status_code=400, detail="限价单必须提供 limit_price")
@@ -377,7 +377,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                         },
                     )
                 )
-        except Exception as exc:  # noqa: BLE001 - 入队失败必须 fail-closed
+        except Exception as exc:
             logger.error(
                 "手动单多腿 outbox 入队失败，事务已回滚 account_id=%s signal_id=%s: %s",
                 account_id,
@@ -501,7 +501,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             queued_row = row
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - 入队失败必须 fail-closed，禁止未下单返回成功
+    except Exception as exc:
         logger.error(
             "手动单 outbox 入队失败，事务已回滚 account_id=%s signal_id=%s: %s",
             account_id,

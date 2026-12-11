@@ -5653,7 +5653,7 @@ class TestOrderPermission:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _BrokenDatabase:
-            def session(self):  # noqa: ANN202
+            def session(self):
                 raise RuntimeError("db down")
 
         patch_gateway_db(monkeypatch, _BrokenDatabase())

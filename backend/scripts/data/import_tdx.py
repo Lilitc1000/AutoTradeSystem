@@ -204,7 +204,7 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
     for contract, p in sorted(specific):
         try:
             df = decode(p)
-        except Exception:  # noqa: BLE001 个别文件损坏
+        except Exception:  # noqa: BLE001 - 个别 TDX 文件损坏时跳过，继续导入其它文件
             continue
         if df.empty:
             continue
@@ -225,7 +225,7 @@ def build_symbol(src: Path, symbol: str, interval: str, tdx_symbol: str) -> pd.D
         for name, p in sorted(continuous, key=lambda x: (order.get(x[0][-1], 3), x[0])):
             try:
                 df = decode(p)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - 个别主力连续文件损坏时跳过，继续拼接其它文件
                 continue
             if df.empty:
                 continue
@@ -350,7 +350,7 @@ def collect_candidates(src: Path, tdx_symbol: str, interval: str) -> dict[str, p
             name = p.stem.split("#")[1]
             try:
                 df = decode(p)
-            except Exception:  # noqa: BLE001 个别文件损坏
+            except Exception:  # noqa: BLE001 - 个别 TDX 文件损坏时跳过，不影响候选收集
                 continue
             if df.empty:
                 continue
@@ -637,7 +637,7 @@ def main() -> int:
             except TradingCalendarError as exc:
                 print(f"[错误] 交易日历不可用：{exc}", flush=True)
                 return 1
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - 单品种导入失败记录后跳过，继续其余品种
                 print(f"  [跳过] {sym} {interval}: {str(exc)[:60]}")
                 continue
             if df is None or df.empty:

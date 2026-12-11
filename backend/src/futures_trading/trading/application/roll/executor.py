@@ -325,12 +325,12 @@ class RollExecutor:
         for plan_id in await _active_plan_ids():
             try:
                 await self._advance(plan_id, report)
-            except Exception as exc:  # noqa: BLE001 - 单计划异常不拖垮其它计划/进程
+            except Exception as exc:
                 logger.exception("换月计划 %s 推进异常: %s", plan_id, exc)
                 report.failed.append((plan_id, str(exc)))
                 try:
                     await self._defer(plan_id, f"EXCEPTION:{type(exc).__name__}")
-                except Exception:  # noqa: BLE001 - 记录失败不得反向中断整轮
+                except Exception:
                     logger.exception("换月计划 %s 延后记录失败", plan_id)
         return report
 

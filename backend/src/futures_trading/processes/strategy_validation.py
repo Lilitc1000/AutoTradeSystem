@@ -148,7 +148,7 @@ class StrategyValidationWorker(ProcessBase):
                 initial_capital=request.initial_capital,
                 risk_per_trade_pct=request.risk_per_trade_pct,
             )
-        except Exception as exc:  # noqa: BLE001 - worker 级失败必须显式回传，不能静默
+        except Exception as exc:
             self.logger.exception("validation 请求 %s 执行异常", request_id)
             await self._write_error(
                 client,

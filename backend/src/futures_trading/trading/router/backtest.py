@@ -214,7 +214,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
 
     try:
         await enqueue(run_id)
-    except Exception as exc:  # noqa: BLE001 - 入队失败必须让任务可见地失败
+    except Exception as exc:
         await fail_run(run_id, f"回测任务入队失败：{exc}")
         raise HTTPException(status_code=503, detail="回测队列不可用，请稍后重试") from exc
     await record_audit("backtest.create", user.username, {"run_id": run_id})

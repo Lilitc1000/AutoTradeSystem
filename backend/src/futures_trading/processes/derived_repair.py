@@ -291,7 +291,7 @@ def _release_lock(client: Any, key: str, token: str, description: str) -> bool:
     if current is not None and _decode_value(current) == token:
         try:
             client.delete(key)
-        except Exception as exc:  # noqa: BLE001 - 依赖 TTL 过期
+        except Exception as exc:  # noqa: BLE001 - 锁删除失败依赖 TTL 自然过期，不影响主流程
             logger.warning("释放%s删除失败（依赖 TTL 过期）：%s", description, exc)
             return False
         return True

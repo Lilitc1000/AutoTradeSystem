@@ -422,7 +422,7 @@ async def export_settlement_csv(
             "该结算单没有可导出的板块或持仓",
             settlement_id=settlement_id,
         ) from exc
-    except Exception:  # noqa: BLE001 - 记录后原样抛出；框架返回 5xx，不返回半截文件
+    except Exception:
         logger.exception("结算单 %s CSV 构建失败", settlement_id)
         raise
     await record_audit(

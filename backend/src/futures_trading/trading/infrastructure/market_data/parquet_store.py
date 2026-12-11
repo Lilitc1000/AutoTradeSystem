@@ -592,7 +592,7 @@ def append_bars(
                 if tmp.exists():
                     tmp.unlink(missing_ok=True)
         return max(added, 0)
-    except Exception as exc:  # noqa: BLE001  # 落盘失败不拖垮调用方
+    except Exception as exc:  # noqa: BLE001 - 落盘失败记日志并按未新增返回，不拖垮行情调用方
         # 只记录品种/周期与截断后的异常文本，不打印 bar 内容（避免日志膨胀；
         # 调用方按返回 0 视为本次未新增）
         message = str(exc)[:120]

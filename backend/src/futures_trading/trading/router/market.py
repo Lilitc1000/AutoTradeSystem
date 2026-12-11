@@ -236,7 +236,7 @@ def _avg_turnover_20d(df: pd.DataFrame | None, multiplier: Decimal) -> Decimal |
         if len(turnovers) < LIQUIDITY_WINDOW_DAYS:
             return None
         return sum(turnovers) / Decimal(LIQUIDITY_WINDOW_DAYS)
-    except (KeyError, TypeError, ValueError):  # noqa: BLE001 - 行情缺失只降级 None，不能拖垮列表
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -410,7 +410,7 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
         value = float((close * vol).sum() / total)
         _SETTLE_CACHE[symbol] = (prev_day, value)
         return value
-    except Exception:  # noqa: BLE001 结算价只是涨跌幅基准，失败不影响主流程
+    except Exception:  # noqa: BLE001 - 昨结算价只是涨跌幅基准，取数失败返回 None 不影响主流程
         return None
 
 
@@ -959,7 +959,7 @@ async def request_ctp_manual_view(
                         "reason": MANUAL_VIEW,
                     },
                 )
-        except Exception as exc:  # noqa: BLE001 - Redis 不可用必须 503，不能假成功
+        except Exception as exc:
             raise HTTPException(status_code=503, detail="行情订阅服务暂不可用") from exc
     finally:
         await bus.close()

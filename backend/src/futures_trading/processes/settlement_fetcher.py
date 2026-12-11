@@ -824,7 +824,7 @@ class SettlementFetcher(ProcessBase):
                     if row.encrypted_auth_code
                     else ""
                 )
-            except Exception as exc:  # noqa: BLE001 - 解密失败必须 fail-closed
+            except Exception as exc:
                 raise DirectQueryError(
                     job_queue.ERROR_CREDENTIAL_INVALID, "账号凭证不可解密"
                 ) from exc

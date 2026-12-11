@@ -375,7 +375,19 @@ noqa_policy.py baseline [--update --reason <原因>]
 | 批次并行冲突 baseline | 门禁误红 | 依赖链串行；后合并者 rebase 重算 |
 | 统计口径变化导致历史数字不可比 | 误判升降 | 旧指标保留；新口径用 `noqa_policy.report`；A 批一次性说明并冻结 |
 
-## 14. 生命周期
+## 14. 后续批次登记（2026-12-12）
+
+| 批次 | 范围 | 触发原因 | 处理原则 |
+|---|---|---|---|
+| WQ-DUP | 测试重复块 | WQ-B1 删除 noqa 注释后 jscpd 暴露既有测试重复（backend clones 196→201，+8/-3，全在 tests） | 不直接删除测试；完全重复的合并/参数化，共享 setup 抽 helper；优先恢复到 196 或更低 |
+| WQ-SLF | src SLF001 28 条 | WQ-B1 优先行为零风险，未全部公共 API 化 | 逐文件判断：能公开的公开，测试依赖内部状态的保留带原因 noqa；不得加 src 目录级忽略 |
+| WQ-FE | 前端抑制门禁 | WQ-A 只覆盖 Python noqa；前端也需要防 AI 无原因绕过 | 已落地：`suppression_policy.py` + ESLint `reportUnusedDisableDirectives`；当前真实抑制 0 |
+| WQ-FMT | ruff format 历史债 | `ruff format --check backend/` 当前 477 文件待格式化、173 已格式化 | 独立批次；先 `ruff format` 后跑 ruff/mypy/ratchet/T1；不得与行为改动混批 |
+| WQ-LINT | 前端既有 lint 债 | 当前 `npm run lint` 有 6 errors / 41 warnings，门禁改动未新增 | 独立收敛；先规则分类，不为了变绿关闭规则 |
+
+> WQ-DUP/WQ-SLF/WQ-FMT/WQ-LINT 不阻塞 WQ-B2/C/D；按用户节奏执行。WQ-FE 已完成配置与自测。
+
+## 15. 生命周期
 
 - 本设计页在 WQ 批次派发前需主 agent / 用户确认；确认后按 §5 矩阵逐批执行。
 - 每批完成后：收紧 baseline → 更新 `docs/agents/quality-baseline.md` 的落地状态小节 →

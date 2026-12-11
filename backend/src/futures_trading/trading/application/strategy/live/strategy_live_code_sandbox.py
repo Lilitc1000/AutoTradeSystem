@@ -165,7 +165,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
             ready = await sandbox.next_message(
                 timeout=LIVE_CODE_START_TIMEOUT_SECONDS
             )
-        except Exception as exc:  # noqa: BLE001 - 转 SandboxError 供 supervisor 重试
+        except Exception as exc:
             await sandbox.close()
             if isinstance(exc, SandboxError):
                 raise

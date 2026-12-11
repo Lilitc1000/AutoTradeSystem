@@ -60,11 +60,11 @@ target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "ARG", "SLF001", "RUF100", "PGH003", "PGH004"]
-# 存量 noqa 中有一部分是给尚未启用的规则族预留的（BLE/ANN/PLC/PLR/PLW/S102）。
+select = ["E", "F", "I", "UP", "B", "SIM", "ARG", "SLF001", "ANN001", "ANN002", "ANN003", "ANN202", "BLE001", "RUF100", "PGH003", "PGH004"]
+# 存量 noqa 中有一部分是给尚未启用的规则族预留的（PLC/PLR/PLW/S102）。
 # Ruff 官方把这类“客观存在但当前未启用”的抑制码视为 external，避免 RUF100 在启用前
 # 把 1000+ 条存量注释全部判成 unused；G-01-C 启用对应规则族后必须同步收缩此清单。
-external = ["BLE", "ANN", "PLC", "PLR", "PLW", "S102"]
+external = ["PLC", "PLR", "PLW", "S102"]
 
 [tool.ruff.lint.per-file-ignores]
 # CTP spi 回调签名由 C++ 接口固定（OnRtnXxx(pXxx, pRspInfo, nRequestID, bIsLast)），
@@ -78,7 +78,17 @@ external = ["BLE", "ANN", "PLC", "PLR", "PLW", "S102"]
 "tests/infrastructure/test_ctp_adapters.py" = ["ARG001", "ARG002", "SLF001"]
 # 测试以白盒方式验证被测对象内部状态（无公开读接口），目录级抑制替代 600+ 行行内
 # `# noqa: SLF001`；src 仍禁止目录级忽略，必须逐处带原因（NQINV-06）。
-"tests/**" = ["SLF001"]
+# 测试替身/夹具需对齐被测或协议签名，缺注解不产生运行风险：ANN 四码由目录级抑制收口，
+# 不逐行写 noqa（WQ-B2）。移除条件：tests 纳入 mypy `disallow_untyped_defs` 门禁时重评。
+"tests/**" = ["SLF001", "ANN001", "ANN002", "ANN003", "ANN202"]
+# backend/scripts 是数据管道/CTP 探针脚本，签名由外部协议或命令行约定决定。key 相对
+# backend/pyproject.toml：backend 项目根下只作用于 backend/scripts（不是 **/scripts/**）。
+# 移除条件：backend/scripts 纳入 mypy 检查或注解补全后删除该条目（WQ-B2）。
+"scripts/**" = ["ANN001", "ANN002", "ANN003", "ANN202"]
+# .devcontainer 内是 CTP 探针脚本，OnRspXxx 回调参数由 C++ SPI 固定、无类型可注；且 CI 从
+# 仓库根以 `--config backend/pyproject.toml` 运行时 project_root=cwd，上面的 `scripts/**`
+# 不覆盖 `.devcontainer/`（WQ-B2 作用域补齐）。移除条件：探针删除或补全回调参数类型。
+".devcontainer/**" = ["ANN001", "ANN002", "ANN003", "ANN202"]
 "tests/processes/test_trading_router.py" = ["ARG002"]  # Fake pubsub 对齐真 redis 签名
 "tests/application/test_account_service.py" = ["ARG001", "ARG002", "PLR0913"]  # Fake worker 对齐真签名
 "tests/processes/test_auth_router.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用

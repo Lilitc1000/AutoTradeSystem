@@ -295,13 +295,13 @@ async def _cancel_via_outbox(
                     "error": str(exc),
                 },
             )
-        except Exception:  # noqa: BLE001 - 审计失败不得掩盖 409
+        except Exception:
             logger.exception("撤单 409 审计写入失败 order_id=%s", order.order_id)
         raise HTTPException(
             status_code=409,
             detail=f"订单 {order.order_id} 已不可撤：{exc}",
         ) from exc
-    except Exception as exc:  # noqa: BLE001 - 入队失败必须 503，不得假装已投递
+    except Exception as exc:
         logger.error("撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc)
         raise HTTPException(
             status_code=503,

@@ -113,7 +113,7 @@ def main() -> None:
                 "error": _scan_error_payload(exc) if is_scan else f"{type(exc).__name__}: {exc}",
             }
         )
-    except Exception as exc:  # noqa: BLE001 - 父进程落失败状态
+    except Exception as exc:  # noqa: BLE001 - 协议兜底：任何异常都回报 error，不让 worker 静默退出
         _send({"type": "error", "error": f"{type(exc).__name__}: {exc}"})
 
 

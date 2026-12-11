@@ -725,6 +725,133 @@ API/DB/交易状态机/账号隔离/时区口径未改。
   `bash scripts/quality/ratchet.sh backend --base HEAD`。
 - **非目标**：BLE/ANN/PLC/PLR/PLW/S102 未启用；tests 目录级抑制不覆盖 src。
 
+### 3.18 WQ-B2 ANN 族收口与启用（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-B2，验收 WQ-07～10/14）。
+
+- **启用前实测**（`--ignore-noqa --select ANN001,ANN002,ANN003,ANN202`，仅这四个码）：
+  潜在触发共 **486**，全部在测试与脚本侧——tests+scripts 为 ANN001 **361**、
+  ANN202 **92**、ANN003 **17**、ANN002 **16**；`backend/src` 为 **0**。行内 ANN noqa 仅
+  tests 的 5 行（ANN001 4、ANN002 1、ANN003 2、ANN202 1，共 8 个码）。
+- **配置**：`select` 增加 `ANN001/ANN002/ANN003/ANN202`，`external` 移除 `ANN`
+  （余 `BLE/PLC/PLR/PLW/S102`，均未启用）；per-file-ignores 把 `tests/**` 合并为
+  `["SLF001","ANN001","ANN002","ANN003","ANN202"]`（保留原 SLF001），新增
+  `"scripts/**" = ["ANN001","ANN002","ANN003","ANN202"]`。
+- **作用域**：per-file-ignores 的 key 相对 `backend/pyproject.toml`，`scripts/**` 只覆盖
+  `backend/scripts`，不是 `**/scripts/**`。说明（以 ruff 0.17.1 实测）：从 `backend/` 运行
+  （`ruff check src tests scripts migrations`）或从仓库根运行验收命令（无 `--config`，ruff 按
+  文件发现 `backend/pyproject.toml`）时 project_root=backend，抑制只作用于
+  `backend/tests`、`backend/scripts`；从仓库根显式 `--config backend/pyproject.toml` 运行时
+  ruff 以 cwd 为 project_root，同名 `scripts/**` 会覆盖根 `scripts/`——当前根 `scripts/` 无
+  ANN 触发、CI 的根 scripts 检查仍绿；若根 scripts 引入 ANN，应改为在 `backend/` 下运行或
+  使用独立配置，不得把该 key 扩成全局模式。
+- **行内清理**：按全配置（非 `--select` 单跑）RUF100 实测删除 tests 5 行 ANN noqa；
+  其中 `tests/application/test_strategy_runtime_pending.py` 同行仍有 `ARG001`，保留该码并按
+  变更行门禁补原因（`# noqa: ARG001 - 替身需匹配 process 签名`）。
+  删除后 tests 内 ANN 行内 noqa = **0**。
+- **migrations**：`migrations/env.py::do_run_migrations` 的 alembic 回调参数补
+  `connection: Connection` 注解（零行为变化），未新增 `migrations/**` 抑制；`backend/src`
+  保持 ANN=0，未新增 `src/**` per-file-ignore。
+- **数字**（三个口径分别记录，不交叉相减）：
+  - tests tokenize：total **113→108**、unreasoned **76→70**（删 5 行；8 个码里 3 个与
+    ARG001 同行）；
+  - tests grep（metrics）：`backend_tests_noqa` **113→108**；
+  - `backend_scripts_noqa` **85**、`backend_src_noqa` **444**、`backend_migrations_noqa` **1**
+    均未变（scripts 无行内 ANN；src/migrations 无 ANN 新增）。
+- **baseline**：`noqa_policy.json` 的 `external_max` 去掉 `ANN`、`select_required` 增加四码、
+  per-file-ignores 登记上述两条；`metrics.json` 的 `ruff_external` 同步去掉 `ANN`，
+  两份 baseline 的 reason 均记录本批原因。
+- **命令与结果**：
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → 0；
+  - 全配置 RUF100 → 0 命中；`cd backend && .venv/bin/ruff check src tests scripts migrations --no-cache` → 0；
+  - `python3 scripts/quality/noqa_policy.py check --scope all` → 0；`... baseline` → 0（幂等）；
+  - `python3 scripts/quality/tests/test_noqa_policy.py`（17 tests）、`test_metrics.py`（4 tests）→ OK；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → 0。
+- **作用域补齐（WQ-B2 后续修复）**：CI 从仓库根以
+  `ruff check scripts/quality .devcontainer --config backend/pyproject.toml` 运行时
+  project_root=cwd，`scripts/**` 只覆盖根 `scripts/`，不覆盖 `.devcontainer/`；
+  `.devcontainer/openctp-test/login_probe.py` 的 CTP 固定回调（`OnRspUserLogin` 的
+  `pRspUserLogin/pRspInfo`）因此报 2 条 ANN001。新增
+  `".devcontainer/**" = ["ANN001","ANN002","ANN003","ANN202"]`，注释写明“CTP 固定回调/探针
+  签名，移除条件=探针删除或补类型”；`scripts/quality/baseline/noqa_policy.json` 由
+  `python3 scripts/quality/noqa_policy.py baseline --update --reason "WQ-B2 补 .devcontainer ANN 作用域"`
+  生成，未手工放宽。命令与结果：根目录 `ruff check scripts/quality .devcontainer
+  --config backend/pyproject.toml --no-cache` → 0；`ruff check backend/src backend/tests
+  backend/scripts backend/migrations --no-cache` → 0；`noqa_policy.py check --scope all`
+  与 `baseline`（幂等）→ 0；`bash scripts/quality/ratchet.sh backend --base HEAD` → 0。
+- **非目标**：BLE/PLC/PLR/PLW/S102 未启用；前端未改动；不新增 `--ignore-noqa` 类绕过。
+
+### 3.19 WQ-C/D BLE001 原因化与启用（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-C1～C4 + WQ-D，验收 WQ-07/08/11/14/15）。
+本批按一个逻辑批次执行，默认只改注释；**没有任何 `except Exception` 收窄、删除或改变
+fail-closed/消费循环/对账/重试语义**。
+
+- **触发点口径**：`ruff --ignore-noqa --select BLE001` 报 **340** 个真实触发点（捕获后
+  重新抛出者不计），其中 src **296**、tests **8**、scripts **36**。按域：
+  - application **92**（account 9 / execution 41 / market_data 2 / risk_protection 6 / roll 12 / strategy 22）；
+  - infrastructure+router+composition **46**（infrastructure 28 / router 16 / composition 2）；
+  - processes **156** + kernel（common 1 / strategy_sdk 1）**2**，与设计页 158 口径一致；
+  - backend/scripts **36**、tests **8**。
+- **原因化**：340 处全部为 `# noqa: BLE001 - <具体原因>`，无原因/格式不符 = 0。
+  - 保留已有合理原因 **299** 处；补齐无原因/旧格式（`# noqa: BLE001  # 注释`）**40** 处；
+  - 新增无 noqa 触发点 **1** 处（`scripts/data/backfill.py::find_gaps` 读 parquet 失败按缺失继续）；
+  - 精炼指代不明原因 **10** 处（`同上`、`fail-closed`、`用户代码异常`、`单实例隔离`、
+    `单 owner 隔离`、`父进程落失败状态`、`依赖 TTL 过期` 等改为可直接审计的完整原因）；
+  - **安全收窄 0 处**：没有可仅凭调用链证明且不触碰状态机/契约的收窄，故不列文件/测试。
+- **保留的 fail-closed 与不变量（示例）**：对账异常置不可信并写失败状态
+  （`reconciliation_service`）、DB 不可用拒绝报单（`trade_gateway`）、凭证解密失败按
+  未配置处理（`preferences`/`tq_stream`/`fetch_tq`）、CTP 外部回调与成交/订单消费循环
+  单条失败不退出（`ctp/adapters`、`fill_writer`、outbox 消费）、审计/风险事件失败只降级
+  不阻断主流程（`manual_close_runner`、`trade_gateway`）。这些点保留宽泛捕获并写明“为什么必须宽泛”。
+- **启用与冗余删除**：`select` 增加 `BLE001`，`external` 移除 `BLE`（余 `PLC/PLR/PLW/S102`）。
+  启用后全配置 RUF100 暴露 **81** 条冗余 BLE noqa，全部删除（src 66：application 26、
+  infrastructure 5、processes 13、router 17、common 1、strategy_sdk 4；scripts 15）；
+  删除后 RUF100 = 0，未误删任何活跃抑制（删除前均为 ruff 全配置判定 `unused: BLE001`）。
+- **数字**（noqa 行口径，三个范围分别记录）：
+  - 启用前 BLE001 noqa **420**（src 362 / tests 8 / scripts 50）；
+  - 删除冗余 81、新增 1 后 **340**（src 296 / tests 8 / scripts 36），与真实触发点一致；
+  - `unreasoned` tokenize 口径：src 75→**47**、tests 70→**65**、scripts 50→**35**
+    （BLE 之外的历史无原因抑制仍在，只减不增）。
+- **baseline**：`noqa_policy.json` 的 `external_max` 去掉 `BLE`、`select_required` 增加
+  `BLE001`、`by_code[BLE001]` src 362→296、scripts 50→36；`metrics.json` 的
+  `ruff_external` 同步去掉 `BLE`，`backend_src_noqa`/`backend_scripts_noqa` 随删除下降。
+  两份 baseline 的 reason 均记录本批原因；`baseline` 连续两次一致（幂等）。
+- **命令与结果**：
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → 0；
+  - 全配置 RUF100 → 0 命中；backend 三范围 340 条 BLE001 noqa 全部匹配 `- 原因`，
+    全仓 `*.py` 共 356 条（含根 `scripts/` 16 条）无原因 = 0；
+  - `python3 scripts/quality/noqa_policy.py check --scope all` → 0；`... baseline` → 0；
+  - `python3 scripts/quality/tests/test_noqa_policy.py`（17）、`test_metrics.py`（4）→ OK；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → 0；
+  - 定向测试（只改注释，验证行为未变）：`test_process_base` / `test_fill_writer` /
+    `test_backfill_script` / `test_market_router` 132 passed；`test_maintenance` /
+    `test_strategy_runtime` / `test_reconciliation` / `test_ctp_adapters` 171 passed；
+    `test_fetch_exhq_script` / `test_trade_gateway` / `test_preferences_router` 182 passed。
+- **非目标**：PLC/PLR/PLW/S102 未启用；前端未改动；B2 的 ANN 配置未动；无 `src/**`
+  per-file-ignore、无全局 ignore、无 `--ignore-noqa` 绕过。
+
+### 3.20 WQ-FE 前端抑制语法门禁（2026-12-12）
+
+- **脚本**：`scripts/quality/suppression_policy.py`（只使用标准库；不依赖 npm/ESLint）。
+  扫描 `frontend/src`、`frontend/tests` 的 `.ts/.tsx/.js/.vue`。
+- **规则**：
+  - 行级 `eslint-disable-next-line` / `eslint-disable-line` / `@ts-ignore` /
+    `@ts-expect-error` 必须带 `-- <原因>`；原因去空白后 ≥8 字符，且拒绝 TODO/暂缓/
+    规则码/开发批次号；
+  - 文件级 `eslint-disable`（非 next-line/line）与 `@ts-nocheck` 一律禁止（带原因也拒绝）。
+- **注释边界**：只认真实注释（`//`、`/* */`、Vue `<!-- -->`）；字符串、模板字符串、
+  正则字面量与普通注释文本中的同名内容不计，避免把说明文字当抑制。
+- **现状**：前端真实抑制指令 **0**（`check` 扫描 372 个文件）；不提供 baseline，
+  发现存量无原因抑制先报告，不得通过放宽规则或写入基线绕过。
+- **接入**：`ratchet.sh frontend` 调用 `check`（透传 `--staged`）；`.husky/pre-commit`
+  在 `frontend/(src|tests)` 的 ts/tsx/js/vue staged 文件存在时调用 `check --staged`。
+- **命令与结果**：`python3 scripts/quality/suppression_policy.py check` → 0；
+  `report --json` → total 0；`python3 scripts/quality/tests/test_suppression_policy.py`
+  （7 tests）→ OK；`bash scripts/quality/ratchet.sh frontend` → 0。
+- **非目标**：不改 `frontend/eslint.config.js`（ESLint 层由 frontend 角色处理）；
+  不新增依赖；不提供 baseline/兼容放行。
+
 ---
 
 ## 4. 不变量（逐条可检验）

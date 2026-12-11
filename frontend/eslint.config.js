@@ -29,6 +29,13 @@ export default [
       "src/shims-vue.d.ts",
     ],
   },
+  {
+    // 抑制门禁：eslint-disable 指令必须对应真实违规；规则已修或本就不触发时，
+    // 残留的 disable 注释直接报 error，防止靠静默抑制蒙混过关。
+    linterOptions: {
+      reportUnusedDisableDirectives: "error",
+    },
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...pluginVue.configs["flat/essential"],
@@ -54,6 +61,7 @@ export default [
       // 存量 any 先 warn；新增文件后续切 error（G-01-C）。
       "@typescript-eslint/no-explicit-any": "warn",
       // 禁止无理由的 @ts-ignore/@ts-expect-error/@ts-nocheck。
+      // 原因长度 ≥8 与后端 noqa 口径一致（scripts/quality/README.md §113-115）。
       "@typescript-eslint/ban-ts-comment": [
         "error",
         {
@@ -61,7 +69,7 @@ export default [
           "ts-ignore": "allow-with-description",
           "ts-nocheck": "allow-with-description",
           "ts-check": false,
-          minimumDescriptionLength: 3,
+          minimumDescriptionLength: 8,
         },
       ],
       // vue-tsc 已做未使用检查；ESLint 对 <script setup> 模板引用易误报，先观察。

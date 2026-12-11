@@ -1968,7 +1968,7 @@ class TestWorkerRestartQueues:
                 gw._query(
                     A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.5
                 )
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001 - 测试线程收集回调与断言异常，避免线程静默终止
                 errors.append(exc)
 
         thread = threading.Thread(target=_run, daemon=True)

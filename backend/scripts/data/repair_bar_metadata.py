@@ -350,12 +350,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             try:
                 _persist_manifest()
-            except OSError as exc:  # noqa: BLE001 - 无 manifest 即不可回滚
+            except OSError as exc:
                 failure = exc
                 break
     try:
         _persist_manifest()
-    except OSError as exc:  # noqa: BLE001 - 无 manifest 即不可回滚
+    except OSError as exc:
         print(f"[错误] manifest 写入失败，回滚不可用: {exc}", flush=True)
         return 2
     report["manifest"] = str(manifest_path)

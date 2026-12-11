@@ -104,7 +104,7 @@ async def outbox_summary(user: CurrentUser) -> dict[str, Any]:
     await require_admin(user)
     try:
         return await observability.summary()
-    except Exception as exc:  # noqa: BLE001 - 查询失败不能 500 泄漏 SQL
+    except Exception as exc:
         raise _unavailable() from exc
 
 
@@ -141,7 +141,7 @@ async def list_outbox(
             account_id=int(account_id) if account_id is not None else None,
             limit=limit_value,
         )
-    except Exception as exc:  # noqa: BLE001 - 查询失败不能 500 泄漏 SQL
+    except Exception as exc:
         raise _unavailable() from exc
     return {
         "outbox": result["items"],
@@ -165,7 +165,7 @@ async def get_outbox(outbox_id: str, user: CurrentUser) -> dict[str, Any]:
             account_ids=account_ids,
             include_last_error=user.role == "admin",
         )
-    except Exception as exc:  # noqa: BLE001 - 查询失败不能 500 泄漏 SQL
+    except Exception as exc:
         raise _unavailable() from exc
     if entry is None:
         # 越权与不存在统一 404，不泄露他人指令是否存在。

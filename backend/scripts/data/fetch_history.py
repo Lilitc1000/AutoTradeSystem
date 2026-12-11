@@ -97,7 +97,7 @@ def fetch_minute_deep(symbol: str, period: str, months: int = 24) -> pd.DataFram
     for code in reversed(_contract_codes(symbol, months)):
         try:
             df = ak.futures_zh_minute_sina(symbol=code, period=period)
-        except Exception:  # noqa: BLE001 该月份合约不存在（新浪返回空/报错）
+        except Exception:  # noqa: BLE001 - 该月份合约不存在（新浪返回空/报错），换下一合约
             continue
         if df is None or df.empty:
             continue
@@ -119,7 +119,7 @@ def fetch_minute_deep(symbol: str, period: str, months: int = 24) -> pd.DataFram
             frames.append(
                 df0[[c for c in keep if c in df0.columns]].rename(columns={"hold": "open_interest"})
             )
-    except Exception:  # noqa: BLE001 主力连续不可用时长历史仍可用
+    except Exception:  # noqa: BLE001 - 主力连续不可用时分钟历史仍可用，忽略该段
         pass
     if not frames:
         return None
@@ -205,7 +205,7 @@ def main() -> int:
                     if args.deep
                     else fetch_minute(symbol, period)
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 单品种抓取失败记录后跳过，继续下一品种
             print(f"  [失败] {type(exc).__name__}: {exc}")
             continue
         if df is None or df.empty:

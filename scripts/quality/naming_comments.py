@@ -431,7 +431,7 @@ def _markers(text: str) -> list[str]:
 
 
 def _comment_hits(path: str, line: int, text: str) -> list[Hit]:
-    # 只剥离 noqa 指令与规则码，不整行跳过：`# noqa: BLE001 - <原因>` 中的
+    # 只剥离 noqa 指令与规则码，不整行跳过：带原因的抑制指令中的
     # 真实原因若含批次/兼容/临时语义仍要命中。
     cleaned = _strip_lint_suppression(text)
     if not cleaned.strip(" #\t\r\n"):
@@ -819,12 +819,12 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     """noqa 剥离口径自测：纯规则码不命中，真实豁免原因仍参与检测。"""
     cases = (
         ("# noqa: F401", []),
-        ("# noqa: BLE001, SLF001", []),
+        ("# noqa: F841, SLF001", []),
         ("# 普通说明 F401", []),
         ("# noqa: BLE001 - 兼容旧契约", [(KIND_COMMENT_MARKER, "兼容")]),
         ("# noqa: BLE001 - 临时补丁", [(KIND_COMMENT_MARKER, "临时")]),
         (
-            "# noqa: BLE001, SLF001 - G-09-D 暂缓",
+            "# noqa: F841, SLF001 - G-09-D 暂缓",
             [(KIND_COMMENT_BATCH, "G-09-D")],
         ),
         ("# noqa - 批次3 收尾", [(KIND_COMMENT_BATCH, "批次3")]),

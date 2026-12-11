@@ -226,7 +226,7 @@ class BacktestScanConsumer:
                 exc.message,
                 context=exc.context,
             )
-        except Exception as exc:  # noqa: BLE001 - worker 级失败必须显式回传
+        except Exception as exc:
             self._logger.exception("扫描请求 %s 执行异常", request_id)
             await self._write_error(
                 client,

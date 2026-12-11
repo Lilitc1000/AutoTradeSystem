@@ -67,7 +67,7 @@ def _latest_1m_ts() -> pd.Timestamp | None:
     for f in (ROOT / "1m").glob("*.parquet"):
         try:
             df = pd.read_parquet(f, columns=["ts"])
-        except Exception:  # noqa: BLE001 单文件失败跳过
+        except Exception:  # noqa: BLE001 - 单个 parquet 读取失败跳过，继续扫描其它文件
             continue
         if df.empty:
             continue
@@ -170,7 +170,7 @@ def find_gaps(target_day: str | None = None) -> dict[str, list[str]]:
                 continue
             try:
                 df = pd.read_parquet(p)
-            except Exception:
+            except Exception:  # noqa: BLE001 - 单个 parquet 读取失败按缺失处理，继续检查下个品种
                 missing.append(sym)
                 continue
             if df.empty or not _covers_target(df["ts"], iv, target):
@@ -190,7 +190,7 @@ def _trading_day_ts(symbol: str, root: Path, target: pd.Timestamp) -> set[pd.Tim
         return None
     try:
         df = pd.read_parquet(path, columns=["ts"])
-    except Exception:  # noqa: BLE001 单文件失败按不可判定处理，由调用方决定
+    except Exception:  # noqa: BLE001 - 单个 parquet 读取失败返回不可判定，由调用方决定
         return None
     if df.empty:
         return set()
@@ -239,7 +239,7 @@ def _majority_first(symbols: list[str]) -> list[str]:
                 if not df.empty and "open_interest" in df.columns:
                     recent = df.sort_values("ts").tail(5)
                     oi = float(recent["open_interest"].mean() or 0)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - 读取持仓量失败按 0 计分，不影响主力选择
                 pass
         scored.append((s, oi))
     scored.sort(key=lambda x: x[1], reverse=True)

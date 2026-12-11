@@ -699,7 +699,7 @@ class TestRejectedPending:
         runtime.load_pending([_account_pending_payload("sig-reject", account_id=None)])
         runtime.start()
 
-        def fake_process(signal, portfolio, bars, **kwargs):  # noqa: ANN001, ANN003, ARG001
+        def fake_process(signal, portfolio, bars, **kwargs):  # noqa: ARG001 - 替身需匹配 process 签名
             return SignalOutcome(signal, "REJECTED", "风控拒绝")
 
         monkeypatch.setattr(runtime.pipeline, "process", fake_process)

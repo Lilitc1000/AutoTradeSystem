@@ -101,7 +101,7 @@ backend/src/futures_trading/
 - 关键规则的行内注释标注来源编号与事故背景：`W1-08` / `P0-1` / `M4-E A` / `2026-10-21 事故`；
   不要把“为什么”只留在 commit message。
 - 捕获宽异常后**不重新抛出**（降级/跳过/置不可信）必须带原因：
-  `except Exception as exc:  # noqa: BLE001 - <不能拖垮主流程/必须 fail-closed>`（全库 78 处，
+  `except Exception as exc:  # noqa: BLE001 - <不能拖垮主流程/必须 fail-closed>`（全库 340 处，
   均为进程循环、心跳、健康检查或 fail-closed 语义）；捕获后立即 `raise` 的
   （如 `persistence/database.py::session` 回滚）可不加。
 - 标识符、协议字段、状态码、错误码保持英文；业务解释与用户可见文案用中文。
@@ -191,7 +191,8 @@ cd backend
 grep -rn "infrastructure\|application\|processes" src/futures_trading/trading/domain --include=*.py | grep import
 grep -rLn 'from __future__ import annotations' src/futures_trading --include=*.py
 grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: BLE001"
-# 预期仅剩 persistence/database.py 的“回滚后 raise”一处
+# 以 ruff 全配置结果为准；grep 命中包含 logger.exception/raise ... from exc 的合法豁免，
+# 不等于 BLE001 违规，不要按命中数直接判失败
 ```
 
 ## 兼容/临时标记处理（G-09-D）

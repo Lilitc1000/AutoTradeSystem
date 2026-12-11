@@ -327,7 +327,7 @@ class ExecutionService:
                         "filled": str(filled),
                     }
                 )
-            except Exception:  # noqa: BLE001 - 风险上报失败不得影响交易返回
+            except Exception:
                 logger.exception("执行超量风险事件上报失败")
 
     # ---- OrderPort 协议（鸭子类型：策略层/运行时零改动）----
@@ -643,7 +643,7 @@ class ExecutionService:
             return
         try:
             await self._cancel_marker(order_id)
-        except Exception:  # noqa: BLE001 - 标记失败不得影响撤单/追单结果
+        except Exception:
             logger.exception("执行器撤单标记写入失败 order_id=%s", order_id)
 
     async def _cancel_and_wait(

@@ -495,7 +495,7 @@ def refresh(
         payload["validate_unverified"] = validate_unverified
         try:
             _write_status(status_path, payload)
-        except OSError as exc:  # noqa: BLE001 - 状态文件仅辅助观测，不改变结果
+        except OSError as exc:
             print(f"[警告] 状态文件写入失败：{exc}", file=sys.stderr, flush=True)
 
     updated = map_latest(map_path)

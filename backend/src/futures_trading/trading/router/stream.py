@@ -239,12 +239,12 @@ async def _close_resources(pubsub: Any, client: Any) -> None:
             logger.warning("SSE 取消订阅失败: %s", exc)
         try:
             await pubsub.aclose()
-        except Exception as exc:  # noqa: BLE001 - 同上，关闭阶段尽力而为
+        except Exception as exc:  # noqa: BLE001 - 关闭 pubsub 尽力而为，失败只告警不掩盖主错误
             logger.warning("SSE 关闭 pubsub 失败: %s", exc)
     if client is not None:
         try:
             await client.aclose()
-        except Exception as exc:  # noqa: BLE001 - 同上，关闭阶段尽力而为
+        except Exception as exc:  # noqa: BLE001 - 关闭 Redis 尽力而为，失败只告警不掩盖主错误
             logger.warning("SSE 关闭 Redis 连接失败: %s", exc)
 
 
@@ -280,7 +280,7 @@ async def stream(
         await client.ping()
         pubsub = client.pubsub()
         await pubsub.subscribe(*physical_channels)
-    except Exception as exc:  # noqa: BLE001 - Redis 不可用必须 fail-closed 返回 503
+    except Exception as exc:
         logger.error("SSE 建立订阅失败（Redis 不可用）: %s", exc)
         await _close_resources(pubsub, client)
         raise HTTPException(

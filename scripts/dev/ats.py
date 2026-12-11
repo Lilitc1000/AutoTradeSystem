@@ -66,7 +66,7 @@ def connect():
                            pkey=paramiko.Ed25519Key.from_private_key_file(KEY_PATH),
                            timeout=15)
             return client
-        except Exception as e:      # noqa: BLE001
+        except Exception as e:      # noqa: BLE001 - 免密连接失败时换口令方式重试
             last_err = e
             client.close()
             client = paramiko.SSHClient()
@@ -74,7 +74,7 @@ def connect():
     try:
         client.connect(HOST, port=PORT, username=USER, password=PASSWORD, timeout=15)
         return client
-    except Exception as e:          # noqa: BLE001
+    except Exception as e:          # noqa: BLE001 - 两种连接方式均失败，转 SystemExit 并给出排查提示
         raise SystemExit(
             f"SSH 连接失败（免密与口令均不可用）\n"
             f"  免密: {last_err}\n  口令: {e}\n"

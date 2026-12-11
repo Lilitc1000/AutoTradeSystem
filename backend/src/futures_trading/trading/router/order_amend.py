@@ -126,7 +126,7 @@ async def _release_amend_intent(intent_id: int, status: str) -> None:
                 )
                 .values(status=status, updated_at=datetime.now(UTC))
             )
-    except Exception:  # noqa: BLE001 - 租约到期兜底，释放失败不得改变业务结果
+    except Exception:
         logger.exception("改单单飞租约释放失败：intent=%s status=%s", intent_id, status)
 
 
@@ -240,7 +240,7 @@ async def _record_amend_result(detail: dict[str, Any]) -> None:
     """
     try:
         await record_audit("order.amend.result", "api_dashboard", detail)
-    except Exception:  # noqa: BLE001 - 审计失败不能掩盖已发生的撤单/重下事实
+    except Exception:
         logger.exception("改单结果审计失败：%s", detail.get("order_id"))
 
 
@@ -324,7 +324,7 @@ async def _amend_via_outbox(
                 order_id=order.order_id,
                 before_status=status,
             ) from exc
-        except Exception as exc:  # noqa: BLE001 - 入队失败必须 502，且审计随事务回滚
+        except Exception as exc:
             logger.error(
                 "改单撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc
             )
@@ -471,7 +471,7 @@ async def _amend_via_outbox(
                         detail=replace_detail,
                     )
                 )
-        except Exception as exc:  # noqa: BLE001 - 旧单已撤，重下入队失败必须 502
+        except Exception as exc:
             intent_status = AMEND_INTENT_REPLACE_FAILED
             await _record_amend_result(
                 {

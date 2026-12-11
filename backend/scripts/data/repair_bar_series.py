@@ -518,7 +518,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         )
         try:
             _flush_manifest()
-        except OSError as exc:  # noqa: BLE001 - 无 manifest 即不可回滚
+        except OSError as exc:
             apply_error = exc
             break
     totals["mismatch_after"] = sum(

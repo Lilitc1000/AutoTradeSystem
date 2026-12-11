@@ -61,7 +61,7 @@ try:  # 需要区分“生产聚合器可用/不可用”
     from futures_trading.common.market_data_dto import Tick
     from futures_trading.common.types import Price, Quantity
     from futures_trading.trading.infrastructure.market_data.bar_aggregator import BarAggregator
-except Exception as _exc:  # noqa: BLE001 缺依赖时降级，不阻断 dry-run
+except Exception as _exc:  # noqa: BLE001 - 缺依赖时降级为 dry-run，不阻断脚本启动
     BarAggregator = None
     Tick = None
     Price = None
@@ -311,7 +311,7 @@ class TqSource:
             try:
                 self._stream(tqsdk, attempt)
                 backoff = 1.0
-            except Exception as exc:  # noqa: BLE001 网络/配额/协议异常均触发重连
+            except Exception as exc:  # noqa: BLE001 - 网络/配额/协议异常均触发重连
                 if self.stop.is_set() or time.monotonic() >= self.deadline:
                     break
                 self.stats.reconnects += 1

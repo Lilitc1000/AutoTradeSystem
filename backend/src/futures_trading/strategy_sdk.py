@@ -797,7 +797,7 @@ def load_strategy(
     namespace: dict[str, Any] = {"__name__": module_name}
     try:
         exec(compile(code, module_name, "exec"), namespace)  # noqa: S102 - 受信代码；多用户需容器隔离
-    except Exception as exc:  # noqa: BLE001 - 用户代码异常转业务错误
+    except Exception as exc:
         raise ValidationError(f"策略加载失败：{type(exc).__name__}: {exc}") from exc
 
     classes = [
@@ -813,7 +813,7 @@ def load_strategy(
     cls = classes[0]
     try:
         instance = cls()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ValidationError(f"策略实例化失败：{type(exc).__name__}: {exc}") from exc
 
     schema = getattr(instance, "params_schema", {})
@@ -847,7 +847,7 @@ def load_code_entrypoints(
         exec(compile(code, module_name, "exec"), namespace)  # noqa: S102 - 受控加载；沙箱另有限制
     except SdkPrivateAccessError:
         raise
-    except Exception as exc:  # noqa: BLE001 - 用户代码异常转业务错误
+    except Exception as exc:
         raise ValidationError(f"策略加载失败：{type(exc).__name__}: {exc}") from exc
     loaded: dict[str, Strategy] = {}
     for rule_id, class_name in entrypoints.items():
@@ -865,7 +865,7 @@ def load_code_entrypoints(
             loaded[rule_id] = cls()
         except SdkPrivateAccessError:
             raise
-        except Exception as exc:  # noqa: BLE001 - 用户代码异常转业务错误
+        except Exception as exc:
             raise ValidationError(
                 f"策略入口 {class_name} 实例化失败：{type(exc).__name__}: {exc}"
             ) from exc

@@ -258,7 +258,7 @@ def refresh(symbols: list[str] | None = None, *, months: int = 18) -> dict[str, 
         for code in active_contract_codes(symbol, future=months, past=2):
             try:
                 df = ak.futures_zh_daily_sina(symbol=code)
-            except Exception:  # noqa: BLE001 合约无数据/已下市
+            except Exception:  # noqa: BLE001 - 新浪单合约无数据/已下市，跳过继续下一合约
                 continue
             if df is None or df.empty or "hold" not in df.columns:
                 continue

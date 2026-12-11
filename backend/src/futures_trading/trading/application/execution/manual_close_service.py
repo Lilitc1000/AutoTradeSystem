@@ -494,7 +494,7 @@ async def create_close_task(
     symbol = "".join(ch for ch in request.contract if not ch.isdigit())
     try:
         instrument = get_instrument(symbol)
-    except Exception as exc:  # noqa: BLE001 - 注册表查不到 → 400
+    except Exception as exc:
         raise ManualCloseError(
             400, ERR_UNKNOWN_CONTRACT, f"未知合约: {request.contract}（{exc}）"
         ) from exc

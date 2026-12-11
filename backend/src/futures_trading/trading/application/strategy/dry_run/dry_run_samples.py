@@ -94,7 +94,7 @@ def build_dry_run_sample(
         execution = _runtime_text(
             spec.runtime_config, "execution_timeframe", "execution"
         )
-    except Exception as exc:  # noqa: BLE001 - 契约错误统一转样例不可用
+    except Exception as exc:
         raise DryRunSampleError(f"无法从 runtime_config 解析周期：{exc}") from exc
 
     if token == "minimal":
@@ -125,7 +125,7 @@ def build_dry_run_sample(
         for timeframe in chosen_timeframes:
             try:
                 minutes = timeframe_minutes(timeframe)
-            except Exception as exc:  # noqa: BLE001 - 非法周期统一转样例不可用
+            except Exception as exc:
                 raise DryRunSampleError(
                     f"样例周期 {timeframe!r} 不可用：{exc}"
                 ) from exc

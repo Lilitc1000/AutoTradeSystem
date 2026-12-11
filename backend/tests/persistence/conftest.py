@@ -137,7 +137,7 @@ def _run_inprocess(
         except SystemExit as exc:  # alembic 用 SystemExit 表示命令失败
             status["rc"] = int(exc.code or 1)
             buffer.write(f"SystemExit: {exc.code}\n")
-        except BaseException:  # noqa: BLE001  与子进程一致：异常即失败并把栈写进输出
+        except BaseException:  # noqa: BLE001 - 与子进程一致：任何异常都置失败并写入栈
             status["rc"] = 1
             buffer.write(traceback.format_exc())
 
@@ -312,7 +312,7 @@ def _mig_template_db() -> Iterator[None]:
         _MIG_STATE["base_url"] = ""
         try:
             asyncio.run(_cleanup_all_mig_dbs(base_url))
-        except Exception as exc:  # noqa: BLE001  清理失败不掩盖测试结果，残留下轮启动清掉
+        except Exception as exc:  # noqa: BLE001 - 临时库清理失败不掩盖测试结果，留待下轮启动清理
             print(
                 f"[persistence conftest] mig 临时库清理失败（下轮会话启动清理）："
                 f"{exc.__class__.__name__}: {exc}"
@@ -346,7 +346,7 @@ async def _mig_isolated_db(
     finally:
         try:
             await _drop_mig_db(base_url, dbname)
-        except Exception as exc:  # noqa: BLE001  清理失败不掩盖用例结果，残留下轮启动清掉
+        except Exception as exc:  # noqa: BLE001 - 临时库清理失败不掩盖用例结果，留待下轮启动清理
             print(
                 f"[persistence conftest] 临时迁移库 {dbname} 清理失败"
                 f"（下轮会话启动清理）：{exc.__class__.__name__}: {exc}"

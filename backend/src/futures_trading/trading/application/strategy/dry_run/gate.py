@@ -324,7 +324,7 @@ async def execute_dry_run(
         ) from exc
     except ValidationUnavailable as exc:
         raise _error(503, STRATEGY_DRY_RUN_UNAVAILABLE, str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - 任何传输异常都 fail-closed
+    except Exception as exc:
         logger.exception("dry-run 传输异常")
         raise _error(
             503, STRATEGY_DRY_RUN_UNAVAILABLE, f"dry-run 传输异常：{type(exc).__name__}"
@@ -404,7 +404,7 @@ def _precheck_size(input: DryRunInput) -> None:
             input.to_request(request_id="size-check"),
             max_bytes=int(settings.validation_max_request_bytes),
         )
-    except Exception as exc:  # noqa: BLE001 - 协议大小/结构错误都按请求过大处理
+    except Exception as exc:
         raise _error(413, STRATEGY_DRY_RUN_TOO_LARGE, str(exc)) from exc
 
 

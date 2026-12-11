@@ -78,7 +78,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             asyncio.create_task(writer.run(), name="fill-writer"),
             asyncio.create_task(accumulator.run(), name="bar-accumulator"),
         ]
-    except Exception as exc:  # noqa: BLE001  # 协程启动失败不阻塞 API
+    except Exception as exc:  # noqa: BLE001 - 投影协程启动失败只记日志，不阻塞 API 启动
         print(f"[api_dashboard] 投影协程启动失败: {exc}", flush=True)
     yield
     for task in tasks:
@@ -127,7 +127,7 @@ async def healthz() -> dict[str, object]:
         async with database.session() as session:
             await session.execute(text("SELECT 1"))
         db_ok = True
-    except Exception:  # noqa: BLE001  # 健康检查不抛异常，降级返回
+    except Exception:  # noqa: BLE001 - 健康检查探测失败降级为 degraded，绝不抛出
         pass
 
     redis_ok = False
@@ -138,7 +138,7 @@ async def healthz() -> dict[str, object]:
         for name in WORKER_PROCESSES:
             heartbeats[name] = bool(await client.exists(f"{settings.redis_key_prefix}:proc:{name}:hb"))
         await client.aclose()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - Redis 心跳探测失败降级为 degraded，不让 healthz 失败
         pass
 
     # outbox 摘要：DB 已不可用时直接 unknown，避免额外连接/超时；其余情况
@@ -147,7 +147,7 @@ async def healthz() -> dict[str, object]:
     if db_ok:
         try:
             outbox = await order_outbox_observability.health_summary()
-        except Exception:  # noqa: BLE001  # 观测降级，绝不让 healthz 失败
+        except Exception:  # noqa: BLE001 - outbox 观测失败只标 unknown，不阻断健康检查返回
             outbox = {"status": "unknown"}
 
     ok = db_ok and redis_ok and all(heartbeats.values())

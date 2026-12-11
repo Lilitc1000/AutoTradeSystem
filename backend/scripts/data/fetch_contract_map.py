@@ -138,7 +138,7 @@ def _write_audit(backup_dir: Path, record: dict[str, object]) -> None:
     try:
         backup_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write_json(backup_dir / AUDIT_NAME, record)
-    except OSError as exc:  # noqa: BLE001 - 审计非关键路径，不能回滚已完成的映射
+    except OSError as exc:
         print(f"[警告] 审计写入失败：{exc}")
 
 

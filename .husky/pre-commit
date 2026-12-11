@@ -24,6 +24,7 @@ container_running() {
 
 backend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^backend/.*\.py$' || true)
 frontend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^frontend/src/.*\.\(ts\|vue\)$' || true)
+frontend_suppression_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
 python_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$' || true)
 
 status=0
@@ -62,6 +63,16 @@ if [ -n "$python_files" ]; then
         python3 scripts/quality/noqa_policy.py check --staged || status=1
     else
         echo "[gate][error] 缺少 python3 或 scripts/quality/noqa_policy.py，noqa 门禁 fail-closed" >&2
+        status=1
+    fi
+fi
+
+if [ -n "$frontend_suppression_files" ]; then
+    echo "[gate] 前端抑制语法检查（staged）"
+    if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/suppression_policy.py ]; then
+        python3 scripts/quality/suppression_policy.py check --staged || status=1
+    else
+        echo "[gate][error] 缺少 python3 或 scripts/quality/suppression_policy.py，前端抑制门禁 fail-closed" >&2
         status=1
     fi
 fi

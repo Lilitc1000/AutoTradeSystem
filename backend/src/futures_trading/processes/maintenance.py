@@ -326,7 +326,7 @@ def _run(cmd: list[str]) -> bool:
             logger.error("失败(%d): %s", result.returncode, (result.stderr or "")[-800:])
             return False
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 单条维护命令失败只返回 False，调度继续后续步骤
         logger.error("异常: %s", exc)
         return False
 
@@ -376,7 +376,7 @@ def _publish_control(action: str) -> None:
         r = redis.from_url(settings.redis_url, decode_responses=True)
         r.publish(f"{settings.redis_key_prefix}:maintenance:control", action)
         r.close()
-    except Exception as exc:  # noqa: BLE001 信号失败不阻断维护
+    except Exception as exc:  # noqa: BLE001 - 控制信号发布失败只告警，维护流程继续
         logger.warning("控制信号发送失败（%s）：%s", action, exc)
 
 
@@ -619,7 +619,7 @@ def _persist_consistency_report(
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
         return path
-    except OSError as exc:  # noqa: BLE001 - 报告落盘失败不能拖垮维护门禁
+    except OSError as exc:
         logger.warning("一致性报告落盘失败（不影响门禁）：%s", exc)
         return None
 
@@ -1008,7 +1008,7 @@ def main() -> int:
             time.sleep(maint_wait)
             try:
                 daily_maintenance(roll_detect=_run_roll_detection)
-            except Exception as exc:  # noqa: BLE001 单日失败不退出进程（明天再试）
+            except Exception as exc:  # noqa: BLE001 - 每日维护失败不得退出常驻调度循环（明天再试）
                 logger.error("每日维护异常: %s", exc)
             continue
         # 15:00/15:15 相邻收盘窗口不重叠：本轮只跑到下一收盘首枪之前。
@@ -1020,7 +1020,7 @@ def main() -> int:
         time.sleep(close_wait)
         try:
             run_close_retry_window(close_at, stop_before=stop_before)
-        except Exception as exc:  # noqa: BLE001 单轮失败不退出进程
+        except Exception as exc:  # noqa: BLE001 - 收盘补拉单轮失败不得退出常驻调度循环
             logger.error("收盘后补拉异常: %s", exc)
 
 

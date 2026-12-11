@@ -161,7 +161,7 @@ class _SubscriptionCoordinator:
                 await self.sync_once()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - 单轮失败不能杀掉行情网关
+            except Exception as exc:
                 logger.error("CTP 订阅同步失败（%s），下一轮重试", type(exc).__name__, exc_info=True)
             await asyncio.sleep(self._interval)
 

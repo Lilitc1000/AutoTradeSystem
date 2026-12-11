@@ -100,7 +100,7 @@ def connect():
             if api.connect(ip=host, port=7727, time_out=10):
                 print(f"[连接] {host}:7727", flush=True)
                 return api
-        except Exception as exc:  # noqa: BLE001 换下一个服务器
+        except Exception as exc:  # noqa: BLE001 - 单个 ExHq 服务器连接失败换下一台，全部失败才抛出
             last = exc
     raise ConnectionError(f"ExHq 全部服务器不可达: {last}")
 
@@ -423,7 +423,7 @@ def main() -> int:
                         # 日历不可用必须整体 fail-closed，不能被单序列失败吞掉
                         print(f"[错误] 交易日历不可用：{exc}", flush=True)
                         return 1
-                    except Exception as exc:  # noqa: BLE001 单序列失败跳过
+                    except Exception as exc:  # noqa: BLE001 - 单序列抓取失败记录后跳过，继续其余品种
                         print(f"  [失败] {symbol} {suffix} {interval}: {str(exc)[:60]}", flush=True)
                         df = None
                     if df is None:
@@ -495,7 +495,7 @@ def main() -> int:
                     "rejected": rejected,
                 },
             )
-        except OSError as exc:  # noqa: BLE001 - 报告失败必须让调用方看到
+        except OSError as exc:
             print(f"[失败] 写入 report-json 失败：{exc}", flush=True)
             return 1
     if rejected:

@@ -165,7 +165,7 @@ class FillWriter:
             async for _channel, payload in self._bus.subscribe("trade.fill"):
                 try:
                     await self.persist(payload)
-                except Exception as exc:  # noqa: BLE001  # 单条失败不杀死协程
+                except Exception as exc:  # noqa: BLE001 - 单条成交落库失败只告警，消费协程继续处理后续消息
                     logger.warning("成交落库失败: %s payload=%s", exc, payload)
         finally:
             await self._bus.close()

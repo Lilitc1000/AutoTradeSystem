@@ -1190,7 +1190,7 @@ def _load_credentials() -> tuple[str, str]:
             from futures_trading.common.crypto import decrypt
 
             return decrypt(user_enc), decrypt(pass_enc)
-        except Exception:  # noqa: BLE001 密钥不匹配时回退空
+        except Exception:  # noqa: BLE001 - 凭证解密失败（密钥轮换等）按未配置回退空
             return "", ""
     return "", ""
 
@@ -1666,7 +1666,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             return
         try:
             payload = json.loads(raw)
-        except ValueError:  # noqa: BLE001 - 坏标记按不存在处理（下次会重写）
+        except ValueError:
             return
         if payload.get("source") != "tick_insufficient":
             return
@@ -1854,7 +1854,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                             added += 1
                         if added:
                             logger.info("按需订阅完成：%s（%d 个品种）", ",".join(wanted), added)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001 - 订阅坏消息只告警跳过，行情主循环继续
                         logger.warning("md.subscribe 解析失败: %s", str(exc)[:100])
 
             # wait_update 在周末无行情时会永久阻塞——用 deadline 周期返回，

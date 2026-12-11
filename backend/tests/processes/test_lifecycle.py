@@ -80,7 +80,7 @@ class TestLifecyclePrune:
         def fake_load(_symbol: str, _interval: str) -> pd.DataFrame:
             return _minute_rows(old + new)
 
-        def fake_save(df, _symbol: str, _interval: str) -> None:  # noqa: ANN001
+        def fake_save(df, _symbol: str, _interval: str) -> None:
             saved["df"] = df
 
         monkeypatch.setattr("scripts.data.lifecycle.load_bars_df", fake_load)

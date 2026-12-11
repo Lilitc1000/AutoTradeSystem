@@ -99,7 +99,7 @@ def _read_env_credentials() -> tuple[str | None, str | None]:
     if user_enc and pass_enc:
         try:
             return decrypt(user_enc), decrypt(pass_enc)
-        except Exception:  # noqa: BLE001 解密失败（密钥轮换等）
+        except Exception:  # noqa: BLE001 - 环境凭证解密失败（密钥轮换等）按未配置返回空
             return None, None
     return None, None
 

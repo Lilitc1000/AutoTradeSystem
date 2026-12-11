@@ -2712,7 +2712,7 @@ class TradeGateway(ProcessBase):
                     continue
                 try:
                     await self._settlement_session(session)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - 单账号日终快照失败只告警，不拖垮结算轮询循环
                     self.logger.warning("账号 %s 日终快照失败: %s", session.account_id, exc)
             await asyncio.sleep(60)
 
@@ -2995,7 +2995,7 @@ class TradeGateway(ProcessBase):
         while not self._stopping:
             try:
                 await self._check_protectives(sessions)
-            except Exception as exc:  # noqa: BLE001 - 保护单异常不能拖垮出口
+            except Exception as exc:
                 self.logger.exception("保护单检查异常: %s", exc)
             await asyncio.sleep(1)
 
@@ -3018,7 +3018,7 @@ class TradeGateway(ProcessBase):
             claimed = 0
             try:
                 claimed = await runner.run_once()
-            except Exception as exc:  # noqa: BLE001 - 单轮异常不能拖垮网关
+            except Exception as exc:
                 self.logger.exception("人工平仓任务循环异常: %s", exc)
             if claimed == 0:
                 await asyncio.sleep(max(settings.manual_close_poll_seconds, 1))
@@ -3035,7 +3035,7 @@ class TradeGateway(ProcessBase):
         while not self._stopping:
             try:
                 await self._roll_once(sessions, router)
-            except Exception as exc:  # noqa: BLE001 - 换月异常不能拖垮交易出口
+            except Exception as exc:
                 self.logger.exception("换月执行循环异常: %s", exc)
             await asyncio.sleep(ROLL_LOOP_INTERVAL_SECONDS)
 
@@ -3099,7 +3099,7 @@ class TradeGateway(ProcessBase):
             raise RollOrderBlocked("BUS_UNAVAILABLE", True)
         try:
             denied = await _order_permission_denied(command)
-        except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+        except Exception as exc:
             raise RollOrderBlocked("PERMISSION_DB_UNAVAILABLE", False) from exc
         if denied is not None:
             with contextlib.suppress(Exception):
@@ -3148,7 +3148,7 @@ class TradeGateway(ProcessBase):
 
         try:
             claimed = await _reserve_order(command)
-        except Exception as exc:  # noqa: BLE001 - DB 不可用必须拒绝报单
+        except Exception as exc:
             raise RollOrderBlocked("IDEMPOTENCY_STORE_UNAVAILABLE", True) from exc
         if not claimed:
             raise RollOrderBlocked("DUPLICATE", True)
@@ -4284,7 +4284,7 @@ class TradeGateway(ProcessBase):
                 actual_filled,
                 target,
             )
-        except Exception as exc:  # noqa: BLE001 - 单保护单失败不拖垮其它
+        except Exception as exc:
             self.logger.exception("保护单执行失败 %s: %s", row.protective_id, exc)
             await self._handle_protective_execution_exception(
                 session,

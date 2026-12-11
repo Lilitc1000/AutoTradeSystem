@@ -72,7 +72,7 @@ async def submit_scan(
             status_code=exc.status_code,
             **exc.context,
         ) from exc
-    except Exception as exc:  # noqa: BLE001 - 任何传输异常都 fail-closed
+    except Exception as exc:
         raise _error(
             503, "SCAN_UNAVAILABLE", f"扫描投递异常：{type(exc).__name__}"
         ) from exc

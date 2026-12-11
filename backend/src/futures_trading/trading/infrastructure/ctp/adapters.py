@@ -766,7 +766,7 @@ class CtpMarketData(MarketDataPort):
             result = callback(state)
             if inspect.isawaitable(result):
                 await result
-        except Exception:  # noqa: BLE001 - 状态回调失败只告警，不能停止行情消费
+        except Exception:
             logger.exception("CTP 行情会话状态回调失败 state=%s", state)
 
     async def _notify_tick(self, contract: str, epoch: int) -> None:
@@ -820,7 +820,7 @@ class CtpMarketData(MarketDataPort):
                 result = observer(contract, tick)
                 if inspect.isawaitable(result):
                     await result
-            except Exception:  # noqa: BLE001 - bar 聚合失败不能中断 tick/快照发布
+            except Exception:
                 logger.exception("CTP tick 观察者回调失败 contract=%s", contract)
         # 合约匹配 tick 是唯一的能力验证依据（不假设有行情权限）。
         # 只对当前实际订阅的合约上报，避免柜台推送的漂移合约伪造 verified。
@@ -1744,7 +1744,7 @@ class CtpTradeGateway(OrderPort):
                     "broker_trading_day": broker_trading_day,
                 }
             )
-        except Exception:  # noqa: BLE001 - 投影失败不能中断交易回报处理
+        except Exception:
             logger.exception("订单投影回报失败: %s", order.order_id)
 
     def _apply_status(
@@ -1792,7 +1792,7 @@ class CtpTradeGateway(OrderPort):
             if isinstance(item, dict):
                 try:
                     await self._handle_report(item)
-                except Exception:  # noqa: BLE001  # 单条回报异常不杀死消费协程
+                except Exception:  # 单条回报异常不杀死消费协程
                     logger.exception("回报处理异常: %s", item.get("type"))
 
     async def _handle_report(self, item: dict[str, Any]) -> None:
@@ -1847,7 +1847,7 @@ class CtpTradeGateway(OrderPort):
                 # 此处所有 READY 都是重启/重连/首次超时后迟到，均需上层重新同步。
                 try:
                     self._on_session_reset()
-                except Exception:  # noqa: BLE001 - 回调失败不能杀死消费协程
+                except Exception:
                     logger.exception("会话重建回调失败")
         elif kind == AUTH_ERROR:
             # F-114：认证/登录失败/就绪超时先 fail-closed，worker 随后退出，

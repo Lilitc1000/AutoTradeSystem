@@ -98,6 +98,10 @@ run_frontend_boundaries() {
   "$PYTHON" "$SCRIPT_DIR/frontend_boundaries.py" check
 }
 
+run_suppression_policy() {
+  "$PYTHON" "$SCRIPT_DIR/suppression_policy.py" check "$@"
+}
+
 run_frontend_boundaries_baseline() {
   local args=()
   if [ -n "$UPDATE" ]; then
@@ -179,6 +183,7 @@ run_frontend() {
   run_naming_comments frontend "${STAGED_ARGS[@]}" || status=1
   run_duplication frontend "${STAGED_ARGS[@]}" || status=1
   run_frontend_boundaries || status=1
+  run_suppression_policy "${STAGED_ARGS[@]}" || status=1
   # 前端 ESLint/knip/madge 不在本入口：见 frontend/package.json 的 quality 脚本。
   return "$status"
 }

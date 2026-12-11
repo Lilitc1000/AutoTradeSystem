@@ -591,7 +591,7 @@ class StrategyRuntime:
         ctx = self._context(self._start_bar())
         try:
             self.strategy.on_start(ctx)
-        except Exception as exc:  # noqa: BLE001 - 用户代码异常
+        except Exception as exc:
             raise StrategyRuntimeError(f"on_start 异常：{type(exc).__name__}: {exc}") from exc
 
     def recover(self) -> list[SignalOutcome]:
@@ -623,7 +623,7 @@ class StrategyRuntime:
         ctx = self._context(self._start_bar())
         try:
             self.strategy.on_stop(ctx)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 用户策略 on_stop 异常只记日志，不阻断实例停止流程
             self.log(f"on_stop 异常：{type(exc).__name__}: {exc}", "ERROR")
 
     # ---- 事件 ----
@@ -1252,7 +1252,7 @@ class StrategyRuntime:
         ctx = self._context(bar)
         try:
             self.strategy.on_bar(ctx, bar)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise StrategyRuntimeError(f"on_bar 异常：{type(exc).__name__}: {exc}") from exc
         suppressed = list(suppress)
         outcomes: list[SignalOutcome] = []

@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         )
         try:
             _flush_manifest()
-        except OSError as exc:  # noqa: BLE001 - 无 manifest 即不可回滚
+        except OSError as exc:
             apply_error = exc
             break
     applied_mismatch = sum(
@@ -591,7 +591,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     totals["mismatch_after"] = applied_mismatch
     try:
         _flush_manifest()
-    except OSError as exc:  # noqa: BLE001 - 无 manifest 即不可回滚
+    except OSError as exc:
         print(f"[错误] manifest 写入失败，回滚不可用: {exc}", flush=True)
         return 2
     report["manifest"] = str(manifest_path)

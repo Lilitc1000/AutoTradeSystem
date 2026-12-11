@@ -8,7 +8,7 @@
       "F401": 1
     },
     "backend/scripts": {
-      "BLE001": 50,
+      "BLE001": 36,
       "E402": 27,
       "PLC0415": 3,
       "SLF001": 5
@@ -16,7 +16,7 @@
     "backend/src": {
       "ARG002": 1,
       "B027": 2,
-      "BLE001": 362,
+      "BLE001": 296,
       "PLC0415": 45,
       "PLW0603": 3,
       "S102": 2,
@@ -24,10 +24,6 @@
       "SLF001": 28
     },
     "backend/tests": {
-      "ANN001": 4,
-      "ANN002": 1,
-      "ANN003": 2,
-      "ANN202": 1,
       "ARG001": 53,
       "ARG002": 37,
       "B009": 1,
@@ -40,17 +36,27 @@
       "SLF001": 1
     }
   },
-  "commit": "d421d2be6a3399ed0a0e9f68d4254b70f3bf6c7e",
-  "commit_date": "2026-12-12T01:39:51+08:00",
+  "commit": "ce4418167d13b536573cb27a777ebc573c79c6f3",
+  "commit_date": "2026-12-12T04:23:35+08:00",
   "external_max": [
-    "ANN",
-    "BLE",
     "PLC",
     "PLR",
     "PLW",
     "S102"
   ],
   "per_file_ignores": {
+    ".devcontainer/**": [
+      "ANN001",
+      "ANN002",
+      "ANN003",
+      "ANN202"
+    ],
+    "scripts/**": [
+      "ANN001",
+      "ANN002",
+      "ANN003",
+      "ANN202"
+    ],
     "scripts/ctp_probe/*.py": [
       "ARG002"
     ],
@@ -61,6 +67,10 @@
       "ARG002"
     ],
     "tests/**": [
+      "ANN001",
+      "ANN002",
+      "ANN003",
+      "ANN202",
       "SLF001"
     ],
     "tests/application/test_account_service.py": [
@@ -107,10 +117,15 @@
       "F821"
     ]
   },
-  "reason": "WQ-B1 启用 SLF001：tests 目录级抑制（删 641 行内 noqa），src/scripts 显式抑制带原因",
+  "reason": "WQ-B2 补 .devcontainer ANN 作用域",
   "select_required": [
+    "ANN001",
+    "ANN002",
+    "ANN003",
+    "ANN202",
     "ARG",
     "B",
+    "BLE001",
     "E",
     "F",
     "I",
@@ -124,17 +139,17 @@
   "total": {
     ".devcontainer": 4,
     "backend/migrations": 1,
-    "backend/scripts": 85,
-    "backend/src": 444,
-    "backend/tests": 113,
+    "backend/scripts": 71,
+    "backend/src": 378,
+    "backend/tests": 108,
     "scripts/quality": 1
   },
   "unreasoned": {
     ".devcontainer": 4,
     "backend/migrations": 1,
-    "backend/scripts": 50,
-    "backend/src": 75,
-    "backend/tests": 76,
+    "backend/scripts": 35,
+    "backend/src": 47,
+    "backend/tests": 65,
     "scripts/quality": 0
   },
   "version": 1

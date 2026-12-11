@@ -437,7 +437,7 @@ async def _ensure_switch_capacity(
     """切换前服务端复核 active∪retained 会话数；判定失败/超限均 fail-closed。"""
     try:
         snapshot = await registry.snapshot(force=True, assume_inactive={int(value) for value in previous_account_ids})
-    except Exception as exc:  # noqa: BLE001 - 判定失败不得放行切换
+    except Exception as exc:
         raise AccountRuntimeUnavailableError() from exc
     if not snapshot.accounts_available:
         raise AccountRuntimeUnavailableError()

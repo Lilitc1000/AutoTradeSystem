@@ -489,7 +489,7 @@ async def reconcile_session(
                 )
                 session.reconcile_fail_signature = signature
             session.reconcile_log_ok = False
-    except Exception as exc:  # noqa: BLE001 - fail-closed
+    except Exception as exc:  # noqa: BLE001 - 对账异常即置不可信并写失败状态，禁止放行交易
         session.reconciled = False
         await reconcile_status_store.write_reconcile_status(
             None,

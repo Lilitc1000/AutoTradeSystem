@@ -268,7 +268,7 @@ class StrategySupervisor(ProcessBase):
                     live_only=bool(item["live_only"]),
                     actor="system",
                 )
-            except Exception as exc:  # noqa: BLE001 - 单 owner 隔离
+            except Exception as exc:  # noqa: BLE001 - 单个 owner 权限巡检失败只记日志，不影响其它 owner
                 self.logger.error(
                     "权限巡检停止实例失败 owner=%s reason=%s: %s",
                     item["owner_id"],
@@ -304,7 +304,7 @@ class StrategySupervisor(ProcessBase):
             return
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - 单实例隔离
+        except Exception as exc:
             count = failures.get(instance_id, 0) + 1
             failures[instance_id] = count
             delay = min(30.0, 2.0 * (2 ** min(count, 4)))

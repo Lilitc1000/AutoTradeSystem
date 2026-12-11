@@ -645,7 +645,7 @@ def _tq_api() -> Any:
         from tqsdk import TqApi, TqAuth
 
         _TQ_API = TqApi(auth=TqAuth(user, password))
-    except Exception as exc:  # noqa: BLE001 - 外部行情不可得按 BLOCKED 处理
+    except Exception as exc:
         _TQ_FATAL = f"TQ 登录失败: {_sanitize(str(exc))}"
         raise RuntimeError(_TQ_FATAL) from exc
     return _TQ_API

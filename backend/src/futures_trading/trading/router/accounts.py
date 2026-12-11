@@ -570,7 +570,7 @@ async def activate_account(
             )
         finally:
             await bus.close()
-    except Exception as exc:  # noqa: BLE001 广播失败不影响激活结果
+    except Exception as exc:  # noqa: BLE001 - 激活后广播失败只提示，不影响已完成的激活结果
         print(f"[accounts] 账号变更广播失败（网关需手动重启）: {exc}", flush=True)
     return activated
 

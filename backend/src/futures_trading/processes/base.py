@@ -89,7 +89,7 @@ class ProcessBase(ABC):
                 rss = self._rss_kb()
                 if rss is not None:
                     await self._redis.set(mem_key, rss, ex=HEARTBEAT_TTL_SECONDS)
-            except Exception as exc:  # noqa: BLE001  # 心跳失败不致命
+            except Exception as exc:  # noqa: BLE001 - 心跳写入属观测旁路，失败只告警不终止进程
                 self.logger.warning("心跳写入失败: %s", exc)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=HEARTBEAT_INTERVAL_SECONDS)
