@@ -329,13 +329,16 @@ def _check_imports(snapshot: Snapshot, baseline: dict) -> list[str]:
             continue
 
         # 规则：router 只 import feature 公开出口。
-        if source_module == "router" and dst_feature is not None:
-            if not _is_feature_public(edge.resolved):
-                failures.append(
-                    f"{edge.source} -> {edge.target}: router 只能 import feature 公开出口 "
-                    f"features/{dst_feature}，不得 deep import 内部文件"
-                )
-                continue
+        if (
+            source_module == "router"
+            and dst_feature is not None
+            and not _is_feature_public(edge.resolved)
+        ):
+            failures.append(
+                f"{edge.source} -> {edge.target}: router 只能 import feature 公开出口 "
+                f"features/{dst_feature}，不得 deep import 内部文件"
+            )
+            continue
 
         # 规则：跨 feature 只能经公开出口。
         if src_feature is not None and dst_feature is not None and src_feature != dst_feature:

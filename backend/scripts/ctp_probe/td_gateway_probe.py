@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
 from decimal import Decimal
@@ -46,17 +47,15 @@ async def main() -> int:
     finally:
         # 保证 worker 被优雅停止（异常路径跳过 stop 会让 daemon 被杀时
         # CTP 析构 segfault——日盘实踩）
-        try:
+        with contextlib.suppress(Exception):
             await gw.stop()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 async def _run_probe(gw: CtpTradeGateway) -> int:
     gw = CtpTradeGateway(CtpConfig.from_settings(), ProbeBus())
     print(f"[probe] 启动交易 worker（合约 {CONTRACT} 限价 {PRICE} 开多 1 手）...")
     await gw.start()
-    print(f"[probe] 会话就绪（front_id={gw._front_id} session_id={gw._session_id}）")
+    print(f"[probe] 会话就绪（front_id={gw._front_id} session_id={gw._session_id}）")  # noqa: SLF001 - 探针读取登录会话
 
     # 发单（指令经 cmd_q 下发 worker 子进程）
     order = gw.submit(

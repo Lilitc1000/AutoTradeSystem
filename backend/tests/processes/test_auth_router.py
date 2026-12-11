@@ -40,7 +40,7 @@ async def _stub_login_backfill(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(auth_module, "enqueue_login_backfill", _noop)
     yield calls
-    pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+    pending = list(auth_module._LOGIN_BACKFILL_TASKS)
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
 
@@ -244,7 +244,7 @@ class TestLogin:
         await asyncio.wait_for(started.wait(), timeout=1)
         assert calls == [user_id]  # 只处理本人账号
         release.set()
-        pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+        pending = list(auth_module._LOGIN_BACKFILL_TASKS)
         await asyncio.gather(*pending, return_exceptions=True)
 
     async def test_login_backfill_failure_does_not_affect_login(
@@ -263,7 +263,7 @@ class TestLogin:
         )
         assert result == {"username": "admin", "role": "admin"}
         assert "ats_session=" in response.headers.get("set-cookie", "")
-        pending = list(auth_module._LOGIN_BACKFILL_TASKS)  # noqa: SLF001
+        pending = list(auth_module._LOGIN_BACKFILL_TASKS)
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         assert "登录补拉入队失败" in caplog.text
@@ -277,7 +277,7 @@ class TestLogin:
                 auth_module.CredentialsIn(username="admin", password="nope"),
                 Response(),
             )
-        assert not auth_module._LOGIN_BACKFILL_TASKS  # noqa: SLF001
+        assert not auth_module._LOGIN_BACKFILL_TASKS
 
     async def test_login_wrong_password(self, seeded_db: Database) -> None:
         response = Response()

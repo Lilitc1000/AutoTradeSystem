@@ -41,13 +41,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
-
-from futures_trading.common.crypto import decrypt
 from futures_trading.trading.application.broker_sync import (
     apply_cancelled_orders_from_snapshot,
     cancelled_snapshot_keys,
 )
+from sqlalchemy import select
+
+from futures_trading.common.crypto import decrypt
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import Order, TradeAccount
 

@@ -250,8 +250,8 @@ async def test_ctp_market_data_session_listener_reports_up_and_down() -> None:
         states.append(state)
 
     md.set_listeners(session=_session)
-    await md._notify_session("down")  # noqa: SLF001 - 被测回调分发
-    await md._notify_session("up")  # noqa: SLF001
+    await md._notify_session("down")
+    await md._notify_session("up")
 
     assert states == ["down", "up"]
 
@@ -280,9 +280,9 @@ async def test_ctp_market_data_consume_maps_ready_and_disconnect_to_session() ->
                 return self.items.pop(0)
             raise Empty
 
-    md._mp_queue = _Items()  # noqa: SLF001 - 隔离真实子进程
+    md._mp_queue = _Items()
     await md._queue.put(None)
-    await md._consume()  # noqa: SLF001
+    await md._consume()
 
     assert states == ["up", "down"]
 
@@ -310,7 +310,7 @@ def test_ctp_market_data_ready_requires_live_worker() -> None:
     md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {"rb": _instrument()})
 
     assert md.ready is False
-    md._ready.set()  # noqa: SLF001 - 模拟登录回调
+    md._ready.set()
     assert md.ready is False  # 没有 worker 进程
     md._worker = SimpleNamespace(is_alive=lambda: True)  # type: ignore[assignment]
     assert md.ready is True
@@ -436,12 +436,12 @@ async def test_worker_exit_marks_session_down_before_restart(
     md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {"rb": _instrument()})
     states: list[str] = []
     md.set_listeners(session=lambda state: states.append(state))
-    md._worker = _FakeProcess(alive=False, exitcode=1)  # noqa: SLF001
-    md._ready.set()  # noqa: SLF001
+    md._worker = _FakeProcess(alive=False, exitcode=1)
+    md._ready.set()
     restarted: list[bool] = []
     monkeypatch.setattr(md, "_start_worker", lambda: restarted.append(True))
 
-    changed = await md._restart_if_dead()  # noqa: SLF001
+    changed = await md._restart_if_dead()
 
     assert changed is True
     assert states == ["down"]
@@ -455,8 +455,8 @@ async def test_pause_notifies_session_down() -> None:
     states: list[str] = []
     md.set_listeners(session=lambda state: states.append(state))
     worker = _FakeProcess()
-    md._worker = worker  # noqa: SLF001
-    md._ready.set()  # noqa: SLF001
+    md._worker = worker
+    md._ready.set()
 
     paused = await md.pause()
 
@@ -474,8 +474,8 @@ async def test_resume_after_ready_notifies_session_up(
     md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {"rb": _instrument()})
     states: list[str] = []
     md.set_listeners(session=lambda state: states.append(state))
-    md._worker = None  # noqa: SLF001
-    md._supervisor = None  # noqa: SLF001
+    md._worker = None
+    md._supervisor = None
     worker = _FakeProcess()
 
     async def _noop() -> None:
@@ -491,7 +491,7 @@ async def test_resume_after_ready_notifies_session_up(
     assert started is True
     assert states == ["up"]
     # 清理 no-op 协程任务
-    for task in (md._consumer, md._supervisor):  # noqa: SLF001
+    for task in (md._consumer, md._supervisor):
         if task is not None:
             await task
 
@@ -503,8 +503,8 @@ async def test_resume_without_ready_does_not_notify_session_up(
     md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {"rb": _instrument()})
     states: list[str] = []
     md.set_listeners(session=lambda state: states.append(state))
-    md._worker = None  # noqa: SLF001
-    md._supervisor = None  # noqa: SLF001
+    md._worker = None
+    md._supervisor = None
 
     async def _noop() -> None:
         return None
@@ -519,7 +519,7 @@ async def test_resume_without_ready_does_not_notify_session_up(
     await md.resume()
 
     assert states == []
-    for task in (md._consumer, md._supervisor):  # noqa: SLF001
+    for task in (md._consumer, md._supervisor):
         if task is not None:
             await task
 
@@ -537,7 +537,7 @@ async def test_stale_tick_after_disconnect_does_not_publish_or_verify() -> None:
         ticks.append(f"{contract}:{epoch}")
 
     md.set_listeners(tick=_tick, session=lambda state: states.append(state))
-    md._ready.set()  # noqa: SLF001 - 模拟断线前已就绪
+    md._ready.set()
     before = md.session_epoch
 
     class _Items:
@@ -552,16 +552,16 @@ async def test_stale_tick_after_disconnect_does_not_publish_or_verify() -> None:
                 return self.items.pop(0)
             raise Empty
 
-    md._mp_queue = _Items()  # noqa: SLF001
+    md._mp_queue = _Items()
     await md._queue.put(None)
-    await md._consume()  # noqa: SLF001
+    await md._consume()
 
     assert states == ["down"]
     assert md.session_epoch == before + 1
     assert ticks == []  # 残留 TICK 没有触发 on_tick -> 不会写回 verified
     assert bus.ticks == []
     assert bus.ctp_snapshots == []
-    assert md._dropped_stale_ticks == 1  # noqa: SLF001
+    assert md._dropped_stale_ticks == 1
 
 
 async def test_stop_notifies_session_down_before_exit() -> None:
@@ -569,7 +569,7 @@ async def test_stop_notifies_session_down_before_exit() -> None:
     md = A.CtpMarketData(A.CtpConfig(account_id=331), FakeBus(), {"rb": _instrument()})
     states: list[str] = []
     md.set_listeners(session=lambda state: states.append(state))
-    md._ready.set()  # noqa: SLF001
+    md._ready.set()
 
     await md.stop()
 

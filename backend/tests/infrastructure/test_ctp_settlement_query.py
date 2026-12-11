@@ -348,11 +348,11 @@ def test_settlement_query_raw_text_never_logged(
 def test_adapter_query_settlement_consumes_worker_message() -> None:
     """父进程查询通道：SETTLEMENT_INFO 按 request_id 关联，TradingDay 下发。"""
     gateway = A.CtpTradeGateway(A.CtpConfig(), bus=None)
-    gateway._worker = SimpleNamespace(is_alive=lambda: True)  # noqa: SLF001
-    gateway._ready.set()  # noqa: SLF001
-    gateway._cmd_queue = queue.Queue()  # noqa: SLF001
-    gateway._query_queue = queue.Queue()  # noqa: SLF001
-    gateway._query_queue.put(  # noqa: SLF001
+    gateway._worker = SimpleNamespace(is_alive=lambda: True)
+    gateway._ready.set()
+    gateway._cmd_queue = queue.Queue()
+    gateway._query_queue = queue.Queue()
+    gateway._query_queue.put(
         {
             "type": W.SETTLEMENT_INFO,
             "request_id": 1,
@@ -364,11 +364,11 @@ def test_adapter_query_settlement_consumes_worker_message() -> None:
         }
     )
 
-    result = gateway._query_settlement_sync("20261103", timeout=0.5)  # noqa: SLF001
+    result = gateway._query_settlement_sync("20261103", timeout=0.5)
 
     assert result["status"] == "ok"
     assert result["packets"] == 2
-    command = gateway._cmd_queue.get_nowait()  # noqa: SLF001
+    command = gateway._cmd_queue.get_nowait()
     assert command["action"] == "query_settlement"
     assert command["values"]["TradingDay"] == "20261103"
     assert command["values"]["request_id"] == 1
@@ -431,13 +431,13 @@ def test_settlement_query_bislast_false_emits_nothing_and_is_purged(
             for item in _drain(query_q)
             if item.get("type") == W.SETTLEMENT_INFO
         ]
-        with W._SETTLEMENT_LOCK:  # noqa: SLF001
+        with W._SETTLEMENT_LOCK:
             assert 202 in W._SETTLEMENT_PACKETS
         cleared = W._purge_stale_settlement_requests(
             now=time.monotonic() + W._SETTLEMENT_PENDING_TTL_SECONDS + 1
         )
         assert cleared >= 1
-        with W._SETTLEMENT_LOCK:  # noqa: SLF001
+        with W._SETTLEMENT_LOCK:
             assert 202 not in W._SETTLEMENT_PACKETS
             assert 202 not in W._SETTLEMENT_TARGET_DAYS
     finally:
@@ -497,22 +497,22 @@ def test_adapter_normalizes_trading_day_and_releases_lock() -> None:
     from futures_trading.common.errors import ValidationError
 
     gateway = A.CtpTradeGateway(A.CtpConfig(), bus=None)
-    gateway._worker = SimpleNamespace(is_alive=lambda: True)  # noqa: SLF001
-    gateway._ready.set()  # noqa: SLF001
-    gateway._cmd_queue = queue.Queue()  # noqa: SLF001
-    gateway._query_queue = queue.Queue()  # noqa: SLF001
+    gateway._worker = SimpleNamespace(is_alive=lambda: True)
+    gateway._ready.set()
+    gateway._cmd_queue = queue.Queue()
+    gateway._query_queue = queue.Queue()
 
     with pytest.raises(TimeoutError):
-        gateway._query_settlement_sync("2026-11-03", timeout=0.05)  # noqa: SLF001
-    command = gateway._cmd_queue.get_nowait()  # noqa: SLF001
+        gateway._query_settlement_sync("2026-11-03", timeout=0.05)
+    command = gateway._cmd_queue.get_nowait()
     assert command["values"]["TradingDay"] == "20261103"
     assert A.SETTLEMENT_QUERY_TIMEOUT_SECONDS == 10.0
 
     # 第二次查询必须能立即获取锁（上一次超时已释放），而不是再等 30s。
     began = time.monotonic()
     with pytest.raises(TimeoutError):
-        gateway._query_settlement_sync("20261103", timeout=0.05)  # noqa: SLF001
+        gateway._query_settlement_sync("20261103", timeout=0.05)
     assert time.monotonic() - began < 1.0
 
     with pytest.raises(ValidationError, match="TradingDay"):
-        gateway._query_settlement_sync("2026-13-01", timeout=0.05)  # noqa: SLF001
+        gateway._query_settlement_sync("2026-13-01", timeout=0.05)

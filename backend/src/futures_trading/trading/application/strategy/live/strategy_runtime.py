@@ -962,7 +962,7 @@ class StrategyRuntime:
         """
         instrument = get_instrument(symbol, contract=_aligned_contract(symbol, contract))
         self.instruments[symbol] = instrument
-        self.pipeline._instruments[symbol] = instrument  # noqa: SLF001
+        self.pipeline._instruments[symbol] = instrument  # noqa: SLF001 - pipeline 共享同一对象
         return instrument
 
     def _has_open_contract(self, contract: str) -> bool:
@@ -2336,18 +2336,18 @@ class _BacktestCodeRuntimeView:
         params_key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
         key = (symbol, timeframe, name, params_key)
         close_ts = rows[-1].ts + timedelta(minutes=minutes)
-        cached = self._runtime._indicator_cache.get(key)
+        cached = self._runtime._indicator_cache.get(key)  # noqa: SLF001 - 回测适配器读指标缓存
         if cached is not None and cached.bar_close_ts == close_ts:
             return cached
-        state = self._runtime._indicator_states.setdefault(key, {})
+        state = self._runtime._indicator_states.setdefault(key, {})  # noqa: SLF001 - 回测适配器读写指标状态
         value = compute_indicator(name, params, rows, state)
         if value is None:
             # 数据不足：不写缓存（下一根继续尝试），由 SDK 转 UNKNOWN。
             return None
-        previous = self._runtime._indicator_prev.get(key)
+        previous = self._runtime._indicator_prev.get(key)  # noqa: SLF001 - 回测适配器读指标缓存
         result = IndicatorValue(value=value, prev=previous, bar_close_ts=close_ts)
-        self._runtime._indicator_prev[key] = value
-        self._runtime._indicator_cache[key] = result
+        self._runtime._indicator_prev[key] = value  # noqa: SLF001 - 回测适配器写指标 prev 缓存
+        self._runtime._indicator_cache[key] = result  # noqa: SLF001 - 回测适配器写指标结果缓存
         return result
 
     def position(self, symbol: str) -> PositionView | None:

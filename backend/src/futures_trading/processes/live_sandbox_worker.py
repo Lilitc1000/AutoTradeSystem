@@ -536,7 +536,7 @@ def main() -> None:
             "type": "ready",
             "instance_id": worker.instance_id,
             "entrypoints": list(worker.entrypoints),
-            "logs": worker._drain_logs(),
+            "logs": worker._drain_logs(),  # noqa: SLF001 - ready 消息读取内部日志缓冲
         }
     )
     for line in sys.stdin:

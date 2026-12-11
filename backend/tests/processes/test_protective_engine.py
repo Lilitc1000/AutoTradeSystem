@@ -231,8 +231,8 @@ async def test_missing_quote_warns_and_is_throttled(
         gateway, "_quote_payload", lambda _symbol, _contract=None, _account_id=None: None
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -281,7 +281,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(
         },
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         await _wait_risk_event(db, "PROTECTIVE_CONTRACT_MISMATCH")
     finally:
         gateway._quote_redis.close()
@@ -307,7 +307,7 @@ async def test_missing_contract_main_quote_triggers(
         lambda _symbol, _contract=None, _account_id=None: {"ts": datetime.now().isoformat(), "last": "2990"},
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -332,7 +332,7 @@ async def test_missing_contract_non_main_defers(
         lambda _symbol, _contract=None, _account_id=None: {"ts": datetime.now().isoformat(), "last": "2990"},
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         await _wait_risk_event(db, "PROTECTIVE_CONTRACT_MISMATCH")
     finally:
         gateway._quote_redis.close()
@@ -365,7 +365,7 @@ async def test_stale_quote_defers_without_trigger(
         },
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -394,7 +394,7 @@ async def test_contract_matched_quote_triggers(
         },
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -436,14 +436,14 @@ async def test_tick_replay_stale_frame_defers_then_fresh_frame_triggers(
     )
     monkeypatch.setattr(gateway, "_quote_payload", replay.quote_payload)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         assert executor.commands == []
         await _assert_no_trigger(db)
         warnings = [text for level, text in recorder.records if level >= 30]
         assert any("过期" in text for text in warnings), warnings
 
         replay.advance()
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1

@@ -288,8 +288,8 @@ def _session(
 
 def _gateway(reader: _Reader, account_id: int) -> TradeGateway:
     gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "LIVE"  # noqa: SLF001 - 测试注入账号环境
-    gateway._quote_reader = reader  # type: ignore[assignment]  # noqa: SLF001 - 编排行情
+    gateway._account_environments[account_id] = "LIVE"
+    gateway._quote_reader = reader  # type: ignore[assignment]
     return gateway
 
 
@@ -345,7 +345,7 @@ async def test_td_unavailable_keeps_armed_and_writes_p0(
     session = _session(owner_id, account_id, executor, ready=False)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -373,7 +373,7 @@ async def test_ctp_md_healthy_triggers_with_quote_source_ctp(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -415,7 +415,7 @@ async def test_retained_session_can_trigger_protective(
     session = _session(owner_id, account_id, executor, active=False, retained=True)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -439,7 +439,7 @@ async def test_md_unhealthy_fresh_tq_triggers_reduce_only(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -479,7 +479,7 @@ async def test_tq_fallback_rejected_keeps_armed_and_writes_p1(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -514,7 +514,7 @@ async def test_tq_unavailable_keeps_armed_and_writes_p0(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -545,10 +545,10 @@ async def test_alert_is_throttled_but_retries_each_cycle(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001  # 仍在重试
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})  # 仍在重试
         state["fresh"] = True
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     events = await _risk_events(db, "PROTECTIVE_FALLBACK_REJECTED")
@@ -572,10 +572,10 @@ async def test_unknown_environment_does_not_mark_tq_fallback(
     executor = _Executor(db)
     session = _session(owner_id, account_id, executor)
     gateway = TradeGateway([], dry_run=True)
-    gateway._quote_reader = reader  # type: ignore[assignment]  # noqa: SLF001
+    gateway._quote_reader = reader  # type: ignore[assignment]
     # 故意不写 _account_environments：模拟 _sync_sessions 尚未填充。
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.commands == []
@@ -600,7 +600,7 @@ async def test_md_healthy_but_ctp_quote_unusable_uses_tq_fallback(
     session = _session(owner_id, account_id, executor)
     gateway = _gateway(reader, account_id)
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.commands) == 1
@@ -637,11 +637,11 @@ async def test_account_isolation_for_health_and_trigger(
         account_b: _session(owner_b, account_b, executor_b),
     }
     gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_a] = "LIVE"  # noqa: SLF001
-    gateway._account_environments[account_b] = "LIVE"  # noqa: SLF001
-    gateway._quote_reader = reader  # type: ignore[assignment]  # noqa: SLF001
+    gateway._account_environments[account_a] = "LIVE"
+    gateway._account_environments[account_b] = "LIVE"
+    gateway._quote_reader = reader  # type: ignore[assignment]
     try:
-        await gateway._check_protectives(sessions)  # noqa: SLF001
+        await gateway._check_protectives(sessions)
     finally:
         gateway._quote_redis.close()
     assert [command.account_id for command in executor_a.commands] == [account_a]

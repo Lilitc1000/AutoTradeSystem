@@ -119,7 +119,7 @@ async def _handle(
     bus: FakeBus,
     redis: FakeRedis,
 ) -> None:
-    await gateway._handle_settlement_fetch_request(  # noqa: SLF001
+    await gateway._handle_settlement_fetch_request(
         sessions, payload, bus=bus, client=redis
     )
 
@@ -242,7 +242,7 @@ async def test_gateway_does_not_touch_database(monkeypatch: pytest.MonkeyPatch) 
 
     result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-5"])
     assert result["ok"] is True
-    assert gateway._settlement_fetch_inflight == 0  # noqa: SLF001
+    assert gateway._settlement_fetch_inflight == 0
 
 
 async def test_requests_are_serialized_and_do_not_block_event_loop() -> None:
@@ -252,8 +252,8 @@ async def test_requests_are_serialized_and_do_not_block_event_loop() -> None:
     sessions = {1: _session(fake_gateway)}
     bus = FakeBus([_payload("job-a"), _payload("job-b", trading_day="20261104")])
     redis = FakeRedis()
-    gateway._settlement_fetch_redis = redis  # noqa: SLF001
-    gateway._bus = bus  # noqa: SLF001
+    gateway._settlement_fetch_redis = redis
+    gateway._bus = bus
 
     ticks = 0
 
@@ -264,7 +264,7 @@ async def test_requests_are_serialized_and_do_not_block_event_loop() -> None:
             await asyncio.sleep(0.01)
 
     ticker_task = asyncio.create_task(ticker())
-    loop_task = asyncio.create_task(gateway._settlement_fetch_loop(sessions))  # noqa: SLF001
+    loop_task = asyncio.create_task(gateway._settlement_fetch_loop(sessions))
     await asyncio.wait_for(loop_task, timeout=3)
     ticker_task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -283,11 +283,11 @@ async def test_loop_isolates_single_request_exception() -> None:
     sessions = {1: _session(first), 2: _session(second, 2)}
     bus = FakeBus([_payload("job-bad", account_id=1), _payload("job-good", account_id=2)])
     redis = FakeRedis()
-    gateway._settlement_fetch_redis = redis  # noqa: SLF001
-    gateway._bus = bus  # noqa: SLF001
+    gateway._settlement_fetch_redis = redis
+    gateway._bus = bus
 
     await asyncio.wait_for(
-        gateway._settlement_fetch_loop(sessions),  # noqa: SLF001
+        gateway._settlement_fetch_loop(sessions),
         timeout=3,
     )
 

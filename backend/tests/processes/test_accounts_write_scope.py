@@ -77,12 +77,12 @@ _PROBE_CALLS: dict[str, list[int]] = {"account_ids": []}
 @pytest.fixture(autouse=True)
 def _fernet_key(monkeypatch: pytest.MonkeyPatch):
     """真实 Fernet：test 成功路径会 decrypt 种子账号凭证。"""
-    crypto._fernet = None  # noqa: SLF001
+    crypto._fernet = None
     monkeypatch.setattr(
         crypto.settings, "settings_encryption_key", Fernet.generate_key().decode()
     )
     yield
-    crypto._fernet = None  # noqa: SLF001
+    crypto._fernet = None
 
 
 class _FakeProcess:

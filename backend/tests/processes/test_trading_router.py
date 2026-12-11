@@ -2242,7 +2242,7 @@ class TestPositionFloatPnl:
         async def _sim(_account_id: int | None) -> str:
             return "SIM"
 
-        monkeypatch.setattr(trading_shared, "_account_environment", _sim)
+        monkeypatch.setattr(trading_shared, "account_environment", _sim)
 
     @staticmethod
     def _install_redis(

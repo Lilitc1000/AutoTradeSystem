@@ -163,7 +163,7 @@ def _coordinator(
         now=lambda: _NOW,
         trading_window=lambda _contracts: True,
     )
-    coordinator = G._SubscriptionCoordinator(  # noqa: SLF001 - 被测协调器
+    coordinator = G._SubscriptionCoordinator(
         account_id=_ACCOUNT,
         registry=registry,
         manager=manager,
@@ -451,7 +451,7 @@ async def test_gate_window_uses_dynamic_want_without_bootstrap(
 ) -> None:
     """无 bootstrap 时夜盘窗口按注册表 want 判定：手动查看 cu 能拉起 worker。"""
     md = _LifecycleMd()
-    supervisor = G._MdSessionSupervisor(  # noqa: SLF001 - 被测类
+    supervisor = G._MdSessionSupervisor(
         bootstrap_contracts=(),
         max_accounts=1,
         runtime_provider=None,
@@ -499,7 +499,7 @@ async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:
     await manager.request_subscribe(_ACCOUNT, [_CONTRACT], reason="POSITION", now=_NOW)
     await manager.on_tick(_ACCOUNT, _CONTRACT, now=_NOW)
 
-    await G._apply_session_state(manager, _ACCOUNT, "down")  # noqa: SLF001
+    await G._apply_session_state(manager, _ACCOUNT, "down")
     down = await manager.state(_ACCOUNT, _CONTRACT)
     assert down is not None
     assert down.capability.value == "session_down"
@@ -507,7 +507,7 @@ async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:
         redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{_CONTRACT}"]
     )["capability"] == "session_down"
 
-    await G._apply_session_state(manager, _ACCOUNT, "up")  # noqa: SLF001
+    await G._apply_session_state(manager, _ACCOUNT, "up")
     up = await manager.state(_ACCOUNT, _CONTRACT)
     assert up is not None
     assert up.state.value == "pending"
@@ -527,7 +527,7 @@ async def test_apply_session_state_down_covers_subscribed_contracts_without_stat
         trading_window=lambda _contracts: True,
     )
 
-    affected = await G._apply_session_state(  # noqa: SLF001
+    affected = await G._apply_session_state(
         manager,
         _ACCOUNT,
         "down",
@@ -564,7 +564,7 @@ async def test_unsubscribed_registry_residue_is_cleaned_without_ctp_unsubscribe(
 
     assert "IF2612" not in md.subscribed
     assert md.unsubscribed == []  # 不向 CTP 发无效退订
-    status = await coordinator._manager.state(_ACCOUNT, "IF2612")  # noqa: SLF001
+    status = await coordinator._manager.state(_ACCOUNT, "IF2612")
     assert status is not None
     assert status.state.value == "unsubscribed"
     assert "IF2612" not in await registry.want_contracts(_ACCOUNT)
@@ -572,7 +572,7 @@ async def test_unsubscribed_registry_residue_is_cleaned_without_ctp_unsubscribe(
     # 不再每 30s 重发：后续两轮仍是 unsubscribed，且没有实体退订调用。
     await coordinator.sync_once(now=_NOW + timedelta(seconds=30))
     await coordinator.sync_once(now=_NOW + timedelta(seconds=60))
-    later = await coordinator._manager.state(_ACCOUNT, "IF2612")  # noqa: SLF001
+    later = await coordinator._manager.state(_ACCOUNT, "IF2612")
     assert later is not None
     assert later.state.value == "unsubscribed"
     assert md.unsubscribed == []
@@ -621,7 +621,7 @@ async def test_subscribed_contract_still_goes_through_ctp_unsubscribe() -> None:
     await coordinator.sync_once(now=_NOW + timedelta(seconds=301))
 
     assert md.unsubscribed == [_CONTRACT]
-    status = await coordinator._manager.state(_ACCOUNT, _CONTRACT)  # noqa: SLF001
+    status = await coordinator._manager.state(_ACCOUNT, _CONTRACT)
     assert status is not None
     assert status.state.value == "pending_unsub"
 
@@ -644,7 +644,7 @@ async def test_control_unsubscribe_for_unsubscribed_contract_is_cleaned_locally(
     )
 
     assert md.unsubscribed == []
-    status = await coordinator._manager.state(_ACCOUNT, "IF2612")  # noqa: SLF001
+    status = await coordinator._manager.state(_ACCOUNT, "IF2612")
     assert status is not None
     assert status.state.value == "unsubscribed"
     assert "IF2612" not in await registry.want_contracts(_ACCOUNT)
@@ -686,15 +686,15 @@ def _run_harness(
     md: _LifecycleMd,
     *,
     clock: _StepClock,
-) -> G._MdSessionSupervisor:  # noqa: SLF001 - 被测类
-    supervisor = G._MdSessionSupervisor(  # noqa: SLF001
+) -> G._MdSessionSupervisor:
+    supervisor = G._MdSessionSupervisor(
         bootstrap_contracts=["rb2701"],
         max_accounts=1,
         interval_seconds=60,
         runtime_provider=None,
         clock=clock,
     )
-    supervisor.sessions[_ACCOUNT] = G._MdAccountSession(  # noqa: SLF001
+    supervisor.sessions[_ACCOUNT] = G._MdAccountSession(
         account_id=_ACCOUNT,
         profile=CtpSessionProfile.STANDARD,
         market_data=md,
@@ -707,7 +707,7 @@ def _run_harness(
 def test_runtime_state_requires_open_window_and_ready_session() -> None:
     """active time 判定：窗口打开 + 已启动且 ready，缺一不累计。"""
     md = _LifecycleMd(ready=True)
-    session = G._MdAccountSession(  # noqa: SLF001
+    session = G._MdAccountSession(
         account_id=_ACCOUNT,
         profile=CtpSessionProfile.STANDARD,
         market_data=md,
@@ -716,21 +716,21 @@ def test_runtime_state_requires_open_window_and_ready_session() -> None:
         worker_started=True,
         last_window_open=True,
     )
-    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)
     supervisor.sessions[_ACCOUNT] = session
 
-    assert supervisor._runtime_state() == (True, True)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, True)
 
     session.last_window_open = False
-    assert supervisor._runtime_state() == (False, True)  # noqa: SLF001
+    assert supervisor._runtime_state() == (False, True)
 
     md.ready = False
-    assert supervisor._runtime_state() == (False, False)  # noqa: SLF001
+    assert supervisor._runtime_state() == (False, False)
 
     # fake market_data 没有 ready 属性时按 False，不直接崩溃。
     session.last_window_open = True
     del md.ready
-    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, False)
 
 
 async def test_active_time_does_not_exit_while_window_stays_open(
@@ -871,7 +871,7 @@ class _FirstTickPipeline:
 def test_runtime_state_prefers_first_tick_over_login_ready() -> None:
     """登录 ready 但当前会话未收到 tick：不算有效行情，不累计 active time。"""
     md = _LifecycleMd(ready=True)
-    session = G._MdAccountSession(  # noqa: SLF001
+    session = G._MdAccountSession(
         account_id=_ACCOUNT,
         profile=CtpSessionProfile.STANDARD,
         market_data=md,
@@ -880,33 +880,33 @@ def test_runtime_state_prefers_first_tick_over_login_ready() -> None:
         worker_started=True,
         last_window_open=True,
     )
-    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)
     supervisor.sessions[_ACCOUNT] = session
 
     # worker 已登录（ready=True）但首 tick 未到：节假日窗口内也不累计。
     session.coordinator = SimpleNamespace(  # type: ignore[assignment]
         bar_pipeline=_FirstTickPipeline(first_tick_ok=False)
     )
-    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, False)
 
     # 收到首 tick 后才是有效行情。
     session.coordinator = SimpleNamespace(  # type: ignore[assignment]
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
     )
-    assert supervisor._runtime_state() == (True, True)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, True)
 
     # health_payload 异常按 false，不拖垮主循环。
     session.coordinator = SimpleNamespace(  # type: ignore[assignment]
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True, fail=True)
     )
-    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, False)
 
     # worker 未启动时即使首 tick 为真也不算。
     session.coordinator = SimpleNamespace(  # type: ignore[assignment]
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
     )
     session.worker_started = False
-    assert supervisor._runtime_state() == (True, False)  # noqa: SLF001
+    assert supervisor._runtime_state() == (True, False)
 
 
 # ---------------------------------------------------------------- REDIS-P1 心跳/看门狗
@@ -988,9 +988,9 @@ def test_stall_timeout_env_override_and_invalid_fallback(
 ) -> None:
     """看门狗阈值可由环境变量调整；非法值回退默认，不阻塞启动。"""
     monkeypatch.setenv("MD_GATEWAY_STALL_TIMEOUT_SECONDS", "42")
-    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
-    assert supervisor._stall_timeout == 42.0  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)
+    assert supervisor._stall_timeout == 42.0
 
     monkeypatch.setenv("MD_GATEWAY_STALL_TIMEOUT_SECONDS", "not-a-number")
-    supervisor = G._MdSessionSupervisor(runtime_provider=None)  # noqa: SLF001
-    assert supervisor._stall_timeout == G._DEFAULT_STALL_TIMEOUT_SECONDS  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(runtime_provider=None)
+    assert supervisor._stall_timeout == G._DEFAULT_STALL_TIMEOUT_SECONDS

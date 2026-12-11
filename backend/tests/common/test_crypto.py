@@ -10,9 +10,9 @@ from futures_trading.common import crypto
 
 @pytest.fixture(autouse=True)
 def _reset_fernet():
-    crypto._fernet = None  # noqa: SLF001 - 单例缓存，用例间重置
+    crypto._fernet = None
     yield
-    crypto._fernet = None  # noqa: SLF001
+    crypto._fernet = None
 
 
 def test_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:

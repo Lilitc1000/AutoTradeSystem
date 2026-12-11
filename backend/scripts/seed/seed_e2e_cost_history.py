@@ -27,7 +27,6 @@ from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (  # noqa: E402
     InstrumentCostProfile,
 )
-
 from scripts.seed.seed_e2e_user import validate_database_allowed  # noqa: E402
 
 BACKFILL_FROM = date(2015, 1, 1)

@@ -576,8 +576,8 @@ def test_ctp_md_worker_start_ignores_unused_overlong_auth_code(
         flow_dir=str(tmp_path),
     )
     md = A.CtpMarketData(config, object(), {"rb": SimpleNamespace()})
-    md._start_worker()  # noqa: SLF001 - 只验证 spawn 前校验不误杀
-    assert md._worker is not None  # noqa: SLF001
+    md._start_worker()
+    assert md._worker is not None
 
 
 def test_ctp_config_accepts_exact_byte_limits() -> None:
@@ -620,9 +620,9 @@ async def test_trade_supervisor_stops_on_invalid_config(
     config.user_id = "1" * 13
     gateway = A.CtpTradeGateway(config, object())
     dead = _DeadWorker()
-    gateway._worker = dead  # noqa: SLF001
+    gateway._worker = dead
 
-    supervisor = asyncio.create_task(gateway._supervise())  # noqa: SLF001
+    supervisor = asyncio.create_task(gateway._supervise())
     try:
         await asyncio.wait_for(supervisor, timeout=4)
     finally:
@@ -631,6 +631,6 @@ async def test_trade_supervisor_stops_on_invalid_config(
             with contextlib.suppress(asyncio.CancelledError):
                 await supervisor
 
-    assert gateway._stopping is True  # noqa: SLF001
-    assert gateway._worker is dead  # noqa: SLF001
-    assert gateway._restart_count == 1  # noqa: SLF001
+    assert gateway._stopping is True
+    assert gateway._worker is dead
+    assert gateway._restart_count == 1

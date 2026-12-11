@@ -1059,7 +1059,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
 
 async def test_ctp_insert_time_is_parsed_as_beijing_time() -> None:
     """时间关联：CTP InsertTime 是北京时间，需转 UTC 再与 created_at 比较。"""
-    parsed = broker_sync_module._ctp_insert_time(  # noqa: SLF001
+    parsed = broker_sync_module._ctp_insert_time(
         {"InsertTime": "16:29:32", "TradingDay": "20261104"}
     )
     assert parsed is not None

@@ -76,19 +76,19 @@ class _CodeContextAccess:
         return self._runtime.spec.instance_id
 
     def _minutes(self, timeframe: str) -> int:
-        if timeframe not in self._runtime._evaluation_tfs:
+        if timeframe not in self._runtime._evaluation_tfs:  # noqa: SLF001 - 只读适配器读状态
             raise ValidationError(f"周期 {timeframe!r} 不在评估周期内")
         return timeframe_minutes(timeframe)
 
     def bars(self, symbol: str, timeframe: str, n: int) -> list[Bar]:
-        if symbol not in self._runtime._symbols:
+        if symbol not in self._runtime._symbols:  # noqa: SLF001 - 只读适配器读状态
             raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
         minutes = self._minutes(timeframe)
-        bars = self._runtime._closed.get((symbol, minutes), [])
+        bars = self._runtime._closed.get((symbol, minutes), [])  # noqa: SLF001 - 只读适配器读状态
         return list(bars[-n:]) if n > 0 else []
 
     def history(self, symbol: str, minutes: int, n: int) -> list[Bar]:
-        bars = self._runtime._closed.get((symbol, minutes), [])
+        bars = self._runtime._closed.get((symbol, minutes), [])  # noqa: SLF001 - 只读适配器读状态
         return list(bars[-n:]) if n > 0 else []
 
     def indicator(
@@ -98,31 +98,31 @@ class _CodeContextAccess:
         timeframe: str,
         params: Mapping[str, object],
     ) -> IndicatorValue | None:
-        if symbol not in self._runtime._symbols:
+        if symbol not in self._runtime._symbols:  # noqa: SLF001 - 只读适配器读状态
             raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
         minutes = self._minutes(timeframe)
-        bars = self._runtime._closed.get((symbol, minutes), [])
+        bars = self._runtime._closed.get((symbol, minutes), [])  # noqa: SLF001 - 只读适配器读状态
         if not bars:
             return None
         params_key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
         key = (symbol, timeframe, name, params_key)
         close_ts = bars[-1].ts + timedelta(minutes=minutes)
-        cached = self._runtime._indicator_cache.get(key)
+        cached = self._runtime._indicator_cache.get(key)  # noqa: SLF001 - 只读适配器读状态
         if cached is not None and cached.bar_close_ts == close_ts:
             return cached
-        state = self._runtime._indicator_states.setdefault(key, {})
+        state = self._runtime._indicator_states.setdefault(key, {})  # noqa: SLF001 - 适配器初始化指标状态缓存
         value = compute_indicator(name, params, bars, state)
         if value is None:
             # 数据不足：不写缓存（下一根继续尝试），返回 None 由 SDK 转 UNKNOWN。
             return None
-        previous = self._runtime._indicator_prev.get(key)
+        previous = self._runtime._indicator_prev.get(key)  # noqa: SLF001 - 只读适配器读状态
         result = IndicatorValue(value=value, prev=previous, bar_close_ts=close_ts)
-        self._runtime._indicator_prev[key] = value
-        self._runtime._indicator_cache[key] = result
+        self._runtime._indicator_prev[key] = value  # noqa: SLF001 - 适配器写指标 prev 缓存
+        self._runtime._indicator_cache[key] = result  # noqa: SLF001 - 适配器写指标结果缓存
         return result
 
     def position(self, symbol: str) -> PositionView | None:
-        if symbol not in self._runtime._symbols:
+        if symbol not in self._runtime._symbols:  # noqa: SLF001 - 只读适配器读状态
             raise ValidationError(f"品种 {symbol!r} 不在 PLAN universe")
         ownership = self._runtime.ownership_view.get(symbol)
         if ownership is None:
@@ -173,18 +173,18 @@ class _CodeContextAccess:
     def state(self, symbol: str | None) -> Mapping[str, object]:
         if symbol is not None and symbol != self._symbol:
             raise ValidationError("SDK 不能跨品种读取 state")
-        return dict(self._runtime._states.get((self._symbol, self._rule_id), {}))
+        return dict(self._runtime._states.get((self._symbol, self._rule_id), {}))  # noqa: SLF001 - 只读适配器读状态
 
     def set_phase(self, value: str, symbol: str) -> None:
         if symbol != self._symbol:
             raise ValidationError("SDK 不能跨品种写 phase")
-        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})
+        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})  # noqa: SLF001 - 适配器写运行时 state
         previous = state.get("phase")
         state["phase"] = value
         if previous != value:
-            self._runtime._emit(
+            self._runtime._emit(  # noqa: SLF001 - 适配器写状态事件
                 "PHASE_CHANGED",
-                ts=self._runtime._watermark or datetime.now(),
+                ts=self._runtime._watermark or datetime.now(),  # noqa: SLF001 - 适配器读事件 watermark
                 symbol=self._symbol,
                 rule_id=self._rule_id,
                 payload={"from": previous, "to": value},
@@ -194,7 +194,7 @@ class _CodeContextAccess:
     def set_reason(self, value: str, symbol: str) -> None:
         if symbol != self._symbol:
             raise ValidationError("SDK 不能跨品种写 reason")
-        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})
+        state = self._runtime._states.setdefault((self._symbol, self._rule_id), {})  # noqa: SLF001 - 适配器写运行时 state
         state["reason"] = value
 
     @property
@@ -206,10 +206,10 @@ class _CodeContextAccess:
         return self._runtime.spec.initial_capital
 
     def log(self, message: str, level: str = "INFO") -> None:
-        self._runtime._logs.append((level, message, datetime.now()))
+        self._runtime._logs.append((level, message, datetime.now()))  # noqa: SLF001 - 适配器写日志缓冲
 
     def save_state(self, state: Mapping[str, object]) -> None:
-        self._runtime._states.setdefault(
+        self._runtime._states.setdefault(  # noqa: SLF001 - 适配器写 state 快照
             (self._symbol, self._rule_id), {}
         ).update(dict(state))
 

@@ -29,6 +29,7 @@ from futures_trading.trading.application.legacy_repair import (
     apply_legacy_repair,
     find_legacy_duplicates,
 )
+
 from futures_trading.trading.infrastructure.persistence.database import database
 
 

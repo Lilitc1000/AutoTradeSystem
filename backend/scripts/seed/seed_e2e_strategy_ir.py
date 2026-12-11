@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from futures_trading.trading.application.strategy.live.strategy_ir_validate import validate_ir_payload
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +42,7 @@ from futures_trading.common.security import hash_password
 from futures_trading.common.settings import settings
 from futures_trading.trading.application.account import AccountService
 from futures_trading.trading.application.strategy import plan_subscriptions
+from futures_trading.trading.application.strategy.live.strategy_ir_validate import validate_ir_payload
 from futures_trading.trading.infrastructure.persistence.database import database
 from futures_trading.trading.infrastructure.persistence.models import (
     Strategy,

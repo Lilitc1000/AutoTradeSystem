@@ -2,7 +2,7 @@
 
 本模块只承载被多个资源域复用的**无业务分支**辅助能力：``database`` 引用、
 ``_session``、``_fmt``、``_is_admin``、``_owned_account_ids``、``_row_to_dict``、
-``_api_error``、``_load_trade_dicts``、``_trade_time_bound``、``_account_environment``。
+``_api_error``、``_load_trade_dicts``、``_trade_time_bound``、``account_environment``。
 端点、DTO 与领域 helper 仍留在聚合器/后续资源子模块，避免共享层变成第二套业务实现。
 
 ``database`` 是测试唯一 DB patch 点：子模块必须通过 ``shared.database`` 动态
@@ -81,7 +81,7 @@ async def _session() -> AsyncIterator[Any]:
         yield session
 
 
-async def _account_environment(account_id: int | None) -> str | None:
+async def account_environment(account_id: int | None) -> str | None:
     """账号环境（展示选源用）；无账号/查库失败返回 None（按无 active 账号处理）。
 
     从聚合器下沉：positions 的柜台快照与 account-summary 的最低价

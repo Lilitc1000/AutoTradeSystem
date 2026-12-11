@@ -29,6 +29,7 @@ import openctp_ctp  # noqa: E402
 print("[check] import openctp_ctp OK, version =", getattr(openctp_ctp, "__version__", "?"))
 from openctp_ctp import thostmduserapi as md  # noqa: E402,F401
 from openctp_ctp import thosttraderapi as td  # noqa: E402
+
 print("[check] md/trade api modules imported OK")
 print("[check] CreateFtdcTraderApi =", bool(td.CThostFtdcTraderApi.CreateFtdcTraderApi))
 
@@ -37,7 +38,8 @@ def check_lib(path: str) -> bool:
     if not os.path.exists(path):
         print(f"[check] 缺失库文件: {path}")
         return False
-    data = open(path, "rb").read()
+    with open(path, "rb") as handle:
+        data = handle.read()
     md5 = hashlib.md5(data).hexdigest()
     tts_marker = b"openctp-tts" in data
     ok = tts_marker or md5 in KNOWN_TTS_MD5

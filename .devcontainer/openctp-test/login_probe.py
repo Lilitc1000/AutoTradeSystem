@@ -51,7 +51,7 @@ class Impl(CThostFtdcMdSpi):
     def OnFrontDisconnected(self, reason: int) -> None:
         print(f"[probe] OnFrontDisconnected reason={reason}", flush=True)
 
-    def OnRspUserLogin(self, pRspUserLogin, pRspInfo, request_id: int, is_last: bool) -> None:
+    def OnRspUserLogin(self, pRspUserLogin, pRspInfo, _request_id: int, _is_last: bool) -> None:
         self.done = True
         err_id = int(getattr(pRspInfo, "ErrorID", 0) or 0) if pRspInfo else 0
         err_msg = getattr(pRspInfo, "ErrorMsg", "") if pRspInfo else ""

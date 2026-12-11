@@ -55,7 +55,7 @@ async def _last_prices(account_id: int | None = None) -> dict[str, Decimal]:
     静态估算，不产生涨跌幅、不进入 R-10/保护单（设计 §10.4）。
     """
     prices: dict[str, Decimal] = {}
-    environment = await shared._account_environment(account_id)
+    environment = await shared.account_environment(account_id)
     bus = MessageBus()
     reader = QuoteSnapshotReader(bus=bus, capability_client=bus.client)
     try:

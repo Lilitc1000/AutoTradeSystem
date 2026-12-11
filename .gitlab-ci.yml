@@ -17,8 +17,13 @@ default:
 ruff:
   stage: lint
   script:
+    # backend 用最近的 backend/pyproject.toml（自动发现，保证 per-file-ignores/src 识别正确）
     - ruff check backend/
+    # scripts/quality 与 .devcontainer 无各自 pyproject，显式复用 backend 配置
+    - ruff check scripts/quality .devcontainer --config backend/pyproject.toml
     - ruff format --check backend/
+    # noqa 策略门禁：裸 noqa、无原因新增、external/select/per-file-ignores 回退
+    - python3 scripts/quality/noqa_policy.py check --scope all
 
 mypy:
   stage: lint

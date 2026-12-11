@@ -48,7 +48,7 @@ def test_setup_logging_repeated_calls_do_not_duplicate_handlers() -> None:
     handlers = _ats_handlers()
     assert len(handlers) == 1
     assert handlers[0].formatter is not None
-    assert "%(levelname)-8s" in handlers[0].formatter._fmt  # noqa: SLF001 - 断言生产格式不被改动
+    assert "%(levelname)-8s" in handlers[0].formatter._fmt
 
 
 def test_setup_logging_keeps_foreign_root_handlers() -> None:

@@ -41,10 +41,10 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture(autouse=True)
 def _fernet_key(monkeypatch: pytest.MonkeyPatch):
-    crypto._fernet = None  # noqa: SLF001
+    crypto._fernet = None
     monkeypatch.setattr(crypto.settings, "settings_encryption_key", Fernet.generate_key().decode())
     yield
-    crypto._fernet = None  # noqa: SLF001
+    crypto._fernet = None
 
 
 @pytest.fixture
@@ -1394,12 +1394,12 @@ class TestCtpSessionProfileRouter:
 
     @staticmethod
     async def _call(app: Any, method: str, path: str, body: Any) -> tuple[int, str]:
-        return await TestAccountRouterCtpFieldLimits._call(  # noqa: SLF001
+        return await TestAccountRouterCtpFieldLimits._call(
             app, method, path, body
         )
 
     async def test_create_invalid_profile_is_422(self) -> None:
-        app = TestAccountRouterCtpFieldLimits._app()  # noqa: SLF001
+        app = TestAccountRouterCtpFieldLimits._app()
         body = _payload(ctp_session_profile="GUESSED")
         status, text = await self._call(app, "POST", "/api/accounts", body)
         assert status == 422
@@ -1407,7 +1407,7 @@ class TestCtpSessionProfileRouter:
         assert body["password"] not in text
 
     async def test_update_invalid_profile_is_422(self) -> None:
-        app = TestAccountRouterCtpFieldLimits._app()  # noqa: SLF001
+        app = TestAccountRouterCtpFieldLimits._app()
         status, text = await self._call(
             app, "PUT", "/api/accounts/1", {"ctp_session_profile": "GUESSED"}
         )

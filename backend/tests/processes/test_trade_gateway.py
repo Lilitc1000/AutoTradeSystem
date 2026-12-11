@@ -295,11 +295,11 @@ def _offline_gateway(bus: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(adapters_module, "_load_ctp", lambda: (None, None))
     gateway = adapters_module.CtpTradeGateway(adapters_module.CtpConfig(), bus)
-    gateway._worker = _AliveWorker()  # noqa: SLF001
-    gateway._cmd_queue = queue.Queue()  # noqa: SLF001
-    gateway._ready.set()  # noqa: SLF001
-    gateway._front_id = 1  # noqa: SLF001
-    gateway._session_id = 2  # noqa: SLF001
+    gateway._worker = _AliveWorker()
+    gateway._cmd_queue = queue.Queue()
+    gateway._ready.set()
+    gateway._front_id = 1
+    gateway._session_id = 2
     return gateway
 
 
@@ -378,10 +378,10 @@ async def test_manual_protective_fields_survive_outbox_to_fill_writer(
     fill_bus = FakeBus()
     gateway = _offline_gateway(_ScopedBus(fill_bus, account_id), monkeypatch)
     order = gateway.submit(command)
-    assert gateway._protective[order.order_id]["stop_loss_price"] == Decimal("2950")  # noqa: SLF001
+    assert gateway._protective[order.order_id]["stop_loss_price"] == Decimal("2950")
 
-    order_ref = gateway._order_refs[order.order_id]  # noqa: SLF001
-    await gateway._on_trade(  # noqa: SLF001
+    order_ref = gateway._order_refs[order.order_id]
+    await gateway._on_trade(
         {
             "OrderRef": order_ref,
             "InstrumentID": "rb2701",
@@ -815,8 +815,8 @@ async def test_write_reconcile_status_uses_per_account_keys(
                 "trade_diffs": [],
             }
 
-    await reconcile_status_store_module.write_reconcile_status(_Report(), account_id=7)  # noqa: SLF001
-    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(_Report(), account_id=7)
+    await reconcile_status_store_module.write_reconcile_status(
         None, "柜台查询失败 ErrorID=9", account_id=8
     )
     assert reconcile_status_store_module.reconcile_key(7) in written
@@ -887,7 +887,7 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
                 "warnings": [],
             }
 
-    await reconcile_status_store_module.write_reconcile_status(_FailedReport(), account_id=7)  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(_FailedReport(), account_id=7)
     failed = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert failed["error_class"] == "BROKER_DIFF"
     assert failed["retry_count"] == 1
@@ -904,7 +904,7 @@ async def test_write_reconcile_status_records_backfill_and_success_meta(
         "duplicates": 0,
         "skipped": 0,
     }
-    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(
         _OkReport(), account_id=7, backfill_stats=stats
     )
     recovered = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
@@ -944,15 +944,15 @@ async def test_write_reconcile_status_redis_failure_keeps_pending_then_flushes(
         reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
     )
     # 第一次写失败：不抛异常，payload 进 pending。
-    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(
         None, "柜台查询失败", account_id=7
     )
-    assert 7 in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    assert 7 in reconcile_status_store_module._RECONCILE_PENDING
     assert written == {}
 
     # Redis 恢复后由下一轮对账/预检开头 flush：立即补写，不等 60s。
-    await reconcile_status_store_module.flush_pending_reconcile_status()  # noqa: SLF001
-    assert 7 not in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    await reconcile_status_store_module.flush_pending_reconcile_status()
+    assert 7 not in reconcile_status_store_module._RECONCILE_PENDING
     payload = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert payload["ok"] is False
     assert payload["block"] is True
@@ -978,14 +978,14 @@ async def test_rewrite_reconcile_schedule_clears_next_retry_for_immediate_retry(
     monkeypatch.setattr(
         reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
-    await reconcile_status_store_module.write_reconcile_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_reconcile_status(
         None, "柜台查询失败", account_id=7
     )
     before = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
     assert before["next_retry_at"] is not None
     assert before["retry_count"] == 1
 
-    await reconcile_status_store_module.rewrite_reconcile_schedule(  # noqa: SLF001
+    await reconcile_status_store_module.rewrite_reconcile_schedule(
         7, retry_delay_seconds=None
     )
     after = json.loads(written[reconcile_status_store_module.reconcile_key(7)])
@@ -1023,12 +1023,12 @@ async def test_write_preflight_status_pending_delete_flushes_after_recovery(
     monkeypatch.setattr(
         reconcile_status_store_module.redis_async, "from_url", lambda *_a, **_k: _FlakyRedis()
     )
-    await reconcile_status_store_module.write_preflight_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_preflight_status(
         reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
     )
-    assert None in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
-    await reconcile_status_store_module.flush_pending_reconcile_status()  # noqa: SLF001
-    assert None not in reconcile_status_store_module._RECONCILE_PENDING  # noqa: SLF001
+    assert None in reconcile_status_store_module._RECONCILE_PENDING
+    await reconcile_status_store_module.flush_pending_reconcile_status()
+    assert None not in reconcile_status_store_module._RECONCILE_PENDING
     assert reconcile_status_store_module.RECONCILE_KEY not in data
 
 
@@ -1147,12 +1147,12 @@ async def test_wait_for_preflight_retries_until_recovered(
     monkeypatch.setattr(reconcile_status_store_module, "write_preflight_status", _capture)
     monkeypatch.setattr(tg_module.asyncio, "wait_for", _fast_wait)
     try:
-        recovered = await gateway._wait_for_preflight()  # noqa: SLF001
+        recovered = await gateway._wait_for_preflight()
     finally:
         gateway._quote_redis.close()
     assert recovered is True
     assert calls["count"] == 4
-    assert gateway._preflight_ok is True  # noqa: SLF001
+    assert gateway._preflight_ok is True
     assert [status.ok for status, _kwargs in captured] == [False, False, False, True]
     # 失败重试间隔必须是 10/20/30s，与真实 sleep 一致。
     delays = [
@@ -1196,7 +1196,7 @@ async def test_write_preflight_status_writes_degraded_global_payload(
             ),
         ),
     )
-    await reconcile_status_store_module.write_preflight_status(failed)  # noqa: SLF001
+    await reconcile_status_store_module.write_preflight_status(failed)
     payload = json.loads(data[reconcile_status_store_module.RECONCILE_KEY])
     assert payload["ok"] is False
     assert payload["status"] == "degraded"
@@ -1211,7 +1211,7 @@ async def test_write_preflight_status_writes_degraded_global_payload(
     assert (next_retry - checked).total_seconds() == 10
     assert data[reconcile_status_store_module.RECONCILE_BLOCK_KEY] == "1"
 
-    await reconcile_status_store_module.write_preflight_status(  # noqa: SLF001
+    await reconcile_status_store_module.write_preflight_status(
         reconcile_status_store_module.StartupPreflight(ok=True, checked_at=datetime.now(UTC))
     )
     assert reconcile_status_store_module.RECONCILE_KEY not in data
@@ -1300,13 +1300,13 @@ async def test_refresh_session_orders_restores_from_db(
             gateway=_RestoreGateway(),
             executor=None,
         )
-        await gateway._refresh_session_orders(session)  # noqa: SLF001
+        await gateway._refresh_session_orders(session)
         restored = session.gateway.restored  # type: ignore[attr-defined]
         assert len(restored) == 1
         assert restored[0]["order_ref"] == "555"
         assert (restored[0]["front_id"], restored[0]["session_id"]) == (9, 10)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
 
 async def test_strategy_router_rejects_locked_open_and_allows_close(
@@ -1673,7 +1673,7 @@ async def test_restart_resync_applies_snapshot_then_reconciles(
         epoch=1,
     )
     try:
-        await gateway._resync_session(session)  # noqa: SLF001
+        await gateway._resync_session(session)
     finally:
         gateway._quote_redis.close()
 
@@ -1695,7 +1695,7 @@ async def test_restart_resync_applies_snapshot_then_reconciles(
     assert trades[0].quantity == Decimal("2")
 
     # 再同步一次：trade_id 幂等，不新增行、状态不回退
-    await gateway._resync_session(session)  # noqa: SLF001
+    await gateway._resync_session(session)
     async with db.session() as db_session:
         trade_count = (
             await db_session.execute(select(func.count()).select_from(models.Trade))
@@ -1783,7 +1783,7 @@ async def test_restart_resync_passes_backfill_stats_to_reconcile_status(
         epoch=1,
     )
     try:
-        await gateway._resync_session(session)  # noqa: SLF001
+        await gateway._resync_session(session)
     finally:
         gateway._quote_redis.close()
     assert captured
@@ -1830,7 +1830,7 @@ async def test_restart_resync_failure_next_retry_matches_backoff(
     monkeypatch.setattr(reconcile_status_store_module, "write_reconcile_status", _capture)
     account_id = await _seed_resync_account(db)
     gateway = TradeGateway([], dry_run=True)
-    gateway._resync_retries[account_id] = 3  # noqa: SLF001 - 已有 3 次失败
+    gateway._resync_retries[account_id] = 3
     session = GatewaySession(
         account_id=account_id,
         owner_id=None,
@@ -1841,7 +1841,7 @@ async def test_restart_resync_failure_next_retry_matches_backoff(
         epoch=1,
     )
     try:
-        assert await gateway._resync_session(session) is False  # noqa: SLF001
+        assert await gateway._resync_session(session) is False
     finally:
         gateway._quote_redis.close()
     assert captured[-1]["retry_delay_seconds"] == 16
@@ -1871,7 +1871,7 @@ async def test_restart_resync_query_timeout_keeps_fail_closed(
         epoch=1,
     )
     try:
-        await gateway._resync_session(session)  # noqa: SLF001
+        await gateway._resync_session(session)
     finally:
         gateway._quote_redis.close()
     assert session.reconciled is False
@@ -1931,7 +1931,7 @@ async def test_reconcile_query_error_fail_closed_then_recovers(
         resync_complete=True,
     )
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
         assert session.reconciled is False
         assert captured[-1][2] == account_id
         assert "ErrorID=7" in str(captured[-1][1])
@@ -1940,7 +1940,7 @@ async def test_reconcile_query_error_fail_closed_then_recovers(
             captured[-1][3]["error_class"]
             is tg_module.ReconcileFailureClass.QUERY_UNAVAILABLE
         )
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
         assert session.reconciled is True
         assert captured[-1][0] is not None
         assert captured[-1][0].ok is True  # type: ignore[attr-defined]
@@ -1986,7 +1986,7 @@ async def test_settlement_session_equity_uses_balance(
         reconciled=True,
     )
     try:
-        await gateway._settlement_session(session)  # noqa: SLF001
+        await gateway._settlement_session(session)
     finally:
         gateway._quote_redis.close()
     async with db.session() as db_session:
@@ -2231,8 +2231,8 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001  # 重复 tick
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})  # 重复 tick
     finally:
         gateway._quote_redis.close()
 
@@ -2373,7 +2373,7 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         async with db.session() as db_session:
             row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
         assert executor.calls == []
@@ -2382,8 +2382,8 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
         # 重连同步完成（本地 trades 已补拉）且对账仍失败 → 保护单必须触发
         await _seed_instance_fill(db, instance_id="inst-resync", quantity="2")
         session.resync_complete = True
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001  # 重复 tick
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})  # 重复 tick
     finally:
         gateway._quote_redis.close()
 
@@ -2427,7 +2427,7 @@ async def test_protective_position_query_failure_delays_instead_of_rejecting(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.calls == []
@@ -2474,7 +2474,7 @@ async def test_sync_sessions_runs_full_resync_on_first_connect(
     # 本用例验证重启补拉，不验证窗口门控；固定为允许，避免依赖真实时钟。
     monkeypatch.setattr(tg_module, "trade_connection_allowed", lambda *_a, **_k: True)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
     finally:
         gateway._quote_redis.close()
     assert account_id in sessions
@@ -2558,9 +2558,9 @@ async def test_sync_sessions_does_not_start_simnow_7x24_outside_service_window(
     created = _patch_window_gateway(monkeypatch, gateway)
     sessions: dict[int, GatewaySession] = {}
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         # 5s 周期重复调用不得刷屏：同一关闭期只记录一次。
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
     finally:
         gateway._quote_redis.close()
 
@@ -2596,7 +2596,7 @@ async def test_sync_sessions_stops_existing_session_outside_service_window(
     )
     _patch_window_gateway(monkeypatch, gateway)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
     finally:
         gateway._quote_redis.close()
 
@@ -2623,22 +2623,22 @@ async def test_sync_sessions_recovers_simnow_7x24_when_window_reopens(
     created = _patch_window_gateway(monkeypatch, gateway)
     sessions: dict[int, GatewaySession] = {}
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert sessions == {}
         assert created == []
 
         state["allowed"] = True
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert 318 in sessions
         assert sessions[318].gateway.started is True
 
         state["allowed"] = False
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert 318 not in sessions
         assert created[0].stopped is True
 
         state["allowed"] = True
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert 318 in sessions
         assert len(created) == 2
     finally:
@@ -2885,16 +2885,16 @@ async def test_failed_resync_blocks_periodic_reconcile_and_protective_stays_arme
         ),
     )
     try:
-        assert await gateway._resync_session(session) is False  # noqa: SLF001
+        assert await gateway._resync_session(session) is False
         assert session.resync_complete is False
         calls_before = fake.snapshot_calls
         # 周期对账（60s）不得查询/放行：resync_complete=False 时直接 fail-closed
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
         assert fake.snapshot_calls == calls_before
         assert session.reconciled is False
         assert session.resync_complete is False
         # 保护单：同步未完成时延后，保持 ARMED（不得 REJECTED）
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
 
@@ -2943,7 +2943,7 @@ async def test_failed_resync_retries_until_success_and_router_allows(
     gateway = TradeGateway([], dry_run=True)
     sessions = {account_id: session}
     try:
-        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
+        gateway._schedule_resync(account_id, sessions, delay=0)
         for _ in range(300):
             if session.resync_complete:
                 break
@@ -2956,10 +2956,10 @@ async def test_failed_resync_retries_until_success_and_router_allows(
         )
         assert len(executor.calls) == 1
     finally:
-        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+        for task in list(gateway._resync_tasks.values()):
             task.cancel()
-        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
-        gateway._quote_redis.close()  # noqa: SLF001
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)
+        gateway._quote_redis.close()
 
 
 class _EpochChangingGateway:
@@ -3012,12 +3012,12 @@ async def test_resync_epoch_change_with_pending_ready_reschedules(
     gateway = TradeGateway([], dry_run=True)
     sessions = {account_id: session}
     try:
-        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
+        gateway._schedule_resync(account_id, sessions, delay=0)
         await asyncio.wait_for(fake.started.wait(), timeout=2)
         # 同步中又收到 READY（epoch 变化）→ 合并等待，旧任务应作废并重跑
         fake.session_epoch = 3
-        gateway._schedule_resync(account_id, sessions, delay=0)  # noqa: SLF001
-        assert account_id in gateway._resync_pending  # noqa: SLF001
+        gateway._schedule_resync(account_id, sessions, delay=0)
+        assert account_id in gateway._resync_pending
         fake.release.set()
         for _ in range(300):
             if session.resync_complete:
@@ -3027,10 +3027,10 @@ async def test_resync_epoch_change_with_pending_ready_reschedules(
         assert session.epoch == 3
         assert fake.calls >= 3  # 首次快照 + 作废 + 重试快照/对账
     finally:
-        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+        for task in list(gateway._resync_tasks.values()):
             task.cancel()
-        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
-        gateway._quote_redis.close()  # noqa: SLF001
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)
+        gateway._quote_redis.close()
 
 
 # ---- 新 P0：保护单参数重启恢复 ----
@@ -3085,13 +3085,13 @@ async def test_restart_restores_protective_params_and_fill_creates_brackets(
     )
     holder = TradeGateway([], dry_run=True)
     try:
-        await holder._refresh_session_orders(session)  # noqa: SLF001
-        assert gateway._protective["o-p0-2"]["stop_loss_price"] == Decimal("2950")  # noqa: SLF001
-        assert gateway._protective["o-p0-2"]["take_profit_price"] == Decimal("3150")  # noqa: SLF001
-        assert gateway._protective["o-p0-2"]["trailing_mode"] == "TICKS"  # noqa: SLF001
-        assert gateway._protective["o-p0-2"]["trail_distance"] == Decimal("5")  # noqa: SLF001
+        await holder._refresh_session_orders(session)
+        assert gateway._protective["o-p0-2"]["stop_loss_price"] == Decimal("2950")
+        assert gateway._protective["o-p0-2"]["take_profit_price"] == Decimal("3150")
+        assert gateway._protective["o-p0-2"]["trailing_mode"] == "TICKS"
+        assert gateway._protective["o-p0-2"]["trail_distance"] == Decimal("5")
 
-        await gateway._on_trade(  # noqa: SLF001
+        await gateway._on_trade(
             {
                 "OrderRef": "777",
                 "InstrumentID": "rb2701",
@@ -3105,7 +3105,7 @@ async def test_restart_restores_protective_params_and_fill_creates_brackets(
             }
         )
     finally:
-        holder._quote_redis.close()  # noqa: SLF001
+        holder._quote_redis.close()
 
     fills = [payload for channel, payload in fill_bus.published if channel == "trade.fill"]
     assert len(fills) == 1
@@ -3225,14 +3225,14 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         async with db.session() as db_session:
             row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
         assert row.status == "ARMED"
         assert row.quantity == Decimal("1")
         assert "部分成交" in str(row.error)
 
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
 
@@ -3274,7 +3274,7 @@ async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
 
@@ -3320,7 +3320,7 @@ async def test_protective_execution_receives_trigger_tick(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert len(executor.calls) == 1
@@ -3363,7 +3363,7 @@ async def test_protective_stale_tick_defers_without_submitting(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
         gateway._quote_redis.close()
     assert executor.calls == []
@@ -3388,9 +3388,9 @@ async def test_periodic_reconcile_never_advances_epoch_without_resync() -> None:
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     assert session.epoch == 1
     assert session.reconciled is False
     assert session.resync_complete is False
@@ -3441,24 +3441,24 @@ async def test_sync_sessions_reschedules_incomplete_resync(
     # 本用例验证 resync 重排，不验证窗口门控；固定为允许，避免依赖真实时钟。
     monkeypatch.setattr(tg_module, "trade_connection_allowed", lambda *_a, **_k: True)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
-        task = gateway._resync_tasks.get(account_id)  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
+        task = gateway._resync_tasks.get(account_id)
         assert task is not None
         await task
         assert session.resync_complete is True
         assert session.reconciled is True
     finally:
-        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+        for task in list(gateway._resync_tasks.values()):
             task.cancel()
-        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)  # noqa: SLF001
-        gateway._quote_redis.close()  # noqa: SLF001
+        await asyncio.gather(*gateway._resync_tasks.values(), return_exceptions=True)
+        gateway._quote_redis.close()
 
 
 def test_order_submit_record_persists_protective_params(monkeypatch: pytest.MonkeyPatch) -> None:
     """P0：提交投影必须携带保护单参数（供 order 表落库）。"""
     gateway = _offline_gateway(FakeBus(), monkeypatch)
     records: list[dict[str, Any]] = []
-    gateway._record_sink = records.append  # noqa: SLF001
+    gateway._record_sink = records.append
     command = payload_to_command(
         {
             **PAYLOAD,
@@ -3494,18 +3494,18 @@ def test_tick_stale_uses_local_time_for_naive_beijing_tick() -> None:
 
     try:
         # 当前 naive 北京时间：不过期
-        assert gateway._tick_stale(tick(datetime.now())) is False  # noqa: SLF001
+        assert gateway._tick_stale(tick(datetime.now())) is False
         # 5 分钟前 naive 北京时间：过期
         assert (
             gateway._tick_stale(tick(datetime.now() - timedelta(minutes=5))) is True
-        )  # noqa: SLF001
+        )
         # aware UTC 仍按真实时刻正确判断
-        assert gateway._tick_stale(tick(datetime.now(UTC))) is False  # noqa: SLF001
+        assert gateway._tick_stale(tick(datetime.now(UTC))) is False
         assert (
             gateway._tick_stale(tick(datetime.now(UTC) - timedelta(minutes=5))) is True
-        )  # noqa: SLF001
+        )
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
 
 async def test_account_router_missing_resync_flag_fails_closed() -> None:
@@ -3574,11 +3574,11 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     waits = [message for message in recorder.infos if "等待会话同步完成" in message]
     assert len(waits) == 1  # 60s 内不重复刷日志
@@ -3626,9 +3626,9 @@ async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
@@ -3689,9 +3689,9 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
@@ -3753,9 +3753,9 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
@@ -3830,9 +3830,9 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     assert len(executor.calls) == 1
     async with db.session() as db_session:
@@ -3875,9 +3875,9 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
@@ -3918,9 +3918,9 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
@@ -3974,11 +3974,11 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
         calls_after_first = len(executor.calls)
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     assert len(executor.cancelled) == 1
     assert calls_after_first == 1
@@ -4042,10 +4042,10 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     assert len(executor.calls) == 1
     async with db.session() as db_session:
@@ -4097,12 +4097,12 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
         ),
     )
     try:
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
+        await gateway._check_protectives({account_id: session})
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     assert len(executor.calls) == 3
     async with db.session() as db_session:
@@ -4164,9 +4164,9 @@ async def test_restart_recovers_executing_protective_to_armed_by_position(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._recover_protective_orders(session)  # noqa: SLF001
+        await gateway._recover_protective_orders(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "ARMED"
@@ -4206,9 +4206,9 @@ async def test_restart_recovery_uses_parent_remaining_not_total_position(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._recover_protective_orders(session)  # noqa: SLF001
+        await gateway._recover_protective_orders(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "ARMED"
@@ -4237,9 +4237,9 @@ async def test_restart_recovery_without_parent_keeps_executing_and_writes_p0(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._recover_protective_orders(session)  # noqa: SLF001
+        await gateway._recover_protective_orders(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
         events = (
@@ -4294,9 +4294,9 @@ async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._recover_protective_orders(session)  # noqa: SLF001
+        await gateway._recover_protective_orders(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
         events = (
@@ -4332,9 +4332,9 @@ async def test_restart_marks_triggered_protective_without_position_filled(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._recover_protective_orders(session)  # noqa: SLF001
+        await gateway._recover_protective_orders(session)
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "FILLED"
@@ -4385,9 +4385,9 @@ async def test_reactivated_account_triggers_resync(
     monkeypatch.setattr(gateway, "_schedule_resync", fake_schedule)
     monkeypatch.setattr(gateway, "_active_configs", active_configs)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
     assert session.active is True
     assert session.reconciled is False
@@ -4417,7 +4417,7 @@ async def test_three_consecutive_restarts_keep_trades_idempotent(
     try:
         for epoch in (2, 3, 4):
             fake.session_epoch = epoch
-            assert await gateway._resync_session(session) is True  # noqa: SLF001
+            assert await gateway._resync_session(session) is True
             assert session.resync_complete is True
             assert session.reconciled is True
             assert session.epoch == epoch
@@ -4436,7 +4436,7 @@ async def test_three_consecutive_restarts_keep_trades_idempotent(
             )
         assert trade_ids == ["TR-1"]
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
 
 async def test_account_switch_a_b_a_isolated_and_completes_within_180s(
@@ -4503,17 +4503,17 @@ async def test_account_switch_a_b_a_isolated_and_completes_within_180s(
     started = time.monotonic()
     try:
         # A → B：A 进入 drain，B 重新激活并补拉
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         await _wait_until(
-            lambda: session_b.resync_complete and not gateway._resync_tasks  # noqa: SLF001
+            lambda: session_b.resync_complete and not gateway._resync_tasks
         )
         assert session_a.active is False
         assert a_id in sessions  # drain 窗口内保留旧会话
         # B → A：B 进入 drain，A 重新激活并补拉
         active[:] = [a_id]
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         await _wait_until(
-            lambda: session_a.resync_complete and not gateway._resync_tasks  # noqa: SLF001
+            lambda: session_a.resync_complete and not gateway._resync_tasks
         )
         elapsed = time.monotonic() - started
         assert elapsed < 180.0
@@ -4536,12 +4536,12 @@ async def test_account_switch_a_b_a_isolated_and_completes_within_180s(
         # A 的查询口径只看到 A 的成交
         assert [row.trade_id for row in trades if int(row.account_id) == a_id] == ["TR-A"]
     finally:
-        for task in list(gateway._resync_tasks.values()):  # noqa: SLF001
+        for task in list(gateway._resync_tasks.values()):
             task.cancel()
         await asyncio.gather(
-            *gateway._resync_tasks.values(), return_exceptions=True  # noqa: SLF001
+            *gateway._resync_tasks.values(), return_exceptions=True
         )
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
 
 async def test_draining_account_delayed_fill_persists_to_old_account(
@@ -4570,7 +4570,7 @@ async def test_draining_account_delayed_fill_persists_to_old_account(
 
     monkeypatch.setattr(gateway, "_active_configs", no_configs)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # noqa: SLF001
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert a_id in sessions  # drain 窗口内旧会话未断开
         parent = _CaptureBus()
         scoped = _ScopedBus(parent, a_id)  # type: ignore[arg-type]
@@ -4597,7 +4597,7 @@ async def test_draining_account_delayed_fill_persists_to_old_account(
         assert payload["account_id"] == a_id
         assert await FillWriter().persist(payload) is True
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
     async with db.session() as db_session:
         trades = (await db_session.execute(select(models.Trade))).scalars().all()
     assert len(trades) == 1
@@ -4627,18 +4627,18 @@ async def test_cancel_resync_tasks_clears_pending_and_retries(
     )
     sessions = {7: session}
     try:
-        gateway._schedule_resync(7, sessions, delay=0)  # noqa: SLF001
-        gateway._resync_pending.add(7)  # noqa: SLF001
-        gateway._resync_retries[7] = 3  # noqa: SLF001
+        gateway._schedule_resync(7, sessions, delay=0)
+        gateway._resync_pending.add(7)
+        gateway._resync_retries[7] = 3
         await asyncio.sleep(0)
-        task = gateway._resync_tasks[7]  # noqa: SLF001
-        await gateway._cancel_resync_tasks()  # noqa: SLF001
+        task = gateway._resync_tasks[7]
+        await gateway._cancel_resync_tasks()
         assert task.cancelled()
-        assert gateway._resync_tasks == {}  # noqa: SLF001
-        assert gateway._resync_pending == set()  # noqa: SLF001
-        assert gateway._resync_retries == {}  # noqa: SLF001
+        assert gateway._resync_tasks == {}
+        assert gateway._resync_pending == set()
+        assert gateway._resync_retries == {}
     finally:
-        gateway._quote_redis.close()  # noqa: SLF001
+        gateway._quote_redis.close()
 
 
 # ---- P0：对账成交按柜台交易日（7x24 虚拟交易日） ----
@@ -4716,7 +4716,7 @@ async def test_reconcile_uses_broker_trade_date_not_natural_day(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     assert session.reconciled is True
@@ -4763,7 +4763,7 @@ async def test_reconcile_falls_back_when_broker_trade_date_missing(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     # 回退旧逻辑：本地自然日过滤后无成交，仍报告差异（fail-closed）
@@ -4860,8 +4860,8 @@ async def test_reconcile_success_log_once_per_trade_day(
     )
     try:
         with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
-            await gateway._reconcile_session(session)  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)
+            await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     messages = [record.getMessage() for record in caplog.records]
@@ -4888,9 +4888,9 @@ async def test_reconcile_success_log_repeats_after_trade_day_rolls(
     next_snapshot["trading_day"] = next_day
     try:
         with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
-            await gateway._reconcile_session(session)  # noqa: SLF001
-            fake._snapshot = next_snapshot  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)
+            fake._snapshot = next_snapshot
+            await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     messages = [record.getMessage() for record in caplog.records]
@@ -4914,16 +4914,16 @@ async def test_reconcile_failure_log_once_until_diff_changes_then_recovery(
     failing["positions"][0]["Position"] = "1"
     try:
         with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
-            await gateway._reconcile_session(session)  # noqa: SLF001
-            fake._snapshot = failing  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001 同差异
+            await gateway._reconcile_session(session)
+            fake._snapshot = failing
+            await gateway._reconcile_session(session)
+            await gateway._reconcile_session(session)  # 同差异
             changed = _reconcile_ok_snapshot(trade_date)
             changed["positions"][0]["Position"] = "0"
-            fake._snapshot = changed  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001 差异变化
-            fake._snapshot = _reconcile_ok_snapshot(trade_date)  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001
+            fake._snapshot = changed
+            await gateway._reconcile_session(session)  # 差异变化
+            fake._snapshot = _reconcile_ok_snapshot(trade_date)
+            await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     messages = [record.getMessage() for record in caplog.records]
@@ -4950,8 +4950,8 @@ async def test_reconcile_legacy_skip_log_once_per_trade_day(
     await _seed_unidentified_trade(db, account_id, ts=ts)
     try:
         with caplog.at_level("INFO", logger=_RECONCILE_LOG_LOGGER):
-            await gateway._reconcile_session(session)  # noqa: SLF001
-            await gateway._reconcile_session(session)  # noqa: SLF001
+            await gateway._reconcile_session(session)
+            await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     messages = [record.getMessage() for record in caplog.records]
@@ -5023,7 +5023,7 @@ async def test_reconcile_applies_broker_cancelled_snapshot_and_passes(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
     assert session.reconciled is True
@@ -5689,8 +5689,8 @@ def _quote_gateway(
     values: dict[str, Any] | None, environments: dict[int, str]
 ) -> TradeGateway:
     gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments = dict(environments)  # noqa: SLF001
-    gateway._quote_reader = QuoteSnapshotReader(  # noqa: SLF001
+    gateway._account_environments = dict(environments)
+    gateway._quote_reader = QuoteSnapshotReader(
         prefix="autotrade", sync_client=_QuoteRedis(values)
     )
     return gateway
@@ -5747,19 +5747,19 @@ def test_live_tick_and_payload_never_fall_back_to_tq() -> None:
     """LIVE 无 CTP 时执行 Tick/payload 均为 None，即使 TQ 快照有效。"""
     gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
 
-    assert gateway._tick_from_snapshot("rb2701", 331) is None  # noqa: SLF001
-    assert gateway._quote_payload("rb", "rb2701", 331) is None  # noqa: SLF001
+    assert gateway._tick_from_snapshot("rb2701", 331) is None
+    assert gateway._quote_payload("rb", "rb2701", 331) is None
 
 
 def test_live_tick_uses_only_own_account_ctp_quote() -> None:
     """LIVE 执行 Tick 来自本账号 CTP 快照。"""
     gateway = _quote_gateway({_ctp_key(): json.dumps(_ctp_quote())}, {331: "LIVE"})
 
-    tick = gateway._tick_from_snapshot("rb2701", 331)  # noqa: SLF001
+    tick = gateway._tick_from_snapshot("rb2701", 331)
     assert tick is not None
     assert tick.last_price == Decimal("4000")
     assert tick.symbol == "rb2701"
-    payload = gateway._quote_payload("rb", "rb2701", 331)  # noqa: SLF001
+    payload = gateway._quote_payload("rb", "rb2701", 331)
     assert payload is not None
     assert payload["source"] == "ctp"
 
@@ -5768,7 +5768,7 @@ def test_sim_tick_reads_tq_snapshot() -> None:
     """SIM 执行 Tick 读 TQ 品种快照。"""
     gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "SIM"})
 
-    tick = gateway._tick_from_snapshot("rb2701", 331)  # noqa: SLF001
+    tick = gateway._tick_from_snapshot("rb2701", 331)
     assert tick is not None
     assert tick.last_price == Decimal("3000")
 
@@ -5783,8 +5783,8 @@ def test_ctp_quote_is_account_isolated() -> None:
         {331: "LIVE", 332: "LIVE"},
     )
 
-    assert gateway._tick_from_snapshot("rb2701", 331) is None  # noqa: SLF001
-    tick = gateway._tick_from_snapshot("rb2701", 332)  # noqa: SLF001
+    assert gateway._tick_from_snapshot("rb2701", 331) is None
+    tick = gateway._tick_from_snapshot("rb2701", 332)
     assert tick is not None
     assert tick.last_price == Decimal("4000")
 
@@ -5799,7 +5799,7 @@ def test_protective_tick_never_falls_back_to_tq_in_live() -> None:
         instance_id=None,
     )
 
-    assert gateway._protective_tick(row) is None  # noqa: SLF001
+    assert gateway._protective_tick(row) is None
 
 
 async def test_order_margin_check_binds_quote_to_command_account(
@@ -5856,8 +5856,8 @@ def test_quote_missing_raises_for_live_without_ctp() -> None:
     gateway = _quote_gateway({_tq_key(): json.dumps(_tq_quote())}, {331: "LIVE"})
 
     with pytest.raises(margin_risk_module.RiskDataUnavailable, match="行情快照缺失"):
-        margin_risk_module._quote_last(  # noqa: SLF001
-            gateway._quote_payload("rb", "rb2701", 331),  # noqa: SLF001
+        margin_risk_module._quote_last(
+            gateway._quote_payload("rb", "rb2701", 331),
             symbol="rb",
             contract="rb2701",
             main_contract=lambda _symbol: "rb2701",
@@ -5900,7 +5900,7 @@ class TestExecutionQuoteGate:
             calls.append((symbol, contract, account_id))
             return _quote_snapshot(quality=QuoteQuality.EXECUTABLE)
 
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=_read,
             environment_for=lambda _account_id: "LIVE",
@@ -5914,7 +5914,7 @@ class TestExecutionQuoteGate:
         command = payload_to_command(
             {**PAYLOAD, "offset": "OPEN", "account_id": 331}
         )
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=lambda *_args: _quote_snapshot(
                 quality=QuoteQuality.UNAVAILABLE,
@@ -5935,7 +5935,7 @@ class TestExecutionQuoteGate:
         command = payload_to_command(
             {**PAYLOAD, "offset": "OPEN", "account_id": 331}
         )
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=lambda *_args: _quote_snapshot(quality=QuoteQuality.CLOSED),
             environment_for=lambda _account_id: "LIVE",
@@ -5965,7 +5965,7 @@ class TestExecutionQuoteGate:
                 reason=QuoteUnavailableReason.CTP_SESSION_UNAVAILABLE,
             )
 
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=_read,
             environment_for=lambda _account_id: "LIVE",
@@ -5984,7 +5984,7 @@ class TestExecutionQuoteGate:
             calls.append(symbol)
             return _quote_snapshot(quality=QuoteQuality.UNAVAILABLE)
 
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=_read,
             environment_for=lambda _account_id: "LIVE",
@@ -6003,7 +6003,7 @@ class TestExecutionQuoteGate:
         async def _ensure(symbol: str, account_id: int | None) -> None:
             ensured.append((symbol, account_id))
 
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=lambda *_args: _quote_snapshot(
                 quality=QuoteQuality.SIM_EXECUTABLE, environment="SIM"
@@ -6015,7 +6015,7 @@ class TestExecutionQuoteGate:
         assert denial is None
         assert ensured == [("rb", 331)]
 
-        wrong = await tg_module._order_quote_check(  # noqa: SLF001
+        wrong = await tg_module._order_quote_check(
             command,
             read_quote=lambda *_args: _quote_snapshot(
                 quality=QuoteQuality.EXECUTABLE, environment="SIM"
@@ -6033,7 +6033,7 @@ class TestExecutionQuoteGate:
         def _read(*_args: object) -> QuoteSnapshot:
             raise RuntimeError("redis down")
 
-        denial = await tg_module._order_quote_check(  # noqa: SLF001
+        denial = await tg_module._order_quote_check(
             command,
             read_quote=_read,
             environment_for=lambda _account_id: "LIVE",
@@ -6111,15 +6111,15 @@ class TestExecutionQuoteGateConsume:
 def test_broker_snapshot_fresh_rejects_stale_or_invalid() -> None:
     """P1：Redis 资金快照超过 180s/缺失/非法/未来时间均视为不可用。"""
     now = datetime(2026, 11, 21, 10, 0, tzinfo=UTC)
-    assert tg_module._broker_snapshot_fresh(  # noqa: SLF001
+    assert tg_module._broker_snapshot_fresh(
         (now - timedelta(seconds=179)).isoformat(), now=now
     )
-    assert not tg_module._broker_snapshot_fresh(  # noqa: SLF001
+    assert not tg_module._broker_snapshot_fresh(
         (now - timedelta(seconds=181)).isoformat(), now=now
     )
-    assert not tg_module._broker_snapshot_fresh(None, now=now)  # noqa: SLF001
-    assert not tg_module._broker_snapshot_fresh("not-a-time", now=now)  # noqa: SLF001
-    assert not tg_module._broker_snapshot_fresh(  # noqa: SLF001
+    assert not tg_module._broker_snapshot_fresh(None, now=now)
+    assert not tg_module._broker_snapshot_fresh("not-a-time", now=now)
+    assert not tg_module._broker_snapshot_fresh(
         (now + timedelta(seconds=1)).isoformat(), now=now
     )
 
@@ -6157,10 +6157,10 @@ async def test_cached_broker_account_skips_stale_snapshot(
         tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis()
     )
     gateway = object.__new__(tg_module.TradeGateway)
-    fresh = await gateway._cached_broker_account(7)  # noqa: SLF001
+    fresh = await gateway._cached_broker_account(7)
     assert fresh["Balance"] == "1000000"
     current["key"] = "stale"
-    assert await gateway._cached_broker_account(7) == {}  # noqa: SLF001
+    assert await gateway._cached_broker_account(7) == {}
 
 
 # ---- 柜台持仓归零统一 sweep（成交后快照 + 周期对账） ----
@@ -6361,7 +6361,7 @@ async def test_fill_snapshot_flat_cancels_armed_protectives(
     gateway = TradeGateway([], dry_run=True)
     fake = _SweepGateway(positions=[])
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6400,7 +6400,7 @@ async def test_fill_snapshot_keeps_armed_when_scope_still_held(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6420,7 +6420,7 @@ async def test_fill_snapshot_query_failure_does_not_cancel(
     fake = _SweepGateway(positions_error=RuntimeError("query timeout"))
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6455,7 +6455,7 @@ async def test_fill_snapshot_partial_close_shrinks_manual_protective(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6516,7 +6516,7 @@ async def test_fill_snapshot_partial_close_keeps_other_contract_and_direction(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6557,7 +6557,7 @@ async def test_fill_snapshot_partial_close_strategy_uses_instance_quantity(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6603,7 +6603,7 @@ async def test_fill_snapshot_strategy_partial_close_shrinks_strategy_protective(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6646,7 +6646,7 @@ async def test_fill_snapshot_partial_close_defers_strategy_without_resync(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id,
             {
                 account_id: _sweep_session(
@@ -6689,7 +6689,7 @@ async def test_protective_trigger_then_snapshot_syncs_other_armed(
     )
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6709,7 +6709,7 @@ async def test_fill_snapshot_failure_does_not_shrink_quantities(
     fake = _SweepGateway(positions_error=RuntimeError("query timeout"))
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6732,7 +6732,7 @@ async def test_reconcile_snapshot_flat_cancels_armed_protectives(
     session = _sweep_session(account_id, fake)
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
 
@@ -6755,7 +6755,7 @@ async def test_reconcile_snapshot_failure_does_not_cancel(
     session = _sweep_session(account_id, fake)
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._reconcile_session(session)  # noqa: SLF001
+        await gateway._reconcile_session(session)
     finally:
         gateway._quote_redis.close()
 
@@ -6781,7 +6781,7 @@ async def test_fill_snapshot_flat_keeps_newly_created_protective_within_grace(
     fake = _SweepGateway(positions=[])
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6801,7 +6801,7 @@ async def test_fill_snapshot_none_rows_is_failure_not_flat(
     fake = _SweepGateway(positions_invalid=True)
     gateway = TradeGateway([], dry_run=True)
     try:
-        await gateway._refresh_position_snapshot(  # noqa: SLF001
+        await gateway._refresh_position_snapshot(
             account_id, {account_id: _sweep_session(account_id, fake)}
         )
     finally:
@@ -6842,7 +6842,7 @@ async def _trigger_without_position_gateway(
         active=True,
     )
     gateway_obj = TradeGateway([], dry_run=True)
-    gateway_obj._account_environments[account_id] = "SIM"  # noqa: SLF001
+    gateway_obj._account_environments[account_id] = "SIM"
     monkeypatch.setattr(
         gateway_obj,
         "_protective_tick",
@@ -6854,8 +6854,8 @@ async def _trigger_without_position_gateway(
         ),
     )
     try:
-        await gateway_obj._check_protectives({account_id: session})  # noqa: SLF001
-        await gateway_obj._check_protectives({account_id: session})  # noqa: SLF001
+        await gateway_obj._check_protectives({account_id: session})
+        await gateway_obj._check_protectives({account_id: session})
     finally:
         gateway_obj._quote_redis.close()
     return gateway_obj

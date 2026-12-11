@@ -171,7 +171,7 @@ def test_run_ir_job_builds_report(
     monkeypatch.setattr(backtest_service, "_load_range_bars", _fake_load)
     spec = _spec()
     spec.validate()
-    report = backtest_service._run_ir_job(  # noqa: SLF001 - 定向验证 IR 分派
+    report = backtest_service._run_ir_job(
         "bt-ir-service",
         spec,
         cost_model=legacy_cost_model(),
@@ -235,7 +235,7 @@ def test_run_ir_job_marks_none_request_applicable(
     )
     spec = _spec(roll_adjust="none")
     spec.validate()
-    report = backtest_service._run_ir_job(  # noqa: SLF001 - 定向验证 IR 分派
+    report = backtest_service._run_ir_job(
         "bt-ir-roll-none",
         spec,
         cost_model=legacy_cost_model(),

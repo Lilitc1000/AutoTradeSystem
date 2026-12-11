@@ -60,18 +60,25 @@ target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "ARG", "RUF100", "PGH003", "PGH004"]
-# 存量 noqa 中有一部分是给尚未启用的规则族预留的（BLE/SLF/ANN/PLC/PLR/PLW/TCH/S102）。
+select = ["E", "F", "I", "UP", "B", "SIM", "ARG", "SLF001", "RUF100", "PGH003", "PGH004"]
+# 存量 noqa 中有一部分是给尚未启用的规则族预留的（BLE/ANN/PLC/PLR/PLW/S102）。
 # Ruff 官方把这类“客观存在但当前未启用”的抑制码视为 external，避免 RUF100 在启用前
 # 把 1000+ 条存量注释全部判成 unused；G-01-C 启用对应规则族后必须同步收缩此清单。
-external = ["SLF", "BLE", "ANN", "PLC", "PLR", "PLW", "TCH", "S102"]
+external = ["BLE", "ANN", "PLC", "PLR", "PLW", "S102"]
 
 [tool.ruff.lint.per-file-ignores]
 # CTP spi 回调签名由 C++ 接口固定（OnRtnXxx(pXxx, pRspInfo, nRequestID, bIsLast)），
 # 未使用的参数是协议的一部分，不是代码异味
 "src/futures_trading/trading/infrastructure/ctp/adapters.py" = ["ARG002"]
 "src/futures_trading/trading/infrastructure/ctp/worker.py" = ["ARG002"]
+# CTP 探针脚本同样实现固定 SPI 回调签名，参数由协议决定（WQ-A 纳入 ruff 门禁）
+"scripts/ctp_probe/*.py" = ["ARG002"]
+# vulture 白名单用 `_.name` 形式声明“框架/协议隐式使用”的符号，模块级表达式是约定写法
+"vulture_whitelist.py" = ["B018", "F821"]
 "tests/infrastructure/test_ctp_adapters.py" = ["ARG001", "ARG002", "SLF001"]
+# 测试以白盒方式验证被测对象内部状态（无公开读接口），目录级抑制替代 600+ 行行内
+# `# noqa: SLF001`；src 仍禁止目录级忽略，必须逐处带原因（NQINV-06）。
+"tests/**" = ["SLF001"]
 "tests/processes/test_trading_router.py" = ["ARG002"]  # Fake pubsub 对齐真 redis 签名
 "tests/application/test_account_service.py" = ["ARG001", "ARG002", "PLR0913"]  # Fake worker 对齐真签名
 "tests/processes/test_auth_router.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用

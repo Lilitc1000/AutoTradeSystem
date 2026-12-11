@@ -607,7 +607,7 @@ class _DryRunRunner:
         self.runtime = runtime
         if isinstance(runtime, IrLiveRuntime):
             try:
-                runtime._cost_model = _dry_run_cost_model(self.sample)  # noqa: SLF001
+                runtime._cost_model = _dry_run_cost_model(self.sample)  # noqa: SLF001 - dry-run 注入成本模型
             except KeyError as exc:
                 self.top_code = DRY_RUN_SAMPLE_UNAVAILABLE
                 self._add_error(
@@ -619,7 +619,7 @@ class _DryRunRunner:
                 return False
         else:
             # 单事件超时（D3/§5.5）：示例级 5s；超时由父类终止 worker。
-            runtime._sandbox_timeout = self.limits.event_seconds  # noqa: SLF001
+            runtime._sandbox_timeout = self.limits.event_seconds  # noqa: SLF001 - dry-run 事件超时
         return True
 
     def _ir_sandbox_layer(self) -> None:

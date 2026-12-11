@@ -407,11 +407,11 @@ class TestCtpMarketData:
             seen.append((contract, action, ok, error_id, error_msg))
 
         md.set_listeners(subscription=listener)
-        await md._on_subscription_result(  # noqa: SLF001 - 被测回执分发
+        await md._on_subscription_result(
             A.UNSUBSCRIBE_RESULT,
             {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
         )
-        await md._on_subscription_result(  # noqa: SLF001
+        await md._on_subscription_result(
             A.UNSUBSCRIBE_RESULT,
             {"contract": "ag2702", "error_id": 31, "error_msg": "not subscribed"},
         )
@@ -435,7 +435,7 @@ class TestCtpMarketData:
 
         md.set_listeners(subscription=listener)
         with caplog.at_level(logging.INFO, logger=A.logger.name):
-            await md._on_subscription_result(  # noqa: SLF001 - 被测回执分发
+            await md._on_subscription_result(
                 A.SUBSCRIBE_RESULT,
                 {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
             )
@@ -452,7 +452,7 @@ class TestCtpMarketData:
     async def test_subscribe_before_start_only_records(self) -> None:
         md = A.CtpMarketData(A.CtpConfig(), FakeBus(), {"rb": _instrument()})
         md.subscribe(["rb"])
-        assert md._subscribed == ["rb"]  # noqa: SLF001
+        assert md._subscribed == ["rb"]
 
     async def test_start_spawns_worker_with_contracts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """父侧契约：启动 worker 子进程并传入订阅合约列表。"""
@@ -467,7 +467,7 @@ class TestCtpMarketData:
         contracts, _lifetime, _mode, _has_query = _fake_worker.calls[0]
         assert contracts == ["rb"]
         assert _mode == "md"
-        assert md._ready.is_set()  # noqa: SLF001  # READY 消息后置位
+        assert md._ready.is_set()  # READY 消息后置位
         await md.stop()
 
     async def test_worker_exit_triggers_restart(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -484,10 +484,10 @@ class TestCtpMarketData:
         import asyncio
 
         for _ in range(40):
-            if md._restart_count >= 1:  # noqa: SLF001
+            if md._restart_count >= 1:
                 break
             await asyncio.sleep(0.1)
-        assert md._restart_count >= 1  # noqa: SLF001  # 监督协程已重启过
+        assert md._restart_count >= 1  # 监督协程已重启过
         _fake_worker.exit_immediately = False
         await md.stop()
 
@@ -550,7 +550,7 @@ class TestCtpMarketData:
         assert _fake_worker.calls[0][0] == ["rb"]
 
         assert await md.pause() is True
-        assert md._worker is None  # noqa: SLF001
+        assert md._worker is None
 
         # 窗口外控制通道仍可追加需求，恢复时必须一并重订
         md.subscribe_contracts(["cu2601"])
@@ -574,8 +574,8 @@ class TestCtpTradeGateway:
         _contracts, _lifetime, mode, has_query = _fake_worker.calls[0]
         assert has_query, "交易 worker 必须带独立查询响应队列"
         assert mode == "td"
-        assert gw._ready.is_set()  # noqa: SLF001
-        assert gw._front_id == 1 and gw._session_id == 2  # noqa: SLF001  # 撤单定位
+        assert gw._ready.is_set()
+        assert gw._front_id == 1 and gw._session_id == 2  # 撤单定位
         await gw.stop()
 
     async def test_submit_sends_cmd_to_worker_and_returns_pending(
@@ -643,21 +643,21 @@ class TestCtpTradeGateway:
         await gw.start()
         order = gw.submit(_command())
         trade = FakeField()
-        trade.OrderRef = gw._order_refs[order.order_id]  # noqa: SLF001
+        trade.OrderRef = gw._order_refs[order.order_id]
         trade.Volume = 2
         trade.Price = 3456.5
         trade.InstrumentID = "rb2601"
         # 柜台回报：先 SUBMITTED
         ack = FakeField()
-        ack.OrderRef = gw._order_refs[order.order_id]  # noqa: SLF001
+        ack.OrderRef = gw._order_refs[order.order_id]
         ack.OrderStatus = "2"
         ack.OrderSubmitStatus = "0"
         ack.StatusMsg = ""
-        gw._on_order(  # noqa: SLF001  # 父进程侧回报处理（worker 上报）
+        gw._on_order(  # 父进程侧回报处理（worker 上报）
             {"OrderRef": ack.OrderRef, "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""}
         )
         assert order.status is OrderStatus.SUBMITTED
-        await gw._on_trade(  # noqa: SLF001
+        await gw._on_trade(
             {
                 "OrderRef": trade.OrderRef,
                 "InstrumentID": "rb2601",
@@ -702,14 +702,14 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), bus, record_sink=records.append)
         await gw.start()
         order = gw.submit(_command())
-        ref = gw._order_refs[order.order_id]  # noqa: SLF001
-        gw._on_order(  # noqa: SLF001
+        ref = gw._order_refs[order.order_id]
+        gw._on_order(
             {"OrderRef": ref, "FrontID": 1, "SessionID": 2, "OrderStatus": "3",
              "OrderSubmitStatus": "3", "StatusMsg": ""}
         )
         assert order.status is OrderStatus.SUBMITTED
         # 5/3 是同一过渡回报的另一形态：仍是 SUBMITTED，不是 CANCELLED
-        gw._on_order(  # noqa: SLF001
+        gw._on_order(
             {"OrderRef": ref, "FrontID": 1, "SessionID": 2, "OrderStatus": "5",
              "OrderSubmitStatus": "3", "StatusMsg": ""}
         )
@@ -746,7 +746,7 @@ class TestCtpTradeGateway:
                 )
             ],
         ) == ()
-        await gw._on_trade(  # noqa: SLF001
+        await gw._on_trade(
             {"OrderRef": ref, "InstrumentID": "rb2601", "Volume": "2", "Price": "3456.5",
              "TradeID": "T1", "TradeDate": "20261104", "TradeTime": "10:00:00",
              "Direction": "0", "OffsetFlag": "0"}
@@ -771,7 +771,7 @@ class TestCtpTradeGateway:
         assert record["order_id"] == order.order_id
         assert record["status"] == "PENDING"
         assert record["filled_quantity"] == "0"
-        assert record["order_ref"] == gw._order_refs[order.order_id]  # noqa: SLF001
+        assert record["order_ref"] == gw._order_refs[order.order_id]
         assert (record["front_id"], record["session_id"]) == (11, 22)
         await gw.stop()
 
@@ -786,8 +786,8 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
         await gw.start()
         order = gw.submit(_command())
-        ref = gw._order_refs[order.order_id]  # noqa: SLF001
-        gw._on_order(  # noqa: SLF001
+        ref = gw._order_refs[order.order_id]
+        gw._on_order(
             {
                 "OrderRef": ref,
                 "FrontID": 1,
@@ -816,7 +816,7 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
         await gw.start()
         order = gw.submit(_command())
-        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        ref = gw._order_refs[order.order_id]
         gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                       "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
         assert order.status is OrderStatus.SUBMITTED
@@ -838,7 +838,7 @@ class TestCtpTradeGateway:
         ]  # 3/5 过渡不产生 CANCELLED
 
         rejected = gw.submit(_command())
-        rejected_ref = gw._order_refs[rejected.order_id]  # noqa: SLF001
+        rejected_ref = gw._order_refs[rejected.order_id]
         gw._on_order({"OrderRef": rejected_ref, "FrontID": 1, "SessionID": 2,
                       "OrderStatus": "2", "OrderSubmitStatus": "4", "StatusMsg": "持仓不足"})
         assert rejected.status is OrderStatus.REJECTED
@@ -858,8 +858,8 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
-            gw._on_order(  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
+            gw._on_order(
                 {
                     "OrderRef": ref,
                     "FrontID": 1,
@@ -889,8 +889,8 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
-            gw._on_order(  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
+            gw._on_order(
                 {
                     "OrderRef": ref,
                     "FrontID": 1,
@@ -901,7 +901,7 @@ class TestCtpTradeGateway:
                 }
             )
             assert "柜台未提供原因" in str(records[-1]["reject_reason"])
-            await gw._handle_report(  # noqa: SLF001
+            await gw._handle_report(
                 {
                     "type": A.ORDER_ERROR,
                     "source": "OnRspOrderInsert",
@@ -929,8 +929,8 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
-            await gw._handle_report(  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
+            await gw._handle_report(
                 {
                     "type": A.ORDER_ERROR,
                     "source": "OnErrRtnOrderInsert",
@@ -958,7 +958,7 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            gw._apply_status(  # noqa: SLF001
+            gw._apply_status(
                 order,
                 OrderStatus.REJECTED,
                 {"OrderStatus": "2", "OrderSubmitStatus": "4", "StatusMsg": "持仓不足"},
@@ -979,8 +979,8 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
-            await gw._on_trade(  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
+            await gw._on_trade(
                 {
                     "OrderRef": ref,
                     "InstrumentID": "rb2601",
@@ -994,7 +994,7 @@ class TestCtpTradeGateway:
                 }
             )
             assert order.status is OrderStatus.FILLED
-            gw._on_order(  # noqa: SLF001
+            gw._on_order(
                 {
                     "OrderRef": ref,
                     "FrontID": 1,
@@ -1018,7 +1018,7 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         order = gw.submit(_command())
-        ref = gw._order_refs[order.order_id]  # noqa: SLF001
+        ref = gw._order_refs[order.order_id]
         gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                       "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
         gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
@@ -1046,7 +1046,7 @@ class TestCtpTradeGateway:
         cancel_cmds = [c for c in _fake_worker.commands if c.get("action") == "cancel"]
         assert len(cancel_cmds) == 1
         values = cancel_cmds[0]["values"]
-        assert values["OrderRef"] == gw._order_refs[order.order_id]  # noqa: SLF001
+        assert values["OrderRef"] == gw._order_refs[order.order_id]
         assert (values["FrontID"], values["SessionID"]) == (11, 22)
         await gw.stop()
 
@@ -1093,8 +1093,8 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         order = gw.submit(_command())
-        gw._order_meta.pop(order.order_id)  # noqa: SLF001
-        gw._order_refs.pop(order.order_id)  # noqa: SLF001
+        gw._order_meta.pop(order.order_id)
+        gw._order_refs.pop(order.order_id)
         with pytest.raises(RuntimeError, match="缺少 OrderRef"):
             gw.cancel(order.order_id)
         await gw.stop()
@@ -1112,8 +1112,8 @@ class TestCtpTradeGateway:
 
         first = gw.submit(_command())
         second = gw.submit(replace(_command(), signal_id="s2"))
-        r1 = int(gw._order_refs[first.order_id])  # noqa: SLF001
-        r2 = int(gw._order_refs[second.order_id])  # noqa: SLF001
+        r1 = int(gw._order_refs[first.order_id])
+        r2 = int(gw._order_refs[second.order_id])
         assert str(r1).isdigit() and str(r2).isdigit()
         assert r2 > r1
         await gw.stop()
@@ -1160,7 +1160,7 @@ class TestCtpTradeGateway:
         async def wait_orders(count: int, timeout: float = 3.0) -> list[Any]:
             deadline = asyncio.get_running_loop().time() + timeout
             while asyncio.get_running_loop().time() < deadline:
-                orders = list(gw._orders.values())  # noqa: SLF001
+                orders = list(gw._orders.values())
                 if len(orders) >= count:
                     return orders
                 await asyncio.sleep(0.01)
@@ -1169,9 +1169,9 @@ class TestCtpTradeGateway:
         try:
             orders = await wait_orders(1)
             first = orders[0]
-            await gw._on_trade(  # noqa: SLF001
+            await gw._on_trade(
                 {
-                    "OrderRef": gw._order_refs[first.order_id],  # noqa: SLF001
+                    "OrderRef": gw._order_refs[first.order_id],
                     "InstrumentID": "rb2601",
                     "Volume": "1",
                     "Price": "3457",
@@ -1186,9 +1186,9 @@ class TestCtpTradeGateway:
                 """执行器撤单后等柜台终态；这里在收到 cancel 指令后回报撤单成功。"""
                 for _ in range(300):
                     if any(c.get("action") == "cancel" for c in _fake_worker.commands):
-                        gw._on_order(  # noqa: SLF001
+                        gw._on_order(
                             {
-                                "OrderRef": gw._order_refs[first.order_id],  # noqa: SLF001
+                                "OrderRef": gw._order_refs[first.order_id],
                                 "InstrumentID": "rb2601",
                                 "OrderStatus": "4",
                                 "OrderSubmitStatus": "1",
@@ -1216,9 +1216,9 @@ class TestCtpTradeGateway:
             assert gw.query(first.order_id) is first  # 旧轮对象不被覆盖
             assert first.filled_quantity == Decimal("1")
 
-            await gw._on_trade(  # noqa: SLF001
+            await gw._on_trade(
                 {
-                    "OrderRef": gw._order_refs[second.order_id],  # noqa: SLF001
+                    "OrderRef": gw._order_refs[second.order_id],
                     "InstrumentID": "rb2601",
                     "Volume": "2",
                     "Price": "3457",
@@ -1236,10 +1236,10 @@ class TestCtpTradeGateway:
                     for command in _fake_worker.commands
                     if command.get("action") == "cancel"
                 ]
-                if gw._order_refs[first.order_id] in cancel_refs:  # noqa: SLF001
+                if gw._order_refs[first.order_id] in cancel_refs:
                     break
                 await asyncio.sleep(0.01)
-            assert gw._order_refs[first.order_id] in cancel_refs  # noqa: SLF001
+            assert gw._order_refs[first.order_id] in cancel_refs
         finally:
             if not task.done():
                 task.cancel()
@@ -1266,21 +1266,21 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
             gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                           "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
             gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                           "OrderStatus": "4", "OrderSubmitStatus": "1", "StatusMsg": ""})
             assert order.status is OrderStatus.CANCELLED
 
-            await gw._on_trade({  # noqa: SLF001  # 晚到的部分成交
+            await gw._on_trade({  # 晚到的部分成交
                 "OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
                 "Price": "3456.5", "TradeID": "P1-6-T1", "TradeDate": "20261104",
                 "TradeTime": "10:00:00", "Direction": "0", "OffsetFlag": "0",
             })
             assert order.status is OrderStatus.CANCELLED  # 部分成交不伪造终态
             assert order.filled_quantity == Decimal("1")
-            await gw._on_trade({  # noqa: SLF001  # 剩余成交把终态纠正为 FILLED
+            await gw._on_trade({  # 剩余成交把终态纠正为 FILLED
                 "OrderRef": ref, "InstrumentID": "rb2601", "Volume": "1",
                 "Price": "3456.5", "TradeID": "P1-6-T2", "TradeDate": "20261104",
                 "TradeTime": "10:00:01", "Direction": "0", "OffsetFlag": "0",
@@ -1353,9 +1353,9 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
             with caplog.at_level("WARNING", logger=A.__name__):
-                await gw._handle_report(  # noqa: SLF001
+                await gw._handle_report(
                     {
                         "type": A.ORDER_ERROR,
                         "source": "OnRspOrderInsert",
@@ -1389,10 +1389,10 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
             gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                           "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
-            await gw._handle_report(  # noqa: SLF001
+            await gw._handle_report(
                 {
                     "type": A.ACTION_ERROR,
                     "source": "OnRspOrderAction",
@@ -1419,10 +1419,10 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
             gw._on_order({"OrderRef": ref, "FrontID": 1, "SessionID": 2,
                           "OrderStatus": "2", "OrderSubmitStatus": "0", "StatusMsg": ""})
-            await gw._handle_report(  # noqa: SLF001
+            await gw._handle_report(
                 {
                     "type": A.ACTION_ERROR,
                     "source": "OnRspOrderAction",
@@ -1455,7 +1455,7 @@ class TestCtpTradeGateway:
         await gw.start()
         try:
             order = gw.submit(_command())
-            ref = gw._order_refs[order.order_id]  # noqa: SLF001
+            ref = gw._order_refs[order.order_id]
             gw._on_order(
                 {
                     "OrderRef": ref,
@@ -1467,7 +1467,7 @@ class TestCtpTradeGateway:
                 }
             )
             with caplog.at_level("WARNING", logger=A.__name__):
-                await gw._handle_report(  # noqa: SLF001
+                await gw._handle_report(
                     {
                         "type": A.ACTION_ERROR,
                         "source": source,
@@ -1503,8 +1503,8 @@ class TestCtpTradeGateway:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
         await gw.start()
         order = gw.submit(_command())
-        ref = gw._order_refs[order.order_id]  # noqa: SLF001
-        gw._on_order({  # noqa: SLF001
+        ref = gw._order_refs[order.order_id]
+        gw._on_order({
             "OrderRef": ref,
             "FrontID": 1,
             "SessionID": 2,
@@ -1514,8 +1514,8 @@ class TestCtpTradeGateway:
         })
         assert order.status is OrderStatus.SUBMITTED
         gw.cancel(order.order_id)
-        assert order.order_id in gw._pending_cancel  # noqa: SLF001
-        gw._on_order({  # noqa: SLF001
+        assert order.order_id in gw._pending_cancel
+        gw._on_order({
             "OrderRef": ref,
             "FrontID": 1,
             "SessionID": 2,
@@ -1525,10 +1525,10 @@ class TestCtpTradeGateway:
         })
         assert order.status is OrderStatus.CANCELLED
         assert records[-1]["status"] == "CANCELLED"
-        assert order.order_id not in gw._pending_cancel  # noqa: SLF001
+        assert order.order_id not in gw._pending_cancel
         # 终态不回退：迟到的过渡/挂单回报不得把 CANCELLED 改回 SUBMITTED
         for raw in ("3", "2", "5"):
-            gw._on_order({  # noqa: SLF001
+            gw._on_order({
                 "OrderRef": ref,
                 "FrontID": 1,
                 "SessionID": 2,
@@ -1610,10 +1610,10 @@ class TestQueryChannelIsolation:
         await gw.start()
         # 等消费协程取走实时队列里的 POSITION：必须被缓存而不是静默丢弃
         for _ in range(100):
-            if gw._last_position_report is not None:  # noqa: SLF001
+            if gw._last_position_report is not None:
                 break
             await asyncio.sleep(0.02)
-        assert gw._last_position_report is not None  # noqa: SLF001
+        assert gw._last_position_report is not None
         for _ in range(20):
             rows = await asyncio.to_thread(gw.position_snapshot)
             assert [row["Position"] for row in rows] == ["3"]
@@ -1632,7 +1632,7 @@ class TestQueryChannelIsolation:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         with pytest.raises(TimeoutError):
-            gw._query(A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.3)  # noqa: SLF001
+            gw._query(A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.3)
         await gw.stop()
 
     def test_worker_uses_parent_request_id_for_query(self) -> None:
@@ -1643,8 +1643,8 @@ class TestQueryChannelIsolation:
             def ReqQryInvestorPosition(self, _field: Any, request_id: int) -> None:
                 calls.append(request_id)
 
-        W._CMD_STATE["req_id"] = 0  # noqa: SLF001
-        W._handle_cmd(  # noqa: SLF001
+        W._CMD_STATE["req_id"] = 0
+        W._handle_cmd(
             _Api(),
             {"action": "query_position", "values": {"request_id": 77}},
             None,
@@ -1706,7 +1706,7 @@ class TestQueryChannelIsolation:
         await gw.start()
         with pytest.raises(RuntimeError, match="ErrorID=8"):
             gw.position_snapshot()
-        assert gw._positions == []  # noqa: SLF001 - 不写入空快照
+        assert gw._positions == []
         with pytest.raises(RuntimeError, match="query_order ErrorID=7"):
             await gw.reconciliation_snapshot()
         await gw.stop()
@@ -1805,11 +1805,11 @@ class TestSessionEpoch:
         assert gw.session_epoch == 1  # 首次就绪
         assert resets == []  # 首次不触发“重启”同步
 
-        await gw._handle_report({"type": A.READY, "front_id": 3, "session_id": 4})  # noqa: SLF001
+        await gw._handle_report({"type": A.READY, "front_id": 3, "session_id": 4})
         assert gw.session_epoch == 2
         assert resets == [2]  # 重启 READY 触发上层修复
 
-        await gw._handle_report({"type": A.DISCONNECTED, "reason": 4097})  # noqa: SLF001
+        await gw._handle_report({"type": A.DISCONNECTED, "reason": 4097})
         assert gw.session_epoch == 3
         assert gw.ready is False
         with pytest.raises(RuntimeError, match="未就绪"):
@@ -1834,12 +1834,12 @@ class TestAuthFailureRecovery:
         gw = A.CtpTradeGateway(
             A.CtpConfig(), FakeBus(), on_session_reset=lambda: resets.append(gw.session_epoch)
         )
-        gw._worker = _AliveWorker()  # noqa: SLF001
-        gw._ready.set()  # noqa: SLF001
+        gw._worker = _AliveWorker()
+        gw._ready.set()
         gw.session_epoch = 1
 
         with caplog.at_level(logging.ERROR, logger=A.logger.name):
-            await gw._handle_report(  # noqa: SLF001
+            await gw._handle_report(
                 {
                     "type": A.AUTH_ERROR,
                     "source": "OnRspUserLogin",
@@ -1857,27 +1857,27 @@ class TestAuthFailureRecovery:
             gw.submit(_command())
 
         # worker 重建后 READY：ready 恢复、epoch 继续增长、触发上层重新对账
-        await gw._handle_report(  # noqa: SLF001
+        await gw._handle_report(
             {"type": A.READY, "front_id": 5, "session_id": 6}
         )
         assert gw.ready is True
         assert gw.session_epoch == 3
         assert resets == [3]
-        assert gw._failure_streak == 0  # noqa: SLF001
+        assert gw._failure_streak == 0
 
     def test_restart_backoff_is_bounded(self) -> None:
         """连续失败按 0/2/4/…/60s 退避，避免窗口外重启风暴。"""
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         delays: list[float] = []
         for streak in range(1, 9):
-            gw._failure_streak = streak  # noqa: SLF001
-            delays.append(gw._restart_delay())  # noqa: SLF001
+            gw._failure_streak = streak
+            delays.append(gw._restart_delay())
 
         assert delays == [0.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
 
         # 长时间停服（失败次数很大）不得让 2**n 溢出，也不得无限等待
-        gw._failure_streak = 10_000  # noqa: SLF001
-        assert gw._restart_delay() == 60.0  # noqa: SLF001
+        gw._failure_streak = 10_000
+        assert gw._restart_delay() == 60.0
 
 
     async def test_supervisor_defers_restart_during_backoff(
@@ -1889,20 +1889,20 @@ class TestAuthFailureRecovery:
         _fake_worker.exit_immediately = True
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
-        gw._failure_streak = 4  # noqa: SLF001
-        gw._loop = asyncio.get_running_loop()  # noqa: SLF001
-        gw._start_worker()  # noqa: SLF001
-        gw._supervisor = asyncio.create_task(gw._supervise())  # noqa: SLF001
+        gw._failure_streak = 4
+        gw._loop = asyncio.get_running_loop()
+        gw._start_worker()
+        gw._supervisor = asyncio.create_task(gw._supervise())
         try:
             await asyncio.sleep(2.5)
-            assert gw._restart_count == 1  # noqa: SLF001
-            assert gw._failure_streak == 5  # noqa: SLF001
-            assert gw._restart_delay() == 16.0  # noqa: SLF001
+            assert gw._restart_count == 1
+            assert gw._failure_streak == 5
+            assert gw._restart_delay() == 16.0
             # 退避期内不重建：旧 worker 仍是已退出实例
-            assert gw._worker is not None and not gw._worker.is_alive()  # noqa: SLF001
+            assert gw._worker is not None and not gw._worker.is_alive()
         finally:
-            gw._stopping = True  # noqa: SLF001
-            supervisor = gw._supervisor  # noqa: SLF001
+            gw._stopping = True
+            supervisor = gw._supervisor
             assert supervisor is not None
             supervisor.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1924,20 +1924,20 @@ class TestWorkerRestartQueues:
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         old_cmd = _queue.Queue()
         old_query = _queue.Queue()
-        gw._cmd_queue = old_cmd  # noqa: SLF001
-        gw._query_queue = old_query  # noqa: SLF001
-        gw._query_stale = [{"type": A.POSITION}]  # noqa: SLF001
-        gw._ready.set()  # noqa: SLF001
+        gw._cmd_queue = old_cmd
+        gw._query_queue = old_query
+        gw._query_stale = [{"type": A.POSITION}]
+        gw._ready.set()
         old_cmd.put({"action": "submit", "values": {"OrderRef": "stale"}})
         old_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "rb2701"}})
 
-        gw._restart_worker()  # noqa: SLF001
+        gw._restart_worker()
         try:
-            assert gw._cmd_queue is not old_cmd  # noqa: SLF001
-            assert gw._query_queue is not old_query  # noqa: SLF001
-            assert gw._cmd_queue.empty()  # noqa: SLF001
-            assert gw._query_queue.empty()  # noqa: SLF001
-            assert gw._query_stale == []  # noqa: SLF001
+            assert gw._cmd_queue is not old_cmd
+            assert gw._query_queue is not old_query
+            assert gw._cmd_queue.empty()
+            assert gw._query_queue.empty()
+            assert gw._query_stale == []
             assert gw.ready is False  # 新 worker 未 READY 前 fail-closed
         finally:
             await gw.stop()
@@ -1956,16 +1956,16 @@ class TestWorkerRestartQueues:
                 return True
 
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
-        gw._worker = _AliveWorker()  # noqa: SLF001
-        gw._ready.set()  # noqa: SLF001
+        gw._worker = _AliveWorker()
+        gw._ready.set()
         old_query = _queue.Queue()
-        gw._cmd_queue = _queue.Queue()  # noqa: SLF001
-        gw._query_queue = old_query  # noqa: SLF001
+        gw._cmd_queue = _queue.Queue()
+        gw._query_queue = old_query
         errors: list[BaseException] = []
 
         def _run() -> None:
             try:
-                gw._query(  # noqa: SLF001
+                gw._query(
                     A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.5
                 )
             except BaseException as exc:  # noqa: BLE001
@@ -1976,7 +1976,7 @@ class TestWorkerRestartQueues:
         # 模拟 worker 重启：父进程换新查询队列，并把“看起来匹配”的新响应
         # 放进新队列；旧查询若读新队列会串响应，正确实现应继续等旧队列。
         new_query = _queue.Queue()
-        gw._query_queue = new_query  # noqa: SLF001
+        gw._query_queue = new_query
         new_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "wrong"}})
         new_query.put({"type": A.POSITION_DONE, "request_id": 1})
         thread.join(timeout=3)

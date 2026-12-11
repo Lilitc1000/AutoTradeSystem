@@ -199,7 +199,7 @@ async def test_retained_session_rejects_open_and_allows_reduce_only() -> None:
     ]
     assert prepared == ["rb", "rb", "rb"]
     # 撤单与减仓共用 reduce_only 门控：retained 会话必须放行。
-    assert router._session_for(202, reduce_only=True) is session  # noqa: SLF001
+    assert router._session_for(202, reduce_only=True) is session
 
 
 async def test_non_retained_inactive_session_rejects_all_orders() -> None:
@@ -259,7 +259,7 @@ async def _run_hard_close(
     cancelled: list[int] = []
 
     async def runtime_configs() -> list[dict[str, Any]]:
-        gateway._runtime_snapshot = snapshot  # noqa: SLF001
+        gateway._runtime_snapshot = snapshot
         return []
 
     async def fake_risk(

@@ -70,6 +70,12 @@ run_metrics() {
   "$PYTHON" "$SCRIPT_DIR/metrics.py" check --scope "$scope" "$@"
 }
 
+run_noqa_policy() {
+  local scope="$1"
+  shift
+  "$PYTHON" "$SCRIPT_DIR/noqa_policy.py" check --scope "$scope" "$@"
+}
+
 run_test_helpers() {
   local scope="$1"
   shift
@@ -154,6 +160,7 @@ run_backend() {
   local status=0
   run_file_size backend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics backend "${STAGED_ARGS[@]}" || status=1
+  run_noqa_policy all "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
   run_naming_comments backend "${STAGED_ARGS[@]}" || status=1
   run_duplication backend "${STAGED_ARGS[@]}" || status=1
@@ -193,6 +200,12 @@ run_baseline() {
   case "$SCOPE" in
     backend|all)
       run_module_boundaries_baseline || status=1
+      # noqa baseline 固定六范围全量，不接受 --scope（S1）；只透传更新参数。
+      local noqa_args=()
+      if [ -n "$UPDATE" ]; then
+        noqa_args+=(--update --reason "$REASON")
+      fi
+      "$PYTHON" "$SCRIPT_DIR/noqa_policy.py" baseline "${noqa_args[@]}" || status=1
       ;;
   esac
   case "$SCOPE" in

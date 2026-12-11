@@ -666,6 +666,8 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 用单一 `now` 重放历史 trades 判今昨仓 | 必须按成交所属交易日滚动 today→yesterday；否则跨日重放必出虚假持仓 | 2026-11-04 |
 | 保护单数量用账户/实例总持仓做锚 | 本单剩余 = 父单累计成交量 − 本单已平量；总持仓差只能做 sanity check | 2026-11-04 |
 | 只在保护单侧检查 `resync_complete` | Router/周期对账必须一起门控；否则 resync 失败后周期对账会错误放行新开仓 | 2026-11-04 |
+| 用 `ruff check --select RUF100 --fix` 清 noqa | `--select` 会覆盖 pyproject 的 `select`，把所有 noqa 误判 unused 并批量删除；清冗余 noqa 只能用全配置 `ruff check --fix`，并逐文件审 diff | 2026-12-12 |
+| 用 `ruff check --select <单码>` 盘点/验收 | 同样覆盖 pyproject select，产生大量 `non-enabled` 假阳性；盘点规则必须用全配置或 `--ignore-noqa --select`，验收 RUF100 看全配置输出 | 2026-12-12 |
 | 以为测试库隔离就能隔离 CTP 风险 | PG 测试库隔离，但真实报单会进同一 SimNow 账户；系统没有测试单标记 | 2026-11-04 |
 | 想靠 Redis AOF 救 pub/sub 丢单 | pub/sub 无回放语义，AOF 不补齐订阅者停机期间的消息 | 2026-11-04 |
 | 用 SimNow 7x24 的 TradeDate 分今昨仓 | 它是虚拟交易日；今昨仓不一致只降级 warning，总持仓不一致才阻断对账 | 2026-11-04 |

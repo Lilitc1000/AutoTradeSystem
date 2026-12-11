@@ -595,11 +595,11 @@ class TestMultiRuleGapRecovery:
         ]
         assert len(dropped) >= len(late_history)
         # 迟到 bar 未进入闭合缓存，as-of 只看到断线前与恢复后的真实 bar。
-        assert len(runtime._closed[("rb", "60m")]) == 1  # noqa: SLF001
+        assert len(runtime._closed[("rb", "60m")]) == 1
         # 恢复后的第一根新闭合 60m bar → 下一根 15m 评估恢复。
         recover_60 = _bar("rb", 60, BASE + timedelta(minutes=180), "3550")
         self._register(runtime, BASE + timedelta(minutes=240), recover_60)
-        assert len(runtime._closed[("rb", "60m")]) == 2  # noqa: SLF001
+        assert len(runtime._closed[("rb", "60m")]) == 2
         self._register(runtime, BASE + timedelta(minutes=255), bars["rb_15_recover"])
         runtime.on_signal_bar(bars["rb_15_recover"], "rule_a")
         runtime.on_signal_bar(bars["rb_15_recover"], "rule_c")
@@ -702,36 +702,36 @@ class TestManualCloseIntentHandling:
     def test_manual_close_cancels_pending_open_with_event(self) -> None:
         runtime = self._open_runtime()
         pending_open = self._intent("OPEN", intent_id="intent-pending-open")
-        runtime._pending[("rb", "s1")] = pending_open  # noqa: SLF001 - 构造待执行 OPEN
+        runtime._pending[("rb", "s1")] = pending_open
         runtime.manual_close("rb")
         assert pending_open.status == "CANCELLED"
         assert "rb" not in runtime.ownership
         cancelled = [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
         assert cancelled and cancelled[-1].intent_id == "intent-pending-open"
         assert cancelled[-1].payload["cancel_reason"] == "MANUAL_CLOSE"
-        assert runtime._pending == {}  # noqa: SLF001 - 不是静默 pop，而是有事件取消
+        assert runtime._pending == {}
 
     def test_manual_close_supersedes_pending_close_with_event(self) -> None:
         runtime = self._open_runtime()
         pending_close = self._intent("CLOSE", intent_id="intent-pending-close")
-        runtime._pending[("rb", "s1")] = pending_close  # noqa: SLF001
+        runtime._pending[("rb", "s1")] = pending_close
         runtime.manual_close("rb")
         assert pending_close.status == "SUPERSEDED"
         assert "rb" not in runtime.ownership
         superseded = [event for event in runtime.events if event.event_type == "INTENT_SUPERSEDED"]
         assert superseded and superseded[-1].intent_id == "intent-pending-close"
         assert superseded[-1].payload["superseded_by"] == "manual_close"
-        assert runtime._pending == {}  # noqa: SLF001
+        assert runtime._pending == {}
 
     def test_cancel_old_intent_does_not_remove_replacement(self) -> None:
         """按对象身份移除 pending：旧 intent 的取消不得误删同 key 的新 intent。"""
         runtime = self._open_runtime()
         old = self._intent("CLOSE", intent_id="intent-old")
         new = self._intent("CLOSE", intent_id="intent-new")
-        runtime._pending[("rb", "s1")] = old  # noqa: SLF001
-        runtime._pending[("rb", "s1")] = new  # noqa: SLF001 - 模拟被新 intent 取代
-        runtime._cancel(old, "EXECUTION_BAR_MISSING", BASE + timedelta(minutes=20))  # noqa: SLF001
-        assert runtime._pending[("rb", "s1")] is new  # noqa: SLF001
+        runtime._pending[("rb", "s1")] = old
+        runtime._pending[("rb", "s1")] = new
+        runtime._cancel(old, "EXECUTION_BAR_MISSING", BASE + timedelta(minutes=20))
+        assert runtime._pending[("rb", "s1")] is new
         assert new.status == "PENDING"
         assert old.status == "CANCELLED"
 
@@ -788,14 +788,14 @@ class TestExitAndGapCancellation:
         second = _bar("rb", 15, BASE + timedelta(minutes=15), "500")
         runtime.register_bar(first)
         runtime.on_signal_bar(first, "s1")
-        assert runtime._pending  # noqa: SLF001 - 验证 OPEN 已创建
+        assert runtime._pending
         runtime.register_bar(second)
         runtime.on_signal_bar(second, "s1")
-        assert runtime._pending == {}  # noqa: SLF001
+        assert runtime._pending == {}
         cancelled = [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
         assert cancelled and cancelled[-1].payload["cancel_reason"] == "STATE_EXIT"
         assert runtime.cancelled_reasons == {"STATE_EXIT": 1}
-        assert runtime._states[("rb", "s1")].machine_state == "FLAT"  # noqa: SLF001
+        assert runtime._states[("rb", "s1")].machine_state == "FLAT"
 
     def test_state_machine_exit_keeps_pending_close(self) -> None:
         runtime = self._state_runtime()
@@ -818,10 +818,10 @@ class TestExitAndGapCancellation:
             execution_timeframe="1m",
             execution_open_ts=BASE + timedelta(minutes=15),
         )
-        runtime._pending[("rb", "s1")] = close_intent  # noqa: SLF001 - 定向验证 CLOSE 保留
+        runtime._pending[("rb", "s1")] = close_intent
         runtime.register_bar(second)
         runtime.on_signal_bar(second, "s1")
-        assert runtime._pending[("rb", "s1")] is close_intent  # noqa: SLF001
+        assert runtime._pending[("rb", "s1")] is close_intent
         assert close_intent.status == "PENDING"
         assert runtime.cancelled_reasons.get("STATE_EXIT") is None
 
@@ -833,17 +833,17 @@ class TestExitAndGapCancellation:
         third = _bar("rb", 15, BASE + timedelta(minutes=30), "3500")
         runtime.register_bar(first)
         runtime.on_signal_bar(first, "s1")
-        old_intent = runtime._pending[("rb", "s1")]  # noqa: SLF001
+        old_intent = runtime._pending[("rb", "s1")]
         runtime.register_bar(second)
         runtime.on_signal_bar(second, "s1")
-        assert runtime._states[("rb", "s1")].machine_state == "FLAT"  # noqa: SLF001
+        assert runtime._states[("rb", "s1")].machine_state == "FLAT"
         assert old_intent.status == "CANCELLED"
         runtime.register_bar(third)
         runtime.on_signal_bar(third, "s1")
-        new_intent = runtime._pending[("rb", "s1")]  # noqa: SLF001
+        new_intent = runtime._pending[("rb", "s1")]
         assert new_intent is not old_intent
         assert new_intent.status == "PENDING"
-        assert runtime._states[("rb", "s1")].machine_state == "ARMED"  # noqa: SLF001
+        assert runtime._states[("rb", "s1")].machine_state == "ARMED"
         transitions = [event for event in runtime.events if event.event_type == "STATE_TRANSITION"]
         assert transitions[-1].payload["to"] == "ARMED"
 
@@ -865,10 +865,10 @@ class TestExitAndGapCancellation:
         )
         runtime.register_bar(first)
         runtime.on_signal_bar(first, "s1")
-        assert runtime._pending  # noqa: SLF001
+        assert runtime._pending
         runtime.register_bar(second)
         runtime.on_signal_bar(second, "s1")
-        assert runtime._pending == {}  # noqa: SLF001
+        assert runtime._pending == {}
         cancelled = [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
         assert cancelled and cancelled[-1].payload["cancel_reason"] == "SIGNAL_INVALIDATED"
         assert runtime.cancelled_reasons == {"SIGNAL_INVALIDATED": 1}
@@ -900,10 +900,10 @@ class TestExitAndGapCancellation:
         runtime.register_bar(hour_bar)
         runtime.register_bar(first)
         runtime.on_signal_bar(first, "s1")
-        old_intent = runtime._pending[("rb", "s1")]  # noqa: SLF001
+        old_intent = runtime._pending[("rb", "s1")]
         runtime.register_bar(second)
         runtime.on_signal_bar(second, "s1")
-        assert runtime._pending == {}  # noqa: SLF001
+        assert runtime._pending == {}
         assert old_intent.status == "CANCELLED"
         assert runtime.cancelled_reasons == {"DATA_GAP": 1}
         assert any(event.event_type == "DATA_GAP" for event in runtime.events)
@@ -912,7 +912,7 @@ class TestExitAndGapCancellation:
         runtime.register_bar(third)
         runtime.on_signal_bar(third, "s1")
         assert any(event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events)
-        new_intent = runtime._pending[("rb", "s1")]  # noqa: SLF001
+        new_intent = runtime._pending[("rb", "s1")]
         assert new_intent is not old_intent
         assert new_intent.intent_id != old_intent.intent_id
         assert old_intent.status == "CANCELLED"
@@ -923,9 +923,9 @@ class TestExitAndGapCancellation:
         runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
-        intent = runtime._pending[("rb", "s1")]  # noqa: SLF001
+        intent = runtime._pending[("rb", "s1")]
         # 模拟 data_gap 在 intent 创建后由其他评估周期置位而未被即时取消。
-        runtime._states[("rb", "s1")].data_gap = True  # noqa: SLF001
+        runtime._states[("rb", "s1")].data_gap = True
         runtime.on_execution_bar(execution[16])
         assert intent.status == "CANCELLED"
         assert runtime.trades == []
@@ -956,7 +956,7 @@ class TestReplaySafety:
         runtime = _runtime(bars={("rb", "15m"): [signal]})
         event_ts = BASE + timedelta(minutes=15)
         with pytest.raises(LookaheadViolation):
-            runtime._record_lookahead(  # noqa: SLF001 - 定向验证未来函数门禁
+            runtime._record_lookahead(
                 event_ts,
                 "rb",
                 "s1",
@@ -1174,10 +1174,10 @@ class TestProtectiveOrders:
             execution_open_ts=BASE + timedelta(minutes=16),
             take_profit={"kind": "FIXED", "value": "-20"},
         )
-        runtime._register_protections(intent, Decimal("3500"), bar)  # noqa: SLF001
+        runtime._register_protections(intent, Decimal("3500"), bar)
         assert runtime.protection_stats["registered_take_profit"] == 0
         assert runtime.protection_stats["rejected"] == 1
-        assert "rb" not in runtime._protections  # noqa: SLF001
+        assert "rb" not in runtime._protections
 
     def test_atr_stop_uses_only_closed_history(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
@@ -1213,13 +1213,13 @@ class TestActionsAndTimeline:
         runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
-        assert runtime._pending  # noqa: SLF001 - 定向验证 CANCEL 动作前置条件
-        state = runtime._states[("rb", "s1")]  # noqa: SLF001
+        assert runtime._pending
+        state = runtime._states[("rb", "s1")]
         event_ts = BASE + timedelta(minutes=15)
-        runtime._execute_trade_action(  # noqa: SLF001 - 直接验证动作语义
+        runtime._execute_trade_action(
             {"type": "CANCEL", "scope": "rule"},
             state,
-            runtime._rules["s1"],  # noqa: SLF001
+            runtime._rules["s1"],
             "rb",
             signal,
             "15m",

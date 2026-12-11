@@ -174,7 +174,10 @@ def _commit_meta() -> tuple[str, str]:
 def load_baseline(path: Path = BASELINE_PATH) -> dict:
     """读取并校验基线；缺失/损坏返回非 0。"""
     if not path.exists():
-        _fail(f"基线缺失: {path.relative_to(REPO_ROOT)}；运行 `bash scripts/quality/ratchet.sh baseline --update --reason <原因>`")
+        _fail(
+            f"基线缺失: {path.relative_to(REPO_ROOT)}；"
+            "运行 `bash scripts/quality/ratchet.sh baseline --update --reason <原因>`"
+        )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:

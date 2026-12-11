@@ -29,15 +29,15 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fetch_exhq  # noqa: E402  交易日归属唯一真相源（_trading_day_of）
+import fetch_exhq  # 交易日归属唯一真相源（_trading_day_of）
 
-from futures_trading.common.instrument_registry import (  # noqa: E402
+from futures_trading.common.instrument_registry import (
     NO_SOURCE_SYMBOLS as NO_SOURCE,
 )
 from futures_trading.common.instrument_registry import (
     known_symbols,
 )
-from futures_trading.common.trading_calendar import (  # noqa: E402
+from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
     latest_completed_trading_day,
@@ -108,7 +108,7 @@ def _latest_trading_day(now: datetime | None = None) -> str:
         return str(natural.date())
     # 交易日归属统一用 fetch_exhq._trading_day_of（夜盘 21:00+ 归下一交易日、
     # 凌晨归其自然交易日/下一交易日），避免与缺口检测口径分叉。
-    data_day = fetch_exhq._trading_day_of(latest_ts)
+    data_day = fetch_exhq._trading_day_of(latest_ts)  # noqa: SLF001 - 复用 fetch_exhq 交易日口径
     return str(min(natural, data_day).date())
 
 
@@ -142,7 +142,7 @@ def _covers_target(ts: pd.Series, interval: str, target: pd.Timestamp) -> bool:
     # 目标日窗口最早只可能来自前一交易日晚上（跨周末最多 3 个自然日），先按自然日
     # 剪掉长历史再逐行判交易日归属，避免对整份 1m 历史做 Python map。
     recent = ts[ts.dt.normalize() >= target - pd.Timedelta(days=4)]
-    trading_day = recent.map(fetch_exhq._trading_day_of)
+    trading_day = recent.map(fetch_exhq._trading_day_of)  # noqa: SLF001 - 复用 fetch_exhq 交易日口径
     day_bars = recent[(trading_day == target) & (recent.dt.hour >= 8) & (recent.dt.hour < 21)]
     return not day_bars.empty and bool(
         day_bars.max() >= target + pd.Timedelta(hours=14, minutes=55)
@@ -195,7 +195,7 @@ def _trading_day_ts(symbol: str, root: Path, target: pd.Timestamp) -> set[pd.Tim
     if df.empty:
         return set()
     ts = pd.to_datetime(df["ts"])
-    return {t for t in ts if fetch_exhq._trading_day_of(t) == target}
+    return {t for t in ts if fetch_exhq._trading_day_of(t) == target}  # noqa: SLF001 - 复用 fetch_exhq 交易日口径
 
 
 def find_secondary_gaps(target_day: str | None = None) -> list[str]:

@@ -1,0 +1,141 @@
+{
+  "by_code": {
+    ".devcontainer": {
+      "E402": 4,
+      "F401": 1
+    },
+    "backend/migrations": {
+      "F401": 1
+    },
+    "backend/scripts": {
+      "BLE001": 50,
+      "E402": 27,
+      "PLC0415": 3,
+      "SLF001": 5
+    },
+    "backend/src": {
+      "ARG002": 1,
+      "B027": 2,
+      "BLE001": 362,
+      "PLC0415": 45,
+      "PLW0603": 3,
+      "S102": 2,
+      "SIM115": 1,
+      "SLF001": 28
+    },
+    "backend/tests": {
+      "ANN001": 4,
+      "ANN002": 1,
+      "ANN003": 2,
+      "ANN202": 1,
+      "ARG001": 53,
+      "ARG002": 37,
+      "B009": 1,
+      "BLE001": 8,
+      "E402": 1,
+      "F401": 2,
+      "PLR0913": 6
+    },
+    "scripts/quality": {
+      "SLF001": 1
+    }
+  },
+  "commit": "d421d2be6a3399ed0a0e9f68d4254b70f3bf6c7e",
+  "commit_date": "2026-12-12T01:39:51+08:00",
+  "external_max": [
+    "ANN",
+    "BLE",
+    "PLC",
+    "PLR",
+    "PLW",
+    "S102"
+  ],
+  "per_file_ignores": {
+    "scripts/ctp_probe/*.py": [
+      "ARG002"
+    ],
+    "src/futures_trading/trading/infrastructure/ctp/adapters.py": [
+      "ARG002"
+    ],
+    "src/futures_trading/trading/infrastructure/ctp/worker.py": [
+      "ARG002"
+    ],
+    "tests/**": [
+      "SLF001"
+    ],
+    "tests/application/test_account_service.py": [
+      "ARG001",
+      "ARG002",
+      "PLR0913"
+    ],
+    "tests/application/test_order_outbox_observability.py": [
+      "ARG002"
+    ],
+    "tests/application/test_strategy_runtime_state.py": [
+      "ARG002"
+    ],
+    "tests/application/test_strategy_sdk_v2.py": [
+      "ARG002",
+      "B018"
+    ],
+    "tests/application/test_user_management.py": [
+      "ARG002"
+    ],
+    "tests/infrastructure/test_ctp_adapters.py": [
+      "ARG001",
+      "ARG002",
+      "SLF001"
+    ],
+    "tests/processes/test_accounts_write_scope.py": [
+      "ARG001",
+      "ARG002"
+    ],
+    "tests/processes/test_auth_router.py": [
+      "ARG002"
+    ],
+    "tests/processes/test_live_sandbox_worker.py": [
+      "ARG005"
+    ],
+    "tests/processes/test_market_router.py": [
+      "ARG002"
+    ],
+    "tests/processes/test_trading_router.py": [
+      "ARG002"
+    ],
+    "vulture_whitelist.py": [
+      "B018",
+      "F821"
+    ]
+  },
+  "reason": "WQ-B1 启用 SLF001：tests 目录级抑制（删 641 行内 noqa），src/scripts 显式抑制带原因",
+  "select_required": [
+    "ARG",
+    "B",
+    "E",
+    "F",
+    "I",
+    "PGH003",
+    "PGH004",
+    "RUF100",
+    "SIM",
+    "SLF001",
+    "UP"
+  ],
+  "total": {
+    ".devcontainer": 4,
+    "backend/migrations": 1,
+    "backend/scripts": 85,
+    "backend/src": 444,
+    "backend/tests": 113,
+    "scripts/quality": 1
+  },
+  "unreasoned": {
+    ".devcontainer": 4,
+    "backend/migrations": 1,
+    "backend/scripts": 50,
+    "backend/src": 75,
+    "backend/tests": 76,
+    "scripts/quality": 0
+  },
+  "version": 1
+}

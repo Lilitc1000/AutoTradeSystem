@@ -2062,7 +2062,7 @@ class S(Strategy):
             signal = _bar("rb", 15, BASE, "3500")
             runtime.register_bar(signal)
             await runtime.evaluate_signal_bar(signal, "s1")
-            state = runtime._states[("rb", "s1")]  # noqa: SLF001
+            state = runtime._states[("rb", "s1")]
             # data_gap/machine_state/error_state 由父进程/ runtime 独占，
             # worker 回传值不得覆盖；用户自定义字段仍可保存。
             assert not bool(state.get("data_gap", False))

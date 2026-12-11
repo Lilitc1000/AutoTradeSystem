@@ -328,7 +328,7 @@ class Demo(Strategy):
         if end is not None:
             raw["end_date"] = end
         spec = BacktestJobSpec.from_dict(raw)
-        report = backtest_service._run_strategy_job(  # noqa: SLF001 - 定向验证区间裁剪
+        report = backtest_service._run_strategy_job(
             "run-roll-range",
             spec,
             cost_model=legacy_cost_model(),
@@ -438,7 +438,7 @@ class Demo(Strategy):
             }
         )
         # 不替换 roll_position：走真实换月成交（ROLL-C-/ROLL-O- 落 trade_log）。
-        report = backtest_service._run_strategy_job(  # noqa: SLF001 - 定向验证报告分项
+        report = backtest_service._run_strategy_job(
             "run-roll-cost",
             spec,
             cost_model=legacy_cost_model(),

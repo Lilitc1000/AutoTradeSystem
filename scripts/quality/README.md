@@ -84,13 +84,61 @@ public 路径四者一致。新增域未同时更新、缺包、缺 public、缺
 
 | 指标 | 说明 |
 |---|---|
-| `backend_src_noqa` / `backend_tests_noqa` | 含 `noqa` 的行数 |
+| `backend_src_noqa` / `backend_tests_noqa` | 含 `noqa` 的行数（grep 口径，含注释/字符串） |
+| `backend_scripts_noqa` / `backend_migrations_noqa` | `backend/scripts`、`backend/migrations` 含 `noqa` 的行数 |
 | `backend_src_type_ignore` / `backend_tests_type_ignore` | 含 `type: ignore` 的行数 |
 | `frontend_bare_fetch` | 裸 `fetch(` 行数（排除 `api/client.ts`） |
 | `frontend_dup_req` | 重复定义 `async function req` 的文件数 |
 
 所有指标**只减不增**。下降后用 `baseline --update --reason <原因>` 收紧；
-上升直接失败。
+上升直接失败。例外：本批 `external` 缩减（规则启用）时，`*_noqa` 指标允许重新基线化，
+baseline 记录 `ruff_external`；未缩减 external 时仍严格只减不增。
+`ruff_external` 是配置快照：`check` 要求与当前 pyproject 一致；`baseline --update`
+以 HEAD 已提交配置判定“新启用前缀”，并拒绝 baseline 含 HEAD 之外的条目（手工写回
+已移除前缀即失败）。自测见 `scripts/quality/tests/test_metrics.py`。
+
+> 口径差异：`metrics.py` 用 `git grep noqa` 统计“含 noqa 子串的行”，会把说明文字/
+> 字符串也算进去；`noqa_policy.py` 用 Python `tokenize` 只统计真实 `COMMENT` 指令。
+> 两者**并存但不可直接比较**（例如 `scripts/quality` 的说明文字只计入 grep 口径，
+> WQ-A 已用 tokenize 证明其真实 noqa 为 0）。策略门禁以 `noqa_policy.py` 为准。
+
+## noqa 策略门禁（WQ-A）
+
+脚本 `noqa_policy.py`，基线 `baseline/noqa_policy.json`；覆盖 `backend/src`、
+`backend/tests`、`backend/scripts`、`backend/migrations`、`.devcontainer`、
+`scripts/quality`。设计见 `docs/agents/wave-noqa-cleanup.md §7`。
+
+- **口径**：Python `tokenize` 提取真实 `COMMENT` 中的 `# noqa`，README/字符串里的
+  `noqa` 不计（`scripts/quality` 真实 noqa = 0）。
+- **硬规则**：裸 `# noqa`、文件级 `# ruff: noqa` / `# flake8: noqa` 恒为 0
+  （ruff 把后两者都当作整文件放行，不能只依赖 PGH004）；新增/被改行必须是
+  `# noqa: <CODE[, CODE]> - <原因>`，原因去空白 ≥8 字符，且不得只是 TODO/暂缓/批次号/规则码。
+- **存量**：无有效原因 noqa 按目录冻结，只减不增（`unreasoned`）；`by_code` 按
+  scope × code 同样只减不增——新增带原因的抑制也会让对应 code 上升并被 `check` 拦截。
+   例外：本批从 HEAD `external` 移入 `select` 的规则码（如 WQ-B1 的 `SLF001`）其抑制允许
+   重新基线化（启用前无显式抑制）；其它码仍只减不增。`external_max` 必须与当前
+   pyproject external 一致且不高于 HEAD 已提交配置，手工写回已移除前缀会被拒绝。
+- **策略**：`external` 只减不增、`select` 只增不减、`per-file-ignores` 必须与基线快照一致；
+  `baseline --update` 拒绝为 `src/**` 新增 per-file-ignore（NQINV-06），已有 src 条目也不得新增忽略码
+  （现有 ctp adapters/worker 的 ARG002 协议例外保留）。baseline 固定六范围全量，不提供 `--scope`。
+- **降级开关**：`--report-only` 只用于本地接入观察，输出 `[noqa-policy][degraded]`；
+  与 `--staged`/`--base` 同用或在 CI/pre-commit 环境使用会直接失败，ratchet 硬门禁不传该参数。
+- **fail-closed**：无 git、基线缺失/损坏、源码解析失败一律非 0，不按空基线放行。
+
+```bash
+python3 scripts/quality/noqa_policy.py check --scope all          # CI / 全量
+python3 scripts/quality/noqa_policy.py check --staged             # pre-commit
+python3 scripts/quality/noqa_policy.py check --base origin/dev    # 变更行 + merge-base
+python3 scripts/quality/noqa_policy.py report --json              # 六范围统计（total/unreasoned/by_code/files）
+python3 scripts/quality/noqa_policy.py baseline                   # 校验基线一致（幂等，全量）
+python3 scripts/quality/noqa_policy.py baseline --update --reason "<只减不增的原因>"
+python3 scripts/quality/tests/test_noqa_policy.py                 # 门禁负向自测（标准库）
+bash scripts/quality/ratchet.sh backend --base origin/dev         # 已接入 check（--scope all + --base）
+```
+
+当前冻结（WQ-B1，tokenize 口径）：src 444 / tests 113 / scripts 85 / migrations 1 /
+.devcontainer 4 / scripts/quality 1；其中无有效原因 src 75、tests 76、scripts 50。
+实际触发点数据以 `report` 输出为准，不在文档硬编码。
 
 ## 重复代码（jscpd，G-01-D 前端部分）
 

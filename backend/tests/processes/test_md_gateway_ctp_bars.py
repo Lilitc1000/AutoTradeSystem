@@ -438,7 +438,7 @@ class _BarMd:
 
 async def test_build_coordinator_wires_bar_pipeline_and_session_reset() -> None:
     md = _BarMd()
-    coordinator = await G._build_coordinator(  # noqa: SLF001 - 被测装配函数
+    coordinator = await G._build_coordinator(
         md,
         bootstrap_contracts=(_CONTRACT,),
         profile=CtpSessionProfile.STANDARD,

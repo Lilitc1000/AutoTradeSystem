@@ -53,6 +53,6 @@ async def test_active_configs_without_accounts_is_fail_closed(
     )
     monkeypatch.setattr(adapters_module.CtpConfig, "from_settings", no_env_fallback)
     try:
-        assert await gateway._active_configs() == []  # noqa: SLF001
+        assert await gateway._active_configs() == []
     finally:
         gateway._quote_redis.close()

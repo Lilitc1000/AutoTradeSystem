@@ -324,7 +324,7 @@ class TestRealDepthMarketDataField:
         field.AskVolume4 = 24
         field.AskVolume5 = 25
 
-        snapshot = worker._snapshot(field, worker._FIELDS)  # noqa: SLF001
+        snapshot = worker._snapshot(field, worker._FIELDS)
         assert snapshot["PreSettlementPrice"] == "3480.0"
         assert snapshot["PreClosePrice"] == "3475.0"
         assert snapshot["OpenPrice"] == "3490.0"

@@ -162,7 +162,7 @@ async def _broker_position_snapshot(
         key = (account_id, contract)
         if key not in quotes:
             if account_id not in environments:
-                environments[account_id] = await shared._account_environment(account_id)
+                environments[account_id] = await shared.account_environment(account_id)
             quotes[key] = await _read_quote_snapshot(
                 reader,
                 symbol=symbol,

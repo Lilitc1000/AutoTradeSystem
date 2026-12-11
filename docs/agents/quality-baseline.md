@@ -319,8 +319,8 @@ scripts/quality/
 - **父 router prefix 策略（B 批起）**：父 `trading.py` 保留
   `APIRouter(prefix="/api/trading", tags=["trading"])`，子 router 用 `APIRouter()` + 相对路径；
   子 router 不设 prefix/tags/dependencies，鉴权仍由 `api_dashboard` 统一挂载。
-- **共享 helper**：`_account_environment` 由 D 批下沉 `trading_shared`（positions 与
-  account_summary 共用）；`trading_shared.database` 是测试唯一 DB patch 点。
+- **共享 helper**：`account_environment` 由 D 批下沉 `trading_shared`（positions 与
+  account_summary 共用；WQ-B1 前旧名为 `_account_environment`）；`trading_shared.database` 是测试唯一 DB patch 点。
 - **测试**：`test_trading_router.py` 的 `trading_module` 引用清零，patch/调用目标改为实际子模块；
   `rg "router import trading as" backend/tests` = 0。
 - **baseline 翻转**：运行
@@ -611,6 +611,119 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 `.module-boundaries.toml` 的 `[domains.*]/target_layers/public`、`.importlinter` 的
 `full-layers`、实际包入口和 public 路径四者一致。新增域未同时更新、缺包、缺 public、
 缺 layer 或存在未登记域目录均失败；已接入 `ratchet.sh backend`。
+
+### 3.16 WQ-A noqa 门禁与口径落地状态（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-A，验收 WQ-01～06/13）。
+
+- **门禁脚本**：`scripts/quality/noqa_policy.py`（仅标准库）。口径用 Python `tokenize`
+  提取真实 `COMMENT` 中的 `# noqa`，README/字符串里的 `noqa` 不计；覆盖
+  `backend/src`、`backend/tests`、`backend/scripts`、`backend/migrations`、`.devcontainer`、
+  `scripts/quality`。裸 `# noqa`、文件级 `# ruff: noqa` / `# flake8: noqa` 恒为 0；
+  新增/被改行必须 `# noqa: <CODE[, CODE]> - <原因>`（原因 ≥8 字符，拒绝 TODO/暂缓/批次号/规则码）；
+  `external` 只减不增、`select` 只增不减、`per-file-ignores` 与基线快照一致；
+  无 git/基线缺失/解析失败 fail-closed 非 0。支持 `--staged`、`--base`、`--scope`（check/report）、
+  `report --json`、`baseline [--update]`（全量）。
+- **基线**：`scripts/quality/baseline/noqa_policy.json` 首次冻结（tokenize 口径）：
+  src 419 / tests 721 / scripts 80 / migrations 1 / .devcontainer 4 / scripts/quality 0；
+  无有效原因 src 78 / tests 663 / scripts 50 / migrations 1 / .devcontainer 4。
+- **metrics 扩范围**：`metrics.py` 新增 `backend_scripts_noqa`（80）、
+  `backend_migrations_noqa`（1），保留 src/tests 指标。**口径差异**：metrics 用
+  `git grep noqa`（含说明/字符串行），noqa_policy 用 tokenize（仅真实指令），两者并存、
+  不可直接比较；策略门禁以 noqa_policy 为准。
+- **ruff 范围**：pre-commit 由 `src tests` 扩到 `src tests scripts migrations` 并加
+  `noqa_policy.py check --staged`（缺 python/脚本 fail-closed）；CI ruff 覆盖
+  `backend/` + `scripts/quality` + `.devcontainer`（后两者显式 `--config backend/pyproject.toml`，
+  backend 走自动发现以避免 per-file-ignores/src 识别失效），并加 `noqa_policy check --scope all`。
+- **本批 lint 收口**（非业务脚本，行为不变）：删 4 条冗余 E402（`scripts/data/backfill.py` ×3、
+  `seed_cost_profiles.py` ×1）；删 1 条 SIM105 对应 BLE001 noqa（`ctp_probe/td_gateway_probe.py`
+  改 `contextlib.suppress`）；`external` 移除 `TCH`；修复 scripts/seed/repair/ctp_probe、
+  `vulture_whitelist.py`、`scripts/quality`、`.devcontainer` 的既有 lint 债；新增
+  per-file-ignores：`scripts/ctp_probe/*.py=["ARG002"]`、`vulture_whitelist.py=["B018","F821"]`。
+- **命令**：
+  `python3 scripts/quality/noqa_policy.py check --scope all`；
+  `python3 scripts/quality/noqa_policy.py report --json`；
+  `python3 scripts/quality/noqa_policy.py baseline`；
+  `bash scripts/quality/ratchet.sh backend`（已接入 noqa check）。
+- **review 修复（WQ-A 一般项，2026-12-12）**：
+  - file-level 抑制同时识别 `# ruff: noqa` 与 `# flake8: noqa`，直接计为硬违规，
+    不再只依赖 PGH004（它只拦裸 `# noqa`）。
+  - `check` 消费 baseline 的 `by_code`：每个 scope × code 只减不增；新增带有效原因的
+    `# noqa: BLE001 - ...` 同样会让 `by_code` 上升并被拦截。`baseline --update` 使用同一口径，
+    基线未登记的 code 从 0 起算，更新也不得放宽。
+  - `baseline --update` 拒绝新增 `src/**` 的 per-file-ignores，以及已有 src 条目新增忽略码
+    （NQINV-06）；现有 `ctp/adapters.py`、`ctp/worker.py` 的 ARG002 协议例外保留。
+    非 src 的新例外仍可按明确 reason 更新，代码审查兜底。
+  - `ratchet.sh backend --base REF` 把 `--base` 透传给 noqa check；`baseline` 子命令固定六范围
+    全量、不提供未实现的 `--scope`；`--report-only` 输出 `[noqa-policy][degraded]`，
+    与 `--staged`/`--base` 同用或在 CI/pre-commit 环境使用直接失败。
+  - 自测：`python3 scripts/quality/tests/test_noqa_policy.py`（仅标准库负向用例）。
+- **前端**：现状 `eslint-disable` 为 0，`@typescript-eslint/ban-ts-comment` 已要求
+  description；CI 暂无前端 lint job（仅 ruff/mypy/pytest），列为后续项，本批不改前端。
+
+### 3.17 WQ-B1 SLF001 收口与启用（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-B1，验收 WQ-07～10/14）。
+
+- **配置**：`select` 增加 `SLF001`，`external` 移除 `SLF`（余 `BLE/ANN/PLC/PLR/PLW/S102`）；
+  per-file-ignores 新增 `"tests/**" = ["SLF001"]`（测试白盒验证私有状态），保留
+  `tests/infrastructure/test_ctp_adapters.py` 的既有具体条目（ruff 合并匹配）。
+- **tests 数字口径**（三个数各指不同统计，不能交叉相减）：
+  - WQ-A 冻结时 tests tokenize=**721**、grep=**754**；两者差 33 来自
+    `# type: ignore[...]  # noqa: SLF001`：tokenize 只从 COMMENT 起始识别 `# noqa`，
+    写在 `# type: ignore` 之后的第二段 noqa 不计入独立指令。
+  - WQ-B1 按 RUF100/grep 删除 **641** 行 `# noqa: SLF001`（含 33 行上述尾随 noqa）；
+    其中 608 行是 tokenize 可识别的独立指令，故 tokenize 721-608=**113**（剩余非 SLF001 noqa）。
+  - 删除后 tests grep=**113**、tokenize=**113**，即剩余 ARG/BLE/PLC 等 noqa；
+    “721→113”是 tokenize 口径的净减，“754→113”是 grep 口径的净减，两者不矛盾。
+  - 仅删除 noqa/注释，未改测试代码；测试代码对比（剥离 noqa 后）只剩
+    `_account_environment` → `account_environment` 的 monkeypatch 目标同步与 3 处普通注释。
+- **src**（实际保留 **28** 条，全部带原因）：`strategy_live_code_context.py` 19（SDK 适配器
+  按 Protocol 读写运行时状态/指标缓存；`setdefault`/写入/`_emit`/日志追加处的原因已改为
+  “写状态/写缓存”，不再误写为只读）、`strategy_runtime.py` 6（回测适配器指标缓存读写 +
+  pipeline 共用对象）、`strategy_dry_run.py` 2（dry-run 注入成本模型/超时）、
+  `live_sandbox_worker.py` 1（ready 消息读内部日志）。原 3 条无原因 noqa 已补原因；
+  未新增 src per-file-ignores。
+- **与目标偏差（不伪造成达标）**：设计矩阵对 src SLF001 的目标是 **≤3**，本批实际保留 28 条。
+  原因是本轮优先“行为零风险”，把 router/SDK 的私有状态访问公共 API 化留到后续批次；
+  当前以带原因 noqa 冻结并继续 ratchet，达标项仍未完成，reviewer 不应按 ≤3 验收。
+- **scripts**（6 条，全部带原因）：`scripts/data/backfill.py` 3（复用 fetch_exhq 交易日口径）、
+  `ctp_probe/td_gateway_probe.py` 1 行 2 处（探针读登录会话；同一 noqa 覆盖两处）、
+  `seed_cost_profiles.py` 1（迁移模块 seed 行入口）、`scripts/quality/tests/test_noqa_policy.py` 1
+  （测试调用门禁内部解析器）。
+- **公开化重命名（本批登记）**：`trading/router/trading_shared._account_environment`
+  → `account_environment`。函数体、参数、返回值与所有调用语义不变；同批同步
+  `account_summary.py`、`positions.py` 与 `test_trading_router.py` 的 monkeypatch 目标，
+  未保留旧名 shim/双入口，因此没有兼容层。该函数是内部 Python 共享 helper，不是 HTTP/DB
+  契约；设计 §6.2 明确允许 SLF001 收口时“能改公共 API 的改”，故不违反 NQINV-14
+  （其约束为不改 API/DB 契约与 noqa 之外的业务逻辑）。
+- **baseline 防篡改（review 修复）**：
+  - `metrics.py`：`load_baseline` 校验 `ruff_external` 为字符串列表；`_comparable` 纳入
+    `ruff_external`；`check` 要求 baseline 与当前 pyproject 的 `ruff_external` 一致；
+    `baseline --update` 以 **HEAD 的 pyproject**（已提交、经审查）为旧快照判定
+    “新启用前缀”，并拒绝 baseline 含 HEAD 之外条目（手工写回已移除前缀即失败）。
+    删除字段/类型非法直接非 0；无法确定旧 external 时不做放宽。
+  - `noqa_policy.py`：`_newly_enabled_codes` 同样以 HEAD external 判定，且要求当前
+    external 是 HEAD 的纯缩减；`check` 要求 `external_max` 与当前 pyproject external
+    一致且不含 HEAD 未启用条目；`baseline --update` 拒绝含 HEAD 之外条目的 baseline。
+    `by_code` 只有在“旧 external 确含该前缀且当前 select 已含对应规则码”时才放宽。
+  - 负向自测：`scripts/quality/tests/test_metrics.py`、`test_noqa_policy.py` 覆盖
+    “写回已移除前缀/删除字段”均非 0，防止用篡改 baseline 放宽。
+- **duplication 受控 re-baseline（review 修复，非通用绕过）**：
+  - 对 HEAD 与工作区各跑一次 jscpd：HEAD 196 块/4491 行，工作区 201 块/4582 行；
+    净增 5 块 = 新增 8、消失 3。新增 8 块**全部位于 backend/tests**
+    （`test_ctp_adapters.py` 5、`test_trade_gateway.py` 2、`test_protective_engine.py` 1），
+    对应块在 HEAD 中仅因行尾 noqa 注释不同而未判重；剥离 noqa 后代码逐行一致，
+    无新增业务代码重复。
+  - `baseline/duplication.json` 只更新 backend 门禁字段：
+    clones **196→201**、duplicated_lines **4519→4582**、percentage **1.85776%→1.81255%**；
+    frontend 未改，`lines`/`sources` 非门禁字段未改。新增顶层 `reason` 记录本原因。
+  - 批准人：主 agent（WQ-B1 review 修复派发）；不新增 `--allow-increase` 绕过参数。
+- **命令**：`backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache`；
+  `python3 scripts/quality/noqa_policy.py check --scope all`；
+  `python3 scripts/quality/tests/test_noqa_policy.py`；`python3 scripts/quality/tests/test_metrics.py`；
+  `bash scripts/quality/ratchet.sh backend --base HEAD`。
+- **非目标**：BLE/ANN/PLC/PLR/PLW/S102 未启用；tests 目录级抑制不覆盖 src。
 
 ---
 

@@ -91,7 +91,7 @@ def _supervisor(
     config_factory: Any = None,
     max_accounts: int = 4,
     control_bus: Any = None,
-) -> G._MdSessionSupervisor:  # noqa: SLF001 - 被测类
+) -> G._MdSessionSupervisor:
     created: list[_SupervisorMd] = []
 
     def market_factory(config: CtpConfig, bus: Any, *_a: Any, **_k: Any) -> _SupervisorMd:
@@ -102,7 +102,7 @@ def _supervisor(
     async def no_coordinator(*_a: Any, **_k: Any) -> None:
         return None
 
-    supervisor = G._MdSessionSupervisor(  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(
         bootstrap_contracts=["rb2701"],
         max_accounts=max_accounts,
         runtime_provider=runtime_provider,
@@ -167,7 +167,7 @@ async def test_multi_session_creates_isolated_worker_and_flow_dir() -> None:
         assert second.market_data.config.flow_dir.endswith("/318")
         # 生产默认工厂同样按账号隔离 flow_dir（INV-MA-8）。
         assert (
-            G._MdSessionSupervisor._build_config(  # noqa: SLF001
+            G._MdSessionSupervisor._build_config(
                 {
                     "account_id": 331,
                     "broker_id": "9999",
@@ -240,7 +240,7 @@ async def test_runtime_failure_keeps_existing_sessions() -> None:
         async def broken() -> list[dict[str, Any]]:
             raise RuntimeError("account runtime unavailable")
 
-        supervisor._runtime_provider = broken  # noqa: SLF001
+        supervisor._runtime_provider = broken
         await supervisor.sync_once()
 
         assert set(supervisor.sessions) == {331}
@@ -272,7 +272,7 @@ async def test_capacity_limit_blocks_new_session_without_closing_old() -> None:
     async def no_coordinator(*_a: Any, **_k: Any) -> None:
         return None
 
-    supervisor = G._MdSessionSupervisor(  # noqa: SLF001
+    supervisor = G._MdSessionSupervisor(
         bootstrap_contracts=["rb2701"],
         max_accounts=1,
         runtime_provider=runtime,

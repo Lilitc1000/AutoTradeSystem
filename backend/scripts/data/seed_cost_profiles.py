@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from futures_trading.common.settings import settings  # noqa: E402
+from futures_trading.common.settings import settings
 
 _MIGRATION_FILE = (
     Path(__file__).resolve().parents[2]
@@ -83,7 +83,7 @@ def _load_seed_module() -> ModuleType:
 def seed_plan() -> SeedPlan:
     """展开迁移 seed + registry 全品种近似行（列/顺序由迁移模块统一决定）。"""
     module: Any = _load_seed_module()
-    rows = list(module._seed_rows())
+    rows = list(module._seed_rows())  # noqa: SLF001 - 迁移模块 seed 行入口
     approximate, unavailable = module.approximate_profiles()
     return SeedPlan(
         rows=rows,

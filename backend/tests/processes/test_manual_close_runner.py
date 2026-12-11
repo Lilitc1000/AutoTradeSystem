@@ -2180,7 +2180,7 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
 
     async def _on_filled(account: int) -> None:
         callback_accounts.append(account)
-        await trade_gateway._refresh_position_snapshot(  # noqa: SLF001
+        await trade_gateway._refresh_position_snapshot(
             account, {account: runner_session}
         )
 

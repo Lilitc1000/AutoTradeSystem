@@ -320,7 +320,6 @@ async def main() -> None:
         other = await _user(session, f"{username}{OTHER_SUFFIX}")
         strategy_pk = await _strategy_pk(session, int(wmae.id))
 
-        target_names = ALL_NAMES if with_capacity else BASE_NAMES
         stale_ids = (
             await session.execute(
                 select(TradeAccount.id).where(TradeAccount.name.in_(ALL_NAMES))
@@ -365,24 +364,90 @@ async def main() -> None:
         await session.flush()
 
         # 三态 RETAINED：四类证据齐全。
-        session.add(_protective(owner_id=int(wmae.id), account_id=retained_id, contract=CONTRACT_MAIN, suffix="retained"))
-        session.add(_order(account_id=retained_id, instance_id=SI_RETAINED, contract=CONTRACT_MAIN, status="PENDING", suffix="retained-open"))
-        session.add(_close_intent(instance_id=SI_RETAINED, account_id=retained_id, contract=CONTRACT_MAIN, suffix="retained"))
-        session.add(Position(instance_id=SI_RETAINED, contract=CONTRACT_MAIN, direction="LONG", quantity=Decimal("2"), avg_price=Decimal("3000")))
+        session.add(
+            _protective(
+                owner_id=int(wmae.id),
+                account_id=retained_id,
+                contract=CONTRACT_MAIN,
+                suffix="retained",
+            )
+        )
+        session.add(
+            _order(
+                account_id=retained_id,
+                instance_id=SI_RETAINED,
+                contract=CONTRACT_MAIN,
+                status="PENDING",
+                suffix="retained-open",
+            )
+        )
+        session.add(
+            _close_intent(
+                instance_id=SI_RETAINED,
+                account_id=retained_id,
+                contract=CONTRACT_MAIN,
+                suffix="retained",
+            )
+        )
+        session.add(
+            Position(
+                instance_id=SI_RETAINED,
+                contract=CONTRACT_MAIN,
+                direction="LONG",
+                quantity=Decimal("2"),
+                avg_price=Decimal("3000"),
+            )
+        )
 
         # 旧 ACTIVE 账号敞口：2 个本地成交持仓（不同合约）、1 挂单、1 保护单、1 CLOSE 意图。
-        filled_main = _order(account_id=active_id, instance_id=SI_RUN, contract=CONTRACT_MAIN, status="FILLED", suffix="active-filled-main")
-        filled_alt = _order(account_id=active_id, instance_id=SI_RUN, contract=CONTRACT_ALT, status="FILLED", suffix="active-filled-alt")
+        filled_main = _order(
+            account_id=active_id,
+            instance_id=SI_RUN,
+            contract=CONTRACT_MAIN,
+            status="FILLED",
+            suffix="active-filled-main",
+        )
+        filled_alt = _order(
+            account_id=active_id,
+            instance_id=SI_RUN,
+            contract=CONTRACT_ALT,
+            status="FILLED",
+            suffix="active-filled-alt",
+        )
         session.add_all([filled_main, filled_alt])
         await session.flush()
         now = datetime.now()
         session.add_all(
             [
-                Trade(order_pk=filled_main.id, account_id=active_id, quantity=Decimal("1"), price=Decimal("3000"), commission=Decimal("0"), trade_id="e2e-wmae-t1", ts=now),
-                Trade(order_pk=filled_alt.id, account_id=active_id, quantity=Decimal("1"), price=Decimal("2500"), commission=Decimal("0"), trade_id="e2e-wmae-t2", ts=now),
+                Trade(
+                    order_pk=filled_main.id,
+                    account_id=active_id,
+                    quantity=Decimal("1"),
+                    price=Decimal("3000"),
+                    commission=Decimal("0"),
+                    trade_id="e2e-wmae-t1",
+                    ts=now,
+                ),
+                Trade(
+                    order_pk=filled_alt.id,
+                    account_id=active_id,
+                    quantity=Decimal("1"),
+                    price=Decimal("2500"),
+                    commission=Decimal("0"),
+                    trade_id="e2e-wmae-t2",
+                    ts=now,
+                ),
             ]
         )
-        session.add(_order(account_id=active_id, instance_id=SI_RUN, contract=CONTRACT_MAIN, status="PENDING", suffix="active-open"))
+        session.add(
+            _order(
+                account_id=active_id,
+                instance_id=SI_RUN,
+                contract=CONTRACT_MAIN,
+                status="PENDING",
+                suffix="active-open",
+            )
+        )
         session.add(_protective(owner_id=int(wmae.id), account_id=active_id, contract=CONTRACT_MAIN, suffix="active"))
         session.add(_close_intent(instance_id=SI_RUN, account_id=active_id, contract=CONTRACT_MAIN, suffix="active"))
 

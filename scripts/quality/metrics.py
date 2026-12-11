@@ -6,6 +6,11 @@
 - 基线缺失/损坏、git 不可用一律非 0（fail-closed）。
 - `--staged` 用 git 索引快照计数（pre-commit）；默认用工作区（含未跟踪未忽略文件）。
 
+统计口径（与 noqa_policy.py 的 tokenize 口径不同，二者并存）：
+- 本脚本用 `git grep noqa` 统计“含 noqa 子串的行”，包含注释说明、字符串与 README 式文本；
+- `noqa_policy.py` 用 Python tokenize 只统计真实 `COMMENT` 指令，用于策略门禁。
+  两者数值不可直接比较（例如 scripts/quality 的说明文字只计入 grep，不计入 tokenize）。
+
 边界：只读 git 与源码，不修改业务代码。
 """
 
@@ -15,17 +20,21 @@ import argparse
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = Path(__file__).resolve().parent / "baseline" / "metrics.json"
+RUFF_CONFIG = REPO_ROOT / "backend" / "pyproject.toml"
 
 # 指标定义：prefix 决定 --scope 过滤。
 DEFINITIONS: dict[str, str] = {
-    "backend_src_noqa": "backend/src 中含 noqa 的行数",
+    "backend_src_noqa": "backend/src 中含 noqa 的行数（grep 口径，含注释/字符串）",
     "backend_src_type_ignore": "backend/src 中含 `type: ignore` 的行数",
-    "backend_tests_noqa": "backend/tests 中含 noqa 的行数",
+    "backend_tests_noqa": "backend/tests 中含 noqa 的行数（grep 口径，含注释/字符串）",
     "backend_tests_type_ignore": "backend/tests 中含 `type: ignore` 的行数",
+    "backend_scripts_noqa": "backend/scripts 中含 noqa 的行数（grep 口径，含注释/字符串）",
+    "backend_migrations_noqa": "backend/migrations 中含 noqa 的行数（grep 口径，含注释/字符串）",
     "frontend_bare_fetch": "frontend/src 中裸 fetch( 的行数（排除 api/client.ts）",
     "frontend_dup_req": "frontend/src/api 中重复定义 async function req 的文件数",
 }
@@ -40,7 +49,14 @@ def _fail(message: str, code: int = 2) -> None:
     raise SystemExit(code)
 
 
-def _git_grep(pattern: str, paths: list[str], *, staged: bool, files_only: bool, excludes: list[str] | None = None) -> int:
+def _git_grep(
+    pattern: str,
+    paths: list[str],
+    *,
+    staged: bool,
+    files_only: bool,
+    excludes: list[str] | None = None,
+) -> int:
     args = [
         "git",
         "-C",
@@ -79,6 +95,12 @@ def scan(staged: bool, scope: str) -> dict[str, int]:
         counts["backend_tests_type_ignore"] = _git_grep(
             "type:[[:space:]]*ignore", ["backend/tests"], staged=staged, files_only=False
         )
+        counts["backend_scripts_noqa"] = _git_grep(
+            "noqa", ["backend/scripts"], staged=staged, files_only=False
+        )
+        counts["backend_migrations_noqa"] = _git_grep(
+            "noqa", ["backend/migrations"], staged=staged, files_only=False
+        )
     if scope in ("frontend", "all"):
         counts["frontend_bare_fetch"] = _git_grep(
             "fetch[[:space:]]*\\(",
@@ -100,6 +122,52 @@ def _key_scope(key: str) -> str:
     return key.split("_", 1)[0]
 
 
+def _ruff_external_from_text(text: str) -> set[str]:
+    """解析 ruff external 集合；配置缺失/损坏返回空集（不放宽）。"""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return set()
+    lint = data.get("tool", {}).get("ruff", {}).get("lint", {})
+    return {str(item) for item in lint.get("external", [])}
+
+
+def _external_now() -> set[str]:
+    """当前工作区 ruff external；文件缺失/损坏返回空集（不放宽）。"""
+    try:
+        return _ruff_external_from_text(RUFF_CONFIG.read_text(encoding="utf-8"))
+    except OSError:
+        return set()
+
+
+def _external_from_ref(ref: str) -> set[str]:
+    """读取指定 commit（或当前工作区）的 ruff external；不可得返回空集。"""
+    if not ref:
+        return _external_now()
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show", f"{ref}:backend/pyproject.toml"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        return _ruff_external_from_text(proc.stdout)
+    return set()
+
+
+def _newly_enabled_prefixes() -> set[str]:
+    """本批从 HEAD 的 external 移除的前缀（规则启用；显式 noqa 可重新基线化）。
+
+    旧快照取 HEAD（已提交、经审查）的 pyproject，而不是 baseline 里可手工修改的
+    `ruff_external`；无法读取、配置为空或不是纯缩减时返回空集，拒绝放宽。
+    """
+    old_external = _external_from_ref("HEAD")
+    new_external = _external_now()
+    if not old_external or not new_external <= old_external:
+        return set()
+    return old_external - new_external
+
+
 def load_baseline() -> dict:
     if not BASELINE_PATH.exists():
         _fail(
@@ -115,6 +183,9 @@ def load_baseline() -> dict:
     for key, value in data["metrics"].items():
         if key not in DEFINITIONS or not isinstance(value, int) or value < 0:
             _fail(f"基线指标非法: {key!r}={value!r}")
+    external = data.get("ruff_external")
+    if not isinstance(external, list) or not all(isinstance(item, str) for item in external):
+        _fail(f"基线 ruff_external 非法（需字符串列表）: {external!r}")
     return data
 
 
@@ -170,6 +241,19 @@ def cmd_check(args: argparse.Namespace) -> int:
         if key not in baseline["metrics"]:
             failures.append(f"{key}: 新指标未入 baseline（先运行 baseline --update）")
 
+    # baseline 的 ruff_external 是配置快照，必须与当前 pyproject 一致；
+    # 手工写回已移除前缀/删除字段都会被这里或 load_baseline 拦截。
+    baseline_external = set(baseline["ruff_external"])
+    current_external = _external_now()
+    if baseline_external != current_external:
+        only_baseline = sorted(baseline_external - current_external)
+        only_current = sorted(current_external - baseline_external)
+        failures.append(
+            "ruff_external: baseline 与当前 pyproject 不一致"
+            f"（baseline 独有: {', '.join(only_baseline) or '无'}；"
+            f"当前独有: {', '.join(only_current) or '无'}；先运行 baseline --update）"
+        )
+
     mode = "暂存区" if args.staged else "工作区"
     print(f"[metrics] 检查范围={args.scope} 模式={mode}")
     for item in tighter:
@@ -183,8 +267,12 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def _comparable(data: dict) -> dict:
-    """基线一致性只比较指标；commit 是生成元数据，不参与门禁。"""
-    return {"version": data.get("version"), "metrics": data.get("metrics")}
+    """基线一致性比较指标与配置快照；commit 是生成元数据，不参与门禁。"""
+    return {
+        "version": data.get("version"),
+        "metrics": data.get("metrics"),
+        "ruff_external": sorted(data.get("ruff_external") or []),
+    }
 
 
 def cmd_baseline(args: argparse.Namespace) -> int:
@@ -192,16 +280,32 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         _fail("--update 必须同时提供 --reason <原因>（baseline 更新需可审计）")
 
     old_exists = BASELINE_PATH.exists()
-    old = load_baseline() if old_exists else {"version": 1, "metrics": {}}
+    old = load_baseline() if old_exists else {"version": 1, "metrics": {}, "ruff_external": []}
     current_all = scan(staged=False, scope=args.scope)
     current = _filter_scope(current_all, args.scope)
 
+    if old_exists:
+        # 防止把已移除前缀手工写回 baseline 来伪造“规则启用”；HEAD 才是可审计的旧快照。
+        head_external = _external_from_ref("HEAD")
+        stale = sorted(set(old["ruff_external"]) - head_external)
+        if stale:
+            _fail(
+                "baseline ruff_external 含 HEAD 配置之外的条目"
+                f"（疑似手工写回已移除前缀或基线过期）: {', '.join(stale)}；拒绝更新"
+            )
+
     merged = dict(old.get("metrics", {}))
+    # 规则从 external 启用后，存量触发点必须写显式 noqa（或安全收窄），
+    # 因此 *_noqa 指标允许重新基线化；未启用规则时仍严格只减不增。
+    enabled_prefixes = _newly_enabled_prefixes()
     failures: list[str] = []
     for key, value in current.items():
         if key in merged:
             if value > merged[key]:
-                failures.append(f"{key}: 不得增大（baseline {merged[key]} -> {value}）")
+                if key.endswith("_noqa") and enabled_prefixes:
+                    merged[key] = value
+                else:
+                    failures.append(f"{key}: 不得增大（baseline {merged[key]} -> {value}）")
             else:
                 merged[key] = value
         else:
@@ -225,6 +329,7 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         "commit": commit,
         "commit_date": commit_date,
         "metrics": merged,
+        "ruff_external": sorted(_external_from_ref("")),
     }
 
     if not args.update:

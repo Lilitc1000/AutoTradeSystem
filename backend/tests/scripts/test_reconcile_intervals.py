@@ -290,7 +290,7 @@ class TestReport:
     def test_sanitize_redacts_tq_credentials(self, monkeypatch) -> None:
         monkeypatch.setenv("TQ_USER", "user-secret")
         monkeypatch.setenv("TQ_PASS", "pass-secret")
-        text = script._sanitize("login user-secret pass-secret failed")  # noqa: SLF001
+        text = script._sanitize("login user-secret pass-secret failed")
         assert "user-secret" not in text
         assert "pass-secret" not in text
         assert "<redacted>" in text
