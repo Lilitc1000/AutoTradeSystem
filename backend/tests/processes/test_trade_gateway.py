@@ -26,6 +26,10 @@ from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes import trade_gateway_guards as tg_guards
 from futures_trading.processes import trade_gateway_helpers as tg_helpers
 from futures_trading.processes import trade_gateway_margin as tg_margin
+from futures_trading.processes import trade_gateway_protective_execute as tg_execute
+from futures_trading.processes import trade_gateway_protective_recovery as tg_recovery
+from futures_trading.processes import trade_gateway_reconcile as tg_reconcile
+from futures_trading.processes import trade_gateway_session_resync as tg_resync
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
     GatewaySession,
@@ -37,9 +41,9 @@ from futures_trading.processes.trade_gateway import (
     _ScopedBus,
 )
 from futures_trading.trading.application.account import service as account_service_module
+from futures_trading.trading.application.execution import ExecutionResult, lock_guard
 from futures_trading.trading.application.execution import broker_sync as broker_sync_module
 from futures_trading.trading.application.execution import fill_writer as fill_writer_module
-from futures_trading.trading.application.execution import lock_guard
 from futures_trading.trading.application.execution import order_projection as order_projection_module
 from futures_trading.trading.application.execution import outbox_consume_status as outbox_consume_status_module
 from futures_trading.trading.application.execution import reconcile_status_store as reconcile_status_store_module
@@ -213,7 +217,6 @@ class FakeExecutor:
         self.calls.append(command)
         if self._raise:
             raise RuntimeError("boom")
-        from futures_trading.trading.application.execution import ExecutionResult
 
         result = ExecutionResult(
             requested=command.quantity,
@@ -665,7 +668,6 @@ class _RouterSession:
 
             async def execute(self, command: OrderCommand) -> Any:
                 self.owner.executed.append(command)
-                from futures_trading.trading.application.execution import ExecutionResult
 
                 return ExecutionResult(
                     requested=command.quantity,
@@ -1085,9 +1087,9 @@ async def test_wait_for_preflight_retries_until_recovered(
             close()
         raise TimeoutError
 
-    monkeypatch.setattr(tg_module, "_run_startup_preflight", _flaky)
+    monkeypatch.setattr(tg_resync, "_run_startup_preflight", _flaky)
     monkeypatch.setattr(reconcile_status_store_module, "write_preflight_status", _capture)
-    monkeypatch.setattr(tg_module.asyncio, "wait_for", _fast_wait)
+    monkeypatch.setattr(tg_resync.asyncio, "wait_for", _fast_wait)
     try:
         recovered = await gateway._wait_for_preflight()
     finally:
@@ -1707,13 +1709,10 @@ async def test_restart_resync_passes_backfill_stats_to_reconcile_status(
     assert stats["trades"] == 1
 
 
-@pytest.mark.parametrize(
-    ("retry_count", "expected"),
-    [(1, 2.0), (2, 4.0), (3, 8.0), (4, 16.0), (5, 30.0), (9, 30.0)],
-)
+@pytest.mark.parametrize(("retry_count", "expected"), [(1, 2.0), (2, 4.0), (3, 8.0), (4, 16.0), (5, 30.0), (9, 30.0)])
 def test_resync_retry_delay_matches_actual_schedule(retry_count: int, expected: float) -> None:
     """resync 退避 2/4/8/16/30s 与实际调度同源。"""
-    assert tg_module._resync_retry_delay(retry_count) == expected
+    assert tg_helpers._resync_retry_delay(retry_count) == expected
 
 
 async def test_restart_resync_failure_next_retry_matches_backoff(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1853,7 +1852,7 @@ async def test_settlement_session_equity_uses_balance(db: Database, monkeypatch:
     """日终结算快照 equity 取 Balance，不取 Available；按账号落库。"""
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(settlement_module, "database", db)
-    monkeypatch.setattr(tg_module, "should_snapshot", lambda _now: True)
+    monkeypatch.setattr(tg_reconcile, "should_snapshot", lambda _now: True)
     account_id = await _seed_resync_account(db)
 
     class _SettlementGateway:
@@ -2632,7 +2631,7 @@ async def test_order_consumer_starts_before_ctp_connect(
     async def no_write_preflight_status(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(tg_module, "_run_startup_preflight", preflight_ok)
+    monkeypatch.setattr(tg_resync, "_run_startup_preflight", preflight_ok)
     monkeypatch.setattr(reconcile_status_store_module, "write_preflight_status", no_write_preflight_status)
 
     original_consume = tg_module.consume_orders
@@ -3062,8 +3061,6 @@ class _ScriptedExecutor:
         return _Status()
 
     async def execute(self, command: OrderCommand, tick: Tick | None = None) -> Any:
-        from futures_trading.trading.application.execution import ExecutionResult
-
         self.calls.append((command, tick))
         item = self.script.pop(0) if self.script else command.quantity
         if isinstance(item, Exception):
@@ -3195,7 +3192,7 @@ async def test_protective_stale_tick_defers_without_submitting(db: Database, mon
     )
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    stale_ts = datetime.now(UTC) - timedelta(seconds=tg_module.PROTECTIVE_TICK_MAX_AGE_SECONDS + 10)
+    stale_ts = datetime.now(UTC) - timedelta(seconds=tg_helpers.PROTECTIVE_TICK_MAX_AGE_SECONDS + 10)
     monkeypatch.setattr(
         gateway,
         "_protective_tick",
@@ -3392,7 +3389,7 @@ async def test_resync_stall_alert_is_written_once_and_logs_are_throttled(
         resync_complete=False,
         active=True,
     )
-    session.resync_failed_since = time.monotonic() - tg_module.RESYNC_STALL_ALERT_SECONDS - 1
+    session.resync_failed_since = time.monotonic() - tg_helpers.RESYNC_STALL_ALERT_SECONDS - 1
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
@@ -3453,8 +3450,6 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """撤单未确认/未成交（completed=False、filled=0）不得直接 REJECTED。"""
-    from futures_trading.trading.application.execution import ExecutionResult
-
     patch_gateway_db(monkeypatch, db)
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -3486,8 +3481,6 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """只有柜台明确拒单（rejected=True 且零成交）才置 REJECTED。"""
-    from futures_trading.trading.application.execution import ExecutionResult
-
     patch_gateway_db(monkeypatch, db)
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_protective(db, quantity="2")
@@ -3546,7 +3539,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
     """其它订单同时平仓放大持仓差，不得把本单误判为全部成交。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
     # 执行前总持仓 5（本单 3 + 其它订单 2）；执行期间本单成交 1 手、
     # 其它订单平掉 2 手 → 持仓差为 3，旧逻辑会把本单误算成 3 手全平。
@@ -3568,7 +3561,7 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
     """其它订单同时开仓掩盖持仓差，本单剩余量仍按本单成交计算。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="3")
     # 执行前总持仓 3；本单成交 1、其它订单新开 3 → 执行后总持仓 5。
     executor = _ScriptedExecutor(["1"], db=db)
@@ -3587,7 +3580,7 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
     """执行器报成交但成交投影未落库时，不得按持仓差补量或 rearm。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     # 执行器报 2 手成交，但没有任何成交投影落库；持仓从 2 → 0。
     executor = _ScriptedExecutor(["2"])
@@ -3609,8 +3602,8 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
     """撤单未确认 + 残留活动订单时保持 EXECUTING，不重复平仓。"""
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_CANCEL_CONFIRM_SECONDS", 0.1)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_CANCEL_CONFIRM_SECONDS", 0.1)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     await _seed_residual_order(db, account_id=account_id, protective_id="po-w1-09", status="SUBMITTED")
     # 本单成交 1 手；撤单接口调用成功但订单一直显示 SUBMITTED（未确认）。
@@ -3635,11 +3628,9 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """零成交 rearm 后有冷却，下一 tick 不会每秒重复发单。"""
-    from futures_trading.trading.application.execution import ExecutionResult
-
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 30.0)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 30.0)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     executor = _ScriptedExecutor(
         [
@@ -3668,12 +3659,10 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """连续零成交达到最大重试后保持 EXECUTING + P0，不再自动 rearm。"""
-    from futures_trading.trading.application.execution import ExecutionResult
-
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 0.0)
-    monkeypatch.setattr(tg_module, "PROTECTIVE_REARM_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(tg_recovery, "PROTECTIVE_REARM_COOLDOWN_SECONDS", 0.0)
+    monkeypatch.setattr(tg_execute, "PROTECTIVE_REARM_MAX_ATTEMPTS", 2)
     owner_id, account_id = await _seed_protective(db, quantity="2")
     zero = ExecutionResult(
         requested=Quantity(Decimal("2")),
@@ -5488,11 +5477,11 @@ class TestExecutionQuoteGateConsume:
 def test_broker_snapshot_fresh_rejects_stale_or_invalid() -> None:
     """P1：Redis 资金快照超过 180s/缺失/非法/未来时间均视为不可用。"""
     now = datetime(2026, 11, 21, 10, 0, tzinfo=UTC)
-    assert tg_module._broker_snapshot_fresh((now - timedelta(seconds=179)).isoformat(), now=now)
-    assert not tg_module._broker_snapshot_fresh((now - timedelta(seconds=181)).isoformat(), now=now)
-    assert not tg_module._broker_snapshot_fresh(None, now=now)
-    assert not tg_module._broker_snapshot_fresh("not-a-time", now=now)
-    assert not tg_module._broker_snapshot_fresh((now + timedelta(seconds=1)).isoformat(), now=now)
+    assert tg_helpers._broker_snapshot_fresh((now - timedelta(seconds=179)).isoformat(), now=now)
+    assert not tg_helpers._broker_snapshot_fresh((now - timedelta(seconds=181)).isoformat(), now=now)
+    assert not tg_helpers._broker_snapshot_fresh(None, now=now)
+    assert not tg_helpers._broker_snapshot_fresh("not-a-time", now=now)
+    assert not tg_helpers._broker_snapshot_fresh((now + timedelta(seconds=1)).isoformat(), now=now)
 
 
 async def test_cached_broker_account_skips_stale_snapshot(
@@ -5522,7 +5511,7 @@ async def test_cached_broker_account_skips_stale_snapshot(
         async def aclose(self) -> None:
             return None
 
-    monkeypatch.setattr(tg_module.redis_async, "from_url", lambda *_a, **_k: _FakeRedis())
+    monkeypatch.setattr(tg_reconcile.redis_async, "from_url", lambda *_a, **_k: _FakeRedis())
     gateway = object.__new__(tg_module.TradeGateway)
     fresh = await gateway._cached_broker_account(7)
     assert fresh["Balance"] == "1000000"
@@ -6103,13 +6092,13 @@ async def test_fill_snapshot_none_rows_is_failure_not_flat(db: Database, monkeyp
         rules = (
             (
                 await session.execute(
-                    select(models.RiskEvent.rule).where(models.RiskEvent.rule == tg_module.MANUAL_CLOSE_SNAPSHOT_STALE)
+                    select(models.RiskEvent.rule).where(models.RiskEvent.rule == tg_helpers.MANUAL_CLOSE_SNAPSHOT_STALE)
                 )
             )
             .scalars()
             .all()
         )
-    assert rules == [tg_module.MANUAL_CLOSE_SNAPSHOT_STALE]
+    assert rules == [tg_helpers.MANUAL_CLOSE_SNAPSHOT_STALE]
 
 
 # ---- 触发前确认无持仓 → ARMED 直接 CANCELLED（非 REJECTED） ----

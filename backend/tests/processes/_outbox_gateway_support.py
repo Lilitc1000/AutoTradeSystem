@@ -16,6 +16,12 @@ from futures_trading.processes import (
     trade_gateway_guards,
     trade_gateway_helpers,
     trade_gateway_margin,
+    trade_gateway_protective_execute,
+    trade_gateway_protective_recovery,
+    trade_gateway_protective_trigger,
+    trade_gateway_reconcile,
+    trade_gateway_session_resync,
+    trade_gateway_settlement_fetch,
     trade_gateway_support,
 )
 from futures_trading.trading.application.execution import (
@@ -72,6 +78,7 @@ def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
         trade_gateway_guards,
         trade_gateway_helpers,
         trade_gateway_margin,
+        trade_gateway_reconcile,
         trade_gateway_support,
         outbox_order_execution,
         outbox_cancel_execution,
@@ -79,6 +86,16 @@ def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
         outbox_consumer_support,
     ):
         monkeypatch.setattr(module, "database", db)
+    # LF7-A/B：保护单 mixin 只经主模块 ``_persist_risk_event`` 写库，自身没有
+    # ``database`` 全局；仍登记为 patch 目标以覆盖后续迁移，属性缺失不报错。
+    for module in (
+        trade_gateway_protective_execute,
+        trade_gateway_protective_recovery,
+        trade_gateway_protective_trigger,
+        trade_gateway_session_resync,
+        trade_gateway_settlement_fetch,
+    ):
+        monkeypatch.setattr(module, "database", db, raising=False)
 
 
 def stub_outbox_store(monkeypatch: Any, get_outbox: Any, noop: Any) -> None:

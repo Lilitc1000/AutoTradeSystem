@@ -1,9 +1,8 @@
 {
-  "commit": "e55ed574d84f2e9013374e2b46442e71c3868f86",
-  "commit_date": "2026-12-12T21:56:20+08:00",
+  "commit": "3ed1c023250fd4430707c959aa22fdde0a71224a",
+  "commit_date": "2026-12-13T01:22:44+08:00",
   "frozen": {
-    "backend/src/futures_trading/processes/trade_gateway.py": 3254,
-    "backend/tests/processes/test_trade_gateway.py": 6254
+    "backend/tests/processes/test_trade_gateway.py": 6243
   },
   "thresholds": {
     "categories": {

@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from futures_trading.processes import trade_gateway as tg_module
+from futures_trading.processes import trade_gateway_settlement_fetch as sg_module
 from futures_trading.processes.trade_gateway import TradeGateway
 
 pytestmark = pytest.mark.asyncio
@@ -51,7 +52,7 @@ class FakeBus:
 
     async def subscribe(self, *channels: str):  # noqa: ARG002 - FakeBus.subscribe 对齐真实总线签名，channels 参数未被使用
         for payload in self._messages:
-            yield tg_module.SETTLEMENT_FETCH_REQUEST_CHANNEL, payload
+            yield sg_module.SETTLEMENT_FETCH_REQUEST_CHANNEL, payload
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         self.published.append((channel, payload))
@@ -129,18 +130,18 @@ async def test_success_writes_result_key_and_publishes_done() -> None:
 
     await _handle(gateway, sessions, _payload("job-1"), bus=bus, redis=redis)
 
-    key = f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-1"
+    key = f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-1"
     result = json.loads(redis.data[key])
     assert result["ok"] is True
     assert result["raw_b64"] == RAW_B64
     assert result["trading_day"] == "20261103"
     assert result["packets"] == 3
     assert result["request_id"] == "req-job-1"
-    assert redis.ttl[key] == tg_module.SETTLEMENT_FETCH_RESULT_TTL_SECONDS
+    assert redis.ttl[key] == sg_module.SETTLEMENT_FETCH_RESULT_TTL_SECONDS
     assert fake_gateway.calls == ["20261103"]
 
     channel, done = bus.published[-1]
-    assert channel == tg_module.SETTLEMENT_FETCH_DONE_CHANNEL
+    assert channel == sg_module.SETTLEMENT_FETCH_DONE_CHANNEL
     assert done == {
         "job_id": "job-1",
         "account_id": 1,
@@ -162,7 +163,7 @@ async def test_no_session_returns_no_session_without_querying() -> None:
 
     await _handle(gateway, {2: _session(fake_gateway, 2)}, _payload("job-2"), bus=bus, redis=redis)
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-2"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-2"])
     assert result["ok"] is False
     assert result["error_code"] == "NO_SESSION"
     assert "raw_b64" not in result
@@ -179,14 +180,14 @@ async def test_query_failure_returns_error_code_only() -> None:
 
     await _handle(gateway, sessions, _payload("job-3"), bus=bus, redis=redis)
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-3"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-3"])
     assert result["ok"] is False
     assert result["error_code"] == "QUERY_FAILED"
     assert "raw_b64" not in result
 
 
 async def test_timeout_returns_timeout_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tg_module, "SETTLEMENT_FETCH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(sg_module, "SETTLEMENT_FETCH_TIMEOUT_SECONDS", 0.05)
     gateway = TradeGateway([], dry_run=True)
     fake_gateway = FakeGateway(delay=0.2)
     sessions = {1: _session(fake_gateway)}
@@ -195,7 +196,7 @@ async def test_timeout_returns_timeout_code(monkeypatch: pytest.MonkeyPatch) -> 
 
     await _handle(gateway, sessions, _payload("job-4"), bus=bus, redis=redis)
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-4"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-4"])
     assert result["error_code"] == "TIMEOUT"
 
 
@@ -216,7 +217,7 @@ async def test_worker_classification_maps_to_error_codes(status: str, code: str)
 
     await _handle(gateway, sessions, _payload("job-x"), bus=bus, redis=redis)
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-x"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-x"])
     assert result["error_code"] == code
     assert "raw_b64" not in result
 
@@ -236,7 +237,7 @@ async def test_gateway_does_not_touch_database(monkeypatch: pytest.MonkeyPatch) 
 
     await _handle(gateway, sessions, _payload("job-5"), bus=bus, redis=redis)
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-5"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-5"])
     assert result["ok"] is True
     assert gateway._settlement_fetch_inflight == 0
 
@@ -287,8 +288,8 @@ async def test_loop_isolates_single_request_exception() -> None:
         timeout=3,
     )
 
-    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-bad"])["error_code"] == "QUERY_FAILED"
-    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-good"])["ok"] is True
+    assert json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-bad"])["error_code"] == "QUERY_FAILED"
+    assert json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-good"])["ok"] is True
     assert len(bus.published) == 2
 
 
@@ -311,7 +312,7 @@ async def test_session_not_ready_returns_session_not_ready_without_querying() ->
         redis=redis,
     )
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-not-ready"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-not-ready"])
     assert result["ok"] is False
     assert result["error_code"] == "SESSION_NOT_READY"
     assert "raw_b64" not in result
@@ -332,7 +333,7 @@ async def test_missing_account_id_is_invalid_request() -> None:
         redis=redis,
     )
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-no-account"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-no-account"])
     assert result["ok"] is False
     assert result["error_code"] == "INVALID_REQUEST"
     assert "raw_b64" not in result
@@ -354,7 +355,7 @@ async def test_missing_job_id_still_publishes_invalid_request() -> None:
 
     assert redis.data == {}
     channel, done = bus.published[-1]
-    assert channel == tg_module.SETTLEMENT_FETCH_DONE_CHANNEL
+    assert channel == sg_module.SETTLEMENT_FETCH_DONE_CHANNEL
     assert done["error_code"] == "INVALID_REQUEST"
     assert done["result_key"] == ""
 
@@ -373,7 +374,7 @@ async def test_invalid_trading_day_format_is_invalid_request() -> None:
         redis=redis,
     )
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-iso"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-iso"])
     assert result["error_code"] == "INVALID_REQUEST"
     assert fake_gateway.calls == []
 
@@ -393,7 +394,7 @@ async def test_ok_with_empty_raw_is_query_failed() -> None:
         redis=redis,
     )
 
-    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-empty-raw"])
+    result = json.loads(redis.data[f"{sg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-empty-raw"])
     assert result["ok"] is False
     assert result["error_code"] == "QUERY_FAILED"
     assert "raw_b64" not in result
