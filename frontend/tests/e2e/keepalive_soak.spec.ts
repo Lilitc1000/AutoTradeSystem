@@ -13,25 +13,19 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
+import type {
+  AllocationNode,
+  AllocationProfile,
+  DetachedNodeDescriptor,
+  HeapSnapshot,
+  LooseCdp,
+} from "./cdp_types";
 
 const EVID_DIR = process.env.E2E_SHOT_DIR || "";
 const ROUNDS = 20;
 const IDLE_TOTAL_MS = 300_000;
 const IDLE_STEP_MS = 60_000;
 const GROWTH_LIMIT = 0.1;
-
-interface LooseCdp {
-  // CDP 是动态协议：命令返回值/事件负载随 method 变化，保留 any 作为协议边界。
-  send(method: string, params?: Record<string, unknown>): Promise<any>;
-  on(event: string, handler: (payload: unknown) => void): void;
-  off(event: string, handler: (payload: unknown) => void): void;
-}
-
-/** CDP `DOM.getDetachedDomNodes` 的最小返回结构（Playwright 未暴露该实验域类型）。 */
-interface DetachedNodeDescriptor {
-  nodeName?: string;
-  treeNode?: { nodeName?: string };
-}
 
 /** soak 脚本在列表卡片上打的 DOM 复用标记。 */
 type SoakCardElement = HTMLElement & { __soakCard?: number };
@@ -288,7 +282,7 @@ function pctChange(start: number | null, end: number | null): number | null {
   return (end - start) / start;
 }
 
-async function snapshotJson(cdp: LooseCdp): Promise<any> {
+async function snapshotJson(cdp: LooseCdp): Promise<HeapSnapshot> {
   const chunks: string[] = [];
   const handler = (payload: unknown) =>
     chunks.push(String((payload as { chunk?: string }).chunk ?? ""));
@@ -302,18 +296,22 @@ async function snapshotJson(cdp: LooseCdp): Promise<any> {
   } finally {
     cdp.off("HeapProfiler.addHeapSnapshotChunk", handler);
   }
-  return JSON.parse(chunks.join(""));
+  return JSON.parse(chunks.join("")) as HeapSnapshot;
 }
 
 /** 从 heap snapshot 找 detached 节点并回溯 retainer 链（仅增长超标时调用）。 */
-function analyzeDetached(snapshot: any): unknown {
+function analyzeDetached(snapshot: HeapSnapshot): unknown {
   const meta = snapshot.snapshot.meta;
   const nodeFields: string[] = meta.node_fields;
   const edgeFields: string[] = meta.edge_fields;
   const nodeTypes: string[] = meta.node_types[0];
   const edgeTypes: string[] = meta.edge_types[0];
-  const nodeIndex = Object.fromEntries(nodeFields.map((name, i) => [name, i]));
-  const edgeIndex = Object.fromEntries(edgeFields.map((name, i) => [name, i]));
+  const nodeIndex: Record<string, number> = Object.fromEntries(
+    nodeFields.map((name, i) => [name, i] as [string, number]),
+  );
+  const edgeIndex: Record<string, number> = Object.fromEntries(
+    edgeFields.map((name, i) => [name, i] as [string, number]),
+  );
   const strings: string[] = snapshot.strings;
   const nodes: number[] = snapshot.nodes;
   const edges: number[] = snapshot.edges;
@@ -325,7 +323,7 @@ function analyzeDetached(snapshot: any): unknown {
   const detachedIndexes: number[] = [];
   for (let i = 0; i < nodeCount; i += 1) {
     const name = nodeName(i);
-    const detachedness = nodeIndex.detachedness === undefined ? 0 : nodes[i * nf + nodeIndex.detachedness];
+    const detachedness = "detachedness" in nodeIndex ? nodes[i * nf + nodeIndex.detachedness] : 0;
     if (name.startsWith("Detached ") || detachedness === 2) detachedIndexes.push(i);
   }
   const reverse = new Map<number, { from: number; edge: string }[]>();
@@ -367,12 +365,12 @@ function analyzeDetached(snapshot: any): unknown {
 }
 
 /** allocation sampling：按函数聚合 selfSize，返回 top N。 */
-function allocationTop(profile: any, limit = 15): [string, number][] {
+function allocationTop(profile: AllocationProfile | undefined, limit = 15): [string, number][] {
   const totals = new Map<string, number>();
-  const walk = (node: any) => {
-    const frame = node.callFrame ?? {};
-    const url = String(frame.url ?? "").replace(/^https?:\/\/[^/]+/, "");
-    const key = `${frame.functionName || "(anonymous)"} @ ${url}:${frame.lineNumber ?? 0}`;
+  const walk = (node: AllocationNode) => {
+    const frame = node.callFrame;
+    const url = String(frame?.url ?? "").replace(/^https?:\/\/[^/]+/, "");
+    const key = `${frame?.functionName || "(anonymous)"} @ ${url}:${frame?.lineNumber ?? 0}`;
     totals.set(key, (totals.get(key) ?? 0) + Number(node.selfSize ?? 0));
     for (const child of node.children ?? []) walk(child);
   };

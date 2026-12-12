@@ -13,6 +13,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
+import type { DetachedNodeDescriptor, LooseCdp } from "./cdp_types";
 
 const EVID_DIR = process.env.E2E_SHOT_DIR || "";
 const ROUNDS = 20;
@@ -23,19 +24,6 @@ const IDLE_STEP_MS = 60_000;
 const GROWTH_LIMIT = 0.1;
 
 test.use({ launchOptions: { args: ["--js-flags=--expose-gc"] } });
-
-interface LooseCdp {
-  // CDP 是动态协议：命令返回值/事件负载随 method 变化，保留 any 作为协议边界。
-  send(method: string, params?: Record<string, unknown>): Promise<any>;
-  on(event: string, handler: (payload: unknown) => void): void;
-  off(event: string, handler: (payload: unknown) => void): void;
-}
-
-/** CDP `DOM.getDetachedDomNodes` 的最小返回结构（Playwright 未暴露该实验域类型）。 */
-interface DetachedNodeDescriptor {
-  nodeName?: string;
-  treeNode?: { nodeName?: string };
-}
 
 /** 允许替换 createElement 的 document（soak 统计 canvas 创建次数）。 */
 type PatchedDocument = Document & {

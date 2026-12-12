@@ -10,7 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings=0",
     "knip": "knip --include files,exports,dependencies",
     "madge": "madge --circular src",
     "duplication": "npx jscpd src tests --config .jscpd.json",
