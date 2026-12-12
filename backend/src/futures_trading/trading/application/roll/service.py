@@ -911,7 +911,7 @@ async def retry_roll_plan(
 ) -> dict[str, Any]:
     """人工重试：仅 ``MANUAL_REQUIRED``/``RETRY_WAIT``（设计 §11）。"""
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .executor import retry_plan
+    from .executor_admin import retry_plan
 
     try:
         return await retry_plan(plan_id, actor=actor, reason=reason)
@@ -928,7 +928,7 @@ async def manual_resolve_roll_plan(
     if not str(reason).strip():
         raise ValidationError("reason 不能为空")
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .executor import manual_resolve_plan
+    from .executor_admin import manual_resolve_plan
 
     try:
         return await manual_resolve_plan(plan_id, actor=actor, reason=reason)
@@ -948,7 +948,7 @@ async def cancel_roll_plan(
 ) -> dict[str, Any]:
     """取消未提交平旧/无成交的计划（设计 §11/INV-ROLL-17）。"""
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
-    from .executor import cancel_plan
+    from .executor_admin import cancel_plan
 
     try:
         return await cancel_plan(plan_id, actor=actor, reason=reason)

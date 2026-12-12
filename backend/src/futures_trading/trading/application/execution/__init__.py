@@ -521,7 +521,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "cancelled_snapshot_keys": ".broker_sync",
     "FillWriter": ".fill_writer",
     "ManualCloseRunner": ".manual_close_runner",
-    "RealtimePosition": ".manual_close_runner",
+    "RealtimePosition": ".manual_close_runner_types",
     "BROKER_POSITIONS_KEY": ".reconciliation_service",
     "BROKER_POSITIONS_TTL_SECONDS": ".reconciliation_service",
     "BrokerGatewayPort": ".reconciliation_service",

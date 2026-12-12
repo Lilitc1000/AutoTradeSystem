@@ -25,6 +25,8 @@ from futures_trading.trading.application.roll.executor import (
     RollExecutor,
     order_signal_id,
 )
+from futures_trading.trading.application.roll.executor_admin import retry_plan
+from futures_trading.trading.application.roll.executor_repository import _order_id_of
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -348,7 +350,7 @@ class TestTerminalZeroFill:
         async with roll_db.session() as session:
             session.add(
                 Order(
-                    order_id=executor._order_id_of(first),
+                    order_id=_order_id_of(first),
                     idempotency_key=first.idempotency_key,
                     account_id=account_id,
                     instance_id="strat-rb-1",
@@ -641,7 +643,7 @@ class TestRetryAudit:
             account_id=account_id,
             status="MANUAL_REQUIRED",
         )
-        first = await executor.retry_plan("roll-retryaudit1", actor="ops", reason="same")
+        first = await retry_plan("roll-retryaudit1", actor="ops", reason="same")
         assert first["status"] == "CLOSE_SUBMITTED"
 
         async with roll_db.session() as session:
@@ -658,6 +660,6 @@ class TestRetryAudit:
                 update(RollPlan).where(RollPlan.plan_id == "roll-retryaudit1").values(status="MANUAL_REQUIRED")
             )
 
-        second = await executor.retry_plan("roll-retryaudit1", actor="ops", reason="same")
+        second = await retry_plan("roll-retryaudit1", actor="ops", reason="same")
         assert second["status"] == "OPEN_SUBMITTED"
         assert len(await _audits(roll_db, "roll.retry")) == 2

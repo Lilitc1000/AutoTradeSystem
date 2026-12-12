@@ -14,11 +14,13 @@ from futures_trading.common.types import Money
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.execution.projections import trading_day_start
 from futures_trading.trading.application.strategy.live.strategy_runtime import (
+    WATERMARK_STATE_KEY,
+    StrategyRuntime,
+)
+from futures_trading.trading.application.strategy.live.strategy_runtime_types import (
     RISK_BAR_FINAL_CONFLICT,
     RISK_BAR_MISSING_FINAL,
     RISK_BAR_PROVISIONAL_FINAL,
-    WATERMARK_STATE_KEY,
-    StrategyRuntime,
 )
 from futures_trading.trading.infrastructure.persistence import models
 from tests.support.cost import legacy_cost_model

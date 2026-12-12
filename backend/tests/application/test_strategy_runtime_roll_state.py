@@ -28,9 +28,9 @@ from futures_trading.trading.application.strategy.backtest.strategy_backtest imp
     build_strategy_report,
 )
 from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
-from futures_trading.trading.application.strategy.live.strategy_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy.live.strategy_runtime_types import (
     RISK_ROLL_OLD_PRICE_RETAINED,
-    StrategyRuntime,
 )
 from futures_trading.trading.domain.model.order import Order
 from futures_trading.trading.domain.model.position import Position

@@ -11,10 +11,8 @@ import pytest
 from sqlalchemy import select, update
 
 from futures_trading.trading.application.roll import executor
-from futures_trading.trading.application.roll.executor import (
-    RollExecutor,
-    manual_resolve_plan,
-)
+from futures_trading.trading.application.roll.executor import RollExecutor
+from futures_trading.trading.application.roll.executor_admin import manual_resolve_plan
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     ProtectiveOrder,

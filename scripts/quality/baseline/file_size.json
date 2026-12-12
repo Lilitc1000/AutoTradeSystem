@@ -1,6 +1,6 @@
 {
-  "commit": "df3d65676b1e9f0a024150bf472d4a5e66d44e83",
-  "commit_date": "2026-12-12T19:10:20+08:00",
+  "commit": "4ab8ca05bbf1913cee08683b3ccaf4d8f34f5ee1",
+  "commit_date": "2026-12-12T19:55:01+08:00",
   "frozen": {
     "backend/src/futures_trading/processes/trade_gateway.py": 4201,
     "backend/tests/processes/test_trade_gateway.py": 6524
@@ -38,10 +38,7 @@
   "warn": {
     "backend/src/futures_trading/processes/strategy_core.py": 1808,
     "backend/src/futures_trading/processes/tq_stream.py": 2052,
-    "backend/src/futures_trading/trading/application/execution/manual_close_runner.py": 2234,
-    "backend/src/futures_trading/trading/application/roll/executor.py": 2047,
     "backend/src/futures_trading/trading/application/settlement/fetch.py": 1616,
-    "backend/src/futures_trading/trading/application/strategy/live/strategy_runtime.py": 2267,
     "backend/src/futures_trading/trading/infrastructure/ctp/adapters.py": 2041,
     "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1779,
     "backend/tests/application/test_broker_sync.py": 1647,

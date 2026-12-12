@@ -84,7 +84,9 @@ from .execution import (
     roll_cost,
     roll_status_from_handled,
 )
-from .executor import (
+from .executor import RollExecutor as LiveRollExecutor
+from .executor_admin import cancel_plan, manual_resolve_plan, retry_plan, run_once
+from .executor_types import (
     AUDIT_CANCELLED,
     AUDIT_COMPLETED,
     AUDIT_MANUAL_REQUIRED,
@@ -102,13 +104,8 @@ from .executor import (
     RollExecutionDeps,
     RollExecutionReport,
     RollOrderBlocked,
-    cancel_plan,
-    manual_resolve_plan,
     order_signal_id,
-    retry_plan,
-    run_once,
 )
-from .executor import RollExecutor as LiveRollExecutor
 from .service import (
     AUDIT_DEFERRED,
     AUDIT_DETECTED,
