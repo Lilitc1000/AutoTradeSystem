@@ -1,39 +1,28 @@
 /** 账号 API（环境不可变）：纠正接口路径/载荷、403/409 可读错误、普通编辑不带 environment。 */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { accountsApi } from "../src/api/accounts";
-import { installRecordingFetch, type FetchCall, type FetchImpl } from "./helpers/api_fetch";
+import { useRecordingFetchFixture } from "./helpers/api_fetch";
 
-let calls: FetchCall[] = [];
-let impl: FetchImpl = async () => new Response("{}", { status: 200 });
-
-beforeEach(() => {
-  calls = [];
-  impl = async () => new Response("{}", { status: 200 });
-  installRecordingFetch(calls, () => impl);
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+const accountsFetch = useRecordingFetchFixture();
 
 describe("账号环境纠正 API", () => {
   it("correctEnvironment 使用 PATCH /{id}/environment 并携带 correction payload", async () => {
-    impl = async () => new Response(JSON.stringify({ id: 7 }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ id: 7 }), { status: 200 });
     await accountsApi.correctEnvironment(7, {
       environment: "LIVE",
       reason: "创建时误选仿真",
     });
-    expect(calls[0].url).toBe("/api/accounts/7/environment");
-    expect(calls[0].init?.method).toBe("PATCH");
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts/7/environment");
+    expect(accountsFetch.calls[0].init?.method).toBe("PATCH");
+    expect(JSON.parse(String(accountsFetch.calls[0].init?.body))).toEqual({
       environment: "LIVE",
       reason: "创建时误选仿真",
     });
   });
 
   it("非 admin 403：错误消息取后端 detail 原文", async () => {
-    impl = async () =>
+    accountsFetch.impl = async () =>
       new Response(JSON.stringify({ detail: "仅管理员可纠正账号环境" }), { status: 403 });
     await expect(
       accountsApi.correctEnvironment(7, { environment: "SIM", reason: "x" }),
@@ -41,7 +30,7 @@ describe("账号环境纠正 API", () => {
   });
 
   it("有绑定实例 409：错误消息取 detail.message，而非 API 原文", async () => {
-    impl = async () =>
+    accountsFetch.impl = async () =>
       new Response(
         JSON.stringify({
           detail: {
@@ -60,11 +49,11 @@ describe("账号环境纠正 API", () => {
 
 describe("普通编辑 API（环境不可变）", () => {
   it("update 只发送调用方字段，不注入 environment", async () => {
-    impl = async () => new Response(JSON.stringify({ id: 7 }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ id: 7 }), { status: 200 });
     await accountsApi.update(7, { name: "改名" });
-    expect(calls[0].url).toBe("/api/accounts/7");
-    expect(calls[0].init?.method).toBe("PUT");
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ name: "改名" });
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts/7");
+    expect(accountsFetch.calls[0].init?.method).toBe("PUT");
+    expect(JSON.parse(String(accountsFetch.calls[0].init?.body))).toEqual({ name: "改名" });
   });
 });
 
@@ -81,27 +70,27 @@ describe("CTP 服务窗口 ctp_session_profile", () => {
   };
 
   it("create 原样提交 CTP 服务窗口枚举", async () => {
-    impl = async () => new Response(JSON.stringify({ id: 8 }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ id: 8 }), { status: 200 });
     await accountsApi.create({ ...createPayload, ctp_session_profile: "SIMNOW_7X24" });
-    expect(calls[0].url).toBe("/api/accounts");
-    expect(calls[0].init?.method).toBe("POST");
-    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts");
+    expect(accountsFetch.calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(accountsFetch.calls[0].init?.body))).toMatchObject({
       ctp_session_profile: "SIMNOW_7X24",
     });
   });
 
   it("update 可单独提交 CTP 服务窗口，不夹带 environment", async () => {
-    impl = async () => new Response(JSON.stringify({ id: 8 }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ id: 8 }), { status: 200 });
     await accountsApi.update(8, { ctp_session_profile: "STANDARD" });
-    expect(calls[0].url).toBe("/api/accounts/8");
-    expect(calls[0].init?.method).toBe("PUT");
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts/8");
+    expect(accountsFetch.calls[0].init?.method).toBe("PUT");
+    expect(JSON.parse(String(accountsFetch.calls[0].init?.body))).toEqual({
       ctp_session_profile: "STANDARD",
     });
   });
 
   it("列表视图读取 ctp_session_profile", async () => {
-    impl = async () =>
+    accountsFetch.impl = async () =>
       new Response(
         JSON.stringify({
           accounts: [{ id: 8, name: "账号", ctp_session_profile: "SIMNOW_7X24" }],
@@ -115,7 +104,7 @@ describe("CTP 服务窗口 ctp_session_profile", () => {
 
 describe("W-MA-E 切换预检/激活 API", () => {
   it("switchPreflight 走 GET /{id}/switch-preflight 并保留容量/retained 字段", async () => {
-    impl = async () =>
+    accountsFetch.impl = async () =>
       new Response(
         JSON.stringify({
           current_account_id: 1,
@@ -138,8 +127,8 @@ describe("W-MA-E 切换预检/激活 API", () => {
         { status: 200 },
       );
     const result = await accountsApi.switchPreflight(2);
-    expect(calls[0].url).toBe("/api/accounts/2/switch-preflight");
-    expect(calls[0].init?.method).toBe("GET");
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts/2/switch-preflight");
+    expect(accountsFetch.calls[0].init?.method).toBe("GET");
     expect(result.retained_after_switch).toBe(true);
     expect(result.retained_reasons).toEqual(["POSITION", "OPEN_ORDERS"]);
     expect(result.capacity_ok).toBe(true);
@@ -147,7 +136,7 @@ describe("W-MA-E 切换预检/激活 API", () => {
   });
 
   it("activate 提交 stop_instances 并解析 draining_instance_ids/retained_previous_ids", async () => {
-    impl = async () =>
+    accountsFetch.impl = async () =>
       new Response(
         JSON.stringify({
           id: 2,
@@ -159,9 +148,9 @@ describe("W-MA-E 切换预检/激活 API", () => {
         { status: 200 },
       );
     const result = await accountsApi.activate(2, { stop_instances: true });
-    expect(calls[0].url).toBe("/api/accounts/2/activate");
-    expect(calls[0].init?.method).toBe("POST");
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ stop_instances: true });
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts/2/activate");
+    expect(accountsFetch.calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(accountsFetch.calls[0].init?.body))).toEqual({ stop_instances: true });
     expect(result.draining_instance_ids).toEqual(["si-1"]);
     expect(result.retained_previous_ids).toEqual([1]);
   });
@@ -169,20 +158,20 @@ describe("W-MA-E 切换预检/激活 API", () => {
 
 describe("账号列表 owner 作用域", () => {
   it("默认不传 owner_id：由服务端返回当前用户自有账号", async () => {
-    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
     await accountsApi.list();
-    expect(calls[0].url).toBe("/api/accounts");
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts");
   });
 
   it("admin 显式筛选时携带 owner_id 查询参数", async () => {
-    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
     await accountsApi.list({ ownerId: 42 });
-    expect(calls[0].url).toBe("/api/accounts?owner_id=42");
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts?owner_id=42");
   });
 
   it("ownerId 为 null 等同默认自有范围，不发送空参数", async () => {
-    impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+    accountsFetch.impl = async () => new Response(JSON.stringify({ accounts: [] }), { status: 200 });
     await accountsApi.list({ ownerId: null });
-    expect(calls[0].url).toBe("/api/accounts");
+    expect(accountsFetch.calls[0].url).toBe("/api/accounts");
   });
 });

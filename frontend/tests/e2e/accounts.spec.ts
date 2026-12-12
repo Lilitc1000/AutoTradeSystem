@@ -66,6 +66,39 @@ async function listAccounts(page: Page): Promise<AccountRow[]> {
   return (await resp.json()).accounts as AccountRow[];
 }
 
+/** 账号用例公共生命周期：登录、记录测试前激活账号、进入账号页；
+ *  结束后按前缀清理临时账号并恢复原激活账号。各 describe 复用以避免 beforeEach/afterEach 重复。 */
+function useAccountLifecycle(prefix: string): { originalActiveId: number | null } {
+  const state = { originalActiveId: null as number | null };
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    state.originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
+    await page.goto("/accounts");
+    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
+  });
+  test.afterEach(async ({ page }) => {
+    if (!USERNAME || !PASSWORD) return;
+    try {
+      const accounts = await listAccounts(page);
+      for (const account of accounts) {
+        if (account.name.startsWith(prefix)) {
+          await page.request.delete(`/api/accounts/${account.id}`);
+        }
+      }
+      if (state.originalActiveId !== null) {
+        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例，
+        // 否则默认 activate 会 409 让清理失败。
+        await page.request.post(`/api/accounts/${state.originalActiveId}/activate`, {
+          data: { stop_instances: true },
+        });
+      }
+    } catch {
+      // 清理失败不影响用例结论（下次运行用新前缀）
+    }
+  });
+  return state;
+}
+
 /** 保存/纠正后列表刷新是异步的：等 /api/accounts 真正出现目标账号再取，
  *  避免 `find(...)!` 在账号尚未落库时变成 undefined 竞态。
  *  坚持查真实接口（page.request 不走 page.route），不用 mock 掩盖落库/纠正失败。 */
@@ -193,40 +226,12 @@ async function mockSwitchPreflight(
 }
 
 test.describe("交易账号：添加与切换", () => {
-  let originalActiveId: number | null = null;
-
-  test.beforeEach(async ({ page }) => {
-    await login(page);
-    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
-    await page.goto("/accounts");
-    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
-  });
-
-  test.afterEach(async ({ page }) => {
-    if (!USERNAME || !PASSWORD) return;
-    try {
-      const accounts = await listAccounts(page);
-      for (const account of accounts) {
-        if (account.name.startsWith(PREFIX)) {
-          await page.request.delete(`/api/accounts/${account.id}`);
-        }
-      }
-      if (originalActiveId !== null) {
-        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例，
-        // 否则默认 activate 会 409 让清理失败。
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
-          data: { stop_instances: true },
-        });
-      }
-    } catch {
-      // 清理失败不影响用例结论（下次运行用新前缀）
-    }
-  });
+  const lifecycle = useAccountLifecycle(PREFIX);
 
   test("添加两个账号，顶栏切换 + 账号页设为使用均正确", async ({ page }) => {
     // 预检若走真实后端，会依赖当前激活账号的持仓/挂单可用性而弹确认框；
     // 本用例只验证切换后的标签同步，风险确认路径由下方专项用例覆盖。
-    await mockSwitchPreflight(page, { currentAccountId: originalActiveId });
+    await mockSwitchPreflight(page, { currentAccountId: lifecycle.originalActiveId });
     const nameA = `${PREFIX}-A`;
     const nameB = `${PREFIX}-B`;
     const userIdA = uniqueUserId();
@@ -394,7 +399,7 @@ test.describe("交易账号：添加与切换", () => {
     await expect(cardB.getByText("未激活")).toBeVisible();
 
     await mockSwitchPreflight(page, {
-      currentAccountId: originalActiveId,
+      currentAccountId: lifecycle.originalActiveId,
       activeInstances: [{ instance_id: "si-e2e-1", status: "RUNNING" }],
     });
 
@@ -432,7 +437,7 @@ test.describe("交易账号：添加与切换", () => {
 
     const cardB = page.getByTestId("account-row").filter({ hasText: nameB });
     await mockSwitchPreflight(page, {
-      currentAccountId: originalActiveId,
+      currentAccountId: lifecycle.originalActiveId,
       positions: 2,
       orders: 1,
     });
@@ -485,35 +490,7 @@ test.describe("交易账号：添加与切换", () => {
 });
 
 test.describe("交易账号：环境（B-014）", () => {
-  let originalActiveId: number | null = null;
-
-  test.beforeEach(async ({ page }) => {
-    await login(page);
-    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
-    await page.goto("/accounts");
-    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
-  });
-
-  test.afterEach(async ({ page }) => {
-    if (!USERNAME || !PASSWORD) return;
-    try {
-      const accounts = await listAccounts(page);
-      for (const account of accounts) {
-        if (account.name.startsWith(PREFIX)) {
-          await page.request.delete(`/api/accounts/${account.id}`);
-        }
-      }
-      if (originalActiveId !== null) {
-        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例，
-        // 否则默认 activate 会 409 让清理失败。
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
-          data: { stop_instances: true },
-        });
-      }
-    } catch {
-      // 清理失败不影响用例结论（下次运行用新前缀）
-    }
-  });
+  useAccountLifecycle(PREFIX);
 
   test("创建可选环境；编辑环境只读且保存不提交 environment", async ({ page }) => {
     const name = `${PREFIX}-ENV`;
@@ -689,33 +666,7 @@ test.describe("交易账号：环境（B-014）", () => {
 });
 
 test.describe("交易账号：CTP 服务窗口", () => {
-  let originalActiveId: number | null = null;
-
-  test.beforeEach(async ({ page }) => {
-    await login(page);
-    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
-    await page.goto("/accounts");
-    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
-  });
-
-  test.afterEach(async ({ page }) => {
-    if (!USERNAME || !PASSWORD) return;
-    try {
-      const accounts = await listAccounts(page);
-      for (const account of accounts) {
-        if (account.name.startsWith(PREFIX)) {
-          await page.request.delete(`/api/accounts/${account.id}`);
-        }
-      }
-      if (originalActiveId !== null) {
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
-          data: { stop_instances: true },
-        });
-      }
-    } catch {
-      // 清理失败不影响用例结论（下次运行用新前缀）
-    }
-  });
+  useAccountLifecycle(PREFIX);
 
   test("默认标准窗口；编辑可改 SimNow 7×24 并回显当前值", async ({ page }) => {
     const name = `${PREFIX}-CTP`;
@@ -828,36 +779,7 @@ async function fillAccountWithoutAuth(
 }
 
 test.describe("交易账号：认证开关（R-25）", () => {
-  let originalActiveId: number | null = null;
-
-  test.beforeEach(async ({ page }) => {
-    await login(page);
-    // 新建账号会被后端自动激活（auto_activated）；先记录原激活账号，用例结束恢复，
-    // 避免临时账号污染后续 spec 的激活上下文。
-    originalActiveId = (await listAccounts(page)).find((a) => a.is_active)?.id ?? null;
-    await page.goto("/accounts");
-    await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
-  });
-
-  test.afterEach(async ({ page }) => {
-    if (!USERNAME || !PASSWORD) return;
-    try {
-      const accounts = await listAccounts(page);
-      for (const account of accounts) {
-        if (account.name.startsWith(E2E_ACCOUNT_PREFIX)) {
-          await page.request.delete(`/api/accounts/${account.id}`);
-        }
-      }
-      if (originalActiveId !== null) {
-        // B-016：E2E 可能残留活动实例；恢复原激活账号时显式允许先停实例。
-        await page.request.post(`/api/accounts/${originalActiveId}/activate`, {
-          data: { stop_instances: true },
-        });
-      }
-    } catch {
-      // 清理失败不影响用例结论（下次运行用新前缀）
-    }
-  });
+  useAccountLifecycle(E2E_ACCOUNT_PREFIX);
 
   test("新建默认认证必填；关闭后 AppID/AuthCode 可空并落库为空", async ({ page }) => {
     await page.getByTestId("account-create").click();

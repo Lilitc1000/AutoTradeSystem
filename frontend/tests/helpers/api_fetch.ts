@@ -4,7 +4,7 @@
  *  `vi.stubGlobal("fetch", …)` 记录骨架，不合并各 spec 的断言与响应分支。
  */
 
-import { vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 
 export interface FetchCall {
   url: string;
@@ -12,6 +12,11 @@ export interface FetchCall {
 }
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface RecordingFetchFixture {
+  calls: FetchCall[];
+  impl: FetchImpl;
+}
 
 export function installRecordingFetch(calls: FetchCall[], currentImpl: () => FetchImpl): void {
   vi.stubGlobal(
@@ -21,4 +26,22 @@ export function installRecordingFetch(calls: FetchCall[], currentImpl: () => Fet
       return currentImpl()(url, init);
     }),
   );
+}
+
+/** 录制型 fetch 的用例级夹具：每个用例前重置调用记录与默认响应，结束后恢复全局 fetch。
+ *  返回可变对象而非解构，spec 里统一用 `fx.calls` / `fx.impl`。 */
+export function useRecordingFetchFixture(): RecordingFetchFixture {
+  const fixture: RecordingFetchFixture = {
+    calls: [],
+    impl: async () => new Response("{}", { status: 200 }),
+  };
+  beforeEach(() => {
+    fixture.calls = [];
+    fixture.impl = async () => new Response("{}", { status: 200 });
+    installRecordingFetch(fixture.calls, () => fixture.impl);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  return fixture;
 }

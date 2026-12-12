@@ -164,6 +164,34 @@ async function openRun(page: Page, runId: string): Promise<void> {
   await expect(page.getByRole("button", { name: "导出 JSON" })).toBeVisible();
 }
 
+/** 回测详情/报告/成交/权益/品种列表的公共 mock；扫描响应由各用例单独注册。 */
+async function mockRunRoutes(page: Page, runId: string): Promise<void> {
+  const run = runSummary(runId);
+  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
+    route.fulfill({ json: { runs: [run] } }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
+    route.fulfill({ json: run }),
+  );
+  await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
+    route.fulfill({
+      json: reportBody(runId, {
+        strategy_type: "USER",
+        params: { fast_window: 10, slow_window: 30, atr_window: 20 },
+      }),
+    }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
+    route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
+  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
+    route.fulfill({ json: { run_id: runId, points: [] } }),
+  );
+  await page.route("**/api/market/instruments**", (route) =>
+    route.fulfill({ json: INSTRUMENTS }),
+  );
+}
+
 test.describe("回测多周期扫描", () => {
   test("多信号周期 + 单执行周期：候选/请求/结果两周期/失败列表", async ({ page }) => {
     test.setTimeout(60_000);
@@ -171,31 +199,8 @@ test.describe("回测多周期扫描", () => {
     await mockCodeStrategy(page);
 
     const runId = "bt-multi-scan";
-    const run = runSummary(runId);
     const scanResponses: Record<string, unknown>[] = [];
-    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
-      route.fulfill({ json: { runs: [run] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
-      route.fulfill({ json: run }),
-    );
-    await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
-      route.fulfill({
-        json: reportBody(runId, {
-          strategy_type: "USER",
-          params: { fast_window: 10, slow_window: 30, atr_window: 20 },
-        }),
-      }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-      route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
-      route.fulfill({ json: { run_id: runId, points: [] } }),
-    );
-    await page.route("**/api/market/instruments**", (route) =>
-      route.fulfill({ json: INSTRUMENTS }),
-    );
+    await mockRunRoutes(page, runId);
     await page.route(/\/api\/backtest\/scan$/, async (route) => {
       scanResponses.push((route.request().postDataJSON() as Record<string, unknown>) ?? {});
       await route.fulfill({
@@ -393,31 +398,8 @@ test.describe("回测多周期扫描", () => {
     await mockCodeStrategy(page);
 
     const runId = "bt-slow-scan";
-    const run = runSummary(runId);
     const scanResponses: Record<string, unknown>[] = [];
-    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
-      route.fulfill({ json: { runs: [run] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
-      route.fulfill({ json: run }),
-    );
-    await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
-      route.fulfill({
-        json: reportBody(runId, {
-          strategy_type: "USER",
-          params: { fast_window: 10, slow_window: 30, atr_window: 20 },
-        }),
-      }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-      route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
-      route.fulfill({ json: { run_id: runId, points: [] } }),
-    );
-    await page.route("**/api/market/instruments**", (route) =>
-      route.fulfill({ json: INSTRUMENTS }),
-    );
+    await mockRunRoutes(page, runId);
     await page.route(/\/api\/backtest\/scan$/, async (route) => {
       scanResponses.push((route.request().postDataJSON() as Record<string, unknown>) ?? {});
       await route.fulfill({

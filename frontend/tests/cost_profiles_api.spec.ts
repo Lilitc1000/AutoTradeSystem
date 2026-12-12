@@ -3,43 +3,32 @@
  *  只 mock fetch，不启动后端；验证前端不吞掉 detail JSON，也不把原始 JSON 上屏。
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { costProfilesApi } from "../src/api/cost_profiles";
 import { errorText, parseError } from "../src/lib/errors";
-import { installRecordingFetch, type FetchCall, type FetchImpl } from "./helpers/api_fetch";
+import { useRecordingFetchFixture } from "./helpers/api_fetch";
 
-let calls: FetchCall[] = [];
-let impl: FetchImpl = async () => new Response("{}", { status: 200 });
-
-beforeEach(() => {
-  calls = [];
-  impl = async () => new Response("{}", { status: 200 });
-  installRecordingFetch(calls, () => impl);
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+const costFetch = useRecordingFetchFixture();
 
 describe("成本配置 API", () => {
   it("versions 使用 /{symbol}/versions 并对 symbol 编码", async () => {
-    impl = async () => new Response(JSON.stringify({ symbol: "rb", versions: [] }), { status: 200 });
+    costFetch.impl = async () => new Response(JSON.stringify({ symbol: "rb", versions: [] }), { status: 200 });
     const result = await costProfilesApi.versions("rb 2701");
-    expect(calls[0].url).toBe("/api/cost-profiles/rb%202701/versions");
-    expect(calls[0].init?.method).toBe("GET");
+    expect(costFetch.calls[0].url).toBe("/api/cost-profiles/rb%202701/versions");
+    expect(costFetch.calls[0].init?.method).toBe("GET");
     expect(result.versions).toEqual([]);
   });
 
   it("current 携带 symbol 与可选 as_of", async () => {
-    impl = async () => new Response(JSON.stringify({ profile: { symbol: "rb" } }), { status: 200 });
+    costFetch.impl = async () => new Response(JSON.stringify({ profile: { symbol: "rb" } }), { status: 200 });
     await costProfilesApi.current("rb", "2026-11-21");
-    expect(calls[0].url).toBe("/api/cost-profiles?symbol=rb&as_of=2026-11-21");
+    expect(costFetch.calls[0].url).toBe("/api/cost-profiles?symbol=rb&as_of=2026-11-21");
     await costProfilesApi.current("rb");
-    expect(calls[1].url).toBe("/api/cost-profiles?symbol=rb");
+    expect(costFetch.calls[1].url).toBe("/api/cost-profiles?symbol=rb");
   });
 
   it("create 原样提交结构化字段（费率为字符串，不做前端换算）", async () => {
-    impl = async () => new Response(JSON.stringify({ symbol: "rb", version: 2 }), { status: 201 });
+    costFetch.impl = async () => new Response(JSON.stringify({ symbol: "rb", version: 2 }), { status: 201 });
     await costProfilesApi.create("rb", {
       effective_from: "2026-12-01",
       exchange: "SHFE",
@@ -50,9 +39,9 @@ describe("成本配置 API", () => {
       slippage_value: "0",
       source: "MANUAL",
     });
-    expect(calls[0].url).toBe("/api/cost-profiles/rb");
-    expect(calls[0].init?.method).toBe("POST");
-    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({
+    expect(costFetch.calls[0].url).toBe("/api/cost-profiles/rb");
+    expect(costFetch.calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(costFetch.calls[0].init?.body))).toMatchObject({
       effective_from: "2026-12-01",
       exchange: "SHFE",
       commission_mode: "BY_NOTIONAL",
@@ -63,7 +52,7 @@ describe("成本配置 API", () => {
   });
 
   it("409 结构化错误：保留 detail 原文供 errorText 解析，不展示原始 JSON", async () => {
-    impl = async () =>
+    costFetch.impl = async () =>
       new Response(
         JSON.stringify({
           detail: {
@@ -93,7 +82,7 @@ describe("成本配置 API", () => {
   });
 
   it("404 未配置：中文提示说明 fail-closed，而非使用近似默认值", async () => {
-    impl = async () =>
+    costFetch.impl = async () =>
       new Response(
         JSON.stringify({
           detail: {

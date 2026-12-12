@@ -401,6 +401,52 @@ function codeDetailWithParams(overrides: Partial<StrategyDetail> = {}): Strategy
   });
 }
 
+/** CODE 详情（无参数 schema），rules 由用例指定：用于“保存新版本”与入口数不一致两条用例。 */
+function codeDetailWithoutParams(rules: CodePlanRule[]): StrategyDetail {
+  return editableDetail({
+    kind: "CODE",
+    plan_source: "custom_code",
+    code: CODE_SOURCE,
+    ir: null,
+    plan: {
+      schema_version: 1,
+      source: "custom_code",
+      universe: { mode: "symbols", symbols: ["rb"] },
+      timeframes: { execution: "1m", evaluation: ["15m"] },
+      rules,
+    },
+    versions: [
+      {
+        version: 1,
+        kind: "CODE",
+        params: {},
+        code: CODE_SOURCE,
+        code_hash: "abcdef1234567890",
+        params_schema: {},
+        changelog: "初始版本",
+        created_at: "2026-11-15T09:00:00",
+        plan_source: "custom_code",
+        code_entrypoints: { main: "MainRule" },
+        runnable: true,
+      },
+    ],
+  });
+}
+
+type CodePlanRule = {
+  id: string;
+  name: string;
+  summary: string;
+  execution: { timeframe: string; mode: "next_open" };
+};
+
+const MAIN_RULE: CodePlanRule = {
+  id: "main",
+  name: "主规则",
+  summary: "主规则",
+  execution: { timeframe: "1m", mode: "next_open" },
+};
+
 beforeEach(() => {
   currentDetail = DETAIL;
   currentInstances = [INSTANCE];
@@ -531,36 +577,7 @@ describe("策略详情", () => {
 
   it("CODE 保存新版本：mode=CODE + source_code + code.entrypoints", async () => {
     currentInstances = [];
-    currentDetail = editableDetail({
-      kind: "CODE",
-      plan_source: "custom_code",
-      code: CODE_SOURCE,
-      ir: null,
-      plan: {
-        schema_version: 1,
-        source: "custom_code",
-        universe: { mode: "symbols", symbols: ["rb"] },
-        timeframes: { execution: "1m", evaluation: ["15m"] },
-        rules: [
-          { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
-        ],
-      },
-      versions: [
-        {
-          version: 1,
-          kind: "CODE",
-          params: {},
-          code: CODE_SOURCE,
-          code_hash: "abcdef1234567890",
-          params_schema: {},
-          changelog: "初始版本",
-          created_at: "2026-11-15T09:00:00",
-          plan_source: "custom_code",
-          code_entrypoints: { main: "MainRule" },
-          runnable: true,
-        },
-      ],
-    });
+    currentDetail = codeDetailWithoutParams([MAIN_RULE]);
     mountDetail();
     await flushPromises();
     await flushPromises();
@@ -579,37 +596,10 @@ describe("策略详情", () => {
 
   it("CODE 源码入口数与 PLAN 规则不一致时阻断保存并提示中文原因", async () => {
     currentInstances = [];
-    currentDetail = editableDetail({
-      kind: "CODE",
-      plan_source: "custom_code",
-      code: CODE_SOURCE,
-      ir: null,
-      plan: {
-        schema_version: 1,
-        source: "custom_code",
-        universe: { mode: "symbols", symbols: ["rb"] },
-        timeframes: { execution: "1m", evaluation: ["15m"] },
-        rules: [
-          { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
-          { id: "sub", name: "子规则", summary: "子规则", execution: { timeframe: "1m", mode: "next_open" } },
-        ],
-      },
-      versions: [
-        {
-          version: 1,
-          kind: "CODE",
-          params: {},
-          code: CODE_SOURCE,
-          code_hash: "abcdef1234567890",
-          params_schema: {},
-          changelog: "初始版本",
-          created_at: "2026-11-15T09:00:00",
-          plan_source: "custom_code",
-          code_entrypoints: { main: "MainRule" },
-          runnable: true,
-        },
-      ],
-    });
+    currentDetail = codeDetailWithoutParams([
+      MAIN_RULE,
+      { id: "sub", name: "子规则", summary: "子规则", execution: { timeframe: "1m", mode: "next_open" } },
+    ]);
     mountDetail();
     await flushPromises();
     await flushPromises();
