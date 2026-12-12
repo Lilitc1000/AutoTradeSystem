@@ -140,7 +140,7 @@ class FakeRedis:
         self.lists[key] = kept
         return removed
 
-    async def brpop(self, key: str, timeout: int = 0) -> tuple[str, str] | None:  # noqa: ARG002
+    async def brpop(self, key: str, timeout: int = 0) -> tuple[str, str] | None:  # noqa: ARG002 - FakeRedis.brpop 对齐真实签名，key 参数未被使用
         await asyncio.sleep(0.001)
         items = self.lists.get(key, [])
         if not items:

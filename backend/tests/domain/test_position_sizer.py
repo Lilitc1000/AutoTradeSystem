@@ -36,7 +36,7 @@ def make_input(**overrides: object) -> SizingInput:
         "constraints": BASE_CONSTRAINTS,
     }
     defaults.update(overrides)
-    return SizingInput(**defaults)  # type: ignore[arg-type]
+    return SizingInput(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 SizingInput，mypy 无法确认必填参数
 
 
 class TestLayer1:

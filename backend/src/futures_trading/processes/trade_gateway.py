@@ -1231,7 +1231,7 @@ class TradeGateway(ProcessBase):
         day_key = now.date().isoformat()
         if not force and self._settlement_day == day_key:
             return {"ok": True, "reason": "already_snapshotted", "date": day_key}
-        snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
+        snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]  # gateway 以 object 注入，运行时方法 reconciliation_snapshot 不在静态类型上
         positions = [
             SettlementPosition(
                 contract=row.contract,
@@ -1241,7 +1241,7 @@ class TradeGateway(ProcessBase):
             for row in (broker_position(item) for item in snapshot["positions"])
             if row.quantity > 0
         ]
-        equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]
+        equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]  # gateway 以 object 注入，运行时方法 balance_snapshot 不在静态类型上
         result = await import_settlement(
             date=datetime(now.year, now.month, now.day, tzinfo=CST),
             source=f"ctp:{account_id}"[:32],
@@ -1559,7 +1559,7 @@ class TradeGateway(ProcessBase):
         方法名保留给既有调用方/测试；语义已从“仅 active”扩展为“需保留会话的
         账号集合”，每个条目带 ``is_active`` 决定是否接新单。
         """
-        from ..trading.application.account import AccountService  # noqa: PLC0415
+        from ..trading.application.account import AccountService  # noqa: PLC0415 - 延迟导入 AccountService，避免网关顶层依赖应用层
 
         configs, self._runtime_snapshot = await AccountService().runtime_configs_with_state()
         # 无 active/retained 账号即无交易会话（fail-closed）；不回退到 .env
@@ -1573,8 +1573,8 @@ class TradeGateway(ProcessBase):
         tick_provider: Callable[[str, int | None], Tick | None],
         bus: MessageBus,
     ) -> None:
-        from ..trading.application.execution import ExecutionService  # noqa: PLC0415
-        from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415
+        from ..trading.application.execution import ExecutionService  # noqa: PLC0415 - 建会话时延迟导入 ExecutionService，避免顶层依赖应用层
+        from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415 - 延迟导入 CTP 适配器，避免网关顶层加载 CTP SDK
 
         self._runtime_snapshot = None
         try:
@@ -2870,7 +2870,7 @@ class TradeGateway(ProcessBase):
             await asyncio.sleep(ROLL_LOOP_INTERVAL_SECONDS)
 
     async def _roll_once(self, sessions: dict[int, GatewaySession], router: _AccountRouter) -> None:
-        from ..trading.application.roll import (  # noqa: PLC0415 - 仅此处需要
+        from ..trading.application.roll import (  # noqa: PLC0415 - 换月循环内延迟导入 roll，避免模块级循环依赖
             RollAccountState,
             RollExecutionDeps,
             run_once,
@@ -2916,7 +2916,7 @@ class TradeGateway(ProcessBase):
         不能直接调 ``router.execute``：那会跳过 ``consume_orders`` 的
         R-10 单品种限额、quote_check 与 DB 幂等占位（P0）。
         """
-        from ..trading.application.roll import (  # noqa: PLC0415 - 受控异常
+        from ..trading.application.roll import (  # noqa: PLC0415 - 延迟导入换月异常与状态类型，避免模块级循环依赖
             RollOrderBlocked,
         )
 
@@ -3033,7 +3033,7 @@ class TradeGateway(ProcessBase):
                 continue
             raw = payload.get("account_id")
             try:
-                account_id = int(raw)  # type: ignore[arg-type]
+                account_id = int(raw)  # type: ignore[arg-type]  # 运行时值为 object 或 str，int() 入参静态不接受
             except (TypeError, ValueError):
                 continue
             self._schedule_fill_snapshot(account_id, sessions)
@@ -3919,7 +3919,7 @@ class TradeGateway(ProcessBase):
                 total_after = position_final[0]
                 try:
                     closed_final = await protective_closed_quantity(row.protective_id)
-                except Exception as exc:  # noqa: BLE001 - 无法确认成交量
+                except Exception as exc:  # noqa: BLE001 - 成交量查询失败必须置不可信并写风险事件，不能中断循环
                     await self._persist_risk_event(
                         "PROTECTIVE_ORDER_UNVERIFIED",
                         {

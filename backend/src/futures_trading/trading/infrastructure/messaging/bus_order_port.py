@@ -59,7 +59,7 @@ class BusOrderPort:
     def cancel(self, order_id: str) -> Order:
         raise NotImplementedError("撤单走 trade_gateway（指令侧不持订单状态）")
 
-    def query(self, order_id: str) -> Order | None:  # noqa: ARG002 - 协议签名要求
+    def query(self, order_id: str) -> Order | None:  # noqa: ARG002 - OrderPort 查询协议要求保留 order_id 参数
         """本地只留待发订单——下单后状态在 trade_gateway 侧。"""
         return None
 

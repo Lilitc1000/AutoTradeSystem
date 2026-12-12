@@ -200,7 +200,7 @@ class CtpConfig:
 
     def flow_path(self, name: str) -> str:
         """确保 flow 子目录存在并返回（CTP CreateFtdcXxxApi 入参）。"""
-        import os  # noqa: PLC0415 - 仅此处需要
+        import os  # noqa: PLC0415 - flow 路径为可选功能，在方法内导入 os 保持局部性
 
         path = os.path.join(self.flow_dir, name)
         os.makedirs(path, exist_ok=True)
@@ -1472,7 +1472,7 @@ class CtpTradeGateway(OrderPort):
     def _make_spi(self, spi_base: type[Any]) -> Any:
         owner = self
 
-        class _TdSpi(spi_base):  # type: ignore[misc, valid-type]
+        class _TdSpi(spi_base):
             def OnFrontConnected(self) -> None:
                 _md, trade = _load_ctp()
                 field = _to_field(

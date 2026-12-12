@@ -307,7 +307,7 @@ def build_ctp_document(raw_text: str, parsed: Mapping[str, Any]) -> SettlementDo
     sections = parsed.get("sections")
     if not isinstance(sections, dict):
         sections = build_minimal_sections(
-            positions=serialize_positions(parsed["positions"]),  # type: ignore[arg-type]
+            positions=serialize_positions(parsed["positions"]),
             equity=parsed.get("equity"),
             cash=parsed.get("cash"),
         )

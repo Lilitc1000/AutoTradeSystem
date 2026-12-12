@@ -103,11 +103,11 @@ def _account_facts(order: Order) -> dict[str, Any]:
 
 async def _query_ctp_snapshot(account_id: int) -> dict[str, Any]:
     """直连 CTP 查询委托/成交/持仓快照（只读；先停 trade_gateway）。"""
-    from futures_trading.trading.infrastructure.ctp.adapters import (  # noqa: PLC0415
+    from futures_trading.trading.infrastructure.ctp.adapters import (  # noqa: PLC0415 - 脚本仅在修复时延迟导入 CTP 适配器，避免顶层加载 SDK
         CtpConfig,
         CtpTradeGateway,
     )
-    from futures_trading.trading.infrastructure.messaging.bus import MessageBus  # noqa: PLC0415
+    from futures_trading.trading.infrastructure.messaging.bus import MessageBus  # noqa: PLC0415 - 脚本仅在修复时延迟导入消息总线，避免顶层建立 Redis 依赖
 
     async with database.session() as session:
         account = await session.get(TradeAccount, account_id)

@@ -58,30 +58,30 @@ sys.path.insert(0, str(_BACKEND_DIR / "src"))
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from futures_trading.common.instrument_registry import (  # noqa: E402
+from futures_trading.common.instrument_registry import (  # noqa: E402 - 注入 sys.path 后导入品种注册表，脚本入口先改路径再导入
     NO_SOURCE_SYMBOLS,
     known_symbols,
 )
-from futures_trading.trading.infrastructure.market_data.parquet_store import (  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.parquet_store import (  # noqa: E402 - 注入 sys.path 后导入 Parquet 存储常量，脚本入口先改路径再导入
     DATA_ROOT,
     normalize_bar_source,
     normalize_contract_label,
 )
-from scripts.data.repair_bar_contract_labels import (  # noqa: E402
+from scripts.data.repair_bar_contract_labels import (  # noqa: E402 - 注入 sys.path 后复用合约标签修复辅助函数，先改路径再导入
     _iter_files,
     _TradingDayResolver,
 )
-from scripts.data.repair_bar_metadata import (  # noqa: E402
+from scripts.data.repair_bar_metadata import (  # noqa: E402 - 注入 sys.path 后复用原子写表工具，脚本入口先改路径再导入
     _atomic_write_table,
     _compression,
     _is_missing,
     _write_json,
 )
-from scripts.repair.manifest_rollback import (  # noqa: E402
+from scripts.repair.manifest_rollback import (  # noqa: E402 - 注入 sys.path 后导入清单回滚工具，脚本入口先改路径再导入
     rollback_manifest,
     sha256_file,
 )
-from scripts.repair.window_args import (  # noqa: E402
+from scripts.repair.window_args import (  # noqa: E402 - 注入 sys.path 后导入窗口参数工具，脚本入口先改路径再导入
     add_window_args,
     resolve_intervals,
     resolve_window,

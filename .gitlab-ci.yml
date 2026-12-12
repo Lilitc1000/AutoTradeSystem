@@ -24,6 +24,8 @@ ruff:
     - ruff format --check backend/
     # noqa 策略门禁：裸 noqa、无原因新增、external/select/per-file-ignores 回退
     - python3 scripts/quality/noqa_policy.py check --scope all
+    # type: ignore 策略门禁：无 code、无原因新增、存量 total/unreasoned 只减不增
+    - python3 scripts/quality/typeignore_policy.py check --scope all
 
 mypy:
   stage: lint

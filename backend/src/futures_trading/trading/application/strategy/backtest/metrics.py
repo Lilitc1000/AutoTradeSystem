@@ -89,7 +89,7 @@ def compute_instance_metrics(
     # 平仓口径必须覆盖 SHFE 的 CLOSE_TODAY / CLOSE_YESTERDAY；只认 "CLOSE"
     # 会把上期所品种的胜率/盈亏比/round trips 全部漏掉。
     pnls = [
-        Decimal(t["pnl"])  # type: ignore[arg-type]
+        Decimal(t["pnl"])  # type: ignore[arg-type]  # 成交字典 pnl 为 object，Decimal() 入参静态不接受
         for t in trades
         if str(t.get("offset", "")) != "OPEN" and t.get("pnl") is not None
     ]

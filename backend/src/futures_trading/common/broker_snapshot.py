@@ -57,7 +57,7 @@ async def read_broker_position_snapshot(
     """
     if not account_ids:
         return {}, None, False, False, None
-    import redis.asyncio as redis  # noqa: PLC0415 - 仅本函数需要
+    import redis.asyncio as redis  # noqa: PLC0415 - 延迟导入 redis，仅本函数建立快照连接时需要
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     out: dict[int, list[dict[str, Any]]] = {}

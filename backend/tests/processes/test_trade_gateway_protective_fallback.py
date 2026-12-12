@@ -292,7 +292,7 @@ def _session(
 def _gateway(reader: _Reader, account_id: int) -> TradeGateway:
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "LIVE"
-    gateway._quote_reader = reader  # type: ignore[assignment]
+    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
     return gateway
 
 
@@ -559,7 +559,7 @@ async def test_unknown_environment_does_not_mark_tq_fallback(db: Database, monke
     executor = _Executor(db)
     session = _session(owner_id, account_id, executor)
     gateway = TradeGateway([], dry_run=True)
-    gateway._quote_reader = reader  # type: ignore[assignment]
+    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
     # 故意不写 _account_environments：模拟 _sync_sessions 尚未填充。
     try:
         await gateway._check_protectives({account_id: session})
@@ -624,7 +624,7 @@ async def test_account_isolation_for_health_and_trigger(db: Database, monkeypatc
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_a] = "LIVE"
     gateway._account_environments[account_b] = "LIVE"
-    gateway._quote_reader = reader  # type: ignore[assignment]
+    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
     try:
         await gateway._check_protectives(sessions)
     finally:
@@ -670,9 +670,7 @@ def _tq_payload(ts: datetime, *, last: str = "2990", contract: str = CONTRACT, *
 def test_tq_fallback_accepts_within_5s_and_rejects_beyond() -> None:
     """5s 是硬边界：4.9s 可用、5.1s 判 TQ_STALE；均不得 executable。"""
     now = datetime(2026, 11, 18, 10, 0)
-    reader = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0) - timedelta(seconds=4.9)))  # type: ignore[arg-type]
-    )
+    reader = QuoteSnapshotReader(sync_client=_SyncClient(_tq_payload(now.replace(second=0) - timedelta(seconds=4.9))))
     ok = reader.read_tq_fallback_sync(
         symbol=SYMBOL,
         contract=CONTRACT,
@@ -684,7 +682,7 @@ def test_tq_fallback_accepts_within_5s_and_rejects_beyond() -> None:
     assert ok.quality is QuoteQuality.DISPLAY_ONLY
 
     stale_reader = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0) - timedelta(seconds=5.1)))  # type: ignore[arg-type]
+        sync_client=_SyncClient(_tq_payload(now.replace(second=0) - timedelta(seconds=5.1)))
     )
     stale = stale_reader.read_tq_fallback_sync(
         symbol=SYMBOL,
@@ -699,23 +697,17 @@ def test_tq_fallback_accepts_within_5s_and_rejects_beyond() -> None:
 def test_tq_fallback_rejects_contract_mismatch_closed_and_zero_last() -> None:
     """合约不符 / closed / last≤0 一律不可用于回退。"""
     now = datetime(2026, 11, 18, 10, 0)
-    mismatch = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0), contract="rb2705"))  # type: ignore[arg-type]
-    )
+    mismatch = QuoteSnapshotReader(sync_client=_SyncClient(_tq_payload(now.replace(second=0), contract="rb2705")))
     result = mismatch.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.reason is QuoteUnavailableReason.CONTRACT_MISMATCH
 
-    zero = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0), last="0"))  # type: ignore[arg-type]
-    )
+    zero = QuoteSnapshotReader(sync_client=_SyncClient(_tq_payload(now.replace(second=0), last="0")))
     result = zero.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
 
     # 收盘后：TQ 最后快照属于已结束 session，不做回退（不把收盘价当触发价）。
     evening = datetime(2026, 11, 18, 16, 0)
-    closed = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(datetime(2026, 11, 18, 15, 0)))  # type: ignore[arg-type]
-    )
+    closed = QuoteSnapshotReader(sync_client=_SyncClient(_tq_payload(datetime(2026, 11, 18, 15, 0))))
     result = closed.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=evening)
     assert result.reason is QuoteUnavailableReason.MARKET_CLOSED
 
@@ -724,14 +716,14 @@ def test_tq_fallback_rejects_payload_available_false_or_closed() -> None:
     """P1：payload 显式 available=false / quality=closed 时即使 ts 新鲜也拒。"""
     now = datetime(2026, 11, 18, 10, 0)
     closed = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="closed", available=True))  # type: ignore[arg-type]
+        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="closed", available=True))
     )
     result = closed.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
     assert result.reason is QuoteUnavailableReason.MARKET_CLOSED
 
     unavailable = QuoteSnapshotReader(
-        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="unavailable", available=False))  # type: ignore[arg-type]
+        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="unavailable", available=False))
     )
     result = unavailable.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
@@ -746,7 +738,7 @@ def test_tq_fallback_rejects_payload_from_other_source() -> None:
     payload = json.dumps(
         {"source": "ctp", "ts": now.replace(second=0).isoformat(), "last": "2990", "contract": CONTRACT}
     )
-    reader = QuoteSnapshotReader(sync_client=_SyncClient(payload))  # type: ignore[arg-type]
+    reader = QuoteSnapshotReader(sync_client=_SyncClient(payload))
     result = reader.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
     assert result.reason is QuoteUnavailableReason.INVALID_PAYLOAD
@@ -754,7 +746,7 @@ def test_tq_fallback_rejects_payload_from_other_source() -> None:
 
 def test_md_health_missing_is_none() -> None:
     """health key 缺失 → None（调用方 fail-closed 判 MD 不健康）。"""
-    reader = QuoteSnapshotReader(sync_client=_SyncClient(None))  # type: ignore[arg-type]
+    reader = QuoteSnapshotReader(sync_client=_SyncClient(None))
     assert reader.read_md_health_sync(7) is None
 
 
@@ -764,7 +756,7 @@ async def test_ordinary_open_unaffected_by_tq_fallback(db: Database, monkeypatch
     [(owner_id, account_id, _)] = await _seed(db)
     now = datetime.now()
     client = _SyncClient(_tq_payload(now.replace(microsecond=0)))
-    reader = QuoteSnapshotReader(sync_client=client)  # type: ignore[arg-type]
+    reader = QuoteSnapshotReader(sync_client=client)
     snapshot = reader.read_sync(
         environment="LIVE",
         account_id=account_id,

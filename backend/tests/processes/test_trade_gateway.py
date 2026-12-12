@@ -503,7 +503,7 @@ async def test_idempotency_store_unavailable_rejects_order() -> None:
     """F-82：DB 不可用时拒绝报单（fail-closed），不得先下柜台再补记。"""
     executor = FakeExecutor()
 
-    async def failing_reserve(command: OrderCommand) -> bool:  # noqa: ARG001 - 协议签名
+    async def failing_reserve(command: OrderCommand) -> bool:  # noqa: ARG001 - failing_reserve 替换执行器回调需对齐真实签名
         raise RuntimeError("db down")
 
     bus = FakeBus([("trade.order", {**PAYLOAD, "account_id": 1})])
@@ -1075,7 +1075,7 @@ async def test_wait_for_preflight_retries_until_recovered(
     ) -> None:
         captured.append((result, {"retry_delay_seconds": retry_delay_seconds}))
 
-    async def _fast_wait(awaitable: Any, timeout: float) -> Any:  # noqa: ARG001
+    async def _fast_wait(awaitable: Any, timeout: float) -> Any:  # noqa: ARG001 - 替换等待函数的假实现需对齐真实签名，awaitable 参数未被使用
         # 不让测试真的等 10/20/30s；delay 计算仍走真实路径。
         close = getattr(awaitable, "close", None)
         if callable(close):
@@ -1232,7 +1232,7 @@ async def test_refresh_session_orders_restores_from_db(db: Database, monkeypatch
             executor=None,
         )
         await gateway._refresh_session_orders(session)
-        restored = session.gateway.restored  # type: ignore[attr-defined]
+        restored = session.gateway.restored
         assert len(restored) == 1
         assert restored[0]["order_ref"] == "555"
         assert (restored[0]["front_id"], restored[0]["session_id"]) == (9, 10)
@@ -1278,7 +1278,7 @@ class _CaptureBus:
 async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
     """旧账号停用后到达的 trade.fill 必须保留原 account_id。"""
     parent = _CaptureBus()
-    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]
+    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
     await scoped.publish("trade.fill", {"order_id": "old-order"})
     await scoped.publish("trade.order.status", {"status": "FILLED"})
     assert parent.published[0][1]["account_id"] == 7
@@ -1288,7 +1288,7 @@ async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
 async def test_scoped_bus_dual_writes_account_scoped_fill() -> None:
     """F-11：trade.fill 全局频道保留给内部消费者，同时双写账号作用域频道。"""
     parent = _CaptureBus()
-    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]
+    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
     await scoped.publish("trade.fill", {"order_id": "o-1", "status": "FILLED"})
     assert [channel for channel, _ in parent.published] == [
         "trade.fill",
@@ -1342,11 +1342,11 @@ async def test_deactivated_session_is_drained_before_stop(
 
     monkeypatch.setattr(gateway, "_active_configs", no_configs)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
         assert 7 in sessions  # drain 窗口内保留旧会话
         assert fake_gateway.stopped is False
         session.deactivated_at = asyncio.get_running_loop().time() - INACTIVE_DRAIN_SECONDS - 1
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
         assert 7 not in sessions
         assert fake_gateway.stopped is True
     finally:
@@ -1673,9 +1673,9 @@ async def test_restart_resync_passes_backfill_stats_to_reconcile_status(
 
     async def _capture(
         report: object,  # noqa: ARG001 - 只采集 backfill_stats
-        error: str | None = None,  # noqa: ARG001
+        error: str | None = None,  # noqa: ARG001 - 回调只采集 backfill_stats，error 参数需对齐真实签名
         *,
-        account_id: int | None = None,  # noqa: ARG001
+        account_id: int | None = None,  # noqa: ARG001 - 回调只采集 backfill_stats，account_id 参数需对齐真实签名
         **kwargs: Any,
     ) -> None:
         captured.append(kwargs)
@@ -1726,9 +1726,9 @@ async def test_restart_resync_failure_next_retry_matches_backoff(db: Database, m
 
     async def _capture(
         report: object,  # noqa: ARG001 - 只采集退避/分类 kwargs
-        error: str | None = None,  # noqa: ARG001
+        error: str | None = None,  # noqa: ARG001 - 回调只采集退避分类，error 参数需对齐真实签名
         *,
-        account_id: int | None = None,  # noqa: ARG001
+        account_id: int | None = None,  # noqa: ARG001 - 回调只采集退避分类，account_id 参数需对齐真实签名
         **kwargs: Any,
     ) -> None:
         captured.append(kwargs)
@@ -1838,7 +1838,7 @@ async def test_reconcile_query_error_fail_closed_then_recovers(db: Database, mon
         await gateway._reconcile_session(session)
         assert session.reconciled is True
         assert captured[-1][0] is not None
-        assert captured[-1][0].ok is True  # type: ignore[attr-defined]
+        assert captured[-1][0].ok is True
     finally:
         gateway._quote_redis.close()
     async with db.session() as db_session:
@@ -3010,7 +3010,7 @@ class _ScriptedExecutor:
         if self._cancel_error is not None:
             raise self._cancel_error
 
-    def query(self, order_id: str) -> Any:  # noqa: ARG002 - 协议签名
+    def query(self, order_id: str) -> Any:  # noqa: ARG002 - OrderPort 查询协议要求保留 order_id 参数
         if self._query_status is None:
             return None
 
@@ -4318,7 +4318,7 @@ async def test_draining_account_delayed_fill_persists_to_old_account(
         await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert a_id in sessions  # drain 窗口内旧会话未断开
         parent = _CaptureBus()
-        scoped = _ScopedBus(parent, a_id)  # type: ignore[arg-type]
+        scoped = _ScopedBus(parent, a_id)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
         await scoped.publish(
             "trade.fill",
             {

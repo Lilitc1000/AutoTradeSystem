@@ -27,12 +27,12 @@ def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str,
     return {
         "symbol": symbol,
         "interval_minutes": interval_minutes,
-        "ts": str(row.ts),  # type: ignore[attr-defined]
-        "open": str(row.open),  # type: ignore[attr-defined]
-        "high": str(row.high),  # type: ignore[attr-defined]
-        "low": str(row.low),  # type: ignore[attr-defined]
-        "close": str(row.close),  # type: ignore[attr-defined]
-        "volume": str(row.volume),  # type: ignore[attr-defined]
+        "ts": str(row.ts),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 ts，mypy 无法静态推断列属性
+        "open": str(row.open),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 open，mypy 无法静态推断列属性
+        "high": str(row.high),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 high，mypy 无法静态推断列属性
+        "low": str(row.low),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 low，mypy 无法静态推断列属性
+        "close": str(row.close),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 close，mypy 无法静态推断列属性
+        "volume": str(row.volume),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 volume，mypy 无法静态推断列属性
         "final": True,
     }
 
@@ -58,9 +58,9 @@ async def replay(
                 continue
             df = df.sort_values("ts")
             if start:
-                df = df[df["ts"] >= start]  # type: ignore[arg-type]
+                df = df[df["ts"] >= start]
             if end:
-                df = df[df["ts"] <= end]  # type: ignore[arg-type]
+                df = df[df["ts"] <= end]
             interval_minutes = int(df["interval_minutes"].iloc[0])
             logger.info(
                 "回放 %s（%s）：%d 根 %s ~ %s",
@@ -73,10 +73,10 @@ async def replay(
             prev_ts: datetime | None = None
             for row in df.itertuples(index=False):
                 if mode == "realtime" and prev_ts is not None:
-                    gap = (row.ts - prev_ts).total_seconds()  # type: ignore[attr-defined]
+                    gap = (row.ts - prev_ts).total_seconds()
                     await asyncio.sleep(max(gap / speed, 0))
                 await bus.publish_bar(bar_to_payload(row, symbol, interval_minutes))
-                prev_ts = row.ts  # type: ignore[attr-defined]
+                prev_ts = row.ts
                 pushed += 1
     finally:
         await bus.close()

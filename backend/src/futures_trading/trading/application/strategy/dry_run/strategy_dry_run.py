@@ -746,7 +746,7 @@ class _DryRunRunner:
             if intent.action == "OPEN":
                 reason = self._risk_rejection(intent, bar)
                 if reason is not None:
-                    self.runtime.apply_execution_reject(  # type: ignore[union-attr]
+                    self.runtime.apply_execution_reject(  # type: ignore[union-attr]  # self.runtime 可能为 None，运行时分支调用前未收窄类型
                         intent.intent_key, reason="RISK_DENIED", ts=bar.ts
                     )
                     self._add_error(
@@ -759,7 +759,7 @@ class _DryRunRunner:
                         layer_failed=True,
                     )
                     continue
-            self.runtime.apply_execution_fill(  # type: ignore[union-attr]
+            self.runtime.apply_execution_fill(  # type: ignore[union-attr]  # self.runtime 可能为 None，运行时分支调用前未收窄类型
                 intent.intent_key,
                 quantity=Decimal(intent.quantity),
                 ts=bar.ts,

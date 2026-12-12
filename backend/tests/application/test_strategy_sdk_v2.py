@@ -205,10 +205,10 @@ class TestReadOnlyApi:
         position = ctx.position("rb")
         assert position is not None and position.ownership_rule == "s1"
         with pytest.raises(FrozenInstanceError):
-            position.quantity = Decimal("99")  # type: ignore[misc]
+            position.quantity = Decimal("99")  # type: ignore[misc]  # 测试验证 frozen 数据类禁止赋值，故意触发运行时错误
         order = ctx.orders("rb")[0]
         with pytest.raises(FrozenInstanceError):
-            order.status = "CANCELLED"  # type: ignore[misc]
+            order.status = "CANCELLED"  # type: ignore[misc]  # 测试验证 frozen 数据类禁止赋值，故意触发运行时错误
         assert isinstance(ctx.bars("rb", "1m", 1), tuple)
 
     def test_state_is_read_only_copy(self) -> None:
@@ -217,14 +217,14 @@ class TestReadOnlyApi:
         snapshot = ctx.state()
         assert snapshot["custom"] == 1
         with pytest.raises(TypeError):
-            snapshot["custom"] = 2  # type: ignore[index]
+            snapshot["custom"] = 2  # type: ignore[index]  # 测试写自定义快照键，frozen mapping 不允许任意键
         assert runtime._state["custom"] == 1
 
     def test_indicator_returns_frozen_value(self) -> None:
         value = _ctx().indicator("sma", "rb", "1m", period=5)
         assert value is not None and value.value == Decimal("1")
         with pytest.raises(FrozenInstanceError):
-            value.value = Decimal("2")  # type: ignore[misc]
+            value.value = Decimal("2")  # type: ignore[misc]  # 测试验证 frozen 数据类禁止赋值，故意触发运行时错误
 
     def test_private_runtime_is_not_reachable(self) -> None:
         ctx = _ctx()
@@ -233,9 +233,9 @@ class TestReadOnlyApi:
         with pytest.raises(SdkPrivateAccessError):
             ctx._runtime
         with pytest.raises(SdkPrivateAccessError):
-            ctx._runtime = object()  # type: ignore[attr-defined]
+            ctx._runtime = object()
         with pytest.raises(SdkPrivateAccessError):
-            ctx.__dict__  # type: ignore[attr-defined]
+            ctx.__dict__
 
     def test_object_and_getattr_paths_cannot_reach_runtime(self) -> None:
         """运行时别名/object 路径同样被拦截；实例/ops 里都没有 runtime。"""
@@ -264,9 +264,9 @@ class TestReadOnlyApi:
         assert action.stop_loss == Decimal("3400")
         assert action.take_profit == Decimal("3600")
         with pytest.raises(ValidationError, match="lots"):
-            ctx.open("rb", "LONG", lots="all")  # type: ignore[arg-type]
+            ctx.open("rb", "LONG", lots="all")
         with pytest.raises(ValidationError, match="stop_loss"):
-            ctx.open("rb", "LONG", lots=1, stop_loss="bad")  # type: ignore[arg-type]
+            ctx.open("rb", "LONG", lots=1, stop_loss="bad")  # type: ignore[arg-type]  # 测试故意传非法类型，验证运行时校验拒绝
 
 
 class TestIntentActions:
@@ -377,7 +377,7 @@ class TestEntrypoints:
 def test_intent_action_is_frozen() -> None:
     action = IntentAction(action="OPEN", symbol="rb", direction="LONG")
     with pytest.raises(FrozenInstanceError):
-        action.action = "CLOSE"  # type: ignore[misc]
+        action.action = "CLOSE"  # type: ignore[misc]  # 测试验证 frozen 数据类禁止赋值，故意触发运行时错误
 
 
 @pytest.mark.parametrize(

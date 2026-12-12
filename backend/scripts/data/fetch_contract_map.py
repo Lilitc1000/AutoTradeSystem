@@ -223,7 +223,7 @@ def main() -> int:
             tq_symbol = f"KQ.m@{instrument.exchange.value}.{symbol}"
             try:
                 frame = api.query_his_cont_quotes(symbol=tq_symbol, n=args.days)
-            except Exception as exc:  # noqa: BLE001 - 单品种失败继续
+            except Exception as exc:  # noqa: BLE001 - 单品种查询失败只跳过该品种，继续导出其余合约
                 print(f"[跳过] {symbol}: {str(exc)[:100]}")
                 failed.append(symbol)
                 continue

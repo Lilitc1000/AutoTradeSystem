@@ -76,6 +76,12 @@ run_noqa_policy() {
   "$PYTHON" "$SCRIPT_DIR/noqa_policy.py" check --scope "$scope" "$@"
 }
 
+run_typeignore_policy() {
+  local scope="$1"
+  shift
+  "$PYTHON" "$SCRIPT_DIR/typeignore_policy.py" check --scope "$scope" "$@"
+}
+
 run_test_helpers() {
   local scope="$1"
   shift
@@ -165,6 +171,7 @@ run_backend() {
   run_file_size backend "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_metrics backend "${STAGED_ARGS[@]}" || status=1
   run_noqa_policy all "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
+  run_typeignore_policy all "${STAGED_ARGS[@]}" "${BASE_ARGS[@]}" || status=1
   run_test_helpers backend "${STAGED_ARGS[@]}" || status=1
   run_naming_comments backend "${STAGED_ARGS[@]}" || status=1
   run_duplication backend "${STAGED_ARGS[@]}" || status=1
@@ -211,6 +218,12 @@ run_baseline() {
         noqa_args+=(--update --reason "$REASON")
       fi
       "$PYTHON" "$SCRIPT_DIR/noqa_policy.py" baseline "${noqa_args[@]}" || status=1
+      # type ignore baseline 同样是六范围全量快照，不接受 --scope。
+      local typeignore_args=()
+      if [ -n "$UPDATE" ]; then
+        typeignore_args+=(--update --reason "$REASON")
+      fi
+      "$PYTHON" "$SCRIPT_DIR/typeignore_policy.py" baseline "${typeignore_args[@]}" || status=1
       ;;
   esac
   case "$SCOPE" in

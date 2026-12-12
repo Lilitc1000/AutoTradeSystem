@@ -49,7 +49,7 @@ class FakeBus:
         self._messages = list(messages or [])
         self.published: list[tuple[str, dict[str, Any]]] = []
 
-    async def subscribe(self, *channels: str):  # noqa: ARG002
+    async def subscribe(self, *channels: str):  # noqa: ARG002 - FakeBus.subscribe 对齐真实总线签名，channels 参数未被使用
         for payload in self._messages:
             yield tg_module.SETTLEMENT_FETCH_REQUEST_CHANNEL, payload
 

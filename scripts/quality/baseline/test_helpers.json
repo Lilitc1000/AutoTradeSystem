@@ -1,6 +1,6 @@
 {
-  "commit": "0fc7fd749e49a2cad173941c1ab8645cb5a7f70b",
-  "commit_date": "2026-12-10T18:25:32+08:00",
+  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
+  "commit_date": "2026-12-12T14:51:23+08:00",
   "scopes": {
     "backend": {
       "A": 4,
@@ -23,7 +23,7 @@
       "_FakeLogin": 3,
       "_FakePipeline": 3,
       "_FakeProcess": 4,
-      "_FakeRedis": 8,
+      "_FakeRedis": 7,
       "_FakeRspInfo": 2,
       "_FakeRuntime": 2,
       "_FakeSandbox": 2,
@@ -146,7 +146,7 @@
       "_stub_outbox_store": 2,
       "_table_exists": 10,
       "_table_exists_rev": 2,
-      "_tick": 4,
+      "_tick": 3,
       "_tq": 2,
       "_tq_payload": 2,
       "_trade": 2,

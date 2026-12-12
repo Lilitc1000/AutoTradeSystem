@@ -384,7 +384,7 @@ async def enqueue_live_outbox(
             direction=str(payload["direction"]),
             offset=str(payload["offset"]),
             quantity=Decimal(str(payload["quantity"])),
-            payload=dict(payload),  # type: ignore[arg-type]
+            payload=dict(payload),
             expires_at=expires_at,
             signal_id=str(signal_id) if signal_id else None,
             batch_id=leg.batch_id,

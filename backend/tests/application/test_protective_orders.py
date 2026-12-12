@@ -1686,7 +1686,7 @@ class TestQuantitySync:
         session = _FakeSession()
         now = datetime.now(UTC)
         result = await service.sync_armed_protective_quantities(
-            session,  # type: ignore[arg-type]
+            session,  # type: ignore[arg-type]  # 测试 fake session 与真实 Session 类型不符
             account_id=ca,
             scope_totals={("rb2701", "LONG"): Decimal("1")},
             source=service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
@@ -1973,7 +1973,7 @@ class TestQuantitySync:
         now = datetime.now(UTC)
         async with holding.session() as session:
             await service.sync_armed_protective_quantities(
-                _RecordingSession(session),  # type: ignore[arg-type]
+                _RecordingSession(session),  # type: ignore[arg-type]  # 测试会话包装器与真实 Session 类型不符
                 account_id=ca,
                 scope_totals={("rb2701", "LONG"): Decimal("1")},
                 source=service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,

@@ -30,7 +30,7 @@ def _command(**overrides: object):
         "signal_id": "s-1",
     }
     base.update(overrides)
-    return OrderCommand(**base)  # type: ignore[arg-type]
+    return OrderCommand(**base)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 OrderCommand，mypy 无法确认必填参数
 
 
 class TestBusOrderPort:

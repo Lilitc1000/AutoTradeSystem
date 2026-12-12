@@ -77,7 +77,7 @@ class _ScanWorkerFakeRedis:
         self.values.pop(key, None)
         return 1
 
-    async def llen(self, key: str) -> int:  # noqa: ARG002
+    async def llen(self, key: str) -> int:  # noqa: ARG002 - FakeRedis.llen 对齐真实签名，key 参数未被使用
         return self.backtest_queue_len
 
     async def brpop(self, key: str, timeout: int = 0) -> list[str] | None:
@@ -289,7 +289,7 @@ async def test_scan_yields_to_backtest_queue(
     monkeypatch.setattr(settings, "backtest_scan_yield_interval_seconds", 0.005)
     redis = _ScanWorkerFakeRedis({}, backtest_queue_len=1)
     worker = _scan_worker(_fake_scan_runner)
-    worker._redis = redis  # type: ignore[assignment]
+    worker._redis = redis  # type: ignore[assignment]  # 测试动态赋值 worker._redis 替换实现，实例属性静态类型不一致
 
     task = asyncio.create_task(worker._scan_consumer.run())
     await asyncio.sleep(0.05)
@@ -327,7 +327,7 @@ async def test_scan_loop_consumes_when_backtest_queue_empty() -> None:
 
     redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload()}, scan_items=[_RID])
     worker = _scan_worker(_ok_runner)
-    worker._redis = redis  # type: ignore[assignment]
+    worker._redis = redis  # type: ignore[assignment]  # 测试动态赋值 worker._redis 替换实现，实例属性静态类型不一致
 
     task = asyncio.create_task(worker._scan_consumer.run())
     for _ in range(100):
@@ -351,7 +351,7 @@ async def test_scan_shutdown_cancels_inflight_and_writes_error() -> None:
 
     redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload()})
     worker = _scan_worker(_blocking)
-    worker._redis = redis  # type: ignore[assignment]
+    worker._redis = redis  # type: ignore[assignment]  # 测试动态赋值 worker._redis 替换实现，实例属性静态类型不一致
 
     task = asyncio.create_task(worker._scan_consumer.process_request(_RID, redis=redis))
     await asyncio.sleep(0.05)

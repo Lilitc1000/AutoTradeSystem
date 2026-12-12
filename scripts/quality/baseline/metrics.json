@@ -1,13 +1,13 @@
 {
-  "commit": "da03c1d5b07645043938d7622f05bdfa135bc1a6",
-  "commit_date": "2026-12-12T05:29:47+08:00",
+  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
+  "commit_date": "2026-12-12T14:51:23+08:00",
   "metrics": {
     "backend_migrations_noqa": 1,
     "backend_scripts_noqa": 71,
     "backend_src_noqa": 350,
-    "backend_src_type_ignore": 95,
-    "backend_tests_noqa": 108,
-    "backend_tests_type_ignore": 261,
+    "backend_src_type_ignore": 80,
+    "backend_tests_noqa": 95,
+    "backend_tests_type_ignore": 195,
     "frontend_bare_fetch": 7,
     "frontend_dup_req": 0
   },

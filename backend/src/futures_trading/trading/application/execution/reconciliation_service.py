@@ -221,7 +221,7 @@ async def reconcile_once(
     ``reconcile_session``。返回本轮是否 reconciled。
     """
     try:
-        snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]
+        snapshot = await gateway.reconciliation_snapshot()
         # 对账口径 = 柜台资金快照 TradingDay；成交 TradeDate 仅作回退。
         broker_trade_rows = list(snapshot["trades"])
         trade_date = reconcile_trade_date(snapshot, broker_trade_rows)

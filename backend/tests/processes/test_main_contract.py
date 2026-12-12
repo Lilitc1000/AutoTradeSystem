@@ -25,7 +25,7 @@ def isolated_config(tmp_path, monkeypatch) -> None:
     mcs._loaded = False
     mcs._live_cache.clear()
     mcs._live_error_until = 0.0
-    mcs._live_reader = _NoQuoteReader()  # type: ignore[assignment]
+    mcs._live_reader = _NoQuoteReader()  # type: ignore[assignment]  # 测试动态赋值 mcs._live_reader 替换实现，实例属性静态类型不一致
 
 
 class TestMainContractResolve:
@@ -65,16 +65,16 @@ class TestDynamicResolve:
     def test_tq_snapshot_contract_beats_stale_config(self, monkeypatch) -> None:
         """TQ 快照是真实主力：覆盖本地陈旧配置（CF 配置为 5 月合约仍解析 1 月）。"""
         mcs.update("CF", "CF605")
-        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CF701"))  # type: ignore[arg-type]
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CF701"))
         assert mcs.resolve("CF") == "CF701"
 
     def test_snapshot_contract_strips_exchange_prefix(self, monkeypatch) -> None:
-        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CJ701"))  # type: ignore[arg-type]
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("CZCE.CJ701"))
         assert mcs.resolve("CJ") == "CJ701"
 
     def test_foreign_or_invalid_snapshot_contract_is_rejected(self, monkeypatch) -> None:
         """快照合约不属于该品种（污染/串键）→ 忽略，回退规则合约而非占位。"""
-        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("hc2701"))  # type: ignore[arg-type]
+        monkeypatch.setattr(mcs, "_live_reader", _FakeReader("hc2701"))
         resolved = mcs.resolve("rb")
         assert resolved != "rb9999"
         assert mcs._belongs_to("rb", resolved)
@@ -103,7 +103,7 @@ class TestDynamicResolve:
     def test_snapshot_contract_cache_ttl_and_refresh(self, monkeypatch) -> None:
         """TTL 内不重复读 Redis；过期后重新读取（换月 30s 内生效）。"""
         reader = _FakeReader("CZCE.CF701")
-        monkeypatch.setattr(mcs, "_live_reader", reader)  # type: ignore[arg-type]
+        monkeypatch.setattr(mcs, "_live_reader", reader)
         assert mcs.resolve("CF") == "CF701"
         assert mcs.resolve("CF") == "CF701"
         assert reader.calls == ["CF"]
@@ -118,7 +118,7 @@ class TestDynamicResolve:
     def test_redis_failure_cools_down_and_falls_back(self, monkeypatch) -> None:
         """Redis 不可用：回退配置/规则，并进入冷却期（避免每次请求阻塞）。"""
         reader = _FakeReader(error=RuntimeError("redis down"))
-        monkeypatch.setattr(mcs, "_live_reader", reader)  # type: ignore[arg-type]
+        monkeypatch.setattr(mcs, "_live_reader", reader)
 
         resolved = mcs.resolve("CF")
         assert resolved != "CF9999"

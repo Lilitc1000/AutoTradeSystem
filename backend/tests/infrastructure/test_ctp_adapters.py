@@ -306,10 +306,10 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
     query_q：查询响应独立队列；与真实 worker 一样，查询响应
     只写这里，实时回报只写 q。
     """
-    _fake_worker.calls.append((list(contracts), lifetime, mode, query_q is not None))  # type: ignore[attr-defined]
-    for item in _fake_worker.queue_put:  # type: ignore[attr-defined]
+    _fake_worker.calls.append((list(contracts), lifetime, mode, query_q is not None))  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls.append，静态类型未声明
+    for item in _fake_worker.queue_put:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
         q.put(item)
-    if _fake_worker.exit_immediately:  # type: ignore[attr-defined]
+    if _fake_worker.exit_immediately:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
         return  # 模拟崩溃
     import queue as _q
     import time as _time
@@ -324,13 +324,13 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
         except _q.Empty:
             _time.sleep(0.02)
             continue
-        _fake_worker.commands.append(cmd)  # type: ignore[attr-defined]
+        _fake_worker.commands.append(cmd)  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands.append，静态类型未声明
         # 按需触发预设回报（submit → 委托/成交回报）
-        for item in _fake_worker.reply_on_cmd:  # type: ignore[attr-defined]
+        for item in _fake_worker.reply_on_cmd:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
             q.put(item)
         # 查询响应：与真实 worker 一致只走 query_q，并回填 request_id
         # （真实 worker 从 values["request_id"] 取，见 worker._handle_cmd）
-        replies = _fake_worker.query_reply_on_cmd.get(cmd.get("action"))  # type: ignore[attr-defined]
+        replies = _fake_worker.query_reply_on_cmd.get(cmd.get("action"))  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd.get，静态类型未声明
         if replies:
             values = cmd.get("values") or {}
             request_id = values.get("request_id") or cmd.get("request_id")
@@ -339,22 +339,22 @@ def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
                 target.put({**item, "request_id": request_id})
 
 
-_fake_worker.calls = []  # type: ignore[attr-defined]
-_fake_worker.queue_put = []  # type: ignore[attr-defined]
-_fake_worker.commands = []  # type: ignore[attr-defined]
-_fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]
-_fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]
-_fake_worker.exit_immediately = False  # type: ignore[attr-defined]
+_fake_worker.calls = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls，静态类型未声明
+_fake_worker.queue_put = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
+_fake_worker.commands = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands，静态类型未声明
+_fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
+_fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd，静态类型未声明
+_fake_worker.exit_immediately = False  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
 
 
 def _reset_fake_worker(queue_put: list[dict[str, Any]]) -> None:
     """重置 Fake worker 状态（每个用例前调用）。"""
-    _fake_worker.calls.clear()  # type: ignore[attr-defined]
-    _fake_worker.commands.clear()  # type: ignore[attr-defined]
-    _fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]
-    _fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]
-    _fake_worker.queue_put = queue_put  # type: ignore[attr-defined]
-    _fake_worker.exit_immediately = False  # type: ignore[attr-defined]
+    _fake_worker.calls.clear()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls.clear，静态类型未声明
+    _fake_worker.commands.clear()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands.clear，静态类型未声明
+    _fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
+    _fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd，静态类型未声明
+    _fake_worker.queue_put = queue_put  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
+    _fake_worker.exit_immediately = False  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
 
 
 def _depth_dict(symbol: str, time_str: str, last: str) -> dict[str, Any]:

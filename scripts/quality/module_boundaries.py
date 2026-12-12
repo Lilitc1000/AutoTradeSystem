@@ -547,8 +547,8 @@ def load_baseline(path: Path) -> Baseline:
         fields = ("src", "dst", "src_domain", "dst_domain")
         if not all(isinstance(raw.get(name), str) for name in fields):
             raise BaselineError(f"baseline 边缺少字段: {raw!r}")
-        src = _norm_rel(raw["src"])  # type: ignore[arg-type]
-        dst = _norm_rel(raw["dst"])  # type: ignore[arg-type]
+        src = _norm_rel(raw["src"])  # type: ignore[arg-type]  # baseline 边元素为 dict[str, object]，src/dst 值非静态 str
+        dst = _norm_rel(raw["dst"])  # type: ignore[arg-type]  # baseline 边元素为 dict[str, object]，src/dst 值非静态 str
         upward = raw.get("upward", False)
         if not isinstance(upward, bool):
             raise BaselineError(f"baseline 边 upward 必须是布尔值: {raw!r}")

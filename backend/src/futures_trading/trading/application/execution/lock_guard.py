@@ -63,7 +63,7 @@ async def broker_positions(account_id: int) -> tuple[list[dict[str, Any]], str]:
     - ``unreliable``：快照存在但 ``ok=false`` 或格式损坏——不得回退或当权威，
       锁仓检查必须 fail-closed（P1）。
     """
-    import redis.asyncio as redis  # noqa: PLC0415 - 仅本函数需要
+    import redis.asyncio as redis  # noqa: PLC0415 - 延迟导入 redis，仅锁仓快照检查时需要
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:

@@ -1003,6 +1003,230 @@ re-baseline：WQ-B1 删除行尾 noqa 后，jscpd 判重条件（minTokens=100 /
 - **非目标**：不跑 T2 全量（本批纯格式，`r0f` 由 test 角色统一跑）；不改 jscpd 配置；
   不改 migration/业务代码；不 commit。
 
+### 3.24 WQ-NOQA-REASON 存量无原因 noqa 清理（2026-12-12）
+
+范围：六个 scope 的存量无原因 noqa；只改 `# noqa` 注释段、`noqa_policy.json` 基线与本页，
+不改业务逻辑、不新增/删除抑制、不启用 PLC/PLR/PLW/S102。基线 `948e51f`。
+
+- **前后**：
+  - 清理前：总 noqa **522**，无有效原因 **139**：src 47 / tests 52 / scripts 35 /
+    migrations 1 / .devcontainer 4 / scripts/quality 0。
+  - 清理后：总 noqa **522**（未增删），无有效原因 **0**（六个 scope 全部 0）。
+- **按规则分布（清理前 139 行；`.devcontainer` 1 行同时含 E402+F401，故按码合计 140）**：
+
+  | 规则 | 行数 | 目录分布与真实触发原因 |
+  |---|---:|---|
+  | `PLC0415` | 43 | src 40 / scripts 3；全部是函数内延迟导入（避免顶层循环依赖或拉起 pandas/CTP/Redis 重依赖），规则未启用，仅补原因 |
+  | `E402` | 32 | scripts 27 / .devcontainer 4 / tests 1；`sys.path`/环境准备之后才导入本地包，属脚本入口约定 |
+  | `ARG001` | 28 | tests；测试替身/回调参数需对齐真实签名，函数体不直接使用 |
+  | `ARG002` | 22 | tests 21 / src 1；测试替身或协议方法签名要求保留未用参数（如 `OrderPort.query`） |
+  | `BLE001` | 7 | scripts 5 / src 2；单品种/单合约/单账号失败需跳过或置不可信后继续，不能中断主流程 |
+  | `F401` | 5 | tests 2 / migrations 1 / .devcontainer 1；导入用于注册 `Base.metadata`、触发第三方 logging 副作用或探测子模块可用性 |
+  | `B027` | 2 | src；基类可选钩子空实现，允许子类按需覆盖 |
+  | `PLW0603` | 1 | src；探针节流时间需跨调用保留的模块级全局 |
+  | `SIM115` | 1 | src；stdio 重定向句柄生命周期随 worker 进程，不单独 close |
+
+- **删除冗余 0 条**：全配置 `ruff check ... --no-cache`（`select` 已含 RUF100）为 0；
+  逐条核对 139 条均落在真实触发行（函数内 import / `sys.path` 后模块级 import /
+  未使用参数 / 有副作用或注册用途的导入），没有“该行无对应违规”的冗余项，故不删除
+  任何 noqa。`PLC0415/PLR/PLW/S102` 属 `external` 未启用规则，不在 RUF100 判定范围；
+  其中 43 条 PLC0415 已人工确认均为函数内导入，保留并补原因。
+- **原因口径**：139 行全部改写为 `# noqa: <CODE[, CODE]> - <具体原因>`，说明“为什么必须
+  抑制”（延迟导入避免循环依赖/顶层重依赖、`sys.path` 注入后导入、替身对齐真实签名、
+  失败隔离等）；无 TODO/暂缓/规则码/批次号/「同上」。
+- **baseline**：由
+  `python3 scripts/quality/noqa_policy.py baseline --update --reason "WQ-NOQA-REASON 清理存量无原因 noqa"`
+  把六个 scope 的 `unreasoned` 收紧为 0；再次运行 `noqa_policy.py baseline` 输出一致（幂等）。
+  `by_code` / `external_max` / `select_required` / `per_file_ignores` 均未变化。
+- **命令与结果**：
+  - `python3 scripts/quality/noqa_policy.py report --json` → 各 scope `unreasoned=0`；
+  - `python3 scripts/quality/noqa_policy.py check --scope all` → **0**；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → **0**（All checks passed，含 RUF100）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**；
+  - 质量脚本自测：`test_noqa_policy.py` **17 tests OK**、`test_metrics.py` **4**、
+    `test_duplication.py` **9**、`test_suppression_policy.py` **7**，均退出 0。
+- **非目标**：不改业务代码/测试断言；不启用 PLC/PLR/PLW/S102；不新增/删除
+  per-file-ignores；不跑定向 pytest（纯注释，ruff/RUF100 已证明 lint 结果不变）。
+
+### 3.25 WQ-LINT2 前端 ESLint warning 清零 + 零 warning 门禁（2026-12-12）
+
+范围：**仅 `frontend/`**（`tests/e2e` soak 类型 + `package.json` lint 脚本），不改生产代码、
+不改业务行为、不 commit。基线 `948e51f`。
+
+- **前后统计**：`cd frontend && npm run lint` 由 **0 errors / 6 warnings** 降为
+  **0 errors / 0 warnings**。6 条全部是 `@typescript-eslint/no-explicit-any`，集中在
+  `tests/e2e/keepalive_soak.spec.ts`（5 条：`LooseCdp.send` 返回值、`snapshotJson`、
+  `analyzeDetached`、`allocationTop` 的 `profile`/`walk` node）与
+  `tests/e2e/worker_soak.spec.ts`（1 条：`LooseCdp.send` 返回值）——均为 CDP / V8 动态协议边界。
+- **类型方案（最小本地收窄，未用 `eslint-disable`、未关规则、未搬 `any`）**：
+  - 新增 `tests/e2e/cdp_types.ts` 作为 soak 共享的最小协议类型：
+    - `CdpMethodResults`：method → 返回类型的映射，`LooseCdp.send<M extends CdpMethod>()`
+      按 method 收窄返回值；未登记的 method 在编译期不可调用。
+    - `DetachedNodeDescriptor`：`DOM.getDetachedDomNodes` 的最小返回（`nodeName` /
+      `treeNode.nodeName`）。
+    - `HeapSnapshot`：`snapshot.meta.{node_fields,edge_fields,node_types,edge_types}` +
+      `strings` / `nodes` / `edges`，只声明 `analyzeDetached` 读取的字段。
+    - `AllocationCallFrame` / `AllocationNode` / `AllocationProfile`：只声明按函数聚合
+      `selfSize` 所需的 `callFrame.{functionName,url,lineNumber}` / `selfSize` / `children`。
+  - `keepalive_soak.spec.ts`：`snapshotJson(): Promise<HeapSnapshot>`、
+    `analyzeDetached(snapshot: HeapSnapshot)`、`allocationTop(profile: AllocationProfile | undefined)`、
+    `walk(node: AllocationNode)`；`nodeIndex`/`edgeIndex` 用 `[string, number]` 元组显式标注，
+    `detachedness` 由 `nodeIndex.detachedness === undefined` 改为 `"detachedness" in nodeIndex`
+    （readonly index signature 下类型收窄，语义等价）。
+  - `worker_soak.spec.ts`：复用共享 `LooseCdp` / `DetachedNodeDescriptor`，删除本地重复定义
+    （顺带避免两文件协议类型漂移）。
+- **防新增 warning 门禁**：`frontend/package.json` 的 `lint` 改为
+  `eslint . --max-warnings=0`（`quality` 脚本复用同一入口）。探针验证：临时放入
+  `const x: any` 文件后 `npm run lint` → **exit 1**（`ESLint found too many warnings
+  (maximum: 0)`），删除探针后恢复 0；门禁不再只靠人工 review。
+- **命令与结果**：
+  - `cd frontend && npm run lint` → **0**（0 problems，`--max-warnings=0`）；
+  - `cd frontend && npx vue-tsc -b` → **0**；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/
+    naming/duplication/frontend-boundaries/suppression-policy 全绿；duplication
+    clones 76<77、duplicated_lines 1862<1874、percentage 1.6334%<1.6460%，均为下降）；
+  - 受影响 Vitest：`npx vitest run tests/market_view.spec.ts tests/trade_markers.spec.ts
+    tests/market_symbol_keepalive.spec.ts` → **54 passed**（3 files）。
+- **未跑的项**：soak E2E（`keepalive_soak` / `worker_soak`）是 T3 真实浏览器 + 真实行情，
+  依赖 `E2E_USERNAME/E2E_PASSWORD` 与夜间行情窗口；本批只改类型声明、无运行时行为变化，
+  按前端角色卡「实现者只跑受影响 spec」由 test 角色在批次门禁统一跑，不在本批重复执行。
+- **非目标**：不改 `src/**` 生产代码；不新增依赖；不改 ESLint 规则/ignore；不跑 T2 全量；
+  不 commit。
+
+### 3.26 WQ-TYPE-A type ignore 防复发门禁与 unused 清理（2026-12-12）
+
+范围：`scripts/quality/` 门禁脚本/基线/自测 + 删除 unused `# type: ignore` 注释 + 接入
+ratchet/pre-commit/CI + 本文档。只改注释与质量脚本，不改业务行为、不启用 PLC/PLR/PLW/S102、
+不 commit。基线 `948e51f`（工作区含 WQ-NOQA-REASON / WQ-LINT2 未提交改动）。
+
+- **门禁脚本**：`scripts/quality/typeignore_policy.py`（仅标准库）。用 Python `tokenize`
+  提取真实 `COMMENT` 中的 `# type: ignore`；字符串/docstring 里的同名文本不计。覆盖
+  `backend/src`、`backend/tests`、`backend/scripts`、`backend/migrations`、`.devcontainer`、
+  `scripts/quality`（与 `noqa_policy.py` 六范围一致）。
+- **硬规则**：
+  - 禁止无 code 的 `# type: ignore`（裸指令或 `[]`），与 mypy `ignore-without-code` 双保险；
+    发现即违规，且 `baseline --update` 拒绝冻结 no-code 存量。
+  - 新增/被改行必须是 `# type: ignore[<code>[, <code>]] - <原因>`；原因去空白后 ≥8 字符，
+    不得只是 TODO/暂缓/规则码/批次号（正则覆盖 `WQ-*` / `G-*` / `B*` / `E*` / `Wave*` / `批次*`）。
+    **WQ-TYPE-B 起语法改为 `# type: ignore[code]  # <原因>`**（mypy 2.4 不接受 `] - 原因`），
+    见 §3.27；` - ` 仅保留解析兼容。
+  - 存量按 scope 冻结 `total` / `unreasoned`，`check` 任一增长即失败。**即使带合法原因，
+    新增 ignore 也会让 total 上升而被拦截**（只减不增）；`baseline --update` 使用同一单调口径。
+- **变更行**：`--staged` 读 git 索引（pre-commit），`--base REF` 比较 `merge-base(REF, HEAD)`
+  后的 diff；新增行/被改行中的 type ignore 必须带 code + 合规原因（`]  # 原因`）。工作区模式只核对
+  存量 total/unreasoned 与 no-code。
+- **fail-closed**：无 git、baseline 缺失/损坏、源码解析失败、baseline 含 no-code 存量一律
+  非 0；不提供 `--report-only` 放行开关。
+- **unused 清理**：`mypy --warn-unused-ignores src` 在容器内报告 15 条 unused（10 文件），
+  全部为已失效注释，逐行删除后用普通 `mypy src` 复验为 0。tests 不在项目 mypy 门禁内，
+  用 `mypy --warn-unused-ignores --explicit-package-bases tests`（`MYPYPATH=src`）快速扫描，
+  另得 66 条明确 unused，逐行删除；均为注释删除，不影响运行时。合计清理 **81** 条
+  （src 15 + tests 66），未删除任何 active ignore。
+- **前后统计（tokenize 口径）**：
+
+  | scope | 清理前 total | 清理后 total | 清理后 unreasoned |
+  |---|---:|---:|---:|
+  | backend/src | 95 | 80 | 80 |
+  | backend/tests | 261 | 195 | 195 |
+  | backend/scripts | 3 | 3 | 3 |
+  | backend/migrations | 0 | 0 | 0 |
+  | .devcontainer | 0 | 0 | 0 |
+  | scripts/quality | 2 | 2 | 2 |
+  | **合计** | **361** | **280** | **280** |
+
+  任务口径（src+tests+scripts）由 359 降为 278；`scripts/quality` 的 2 条属门禁脚本自身
+  （`module_boundaries.py`）一并纳入六范围基线。未全量重写存量原因，`unreasoned` 仍冻结在
+  存量值，留待后续 TYPE-B/C 逐类补原因并收紧。
+- **baseline**：`scripts/quality/baseline/typeignore_policy.json` 首次冻结（unused 清理后），
+  `total`/`unreasoned` 六范围值如上；`baseline` 再次运行为幂等 0。基线不保存 `by_code`
+  （`report` 输出可见；total 已保证整体只减不增）。
+- **接入**：
+  - `scripts/quality/ratchet.sh backend` 在 noqa 后调用
+    `typeignore_policy.py check --scope all`（透传 `--staged`/`--base`），`baseline` 子命令
+    同步维护（固定六范围全量，不接受 `--scope`）；
+  - `.husky/pre-commit` 对 staged Python 文件调用 `check --staged`（缺 python/脚本时 fail-closed）；
+  - `.gitlab-ci.yml` 的 `ruff` job 增加 `check --scope all`。
+- **命令与结果**：
+  - `python3 scripts/quality/typeignore_policy.py check`（默认 scope all）→ **0**；
+  - `python3 scripts/quality/typeignore_policy.py baseline` → **0**（幂等）；
+  - `python3 scripts/quality/typeignore_policy.py report --json` → 六范围统计如上；
+  - 负向探针：临时新增无原因 ignore / 无 code ignore / total 增长 → 均 **非 0**；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → **0**；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**；
+  - 容器内 `python3 -m mypy src` / `mypy --warn-unused-ignores src` → **0**；
+  - 自测：`python3 scripts/quality/tests/test_typeignore_policy.py` → **12 tests OK**
+    （合法/无原因/无 code/total 增长/staged/baseline 幂等/report JSON）。
+- **剩余风险**：359 条存量 type ignore 尚未逐类重写原因（TYPE-B/C 后续处理）；tests 未纳入
+  项目 mypy，unused 检查依赖 `--explicit-package-bases` 的临时扫描，未来 tests 纳入 mypy 时
+  需重评；CI 的 `mypy` job 未启 `--warn-unused-ignores`，unused 复发靠人工/后续批次扫描。
+
+### 3.27 WQ-TYPE-B 存量 type ignore 补具体原因（2026-12-12）
+
+范围：为 WQ-TYPE-A 清理后保留的 **280 条 active `type: ignore`** 逐条补具体原因，
+`unreasoned` 归零；只改注释、质量脚本解析/自测、基线与本文件，不改业务行为、不删除/新增
+ignore、不 commit。基线 `948e51f`（工作区含 WQ-TYPE-A 等未提交改动）。
+
+- **语法修正（关键，勿再踩）**：mypy 2.4 **不接受** `# type: ignore[code] - <原因>`，会报
+  `Invalid "type: ignore" comment [syntax]` 并使该抑制失效（被 ignore 的错误重新暴露）。
+  本批统一写成 `# type: ignore[code]  # <原因>`（原因用第二个 `#` 引入）；`typeignore_policy.py`
+  解析 `]` 后的第二段 `#` 为原因，` - ` 仅作旧格式兼容（已有自测覆盖两种形式）。
+  原因去空白后 ≥8 字符，拒绝 TODO/暂缓/规则码/批次号。
+- **按 code/场景补原因**（不写统一“类型问题/兼容”）：
+  - `attr-defined` + `logger/gateway/router/executor: object`：写明以 `object` 注入、
+    mypy 静态看不到该运行时方法/属性；
+  - `attr-defined` + Parquet 行：`Parquet 行情行按列名访问 <col>，mypy 无法静态推断列属性`；
+  - 测试 fake/stub 动态属性：`测试 fake/stub 动态属性 <对象>.<属性>，静态类型未声明`；
+  - `method-assign`：`测试 monkeypatch 替换 <对象.方法> 方法，mypy 不接受方法重绑定`；
+  - `assignment`：`测试动态赋值 <对象.属性> 替换实现，实例属性静态类型不一致`；
+  - `arg-type`：按场景区分 fake/协议签名、`**defaults` 部分字段构造、故意非法类型、
+    `float/int/Decimal(object)`、动态 dict 值、`object()` 占位；
+  - `index`：动态 dict/只读映射键；`misc`：frozen 数据类赋值；`union-attr`：Optional
+    未收窄；`call-arg`/`call-overload`：故意多余参数/`int(object)`；`no-untyped-def`：测试
+    fake 方法省略标注。
+- **前后统计（tokenize 口径）**：
+
+  | scope | 补前 unreasoned | 补后 unreasoned | 补后 total |
+  |---|---:|---:|---:|
+  | backend/src | 80 | 0 | 80 |
+  | backend/tests | 195 | 0 | 195 |
+  | backend/scripts | 3 | 0 | 3 |
+  | backend/migrations | 0 | 0 | 0 |
+  | .devcontainer | 0 | 0 | 0 |
+  | scripts/quality | 2 | 0 | 2 |
+  | **合计** | **280** | **0** | **280** |
+
+  total 不变（未删/未增 active ignore）；仅原因从无到有。
+- **补后按 scope/code 分布**：
+
+  | code | src | tests | scripts | quality | 合计 |
+  |---|---:|---:|---:|---:|---:|
+  | attr-defined | 70 | 55 | 0 | 0 | 125 |
+  | arg-type | 5 | 72 | 3 | 2 | 82 |
+  | method-assign | 0 | 38 | 0 | 0 | 38 |
+  | assignment | 0 | 20 | 0 | 0 | 20 |
+  | index | 2 | 2 | 0 | 0 | 4 |
+  | misc | 0 | 4 | 0 | 0 | 4 |
+  | union-attr | 2 | 1 | 0 | 0 | 3 |
+  | call-arg | 0 | 2 | 0 | 0 | 2 |
+  | call-overload | 1 | 0 | 0 | 0 | 1 |
+  | no-untyped-def | 0 | 1 | 0 | 0 | 1 |
+  | **合计** | **80** | **195** | **3** | **2** | **280** |
+
+- **baseline**：用 `typeignore_policy.py baseline --update --reason "WQ-TYPE-B ..."` 受控更新；
+  `total` 六范围不变、`unreasoned` 六范围全 0；`reason` 字段记录本批。未手工编辑 JSON。
+- **命令与结果**：
+  - `python3 scripts/quality/typeignore_policy.py report --json` → 六范围 `unreasoned=0`；
+  - `python3 scripts/quality/typeignore_policy.py check` → **0**；
+  - `python3 scripts/quality/typeignore_policy.py baseline` → **0**（幂等）；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → **0**；
+  - 容器内 `.venv/bin/python -m mypy src` → **0**（281 files）；
+  - 容器内 `.venv/bin/python -m compileall -q tests` → **0**；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**；
+  - 自测：`python3 scripts/quality/tests/test_typeignore_policy.py` → **15 tests OK**
+    （新增 `#` 原因在存量/变更行的正向用例与 `# noqa` 非原因负向用例；旧 `- ` 形式仍覆盖）。
+- **剩余风险**：原因文案需随代码演进维护（成因消失后应删 ignore，而不是只改文案）；
+  tests 仍不在项目 mypy 门禁内，tests 侧 ignore 的“仍 active”依赖后续 TYPE-C 复核。
+
 ---
 
 ## 4. 不变量（逐条可检验）

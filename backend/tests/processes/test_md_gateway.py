@@ -466,7 +466,7 @@ async def test_gate_window_uses_dynamic_want_without_bootstrap(
     registry = CtpSubscriptionRegistry(InMemorySubscriptionStore(), now=lambda: _NOW)
     await registry.add_manual_view(_ACCOUNT, "cu2701", now=_NOW)
     session = supervisor.sessions[_ACCOUNT]
-    session.coordinator = SimpleNamespace(registry=registry)  # type: ignore[assignment]
+    session.coordinator = SimpleNamespace(registry=registry)  # type: ignore[assignment]  # 测试动态赋值 session.coordinator 替换实现，实例属性静态类型不一致
 
     monkeypatch.setattr(
         G,
@@ -874,25 +874,25 @@ def test_runtime_state_prefers_first_tick_over_login_ready() -> None:
     supervisor.sessions[_ACCOUNT] = session
 
     # worker 已登录（ready=True）但首 tick 未到：节假日窗口内也不累计。
-    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]  # 测试动态赋值 session.coordinator 替换实现，实例属性静态类型不一致
         bar_pipeline=_FirstTickPipeline(first_tick_ok=False)
     )
     assert supervisor._runtime_state() == (True, False)
 
     # 收到首 tick 后才是有效行情。
-    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]  # 测试动态赋值 session.coordinator 替换实现，实例属性静态类型不一致
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
     )
     assert supervisor._runtime_state() == (True, True)
 
     # health_payload 异常按 false，不拖垮主循环。
-    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]  # 测试动态赋值 session.coordinator 替换实现，实例属性静态类型不一致
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True, fail=True)
     )
     assert supervisor._runtime_state() == (True, False)
 
     # worker 未启动时即使首 tick 为真也不算。
-    session.coordinator = SimpleNamespace(  # type: ignore[assignment]
+    session.coordinator = SimpleNamespace(  # type: ignore[assignment]  # 测试动态赋值 session.coordinator 替换实现，实例属性静态类型不一致
         bar_pipeline=_FirstTickPipeline(first_tick_ok=True)
     )
     session.worker_started = False

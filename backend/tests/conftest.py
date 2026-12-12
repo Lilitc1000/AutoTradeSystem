@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-import tqsdk  # noqa: F401  # 见下方“第三方 logging 副作用”说明
+import tqsdk  # noqa: F401 - import tqsdk 触发其 logging 初始化副作用，见下方说明
 
 from futures_trading.common.instrument import Exchange, Instrument
-from futures_trading.trading.infrastructure.persistence import models as _models  # noqa: F401
+from futures_trading.trading.infrastructure.persistence import models as _models  # noqa: F401 - 导入 models 以注册全部表到 Base.metadata，供建表使用
 from futures_trading.trading.infrastructure.persistence.base import Base
 from futures_trading.trading.infrastructure.persistence.database import Database
 
@@ -236,7 +236,7 @@ def _delete_all_sql() -> list[str]:
     return _DELETE_ALL_SQL
 
 
-def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
+def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001 - pytest 钩子签名要求 session 参数，函数体未直接使用
     """会话启动建表一次（幂等），替代每条用例的 create_all。
 
     不放进 fixture：fixture 与 asyncio 事件循环都是 function scope，

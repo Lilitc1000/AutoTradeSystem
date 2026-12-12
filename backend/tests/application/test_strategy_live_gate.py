@@ -173,7 +173,7 @@ async def test_quote_gate_requires_executable_live_quote() -> None:
             account_id=7,
             symbol="rb",
             contract="rb2701",
-            reader=_Reader(unavailable),  # type: ignore[arg-type]
+            reader=_Reader(unavailable),  # type: ignore[arg-type]  # 测试 _Reader fake 与行情读取协议签名不符
         )
         == "unavailable:CTP_SESSION_NOT_READY"
     )
@@ -184,7 +184,7 @@ async def test_quote_gate_requires_executable_live_quote() -> None:
             account_id=7,
             symbol="rb",
             contract="rb2701",
-            reader=_Reader(executable),  # type: ignore[arg-type]
+            reader=_Reader(executable),  # type: ignore[arg-type]  # 测试 _Reader fake 与行情读取协议签名不符
         )
         is None
     )
@@ -379,7 +379,7 @@ async def test_live_execution_price_returns_ctp_last_only_when_executable() -> N
         account_id=7,
         symbol="rb",
         contract="rb2701",
-        reader=_Reader(executable),  # type: ignore[arg-type]
+        reader=_Reader(executable),  # type: ignore[arg-type]  # 测试 _Reader fake 与行情读取协议签名不符
     )
     assert price == Decimal("3500")
 
@@ -390,7 +390,7 @@ async def test_live_execution_price_returns_ctp_last_only_when_executable() -> N
             account_id=7,
             symbol="rb",
             contract="rb2701",
-            reader=_Reader(stale),  # type: ignore[arg-type]
+            reader=_Reader(stale),  # type: ignore[arg-type]  # 测试 _Reader fake 与行情读取协议签名不符
         )
         is None
     )
@@ -402,7 +402,7 @@ async def test_live_execution_price_returns_ctp_last_only_when_executable() -> N
             account_id=7,
             symbol="rb",
             contract="rb2701",
-            reader=_Reader(executable),  # type: ignore[arg-type]
+            reader=_Reader(executable),  # type: ignore[arg-type]  # 测试 _Reader fake 与行情读取协议签名不符
         )
         is None
     )

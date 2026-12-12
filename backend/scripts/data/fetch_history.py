@@ -179,7 +179,7 @@ def main() -> int:
     parser.add_argument("--all-symbols", action="store_true", help="导入品种目录中的全部品种")
     args = parser.parse_args()
 
-    from futures_trading.common.instrument_registry import known_symbols  # noqa: PLC0415
+    from futures_trading.common.instrument_registry import known_symbols  # noqa: PLC0415 - main 内延迟导入品种注册表，避免脚本顶层拉起重依赖
 
     symbols = known_symbols() if args.all_symbols else [s.strip() for s in args.symbols.split(",") if s.strip()]
 

@@ -86,9 +86,9 @@ async def consume_orders(
             try:
                 command = payload_to_command(payload)
             except (ValueError, ArithmeticError) as exc:
-                logger.warning("指令解析失败，丢弃: %s payload=%s", exc, payload)  # type: ignore[attr-defined]
+                logger.warning("指令解析失败，丢弃: %s payload=%s", exc, payload)  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
                 continue
-            logger.info(  # type: ignore[attr-defined]
+            logger.info(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 info
                 "执行指令: contract=%s dir=%s offset=%s qty=%s type=%s",
                 command.contract,
                 command.direction.value,
@@ -97,11 +97,11 @@ async def consume_orders(
                 command.price_type.value,
             )
             if dry_run:
-                logger.info("[dry-run] 不下单：%s", command.contract)  # type: ignore[attr-defined]
+                logger.info("[dry-run] 不下单：%s", command.contract)  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 info
                 continue
             outbox_id = _outbox_id_from_payload(payload)
             if outbox_id is None:
-                logger.error(  # type: ignore[attr-defined]
+                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                     "P0 收到无 outbox_id 的旧交易指令（O4-D 已退役 legacy 路径），丢弃不执行 payload=%s",
                     payload,
                 )
@@ -109,14 +109,14 @@ async def consume_orders(
             try:
                 row = await get_outbox(outbox_id)
             except Exception as exc:  # noqa: BLE001 - 读 outbox 失败属暂态，交由重发
-                logger.error(  # type: ignore[attr-defined]
+                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                     "outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
                     outbox_id,
                     exc,
                 )
                 continue
             if row is None:
-                logger.error(  # type: ignore[attr-defined]
+                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                     "P0 收到 outbox_id 但行不存在，丢弃不猜 outbox_id=%s", outbox_id
                 )
                 continue
@@ -136,7 +136,7 @@ async def consume_orders(
                 ready_check=ready_check,
             )
         except Exception as exc:
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "处理交易指令异常（继续消费）: %s", exc, exc_info=True
             )
 
@@ -163,40 +163,40 @@ async def consume_cancels(
         try:
             account_id = int(raw_account) if raw_account not in (None, "") else None
         except (TypeError, ValueError):
-            logger.warning("撤单请求账号非法，已拒绝: %s payload=%s", raw_account, payload)  # type: ignore[attr-defined]
+            logger.warning("撤单请求账号非法，已拒绝: %s payload=%s", raw_account, payload)  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             continue
         actor = str(payload.get("actor") or "api")
         reason = str(payload["reason"]) if payload.get("reason") else None
 
         outbox_id = _outbox_id_from_payload(payload)
         if outbox_id is None:
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "P0 收到无 outbox_id 的旧撤单指令（O4-D 已退役 legacy 路径），丢弃不执行 payload=%s",
                 payload,
             )
             continue
         if str(payload.get("command_type") or "") != CANCEL_COMMAND_TYPE:
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "P0 撤单消息带 outbox_id 但 command_type 非 CANCEL，丢弃 outbox_id=%s",
                 outbox_id,
             )
             continue
         if dry_run:
-            logger.info(  # type: ignore[attr-defined]
+            logger.info(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 info
                 "[dry-run] 不下发撤单 outbox: outbox_id=%s", outbox_id
             )
             continue
         try:
             row = await get_outbox(outbox_id)
         except Exception as exc:  # noqa: BLE001 - 读行失败属暂态，等重发
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "撤单 outbox 行读取失败（本消息丢弃，等重发）outbox_id=%s: %s",
                 outbox_id,
                 exc,
             )
             continue
         if row is None:
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "P0 收到撤单 outbox_id 但行不存在，丢弃不猜 outbox_id=%s",
                 outbox_id,
             )
@@ -205,14 +205,14 @@ async def consume_cancels(
         # 读到行后必须以 DB ``command_type`` 为准；ORDER 行进入撤单分支会被
         # ``consume_cancel_outbox`` 误置 REJECTED，故按毒消息丢弃，不改行状态。
         if str(row.command_type or "") != CANCEL_COMMAND_TYPE:
-            logger.error(  # type: ignore[attr-defined]
+            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
                 "P0 撤单消息 outbox 行 command_type 非 CANCEL，丢弃不执行 outbox_id=%s row_command_type=%s",
                 outbox_id,
                 row.command_type,
             )
             continue
         if account_id is None:
-            logger.warning(  # type: ignore[attr-defined]
+            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
                 "撤单 outbox 缺少 account_id，已拒绝 outbox_id=%s", outbox_id
             )
             continue

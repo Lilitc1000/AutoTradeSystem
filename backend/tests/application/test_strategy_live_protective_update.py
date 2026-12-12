@@ -206,7 +206,7 @@ class TestProtectiveUpdateRuntime:
         signal = self._seed_ownership(runtime)
         rejected: list[dict[str, Any]] = []
 
-        async def fake_update(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001
+        async def fake_update(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001 - fake_update 必须匹配待替换服务签名，kwargs 仅用于占位
             raise strategy_live_code_protective.protective_service.ProtectiveError(
                 404,
                 "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND",
@@ -264,7 +264,7 @@ class TestProtectiveUpdateRuntime:
         signal = self._seed_ownership(runtime)
         rejected: list[dict[str, Any]] = []
 
-        async def fake_update(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001
+        async def fake_update(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001 - fake_update 必须匹配待替换服务签名，kwargs 仅用于占位
             raise strategy_live_code_protective.protective_service.ProtectiveError(
                 409,
                 strategy_live_code_protective.protective_service.PROTECTIVE_STRATEGY_IDENTITY_MISMATCH,
@@ -303,7 +303,7 @@ class TestProtectiveUpdateRuntime:
         signal = _bar("rb", 15, BASE, "3500")
         rejected: list[dict[str, Any]] = []
 
-        async def forbidden(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001
+        async def forbidden(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001 - forbidden 必须匹配待替换服务签名，确保调用即断言失败
             raise AssertionError("无账号/归属时不得调用保护单服务")
 
         async def fake_record(**kwargs: Any) -> None:
@@ -337,7 +337,7 @@ class TestProtectiveUpdateRuntime:
         signal = self._seed_ownership(runtime)
         rejected: list[dict[str, Any]] = []
 
-        async def forbidden(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001
+        async def forbidden(**kwargs: Any) -> dict[str, Any]:  # noqa: ARG001 - forbidden 必须匹配待替换服务签名，确保调用即断言失败
             raise AssertionError("品种不一致时不得调用保护单服务")
 
         async def fake_record(**kwargs: Any) -> None:

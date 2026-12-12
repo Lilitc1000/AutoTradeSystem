@@ -89,7 +89,7 @@ class _AsyncSnapshotRedis:
 
 
 class _AsyncCapabilityRedis(_CapabilityRedis):
-    async def get(self, key: str) -> Any:  # type: ignore[override]
+    async def get(self, key: str) -> Any:
         self.reads.append(key)
         if self.error is not None:
             raise self.error

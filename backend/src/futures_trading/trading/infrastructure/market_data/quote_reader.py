@@ -724,7 +724,7 @@ class QuoteSnapshotReader:
             key = self.tq_key(symbol) if source == SOURCE_TQ else self.ctp_key(account_id or 0, contract or "")
             return await self._async_client.get(key)
         if self._bus is None:
-            from ..messaging.bus import MessageBus  # noqa: PLC0415 - 避免循环依赖
+            from ..messaging.bus import MessageBus  # noqa: PLC0415 - 延迟导入 MessageBus，避免行情读端循环依赖
 
             self._bus = MessageBus()
         if source == SOURCE_CTP:

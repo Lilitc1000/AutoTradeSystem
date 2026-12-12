@@ -47,7 +47,7 @@ def test_to_cst_night_session_utc_equivalent() -> None:
 
 def test_to_cst_rejects_non_datetime() -> None:
     with pytest.raises(TypeError, match="datetime"):
-        bt.to_cst("2026-12-06")  # type: ignore[arg-type]
+        bt.to_cst("2026-12-06")  # type: ignore[arg-type]  # 测试故意传非法类型，验证运行时校验拒绝
 
 
 def test_day_bounds_cst_is_half_open_utc_window() -> None:

@@ -242,7 +242,7 @@ async def test_append_state_event_rejects_bad_severity_and_payload(
         await strategy_service.append_state_event(
             INSTANCE_ID,
             "RISK_REJECTED",
-            payload=["not", "object"],  # type: ignore[arg-type]
+            payload=["not", "object"],  # type: ignore[arg-type]  # 测试故意传非对象列表，验证运行时 payload 校验
         )
 
 

@@ -133,7 +133,7 @@ def _fake_runtime(
     )
 
     class FakeRegistry:
-        async def snapshot(self, *, force: bool = False) -> AccountRuntimeSnapshot:  # noqa: ARG002
+        async def snapshot(self, *, force: bool = False) -> AccountRuntimeSnapshot:  # noqa: ARG002 - FakeRegistry.snapshot 对齐真实签名，force 参数未被使用
             return snapshot
 
     monkeypatch.setattr(detector, "AccountRuntimeRegistry", FakeRegistry)

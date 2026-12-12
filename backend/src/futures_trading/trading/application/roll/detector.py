@@ -274,7 +274,7 @@ def _default_main_contract(symbol: str) -> str:
     不 import ``main_contract_service``（顶层 pandas）；不返回交易所规则兜底或
     ``9999`` 占位——解析不可用返回空串，由检测显式写 P1，不回退猜测。
     """
-    from ...infrastructure.ctp.subscription_manager import (  # noqa: PLC0415
+    from ...infrastructure.ctp.subscription_manager import (  # noqa: PLC0415 - 延迟导入轻量主力解析，避免检测模块顶层引入 pandas
         _default_main_contract as resolve_light,
     )
 

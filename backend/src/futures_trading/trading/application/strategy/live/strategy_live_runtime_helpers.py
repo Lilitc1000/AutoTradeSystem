@@ -334,7 +334,7 @@ def _runtime_config_from_plan(plan: Mapping[str, object]) -> dict[str, object]:
     """从已校验 PLAN 复制执行调度快照（与 strategy_service 同口径）。"""
     universe = plan.get("universe")
     symbols = (
-        [str(symbol) for symbol in universe["symbols"]]  # type: ignore[index]
+        [str(symbol) for symbol in universe["symbols"]]
         if isinstance(universe, dict) and isinstance(universe.get("symbols"), list)
         else []
     )

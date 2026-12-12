@@ -165,7 +165,7 @@ class TestHappyPath:
 
         # 第一轮部分成交 2，下一轮按剩余 3 重报（ExecutionService 内部撤余
         # 重报由它自身负责；计划层只保证下一次提交量 = 剩余）。
-        commands = deps.submit.commands  # type: ignore[attr-defined]
+        commands = deps.submit.commands  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 deps.submit.commands，静态类型未声明
         assert [c.quantity for c in commands[:2]] == [Decimal("5"), Decimal("3")]
         assert (await support.reload_plan(roll_db, PLAN)).status == "COMPLETED"
 
@@ -437,7 +437,7 @@ class TestAccountGates:
         account_id, _ = await _seed(roll_db)
         submit = support.FakeSubmit()
         deps = support.make_deps(account_id=account_id, submit=submit)
-        deps.tick_provider = lambda *_args: None  # type: ignore[assignment]
+        deps.tick_provider = lambda *_args: None
 
         await RollExecutor(deps).run_once()
 

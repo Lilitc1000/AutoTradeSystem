@@ -551,14 +551,14 @@ class Strategy(ABC):
     params_schema: dict[str, Any] = {}
     supported_intervals: tuple[str, ...] = ()
 
-    def on_start(self, ctx: CodeContext) -> None:  # noqa: B027 - 可选钩子
+    def on_start(self, ctx: CodeContext) -> None:  # noqa: B027 - 基类可选钩子默认空实现，允许子类按需覆盖 on_start
         """实例启动/恢复时调用；ctx.recovering 表示是否处于恢复模式。"""
 
     @abstractmethod
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         """收到一根已收盘 bar。"""
 
-    def on_stop(self, ctx: CodeContext) -> None:  # noqa: B027 - 可选钩子
+    def on_stop(self, ctx: CodeContext) -> None:  # noqa: B027 - 基类可选钩子默认空实现，允许子类按需覆盖 on_stop
         """实例停止时调用。"""
 
 

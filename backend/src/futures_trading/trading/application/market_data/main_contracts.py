@@ -156,7 +156,7 @@ def _snapshot_contract(symbol: str) -> str | None:
     if _live_reader is None:
         # 延迟导入：QuoteSnapshotReader 依赖 Redis/总线适配层；本模块也可能在
         # 仅需静态映射的进程里被加载，不应常驻更多依赖。
-        from ...infrastructure.market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415
+        from ...infrastructure.market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415 - 延迟导入 QuoteSnapshotReader，避免静态映射场景加载 Redis 适配层
 
         _live_reader = QuoteSnapshotReader()
     try:

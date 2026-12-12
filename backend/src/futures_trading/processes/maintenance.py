@@ -686,11 +686,11 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     maintenance 是同步进程，DB/Redis 检测走 ``asyncio.run`` 一次性执行；
     失败只写 P1 风险事件/日志，不改变核心维护结果（设计 §14.1 第 6 项）。
     """
-    from futures_trading.trading.application.roll import (  # noqa: PLC0415
+    from futures_trading.trading.application.roll import (  # noqa: PLC0415 - 函数内延迟导入 roll，避免 maintenance 顶层依赖应用层
         record_detection_failure,
         run_detection,
     )
-    from futures_trading.trading.infrastructure.persistence.database import (  # noqa: PLC0415
+    from futures_trading.trading.infrastructure.persistence.database import (  # noqa: PLC0415 - 函数内延迟导入 database，避免维护模块顶层建立 DB 依赖
         database as db,
     )
 

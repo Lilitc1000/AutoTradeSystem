@@ -182,7 +182,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     进程内执行会改变它们的语义，必须留在子进程。
     """
     _STATE["bypass"] = bool(
-        getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False)  # type: ignore[attr-defined]
+        getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False)  # type: ignore[attr-defined]  # pytest 模块对象动态属性 ALEMBIC_SUBPROCESS_ONLY，静态类型未声明该成员
     )
 
 
@@ -192,11 +192,11 @@ def _alembic_inprocess() -> Any:
     if os.getenv("ATS_ALEMBIC_SUBPROCESS") == "1":
         yield
         return
-    subprocess.run = _patched_run  # type: ignore[assignment]
+    subprocess.run = _patched_run
     try:
         yield
     finally:
-        subprocess.run = _ORIGINAL_RUN  # type: ignore[assignment]
+        subprocess.run = _ORIGINAL_RUN
 
 
 # ---------------------------------------------------------------------------

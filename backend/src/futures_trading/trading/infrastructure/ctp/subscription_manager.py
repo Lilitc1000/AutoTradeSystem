@@ -226,7 +226,7 @@ class CtpSubscriptionManager:
         self._capability_ttl = max(1, int(capability_ttl_seconds))
         self._now = now or datetime.now
         if trading_window is None:
-            from ..trading_sessions import in_trading_window  # noqa: PLC0415 - 避免循环导入
+            from ..trading_sessions import in_trading_window  # noqa: PLC0415 - 延迟导入交易时段判断，避免模块级循环导入
 
             trading_window = in_trading_window
         self._trading_window = trading_window
@@ -814,7 +814,7 @@ def _tq_snapshot_main_contract(symbol: str) -> str:
     if now < _tq_main_contract_error_until:
         return ""
     if _tq_main_contract_reader is None:
-        from ..market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415
+        from ..market_data.quote_reader import QuoteSnapshotReader  # noqa: PLC0415 - 延迟导入 QuoteSnapshotReader，避免行情读端循环依赖
 
         _tq_main_contract_reader = QuoteSnapshotReader()
     try:
@@ -888,8 +888,8 @@ class DatabaseSourceReader:
     async def active_account_ids(self) -> frozenset[int]:
         from sqlalchemy import select  # noqa: PLC0415 - 仅本模块查询需要
 
-        from ..persistence.database import database  # noqa: PLC0415
-        from ..persistence.models import TradeAccount  # noqa: PLC0415
+        from ..persistence.database import database  # noqa: PLC0415 - 账号查询方法内延迟导入 database，避免模块顶层建立 DB 依赖
+        from ..persistence.models import TradeAccount  # noqa: PLC0415 - 账号查询方法内延迟导入 TradeAccount 模型，避免顶层加载 ORM
 
         async with database.session() as session:
             rows = await session.execute(select(TradeAccount.id).where(TradeAccount.is_active.is_(True)))
@@ -922,10 +922,10 @@ class DatabaseSourceReader:
         return frozenset(contracts)
 
     async def local_position_contracts(self, account_id: int) -> frozenset[str]:
-        from sqlalchemy import select  # noqa: PLC0415
+        from sqlalchemy import select  # noqa: PLC0415 - 持仓查询方法内延迟导入 select，避免按需引入 SQLAlchemy
 
-        from ..persistence.database import database  # noqa: PLC0415
-        from ..persistence.models import Position, StrategyInstance  # noqa: PLC0415
+        from ..persistence.database import database  # noqa: PLC0415 - 持仓查询方法内延迟导入 database，避免模块顶层建立 DB 依赖
+        from ..persistence.models import Position, StrategyInstance  # noqa: PLC0415 - 持仓查询方法内延迟导入持仓与策略模型，避免顶层加载 ORM
 
         async with database.session() as session:
             rows = await session.execute(
@@ -939,10 +939,10 @@ class DatabaseSourceReader:
             return frozenset(str(value) for value in rows.scalars().all() if value)
 
     async def strategy_contracts(self, account_id: int) -> frozenset[str]:
-        from sqlalchemy import select  # noqa: PLC0415
+        from sqlalchemy import select  # noqa: PLC0415 - 策略合约查询方法内延迟导入 select，避免按需引入 SQLAlchemy
 
-        from ..persistence.database import database  # noqa: PLC0415
-        from ..persistence.models import StrategyInstance  # noqa: PLC0415
+        from ..persistence.database import database  # noqa: PLC0415 - 策略合约查询方法内延迟导入 database，避免模块顶层建立 DB 依赖
+        from ..persistence.models import StrategyInstance  # noqa: PLC0415 - 策略合约查询方法内延迟导入 StrategyInstance 模型，避免顶层加载 ORM
 
         async with database.session() as session:
             rows = await session.execute(
@@ -970,10 +970,10 @@ class DatabaseSourceReader:
             return frozenset(contracts)
 
     async def protective_contracts(self, account_id: int) -> frozenset[str]:
-        from sqlalchemy import select  # noqa: PLC0415
+        from sqlalchemy import select  # noqa: PLC0415 - 保护单查询方法内延迟导入 select，避免按需引入 SQLAlchemy
 
-        from ..persistence.database import database  # noqa: PLC0415
-        from ..persistence.models import ProtectiveOrder  # noqa: PLC0415
+        from ..persistence.database import database  # noqa: PLC0415 - 保护单查询方法内延迟导入 database，避免模块顶层建立 DB 依赖
+        from ..persistence.models import ProtectiveOrder  # noqa: PLC0415 - 保护单查询方法内延迟导入 ProtectiveOrder 模型，避免顶层加载 ORM
 
         async with database.session() as session:
             rows = await session.execute(
@@ -985,10 +985,10 @@ class DatabaseSourceReader:
             return frozenset(str(value) for value in rows.scalars().all() if value)
 
     async def pending_order_contracts(self, account_id: int) -> frozenset[str]:
-        from sqlalchemy import select  # noqa: PLC0415
+        from sqlalchemy import select  # noqa: PLC0415 - 未完成委托查询内延迟导入 select，避免按需引入 SQLAlchemy
 
-        from ..persistence.database import database  # noqa: PLC0415
-        from ..persistence.models import Order  # noqa: PLC0415
+        from ..persistence.database import database  # noqa: PLC0415 - 未完成委托查询内延迟导入 database，避免模块顶层建立 DB 依赖
+        from ..persistence.models import Order  # noqa: PLC0415 - 未完成委托查询内延迟导入 Order 模型，避免顶层加载 ORM
 
         async with database.session() as session:
             rows = await session.execute(

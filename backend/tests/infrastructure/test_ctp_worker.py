@@ -119,12 +119,12 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
         "CThostFtdcSettlementInfoConfirmField",
     ):
         setattr(module, name, _FakeField)
-    module.CThostFtdcTraderApi = _FakeTraderApi  # type: ignore[attr-defined]
-    module.CThostFtdcTraderSpi = _FakeField  # type: ignore[attr-defined]
+    module.CThostFtdcTraderApi = _FakeTraderApi  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 module.CThostFtdcTraderApi，静态类型未声明
+    module.CThostFtdcTraderSpi = _FakeField  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 module.CThostFtdcTraderSpi，静态类型未声明
 
     package = types.ModuleType("openctp_ctp")
-    package.__path__ = []  # type: ignore[attr-defined]
-    package.thosttraderapi = module  # type: ignore[attr-defined]
+    package.__path__ = []
+    package.thosttraderapi = module  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 package.thosttraderapi，静态类型未声明
     monkeypatch.setitem(sys.modules, "openctp_ctp", package)
     monkeypatch.setitem(sys.modules, "openctp_ctp.thosttraderapi", module)
 

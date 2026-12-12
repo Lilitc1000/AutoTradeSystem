@@ -107,7 +107,7 @@ def main() -> int:
                 mapping[ts] = float(row.open)
             cache[key] = mapping
             return mapping
-        except Exception:  # noqa: BLE001 - 单合约无历史
+        except Exception:  # noqa: BLE001 - 单合约无历史时缓存空映射并跳过，不中断整体解析
             cache[key] = {}
             return {}
 

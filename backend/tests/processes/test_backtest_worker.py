@@ -30,11 +30,11 @@ class _FakeRedis:
 
     async def set(
         self,
-        key: str,  # noqa: ARG002
+        key: str,  # noqa: ARG002 - FakeRedis.set 对齐真实签名，key 参数未被使用
         value: str,
         *,
         nx: bool = False,
-        ex: int | None = None,  # noqa: ARG002
+        ex: int | None = None,  # noqa: ARG002 - FakeRedis.set 对齐真实签名，ex 过期参数未被使用
     ) -> bool | None:
         if nx and self.lock_owner is not None:
             return None
@@ -43,9 +43,9 @@ class _FakeRedis:
 
     async def lrange(
         self,
-        key: str,  # noqa: ARG002
-        start: int,  # noqa: ARG002
-        end: int,  # noqa: ARG002
+        key: str,  # noqa: ARG002 - FakeRedis.lrange 对齐真实签名，key 参数未被使用
+        start: int,  # noqa: ARG002 - FakeRedis.lrange 对齐真实签名，start 参数未被使用
+        end: int,  # noqa: ARG002 - FakeRedis.lrange 对齐真实签名，end 参数未被使用
     ) -> list[str]:
         return list(self.queue)
 
@@ -86,7 +86,7 @@ def _worker(
 ) -> backtest_worker.BacktestWorker:
     monkeypatch.setattr(backtest_service, "database", db)
     worker = backtest_worker.BacktestWorker()
-    worker._redis = redis  # type: ignore[assignment]
+    worker._redis = redis  # type: ignore[assignment]  # 测试动态赋值 worker._redis 替换实现，实例属性静态类型不一致
     return worker
 
 

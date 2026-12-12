@@ -377,7 +377,7 @@ class TestSyncSubmitAsOrderPort:
 # ---- 新 P1：撤单确认与迟到成交 ----
 
 
-import time  # noqa: E402
+import time  # noqa: E402 - 测试段落后补导入 time，保持既有用例分组不重排
 
 
 class DelayedCancelPort(FakeOrderPort):
@@ -565,7 +565,7 @@ class TestCancelConfirmation:
             calls += 1
             return Decimal("0") if calls == 1 else Decimal("11")
 
-        service._round_filled = fake_round_filled  # type: ignore[method-assign]
+        service._round_filled = fake_round_filled  # type: ignore[method-assign]  # 测试 monkeypatch 替换 service._round_filled 方法，mypy 不接受方法重绑定
         await service.execute(_command("10", price_type=PriceType.MARKET))
         assert seen
         assert Decimal(seen[0]["filled"]) == Decimal("11")

@@ -140,6 +140,36 @@ bash scripts/quality/ratchet.sh backend --base origin/dev         # 已接入 ch
 .devcontainer 4 / scripts/quality 1；其中无有效原因 src 75、tests 76、scripts 50。
 实际触发点数据以 `report` 输出为准，不在文档硬编码。
 
+## type ignore 策略门禁（WQ-TYPE-A/B）
+
+脚本 `typeignore_policy.py`，基线 `baseline/typeignore_policy.json`；覆盖与 noqa 相同的
+六个 scope（`backend/src`、`backend/tests`、`backend/scripts`、`backend/migrations`、
+`.devcontainer`、`scripts/quality`）。设计见 `docs/agents/quality-baseline.md §3.26/§3.27`。
+
+- **口径**：Python `tokenize` 只统计真实 `COMMENT` 中的 `# type: ignore`；字符串/docstring
+  里的同名文本不计。
+- **硬规则**：禁止无 code 的 `# type: ignore`；新增/被改行必须是
+  `# type: ignore[<code>[, <code>]]  # <原因>`（原因去空白 ≥8 字符，拒绝 TODO/暂缓/规则码/批次号）。
+  **mypy 2.4 不接受 `] - <原因>`**（会报 `Invalid "type: ignore" comment` 并让抑制失效），
+  因此原因用第二个 `#` 引入；旧 ` - ` 形式仅解析兼容。
+  存量 `total`/`unreasoned` 按 scope 冻结，只减不增；新增带原因也会因 total 上升被拦截。
+- **变更行**：`--staged` 读 git 索引；`--base REF` 比较 merge-base 后的 diff。
+- **fail-closed**：无 git、基线缺失/损坏、解析失败、基线含 no-code 存量一律非 0。
+
+```bash
+python3 scripts/quality/typeignore_policy.py check --scope all   # CI / 全量
+python3 scripts/quality/typeignore_policy.py check --staged      # pre-commit
+python3 scripts/quality/typeignore_policy.py report --json       # 六范围统计
+python3 scripts/quality/typeignore_policy.py baseline            # 校验基线一致（幂等）
+python3 scripts/quality/typeignore_policy.py baseline --update --reason "<只减不增的原因>"
+python3 scripts/quality/tests/test_typeignore_policy.py          # 门禁负向自测（标准库）
+bash scripts/quality/ratchet.sh backend --base HEAD              # 已接入 check（--scope all + --base）
+```
+
+当前冻结（WQ-TYPE-B 补原因后）：src 80 / tests 195 / scripts 3 / migrations 0 /
+.devcontainer 0 / scripts/quality 2（合计 280）；六范围 `unreasoned` 均为 **0**，
+原因逐条具体（见 `docs/agents/quality-baseline.md §3.27`）。
+
 ## 前端抑制语法门禁（WQ-FE）
 
 脚本 `suppression_policy.py`，扫描 `frontend/src`、`frontend/tests` 的

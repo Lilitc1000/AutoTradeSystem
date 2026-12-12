@@ -239,7 +239,7 @@ def _prepare(
 def _open_intent(runtime: object) -> object:
     opens = [
         intent
-        for intent in runtime.intents  # type: ignore[attr-defined]
+        for intent in runtime.intents  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.intents，静态类型未声明
         if intent.action == "OPEN"
     ]
     assert len(opens) == 1
@@ -264,7 +264,7 @@ async def test_live_ctp_bar_wins_and_tq_is_not_used(monkeypatch: pytest.MonkeyPa
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
+    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
 
     assert set(bus.subscribed) == {"md.bar.ctp.rb", "md.bar.tq.rb"}
     assert len(orders) == 1
@@ -298,7 +298,7 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
+    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
 
     assert len(orders) == 1
     # TQ 回退只决定时点；报单价必须取本账号 CTP 报价（不是 TQ 执行 bar open）。
@@ -335,7 +335,7 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
     await supervisor._consume_live_bars(
         runtime,
         _live(environment="SIM"),
-        bus,  # type: ignore[arg-type]
+        bus,  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
     )
 
     assert set(bus.subscribed) == {"md.bar.tq.rb"}
@@ -366,7 +366,7 @@ async def test_no_final_pauses_new_open_and_recovers(
         started_at=datetime.now() - timedelta(minutes=30),
     )
     supervisor._live_bar_selectors[live.instance_id] = selector
-    await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
+    await supervisor._watch_live_bar_sources(runtime, live)
 
     assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
     cancelled = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
@@ -385,7 +385,7 @@ async def test_no_final_pauses_new_open_and_recovers(
         now=now,
     )
     assert selection is not None
-    await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
+    await supervisor._watch_live_bar_sources(runtime, live)
 
     assert runtime.bar_source_blocked_reason("rb") is None
     assert any(event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events)
@@ -424,7 +424,7 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
     )
     supervisor._live_bar_selectors[live.instance_id] = selector
 
-    await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
+    await supervisor._watch_live_bar_sources(runtime, live)
 
     assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
     assert {item.intent_key: item for item in runtime.intents}[intent.intent_key].status == "CANCELLED"
@@ -459,7 +459,7 @@ async def test_tq_fallback_without_ctp_quote_is_fail_closed(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]
+    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
 
     assert orders == []
     intent = _open_intent(runtime)

@@ -94,7 +94,7 @@ def normalize_trading_date(raw_ns: Any) -> date | None:
 def _to_float(value: object) -> float:
     """把日线字段转成有限 float；缺失/NaN/inf 统一记 0。"""
     try:
-        number = float(value)  # type: ignore[arg-type]
+        number = float(value)  # type: ignore[arg-type]  # value 为 object（Decimal 或 NaN），float() 入参静态不接受
     except (TypeError, ValueError):
         return 0.0
     return number if math.isfinite(number) else 0.0
@@ -333,7 +333,7 @@ def _fetch_bars(api: Any, symbol: str, days: int) -> dict[str, list[DailyBar]]:
         tq_symbol = str(raw) if "." in str(raw) else f"{exchange}.{contract}"
         try:
             frame = api.get_kline_serial(tq_symbol, DAILY_SECONDS, data_length=days)
-        except Exception as exc:  # noqa: BLE001 - 单合约失败继续
+        except Exception as exc:  # noqa: BLE001 - 单合约日线获取失败只跳过该合约，继续处理其余
             print(f"[跳过] {symbol}.{contract}: {str(exc)[:80]}")
             continue
         bars = extract_daily_bars(frame, contract)
@@ -389,7 +389,7 @@ def main() -> int:
                 continue
             try:
                 bars_by_contract = _fetch_bars(api, symbol, args.days)
-            except Exception as exc:  # noqa: BLE001 - 单品种失败继续
+            except Exception as exc:  # noqa: BLE001 - 单品种获取失败只跳过该品种，继续处理其余
                 print(f"[跳过] {symbol}: {str(exc)[:100]}")
                 failed.append(symbol)
                 continue

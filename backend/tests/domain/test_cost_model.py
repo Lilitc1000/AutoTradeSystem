@@ -43,11 +43,11 @@ def make_profile(**overrides: object) -> CostProfile:
         "close_yesterday_rate": Decimal("0.0001"),
     }
     values.update(overrides)
-    return CostProfile(**values)  # type: ignore[arg-type]
+    return CostProfile(**values)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 CostProfile，mypy 无法确认必填参数
 
 
 def make_model(profile: CostProfile, **kwargs: object) -> CostModel:
-    return CostModel([profile], **kwargs)  # type: ignore[arg-type]
+    return CostModel([profile], **kwargs)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 CostModel，mypy 无法确认必填参数
 
 
 class TestCommissionModes:
@@ -314,12 +314,12 @@ class TestSlippage:
     def test_float_intended_is_rejected(self) -> None:
         model = make_model(make_profile())
         with pytest.raises(ValidationError, match="intended"):
-            model.slippage_price(3500.0, Direction.LONG, Decimal("1"))  # type: ignore[arg-type]
+            model.slippage_price(3500.0, Direction.LONG, Decimal("1"))  # type: ignore[arg-type]  # 测试故意传 float 价格或数量，验证 Decimal 约束
 
     def test_float_tick_size_is_rejected(self) -> None:
         model = make_model(make_profile())
         with pytest.raises(ValidationError, match="tick_size"):
-            model.slippage_price(Price(Decimal("3500")), Direction.LONG, 1.0)  # type: ignore[arg-type]
+            model.slippage_price(Price(Decimal("3500")), Direction.LONG, 1.0)  # type: ignore[arg-type]  # 测试故意传 float 价格或数量，验证 Decimal 约束
 
     def test_non_integer_ticks_value_is_rejected(self) -> None:
         model = make_model(make_profile(), slippage=SlippageConfig(mode=SlippageMode.TICKS, value=Decimal("1.5")))
@@ -384,12 +384,12 @@ class TestIncompleteProfile:
     def test_trade_date_is_required_for_commission(self) -> None:
         model = make_model(make_profile())
         with pytest.raises(TypeError):
-            model.commission(Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb")  # type: ignore[call-arg]
+            model.commission(Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb")  # type: ignore[call-arg]  # 测试故意传多余关键字 symbol，验证运行时拒绝
 
     def test_trade_date_is_required_for_margin(self) -> None:
         model = make_model(make_profile())
         with pytest.raises(TypeError):
-            model.margin_required(PRICE, QTY, MULT, symbol="rb")  # type: ignore[call-arg]
+            model.margin_required(PRICE, QTY, MULT, symbol="rb")  # type: ignore[call-arg]  # 测试故意传多余关键字 symbol，验证运行时拒绝
 
     def test_missing_multiplier_fails_closed(self) -> None:
         model = make_model(make_profile())

@@ -157,7 +157,7 @@ async def _enqueue(command: OrderCommand, *, expires_in: int = 60, source: str =
         direction=str(command.direction),
         offset=str(command.offset),
         quantity=command.quantity,
-        payload=command_to_payload(command),  # type: ignore[arg-type]
+        payload=command_to_payload(command),
         expires_at=now + timedelta(seconds=expires_in),
         signal_id=command.signal_id,
         now=now,
@@ -197,7 +197,7 @@ async def test_message_without_outbox_id_is_dropped(
     """无 outbox_id 的旧指令一律丢弃，不执行、不回执、不落订单。"""
     db, account_id = outbox_gateway_db
     command = _command(account_id, signal_id="legacy-signal")
-    payload = command_to_payload(command)  # type: ignore[arg-type]
+    payload = command_to_payload(command)
     bus = FakeBus([("trade.order", payload)])
     executor = FakeExecutor()
 
@@ -551,7 +551,7 @@ async def test_missing_outbox_row_is_dropped_without_execution(
     db, account_id = outbox_gateway_db
     command = _command(account_id)
     payload = {
-        **command_to_payload(command),  # type: ignore[arg-type]
+        **command_to_payload(command),
         "outbox_id": str(uuid.uuid4()),
     }
     bus = FakeBus([("trade.order", payload)])

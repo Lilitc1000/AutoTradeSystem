@@ -431,7 +431,7 @@ async def _amend_via_outbox(
                     direction=str(command.direction),
                     offset=str(command.offset),
                     quantity=command.quantity,
-                    payload=command_to_payload(command),  # type: ignore[arg-type]
+                    payload=command_to_payload(command),
                     expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
                     signal_id=new_signal_id,
                     # 同一 amend intent 重试/并发不得写出第二行 replacement；

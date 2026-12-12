@@ -253,7 +253,7 @@ class _SubscriptionCoordinator:
 
     async def handle_message(self, channel: str, payload: dict[str, object]) -> None:
         try:
-            account_id = int(payload.get("account_id") or 0)  # type: ignore[call-overload]
+            account_id = int(payload.get("account_id") or 0)  # type: ignore[call-overload]  # payload.get 返回 object，int() 重载不接受 object|None
         except (TypeError, ValueError):
             return
         raw_contracts = payload.get("contracts")
@@ -561,7 +561,7 @@ class _MdSessionSupervisor:
                 profile=profile,
                 environment=item.get("environment"),
             )
-        except Exception as exc:  # noqa: BLE001 - 单账号失败隔离
+        except Exception as exc:  # noqa: BLE001 - 单账号会话创建失败必须隔离，不能拖垮其它账号行情
             logger.error("行情会话创建失败 account=%s：%s", account_id, exc)
             return False
         session = _MdAccountSession(
@@ -852,7 +852,7 @@ class _MdSessionSupervisor:
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat_task
             logger.info("CTP 源退出，会话已停止")
-            from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
+            from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415 - 退出路径内延迟导入 database，避免行情网关顶层建立 DB 依赖
 
             await database.dispose()
 
@@ -894,8 +894,8 @@ class _MdSessionSupervisor:
 
     @staticmethod
     async def _persist_risk_event(rule: str, detail: dict[str, Any]) -> None:
-        from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
-        from ..trading.infrastructure.persistence.models import RiskEvent  # noqa: PLC0415
+        from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415 - 仅写风险事件时延迟导入 database，避免顶层加载持久层
+        from ..trading.infrastructure.persistence.models import RiskEvent  # noqa: PLC0415 - 仅写风险事件时延迟导入 RiskEvent 模型，避免顶层加载 ORM
 
         try:
             async with database.session() as session:
@@ -912,7 +912,7 @@ class _MdSessionSupervisor:
 
 async def _load_runtime_configs() -> list[dict[str, Any]]:
     """active ∪ retained 账号配置（含解密的行情凭证）。"""
-    from ..trading.application.account import AccountService  # noqa: PLC0415
+    from ..trading.application.account import AccountService  # noqa: PLC0415 - 延迟导入 AccountService，避免行情网关顶层依赖应用层
 
     return await AccountService().runtime_configs()
 
@@ -1033,7 +1033,7 @@ async def _run_ctp_multi(
         configs = None
     if configs is not None and not configs:
         logger.error("无可用 active∪retained 交易账号：CTP 行情源 fail-closed，不启动 CTP worker、不写行情快照")
-        from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
+        from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415 - 无账号分支内延迟导入 database，仅用于写风险事件
 
         await database.dispose()
         return
@@ -1088,7 +1088,7 @@ def main() -> None:
         return
 
     # replay 源懒加载（pandas 链，见模块头说明）
-    from ..trading.infrastructure.replay.replay_market_data import replay  # noqa: PLC0415
+    from ..trading.infrastructure.replay.replay_market_data import replay  # noqa: PLC0415 - replay 源按需懒加载，避免顶层拉起 pandas 行情链
 
     if not symbols:
         symbols = ["rb"]  # 保持 replay 单品种默认；ctp 源不走这条分支

@@ -145,7 +145,7 @@ async def test_bad_rows_fail_closed_on_read() -> None:
         note=None,
     )
     # 合法行可转换
-    assert service.row_to_profile(base).version == 1  # type: ignore[arg-type]
+    assert service.row_to_profile(base).version == 1  # type: ignore[arg-type]  # 测试构造的假行情行与 Row 类型不符
 
     for broken in (
         SimpleNamespace(**{**vars(base), "margin_exchange_rate": Decimal("0")}),
@@ -156,7 +156,7 @@ async def test_bad_rows_fail_closed_on_read() -> None:
         SimpleNamespace(**{**vars(base), "open_per_lot": Decimal("-1")}),
     ):
         with pytest.raises(service.CostProfileError) as err:
-            service.row_to_profile(broken)  # type: ignore[arg-type]
+            service.row_to_profile(broken)  # type: ignore[arg-type]  # 测试构造的假行情行与 Row 类型不符
         assert err.value.status_code == 422
         assert err.value.code == service.COST_PROFILE_INCOMPLETE
 

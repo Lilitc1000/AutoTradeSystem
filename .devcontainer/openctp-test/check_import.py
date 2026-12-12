@@ -24,11 +24,11 @@ KNOWN_TTS_MD5 = {
 
 rc = 0
 
-import openctp_ctp  # noqa: E402
+import openctp_ctp  # noqa: E402 - 脚本先执行环境准备再导入 openctp_ctp，导入不在文件顶部
 
 print("[check] import openctp_ctp OK, version =", getattr(openctp_ctp, "__version__", "?"))
-from openctp_ctp import thostmduserapi as md  # noqa: E402,F401
-from openctp_ctp import thosttraderapi as td  # noqa: E402
+from openctp_ctp import thostmduserapi as md  # noqa: E402, F401 - 环境准备后导入 md/td 子模块以验证可用，模块本身不直接使用
+from openctp_ctp import thosttraderapi as td  # noqa: E402 - 环境准备后导入 td 子模块以验证可用，导入不在文件顶部
 
 print("[check] md/trade api modules imported OK")
 print("[check] CreateFtdcTraderApi =", bool(td.CThostFtdcTraderApi.CreateFtdcTraderApi))

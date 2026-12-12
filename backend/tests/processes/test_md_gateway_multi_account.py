@@ -120,7 +120,7 @@ def _supervisor(
             )
         ),
     )
-    supervisor._test_created = created  # type: ignore[attr-defined]
+    supervisor._test_created = created  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 supervisor._test_created，静态类型未声明
     return supervisor
 
 

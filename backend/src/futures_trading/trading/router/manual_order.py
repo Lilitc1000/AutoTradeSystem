@@ -333,7 +333,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                         direction=str(command.direction),
                         offset=str(command.offset),
                         quantity=command.quantity,
-                        payload=command_to_payload(command),  # type: ignore[arg-type]
+                        payload=command_to_payload(command),
                         expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
                         signal_id=signal_id,
                         batch_id=batch_id,
@@ -384,7 +384,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     outbox_id = str(uuid4())
     audit_detail["outbox_id"] = outbox_id
     _offset, _lots, command = commands[0]
-    requested_payload = command_to_payload(command)  # type: ignore[arg-type]
+    requested_payload = command_to_payload(command)
 
     # §24.4 第 1 步：同一事务外先查既有行，命中则直接返回，不新建、
     # 不 publish（并发窗口由下方 enqueue 唯一索引兜底）。

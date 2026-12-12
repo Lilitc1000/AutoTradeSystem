@@ -56,7 +56,7 @@ def make_input(**overrides: object) -> RollInput:
         "quote_ready": True,
     }
     defaults.update(overrides)
-    return RollInput(**defaults)  # type: ignore[arg-type]
+    return RollInput(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 RollInput，mypy 无法确认必填参数
 
 
 def protective(**overrides: object) -> ProtectiveSpec:
@@ -71,7 +71,7 @@ def protective(**overrides: object) -> ProtectiveSpec:
         "oco_group": "oco-old",
     }
     defaults.update(overrides)
-    return ProtectiveSpec(**defaults)  # type: ignore[arg-type]
+    return ProtectiveSpec(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 ProtectiveSpec，mypy 无法确认必填参数
 
 
 POLICY = RollPolicy()

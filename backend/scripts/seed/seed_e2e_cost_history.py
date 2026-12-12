@@ -22,12 +22,12 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_BACKEND_DIR))
 sys.path.insert(0, str(_BACKEND_DIR / "src"))
 
-from futures_trading.common.settings import settings  # noqa: E402
-from futures_trading.trading.infrastructure.persistence.database import database  # noqa: E402
-from futures_trading.trading.infrastructure.persistence.models import (  # noqa: E402
+from futures_trading.common.settings import settings  # noqa: E402 - 注入 sys.path 后导入全局设置，脚本入口先改路径再导入
+from futures_trading.trading.infrastructure.persistence.database import database  # noqa: E402 - 注入 sys.path 后导入数据库单例，脚本入口先改路径再导入
+from futures_trading.trading.infrastructure.persistence.models import (  # noqa: E402 - 注入 sys.path 后导入成本模型，脚本入口先改路径再导入
     InstrumentCostProfile,
 )
-from scripts.seed.seed_e2e_user import validate_database_allowed  # noqa: E402
+from scripts.seed.seed_e2e_user import validate_database_allowed  # noqa: E402 - 注入 sys.path 后导入播种守卫，脚本入口先改路径再导入
 
 BACKFILL_FROM = date(2015, 1, 1)
 

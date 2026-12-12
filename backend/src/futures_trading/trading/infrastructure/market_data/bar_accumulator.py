@@ -51,7 +51,7 @@ class BarAccumulator:
             async for channel, payload in self._bus.subscribe(*channels):
                 interval = payload.get("interval_minutes")
                 try:
-                    interval_minutes = int(interval)  # type: ignore[arg-type]
+                    interval_minutes = int(interval)  # type: ignore[arg-type]  # 运行时值为 object 或 str，int() 入参静态不接受
                 except (TypeError, ValueError):
                     continue
                 if interval_minutes != 1:

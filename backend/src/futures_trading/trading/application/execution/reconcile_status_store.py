@@ -190,7 +190,7 @@ async def write_reconcile_status(
             backfill_stats=backfill_stats,
         )
     else:
-        raw = report.to_dict()  # type: ignore[attr-defined]
+        raw = report.to_dict()  # type: ignore[attr-defined]  # report 为协议对象，运行时方法 to_dict 不在静态类型上
         checked_at = report_checked_at(raw.get("checked_at"), now)
         ok = bool(raw.get("ok"))
         payload = build_reconcile_payload(

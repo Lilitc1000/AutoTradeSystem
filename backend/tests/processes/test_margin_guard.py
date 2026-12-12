@@ -254,7 +254,7 @@ class _AlertCommitFailDatabase:
         self._inner = inner
 
     @asynccontextmanager
-    async def session(self):  # type: ignore[no-untyped-def]
+    async def session(self):  # type: ignore[no-untyped-def]  # 测试 fake session 方法省略类型标注，避免与真实签名冲突
         async with self._inner.session() as session:
             yield session
             if session.new:

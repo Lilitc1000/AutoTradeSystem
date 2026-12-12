@@ -112,7 +112,7 @@ class _FakeRedis:
 
 
 class _BrokenRedis(_FakeRedis):
-    async def get(self, key: str) -> str | None:  # noqa: ARG002
+    async def get(self, key: str) -> str | None:  # noqa: ARG002 - 覆写 FakeRedis.get 以模拟故障，key 参数需对齐真实签名
         raise RuntimeError("redis down")
 
 

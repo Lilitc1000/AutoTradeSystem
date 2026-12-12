@@ -1,27 +1,27 @@
 {
-  "commit": "da03c1d5b07645043938d7622f05bdfa135bc1a6",
-  "commit_date": "2026-12-12T05:29:47+08:00",
+  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
+  "commit_date": "2026-12-12T14:51:23+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-FMT 格式化减少总行导致 percentage 分母效应；绝对重复量下降",
+  "reason": "WQ-NOQA-REASON/WQ-TYPE-A/WQ-LINT2 后收紧存量基线",
   "scopes": {
     "backend": {
-      "clones": 176,
-      "duplicated_lines": 4061,
+      "clones": 175,
+      "duplicated_lines": 4046,
       "lines": 241076,
-      "percentage": 1.684531,
+      "percentage": 1.678309,
       "sources": 561
     },
     "frontend": {
-      "clones": 77,
-      "duplicated_lines": 1874,
-      "lines": 113852,
-      "percentage": 1.645997,
-      "sources": 534
+      "clones": 76,
+      "duplicated_lines": 1862,
+      "lines": 113997,
+      "percentage": 1.633376,
+      "sources": 538
     }
   },
   "version": 1

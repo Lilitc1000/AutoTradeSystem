@@ -549,7 +549,7 @@ class _FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
-    async def set(self, key: str, value: str, ex: int | None = None) -> bool:  # noqa: ARG002
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:  # noqa: ARG002 - FakeRedis.set 对齐真实 redis 签名，ex 参数未被使用
         self.values[key] = str(value)
         return True
 

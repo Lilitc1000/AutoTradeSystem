@@ -63,7 +63,7 @@ async def _broker_position_snapshot(
     对齐：快照必须 ok=true、checked_at 新鲜（180s）、账号级对账 ok。
     后台 API 不直连 CTP，避免创建第二个交易会话。
     """
-    import redis.asyncio as redis  # noqa: PLC0415 - 仅本函数需要
+    import redis.asyncio as redis  # noqa: PLC0415 - 延迟导入 redis，仅查询持仓快照时需要
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:

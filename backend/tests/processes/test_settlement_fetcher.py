@@ -51,7 +51,7 @@ class FakeRegistry:
         self._snapshots = list(snapshots)
         self.calls = 0
 
-    async def snapshot(self, *, force: bool = False) -> AccountRuntimeSnapshot:  # noqa: ARG002
+    async def snapshot(self, *, force: bool = False) -> AccountRuntimeSnapshot:  # noqa: ARG002 - FakeRegistry.snapshot 对齐真实签名，force 参数未被使用
         index = min(self.calls, len(self._snapshots) - 1)
         self.calls += 1
         return self._snapshots[index]
@@ -217,7 +217,7 @@ def _build_fetcher(
 ) -> fetcher_module.SettlementFetcher:
     fetcher = fetcher_module.SettlementFetcher(
         registry=registry,
-        bus=bus,  # type: ignore[arg-type]
+        bus=bus,  # type: ignore[arg-type]  # 测试 bus fake 与真实 MessageBus 类型不符
         redis_client=redis or FakeRedis(),
         clock=clock or (lambda: EVENING),
         sleep=sleep or asyncio.sleep,
@@ -350,7 +350,7 @@ async def test_drain_outside_window_claims_nothing(fetcher_db) -> None:
     async def _process(job: jobs.FetchJob) -> None:
         executed.append(job.id)
 
-    fetcher._process = _process  # type: ignore[method-assign]
+    fetcher._process = _process  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._process 方法，mypy 不接受方法重绑定
     await fetcher._drain_once(datetime(2026, 11, 3, 18, 0, tzinfo=CST))
     assert executed == []
 
@@ -572,7 +572,7 @@ async def test_run_enqueues_daily_before_window_check(fetcher_db, monkeypatch: p
     async def _noop_preflight() -> None:
         return None
 
-    async def _noop_maintenance(*, now: datetime) -> int:  # noqa: ARG001
+    async def _noop_maintenance(*, now: datetime) -> int:  # noqa: ARG001 - 替换维护函数的假实现需对齐真实签名，now 参数未被使用
         return 0
 
     def _in_window(_now: datetime) -> bool:
@@ -610,8 +610,8 @@ async def test_retained_account_uses_gateway_only(fetcher_db) -> None:
         called.append("direct")
         raise AssertionError("active 账号不得直连")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     assert called == ["gateway"]
     row = await _job_row(fetcher_db, job.id)
@@ -634,8 +634,8 @@ async def test_trading_session_allows_direct_for_inactive(fetcher_db) -> None:
         called.append("direct")
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="direct")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
     assert called == ["gateway", "direct"]
@@ -706,8 +706,8 @@ async def test_no_session_before_trade_window_defers_to_next_open(fetcher_db) ->
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("窗口未开启的 active 账号不得直连")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None
@@ -733,8 +733,8 @@ async def test_out_of_window_direct_defers_without_starting_worker(fetcher_db) -
     def _run_worker(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise AssertionError("不在交易连接窗口内不得建 D 会话")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._run_direct_worker 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     assert called == ["gateway"]
     row = await _job_row(fetcher_db, job.id)
@@ -760,8 +760,8 @@ async def test_direct_rechecks_runtime_and_switches_to_gateway(fetcher_db) -> No
         called.append("direct")
         raise AssertionError("二次复核为 retained 时不得起 D 会话")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._run_direct_worker 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     assert called == ["gateway"]
     row = await _job_row(fetcher_db, job.id)
@@ -777,7 +777,7 @@ async def test_gateway_empty_is_retryable_not_terminal(fetcher_db) -> None:
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         return fetcher_module.ChannelResult.failure(jobs.ERROR_EMPTY, "empty")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_PENDING
@@ -808,7 +808,7 @@ async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
             provider=fetcher_module.CHANNEL_GATEWAY,
         )
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_PENDING
@@ -849,7 +849,7 @@ async def test_already_present_success_uses_zero_sessions(fetcher_db) -> None:
     async def _fetch(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("已有正式单不得发起会话")
 
-    fetcher._fetch = _fetch  # type: ignore[method-assign]
+    fetcher._fetch = _fetch  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._fetch 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_SUCCESS
@@ -889,7 +889,7 @@ async def test_process_cancels_simnow_7x24_pending_job_without_session(fetcher_d
         called.append("fetch")
         raise AssertionError("SIMNOW_7X24 不得发起任何会话")
 
-    fetcher._fetch = _fetch  # type: ignore[method-assign]
+    fetcher._fetch = _fetch  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._fetch 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None
@@ -919,7 +919,7 @@ async def test_account_changed_before_import_cancels(fetcher_db) -> None:
     async def _fetch(
         _job: jobs.FetchJob,
         *,
-        snapshot: Any,  # noqa: ARG001
+        snapshot: Any,  # noqa: ARG001 - 替换 fetch 的假实现需对齐真实签名，snapshot 参数未被使用
         **_kwargs: Any,
     ) -> fetcher_module.ChannelResult:
         # 查询成功后、导入前账号被改（updated_at 变化）。
@@ -928,7 +928,7 @@ async def test_account_changed_before_import_cancels(fetcher_db) -> None:
             row.updated_at = datetime(2026, 11, 3, 20, 0, tzinfo=ZoneInfo("UTC"))
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="gateway")
 
-    fetcher._fetch = _fetch  # type: ignore[method-assign]
+    fetcher._fetch = _fetch  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._fetch 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_CANCELLED
@@ -1036,7 +1036,7 @@ async def test_runtime_unavailable_is_retryable_not_account_deleted(fetcher_db) 
     async def _fetch(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("运行态不可用时不得发起任何会话")
 
-    fetcher._fetch = _fetch  # type: ignore[method-assign]
+    fetcher._fetch = _fetch  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._fetch 方法，mypy 不接受方法重绑定
     await fetcher._process(job)
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_PENDING
@@ -1067,7 +1067,7 @@ async def test_gateway_success_on_non_retained_never_falls_back_to_direct(
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("G 已成功时不得直连")
 
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     channel_result = await fetcher._fetch(
         job,
         snapshot=_snapshot(),
@@ -1092,8 +1092,8 @@ async def test_direct_only_after_explicit_gateway_no_session(fetcher_db) -> None
         called.append("direct")
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="direct")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
     assert called == ["gateway", "direct"]
@@ -1111,8 +1111,8 @@ async def test_gateway_unavailable_never_falls_back_to_direct(fetcher_db) -> Non
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("网关不可用时不得降级直连")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
@@ -1130,8 +1130,8 @@ async def test_session_not_ready_never_falls_back_to_direct(fetcher_db) -> None:
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("会话未就绪时不得降级直连（会与 drain 会话互踢）")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
     assert result.provider == fetcher_module.CHANNEL_GATEWAY
@@ -1154,8 +1154,8 @@ async def test_retained_no_session_never_falls_back_to_direct(fetcher_db) -> Non
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("retained 账号不得直连")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(
         job,
         snapshot=_snapshot(active=(1,)),
@@ -1188,7 +1188,7 @@ async def test_direct_rechecks_service_window_after_session_gate(fetcher_db) -> 
     def _run_worker(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise AssertionError("跨出服务窗口后不得建 D 会话")
 
-    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]
+    fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._run_direct_worker 方法，mypy 不接受方法重绑定
     result = await fetcher._direct_query(job, profile=CtpSessionProfile.STANDARD)
     assert sleeps == [20.0]
     assert state["now"] >= datetime(2026, 11, 3, 15, 20, tzinfo=CST)
@@ -1208,8 +1208,8 @@ async def test_active_account_never_uses_direct_in_trading_session() -> None:
     async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("active 账号不得直连")
 
-    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
-    fetcher._direct_query = _direct_query  # type: ignore[method-assign]
+    fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._gateway_query 方法，mypy 不接受方法重绑定
+    fetcher._direct_query = _direct_query  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._direct_query 方法，mypy 不接受方法重绑定
     result = await fetcher._fetch(job, snapshot=snapshot, profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
@@ -1229,7 +1229,7 @@ async def test_same_account_jobs_are_serialized() -> None:
         await asyncio.sleep(0.05)
         active -= 1
 
-    fetcher._process = _process  # type: ignore[method-assign]
+    fetcher._process = _process  # type: ignore[method-assign]  # 测试 monkeypatch 替换 fetcher._process 方法，mypy 不接受方法重绑定
     await asyncio.gather(
         fetcher._process_job(_job(job_id=1, account_id=331)),
         fetcher._process_job(_job(job_id=2, account_id=331)),
@@ -1284,8 +1284,8 @@ class _LeaseRedis:
 async def test_owner_lease_guarantees_single_instance() -> None:
     """INV-S3-13：双进程只有一个能拿到 owner lease；释放后另一个可接管。"""
     redis = _LeaseRedis()
-    first = _build_fetcher(FakeRegistry(_snapshot()), redis=redis)  # type: ignore[arg-type]
-    second = _build_fetcher(FakeRegistry(_snapshot()), redis=redis)  # type: ignore[arg-type]
+    first = _build_fetcher(FakeRegistry(_snapshot()), redis=redis)  # type: ignore[arg-type]  # 测试 FakeRegistry 与注册表真实接口签名不符
+    second = _build_fetcher(FakeRegistry(_snapshot()), redis=redis)  # type: ignore[arg-type]  # 测试 FakeRegistry 与注册表真实接口签名不符
     assert await first._ensure_owner_lease() is True
     assert await second._ensure_owner_lease() is False
     await first._release_owner_lease()

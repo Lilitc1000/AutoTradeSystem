@@ -65,6 +65,14 @@ if [ -n "$python_files" ]; then
         echo "[gate][error] 缺少 python3 或 scripts/quality/noqa_policy.py，noqa 门禁 fail-closed" >&2
         status=1
     fi
+
+    echo "[gate] type ignore 策略检查（staged）"
+    if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/typeignore_policy.py ]; then
+        python3 scripts/quality/typeignore_policy.py check --staged || status=1
+    else
+        echo "[gate][error] 缺少 python3 或 scripts/quality/typeignore_policy.py，type ignore 门禁 fail-closed" >&2
+        status=1
+    fi
 fi
 
 if [ -n "$frontend_suppression_files" ]; then

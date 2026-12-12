@@ -62,7 +62,7 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from scripts.seed.seed_e2e_user import (  # noqa: E402
+from scripts.seed.seed_e2e_user import (  # noqa: E402 - 注入 sys.path 后导入 E2E 播种守卫，脚本入口先改路径再导入
     SeedGuardError,
     validate_database_allowed,
     validate_e2e_username,

@@ -45,8 +45,8 @@ sys.path.insert(0, str(_BACKEND_DIR / "src"))
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT  # noqa: E402
-from scripts.repair.manifest_rollback import (  # noqa: E402
+from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT  # noqa: E402 - 注入 sys.path 后导入 Parquet 存储常量，脚本入口先改路径再导入
+from scripts.repair.manifest_rollback import (  # noqa: E402 - 注入 sys.path 后导入清单回滚工具，脚本入口先改路径再导入
     add_common_repair_args,
     print_scan_summary,
     rollback_manifest,

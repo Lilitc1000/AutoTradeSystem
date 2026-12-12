@@ -27,7 +27,7 @@ def make_order(**overrides: object) -> Order:
         "signal_id": "sig-1",
     }
     defaults.update(overrides)
-    return Order(**defaults)  # type: ignore[arg-type]
+    return Order(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 Order，mypy 无法确认必填参数
 
 
 class TestConstruction:

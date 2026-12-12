@@ -132,7 +132,7 @@ class IrBacktestEngine:
         assert isinstance(rules, list)
         universe = self.ir["universe"]
         assert isinstance(universe, dict)
-        universe_symbols = [str(symbol) for symbol in universe["symbols"]]  # type: ignore[index]
+        universe_symbols = [str(symbol) for symbol in universe["symbols"]]
 
         events: list[_Event] = []
         execution_minutes = timeframe_minutes(execution_tf)
@@ -304,7 +304,7 @@ def build_ir_report(
     )
     timeframes = ir["timeframes"]
     assert isinstance(timeframes, dict)
-    evaluation = [str(tf) for tf in timeframes.get("evaluation", [])]  # type: ignore[union-attr]
+    evaluation = [str(tf) for tf in timeframes.get("evaluation", [])]
     execution = str(timeframes.get("execution") or "")
     roll_executed_count = sum(1 for row in result.roll_events if str(row.get("status")) == "EXECUTED")
     roll_meta = build_roll_meta(
@@ -348,10 +348,10 @@ def build_ir_report(
         "ir_schema_version": ir.get("schema_version"),
         "compiled_hash": sha256_hex(ir),
         "engine_version": IR_ENGINE_VERSION,
-        "universe": [str(symbol) for symbol in ir["universe"]["symbols"]],  # type: ignore[index]
+        "universe": [str(symbol) for symbol in ir["universe"]["symbols"]],  # type: ignore[index]  # PLAN dict 的 universe.symbols 键，mypy 推断为不可索引
         "subscriptions": [
             {"symbol": str(symbol), "interval": tf}
-            for symbol in ir["universe"]["symbols"]  # type: ignore[index]
+            for symbol in ir["universe"]["symbols"]  # type: ignore[index]  # PLAN dict 的 universe.symbols 键，mypy 推断为不可索引
             for tf in evaluation
         ],
         "signal_intervals": evaluation,

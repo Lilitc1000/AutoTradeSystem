@@ -50,7 +50,7 @@ def _patch_side_effects(
         instance_id: str,
         message: str,
         level: str = "INFO",
-        ts=None,  # noqa: ARG001
+        ts=None,  # noqa: ARG001 - FakeLog 对齐真实日志签名，ts 参数未被使用
     ) -> None:
         log_calls.append((instance_id, message, level))
 
@@ -77,7 +77,7 @@ class TestResolveRuntimeAccount:
         async def fake_payload(
             _instance_id: str,
             *,
-            account_id: int | None = None,  # noqa: ARG001
+            account_id: int | None = None,  # noqa: ARG001 - fake_payload 对齐真实签名，account_id 参数未被使用
         ):
             return {
                 "instance_id": "si-live",
@@ -104,7 +104,7 @@ class TestResolveRuntimeAccount:
         async def fake_payload(
             _instance_id: str,
             *,
-            account_id: int | None = None,  # noqa: ARG001
+            account_id: int | None = None,  # noqa: ARG001 - fake_payload 对齐真实签名，account_id 参数未被使用
         ):
             return {
                 "instance_id": "si-legacy",
@@ -139,7 +139,7 @@ class TestResolveRuntimeAccount:
         async def fake_payload(
             _instance_id: str,
             *,
-            account_id: int | None = None,  # noqa: ARG001
+            account_id: int | None = None,  # noqa: ARG001 - fake_payload 对齐真实签名，account_id 参数未被使用
         ):
             return {
                 "instance_id": "si-live-core",

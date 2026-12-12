@@ -78,7 +78,7 @@ class EquitySeries:
 def _ratio(value: object) -> Decimal | None:
     """empyrical/numpy 数值 → Decimal；nan/inf/异常视为不可用。"""
     try:
-        number = float(value)  # type: ignore[arg-type]
+        number = float(value)  # type: ignore[arg-type]  # value 为 object（Decimal 或 NaN），float() 入参静态不接受
     except (TypeError, ValueError):
         return None
     if not np.isfinite(number):

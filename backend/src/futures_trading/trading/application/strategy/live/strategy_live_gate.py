@@ -249,7 +249,7 @@ async def _read_live_execution_snapshot(
             contract=contract,
             purpose=QuotePurpose.EXECUTION,
         )
-    from ....infrastructure.messaging.bus import MessageBus  # noqa: PLC0415
+    from ....infrastructure.messaging.bus import MessageBus  # noqa: PLC0415 - 延迟导入 MessageBus，避免应用层顶层依赖消息基础设施
 
     temp_bus: MessageBus | None = None
     if bus is not None:
@@ -377,7 +377,7 @@ async def live_trade_session_blocked(
     try:
         raw = await client.get(key) if client is not None else None
         if raw is None:
-            from ....infrastructure.messaging.bus import MessageBus  # noqa: PLC0415
+            from ....infrastructure.messaging.bus import MessageBus  # noqa: PLC0415 - 延迟导入 MessageBus，仅构造总线实例时需要
 
             bus = MessageBus()
             try:

@@ -180,7 +180,7 @@ def _safe_float(value: object) -> float | None:
     except (TypeError, ValueError):
         pass
     try:
-        return float(value)  # type: ignore[arg-type]
+        return float(value)  # type: ignore[arg-type]  # value 为 object（Decimal 或 NaN），float() 入参静态不接受
     except (TypeError, ValueError):
         return None
 

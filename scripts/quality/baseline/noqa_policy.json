@@ -35,8 +35,8 @@
       "SLF001": 1
     }
   },
-  "commit": "da03c1d5b07645043938d7622f05bdfa135bc1a6",
-  "commit_date": "2026-12-12T05:29:47+08:00",
+  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
+  "commit_date": "2026-12-12T14:51:23+08:00",
   "external_max": [
     "PLC",
     "PLR",
@@ -116,7 +116,7 @@
       "F821"
     ]
   },
-  "reason": "WQ-FMT 格式化后收紧 tests noqa 计数",
+  "reason": "WQ-NOQA-REASON/WQ-TYPE-A/WQ-LINT2 后收紧存量基线",
   "select_required": [
     "ANN001",
     "ANN002",
@@ -144,11 +144,11 @@
     "scripts/quality": 1
   },
   "unreasoned": {
-    ".devcontainer": 4,
-    "backend/migrations": 1,
-    "backend/scripts": 35,
-    "backend/src": 47,
-    "backend/tests": 52,
+    ".devcontainer": 0,
+    "backend/migrations": 0,
+    "backend/scripts": 0,
+    "backend/src": 0,
+    "backend/tests": 0,
     "scripts/quality": 0
   },
   "version": 1

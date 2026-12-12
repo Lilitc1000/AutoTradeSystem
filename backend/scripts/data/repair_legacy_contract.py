@@ -50,14 +50,14 @@ sys.path.insert(0, str(_BACKEND_DIR / "src"))
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from futures_trading.common.contract_key import contract_key, is_month_contract  # noqa: E402
-from futures_trading.common.trading_calendar import TradingCalendarError, trading_day_of  # noqa: E402
-from futures_trading.trading.infrastructure.market_data.bar_aggregation import day_window  # noqa: E402
-from futures_trading.trading.infrastructure.market_data.parquet_store import (  # noqa: E402
+from futures_trading.common.contract_key import contract_key, is_month_contract  # noqa: E402 - 注入 sys.path 后导入合约键工具，脚本入口先改路径再导入
+from futures_trading.common.trading_calendar import TradingCalendarError, trading_day_of  # noqa: E402 - 注入 sys.path 后导入交易日历工具，脚本入口先改路径再导入
+from futures_trading.trading.infrastructure.market_data.bar_aggregation import day_window  # noqa: E402 - 注入 sys.path 后导入日窗口聚合函数，脚本入口先改路径再导入
+from futures_trading.trading.infrastructure.market_data.parquet_store import (  # noqa: E402 - 注入 sys.path 后导入 Parquet 存储常量，脚本入口先改路径再导入
     DATA_ROOT,
     normalize_contract_label,
 )
-from scripts.repair.manifest_rollback import (  # noqa: E402
+from scripts.repair.manifest_rollback import (  # noqa: E402 - 注入 sys.path 后导入清单回滚工具，脚本入口先改路径再导入
     rollback_manifest,
 )
 

@@ -254,7 +254,7 @@ def _trading_day_ok(moment: datetime) -> bool:
 
 
 def _next_trading_day_safe(day: Any) -> Any:
-    from ....common.trading_calendar import next_trading_day  # noqa: PLC0415 - 避免顶层循环
+    from ....common.trading_calendar import next_trading_day  # noqa: PLC0415 - 延迟导入交易日历，避免模块级循环导入
 
     try:
         return next_trading_day(day)

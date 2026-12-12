@@ -1586,7 +1586,7 @@ class IrRuntime:
         state.last_evaluated_by_tf[tf] = bar.ts
         rule_params = self._rule_params.get(rule_id, {})
         result = self.evaluate_condition(
-            rule["conditions"],  # type: ignore[arg-type]
+            rule["conditions"],  # type: ignore[arg-type]  # rule 为 dict[str, object]，conditions 值非静态 list 类型
             symbol,
             close_ts,
             rule_params=rule_params,
@@ -2590,7 +2590,7 @@ class IrRuntime:
                             continue
                         for transition in transitions:
                             if isinstance(transition, dict) and isinstance(transition.get("when"), dict):
-                                trees.append(transition["when"])  # type: ignore[arg-type]
+                                trees.append(transition["when"])
             refs: list[tuple[str, str, dict[str, object]]] = []
             for tree in trees:
                 refs.extend(_indicator_refs(tree))

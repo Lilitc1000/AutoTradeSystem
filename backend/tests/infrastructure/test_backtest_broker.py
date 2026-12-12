@@ -150,7 +150,7 @@ class TestAccounting:
         broker = BacktestBroker(
             initial_capital=Money(Decimal("100000")),
             cost_model=legacy_cost_model(),
-            instruments={"rb": instrument},  # type: ignore[dict-item]
+            instruments={"rb": instrument},
         )
         broker.submit(market_command(Direction.LONG, qty="1"))
         broker.on_bar(make_bar(open_price="3500"))

@@ -119,7 +119,7 @@ _PROTOCOL = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 _DEVNULL = os.open(os.devnull, os.O_WRONLY)
 os.dup2(_DEVNULL, 1)
 os.dup2(_DEVNULL, 2)
-sys.stdout = open(os.devnull, "w")  # noqa: SIM115 - 生命周期随进程
+sys.stdout = open(os.devnull, "w")  # noqa: SIM115 - 重定向 stdio 的句柄必须随 worker 进程存活，不单独 close
 sys.stderr = sys.stdout
 
 

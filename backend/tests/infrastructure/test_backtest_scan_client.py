@@ -51,10 +51,10 @@ class _ScanClientFakeRedis:
     async def ping(self) -> bool:
         return True
 
-    async def exists(self, key: str) -> int:  # noqa: ARG002
+    async def exists(self, key: str) -> int:  # noqa: ARG002 - FakeRedis.exists 对齐真实签名，key 参数未被使用
         return 1 if self.heartbeat else 0
 
-    async def llen(self, key: str) -> int:  # noqa: ARG002
+    async def llen(self, key: str) -> int:  # noqa: ARG002 - FakeRedis.llen 对齐真实签名，key 参数未被使用
         return self.queue_len
 
     async def set(self, key: str, value: str, *, ex: int | None = None) -> bool:
@@ -123,11 +123,11 @@ async def test_scan_wait_timeout_then_worker_stopped_is_503(
     # 首次心跳存在（投递前），等待超时时心跳消失（worker 停止）。
     calls = {"n": 0}
 
-    async def exists(key: str) -> int:  # noqa: ARG001
+    async def exists(key: str) -> int:  # noqa: ARG001 - 替换 exists 的假实现需对齐真实签名，key 参数未被使用
         calls["n"] += 1
         return 1 if calls["n"] == 1 else 0
 
-    redis.exists = exists  # type: ignore[method-assign]
+    redis.exists = exists  # type: ignore[method-assign]  # 测试 monkeypatch 替换 redis.exists 方法，mypy 不接受方法重绑定
     with pytest.raises(ScanUnavailable):
         await _client(redis).submit(_RAW, _COST)
 
@@ -151,7 +151,7 @@ async def test_scan_normal_response_returns_result_and_cleans_keys() -> None:
             request_id["id"] = key.rsplit(":", 1)[-1]
         return await original_set(key, value, ex=ex)
 
-    redis.set = set_and_capture  # type: ignore[method-assign]
+    redis.set = set_and_capture  # type: ignore[method-assign]  # 测试 monkeypatch 替换 redis.set 方法，mypy 不接受方法重绑定
     redis.response = encode_response(ScanJobResponse(request_id="placeholder", ok=True, result=result))
     # request_id 未知时用占位会触发 request_id 不一致；先拿到 id 再设置响应。
     original_get = redis.get
@@ -161,7 +161,7 @@ async def test_scan_normal_response_returns_result_and_cleans_keys() -> None:
             redis.response = encode_response(ScanJobResponse(request_id=request_id["id"], ok=True, result=result))
         return await original_get(key)
 
-    redis.get = get  # type: ignore[method-assign]
+    redis.get = get  # type: ignore[method-assign]  # 测试 monkeypatch 替换 redis.get 方法，mypy 不接受方法重绑定
 
     assert await _client(redis).submit(_RAW, _COST) == result
     assert redis.pushed[0][0] == jobs_key(_PREFIX)
@@ -180,7 +180,7 @@ async def test_scan_worker_error_maps_status_code_and_context() -> None:
             request_id["id"] = key.rsplit(":", 1)[-1]
         return await original_set(key, value, ex=ex)
 
-    redis.set = set_and_capture  # type: ignore[method-assign]
+    redis.set = set_and_capture  # type: ignore[method-assign]  # 测试 monkeypatch 替换 redis.set 方法，mypy 不接受方法重绑定
 
     async def get(key: str) -> str | None:
         if ":backtest:scan:resp:" in key:
@@ -198,7 +198,7 @@ async def test_scan_worker_error_maps_status_code_and_context() -> None:
             )
         return redis.values.get(key)
 
-    redis.get = get  # type: ignore[method-assign]
+    redis.get = get  # type: ignore[method-assign]  # 测试 monkeypatch 替换 redis.get 方法，mypy 不接受方法重绑定
     with pytest.raises(ScanExecutionFailed) as exc:
         await _client(redis).submit(_RAW, _COST)
     assert exc.value.status_code == 422

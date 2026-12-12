@@ -35,7 +35,7 @@
     "views",
     "workers"
   ],
-  "updated_reason": "G-09-D 清零兼容/临时标记，删除旧兼容路径",
+  "updated_reason": "WQ-NOQA-REASON/WQ-TYPE-A/WQ-LINT2 后收紧存量基线",
   "version": 1,
   "views_shell": [
     "LoginView.vue",

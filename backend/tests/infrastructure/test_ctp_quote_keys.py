@@ -98,7 +98,7 @@ def _depth_dict(contract: str = "rb2701", last: str = "3450") -> dict[str, Any]:
 def _bus_with_fake_redis() -> tuple[MessageBus, FakeRedis]:
     bus = MessageBus(prefix="autotrade")
     fake = FakeRedis()
-    bus._client = fake  # type: ignore[assignment]
+    bus._client = fake  # type: ignore[assignment]  # 测试动态赋值 bus._client 替换实现，实例属性静态类型不一致
     return bus, fake
 
 
@@ -308,9 +308,9 @@ def test_ctp_market_data_ready_requires_live_worker() -> None:
     assert md.ready is False
     md._ready.set()
     assert md.ready is False  # 没有 worker 进程
-    md._worker = SimpleNamespace(is_alive=lambda: True)  # type: ignore[assignment]
+    md._worker = SimpleNamespace(is_alive=lambda: True)
     assert md.ready is True
-    md._worker = SimpleNamespace(is_alive=lambda: False)  # type: ignore[assignment]
+    md._worker = SimpleNamespace(is_alive=lambda: False)
     assert md.ready is False
 
 

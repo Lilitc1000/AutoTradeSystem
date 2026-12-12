@@ -213,7 +213,7 @@ class MultiPeriodBacktestEngine:
                     event = roll_events[roll_index]
                     broker = self.runtime.broker
                     trades_before = len(broker.trade_log) if broker is not None else 0
-                    roll_result = self.runtime.roll_position(event)  # type: ignore[attr-defined]
+                    roll_result = self.runtime.roll_position(event)  # type: ignore[attr-defined]  # self.runtime 为多态策略运行时，roll_position 不在静态协议上
                     handled = roll_result.handled
                     # ``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
                     # roll_position 返回的是处理过的持仓桶数，报告需要实际平掉的

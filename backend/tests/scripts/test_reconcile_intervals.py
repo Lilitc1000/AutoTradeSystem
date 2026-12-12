@@ -329,7 +329,7 @@ class TestReport:
             (),
             {"output_dir": str(tmp_path), "tag": "test"},
         )()
-        json_path, md_path = script.write_reports(report, args)  # type: ignore[arg-type]
+        json_path, md_path = script.write_reports(report, args)
         assert json_path.exists() and md_path.exists()
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         assert payload["summary"]["status"]["BLOCKED"] == 1

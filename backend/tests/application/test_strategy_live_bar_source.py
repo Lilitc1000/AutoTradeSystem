@@ -447,7 +447,7 @@ def _live_runtime(*, kind: str, instance_id: str):
 def _bar_source_missing_events(runtime: object) -> list[object]:
     return [
         event
-        for event in runtime.events  # type: ignore[attr-defined]
+        for event in runtime.events  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
         if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "BAR_SOURCE_MISSING"
     ]
 

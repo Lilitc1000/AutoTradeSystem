@@ -137,7 +137,7 @@ async def safe_publish_status(bus: Any, payload: dict[str, Any], logger: object)
     try:
         await publish_status(bus, payload)
     except Exception as exc:  # noqa: BLE001 - 回执失败不得拖垮出口
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "outbox 状态回执发布失败 outbox_id=%s: %s",
             payload.get("outbox_id"),
             exc,
@@ -155,7 +155,7 @@ async def write_outbox_state(
     try:
         return bool(await writer(outbox_id, **kwargs))
     except Exception as exc:  # noqa: BLE001 - 状态写失败由重发幂等收敛
-        logger.error(  # type: ignore[attr-defined]
+        logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
             "outbox 状态写回失败 outbox_id=%s writer=%s result_code=%s: %s",
             outbox_id,
             getattr(writer, "__name__", writer),
@@ -196,7 +196,7 @@ async def deny_order_by_permission(
                 )
             )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
         )
     # 回执失败只影响通知，不得让权限拒绝分支抛出并拖垮消费循环。
@@ -258,7 +258,7 @@ async def deny_order_by_margin(
                     )
                 )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "R-10 拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
         )
     try:
@@ -279,7 +279,7 @@ async def deny_order_by_margin(
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "R-10 拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
         )
 
@@ -323,7 +323,7 @@ async def deny_order_by_quote(
                     )
                 )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "执行行情拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
         )
     try:
@@ -344,6 +344,6 @@ async def deny_order_by_quote(
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
-        logger.warning(  # type: ignore[attr-defined]
+        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
             "执行行情拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
         )

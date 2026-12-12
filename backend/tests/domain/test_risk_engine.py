@@ -22,7 +22,7 @@ def healthy_snapshot(**overrides: object) -> RiskSnapshot:
         "order_has_stop_loss": True,
     }
     defaults.update(overrides)
-    return RiskSnapshot(**defaults)  # type: ignore[arg-type]
+    return RiskSnapshot(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 RiskSnapshot，mypy 无法确认必填参数
 
 
 class TestAllows:

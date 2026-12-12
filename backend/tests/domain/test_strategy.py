@@ -43,14 +43,14 @@ def make_instance(**overrides: object) -> StrategyInstance:
         "slice_peak": Money(Decimal("100000")),
     }
     defaults.update(overrides)
-    return StrategyInstance(**defaults)  # type: ignore[arg-type]
+    return StrategyInstance(**defaults)  # type: ignore[arg-type]  # 测试用部分字段 kwargs 构造 StrategyInstance，mypy 无法确认必填参数
 
 
 class TestParameterSet:
     def test_params_immutable(self) -> None:
         parameter_set = make_parameter_set(1)
         with pytest.raises(TypeError):
-            parameter_set.params["fast_window"] = 10  # type: ignore[index]
+            parameter_set.params["fast_window"] = 10  # type: ignore[index]  # 参数集 params 为只读映射，测试写入动态键
 
     def test_version_must_be_positive(self) -> None:
         with pytest.raises(InvariantViolationError):

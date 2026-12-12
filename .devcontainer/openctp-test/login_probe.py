@@ -25,7 +25,7 @@ if not USER or not PASSWORD:
 
 os.makedirs(args.flow_dir, exist_ok=True)
 
-from openctp_ctp.thostmduserapi import (  # noqa: E402
+from openctp_ctp.thostmduserapi import (  # noqa: E402 - 解析参数并准备 flow 目录后再导入 CTP API，导入不在文件顶部
     CThostFtdcMdApi,
     CThostFtdcMdSpi,
     CThostFtdcReqUserLoginField,

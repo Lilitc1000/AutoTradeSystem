@@ -1408,7 +1408,7 @@ class AccountService:
         柜台侧释放（崩溃时更是没有 Release，要等超时）——紧接着起新
         worker 会撞上旧会话并 SIGSEGV。
         """
-        global _LAST_PROBE_END  # noqa: PLW0603 - 进程内节流标记
+        global _LAST_PROBE_END  # noqa: PLW0603 - 探针节流时间需跨调用保留，故使用模块级全局变量
         import multiprocessing
         import queue as _queue
         import time
@@ -1436,7 +1436,7 @@ class AccountService:
         msg = ""
         runner = self._worker_runner or _default_runner
         # 用真 CtpConfig——与生产同构（自造 duck-typed config 曾导致卡死）
-        from ...infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415
+        from ...infrastructure.ctp.adapters import CtpConfig  # noqa: PLC0415 - 延迟导入 CtpConfig，避免应用层顶层依赖 CTP 适配器
 
         ctp_config = CtpConfig(**config)
         # F-115：探测走 td 认证链，按交易路径全字段校验（构造期不再统一校验）。
