@@ -1,0 +1,189 @@
+"""行情路由：重采样、昨结算与流动性评分用例。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import datetime
+from decimal import Decimal
+
+import pandas as pd
+import pytest
+
+from futures_trading.trading.infrastructure.market_data import (
+    parquet_store,
+)
+from futures_trading.trading.router import market as market_module
+
+from ._market_router_support import (
+    _min1_df,
+)
+from ._market_router_support import (
+    fake_store as fake_store,
+)
+from ._market_router_support import (
+    manual_view_env as manual_view_env,
+)
+from ._market_router_support import (
+    monday_now as monday_now,
+)
+
+# 固定“盘中”时钟：行情质量依赖真实时间，非交易时段会被判成 closed，
+# 使选源/回落用例随运行时刻漂移。统一把 payload ts 与 reader 的 now 钉在
+# 2026-11-16（周一）10:00 的 rb 日盘时段。
+_FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
+
+
+
+class TestResample:
+    def test_resample_ohlcv_aggregation(self) -> None:
+        resampled = parquet_store.resample_bars(_min1_df(), 5)
+        assert len(resampled) == 2
+        first = resampled.iloc[0]
+        assert first["open"] == 3000.0
+        assert first["high"] == 3015.0
+        assert first["low"] == 2995.0
+        assert first["close"] == 3013.0
+        assert first["volume"] == 550.0
+        assert first["interval_minutes"] == 5
+
+    def test_append_dedupes_by_ts(self, tmp_path, monkeypatch) -> None:
+        from datetime import datetime
+        from decimal import Decimal
+
+        from futures_trading.common.market_data_dto import Bar
+        from futures_trading.common.types import Price, Quantity
+
+        bars_root = tmp_path / "bars"
+        bars_root.mkdir()
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", bars_root)
+
+        def _bar(ts: str, close: float) -> Bar:
+            return Bar(
+                symbol="rb",
+                interval_minutes=1,
+                ts=datetime.fromisoformat(ts),
+                open=Price(Decimal(str(close))),
+                high=Price(Decimal(str(close + 2))),
+                low=Price(Decimal(str(close - 2))),
+                close=Price(Decimal(str(close))),
+                volume=Quantity(Decimal("100")),
+            )
+
+        added = parquet_store.append_bars([_bar("2026-10-21T01:30:00", 3000)], "rb", "min1")
+        assert added == 1
+        added = parquet_store.append_bars([_bar("2026-10-21T01:30:00", 3005)], "rb", "min1")
+        assert added == 0  # 同 ts 去重
+        df = parquet_store.load_bars_df("rb", "min1")
+        assert len(df) == 1
+        assert df.iloc[0]["close"] == 3005.0  # 后到值覆盖
+        added = parquet_store.append_bars([_bar("2026-10-21T01:31:00", 3010)], "rb", "min1")
+        assert added == 1
+        assert len(parquet_store.load_bars_df("rb", "min1")) == 2
+
+class TestPrevSettlement:
+    """F-92：昨结算 VWAP 必须按交易日窗口（含前一自然日夜盘）。"""
+
+    @pytest.fixture(autouse=True)
+    def _clear_cache(self) -> Iterator[None]:
+        market_module._SETTLE_CACHE.clear()
+        yield
+        market_module._SETTLE_CACHE.clear()
+
+    @staticmethod
+    def _df(rows: list[tuple[str, float, float]]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "ts": pd.to_datetime([r[0] for r in rows]),
+                "close": [r[1] for r in rows],
+                "volume": [r[2] for r in rows],
+            }
+        )
+
+    def test_vwap_includes_previous_night_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._df(
+            [
+                ("2026-10-21 09:00", 1000.0, 1000.0),  # 前一自然日日盘——应排除
+                ("2026-10-21 21:00", 4000.0, 100.0),  # 夜盘——应计入
+                ("2026-10-21 22:59", 4000.0, 100.0),
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 14:59", 3000.0, 100.0),
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
+
+        # (4000*200 + 3000*200) / 400 = 3500；只算日盘会得到 3000
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3500.0
+
+    def test_no_night_falls_back_to_day_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._df(
+            [
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 14:59", 3000.0, 100.0),
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
+
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+
+    def test_vwap_includes_bond_1515_close(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """国债 15:00–15:15 连续交易：窗口末端必须是 15:15，不能截在 15:00。"""
+        df = self._df(
+            [
+                ("2026-10-22 09:00", 3000.0, 100.0),
+                ("2026-10-22 15:00", 4000.0, 100.0),
+                ("2026-10-22 15:14", 4000.0, 200.0),  # 15:00 后的国债尾盘
+            ]
+        )
+        monkeypatch.setattr(market_module, "load_bars_range", lambda *_a, **_k: df)
+
+        # (3000*100 + 4000*100 + 4000*200) / 400 = 3750；截在 15:00 会得到 3500
+        assert market_module._prev_settlement("T", "2026-10-22") == 3750.0
+
+    def test_cache_key_remains_prev_day(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        df = self._df([("2026-10-22 09:00", 3000.0, 100.0)])
+        calls = {"n": 0}
+
+        def fake_load(*_a, **_k) -> pd.DataFrame:
+            calls["n"] += 1
+            return df
+
+        monkeypatch.setattr(market_module, "load_bars_range", fake_load)
+
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+        assert market_module._prev_settlement("rb", "2026-10-22") == 3000.0
+        assert calls["n"] == 1
+        assert market_module._SETTLE_CACHE["rb"][0] == "2026-10-22"
+
+        assert market_module._prev_settlement("rb", "2026-10-23") is None
+        assert calls["n"] == 2
+
+class TestLiquidityScore:
+    """R-21：20 日成交额均值只作散户组评分，不再用来推导门槛六档。"""
+
+    def _df(self, close: float, volume: float, days: int = 20) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "symbol": ["rb"] * days,
+                "interval_minutes": [1440] * days,
+                "ts": pd.to_datetime([f"2026-10-{day:02d}" for day in range(1, days + 1)]),
+                "close": [close] * days,
+                "volume": [volume] * days,
+            }
+        )
+
+    def test_average_turnover_uses_close_volume_multiplier(self) -> None:
+        # 5000 × 100000 × 10 = 5e9，20 日均值不变。
+        assert market_module._avg_turnover_20d(self._df(5000, 100000), Decimal("10")) == Decimal("5000000000")
+
+    def test_insufficient_or_missing_data_returns_none(self) -> None:
+        assert market_module._avg_turnover_20d(None, Decimal("10")) is None
+        assert market_module._avg_turnover_20d(self._df(5000, 100000, days=19), Decimal("10")) is None
+        empty = pd.DataFrame({"ts": [], "close": [], "volume": []})
+        assert market_module._avg_turnover_20d(empty, Decimal("10")) is None
+        assert market_module._avg_turnover_20d(self._df(5000, 100000), Decimal("0")) is None
+
+    def test_invalid_rows_do_not_break_list(self) -> None:
+        df = self._df(5000, 100000)
+        df.loc[0, "close"] = float("nan")
+        # 19 个有效日 → None（不因 NaN 抛 500）。
+        assert market_module._avg_turnover_20d(df, Decimal("10")) is None

@@ -1705,6 +1705,59 @@ API 调用、DOM 结构、`data-testid`、scoped 样式作用域与交互行为�
 
 ---
 
+### 3.37 前端剩余 warn 文件拆分（2026-12-13）
+
+范围：只拆 `frontend/src` 剩余 5 个 warn 文件（3 个页面 + 行情 store + 策略 IR 纯函数），
+不改路由、props/emits、API 调用、DOM 结构、`data-testid`、交互行为；不改后端；不 commit。
+基线 `HEAD 965365f`（工作区另含无关的后端未提交拆分）。
+
+- **拆分前后行数**（`git show HEAD:<path> | wc -l` → 当前）：
+
+  | 文件 | 前 | 后 | 抽出内容 |
+  |---|---:|---:|---|
+  | `features/strategy/StrategyWizardView.vue` | 1413 | 592 | `composables/useStrategyWizard.ts`（693）、`strategy_wizard.css`（296，`<style scoped src>`） |
+  | `features/roll/RollsView.vue` | 1386 | 748 | `composables/useRollsPage.ts`（562）、`lib/roll_display.ts`（220）、`rolls_view.css`（74） |
+  | `stores/market.ts` | 1314 | 646 | `stores/market/constants.ts`（45）、`realtime_flush.ts`（269）、`quote_worker.ts`（160）、`bulk_watch.ts`（407） |
+  | `features/market/SymbolView.vue` | 1243 | 332 | `composables/useSymbolPage.ts`（496）、`useSymbolTradingLayers.ts`（447）、`symbol_view.css`（187） |
+  | `lib/strategy_ir.ts` | 1204 | 104 | `strategy_ir_types.ts`（184）、`_condition.ts`（267）、`_stage.ts`（162）、`_build.ts`（255）、`_validate.ts`（244）、`_display.ts`（177）、`_utils.ts`（32） |
+
+- **职责边界**：
+  - 页面壳只保留模板/布局，`<style scoped src>` 外置样式保持同一 scopeId；向导/换月/
+    品种详情的状态、请求、轮询、生命周期在 composable，测试仍可通过 `vm` 访问同名顶层绑定；
+  - 换月展示标签/统计/时间/错误翻译下沉 `roll_display.ts`（纯函数），页面只渲染；
+  - 行情 store 保留状态、tick/bar 应用、REST 加载与账号重置；详情实时帧合并、列表批量订阅、
+    batch Worker 各自成模块，通过 getter 注入共享上下文；公开常量/`TickPoint` 由
+    `stores/market` 原路径 re-export，`useMarketStore` API 不变；
+  - 策略 IR 按 types/condition/stage/build/validate/display 拆分，`lib/strategy_ir` 显式
+    re-export 全部既有公开符号（含全部类型/常量/函数），内部工具不外泄。
+  - `StrategiesView.vue` 仅调换 `.page-title/.page-sub/.alert-row` 的 CSS 属性声明顺序
+    （视觉不变），消除 jscpd 与成本/结算页的新配对；`rolls_view.css` 同类调整。
+
+- **命令与结果**：
+  - `cd frontend && npm run lint` → **0**（`--max-warnings=0`）；
+  - `cd frontend && npx vue-tsc -b` → **0**；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/
+    naming/duplication/frontend-boundaries/suppression；duplication 52 clones / 1,077 行，
+    低于基线 54 / 1,116）；
+  - 受影响 Vitest（strategy_ir/strategy_wizard/condition_tree_editor/market_store/
+    market_view/market_list_cache/market_quote_worker/market_cadence/
+    market_symbol_keepalive/symbol_view/symbol_view_manual_view/roll_marks）→ **189 passed**；
+  - 全量 `npm test` → **110 files / 1,142 passed**。
+  - E2E `strategy_wizard_create.spec.ts` **BLOCKED（环境）**：脚本两次尝试均卡在
+    `seed_e2e_trading_data --delete`（首次 `DeadlockDetectedError`，随后 `E2E user not found`），
+    未进入 Playwright；与前端改动无关，转主 agent 在隔离库恢复后补跑。
+
+- **体量告警**：`useStrategyWizard.ts` 693 行、`RollsView.vue` 748 行、`market.ts` 646 行
+  仍高于 500 目标但低于 800 硬上限；file_size 对新文件给出 WARN，未触发 fail。
+
+- **baseline**：`file_size.py baseline --scope frontend --update` 后前端 warn 条目清零
+  （5 个文件全部退出 1200 行预警）；`duplication` 绝对重复量下降，未收紧基线数值。
+
+- **非目标**：不改路由/API 契约/后端；不新增 `any`/`eslint-disable`/依赖；不调整
+  `data-testid`/样式作用域语义；不跑全量 E2E。
+
+---
+
 ## 4. 不变量（逐条可检验）
 
 | 编号 | 不变量 | 检验方式 |

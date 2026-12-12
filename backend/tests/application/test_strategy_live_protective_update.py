@@ -46,11 +46,11 @@ from futures_trading.trading.infrastructure.persistence.models import (
 from futures_trading.trading.router import protective_orders as protective_router
 from tests.application.test_strategy_live_runtime import (
     BASE,
-    TestCodeReplay,
     _bar,
     _exec_bars,
     _plan,
 )
+from tests.application.test_strategy_live_runtime_code import TestCodeReplay
 
 
 class TestProtectiveUpdateRuntime:

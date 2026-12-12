@@ -75,7 +75,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 "scripts/ctp_probe/*.py" = ["ARG002"]
 # vulture 白名单用 `_.name` 形式声明“框架/协议隐式使用”的符号，模块级表达式是约定写法
 "vulture_whitelist.py" = ["B018", "F821"]
-"tests/infrastructure/test_ctp_adapters.py" = ["ARG001", "ARG002", "SLF001"]
+"tests/infrastructure/*ctp_adapters*.py" = ["ARG001", "ARG002", "SLF001"]  # 拆分后覆盖 _*_support 与拆出用例
 # 测试以白盒方式验证被测对象内部状态（无公开读接口），目录级抑制替代 600+ 行行内
 # `# noqa: SLF001`；src 仍禁止目录级忽略，必须逐处带原因（NQINV-06）。
 # 测试替身/夹具需对齐被测或协议签名，缺注解不产生运行风险：ANN 四码由目录级抑制收口，
@@ -89,11 +89,11 @@ external = ["PLC", "PLR", "PLW", "S102"]
 # 仓库根以 `--config backend/pyproject.toml` 运行时 project_root=cwd，上面的 `scripts/**`
 # 不覆盖 `.devcontainer/`（WQ-B2 作用域补齐）。移除条件：探针删除或补全回调参数类型。
 ".devcontainer/**" = ["ANN001", "ANN002", "ANN003", "ANN202"]
-"tests/processes/test_trading_router.py" = ["ARG002"]  # Fake pubsub 对齐真 redis 签名
+"tests/processes/*trading_router*.py" = ["ARG002"]  # Fake pubsub 对齐真 redis 签名（覆盖拆分后的支持/用例文件）
 "tests/application/test_account_service.py" = ["ARG001", "ARG002", "PLR0913"]  # Fake worker 对齐真签名
 "tests/processes/test_auth_router.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用
 "tests/application/test_user_management.py" = ["ARG002"]  # fixtures 装配即生效，方法体不直接引用
-"tests/processes/test_market_router.py" = ["ARG002"]  # fake_store fixture 装配即生效（monkeypatch 重定向），方法体不直接引用
+"tests/processes/*market_router*.py" = ["ARG002"]  # fake_store fixture 装配即生效（monkeypatch 重定向），方法体不直接引用（覆盖拆分后的支持/用例文件）
 "tests/application/test_order_outbox_observability.py" = ["ARG002"]  # DB fixture 装配即生效（monkeypatch/种子数据），方法体不直接引用
 "tests/processes/test_accounts_write_scope.py" = ["ARG001", "ARG002"]  # Fake worker/FakeProcess 对齐真签名；DB fixture 装配即生效
 "tests/application/test_strategy_sdk_v2.py" = ["ARG002", "B018"]  # Fake runtime 对齐 SDK v2 签名；私有访问断言故意不取值

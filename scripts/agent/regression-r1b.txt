@@ -80,3 +80,15 @@ tests/processes/test_strategy_validation_worker.py
 tests/processes/test_strategy_router_dry_run.py
 tests/application/test_scan_ir.py
 tests/processes/test_backtest_scan_ir_router.py
+tests/processes/test_trading_router_isolation.py
+tests/processes/test_trading_router_orders.py
+tests/processes/test_trading_router_settlement.py
+tests/processes/test_strategy_live_core_external_close.py
+tests/processes/test_strategy_live_core_lifecycle.py
+tests/processes/test_strategy_live_core_code.py
+tests/processes/test_strategy_live_core_gate.py
+tests/processes/test_strategy_live_core_recovery.py
+tests/processes/test_strategy_live_core_bwrap.py
+tests/processes/test_market_router_quote.py
+tests/processes/test_market_router_derived.py
+tests/processes/test_market_router_manual_view.py

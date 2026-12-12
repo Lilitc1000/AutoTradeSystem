@@ -26,3 +26,6 @@ tests/infrastructure/test_bar_canonical_arbiter.py
 tests/infrastructure/test_ctp_settlement_query.py
 tests/platform/test_backtest_scan_protocol.py
 tests/infrastructure/test_backtest_scan_client.py
+tests/infrastructure/test_ctp_adapters_trade_gateway.py
+tests/infrastructure/test_ctp_adapters_trade_gateway_query.py
+tests/infrastructure/test_ctp_adapters_account_query.py

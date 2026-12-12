@@ -84,3 +84,15 @@ tests/application/test_settlement_fetch_jobs.py
 
 # B-021 CST 日期 helper（结算/路由日期口径）
 tests/common/test_beijing_time.py
+tests/application/test_protective_orders_update.py
+tests/application/test_protective_orders_filters.py
+tests/application/test_protective_orders_quantity_sync.py
+tests/application/test_broker_sync_protective.py
+tests/application/test_broker_sync_linking.py
+tests/application/test_broker_sync_cancel.py
+tests/application/test_strategy_live_runtime_code.py
+tests/application/test_strategy_live_runtime_external_close.py
+tests/application/test_strategy_live_runtime_b8c4.py
+tests/application/test_strategy_live_runtime_bwrap.py
+tests/processes/test_manual_close_runner_completion.py
+tests/processes/test_manual_close_runner_protective.py

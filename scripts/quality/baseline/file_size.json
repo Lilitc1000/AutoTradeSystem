@@ -1,6 +1,6 @@
 {
-  "commit": "f2846af17fe9eb74d4af55b0bf56be1dbfbc5216",
-  "commit_date": "2026-12-13T02:36:56+08:00",
+  "commit": "965365f3bbb4dcb580fb1806f2fd23d13d7c8ff8",
+  "commit_date": "2026-12-13T03:45:18+08:00",
   "frozen": {},
   "thresholds": {
     "categories": {
@@ -33,19 +33,6 @@
   },
   "version": 1,
   "warn": {
-    "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1779,
-    "backend/tests/application/test_broker_sync.py": 1647,
-    "backend/tests/application/test_protective_orders.py": 1985,
-    "backend/tests/application/test_strategy_live_runtime.py": 2146,
-    "backend/tests/infrastructure/test_ctp_adapters.py": 2054,
-    "backend/tests/processes/test_manual_close_runner.py": 2004,
-    "backend/tests/processes/test_market_router.py": 1765,
-    "backend/tests/processes/test_strategy_live_core.py": 2247,
-    "backend/tests/processes/test_trading_router.py": 2298,
-    "frontend/src/features/market/SymbolView.vue": 1243,
-    "frontend/src/features/roll/RollsView.vue": 1386,
-    "frontend/src/features/strategy/StrategyWizardView.vue": 1413,
-    "frontend/src/lib/strategy_ir.ts": 1204,
-    "frontend/src/stores/market.ts": 1314
+    "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1779
   }
 }
