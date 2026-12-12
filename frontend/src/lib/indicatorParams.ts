@@ -5,7 +5,10 @@
 - 顶部工具栏的数值展示用 lib/indicators.ts 的同参数计算——两边必须一致。
 
 默认值对齐主流行情软件（文华/通达信）的常用参数。
+远程同步（per-user）统一走 api/preferences.ts，本文件不再裸 fetch。
 */
+
+import { preferencesApi } from "../api/preferences";
 
 const STORAGE_KEY = "ats.indicatorParams.v1";
 
@@ -58,12 +61,9 @@ function _clampPositive(values: number[], fallback: number[]): number[] {
 }
 
 /** 服务端加载（per-user 同步）——失败/未登录回退 localStorage。 */
-/** 服务端加载（per-user 同步）——失败/未登录回退 localStorage。 */
 export async function loadParamsRemote(): Promise<IndicatorParams | null> {
   try {
-    const r = await fetch("/api/preferences");
-    if (!r.ok) return null;
-    const data = (await r.json()) as { preferences: Record<string, unknown> };
+    const data = await preferencesApi.getAll();
     const saved = data.preferences?.indicator_params as Partial<IndicatorParams> | undefined;
     if (!saved) return null;
     const merged = _merge(saved);
@@ -78,11 +78,7 @@ export async function loadParamsRemote(): Promise<IndicatorParams | null> {
 export async function saveParamsRemote(params: IndicatorParams): Promise<void> {
   saveParams(params);
   try {
-    await fetch("/api/preferences/indicator_params", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value: params }),
-    });
+    await preferencesApi.set("indicator_params", params);
   } catch {
     // 网络失败时本地已存，下次联网再同步
   }
