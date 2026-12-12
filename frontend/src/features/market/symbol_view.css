@@ -1,0 +1,187 @@
+.symbol-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.guide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.quote-header {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+}
+.qh-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.qh-name {
+  font-size: 16px;
+  font-weight: 600;
+}
+.qh-symbol {
+  font-size: 12px;
+}
+.qh-price {
+  font-size: 26px;
+  font-weight: 700;
+}
+.qh-pct {
+  font-size: 14px;
+  margin-left: 6px;
+}
+.qh-stats {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.symbol-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--col-rail);
+  gap: var(--page-gap);
+  /* 拉伸到行高（= 较高的 side-rail）：图表卡与右侧买卖卡底部对齐；
+     卡内图表再用 flex:1 填满剩余高度（见 KLineChart/TimeShareChart）。 */
+  align-items: stretch;
+}
+.chart-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  min-height: 540px;
+}
+.chart-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  margin-bottom: 10px;
+}
+.mode-switch,
+.period-chips {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.toolbar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.toolbar-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.mode-switch button,
+.period-chips button {
+  padding: 3px 10px;
+  font-size: 12px;
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: var(--transition);
+}
+.mode-switch button.active,
+.period-chips button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.chart-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 460px;
+  font-size: 13px;
+}
+.chart-event-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.chart-mark-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-down);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.chart-mark-note {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.chart-mark-note-warn {
+  color: var(--warn);
+}
+.side-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rail-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+}
+.rail-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+@media (max-width: 1100px) {
+  .symbol-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* CTP-E 工具栏窄屏：来源徽标 note 在 ≤900 收起（信息保留在 tag tooltip），
+   ≤760 时工具栏动作整行换行，来源徽标/保护中计数/保护单按钮互不挤压。 */
+@media (max-width: 900px) {
+  .chart-toolbar {
+    align-items: flex-start;
+  }
+  .toolbar-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .toolbar-actions :deep(.bs-note) {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .chart-toolbar {
+    gap: 8px;
+  }
+  .toolbar-actions > * {
+    flex: 0 0 auto;
+  }
+  .toolbar-note {
+    white-space: nowrap;
+  }
+}

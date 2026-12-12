@@ -9,9 +9,9 @@
  *  - 409 预检阻断：主文案走 `errorText`，阻断原因从 `context.reasons` 翻译成中文；
  *    **不得**把 `{detail:{code,...}}` 原始 JSON 直接展示给用户。
  *  - 写操作后必须刷新列表与详情（状态机可能已被执行器推进）。
+ *
+ *  页面壳只保留布局；状态与动作在 `composables/useRollsPage`。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
 import {
   NAlert,
   NButton,
@@ -28,651 +28,88 @@ import {
   NSpace,
   NSpin,
   NTag,
-  useMessage,
 } from "naive-ui";
-import {
-  auditActionText,
-  blockedReasonList,
-  parseRollErrorDetail,
+import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
+import { useRollsPage } from "./composables/useRollsPage";
+
+const {
+  readOnly,
+  activeId,
+  noActiveAccount,
+  rows,
+  loading,
+  error,
+  filterStatus,
+  lastUpdatedAt,
+  STATUS_OPTIONS,
+  filteredCount,
+  showStats,
+  stats,
+  formatTime,
+  statusLabel,
+  statusType,
+  directionLabel,
+  triggerLabel,
+  ownershipLabel,
+  legTypeLabel,
+  legGroupLabel,
+  legStatusLabel,
+  legStatusType,
+  costSourceText,
+  costPriceText,
+  lastErrorText,
+  detailSummary,
+  accountName,
+  refresh,
+  drawerWidth,
+  showDetail,
+  detail,
+  detailLoading,
+  detailError,
+  activePlanId,
+  detailTitle,
+  detailLegs,
+  detailEvents,
+  detailRisks,
+  clearDetail,
+  loadDetail,
+  openDetail,
+  showAction,
+  actionMeta,
+  actionTarget,
+  actionReason,
+  actionError,
+  actionSubmitting,
+  actionReasonRequired,
+  canRetry,
+  canResolve,
+  canCancel,
+  openAction,
+  submitAction,
+  showCreate,
+  formAccountName,
+  formSymbol,
+  formOld,
+  formNew,
+  dryRun,
+  formError,
+  formSubmitting,
+  preview,
+  createResult,
+  blockedReasons,
+  showCreateConfirm,
+  openCreate,
+  submitPreview,
+  requestCreate,
+  confirmCreate,
+  cancelCreate,
   reasonText,
   riskRuleText,
-  rollsApi,
-  type RollLegStatus,
-  type RollPlanView,
-  type RollPreviewView,
-  type RollCreateResult,
-} from "../../api/rolls";
-import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
-import { useTradeAccountsStore } from "../../stores/tradeAccounts";
-import { useOwnerScopeStore } from "../../stores/ownerScope";
-import { errorText } from "../../lib/errors";
-import { fmt } from "../../lib/format";
-
-const message = useMessage();
-const route = useRoute();
-const accounts = useTradeAccountsStore();
-const ownerScope = useOwnerScopeStore();
-
-/** 查看他人 owner：只读约束沿用保护单页（后端仍兜底）。 */
-const readOnly = computed(() => ownerScope.viewingOther);
-const activeId = computed(() => accounts.activeId);
-const noActiveAccount = computed(
-  () => !readOnly.value && accounts.loaded && accounts.activeId === null,
-);
-
-const rows = ref<RollPlanView[]>([]);
-const loading = ref(false);
-const error = ref<string | null>(null);
-const filterStatus = ref<string | null>(null);
-const lastUpdatedAt = ref<string | null>(null);
-/** 账号切换/筛选并发：旧响应绝不写回新作用域。 */
-let _listSeq = 0;
-let _poll: ReturnType<typeof setInterval> | null = null;
-
-const STATUS_OPTIONS = [
-  { label: "已检测", value: "DETECTED" },
-  { label: "预检阻断", value: "PRECHECK_BLOCKED" },
-  { label: "预检通过", value: "PRECHECK_OK" },
-  { label: "等待执行 bar", value: "WAITING_EXEC_BAR" },
-  { label: "保护单撤销中", value: "PROTECTIVE_SUSPENDING" },
-  { label: "平旧已提交", value: "CLOSE_SUBMITTED" },
-  { label: "平旧部分成交", value: "CLOSE_PARTIAL" },
-  { label: "平旧完成", value: "CLOSE_FILLED" },
-  { label: "开新已提交", value: "OPEN_SUBMITTED" },
-  { label: "开新部分成交", value: "OPEN_PARTIAL" },
-  { label: "开新完成", value: "OPEN_FILLED" },
-  { label: "保护单重建中", value: "PROTECTIVE_REBUILDING" },
-  { label: "保护单已重建", value: "PROTECTIVE_REBUILT" },
-  { label: "已完成", value: "COMPLETED" },
-  { label: "需人工处理", value: "MANUAL_REQUIRED" },
-  { label: "已取消", value: "CANCELLED" },
-  { label: "等待重试", value: "RETRY_WAIT" },
-];
-
-const STATUS_LABELS: Record<string, string> = Object.fromEntries(
-  STATUS_OPTIONS.map((item) => [item.value, item.label]),
-);
-const LEG_TYPE_LABELS: Record<string, string> = {
-  CLOSE_OLD: "平旧",
-  OPEN_NEW: "开新",
-  PROTECTIVE_CANCEL: "撤销保护单",
-  PROTECTIVE_REBUILD: "重建保护单",
-};
-const LEG_STATUS_LABELS: Record<string, string> = {
-  PENDING: "待执行",
-  SUBMITTED: "已提交",
-  PARTIAL: "部分成交",
-  FILLED: "已成交",
-  REJECTED: "已拒绝",
-  CANCELLED: "已撤销",
-  FAILED: "失败",
-};
-const LEG_GROUP_LABELS: Record<string, string> = {
-  STRATEGY: "策略仓",
-  MANUAL: "手工/系统外仓",
-};
-const TRIGGER_LABELS: Record<string, string> = {
-  validated_event: "16:30 换月事件",
-  manual: "手工创建",
-  backtest: "回测",
-};
-const OWNERSHIP_LABELS: Record<string, string> = {
-  STRATEGY: "策略",
-  MANUAL: "手工",
-  MIXED: "策略+手工",
-};
-const COST_SOURCE_LABELS: Record<string, string> = {
-  OWNERSHIP: "策略归属",
-  TRADES: "成交记录",
-  BROKER_AVG: "柜台均价",
-};
-const RUNNING_STATUSES = new Set([
-  "PROTECTIVE_SUSPENDING",
-  "CLOSE_SUBMITTED",
-  "CLOSE_PARTIAL",
-  "CLOSE_FILLED",
-  "OPEN_SUBMITTED",
-  "OPEN_PARTIAL",
-  "OPEN_FILLED",
-  "PROTECTIVE_REBUILDING",
-  "PROTECTIVE_REBUILT",
-]);
-const CANCELLABLE_STATUSES = new Set(["DETECTED", "PRECHECK_OK", "WAITING_EXEC_BAR"]);
-
-const filteredCount = computed(() => rows.value.length);
-/** 只读 owner/无激活账号时统计不显示 0（0 会被误读为“没有计划”）。 */
-const showStats = computed(() => !readOnly.value && activeId.value !== null);
-/** 六卡互斥分类，合计严格等于 rows.length；未知状态归入「其他」。 */
-const stats = computed(() => {
-  const counts = {
-    waiting: 0,
-    retry: 0,
-    running: 0,
-    manual: 0,
-    completed: 0,
-    other: 0,
-  };
-  for (const row of rows.value) {
-    if (["DETECTED", "PRECHECK_OK", "WAITING_EXEC_BAR"].includes(row.status)) {
-      counts.waiting += 1;
-    } else if (row.status === "RETRY_WAIT") {
-      counts.retry += 1;
-    } else if (RUNNING_STATUSES.has(row.status)) {
-      counts.running += 1;
-    } else if (row.status === "MANUAL_REQUIRED" || row.status === "PRECHECK_BLOCKED") {
-      counts.manual += 1;
-    } else if (row.status === "COMPLETED") {
-      counts.completed += 1;
-    } else {
-      counts.other += 1;
-    }
-  }
-  return counts;
-});
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-function formatTime(value: string | null): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? `未知（${status}）`;
-}
-
-function statusType(
-  status: string,
-): "default" | "success" | "warning" | "error" | "info" {
-  if (status === "COMPLETED") return "success";
-  if (status === "MANUAL_REQUIRED" || status === "PRECHECK_BLOCKED") return "error";
-  if (status === "CANCELLED") return "default";
-  if (status === "WAITING_EXEC_BAR" || status === "RETRY_WAIT") return "info";
-  if (RUNNING_STATUSES.has(status)) return "warning";
-  // 后端新增状态：显示“未知（CODE）”并使用次级色，不冒充已知语义。
-  return STATUS_LABELS[status] !== undefined ? "info" : "default";
-}
-
-function directionLabel(direction: string): string {
-  return direction === "LONG" ? "多" : "空";
-}
-
-function triggerLabel(trigger: string): string {
-  return TRIGGER_LABELS[trigger] ?? trigger;
-}
-
-function ownershipLabel(kind: string): string {
-  return OWNERSHIP_LABELS[kind] ?? kind;
-}
-
-function legTypeLabel(type: string): string {
-  return LEG_TYPE_LABELS[type] ?? type;
-}
-
-function legGroupLabel(group: string): string {
-  return LEG_GROUP_LABELS[group] ?? group;
-}
-
-function legStatusLabel(status: RollLegStatus | string): string {
-  return LEG_STATUS_LABELS[status] ?? `未知（${status}）`;
-}
-
-function legStatusType(
-  status: RollLegStatus | string,
-): "default" | "success" | "warning" | "error" | "info" {
-  if (status === "FILLED") return "success";
-  if (status === "REJECTED" || status === "FAILED") return "error";
-  if (status === "PARTIAL" || status === "SUBMITTED") return "warning";
-  return "default";
-}
-
-function isNotApplicable(value: string | null | undefined): boolean {
-  return !value || value === "NOT_APPLICABLE";
-}
-
-/** 后端无基准价显式返回 NOT_APPLICABLE：页面显示“不适用”，不得显示 0。 */
-function costSourceText(value: string | null | undefined): string {
-  if (isNotApplicable(value)) return "不适用";
-  return COST_SOURCE_LABELS[value as string] ?? (value as string);
-}
-
-function costPriceText(value: string | null | undefined): string {
-  return isNotApplicable(value) ? "不适用" : String(value);
-}
-
-function accountName(accountId: number): string {
-  return accounts.accounts.find((item) => item.id === accountId)?.name ?? `#${accountId}`;
-}
-
-/** last_error 是分号分隔的原因码，翻译后展示；未知码原样保留便于运维。 */
-function lastErrorText(row: RollPlanView): string {
-  if (!row.last_error) return "—";
-  return row.last_error
-    .split(";")
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map(reasonText)
-    .join("；");
-}
-
-/** 审计/风险 detail 是 JSON 对象：只提取可读字符串，正文绝不展示原始 JSON。 */
-function detailSummary(detail: unknown): string | null {
-  if (typeof detail === "string") return detail || null;
-  if (!detail || typeof detail !== "object") return null;
-  const record = detail as Record<string, unknown>;
-  for (const key of ["reason", "message", "detail", "error", "note"]) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim()) return value;
-  }
-  return null;
-}
-
-async function refresh(silent = false): Promise<void> {
-  const seq = ++_listSeq;
-  if (!silent) {
-    loading.value = true;
-    error.value = null;
-  }
-  if (!accounts.loaded) await accounts.load();
-  if (seq !== _listSeq) return;
-  if (accounts.error) {
-    rows.value = [];
-    error.value = `交易账号加载失败：${errorText(accounts.error)}`;
-    loading.value = false;
-    return;
-  }
-  const accountId = accounts.activeId;
-  // 查看他人 owner 不提供换月读写；本人无激活账号进入空态。
-  if (readOnly.value || accountId === null) {
-    rows.value = [];
-    if (!silent) loading.value = false;
-    return;
-  }
-  try {
-    const list = await rollsApi.list({
-      account_id: accountId,
-      status: filterStatus.value,
-    });
-    if (seq !== _listSeq || accounts.activeId !== accountId || readOnly.value) return;
-    rows.value = list.rolls;
-    lastUpdatedAt.value = new Date().toISOString();
-  } catch (e) {
-    if (seq !== _listSeq || accounts.activeId !== accountId) return;
-    if (!silent) rows.value = [];
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    if (seq === _listSeq && accounts.activeId === accountId && !silent) {
-      loading.value = false;
-    }
-  }
-}
-
-function onAccountChanged(): void {
-  _listSeq += 1;
-  rows.value = [];
-  error.value = null;
-  lastUpdatedAt.value = null;
-  showDetail.value = false;
-  clearDetail();
-  showAction.value = false;
-  actionTarget.value = null;
-  showCreate.value = false;
-  preview.value = null;
-  createResult.value = null;
-  blockedReasons.value = [];
-  formError.value = null;
-  void refresh();
-}
-
-// ---- 详情抽屉 -----------------------------------------------------------
-/** 抽屉宽度：640 上限 + 94vw 降级（窄屏不溢出；腿表在内部 table-wrap 横滚）。 */
-const viewportWidth = ref(window.innerWidth);
-const drawerWidth = computed(() => Math.min(640, Math.floor(viewportWidth.value * 0.94)));
-const showDetail = ref(false);
-const detail = ref<RollPlanView | null>(null);
-const detailLoading = ref(false);
-const detailError = ref<string | null>(null);
-const activePlanId = ref<string | null>(null);
-let _detailSeq = 0;
-
-const detailTitle = computed(() =>
-  detail.value ? `换月计划 · ${detail.value.symbol}` : "换月计划详情",
-);
-const detailLegs = computed(() => detail.value?.legs ?? []);
-const detailEvents = computed(() => detail.value?.events ?? []);
-const detailRisks = computed(() => detail.value?.risks ?? []);
-
-function onViewportResize(): void {
-  viewportWidth.value = window.innerWidth;
-}
-
-function clearDetail(): void {
-  _detailSeq += 1;
-  detail.value = null;
-  detailError.value = null;
-  detailLoading.value = false;
-  activePlanId.value = null;
-}
-
-async function loadDetail(planId: string): Promise<void> {
-  const seq = ++_detailSeq;
-  detailLoading.value = true;
-  detailError.value = null;
-  try {
-    const view = await rollsApi.detail(planId);
-    if (seq !== _detailSeq || activePlanId.value !== planId) return;
-    detail.value = view;
-  } catch (e) {
-    if (seq !== _detailSeq) return;
-    detailError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    if (seq === _detailSeq) detailLoading.value = false;
-  }
-}
-
-function openDetail(row: RollPlanView): void {
-  openDetailById(row.plan_id);
-}
-
-/** 深链（保护单/策略/持仓标记跳转）：列表未加载也可直接按 id 拉详情；权限由后端兜底。 */
-function openDetailById(planId: string): void {
-  activePlanId.value = planId;
-  detail.value = null;
-  showDetail.value = true;
-  void loadDetail(planId);
-}
-
-/** `?plan_id=` 只在首次/变化时消费一次，避免 15s 刷新把用户关掉的抽屉又打开。 */
-let _queryConsumed: string | null = null;
-function applyQueryPlan(): void {
-  const raw = route.query.plan_id;
-  const planId = (Array.isArray(raw) ? raw[0] : raw) ?? "";
-  if (!planId) {
-    _queryConsumed = null;
-    return;
-  }
-  if (_queryConsumed === planId) return;
-  _queryConsumed = planId;
-  openDetailById(planId);
-}
-
-async function reloadDetailIfOpen(): Promise<void> {
-  const planId = activePlanId.value;
-  if (!planId || !showDetail.value) return;
-  await loadDetail(planId);
-}
-
-// ---- 操作（重试 / 人工解决 / 取消）-------------------------------------
-type ActionKind = "retry" | "resolve" | "cancel";
-
-const showAction = ref(false);
-const actionKind = ref<ActionKind>("retry");
-const actionTarget = ref<RollPlanView | null>(null);
-const actionReason = ref("");
-const actionError = ref<string | null>(null);
-const actionSubmitting = ref(false);
-
-const actionMeta = computed(() => {
-  switch (actionKind.value) {
-    case "resolve":
-      return {
-        title: "人工确认已线下处理",
-        hint: "仅 MANUAL_REQUIRED 计划可操作；原因必填，会写入审计。确认后计划保持需人工处理终态。",
-        positive: "确认已处理",
-      };
-    case "cancel":
-      return {
-        title: "取消换月计划",
-        hint: "仅尚未提交平旧、无成交的计划可取消；取消原因可选，会写入审计。",
-        positive: "确认取消",
-      };
-    default:
-      return {
-        title: "重试换月计划",
-        hint: "仅需人工处理/等待重试的计划可重试；从最早未完成的腿继续。零腿计划不能重试。",
-        positive: "确认重试",
-      };
-  }
-});
-const actionReasonRequired = computed(() => actionKind.value === "resolve");
-
-function canRetry(row: RollPlanView): boolean {
-  return !readOnly.value && (row.status === "MANUAL_REQUIRED" || row.status === "RETRY_WAIT");
-}
-
-function canResolve(row: RollPlanView): boolean {
-  return !readOnly.value && row.status === "MANUAL_REQUIRED";
-}
-
-function canCancel(row: RollPlanView): boolean {
-  return !readOnly.value && CANCELLABLE_STATUSES.has(row.status);
-}
-
-function openAction(kind: ActionKind, row: RollPlanView): void {
-  if (readOnly.value) return;
-  if (kind === "retry" && !canRetry(row)) return;
-  if (kind === "resolve" && !canResolve(row)) return;
-  if (kind === "cancel" && !canCancel(row)) return;
-  actionKind.value = kind;
-  actionTarget.value = row;
-  actionReason.value = "";
-  actionError.value = null;
-  showAction.value = true;
-}
-
-async function submitAction(): Promise<void> {
-  if (actionSubmitting.value) return;
-  const row = actionTarget.value;
-  if (!row) return;
-  const reason = actionReason.value.trim();
-  if (actionReasonRequired.value && !reason) {
-    actionError.value = "请填写人工解决原因（必填）";
-    return;
-  }
-  actionSubmitting.value = true;
-  actionError.value = null;
-  try {
-    if (actionKind.value === "retry") {
-      await rollsApi.retry(row.plan_id, { reason });
-      message.success("已提交重试");
-    } else if (actionKind.value === "resolve") {
-      await rollsApi.manualResolve(row.plan_id, reason);
-      message.success("已记录人工处理结果");
-    } else {
-      await rollsApi.cancel(row.plan_id, { reason });
-      message.success("已取消换月计划");
-    }
-    showAction.value = false;
-    actionTarget.value = null;
-    await refresh();
-    await reloadDetailIfOpen();
-  } catch (e) {
-    // 失败提示留在弹窗内；同时刷新读取真实状态（F-30）。
-    actionError.value = errorText(e);
-    await refresh(true);
-    await reloadDetailIfOpen();
-  } finally {
-    actionSubmitting.value = false;
-  }
-}
-
-// ---- 手工预检 / 创建 ----------------------------------------------------
-const showCreate = ref(false);
-const formAccountId = ref<number | null>(null);
-const formSymbol = ref("");
-const formOld = ref("");
-const formNew = ref("");
-const dryRun = ref(true);
-const formError = ref<string | null>(null);
-const formSubmitting = ref(false);
-const preview = ref<RollPreviewView | null>(null);
-const createResult = ref<RollCreateResult | null>(null);
-const blockedReasons = ref<string[]>([]);
-const showCreateConfirm = ref(false);
-
-const formAccountName = computed(() =>
-  formAccountId.value === null ? "当前激活账号" : accountName(formAccountId.value),
-);
-
-function resetForm(): void {
-  formAccountId.value = activeId.value;
-  formSymbol.value = "";
-  formOld.value = "";
-  formNew.value = "";
-  dryRun.value = true;
-  formError.value = null;
-  preview.value = null;
-  createResult.value = null;
-  blockedReasons.value = [];
-}
-
-function openCreate(): void {
-  if (readOnly.value) {
-    error.value = "正在只读查看他人账号，不能预检或创建换月计划";
-    return;
-  }
-  if (activeId.value === null) {
-    error.value = "未激活交易账号，无法预检或创建换月计划";
-    return;
-  }
-  resetForm();
-  showCreate.value = true;
-}
-
-function _validateForm(): {
-  account_id: number;
-  symbol: string;
-  old_contract: string;
-  new_contract: string;
-} | null {
-  formError.value = null;
-  blockedReasons.value = [];
-  const accountId = formAccountId.value;
-  const symbol = formSymbol.value.trim();
-  const oldContract = formOld.value.trim();
-  const newContract = formNew.value.trim();
-  if (accountId === null) {
-    formError.value = "请先激活交易账号";
-    return null;
-  }
-  if (!symbol || !oldContract || !newContract) {
-    formError.value = "品种、旧合约、新合约均为必填";
-    return null;
-  }
-  if (oldContract === newContract) {
-    formError.value = "旧合约与新合约不能相同";
-    return null;
-  }
-  return { account_id: accountId, symbol, old_contract: oldContract, new_contract: newContract };
-}
-
-function _recordBlocked(e: unknown): void {
-  formError.value = errorText(e);
-  const detail = parseRollErrorDetail(e);
-  const reasons = blockedReasonList(e);
-  // 非预检阻断的失败不必展开原因列表；只有 409 阻断需要给用户可操作的中文原因。
-  blockedReasons.value =
-    detail.code === "ROLL_PRECHECK_BLOCKED" || reasons.length > 1
-      ? reasons.map(reasonText)
-      : [];
-}
-
-async function submitPreview(): Promise<void> {
-  if (formSubmitting.value) return;
-  const payload = _validateForm();
-  if (!payload) return;
-  formSubmitting.value = true;
-  preview.value = null;
-  createResult.value = null;
-  try {
-    const result = await rollsApi.create({ ...payload, dry_run: true });
-    if (result.dry_run) {
-      preview.value = result;
-      const ok = result.executable && !result.manual_required;
-      if (ok) message.success("预检通过，未创建计划");
-      else message.warning("预检完成但不可直接执行，未创建计划");
-    }
-  } catch (e) {
-    _recordBlocked(e);
-  } finally {
-    formSubmitting.value = false;
-  }
-}
-
-function requestCreate(): void {
-  if (formSubmitting.value) return;
-  const payload = _validateForm();
-  if (!payload) return;
-  showCreateConfirm.value = true;
-}
-
-async function confirmCreate(): Promise<void> {
-  if (formSubmitting.value) return;
-  const payload = _validateForm();
-  if (!payload) {
-    showCreateConfirm.value = false;
-    return;
-  }
-  formSubmitting.value = true;
-  try {
-    const result = await rollsApi.create({ ...payload, dry_run: false });
-    if (!result.dry_run) {
-      createResult.value = result;
-      preview.value = null;
-      message.success(result.reused ? "已复用现有换月计划" : "已创建换月计划");
-    }
-    showCreateConfirm.value = false;
-    await refresh();
-  } catch (e) {
-    // 阻断/失败回落到创建弹窗展示（含中文阻断原因），不在确认框里丢错误。
-    showCreateConfirm.value = false;
-    _recordBlocked(e);
-  } finally {
-    formSubmitting.value = false;
-  }
-}
-
-function cancelCreate(): void {
-  if (formSubmitting.value) return;
-  showCreateConfirm.value = false;
-}
-
-watch(filterStatus, () => {
-  void refresh();
-});
-
-watch(
-  () => ownerScope.ownerId,
-  () => onAccountChanged(),
-);
-
-watch(
-  () => route.query.plan_id,
-  () => applyQueryPlan(),
-);
-
-onMounted(() => {
-  void refresh().then(() => applyQueryPlan());
-  window.addEventListener("trade-account-changed", onAccountChanged);
-  window.addEventListener("resize", onViewportResize);
-  // 执行器会在目标 bar 推进状态；15s 静默刷新，不每周期闪 loading（F-26）。
-  _poll = setInterval(() => void refresh(true), 15_000);
-});
-
-onUnmounted(() => {
-  _listSeq += 1;
-  _detailSeq += 1;
-  window.removeEventListener("trade-account-changed", onAccountChanged);
-  window.removeEventListener("resize", onViewportResize);
-  if (_poll !== null) {
-    clearInterval(_poll);
-    _poll = null;
-  }
-});
+  auditActionText,
+  fmt,
+  errorText,
+  ownerScope,
+} = useRollsPage();
 </script>
 
 <template>
@@ -1308,79 +745,4 @@ onUnmounted(() => {
   </n-spin>
 </template>
 
-<style scoped>
-.rolls-page { padding: 4px 0 24px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
-.page-title { font-size: var(--page-title-size); font-weight: 600; }
-.page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
-.page-alert { margin-bottom: var(--page-gap); }
-.alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.updated-at { font-size: 11px; color: var(--text-tertiary); }
-.readonly-value { font-size: 13px; color: var(--text-primary); }
-.metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-.metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); }
-.metric-label { font-size: 11px; color: var(--text-tertiary); }
-.metric-value { margin-top: 4px; font-size: 18px; font-weight: 600; }
-.metric-value.warn { color: var(--warn); }
-/* 状态语义与涨跌色分离：需人工用告警红，完成用中性色，不用 .up/.down。 */
-.metric-value.danger { color: var(--error); }
-.metric-value.done { color: var(--text-primary); }
-.list-card { min-height: 400px; }
-.filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.filter-note { margin-left: auto; color: var(--text-tertiary); font-size: 12px; }
-.table-wrap { overflow-x: auto; }
-.rolls-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1080px; }
-.rolls-table.compact { min-width: 720px; }
-.rolls-table th, .rolls-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
-.rolls-table th { color: var(--text-secondary); font-weight: 500; font-size: 11px; white-space: nowrap; }
-.rolls-table tbody tr:hover { background: var(--bg-hover); }
-.rolls-table .actions { text-align: right; white-space: nowrap; }
-/* ≤1100（角色卡断点）：表格横滚时操作列固定在右侧（对齐 UsersView 做法）。 */
-@media (max-width: 1100px) {
-  .rolls-table:not(.compact) th.actions,
-  .rolls-table:not(.compact) td:last-child {
-    position: sticky;
-    right: 0;
-    z-index: 1;
-    background: var(--bg-surface);
-    box-shadow: inset 1px 0 0 var(--border);
-  }
-  .roll-row:hover td:last-child { background: var(--bg-hover); }
-}
-.roll-row { cursor: pointer; }
-.symbol { font-weight: 600; }
-.dim { color: var(--text-tertiary); font-size: 11px; margin-top: 2px; }
-.up { color: var(--up); }
-.down { color: var(--down); }
-.error-cell { color: var(--error, #e5484d); font-size: 11px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.empty-block { display: flex; align-items: center; justify-content: center; min-height: 380px; padding: 24px 0; }
-.form-hint { margin-top: 4px; color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
-.modal-alert { margin-top: var(--page-gap); }
-.blocked-title { font-weight: 500; margin-bottom: 4px; }
-.reason-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }
-.detail-body { padding-bottom: 12px; }
-.detail-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
-.detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; font-size: 12px; }
-.detail-grid .label { display: inline-block; min-width: 104px; color: var(--text-tertiary); }
-.secondary-group { margin: 14px 0 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-hover); }
-.secondary-group > summary { cursor: pointer; padding: 8px 12px; font-size: 12px; color: var(--text-secondary); }
-.secondary-group .detail-grid { padding: 0 12px 10px; }
-.section-title { margin: 18px 0 8px; font-size: 13px; font-weight: 600; }
-.section-hint { color: var(--text-tertiary); font-size: 12px; line-height: 1.7; }
-.event-list { list-style: none; margin: 0; padding: 0; }
-.event-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
-.event-name { font-weight: 500; }
-.event-detail { color: var(--text-secondary); }
-.detail-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
-.preview-box { margin-top: var(--page-gap); padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-hover); }
-.preview-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.preview-meta { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
-@media (max-width: 1100px) {
-  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 760px) {
-  .page-head { align-items: flex-start; gap: 8px; flex-direction: column; }
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .detail-grid { grid-template-columns: 1fr; }
-}
-</style>
+<style scoped src="./rolls_view.css"></style>

@@ -399,22 +399,22 @@ function onAccountChanged() {
   margin-bottom: 12px;
 }
 .page-title {
-  font-size: var(--page-title-size);
   font-weight: 600;
+  font-size: var(--page-title-size);
 }
 .page-sub {
-  margin-top: 4px;
-  font-size: 12px;
   color: var(--text-tertiary);
+  font-size: 12px;
+  margin-top: 4px;
 }
 .page-alert {
   margin-bottom: var(--page-gap);
 }
 .alert-row {
+  gap: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
 }
 .list-card {
   min-height: 420px;
