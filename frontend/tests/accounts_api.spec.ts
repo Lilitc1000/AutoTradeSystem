@@ -2,26 +2,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accountsApi } from "../src/api/accounts";
-
-interface FetchCall {
-  url: string;
-  init?: RequestInit;
-}
+import { installRecordingFetch, type FetchCall, type FetchImpl } from "./helpers/api_fetch";
 
 let calls: FetchCall[] = [];
-let impl: (url: string, init?: RequestInit) => Promise<Response> = async () =>
-  new Response("{}", { status: 200 });
+let impl: FetchImpl = async () => new Response("{}", { status: 200 });
 
 beforeEach(() => {
   calls = [];
   impl = async () => new Response("{}", { status: 200 });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((url: string, init?: RequestInit) => {
-      calls.push({ url, init });
-      return impl(url, init);
-    }),
-  );
+  installRecordingFetch(calls, () => impl);
 });
 
 afterEach(() => {

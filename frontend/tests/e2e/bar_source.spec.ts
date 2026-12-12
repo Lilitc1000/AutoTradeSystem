@@ -5,149 +5,12 @@
  *  - REST 历史行无 source → 「历史」，不冒充实时来源；
  *  - partial 提示按周期扩展（不再只写「日线数据不完整」）。
  */
-import { expect, test, type Page } from "@playwright/test";
-import { localIsoTs, login } from "./e2e_helpers";
+import { expect, test } from "@playwright/test";
+import { login } from "./e2e_helpers";
+import { disableSse, installMarketShell, installSingleAccount } from "./market_fixtures";
 
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9911;
-
-async function disableSse(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    class SilentEventSource {
-      onopen: (() => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      onerror: (() => void) | null = null;
-      readyState = 1;
-      close(): void {}
-    }
-    Object.defineProperty(window, "EventSource", {
-      configurable: true,
-      writable: true,
-      value: SilentEventSource,
-    });
-  });
-}
-
-async function installAccount(page: Page): Promise<void> {
-  const meResp = await page.request.get("/api/auth/me");
-  const me = meResp.ok() ? ((await meResp.json()) as { id?: number | null }) : {};
-  const account = {
-    id: ACCOUNT_ID,
-    owner_id: me.id ?? null,
-    name: "E2E-BAR-SRC",
-    broker_id: "9999",
-    environment: "LIVE",
-    effective_environment: "LIVE",
-    environment_warning: null,
-    user_id: "e2e-barsrc",
-    app_id: "simnow_client_test",
-    md_front: "tcp://127.0.0.1:1",
-    trade_front: "tcp://127.0.0.1:1",
-    is_active: true,
-    has_auth_code: true,
-    last_test_ok: null,
-    last_test_at: null,
-    last_test_msg: null,
-    created_at: localIsoTs(),
-  };
-  await page.route("**/api/accounts", async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    await route.fulfill({ json: { accounts: [account] } });
-  });
-  await page.route("**/api/trading/positions**", (route) =>
-    route.fulfill({
-      json: {
-        positions: [],
-        local_positions: [],
-        broker_positions: [],
-        source: "LOCAL",
-        broker_available: false,
-        broker_ok: false,
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-      },
-    }),
-  );
-  await page.route("**/api/trading/account-summary**", (route) =>
-    route.fulfill({
-      json: {
-        equity: "0",
-        realized: "0",
-        unrealized: "0",
-        margin_used: "0",
-        available: "0",
-        risk_ratio: "0",
-        position_count: 0,
-        initial_capital: "0",
-        pnl_date: null,
-        estimated: true,
-        source: "LOCAL",
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-        pnl_scope: "account",
-        daily_pnl_available: true,
-        pnl_instances: 0,
-        pnl_account_id: ACCOUNT_ID,
-      },
-    }),
-  );
-  await page.route("**/api/trading/orders**", (route) => route.fulfill({ json: { orders: [] } }));
-  await page.route("**/api/trading/trades**", (route) => route.fulfill({ json: { trades: [] } }));
-  await page.route("**/api/market/quote?symbol=*", (route) =>
-    route.fulfill({
-      json: {
-        symbol: SYMBOL,
-        contract: `${SYMBOL}2701`,
-        environment: "LIVE",
-        account_id: ACCOUNT_ID,
-        source: "ctp",
-        quality: "executable",
-        available: true,
-        live: true,
-        ts: localIsoTs(),
-        last: "3032",
-        pre_settlement: "3031",
-        change_base_source: "ctp",
-        bids: [["3031", "1"]],
-        asks: [["3033", "1"]],
-        depth_levels: 1,
-      },
-    }),
-  );
-  await page.route("**/api/market/instruments", (route) =>
-    route.fulfill({
-      json: {
-        instruments: [
-          {
-            symbol: SYMBOL,
-            name: "螺纹钢",
-            exchange: "SHFE",
-            multiplier: "10",
-            tick_size: "1",
-            last_close: 3000,
-            prev_close: 2990,
-            change_pct: 0.3,
-            has_night: true,
-            has_minute: true,
-          },
-        ],
-      },
-    }),
-  );
-  await page.route("**/api/market/intervals", (route) =>
-    route.fulfill({
-      json: {
-        intervals: [
-          { key: "1m", minutes: 1 },
-          { key: "5m", minutes: 5 },
-          { key: "day", minutes: 1440 },
-        ],
-      },
-    }),
-  );
-}
 
 function bar(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -168,7 +31,8 @@ test.describe("CTP-E bar 来源徽标", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await disableSse(page);
     await login(page);
-    await installAccount(page);
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-BAR-SRC", userId: "e2e-barsrc" });
+    await installMarketShell(page, { accountId: ACCOUNT_ID, symbol: SYMBOL });
   });
 
   test("LIVE canonical 为 TQ：显示 TQ 回退，不显示 CTP", async ({ page }) => {

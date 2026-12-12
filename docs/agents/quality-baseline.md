@@ -1531,6 +1531,48 @@ WQ-FS/WQ-FETCH/WQ-TYPE-C 未提交改动）。
 
 ---
 
+### 3.33 WQ-DUP3 前端测试 helper 收口（2026-12-12）
+
+范围：在 §3.32 之后继续降低 frontend 重复块。只改 `frontend/tests` 的 fixture/helper、
+`scripts/quality/baseline/duplication.json` 与本文档，不改业务代码、不删除测试/断言/覆盖、
+不启用或关闭 lint、不加 ignore/exclude、不 commit。基线 `caeb752`。
+
+- **处理块**（按重复来源归并，多块重叠只计共享定义）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `tests/strategy_detail.spec.ts` ↔ `tests/e2e/strategy_editor_dry_run.spec.ts`（`DRY_RUN_PASS`/`DRY_RUN_FAIL`，47L + 19L） | 新增 `tests/helpers/strategy_dry_run.ts` 承载两份相同的 dry-run 响应体，两 spec 改为导入；断言不变 |
+  | `tests/e2e/strategy_editor.spec.ts` ↔ `strategy_editor_dry_run.spec.ts`（`PLAN`/`VERSION`/`DETAIL`/实例，70L + 11L） | 新增 `tests/e2e/strategy_fixtures.ts`：`STRATEGY_PLAN`、`strategyVersion()`、`codeStrategyDetail()`、`strategyInstance()`；`params/params_schema/code/status` 仍由各 spec 注入，超长源码与参数控件差异保留 |
+  | `tests/backtest_date_range.spec.ts` ↔ `backtest_roll_adjust.spec.ts`（`INSTRUMENTS`/`STRATEGY`/`DETAIL` + 挂载骨架，59L + 20L） | 新增 `tests/helpers/backtest_fixtures.ts`：共享 fixture、`mountBacktestView()`、`openBacktestCreateModal()`；fetch 路由表与用例断言留在各 spec |
+  | `tests/accounts_api.spec.ts` ↔ `cost_profiles_api.spec.ts`/`reconciliation_api.spec.ts`（录制型 fetch 骨架，28L × 2） | 新增 `tests/helpers/api_fetch.ts::installRecordingFetch()`；三个 spec 仅保留各自的 `impl` 响应分支 |
+  | `tests/accounts_owner_scope.spec.ts` ↔ `accounts_reconciliation.spec.ts`（`account()` fixture，34L） | 新增 `tests/helpers/accounts_fixtures.ts::tradeAccountFixture()`，两 spec 改用共享工厂 |
+  | `tests/e2e/cost_profiles_screenshots.spec.ts` ↔ `market_bar_source_screenshots.spec.ts`（manifest/png/控制台收集/capture，40L+37L+16L+13L+11L） | 新增 `tests/e2e/shot_manifest.ts::createShotManifest()`；`verifyPng` 保留 market 的像素/文件大小兜底，note 由调用方传入 |
+  | `tests/e2e/bar_source.spec.ts` ↔ `market-source.spec.ts`/`market-flicker.spec.ts`/`market_bar_source_screenshots.spec.ts`（静默 SSE/单账号/行情壳，57L+56L+46L+26L） | 新增 `tests/e2e/market_fixtures.ts`：`disableSse()`、`installSingleAccount()`、`marketQuote()`、`installMarketShell()`；bars/rolls/保护单等专用 mock 与断言留在原 spec |
+
+- **基线变化**（只更新 frontend）：clones **76→64**、duplicated_lines **1862→1360**、
+  percentage **1.6334%→1.1979%**、sources **538→545**（新增 7 个 helper 模块）、
+  总行数 113997→113530。基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope frontend --reason "WQ-DUP3 前端测试 helper 收口"`
+  生成；`.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只搬移重复定义并改为共享导入，未删除测试文件、用例或断言；受影响
+  Vitest 8 个文件 **66 passed**。E2E 仅替换 mock 骨架，用例定位/断言/截图视口不变；
+  `test_helpers` 门禁无新增同名重复定义（helper 函数已避开既有同名 `strategyDetail`/
+  `openCreateModal`/`tradeAccount`）。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope frontend` → **0**（64/1360/1.1979%）；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/naming/
+    duplication/frontend-boundaries/suppression-policy 全绿；test-helpers 仅下降 INFO）；
+  - `cd frontend && npm run lint` → **0 errors / 0 warnings**；
+  - `cd frontend && npx vue-tsc -b` → **0**；
+  - `npx vitest run tests/strategy_detail.spec.ts tests/backtest_date_range.spec.ts
+    tests/backtest_roll_adjust.spec.ts tests/accounts_api.spec.ts
+    tests/cost_profiles_api.spec.ts tests/reconciliation_api.spec.ts
+    tests/accounts_owner_scope.spec.ts tests/accounts_reconciliation.spec.ts` → **66 passed**。
+- **非目标**：不改 `frontend/src` 业务组件；不处理 soak/kline 的 mock 工厂重复（保留给后续
+  批次）；不跑全量 Vitest/E2E（实现者只跑受影响子集）。
+
+---
+
 ## 4. 不变量（逐条可检验）
 
 | 编号 | 不变量 | 检验方式 |

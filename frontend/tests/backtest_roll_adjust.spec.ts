@@ -8,70 +8,21 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NMessageProvider, NSelect } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
-import { createMemoryHistory, createRouter } from "vue-router";
+import { NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
 import { ROLL_ADJUST_OPTIONS } from "../src/features/backtest";
-import { useAuthStore } from "../src/stores/auth";
-import BacktestView from "../src/features/backtest/BacktestView.vue";
+import {
+  DETAIL,
+  INSTRUMENTS,
+  ResizeObserverStub,
+  STRATEGY,
+  mountBacktestView,
+  openBacktestCreateModal,
+} from "./helpers/backtest_fixtures";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
 type FetchCall = { url: string; method: string; body: unknown };
-
-const INSTRUMENTS = {
-  instruments: [
-    {
-      symbol: "rb",
-      name: "螺纹钢",
-      exchange: "SHFE",
-      multiplier: "10",
-      tick_size: "1",
-      last_close: 3500,
-      prev_close: 3480,
-      change_pct: 0.5,
-      liquidity_group: "RETAIL",
-      default_selected: true,
-    },
-  ],
-  liquidity_meta: { stale: false, default_symbols: ["rb"] },
-};
-
-const STRATEGY = {
-  id: 1,
-  strategy_id: "strat-1",
-  name: "测试策略",
-  type: "USER",
-  universe: ["rb"],
-  status: "ACTIVE",
-  created_at: "2026-11-13T00:00:00",
-  current_version: 1,
-  source_template_key: "DEFAULT_TREND_ATR",
-};
-
-const DETAIL = {
-  ...STRATEGY,
-  code: "class S: pass",
-  params_schema: {},
-  versions: [
-    {
-      version: 1,
-      params: {},
-      code: "class S: pass",
-      code_hash: null,
-      params_schema: {},
-      changelog: "",
-      created_at: "2026-11-13T00:00:00",
-    },
-  ],
-};
 
 const RUN: BacktestRunSummary = {
   run_id: "run-1",
@@ -138,42 +89,16 @@ const backtestRollAdjustFetch = createFetchStub([
   },
 ]);
 
-async function mountBacktestRollAdjustView(path: string) {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  useAuthStore().user = { id: 1, username: "e2e", role: "user" };
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { path: "/backtest", name: "backtest", component: BacktestView },
-      { path: "/backtest/:runId", name: "backtest-detail", component: BacktestView, props: true },
-    ],
-  });
-  await router.push(path);
-  await router.isReady();
-  const wrapper = mount(
-    {
-      components: { BacktestView, NMessageProvider },
-      template: `<n-message-provider><router-view /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia, router] } },
-  );
-  wrappers.push(wrapper);
-  return { wrapper, router };
-}
-
 async function mountCreate(): Promise<ReturnType<typeof mount>> {
-  const { wrapper } = await mountBacktestRollAdjustView("/backtest");
-  await flushPromises();
-  await flushPromises();
-  await wrapper.get('[data-testid="backtest-create"]').trigger("click");
-  await flushPromises();
-  await flushPromises();
+  const { wrapper } = await mountBacktestView("/backtest");
+  wrappers.push(wrapper);
+  await openBacktestCreateModal(wrapper);
   return wrapper;
 }
 
 async function mountDetail(): Promise<ReturnType<typeof mount>> {
-  const { wrapper } = await mountBacktestRollAdjustView("/backtest/run-1");
+  const { wrapper } = await mountBacktestView("/backtest/run-1");
+  wrappers.push(wrapper);
   await flushPromises();
   await flushPromises();
   return wrapper;

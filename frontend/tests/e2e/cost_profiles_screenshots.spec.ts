@@ -10,89 +10,15 @@
  *  "Failed to load resource" 属浏览器网络日志，按既有 rolls.spec 口径过滤。
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { writeFileSync } from "node:fs";
 import { resolveShotDir } from "./shot_dir";
+import { VIEWPORTS, createShotManifest } from "./shot_manifest";
 import { login } from "./e2e_helpers";
 
 const OUT_DIR = resolveShotDir(process.env.COST_PROFILES_SHOT_DIR, "cost-ui");
-
-interface Viewport {
-  label: string;
-  width: number;
-  height: number;
-}
-
-const VIEWPORTS: Viewport[] = [
-  { label: "1440", width: 1440, height: 900 },
-  { label: "900", width: 900, height: 900 },
-  { label: "760", width: 760, height: 900 },
-];
-
-interface ShotRecord {
-  page: string;
-  viewport: string;
-  url: string;
-  file: string;
-  full_page: boolean;
-  body_text_chars: number;
-  console_errors: string[];
-  page_errors: string[];
-}
-
-const records: ShotRecord[] = [];
-
-function flushManifest(): void {
-  writeFileSync(
-    `${OUT_DIR}/manifest.json`,
-    `${JSON.stringify(
-      {
-        generated_at: new Date().toISOString(),
-        base_url: process.env.E2E_BASE_URL ?? null,
-        note: "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库",
-        records,
-      },
-      null,
-      2,
-    )}\n`,
-  );
-}
-
-/** 收集 console.error 与未捕获异常；过滤登录前 401 探活导致的资源加载日志。 */
-function collectBrowserErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (msg) => {
-    if (msg.type() !== "error") return;
-    const text = msg.text();
-    if (text.includes("Failed to load resource")) return;
-    errors.push(`console.error: ${text}`);
-  });
-  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
-  return errors;
-}
-
-async function capture(
-  page: Page,
-  pageKey: string,
-  viewport: Viewport,
-  errors: string[],
-): Promise<void> {
-  await page.waitForTimeout(350);
-  const bodyTextChars = await page.evaluate(() => document.body.innerText.trim().length);
-  expect(bodyTextChars, `${pageKey} 页面内容不应为空白`).toBeGreaterThan(80);
-  const file = `${pageKey}-${viewport.label}.png`;
-  await page.screenshot({ path: `${OUT_DIR}/${file}`, fullPage: true });
-  records.push({
-    page: pageKey,
-    viewport: `${viewport.width}x${viewport.height}`,
-    url: page.url(),
-    file,
-    full_page: true,
-    body_text_chars: bodyTextChars,
-    console_errors: errors.filter((item) => item.startsWith("console.error:")),
-    page_errors: errors.filter((item) => item.startsWith("pageerror:")),
-  });
-  flushManifest();
-}
+const { collectBrowserErrors, capture } = createShotManifest(
+  OUT_DIR,
+  "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库",
+);
 
 // ---------------- 成本配置页 fixture ----------------
 

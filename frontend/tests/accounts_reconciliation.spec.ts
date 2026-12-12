@@ -5,10 +5,10 @@ import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TradeAccountView } from "../src/api/accounts";
 import { useAuthStore } from "../src/stores/auth";
 import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
+import { tradeAccountFixture } from "./helpers/accounts_fixtures";
 import { mountWithProviders } from "./helpers/mount";
 
 class ResizeObserverStub {
@@ -17,36 +17,10 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 
-function account(overrides: Partial<TradeAccountView>): TradeAccountView {
-  return {
-    id: 1,
-    owner_id: 1,
-    name: "我的账号",
-    broker_id: "9999",
-    environment: "SIM",
-    effective_environment: "SIM",
-    environment_warning: null,
-    ctp_session_profile: "STANDARD",
-    user_id: "user1",
-    app_id: "simnow_client_test",
-    md_front: "tcp://md",
-    trade_front: "tcp://trade",
-    is_active: false,
-    runtime_state: "IDLE",
-    retained_reasons: [],
-    runtime_state_available: true,
-    has_auth_code: true,
-    last_test_ok: null,
-    last_test_at: null,
-    last_test_msg: null,
-    created_at: "2026-11-14T00:00:00",
-    ...overrides,
-  };
-}
 
 const accounts = [
-  account({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
-  account({ id: 11, owner_id: 2, name: "alice 账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({ id: 11, owner_id: 2, name: "alice 账号", is_active: true, runtime_state: "ACTIVE" }),
 ];
 
 const users = [

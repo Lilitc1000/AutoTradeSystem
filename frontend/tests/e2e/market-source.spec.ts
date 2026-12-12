@@ -12,6 +12,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { localIsoTs, login } from "./e2e_helpers";
+import { disableSse, installSingleAccount } from "./market_fixtures";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = resolveShotDir(process.env.MARKET_SOURCE_SHOT_DIR, "market-source");
@@ -63,93 +64,6 @@ function quotePayload(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 /** 禁用 SSE：真实 md.tick 会覆盖 mock 快照/盘口，导致断言抖动。 */
-async function disableSse(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    class SilentEventSource {
-      onopen: (() => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      onerror: (() => void) | null = null;
-      readyState = 1;
-      close(): void {}
-    }
-    Object.defineProperty(window, "EventSource", {
-      configurable: true,
-      writable: true,
-      value: SilentEventSource,
-    });
-  });
-}
-
-/** 单一激活账号（owner=当前登录用户），并用空交易快照隔离真实柜台接口。 */
-async function installAccount(page: Page, environment: "LIVE" | "SIM"): Promise<void> {
-  const meResp = await page.request.get("/api/auth/me");
-  const me = meResp.ok() ? ((await meResp.json()) as { id?: number | null }) : {};
-  const account = {
-    id: ACCOUNT_ID,
-    owner_id: me.id ?? null,
-    name: "E2E-F80",
-    broker_id: "9999",
-    environment,
-    effective_environment: environment,
-    environment_warning: null,
-    user_id: "e2e-f80",
-    app_id: "simnow_client_test",
-    md_front: "tcp://127.0.0.1:1",
-    trade_front: "tcp://127.0.0.1:1",
-    is_active: true,
-    has_auth_code: true,
-    last_test_ok: null,
-    last_test_at: null,
-    last_test_msg: null,
-    created_at: localIsoTs(),
-  };
-  await page.route("**/api/accounts", async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    await route.fulfill({ json: { accounts: [account] } });
-  });
-  await page.route("**/api/trading/positions**", (route) =>
-    route.fulfill({
-      json: {
-        positions: [],
-        local_positions: [],
-        broker_positions: [],
-        source: "LOCAL",
-        broker_available: false,
-        broker_ok: false,
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-      },
-    }),
-  );
-  await page.route("**/api/trading/account-summary**", (route) =>
-    route.fulfill({
-      json: {
-        equity: "0",
-        realized: "0",
-        unrealized: "0",
-        margin_used: "0",
-        available: "0",
-        risk_ratio: "0",
-        position_count: 0,
-        initial_capital: "0",
-        pnl_date: null,
-        estimated: true,
-        source: "LOCAL",
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-        pnl_scope: "account",
-        daily_pnl_available: true,
-        pnl_instances: 0,
-        pnl_account_id: ACCOUNT_ID,
-      },
-    }),
-  );
-  await page.route("**/api/trading/orders**", (route) => route.fulfill({ json: { orders: [] } }));
-  await page.route("**/api/trading/trades**", (route) => route.fulfill({ json: { trades: [] } }));
-}
-
 /** 单品种快照：闭包读 payload，测试内可改值后 reload。 */
 async function installQuote(page: Page, read: () => Record<string, unknown>): Promise<void> {
   await page.route("**/api/market/quote?symbol=*", (route) =>
@@ -170,7 +84,7 @@ test.describe("行情来源与质量展示", () => {
 
   test("LIVE 无 CTP 行情：价格 --、行情不可用徽标、开仓/保护单禁用", async ({ page }) => {
     await login(page);
-    await installAccount(page, "LIVE");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "LIVE" });
     await installQuote(page, () =>
       quotePayload({
         source: null,
@@ -207,7 +121,7 @@ test.describe("行情来源与质量展示", () => {
 
   test("SIM TQ 行情：TQ 仿真徽标、开仓可用、涨跌幅按同源昨结算", async ({ page }) => {
     await login(page);
-    await installAccount(page, "SIM");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "SIM" });
     await installQuote(page, () =>
       quotePayload({
         environment: "SIM",
@@ -237,7 +151,7 @@ test.describe("行情来源与质量展示", () => {
 
   test("涨跌幅基准缺失：只显示 --，不回退昨收/后端历史 change_pct", async ({ page }) => {
     await login(page);
-    await installAccount(page, "SIM");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "SIM" });
     await installQuote(page, () =>
       quotePayload({
         environment: "SIM",
@@ -266,7 +180,7 @@ test.describe("行情来源与质量展示", () => {
       depth_levels: 1,
     });
     await login(page);
-    await installAccount(page, "SIM");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "SIM" });
     await installQuote(page, () => payload);
     await page.goto(`/market/${SYMBOL}`);
 
@@ -297,7 +211,7 @@ test.describe("行情来源与质量展示", () => {
 
   test("快照过期：徽标已过期，价格保留但涨跌幅 --", async ({ page }) => {
     await login(page);
-    await installAccount(page, "SIM");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "SIM" });
     await installQuote(page, () =>
       quotePayload({
         environment: "SIM",
@@ -341,7 +255,7 @@ test.describe("行情来源与质量展示", () => {
     };
     let quotes: Record<string, Record<string, unknown>> = {};
     await login(page);
-    await installAccount(page, "SIM");
+    await installSingleAccount(page, { id: ACCOUNT_ID, name: "E2E-F80", userId: "e2e-f80", environment: "SIM" });
     await page.route("**/api/market/instruments", (route) =>
       route.fulfill({ json: { instruments: [instrument] } }),
     );

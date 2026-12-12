@@ -10,73 +10,24 @@
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { NDatePicker, NMessageProvider } from "naive-ui";
-import { createPinia, setActivePinia } from "pinia";
-import { createMemoryHistory, createRouter } from "vue-router";
+import { NDatePicker } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   formatRunDate,
   formatRunRange,
   validateDateRange,
 } from "../src/lib/backtest_display";
-import { useAuthStore } from "../src/stores/auth";
-import BacktestView from "../src/features/backtest/BacktestView.vue";
+import {
+  DETAIL,
+  INSTRUMENTS,
+  ResizeObserverStub,
+  STRATEGY,
+  mountBacktestView,
+  openBacktestCreateModal,
+} from "./helpers/backtest_fixtures";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
 type FetchCall = { url: string; method: string; body: unknown };
-
-const INSTRUMENTS = {
-  instruments: [
-    {
-      symbol: "rb",
-      name: "螺纹钢",
-      exchange: "SHFE",
-      multiplier: "10",
-      tick_size: "1",
-      last_close: 3500,
-      prev_close: 3480,
-      change_pct: 0.5,
-      liquidity_group: "RETAIL",
-      default_selected: true,
-    },
-  ],
-  liquidity_meta: { stale: false, default_symbols: ["rb"] },
-};
-
-const STRATEGY = {
-  id: 1,
-  strategy_id: "strat-1",
-  name: "测试策略",
-  type: "USER",
-  universe: ["rb"],
-  status: "ACTIVE",
-  created_at: "2026-11-13T00:00:00",
-  current_version: 1,
-  source_template_key: "DEFAULT_TREND_ATR",
-};
-
-const DETAIL = {
-  ...STRATEGY,
-  code: "class S: pass",
-  params_schema: {},
-  versions: [
-    {
-      version: 1,
-      params: {},
-      code: "class S: pass",
-      code_hash: null,
-      params_schema: {},
-      changelog: "",
-      created_at: "2026-11-13T00:00:00",
-    },
-  ],
-};
 
 let calls: FetchCall[] = [];
 let wrappers: ReturnType<typeof mount>[] = [];
@@ -112,30 +63,9 @@ function datePicker(wrapper: ReturnType<typeof mount>, testId: string) {
 }
 
 async function mountCreate(): Promise<ReturnType<typeof mount>> {
-  const pinia = createPinia();
-  setActivePinia(pinia);
-  useAuthStore().user = { id: 1, username: "e2e", role: "user" };
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { path: "/backtest", component: { template: "<div />" } },
-      { path: "/backtest/:runId", component: { template: "<div />" } },
-    ],
-  });
-  await router.push("/backtest");
-  const wrapper = mount(
-    {
-      components: { BacktestView, NMessageProvider },
-      template: `<n-message-provider><BacktestView /></n-message-provider>`,
-    },
-    { global: { plugins: [pinia, router] } },
-  );
+  const { wrapper } = await mountBacktestView("/backtest");
   wrappers.push(wrapper);
-  await flushPromises();
-  await flushPromises();
-  await wrapper.get('[data-testid="backtest-create"]').trigger("click");
-  await flushPromises();
-  await flushPromises();
+  await openBacktestCreateModal(wrapper);
   return wrapper;
 }
 

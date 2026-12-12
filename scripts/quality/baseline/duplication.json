@@ -1,13 +1,13 @@
 {
-  "commit": "a34db564c7710ce2f143eed6a7241a33655bbb5d",
-  "commit_date": "2026-12-12T16:16:33+08:00",
+  "commit": "caeb75237e38b002556e7a157dd6980c3a4df4bc",
+  "commit_date": "2026-12-12T18:13:48+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-DUP2 继续抽公共 helper",
+  "reason": "WQ-DUP3 前端测试 helper 收口",
   "scopes": {
     "backend": {
       "clones": 126,
@@ -17,11 +17,11 @@
       "sources": 563
     },
     "frontend": {
-      "clones": 76,
-      "duplicated_lines": 1862,
-      "lines": 113997,
-      "percentage": 1.633376,
-      "sources": 538
+      "clones": 64,
+      "duplicated_lines": 1360,
+      "lines": 113530,
+      "percentage": 1.197921,
+      "sources": 545
     }
   },
   "version": 1

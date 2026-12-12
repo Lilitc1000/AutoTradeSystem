@@ -11,6 +11,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { localIsoTs, login } from "./e2e_helpers";
+import { installSingleAccount } from "./market_fixtures";
 
 const SYMBOL = "rb";
 const ACCOUNT_ID = 9901;
@@ -129,78 +130,6 @@ async function installControllableSse(page: Page): Promise<void> {
 }
 
 /** 单一激活账号（owner=当前登录用户），并用空交易快照隔离真实柜台接口。 */
-async function installAccount(page: Page): Promise<void> {
-  const meResp = await page.request.get("/api/auth/me");
-  const me = meResp.ok() ? ((await meResp.json()) as { id?: number | null }) : {};
-  const account = {
-    id: ACCOUNT_ID,
-    owner_id: me.id ?? null,
-    name: "E2E-FLICKER",
-    broker_id: "9999",
-    environment: "LIVE",
-    effective_environment: "LIVE",
-    environment_warning: null,
-    user_id: "e2e-flicker",
-    app_id: "simnow_client_test",
-    md_front: "tcp://127.0.0.1:1",
-    trade_front: "tcp://127.0.0.1:1",
-    is_active: true,
-    has_auth_code: true,
-    last_test_ok: null,
-    last_test_at: null,
-    last_test_msg: null,
-    created_at: localIsoTs(),
-  };
-  await page.route("**/api/accounts", async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    await route.fulfill({ json: { accounts: [account] } });
-  });
-  await page.route("**/api/trading/positions**", (route) =>
-    route.fulfill({
-      json: {
-        positions: [],
-        local_positions: [],
-        broker_positions: [],
-        source: "LOCAL",
-        broker_available: false,
-        broker_ok: false,
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-      },
-    }),
-  );
-  await page.route("**/api/trading/account-summary**", (route) =>
-    route.fulfill({
-      json: {
-        equity: "0",
-        realized: "0",
-        unrealized: "0",
-        margin_used: "0",
-        available: "0",
-        risk_ratio: "0",
-        position_count: 0,
-        initial_capital: "0",
-        pnl_date: null,
-        estimated: true,
-        source: "LOCAL",
-        broker_checked_at: null,
-        account_id: ACCOUNT_ID,
-        aggregate: false,
-        pnl_scope: "account",
-        daily_pnl_available: true,
-        pnl_instances: 0,
-        pnl_account_id: ACCOUNT_ID,
-      },
-    }),
-  );
-  await page.route("**/api/trading/orders**", (route) => route.fulfill({ json: { orders: [] } }));
-  await page.route("**/api/trading/trades**", (route) => route.fulfill({ json: { trades: [] } }));
-  await page.route("**/api/protective-orders**", (route) =>
-    route.fulfill({ json: { protective_orders: [] } }),
-  );
-}
-
 /** 行情相关接口全部走 mock：不读真实 parquet/Redis，也不受交易时段影响。
  *  bars 返回空，避免真实历史价（可能恰好含 3032）干扰“旧价不可见”断言。 */
 async function installMarketMocks(page: Page): Promise<void> {
@@ -335,7 +264,12 @@ test.describe("详情页行情不可用 + SSE tick 闪烁稳定性", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await installControllableSse(page);
     await login(page);
-    await installAccount(page);
+    await installSingleAccount(page, {
+      id: ACCOUNT_ID,
+      name: "E2E-FLICKER",
+      userId: "e2e-flicker",
+      includeProtectiveOrders: true,
+    });
     await installMarketMocks(page);
     await page.goto(`/market/${SYMBOL}`);
 

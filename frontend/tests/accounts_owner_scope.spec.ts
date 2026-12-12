@@ -16,6 +16,7 @@ import type { UserView } from "../src/api/users";
 import { useAuthStore } from "../src/stores/auth";
 import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
+import { tradeAccountFixture } from "./helpers/accounts_fixtures";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -23,32 +24,6 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 
-function account(overrides: Partial<TradeAccountView>): TradeAccountView {
-  return {
-    id: 1,
-    owner_id: 1,
-    name: "我的账号",
-    broker_id: "9999",
-    environment: "SIM",
-    effective_environment: "SIM",
-    environment_warning: null,
-    ctp_session_profile: "STANDARD",
-    user_id: "user1",
-    app_id: "simnow_client_test",
-    md_front: "tcp://md",
-    trade_front: "tcp://trade",
-    is_active: false,
-    runtime_state: "IDLE",
-    retained_reasons: [],
-    runtime_state_available: true,
-    has_auth_code: true,
-    last_test_ok: null,
-    last_test_at: null,
-    last_test_msg: null,
-    created_at: "2026-11-14T00:00:00",
-    ...overrides,
-  };
-}
 
 function user(overrides: Partial<UserView>): UserView {
   return {
@@ -72,8 +47,8 @@ function user(overrides: Partial<UserView>): UserView {
 }
 
 const accounts: TradeAccountView[] = [
-  account({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
-  account({ id: 2, owner_id: 2, name: "他人账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({ id: 2, owner_id: 2, name: "他人账号", is_active: true, runtime_state: "ACTIVE" }),
 ];
 const users = [user({ id: 1, username: "admin" }), user({ id: 2, username: "alice", role: "user" })];
 
@@ -300,7 +275,7 @@ describe("只读作用域函数 guard", () => {
     expect(requests).not.toContain("/api/accounts/2/test");
 
     // 设为使用：切换预检也不得发出（用未激活的他人账号，避免被 is_active 短路掩盖 guard）。
-    await setupState.requestActivate(account({ id: 2, owner_id: 2, name: "他人账号" }));
+    await setupState.requestActivate(tradeAccountFixture({ id: 2, owner_id: 2, name: "他人账号" }));
     await flushPromises();
     expect(requests.length).toBe(before);
     expect(requests.some((url) => url.includes("switch-preflight"))).toBe(false);

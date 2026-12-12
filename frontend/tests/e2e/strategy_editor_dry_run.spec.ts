@@ -9,6 +9,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { installAccountsMock, login, mockAccount } from "./e2e_helpers";
+import { DRY_RUN_FAIL, DRY_RUN_PASS } from "../helpers/strategy_dry_run";
+import { codeStrategyDetail, strategyInstance } from "./strategy_fixtures";
 import { resolveShotDir } from "./shot_dir";
 
 const SHOT_DIR = process.env.UI_SHOT_DIR
@@ -35,137 +37,8 @@ const PARAM_SCHEMA = {
 
 const PARAMS = { fast_window: 10, mode: "trend" };
 
-const PLAN = {
-  schema_version: 1,
-  source: "custom_code",
-  universe: { mode: "symbols", symbols: ["rb"] },
-  timeframes: { execution: "1m", evaluation: ["15m"] },
-  rules: [
-    { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
-  ],
-};
-
-const VERSION = {
-  version: 1,
-  kind: "CODE",
-  params: PARAMS,
-  code: CODE_SOURCE,
-  code_hash: "abcdef1234567890",
-  params_schema: PARAM_SCHEMA,
-  changelog: "初始版本",
-  created_at: "2026-11-15T09:00:00",
-  plan_source: "custom_code",
-  code_entrypoints: { main: "MainRule" },
-  runnable: true,
-  plan: PLAN,
-};
-
-const DETAIL = {
-  id: 1,
-  strategy_id: "editor-strat",
-  name: "编辑器策略",
-  type: "USER",
-  universe: ["rb"],
-  status: "ACTIVE",
-  created_at: "2026-11-15T09:00:00",
-  current_version: 1,
-  kind: "CODE",
-  runnable: true,
-  plan_source: "custom_code",
-  plan_schema_version: 1,
-  plan_hash: "abcdef1234567890",
-  compiled_hash: "1234567890abcdef",
-  plan: PLAN,
-  ir: null,
-  rules: [
-    {
-      id: "main",
-      name: "主规则",
-      summary: "主规则",
-      enabled: true,
-      execution: { timeframe: "1m", mode: "next_open" },
-      evaluate_on: ["15m"],
-      timeframes: ["15m"],
-      symbols: null,
-      actions: ["OPEN"],
-      state_count: null,
-      chain: null,
-    },
-  ],
-  rule_chain: [],
-  code: CODE_SOURCE,
-  params_schema: PARAM_SCHEMA,
-  versions: [VERSION],
-  code_entrypoints: { main: "MainRule" },
-  risk_limits: { max_symbol_margin_pct: "0.30", max_total_margin_pct: "0.90" },
-  risk_source: "version",
-  risk_editable: true,
-};
-
-const STOPPED_INSTANCE = {
-  instance_id: "inst-editor-1",
-  strategy_pk: 1,
-  strategy_version_pk: 1,
-  param_version: 1,
-  account_id: null,
-  execution_environment: null,
-  bound_at: null,
-  status: "STOPPED",
-  subscriptions: [{ symbol: "rb", interval: "15m" }],
-  capital_slice: "1000000",
-  slice_peak: "0",
-  daily_pnl: "0",
-  state: {},
-  last_bar_ts: null,
-  last_heartbeat_at: null,
-  last_error: null,
-  created_at: "2026-11-15T09:00:00",
-  updated_at: "2026-11-15T10:00:00",
-};
-
-const DRY_RUN_PASS = {
-  ok: true,
-  verdict: "PASS",
-  code: null,
-  message: "",
-  layers: {
-    static: { ok: true, duration_ms: 5, warnings: [] },
-    sandbox: { ok: true, worker_started: true, empty_run_ok: true, duration_ms: 120 },
-    simulation: {
-      ok: true,
-      bars: 48,
-      symbols: ["rb"],
-      timeframes: ["15m", "1m"],
-      intents: 1,
-      fills: 1,
-      rejected: 0,
-      duration_ms: 200,
-    },
-  },
-  actions: [
-    {
-      symbol: "rb",
-      rule_id: "main",
-      action: "OPEN",
-      direction: "LONG",
-      quantity: "1",
-      status: "EXECUTED",
-      reason: "breakout",
-      intent_key: "intent-1",
-    },
-  ],
-  logs: [{ level: "INFO", message: "样例模拟完成" }],
-  errors: [],
-  duration_ms: 330,
-  sample: {
-    profile: "default",
-    simulated: true,
-    symbols: ["rb"],
-    timeframes: ["15m", "1m"],
-    contracts: ["rb2601"],
-    bars: 48,
-  },
-};
+const DETAIL = codeStrategyDetail(PARAMS, PARAM_SCHEMA, CODE_SOURCE);
+const STOPPED_INSTANCE = strategyInstance("STOPPED");
 
 const DRY_RUN_IR_PASS = {
   ok: true,
@@ -231,23 +104,6 @@ const IR_DETAIL = {
   rule_chain: [],
   code: "",
   versions: [IR_VERSION],
-};
-
-const DRY_RUN_FAIL = {
-  detail: {
-    code: "STRATEGY_DRY_RUN_FAILED",
-    message: "静态检查未通过：策略缺少入口类",
-    context: {
-      verdict: "FAIL",
-      layer: "static",
-      layers: { static: { ok: false, duration_ms: 3, warnings: [] } },
-      actions: [],
-      logs: [{ level: "ERROR", message: "入口类缺失" }],
-      errors: [{ layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" }],
-      duration_ms: 3,
-      sample: null,
-    },
-  },
 };
 
 interface MockState {
