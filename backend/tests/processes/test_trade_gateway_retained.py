@@ -22,11 +22,11 @@ from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.trade_gateway import (
-    INACTIVE_DRAIN_SECONDS,
     GatewaySession,
     TradeGateway,
     _AccountRouter,
 )
+from futures_trading.processes.trade_gateway_helpers import INACTIVE_DRAIN_SECONDS
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     trade_connection_allowed as _trade_connection_allowed,
 )
@@ -108,7 +108,7 @@ async def test_active_b_and_retained_a_keeps_a_session(
     # _sync_sessions 停止 worker；窗口规则本身不变。
     window_moment = datetime(2026, 11, 20, 10, 0)
     monkeypatch.setattr(
-        "futures_trading.processes.trade_gateway.trade_connection_allowed",
+        "futures_trading.processes.trade_gateway_session_sync.trade_connection_allowed",
         lambda profile, now=None: _trade_connection_allowed(profile, now or window_moment),
     )
     session_a = _session(202, active=True)

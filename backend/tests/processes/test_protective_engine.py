@@ -13,7 +13,6 @@ from futures_trading.common.market_data_dto import Tick
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
-from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes.trade_gateway import GatewaySession, TradeGateway
 from futures_trading.trading.application import market_data as main_contract_service
 from futures_trading.trading.infrastructure.persistence.database import Database
@@ -156,7 +155,7 @@ async def _seed(db: Database) -> tuple[int, int]:
 
 async def test_stop_triggers_close_and_cancels_oco(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_protective_database(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_events.database", db)
     owner_id, account_id = await _seed(db)
     executor = _Executor(db)
     session = GatewaySession(
@@ -261,7 +260,7 @@ async def _wait_risk_event(db: Database, rule: str) -> None:
 async def test_contract_mismatch_defers_and_writes_risk_event(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload contract 与保护单合约不一致：不触发、保持 ARMED、P1 告警。"""
     patch_protective_database(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_events.database", db)
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
     gateway = TradeGateway([], dry_run=True)
@@ -288,7 +287,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(db: Database, monk
 async def test_missing_contract_main_quote_triggers(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload 无 contract 且保护单即当前主力（resolve 结果）：允许触发。"""
     patch_protective_database(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_events.database", db)
     monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2701")
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)
@@ -311,7 +310,7 @@ async def test_missing_contract_main_quote_triggers(db: Database, monkeypatch: p
 async def test_missing_contract_non_main_defers(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload 无 contract 且保护单不是当前主力：合约不可确认，延后。"""
     patch_protective_database(monkeypatch, db)
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_events.database", db)
     monkeypatch.setattr(main_contract_service, "resolve", lambda _symbol: "rb2705")
     owner_id, account_id = await _seed(db)
     session = _session_for(owner_id, account_id)

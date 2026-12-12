@@ -12,7 +12,8 @@ from typing import Any
 from futures_trading.common.order_contract import Direction, Offset, make_idempotency_key
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.processes import (
-    trade_gateway,
+    trade_gateway_events,
+    trade_gateway_fill_snapshot,
     trade_gateway_guards,
     trade_gateway_helpers,
     trade_gateway_margin,
@@ -20,8 +21,8 @@ from futures_trading.processes import (
     trade_gateway_protective_recovery,
     trade_gateway_protective_trigger,
     trade_gateway_reconcile,
-    trade_gateway_session_resync,
-    trade_gateway_settlement_fetch,
+    trade_gateway_roll,
+    trade_gateway_session_sync,
     trade_gateway_support,
 )
 from futures_trading.trading.application.execution import (
@@ -74,7 +75,6 @@ def payload_to_command(payload: dict[str, object]) -> OrderCommand:
 def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
     """把 gateway 及其下沉模块的 ``database`` 统一指到用例测试库。"""
     for module in (
-        trade_gateway,
         trade_gateway_guards,
         trade_gateway_helpers,
         trade_gateway_margin,
@@ -86,14 +86,15 @@ def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
         outbox_consumer_support,
     ):
         monkeypatch.setattr(module, "database", db)
-    # LF7-A/B：保护单 mixin 只经主模块 ``_persist_risk_event`` 写库，自身没有
-    # ``database`` 全局；仍登记为 patch 目标以覆盖后续迁移，属性缺失不报错。
+    # LF7-A/B/D2/E/F：mixin 自身没有 ``database`` 全局，放宽属性缺失。
     for module in (
+        trade_gateway_events,
+        trade_gateway_fill_snapshot,
         trade_gateway_protective_execute,
         trade_gateway_protective_recovery,
         trade_gateway_protective_trigger,
-        trade_gateway_session_resync,
-        trade_gateway_settlement_fetch,
+        trade_gateway_roll,
+        trade_gateway_session_sync,
     ):
         monkeypatch.setattr(module, "database", db, raising=False)
 

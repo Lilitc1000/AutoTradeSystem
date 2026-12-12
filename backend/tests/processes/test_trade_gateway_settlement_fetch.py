@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from futures_trading.processes import trade_gateway as tg_module
 from futures_trading.processes import trade_gateway_settlement_fetch as sg_module
 from futures_trading.processes.trade_gateway import TradeGateway
+from futures_trading.trading.infrastructure.persistence.database import database
 
 pytestmark = pytest.mark.asyncio
 
@@ -228,7 +228,7 @@ async def test_gateway_does_not_touch_database(monkeypatch: pytest.MonkeyPatch) 
     def _forbidden(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("结算单拉取通道不得访问数据库")
 
-    monkeypatch.setattr(tg_module.database, "session", _forbidden)
+    monkeypatch.setattr(database, "session", _forbidden)
     gateway = TradeGateway([], dry_run=True)
     fake_gateway = FakeGateway()
     sessions = {1: _session(fake_gateway)}

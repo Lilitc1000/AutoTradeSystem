@@ -367,6 +367,60 @@ CTP 会话生命周期不变。
 | `test_trade_gateway_roll.py`（已有） | 换月 | — |
 | `test_trade_gateway_outbox.py` / `_retained.py` / `_protective_fallback.py`（已有） | 保持 | — |
 
+### 7.1 LF7-T0 落地记录（2026-12-13，基于 `f2846af`）
+
+已按“纯移动”完成拆分：原 `test_trade_gateway.py` 6243 → **527 行**，退出 frozen；
+`pytest --collect-only` 拆分前后均为 **157**，无新增 skip；测试函数体/断言/parametrize 经 AST
+逐定义对比与 HEAD 完全一致（198 个顶层定义无丢失、无改写）。
+
+| 文件 | 行数 | 内容 |
+|---|---:|---|
+| `test_trade_gateway.py` | 527 | 基础：payload/命令、outbox 消费、幂等占位、账号路由、scoped bus、锁仓/刷新会话 |
+| `test_trade_gateway_preflight.py` | 418 | 启动预检、reconcile status、schema/DB/Redis 失败 |
+| `test_trade_gateway_session.py` | 641 | 会话同步、服务窗口、账号切换、drain/stop、consumer 先启动 |
+| `test_trade_gateway_resync.py` | 614 | 重启 resync、退避、resync 门控、周期对账 epoch |
+| `test_trade_gateway_protective.py` | 580 | 保护单触发/执行/rearm/部分成交/tick |
+| `test_trade_gateway_protective_recovery.py` | 389 | 保护单重启恢复、无持仓触发取消 |
+| `test_trade_gateway_protective_sweep.py` | 587 | 成交/对账快照 flat sweep 与数量缩量 |
+| `test_trade_gateway_settlement.py` | 430 | 结算 equity、对账交易日、对账日志、broker snapshot 新鲜度 |
+| `test_trade_gateway_orders.py` | 692 | 手动单 outbox → FillWriter、`TestOrderPermission` |
+| `test_trade_gateway_quote_gate.py` | 435 | 行情选源、R-10 绑定、`TestExecutionQuoteGate*` |
+
+共享 helper 抽到同目录三个 support 模块（新文件 <800，符合 backend_tests 阈值）：
+
+- `_trade_gateway_core_support.py`（263）：`FakeBus`/`FakeExecutor`/`PAYLOAD`/`_OUTBOX_ROWS`/autouse
+  `_stub_outbox_store`/`_RouterSession`/`_CaptureBus`/`_StopGateway` 等；
+- `_trade_gateway_resync_support.py`（422）：账号/快照种子、`_ResyncGateway`/`_FlakyResyncGateway`、
+  `_silence_redis`、窗口替身、对账日志 helper；
+- `_trade_gateway_protective_support.py`（426）：`_ProtectiveGateway`/`_seed_protective` 系列、
+  `_ScriptedExecutor`/`_SequenceProtectiveGateway`、恢复 helper。
+
+收口证据：T1 10 文件 **157 passed**；T2 `r0f` **4560 passed**；`ruff check src tests` 0；
+`mypy src` 0（352 files）；`ratchet.sh backend` 0；`file_size.py check --scope backend` 0，
+`file_size.json.frozen` 清空。`regression-r1b.txt` 已登记全部新测试文件。
+
+### 7.2 LF7-D2/E/F 落地记录（2026-12-13，基于 `f2846af` + T0）
+
+主文件 **1250 → 308 行**（仅 `__init__`/`_run`/`_manual_close_loop`/`main`），
+36 个方法中 33 个整体迁移；AST 逐方法对比：方法体逐字一致、无丢失、无重复定义。
+
+| 新文件 | 行数 | 方法 |
+|---|---:|---|
+| `trade_gateway_session_sync.py` | 341 | `_sync_sessions`（整体）、`_hard_closed_reason`、`_hard_close_session`、`_cancel_account_pending` |
+| `trade_gateway_events.py` | 186 | `_record_*`/`_persist_*`/`_audit_account_runtime`/`_log_throttled`/`_consume_order_records`/`_refresh_session_orders` |
+| `trade_gateway_fill_snapshot.py` | 226 | 即时快照 5 方法 + `_converge_protectives`（同事务块整体搬） |
+| `trade_gateway_roll.py` | 227 | `_roll_loop`/`_roll_once`/`_execute_roll_order`/`_roll_price_validator`/`_account_profiles` |
+| `trade_gateway_quotes.py` | 155 | `_read_quote`/`_quote_payload`/`_tick_from_snapshot`/`_protective_tick`/`_note_contract_mismatch` |
+
+patch 重定向：`patch_gateway_db` 增加 events/fill_snapshot/roll/session_sync（不再 patch 主模块，
+主模块已无 `database`）；`trade_connection_allowed`、换月守卫函数、`ExecutionQuoteDenial` 与
+`tg.database` 类 patch 改指向实际模块（模块对象或 dotted path）。测试净增相对 T0 基线 **-4 行**。
+
+收口证据：T1 定向 342 passed；D2/E/F 各一次 `r0f` 均 **4560 passed**（约 344–346s）；
+`ruff check src tests` 0；`mypy src` 0（357 files）；`lint-imports` 5 kept/0 broken；
+`domain_registry`/`module_boundaries` 0；`file_size check --scope backend` 0；
+`ratchet.sh backend --base HEAD` 0。
+
 **约束**：
 
 - 只移动测试函数/类与 import，不删除、不合并、不改断言与 fixture 语义；

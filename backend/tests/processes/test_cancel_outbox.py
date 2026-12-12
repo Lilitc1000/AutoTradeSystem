@@ -109,7 +109,6 @@ async def cancel_outbox_env(db: Database, monkeypatch: pytest.MonkeyPatch) -> tu
     monkeypatch.setattr(account_service_module, "database", db)
     patch_strategy_service_db(monkeypatch, db)
     monkeypatch.setattr(outbox, "database", db)
-    monkeypatch.setattr(tg, "database", db)
     for module in (
         outbox_consume_status_module,
         outbox_order_execution,

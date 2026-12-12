@@ -1951,7 +1951,6 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """人工部分平仓 remaining>0：任务完成不撤保护单，快照回调按剩余持仓缩量。"""
-    from futures_trading.processes import trade_gateway as tg_module
     from futures_trading.processes.trade_gateway import TradeGateway
     from futures_trading.trading.application.risk_protection import (
         order_service as po_service,
@@ -1965,7 +1964,7 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
     gateway_broker = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway_broker)
     runner_session = FakeSession(executor, gateway_broker)
-    monkeypatch.setattr(tg_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_fill_snapshot.database", db)
 
     async def _noop(*_args: Any, **_kwargs: Any) -> None:
         return None

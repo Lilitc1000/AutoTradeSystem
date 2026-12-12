@@ -96,7 +96,6 @@ class FakeExecutor:
 
 @pytest.fixture
 async def outbox_gateway_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int]:
-    monkeypatch.setattr(tg, "database", db)
     monkeypatch.setattr(order_projection_module, "database", db)
     monkeypatch.setattr(outbox, "database", db)
     for module in (
@@ -332,7 +331,7 @@ async def test_business_quote_rejection_writes_terminal_reject(
 
     async def quote_check(_command: OrderCommand) -> Any:
         return tg_guards.ExecutionQuoteDenial(
-            tg.QUOTE_UNAVAILABLE,
+            outbox_consumer_support.QUOTE_UNAVAILABLE,
             "no quote",
             {"reason": "missing", "account_id": account_id},
         )
@@ -350,7 +349,7 @@ async def test_business_quote_rejection_writes_terminal_reject(
     assert await _order_count(db) == 0
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
-    assert stored.result_code == tg.QUOTE_UNAVAILABLE
+    assert stored.result_code == outbox_consumer_support.QUOTE_UNAVAILABLE
 
 
 async def test_exit_not_ready_keeps_published_without_terminal_state(

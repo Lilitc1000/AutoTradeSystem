@@ -1,9 +1,7 @@
 {
-  "commit": "3ed1c023250fd4430707c959aa22fdde0a71224a",
-  "commit_date": "2026-12-13T01:22:44+08:00",
-  "frozen": {
-    "backend/tests/processes/test_trade_gateway.py": 6243
-  },
+  "commit": "f2846af17fe9eb74d4af55b0bf56be1dbfbc5216",
+  "commit_date": "2026-12-13T02:36:56+08:00",
+  "frozen": {},
   "thresholds": {
     "categories": {
       "backend_src": {
@@ -40,7 +38,7 @@
     "backend/tests/application/test_protective_orders.py": 1985,
     "backend/tests/application/test_strategy_live_runtime.py": 2146,
     "backend/tests/infrastructure/test_ctp_adapters.py": 2054,
-    "backend/tests/processes/test_manual_close_runner.py": 2005,
+    "backend/tests/processes/test_manual_close_runner.py": 2004,
     "backend/tests/processes/test_market_router.py": 1765,
     "backend/tests/processes/test_strategy_live_core.py": 2247,
     "backend/tests/processes/test_trading_router.py": 2298,

@@ -108,7 +108,7 @@ class RouterStub:
 @pytest.fixture
 async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(executor, "database", db)
-    monkeypatch.setattr(gateway_module, "database", db)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_roll.database", db)
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(order_projection, "database", db)
     monkeypatch.setattr(outbox_consumer_support, "database", db)
@@ -129,9 +129,9 @@ async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     async def _allow(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(gateway_module, "_order_permission_denied", _allow)
-    monkeypatch.setattr(gateway_module, "_order_quote_check", _allow)
-    monkeypatch.setattr(gateway_module, "_order_margin_check", _allow)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_roll._order_permission_denied", _allow)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_roll._order_quote_check", _allow)
+    monkeypatch.setattr("futures_trading.processes.trade_gateway_roll._order_margin_check", _allow)
     return db
 
 
@@ -245,7 +245,7 @@ class TestRiskGates:
         async def _deny(_command: Any) -> MarginDenial:
             return MarginDenial("MARGIN_SYMBOL_LIMIT", "超过单品种限额", {})
 
-        monkeypatch.setattr(gateway_module, "_order_margin_check", _deny)
+        monkeypatch.setattr("futures_trading.processes.trade_gateway_roll._order_margin_check", _deny)
         router = RouterStub()
 
         sessions = {account_id: SessionStub(account_id)}
@@ -264,9 +264,9 @@ class TestRiskGates:
         await _complete_close(gw_db, "roll-gw0000000011")
 
         async def _deny(_command: Any) -> Any:
-            return gateway_module.ExecutionQuoteDenial("QUOTE_UNAVAILABLE", "行情不可用", {})
+            return outbox_consumer_support.ExecutionQuoteDenial("QUOTE_UNAVAILABLE", "行情不可用", {})
 
-        monkeypatch.setattr(gateway_module, "_order_quote_check", _deny)
+        monkeypatch.setattr("futures_trading.processes.trade_gateway_roll._order_quote_check", _deny)
         router = RouterStub()
 
         sessions = {account_id: SessionStub(account_id)}
