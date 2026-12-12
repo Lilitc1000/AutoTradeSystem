@@ -16,7 +16,7 @@ from decimal import Decimal
 from .....common.market_data_dto import Bar
 from ....domain.strategy_contract import timeframe_minutes
 from ....infrastructure.market_data.bar_aggregation import next_interval_open
-from .strategy_ir_runtime import _bar_close_ts, _intent_key
+from .strategy_ir_helpers import _bar_close_ts, _intent_key
 from .strategy_live_intent_fills import LiveIntentFillsMixin
 from .strategy_live_intent_orders import LiveIntentOrdersMixin
 from .strategy_live_runtime_types import (

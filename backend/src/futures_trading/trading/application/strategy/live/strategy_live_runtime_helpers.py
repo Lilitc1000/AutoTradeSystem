@@ -19,7 +19,7 @@ from .....common.market_data_dto import Bar
 from .....common.types import ZERO, Price
 from ....domain.strategy_contract import StrategyContractViolation, timeframe_minutes
 from ..backtest.ir_backtest import IrBacktestResult
-from .strategy_ir_runtime import IrOwnership
+from .strategy_ir_types import IrOwnership
 from .strategy_live_runtime_types import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,

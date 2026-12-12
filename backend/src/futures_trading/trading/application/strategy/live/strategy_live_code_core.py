@@ -16,7 +16,7 @@ from .....common.market_data_dto import Bar
 from .....strategy_sdk import CodeContext, IndicatorValue, Strategy
 from ....domain.strategy_contract import StrategyContractViolation
 from .strategy_indicator_cache import IndicatorCacheMixin
-from .strategy_ir_runtime import IrEvent
+from .strategy_ir_types import IrEvent
 from .strategy_live_code_bars import CodeBarsMixin
 from .strategy_live_code_context import _CodeContextAccess
 from .strategy_live_code_fills import CodeFillsMixin

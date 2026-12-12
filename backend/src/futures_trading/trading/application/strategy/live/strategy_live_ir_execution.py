@@ -18,7 +18,8 @@ from .....common.market_data_dto import Bar
 from .....common.types import ZERO
 from ....domain.strategy_contract import timeframe_minutes
 from ....infrastructure.market_data.bar_aggregation import next_interval_open
-from .strategy_ir_runtime import IrIntent, _bar_close_ts, _IndicatorSeries
+from .strategy_ir_helpers import _bar_close_ts
+from .strategy_ir_types import IrIntent, _IndicatorSeries
 from .strategy_live_runtime_helpers import _shift_bar, bar_rejection_reason
 from .strategy_live_runtime_types import (
     _TF_BY_MINUTES,
@@ -29,7 +30,7 @@ from .strategy_live_runtime_types import (
 )
 
 if TYPE_CHECKING:
-    from .strategy_ir_runtime import IrOwnership, _RuleState
+    from .strategy_ir_types import IrOwnership, _RuleState
     from .strategy_live_runtime_types import LiveRuntimeSpec
 
 

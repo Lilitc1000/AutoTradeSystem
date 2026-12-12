@@ -16,7 +16,7 @@ from .....common.market_data_dto import Bar
 from .strategy_live_runtime_helpers import _local_naive
 
 if TYPE_CHECKING:
-    from .strategy_ir_runtime import IrIntent
+    from .strategy_ir_types import IrIntent
 
 
 class _IrGateBase:

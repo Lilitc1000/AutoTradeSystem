@@ -9,12 +9,12 @@ from typing import Any
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
-from futures_trading.trading.application.strategy.live.strategy_ir_runtime import (
+from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrRuntime
+from futures_trading.trading.application.strategy.live.strategy_ir_types import (
     FALSE,
     TRUE,
     UNKNOWN,
     IrIntent,
-    IrRuntime,
     LookaheadViolation,
 )
 from futures_trading.trading.domain.strategy_contract import StrategyContractViolation

@@ -22,7 +22,8 @@ from typing import cast
 from .....common.market_data_dto import Bar
 from ....domain.strategy_contract import sha256_hex, timeframe_minutes
 from ...roll import RollBook, RollEvent
-from ..live.strategy_ir_runtime import PHASE_EXECUTION, PHASE_SIGNAL, IrEvent, IrRuntime
+from ..live.strategy_ir_runtime import IrRuntime
+from ..live.strategy_ir_types import PHASE_EXECUTION, PHASE_SIGNAL, IrEvent
 from .engine import BacktestCancelled
 from .metrics import compute_instance_metrics
 from .report_meta import build_roll_meta

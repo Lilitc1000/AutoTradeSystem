@@ -10,12 +10,12 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from .....common.errors import ValidationError
-from .strategy_ir_runtime import IrOwnership
+from .strategy_ir_types import IrOwnership
 from .strategy_live_runtime_helpers import _latest_bar_source, _local_naive
 from .strategy_live_runtime_types import LIVE_KIND_IR, DecidedBar, LiveRuntimeSnapshot, SymbolStateSnapshot
 
 if TYPE_CHECKING:
-    from .strategy_ir_runtime import IrIntent, _Position, _RuleState
+    from .strategy_ir_types import IrIntent, _Position, _RuleState
     from .strategy_live_runtime_types import LateFill, LiveIntent, OwnershipView, _OrderLegs
 
 

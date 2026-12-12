@@ -20,7 +20,7 @@ from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes import strategy_core
 from futures_trading.trading.application.strategy.live import strategy_live_bar_source as strategy_live_bar_source
 from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
-from futures_trading.trading.application.strategy.live.strategy_ir_runtime import IrOwnership
+from futures_trading.trading.application.strategy.live.strategy_ir_types import IrOwnership
 from futures_trading.trading.application.strategy.live.strategy_live_bar_source import (
     BAR_SOURCE_CTP,
     BAR_SOURCE_TQ,

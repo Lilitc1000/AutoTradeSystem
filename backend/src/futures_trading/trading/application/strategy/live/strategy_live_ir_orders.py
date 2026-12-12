@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from .....common.types import ZERO
-from .strategy_ir_runtime import IrIntent
+from .strategy_ir_types import IrIntent
 from .strategy_live_runtime_types import TERMINAL_INTENT_STATUSES, LateFill, LiveIntent, _OrderLegs
 
 

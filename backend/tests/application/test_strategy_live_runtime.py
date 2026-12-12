@@ -21,7 +21,7 @@ from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
 from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
-from futures_trading.trading.application.strategy.live.strategy_ir_runtime import _IndicatorSeries
+from futures_trading.trading.application.strategy.live.strategy_ir_types import _IndicatorSeries
 from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
     BAR_REJECT_FINAL_MISSING,
     BAR_REJECT_PARTIAL,

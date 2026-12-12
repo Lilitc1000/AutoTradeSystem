@@ -20,7 +20,9 @@ from .....common.market_data_dto import Bar
 from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
 from ..backtest.ir_backtest import IrBacktestEngine, IrBacktestResult
-from .strategy_ir_runtime import IrEvent, IrIntent, IrRuntime, _bar_close_ts, _RuleState
+from .strategy_ir_helpers import _bar_close_ts
+from .strategy_ir_runtime import IrRuntime
+from .strategy_ir_types import IrEvent, IrIntent, _RuleState
 from .strategy_live_ir_execution import IrExecutionMixin
 from .strategy_live_ir_fills import IrFillsMixin
 from .strategy_live_ir_gate import IrGateMixin

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from .strategy_ir_runtime import IrEvent as IrEvent
+from .strategy_ir_types import IrEvent as IrEvent
 from .strategy_live_code_core import CodeLiveRuntime as CodeLiveRuntime
 from .strategy_live_intent_book import LiveIntentBook as LiveIntentBook
 from .strategy_live_ir_core import IrLiveRuntime as IrLiveRuntime

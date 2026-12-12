@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from .....common.types import ZERO
-from .strategy_ir_runtime import IrIntent, IrOwnership
+from .strategy_ir_types import IrIntent, IrOwnership
 from .strategy_live_runtime_types import (
     TERMINAL_INTENT_STATUSES,
     LateFill,

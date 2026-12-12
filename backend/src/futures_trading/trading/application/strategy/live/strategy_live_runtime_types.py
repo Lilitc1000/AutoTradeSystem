@@ -14,7 +14,7 @@ from typing import Any
 
 from .....common.types import ZERO
 from ....domain.strategy_contract import TIMEFRAME_MINUTES
-from .strategy_ir_runtime import IrEvent, IrIntent
+from .strategy_ir_types import IrEvent, IrIntent
 
 LIVE_KIND_IR = "IR"
 LIVE_KIND_CODE = "CODE"

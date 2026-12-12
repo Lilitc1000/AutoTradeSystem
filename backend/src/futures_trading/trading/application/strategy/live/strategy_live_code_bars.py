@@ -30,7 +30,7 @@ from .strategy_live_runtime_types import (
 )
 
 if TYPE_CHECKING:
-    from .strategy_ir_runtime import IrEvent
+    from .strategy_ir_types import IrEvent
     from .strategy_live_intent_book import LiveIntentBook
 
 
