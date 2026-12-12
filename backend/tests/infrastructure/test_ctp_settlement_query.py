@@ -25,6 +25,7 @@ import pytest
 
 from futures_trading.trading.infrastructure.ctp import adapters as A
 from futures_trading.trading.infrastructure.ctp import worker as W
+from futures_trading.trading.infrastructure.ctp.ctp_adapter_types import SETTLEMENT_QUERY_TIMEOUT_SECONDS
 from tests.support.patching import replace_attr
 
 _TEXT = (
@@ -465,7 +466,7 @@ def test_adapter_normalizes_trading_day_and_releases_lock() -> None:
         gateway._query_settlement_sync("2026-11-03", timeout=0.05)
     command = gateway._cmd_queue.get_nowait()
     assert command["values"]["TradingDay"] == "20261103"
-    assert A.SETTLEMENT_QUERY_TIMEOUT_SECONDS == 10.0
+    assert SETTLEMENT_QUERY_TIMEOUT_SECONDS == 10.0
 
     # 第二次查询必须能立即获取锁（上一次超时已释放），而不是再等 30s。
     began = time.monotonic()

@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.processes import strategy_core
+from futures_trading.processes import strategy_core_lifecycle as core_lifecycle
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.strategy.instance import batch as strategy_instance_batch
 from futures_trading.trading.application.strategy.live.strategy_live_account_binding import (
@@ -54,10 +55,10 @@ def _patch_side_effects(
     ) -> None:
         log_calls.append((instance_id, message, level))
 
-    monkeypatch.setattr(strategy_core, "set_instance_status", fake_status)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    monkeypatch.setattr(core_lifecycle, "set_instance_status", fake_status)
+    monkeypatch.setattr(core_lifecycle, "record_audit", fake_audit)
+    monkeypatch.setattr(core_lifecycle, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_lifecycle, "log_message", fake_log)
     return status_calls, audit_calls, risk_calls, log_calls
 
 
@@ -89,7 +90,7 @@ class TestResolveRuntimeAccount:
                 "subscriptions": [{"symbol": "rb", "interval": "15m"}],
             }
 
-        monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+        monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
         await strategy_core.StrategySupervisor()._run_instance("si-live")
 
         assert status_calls[-1][1] == "STOPPED"
@@ -119,7 +120,7 @@ class TestResolveRuntimeAccount:
         async def forbidden_live(*_args, **_kwargs):
             raise AssertionError("LEGACY/NULL 不得进入 live runtime")
 
-        monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+        monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
         monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live)
         await strategy_core.StrategySupervisor()._run_instance("si-legacy")
 
@@ -154,7 +155,7 @@ class TestResolveRuntimeAccount:
         async def fake_live(_self, instance_id, payload):
             routed.append(f"{instance_id}:{payload['runtime_kind']}")
 
-        monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+        monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
         monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", fake_live)
         await strategy_core.StrategySupervisor()._run_instance("si-live-core")
         assert routed == [f"si-live-core:{runtime_kind}"]
@@ -428,8 +429,8 @@ class TestPermissionInspection:
                 raise RuntimeError("boom")
             return ["si-ok"]
 
-        monkeypatch.setattr(strategy_core, "list_permission_revoked_owners", fake_list)
-        monkeypatch.setattr(strategy_core, "stop_instances_by_owner", fake_stop)
+        monkeypatch.setattr(core_lifecycle, "list_permission_revoked_owners", fake_list)
+        monkeypatch.setattr(core_lifecycle, "stop_instances_by_owner", fake_stop)
 
         await strategy_core.StrategySupervisor()._enforce_active_permissions()
 

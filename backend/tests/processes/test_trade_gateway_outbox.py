@@ -27,6 +27,7 @@ from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.processes import trade_gateway as tg
+from futures_trading.processes import trade_gateway_guards as tg_guards
 from futures_trading.trading.application.execution import order_outbox as outbox
 from futures_trading.trading.application.execution import order_projection as order_projection_module
 from futures_trading.trading.application.execution import (
@@ -330,7 +331,7 @@ async def test_business_quote_rejection_writes_terminal_reject(
     executor = FakeExecutor()
 
     async def quote_check(_command: OrderCommand) -> Any:
-        return tg.ExecutionQuoteDenial(
+        return tg_guards.ExecutionQuoteDenial(
             tg.QUOTE_UNAVAILABLE,
             "no quote",
             {"reason": "missing", "account_id": account_id},
@@ -622,7 +623,7 @@ async def test_permission_deny_with_publish_failure_keeps_consuming(
 
     async def permission_check(command: OrderCommand) -> Any:
         if command.signal_id == denied_command.signal_id:
-            return tg.OrderPermissionDenial(
+            return tg_guards.OrderPermissionDenial(
                 "USER_DISABLED",
                 "用户已禁用",
                 {"account_id": account_id, "contract": command.contract},

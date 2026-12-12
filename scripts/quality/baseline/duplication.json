@@ -1,27 +1,27 @@
 {
-  "commit": "caeb75237e38b002556e7a157dd6980c3a4df4bc",
-  "commit_date": "2026-12-12T18:13:48+08:00",
+  "commit": "e55ed574d84f2e9013374e2b46442e71c3868f86",
+  "commit_date": "2026-12-12T21:56:20+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-DUP3 前端测试 helper 收口",
+  "reason": "WQ-DUP4 后端测试 helper 收口",
   "scopes": {
     "backend": {
-      "clones": 126,
-      "duplicated_lines": 2696,
-      "lines": 240254,
-      "percentage": 1.122146,
-      "sources": 563
+      "clones": 107,
+      "duplicated_lines": 2242,
+      "lines": 241847,
+      "percentage": 0.927032,
+      "sources": 600
     },
     "frontend": {
-      "clones": 64,
-      "duplicated_lines": 1360,
-      "lines": 113530,
-      "percentage": 1.197921,
-      "sources": 545
+      "clones": 54,
+      "duplicated_lines": 1116,
+      "lines": 113365,
+      "percentage": 0.984431,
+      "sources": 546
     }
   },
   "version": 1

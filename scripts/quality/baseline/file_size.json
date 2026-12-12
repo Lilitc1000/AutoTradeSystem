@@ -1,9 +1,9 @@
 {
-  "commit": "4ab8ca05bbf1913cee08683b3ccaf4d8f34f5ee1",
-  "commit_date": "2026-12-12T19:55:01+08:00",
+  "commit": "e55ed574d84f2e9013374e2b46442e71c3868f86",
+  "commit_date": "2026-12-12T21:56:20+08:00",
   "frozen": {
-    "backend/src/futures_trading/processes/trade_gateway.py": 4201,
-    "backend/tests/processes/test_trade_gateway.py": 6524
+    "backend/src/futures_trading/processes/trade_gateway.py": 3254,
+    "backend/tests/processes/test_trade_gateway.py": 6254
   },
   "thresholds": {
     "categories": {
@@ -36,25 +36,17 @@
   },
   "version": 1,
   "warn": {
-    "backend/src/futures_trading/processes/strategy_core.py": 1808,
-    "backend/src/futures_trading/processes/tq_stream.py": 2052,
-    "backend/src/futures_trading/trading/application/settlement/fetch.py": 1616,
-    "backend/src/futures_trading/trading/infrastructure/ctp/adapters.py": 2041,
     "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1779,
     "backend/tests/application/test_broker_sync.py": 1647,
     "backend/tests/application/test_protective_orders.py": 1985,
     "backend/tests/application/test_strategy_live_runtime.py": 2146,
-    "backend/tests/infrastructure/test_ctp_adapters.py": 2053,
+    "backend/tests/infrastructure/test_ctp_adapters.py": 2054,
     "backend/tests/processes/test_manual_close_runner.py": 2005,
     "backend/tests/processes/test_market_router.py": 1765,
-    "backend/tests/processes/test_strategy_live_core.py": 2238,
+    "backend/tests/processes/test_strategy_live_core.py": 2247,
     "backend/tests/processes/test_trading_router.py": 2298,
-    "frontend/src/components/KLineChart.vue": 1581,
-    "frontend/src/features/account/AccountsView.vue": 1537,
-    "frontend/src/features/cost/CostProfilesView.vue": 1681,
     "frontend/src/features/market/SymbolView.vue": 1243,
     "frontend/src/features/roll/RollsView.vue": 1386,
-    "frontend/src/features/settlement/SettlementsView.vue": 1690,
     "frontend/src/features/strategy/StrategyWizardView.vue": 1413,
     "frontend/src/lib/strategy_ir.ts": 1204,
     "frontend/src/stores/market.ts": 1314

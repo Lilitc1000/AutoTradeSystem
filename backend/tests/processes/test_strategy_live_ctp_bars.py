@@ -18,6 +18,10 @@ from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
 from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes import strategy_core
+from futures_trading.processes import strategy_core_bars as core_bars
+from futures_trading.processes import strategy_core_gate as core_gate
+from futures_trading.processes.strategy_core_helpers import live_bar_channels
+from futures_trading.processes.strategy_core_types import LiveRuntime
 from futures_trading.trading.application.strategy.live import strategy_live_bar_source as strategy_live_bar_source
 from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
 from futures_trading.trading.application.strategy.live.strategy_ir_types import IrOwnership
@@ -36,6 +40,7 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     load_live_spec,
 )
 from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
+from futures_trading.trading.infrastructure.messaging.bus import MessageBus
 from tests.support.strategy_plans import live_ir as _live_ir
 from tests.support.strategy_plans import live_plan as _live_plan
 
@@ -175,17 +180,17 @@ def _prepare(
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
     monkeypatch.setattr(supervisor, "_apply_live_execution_gate", fake_gate)
     monkeypatch.setattr(supervisor, "_refresh_roll_gate", fake_roll)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
-    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(core_bars, "record_audit", fake_audit)
+    monkeypatch.setattr(core_bars, "log_message", fake_log)
+    monkeypatch.setattr(core_bars, "heartbeat", fake_heartbeat)
+    monkeypatch.setattr(core_gate, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_live_flush, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", fake_reserve)
-    monkeypatch.setattr(strategy_core, "live_execution_price", fake_price)
+    monkeypatch.setattr(core_bars, "live_execution_price", fake_price)
     return supervisor, flushes, orders
 
 
-def _open_intent(runtime: strategy_core.LiveRuntime) -> object:
+def _open_intent(runtime: LiveRuntime) -> object:
     opens = [intent for intent in runtime.intents if intent.action == "OPEN"]
     assert len(opens) == 1
     return opens[0]
@@ -209,7 +214,7 @@ async def test_live_ctp_bar_wins_and_tq_is_not_used(monkeypatch: pytest.MonkeyPa
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
+    await supervisor._consume_live_bars(runtime, _live(), cast(MessageBus, bus))
 
     assert set(bus.subscribed) == {"md.bar.ctp.rb", "md.bar.tq.rb"}
     assert len(orders) == 1
@@ -243,7 +248,7 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
+    await supervisor._consume_live_bars(runtime, _live(), cast(MessageBus, bus))
 
     assert len(orders) == 1
     # TQ 回退只决定时点；报单价必须取本账号 CTP 报价（不是 TQ 执行 bar open）。
@@ -280,7 +285,7 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
     await supervisor._consume_live_bars(
         runtime,
         _live(environment="SIM"),
-        cast(strategy_core.MessageBus, bus),
+        cast(MessageBus, bus),
     )
 
     assert set(bus.subscribed) == {"md.bar.tq.rb"}
@@ -293,7 +298,7 @@ async def test_no_final_pauses_new_open_and_recovers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """预期 close 后「宽限 + 2s」仍无 final → 暂停该品种 OPEN；恢复后重评。"""
-    monkeypatch.setattr(strategy_core, "in_trading_window", lambda *_a, **_k: True)
+    monkeypatch.setattr(core_gate, "in_trading_window", lambda *_a, **_k: True)
     supervisor, flushes, _orders = _prepare(monkeypatch)
     live = _live()
     runtime = create_live_runtime(live.spec, bars={})
@@ -313,10 +318,10 @@ async def test_no_final_pauses_new_open_and_recovers(
     supervisor._live_bar_selectors[live.instance_id] = selector
     await supervisor._watch_live_bar_sources(runtime, live)
 
-    assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
+    assert runtime.bar_source_blocked_reason("rb") == (core_gate.BLOCK_BAR_SOURCE_UNAVAILABLE)
     cancelled = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
     assert cancelled.status == "CANCELLED"
-    assert cancelled.cancel_reason == strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE
+    assert cancelled.cancel_reason == core_gate.BLOCK_BAR_SOURCE_UNAVAILABLE
     assert flushes, "暂停状态变化必须落库"
 
     # 恢复：最近一根 final 已决策 → 清除阻断、写 DATA_GAP_RECOVERED。
@@ -340,7 +345,7 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """单根 1m final 缺失超过「宽限 + 2s」即暂停，不等 2 个执行周期。"""
-    monkeypatch.setattr(strategy_core, "in_trading_window", lambda *_a, **_k: True)
+    monkeypatch.setattr(core_gate, "in_trading_window", lambda *_a, **_k: True)
     supervisor, flushes, _orders = _prepare(monkeypatch)
     live = _live()
     runtime = create_live_runtime(live.spec, bars={})
@@ -371,7 +376,7 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
 
     await supervisor._watch_live_bar_sources(runtime, live)
 
-    assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
+    assert runtime.bar_source_blocked_reason("rb") == (core_gate.BLOCK_BAR_SOURCE_UNAVAILABLE)
     assert {item.intent_key: item for item in runtime.intents}[intent.intent_key].status == "CANCELLED"
     assert any(event.event_type == "DATA_GAP" for event in runtime.events)
     assert flushes, "暂停状态变化必须落库"
@@ -380,11 +385,11 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
 async def test_live_bar_channels_include_both_sources() -> None:
     """频道契约：LIVE=ctp+tq，SIM=tq，避免回归时丢源/误消费 CTP。"""
     live = _live()
-    assert set(strategy_core.StrategySupervisor._live_bar_channels(live, is_live=True)) == {
+    assert set(live_bar_channels(live, is_live=True)) == {
         "md.bar.ctp.rb",
         "md.bar.tq.rb",
     }
-    assert strategy_core.StrategySupervisor._live_bar_channels(live, is_live=False) == ["md.bar.tq.rb"]
+    assert live_bar_channels(live, is_live=False) == ["md.bar.tq.rb"]
 
 
 async def test_tq_fallback_without_ctp_quote_is_fail_closed(
@@ -404,12 +409,12 @@ async def test_tq_fallback_without_ctp_quote_is_fail_closed(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
+    await supervisor._consume_live_bars(runtime, _live(), cast(MessageBus, bus))
 
     assert orders == []
     intent = _open_intent(runtime)
     assert intent.status == "CANCELLED"
-    assert intent.cancel_reason == strategy_core.BLOCK_QUOTE_UNAVAILABLE
+    assert intent.cancel_reason == core_bars.BLOCK_QUOTE_UNAVAILABLE
 
 
 async def test_tq_fallback_without_ctp_quote_keeps_close(

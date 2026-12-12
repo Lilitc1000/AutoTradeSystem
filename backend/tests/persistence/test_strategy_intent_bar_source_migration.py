@@ -10,20 +10,25 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from tests.conftest import resolve_test_db_url
-from tests.persistence.alembic_helpers import (
+from tests.persistence.migration_support import (
     alembic_proc as _alembic,
 )
-from tests.persistence.alembic_helpers import (
+from tests.persistence.migration_support import (
     execute_statements as _execute,
 )
+from tests.persistence.migration_support import (
+    fetch_scalar as _scalar,
+)
+from tests.persistence.migration_support import (
+    has_check_constraint as _has_check,
+)
+from tests.persistence.migration_support import resolve_test_db_url
 
 pytestmark = pytest.mark.db
 
@@ -31,15 +36,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 PREVIOUS_REVISION = "f4a5b6c7d8e9"
 NEW_REVISION = "a1b2c3d4e5f7"
 INTENT_KEY = "ctp-c-migration-intent"
-
-
-async def _scalar(url: str, sql: str, params: dict[str, Any] | None = None) -> Any:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            return (await conn.execute(text(sql), params or {})).scalar()
-    finally:
-        await engine.dispose()
 
 
 async def _column(url: str) -> tuple[str, int | None, str] | None:
@@ -58,24 +54,6 @@ async def _column(url: str) -> tuple[str, int | None, str] | None:
                 )
             ).first()
             return (row[0], row[1], row[2]) if row else None
-    finally:
-        await engine.dispose()
-
-
-async def _has_check(url: str) -> bool:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            value = (
-                await conn.execute(
-                    text(
-                        "SELECT 1 FROM pg_constraint "
-                        "WHERE conrelid = 'strategy_order_intents'::regclass "
-                        "AND contype = 'c' AND conname LIKE '%bar_source%'"
-                    )
-                )
-            ).scalar()
-            return bool(value)
     finally:
         await engine.dispose()
 
@@ -141,7 +119,7 @@ async def test_upgrade_adds_nullable_bar_source_and_check(alembic_env: str) -> N
     assert column[0] == "character varying"
     assert column[1] == 16
     assert column[2] == "YES"
-    assert await _has_check(url) is True
+    assert await _has_check(url, table="strategy_order_intents", column="bar_source") is True
 
 
 async def test_downgrade_fails_closed_when_bar_source_exists(alembic_env: str) -> None:
@@ -174,8 +152,8 @@ async def test_downgrade_fails_closed_when_bar_source_exists(alembic_env: str) -
     await _cleanup(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
     assert await _column(url) is None
-    assert await _has_check(url) is False
+    assert await _has_check(url, table="strategy_order_intents", column="bar_source") is False
 
     _alembic("upgrade", NEW_REVISION, url=url)
     assert await _column(url) is not None
-    assert await _has_check(url) is True
+    assert await _has_check(url, table="strategy_order_intents", column="bar_source") is True

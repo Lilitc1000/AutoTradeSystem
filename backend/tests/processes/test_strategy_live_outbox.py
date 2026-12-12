@@ -28,6 +28,9 @@ from sqlalchemy import select, update
 from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.settings import settings
 from futures_trading.processes import strategy_core
+from futures_trading.processes import strategy_core_orders as core_orders
+from futures_trading.processes import strategy_core_state as core_state
+from futures_trading.processes.strategy_core_types import LiveRuntime
 from futures_trading.trading.application.execution.broker_position_snapshot import (
     BrokerPositionSnapshot,
 )
@@ -161,7 +164,7 @@ async def seeded_db(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]]:
     """真实 PG + 账号/策略/实例；策略发单不触 Redis（当前态写为 no-op）。"""
-    monkeypatch.setattr(strategy_core, "database", db)
+    monkeypatch.setattr(core_state, "database", db)
     monkeypatch.setattr(strategy_live_flush, "database", db)
     audited: list[tuple[str, str, dict[str, object]]] = []
 
@@ -175,7 +178,7 @@ async def seeded_db(
         return None
 
     monkeypatch.setattr(strategy_live_flush, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
     monkeypatch.setattr(strategy_live_flush, "heartbeat", noop)
     monkeypatch.setattr(strategy_live_flush, "write_live_runtime_state", noop)
 
@@ -270,7 +273,7 @@ async def _run_publish(
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
     await supervisor._publish_live_intents(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
         (intent,),
         Decimal("3500"),
@@ -377,7 +380,7 @@ async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
     runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=pending)
 
     assert await _outbox_rows(db) == []
-    assert runtime.cancelled == [(pending.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)]
+    assert runtime.cancelled == [(pending.intent_key, core_orders.ACTIVE_INTENT_CONFLICT)]
     rows = await _intent_rows(db)
     assert {row.intent_key for row in rows} == {"key-other"}
     assert any(action == "strategy.live_intent_conflict_skipped" for action, _a, _d in audited)
@@ -393,7 +396,7 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
     supervisor = strategy_core.StrategySupervisor()
 
     await supervisor._publish_live_intents(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
         (intent,),
         Decimal("3500"),
@@ -402,7 +405,7 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
 
     assert await _outbox_rows(db) == []
     assert runtime.attached == []
-    assert runtime.cancelled == [(intent.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)]
+    assert runtime.cancelled == [(intent.intent_key, core_orders.ACTIVE_INTENT_CONFLICT)]
 
 
 async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
@@ -445,7 +448,7 @@ async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
 ) -> None:
     """SHFE 平仓拆两腿：同 batch_id、leg_no {0,1}、leg_count=2、键不同。"""
     db, account_id, instance_id, _audited = seeded_db
-    monkeypatch.setattr(strategy_core, "is_shfe_like_contract", lambda *_a: True)
+    monkeypatch.setattr(core_orders, "is_shfe_like_contract", lambda *_a: True)
 
     position = DerivedPosition(
         instance_id="broker",
@@ -461,7 +464,7 @@ async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
     async def fake_snapshot(_account_id: int | None) -> BrokerPositionSnapshot:
         return BrokerPositionSnapshot([position], "ok")
 
-    monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
+    monkeypatch.setattr(core_orders, "read_broker_positions", fake_snapshot)
     intent = _intent(
         instance_id=instance_id,
         account_id=account_id,
@@ -517,7 +520,7 @@ async def test_duplicate_intent_keeps_existing_outbox_terminal_row(
     def fixed_payload(*_args: object, **_kwargs: object) -> dict[str, object]:
         return dict(fixed)
 
-    monkeypatch.setattr(strategy_core, "build_order_payload", fixed_payload)
+    monkeypatch.setattr(core_orders, "build_order_payload", fixed_payload)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
     await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
@@ -558,7 +561,7 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
 
     with pytest.raises(RuntimeError, match="outbox insert failed"):
         await supervisor._publish_live_intents(
-            cast(strategy_core.LiveRuntime, runtime),
+            cast(LiveRuntime, runtime),
             _live(instance_id, account_id),
             (intent,),
             Decimal("3500"),
@@ -587,7 +590,7 @@ async def test_non_positive_strategy_ttl_rejects_before_enqueue(
 
     with pytest.raises(ValueError, match="OUTBOX_STRATEGY_TTL_SECONDS"):
         await supervisor._publish_live_intents(
-            cast(strategy_core.LiveRuntime, runtime),
+            cast(LiveRuntime, runtime),
             _live(instance_id, account_id),
             (intent,),
             Decimal("3500"),
@@ -663,14 +666,14 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
     )
 
     assert len(converged) == 1
     assert converged[0]["intent_id"] == intent.intent_id
     assert converged[0]["result_code"] == "ORDER_EXPIRED"
-    assert runtime.cancelled == [(intent.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)]
+    assert runtime.cancelled == [(intent.intent_key, core_state.CANCEL_OUTBOX_NOT_DELIVERED)]
     intents = await _intent_rows(db)
     assert intents[0].status == "CANCELLED"
     assert intents[0].cancel_reason == "OUTBOX_NOT_DELIVERED"
@@ -678,7 +681,7 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
     _assert_near_utc_now(intents[0].updated_at)
 
     await supervisor._flush_live(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
     )
     ownership = await _ownership_rows(db)
@@ -734,7 +737,7 @@ async def test_terminal_outbox_does_not_override_intent_with_order_row(
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
     )
 
@@ -821,7 +824,7 @@ async def test_terminal_outbox_does_not_override_intent_with_order_ids(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent])
     converged = await supervisor._converge_live_outbox_terminal(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
     )
 
@@ -927,13 +930,13 @@ async def test_terminal_outbox_converges_only_intent_without_order_in_batch(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent_with_order, intent_without_order])
     converged = await supervisor._converge_live_outbox_terminal(
-        cast(strategy_core.LiveRuntime, runtime),
+        cast(LiveRuntime, runtime),
         _live(instance_id, account_id),
     )
 
     # 只收敛无订单的 intent；有订单的交给订单投影，runtime 也不取消。
     assert [item["intent_id"] for item in converged] == [intent_without_order.intent_id]
-    assert runtime.cancelled == [(intent_without_order.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)]
+    assert runtime.cancelled == [(intent_without_order.intent_key, core_state.CANCEL_OUTBOX_NOT_DELIVERED)]
     rows = {row.intent_id: row for row in await _intent_rows(db)}
     assert rows[intent_without_order.intent_id].status == "CANCELLED"
     assert rows[intent_without_order.intent_id].cancel_reason == ("OUTBOX_NOT_DELIVERED")

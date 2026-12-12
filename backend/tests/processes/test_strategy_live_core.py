@@ -22,6 +22,12 @@ from futures_trading.common.types import Price, Quantity
 from futures_trading.platform.sandbox import SandboxError, SandboxUnavailable
 from futures_trading.platform.sandbox_protocol import bar_to_payload
 from futures_trading.processes import strategy_core
+from futures_trading.processes import strategy_core_bars as core_bars
+from futures_trading.processes import strategy_core_gate as core_gate
+from futures_trading.processes import strategy_core_lifecycle as core_lifecycle
+from futures_trading.processes import strategy_core_orders as core_orders
+from futures_trading.processes import strategy_core_state as core_state
+from futures_trading.processes.strategy_core_types import LiveRuntime
 from futures_trading.strategy_sdk import SdkPrivateAccessError
 from futures_trading.trading.application.strategy.live import strategy_live_code_sandbox as strategy_live_code_sandbox
 from futures_trading.trading.application.strategy.live import strategy_live_flush as strategy_live_flush
@@ -38,6 +44,7 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     load_live_spec,
 )
 from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
+from futures_trading.trading.infrastructure.messaging.bus import MessageBus
 from tests.support.strategy_plans import live_ir as _live_ir
 from tests.support.strategy_plans import live_plan as _live_plan
 
@@ -96,7 +103,7 @@ async def test_legacy_is_rejected_without_old_runtime(
     async def forbidden_live(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("LEGACY 不得进入新 live 运行时")
 
-    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
     monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live)
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert rejections
@@ -117,17 +124,17 @@ async def test_live_environment_without_capability_is_fail_closed(
         return LiveGateResult(
             allowed=False,
             environment="LIVE",
-            reason_code=strategy_core.LIVE_DISABLED_CODE,
+            reason_code=core_lifecycle.LIVE_DISABLED_CODE,
             reason="LIVE 实盘运行未启用：tick 能力门禁未通过（D-B8-01）",
         )
 
-    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
-    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    monkeypatch.setattr(core_lifecycle, "load_live_instance", fake_load)
+    monkeypatch.setattr(core_lifecycle, "evaluate_live_gate", fake_gate)
     await strategy_core.StrategySupervisor()._run_live_instance(
         "si-live-core", _payload(runtime_kind="IR", environment="LIVE")
     )
     assert rejections
-    assert rejections[-1][1] == strategy_core.LIVE_DISABLED_CODE
+    assert rejections[-1][1] == core_lifecycle.LIVE_DISABLED_CODE
     assert "tick 能力门禁" in rejections[-1][2]
 
 
@@ -159,8 +166,8 @@ async def test_live_gate_passes_to_same_runtime(
     ) -> None:
         routed.append((loaded.environment, retained_only))
 
-    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
-    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    monkeypatch.setattr(core_lifecycle, "load_live_instance", fake_load)
+    monkeypatch.setattr(core_lifecycle, "evaluate_live_gate", fake_gate)
     monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_loop", fake_loop)
     await strategy_core.StrategySupervisor()._run_live_instance(
         "si-live-core", _payload(runtime_kind="IR", environment="LIVE")
@@ -180,8 +187,8 @@ async def test_payload_environment_mismatch_is_rejected(
     async def fake_gate(_live: LiveInstance) -> LiveGateResult:
         return LiveGateResult(allowed=True, environment="LIVE")
 
-    monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
-    monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
+    monkeypatch.setattr(core_lifecycle, "load_live_instance", fake_load)
+    monkeypatch.setattr(core_lifecycle, "evaluate_live_gate", fake_gate)
     await strategy_core.StrategySupervisor()._run_live_instance(
         "si-live-core", _payload(runtime_kind="IR", environment="SIM")
     )
@@ -208,7 +215,7 @@ async def test_ir_and_code_route_to_live_runtime(monkeypatch: pytest.MonkeyPatch
     ) -> None:
         routed.append(f"{instance_id}:{payload['runtime_kind']}")
 
-    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
     monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", fake_live)
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert routed == [f"si-live-core:{runtime_kind}"]
@@ -227,7 +234,7 @@ async def test_live_instance_without_binding_is_rejected(
         del account_id
         return _payload(runtime_kind="IR", account_id=None)
 
-    monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
+    monkeypatch.setattr(core_lifecycle, "load_runtime_payload", fake_payload)
     await strategy_core.StrategySupervisor()._run_live_instance(
         "si-live-core", _payload(runtime_kind="IR", account_id=None)
     )
@@ -316,11 +323,11 @@ async def test_live_bar_loop_persists_before_publish(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     # 新 live 路径在执行窗口前做账号 P0 校验；这里用替身跳过 DB 查询。
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
-    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    monkeypatch.setattr(core_bars, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)
     runtime = create_live_runtime(spec, bars={})
     runtime.enable_live()
-    await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
+    await supervisor._consume_live_bars(runtime, live, cast(MessageBus, bus))
 
     # 执行 bar 只交出 outbox 计划（由 dispatcher 投递），父进程不直发。
     assert outbox_plans and outbox_plans[-1] is not None
@@ -355,7 +362,9 @@ def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_reserve(_session: object, _reservations: object) -> set[str]:
         return set()
 
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
+    monkeypatch.setattr(core_state, "database", _FakeDatabase())
+    monkeypatch.setattr(core_lifecycle, "database", _FakeDatabase())
+    monkeypatch.setattr(core_gate, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_live_flush, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", fake_reserve)
 
@@ -531,7 +540,7 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     ) -> None:
         plans.append(outbox)
 
-    monkeypatch.setattr(strategy_core, "read_broker_positions", fake_snapshot)
+    monkeypatch.setattr(core_orders, "read_broker_positions", fake_snapshot)
     runtime = _FakeRuntime()
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", spy_flush)
@@ -808,8 +817,8 @@ async def test_external_close_fill_ignores_other_account(
 
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
+    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     assert runtime.released_ownership == ()
@@ -858,8 +867,8 @@ async def test_external_close_without_account_fails_closed(
 
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
+    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     assert runtime.released_ownership == ()
@@ -1147,8 +1156,8 @@ async def test_late_fill_writes_audit_and_risk_once(
     async def fake_flush(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
+    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     bus = _OrderBus(
@@ -1262,8 +1271,8 @@ async def test_flush_is_serialized_per_instance(
     monkeypatch.setattr(strategy_live_flush, "heartbeat", fake_heartbeat)
     supervisor = strategy_core.StrategySupervisor()
     await asyncio.gather(
-        supervisor._flush_live(cast(strategy_core.LiveRuntime, _Runtime()), _live()),
-        supervisor._flush_live(cast(strategy_core.LiveRuntime, _Runtime()), _live()),
+        supervisor._flush_live(cast(LiveRuntime, _Runtime()), _live()),
+        supervisor._flush_live(cast(LiveRuntime, _Runtime()), _live()),
     )
     assert max_active == 1
 
@@ -1310,12 +1319,12 @@ async def test_private_access_stops_instance_without_restart(
     async def fake_delete(instance_id: str) -> None:
         calls["redis_deleted"] = instance_id
 
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
-    monkeypatch.setattr(strategy_core, "append_state_event", fake_event)
-    monkeypatch.setattr(strategy_core, "set_instance_status", fake_status)
-    monkeypatch.setattr(strategy_core, "delete_runtime_state", fake_delete)
+    monkeypatch.setattr(core_lifecycle, "log_message", fake_log)
+    monkeypatch.setattr(core_lifecycle, "record_audit", fake_audit)
+    monkeypatch.setattr(core_lifecycle, "record_risk_event", fake_risk)
+    monkeypatch.setattr(core_lifecycle, "append_state_event", fake_event)
+    monkeypatch.setattr(core_lifecycle, "set_instance_status", fake_status)
+    monkeypatch.setattr(core_lifecycle, "delete_runtime_state", fake_delete)
 
     live = LiveInstance(
         instance_id="si-private",
@@ -1516,7 +1525,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     # 新 live 路径在执行窗口前做账号 P0 校验；这里用替身跳过 DB 查询。
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
-    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    monkeypatch.setattr(core_bars, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)
 
     runtime = create_live_runtime(spec, bars={})
@@ -1524,7 +1533,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     await runtime.start_code_sandbox()
     sandbox = _FakeCodeSandbox.instances[-1]
     try:
-        await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
+        await supervisor._consume_live_bars(runtime, live, cast(MessageBus, bus))
     finally:
         await runtime.stop_code_sandbox()
 
@@ -1607,13 +1616,13 @@ async def test_live_execution_gate_blocks_on_quote_then_recovers(
     async def fake_session(**_kwargs: object) -> str | None:
         return None
 
-    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
-    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    monkeypatch.setattr(core_gate, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(core_gate, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(core_gate, "record_audit", fake_audit)
+    monkeypatch.setattr(core_gate, "log_message", fake_log)
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
-    assert runtime.calls[-1][0] == strategy_core.BLOCK_QUOTE_UNAVAILABLE
+    assert runtime.calls[-1][0] == core_gate.BLOCK_QUOTE_UNAVAILABLE
     assert audits[-1][0] == "strategy.live_feed_blocked"
 
     state["block"] = False
@@ -1637,13 +1646,13 @@ async def test_live_execution_gate_blocks_on_trade_session(
     async def noop(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
-    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
-    monkeypatch.setattr(strategy_core, "record_audit", noop)
-    monkeypatch.setattr(strategy_core, "log_message", noop)
+    monkeypatch.setattr(core_gate, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(core_gate, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(core_gate, "record_audit", noop)
+    monkeypatch.setattr(core_gate, "log_message", noop)
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
-    assert runtime.calls[-1][0] == strategy_core.BLOCK_TRADE_SESSION_UNAVAILABLE
+    assert runtime.calls[-1][0] == core_gate.BLOCK_TRADE_SESSION_UNAVAILABLE
 
 
 async def test_sim_execution_does_not_touch_live_gates(
@@ -1654,8 +1663,8 @@ async def test_sim_execution_does_not_touch_live_gates(
     async def forbidden(**_kwargs: object) -> str | None:
         raise AssertionError("SIM 不得读取 LIVE 行情/对账门禁")
 
-    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", forbidden)
-    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", forbidden)
+    monkeypatch.setattr(core_gate, "live_quote_unavailable_reason", forbidden)
+    monkeypatch.setattr(core_gate, "live_trade_session_blocked", forbidden)
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, _live(), _exec_bar()) is False
     assert runtime.calls == []
@@ -1679,13 +1688,13 @@ async def test_trade_session_gate_precedes_quote(
     async def noop(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
-    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
-    monkeypatch.setattr(strategy_core, "record_audit", noop)
-    monkeypatch.setattr(strategy_core, "log_message", noop)
+    monkeypatch.setattr(core_gate, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(core_gate, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(core_gate, "record_audit", noop)
+    monkeypatch.setattr(core_gate, "log_message", noop)
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
-    assert runtime.calls[-1][0] == strategy_core.BLOCK_TRADE_SESSION_UNAVAILABLE
+    assert runtime.calls[-1][0] == core_gate.BLOCK_TRADE_SESSION_UNAVAILABLE
     assert quote_called == []
     assert runtime.quote_calls == []
 
@@ -1707,16 +1716,16 @@ async def test_quote_gate_is_per_symbol_contract(
     async def noop(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", fake_quote)
-    monkeypatch.setattr(strategy_core, "live_trade_session_blocked", fake_session)
-    monkeypatch.setattr(strategy_core, "record_audit", noop)
-    monkeypatch.setattr(strategy_core, "log_message", noop)
+    monkeypatch.setattr(core_gate, "live_quote_unavailable_reason", fake_quote)
+    monkeypatch.setattr(core_gate, "live_trade_session_blocked", fake_session)
+    monkeypatch.setattr(core_gate, "record_audit", noop)
+    monkeypatch.setattr(core_gate, "log_message", noop)
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
     assert runtime.quote_calls[-1] == (
         "rb",
         "rb2510",
-        strategy_core.BLOCK_QUOTE_UNAVAILABLE,
+        core_gate.BLOCK_QUOTE_UNAVAILABLE,
     )
     # 另一个品种行情正常：只清除它自己的阻断，不得复用 rb 的差异。
     cu_bar = replace(_exec_bar(), symbol="cu", contract="cu2510")
@@ -1771,8 +1780,8 @@ async def test_sim_recovery_checks_ownership_against_broker(
         calls.append((instance_id, account_id))
         return ["ag/ag2702/LONG: ownership=1 broker=2"]
 
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "evaluate_ownership_consistency", fake_consistency)
+    monkeypatch.setattr(core_state, "database", _FakeDatabase())
+    monkeypatch.setattr(core_state, "evaluate_ownership_consistency", fake_consistency)
 
     diffs = await strategy_core.StrategySupervisor()._recovery_ownership_diffs(_live())
 
@@ -1819,8 +1828,8 @@ async def test_recovery_diff_keeps_reduce_only(
     async def fake_flush(*_args: object, **_kwargs: object) -> set[str]:
         return set()
 
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "recover_instance_intents", fake_recover)
+    monkeypatch.setattr(core_state, "database", _FakeDatabase())
+    monkeypatch.setattr(core_state, "recover_instance_intents", fake_recover)
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_recovery_ownership_diffs", fake_diffs)
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
@@ -1856,10 +1865,10 @@ async def test_recovery_completes_only_when_consistent(
     async def fake_log(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(strategy_core, "recover_instance_intents", fake_recover)
-    monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
-    monkeypatch.setattr(strategy_core, "log_message", fake_log)
+    monkeypatch.setattr(core_state, "database", _FakeDatabase())
+    monkeypatch.setattr(core_state, "recover_instance_intents", fake_recover)
+    monkeypatch.setattr(core_state, "record_audit", fake_audit)
+    monkeypatch.setattr(core_state, "log_message", fake_log)
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_recovery_ownership_diffs", fake_diffs)
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
@@ -1954,7 +1963,7 @@ async def _r235_consume(
     supervisor = strategy_core.StrategySupervisor()
 
     async def fake_flush(
-        raw_runtime: strategy_core.LiveRuntime,
+        raw_runtime: LiveRuntime,
         _live: LiveInstance,
         *,
         outbox: LiveOutboxPlan | None = None,
@@ -1980,10 +1989,10 @@ async def _r235_consume(
 
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     monkeypatch.setattr(supervisor, "_ensure_account_unchanged", fake_account)
-    monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
+    monkeypatch.setattr(core_bars, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)
     runtime.enable_live()
-    await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
+    await supervisor._consume_live_bars(runtime, live, cast(MessageBus, bus))
 
 
 async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLiveRuntime:

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from futures_trading.common.instrument_registry import known_symbols
-from futures_trading.processes.tq_stream import (
+from futures_trading.processes.tq_quote import (
     QUOTE_BATCH_CHANNEL,
     QUOTE_BATCH_INTERVAL_SECONDS,
     QuoteBatchPublisher,

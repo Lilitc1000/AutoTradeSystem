@@ -29,6 +29,9 @@ from fastapi import HTTPException
 
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.settlement import fetch as jobs
+from futures_trading.trading.application.settlement import fetch_queue as queue_module
+from futures_trading.trading.application.settlement import fetch_retry as retry_module
+from futures_trading.trading.application.settlement import fetch_state as state_module
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.router import settlement_observability as observability_module
@@ -53,7 +56,9 @@ def _user() -> SimpleNamespace:
 
 def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_shared, "database", db)
-    monkeypatch.setattr(jobs, "database", db)
+    monkeypatch.setattr(queue_module, "database", db)
+    monkeypatch.setattr(retry_module, "database", db)
+    monkeypatch.setattr(state_module, "database", db)
     patch_strategy_service_db(monkeypatch, db)
 
 

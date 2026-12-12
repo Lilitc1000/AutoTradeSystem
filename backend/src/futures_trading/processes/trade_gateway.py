@@ -23,8 +23,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -33,11 +32,9 @@ from uuid import uuid4
 
 import redis as redis_sync
 import redis.asyncio as redis_async
-from sqlalchemy import inspect, select, text
-from sqlalchemy.exc import NoSuchTableError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
-from ..common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM, ENVIRONMENT_UNKNOWN, normalize_environment
+from ..common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM
 from ..common.beijing_time import CST, now_cst, to_cst
 from ..common.errors import ValidationError
 from ..common.instrument import SHFE_LIKE_EXCHANGES
@@ -47,11 +44,10 @@ from ..common.order_contract import Direction, Offset, PriceType
 from ..common.order_dto import OrderCommand
 from ..common.risk_severity import RiskSeverity
 from ..common.settings import settings
-from ..common.types import ZERO, Price, Quantity
-from ..trading.application.account import effective_environment, environment_warning
+from ..common.types import ZERO, Quantity
+from ..trading.application.account import effective_environment
 from ..trading.application.execution import reconcile_status_store, reconciliation_service
 from ..trading.application.execution.broker_sync import apply_broker_snapshot
-from ..trading.application.execution.lock_guard import ensure_no_locked_position
 from ..trading.application.execution.manual_close_runner import ManualCloseRunner
 from ..trading.application.execution.order_outbox_consumer import (
     consume_cancels,
@@ -59,10 +55,7 @@ from ..trading.application.execution.order_outbox_consumer import (
 )
 from ..trading.application.execution.order_outbox_dispatch import outbox_dispatch_loop
 from ..trading.application.execution.order_projection import (
-    claim_order_idempotency,
-    command_reservation_record,
     persist_order_record,
-    reject_order_reservation,
 )
 from ..trading.application.execution.outbox_consumer_support import (
     CANCEL_CHANNEL,
@@ -70,19 +63,14 @@ from ..trading.application.execution.outbox_consumer_support import (
     ORDER_CHANNEL,
     QUOTE_UNAVAILABLE,
     ExecutionQuoteDenial,
-    OrderPermissionDenial,
     deny_order_by_margin,
     deny_order_by_permission,
     deny_order_by_quote,
-    is_reduce_only,
     symbol_of,
 )
-from ..trading.application.execution.projections import project_trades
 from ..trading.application.execution.reconcile_status import (
     PREFLIGHT_RETRY_SECONDS,
-    REQUIRED_SCHEMA_COLUMNS,
     ReconcileFailureClass,
-    SchemaMismatchError,
     classify_reconcile_error,
 )
 from ..trading.application.execution.reconciliation import (
@@ -92,17 +80,11 @@ from ..trading.application.execution.reconciliation import (
 )
 from ..trading.application.risk_protection import (
     AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
-    MARGIN_DRIFT_AUDIT_ACTION,
-    MARGIN_ESTIMATE_DRIFT,
-    MarginDenial,
-    RiskDataUnavailable,
     advance_trailing_stop,
     cancel_armed_protective_without_position,
     cancel_flat_armed_protectives,
     claim_triggered,
     data_unavailable_denial,
-    evaluate_funds_precheck,
-    evaluate_open_margin,
     list_armed_protective_orders,
     list_residual_protective_orders,
     list_stuck_protective_orders,
@@ -119,12 +101,6 @@ from ..trading.application.settlement import (
     import_settlement,
     should_snapshot,
 )
-from ..trading.application.strategy import (
-    PERMISSION_ACCOUNT_ENV_UNKNOWN,
-    PERMISSION_LIVE_DISABLED,
-    PERMISSION_OWNER_MISSING,
-    PERMISSION_USER_DISABLED,
-)
 from ..trading.infrastructure.ctp.ctp_session_profile import (
     ctp_session_profile_or_default,
     next_ctp_service_open,
@@ -133,7 +109,6 @@ from ..trading.infrastructure.ctp.ctp_session_profile import (
 from ..trading.infrastructure.ctp.field_limits import validate_ctp_config
 from ..trading.infrastructure.market_data.quote_reader import (
     QuotePurpose,
-    QuoteQuality,
     QuoteSnapshot,
     QuoteSnapshotReader,
     QuoteUnavailableReason,
@@ -144,977 +119,55 @@ from ..trading.infrastructure.persistence.models import (
     AuditLog,
     Order,
     RiskEvent,
-    StrategyInstance,
-    Trade,
     TradeAccount,
-    WebUser,
 )
 from .base import ProcessBase
-
-# 换月执行循环间隔：低频扫描非终态计划；执行时点由品种 session/行情门控，
-# 不靠本循环精度（设计 §4.3）。
-ROLL_LOOP_INTERVAL_SECONDS = 30.0
-# 无交易所涨跌停字段时的保护单价差兜底带宽（昨结/最新价 ±20%）。
-ROLL_PRICE_LIMIT_BAND = Decimal("0.2")
-logger = logging.getLogger(__name__)
-
-# 结算单拉取的网关只读通道。请求由独立 fetcher（B 批）发布；网关只
-# 复用现有 td 会话执行查询并回传短 TTL 结果，不落库、不建新会话、不降级直连。
-SETTLEMENT_FETCH_REQUEST_CHANNEL = "settlement.fetch.request"
-SETTLEMENT_FETCH_DONE_CHANNEL = "settlement.fetch.done"
-SETTLEMENT_FETCH_RESULT_KEY = f"{settings.redis_key_prefix}:settlement.fetch.result"
-SETTLEMENT_FETCH_TIMEOUT_SECONDS = 30.0
-SETTLEMENT_FETCH_RESULT_TTL_SECONDS = 120
-# 单进程串行处理（worker cmd_q 本身串行）；慢查询只排队，不影响订单消费。
-SETTLEMENT_FETCH_MAX_INFLIGHT = 1
-# 只读通道异常（Redis 断连/订阅失败）后的重试间隔，避免任务退出拖垮 gateway。
-SETTLEMENT_FETCH_RETRY_SECONDS = 5.0
-# 账号停用后保留旧会话一段时间，用于接收切换前挂单的延迟成交回报；
-# 期间 Router 拒绝该账号的新订单，到点后再断连。
-INACTIVE_DRAIN_SECONDS = 300.0
-# 成交后即时持仓快照失败的风险事件（P2；用户可见持仓短暂滞后）。
-# 同一账号按 PROTECTIVE_LOG_INTERVAL_SECONDS 限频，不刷屏。
-MANUAL_CLOSE_SNAPSHOT_STALE = "MANUAL_CLOSE_SNAPSHOT_STALE"
-# RC-D：缓存资金摘要只用于偏差披露；超过该时长（与 Redis 快照 TTL 一致）
-# 视为陈旧，不参与 MARGIN_ESTIMATE_DRIFT 判断（柜台实时值才是权威）。
-BROKER_ACCOUNT_MAX_AGE_SECONDS = 180.0
-
-
-def _resync_retry_delay(retry_count: int) -> float:
-    """resync 退避：2/4/8/16/30s（与 _resync_done 实际 sleep 同源）。"""
-    count = max(int(retry_count), 1)
-    return min(30.0, RESYNC_BACKOFF_SECONDS * float(2 ** min(count - 1, 4)))
-
-
-# 保护单触发必须使用触发判断时的 tick；行情快照超过该时长视为
-# 过期（如午休/收盘后残留），此时不发单（继续 ARMED），避免执行链路
-# 取不到参考价而把 MARKET 直发成 LimitPrice=0。
-PROTECTIVE_TICK_MAX_AGE_SECONDS = 120.0
-# CTP-D（设计 §8.1）：MD 不健康时 TQ 回退保护单的最大行情年龄。TQ 不是
-# 执行源，只允许“新鲜到可视为当前价”的 reduce-only 回退；超过即 P0 保持 ARMED。
-PROTECTIVE_TQ_FALLBACK_MAX_AGE_SECONDS = 5.0
-# 保护单触发行情来源（与 migration CHECK 的允许集合一致）。
-PROTECTIVE_QUOTE_SOURCE_CTP = "ctp"
-PROTECTIVE_QUOTE_SOURCE_TQ_FALLBACK = "tq_fallback"
-# CTP-D：TQ 回退“有快照但不可用”的原因集合——写 P1 PROTECTIVE_FALLBACK_REJECTED，
-# 与完全无行情（TQ_NO_SNAPSHOT/REDIS_UNAVAILABLE → P0）区分，便于告警分流。
-PROTECTIVE_FALLBACK_REJECTED_REASONS = frozenset(
-    {
-        QuoteUnavailableReason.TQ_STALE,
-        QuoteUnavailableReason.MARKET_CLOSED,
-        QuoteUnavailableReason.CONTRACT_MISMATCH,
-        QuoteUnavailableReason.INVALID_PAYLOAD,
-    }
+from .trade_gateway_guards import (
+    _order_permission_denied,
+    _order_quote_check,
+    _reject_order,
+    _reserve_order,
 )
-# resync 失败退避基数（秒）；指数退避上限 30s。
-RESYNC_BACKOFF_SECONDS = 2.0
-# resync 持续失败超过该时长必须写风险事件/告警（保护单被无限延后）。
-RESYNC_STALL_ALERT_SECONDS = 300.0
-# 保护单等待/过期类日志限频（秒），避免每单每秒刷 info。
-PROTECTIVE_LOG_INTERVAL_SECONDS = 60.0
-# 执行完成后等待成交投影（api_dashboard FillWriter）落库的最长时间。
-# DB 成交投影是“本单已平量”的唯一权威来源，不能用账户总持仓差代替。
-PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS = 1.0
-# 重新武装前撤残留活动订单的确认窗口；确认不了就不自动 rearm。
-PROTECTIVE_CANCEL_CONFIRM_SECONDS = 2.0
-# rearm 失败退避（指数增长，上限 60s）与最大连续失败次数，
-# 避免零成交/撤单未确认时每秒重复发单。
-PROTECTIVE_REARM_COOLDOWN_SECONDS = 5.0
-PROTECTIVE_REARM_MAX_ATTEMPTS = 3
-
-
-def _normalize_contract(contract: str) -> str:
-    """合约归一化：tq_stream 形如 ``SHFE.rb2701``，执行侧只认 ``rb2701``。"""
-    value = str(contract).strip()
-    return value.split(".")[-1] if "." in value else value
-
-
-def _current_main_contract(symbol: str) -> str:
-    """当前主力合约（TQ 快照 → 本地配置 → 交易所规则）；无法确认时返回空串。
-    不能用 ``get_instrument(symbol).contract``：注册表的 contract 是
-    ``{symbol}9999`` 静态占位，恒不等于真实合约，会把无 contract 的
-    payload 全部误判为非主力。``resolve()`` 的兜底占位同样不视为主力。
-    """
-    if not symbol:
-        return ""
-    try:
-        # 延迟导入：main_contract_service 依赖 pandas，避免进程启动即加载。
-        from ..trading.application.market_data import resolve as resolve_main
-
-        resolved = _normalize_contract(resolve_main(symbol))
-    except Exception:  # noqa: BLE001 - 解析失败按“合约不可确认”降级
-        return ""
-    if not resolved or resolved == f"{symbol}9999":
-        return ""
-    return resolved
-
-
-def _tick_from_payload(payload: dict[str, Any], contract: str) -> Tick | None:
-    """md 快照 payload → Tick；字段缺失/非法/价格为 0 返回 None。"""
-    try:
-        ts = datetime.fromisoformat(str(payload["ts"]))
-        last = Decimal(str(payload.get("last", "0")))
-        if last <= 0:
-            return None
-        return Tick(
-            symbol=contract,
-            ts=ts,
-            last_price=Price(last),
-            volume=Quantity(Decimal(str(payload.get("volume", "0") or 0))),
-            open_interest=Quantity(Decimal(str(payload.get("open_interest", "0") or 0))),
-            bid_price=Price(Decimal(str(payload["bid1"]))) if payload.get("bid1") else None,
-            ask_price=Price(Decimal(str(payload["ask1"]))) if payload.get("ask1") else None,
-        )
-    except (KeyError, ValueError, ArithmeticError, TypeError):
-        return None
-
-
-def _quote_ts_for_storage(tick: Tick) -> datetime | None:
-    """触发报价时间按北京时间落库（naive 视为容器本地时间，aware 转 CST）。
-
-    只用于 ``protective_orders.trigger_quote_ts``；不改变 tick 本身的比较口径
-    （``_tick_stale`` 另行处理 naive/aware），禁止在别处自行 +8。
-    """
-    ts = tick.ts
-    if ts is None:  # pragma: no cover - Tick.ts 必填，防御旧回放源
-        return None
-    return to_cst(ts)
-
-
-async def _reserve_order(command: OrderCommand) -> bool:
-    """生产路径：以 idempotency_key 原子占位，重复返回 False。"""
-    return await claim_order_idempotency(command_reservation_record(command))
-
-
-async def _reject_order(command: OrderCommand, reason: str, submitted: bool) -> None:
-    """未下发柜台即失败：把占位行置 REJECTED，避免对账把它当活动委托。
-
-    ``submitted=True`` 表示订单已经交给 OrderPort（提交后的等待/撤单阶段
-    异常）——必须保留 PENDING 等投影/对账，不能误置为废单；此时占位行
-    仍受 ``compare_orders`` 的占位标记保护，不会阻断账号。
-    """
-    if submitted:
-        logger.warning(
-            "订单已交柜台、执行期异常，保留占位行等投影/对账: idempotency_key=%s contract=%s reason=%s",
-            command.idempotency_key,
-            command.contract,
-            reason,
-        )
-        return
-    order_id = f"{command.instance_id}-{command.idempotency_key}"
-    try:
-        rejected = await reject_order_reservation(order_id, reason)
-    except Exception as exc:  # noqa: BLE001 - 终态失败不得拖垮出口；对账按占位标记跳过
-        logger.error(
-            "占位行置 REJECTED 失败（对账将按占位标记跳过）order_id=%s: %s",
-            order_id,
-            exc,
-        )
-        return
-    if not rejected:
-        logger.warning(
-            "占位行已推进或不存在，未置 REJECTED: order_id=%s contract=%s",
-            order_id,
-            command.contract,
-        )
-
-
-def _permission_detail(
-    command: OrderCommand,
-    *,
-    order_kind: str,
-    reason_code: str,
-    reason: str,
-    account: TradeAccount | None = None,
-    user: WebUser | None = None,
-    instance_bound_account_id: int | None = None,
-    owner_id: int | None = None,
-) -> dict[str, Any]:
-    """拒绝事件 detail（INV-87-14/15：环境原始值、判定值、broker 提示与权限依据）。"""
-    raw_environment = account.environment if account is not None else None
-    broker_id = account.broker_id if account is not None else None
-    return {
-        "order_kind": order_kind,
-        "instance_id": command.instance_id,
-        "account_id": command.account_id,
-        "owner_id": owner_id,
-        "account_environment": raw_environment,
-        "effective_environment": (effective_environment(raw_environment) if account is not None else None),
-        "broker_id": broker_id,
-        "environment_warning": (environment_warning(raw_environment, broker_id) if account is not None else None),
-        "live_enabled": bool(user.live_enabled) if user is not None else None,
-        "instance_bound_account_id": instance_bound_account_id,
-        "reason_code": reason_code,
-        "reason": reason,
-        "contract": command.contract,
-        "signal_id": command.signal_id,
-        "source": ORDER_CHANNEL,
-    }
-
-
-async def _order_permission_denied(
-    command: OrderCommand,
-) -> OrderPermissionDenial | None:
-    """F-87 INV-87-3/7 + B-014/B-016：报单出口前的权限校验。
-
-    - 策略单：instance → owner → user，要求 status=active；订单 ``account_id``
-      必须非空且等于实例启动绑定账号，账号归属必须等于实例 owner；执行环境
-      按绑定账号 ``effective_environment`` 实时重算，LIVE 要求 live_enabled
-      （INV-16-5/6/7）；
-    - 手动单（instance_id 为 ``manual``/空）：account → owner → user →
-      effective_environment；只有显式 SIM 跳过 live_enabled，其余（LIVE/
-      UNKNOWN/缺失/非法）按 LIVE 处理（INV-87-9/10/11）；
-    - ``broker_id`` 仅生成 environment_warning，不参与判定、不降级（INV-87-18）；
-    - owner_id 为空、实例无绑定账号一律拒绝（fail-closed，不视为管理员实例）。
-
-    返回拒绝原因；``None`` 表示放行。查库异常向上抛，由调用方按
-    DB 不可用 fail-closed 拒绝报单（不缓存“允许”结论）。
-    """
-    async with database.session() as session:
-        if command.instance_id in ("", "manual"):
-            if command.account_id is None:
-                reason_code = "PERMISSION_ACCOUNT_MISSING"
-                reason = "手动单缺少交易账号"
-                return OrderPermissionDenial(
-                    reason_code,
-                    reason,
-                    _permission_detail(
-                        command,
-                        order_kind="MANUAL",
-                        reason_code=reason_code,
-                        reason=reason,
-                    ),
-                )
-            account = await session.get(TradeAccount, command.account_id)
-            if account is None or account.owner_id is None:
-                reason_code = "PERMISSION_OWNER_MISSING"
-                reason = PERMISSION_OWNER_MISSING
-                return OrderPermissionDenial(
-                    reason_code,
-                    reason,
-                    _permission_detail(
-                        command,
-                        order_kind="MANUAL",
-                        reason_code=reason_code,
-                        reason=reason,
-                        account=account,
-                    ),
-                )
-            user = await session.get(WebUser, int(account.owner_id))
-            if user is None or user.status != "active":
-                reason_code = "PERMISSION_USER_DISABLED"
-                reason = PERMISSION_USER_DISABLED
-                return OrderPermissionDenial(
-                    reason_code,
-                    reason,
-                    _permission_detail(
-                        command,
-                        order_kind="MANUAL",
-                        reason_code=reason_code,
-                        reason=reason,
-                        account=account,
-                        user=user,
-                        owner_id=int(account.owner_id),
-                    ),
-                )
-            warning = environment_warning(account.environment, account.broker_id)
-            if warning is not None:
-                logger.warning(
-                    "手动单账号声明 SIM 但 broker 不在仿真提示集合"
-                    "（仅警告，不改变判定）account_id=%s broker_id=%s environment_warning=%s",
-                    command.account_id,
-                    account.broker_id,
-                    warning,
-                )
-            if effective_environment(account.environment) == ENVIRONMENT_SIM:
-                return None
-            if bool(user.live_enabled):
-                return None
-            if normalize_environment(account.environment) == ENVIRONMENT_UNKNOWN:
-                reason_code = "PERMISSION_ACCOUNT_ENV_UNKNOWN"
-                reason = PERMISSION_ACCOUNT_ENV_UNKNOWN
-            else:
-                reason_code = "PERMISSION_LIVE_DISABLED"
-                reason = PERMISSION_LIVE_DISABLED
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="MANUAL",
-                    reason_code=reason_code,
-                    reason=reason,
-                    account=account,
-                    user=user,
-                    owner_id=int(account.owner_id),
-                ),
-            )
-        instance = (
-            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == command.instance_id))
-        ).scalar_one_or_none()
-        if instance is None or instance.owner_id is None:
-            reason_code = "PERMISSION_OWNER_MISSING"
-            reason = PERMISSION_OWNER_MISSING
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    instance_bound_account_id=(
-                        int(instance.account_id) if instance is not None and instance.account_id is not None else None
-                    ),
-                ),
-            )
-        user = await session.get(WebUser, int(instance.owner_id))
-        if user is None or user.status != "active":
-            reason_code = "PERMISSION_USER_DISABLED"
-            reason = PERMISSION_USER_DISABLED
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    user=user,
-                    instance_bound_account_id=(int(instance.account_id) if instance.account_id is not None else None),
-                    owner_id=int(instance.owner_id),
-                ),
-            )
-        # INV-16-7：策略订单账号必须非空、等于实例启动绑定账号，且账号归属
-        # 与实例 owner 一致；任一不满足即拒绝，不下发柜台。
-        if command.account_id is None:
-            reason_code = "PERMISSION_ACCOUNT_MISSING"
-            reason = "策略订单缺少交易账号"
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    user=user,
-                    instance_bound_account_id=(int(instance.account_id) if instance.account_id is not None else None),
-                    owner_id=int(instance.owner_id),
-                ),
-            )
-        if instance.account_id is None:
-            reason_code = "PERMISSION_ACCOUNT_MISSING"
-            reason = "策略实例缺少启动绑定的交易账号"
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    user=user,
-                    owner_id=int(instance.owner_id),
-                ),
-            )
-        bound_account_id = int(instance.account_id)
-        if int(command.account_id) != bound_account_id:
-            reason_code = "PERMISSION_ACCOUNT_BINDING_MISMATCH"
-            reason = "策略订单账号与实例绑定账号不一致"
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    user=user,
-                    instance_bound_account_id=bound_account_id,
-                    owner_id=int(instance.owner_id),
-                ),
-            )
-        account = await session.get(TradeAccount, bound_account_id)
-        if account is None or account.owner_id is None or int(account.owner_id) != int(instance.owner_id):
-            reason_code = "PERMISSION_ACCOUNT_BINDING_MISMATCH"
-            reason = "策略实例绑定账号不存在或不属于实例归属用户"
-            return OrderPermissionDenial(
-                reason_code,
-                reason,
-                _permission_detail(
-                    command,
-                    order_kind="STRATEGY",
-                    reason_code=reason_code,
-                    reason=reason,
-                    account=account,
-                    user=user,
-                    instance_bound_account_id=bound_account_id,
-                    owner_id=int(instance.owner_id),
-                ),
-            )
-        warning = environment_warning(account.environment, account.broker_id)
-        if warning is not None:
-            logger.warning(
-                "策略单绑定账号声明 SIM 但 broker 不在仿真提示集合"
-                "（仅警告，不改变判定）instance_id=%s account_id=%s broker_id=%s "
-                "environment_warning=%s",
-                command.instance_id,
-                bound_account_id,
-                account.broker_id,
-                warning,
-            )
-        if effective_environment(account.environment) == ENVIRONMENT_SIM:
-            return None
-        if bool(user.live_enabled):
-            return None
-        reason_code = "PERMISSION_LIVE_DISABLED"
-        reason = PERMISSION_LIVE_DISABLED
-        return OrderPermissionDenial(
-            reason_code,
-            reason,
-            _permission_detail(
-                command,
-                order_kind="STRATEGY",
-                reason_code=reason_code,
-                reason=reason,
-                account=account,
-                user=user,
-                instance_bound_account_id=bound_account_id,
-                owner_id=int(instance.owner_id),
-            ),
-        )
-
-
-def _execution_quality(environment: str) -> QuoteQuality:
-    """LIVE 只认 ``executable``，SIM 只认 ``sim_executable``（设计 §7.3）。"""
-    return QuoteQuality.SIM_EXECUTABLE if environment == ENVIRONMENT_SIM else QuoteQuality.EXECUTABLE
-
-
-async def _order_quote_check(
-    command: OrderCommand,
-    *,
-    read_quote: Callable[[str, str | None, int | None], QuoteSnapshot],
-    environment_for: Callable[[int | None], str],
-    ensure_symbol: Callable[[str, int | None], Awaitable[None]] | None = None,
-) -> ExecutionQuoteDenial | None:
-    """所有 OPEN（含手工单/未开 R-10 的策略单）的 LIVE 执行行情门。
-
-    - LIVE：必须是本账号 CTP ``executable`` 快照；TQ/日线/旧 tick 永不替代
-      （INV-80-5/6）；``session_down`` 即使快照仍在 TTL 内也会被 reader 置为
-      unavailable；
-    - SIM：``sim_executable``（TQ 主、必要时整体切 CTP）；
-    - 平仓/撤单不依赖行情，不阻断（设计 §10.1）；行情读取异常同样拒绝。
-    """
-    if is_reduce_only(command):
-        return None
-    environment = environment_for(command.account_id)
-    # SIM 首单可能尚未订阅 TQ：沿用原有按需订阅等待后再判定；LIVE 的
-    # ensure_symbol 直接返回（LIVE 只由 md_gateway 动态订阅 CTP）。
-    if environment == ENVIRONMENT_SIM and ensure_symbol is not None:
-        try:
-            await ensure_symbol(command.symbol, command.account_id)
-        except Exception as exc:  # noqa: BLE001 - 订阅失败仍需 fail-closed 判定行情
-            logger.warning(
-                "SIM 执行前行情订阅失败 symbol=%s account_id=%s: %s",
-                command.symbol,
-                command.account_id,
-                exc,
-            )
-    try:
-        snapshot = read_quote(command.symbol, command.contract, command.account_id)
-    except Exception as exc:  # noqa: BLE001 - 行情读取异常必须拒绝报单
-        # 显式标注：两个分支的 detail 值类型不同（int/str/None/float），
-        # 不能由第一处赋值把变量窄化成 str | int | None。
-        detail: dict[str, Any] = {
-            "reason": QuoteUnavailableReason.REDIS_UNAVAILABLE.value,
-            "environment": environment,
-            "account_id": command.account_id,
-            "contract": command.contract,
-            "error": str(exc),
-        }
-        return ExecutionQuoteDenial(
-            QUOTE_UNAVAILABLE,
-            f"执行行情不可用：{detail['reason']}",
-            detail,
-        )
-    expected = _execution_quality(environment)
-    if snapshot.quality is expected:
-        return None
-    reason = snapshot.reason.value if snapshot.reason is not None else "QUOTE_UNAVAILABLE"
-    detail = {
-        "reason": reason,
-        "environment": environment,
-        "account_id": command.account_id,
-        "contract": command.contract,
-        "symbol": command.symbol,
-        "source": snapshot.source,
-        "quality": snapshot.quality.value,
-        "capability": snapshot.capability,
-        "age_seconds": snapshot.age_seconds,
-        "expected_quality": expected.value,
-    }
-    return ExecutionQuoteDenial(
-        QUOTE_UNAVAILABLE,
-        f"执行行情不可用（{reason}）：{command.contract} 需要 {expected.value}，实际 {snapshot.quality.value}",
-        detail,
-    )
-
-
-async def _warn_margin_drift(
-    command: OrderCommand,
-    session: AsyncSession,
-    *,
-    quote_payload: Callable[[str, str], dict[str, Any] | None],
-    main_contract: Callable[[str], str],
-    account_funds: Callable[[int], Awaitable[dict[str, Any] | None]] | None,
-) -> None:
-    """RC-D 出口资金预检：本地 profile 估算 vs 柜台资金，偏差只告警 P1。
-
-    柜台 ``Available``/``CurrMargin`` 为权威；本函数**不阻断**已通过 R-10 的
-    报单（设计 §6/§11），任何预检/落库异常都只告警。
-    """
-    account_id = getattr(command, "account_id", None)
-    if account_id is None or account_funds is None:
-        return
-    try:
-        broker_account = await account_funds(int(account_id))
-        if not broker_account:
-            return
-        precheck = await evaluate_funds_precheck(
-            command,
-            session,
-            broker_account=broker_account,
-            quote_payload=quote_payload,
-            main_contract=main_contract,
-        )
-    except Exception as exc:  # noqa: BLE001 - 预检只告警，不得影响已放行报单
-        logger.warning(
-            "出口资金预检异常（只告警） instance_id=%s account_id=%s: %s",
-            command.instance_id,
-            account_id,
-            exc,
-        )
-        return
-    if precheck is None or precheck.drift_detail is None:
-        return
-    detail = dict(precheck.drift_detail)
-    detail.setdefault("source", ORDER_CHANNEL)
-    # RC-D P0：告警必须用独立事务。共用 R-10 的只读会话时，告警 add/commit
-    # 的异常会被外层 R-10 except 捕获并转成 MARGIN_DATA_UNAVAILABLE_RULE，误拒已放行
-    # 的报单。这里任何失败都只记日志，绝不影响 R-10 结论。
-    try:
-        async with database.session() as alert_session:
-            alert_session.add(
-                RiskEvent(
-                    rule=MARGIN_ESTIMATE_DRIFT,
-                    severity=RiskSeverity.HIGH,
-                    instance_id=command.instance_id or None,
-                    detail=detail,
-                )
-            )
-            alert_session.add(
-                AuditLog(
-                    action=MARGIN_DRIFT_AUDIT_ACTION,
-                    actor="trade_gateway",
-                    detail=detail,
-                )
-            )
-    except Exception as exc:  # noqa: BLE001 - 告警失败不得阻断报单
-        logger.warning(
-            "保证金偏差告警落库失败（独立事务，不影响 R-10）instance_id=%s: %s",
-            command.instance_id,
-            exc,
-        )
-
-
-async def _order_margin_check(
-    command: OrderCommand,
-    *,
-    quote_payload: Callable[[str, str, int | None], dict[str, Any] | None],
-    main_contract: Callable[[str], str],
-    account_funds: Callable[[int], Awaitable[dict[str, Any] | None]] | None = None,
-) -> MarginDenial | None:
-    """生产 R-10 守卫：只评估策略 OPEN；手工单/平仓单直接放行（§8.4.2）。"""
-    if command.instance_id in ("", "manual"):
-        return None
-    if str(command.offset) != "OPEN":
-        return None
-    # R-10 行情必须绑定委托账号（INV-80-2）。账号不注入时 reader 在
-    # LIVE 只会返回 NO_ACTIVE_ACCOUNT，等于所有市价单 fail-closed；这里只补
-    # 账号维度，不改变 reader 的选源/不回退 TQ 语义。
-    account_id = getattr(command, "account_id", None)
-
-    def _quote_for_account(symbol: str, contract: str) -> dict[str, Any] | None:
-        return quote_payload(symbol, contract, account_id)
-
-    try:
-        async with database.session() as session:
-            denial = await evaluate_open_margin(
-                command,
-                session,
-                quote_payload=_quote_for_account,
-                main_contract=main_contract,
-            )
-            if denial is not None:
-                return denial
-            # RC-D：R-10 通过后做出口资金预检（柜台权威，偏差只告警）。
-            await _warn_margin_drift(
-                command,
-                session,
-                quote_payload=_quote_for_account,
-                main_contract=main_contract,
-                account_funds=account_funds,
-            )
-            return None
-    except RiskDataUnavailable as exc:
-        return data_unavailable_denial(command, exc.reason)
-    except Exception as exc:  # noqa: BLE001 - DB/查询异常必须 fail-closed
-        logger.warning(
-            "R-10 评估异常，拒绝报单 instance_id=%s contract=%s: %s",
-            command.instance_id,
-            command.contract,
-            exc,
-        )
-        return data_unavailable_denial(command, "风控查询异常")
-
-
-async def _instance_position(instance_id: str, contract: str, direction: str) -> tuple[Decimal, Decimal, Decimal]:
-    """策略实例在指定合约上的 (total, today, yesterday) 持仓。"""
-    async with database.session() as session:
-        rows = (
-            await session.execute(
-                select(Trade, Order)
-                .join(Order, Trade.order_pk == Order.id)
-                .where(Order.instance_id == instance_id)
-                .order_by(Trade.ts)
-            )
-        ).all()
-    trades: list[dict[str, object]] = [
-        {
-            "instance_id": order.instance_id,
-            "contract": order.contract,
-            "symbol": order.symbol,
-            "direction": order.direction,
-            "offset": order.offset,
-            "quantity": str(trade.quantity),
-            "price": str(trade.price),
-            "ts": trade.ts.isoformat(),
-        }
-        for trade, order in rows
-    ]
-    positions = [
-        p for p in project_trades(trades).positions if p.contract == contract and str(p.direction) == direction
-    ]
-    total = sum((Decimal(str(p.quantity)) for p in positions), Decimal("0"))
-    today = sum((Decimal(str(p.today_quantity)) for p in positions), Decimal("0"))
-    yesterday = sum((Decimal(str(p.yesterday_quantity)) for p in positions), Decimal("0"))
-    return total, today, yesterday
-
-
-async def _preflight_database() -> None:
-    """DB 可用性：SELECT 1（连接失败/迁移未就绪都在这里暴露）。"""
-    async with database.session() as session:
-        await session.execute(text("SELECT 1"))
-
-
-async def _preflight_redis() -> None:
-    """Redis 可用性：ping（对账状态/总线/心跳都依赖它）。"""
-    client = redis_async.from_url(settings.redis_url, decode_responses=True)
-    try:
-        await client.ping()
-    finally:
-        with contextlib.suppress(Exception):
-            await client.aclose()
-
-
-def _missing_schema_columns(existing: Mapping[str, set[str]]) -> list[str]:
-    """按 ``REQUIRED_SCHEMA_COLUMNS`` 计算缺失列（纯函数，便于单测）。"""
-    missing: list[str] = []
-    for table, columns in REQUIRED_SCHEMA_COLUMNS.items():
-        present = set(existing.get(table) or ())
-        missing.extend(f"{table}.{column}" for column in columns if column not in present)
-    return missing
-
-
-async def _preflight_schema() -> None:
-    """关键表/列 schema 检查；缺列时对账查询/写入不可信，必须阻断。"""
-    async with database.engine.connect() as conn:
-
-        def _load(sync_conn: Any) -> dict[str, set[str]]:
-            inspector = inspect(sync_conn)
-            columns: dict[str, set[str]] = {}
-            for table in REQUIRED_SCHEMA_COLUMNS:
-                try:
-                    columns[table] = {str(item["name"]) for item in inspector.get_columns(table)}
-                except NoSuchTableError:
-                    columns[table] = set()
-            return columns
-
-        existing = await conn.run_sync(_load)
-    missing = _missing_schema_columns(existing)
-    if missing:
-        raise SchemaMismatchError("本地库关键列缺失：" + "，".join(missing))
-
-
-async def _run_startup_preflight() -> reconcile_status_store.StartupPreflight:
-    """执行 DB → schema → Redis 预检；失败项保留分类供日志/Redis 展示。"""
-    checked_at = datetime.now(UTC)
-    failures: list[tuple[ReconcileFailureClass, str]] = []
-    db_ok = True
-    try:
-        await _preflight_database()
-    except Exception as exc:  # noqa: BLE001 - 预检失败必须转为 degraded 状态
-        db_ok = False
-        failures.append((classify_reconcile_error(exc), f"DB SELECT 1 失败: {exc}"))
-    if db_ok:
-        try:
-            await _preflight_schema()
-        except Exception as exc:  # noqa: BLE001 - 缺列必须保持 fail-closed
-            failures.append((classify_reconcile_error(exc), f"schema 检查失败: {exc}"))
-    try:
-        await _preflight_redis()
-    except Exception as exc:  # noqa: BLE001 - Redis 故障必须转为 degraded 状态
-        failures.append((classify_reconcile_error(exc), f"Redis ping 失败: {exc}"))
-    return reconcile_status_store.StartupPreflight(ok=not failures, checked_at=checked_at, failures=tuple(failures))
-
-
-def _broker_snapshot_fresh(checked_at: object, *, now: datetime | None = None) -> bool:
-    """Redis 资金/持仓快照是否新鲜（缺失/非法/未来时间一律视为陈旧）。"""
-    if not checked_at:
-        return False
-    try:
-        moment = datetime.fromisoformat(str(checked_at))
-    except (TypeError, ValueError):
-        return False
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    age = ((now or datetime.now(UTC)) - moment).total_seconds()
-    return 0 <= age <= BROKER_ACCOUNT_MAX_AGE_SECONDS
-
-
-@dataclass
-class GatewaySession:
-    """一个执行账号的独立 CTP 交易会话（active 或 retained）。
-
-    W-MA-B：``retained`` 会话虽不再是 active，仍必须在线执行减仓/撤单/保护/
-    对账；只有运行态判定为 false（无任何敞口）后才进入 300s drain 窗口。
-    """
-
-    account_id: int
-    owner_id: int | None
-    user_id: str
-    gateway: Any
-    executor: Any
-    reconciled: bool = False
-    settlement_day: str | None = None
-    requested_symbols: set[str] = field(default_factory=set)
-    active: bool = True
-    # 非 active 但有敞口：不接新开仓，减仓/撤单/保护/对账放行（INV-MA-2/3）。
-    retained: bool = False
-    retained_reasons: tuple[str, ...] = ()
-    retained_since: float | None = None
-    # 仅在 retained=false 后开始计时（无敞口账号的延迟成交回报窗口）。
-    deactivated_at: float | None = None
-    # 与 gateway.session_epoch 对齐的代数；不一致说明 worker 重启/断线，
-    # 旧 reconciled=true 立即失效。
-    epoch: int = 0
-    # 重连后的柜台同步（订单/成交/持仓补拉 + 应用修复）是否完成。
-    # 保护单依赖本地投影（有 instance_id）时必须等它为 True 才能判定持仓，
-    # 否则重连窗口会把 ARMED 误标 REJECTED（P0）。
-    resync_complete: bool = False
-    # 本轮 resync 从何时开始失败（monotonic）；成功清零。用于在
-    # 保护单被无限延后时按阈值写风险事件，而不是静默等待。
-    resync_failed_since: float | None = None
-    # 限频：等待同步日志 / 停滞告警（monotonic 时间戳）。
-    next_resync_wait_log_at: float = 0.0
-    resync_stall_alert_at: float = 0.0
-    # 周期对账日志节流（只影响日志，不影响 reconciled/阻断/Redis/DB 写入）：
-    # - reconcile_log_day：最近一次输出汇总的交易日（柜台 TradingDay 优先，
-    #   缺失时回退北京自然日）；跨日重置全部日志状态；
-    # - reconcile_log_ok：上一次对账日志状态（None=本交易日尚未输出），
-    #   用于“成功只输出首轮 + 失败恢复时输出一次”；
-    # - reconcile_fail_signature：上次已输出的失败签名（diff 稳定串），
-    #   相同差异不重复；恢复成功或跨日清空；
-    # - reconcile_warn_signature：上次已输出的今昨仓诊断签名；
-    # - legacy_skip_logged：本交易日是否已提示过 legacy 历史成交跳过。
-    reconcile_log_day: str = ""
-    reconcile_log_ok: bool | None = None
-    reconcile_fail_signature: str | None = None
-    reconcile_warn_signature: str | None = None
-    legacy_skip_logged: bool = False
-
-
-class _ScopedBus:
-    """给 CtpTradeGateway 的成交回报补 account_id（同进程多账号隔离）。
-
-    F-11：`trade.fill` 在发布全局频道（内部消费者：FillWriter、
-    strategy_core 仍订阅全局）的同时，双写账号作用域频道
-    `trade.fill.acct.<account_id>` 供 SSE 使用。不改全局频道语义。
-    """
-
-    def __init__(self, bus: MessageBus, account_id: int) -> None:
-        self._bus = bus
-        self._account_id = account_id
-
-    async def publish(self, channel: str, payload: dict[str, Any]) -> None:
-        if channel != "trade.fill":
-            await self._bus.publish(channel, payload)
-            return
-        payload = {**payload, "account_id": self._account_id}
-        await self._bus.publish(channel, payload)
-        await self._bus.publish(f"{channel}.acct.{self._account_id}", payload)
-
-
-async def _ensure_not_locked(command: Any) -> None:
-    """策略单入口的锁仓拦截（决策 B；手动入口在 manual_order.py 单独拦）。"""
-    await ensure_no_locked_position(
-        account_id=getattr(command, "account_id", None),
-        contract=str(getattr(command, "contract", "")),
-        direction=getattr(command, "direction", ""),
-        offset=getattr(command, "offset", ""),
-    )
-
-
-class _AccountRouter:
-    """按 order.account_id 把指令路由到对应账号的 ExecutionService。"""
-
-    def __init__(
-        self,
-        sessions: dict[int, GatewaySession],
-        prepare: Callable[[str, int | None], Awaitable[None]],
-        *,
-        refresh: Callable[[GatewaySession], Awaitable[None]] | None = None,
-        lock_check: Callable[[Any], Awaitable[None]] | None = None,
-    ) -> None:
-        self._sessions = sessions
-        self._prepare = prepare
-        self._refresh = refresh
-        self._lock_check = lock_check
-
-    def _session_for(self, account_id: Any, *, reduce_only: bool = False) -> GatewaySession:
-        """撤单/报单共用的账号会话门控（未激活/同步未完成一律 fail-closed）。
-
-        W-MA-B（INV-MA-2/3）：retained 会话只拒绝 OPEN；平仓/平今/平昨、撤单、
-        保护单触发、人工平仓走 ``reduce_only=True`` 放行。主动停用（未 retained）
-        的会话一律拒绝。
-
-        F-09 决策 B：``reconciled=False`` 时只阻断新开仓；只减仓动作
-        （平仓/平今/平昨、撤单）在 ``resync_complete=True`` 时放行，避免对账
-        差异导致无法降风险。账号未激活、epoch 不一致、resync 未完成仍一律
-        拒绝——不得借“只减仓”绕过同步与账号门控。
-        """
-        if account_id is None:
-            raise RuntimeError("订单缺少 account_id，已拒绝（F-3 账号隔离）")
-        session = self._sessions.get(int(account_id))
-        if session is None:
-            raise RuntimeError(f"交易账号 {account_id} 未激活或未连接")
-        if not session.active:
-            if not bool(getattr(session, "retained", False)):
-                raise RuntimeError(f"交易账号 {account_id} 已停用，拒绝新报单")
-            if not reduce_only:
-                raise RuntimeError(f"交易账号 {account_id} 已非激活账号，拒绝新开仓（retained）")
-        # worker 重启/断线后 session.reconciled 不能沿用旧 true。
-        # 先对齐会话代数，再检查对账结果（reconcile 完成前一律拒绝）。
-        gateway = getattr(session, "gateway", None)
-        gateway_epoch = getattr(gateway, "session_epoch", None)
-        if gateway_epoch is not None and int(session.epoch) != int(gateway_epoch):
-            session.reconciled = False
-            session.resync_complete = False
-            raise RuntimeError(
-                f"交易账号 {account_id} 会话已重建（epoch {session.epoch}→{gateway_epoch}），等待重新对账"
-            )
-        if not session.reconciled and not reduce_only:
-            raise RuntimeError(f"交易账号 {account_id} 对账未通过，拒绝报单")
-        # resync 未完成时即使残留/并发写入了 reconciled=True 也不得放行。
-        # P2：字段缺失按 False（fail-closed），不得因旧对象/替身缺少字段而放行。
-        # F-09：只减仓动作可以跳过 reconciled，但不能跳过 resync 门控。
-        if not bool(getattr(session, "resync_complete", False)):
-            raise RuntimeError(f"交易账号 {account_id} 重启同步未完成，拒绝报单")
-        return session
-
-    def ensure_ready(self, command: Any) -> None:
-        """出口暂态门控：复用报单会话门控但不执行。
-
-        抛异常表示账号未激活/未连接/对账/resync 未完成——outbox 分支据此
-        保持 PUBLISHED 等 dispatcher 重发，不写 orders/outbox 终态。
-        """
-        self._session_for(
-            getattr(command, "account_id", None),
-            reduce_only=is_reduce_only(command),
-        )
-
-    def has_submitted(self, command: Any) -> bool:
-        """F-82：该指令是否已真正提交到 OrderPort（用于占位行终态判定）。"""
-        account_id = getattr(command, "account_id", None)
-        if account_id in (None, ""):
-            return False
-        session = self._sessions.get(int(account_id))
-        if session is None:
-            return False
-        executor = getattr(session, "executor", None)
-        checker = getattr(executor, "has_submitted", None)
-        return bool(checker(command.idempotency_key)) if callable(checker) else False
-
-    async def execute(self, command: Any) -> Any:
-        session = self._session_for(
-            getattr(command, "account_id", None),
-            reduce_only=is_reduce_only(command),
-        )
-        # 执行（含后续可能发生的撤单）前从 DB 刷新活动订单三件套，
-        # 不依赖纯内存 _order_refs（重启后仍能撤单）。
-        if self._refresh is not None:
-            await self._refresh(session)
-        if self._lock_check is not None:
-            await self._lock_check(command)
-        await self._prepare(command.symbol, getattr(command, "account_id", None))
-        return await session.executor.execute(command)
-
-    async def cancel(
-        self,
-        order_id: str,
-        account_id: int | None,
-        *,
-        actor: str = "",
-        reason: str | None = None,
-    ) -> dict[str, Any]:
-        """按订单账号路由撤单：只调 ExecutionService.cancel → 三件套撤单。"""
-        async with database.session() as db_session:
-            row = (await db_session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
-        if row is None:
-            raise RuntimeError(f"订单 {order_id} 不存在")
-        order_account = int(row.account_id) if row.account_id is not None else None
-        if account_id is not None and order_account is not None and int(account_id) != order_account:
-            raise RuntimeError(f"订单 {order_id} 不属于交易账号 {account_id}")
-        if order_account is None:
-            raise RuntimeError(f"订单 {order_id} 缺少 account_id，无法路由撤单")
-        target = int(account_id) if account_id is not None else order_account
-        # F-09 决策 B：撤单是降风险动作，对账未通过（但 resync 已完成）也放行。
-        session = self._session_for(target, reduce_only=True)
-        status = str(row.status).upper()
-        if status in FINISHED_ORDER_STATUSES:
-            # API 已做 409；消费侧竞态（下单/撤单期间成交）也明确返回终态，不报错。
-            return {
-                "status": status,
-                "already_terminal": True,
-                "order_id": order_id,
-                "account_id": target,
-            }
-        # 撤单前从 DB 恢复该账号活动订单三件套（重启后仍能撤单）。
-        if self._refresh is not None:
-            await self._refresh(session)
-        session.executor.cancel(order_id)
-        return {
-            "status": "CANCEL_REQUESTED",
-            "already_terminal": False,
-            "order_id": order_id,
-            "account_id": target,
-            "order_ref": row.order_ref,
-            "front_id": row.front_id,
-            "session_id": row.session_id,
-            "actor": actor,
-            "reason": reason,
-        }
+from .trade_gateway_helpers import (
+    INACTIVE_DRAIN_SECONDS,
+    MANUAL_CLOSE_SNAPSHOT_STALE,
+    PROTECTIVE_CANCEL_CONFIRM_SECONDS,
+    PROTECTIVE_FALLBACK_REJECTED_REASONS,
+    PROTECTIVE_FILL_PROJECTION_WAIT_SECONDS,
+    PROTECTIVE_LOG_INTERVAL_SECONDS,
+    PROTECTIVE_QUOTE_SOURCE_CTP,
+    PROTECTIVE_QUOTE_SOURCE_TQ_FALLBACK,
+    PROTECTIVE_REARM_COOLDOWN_SECONDS,
+    PROTECTIVE_REARM_MAX_ATTEMPTS,
+    PROTECTIVE_TICK_MAX_AGE_SECONDS,
+    PROTECTIVE_TQ_FALLBACK_MAX_AGE_SECONDS,
+    RESYNC_STALL_ALERT_SECONDS,
+    ROLL_LOOP_INTERVAL_SECONDS,
+    ROLL_PRICE_LIMIT_BAND,
+    SETTLEMENT_FETCH_DONE_CHANNEL,
+    SETTLEMENT_FETCH_MAX_INFLIGHT,
+    SETTLEMENT_FETCH_REQUEST_CHANNEL,
+    SETTLEMENT_FETCH_RESULT_KEY,
+    SETTLEMENT_FETCH_RESULT_TTL_SECONDS,
+    SETTLEMENT_FETCH_RETRY_SECONDS,
+    SETTLEMENT_FETCH_TIMEOUT_SECONDS,
+    _broker_snapshot_fresh,
+    _current_main_contract,
+    _normalize_contract,
+    _quote_ts_for_storage,
+    _resync_retry_delay,
+    _run_startup_preflight,
+    _tick_from_payload,
+)
+from .trade_gateway_margin import _instance_position, _order_margin_check
+from .trade_gateway_support import (
+    GatewaySession,
+    _AccountRouter,
+    _ensure_not_locked,
+    _ScopedBus,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class TradeGateway(ProcessBase):

@@ -23,6 +23,9 @@ from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg_module
+from futures_trading.processes import trade_gateway_guards as tg_guards
+from futures_trading.processes import trade_gateway_helpers as tg_helpers
+from futures_trading.processes import trade_gateway_margin as tg_margin
 from futures_trading.processes.trade_gateway import (
     INACTIVE_DRAIN_SECONDS,
     GatewaySession,
@@ -979,7 +982,7 @@ def test_missing_schema_columns_lists_every_absence() -> None:
         "trades": set(),
         "trade_accounts": {"id", "owner_id"},
     }
-    missing = tg_module._missing_schema_columns(existing)
+    missing = tg_helpers._missing_schema_columns(existing)
     assert "orders.account_id" in missing
     assert "trades.order_pk" in missing
     assert "trade_accounts.user_id" in missing
@@ -1002,10 +1005,10 @@ async def test_startup_preflight_classifies_db_and_redis_failures(
     async def _redis_down() -> None:
         raise RedisConnectionError("redis down")
 
-    monkeypatch.setattr(tg_module, "_preflight_database", _db_down)
-    monkeypatch.setattr(tg_module, "_preflight_schema", _schema_ok)
-    monkeypatch.setattr(tg_module, "_preflight_redis", _redis_down)
-    result = await tg_module._run_startup_preflight()
+    monkeypatch.setattr(tg_helpers, "_preflight_database", _db_down)
+    monkeypatch.setattr(tg_helpers, "_preflight_schema", _schema_ok)
+    monkeypatch.setattr(tg_helpers, "_preflight_redis", _redis_down)
+    result = await tg_helpers._run_startup_preflight()
     assert result.ok is False
     classes = [cls for cls, _ in result.failures]
     assert classes == [
@@ -1023,12 +1026,12 @@ async def test_startup_preflight_marks_schema_mismatch(
         return None
 
     async def _schema_missing() -> None:
-        raise tg_module.SchemaMismatchError("本地库关键列缺失：orders.account_id")
+        raise tg_helpers.SchemaMismatchError("本地库关键列缺失：orders.account_id")
 
-    monkeypatch.setattr(tg_module, "_preflight_database", _ok)
-    monkeypatch.setattr(tg_module, "_preflight_schema", _schema_missing)
-    monkeypatch.setattr(tg_module, "_preflight_redis", _ok)
-    result = await tg_module._run_startup_preflight()
+    monkeypatch.setattr(tg_helpers, "_preflight_database", _ok)
+    monkeypatch.setattr(tg_helpers, "_preflight_schema", _schema_missing)
+    monkeypatch.setattr(tg_helpers, "_preflight_redis", _ok)
+    result = await tg_helpers._run_startup_preflight()
     assert result.ok is False
     assert result.failures[0][0] is tg_module.ReconcileFailureClass.SCHEMA_MISMATCH
 
@@ -1038,10 +1041,10 @@ async def test_schema_preflight_detects_missing_column_on_real_db(
 ) -> None:
     """真实 PG：create_all 后预检通过；注入缺失列即 fail-closed。"""
     patch_gateway_db(monkeypatch, db)
-    await tg_module._preflight_schema()
-    monkeypatch.setitem(tg_module.REQUIRED_SCHEMA_COLUMNS, "orders", ("id", "missing_column"))
-    with pytest.raises(tg_module.SchemaMismatchError, match="orders.missing_column"):
-        await tg_module._preflight_schema()
+    await tg_helpers._preflight_schema()
+    monkeypatch.setitem(tg_helpers.REQUIRED_SCHEMA_COLUMNS, "orders", ("id", "missing_column"))
+    with pytest.raises(tg_helpers.SchemaMismatchError, match="orders.missing_column"):
+        await tg_helpers._preflight_schema()
 
 
 async def test_wait_for_preflight_retries_until_recovered(
@@ -1921,6 +1924,45 @@ class _ProtectiveGateway:
         ]
 
 
+def _protective_session(
+    account_id: int,
+    owner_id: int,
+    executor: Any,
+    *,
+    gateway: Any | None = None,
+) -> GatewaySession:
+    """保护单 tick/恢复用例的统一会话：SIM、已 resync、未对账。"""
+    return GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway() if gateway is None else gateway,
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+
+
+async def _fetch_protective_row(db: Database) -> models.ProtectiveOrder:
+    async with db.session() as db_session:
+        return (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+
+
+async def _fetch_risk_events(db: Database, rule: str) -> list[models.RiskEvent]:
+    async with db.session() as db_session:
+        return (await db_session.execute(select(models.RiskEvent).where(models.RiskEvent.rule == rule))).scalars().all()
+
+
+async def _recover_protective_orders(session: GatewaySession) -> None:
+    """用独立 dry-run 网关执行一次重启保护单恢复。"""
+    gateway = TradeGateway([], dry_run=True)
+    try:
+        await gateway._recover_protective_orders(session)
+    finally:
+        gateway._quote_redis.close()
+
+
 async def _seed_protective(
     db: Database,
     *,
@@ -2774,7 +2816,7 @@ async def test_failed_resync_retries_until_success_and_router_allows(
     patch_gateway_db(monkeypatch, db)
     monkeypatch.setattr(broker_sync_module, "database", db)
     await _silence_redis(monkeypatch)
-    monkeypatch.setattr(tg_module, "RESYNC_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(tg_helpers, "RESYNC_BACKOFF_SECONDS", 0.01)
     account_id = await _seed_resync_account(db)
     fake = _FlakyResyncGateway(
         [TimeoutError("柜台查询超时"), {"positions": [], "orders": [], "trades": []}],
@@ -3395,44 +3437,12 @@ async def test_protective_unconfirmed_zero_fill_rearms_and_records_risk_event(
     executor = _ScriptedExecutor(
         [RuntimeError("撤单未确认")],
     )
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor)
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_ORDER_UNCONFIRMED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_ORDER_UNCONFIRMED")
     assert row.status == "ARMED"
     assert row.quantity == Decimal("2")
     assert "继续保护" in str(row.error)
@@ -3460,44 +3470,12 @@ async def test_protective_zero_fill_incomplete_rearms_instead_of_rejecting(
             )
         ]
     )
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor)
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_ORDER_UNCONFIRMED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_ORDER_UNCONFIRMED")
     assert row.status == "ARMED"
     assert row.quantity == Decimal("2")
     assert "继续保护" in str(row.error)
@@ -3526,44 +3504,12 @@ async def test_protective_explicit_counter_rejection_marks_rejected(
             )
         ]
     )
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor)
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_ORDER_REJECTED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_ORDER_REJECTED")
     assert row.status == "REJECTED"
     assert len(events) == 1
 
@@ -3605,36 +3551,12 @@ async def test_protective_execution_uses_own_fill_when_other_batch_closes(
     # 执行前总持仓 5（本单 3 + 其它订单 2）；执行期间本单成交 1 手、
     # 其它订单平掉 2 手 → 持仓差为 3，旧逻辑会把本单误算成 3 手全平。
     executor = _ScriptedExecutor(["1"], db=db)
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_SequenceProtectiveGateway(["5", "2"]),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor, gateway=_SequenceProtectiveGateway(["5", "2"]))
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
     assert len(executor.calls) == 1
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    row = await _fetch_protective_row(db)
     assert row.status == "ARMED"
     # 本单成交 1 手 → 剩余 2 手，再与当前总持仓 2 手取小。
     assert row.quantity == Decimal("2")
@@ -3650,35 +3572,11 @@ async def test_protective_execution_uses_own_fill_when_other_batch_opens(
     owner_id, account_id = await _seed_protective(db, quantity="3")
     # 执行前总持仓 3；本单成交 1、其它订单新开 3 → 执行后总持仓 5。
     executor = _ScriptedExecutor(["1"], db=db)
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_SequenceProtectiveGateway(["3", "5"]),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor, gateway=_SequenceProtectiveGateway(["3", "5"]))
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    row = await _fetch_protective_row(db)
     assert row.status == "ARMED"
     assert row.quantity == Decimal("2")
 
@@ -3693,44 +3591,12 @@ async def test_protective_execution_holds_executing_when_fill_projection_incompl
     owner_id, account_id = await _seed_protective(db, quantity="2")
     # 执行器报 2 手成交，但没有任何成交投影落库；持仓从 2 → 0。
     executor = _ScriptedExecutor(["2"])
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_SequenceProtectiveGateway(["2", "0"]),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor, gateway=_SequenceProtectiveGateway(["2", "0"]))
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_ORDER_UNVERIFIED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_ORDER_UNVERIFIED")
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("2")
     assert len(events) == 1
@@ -3749,49 +3615,17 @@ async def test_protective_rearm_blocked_when_residual_order_cancel_unconfirmed(
     await _seed_residual_order(db, account_id=account_id, protective_id="po-w1-09", status="SUBMITTED")
     # 本单成交 1 手；撤单接口调用成功但订单一直显示 SUBMITTED（未确认）。
     executor = _ScriptedExecutor(["1"], db=db, query_status="SUBMITTED")
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    session = _protective_session(account_id, owner_id, executor)
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
         calls_after_first = len(executor.calls)
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
 
     assert len(executor.cancelled) == 1
     assert calls_after_first == 1
     assert len(executor.calls) == 1  # 第二次 tick 不得重复平仓
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_REARM_BLOCKED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_REARM_BLOCKED")
     assert row.status == "EXECUTING"
     assert len(events) == 1
     assert events[0].severity == RiskSeverity.CRITICAL
@@ -3819,23 +3653,13 @@ async def test_protective_rearm_cooldown_prevents_per_second_retry(
             )
         ]
     )
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
+    session = _protective_session(account_id, owner_id, executor)
     async with protective_gateway(monkeypatch, account_id, now=datetime.now) as gateway:
         await gateway._check_protectives({account_id: session})
         await gateway._check_protectives({account_id: session})
 
     assert len(executor.calls) == 1
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    row = await _fetch_protective_row(db)
     assert row.status == "ARMED"
     assert row.quantity == Decimal("2")
 
@@ -3860,16 +3684,7 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
         completed=False,
     )
     executor = _ScriptedExecutor([zero, zero, zero])
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(),
-        executor=executor,
-        reconciled=False,
-        resync_complete=True,
-        active=True,
-    )
+    session = _protective_session(account_id, owner_id, executor)
     async with protective_gateway(monkeypatch, account_id, now=datetime.now) as gateway:
         await gateway._check_protectives({account_id: session})
         await gateway._check_protectives({account_id: session})
@@ -3877,17 +3692,8 @@ async def test_protective_rearm_exhausted_keeps_executing_and_writes_p0(
         await gateway._check_protectives({account_id: session})
 
     assert len(executor.calls) == 3
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_REARM_EXHAUSTED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_REARM_EXHAUSTED")
     assert row.status == "EXECUTING"
     assert len(events) == 1
     assert events[0].severity == RiskSeverity.CRITICAL
@@ -3924,23 +3730,11 @@ async def test_restart_recovers_executing_protective_to_armed_by_position(
         quantity="2",
         filled="2",
     )
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(total="1", today="1"),
-        executor=FakeExecutor(),
-        reconciled=False,
-        resync_complete=True,
-        active=True,
+    session = _protective_session(
+        account_id, owner_id, FakeExecutor(), gateway=_ProtectiveGateway(total="1", today="1")
     )
-    gateway = TradeGateway([], dry_run=True)
-    try:
-        await gateway._recover_protective_orders(session)
-    finally:
-        gateway._quote_redis.close()
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    await _recover_protective_orders(session)
+    row = await _fetch_protective_row(db)
     assert row.status == "ARMED"
     assert row.quantity == Decimal("1")
     assert "重启恢复" in str(row.error)
@@ -3959,24 +3753,12 @@ async def test_restart_recovery_uses_parent_remaining_not_total_position(
     await _seed_parent_fill(db, account_id=account_id, order_id="parent-a", quantity="6", filled="6")
     await _seed_parent_fill(db, account_id=account_id, order_id="other-batch", quantity="4", filled="4")
     await _seed_protective_close(db, account_id=account_id, protective_id="po-w1-09", quantity="2")
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        # 总持仓 8（本单剩余 4 + 其它订单 4）；旧逻辑会按 min(8, 6)=6 rearm。
-        gateway=_ProtectiveGateway(total="8", today="8"),
-        executor=FakeExecutor(),
-        reconciled=False,
-        resync_complete=True,
-        active=True,
+    # 总持仓 8（本单剩余 4 + 其它订单 4）；旧逻辑会按 min(8, 6)=6 rearm。
+    session = _protective_session(
+        account_id, owner_id, FakeExecutor(), gateway=_ProtectiveGateway(total="8", today="8")
     )
-    gateway = TradeGateway([], dry_run=True)
-    try:
-        await gateway._recover_protective_orders(session)
-    finally:
-        gateway._quote_redis.close()
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    await _recover_protective_orders(session)
+    row = await _fetch_protective_row(db)
     assert row.status == "ARMED"
     assert row.quantity == Decimal("4")  # 6 - 2，不得回到原量 6
     assert "父单剩余 4" in str(row.error)
@@ -3989,32 +3771,12 @@ async def test_restart_recovery_without_parent_keeps_executing_and_writes_p0(
     patch_protective_database(monkeypatch, db)
     patch_gateway_db(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(db, status="EXECUTING", quantity="2")
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(total="2", today="2"),
-        executor=FakeExecutor(),
-        reconciled=False,
-        resync_complete=True,
-        active=True,
+    session = _protective_session(
+        account_id, owner_id, FakeExecutor(), gateway=_ProtectiveGateway(total="2", today="2")
     )
-    gateway = TradeGateway([], dry_run=True)
-    try:
-        await gateway._recover_protective_orders(session)
-    finally:
-        gateway._quote_redis.close()
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_RECOVERY_UNVERIFIED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    await _recover_protective_orders(session)
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_RECOVERY_UNVERIFIED")
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("2")
     assert len(events) == 1
@@ -4046,32 +3808,12 @@ async def test_restart_recovery_with_incomplete_trade_projection_keeps_executing
         )
         parent.filled_quantity = Decimal("6")
         parent.status = "PARTIAL"
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(total="6", today="6"),
-        executor=FakeExecutor(),
-        reconciled=False,
-        resync_complete=True,
-        active=True,
+    session = _protective_session(
+        account_id, owner_id, FakeExecutor(), gateway=_ProtectiveGateway(total="6", today="6")
     )
-    gateway = TradeGateway([], dry_run=True)
-    try:
-        await gateway._recover_protective_orders(session)
-    finally:
-        gateway._quote_redis.close()
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
-        events = (
-            (
-                await db_session.execute(
-                    select(models.RiskEvent).where(models.RiskEvent.rule == "PROTECTIVE_RECOVERY_UNVERIFIED")
-                )
-            )
-            .scalars()
-            .all()
-        )
+    await _recover_protective_orders(session)
+    row = await _fetch_protective_row(db)
+    events = await _fetch_risk_events(db, "PROTECTIVE_RECOVERY_UNVERIFIED")
     assert row.status == "EXECUTING"
     assert row.quantity == Decimal("6")
     assert len(events) == 1
@@ -4084,23 +3826,11 @@ async def test_restart_marks_triggered_protective_without_position_filled(
     """崩溃后停在 TRIGGERED 且已无持仓的保护单明确置 FILLED。"""
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed_stuck_protective(db, status="TRIGGERED", quantity="2")
-    session = GatewaySession(
-        account_id=account_id,
-        owner_id=owner_id,
-        user_id="u",
-        gateway=_ProtectiveGateway(total="0", today="0"),
-        executor=FakeExecutor(),
-        reconciled=False,
-        resync_complete=True,
-        active=True,
+    session = _protective_session(
+        account_id, owner_id, FakeExecutor(), gateway=_ProtectiveGateway(total="0", today="0")
     )
-    gateway = TradeGateway([], dry_run=True)
-    try:
-        await gateway._recover_protective_orders(session)
-    finally:
-        gateway._quote_redis.close()
-    async with db.session() as db_session:
-        row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+    await _recover_protective_orders(session)
+    row = await _fetch_protective_row(db)
     assert row.status == "FILLED"
     assert "重启恢复" in str(row.error)
 
@@ -5495,7 +5225,7 @@ async def test_order_margin_check_binds_quote_to_command_account(
         return None
 
     patch_gateway_db(monkeypatch, _Database())
-    monkeypatch.setattr(tg_module, "evaluate_open_margin", _fake_evaluate)
+    monkeypatch.setattr(tg_margin, "evaluate_open_margin", _fake_evaluate)
 
     def _quote(_symbol: str, _contract: str, account_id: int | None = None) -> dict[str, Any]:
         calls.append(account_id)
@@ -5705,7 +5435,7 @@ class TestExecutionQuoteGateConsume:
         }
 
         async def _quote_check(_command: OrderCommand) -> Any:
-            return tg_module.ExecutionQuoteDenial(
+            return tg_guards.ExecutionQuoteDenial(
                 "QUOTE_UNAVAILABLE",
                 "执行行情不可用（CTP_NO_TICK）",
                 {

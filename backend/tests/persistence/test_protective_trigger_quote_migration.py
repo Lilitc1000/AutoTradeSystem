@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -24,6 +23,12 @@ from tests.persistence.alembic_helpers import (
 from tests.persistence.alembic_helpers import (
     execute_statements as _execute,
 )
+from tests.persistence.alembic_helpers import (
+    fetch_scalar as _scalar,
+)
+from tests.persistence.alembic_helpers import (
+    has_check_constraint as _has_check,
+)
 
 pytestmark = pytest.mark.db
 
@@ -32,15 +37,6 @@ PREVIOUS_REVISION = "a1b2c3d4e5f7"
 NEW_REVISION = "c2d3e4f5a6b7"
 USERNAME = "ctp-d-migration-owner"
 PROTECTIVE_ID = "po-ctp-d-migration"
-
-
-async def _scalar(url: str, sql: str, params: dict[str, Any] | None = None) -> Any:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            return (await conn.execute(text(sql), params or {})).scalar()
-    finally:
-        await engine.dispose()
 
 
 async def _columns(url: str) -> dict[str, tuple[str, int | None, str]]:
@@ -59,24 +55,6 @@ async def _columns(url: str) -> dict[str, tuple[str, int | None, str]]:
                 )
             ).all()
             return {row[0]: (row[1], row[2], row[3]) for row in rows}
-    finally:
-        await engine.dispose()
-
-
-async def _has_check(url: str) -> bool:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            value = (
-                await conn.execute(
-                    text(
-                        "SELECT 1 FROM pg_constraint "
-                        "WHERE conrelid = 'protective_orders'::regclass "
-                        "AND contype = 'c' AND conname LIKE '%trigger_quote_source%'"
-                    )
-                )
-            ).scalar()
-            return bool(value)
     finally:
         await engine.dispose()
 
@@ -166,7 +144,7 @@ async def test_upgrade_adds_nullable_trigger_quote_columns(alembic_env: str) -> 
     assert columns["trigger_quote_source"][2] == "YES"
     assert columns["trigger_quote_ts"][0] == "timestamp with time zone"
     assert columns["trigger_quote_ts"][2] == "YES"
-    assert await _has_check(url) is True
+    assert await _has_check(url, table="protective_orders", column="trigger_quote_source") is True
 
 
 async def test_downgrade_fails_closed_when_trigger_source_exists(
@@ -201,11 +179,11 @@ async def test_downgrade_fails_closed_when_trigger_source_exists(
     await _cleanup(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
     assert await _columns(url) == {}
-    assert await _has_check(url) is False
+    assert await _has_check(url, table="protective_orders", column="trigger_quote_source") is False
 
     _alembic("upgrade", NEW_REVISION, url=url)
     assert "trigger_quote_source" in await _columns(url)
-    assert await _has_check(url) is True
+    assert await _has_check(url, table="protective_orders", column="trigger_quote_source") is True
 
 
 async def test_trigger_quote_source_rejects_unknown_value(alembic_env: str) -> None:

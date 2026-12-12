@@ -101,6 +101,36 @@ async def fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) ->
         await engine.dispose()
 
 
+async def fetch_scalar(url: str, sql: str, params: dict[str, Any] | None = None) -> Any:
+    """在测试库执行只读查询并返回首行首列（无行返回 None）。"""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return (await conn.execute(text(sql), params or {})).scalar()
+    finally:
+        await engine.dispose()
+
+
+async def has_check_constraint(url: str, *, table: str, column: str) -> bool:
+    """判断 ``table`` 上是否存在名称包含 ``column`` 的 CHECK 约束。"""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            value = (
+                await conn.execute(
+                    text(
+                        "SELECT 1 FROM pg_constraint "
+                        "WHERE conrelid = CAST(:table AS regclass) "
+                        "AND contype = 'c' AND conname LIKE :pattern"
+                    ),
+                    {"table": table, "pattern": f"%{column}%"},
+                )
+            ).scalar()
+            return bool(value)
+    finally:
+        await engine.dispose()
+
+
 @lru_cache(maxsize=1)
 def _heads() -> tuple[str, ...]:
     """解析 ``alembic.ini`` 的脚本目录并返回全部 head（仅缓存一次）。"""

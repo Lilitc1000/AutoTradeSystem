@@ -16,25 +16,39 @@ import pytest
 
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.types import Price, Quantity
-from futures_trading.processes import tq_stream
+from futures_trading.processes import tq_derived, tq_stream
+from futures_trading.processes.derived_repair import DERIVED_DIRTY_TTL_SECONDS
 from futures_trading.processes.tick_final import LateBarLogReporter
-from futures_trading.processes.tq_stream import (
-    DERIVED_DIRTY_TTL_SECONDS,
+from futures_trading.processes.tq_bar_format import (
     _bar_from_row,
     _bar_payload,
-    _collect_persist_rows,
-    _configured_main_contract,
-    _is_new_bar,
-    _merge_derived_dirty_entries,
     _payload_from_bar,
-    _queue_persist_bars,
-    _quote_payload,
-    _record_derived_dirty,
-    _record_late_bars,
-    _resolve_contract,
     _to_beijing,
     _tq_source_channels,
+)
+from futures_trading.processes.tq_derived import (
+    _gap_dirty_marks,
+    _merge_derived_dirty_entries,
+    _record_derived_dirty,
+    _record_late_bars,
+    _report_seed_observations,
+)
+from futures_trading.processes.tq_persist import (
+    _collect_persist_rows,
+    _is_new_bar,
+    _queue_persist_bars,
+)
+from futures_trading.processes.tq_quote import _quote_payload
+from futures_trading.processes.tq_stream import (
+    _configured_main_contract,
+    _resolve_contract,
     _tq_symbol,
+)
+from futures_trading.processes.tq_watermark import (
+    _local_day_seed_bars,
+    _merge_seed_bars,
+    _seed_bucket_sources,
+    _seed_writable_bars,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import interval_name
 
@@ -685,7 +699,7 @@ class TestLocalDaySeed:
             "1m",
         )
 
-        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+        bars = _local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
 
         assert [bar.ts.isoformat() for bar, _source in bars] == [
             "2026-11-09T21:00:00",
@@ -700,7 +714,7 @@ class TestLocalDaySeed:
         from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        assert tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0)) == []
+        assert _local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0)) == []
 
     def test_merge_keeps_local_first_bar_and_tq_tail(self) -> None:
         """本地完整窗口打底，TQ 200 根覆盖同 ts 并补尾部，首根不能被抹掉。"""
@@ -713,7 +727,7 @@ class TestLocalDaySeed:
             _seed_bar("2026-11-10T09:00:00", 3610),  # 本地缺的尾部
         ]
 
-        merged = tq_stream._merge_seed_bars(local, tq)
+        merged = _merge_seed_bars(local, tq)
 
         assert [bar.ts.isoformat() for bar, _source in merged] == [
             "2026-11-09T21:00:00",
@@ -741,7 +755,7 @@ class TestLocalDaySeed:
             "rb",
             "1m",
         )
-        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+        bars = _local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
         aggregator = tq_stream.MultiIntervalAggregator("rb", {"day": 1440})
         aggregator.seed([bar for bar, _source in bars])
 
@@ -773,7 +787,7 @@ class TestLocalDaySeed:
         parquet_store.append_bars([_seed_bar("2026-11-09T21:01:00", 3601)], "rb", "1m", source="ctp")
         parquet_store.append_bars([_seed_bar("2026-11-09T21:02:00", 3602)], "rb", "1m")
 
-        bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
+        bars = _local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
 
         assert [source for _bar, source in bars] == ["tq", "ctp", "legacy"]
 
@@ -781,13 +795,13 @@ class TestLocalDaySeed:
         """seed 派生桶只有全桶 1m 来源为 tq 才可写；CTP/legacy/跨源不写。"""
         bucket = _seed_bar("2026-11-10T09:00:00", 3500, interval_minutes=5)
         pure_tq = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "tq") for i in range(5)]
-        assert tq_stream._seed_writable_bars([bucket], pure_tq) == [bucket]
+        assert _seed_writable_bars([bucket], pure_tq) == [bucket]
 
         mixed = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "ctp" if i == 2 else "tq") for i in range(5)]
-        assert tq_stream._seed_writable_bars([bucket], mixed) == []
+        assert _seed_writable_bars([bucket], mixed) == []
 
         legacy = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "legacy") for i in range(5)]
-        assert tq_stream._seed_writable_bars([bucket], legacy) == []
+        assert _seed_writable_bars([bucket], legacy) == []
 
     def test_seed_bucket_sources_uses_trading_day_for_day_bucket(self) -> None:
         """day 桶来源判定按交易日归属：前夜盘 21:00 也计入当日桶。"""
@@ -796,7 +810,7 @@ class TestLocalDaySeed:
             (_seed_bar("2026-11-09T21:00:00", 3600), "tq"),
             (_seed_bar("2026-11-10T09:00:00", 3610), "tq"),
         ]
-        assert tq_stream._seed_bucket_sources(day_bar, entries) == {"tq"}
+        assert _seed_bucket_sources(day_bar, entries) == {"tq"}
 
 
 class TestSeedKeepsTqSourceLabel:
@@ -936,7 +950,7 @@ class TestGapDirtyMarks:
     """缺根 / late_final / 1m 补写 dirty 闭环。"""
 
     def test_late_final_gap_marks_dirty(self) -> None:
-        marks = tq_stream._gap_dirty_marks(
+        marks = _gap_dirty_marks(
             {
                 "symbol": "ap",
                 "interval": "3m",
@@ -947,7 +961,7 @@ class TestGapDirtyMarks:
         assert marks == [("3m", datetime(2026, 12, 10, 14, 57), "late_final")]
 
     def test_missing_minute_gap_marks_dirty(self) -> None:
-        marks = tq_stream._gap_dirty_marks(
+        marks = _gap_dirty_marks(
             {
                 "symbol": "ap",
                 "interval": "5m",
@@ -958,9 +972,9 @@ class TestGapDirtyMarks:
         assert marks == [("5m", datetime(2026, 12, 10, 14, 55), "data_gap")]
 
     def test_non_derived_and_bad_gap_do_not_mark(self) -> None:
-        assert tq_stream._gap_dirty_marks({"interval": "day", "gap_start": "2026-12-10T00:00:00"}) == []
-        assert tq_stream._gap_dirty_marks({"interval": "1m", "gap_start": "2026-12-10T14:55:00"}) == []
-        assert tq_stream._gap_dirty_marks({"interval": "3m", "gap_start": "bad"}) == []
+        assert _gap_dirty_marks({"interval": "day", "gap_start": "2026-12-10T00:00:00"}) == []
+        assert _gap_dirty_marks({"interval": "1m", "gap_start": "2026-12-10T14:55:00"}) == []
+        assert _gap_dirty_marks({"interval": "3m", "gap_start": "bad"}) == []
 
     def test_mark_dirty_supports_1m_trigger_with_reason(self) -> None:
         client = _FakeRedis()
@@ -1008,13 +1022,13 @@ class TestSeedObservationsDoNotMarkDirty:
 
         writes: list[tuple[str, str, datetime]] = []
         monkeypatch.setattr(
-            tq_stream,
+            tq_derived,
             "_record_derived_dirty",
             lambda *args, **_kwargs: writes.append(args),
         )
 
         with caplog.at_level(logging.INFO, logger="tq_stream"):
-            tq_stream._report_seed_observations("rb", [], late, reporter=LateBarLogReporter())
+            _report_seed_observations("rb", [], late, reporter=LateBarLogReporter())
 
         # late 已被消费（不会在实时主循环再被当作 live 迟到写 dirty）
         assert aggregator.pop_late_bars() == []
@@ -1034,12 +1048,12 @@ class TestSeedObservationsDoNotMarkDirty:
 
         writes: list[tuple[str, str, datetime]] = []
         monkeypatch.setattr(
-            tq_stream,
+            tq_derived,
             "_record_derived_dirty",
             lambda *args, **_kwargs: writes.append(args),
         )
         with caplog.at_level(logging.INFO, logger="tq_stream"):
-            tq_stream._report_seed_observations(
+            _report_seed_observations(
                 "rb",
                 aggregator.pop_gaps(),
                 aggregator.pop_late_bars(),

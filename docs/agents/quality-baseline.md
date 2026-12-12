@@ -1573,6 +1573,138 @@ WQ-FS/WQ-FETCH/WQ-TYPE-C 未提交改动）。
 
 ---
 
+### 3.34 WQ-DUP4-FE 继续降低前端测试重复（2026-12-12）
+
+范围：在 §3.33 之后继续降低 frontend 重复块。只改 `frontend/tests` 的 fixture/helper、
+`scripts/quality/baseline/duplication.json` 与本文档，不改后端/业务代码、不删除测试/断言、
+不加 ignore/exclude、不 commit。基线 `e55ed57`。
+
+- **处理块**（按重复来源归并，多块重叠只计共享定义）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `tests/e2e/accounts.spec.ts` 三个 `test.describe` 的 `beforeEach`/`afterEach`（32L + 32L + 16L） | 新增同文件 `useAccountLifecycle(prefix)`：统一登录、记录/恢复原激活账号、按前缀清理；首个 describe 通过返回的 `originalActiveId` 读取，其余两处只注册生命周期 |
+  | `tests/e2e/backtest_multitimeframe_scan.spec.ts` 同文件两处 run 路由骨架（32L + 20L） | 新增同文件 `mockRunRoutes(page, runId)`：runs/详情/报告/成交/权益/品种列表公共 mock；扫描响应仍由各用例专设 |
+  | `tests/strategy_detail.spec.ts` 同文件两处 `editableDetail` 大对象（27L + 14L） | 新增 `codeDetailWithoutParams(rules)` + `MAIN_RULE`：仅 rules 由用例注入，versions/plan 常量收敛 |
+  | `tests/accounts_api.spec.ts` ↔ `cost_profiles_api.spec.ts`/`reconciliation_api.spec.ts`（录制型 fetch 的 `beforeEach`/`afterEach`，17L × 2） | `tests/helpers/api_fetch.ts` 新增 `useRecordingFetchFixture()`；三 spec 改用 `accountsFetch`/`costFetch`/`reconFetch` 独立变量名，避免同名重复定义告警 |
+  | `tests/e2e/keepalive_soak.spec.ts` ↔ `worker_soak.spec.ts`（`measureFps`/`waitForList`/`openDetail`/`pctChange`，29L + 28L） | 新增 `tests/e2e/soak_helpers.ts` 承载四个纯工具函数，两 spec 改为导入 |
+
+- **基线变化**：frontend clones **64→54**、duplicated_lines **1360→1116**、
+  percentage **1.1979%→0.9844%**、sources **545→546**（新增 `soak_helpers.ts`），
+  总行数 113530→113365。`baseline --update` 同时把 backend 基线从旧的 `caeb752`
+  收紧到 HEAD `e55ed57`（126/2696 → 108/2270），属于已合入拆分后的真实下降，不含本批后端改动。
+  基线由
+  `python3 scripts/quality/duplication.py baseline --update --reason "WQ-DUP4 前端测试 helper 收口"`
+  生成；`frontend/.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只搬移重复定义并改为共享导入，未删除测试文件、用例或断言；E2E 仅替换
+  mock/生命周期骨架，用例定位、断言、截图视口不变。受影响 Vitest 4 文件 **46 passed**。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope frontend` → **0**（54/1116/0.9844%）；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/naming/
+    duplication/frontend-boundaries/suppression-policy 全绿；test-helpers 仅下降 INFO）；
+  - `cd frontend && npm run lint` → **0 errors / 0 warnings**；
+  - `cd frontend && npx vue-tsc -b` → **0**；
+  - `npx vitest run tests/strategy_detail.spec.ts tests/accounts_api.spec.ts
+    tests/cost_profiles_api.spec.ts tests/reconciliation_api.spec.ts` → **46 passed**。
+- **非目标**：不改 `frontend/src` 业务组件（含 timeline CSS，保留 scoped 语义避免全局泄漏）；
+  不重构 kline 四 spec 的 `vi.hoisted` mock（hoisting 限制下收益/风险比低，保留后续批次）；
+  不跑全量 Vitest/E2E（实现者只跑受影响子集）。
+
+---
+
+### 3.35 WQ-DUP4-BE 继续降低后端测试重复（2026-12-12）
+
+> 任务原写「§3.34 WQ-DUP4-BE」；§3.34 已由 WQ-DUP4-FE 占用，为保持小节编号唯一，
+> 本批顺延为 §3.35，内容与验收口径不变。
+
+范围：在 §3.32（backend 126/2696）之后继续降低 backend 重复块。只改
+`backend/tests` 的 helper/测试与 `scripts/quality/baseline/duplication.json`、本文档，
+不改 `backend/src` 业务代码、不删除测试/用例/断言、不启用或关闭 lint、不加
+ignore/exclude、不 commit。基线 `e55ed57`（工作区含 WQ-DUP4-FE 未提交改动）。
+
+- **处理块**（按重复来源归并；原报告块号见 `jscpd-report.json`）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `tests/processes/test_build_intervals.py` 同文件 8 处 `saved`/`fake_load`/`fake_save`/`monkeypatch.setattr`/`build_symbol` 注入块（22 块 / 422 行） | 全部改用文件已有 `_capture_build(monkeypatch, df1, existing, *, replace/replace_start)`；返回值由 `saved`/`written` 承接，`test_default_merge...` 的 `assert build_symbol("rb") > 0` 改为 `assert written > 0`，所有 OHLCV/contract/OI/series 断言原样保留 |
+  | `tests/processes/test_trade_gateway.py` 同文件保护单 tick/恢复用例的 `GatewaySession` + `TradeGateway([], dry_run=True)` + `_protective_tick` 注入 + `db.session()` 查询块（20 块 / 530 行） | 新增同文件 `_protective_session()`（SIM/已 resync/未对账）、`_fetch_protective_row()`、`_fetch_risk_events(rule)`、`_recover_protective_orders()`；tick 用例统一复用 `tests/processes/_protective_gateway_support.py::protective_gateway`，执行/恢复断言原样保留 |
+  | `tests/persistence/test_protective_trigger_quote_migration.py` ↔ `test_strategy_intent_bar_source_migration.py`（`_scalar`/`_has_check` 与公共 import，28→33 行） | `tests/persistence/alembic_helpers.py` 新增 `fetch_scalar()`、`has_check_constraint(table, column)`；两测试删除本地 `_scalar`/`_has_check` 与 `typing.Any`，改用共享实现（CHECK 查询用 `CAST(:table AS regclass)` 参数化表名）。`test_strategy_intent...` 经新增 `tests/persistence/migration_support.py` re-export 导入，避免两文件头部再次逐行相同 |
+
+- **基线变化**（只更新 backend；frontend 维持 WQ-DUP4-FE 的 54/1116 不变）：
+  clones **126→107**、duplicated_lines **2696→2242**、percentage **1.1129%→0.9270%**、
+  sources **563→600**（统计口径含工作区分母变化）、总行数 240254→241847。基线由
+  `python3 scripts/quality/duplication.py baseline --update --reason "WQ-DUP4 后端测试 helper 收口"`
+  生成，未手工编辑；`.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只把重复的构造/查询脚手架下沉为 helper 或改用已有 helper，未删除测试文件、
+  用例或断言；`test_build_intervals`、`test_trade_gateway`、两个迁移测试全部重跑通过。
+  保护单用例仍分别断言 ARMED/EXECUTING/REJECTED/FILLED、风险事件 rule 与 CRITICAL 严重级别，
+  失败可定位到具体用例。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → **0**（107/2242/0.9270%）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations` → **0**；
+  - `bash scripts/agent/test.sh pytest tests/processes/test_build_intervals.py` → **34 passed**；
+  - `bash scripts/agent/test.sh pytest tests/processes/test_trade_gateway.py` → **157 passed**；
+  - `bash scripts/agent/test.sh pytest tests/persistence/test_protective_trigger_quote_migration.py
+    tests/persistence/test_strategy_intent_bar_source_migration.py` → **5 passed**。
+- **非目标**：不改 `backend/src` 业务代码（`strategy_live_*`、`executor`、`settlement_imports`
+  等 src 内重复块本批不动）；不重构 `test_strategy_live_core`/`test_trade_gateway_outbox`/
+  `test_order_outbox_dispatch` 的剩余重复（保留后续批次）；不跑 T2 全量/mig 车道全量。
+
+### 3.36 前端四个大页面拆分（2026-12-12）
+
+范围：只拆 `frontend/src` 的四个页面壳与共享 `KLineChart.vue`，不改路由、props/emits、
+API 调用、DOM 结构、`data-testid`、scoped 样式作用域与交互行为；不改后端；不 commit。
+基线 `e55ed57`（工作区含 WQ-DUP4 未提交改动）。
+
+- **拆分前后行数**（`git show HEAD:<path> | wc -l` → 当前）：
+
+  | 文件 | 前 | 后 | 抽出内容 |
+  |---|---:|---:|---|
+  | `features/settlement/SettlementsView.vue` | 1687 | 691 | `components/SettlementEquityTab.vue`（397）、`SettlementRecordList.vue`（215）、`SettlementDetailPanel.vue`（480）、`SettlementImportModal.vue`（328）；`lib/settlementDisplay.ts`（293）、`lib/settlementImport.ts`（7） |
+  | `features/cost/CostProfilesView.vue` | 1681 | 674 | `components/CostProfileCard.vue`（298）、`CostProfileFormModal.vue`（683）；`lib/costFormat.ts`（198） |
+  | `features/account/AccountsView.vue` | 1534 | 643 | `components/AccountRow.vue`（325）、`AccountFormCard.vue`（428）、`AccountSwitchModal.vue`（219）、`AccountCorrectionModal.vue`（139）；`lib/accountError.ts`（53） |
+  | `components/KLineChart.vue` | 1581 | 719 | `kline/KLineChartToolbar.vue`（109）、`KLineStackToolbar.vue`（59）、`KLineMarkerLayer.vue`（111）、`KLineParamDialog.vue`（153）、`KLineParamButton.vue`（16）；`kline/overlays.ts`（343）、`kline/interaction.ts`（390） |
+
+- **职责边界**：
+  - 结算：页面保留账号作用域/列表+权益请求/导入 API/详情加载；权益 Tab 自持 ECharts
+    重绘，记录列表与详情面板只渲染+转发事件，导入弹窗自持文件读取与表单、提交事件回页面；
+  - 成本：页面保留行情/版本加载、筛选/分批渲染与创建 API；卡片只展示与转发，表单弹窗
+    自持结构化表单/前端校验，API 仍在页面；
+  - 账号：页面保留 owner 作用域、列表/对账刷新、四种动作（测试/切换/纠正/删除）与 API；
+    行组件只渲染并 emits，表单/切换/纠正弹窗自持局部状态，提交事件回页面；
+  - K 线：`KLineChart.vue` 只保留窗口装载/增量同步/指标应用/生命周期；主题与 overlay 绘制
+    在 `overlays.ts`，hover/拖动/热区/保护线坐标在 `interaction.ts`，工具条/标记层/参数浮层
+    为独立组件。
+  - `data-testid`、`role`、`data-*` 锚点、`n-tabs display-directive="show"` 与 scoped CSS
+    归属随模板一起迁移，行为不变。
+
+- **命令与结果**：
+  - `cd frontend && npm run lint` → **0**（0 problems，`--max-warnings=0`）；
+  - `cd frontend && npx vue-tsc -b` → **0**；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/
+    naming/duplication/frontend-boundaries/suppression 全绿）；
+  - `npx vitest run tests/settlements_view.spec.ts tests/owner_scope_pages.spec.ts` → **25 passed**；
+  - `npx vitest run tests/accounts_view.spec.ts tests/accounts_auth_required.spec.ts
+    tests/accounts_owner_scope.spec.ts tests/accounts_retained.spec.ts
+    tests/accounts_reconciliation.spec.ts tests/account_switch.spec.ts` → **40 passed**；
+  - `npx vitest run tests/kline_chart_interaction.spec.ts tests/kline_chart_realtime.spec.ts
+    tests/kline_chart_focus.spec.ts tests/kline_chart_window.spec.ts
+    tests/kline_interval.spec.ts tests/kline_window.spec.ts` → **46 passed**；
+  - `npx vitest run tests/backtest_trade_markers.spec.ts tests/symbol_view.spec.ts
+    tests/market_symbol_keepalive.spec.ts tests/trading_desk.spec.ts
+    tests/backtest_routes.spec.ts tests/symbol_view_manual_view.spec.ts` → **54 passed**。
+
+- **体量告警**：`file_size` 对新文件 `CostProfileFormModal.vue`（683 行）给出 WARN（阈值 500，
+  fail 800），未超硬上限；表单字段+校验集中在一个弹窗内，后续如需继续收敛可把字段区拆成
+  独立展示组件。其余新文件均 <500。四个主文件均 <800（691/674/643/719）。
+
+- **非目标**：不改路由/API 契约/后端；不新增 `eslint-disable`/`any`/依赖；不调整
+  `data-testid` 或样式作用域语义；不跑全量 E2E（按 §5 只跑受影响 spec，容器不可用时由
+  主 agent 收口）。
+
+---
+
 ## 4. 不变量（逐条可检验）
 
 | 编号 | 不变量 | 检验方式 |

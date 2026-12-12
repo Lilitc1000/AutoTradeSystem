@@ -21,10 +21,8 @@ from futures_trading.processes.tick_final import (
     _emit_tick_final,
     _should_persist_tick_derived,
 )
-from futures_trading.processes.tq_stream import (
-    _payload_from_bar,
-    _queue_persist_bars,
-)
+from futures_trading.processes.tq_bar_format import _payload_from_bar
+from futures_trading.processes.tq_persist import _queue_persist_bars
 from futures_trading.trading.infrastructure.market_data import parquet_store
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     MultiIntervalAggregator,

@@ -30,6 +30,7 @@ from futures_trading.trading.application.execution import fill_writer as fill_wr
 from futures_trading.trading.application.execution.fill_writer import FillWriter
 from futures_trading.trading.domain.model.order import OrderStatus
 from futures_trading.trading.infrastructure.ctp import adapters as A
+from futures_trading.trading.infrastructure.ctp import ctp_market_data as MD
 from futures_trading.trading.infrastructure.ctp import worker as W
 
 # ---- Fake CTP 模块 ----
@@ -395,7 +396,7 @@ async def _start_trade_gateway(
 ) -> tuple[A.CtpTradeGateway, list[dict[str, Any]], Any, str]:
     """启动 fake worker 网关并提交一笔委托，返回 (网关, 投影记录, 订单, OrderRef)。"""
     _install_fake_mp(monkeypatch)
-    _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+    _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
     monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
     records: list[dict[str, Any]] = []
     gateway = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
@@ -422,11 +423,11 @@ class TestCtpMarketData:
 
         md.set_listeners(subscription=listener)
         await md._on_subscription_result(
-            A.UNSUBSCRIBE_RESULT,
+            W.UNSUBSCRIBE_RESULT,
             {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
         )
         await md._on_subscription_result(
-            A.UNSUBSCRIBE_RESULT,
+            W.UNSUBSCRIBE_RESULT,
             {"contract": "ag2702", "error_id": 31, "error_msg": "not subscribed"},
         )
 
@@ -448,7 +449,7 @@ class TestCtpMarketData:
         md.set_listeners(subscription=listener)
         with caplog.at_level(logging.INFO, logger=A.logger.name):
             await md._on_subscription_result(
-                A.SUBSCRIBE_RESULT,
+                W.SUBSCRIBE_RESULT,
                 {"contract": "ag2702", "error_id": 0, "error_msg": "CTP:No Error"},
             )
 
@@ -470,8 +471,8 @@ class TestCtpMarketData:
         """父侧契约：启动 worker 子进程并传入订阅合约列表。"""
         _install_fake_mp(monkeypatch)
         _fake_worker.calls.clear()
-        _fake_worker.queue_put = [{"type": A.READY, "trading_day": "20260101"}]
-        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        _fake_worker.queue_put = [{"type": W.READY, "trading_day": "20260101"}]
+        monkeypatch.setattr(MD, "run_ctp_worker", _fake_worker)
         md = A.CtpMarketData(A.CtpConfig(), FakeBus(), {"rb": _instrument()})
         md.subscribe(["rb"])
         await md.start()
@@ -486,9 +487,9 @@ class TestCtpMarketData:
         """崩溃隔离核心：worker 退出 → 父进程自动重启（计数递增）。"""
         _install_fake_mp(monkeypatch)
         _fake_worker.calls.clear()
-        _fake_worker.queue_put = [{"type": A.READY, "trading_day": "20260101"}]
+        _fake_worker.queue_put = [{"type": W.READY, "trading_day": "20260101"}]
         _fake_worker.exit_immediately = True  # 模拟崩溃
-        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        monkeypatch.setattr(MD, "run_ctp_worker", _fake_worker)
         md = A.CtpMarketData(A.CtpConfig(), FakeBus(), {"rb": _instrument()})
         md.subscribe(["rb"])
         await md.start()
@@ -511,12 +512,12 @@ class TestCtpMarketData:
         _fake_worker.calls.clear()
         _fake_worker.exit_immediately = False
         _fake_worker.queue_put = [
-            {"type": A.READY, "trading_day": "20260101"},
-            {"type": A.TICK, "data": _depth_dict("rb", "09:00:10", "3450")},
-            {"type": A.TICK, "data": _depth_dict("rb", "09:00:30", "3455")},
-            {"type": A.TICK, "data": _depth_dict("rb", "09:01:05", "3460")},
+            {"type": W.READY, "trading_day": "20260101"},
+            {"type": W.TICK, "data": _depth_dict("rb", "09:00:10", "3450")},
+            {"type": W.TICK, "data": _depth_dict("rb", "09:00:30", "3455")},
+            {"type": W.TICK, "data": _depth_dict("rb", "09:01:05", "3460")},
         ]
-        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        monkeypatch.setattr(MD, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         md = A.CtpMarketData(A.CtpConfig(account_id=331), bus, {"rb": _instrument()}, interval_minutes=1)
         md.subscribe(["rb"])
@@ -544,8 +545,8 @@ class TestCtpMarketData:
     async def test_pause_then_resume_resubscribes_current_contracts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """窗口外 pause 停 worker；恢复后按当前订阅集合重新订阅。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "trading_day": "20260101"}])
-        monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
+        _reset_fake_worker([{"type": W.READY, "trading_day": "20260101"}])
+        monkeypatch.setattr(MD, "run_ctp_worker", _fake_worker)
         md = A.CtpMarketData(
             A.CtpConfig(),
             FakeBus(),
@@ -572,7 +573,7 @@ class TestCtpTradeGateway:
     async def test_start_spawns_td_worker_and_waits_ready(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """交易侧：起 td worker 子进程（认证链在 worker 内），等 READY 置位。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -587,7 +588,7 @@ class TestCtpTradeGateway:
     async def test_submit_sends_cmd_to_worker_and_returns_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """发单：指令经队列下发 worker（CTP 调用不在父进程）。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         gw = A.CtpTradeGateway(A.CtpConfig(), bus)
@@ -612,7 +613,7 @@ class TestCtpTradeGateway:
 
     async def test_submit_sets_exchange_id_from_instrument(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         import asyncio
         from decimal import Decimal
@@ -646,7 +647,7 @@ class TestCtpTradeGateway:
 
     async def test_rtn_trade_fills_order_and_publishes_fill(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         gw = A.CtpTradeGateway(A.CtpConfig(), bus)
@@ -705,7 +706,7 @@ class TestCtpTradeGateway:
         ``本地=PENDING 柜台=SUBMITTED`` 并阻断报单。
         """
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         records: list[dict[str, Any]] = []
@@ -791,7 +792,7 @@ class TestCtpTradeGateway:
     async def test_submit_emits_pending_order_record_with_three_tuple(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """提交即写订单投影（PENDING/filled=0，三件套可查）。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 11, "session_id": 22}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         records: list[dict[str, Any]] = []
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
@@ -957,7 +958,7 @@ class TestCtpTradeGateway:
             assert "柜台未提供原因" in str(records[-1]["reject_reason"])
             await gw._handle_report(
                 {
-                    "type": A.ORDER_ERROR,
+                    "type": W.ORDER_ERROR,
                     "source": "OnRspOrderInsert",
                     "error_id": 31,
                     "error_msg": "资金不足",
@@ -977,7 +978,7 @@ class TestCtpTradeGateway:
         try:
             await gw._handle_report(
                 {
-                    "type": A.ORDER_ERROR,
+                    "type": W.ORDER_ERROR,
                     "source": "OnErrRtnOrderInsert",
                     "error_id": 42,
                     "error_msg": "",
@@ -995,7 +996,7 @@ class TestCtpTradeGateway:
     async def test_snapshot_reject_uses_status_msg_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """柜台快照拒单同样用 StatusMsg，而不是固定文案。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1014,7 +1015,7 @@ class TestCtpTradeGateway:
     async def test_late_reject_status_does_not_pollute_filled_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """已 FILLED 的订单收到迟到拒单状态不得写入 reject_reason。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1052,7 +1053,7 @@ class TestCtpTradeGateway:
 
     async def test_cancel_returns_cancelled_for_status_4(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1084,7 +1085,7 @@ class TestCtpTradeGateway:
     async def test_cancel_uses_three_tuple_from_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """撤单必须带提交会话的 FrontID+SessionID+OrderRef，禁止尾号兜底。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 11, "session_id": 22}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1109,7 +1110,7 @@ class TestCtpTradeGateway:
     ) -> None:
         """两个 order_id 尾号相同但 OrderRef 不同：恢复后撤单不串单。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 11, "session_id": 22}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 11, "session_id": 22}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1163,7 +1164,7 @@ class TestCtpTradeGateway:
 
     async def test_cancel_without_order_ref_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1177,7 +1178,7 @@ class TestCtpTradeGateway:
     async def test_order_ref_is_numeric_and_increasing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """SimNow 要求同会话 OrderRef 为递增数字；哈希尾号会被判重复。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
@@ -1201,7 +1202,7 @@ class TestCtpTradeGateway:
     ) -> None:
         """同一 signal 多轮追单必须各有独立 order_id，执行器汇总全部成交。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         gw = A.CtpTradeGateway(A.CtpConfig(), bus)
@@ -1332,7 +1333,7 @@ class TestCtpTradeGateway:
         from futures_trading.trading.infrastructure.persistence import models
 
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         bus = FakeBus()
         # 账号隔离：成交落库要求 payload 带 account_id，使用显式账号配置。
@@ -1452,7 +1453,7 @@ class TestCtpTradeGateway:
         OnErrRtnOrderInsert / OnRspError，同时不污染 reject_reason。
         """
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         records: list[dict[str, Any]] = []
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), record_sink=records.append)
@@ -1463,7 +1464,7 @@ class TestCtpTradeGateway:
             with caplog.at_level("WARNING", logger=A.__name__):
                 await gw._handle_report(
                     {
-                        "type": A.ORDER_ERROR,
+                        "type": W.ORDER_ERROR,
                         "source": "OnRspOrderInsert",
                         "error_id": 31,
                         "error_msg": "资金不足",
@@ -1497,7 +1498,7 @@ class TestCtpTradeGateway:
             )
             await gw._handle_report(
                 {
-                    "type": A.ACTION_ERROR,
+                    "type": W.ACTION_ERROR,
                     "source": "OnRspOrderAction",
                     "error_id": 26,
                     "error_msg": "CTP:报单已全成交或已撤销，不能再撤",
@@ -1526,7 +1527,7 @@ class TestCtpTradeGateway:
             )
             await gw._handle_report(
                 {
-                    "type": A.ACTION_ERROR,
+                    "type": W.ACTION_ERROR,
                     "source": "OnRspOrderAction",
                     "error_id": 42,
                     "error_msg": "撤单被拒绝",
@@ -1564,7 +1565,7 @@ class TestCtpTradeGateway:
             with caplog.at_level("WARNING", logger=A.__name__):
                 await gw._handle_report(
                     {
-                        "type": A.ACTION_ERROR,
+                        "type": W.ACTION_ERROR,
                         "source": source,
                         "error_id": 42,
                         "error_msg": "撤单被拒绝",
@@ -1637,13 +1638,13 @@ class TestCtpAccount:
         """Balance 缺失时不得回落 Available；权益查询 fail-closed。"""
         _install_fake_mp(monkeypatch)
         # worker 收到查询指令后把响应写独立查询队列
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_account": [
-                {"type": A.ACCOUNT, "data": {"Available": "123456.78"}},
-                {"type": A.ACCOUNT_DONE},
+                {"type": W.ACCOUNT, "data": {"Available": "123456.78"}},
+                {"type": W.ACCOUNT_DONE},
             ],
-            "query_position": [{"type": A.POSITION_DONE}],
+            "query_position": [{"type": W.POSITION_DONE}],
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
@@ -1672,15 +1673,15 @@ class TestQueryChannelIsolation:
         _install_fake_mp(monkeypatch)
         _reset_fake_worker(
             [
-                {"type": A.READY, "front_id": 1, "session_id": 2},
+                {"type": W.READY, "front_id": 1, "session_id": 2},
                 # 预置一条 POSITION 到实时队列：旧实现会被 _consume 取走并丢弃
-                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "9"}},
+                {"type": W.POSITION, "data": {"InstrumentID": "rb2701", "Position": "9"}},
             ]
         )
         _fake_worker.query_reply_on_cmd = {
             "query_position": [
                 {
-                    "type": A.POSITION,
+                    "type": W.POSITION,
                     "data": {
                         "InstrumentID": "rb2701",
                         "PosiDirection": "2",
@@ -1690,7 +1691,7 @@ class TestQueryChannelIsolation:
                         "PositionProfit": "-120.5",
                     },
                 },
-                {"type": A.POSITION_DONE},
+                {"type": W.POSITION_DONE},
             ]
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1712,13 +1713,13 @@ class TestQueryChannelIsolation:
     async def test_query_timeout_is_not_empty_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """查询未收到 DONE 必须超时失败，不能当“柜台无持仓”。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {"query_position": []}
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus())
         await gw.start()
         with pytest.raises(TimeoutError):
-            gw._query(A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.3)
+            gw._query(W.POSITION, W.POSITION, W.POSITION_DONE, timeout=0.3)
         await gw.stop()
 
     def test_worker_uses_parent_request_id_for_query(self) -> None:
@@ -1745,14 +1746,14 @@ class TestQueryChannelIsolation:
     async def test_balance_snapshot_returns_balance_not_available(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """equity 取 Balance（客户权益），Available 单独返回。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_account": [
                 {
-                    "type": A.ACCOUNT,
+                    "type": W.ACCOUNT,
                     "data": {"Balance": "100000.00", "Available": "80000.00"},
                 },
-                {"type": A.ACCOUNT_DONE},
+                {"type": W.ACCOUNT_DONE},
             ]
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1766,18 +1767,18 @@ class TestQueryChannelIsolation:
     async def test_query_error_raises_and_keeps_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """柜台查询 ErrorID!=0 必须抛错，不能当空快照覆盖。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_order": [
                 {
-                    "type": A.QUERY_ERROR,
+                    "type": W.QUERY_ERROR,
                     "error_id": 7,
                     "error_msg": "查询权限不足",
                 }
             ],
             "query_position": [
                 {
-                    "type": A.QUERY_ERROR,
+                    "type": W.QUERY_ERROR,
                     "error_id": 8,
                     "error_msg": "持仓查询失败",
                 }
@@ -1796,23 +1797,23 @@ class TestQueryChannelIsolation:
     async def test_reconciliation_snapshot_uses_query_queue(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """对账四类查询都从独立队列取响应（不依赖实时消费者）。"""
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_order": [
-                {"type": A.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
-                {"type": A.ORDER_SNAPSHOT_DONE},
+                {"type": W.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
+                {"type": W.ORDER_SNAPSHOT_DONE},
             ],
             "query_trade": [
-                {"type": A.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
-                {"type": A.TRADE_SNAPSHOT_DONE},
+                {"type": W.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
+                {"type": W.TRADE_SNAPSHOT_DONE},
             ],
             "query_position": [
-                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
-                {"type": A.POSITION_DONE},
+                {"type": W.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
+                {"type": W.POSITION_DONE},
             ],
             "query_account": [
-                {"type": A.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
-                {"type": A.ACCOUNT_DONE},
+                {"type": W.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
+                {"type": W.ACCOUNT_DONE},
             ],
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1834,23 +1835,23 @@ class TestQueryChannelIsolation:
         ERROR/WARNING，由 _query 抛错后上层记录。
         """
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         _fake_worker.query_reply_on_cmd = {
             "query_order": [
-                {"type": A.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
-                {"type": A.ORDER_SNAPSHOT_DONE},
+                {"type": W.ORDER_SNAPSHOT, "data": {"OrderRef": "101", "InstrumentID": "rb2701"}},
+                {"type": W.ORDER_SNAPSHOT_DONE},
             ],
             "query_trade": [
-                {"type": A.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
-                {"type": A.TRADE_SNAPSHOT_DONE},
+                {"type": W.TRADE_SNAPSHOT, "data": {"TradeID": "T1", "OrderRef": "101"}},
+                {"type": W.TRADE_SNAPSHOT_DONE},
             ],
             "query_position": [
-                {"type": A.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
-                {"type": A.POSITION_DONE},
+                {"type": W.POSITION, "data": {"InstrumentID": "rb2701", "Position": "1"}},
+                {"type": W.POSITION_DONE},
             ],
             "query_account": [
-                {"type": A.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
-                {"type": A.ACCOUNT_DONE},
+                {"type": W.ACCOUNT, "data": {"TradingDay": "20261111", "Balance": "100000.00"}},
+                {"type": W.ACCOUNT_DONE},
             ],
         }
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
@@ -1873,7 +1874,7 @@ class TestQueryChannelIsolation:
 class TestSessionEpoch:
     async def test_ready_after_restart_bumps_epoch_and_notifies(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_mp(monkeypatch)
-        _reset_fake_worker([{"type": A.READY, "front_id": 1, "session_id": 2}])
+        _reset_fake_worker([{"type": W.READY, "front_id": 1, "session_id": 2}])
         monkeypatch.setattr(A, "run_ctp_worker", _fake_worker)
         resets: list[int] = []
         gw = A.CtpTradeGateway(A.CtpConfig(), FakeBus(), on_session_reset=lambda: resets.append(gw.session_epoch))
@@ -1881,11 +1882,11 @@ class TestSessionEpoch:
         assert gw.session_epoch == 1  # 首次就绪
         assert resets == []  # 首次不触发“重启”同步
 
-        await gw._handle_report({"type": A.READY, "front_id": 3, "session_id": 4})
+        await gw._handle_report({"type": W.READY, "front_id": 3, "session_id": 4})
         assert gw.session_epoch == 2
         assert resets == [2]  # 重启 READY 触发上层修复
 
-        await gw._handle_report({"type": A.DISCONNECTED, "reason": 4097})
+        await gw._handle_report({"type": W.DISCONNECTED, "reason": 4097})
         assert gw.session_epoch == 3
         assert gw.ready is False
         with pytest.raises(RuntimeError, match="未就绪"):
@@ -1915,7 +1916,7 @@ class TestAuthFailureRecovery:
         with caplog.at_level(logging.ERROR, logger=A.logger.name):
             await gw._handle_report(
                 {
-                    "type": A.AUTH_ERROR,
+                    "type": W.AUTH_ERROR,
                     "source": "OnRspUserLogin",
                     "error_id": 8,
                     "error_msg": "CTP:登录失败",
@@ -1931,7 +1932,7 @@ class TestAuthFailureRecovery:
             gw.submit(_command())
 
         # worker 重建后 READY：ready 恢复、epoch 继续增长、触发上层重新对账
-        await gw._handle_report({"type": A.READY, "front_id": 5, "session_id": 6})
+        await gw._handle_report({"type": W.READY, "front_id": 5, "session_id": 6})
         assert gw.ready is True
         assert gw.session_epoch == 3
         assert resets == [3]
@@ -1992,10 +1993,10 @@ class TestWorkerRestartQueues:
         old_query = _queue.Queue()
         gw._cmd_queue = old_cmd
         gw._query_queue = old_query
-        gw._query_stale = [{"type": A.POSITION}]
+        gw._query_stale = [{"type": W.POSITION}]
         gw._ready.set()
         old_cmd.put({"action": "submit", "values": {"OrderRef": "stale"}})
-        old_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "rb2701"}})
+        old_query.put({"type": W.POSITION, "request_id": 1, "data": {"InstrumentID": "rb2701"}})
 
         gw._restart_worker()
         try:
@@ -2029,7 +2030,7 @@ class TestWorkerRestartQueues:
 
         def _run() -> None:
             try:
-                gw._query(A.POSITION, A.POSITION, A.POSITION_DONE, timeout=0.5)
+                gw._query(W.POSITION, W.POSITION, W.POSITION_DONE, timeout=0.5)
             except BaseException as exc:  # noqa: BLE001 - 测试线程收集回调与断言异常，避免线程静默终止
                 errors.append(exc)
 
@@ -2039,8 +2040,8 @@ class TestWorkerRestartQueues:
         # 放进新队列；旧查询若读新队列会串响应，正确实现应继续等旧队列。
         new_query = _queue.Queue()
         gw._query_queue = new_query
-        new_query.put({"type": A.POSITION, "request_id": 1, "data": {"InstrumentID": "wrong"}})
-        new_query.put({"type": A.POSITION_DONE, "request_id": 1})
+        new_query.put({"type": W.POSITION, "request_id": 1, "data": {"InstrumentID": "wrong"}})
+        new_query.put({"type": W.POSITION_DONE, "request_id": 1})
         thread.join(timeout=3)
         assert not thread.is_alive()
         assert len(errors) == 1

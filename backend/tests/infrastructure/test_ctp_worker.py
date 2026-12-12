@@ -22,6 +22,7 @@ import pytest
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.trading.infrastructure.ctp import adapters as A
+from futures_trading.trading.infrastructure.ctp import ctp_market_data as MD
 from futures_trading.trading.infrastructure.ctp import worker as W
 from tests.support.patching import replace_attr
 
@@ -548,7 +549,7 @@ def test_ctp_md_worker_start_ignores_unused_overlong_auth_code(monkeypatch: pyte
             return SimpleNamespace(pid=4242, start=lambda: None)
 
     monkeypatch.setattr(multiprocessing, "get_context", lambda _name: _FakeCtx())
-    monkeypatch.setattr(A, "run_ctp_worker", lambda *_a, **_k: None)
+    monkeypatch.setattr(MD, "run_ctp_worker", lambda *_a, **_k: None)
     config = A.CtpConfig(
         app_id="a" * 33,
         auth_code="a" * 17,

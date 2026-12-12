@@ -64,51 +64,68 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from futures_trading.common.beijing_time import CST, to_cst
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
-from futures_trading.common.market_data_dto import Bar, Tick
+from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.settings import persist_bars_enabled
-from futures_trading.common.trading_calendar import TradingCalendarError
-from futures_trading.common.types import Price, Quantity
 from futures_trading.processes.bar_persist import (
     append_canonical_bars,
     persist_tick_bar,
     publish_bar_persist_failed,
 )
-from futures_trading.processes.derived_repair import (
-    DERIVED_DIRTY_MAX_ENTRIES,
-    DERIVED_DIRTY_TTL_SECONDS,
-    is_derived_interval,
-    mark_dirty,
-    merge_dirty_entries,
-    record_dirty_entries,
-)
+from futures_trading.processes.derived_repair import is_derived_interval, mark_dirty
 from futures_trading.processes.tick_final import (
     LateBarLogReporter,
     TickFinalState,
     _emit_tick_final,
-    _is_session_last_bar,
     _should_persist_tick_derived,
+)
+from futures_trading.processes.tq_bar_format import (
+    INTERVAL_SECONDS,
+    _bar_from_row,
+    _bar_payload,
+    _payload_from_bar,
+    _quote_tick,
+    _to_beijing,
+    _tq_source_channels,
+)
+from futures_trading.processes.tq_derived import (
+    _gap_dirty_marks,
+    _record_late_bars,
+    _report_seed_observations,
+)
+from futures_trading.processes.tq_persist import (
+    _collect_forming_bars,
+    _collect_persist_rows,
+    _queue_persist_bars,
+    _recent_session_end,
+    _row_mapping,
+)
+from futures_trading.processes.tq_quote import (
+    QUOTE_BATCH_INTERVAL_SECONDS,
+    QuoteBatchPublisher,
+    _opt,
+    _quote_payload,
+)
+from futures_trading.processes.tq_watermark import (
+    _load_watermarks,
+    _local_day_seed_bars,
+    _merge_seed_bars,
+    _seed_writable_bars,
+    _watermark_for,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     AGG_INTERVALS,
-    GapInfo,
     MultiIntervalAggregator,
-    bucket_start,
-    day_window,
     expected_minutes,
     interval_name,
-    trading_day_start,
-    trading_segments,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregator import (
     BarAggregator,
@@ -116,30 +133,19 @@ from futures_trading.trading.infrastructure.market_data.bar_aggregator import (
 )
 from futures_trading.trading.infrastructure.market_data.bar_canonical_arbiter import (
     CTP_SOURCE_CHANNEL_PREFIX,
-    TQ_SOURCE_CHANNEL_PREFIX,
     CanonicalBar,
     CanonicalBarArbiter,
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
-    BAR_SOURCE_LEGACY,
     BAR_SOURCE_TICK,
     append_bars,
-    df_to_bars,
     latest_ts,
-    load_bars_range,
-    normalize_bar_source,
-)
-from futures_trading.trading.infrastructure.market_data.quote_reader import (
-    DEFAULT_DISPLAY_MAX_AGE_SECONDS,
-    QuoteQuality,
 )
 from futures_trading.trading.infrastructure.messaging.bus import (
     QUOTE_SNAPSHOT_TTL_SECONDS,
 )
 
 if TYPE_CHECKING:
-    import pandas as pd
-
     from futures_trading.common.settings import Settings
 
 logger = logging.getLogger("tq_stream")
@@ -158,790 +164,6 @@ SUBSCRIBE_RETRY_INTERVAL_SECONDS = 60
 _CTP_BAR_DRAIN_LIMIT = 500
 # 1m 缺口标记 TTL：覆盖一个长假，避免标记过早过期导致上层误评估
 DATA_GAP_TTL_SECONDS = 7 * 24 * 3600
-# 迟到 1m / 缺根 data_gap 的派生重建标记统一由 derived_repair 写入
-# （DERIVED_DIRTY_TTL_SECONDS / DERIVED_DIRTY_MAX_ENTRIES 同源）。
-# 收盘末根 tick flush 探测窗口：session 结束后仍在窗口内检查（幂等守卫防重复）。
-# 主循环唤醒 5s（tick forming 时 1s），窗口只需覆盖一次循环抖动。
-SESSION_FLUSH_GRACE = timedelta(minutes=5)
-
-# tq_stream 只向 TQSDK 订阅 1m；全部页面周期由本地聚合（见 AGG_INTERVALS）
-INTERVAL_SECONDS = {"1m": 60}
-
-# 全品种行情汇总：列表页只订阅这一条频道，避免 86 条 md.tick 连接/频道放大。
-# 200–500ms 汇总一次；内容与上次完全相同不重发（收盘/休市/心跳不刷屏）。
-QUOTE_BATCH_CHANNEL = "md.quotes.batch"
-QUOTE_BATCH_INTERVAL_SECONDS = 0.4
-
-
-def _opt(value: Any) -> str | None:
-    if value is None or value != value:  # None / NaN
-        return None
-    return str(value)
-
-
-def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
-    """TQSDK quote → tick payload（与 CTP 的 tick_to_payload 约定一致）。
-
-    前端消费约定：last/bid1/ask1/pre_close/open/high/low/avg 为标量字符串；
-    bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
-
-    F-71：TQSDK ``Quote`` 的当日最高/最低/均价字段名是
-    ``highest`` / ``lowest`` / ``average``（tqsdk 3.10.3 `objs.Quote` 不存在
-    ``high`` / ``low`` / ``avg_price``，取错会全部得到 None → md:last 的快照
-    high/low/avg 恒为 null）。对外 payload 键名保持 CTP 契约的 high/low/avg，
-    消费侧（前端 QuoteSnapshot、trade_gateway._tick_from_snapshot）不变。
-    """
-
-    def _f(field: str) -> str | None:
-        return _opt(getattr(quote, field, None))
-
-    bids, asks = [], []
-    for i in range(1, 6):
-        p, v = _f(f"bid_price{i}"), _f(f"bid_volume{i}")
-        if p is not None:
-            bids.append([p, v or "0"])
-        p, v = _f(f"ask_price{i}"), _f(f"ask_volume{i}")
-        if p is not None:
-            asks.append([p, v or "0"])
-    return {
-        "symbol": symbol,
-        "ts": str(getattr(quote, "datetime", "")),
-        "last": _f("last_price") or "",
-        "volume": _f("volume") or "0",
-        "open_interest": _f("open_interest") or "0",
-        "bid1": _f("bid_price1"),
-        "ask1": _f("ask_price1"),
-        "pre_close": _f("pre_close"),
-        # 昨结算价——期货涨跌幅的法定基准（股票才用昨收）
-        "pre_settlement": _f("pre_settlement"),
-        "open": _f("open"),
-        # F-71：TQSDK 字段名 highest/lowest/average，对外契约仍是 high/low/avg
-        "high": _f("highest"),
-        "low": _f("lowest"),
-        "avg": _f("average"),
-        "turnover": _f("amount"),
-        "bids": bids,
-        "asks": asks,
-        # md:last 语义收敛为 TQ-only；source 供读端/前端区分来源。
-        "source": "tq",
-        "depth_levels": min(len(bids), len(asks)),
-        "contract": getattr(quote, "underlying_symbol", "") or symbol,
-    }
-
-
-def _decimal_or_none(value: Any) -> Decimal | None:
-    """宽松解析行情字段；空串/非法/非有限一律 None（不得按 0 兜底）。"""
-    if value is None or value == "":
-        return None
-    try:
-        parsed = Decimal(str(value))
-    except (ArithmeticError, ValueError):
-        return None
-    return parsed if parsed.is_finite() else None
-
-
-def _quote_change(last: Any, pre_settlement: Any) -> tuple[float | None, float | None]:
-    """按同源昨结算算涨跌（与 ``router/market._apply_quote_change`` 同口径）。
-
-    期货涨跌幅基准是**昨结算价**，不是昨收盘；基准缺失/为 0 时不给涨跌，
-    绝不用 ``pre_close``/日线兜底（INV-80-7）。
-    """
-    last_value = _decimal_or_none(last)
-    base = _decimal_or_none(pre_settlement)
-    if last_value is None or base is None or base == 0:
-        return None, None
-    delta = last_value - base
-    return float(delta), round(float(delta / base * 100), 2)
-
-
-def _quote_age_seconds(ts: str, now: datetime) -> float | None:
-    """quote 时间戳（北京时间字符串）→ 距 now 的秒数；缺失/非法返回 None。"""
-    if not ts:
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts)
-    except ValueError:
-        return None
-    if parsed.tzinfo is not None:  # 协议层防御：统一为容器本地 naive 时间
-        parsed = to_cst(parsed).replace(tzinfo=None)
-    return (now - parsed).total_seconds()
-
-
-def _in_trading_session(symbol: str, now: datetime) -> bool:
-    """now 是否落在该品种的精确交易时段内（静态 session 表，不查日历）。"""
-    return bool(trading_segments(symbol, now, now + timedelta(seconds=1)))
-
-
-def _quote_quality(symbol: str, payload: Mapping[str, Any], now: datetime) -> QuoteQuality:
-    """批量行情质量：TQ 只作展示源，永不 executable。
-
-    - 非交易时段（含午休/收盘后）→ ``closed``：保留收盘价/昨结算/涨跌供展示；
-    - 交易时段内 60s 内有更新 → ``display_only``；超过 60s → ``stale``；
-    - 无最新价 → ``unavailable``（不伪装成可展示）。
-    """
-    if not payload.get("last"):
-        return QuoteQuality.UNAVAILABLE
-    if not _in_trading_session(symbol, now):
-        return QuoteQuality.CLOSED
-    age = _quote_age_seconds(str(payload.get("ts") or ""), now)
-    if age is None or age > DEFAULT_DISPLAY_MAX_AGE_SECONDS:
-        return QuoteQuality.STALE
-    return QuoteQuality.DISPLAY_ONLY
-
-
-def _batch_quote_entry(symbol: str, quote: Any, now: datetime) -> dict[str, Any]:
-    """单个品种的批量行情项：tick 全字段 + 涨跌 + 质量。
-
-    ``quote is None``（订阅失败品种）仍输出一条 ``unavailable`` 占位，
-    保证列表页的品种集合稳定（与 REST 批量行情同口径：不静默丢品种）。
-    """
-    payload = _quote_payload(quote, symbol)
-    if quote is None:
-        payload["contract"] = ""
-    change, change_pct = _quote_change(payload.get("last"), payload.get("pre_settlement"))
-    quality = _quote_quality(symbol, payload, now)
-    payload.update(
-        {
-            "change": change,
-            "change_pct": change_pct,
-            "quality": quality.value,
-            "available": quality is not QuoteQuality.UNAVAILABLE,
-            # TQ 不是交易执行源（LIVE 只认本账号 CTP 快照），批量行情永远不可执行。
-            "executable": False,
-            "live": quality is QuoteQuality.DISPLAY_ONLY,
-        }
-    )
-    return payload
-
-
-def _batch_payload(
-    quotes: Mapping[str, Any],
-    *,
-    now: datetime,
-    symbols: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """全品种行情汇总 payload（``md.quotes.batch`` 单条频道）。
-
-    ``symbols`` 中的品种即使 quote 订阅失败也输出 unavailable 占位；``quotes``
-    里按需订阅新增的品种一并纳入。顶层 ``ts`` 取本轮最新 quote 时间（不用
-    ``datetime.now()``，否则每次节拍都变化，内容去重永远失效）。
-    """
-    codes = list(dict.fromkeys([*(symbols or ()), *quotes]))
-    items = {symbol: _batch_quote_entry(symbol, quotes.get(symbol), now) for symbol in codes}
-    latest_ts = max((str(item.get("ts") or "") for item in items.values()), default="")
-    return {
-        "type": "quotes.batch",
-        "source": "tq",
-        "count": len(items),
-        "ts": latest_ts,
-        "quotes": items,
-    }
-
-
-class QuoteBatchPublisher:
-    """按最小间隔把全品种 quote 汇总为单条 ``md.quotes.batch``。
-
-    - 最小间隔由主循环 wait_update deadline 节拍保障（默认 0.4s，200–500ms）；
-    - 内容与上次发布完全相同则**不重发**（收盘/休市/30s 兜底心跳都不会刷屏）；
-    - ``force=True`` 只用于启动初值，仍然遵守内容去重（不会重复发同一份）。
-    """
-
-    def __init__(
-        self,
-        publish: Callable[[str, dict[str, Any]], None],
-        *,
-        interval_seconds: float = QUOTE_BATCH_INTERVAL_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._publish = publish
-        self._interval = max(interval_seconds, 0.0)
-        self._clock = clock
-        self._last_at: float | None = None
-        self._last_quotes: dict[str, dict[str, Any]] | None = None
-
-    def maybe_publish(
-        self,
-        quotes: Mapping[str, Any],
-        *,
-        now: datetime,
-        symbols: Sequence[str] | None = None,
-        force: bool = False,
-    ) -> bool:
-        """到达节拍且有内容变化时发布一次；返回是否真的发出。"""
-        moment = self._clock()
-        if not force and self._last_at is not None and moment - self._last_at < self._interval:
-            return False
-        self._last_at = moment
-        batch = _batch_payload(quotes, now=now, symbols=symbols)
-        if batch["quotes"] == self._last_quotes:
-            return False
-        self._last_quotes = batch["quotes"]
-        self._publish(QUOTE_BATCH_CHANNEL, batch)
-        return True
-
-
-def _to_beijing(value: Any) -> pd.Timestamp:
-    """TQSDK datetime（UTC 纳秒）→ 北京时间 naive datetime。
-
-    TQSDK 的 kline datetime 列是 unix epoch 纳秒（UTC）——直接 pd.Timestamp
-    得到的是 UTC 时间，必须 +8h 转北京（fetch_tq 同样处理），否则落盘的
-    bar 时间会差 8 小时、排序错乱。
-
-    某些 tqsdk 版本的 datetime 列是 float64 纳秒纪元（1.79e18，ulp≈256ns），
-    `pd.Timestamp(float)` 会带 ns 级偏移，导致同一分钟出现两个 ts。bar 的 ts
-    都是整分钟，round 到秒（10^9 ns 恰为 ulp 的整数倍，float 可精确表示）
-    即可无损恢复。
-    """
-    import pandas as pd
-
-    if isinstance(value, float):
-        value = int(round(value, -9))
-    return pd.Timestamp(value, tz="UTC").tz_convert(CST.key).tz_localize(None)
-
-
-def _bar_payload(row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool) -> dict[str, Any]:
-    """TQSDK kline row → bar payload（与 CTP 的 _bar_payload 约定一致）。
-
-    F-82：实时 payload 必须显式携带 ``final``——消费侧对缺字段 fail-closed
-    （forming 只更新缓存、不驱动策略决策）。``final`` 不用默认值，强制发布
-    入口显式声明终态，避免把 forming 冒充 final。
-    """
-    return {
-        "symbol": symbol,
-        "contract": contract,
-        "interval_minutes": interval_minutes,
-        "ts": _to_beijing(row.get("datetime")).isoformat(),
-        "open": str(row.get("open", "")),
-        "high": str(row.get("high", "")),
-        "low": str(row.get("low", "")),
-        "close": str(row.get("close", "")),
-        "volume": str(row.get("volume", "")),
-        "open_interest": str(row.get("close_oi", "")),
-        "final": bool(final),
-        # TQ kline 才是定稿来源；tick 兜底由 `_payload_from_bar` 单独标记
-        "provisional": False,
-        "partial": False,
-        "source": "tq",
-    }
-
-
-def _bar_from_row(row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool = True) -> Bar:
-    """TQSDK kline row → 落盘 Bar。
-
-    F-88：open_interest 必须取 close_oi，与 `_bar_payload` 发布口径一致；
-    否则实时落盘的 1m/大周期 OI 恒为 0。NaN/缺失按 0 处理，不写 NaN。
-    F-82：``final`` 仅用于内存语义（Parquet 不落该字段）；默认 True 只服务
-    历史/测试构造，实时路径必须显式传。
-    """
-    return Bar(
-        symbol=symbol,
-        interval_minutes=interval_minutes,
-        ts=_to_beijing(row["datetime"]).to_pydatetime(),
-        open=Price(Decimal(str(row["open"]))),
-        high=Price(Decimal(str(row["high"]))),
-        low=Price(Decimal(str(row["low"]))),
-        close=Price(Decimal(str(row["close"]))),
-        volume=Quantity(Decimal(str(row["volume"]))),
-        open_interest=Quantity(Decimal(_opt(row.get("close_oi")) or "0")),
-        contract=contract,
-        final=final,
-    )
-
-
-def _quote_tick(quote: Any, symbol: str) -> Tick | None:
-    """TQ quote → Tick（秒级 1m forming 聚合输入）。
-
-    TQSDK ``Quote.datetime`` 是**北京时间字符串**（不是 kline 的 UTC 纳秒
-    纪元，见 `_to_beijing`），可直接当本地 tick 时间。缺时间/缺最新价/价格
-    或量不可转 Decimal（空串、非数字）时返回 None（不喂聚合器，等下一次
-    有效行情更新）——异常若从这里冒泡会终止整个 tq_stream 进程。
-    """
-    raw_ts = str(getattr(quote, "datetime", "") or "")
-    last = _opt(getattr(quote, "last_price", None))
-    if not raw_ts or last is None:
-        return None
-    try:
-        ts = datetime.fromisoformat(raw_ts)
-    except ValueError:
-        return None
-    if ts.tzinfo is not None:  # 协议层防御：统一为容器本地 naive 时间
-        ts = to_cst(ts).replace(tzinfo=None)
-    try:
-        return Tick(
-            symbol=symbol,
-            ts=ts,
-            last_price=Price(Decimal(last)),
-            volume=Quantity(Decimal(_opt(getattr(quote, "volume", None)) or "0")),
-            open_interest=Quantity(Decimal(_opt(getattr(quote, "open_interest", None)) or "0")),
-        )
-    except (ArithmeticError, TypeError, ValueError):
-        # decimal.InvalidOperation 属 ArithmeticError；空串/非数字行情按无效丢弃
-        return None
-
-
-def _payload_from_bar(bar: Bar, contract: str) -> dict[str, Any]:
-    """domain Bar → 总线 payload（与 `_bar_payload` 同契约，供秒级 forming 复用）。"""
-    return {
-        "symbol": bar.symbol,
-        "contract": contract,
-        "interval_minutes": bar.interval_minutes,
-        "ts": bar.ts.isoformat(),
-        "open": str(bar.open),
-        "high": str(bar.high),
-        "low": str(bar.low),
-        "close": str(bar.close),
-        "volume": str(bar.volume),
-        "open_interest": str(bar.open_interest),
-        "final": bool(bar.final),
-        # 2026-11-16：tick 兜底的 1m 末根（及由其驱动的大周期）只是暂定终态，
-        # 策略运行时必须忽略；TQ final 后到同 ts 覆盖后 provisional=False。
-        "provisional": bool(bar.provisional),
-        # 2026-11-17：day 桶缺首根/不完整时的 partial forming（final=False），
-        # 只供页面实时跳动，不落盘、不驱动策略。
-        "partial": bool(bar.partial),
-        "source": "tick" if bar.provisional else "tq",
-    }
-
-
-def _tq_source_channels(symbol: str, payload: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    """TQ 源频道发布计划（CTP-B）：只发 ``source=tq`` 的 bar。
-
-    ``md.bar.tq.{symbol}`` 是 LIVE 策略/仲裁的 TQ 源；tick provisional
-    （``source=tick``）只是 canonical 展示兜底，不得混入 TQ 源频道。
-    """
-    if str(payload.get("source") or "") != "tq":
-        return []
-    return [(f"{TQ_SOURCE_CHANNEL_PREFIX}.{symbol}", dict(payload))]
-
-
-def _merge_derived_dirty_entries(
-    existing_raw: str | None,
-    entry: Mapping[str, Any],
-    *,
-    limit: int = DERIVED_DIRTY_MAX_ENTRIES,
-) -> list[dict[str, Any]]:
-    """薄委托：dirty list 合并唯一实现在 ``derived_repair.merge_dirty_entries``。
-
-    保留本函数名供既有单测/调用方使用；tq_stream 不再维护第二份合并逻辑。
-    """
-    return merge_dirty_entries(existing_raw, entry, limit=limit)
-
-
-def _record_derived_dirty(
-    client: Any,
-    key: str,
-    entry: Mapping[str, Any],
-    *,
-    ttl: int = DERIVED_DIRTY_TTL_SECONDS,
-) -> list[dict[str, Any]]:
-    """薄委托：dirty 写回唯一实现在 ``derived_repair.record_dirty_entries``。"""
-    return record_dirty_entries(client, key, entry, ttl=ttl)
-
-
-def _gap_dirty_marks(
-    payload: Mapping[str, Any],
-) -> list[tuple[str, datetime, str]]:
-    """缺根/late_final data_gap 需要写 dirty 的 (interval, bucket_ts, reason)。
-
-    ``_mark_data_gap`` 是嵌套闭包，把“哪些 gap 需要触发派生重建”抽成纯函数
-    便于单测；1m/day 等非派生周期不写（1m 由 backfill 补，day 不在修复链）。
-    """
-    interval = str(payload.get("interval") or "1m")
-    if not is_derived_interval(interval):
-        return []
-    raw = payload.get("gap_start")
-    if not raw:
-        return []
-    try:
-        bucket_ts = datetime.fromisoformat(str(raw))
-    except ValueError:
-        logger.warning("data_gap 的 gap_start 非法（不写 dirty）：%r", raw)
-        return []
-    reason = "late_final" if payload.get("late_final") else "data_gap"
-    return [(interval, bucket_ts, reason)]
-
-
-def _report_seed_observations(
-    symbol: str,
-    gaps: Sequence[GapInfo],
-    late: Sequence[tuple[str, datetime]],
-    *,
-    reporter: LateBarLogReporter,
-) -> None:
-    """启动 seed 的截断缺口/历史迟到只记日志，不写 derived_dirty。
-
-    seed 已用启动 1m 序列补写水位之后的大周期 final；落在水位之前（已
-    final 桶）的迟到 1m 以 backfill/build 的官方 K 为准，写 dirty 只会让
-    每次重启立即触发 repair 噪音（2026-12-11 实测 16 key/6000 条
-    ``seed_late_1m``）。真正实时迟到仍走 ``_record_late_bars``（tick final
-    / aggregation 主循环），此处不接收 dirty 写入回调，从签名上杜绝回归。
-    日志按 symbol+自然日限频（``LateBarLogReporter``）。
-    """
-    for gap in gaps:
-        if is_derived_interval(gap.interval) and not gap.late:
-            logger.info(
-                "%s seed 启动截断桶 %s %s 缺 %d 根（等 backfill/build，不写 dirty）",
-                symbol,
-                gap.interval,
-                gap.bucket_ts.isoformat(),
-                gap.missing_minutes,
-            )
-    reporter.report(symbol, "seed", late, dirty=False)
-
-
-def _record_late_bars(
-    symbol: str,
-    source: str,
-    late: Sequence[tuple[str, datetime]],
-    *,
-    mark_dirty: Callable[[str, str, datetime], None],
-    reporter: LateBarLogReporter,
-) -> None:
-    """迟到 1m 统一后处理：先逐桶写 derived_dirty，再交日志汇总。
-
-    仅用于**实时** tick final / TQ final 两条路径；启动 seed 的历史迟到走
-    ``_report_seed_observations``（只记日志，不写 dirty）。保证“先标记待
-    重建、后汇总日志”顺序一致；标记失败由 ``mark_dirty`` 自行降级（不得
-    打断行情主循环）。只有 ``DERIVED_INTERVALS``（3m/5m/15m/30m/60m/4h）
-    才写 dirty——day 由 backfill 提供、不在修复链内，day 迟到只保留日志，
-    不能写 dirty 后又被一致性门禁清掉造成永久缺数据。``late`` 为空时不写
-    任何 key，reporter 也不会产生日志。
-    """
-    for interval, ts in late:
-        if not is_derived_interval(interval):
-            continue
-        mark_dirty(symbol, interval, ts)
-    reporter.report(symbol, source, late)
-
-
-def _collect_forming_bars(
-    aggregators: dict[str, BarAggregator],
-    last_final_dt: dict[str, datetime],
-    last_signature: dict[str, tuple[Any, ...]],
-) -> list[tuple[str, Bar]]:
-    """每个循环节拍选出可发布的 1m forming bar（final=False，不落盘）。
-
-    - 已 final 的分钟（``bar.ts <= TQ final 水位``）不再发 forming，防止迟到
-      tick 用未定稿 OHLCV 覆盖前端最后一根；
-    - 内容未变化的 forming 不重复发布（休市/无成交时避免 86 品种每秒刷屏）。
-      每轮最多一次，变化即发，满足页面秒级刷新。
-    """
-    result: list[tuple[str, Bar]] = []
-    for symbol, aggregator in aggregators.items():
-        bar = aggregator.snapshot()
-        if bar is None:
-            continue
-        final_ts = last_final_dt.get(symbol)
-        if final_ts is not None and bar.ts <= final_ts:
-            continue
-        signature = (
-            bar.ts,
-            bar.open,
-            bar.high,
-            bar.low,
-            bar.close,
-            bar.volume,
-            bar.open_interest,
-        )
-        if last_signature.get(symbol) == signature:
-            continue
-        last_signature[symbol] = signature
-        result.append((symbol, bar))
-    return result
-
-
-def _watermark_from_parquet(ts: datetime) -> str:
-    """Parquet 北京 naive ts → TQ kline 原始水位坐标（UTC 纳秒纪元字符串）。
-
-    `_collect_persist_rows` 的水位与 TQ kline 的 datetime 列同坐标系
-    （tqsdk 纳秒纪元 = UTC），而 Parquet 落盘的是 `_to_beijing` 后的北京
-    时间；两者差 8 小时，必须逆变换回去。否则启动水位（北京时间）会把
-    所有新 bar 都判成“已处理”，重启补缺口完全失效。
-    """
-    import pandas as pd
-
-    stamp = pd.Timestamp(ts)
-    if stamp.tzinfo is None:
-        stamp = stamp.tz_localize(CST.key)
-    return str(stamp.tz_convert("UTC").value)
-
-
-def _watermark_for(symbol: str, interval: str) -> str | None:
-    """单个 (symbol, interval) 的启动水位（无历史返回 None）。"""
-    ts = latest_ts(symbol, interval)
-    if ts is None:
-        return None
-    # 故意回退一个周期：让 Parquet 最后一根重新进入 pending，由 TQ kline
-    # 定稿值重新发布。落盘用 skip_existing：磁盘已有 ts 一律保留（官方 K
-    # 优先），不再用实时值覆盖；旧版 forming 遗留需 backfill 修复。
-    rewind = timedelta(seconds=INTERVAL_SECONDS[interval])
-    return _watermark_from_parquet(ts - rewind)
-
-
-def _load_watermarks(klines: dict[tuple[str, str], Any]) -> dict[tuple[str, str], str]:
-    """从 Parquet 每个 (symbol, interval) 的 max ts 初始化完成 bar 水位。
-
-    只恢复 ``last_closed_ts``，不设 ``last_final_ts``：Parquet 最后一根可能
-    来自旧版实时路径的 forming 写入，若把它当 final 水位，TQ kline 同一根
-    将永久补不上定稿值。为此水位**故意回退一个周期**，让最后一根重新进入
-    pending 重新发布；**落盘 skip_existing 保留磁盘已有行**（不覆盖
-    官方 K），旧版 forming 遗留由 backfill 修复。
-
-    首次启动无历史（文件缺失/空）的 key 不设水位，保持“只写最后一根完成
-    bar”的现状；有历史的 key 按水位补写 pause/重启缺口。
-    """
-    watermarks: dict[tuple[str, str], str] = {}
-    for symbol, interval in klines:
-        watermark = _watermark_for(symbol, interval)
-        if watermark is not None:
-            watermarks[(symbol, interval)] = watermark
-    return watermarks
-
-
-def _local_day_seed_bars(symbol: str, *, now: datetime | None = None) -> list[tuple[Bar, str]]:
-    """本地 1m Parquet 中当前交易日窗口的已完成 1m（启动聚合 seed 用）。
-
-    返回 ``(bar, source)``：source 来自 Parquet ``source`` 列（旧文件缺列/
-    NaN/未知值按 ``legacy``），用于判断 seed 派生桶是否可安全落盘。CTP-B
-    起本地 1m 可能含 CTP 行，seed 派生桶不得跨源。
-
-    为什么需要：TQ 单序列只有 ``TQ_KLINE_LENGTH=200`` 根（约 3.3 小时交易
-    分钟），日盘重启（如 09:00）时序列起点在前一夜盘 22:xx，缺 21:00 首根
-    → day 桶 open/high/volume 失真。本地 1m 由 TQ final 落盘，包含当日完整
-    窗口；启动时优先用它填 day 桶，TQ 200 根只覆盖同 ts 并补尾部。
-
-    只读 ``[day_window_start, min(day_window_end, now))`` 区间（pyarrow
-    row group 下推），不整份反序列化 1m 主历史。交易日历不可用/未知品种
-    session 返回空（fail-closed 到 TQ 序列，day 会按 partial 展示而不是
-    伪装完整）。
-    """
-    moment = now or datetime.now()
-    try:
-        target = trading_day_start(moment)
-        window = day_window(symbol, target)
-    except TradingCalendarError as exc:
-        logger.warning("%s: 交易日历不可用，跳过本地 day seed：%s", symbol, exc)
-        return []
-    if window is None:
-        return []
-    start, end = window[0], min(window[1], moment)
-    if end <= start:
-        return []
-    frame = load_bars_range(symbol, "1m", start, end)
-    if frame is None or frame.empty:
-        return []
-    frame = frame.sort_values("ts")
-    if "source" in frame.columns:
-        sources = [normalize_bar_source(value) for value in frame["source"].tolist()]
-    else:
-        sources = [BAR_SOURCE_LEGACY] * len(frame)
-    try:
-        bars = df_to_bars(frame, symbol=symbol, interval_minutes=1)
-    except (TypeError, ValueError) as exc:
-        logger.warning("%s: 本地 1m seed 解析失败：%s", symbol, str(exc)[:120])
-        return []
-    # 脏行（非本窗口 ts/NaT）不得混入 day 桶；tick provisional 末根不是
-    # 定稿历史，不得作为启动 seed（避免 day open/high/volume 被暂定值污染）。
-    return [
-        (bar, source)
-        for bar, source in zip(bars, sources, strict=True)
-        if start <= bar.ts < end and source != BAR_SOURCE_TICK
-    ]
-
-
-def _merge_seed_bars(local: list[tuple[Bar, str]], tq: list[Bar]) -> list[tuple[Bar, str]]:
-    """合并启动 seed 1m：本地完整当日窗口打底，TQ 200 根覆盖同 ts 并补尾部。
-
-    两者同 ts 以 TQ 最新值为准（source 标 ``tq``）；本地独有的窗口首根保留
-    原 source（旧文件为 ``legacy``）——这正是 day open/high/volume 正确的
-    关键。调用方据此拒绝把跨源/来源不可判定的桶写入 Parquet。
-    """
-    merged: dict[datetime, tuple[Bar, str]] = {bar.ts: (bar, source) for bar, source in local}
-    for bar in tq:
-        merged[bar.ts] = (bar, "tq")
-    return [merged[ts] for ts in sorted(merged)]
-
-
-def _seed_bucket_sources(bar: Bar, entries: Sequence[tuple[Bar, str]]) -> set[str]:
-    """seed 派生桶涉及的 1m 来源集合；无法判定时返回空集（调用方不写）。
-
-    day 用 ``bucket_start`` 的交易日归属（夜盘归次一交易日），分钟周期用
-    自然左对齐；与 ``MultiIntervalAggregator`` 分桶口径一致。
-    """
-    sources: set[str] = set()
-    for item, source in entries:
-        try:
-            in_bucket = bucket_start(item.ts, bar.interval_minutes) == bar.ts
-        except (TradingCalendarError, ValueError):
-            return set()
-        if in_bucket:
-            sources.add(source)
-    return sources
-
-
-def _seed_writable_bars(bars: Sequence[Bar], entries: Sequence[tuple[Bar, str]]) -> list[Bar]:
-    """seed 派生桶中可安全落盘的桶：1m 来源集合必须恰好是 ``{"tq"}``。
-
-    CTP/legacy/跨源或无法判定的桶一律不写（留 gap 给 backfill/build），
-    避免生成 ``source=NULL`` 或 CTP+TQ 混合桶。
-    """
-    return [bar for bar in bars if _seed_bucket_sources(bar, entries) == {"tq"}]
-
-
-def _row_mapping(frame: Any, position: int) -> dict[str, Any]:
-    """按行逐列取标量（避免行 Series 把纳秒纪元 datetime 提升为 float64）。
-
-    pandas 行 Series 会跨 dtype 向上转型：datetime(int64 纳秒) 与 OHLCV(float)
-    合并成整行 float64，纳秒纪元变成 1.79e18（ulp≈256ns），`_to_beijing` 会
-    带 ns 级偏移，使同一分钟出现两个 ts（forming 整分钟 vs final 带偏移），
-    策略/前端可能把同一根 K 线当成两根。逐列 .iloc 保持原始 dtype。
-    """
-    return {column: frame[column].iloc[position] for column in frame.columns}
-
-
-def _is_new_bar(seen: dict[tuple[str, str], str], key: tuple[str, str], ts: str) -> bool:
-    """同一 key 的同一 ts 只处理一次（完成 bar / forming bar 各用独立字典）。"""
-    if seen.get(key) == ts:
-        return False
-    seen[key] = ts
-    return True
-
-
-def _recent_session_end(symbol: str, now: datetime, grace: timedelta = SESSION_FLUSH_GRACE) -> datetime | None:
-    """now 之前 grace 窗口内刚结束的 session 段结束时刻（无则 None）。
-
-    多取未来 1 分钟再过滤 `end <= now`，避免 trading_segments 把区间末端
-    裁剪成“伪结束时刻”（如 11:29:30 不应把 11:29:30 当收盘）。
-    """
-    low = now - grace
-    ends = [hi for _lo, hi in trading_segments(symbol, low, now + timedelta(minutes=1)) if low <= hi <= now]
-    return max(ends) if ends else None
-
-
-def _queue_persist_bars(
-    pending: dict[tuple[str, str, str], list[Bar]],
-    symbol: str,
-    interval: str,
-    bars: list[Bar],
-    *,
-    source: str | None = None,
-    allow_provisional_tick: bool = False,
-) -> int:
-    """把 bar 加入落盘队列；默认 provisional/partial 只展示，不写 Parquet。
-
-    tick 末根（2026-12-11）：``source=tick`` 的 session 末根是**唯一**允许落盘
-    的 provisional 终态。只有调用方显式传 ``allow_provisional_tick=True``
-    且 ``source="tick"`` 时才放行；TQ/CTP 的 provisional、day partial
-    forming 仍一律拒绝。tick 自身写入使用 skip_existing，不覆盖任何已有行。
-    缺失的 TQ final 由 backfill/maintenance 补齐，页面继续消费 Redis 里的
-    provisional 展示。``source``（CTP-B）随批落盘，同一 (symbol, interval)
-    的不同来源不会合并成一批（避免把 ctp 行写成 tq 来源）。返回入队根数。
-    """
-    tick_source = source == BAR_SOURCE_TICK
-    persistable = [
-        bar
-        for bar in bars
-        if bar.final and not bar.partial and (not bar.provisional or (allow_provisional_tick and tick_source))
-    ]
-    if not persistable:
-        return 0
-    pending.setdefault((symbol, interval, source or ""), []).extend(persistable)
-    return len(persistable)
-
-
-def _collect_persist_rows(
-    kl: Any,
-    *,
-    force: bool,
-    last_closed_ts: dict[tuple[str, str], str],
-    last_forming_ts: dict[tuple[str, str], str],
-    key: tuple[str, str],
-    last_final_ts: dict[tuple[str, str], str] | None = None,
-    now: datetime | None = None,
-    minutes: int = 0,
-    emit_forming: bool = True,
-) -> list[tuple[Any, bool]]:
-    """选出本次循环需要发布/落盘的 kline 行，并标记是否为 final。
-
-    F-89：完成 bar 与 forming bar 使用独立去重键——forming bar 写入后，
-    下一根完成 bar 仍会被判定为新 ts 并落盘最终 OHLCV；若两者共用一个
-    去重键，完成 bar 会被误判为已写而永久跳过。
-
-    F-82：返回 ``(row, final)``。完成 bar 一律 final=True；forming bar
-    final=False。收盘末根不会等来“下一根”触发，额外用 ``now`` 判断
-    ``bar.ts + interval <= now``：已过结束时刻且该 ts 尚未发布过 final 时，
-    在 30s force 周期把它作为 final 发布一次（不依赖精确 session 表）。
-
-    ``emit_forming=False``（ATS_TICK_FORMING 开启时的 1m）：不产出 forming
-    行，forming 改由 quote→BarAggregator 每秒发布；final 仍以 TQ kline 为准，
-    避免 aggregator 与 TQ 对同一根各写一份 final。
-
-    pause/resume 会重建 kline 序列，但 `last_closed_ts` 保留旧水位；此处按
-    水位补写所有未处理完成 bar（append_bars skip_existing 只补空白 ts），
-    避免 pause 跨过多个 bar 周期后中间 bar 永久缺失。
-    """
-    import pandas as pd
-
-    if last_final_ts is None:
-        last_final_ts = {}
-    rows: list[tuple[Any, bool]] = []
-    if len(kl) < 2:
-        return rows
-    closed = kl.iloc[:-1]
-    closed_ts = closed["datetime"]
-    watermark = last_closed_ts.get(key)
-    if watermark is None:
-        # 首次订阅只落最后一根完成 bar，不回补整段历史
-        pending = closed.tail(1)
-    elif str(closed_ts.iloc[-1]) == watermark:
-        pending = closed.iloc[0:0]
-    else:
-        # 统一成时间戳比较：同时接受 tqsdk 纳秒纪元、历史 float 水位与 datetime64
-        if watermark.isdigit():
-            watermark_ts = pd.Timestamp(int(watermark))
-        else:
-            try:
-                watermark_ts = pd.Timestamp(float(watermark))
-            except ValueError:
-                watermark_ts = pd.Timestamp(watermark)
-        pending = closed[pd.to_datetime(closed_ts) > watermark_ts]
-    if not pending.empty:
-        # 从列取标量，避免行 Series 跨 dtype 向上转型把纳秒纪元变成科学计数
-        last_closed = str(pending["datetime"].iloc[-1])
-        last_closed_ts[key] = last_closed
-        last_final_ts[key] = last_closed
-        # 已完成的 bar 值不再变化，全部是 final。
-        rows.extend((_row_mapping(pending, i), True) for i in range(len(pending)))
-    if force:
-        # 同样从列取标量，保证 forming 水位格式稳定（不受行 Series 转型影响）
-        ts_last = str(kl["datetime"].iloc[-1])
-        if last_final_ts.get(key) == ts_last:
-            return rows
-        last_row = _row_mapping(kl, len(kl) - 1)
-        if now is not None and _bar_is_finished(key[0], last_row, minutes, now):
-            # 收盘末根/段末：已过 bar 结束时刻且结束时刻是精确 session 段末，
-            # 但 tqsdk 尚未滚动出下一根——此时 OHLCV 已定稿，发布 final 一次。
-            last_final_ts[key] = ts_last
-            rows.append((last_row, True))
-        elif emit_forming and _is_new_bar(last_forming_ts, key, ts_last):
-            rows.append((last_row, False))
-    return rows
-
-
-def _bar_is_finished(symbol: str, row: Any, minutes: int, now: datetime) -> bool:
-    """bar 是否已到精确 session 段结束时刻（收盘/午休/小节休息）。
-
-    只使用 `trading_sessions` 的精确时段表判定 bar 的结束时刻是否恰好是
-    所在交易段的结束；仅凭 `now >= ts + interval` 会在 tqsdk 断线/停更时
-    把中间根误标为 final。未知品种/非交易时段返回 False（宁可该根不决策）。
-    """
-    if minutes <= 0:
-        return False
-    bar_ts = _to_beijing(row.get("datetime")).to_pydatetime()
-    closed_at = bar_ts + timedelta(minutes=minutes)
-    if now < closed_at:
-        return False
-    return _is_session_last_bar(symbol, bar_ts, minutes)
 
 
 def _tq_symbol(symbol: str) -> str:

@@ -11,7 +11,13 @@ from typing import Any
 
 from futures_trading.common.order_contract import Direction, Offset, make_idempotency_key
 from futures_trading.common.order_dto import OrderCommand
-from futures_trading.processes import trade_gateway
+from futures_trading.processes import (
+    trade_gateway,
+    trade_gateway_guards,
+    trade_gateway_helpers,
+    trade_gateway_margin,
+    trade_gateway_support,
+)
 from futures_trading.trading.application.execution import (
     order_outbox_consumer,
     outbox_cancel_execution,
@@ -63,6 +69,10 @@ def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
     """把 gateway 及其下沉模块的 ``database`` 统一指到用例测试库。"""
     for module in (
         trade_gateway,
+        trade_gateway_guards,
+        trade_gateway_helpers,
+        trade_gateway_margin,
+        trade_gateway_support,
         outbox_order_execution,
         outbox_cancel_execution,
         outbox_consume_status,

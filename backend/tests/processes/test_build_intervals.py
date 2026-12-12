@@ -98,23 +98,10 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
             ]
         )
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
 
         # 不完整最后桶按守卫跳过写入，因此写入周期数不再恒等于全部周期。
-        assert build_symbol("rb") > 0
+        saved, written = _capture_build(monkeypatch, df1, existing)
+        assert written > 0
 
         out = saved["5m"].set_index("ts")
         # 历史长尾（1m 未覆盖）：contract/OI 原样保留
@@ -147,22 +134,7 @@ class TestBuildIntervalsMerge:
             ]
         )
         existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0)])
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb")
+        saved, _written = _capture_build(monkeypatch, df1, existing)
 
         out = saved["5m"].set_index("ts")
         kept = out.loc[pd.Timestamp("2026-10-22 09:00")]
@@ -222,22 +194,7 @@ class TestBuildIntervalsMerge:
         df1["source"] = "tq"
         # 既有 5m 文件没有 source 列（CTP-B 前的旧文件）
         existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0), ("2026-10-21 09:00", 3400.0, "rb2610", 500.0)])
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb")
+        saved, _written = _capture_build(monkeypatch, df1, existing)
 
         out = saved["5m"].set_index("ts")
         # 旧行保持 legacy，不被 agg 的 tq 填充
@@ -263,22 +220,7 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:05", 3495.0, "rb2610", 500.0),
             ]
         )
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb", replace=True)
+        saved, _written = _capture_build(monkeypatch, df1, existing, replace=True)
 
         out = saved["5m"].set_index("ts")
         # 1m 聚合覆盖同 ts 既有行
@@ -312,22 +254,7 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:05", 3495.0, "rb2610", 500.0),
             ]
         )
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb", replace_start="2026-10-22")
+        saved, _written = _capture_build(monkeypatch, df1, existing, replace_start="2026-10-22")
 
         out = saved["5m"].set_index("ts")
         # 早于 replace-start 的既有行原样保留（同 ts 也不被 1m 覆盖）。
@@ -368,22 +295,7 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
             ]
         )
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb")
+        saved, _written = _capture_build(monkeypatch, df1, existing)
 
         out = saved["5m"].set_index("ts")
         assert out.loc[pd.Timestamp("2026-10-20 09:00"), "open_interest"] == 500.0
@@ -406,22 +318,7 @@ class TestBuildIntervalsMerge:
             ]
         )
         existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0)])
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb")
+        saved, _written = _capture_build(monkeypatch, df1, existing)
 
         out = saved["5m"].set_index("ts")
         assert pd.isna(out.loc[pd.Timestamp("2026-10-22 09:05"), "contract"])
@@ -678,22 +575,7 @@ class TestSeriesInheritance:
                 ("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
             ]
         )
-        saved: dict[str, pd.DataFrame] = {}
-
-        def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
-            if interval == "1m":
-                return df1
-            if interval == "5m":
-                return existing
-            return None
-
-        def fake_save(df: pd.DataFrame, _symbol: str, interval: str) -> None:
-            saved[interval] = df
-
-        monkeypatch.setattr("scripts.data.build_intervals.load_bars_df", fake_load)
-        monkeypatch.setattr("scripts.data.build_intervals.save_bars", fake_save)
-
-        build_symbol("rb")
+        saved, _written = _capture_build(monkeypatch, df1, existing)
 
         out = saved["5m"].set_index("ts")
         assert out.loc[pd.Timestamp("2026-10-22 09:05"), "series"] == "rb888"

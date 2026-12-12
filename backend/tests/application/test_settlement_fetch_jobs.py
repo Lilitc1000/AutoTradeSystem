@@ -29,6 +29,10 @@ from futures_trading.common.trading_calendar import (
     next_trading_day,
 )
 from futures_trading.trading.application.settlement import fetch as jobs
+from futures_trading.trading.application.settlement import fetch_queue as queue_module
+from futures_trading.trading.application.settlement import fetch_retry as retry_module
+from futures_trading.trading.application.settlement import fetch_state as state_module
+from futures_trading.trading.application.settlement import fetch_window as window_module
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
 )
@@ -44,7 +48,9 @@ WINDOW_NOW = datetime(2026, 11, 3, 22, 50, tzinfo=CST)
 @pytest.fixture
 async def queue_db(db, monkeypatch: pytest.MonkeyPatch):
     """把作业服务指向测试库（与其它 application 测试同款注入）。"""
-    monkeypatch.setattr(jobs, "database", db)
+    monkeypatch.setattr(queue_module, "database", db)
+    monkeypatch.setattr(retry_module, "database", db)
+    monkeypatch.setattr(state_module, "database", db)
     return db
 
 
@@ -313,7 +319,7 @@ async def test_retry_day_only_calendar_unavailable_fail_closed(
     def _calendar_down(*_args: object, **_kwargs: object) -> bool:
         raise TradingCalendarError("calendar down")
 
-    monkeypatch.setattr(jobs, "is_trading_day", _calendar_down)
+    monkeypatch.setattr(window_module, "is_trading_day", _calendar_down)
     with pytest.raises(TradingCalendarError):
         await jobs.retry_exhausted(job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST))
     # 失败不改写作业状态（调用方按失败退出）。
@@ -407,7 +413,7 @@ async def test_enqueue_many_calendar_unavailable_skips_fail_closed(
     def _calendar_down(*_args: object, **_kwargs: object) -> date:
         raise TradingCalendarError("calendar down")
 
-    monkeypatch.setattr(jobs, "next_trading_day", _calendar_down)
+    monkeypatch.setattr(window_module, "next_trading_day", _calendar_down)
     result = await jobs.enqueue_many(
         [1],
         DAY,
@@ -981,7 +987,7 @@ async def test_close_standard_no_new_calendar_unavailable_preserves_pending(
     def _calendar_down(*_args: object, **_kwargs: object) -> date:
         raise TradingCalendarError("calendar down")
 
-    monkeypatch.setattr(jobs, "next_trading_day", _calendar_down)
+    monkeypatch.setattr(state_module, "next_trading_day", _calendar_down)
     result = await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     row = (await _rows(queue_db))[0]
@@ -989,7 +995,7 @@ async def test_close_standard_no_new_calendar_unavailable_preserves_pending(
     assert row.window_deadline == datetime(2026, 11, 6, 23, 0, tzinfo=CST)
 
     # 日历恢复后下一轮扫描继续扩展，不丢作业。
-    monkeypatch.setattr(jobs, "next_trading_day", next_trading_day)
+    monkeypatch.setattr(state_module, "next_trading_day", next_trading_day)
     await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 2, tzinfo=CST))
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_PENDING

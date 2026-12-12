@@ -30,6 +30,10 @@ from futures_trading.processes import settlement_fetcher as fetcher_module
 from futures_trading.trading.application.account import AccountRuntimeRegistry
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
 from futures_trading.trading.application.settlement import fetch as jobs
+from futures_trading.trading.application.settlement import fetch_queue as queue_module
+from futures_trading.trading.application.settlement import fetch_retry as retry_module
+from futures_trading.trading.application.settlement import fetch_state as state_module
+from futures_trading.trading.application.settlement import fetch_window as window_module
 from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     CtpSessionProfile,
@@ -205,7 +209,9 @@ async def _jobs(db) -> list[models.SettlementFetchJob]:
 @pytest.fixture
 async def fetcher_db(db, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(fetcher_module, "database", db)
-    monkeypatch.setattr(jobs, "database", db)
+    monkeypatch.setattr(queue_module, "database", db)
+    monkeypatch.setattr(retry_module, "database", db)
+    monkeypatch.setattr(state_module, "database", db)
     monkeypatch.setattr(settlement_module, "database", db)
     return db
 
@@ -396,7 +402,7 @@ async def test_startup_backfill_fail_closed_when_calendar_unavailable(
     def _boom(*_args: Any, **_kwargs: Any) -> bool:
         raise TradingCalendarError("calendar unavailable")
 
-    monkeypatch.setattr(jobs, "is_trading_day", _boom)
+    monkeypatch.setattr(window_module, "is_trading_day", _boom)
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
     await fetcher._startup_backfill(WINDOW_START)
     assert await _settlements(fetcher_db) == []
@@ -411,7 +417,7 @@ async def test_startup_backfill_survives_enqueue_calendar_error(fetcher_db, monk
     def _boom(*_args: Any, **_kwargs: Any) -> Any:
         raise TradingCalendarError("calendar unavailable")
 
-    monkeypatch.setattr(jobs, "next_trading_day", _boom)
+    monkeypatch.setattr(window_module, "next_trading_day", _boom)
     fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: WINDOW_START)
     await fetcher._startup_backfill(WINDOW_START)
     async with fetcher_db.session() as db_session:
@@ -968,7 +974,7 @@ async def test_import_validation_error_is_parse_failed_not_network(fetcher_db, m
     assert row.status == jobs.STATUS_PENDING
     assert await _settlements(fetcher_db) == []
     # 第 2 次尝试不再回 PENDING，而是终态 EXHAUSTED。
-    status, _backoff = jobs._decide_failure(
+    status, _backoff = retry_module._decide_failure(
         _job(attempts=2),
         jobs.ERROR_PARSE_FAILED,
         current=CLAIM_NOW,

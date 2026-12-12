@@ -27,17 +27,21 @@ from futures_trading.processes.tick_final import (
     TickFinalState,
     _is_session_last_bar,
 )
-from futures_trading.processes.tq_stream import (
+from futures_trading.processes.tq_bar_format import (
     _bar_from_row,
     _bar_payload,
+    _payload_from_bar,
+    _quote_tick,
+    _to_beijing,
+)
+from futures_trading.processes.tq_persist import (
     _collect_forming_bars,
     _collect_persist_rows,
-    _load_watermarks,
-    _payload_from_bar,
     _queue_persist_bars,
-    _quote_tick,
     _recent_session_end,
-    _to_beijing,
+)
+from futures_trading.processes.tq_watermark import (
+    _load_watermarks,
     _watermark_from_parquet,
 )
 from futures_trading.trading.infrastructure.market_data import parquet_store

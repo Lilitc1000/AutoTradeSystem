@@ -63,7 +63,8 @@ from futures_trading.common.trading_calendar import (
 )
 from futures_trading.common.types import ZERO, Price, Quantity
 from futures_trading.processes.derived_repair import mark_dirty
-from futures_trading.processes.tq_stream import _load_credentials, _to_beijing
+from futures_trading.processes.tq_bar_format import _to_beijing
+from futures_trading.processes.tq_stream import _load_credentials
 from futures_trading.trading.infrastructure.market_data.contract_chain import (
     MainContractMap,
 )

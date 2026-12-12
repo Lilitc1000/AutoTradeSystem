@@ -28,6 +28,7 @@ from futures_trading.common.order_contract import (
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.types import Price, Quantity
 from futures_trading.processes import trade_gateway as tg
+from futures_trading.processes import trade_gateway_margin as tg_margin
 from futures_trading.trading.application.execution import order_outbox_consumer as outbox_consumer_module
 from futures_trading.trading.application.execution import (
     outbox_order_execution,
@@ -502,12 +503,12 @@ async def test_margin_drift_warns_without_blocking(db: Database, monkeypatch: py
         account_funds=_funds,
     )
     assert denial is None  # 只告警，不阻断
-    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT) == 1
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg_margin.MARGIN_ESTIMATE_DRIFT) == 1
     assert (
         await _count(
             db,
             models.AuditLog,
-            models.AuditLog.action == tg.MARGIN_DRIFT_AUDIT_ACTION,
+            models.AuditLog.action == tg_margin.MARGIN_DRIFT_AUDIT_ACTION,
         )
         == 1
     )
@@ -531,7 +532,7 @@ async def test_margin_drift_alert_write_failure_still_allows_order(
         account_funds=_funds,
     )
     assert denial is None  # 告警失败不得转成 MARGIN_DATA_UNAVAILABLE_RULE
-    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT) == 0
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg_margin.MARGIN_ESTIMATE_DRIFT) == 0
 
 
 async def test_order_margin_check_returns_denial_from_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
