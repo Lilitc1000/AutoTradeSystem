@@ -144,7 +144,7 @@ describe("删除用户确认文案（S-11）", () => {
     });
     await flushPromises();
 
-    const confirmSpy = vi.fn((_message: string) => false);
+    const confirmSpy = vi.fn<(message: string) => boolean>(() => false);
     vi.stubGlobal("confirm", confirmSpy);
 
     const aliceRow = wrapper.findAll('[data-testid="user-row"]')[0];

@@ -25,10 +25,25 @@ const GROWTH_LIMIT = 0.1;
 test.use({ launchOptions: { args: ["--js-flags=--expose-gc"] } });
 
 interface LooseCdp {
+  // CDP 是动态协议：命令返回值/事件负载随 method 变化，保留 any 作为协议边界。
   send(method: string, params?: Record<string, unknown>): Promise<any>;
-  on(event: string, handler: (payload: any) => void): void;
-  off(event: string, handler: (payload: any) => void): void;
+  on(event: string, handler: (payload: unknown) => void): void;
+  off(event: string, handler: (payload: unknown) => void): void;
 }
+
+/** CDP `DOM.getDetachedDomNodes` 的最小返回结构（Playwright 未暴露该实验域类型）。 */
+interface DetachedNodeDescriptor {
+  nodeName?: string;
+  treeNode?: { nodeName?: string };
+}
+
+/** 允许替换 createElement 的 document（soak 统计 canvas 创建次数）。 */
+type PatchedDocument = Document & {
+  createElement(tag: string, options?: ElementCreationOptions): HTMLElement;
+};
+
+/** soak 脚本注入到 window 上的控制函数。 */
+type SoakWindow = Window & { __soakSetHidden: (hidden: boolean) => void };
 
 interface Sample {
   phase: string;
@@ -191,7 +206,7 @@ async function sample(
   }
   const heap = await cdp.send("Runtime.getHeapUsage");
   const dom = await cdp.send("Memory.getDOMCounters");
-  let detachedNodes: any[] = [];
+  let detachedNodes: DetachedNodeDescriptor[];
   try {
     const detached = await cdp.send("DOM.getDetachedDomNodes");
     detachedNodes = Array.isArray(detached?.detachedNodes) ? detached.detachedNodes : [];
@@ -199,7 +214,7 @@ async function sample(
     detachedNodes = [];
   }
   const pageState = await page.evaluate(() => {
-    const scope = window as unknown as Record<string, any>;
+    const scope = window as unknown as Record<string, unknown>;
     const counters = scope.__soak as {
       created: number;
       instances: Set<EventSource>;
@@ -222,7 +237,7 @@ async function sample(
         continue;
       }
       activeTotal += 1;
-      let decoded = "";
+      let decoded: string;
       try {
         decoded = decodeURIComponent(String(instance.url || ""));
       } catch {
@@ -342,7 +357,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     });
 
     await page.addInitScript(() => {
-      const scope = window as unknown as Record<string, any>;
+      const scope = window as unknown as Record<string, unknown>;
       const counters = {
         created: 0,
         instances: new Set<EventSource>(),
@@ -395,7 +410,8 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
       // canvas 创建计数：klinecharts.init 每次会新建 canvas，用于判断 KLine 是否重建。
       try {
         const createElement = document.createElement.bind(document);
-        (document as any).createElement = (tag: string, options?: ElementCreationOptions) => {
+        const patched = document as PatchedDocument;
+        patched.createElement = (tag: string, options?: ElementCreationOptions) => {
           if (String(tag).toLowerCase() === "canvas") counters.canvasCreated += 1;
           return createElement(tag, options);
         };
@@ -418,7 +434,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
       try {
         const NativeWorker = window.Worker;
         const track = counters.workers;
-        const proto = NativeWorker.prototype as any;
+        const proto = NativeWorker.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, "onmessage");
         const TrackedWorker = function (this: unknown, url: string | URL, options?: WorkerOptions) {
           const worker = new NativeWorker(url, options);
@@ -475,7 +491,9 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     await login(page);
     await page.goto("/market");
     await waitForList(page);
-    summary.gcAvailable = await page.evaluate(() => typeof (window as any).gc === "function");
+    summary.gcAvailable = await page.evaluate(
+      () => typeof (window as unknown as { gc?: () => void }).gc === "function",
+    );
 
     const symbol = await page.evaluate(() => {
       const target =
@@ -496,7 +514,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     // 预热一轮：让列表/详情 KeepAlive 缓存就绪，并记录 KLine 容器身份。
     await openDetail(page, symbol);
     await page.evaluate(() => {
-      (window as unknown as Record<string, any>).__soakKlineEl =
+      (window as unknown as Record<string, unknown>).__soakKlineEl =
         document.querySelector(".kline-dom");
     });
     await sample(page, cdp, 0, "detail-warmup");
@@ -575,9 +593,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
         hiddenChecked = true;
         const beforeHidden = value;
         const requestsBeforeHide = quoteRequests;
-        await page.evaluate(() =>
-          (window as unknown as Record<string, any>).__soakSetHidden(true),
-        );
+        await page.evaluate(() => (window as unknown as SoakWindow).__soakSetHidden(true));
         await page.waitForTimeout(200);
         const hiddenState = await page.evaluate(() => ({
           hidden: document.hidden,
@@ -586,9 +602,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
         await page.waitForTimeout(1_300);
         const requestsWhileHidden = quoteRequests - requestsBeforeHide;
         const shownAt = Date.now();
-        await page.evaluate(() =>
-          (window as unknown as Record<string, any>).__soakSetHidden(false),
-        );
+        await page.evaluate(() => (window as unknown as SoakWindow).__soakSetHidden(false));
         await page.waitForTimeout(1_500);
         const visibleState = await page.evaluate(() => ({
           hidden: document.hidden,
@@ -630,7 +644,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
 
     // GC 后 baseline：优先 window.gc 多次，否则 CDP collectGarbage 多次。
     const gcRounds = await page.evaluate(() => {
-      const gc = (window as any).gc;
+      const gc = (window as unknown as { gc?: () => void }).gc;
       if (typeof gc !== "function") return 0;
       gc();
       gc();

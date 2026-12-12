@@ -89,7 +89,7 @@ describe("prefetchSymbolView 一次性加载", () => {
 describe("prefetchSymbolViewWhenIdle 空闲调度", () => {
   it("rIC 优先：2s 超时；1s 兜底触发后只加载一次", async () => {
     vi.useFakeTimers();
-    const idle = vi.fn((_cb: () => void) => 1);
+    const idle = vi.fn<(_cb: () => void) => number>(() => 1);
     vi.stubGlobal("requestIdleCallback", idle);
     vi.stubGlobal("cancelIdleCallback", vi.fn());
 
@@ -160,7 +160,7 @@ describe("prefetchSymbolViewWhenIdle 空闲调度", () => {
 
   it("已有加载/调度时再次调度为 no-op（hover 不新增计时器）", async () => {
     vi.useFakeTimers();
-    const idle = vi.fn((_cb: () => void) => 1);
+    const idle = vi.fn<(_cb: () => void) => number>(() => 1);
     vi.stubGlobal("requestIdleCallback", idle);
 
     const loader = vi.fn(async () => ({}));

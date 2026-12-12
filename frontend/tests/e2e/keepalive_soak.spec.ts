@@ -21,10 +21,28 @@ const IDLE_STEP_MS = 60_000;
 const GROWTH_LIMIT = 0.1;
 
 interface LooseCdp {
+  // CDP 是动态协议：命令返回值/事件负载随 method 变化，保留 any 作为协议边界。
   send(method: string, params?: Record<string, unknown>): Promise<any>;
-  on(event: string, handler: (payload: any) => void): void;
-  off(event: string, handler: (payload: any) => void): void;
+  on(event: string, handler: (payload: unknown) => void): void;
+  off(event: string, handler: (payload: unknown) => void): void;
 }
+
+/** CDP `DOM.getDetachedDomNodes` 的最小返回结构（Playwright 未暴露该实验域类型）。 */
+interface DetachedNodeDescriptor {
+  nodeName?: string;
+  treeNode?: { nodeName?: string };
+}
+
+/** soak 脚本在列表卡片上打的 DOM 复用标记。 */
+type SoakCardElement = HTMLElement & { __soakCard?: number };
+
+/** 允许替换 createElement 的 document（soak 统计 canvas 创建次数）。 */
+type PatchedDocument = Document & {
+  createElement(tag: string, options?: ElementCreationOptions): HTMLElement;
+};
+
+/** soak 脚本注入到 window 上的控制函数。 */
+type SoakWindow = Window & { __soakSetHidden: (hidden: boolean) => void };
 
 interface Sample {
   phase: string;
@@ -146,7 +164,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
   await page.waitForTimeout(250);
   const heap = await cdp.send("Runtime.getHeapUsage");
   const dom = await cdp.send("Memory.getDOMCounters");
-  let detachedNodes: any[] = [];
+  let detachedNodes: DetachedNodeDescriptor[];
   try {
     const detached = await cdp.send("DOM.getDetachedDomNodes");
     detachedNodes = Array.isArray(detached?.detachedNodes) ? detached.detachedNodes : [];
@@ -154,7 +172,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
     detachedNodes = [];
   }
   const pageState = await page.evaluate(() => {
-    const scope = window as unknown as Record<string, any>;
+    const scope = window as unknown as Record<string, unknown>;
     const counters = (scope.__soak ?? {
       created: 0,
       instances: new Set<EventSource>(),
@@ -175,7 +193,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
         continue;
       }
       activeTotal += 1;
-      let decoded = "";
+      let decoded: string;
       try {
         decoded = decodeURIComponent(String(instance.url || ""));
       } catch {
@@ -202,7 +220,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
       klineIdentity: Boolean(scope.__klineEl) && scope.__klineEl === kline,
       klineConnected: Boolean(kline && kline.isConnected),
       cards: cards.length,
-      cardsReused: cards.filter((el) => (el as any).__soakCard !== undefined).length,
+      cardsReused: cards.filter((el) => (el as SoakCardElement).__soakCard !== undefined).length,
     };
   });
   const fps = await measureFps(page);
@@ -272,7 +290,8 @@ function pctChange(start: number | null, end: number | null): number | null {
 
 async function snapshotJson(cdp: LooseCdp): Promise<any> {
   const chunks: string[] = [];
-  const handler = (payload: any) => chunks.push(String(payload.chunk ?? ""));
+  const handler = (payload: unknown) =>
+    chunks.push(String((payload as { chunk?: string }).chunk ?? ""));
   cdp.on("HeapProfiler.addHeapSnapshotChunk", handler);
   try {
     await cdp.send("HeapProfiler.takeHeapSnapshot", {
@@ -368,7 +387,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
     await page.addInitScript(() => {
-      const scope = window as unknown as Record<string, any>;
+      const scope = window as unknown as Record<string, unknown>;
       const counters = {
         created: 0,
         // 只保留尚未关闭的连接：如果这里长期持有已关闭 EventSource，会把浏览器
@@ -417,7 +436,8 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
       }
       try {
         const createElement = document.createElement.bind(document);
-        (document as any).createElement = (tag: string, options?: ElementCreationOptions) => {
+        const patched = document as PatchedDocument;
+        patched.createElement = (tag: string, options?: ElementCreationOptions) => {
           if (String(tag).toLowerCase() === "canvas") counters.canvasCreated += 1;
           return createElement(tag, options);
         };
@@ -463,7 +483,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
     // 标记列表卡片元素，用于判断返回列表是否复用同一批 DOM。
     const listCount = await page.evaluate(() => {
       const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="market-card"]')];
-      cards.forEach((el, index) => ((el as any).__soakCard = index));
+      cards.forEach((el, index) => ((el as SoakCardElement).__soakCard = index));
       return cards.length;
     });
     summary.listCount = listCount;
@@ -478,7 +498,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
     await cdp.send("DOM.enable");
     // 首次进入详情：记录图表容器身份与 canvas 基线。
     await page.evaluate(() => {
-      const scope = window as unknown as Record<string, any>;
+      const scope = window as unknown as Record<string, unknown>;
       scope.__klineEl = document.querySelector(".kline-dom");
     });
     await sample(page, cdp, 0, "detail-warmup");
@@ -509,7 +529,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
       const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="market-card"]')];
       return {
         total: cards.length,
-        reused: cards.filter((el) => (el as any).__soakCard !== undefined).length,
+        reused: cards.filter((el) => (el as SoakCardElement).__soakCard !== undefined).length,
       };
     });
     summary.cardsRebuilt = finalCards.total !== summary.listCount || finalCards.reused !== finalCards.total;
@@ -571,14 +591,14 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
           if (indexBefore >= 0) break;
         }
         // 隐藏：同一元素内换一个点，mousemove 被 paused 分支丢弃，index 应保持不变。
-        await page.evaluate(() => (window as unknown as Record<string, any>).__soakSetHidden(true));
+        await page.evaluate(() => (window as unknown as SoakWindow).__soakSetHidden(true));
         await page.waitForTimeout(300);
         await hoverAt(0.7);
         await page.waitForTimeout(700);
         const indexHidden = await readHover();
         const requestsBeforeShow = quoteRequests;
         const shownAt = Date.now();
-        await page.evaluate(() => (window as unknown as Record<string, any>).__soakSetHidden(false));
+        await page.evaluate(() => (window as unknown as SoakWindow).__soakSetHidden(false));
         await page.waitForTimeout(2500);
         const requestsAfterShow = quoteRequests;
         const firstAfterShowMs =
@@ -637,7 +657,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
     if (summary.detailIdleListenerGrowth === null || summary.detailIdleListenerGrowth >= GROWTH_LIMIT) {
       failures.push(`详情静置 listeners 增长 ${(100 * (summary.detailIdleListenerGrowth ?? 0)).toFixed(2)}% ≥ 10%`);
     }
-    const hidden = summary.hidden as Record<string, any>;
+    const hidden = summary.hidden;
     if (hidden.hoverBaselineValid !== true) failures.push("隐藏前未能建立图表 hover 基线（坐标/命中问题）");
     if (hidden.hoverFrozenWhileHidden !== true) failures.push("页面隐藏期间图表 hover 仍更新（未暂停）");
     if (hidden.hoverRestoredAfterShow !== true) failures.push("恢复可见后图表 hover 未恢复");

@@ -178,7 +178,12 @@ export function buildTradeMarkers(
   const byTime = (a: TradeMarkerData, b: TradeMarkerData) =>
     (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk;
   if (!options.aggregate) {
-    return raw.map(({ _barKey: _ignored, ...marker }) => marker).sort(byTime);
+    return raw
+      .map(({ _barKey, ...marker }) => {
+        void _barKey;
+        return marker;
+      })
+      .sort(byTime);
   }
   const groups = new Map<string, TradeMarkerRaw[]>();
   for (const marker of raw) {

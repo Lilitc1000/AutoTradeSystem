@@ -141,7 +141,6 @@ test.describe("详情页 K 线交互降载", () => {
 
     // 松手 + idle（150ms）+ rAF 后：视窗锚点必须至少有一项变化（真实平移证据）。
     // 不能只看 diag（interactionFrames/overlayDeferred 会被实时行情触发，不能证明平移）。
-    let moved = false;
     try {
       await expect
         .poll(
@@ -156,14 +155,12 @@ test.describe("详情页 K 线交互降载", () => {
           { timeout: 5_000 },
         )
         .toBe(true);
-      moved = true;
-    } finally {
-      if (!moved) {
-        const afterWindow = await readWindowAnchors();
-        throw new Error(
-          `拖动未改变视窗：before=${JSON.stringify(beforeWindow)} after=${JSON.stringify(afterWindow)}`,
-        );
-      }
+    } catch (error) {
+      const afterWindow = await readWindowAnchors();
+      throw new Error(
+        `拖动未改变视窗：before=${JSON.stringify(beforeWindow)} after=${JSON.stringify(afterWindow)}`,
+        { cause: error },
+      );
     }
 
     // 滚轮缩放（独立验证缩放链路）

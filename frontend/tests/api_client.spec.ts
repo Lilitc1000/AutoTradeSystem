@@ -121,9 +121,8 @@ describe("apiFetch：合并调用方 AbortSignal", () => {
 describe("apiFetch：请求构造", () => {
   it("默认 credentials=include；有 body 时自动 JSON 序列化并带 Content-Type", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn(
-      async (_url: string, _init?: RequestInit) =>
-        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -142,9 +141,8 @@ describe("apiFetch：请求构造", () => {
   });
 
   it("无 body 的 GET 不设置 Content-Type", async () => {
-    const fetchMock = vi.fn(
-      async (_url: string, _init?: RequestInit) =>
-        new Response("{}", { status: 200 }),
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response("{}", { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);
 

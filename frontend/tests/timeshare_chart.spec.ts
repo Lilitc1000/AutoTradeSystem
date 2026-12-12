@@ -29,7 +29,7 @@ vi.mock("echarts", () => ({
   init: initMock,
   graphic: {
     LinearGradient: class {
-      constructor(..._args: unknown[]) {}
+      constructor() {}
     },
   },
 }));
