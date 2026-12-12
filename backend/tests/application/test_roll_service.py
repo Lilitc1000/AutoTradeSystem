@@ -17,7 +17,6 @@ from sqlalchemy import select
 
 from futures_trading.common.order_contract import Direction
 from futures_trading.common.risk_severity import RiskSeverity
-from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.roll import (
     BLOCK_OWNERSHIP_INCONSISTENT,
@@ -39,9 +38,8 @@ from futures_trading.trading.infrastructure.persistence.models import (
     RiskEvent,
     RollLeg,
     RollPlan,
-    TradeAccount,
-    WebUser,
 )
+from tests.support.roll import seed_account as _seed_account
 
 pytestmark = pytest.mark.asyncio
 
@@ -54,38 +52,6 @@ EVENT_TS = datetime(2026, 11, 20, 9, 0, tzinfo=LOCAL_TZ)
 async def service_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(service, "database", db)
     return db
-
-
-async def _seed_account(
-    db: Database,
-    *,
-    username: str,
-    active: bool = True,
-) -> tuple[int, int]:
-    async with db.session() as session:
-        user = WebUser(
-            username=username,
-            password_hash=hash_password("password8"),
-            role="user",
-        )
-        session.add(user)
-        await session.flush()
-        account = TradeAccount(
-            owner_id=user.id,
-            name=username,
-            broker_id="9999",
-            user_id=username,
-            encrypted_password="x",
-            app_id="",
-            encrypted_auth_code="",
-            md_front="tcp://x",
-            trade_front="tcp://x",
-            is_active=active,
-            environment="SIM",
-        )
-        session.add(account)
-        await session.flush()
-        return int(user.id), int(account.id)
 
 
 def q(value: str) -> Quantity:

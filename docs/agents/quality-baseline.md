@@ -1756,6 +1756,102 @@ API 调用、DOM 结构、`data-testid`、scoped 样式作用域与交互行为�
 - **非目标**：不改路由/API 契约/后端；不新增 `any`/`eslint-disable`/依赖；不调整
   `data-testid`/样式作用域语义；不跑全量 E2E。
 
+### 3.38 唯一 file_size warn：models.py（accepted waiver，2026-12-13）
+
+- **文件**：`backend/src/futures_trading/trading/infrastructure/persistence/models.py`（1779 行）。
+- **状态**：`file_size` 仍报 WARN（>= backend warn floor 1500），不是 FAIL；当前全仓仅此 1 个 warn。
+- **保留原因**：ORM 模型集中承载 `Base` metadata、表关系字符串、迁移可见性与跨域关系解析；
+  按域拆文件会引入 relationship 解析、metadata 注册顺序和迁移发现风险，收益低于风险。
+- **不是静默豁免**：在本节登记 owner=backend、移除条件与复审触发；reviewer 不得把它当作“无主 warn”。
+- **移除条件**：若后续建立独立 ORM 注册入口、关系字符串全部消除并可证明 `alembic`/metadata 导入完整，
+  再按 domain 拆包；届时同步 `file_size` baseline 与 migration smoke。
+- **门禁口径**：保持 WARN，不新增硬失败。理由：warn 是存量预警而非错误；强行 fail 会迫使为分数
+  拆 ORM，反而提高迁移风险。新增文件仍受 600/800 阈值与 `file_size.py check` 约束。
+
+### 3.39 WQ-DUP5-BE 继续降低后端测试重复（2026-12-13）
+
+范围：在 §3.35（backend 107/2242）之后继续降低 backend 重复块。只改 `backend/tests`
+（含 `tests/support`、`tests/processes`、`tests/persistence` 的 helper）与
+`scripts/quality/baseline/duplication.json`、本文档；不改 `backend/src` 业务代码、
+不删除测试/用例/断言、不加 ignore/exclude、不新增 noqa/type ignore、不 commit。
+基线 HEAD `dafb28d`（工作区同时含同批前端 WQ-DUP5-FE 与 models.py waiver 未提交改动）。
+
+- **处理块**（按重复来源归并；原报告块号见 `jscpd-report.json`）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `test_derived_repair.py` ↔ `test_repair_worker.py` 的 `_FakePipeline`（36L） | 新增 `tests/processes/_redis_fakes.py::FakePipeline`，两测试以别名导入；各自 `FakeRedis` 的异常注入与 `delete` 记录保持不变 |
+  | `test_roll_service.py::_seed_account` ↔ `tests/support/roll.py::seed_account`（30L） | 删除本地副本，改 `from tests.support.roll import seed_account as _seed_account`；调用点与返回 `(owner_id, account_id)` 不变 |
+  | `test_account_switch.py` ↔ `test_strategy_core_draining.py` 的实例构造（33L） | `tests/support/strategy_db.py` 新增 `seed_strategy_instance()`（strategy + instance 各一行）；`TestPermissionInspection._seed` 与 `test_load_runtime_payload_does_not_merge_accounts` 一并复用，消除同文件再次复制的 28L |
+  | `test_strategy_runtime_roll_state.py` 的 plan/IR（27L） | `tests/support/strategy_plans.py::live_plan` 增加 `summary` 参数、`live_ir` 增加 `include_rule_symbols`；测试改调共享 builder，normalized_ir 输入逐字段等价 |
+  | `test_manual_close_migration.py` ↔ `test_roll_plans_migration.py` 的 `_table_exists`/`_column_exists`/`_index_definition` 与公共 import 头（24L+24L） | `tests/persistence/alembic_helpers.py` 新增三个只读查询 helper（复用 `fetch_scalar`）；两迁移测试删除本地副本并别名导入，import 块随之收敛 |
+  | `test_settlement.py`/`test_strategy_runtime.py`/`test_strategy_core_account_binding.py`/`test_trading_router_isolation.py` 的 FILLED 订单+成交构造（3×21L） | 新增 `tests/support/trades.py::seed_filled_order()`（不 commit，订单与成交同事务）；四处改用后仍保留各自的 `TradeAccount`/`DailyPnl`/断言；`tests/processes/_trading_router_support.py::_seed_filled_trade` 也复用之（22L） |
+  | `test_strategy_live_core_external_close.py` 同文件外部成交构造/消费脚手架（35L） | 同文件新增 `_fill_payload()` 与 `_consume_fills()`（记录 flush/audit/risk）；两用例改为调用，审计 reason/风险 rule 断言不变 |
+
+- **基线变化**（只更新 backend；frontend 由同工作区 WQ-DUP5-FE 更新为 46/880，本批不改其字段）：
+  clones **107→94**、duplicated_lines **2242→1904**（批前工作区实测 2236）、
+  percentage **0.9270%→0.7792%**、sources **600→688**、总行数 241847→244360。基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope backend --reason "WQ-DUP5 后端测试 helper 收口"`
+  生成；`.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只把重复的构造/查询/事件脚手架下沉为 helper 或改用既有 helper，未删除测试文件、
+  用例或断言；`seed_filled_order` 仍写 orders+trades 两行，保护单/持仓/账号隔离断言原样保留。
+  受影响用例四组重跑合计 **244** 个通过：
+  - 纯测试 106（`test_derived_repair`、`test_repair_worker`、`test_strategy_live_core_external_close`、`test_strategy_runtime_roll_state`）；
+  - application 77（`test_roll_service`、`test_account_switch`、`test_settlement`、`test_strategy_runtime`）；
+  - processes 51（`test_strategy_core_draining`、`test_strategy_core_account_binding`、`test_trading_router_isolation`、`test_trading_router`）；
+  - MIG 10（`test_manual_close_migration`、`test_roll_plans_migration`）。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → **0**（94/1904/0.7792%）；
+  - `bash scripts/quality/ratchet.sh backend` → **0**（file-size/metrics/test-helpers/naming/
+    duplication/domain-registry/module-boundaries/import-linter 全绿；test-helpers 仅下降 INFO）；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations` → **0**；
+  - 上述四组 `bash scripts/agent/test.sh pytest ...` → **0**（244 通过）。
+- **非目标**：不改 `backend/src` 业务重复（`strategy_live_code_gate`↔`strategy_live_ir_gate`、
+  `executor`、`quote_reader`、`settlement_imports` 等保留后续批次）；不重构剩余测试重复
+  （`test_order_outbox_dispatch`、`test_quote_reader_capability`、`test_strategy_ir` 构造、
+  `_strategy_live_runtime_support` 的 IR builder 等）；不更新 test-helpers 基线（仅 INFO）；
+  不跑 T2 全量 / MIG 车道全量（只跑受影响文件）。
+
+---
+
+### 3.40 WQ-DUP5-FE 继续降低前端 E2E fixture 重复（2026-12-13）
+
+> 任务派发指定本批编号 §3.40（§3.39 预留同批后端）；内容与编号独立，不影响验收口径。
+
+范围：在 §3.37（duplication 52/1077）之后继续降低 frontend 重复块。只改
+`frontend/tests/e2e` 的 fixture/helper、`scripts/quality/baseline/duplication.json` 与本文档，
+不改 `frontend/src` 业务组件、不改后端、不删除测试/用例/断言、不加 ignore/exclude、不 commit。
+基线 HEAD `dafb28d`（工作区另含 models.py waiver 文档未提交）。
+
+- **处理块**（按重复来源归并；原块号见 `jscpd-report.json`）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `tests/e2e/backtest_cost.spec.ts` ↔ `cost_profiles_screenshots.spec.ts`（`NEW_COST`/`NEW_TRADES`，60L） | 新增 `tests/e2e/backtest_cost_fixtures.ts`：导出 `CostPayload`/`TradePayload` 类型、`costPayloadFixture`、`costTradesFixture`；两 spec 以别名导入，run_id/路由/断言留在各 spec |
+  | `tests/e2e/cost_profiles.spec.ts` ↔ `cost_profiles_screenshots.spec.ts`（版本默认对象，31L） | 新增 `tests/e2e/cost_fixtures.ts::costVersionFixture()`；cost_profiles 保留 `version` 别名、截图 spec 保留 `costVersion` 别名，INSTRUMENTS 差异（截图三品种）仍各自持有 |
+  | `tests/e2e/cost_profiles_screenshots.spec.ts` ↔ `market_bar_source_screenshots.spec.ts`（accounts/plan/leg/rolls 路由，40L + 37L + 16L + 13L） | 新增 `tests/e2e/rolls_fixtures.ts`：`ROLL_ACCOUNT_ID`、`rollLegFixture()`、`installRollsDetailMock(page, options)`；账号显示名/user_id/`plan_id`/保护单 id 由调用方注入，`/api/auth/me` 取 owner 的时序与原实现一致 |
+
+- **基线变化**（只更新 frontend；backend 维持 WQ-DUP4-BE 的 107/2242 不变）：
+  clones **54→46**、duplicated_lines **1116→880**、percentage **0.9844%→0.7702%**、
+  sources **546→623**（统计口径含工作区新增 3 个 helper 与分母变化）、总行数 113365→114251。
+  基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope frontend --reason "WQ-DUP5 前端 E2E fixture 收口"`
+  生成，未手工编辑；`frontend/.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只把完全一致的响应体/路由骨架下沉为共享 fixture，未删除测试文件、用例或断言；
+  导航、`data-testid`、视口循环、`capture` 与 manifest/TSV 断言不变。本批改动全部位于
+  `frontend/tests/e2e`（Vitest 不收集 e2e），**受影响 Vitest 为 0（空集）**。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope frontend` → **0**（46/880/0.7702%）；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/naming/
+    duplication/frontend-boundaries/suppression-policy 全绿；test-helpers 仅下降 INFO）；
+  - `cd frontend && npm run lint` → **0 errors / 0 warnings**（`--max-warnings=0`）；
+  - `cd frontend && npx vue-tsc -b` → **0**。
+- **非目标**：不改 `frontend/src`（含 `api/trades`↔`types`、`BacktestTimeline`↔`InstanceStatePanel`
+  等 src 内重复块）；不重构 kline 四 spec 的 `vi.hoisted` mock 与 soak 的 `addInitScript` 采样骨架
+  （保留后续批次）；不跑全量 Vitest/E2E。受影响 E2E（`cost_profiles`、`backtest_cost`、
+  `cost_profiles_screenshots`、`market_bar_source_screenshots`）未在本批容器 lane 实跑，
+  由批次门禁补跑；本批只搬移 fixture 默认值与路由骨架，用例/断言/视口未改。
+
 ---
 
 ## 4. 不变量（逐条可检验）

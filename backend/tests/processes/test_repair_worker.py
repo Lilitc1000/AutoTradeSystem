@@ -15,6 +15,8 @@ from futures_trading.common.settings import settings
 from futures_trading.processes import derived_consistency, derived_repair, repair_worker
 from futures_trading.processes.derived_repair import RepairOutcome
 
+from ._redis_fakes import FakePipeline as _FakePipeline
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMPOSE = REPO_ROOT / ".devcontainer" / "docker-compose.devcontainer.yml"
 
@@ -135,42 +137,6 @@ class _FakeRedis:
 
     def close(self) -> None:
         return None
-
-
-class _FakePipeline:
-    def __init__(self, client: _FakeRedis) -> None:
-        self.client = client
-        self.ops: list[tuple[str, object, object | None]] = []
-
-    def watch(self, _key: object) -> None:
-        return None
-
-    def unwatch(self) -> None:
-        return None
-
-    def reset(self) -> None:
-        self.ops.clear()
-
-    def get(self, key: object) -> object:
-        return self.client.get(key)
-
-    def multi(self) -> None:
-        return None
-
-    def set(self, key: object, value: object, **_options: object) -> None:
-        self.ops.append(("set", key, value))
-
-    def delete(self, key: object) -> None:
-        self.ops.append(("delete", key, None))
-
-    def execute(self) -> list[object]:
-        for op, key, value in self.ops:
-            if op == "set":
-                self.client.values[key] = value
-            else:
-                self.client.delete(key)
-        self.ops.clear()
-        return []
 
 
 class TestRepairCycle:

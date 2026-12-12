@@ -13,6 +13,8 @@ import pytest
 from futures_trading.common.settings import settings
 from futures_trading.processes import derived_repair as dr
 
+from ._redis_fakes import FakePipeline as _FakePipeline
+
 TRADING_DAY = date(2026, 11, 6)
 
 
@@ -41,44 +43,6 @@ def _entry(
         "late_ts": late_ts,
         "created_at": created_at,
     }
-
-
-class _FakePipeline:
-    """最小 WATCH/MULTI 替身：读走 client，写延迟到 execute。"""
-
-    def __init__(self, client: FakeRedis) -> None:
-        self.client = client
-        self.ops: list[tuple[str, object, object | None]] = []
-
-    def watch(self, _key: object) -> None:
-        return None
-
-    def unwatch(self) -> None:
-        return None
-
-    def reset(self) -> None:
-        self.ops.clear()
-
-    def get(self, key: object) -> object:
-        return self.client.get(key)
-
-    def multi(self) -> None:
-        return None
-
-    def set(self, key: object, value: object, **_options: object) -> None:
-        self.ops.append(("set", key, value))
-
-    def delete(self, key: object) -> None:
-        self.ops.append(("delete", key, None))
-
-    def execute(self) -> list[object]:
-        for op, key, value in self.ops:
-            if op == "set":
-                self.client.values[key] = value
-            else:
-                self.client.delete(key)
-        self.ops.clear()
-        return []
 
 
 class FakeRedis:

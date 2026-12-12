@@ -25,6 +25,7 @@ from futures_trading.trading.application.strategy.live.strategy_runtime_types im
 from futures_trading.trading.infrastructure.persistence import models
 from tests.support.cost import legacy_cost_model
 from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.trades import seed_filled_order
 
 BUY_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
@@ -413,33 +414,15 @@ async def test_load_runtime_payload_filters_positions_by_account(db, monkeypatch
                     )
                 )
                 await session.flush()
-            order = models.Order(
-                order_id=f"o-restore-{account_id}",
-                idempotency_key=f"k-restore-{account_id}",
+            await seed_filled_order(
+                session,
                 account_id=account_id,
                 instance_id="si-restore",
-                contract="rb2701",
-                symbol="rb",
-                direction="LONG",
-                offset="OPEN",
-                quantity=Decimal(quantity),
-                price_type="LIMIT",
-                limit_price=Decimal("3000"),
-                status="FILLED",
-                filled_quantity=Decimal(quantity),
-                avg_fill_price=Decimal("3000"),
-            )
-            session.add(order)
-            await session.flush()
-            session.add(
-                models.Trade(
-                    order_pk=order.id,
-                    account_id=account_id,
-                    quantity=Decimal(quantity),
-                    price=Decimal("3000"),
-                    trade_id=f"T-restore-{account_id}",
-                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
-                )
+                order_id=f"o-restore-{account_id}",
+                idempotency_key=f"k-restore-{account_id}",
+                trade_id=f"T-restore-{account_id}",
+                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                quantity=quantity,
             )
     patch_strategy_service_db(monkeypatch, db)
     payload_a = await strategy_service.load_runtime_payload("si-restore", account_id=101)

@@ -43,7 +43,6 @@ from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
     Order,
     ProtectiveOrder,
-    Strategy,
     StrategyInstance,
     StrategyOrderIntent,
     Trade,
@@ -51,7 +50,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     WebUser,
 )
 from tests.support.replay import BrokerPositionEvent, broker_position_payload
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import patch_strategy_service_db, seed_strategy_instance
 
 pytestmark = pytest.mark.asyncio
 
@@ -193,34 +192,14 @@ async def _seed_instance(
     environment: str | None,
     status: str = "RUNNING",
 ) -> None:
-    async with db.session() as session:
-        strategy = Strategy(
-            strategy_id=f"stg-{instance_id}",
-            name=instance_id,
-            owner_id=owner_id,
-            type="USER",
-            universe=["rb"],
-            status="READY",
-        )
-        session.add(strategy)
-        await session.flush()
-        session.add(
-            StrategyInstance(
-                instance_id=instance_id,
-                owner_id=owner_id,
-                strategy_pk=strategy.id,
-                param_version=1,
-                mode="SIM",
-                account_id=account_id,
-                execution_environment=environment,
-                status=status,
-                subscriptions=[{"symbol": "rb", "interval": "15m"}],
-                state={},
-                capital_slice=Decimal("1000000"),
-                slice_peak=Decimal("1000000"),
-                daily_pnl=Decimal("0"),
-            )
-        )
+    await seed_strategy_instance(
+        db,
+        instance_id=instance_id,
+        owner_id=owner_id,
+        account_id=account_id,
+        environment=environment,
+        status=status,
+    )
 
 
 async def _seed_pending(

@@ -25,7 +25,8 @@ from futures_trading.trading.application.strategy.live.strategy_live_account_bin
 )
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.models import WebUser
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import patch_strategy_service_db, seed_strategy_instance
+from tests.support.trades import seed_filled_order
 
 pytestmark = pytest.mark.asyncio
 
@@ -177,58 +178,18 @@ async def test_load_runtime_payload_does_not_merge_accounts(db, monkeypatch: pyt
                     trade_front="tcp://td",
                 )
             )
-        strategy = models.Strategy(
-            strategy_id="stg-acct-bind",
-            name="account bind",
-            type="USER",
-            universe=["rb"],
-            status="READY",
-        )
-        session.add(strategy)
-        await session.flush()
-        session.add(
-            models.StrategyInstance(
-                instance_id="si-acct-bind",
-                strategy_pk=strategy.id,
-                param_version=1,
-                mode="SIM",
-                status="RUNNING",
-                subscriptions=[{"symbol": "rb", "interval": "15m"}],
-                state={},
-                capital_slice=Decimal("1000000"),
-                slice_peak=Decimal("1000000"),
-                daily_pnl=Decimal("0"),
-            )
-        )
-        await session.flush()
+    await seed_strategy_instance(db, instance_id="si-acct-bind")
+    async with db.session() as session:
         for suffix, account_id, quantity in (("a", 101, "2"), ("b", 102, "5")):
-            order = models.Order(
-                order_id=f"bind-o-{suffix}",
-                idempotency_key=f"bind-k-{suffix}",
+            await seed_filled_order(
+                session,
                 account_id=account_id,
                 instance_id="si-acct-bind",
-                contract="rb2701",
-                symbol="rb",
-                direction="LONG",
-                offset="OPEN",
-                quantity=Decimal(quantity),
-                price_type="LIMIT",
-                limit_price=Decimal("3000"),
-                status="FILLED",
-                filled_quantity=Decimal(quantity),
-                avg_fill_price=Decimal("3000"),
-            )
-            session.add(order)
-            await session.flush()
-            session.add(
-                models.Trade(
-                    order_pk=order.id,
-                    account_id=account_id,
-                    quantity=Decimal(quantity),
-                    price=Decimal("3000"),
-                    trade_id=f"bind-t-{suffix}",
-                    ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
-                )
+                order_id=f"bind-o-{suffix}",
+                idempotency_key=f"bind-k-{suffix}",
+                trade_id=f"bind-t-{suffix}",
+                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+                quantity=quantity,
             )
 
     payload_a = await strategy_service.load_runtime_payload("si-acct-bind", account_id=101)
@@ -253,34 +214,14 @@ class TestPermissionInspection:
         environment: str | None = None,
         status: str = "RUNNING",
     ) -> None:
-        async with db.session() as session:
-            strategy = models.Strategy(
-                strategy_id=f"stg-{instance_id}",
-                name=instance_id,
-                owner_id=owner_id,
-                type="USER",
-                universe=["rb"],
-                status="READY",
-            )
-            session.add(strategy)
-            await session.flush()
-            session.add(
-                models.StrategyInstance(
-                    instance_id=instance_id,
-                    owner_id=owner_id,
-                    strategy_pk=strategy.id,
-                    param_version=1,
-                    mode="SIM",
-                    account_id=account_id,
-                    execution_environment=environment,
-                    status=status,
-                    subscriptions=[{"symbol": "rb", "interval": "15m"}],
-                    state={},
-                    capital_slice=Decimal("1000000"),
-                    slice_peak=Decimal("1000000"),
-                    daily_pnl=Decimal("0"),
-                )
-            )
+        await seed_strategy_instance(
+            db,
+            instance_id=instance_id,
+            owner_id=owner_id,
+            account_id=account_id,
+            environment=environment,
+            status=status,
+        )
 
     async def test_supervisor_stops_revoked_instances(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(strategy_instance_batch, "database", db)

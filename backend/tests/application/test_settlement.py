@@ -17,6 +17,7 @@ from futures_trading.trading.application.settlement import (
 )
 from futures_trading.trading.application.settlement import import_service as settlement_module
 from futures_trading.trading.infrastructure.persistence import models
+from tests.support.trades import seed_filled_order
 
 
 def test_position_diff_uses_contract_direction() -> None:
@@ -150,33 +151,15 @@ async def _seed_trade(db, *, account_id: int, instance_id: str, quantity: str) -
                 )
             )
             await session.flush()
-        order = models.Order(
-            order_id=f"o-{account_id}",
-            idempotency_key=f"k-{account_id}",
+        await seed_filled_order(
+            session,
             account_id=account_id,
             instance_id=instance_id,
-            contract="rb2701",
-            symbol="rb",
-            direction="LONG",
-            offset="OPEN",
-            quantity=Decimal(quantity),
-            price_type="LIMIT",
-            limit_price=Decimal("3000"),
-            status="FILLED",
-            filled_quantity=Decimal(quantity),
-            avg_fill_price=Decimal("3000"),
-        )
-        session.add(order)
-        await session.flush()
-        session.add(
-            models.Trade(
-                order_pk=order.id,
-                account_id=account_id,
-                quantity=Decimal(quantity),
-                price=Decimal("3000"),
-                trade_id=f"T-{account_id}",
-                ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
-            )
+            order_id=f"o-{account_id}",
+            idempotency_key=f"k-{account_id}",
+            trade_id=f"T-{account_id}",
+            ts=datetime(2026, 11, 2, 10, 0, tzinfo=UTC),
+            quantity=quantity,
         )
 
 

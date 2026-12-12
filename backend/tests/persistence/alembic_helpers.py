@@ -131,6 +131,36 @@ async def has_check_constraint(url: str, *, table: str, column: str) -> bool:
         await engine.dispose()
 
 
+async def table_exists(url: str, table: str) -> bool:
+    """判断测试库 ``public`` schema 下是否存在指定表。"""
+    return (
+        await fetch_scalar(url, "SELECT to_regclass(:name)", {"name": f"public.{table}"})
+        is not None
+    )
+
+
+async def column_exists(url: str, table: str, column: str) -> bool:
+    """判断指定表是否包含某列（只读 information_schema）。"""
+    return bool(
+        await fetch_scalar(
+            url,
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_name = :table AND column_name = :column",
+            {"table": table, "column": column},
+        )
+    )
+
+
+async def index_definition(url: str, table: str, index: str) -> str | None:
+    """返回指定索引的 ``indexdef``；索引不存在时返回 None。"""
+    value = await fetch_scalar(
+        url,
+        "SELECT indexdef FROM pg_indexes WHERE tablename = :table AND indexname = :index",
+        {"table": table, "index": index},
+    )
+    return None if value is None else str(value)
+
+
 @lru_cache(maxsize=1)
 def _heads() -> tuple[str, ...]:
     """解析 ``alembic.ini`` 的脚本目录并返回全部 head（仅缓存一次）。"""

@@ -30,10 +30,19 @@ from tests.persistence.alembic_helpers import (
     alembic_proc as _alembic,
 )
 from tests.persistence.alembic_helpers import (
+    column_exists as _column_exists,
+)
+from tests.persistence.alembic_helpers import (
     execute_sql as _execute,
 )
 from tests.persistence.alembic_helpers import (
     fetch_all as _fetch_all,
+)
+from tests.persistence.alembic_helpers import (
+    index_definition as _index_definition,
+)
+from tests.persistence.alembic_helpers import (
+    table_exists as _table_exists,
 )
 
 pytestmark = pytest.mark.db
@@ -137,29 +146,6 @@ async def _insert_account(url: str) -> int:
             return int(result.scalar_one())
     finally:
         await engine.dispose()
-
-
-async def _table_exists(url: str, table: str) -> bool:
-    rows = await _fetch_all(url, "SELECT to_regclass(:name)", {"name": f"public.{table}"})
-    return rows[0][0] is not None
-
-
-async def _column_exists(url: str, table: str, column: str) -> bool:
-    rows = await _fetch_all(
-        url,
-        "SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column",
-        {"table": table, "column": column},
-    )
-    return bool(rows)
-
-
-async def _index_definition(url: str, table: str, index: str) -> str | None:
-    rows = await _fetch_all(
-        url,
-        "SELECT indexdef FROM pg_indexes WHERE tablename = :table AND indexname = :index",
-        {"table": table, "index": index},
-    )
-    return str(rows[0][0]) if rows else None
 
 
 async def _insert_attempt(

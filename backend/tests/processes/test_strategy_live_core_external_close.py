@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,67 @@ from ._strategy_live_core_support import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+def _fill_payload(
+    order_id: str,
+    *,
+    account_id: int | None = 7,
+    symbol: str | None = "rb",
+    contract: str = "rb2510",
+    direction: str = "LONG",
+    offset: str = "CLOSE",
+    quantity: str = "1",
+    status: str = "FILLED",
+    filled_quantity: str | None = None,
+    trade_id: str | None = None,
+) -> dict[str, Any]:
+    """构造外部成交事件；``account_id``/``symbol`` 传 None 表示字段缺失。"""
+    payload: dict[str, Any] = {
+        "instance_id": "manual",
+        "order_id": order_id,
+        "contract": contract,
+        "direction": direction,
+        "offset": offset,
+        "quantity": quantity,
+        "status": status,
+        "filled_quantity": filled_quantity or quantity,
+    }
+    if account_id is not None:
+        payload["account_id"] = account_id
+    if symbol is not None:
+        payload["symbol"] = symbol
+    if trade_id is not None:
+        payload["trade_id"] = trade_id
+    return payload
+
+
+async def _consume_fills(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: Any,
+    fills: list[dict[str, Any]],
+) -> tuple[list[str], list[tuple[str, dict[str, object]]], list[tuple[str, str, str, dict[str, object]]]]:
+    """注入记录型 flush/audit/risk 后消费一串 trade.fill，返回观察结果。"""
+    flushes: list[str] = []
+    audited: list[tuple[str, dict[str, object]]] = []
+    risked: list[tuple[str, str, str, dict[str, object]]] = []
+
+    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
+        flushes.append("flush")
+
+    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
+        audited.append((action, detail))
+
+    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
+        risked.append((rule, severity, instance_id or "", detail))
+
+    supervisor = strategy_core.StrategySupervisor()
+    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
+    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
+    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
+    bus = _OrderBus([("trade.fill", dict(fill)) for fill in fills])
+    await supervisor._consume_live_order_status(runtime, _live(), bus)
+    return flushes, audited, risked
 
 
 
@@ -108,43 +170,11 @@ async def test_external_close_fill_ignores_other_account(
 ) -> None:
     """手动平仓成交的 account_id 与本实例不一致时不得扣本实例归属。"""
     runtime = _owned_ir_runtime()
-    bus = _OrderBus(
-        [
-            (
-                "trade.fill",
-                {
-                    "instance_id": "manual",
-                    "account_id": 8,
-                    "order_id": "manual-close-2",
-                    "symbol": "rb",
-                    "contract": "rb2510",
-                    "direction": "LONG",
-                    "offset": "CLOSE",
-                    "quantity": "1",
-                    "status": "FILLED",
-                    "filled_quantity": "1",
-                },
-            )
-        ]
+    flushes, audited, risked = await _consume_fills(
+        monkeypatch,
+        runtime,
+        [_fill_payload("manual-close-2", account_id=8)],
     )
-    flushes: list[str] = []
-    audited: list[tuple[str, dict[str, object]]] = []
-    risked: list[tuple[str, str, str, dict[str, object]]] = []
-
-    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
-        flushes.append("flush")
-
-    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
-        audited.append((action, detail))
-
-    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
-        risked.append((rule, severity, instance_id or "", detail))
-
-    supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
-    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
-    await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     assert runtime.released_ownership == ()
     assert flushes == []
@@ -158,42 +188,11 @@ async def test_external_close_without_account_fails_closed(
 ) -> None:
     """account_id 缺失时拒绝外部释放，写审计/风险且不 flush。"""
     runtime = _owned_ir_runtime()
-    bus = _OrderBus(
-        [
-            (
-                "trade.fill",
-                {
-                    "instance_id": "manual",
-                    "order_id": "manual-close-3",
-                    "symbol": "rb",
-                    "contract": "rb2510",
-                    "direction": "LONG",
-                    "offset": "CLOSE",
-                    "quantity": "1",
-                    "status": "FILLED",
-                    "filled_quantity": "1",
-                },
-            )
-        ]
+    flushes, audited, risked = await _consume_fills(
+        monkeypatch,
+        runtime,
+        [_fill_payload("manual-close-3", account_id=None)],
     )
-    flushes: list[str] = []
-    audited: list[tuple[str, dict[str, object]]] = []
-    risked: list[tuple[str, str, str, dict[str, object]]] = []
-
-    async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
-        flushes.append("flush")
-
-    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
-        audited.append((action, detail))
-
-    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
-        risked.append((rule, severity, instance_id or "", detail))
-
-    supervisor = strategy_core.StrategySupervisor()
-    monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
-    monkeypatch.setattr(core_orders, "record_audit", fake_audit)
-    monkeypatch.setattr(core_orders, "record_risk_event", fake_risk)
-    await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     assert runtime.released_ownership == ()
     assert flushes == []

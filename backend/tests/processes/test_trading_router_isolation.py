@@ -20,6 +20,7 @@ from futures_trading.trading.router import reconciliation as reconciliation_modu
 from futures_trading.trading.router import settlements as settlements_module
 from futures_trading.trading.router import trades as trades_module
 from futures_trading.trading.router import trading_shared
+from tests.support.trades import seed_filled_order
 
 from ._trading_router_support import (
     _admin,
@@ -61,33 +62,15 @@ class TestAccountIsolation:
             await session.flush()
             fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=1)
             for account_id, quantity in ((201, "2"), (202, "5")):
-                order = models.Order(
-                    order_id=f"iso-o-{account_id}",
-                    idempotency_key=f"iso-k-{account_id}",
+                await seed_filled_order(
+                    session,
                     account_id=account_id,
                     instance_id=f"iso-i-{account_id}",
-                    contract="rb2701",
-                    symbol="rb",
-                    direction="LONG",
-                    offset="OPEN",
-                    quantity=Decimal(quantity),
-                    price_type="LIMIT",
-                    limit_price=Decimal("3000"),
-                    status="FILLED",
-                    filled_quantity=Decimal(quantity),
-                    avg_fill_price=Decimal("3000"),
-                )
-                session.add(order)
-                await session.flush()
-                session.add(
-                    models.Trade(
-                        order_pk=order.id,
-                        account_id=account_id,
-                        quantity=Decimal(quantity),
-                        price=Decimal("3000"),
-                        trade_id=f"iso-t-{account_id}",
-                        ts=fill_ts,
-                    )
+                    order_id=f"iso-o-{account_id}",
+                    idempotency_key=f"iso-k-{account_id}",
+                    trade_id=f"iso-t-{account_id}",
+                    ts=fill_ts,
+                    quantity=quantity,
                 )
                 session.add(
                     models.DailyPnl(

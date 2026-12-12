@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
 from typing import Any
 
 from futures_trading.trading.application.account import quota as quota_service
@@ -18,6 +19,7 @@ from futures_trading.trading.application.strategy.live import (
 )
 from futures_trading.trading.application.strategy.state import payload as strategy_state_payload
 from futures_trading.trading.application.strategy.state import service as strategy_state_service
+from futures_trading.trading.infrastructure.persistence import models
 
 CODE_CONTRACT_PLAN: dict[str, Any] = {
     "schema_version": 1,
@@ -66,3 +68,47 @@ def patch_strategy_service_db(monkeypatch: Any, db: Any) -> None:
         strategy_intent_service,
     ):
         monkeypatch.setattr(module, "database", db)
+
+
+async def seed_strategy_instance(
+    db: Any,
+    *,
+    instance_id: str,
+    owner_id: int | None = None,
+    account_id: int | None = None,
+    environment: str | None = None,
+    status: str = "RUNNING",
+) -> None:
+    """落一个绑定账号的最小策略实例（strategy + instance 各一行）。
+
+    仅用于账号切换/生命周期测试：策略名与 instance_id 同形，订阅固定
+    ``rb@15m``，资金切片 100 万，不写版本/运行态。
+    """
+    async with db.session() as session:
+        strategy = models.Strategy(
+            strategy_id=f"stg-{instance_id}",
+            name=instance_id,
+            owner_id=owner_id,
+            type="USER",
+            universe=["rb"],
+            status="READY",
+        )
+        session.add(strategy)
+        await session.flush()
+        session.add(
+            models.StrategyInstance(
+                instance_id=instance_id,
+                owner_id=owner_id,
+                strategy_pk=strategy.id,
+                param_version=1,
+                mode="SIM",
+                account_id=account_id,
+                execution_environment=environment,
+                status=status,
+                subscriptions=[{"symbol": "rb", "interval": "15m"}],
+                state={},
+                capital_slice=Decimal("1000000"),
+                slice_peak=Decimal("1000000"),
+                daily_pnl=Decimal("0"),
+            )
+        )

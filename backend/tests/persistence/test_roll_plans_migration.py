@@ -28,6 +28,9 @@ from tests.conftest import resolve_test_db_url
 from tests.persistence.alembic_helpers import (
     alembic_result as _alembic,
 )
+from tests.persistence.alembic_helpers import (
+    column_exists as _column_exists,
+)
 from tests.persistence.alembic_helpers import current_head
 from tests.persistence.alembic_helpers import (
     execute_sql as _execute,
@@ -36,7 +39,13 @@ from tests.persistence.alembic_helpers import (
     fetch_all as _fetch_all,
 )
 from tests.persistence.alembic_helpers import (
+    index_definition as _index_definition,
+)
+from tests.persistence.alembic_helpers import (
     run_alembic as _alembic_ok,
+)
+from tests.persistence.alembic_helpers import (
+    table_exists as _table_exists,
 )
 
 pytestmark = pytest.mark.db
@@ -63,29 +72,6 @@ INSERT INTO roll_legs (
 ) VALUES (:plan_pk, 'STRATEGY', 'CLOSE_OLD', :seq, 'rb2701', 'LONG', :quantity)
 RETURNING id
 """
-
-
-async def _table_exists(url: str, table: str) -> bool:
-    rows = await _fetch_all(url, "SELECT to_regclass(:name)", {"name": f"public.{table}"})
-    return rows[0][0] is not None
-
-
-async def _column_exists(url: str, table: str, column: str) -> bool:
-    rows = await _fetch_all(
-        url,
-        "SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column",
-        {"table": table, "column": column},
-    )
-    return bool(rows)
-
-
-async def _index_definition(url: str, table: str, index: str) -> str | None:
-    rows = await _fetch_all(
-        url,
-        "SELECT indexdef FROM pg_indexes WHERE tablename = :table AND indexname = :index",
-        {"table": table, "index": index},
-    )
-    return str(rows[0][0]) if rows else None
 
 
 async def _current_revision(url: str) -> str | None:

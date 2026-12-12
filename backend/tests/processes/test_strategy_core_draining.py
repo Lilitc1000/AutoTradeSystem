@@ -30,13 +30,12 @@ from futures_trading.trading.application.strategy.intent import (
 from futures_trading.trading.application.strategy.live import strategy_live_account_binding as account_binding_module
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
-    Strategy,
     StrategyInstance,
     StrategyOrderIntent,
     TradeAccount,
     WebUser,
 )
-from tests.support.strategy_db import patch_strategy_service_db
+from tests.support.strategy_db import patch_strategy_service_db, seed_strategy_instance
 
 
 @pytest.fixture
@@ -86,34 +85,14 @@ async def _seed_instance(
     status: str,
     environment: str = "LIVE",
 ) -> None:
-    async with db.session() as session:
-        strategy = Strategy(
-            strategy_id=f"stg-{instance_id}",
-            name=instance_id,
-            owner_id=owner_id,
-            type="USER",
-            universe=["rb"],
-            status="READY",
-        )
-        session.add(strategy)
-        await session.flush()
-        session.add(
-            StrategyInstance(
-                instance_id=instance_id,
-                owner_id=owner_id,
-                strategy_pk=strategy.id,
-                param_version=1,
-                mode="SIM",
-                account_id=account_id,
-                execution_environment=environment,
-                status=status,
-                subscriptions=[{"symbol": "rb", "interval": "15m"}],
-                state={},
-                capital_slice=Decimal("1000000"),
-                slice_peak=Decimal("1000000"),
-                daily_pnl=Decimal("0"),
-            )
-        )
+    await seed_strategy_instance(
+        db,
+        instance_id=instance_id,
+        owner_id=owner_id,
+        account_id=account_id,
+        environment=environment,
+        status=status,
+    )
 
 
 async def _seed_close_pending(

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 
 from futures_trading.trading.application.execution.projections import trading_day_start
 from futures_trading.trading.infrastructure.persistence import models
 from futures_trading.trading.infrastructure.persistence.database import Database
+from tests.support.trades import seed_filled_order
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,36 +69,21 @@ async def _seed_filled_trade(
     price: str = "3000",
 ) -> None:
     """落一条已成交订单 + 成交（P1 投影口径；account_id 同时写订单与成交）。"""
-    from uuid import uuid4
-
     suffix = uuid4().hex[:12]
     async with db.session() as session:
-        order = models.Order(
-            order_id=f"o-{suffix}",
-            idempotency_key=f"k-{suffix}",
+        await seed_filled_order(
+            session,
             account_id=account_id,
             instance_id=instance_id,
+            order_id=f"o-{suffix}",
+            idempotency_key=f"k-{suffix}",
+            ts=ts,
             contract=contract,
             symbol=symbol,
             direction=direction,
             offset=offset,
-            quantity=Decimal(quantity),
-            price_type="LIMIT",
-            limit_price=Decimal(price),
-            status="FILLED",
-            filled_quantity=Decimal(quantity),
-            avg_fill_price=Decimal(price),
-        )
-        session.add(order)
-        await session.flush()
-        session.add(
-            models.Trade(
-                order_pk=order.id,
-                account_id=account_id,
-                quantity=Decimal(quantity),
-                price=Decimal(price),
-                ts=ts,
-            )
+            quantity=quantity,
+            price=price,
         )
         await session.commit()
 

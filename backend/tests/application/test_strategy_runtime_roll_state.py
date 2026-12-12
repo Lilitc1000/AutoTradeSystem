@@ -36,6 +36,7 @@ from futures_trading.trading.domain.model.order import Order
 from futures_trading.trading.domain.model.position import Position
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from tests.support.cost import legacy_cost_model
+from tests.support.strategy_plans import live_ir, live_plan
 
 CODE = """
 from futures_trading.strategy_sdk import Bar, Strategy
@@ -114,55 +115,8 @@ def _open(
 
 def _ir_runtime() -> IrRuntime:
     """最小 IR 运行时（只用于活价缓存口径的运行期断言）。"""
-    plan: dict[str, object] = {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "name": "s1",
-                "summary": "s1",
-                "execution": {"timeframe": "1m", "mode": "next_open"},
-            }
-        ],
-    }
-    ir: dict[str, object] = {
-        "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "enabled": True,
-                "symbols": None,
-                "timeframes": ["15m"],
-                "evaluate_on": ["15m"],
-                "conditions": {
-                    "op": "CMP",
-                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
-                    "cmp": "GT",
-                    "right": {"kind": "CONST", "value": "0"},
-                },
-                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
-                "execution": {"mode": "next_open"},
-                "cooldown": {
-                    "after_open_bars": 0,
-                    "after_close_bars": 0,
-                    "scope": "entry",
-                },
-                "params": {},
-            }
-        ],
-        "position_policy": {
-            "ownership": "open_rule",
-            "reverse": False,
-            "stack": False,
-            "adopt_external": False,
-            "max_open_per_symbol": 1,
-        },
-    }
+    plan = live_plan(summary="s1")
+    ir = live_ir(include_rule_symbols=True)
     normalized = validate_ir(ir, plan=plan).normalized_ir
     return IrRuntime(
         instance_id="ir-last-prices",
