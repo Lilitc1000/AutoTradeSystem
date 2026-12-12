@@ -6,10 +6,11 @@
  *  `backend/data/acceptance/20261122/ctp-ui/`，并写 manifest.json / screenshots.tsv。
  *  控制台检查：console.error + pageerror 必须为 0（登录前 401 探活的资源日志按既有口径过滤）。
  */
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { resolveShotDir } from "./shot_dir";
 import { VIEWPORTS, createShotManifest } from "./shot_manifest";
 import { disableSse, installMarketShell, installSingleAccount } from "./market_fixtures";
+import { installRollsDetailMock } from "./rolls_fixtures";
 import {
   defaultMockState,
   installMock,
@@ -63,143 +64,6 @@ async function installMarketMock(page: Page): Promise<void> {
         source: "parquet",
       },
     });
-  });
-}
-
-// ---------------- /rolls fixture（沿用 rolls.spec / cost_ui 口径） ----------------
-
-const ROLL_ACCOUNT_ID = 9001;
-const ROLL_PLAN_ID = "roll-ctp-ui-1";
-
-function rollLeg(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    leg_group: "STRATEGY",
-    leg_type: "CLOSE_OLD",
-    seq: 1,
-    contract: "rb2701",
-    direction: "LONG",
-    quantity: "2",
-    filled_qty: "0",
-    status: "PENDING",
-    protective_id: null,
-    cost_basis_source: "NOT_APPLICABLE",
-    cost_basis_price: "NOT_APPLICABLE",
-    error: null,
-    ...overrides,
-  };
-}
-
-async function installRollsMock(page: Page): Promise<void> {
-  const resp = await page.request.get("/api/auth/me");
-  const myId = resp.ok() ? (((await resp.json()) as { id?: number | null }).id ?? null) : null;
-
-  await page.route("**/api/accounts*", (route: Route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname !== "/api/accounts" || route.request().method() !== "GET") {
-      return route.continue();
-    }
-    return route.fulfill({
-      json: {
-        accounts: [
-          {
-            id: ROLL_ACCOUNT_ID,
-            owner_id: myId,
-            name: "E2E-CTP-UI-ROLL",
-            broker_id: "9999",
-            user_id: "e2e-ctp-ui-roll",
-            md_front: "tcp://127.0.0.1:1",
-            trade_front: "tcp://127.0.0.1:1",
-            is_active: true,
-          },
-        ],
-      },
-    });
-  });
-
-  const plan = {
-    plan_id: ROLL_PLAN_ID,
-    owner_id: myId ?? 1,
-    account_id: ROLL_ACCOUNT_ID,
-    symbol: "rb",
-    old_contract: "rb2701",
-    new_contract: "rb2705",
-    direction: "LONG",
-    trigger_source: "validated_event",
-    status: "MANUAL_REQUIRED",
-    ownership_kind: "STRATEGY",
-    planned_qty: "2",
-    strategy_qty: "2",
-    manual_qty: "0",
-    external_qty: "0",
-    cost_unknown_qty: "0",
-    reduced_qty: "0",
-    close_filled: "0",
-    open_filled: "0",
-    cost_basis_source: "OWNERSHIP",
-    cost_basis_price: "3000",
-    event_ts: "2026-01-15T16:30:00",
-    decision_ts: "2026-01-15T16:30:00",
-    target_exec_bar_ts: "2026-01-16T09:00:00",
-    detected_at: "2026-01-15T16:30:05",
-    started_at: null,
-    finished_at: null,
-    attempts: 0,
-    last_error: "COST_UNKNOWN",
-  };
-
-  await page.route("**/api/rolls**", (route: Route) => {
-    const req = route.request();
-    const path = new URL(req.url()).pathname;
-    if (path === "/api/rolls" && req.method() === "GET") {
-      return route.fulfill({ json: { rolls: [plan], account_id: ROLL_ACCOUNT_ID } });
-    }
-    if (path === `/api/rolls/${ROLL_PLAN_ID}` && req.method() === "GET") {
-      return route.fulfill({
-        json: {
-          ...plan,
-          legs: [
-            rollLeg({ status: "FILLED", filled_qty: "2", cost_basis_source: "OWNERSHIP", cost_basis_price: "3000" }),
-            rollLeg({ leg_type: "OPEN_NEW", seq: 2, contract: "rb2705", filled_qty: "0" }),
-            rollLeg({
-              leg_type: "PROTECTIVE_REBUILD",
-              seq: 3,
-              contract: "rb2705",
-              quantity: "2",
-              protective_id: "po-roll-ctp-ui-1",
-            }),
-          ],
-          events: [
-            {
-              action: "roll.detected",
-              actor: "system",
-              detail: { plan_id: ROLL_PLAN_ID, reason: "validated_event" },
-              created_at: "2026-01-15T16:30:05",
-            },
-            {
-              action: "roll.manual_required",
-              actor: "system",
-              detail: { reason: "PROTECTIVE_PRICE_INVALID" },
-              created_at: "2026-01-16T09:00:02",
-            },
-          ],
-          risks: [
-            {
-              rule: "ROLL_MANUAL_REQUIRED",
-              severity: "HIGH",
-              detail: { reason: "PROTECTIVE_PRICE_INVALID" },
-              created_at: "2026-01-16T09:00:02",
-            },
-            {
-              rule: "ROLL_REDUCED_BY_POSITION_LIMIT",
-              severity: "MEDIUM",
-              detail: { reason: "ROLL_REDUCED_BY_POSITION_LIMIT" },
-              created_at: "2026-01-16T09:00:03",
-            },
-          ],
-        },
-      });
-    }
-    return route.continue();
   });
 }
 
@@ -297,7 +161,12 @@ test.describe("CTP-E UI 截图证据", () => {
   test("/rolls：换月详情/换月标记 1440/900/760", async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await login(page);
-    await installRollsMock(page);
+    await installRollsDetailMock(page, {
+      accountName: "E2E-CTP-UI-ROLL",
+      accountUserId: "e2e-ctp-ui-roll",
+      planId: "roll-ctp-ui-1",
+      protectiveId: "po-roll-ctp-ui-1",
+    });
 
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
