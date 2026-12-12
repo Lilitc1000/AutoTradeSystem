@@ -49,8 +49,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -64,9 +63,7 @@ async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -139,8 +136,7 @@ async def _seed_legacy_accounts(url: str) -> None:
             },
         ),
         (
-            "UPDATE trade_accounts SET md_session_profile = 'SIMNOW_7X24' "
-            "WHERE id = 318",
+            "UPDATE trade_accounts SET md_session_profile = 'SIMNOW_7X24' WHERE id = 318",
             {},
         ),
     )
@@ -199,16 +195,12 @@ async def test_upgrade_renames_column_constraint_and_preserves_318_value(
         WHERE conrelid = 'trade_accounts'::regclass AND contype = 'c'
         """,
     )
-    profile_checks = [
-        row for row in constraints if "ctp_session_profile" in row.definition
-    ]
+    profile_checks = [row for row in constraints if "ctp_session_profile" in row.definition]
     assert len(profile_checks) == 1
     assert "ctp_session_profile" in profile_checks[0].conname
     assert "STANDARD" in profile_checks[0].definition
     assert "SIMNOW_7X24" in profile_checks[0].definition
-    assert not [
-        row for row in constraints if "md_session_profile" in row.definition
-    ]
+    assert not [row for row in constraints if "md_session_profile" in row.definition]
 
     rows = await _fetch_all(
         url,
@@ -242,9 +234,7 @@ async def test_upgrade_renames_column_constraint_and_preserves_318_value(
             },
         ),
     )
-    defaulted = await _fetch_all(
-        url, "SELECT ctp_session_profile FROM trade_accounts WHERE id = 404"
-    )
+    defaulted = await _fetch_all(url, "SELECT ctp_session_profile FROM trade_accounts WHERE id = 404")
     assert defaulted[0].ctp_session_profile == "STANDARD"
 
 
@@ -257,8 +247,7 @@ async def test_upgrade_rejects_invalid_profile_value(alembic_env: str) -> None:
         await _execute(
             url,
             (
-                "UPDATE trade_accounts SET ctp_session_profile = 'GUESSED' "
-                "WHERE id = 331",
+                "UPDATE trade_accounts SET ctp_session_profile = 'GUESSED' WHERE id = 331",
                 {},
             ),
         )
@@ -285,13 +274,9 @@ async def test_downgrade_restores_old_name_and_keeps_318_value(
     assert new_columns == []
     versions = await _fetch_all(url, "SELECT version_num FROM alembic_version")
     assert versions[0].version_num == PARENT_REVISION
-    row = await _fetch_all(
-        url, "SELECT md_session_profile FROM trade_accounts WHERE id = 318"
-    )
+    row = await _fetch_all(url, "SELECT md_session_profile FROM trade_accounts WHERE id = 318")
     assert row[0].md_session_profile == "SIMNOW_7X24"
 
     _alembic("upgrade", "head", url=url)
-    restored = await _fetch_all(
-        url, "SELECT ctp_session_profile FROM trade_accounts WHERE id = 318"
-    )
+    restored = await _fetch_all(url, "SELECT ctp_session_profile FROM trade_accounts WHERE id = 318")
     assert restored[0].ctp_session_profile == "SIMNOW_7X24"

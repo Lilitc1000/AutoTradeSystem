@@ -42,6 +42,7 @@ class _FrozenDatetime(datetime):
         del tz  # 保持 datetime.now 的签名，固定返回盘中时间
         return _FIXED_QUOTE_NOW
 
+
 BARS = [
     # 09:30-09:34 五分钟序列（分钟）
     ("2026-10-20T09:30:00", 3000, 3010, 2995, 3005, 100),
@@ -219,13 +220,9 @@ class TestBars:
         assert result["source"] == "none"
         assert "hint" in result
 
-    async def test_rest_returns_tick_source_and_provisional(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_rest_returns_tick_source_and_provisional(self, fake_store: None, tmp_path) -> None:
         """1m 末根 tick 行 REST 可见（source=tick, provisional=true, final=true）。"""
-        frame = _intraday_df(
-            [("2026-11-10 14:58", 3499.0), ("2026-11-10 14:59", 3500.0)]
-        )
+        frame = _intraday_df([("2026-11-10 14:58", 3499.0), ("2026-11-10 14:59", 3500.0)])
         frame["source"] = ["tq", "tick"]
         parquet_store.save_bars(frame, "rb", "1m")
 
@@ -269,9 +266,7 @@ class TestFormingDayBar:
             ]
         )
 
-    async def test_monday_forming_includes_friday_night(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_monday_forming_includes_friday_night(self, fake_store: None, tmp_path) -> None:
         """周一 forming 日 K 的 ts=周一且 open/high/low 来自周五 21:00 夜盘。"""
         parquet_store.save_bars(_day_df(), "rb", "day")  # day 层只到 2026-10-05
         parquet_store.save_bars(
@@ -301,9 +296,7 @@ class TestFormingDayBar:
         # 首根完整（周五 21:00 已到）→ 不是 partial
         assert last["partial"] is False
 
-    async def test_monday_forming_includes_post_midnight_night(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_monday_forming_includes_post_midnight_night(self, fake_store: None, tmp_path) -> None:
         """au 夜盘到次日 02:30：周六凌晨的 1m 仍属周一交易日，不能丢。"""
         parquet_store.save_bars(_day_df("au"), "au", "day")
         parquet_store.save_bars(
@@ -327,9 +320,7 @@ class TestFormingDayBar:
         assert last["high"] == 510.0  # 跨零点夜盘高点
         assert last["volume"] == 21.0
 
-    async def test_forming_day_bar_starts_from_day_session_after_holiday(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_forming_day_bar_starts_from_day_session_after_holiday(self, fake_store: None, tmp_path) -> None:
         """节后首日：长假前最后交易日晚无夜盘，脏 21:00 数据不得进入日 K。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
         parquet_store.save_bars(
@@ -352,9 +343,7 @@ class TestFormingDayBar:
         assert last["high"] == 3610.0
         assert last["volume"] == 30.0
 
-    async def test_no_night_symbol_forming_starts_at_cffex_open(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_no_night_symbol_forming_starts_at_cffex_open(self, fake_store: None, tmp_path) -> None:
         """无夜盘品种（IF）：窗口起点是 09:30，不能按 21:00 近似。"""
         parquet_store.save_bars(_day_df("IF"), "IF", "day")
         parquet_store.save_bars(
@@ -376,9 +365,7 @@ class TestFormingDayBar:
         assert last["open"] == 4000.0
         assert last["volume"] == 30.0
 
-    async def test_missing_window_first_bar_returns_partial_forming(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_missing_window_first_bar_returns_partial_forming(self, fake_store: None, tmp_path) -> None:
         """缺窗口首根（启动晚于夜盘首根）仍返回 partial 日 K，不能返回无日线。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
         parquet_store.save_bars(
@@ -407,9 +394,7 @@ class TestFormingDayBar:
         assert result["bars"][0]["final"] is True
         assert result["bars"][0]["partial"] is False
 
-    async def test_backfilled_day_row_is_final_and_not_replaced_by_forming(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_backfilled_day_row_is_final_and_not_replaced_by_forming(self, fake_store: None, tmp_path) -> None:
         """官方 day 已落盘该交易日：不追加 forming，REST 行保持 final=true。"""
         day = pd.concat(
             [
@@ -587,9 +572,7 @@ class TestInstruments:
     ) -> None:
         """性能约束：列表只按窗口读 1m，禁止整份 load_bars_df("1m") 主历史。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        parquet_store.save_bars(
-            _intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m"
-        )
+        parquet_store.save_bars(_intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m")
         load_calls: list[tuple[str, str]] = []
         range_calls: list[tuple[str, str, datetime, datetime]] = []
         real_load = market_module.load_bars_df
@@ -599,9 +582,7 @@ class TestInstruments:
             load_calls.append((symbol, interval))
             return real_load(symbol, interval)
 
-        def _spy_range(
-            symbol: str, interval: str, start: datetime, end: datetime
-        ) -> pd.DataFrame | None:
+        def _spy_range(symbol: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame | None:
             range_calls.append((symbol, interval, start, end))
             return real_range(symbol, interval, start, end)
 
@@ -614,59 +595,40 @@ class TestInstruments:
         one_min_ranges = [call for call in range_calls if call[1] == "1m"]
         assert one_min_ranges
         # 只读交易日窗口（最长周五夜盘→周一 15:00 约 2.75 天），不再固定 15 天
-        assert all(
-            end - start <= timedelta(days=4)
-            for _symbol, _interval, start, end in one_min_ranges
-        )
+        assert all(end - start <= timedelta(days=4) for _symbol, _interval, start, end in one_min_ranges)
         # 当日序列必须命中目标交易日窗口（而非 now-15d 的大窗口）
         target = market_module.trading_day_start(monday_now.to_pydatetime())
         today_window = market_module.day_window("rb", target)
-        assert any(
-            (start, end) == today_window
-            for symbol, _interval, start, end in one_min_ranges
-            if symbol == "rb"
-        )
+        assert any((start, end) == today_window for symbol, _interval, start, end in one_min_ranges if symbol == "rb")
 
     async def test_today_series_reads_only_target_day_then_previous(
         self, fake_store: None, tmp_path, monday_now: pd.Timestamp, monkeypatch
     ) -> None:
         """目标窗口无数据时只回退上一交易日窗口，绝不读 15 天全窗口。"""
-        parquet_store.save_bars(
-            _intraday_df([("2026-11-13T09:00:00", 900.0)]), "rb", "1m"
-        )
+        parquet_store.save_bars(_intraday_df([("2026-11-13T09:00:00", 900.0)]), "rb", "1m")
         target = market_module.trading_day_start(monday_now.to_pydatetime())
         previous = market_module.previous_trading_day(target.date())
         target_window = market_module.day_window("rb", target)
-        prev_window = market_module.day_window(
-            "rb", datetime.combine(previous, dtime.min)
-        )
+        prev_window = market_module.day_window("rb", datetime.combine(previous, dtime.min))
         calls: list[tuple[datetime, datetime]] = []
         real_range = market_module.load_bars_range
 
-        def _spy(
-            symbol: str, interval: str, start: datetime, end: datetime
-        ) -> pd.DataFrame | None:
+        def _spy(symbol: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame | None:
             if symbol == "rb" and interval == "1m":
                 calls.append((start, end))
             return real_range(symbol, interval, start, end)
 
         monkeypatch.setattr(market_module, "load_bars_range", _spy)
 
-        closes, _stamps, day_start, _has_night = market_module._today_series(
-            "rb", target
-        )
+        closes, _stamps, day_start, _has_night = market_module._today_series("rb", target)
 
         assert closes == [900.0]  # 目标窗口空 → 上一交易日日盘
         assert day_start == "2026-11-13"
         assert calls == [target_window, prev_window]
 
-    async def test_today_series_excludes_pre_holiday_night(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_today_series_excludes_pre_holiday_night(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """长假前最后交易日晚无夜盘：节后首日窗口从 09:00 起，脏夜盘不得进入。"""
-        monkeypatch.setattr(
-            market_module, "_now", lambda: pd.Timestamp("2026-10-08 10:00:00")
-        )
+        monkeypatch.setattr(market_module, "_now", lambda: pd.Timestamp("2026-10-08 10:00:00"))
         parquet_store.save_bars(
             _intraday_df(
                 [
@@ -690,12 +652,8 @@ class TestInstruments:
         self, fake_store: None, tmp_path, monkeypatch
     ) -> None:
         """节假日无交易：目标交易日（下一交易日）窗口为空 → 回退上一交易日。"""
-        monkeypatch.setattr(
-            market_module, "_now", lambda: pd.Timestamp("2026-10-01 10:00:00")
-        )
-        parquet_store.save_bars(
-            _intraday_df([("2026-09-30T09:00:00", 3300.0)]), "rb", "1m"
-        )
+        monkeypatch.setattr(market_module, "_now", lambda: pd.Timestamp("2026-10-01 10:00:00"))
+        parquet_store.save_bars(_intraday_df([("2026-09-30T09:00:00", 3300.0)]), "rb", "1m")
 
         result = await market_module.list_instruments()
         rb = next(item for item in result["instruments"] if item["symbol"] == "rb")
@@ -703,9 +661,7 @@ class TestInstruments:
         assert rb["today_closes"] == [3300.0]
         assert rb["day_start"].startswith("2026-09-30")
 
-    async def test_trading_day_boundary_2020_vs_2100(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_trading_day_boundary_2020_vs_2100(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """20:00–20:59 仍是当前交易日；21:00 夜盘起切下一交易日。"""
         parquet_store.save_bars(
             _intraday_df(
@@ -718,18 +674,14 @@ class TestInstruments:
             "1m",
         )
 
-        monkeypatch.setattr(
-            market_module, "_now", lambda: pd.Timestamp("2026-11-16 20:30:00")
-        )
+        monkeypatch.setattr(market_module, "_now", lambda: pd.Timestamp("2026-11-16 20:30:00"))
         before = await market_module.list_instruments()
         rb_before = next(i for i in before["instruments"] if i["symbol"] == "rb")
         assert rb_before["today_closes"] == [100.0]
         assert rb_before["day_start"].startswith("2026-11-16")
 
         market_module._clear_today_series_cache()
-        monkeypatch.setattr(
-            market_module, "_now", lambda: pd.Timestamp("2026-11-16 21:00:00")
-        )
+        monkeypatch.setattr(market_module, "_now", lambda: pd.Timestamp("2026-11-16 21:00:00"))
         after = await market_module.list_instruments()
         rb_after = next(i for i in after["instruments"] if i["symbol"] == "rb")
         assert rb_after["today_closes"] == [200.0]
@@ -739,16 +691,12 @@ class TestInstruments:
         self, fake_store: None, tmp_path, monday_now: pd.Timestamp, monkeypatch
     ) -> None:
         """TTL 内重复请求只读一次 Parquet；过期后重新读取。"""
-        parquet_store.save_bars(
-            _intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m"
-        )
+        parquet_store.save_bars(_intraday_df([("2026-11-16T09:00:00", 510.0)]), "rb", "1m")
         target = market_module.trading_day_start(monday_now.to_pydatetime())
         calls = {"n": 0}
         real_range = market_module.load_bars_range
 
-        def _spy(
-            symbol: str, interval: str, start: datetime, end: datetime
-        ) -> pd.DataFrame | None:
+        def _spy(symbol: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame | None:
             if symbol == "rb" and interval == "1m":
                 calls["n"] += 1
             return real_range(symbol, interval, start, end)
@@ -767,19 +715,11 @@ class TestInstruments:
         market_module._today_series("rb", target)
         assert calls["n"] == 2  # 过期自动失效后重读
 
-    async def test_today_series_cache_separates_symbol(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_today_series_cache_separates_symbol(self, fake_store: None, tmp_path) -> None:
         """缓存 key 含品种：不同品种同一交易日不得串数据。"""
-        parquet_store.save_bars(
-            _intraday_df([("2026-11-16T09:00:00", 100.0)], symbol="rb"), "rb", "1m"
-        )
-        parquet_store.save_bars(
-            _intraday_df([("2026-11-16T09:00:00", 500.0)], symbol="cu"), "cu", "1m"
-        )
-        target = market_module.trading_day_start(
-            pd.Timestamp("2026-11-16 10:00:00").to_pydatetime()
-        )
+        parquet_store.save_bars(_intraday_df([("2026-11-16T09:00:00", 100.0)], symbol="rb"), "rb", "1m")
+        parquet_store.save_bars(_intraday_df([("2026-11-16T09:00:00", 500.0)], symbol="cu"), "cu", "1m")
+        target = market_module.trading_day_start(pd.Timestamp("2026-11-16 10:00:00").to_pydatetime())
 
         rb = market_module._today_series("rb", target)
         cu = market_module._today_series("cu", target)
@@ -797,9 +737,7 @@ class TestInstruments:
         assert market_module._static_symbol_has_night("CJ") is False
         assert market_module._static_symbol_has_night("si") is False
 
-    async def test_instruments_expose_threshold_groups_and_retail_default(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_instruments_expose_threshold_groups_and_retail_default(self, fake_store: None, tmp_path) -> None:
         """R-20/R-21：三组对外值 + 散户组默认选择。"""
         parquet_store.save_bars(_liquidity_day_df("rb"), "rb", "day")
         result = await market_module.list_instruments()
@@ -846,9 +784,7 @@ class TestInstruments:
         # 对外响应不得出现内部枚举 NO_GATE（R-20 INV-B7-L01）。
         assert "NO_GATE" not in json.dumps(result, ensure_ascii=False)
 
-    async def test_instruments_without_score_are_unknown(
-        self, fake_store: None, tmp_path
-    ) -> None:
+    async def test_instruments_without_score_are_unknown(self, fake_store: None, tmp_path) -> None:
         """数据不足：retail_grade=UNKNOWN、不默认，且响应不再带 liquidity_tier。"""
         parquet_store.save_bars(_day_df("rb"), "rb", "day")  # 仅 5 日 → 无评分
         result = await market_module.list_instruments()
@@ -889,9 +825,7 @@ class TestQuote:
         assert result["quality"] == "stale"
         assert result["bids"] == []
 
-    async def test_quote_no_active_account_returns_tq_research(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_quote_no_active_account_returns_tq_research(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """无 active 账号：TQ 快照只作 research_only 展示，涨跌幅只用 pre_settlement。"""
         monkeypatch.setattr(quote_reader, "datetime", _FrozenDatetime)
         # 主连随时间漂移；固定到 payload 的 rb2701，避免合约不匹配导致 404。
@@ -970,13 +904,9 @@ class TestQuote:
             return snapshot
 
         monkeypatch.setattr(market_module, "MessageBus", _FakeBus)
-        monkeypatch.setattr(
-            market_module.QuoteSnapshotReader, "read_async", _read
-        )
+        monkeypatch.setattr(market_module.QuoteSnapshotReader, "read_async", _read)
 
-    async def test_quote_closed_does_not_fall_back_to_day_bars(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_quote_closed_does_not_fall_back_to_day_bars(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """收盘后：/api/market/quote 返回 closed 快照，不回落无昨结算的日线。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
         self._patch_closed_reader(monkeypatch, self._closed_snapshot())
@@ -1000,9 +930,7 @@ class TestQuote:
         self._patch_closed_reader(monkeypatch, self._closed_snapshot())
 
         single = await market_module.get_quote(user=None, symbol="rb")
-        batch = await market_module.batch_quotes(
-            user=None, symbols="rb", contract=None, account_id=None
-        )
+        batch = await market_module.batch_quotes(user=None, symbols="rb", contract=None, account_id=None)
 
         assert batch["quotes"]["rb"] == single
         assert single["quality"] == "closed"
@@ -1013,9 +941,7 @@ class TestQuote:
     ) -> None:
         """closed 缺昨结算：涨跌幅置空并带原因，也不回落日线 prev_close。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        self._patch_closed_reader(
-            monkeypatch, self._closed_snapshot(pre_settlement=None)
-        )
+        self._patch_closed_reader(monkeypatch, self._closed_snapshot(pre_settlement=None))
 
         result = await market_module.get_quote(user=None, symbol="rb")
 
@@ -1027,9 +953,7 @@ class TestQuote:
         assert result["change_unavailable_reason"] == "PRE_SETTLEMENT_MISSING"
         assert result["source"] != "parquet-day"
 
-    async def test_no_night_symbols_closed_with_dynamic_contract(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_no_night_symbols_closed_with_dynamic_contract(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """无夜盘品种夜盘时段：动态主力合约匹配 TQ 快照 → closed 保留价格/涨跌幅。
 
         2026-11-16 夜盘验收 FAIL 的直接回归：main_contracts 只有 5 个品种时
@@ -1066,9 +990,7 @@ class TestQuote:
 
         monkeypatch.setattr(market_module, "MessageBus", _FakeBus)
         # 动态解析结果 = TQ 快照 contract（去交易所前缀）
-        monkeypatch.setattr(
-            market_module, "resolve_main_contract", lambda symbol: quotes[symbol][1]
-        )
+        monkeypatch.setattr(market_module, "resolve_main_contract", lambda symbol: quotes[symbol][1])
         # 固定“读取时刻”为夜盘（无夜盘品种此时只需最近已结束日盘快照即 closed）
         real_read = market_module.QuoteSnapshotReader.read_async
 
@@ -1076,13 +998,9 @@ class TestQuote:
             kwargs["now"] = datetime(2026, 11, 16, 22, 0)
             return await real_read(reader_self, **kwargs)
 
-        monkeypatch.setattr(
-            market_module.QuoteSnapshotReader, "read_async", _read_at_2200
-        )
+        monkeypatch.setattr(market_module.QuoteSnapshotReader, "read_async", _read_at_2200)
 
-        batch = await market_module.batch_quotes(
-            user=None, symbols="CJ,AP,jd,lh", contract=None, account_id=None
-        )
+        batch = await market_module.batch_quotes(user=None, symbols="CJ,AP,jd,lh", contract=None, account_id=None)
         for symbol, (_raw_contract, contract, last, pre_settlement) in quotes.items():
             item = batch["quotes"][symbol]
             assert item["quality"] == "closed", symbol
@@ -1093,14 +1011,11 @@ class TestQuote:
             assert item["last"] == last
             assert item["pre_settlement"] == pre_settlement
             assert item["change_base_source"] == "tq"
-            expected = round(
-                (float(last) - float(pre_settlement)) / float(pre_settlement) * 100, 2
-            )
+            expected = round((float(last) - float(pre_settlement)) / float(pre_settlement) * 100, 2)
             assert item["change_pct"] == expected
 
         single = await market_module.get_quote(user=None, symbol="CJ")
         assert single == batch["quotes"]["CJ"]
-
 
 
 class TestQuoteSourceSelection:
@@ -1154,16 +1069,12 @@ class TestQuoteSourceSelection:
         async def close(self) -> None:
             return None
 
-    async def test_live_prefers_ctp_and_ignores_tq(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_live_prefers_ctp_and_ignores_tq(self, fake_store: None, tmp_path, monkeypatch) -> None:
         async def _ctx(_user, _account_id):
             return 331, "LIVE"
 
         monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
-        monkeypatch.setattr(
-            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), self._ctp_payload())
-        )
+        monkeypatch.setattr(market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), self._ctp_payload()))
         result = await market_module.get_quote(user=None, symbol="rb")
         assert result["source"] == "ctp"
         assert result["environment"] == "LIVE"
@@ -1181,9 +1092,7 @@ class TestQuoteSourceSelection:
             return 331, "LIVE"
 
         monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
-        monkeypatch.setattr(
-            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None)
-        )
+        monkeypatch.setattr(market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None))
         result = await market_module.get_quote(user=None, symbol="rb")
         assert result["quality"] == "unavailable"
         assert result["last"] is None
@@ -1195,9 +1104,7 @@ class TestQuoteSourceSelection:
             return 331, "SIM"
 
         monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
-        monkeypatch.setattr(
-            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None)
-        )
+        monkeypatch.setattr(market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None))
         result = await market_module.get_quote(user=None, symbol="rb")
         assert result["source"] == "tq"
         assert result["environment"] == "SIM"
@@ -1219,23 +1126,17 @@ class TestQuoteSourceSelection:
 
         return _ctx
 
-    async def test_sim_tq_stale_batch_falls_back_to_day(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_sim_tq_stale_batch_falls_back_to_day(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """SIM 且 TQ 快照过期：batch 逐品种回落日线静态快照（与 single 同源）。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        monkeypatch.setattr(
-            market_module, "_resolve_quote_context", self._direct_ctx("SIM")
-        )
+        monkeypatch.setattr(market_module, "_resolve_quote_context", self._direct_ctx("SIM"))
         monkeypatch.setattr(
             market_module,
             "MessageBus",
             lambda: self._Bus(self._stale_tq_payload(), None),
         )
 
-        result = await market_module.batch_quotes(
-            user=None, symbols="rb", contract="rb2701", account_id=None
-        )
+        result = await market_module.batch_quotes(user=None, symbols="rb", contract="rb2701", account_id=None)
 
         item = result["quotes"]["rb"]
         assert item["symbol"] == "rb"
@@ -1246,23 +1147,17 @@ class TestQuoteSourceSelection:
         assert item["prev_close"] == 2940.0
         assert item["change_pct"] is None
 
-    async def test_sim_contract_mismatch_batch_falls_back_to_day(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_sim_contract_mismatch_batch_falls_back_to_day(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """TQ 快照合约不匹配（CONTRACT_MISMATCH）：batch 同样回落日线。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        monkeypatch.setattr(
-            market_module, "_resolve_quote_context", self._direct_ctx("SIM")
-        )
+        monkeypatch.setattr(market_module, "_resolve_quote_context", self._direct_ctx("SIM"))
         monkeypatch.setattr(
             market_module,
             "MessageBus",
             lambda: self._Bus(self._tq_payload(contract="SHFE.rb2701"), None),
         )
 
-        result = await market_module.batch_quotes(
-            user=None, symbols="rb", contract="rb2705", account_id=None
-        )
+        result = await market_module.batch_quotes(user=None, symbols="rb", contract="rb2705", account_id=None)
 
         item = result["quotes"]["rb"]
         assert item["source"] == "parquet-day"
@@ -1274,16 +1169,10 @@ class TestQuoteSourceSelection:
     ) -> None:
         """LIVE 有 active 账号时即使有日线也不回落：保持 unavailable。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        monkeypatch.setattr(
-            market_module, "_resolve_quote_context", self._direct_ctx("LIVE")
-        )
-        monkeypatch.setattr(
-            market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None)
-        )
+        monkeypatch.setattr(market_module, "_resolve_quote_context", self._direct_ctx("LIVE"))
+        monkeypatch.setattr(market_module, "MessageBus", lambda: self._Bus(self._tq_payload(), None))
 
-        result = await market_module.batch_quotes(
-            user=None, symbols="rb", contract="rb2701", account_id=None
-        )
+        result = await market_module.batch_quotes(user=None, symbols="rb", contract="rb2701", account_id=None)
 
         item = result["quotes"]["rb"]
         assert item["source"] == "ctp"
@@ -1292,45 +1181,31 @@ class TestQuoteSourceSelection:
         assert item["quote_unavailable_reason"] == "CTP_NO_TICK"
         assert item["last"] is None
 
-    async def test_batch_and_single_day_fallback_are_identical(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_batch_and_single_day_fallback_are_identical(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """同一不可用快照下，batch 项与 single 响应逐字段完全一致。"""
         parquet_store.save_bars(_day_df(), "rb", "day")
-        monkeypatch.setattr(
-            market_module, "_resolve_quote_context", self._direct_ctx("SIM")
-        )
+        monkeypatch.setattr(market_module, "_resolve_quote_context", self._direct_ctx("SIM"))
         monkeypatch.setattr(
             market_module,
             "MessageBus",
             lambda: self._Bus(self._stale_tq_payload(), None),
         )
 
-        batch = await market_module.batch_quotes(
-            user=None, symbols="rb", contract="rb2701", account_id=None
-        )
-        single = await market_module.get_quote(
-            user=None, symbol="rb", contract="rb2701"
-        )
+        batch = await market_module.batch_quotes(user=None, symbols="rb", contract="rb2701", account_id=None)
+        single = await market_module.get_quote(user=None, symbol="rb", contract="rb2701")
 
         assert batch["quotes"]["rb"] == single
 
-    async def test_batch_without_day_data_keeps_unavailable_item(
-        self, fake_store: None, tmp_path, monkeypatch
-    ) -> None:
+    async def test_batch_without_day_data_keeps_unavailable_item(self, fake_store: None, tmp_path, monkeypatch) -> None:
         """无日线可回落：batch 保留原 unavailable 项（不丢品种、不 500）。"""
-        monkeypatch.setattr(
-            market_module, "_resolve_quote_context", self._direct_ctx("SIM")
-        )
+        monkeypatch.setattr(market_module, "_resolve_quote_context", self._direct_ctx("SIM"))
         monkeypatch.setattr(
             market_module,
             "MessageBus",
             lambda: self._Bus(self._stale_tq_payload(), None),
         )
 
-        result = await market_module.batch_quotes(
-            user=None, symbols="rb", contract="rb2701", account_id=None
-        )
+        result = await market_module.batch_quotes(user=None, symbols="rb", contract="rb2701", account_id=None)
 
         item = result["quotes"]["rb"]
         assert item["symbol"] == "rb"
@@ -1361,9 +1236,7 @@ class TestQuoteSourceSelection:
         monkeypatch.setattr(market_module, "_resolve_quote_context", _ctx)
         monkeypatch.setattr(market_module, "MessageBus", _BatchBus)
 
-        result = await market_module.batch_quotes(
-            user=None, symbols="rb,cu", contract="rb2701", account_id=None
-        )
+        result = await market_module.batch_quotes(user=None, symbols="rb,cu", contract="rb2701", account_id=None)
 
         assert set(result["quotes"]) == {"rb", "cu"}
         for symbol, item in result["quotes"].items():
@@ -1457,9 +1330,7 @@ class TestPrevSettlement:
         # (4000*200 + 3000*200) / 400 = 3500；只算日盘会得到 3000
         assert market_module._prev_settlement("rb", "2026-10-22") == 3500.0
 
-    def test_no_night_falls_back_to_day_session(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_night_falls_back_to_day_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         df = self._df(
             [
                 ("2026-10-22 09:00", 3000.0, 100.0),
@@ -1511,9 +1382,7 @@ class TestLiquidityScore:
             {
                 "symbol": ["rb"] * days,
                 "interval_minutes": [1440] * days,
-                "ts": pd.to_datetime(
-                    [f"2026-10-{day:02d}" for day in range(1, days + 1)]
-                ),
+                "ts": pd.to_datetime([f"2026-10-{day:02d}" for day in range(1, days + 1)]),
                 "close": [close] * days,
                 "volume": [volume] * days,
             }
@@ -1521,9 +1390,7 @@ class TestLiquidityScore:
 
     def test_average_turnover_uses_close_volume_multiplier(self) -> None:
         # 5000 × 100000 × 10 = 5e9，20 日均值不变。
-        assert market_module._avg_turnover_20d(
-            self._df(5000, 100000), Decimal("10")
-        ) == Decimal("5000000000")
+        assert market_module._avg_turnover_20d(self._df(5000, 100000), Decimal("10")) == Decimal("5000000000")
 
     def test_insufficient_or_missing_data_returns_none(self) -> None:
         assert market_module._avg_turnover_20d(None, Decimal("10")) is None
@@ -1705,14 +1572,10 @@ class TestCtpManualView:
         assert second["ttl_seconds"] == 30
         assert second["expires_at"] >= first["expires_at"]
         assert len(manual_view_env.redis.published) == 1
-        record = json.loads(
-            manual_view_env.redis.hashes["autotrade:md:ctp:want:1"]["cu2701"]
-        )
+        record = json.loads(manual_view_env.redis.hashes["autotrade:md:ctp:want:1"]["cu2701"])
         assert record["sources"] == ["MANUAL_VIEW"]
 
-    async def test_explicit_contract_normalizes_exchange_prefix(
-        self, manual_view_env: SimpleNamespace
-    ) -> None:
+    async def test_explicit_contract_normalizes_exchange_prefix(self, manual_view_env: SimpleNamespace) -> None:
         result = await market_module.request_ctp_manual_view(
             market_module.ManualViewIn(contract="SHFE.cu2701"),
             _manual_view_user(),
@@ -1750,14 +1613,10 @@ class TestCtpManualView:
     async def test_missing_active_account_is_409(
         self, manual_view_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            market_module, "AccountService", lambda *_a, **_k: _ManualViewAccounts(None)
-        )
+        monkeypatch.setattr(market_module, "AccountService", lambda *_a, **_k: _ManualViewAccounts(None))
 
         with pytest.raises(HTTPException) as exc:
-            await market_module.request_ctp_manual_view(
-                market_module.ManualViewIn(symbol="cu"), _manual_view_user()
-            )
+            await market_module.request_ctp_manual_view(market_module.ManualViewIn(symbol="cu"), _manual_view_user())
 
         assert exc.value.status_code == 409
 
@@ -1767,9 +1626,7 @@ class TestCtpManualView:
         monkeypatch.setattr(market_module, "resolve_main_contract", lambda _s: "cu9999")
 
         with pytest.raises(HTTPException) as exc:
-            await market_module.request_ctp_manual_view(
-                market_module.ManualViewIn(symbol="cu"), _manual_view_user()
-            )
+            await market_module.request_ctp_manual_view(market_module.ManualViewIn(symbol="cu"), _manual_view_user())
 
         assert exc.value.status_code == 409
 
@@ -1780,9 +1637,7 @@ class TestCtpManualView:
         manual_view_env.redis.fail = True
 
         with pytest.raises(HTTPException) as exc:
-            await market_module.request_ctp_manual_view(
-                market_module.ManualViewIn(symbol="cu"), _manual_view_user()
-            )
+            await market_module.request_ctp_manual_view(market_module.ManualViewIn(symbol="cu"), _manual_view_user())
 
         assert exc.value.status_code == 503
 
@@ -1811,9 +1666,7 @@ class TestRollEvents:
         self._write(tmp_path, {"rb": [self._event()]})
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["symbol"] == "rb"
         assert result["source"] == "roll_events_validated.json"
@@ -1832,62 +1685,46 @@ class TestRollEvents:
         ]
 
     @pytest.mark.asyncio
-    async def test_uppercase_event_key_matches_lowercase_symbol(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    async def test_uppercase_event_key_matches_lowercase_symbol(self, tmp_path, monkeypatch) -> None:
         self._write(tmp_path, {"RB": [self._event()]})
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["status"] == "OK"
         assert len(result["events"]) == 1
         assert result["events"][0]["old_contract"] == "rb2510"
 
     @pytest.mark.asyncio
-    async def test_symbol_without_events_is_explicit_empty(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    async def test_symbol_without_events_is_explicit_empty(self, tmp_path, monkeypatch) -> None:
         self._write(tmp_path, {"hc": [self._event()]})
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["available"] is True
         assert result["status"] == "NO_EVENT_DATA"
         assert result["events"] == []
 
     @pytest.mark.asyncio
-    async def test_key_with_empty_events_is_not_ok(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    async def test_key_with_empty_events_is_not_ok(self, tmp_path, monkeypatch) -> None:
         """有 symbol key 但 0 条事件：必须 NO_EVENT_IN_RANGE，不得称为 OK。"""
         self._write(tmp_path, {"rb": []})
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["available"] is True
         assert result["status"] == "NO_EVENT_IN_RANGE"
         assert result["events"] == []
 
     @pytest.mark.asyncio
-    async def test_invalid_file_returns_roll_data_invalid(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    async def test_invalid_file_returns_roll_data_invalid(self, tmp_path, monkeypatch) -> None:
         path = tmp_path / "roll_events_validated.json"
         path.write_text("{not valid json", encoding="utf-8")
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["source"] == "roll_events_validated.json"
         assert result["available"] is False
@@ -1896,19 +1733,13 @@ class TestRollEvents:
         assert result["message"]
 
     @pytest.mark.asyncio
-    async def test_invalid_validated_does_not_fallback_to_raw(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    async def test_invalid_validated_does_not_fallback_to_raw(self, tmp_path, monkeypatch) -> None:
         """validated 存在但损坏时 fail-closed，不能静默改用原始事件文件。"""
-        (tmp_path / "roll_events_validated.json").write_text(
-            "{not valid json", encoding="utf-8"
-        )
+        (tmp_path / "roll_events_validated.json").write_text("{not valid json", encoding="utf-8")
         self._write(tmp_path, {"rb": [self._event()]}, name="roll_events.json")
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["source"] == "roll_events_validated.json"
         assert result["status"] == "ROLL_DATA_INVALID"
@@ -1918,9 +1749,7 @@ class TestRollEvents:
     async def test_missing_file_returns_no_roll_data(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(market_module, "DATA_ROOT", tmp_path)
 
-        result = await market_module.list_roll_events(
-            _manual_view_user(), symbol="rb"
-        )
+        result = await market_module.list_roll_events(_manual_view_user(), symbol="rb")
 
         assert result["source"] is None
         assert result["available"] is False

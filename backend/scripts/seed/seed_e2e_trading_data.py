@@ -60,9 +60,7 @@ SETTLEMENT_DATE = datetime(2026, 1, 15)
 
 
 async def _user(session, username: str) -> WebUser:
-    user = (
-        await session.execute(select(WebUser).where(WebUser.username == username))
-    ).scalars().one_or_none()
+    user = (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
     if user is None:
         raise SystemExit(f"E2E user not found: {username}（先运行 seed_e2e_user.py）")
     return user
@@ -70,13 +68,17 @@ async def _user(session, username: str) -> WebUser:
 
 async def _seed_account(session, user: WebUser, spec: dict[str, str]) -> TradeAccount:
     row = (
-        await session.execute(
-            select(TradeAccount).where(
-                TradeAccount.owner_id == user.id,
-                TradeAccount.name == spec["name"],
+        (
+            await session.execute(
+                select(TradeAccount).where(
+                    TradeAccount.owner_id == user.id,
+                    TradeAccount.name == spec["name"],
+                )
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if row is not None:
         return row
     created = await AccountService().create_account(
@@ -100,16 +102,20 @@ async def _seed_account(session, user: WebUser, spec: dict[str, str]) -> TradeAc
 
 async def _seed_protective(session, user: WebUser, account: TradeAccount, contract: str) -> None:
     existing = (
-        await session.execute(
-            select(ProtectiveOrder).where(
-                ProtectiveOrder.owner_id == user.id,
-                ProtectiveOrder.account_id == account.id,
-                ProtectiveOrder.contract == contract,
-                ProtectiveOrder.kind == "STOP_LOSS",
-                ProtectiveOrder.status == "ARMED",
+        (
+            await session.execute(
+                select(ProtectiveOrder).where(
+                    ProtectiveOrder.owner_id == user.id,
+                    ProtectiveOrder.account_id == account.id,
+                    ProtectiveOrder.contract == contract,
+                    ProtectiveOrder.kind == "STOP_LOSS",
+                    ProtectiveOrder.status == "ARMED",
+                )
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if existing is not None:
         return
     # W12-B1-C07 起 API 会校验柜台持仓/持仓均价；E2E 假账号没有真实持仓，
@@ -157,13 +163,17 @@ async def _seed_settlement(account: TradeAccount) -> None:
 
 async def _delete_e2e_data(session, user: WebUser) -> None:
     accounts = (
-        await session.execute(
-            select(TradeAccount).where(
-                TradeAccount.owner_id == user.id,
-                TradeAccount.name.like(f"{PREFIX}-%"),
+        (
+            await session.execute(
+                select(TradeAccount).where(
+                    TradeAccount.owner_id == user.id,
+                    TradeAccount.name.like(f"{PREFIX}-%"),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     ids = [row.id for row in accounts]
     if ids:
         await session.execute(delete(Settlement).where(Settlement.account_id.in_(ids)))
@@ -183,13 +193,17 @@ async def main() -> None:
             return
 
         original_active_id = (
-            await session.execute(
-                select(TradeAccount.id).where(
-                    TradeAccount.owner_id == user.id,
-                    TradeAccount.is_active.is_(True),
+            (
+                await session.execute(
+                    select(TradeAccount.id).where(
+                        TradeAccount.owner_id == user.id,
+                        TradeAccount.is_active.is_(True),
+                    )
                 )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
 
         seeded: dict[str, dict[str, object]] = {}
         for spec in ACCOUNT_SPECS:
@@ -214,9 +228,7 @@ async def main() -> None:
             )
         else:
             await session.execute(
-                update(TradeAccount)
-                .where(TradeAccount.id == original_active_id)
-                .values(is_active=True)
+                update(TradeAccount).where(TradeAccount.id == original_active_id).values(is_active=True)
             )
         await session.commit()
 

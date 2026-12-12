@@ -88,9 +88,7 @@ def _event_key(event: dict[str, object]) -> tuple[str, str, str, str, str]:
     )
 
 
-def _carry_previous_validation(
-    target: dict[str, object], source: dict[str, object]
-) -> None:
+def _carry_previous_validation(target: dict[str, object], source: dict[str, object]) -> None:
     """同 key 的旧结果原样沿用；旧行缺 verified 时不伪造，留给本次校验。"""
     if "verified" not in source:
         return
@@ -128,9 +126,7 @@ def merge_validated_events(
         elif not rows:
             empty.append(symbol)
         else:
-            previous_by_key = {
-                _event_key(row): row for row in previous.get(symbol, [])
-            }
+            previous_by_key = {_event_key(row): row for row in previous.get(symbol, [])}
             merged_rows: list[dict[str, object]] = []
             for row in rows:
                 new_row = dict(row)
@@ -193,9 +189,7 @@ def main() -> int:
         print(f"缺少 {path}", file=sys.stderr)
         return 2
     wanted = (
-        None
-        if not args.symbols or args.symbols == "all"
-        else {symbol for symbol in args.symbols.split(",") if symbol}
+        None if not args.symbols or args.symbols == "all" else {symbol for symbol in args.symbols.split(",") if symbol}
     )
     if args.merge_validated and not wanted:
         print("--merge-validated 必须配合 --symbols 指定本次新增品种", file=sys.stderr)
@@ -232,8 +226,7 @@ def main() -> int:
         pending_events = [
             (symbol, event)
             for symbol, rows in raw.items()
-            if symbol not in skipped_symbols
-            and (wanted is None or symbol in wanted)
+            if symbol not in skipped_symbols and (wanted is None or symbol in wanted)
             for event in rows
             if "verified" not in event
         ]
@@ -311,15 +304,11 @@ def main() -> int:
                 old_price = Decimal(str(event["old_price"]))
                 new_price = Decimal(str(event["new_price"]))
                 if old_ts in old_map and new_ts in new_map:
-                    if _near(old_price, old_map[old_ts], tick) and _near(
-                        new_price, new_map[new_ts], tick
-                    ):
+                    if _near(old_price, old_map[old_ts], tick) and _near(new_price, new_map[new_ts], tick):
                         event["verified"] = True
                         event["validation"] = "ok"
                         verified += 1
-                    elif _near(old_price, new_map[new_ts], tick) and _near(
-                        new_price, old_map[old_ts], tick
-                    ):
+                    elif _near(old_price, new_map[new_ts], tick) and _near(new_price, old_map[old_ts], tick):
                         event["verified"] = False
                         event["validation"] = "l7_l8_swapped_date_shift"
                         unverified += 1
@@ -331,10 +320,7 @@ def main() -> int:
                     event["verified"] = False
                     event["validation"] = "missing_contract_3m"
                     unverified += 1
-                print(
-                    f"{symbol} {event_date} {event['old_contract']}->{event['new_contract']} "
-                    f"{event['validation']}"
-                )
+                print(f"{symbol} {event_date} {event['old_contract']}->{event['new_contract']} {event['validation']}")
             save()
             cache.clear()
     finally:

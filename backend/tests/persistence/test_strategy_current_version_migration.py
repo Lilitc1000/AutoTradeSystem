@@ -42,8 +42,7 @@ def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedPr
     )
     if check:
         assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-            f"{proc.stderr}\n{proc.stdout}"
+            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
         )
     return proc
 
@@ -75,8 +74,7 @@ async def _cleanup(url: str) -> None:
             {"iid": INSTANCE_ID},
         ),
         (
-            "DELETE FROM strategy_versions WHERE strategy_pk IN "
-            "(SELECT id FROM strategies WHERE strategy_id = :sid)",
+            "DELETE FROM strategy_versions WHERE strategy_pk IN (SELECT id FROM strategies WHERE strategy_id = :sid)",
             {"sid": STRATEGY_ID},
         ),
         ("DELETE FROM strategies WHERE strategy_id = :sid", {"sid": STRATEGY_ID}),
@@ -200,8 +198,7 @@ async def test_downgrade_fail_closed_when_risk_limits_present(alembic_env: str) 
     await _execute(
         url,
         (
-            "UPDATE strategy_instances SET risk_limits = '{\"symbol_limit\": 0.3}'::jsonb "
-            "WHERE instance_id = :iid",
+            "UPDATE strategy_instances SET risk_limits = '{\"symbol_limit\": 0.3}'::jsonb WHERE instance_id = :iid",
             {"iid": INSTANCE_ID},
         ),
     )

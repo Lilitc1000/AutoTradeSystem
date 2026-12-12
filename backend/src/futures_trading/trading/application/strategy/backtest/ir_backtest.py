@@ -119,11 +119,7 @@ class IrBacktestEngine:
             # 由 events_for 统一把 event.symbol 绑定到查询 symbol，保证与 IR
             # runtime 的 pending/ownership 身份键同形。
             self._roll_events = sorted(
-                (
-                    event
-                    for symbol in self._roll_symbols
-                    for event in roll_book.events_for(symbol)
-                ),
+                (event for symbol in self._roll_symbols for event in roll_book.events_for(symbol)),
                 key=lambda item: item.ts,
             )
 
@@ -179,9 +175,7 @@ class IrBacktestEngine:
                 continue
             rule_symbols_value = rule.get("symbols")
             rule_symbols = (
-                [str(item) for item in rule_symbols_value]
-                if isinstance(rule_symbols_value, list)
-                else universe_symbols
+                [str(item) for item in rule_symbols_value] if isinstance(rule_symbols_value, list) else universe_symbols
             )
             for tf in [str(item) for item in evaluate_on]:
                 minutes = timeframe_minutes(tf)
@@ -228,11 +222,9 @@ class IrBacktestEngine:
         for processed, event in enumerate(events, start=1):
             # 事件 ts 可能落在两根 bar 之间：在本次事件时刻前把到期换月注入
             # runtime，由事件后第一根执行 bar 的 open 成交（INV-ROLL-22）。
-            while (
-                roll_index < len(self._roll_events)
-                and _comparable_ts(self._roll_events[roll_index].ts)
-                <= _comparable_ts(event.close_ts)
-            ):
+            while roll_index < len(self._roll_events) and _comparable_ts(
+                self._roll_events[roll_index].ts
+            ) <= _comparable_ts(event.close_ts):
                 self.runtime.queue_roll_event(self._roll_events[roll_index])
                 roll_index += 1
             if current_ts is not None and event.close_ts != current_ts:
@@ -278,9 +270,7 @@ class IrBacktestEngine:
         result.roll_events = self.runtime.roll_events
         # R-11.12：报告换月三态的事实来源（事件数=区间输入事件，非执行行数）。
         result.roll_event_count = len(self._roll_events)
-        result.roll_source_present = (
-            self.roll_book.source_present if self.roll_book is not None else True
-        )
+        result.roll_source_present = self.roll_book.source_present if self.roll_book is not None else True
         result.roll_has_symbols = (
             any(self.roll_book.has_symbol(symbol) for symbol in self._roll_symbols)
             if self.roll_book is not None
@@ -316,9 +306,7 @@ def build_ir_report(
     assert isinstance(timeframes, dict)
     evaluation = [str(tf) for tf in timeframes.get("evaluation", [])]  # type: ignore[union-attr]
     execution = str(timeframes.get("execution") or "")
-    roll_executed_count = sum(
-        1 for row in result.roll_events if str(row.get("status")) == "EXECUTED"
-    )
+    roll_executed_count = sum(1 for row in result.roll_events if str(row.get("status")) == "EXECUTED")
     roll_meta = build_roll_meta(
         source_present=result.roll_source_present,
         has_symbols=result.roll_has_symbols,
@@ -344,9 +332,7 @@ def build_ir_report(
     ir_params_schema = ir.get("params_schema")
     ir_rules = ir.get("rules")
     params_snapshot = dict(ir_params) if isinstance(ir_params, dict) else {}
-    params_schema_snapshot = (
-        dict(ir_params_schema) if isinstance(ir_params_schema, dict) else {}
-    )
+    params_schema_snapshot = dict(ir_params_schema) if isinstance(ir_params_schema, dict) else {}
     rule_params_snapshot = {
         str(rule.get("id")): dict(rule.get("params") or {})
         for rule in (ir_rules if isinstance(ir_rules, list) else [])
@@ -397,13 +383,9 @@ def build_ir_report(
             "mode": "bar_high_low",
             "take_profit_basis": "fill_price",
             "registered_stop": int(result.protection_stats.get("registered_stop", 0)),
-            "registered_take_profit": int(
-                result.protection_stats.get("registered_take_profit", 0)
-            ),
+            "registered_take_profit": int(result.protection_stats.get("registered_take_profit", 0)),
             "triggered_stop": int(result.protection_stats.get("triggered_stop", 0)),
-            "triggered_take_profit": int(
-                result.protection_stats.get("triggered_take_profit", 0)
-            ),
+            "triggered_take_profit": int(result.protection_stats.get("triggered_take_profit", 0)),
             "rejected": int(result.protection_stats.get("rejected", 0)),
             "enabled": bool(
                 result.protection_stats.get("registered_stop", 0)
@@ -424,9 +406,7 @@ def build_ir_report(
         "roll_adjust_requested": config.roll_adjust_requested,
         "roll_adjust_applicable": config.roll_adjust_requested == config.roll_adjust,
         "roll_adjust_reason": (
-            None
-            if config.roll_adjust_requested == config.roll_adjust
-            else "IR_ROLL_ADJUST_UNSUPPORTED"
+            None if config.roll_adjust_requested == config.roll_adjust else "IR_ROLL_ADJUST_UNSUPPORTED"
         ),
         "roll_count": roll_meta.count,
         "roll_executed_count": roll_meta.executed_count,
@@ -455,10 +435,7 @@ def build_ir_report(
             "avg_loss_vs_budget_pct": str(round(metrics.avg_loss_vs_budget_pct, 2)),
             "years": str(round(metrics.years, 3)),
         },
-        equity_curve=[
-            {"ts": ts.isoformat(), "equity": str(equity)}
-            for ts, equity in result.equity_curve
-        ],
+        equity_curve=[{"ts": ts.isoformat(), "equity": str(equity)} for ts, equity in result.equity_curve],
         trades=[{key: _json_safe(value) for key, value in trade.items()} for trade in result.trades],
         signal_stats={
             "CONDITION_TRUE": int(counts.get("CONDITION_TRUE", 0)),
@@ -472,9 +449,7 @@ def build_ir_report(
     )
 
 
-def _report_rules(
-    ir: dict[str, object], plan: dict[str, object]
-) -> list[dict[str, object]]:
+def _report_rules(ir: dict[str, object], plan: dict[str, object]) -> list[dict[str, object]]:
     """规则表：执行语义来自 IR；name/summary 只从 PLAN 快照取展示文案。"""
     plan_rules = plan.get("rules")
     display = {

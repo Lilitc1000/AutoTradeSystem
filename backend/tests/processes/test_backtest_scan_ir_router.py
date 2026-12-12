@@ -159,15 +159,11 @@ async def _seed_ir_strategy(
         is_admin=True,
     )
     plan_result = validate_plan(plan or _plan(), mode="ir")
-    ir_result = validate_ir(
-        ir_snapshot or _ir_snapshot_payload(), plan=plan_result.normalized_plan
-    )
+    ir_result = validate_ir(ir_snapshot or _ir_snapshot_payload(), plan=plan_result.normalized_plan)
     async with db.session() as session:
         version = (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy["id"]
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy["id"])
             )
         ).scalar_one()
         version.kind = "IR"
@@ -182,9 +178,7 @@ async def _seed_ir_strategy(
     return _ir_user(user_id), str(strategy["strategy_id"])
 
 
-async def test_ir_scan_dispatches_plan_snapshot(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ir_scan_dispatches_plan_snapshot(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire_ir_scan(monkeypatch, db)
     captured = _fake_submit(monkeypatch)
     user, strategy_id = await _seed_ir_strategy(db)
@@ -242,35 +236,25 @@ async def test_ir_scan_missing_plan_field_is_422(
     captured = _fake_submit(monkeypatch)
     user, strategy_id = await _seed_ir_strategy(db)
     with pytest.raises(HTTPException) as exc:
-        await backtest.create_scan(
-            _ir_scan_request(strategy_id=strategy_id, **{field: value}), user
-        )
+        await backtest.create_scan(_ir_scan_request(strategy_id=strategy_id, **{field: value}), user)
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "SCAN_PLAN_MISMATCH"
     assert exc.value.detail["context"]["field"] == field
     assert "raw" not in captured
 
 
-async def test_ir_scan_no_scannable_int_param_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ir_scan_no_scannable_int_param_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire_ir_scan(monkeypatch, db)
     _fake_submit(monkeypatch)
     schema = {"rr": {"type": "number", "label": "盈亏比", "default": 2.0}}
-    user, strategy_id = await _seed_ir_strategy(
-        db, ir_snapshot=_ir_snapshot_payload(schema=schema, params={"rr": 2.0})
-    )
+    user, strategy_id = await _seed_ir_strategy(db, ir_snapshot=_ir_snapshot_payload(schema=schema, params={"rr": 2.0}))
     with pytest.raises(HTTPException) as exc:
-        await backtest.create_scan(
-            _ir_scan_request(strategy_id=strategy_id, grid={"rr": [2]}), user
-        )
+        await backtest.create_scan(_ir_scan_request(strategy_id=strategy_id, grid={"rr": [2]}), user)
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "SCAN_NO_SCANNABLE_PARAMS"
 
 
-async def test_ir_scan_shadowed_param_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ir_scan_shadowed_param_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire_ir_scan(monkeypatch, db)
     _fake_submit(monkeypatch)
     ir = _ir_snapshot_payload()
@@ -283,9 +267,7 @@ async def test_ir_scan_shadowed_param_is_422(
     assert exc.value.detail["context"]["param"] == "lookback"
 
 
-async def test_ir_scan_does_not_create_run(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ir_scan_does_not_create_run(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire_ir_scan(monkeypatch, db)
     _fake_submit(monkeypatch)
 

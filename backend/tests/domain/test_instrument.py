@@ -116,7 +116,6 @@ class TestIsContractOf:
 def test_shfe_like_exchanges_include_ine() -> None:
     from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES, Exchange
 
-
     assert Exchange.SHFE in SHFE_LIKE_EXCHANGES
     assert Exchange.INE in SHFE_LIKE_EXCHANGES
     assert Exchange.DCE not in SHFE_LIKE_EXCHANGES

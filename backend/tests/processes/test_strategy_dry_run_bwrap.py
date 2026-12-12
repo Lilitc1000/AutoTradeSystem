@@ -29,9 +29,7 @@ from futures_trading.trading.application.strategy.live import strategy_live_code
 from futures_trading.trading.application.strategy.live import strategy_live_runtime as strategy_live_runtime
 from futures_trading.trading.infrastructure.messaging.bus import MessageBus
 
-REQUIRES_BWRAP = pytest.mark.skipif(
-    shutil.which("bwrap") is None, reason="环境无 bwrap"
-)
+REQUIRES_BWRAP = pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
 
 CODE_TRADE = (
     "from futures_trading.strategy_sdk import Strategy\n"
@@ -39,7 +37,7 @@ CODE_TRADE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        if ctx.position(bar.symbol) is None:\n"
-    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '            ctx.open(bar.symbol, "LONG", lots=1)\n'
     "        else:\n"
     "            ctx.close(bar.symbol)\n"
 )
@@ -49,7 +47,7 @@ CODE_RAISES = (
     "\n"
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
-    "        raise RuntimeError(\"boom\")\n"
+    '        raise RuntimeError("boom")\n'
 )
 
 CODE_INFINITE = (
@@ -67,7 +65,7 @@ CODE_UPDATE_PROTECTIVE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        ctx.update_protective(\n"
-    "            bar.symbol, \"STOP_LOSS\", trigger_price=bar.close\n"
+    '            bar.symbol, "STOP_LOSS", trigger_price=bar.close\n'
     "        )\n"
 )
 
@@ -105,9 +103,7 @@ def _run(code: str, *, limits: DryRunLimits | None = None) -> Any:
 @REQUIRES_BWRAP
 @pytest.mark.asyncio
 class TestRealBwrapDryRun:
-    async def test_code_success_runs_in_worker_without_parent_exec(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_code_success_runs_in_worker_without_parent_exec(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # 父进程 code 加载/同步 replay 一旦被调用即失败。
         monkeypatch.setattr(
             strategy_live_code_sandbox,
@@ -127,10 +123,7 @@ class TestRealBwrapDryRun:
         assert result.layers[LAYER_SIMULATION].ok is True
         assert result.sample is not None and result.sample["simulated"] is True
         assert result.actions
-        assert any(
-            action.action == "OPEN" and action.status == "EXECUTED"
-            for action in result.actions
-        )
+        assert any(action.action == "OPEN" and action.status == "EXECUTED" for action in result.actions)
 
     async def test_user_exception_fails_closed(self) -> None:
         result = await _run(CODE_RAISES)
@@ -159,9 +152,7 @@ class TestRealBwrapDryRun:
         assert result.code == STRATEGY_DRY_RUN_TIMEOUT
         assert result.errors and result.errors[0].code == STRATEGY_DRY_RUN_TIMEOUT
 
-    async def test_zero_bus_publish_during_success(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_zero_bus_publish_during_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def forbidden_publish(*_args: Any, **_kwargs: Any) -> None:
             raise AssertionError("dry-run 不得发布任何总线消息")
 
@@ -169,9 +160,7 @@ class TestRealBwrapDryRun:
         result = await _run(CODE_TRADE)
         assert result.ok is True, result.errors
 
-    async def test_update_protective_runs_without_service_side_effects(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_update_protective_runs_without_service_side_effects(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """真实 worker 产生 PROTECTIVE_UPDATE；dry-run 不触碰保护单 service/DB。"""
 
         async def forbidden(*_args: Any, **_kwargs: Any) -> None:
@@ -203,9 +192,7 @@ class TestRealBwrapDryRun:
             prepare_template_contract,
         )
 
-        template = default_strategies.get_template(
-            default_strategies.DEFAULT_TEMPLATE_KEY
-        )
+        template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
         assert template is not None
         prepared = prepare_template_contract(template, universe=None, params=None)
         result = await run_dry_run(

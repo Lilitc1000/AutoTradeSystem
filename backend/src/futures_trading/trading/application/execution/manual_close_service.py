@@ -153,17 +153,11 @@ def _visible(task: ManualCloseTask, owner_id: int | None, is_admin: bool) -> boo
 async def _find_by_client_request_id(client_request_id: str) -> ManualCloseTask | None:
     async with database.session() as session:
         return (
-            await session.execute(
-                select(ManualCloseTask).where(
-                    ManualCloseTask.client_request_id == client_request_id
-                )
-            )
+            await session.execute(select(ManualCloseTask).where(ManualCloseTask.client_request_id == client_request_id))
         ).scalar_one_or_none()
 
 
-async def _find_active_task(
-    *, account_id: int, contract: str, position_direction: str
-) -> ManualCloseTask | None:
+async def _find_active_task(*, account_id: int, contract: str, position_direction: str) -> ManualCloseTask | None:
     async with database.session() as session:
         return (
             await session.execute(
@@ -180,9 +174,7 @@ async def _find_active_task(
         ).scalar_one_or_none()
 
 
-async def _inflight_close_order_ids(
-    *, account_id: int, contract: str, close_direction: str
-) -> list[str]:
+async def _inflight_close_order_ids(*, account_id: int, contract: str, close_direction: str) -> list[str]:
     """在途减仓委托（§4.4 第 3 步）：只统计 CLOSE* 且非终态，开仓单不阻断。"""
     async with database.session() as session:
         rows = (
@@ -205,17 +197,13 @@ async def _load_legs(session: AsyncSession, task_pk: int) -> list[ManualCloseLeg
     return list(
         (
             await session.execute(
-                select(ManualCloseLeg)
-                .where(ManualCloseLeg.task_id == task_pk)
-                .order_by(ManualCloseLeg.leg_no)
+                select(ManualCloseLeg).where(ManualCloseLeg.task_id == task_pk).order_by(ManualCloseLeg.leg_no)
             )
         ).scalars()
     )
 
 
-async def _load_recent_attempts(
-    session: AsyncSession, task_pk: int
-) -> list[ManualCloseAttempt]:
+async def _load_recent_attempts(session: AsyncSession, task_pk: int) -> list[ManualCloseAttempt]:
     return list(
         (
             await session.execute(
@@ -344,9 +332,7 @@ def _summary_view(task: ManualCloseTask) -> dict[str, Any]:
     }
 
 
-def _created_response(
-    task: ManualCloseTask, legs: list[ManualCloseLeg]
-) -> dict[str, Any]:
+def _created_response(task: ManualCloseTask, legs: list[ManualCloseLeg]) -> dict[str, Any]:
     """创建响应（202）：前端只用 task_id 做内存终态跟踪，不渲染 legs。"""
     return {
         "accepted": True,
@@ -354,17 +340,12 @@ def _created_response(
         "status": task.status,
         "plan_state": task.plan_state,
         "contract": task.contract,
-        "legs": [
-            {"offset": leg.offset, "planned_quantity": _fmt(leg.planned_quantity)}
-            for leg in legs
-        ],
+        "legs": [{"offset": leg.offset, "planned_quantity": _fmt(leg.planned_quantity)} for leg in legs],
         "note": "已受理，后台自动处理",
     }
 
 
-async def _existing_idempotent_response(
-    task: ManualCloseTask, *, owner_id: int | None
-) -> dict[str, Any]:
+async def _existing_idempotent_response(task: ManualCloseTask, *, owner_id: int | None) -> dict[str, Any]:
     if task.owner_id != owner_id:
         # 不泄露他人任务存在性：按“处理中”拒绝，不返回 task_id。
         raise ManualCloseError(
@@ -412,8 +393,7 @@ def _plan_legs(
             raise ManualCloseError(
                 400,
                 ERR_INSUFFICIENT,
-                f"可平量不足：{contract} {position_direction} 柜台可平 {_fmt(total)} 手"
-                f"（请求 {quantity}）",
+                f"可平量不足：{contract} {position_direction} 柜台可平 {_fmt(total)} 手（请求 {quantity}）",
                 contract=contract,
                 remaining=_fmt(total),
             )
@@ -425,8 +405,7 @@ def _plan_legs(
         raise ManualCloseError(
             400,
             ERR_INSUFFICIENT,
-            f"可平量不足：{contract} {position_direction} 柜台{bucket}可平 "
-            f"{_fmt(closeable)} 手（请求 {quantity}）",
+            f"可平量不足：{contract} {position_direction} 柜台{bucket}可平 {_fmt(closeable)} 手（请求 {quantity}）",
             contract=contract,
             remaining=_fmt(closeable),
         )
@@ -495,9 +474,7 @@ async def create_close_task(
     try:
         instrument = get_instrument(symbol)
     except Exception as exc:
-        raise ManualCloseError(
-            400, ERR_UNKNOWN_CONTRACT, f"未知合约: {request.contract}（{exc}）"
-        ) from exc
+        raise ManualCloseError(400, ERR_UNKNOWN_CONTRACT, f"未知合约: {request.contract}（{exc}）") from exc
 
     position_direction = _position_direction(direction.value)
     account_id = await AccountService().get_active_id(owner_id=owner_id)
@@ -583,9 +560,7 @@ async def create_close_task(
         retryable_failure_count=0,
         wait_round_count=0,
         deadline_at=deadline_at,
-        broker_snapshot_checked_at=(
-            snapshot.checked_at if snapshot.state == SNAPSHOT_OK else None
-        ),
+        broker_snapshot_checked_at=(snapshot.checked_at if snapshot.state == SNAPSHOT_OK else None),
         last_error_code=ERR_SNAPSHOT_UNAVAILABLE if wait_reason else None,
         last_error=wait_reason,
         version=0,
@@ -640,22 +615,16 @@ async def create_close_task(
         ) from exc
     except SQLAlchemyError as exc:
         logger.exception("创建人工平仓任务失败：account_id=%s contract=%s", account_id, request.contract)
-        raise ManualCloseError(
-            503, ERR_TASK_UNAVAILABLE, "平仓任务暂时不可用，请稍后重试"
-        ) from exc
+        raise ManualCloseError(503, ERR_TASK_UNAVAILABLE, "平仓任务暂时不可用，请稍后重试") from exc
 
     return _created_response(task, leg_rows)
 
 
-async def get_close_task(
-    task_id: str, *, owner_id: int | None, is_admin: bool = False
-) -> dict[str, Any]:
+async def get_close_task(task_id: str, *, owner_id: int | None, is_admin: bool = False) -> dict[str, Any]:
     """查询任务（内部/诊断）；跨用户/不存在统一 404，不泄露存在性。"""
     async with database.session() as session:
         task = (
-            await session.execute(
-                select(ManualCloseTask).where(ManualCloseTask.task_id == task_id)
-            )
+            await session.execute(select(ManualCloseTask).where(ManualCloseTask.task_id == task_id))
         ).scalar_one_or_none()
         if task is None or not _visible(task, owner_id, is_admin):
             raise ManualCloseError(404, ERR_NOT_FOUND, "平仓任务不存在")
@@ -695,9 +664,7 @@ async def cancel_close_task(
     """取消任务（内部/运维）；幂等，已终态返回当前状态；**不自动撤单**。"""
     async with database.session() as session:
         task = (
-            await session.execute(
-                select(ManualCloseTask).where(ManualCloseTask.task_id == task_id)
-            )
+            await session.execute(select(ManualCloseTask).where(ManualCloseTask.task_id == task_id))
         ).scalar_one_or_none()
         if task is None or not _visible(task, owner_id, is_admin):
             raise ManualCloseError(404, ERR_NOT_FOUND, "平仓任务不存在")
@@ -761,13 +728,9 @@ async def cancel_close_task(
         }
 
 
-async def _inflight_order_ids_for_task(
-    task: ManualCloseTask, legs: list[ManualCloseLeg]
-) -> list[str]:
+async def _inflight_order_ids_for_task(task: ManualCloseTask, legs: list[ManualCloseLeg]) -> list[str]:
     """本任务归属的非终态委托（按 signal_id 汇总，含执行器内部追价轮次）。"""
-    signal_ids = [
-        leg.last_signal_id or leg_signal_id(task.task_id, leg.leg_no) for leg in legs
-    ]
+    signal_ids = [leg.last_signal_id or leg_signal_id(task.task_id, leg.leg_no) for leg in legs]
     signal_ids = [signal_id for signal_id in signal_ids if signal_id]
     if not signal_ids:
         return []

@@ -5,7 +5,11 @@
 - 配置真相源：仓库根 `.jscpd.json`（min-tokens=100 / min-lines=10，排除 migrations/generated/二进制，
   **不排除任何 `tests/` 目录**）；
 - 后端范围 `backend/`，前端范围 `frontend/src` + `frontend/tests`；
-- baseline 冻结当前重复块数、重复行数与百分比；任一项上升 = 失败；下降后可显式收紧；
+- baseline 冻结当前重复块数、重复行数、百分比与总行数；**门禁主指标是绝对重复量**
+  （clones、duplicated_lines），只减不增；
+- percentage 仍报告/记录，但**不单独作为失败条件**：格式化/删代码缩小分母会让它上升而
+  绝对重复量下降；只有 clones 或 duplicated_lines 也上升时，percentage 才作为真实重复
+  增长的失败证据；否则仅 INFO“分母效应”；
 - 工具/配置/基线缺失或损坏一律非 0（fail-closed）；report 写入临时目录，不污染工作区。
 
 重复检测本质是全局性质，`--staged` 仍按全量范围扫描（更严格，不做静默跳过）。
@@ -21,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = Path(__file__).resolve().parent / "baseline" / "duplication.json"
@@ -37,13 +41,24 @@ CONFIG_BY_SCOPE: dict[str, Path] = {
     "backend": REPO_ROOT / ".jscpd.json",
     "frontend": REPO_ROOT / "frontend" / ".jscpd.json",
 }
-# 参与基线记录/校验的字段；仅 GATED 字段参与“只减不增”门禁（总行数会随代码增长）。
+# 参与基线记录/校验的字段；`lines`/`sources` 只记录（总行数会随代码增长）。
 METRICS = ("clones", "duplicated_lines", "percentage", "lines", "sources")
-GATED_METRICS = ("clones", "duplicated_lines", "percentage")
+# 门禁主指标：绝对重复量，只减不增（不受总行数/分母变化影响）。
+GATED_METRICS = ("clones", "duplicated_lines")
+# 辅助指标：仍报告/记录；只有绝对重复量同步上升时才作为失败证据。
+EVIDENCE_METRIC = "percentage"
 
 
 class DupError(RuntimeError):
     """jscpd 执行或报告解析失败。"""
+
+
+class Verdict(NamedTuple):
+    """单个范围的判定结果；纯数据，便于自测。"""
+
+    failures: list[str]
+    tighter: list[str]
+    infos: list[str]
 
 
 def _fail(message: str, code: int = 2) -> NoReturn:
@@ -187,10 +202,61 @@ def _same(metric: str, current: float, baseline: float) -> bool:
     return current == baseline
 
 
+def judge(scope: str, current: dict, frozen: dict) -> Verdict:
+    """判定单范围当前统计 vs 基线；纯函数（不执行 jscpd），供 check/自测复用。
+
+    门禁口径：
+    - clones / duplicated_lines 任一上升 = 失败；下降 = 可收紧；
+    - percentage 上升本身不失败（分母缩小效应）；但若 clones 或 duplicated_lines
+      同时上升，percentage 作为“真实重复增长”的失败证据；
+    - percentage 下降仍可作为可收紧项。
+    """
+    absolute_growth = [
+        metric
+        for metric in GATED_METRICS
+        if _increased(metric, current[metric], frozen[metric])
+    ]
+    failures: list[str] = []
+    tighter: list[str] = []
+    infos: list[str] = []
+
+    for metric in GATED_METRICS:
+        if metric in absolute_growth:
+            failures.append(
+                f"{scope}.{metric}: {current[metric]} > baseline {frozen[metric]}（只减不增）"
+            )
+        elif not _same(metric, current[metric], frozen[metric]):
+            tighter.append(
+                f"{scope}.{metric}: {current[metric]} < baseline {frozen[metric]}（可收紧）"
+            )
+
+    percentage = EVIDENCE_METRIC
+    if _increased(percentage, current[percentage], frozen[percentage]):
+        if absolute_growth:
+            failures.append(
+                f"{scope}.{percentage}: {current[percentage]} > baseline {frozen[percentage]}，"
+                f"且绝对重复量同步上升（{', '.join(absolute_growth)}）→ 真实重复增长"
+            )
+        else:
+            infos.append(
+                f"{scope}.{percentage}: {current[percentage]} > baseline {frozen[percentage]}，"
+                f"但 clones/duplicated_lines 未上升；总行 {frozen['lines']}->{current['lines']}"
+                " 缩小分母，仅记录（分母效应）"
+            )
+    elif not _same(percentage, current[percentage], frozen[percentage]):
+        tighter.append(
+            f"{scope}.{percentage}: {current[percentage]} < baseline "
+            f"{frozen[percentage]}（可收紧）"
+        )
+
+    return Verdict(failures=failures, tighter=tighter, infos=infos)
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     baseline = load_baseline()
     failures: list[str] = []
     tighter: list[str] = []
+    infos: list[str] = []
 
     for scope in _scope_list(args.scope):
         frozen = baseline["scopes"].get(scope)
@@ -206,17 +272,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             f"duplicated_lines={current['duplicated_lines']} "
             f"percentage={current['percentage']:.4f}% sources={current['sources']}"
         )
-        for metric in GATED_METRICS:
-            value = current[metric]
-            frozen_value = frozen[metric]
-            if _increased(metric, value, frozen_value):
-                failures.append(f"{scope}.{metric}: {value} > baseline {frozen_value}（只减不增）")
-            elif not _same(metric, value, frozen_value):
-                tighter.append(f"{scope}.{metric}: {value} < baseline {frozen_value}（可收紧）")
+        verdict = judge(scope, current, frozen)
+        failures.extend(verdict.failures)
+        tighter.extend(verdict.tighter)
+        infos.extend(verdict.infos)
 
     mode = "全量（--staged 只影响体量/helper 检查）" if args.staged else "全量"
     print(f"[duplication] 检查范围={args.scope} 模式={mode}")
     for item in tighter:
+        print(f"[duplication] INFO  {item}")
+    for item in infos:
         print(f"[duplication] INFO  {item}")
     if failures:
         for failure in failures:
@@ -267,6 +332,14 @@ def cmd_baseline(args: argparse.Namespace) -> int:
                         file=sys.stderr,
                     )
                     return 1
+            if _increased(
+                EVIDENCE_METRIC, current[EVIDENCE_METRIC], previous[EVIDENCE_METRIC]
+            ):
+                print(
+                    f"[duplication] INFO  {scope}.{EVIDENCE_METRIC}: "
+                    f"{previous[EVIDENCE_METRIC]} -> {current[EVIDENCE_METRIC]}，"
+                    "clones/duplicated_lines 未上升（分母效应），允许收紧并写入 reason",
+                )
         merged[scope] = current
 
     commit, commit_date = _commit_meta()
@@ -282,6 +355,8 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         },
         "scopes": merged,
     }
+    if args.update:
+        candidate["reason"] = args.reason.strip()
 
     if not args.update:
         if not old_exists:

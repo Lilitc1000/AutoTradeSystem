@@ -80,9 +80,7 @@ class StrategyValidationWorker(ProcessBase):
                     semaphore.release()
                     continue
                 request_id = str(item[1])
-                task = asyncio.create_task(
-                    self._run_one(self._redis, request_id, semaphore)
-                )
+                task = asyncio.create_task(self._run_one(self._redis, request_id, semaphore))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
         finally:
@@ -91,9 +89,7 @@ class StrategyValidationWorker(ProcessBase):
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _run_one(
-        self, redis: Any, request_id: str, semaphore: asyncio.Semaphore
-    ) -> None:
+    async def _run_one(self, redis: Any, request_id: str, semaphore: asyncio.Semaphore) -> None:
         try:
             await self.process_request(request_id, redis=redis)
         finally:
@@ -111,17 +107,13 @@ class StrategyValidationWorker(ProcessBase):
             self.logger.warning("validation 请求 %s 已过期或缺失，跳过", request_id)
             return
         try:
-            request = decode_request(
-                raw, max_bytes=int(settings.validation_max_request_bytes)
-            )
+            request = decode_request(raw, max_bytes=int(settings.validation_max_request_bytes))
         except ValidationProtocolError as exc:
             await self._write_error(client, prefix, request_id, str(exc))
             await self._delete_quietly(client, req_key)
             return
         if request.request_id != request_id:
-            await self._write_error(
-                client, prefix, request_id, "请求 request_id 与队列消息不一致"
-            )
+            await self._write_error(client, prefix, request_id, "请求 request_id 与队列消息不一致")
             await self._delete_quietly(client, req_key)
             return
         started = asyncio.get_running_loop().time()
@@ -185,9 +177,7 @@ class StrategyValidationWorker(ProcessBase):
             duration_ms,
         )
 
-    async def _write_error(
-        self, redis: Any, prefix: str, request_id: str, message: str
-    ) -> None:
+    async def _write_error(self, redis: Any, prefix: str, request_id: str, message: str) -> None:
         response = ValidationResponse(
             request_id=request_id,
             ok=False,

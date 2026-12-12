@@ -66,9 +66,7 @@ AMEND_INTENT_FAILED = "FAILED"
 CANCEL_CONFIRM_TERMINAL_STATUSES = frozenset({"FILLED", "REJECTED"})
 
 
-async def _claim_amend_intent(
-    *, order_id: str, account_id: int, actor: str, new_signal_id: str
-) -> int:
+async def _claim_amend_intent(*, order_id: str, account_id: int, actor: str, new_signal_id: str) -> int:
     """抢占改单单飞租约（DB 部分唯一索引，跨进程/多 worker 有效）。
 
     先条件 UPDATE 清理过期 ACTIVE 行（崩溃兜底），再 INSERT；并发冲突由
@@ -130,9 +128,7 @@ async def _release_amend_intent(intent_id: int, status: str) -> None:
         logger.exception("改单单飞租约释放失败：intent=%s status=%s", intent_id, status)
 
 
-def _amend_error(
-    status_code: int, code: str, message: str, **context: object
-) -> HTTPException:
+def _amend_error(status_code: int, code: str, message: str, **context: object) -> HTTPException:
     """改单错误体（新增端点统一 code/message/context，契约 §8.1.1）。"""
     return HTTPException(
         status_code=status_code,
@@ -162,9 +158,7 @@ def _parse_amend_price(value: str | None) -> Decimal | None:
     try:
         parsed = Decimal(value.strip())
     except ArithmeticError as exc:
-        raise _amend_error(
-            422, "AMEND_PRICE_INVALID", "限价格式非法", limit_price=value
-        ) from exc
+        raise _amend_error(422, "AMEND_PRICE_INVALID", "限价格式非法", limit_price=value) from exc
     if not parsed.is_finite():
         raise _amend_error(422, "AMEND_PRICE_INVALID", "限价格式非法", limit_price=value)
     return parsed
@@ -187,11 +181,7 @@ async def _resolve_amend_account(order: Order, user: CurrentUser) -> int:
                 order_id=order.order_id,
             )
         return int(order.account_id)
-    active = (
-        await AccountService().get_active_id(owner_id=user.id)
-        if getattr(user, "id", None) is not None
-        else None
-    )
+    active = await AccountService().get_active_id(owner_id=user.id) if getattr(user, "id", None) is not None else None
     if active is None:
         raise _amend_error(
             409,
@@ -200,9 +190,7 @@ async def _resolve_amend_account(order: Order, user: CurrentUser) -> int:
             order_id=order.order_id,
         )
     if order.account_id is None or int(order.account_id) != int(active):
-        raise _amend_error(
-            404, "ORDER_NOT_FOUND", f"订单 {order.order_id} 不存在", order_id=order.order_id
-        )
+        raise _amend_error(404, "ORDER_NOT_FOUND", f"订单 {order.order_id} 不存在", order_id=order.order_id)
     return int(active)
 
 
@@ -218,9 +206,7 @@ async def _wait_for_cancel_confirmation(order_pk: int) -> str:
     deadline = loop.time() + ORDER_AMEND_CANCEL_CONFIRM_SECONDS
     while True:
         async with _session() as session:
-            status = (
-                await session.execute(select(Order.status).where(Order.id == order_pk))
-            ).scalar_one_or_none()
+            status = (await session.execute(select(Order.status).where(Order.id == order_pk))).scalar_one_or_none()
         normalized = str(status or "").upper()
         if normalized == "CANCELLED":
             return "CANCELLED"
@@ -325,9 +311,7 @@ async def _amend_via_outbox(
                 before_status=status,
             ) from exc
         except Exception as exc:
-            logger.error(
-                "改单撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc
-            )
+            logger.error("改单撤单 outbox 入队失败 order_id=%s: %s", order.order_id, exc)
             raise _amend_error(
                 502,
                 "AMEND_CANCEL_OUTBOX_FAILED",
@@ -382,9 +366,7 @@ async def _amend_via_outbox(
         # 撤单确认后重读最新成交量：撤单前可能发生部分成交，重下量以当前为准。
         async with _session() as session:
             confirmed = await session.get(Order, order.id)
-        filled_now = (
-            Decimal(confirmed.filled_quantity or ZERO) if confirmed is not None else filled
-        )
+        filled_now = Decimal(confirmed.filled_quantity or ZERO) if confirmed is not None else filled
         remaining = Decimal(format((target_quantity - filled_now).normalize(), "f"))
         if remaining <= ZERO:
             intent_status = AMEND_INTENT_REPLACE_FAILED
@@ -418,12 +400,8 @@ async def _amend_via_outbox(
             signal_id=new_signal_id,
             account_id=target_account,
             # 保留原单的保护单参数，避免改单丢失用户已设置的止损/止盈。
-            stop_loss_price=(
-                Price(order.stop_loss_price) if order.stop_loss_price is not None else None
-            ),
-            take_profit_price=(
-                Price(order.take_profit_price) if order.take_profit_price is not None else None
-            ),
+            stop_loss_price=(Price(order.stop_loss_price) if order.stop_loss_price is not None else None),
+            take_profit_price=(Price(order.take_profit_price) if order.take_profit_price is not None else None),
             trailing_mode=str(order.trailing_mode or "NONE"),
             trail_distance=order.trail_distance,
         )
@@ -454,8 +432,7 @@ async def _amend_via_outbox(
                     offset=str(command.offset),
                     quantity=command.quantity,
                     payload=command_to_payload(command),  # type: ignore[arg-type]
-                    expires_at=now
-                    + timedelta(seconds=settings.outbox_manual_ttl_seconds),
+                    expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
                     signal_id=new_signal_id,
                     # 同一 amend intent 重试/并发不得写出第二行 replacement；
                     # 504 后用户新 intent → 新 id，允许重新改单。
@@ -505,19 +482,14 @@ async def _amend_via_outbox(
             "queued": True,
             "cancel_outbox_ids": [cancel_row.outbox_id],
             "replace_outbox_ids": [replacement_row.outbox_id],
-            "note": (
-                "撤单已确认；剩余量已入队 trade.order（outbox 投递，新单尚未确认，"
-                "请刷新订单列表核对）"
-            ),
+            "note": ("撤单已确认；剩余量已入队 trade.order（outbox 投递，新单尚未确认，请刷新订单列表核对）"),
         }
     finally:
         await _release_amend_intent(intent_id, intent_status)
 
 
 @router.post("/orders/{order_id}/amend", status_code=202)
-async def amend_order(
-    order_id: str, payload: AmendOrderIn, user: CurrentUser
-) -> dict[str, object]:
+async def amend_order(order_id: str, payload: AmendOrderIn, user: CurrentUser) -> dict[str, object]:
     """手工单改价/改量：撤单 + 重下剩余量。
 
     硬约束（契约 §8.1.4 / §8.1.10）：
@@ -538,9 +510,7 @@ async def amend_order(
     direct publish；响应含 ``queued/cancel_outbox_ids/replace_outbox_ids``。
     """
     async with _session() as session:
-        order = (
-            await session.execute(select(Order).where(Order.order_id == order_id))
-        ).scalar_one_or_none()
+        order = (await session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
     if order is None:
         raise _amend_error(404, "ORDER_NOT_FOUND", f"订单 {order_id} 不存在", order_id=order_id)
     target_account = await _resolve_amend_account(order, user)
@@ -558,10 +528,7 @@ async def amend_order(
         raise _amend_error(
             409,
             "ORDER_NOT_AMENDABLE",
-            (
-                f"订单状态 {status} 不可改单（仅 PENDING/SUBMITTED；"
-                "部分成交请先撤单再手动重下）"
-            ),
+            (f"订单状态 {status} 不可改单（仅 PENDING/SUBMITTED；部分成交请先撤单再手动重下）"),
             order_id=order.order_id,
             before_status=status,
         )
@@ -570,7 +537,9 @@ async def amend_order(
     limit_price_in = _parse_amend_price(payload.limit_price)
     if limit_price_in is None and payload.quantity is None:
         raise _amend_error(
-            422, "AMEND_NO_CHANGE", "改单至少需要 limit_price 或 quantity 之一",
+            422,
+            "AMEND_NO_CHANGE",
+            "改单至少需要 limit_price 或 quantity 之一",
             order_id=order.order_id,
         )
     if limit_price_in is not None:
@@ -590,9 +559,7 @@ async def amend_order(
                 order_id=order.order_id,
                 limit_price=str(limit_price_in),
             )
-    if payload.quantity is not None and (
-        payload.quantity <= 0 or Decimal(payload.quantity) <= filled
-    ):
+    if payload.quantity is not None and (payload.quantity <= 0 or Decimal(payload.quantity) <= filled):
         raise _amend_error(
             422,
             "AMEND_QUANTITY_BELOW_FILLED",
@@ -606,11 +573,7 @@ async def amend_order(
     # 统一去尾零后再比较/投递，与项目 _fmt 数值约定一致。
     target_quantity = Decimal(
         format(
-            (
-                Decimal(payload.quantity)
-                if payload.quantity is not None
-                else Decimal(order.quantity)
-            ).normalize(),
+            (Decimal(payload.quantity) if payload.quantity is not None else Decimal(order.quantity)).normalize(),
             "f",
         )
     )
@@ -619,13 +582,9 @@ async def amend_order(
     if new_limit_price is not None:
         new_limit_price = Decimal(format(new_limit_price.normalize(), "f"))
     price_changed = limit_price_in is not None and old_limit_price != limit_price_in
-    quantity_changed = (
-        payload.quantity is not None and Decimal(order.quantity) != Decimal(payload.quantity)
-    )
+    quantity_changed = payload.quantity is not None and Decimal(order.quantity) != Decimal(payload.quantity)
     if not price_changed and not quantity_changed:
-        raise _amend_error(
-            422, "AMEND_NO_CHANGE", "改单未产生任何变化", order_id=order.order_id
-        )
+        raise _amend_error(422, "AMEND_NO_CHANGE", "改单未产生任何变化", order_id=order.order_id)
 
     # 每次改单生成全新 signal_id：重下必须是独立订单，不能复用旧幂等键
     # （旧键已被 trade_gateway 占位，复用会被判重复丢弃）。长度上限同

@@ -197,9 +197,7 @@ class TestCreatePending:
         runtime.drain_pending_ops()
         runtime.state.pop("entered", None)
         # 再喂一根同方向信号（不同 ts、同向同合约）→ 保留最早一条。
-        runtime.on_bar(
-            _bar(datetime(2026, 1, 5, 14, 50), close="3501", high="3511", low="3491")
-        )
+        runtime.on_bar(_bar(datetime(2026, 1, 5, 14, 50), close="3501", high="3511", low="3491"))
         assert len(runtime.pending) == 1
         rules = [item["rule"] for item in runtime.drain_observations()]
         assert rules == [RISK_PENDING_MERGED]
@@ -210,9 +208,7 @@ class TestExecutePending:
         runtime = _runtime(FIRST_ONLY_CODE)
         _signal(runtime)
         runtime.drain_pending_ops()
-        outcomes = runtime.on_bar(
-            _bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505")
-        )
+        outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
         assert any(item.status == "EXECUTED" for item in outcomes)
         orders = runtime.drain_orders()
         assert len(orders) == 1
@@ -236,9 +232,7 @@ class TestExecutePending:
         runtime = _runtime(FIRST_ONLY_CODE)
         _signal(runtime)
         runtime.drain_pending_ops()
-        outcomes = runtime.on_bar(
-            _bar(EXEC_TS, open_="3521", high="3530", low="3510", close="3525")
-        )
+        outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3521", high="3530", low="3510", close="3525"))
         assert outcomes == []
         assert runtime.drain_orders() == []
         transition = _transitions(runtime)[0]
@@ -330,9 +324,7 @@ class TestExecutePending:
         runtime.preload({("rb", 15): _history()})
         runtime.load_pending([pending])
         runtime.start()
-        outcomes = runtime.on_bar(
-            _bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505")
-        )
+        outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
         assert outcomes == []
         assert runtime.drain_orders() == []
         transition = _transitions(runtime)[0]
@@ -416,9 +408,7 @@ class TestMultiPending:
 
         runtime.state.pop("done", None)
         runtime.state["side"] = "short"
-        runtime.on_bar(
-            _bar(datetime(2026, 1, 5, 14, 50), close="3501", high="3511", low="3491")
-        )
+        runtime.on_bar(_bar(datetime(2026, 1, 5, 14, 50), close="3501", high="3511", low="3491"))
         # 反向新信号：旧记录 SUPERSEDED，新记录独立插入，活动意图唯一。
         assert len(runtime.pending) == 1
         current = next(iter(runtime.pending.values()))
@@ -473,9 +463,7 @@ class TestMultiPending:
         )
         runtime.pending[expired.pending_id] = expired
         runtime.start()
-        outcomes = runtime.on_bar(
-            _bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505")
-        )
+        outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
         assert outcomes == []
         assert runtime.drain_orders() == []
         assert runtime.pending == {}
@@ -595,9 +583,7 @@ class TestRestartAndDuplicate:
 
         # 重复同一 final（水位去重）与下一根新 final（PENDING 已移除）均不得再下单。
         restarted.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
-        restarted.on_bar(
-            _bar(EXEC_TS + timedelta(minutes=15), open_="3506", high="3515", low="3500", close="3510")
-        )
+        restarted.on_bar(_bar(EXEC_TS + timedelta(minutes=15), open_="3506", high="3515", low="3500", close="3510"))
         assert restarted.drain_orders() == []
         assert restarted.pending == {}
 
@@ -608,9 +594,7 @@ class TestRestartAndDuplicate:
         runtime.on_bar(_bar(EXEC_TS, open_="3521", high="3530", low="3510", close="3525"))
         assert runtime.drain_orders() == []
         # 下一根 final 不再执行已作废 PENDING。
-        runtime.on_bar(
-            _bar(EXEC_TS + timedelta(minutes=15), open_="3501", high="3510", low="3495", close="3505")
-        )
+        runtime.on_bar(_bar(EXEC_TS + timedelta(minutes=15), open_="3501", high="3510", low="3495", close="3505"))
         assert runtime.drain_orders() == []
         assert runtime.pending == {}
 
@@ -645,9 +629,7 @@ class TestGapThresholdPriority:
         ("3490", Direction.SHORT, False),
     ],
 )
-def test_stop_side_validation(
-    stop_loss: str, direction: Direction, expected: bool
-) -> None:
+def test_stop_side_validation(stop_loss: str, direction: Direction, expected: bool) -> None:
     runtime = _runtime(FIRST_ONLY_CODE)
     pending = _PendingSignal(
         pending_id="pnd-x",
@@ -681,9 +663,7 @@ class TestReverseBadBar:
         runtime.state.pop("done", None)
         runtime.state["side"] = "short"
         # close=0 的坏 bar：不得作废旧 LONG，也不得创建新 SHORT。
-        runtime.on_bar(
-            _bar(datetime(2026, 1, 5, 14, 50), open_="0", high="0", low="0", close="0")
-        )
+        runtime.on_bar(_bar(datetime(2026, 1, 5, 14, 50), open_="0", high="0", low="0", close="0"))
         assert list(runtime.pending.values()) == [original]
         assert runtime.drain_pending_ops() == []
 
@@ -691,9 +671,7 @@ class TestReverseBadBar:
 class TestRejectedPending:
     """A1-6c：pipeline 拒绝/忽略时必须带 risk 事件，便于审计。"""
 
-    def test_pipeline_rejection_transition_carries_risk(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_pipeline_rejection_transition_carries_risk(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = _runtime(NOOP_CODE)
         runtime.preload({("rb", 15): _history()})
         runtime.load_pending([_account_pending_payload("sig-reject", account_id=None)])
@@ -703,9 +681,7 @@ class TestRejectedPending:
             return SignalOutcome(signal, "REJECTED", "风控拒绝")
 
         monkeypatch.setattr(runtime.pipeline, "process", fake_process)
-        outcomes = runtime.on_bar(
-            _bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505")
-        )
+        outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
         assert [item.status for item in outcomes] == ["REJECTED"]
         transition = _transitions(runtime)[0]
         assert transition["status"] == "REJECTED"

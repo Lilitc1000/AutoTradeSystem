@@ -93,9 +93,7 @@ async def _execute(url: str, sql: str, params: dict[str, Any] | None = None) -> 
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -176,8 +174,7 @@ async def _table_exists(url: str, table: str) -> bool:
 async def _column_exists(url: str, table: str, column: str) -> bool:
     rows = await _fetch_all(
         url,
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = :table AND column_name = :column",
+        "SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column",
         {"table": table, "column": column},
     )
     return bool(rows)
@@ -280,8 +277,7 @@ async def test_upgrade_creates_tables_constraints_and_partial_index(
 
     indexes = await _fetch_all(
         url,
-        "SELECT indexname, indexdef FROM pg_indexes "
-        "WHERE tablename = 'manual_close_tasks' ORDER BY indexname",
+        "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'manual_close_tasks' ORDER BY indexname",
     )
     by_name = {row[0]: row[1] for row in indexes}
     active = by_name["uq_manual_close_tasks_active"]
@@ -313,9 +309,7 @@ async def test_upgrade_creates_tables_constraints_and_partial_index(
     assert "CLOSE" in str(columns[0][1])
 
     # 同一 leg 最多一个未决 attempt 的部分唯一索引。
-    unresolved = await _index_definition(
-        url, "manual_close_attempts", _UNRESOLVED_INDEX
-    )
+    unresolved = await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX)
     assert unresolved is not None
     assert "UNIQUE" in unresolved
     assert "WHERE" in unresolved
@@ -328,14 +322,10 @@ async def test_client_request_id_unique_and_active_task_exclusive(
 ) -> None:
     url = migration_url
     account_id = await _insert_account(url)
-    await _insert_task(
-        url, task_id="f10a-task-1", client_request_id="f10a-req-1", account_id=account_id
-    )
+    await _insert_task(url, task_id="f10a-task-1", client_request_id="f10a-req-1", account_id=account_id)
 
     with pytest.raises(IntegrityError):
-        await _insert_task(
-            url, task_id="f10a-task-2", client_request_id="f10a-req-1", account_id=account_id
-        )
+        await _insert_task(url, task_id="f10a-task-2", client_request_id="f10a-req-1", account_id=account_id)
 
     with pytest.raises(IntegrityError):
         await _insert_task(url, task_id="f10a-task-3", account_id=account_id)
@@ -380,8 +370,7 @@ async def test_leg_and_attempt_constraints_and_cascade(
     with pytest.raises(IntegrityError):
         await _execute(
             url,
-            "UPDATE manual_close_tasks SET total_filled = 1, total_planned = 0 "
-            "WHERE id = :task_pk",
+            "UPDATE manual_close_tasks SET total_filled = 1, total_planned = 0 WHERE id = :task_pk",
             {"task_pk": task_pk},
         )
 
@@ -420,8 +409,7 @@ async def test_unresolved_attempt_index_blocks_second_inflight(
     # 已解析的 PARTIAL 不再算未决，可以为剩余量创建下一 attempt。
     await _execute(
         url,
-        "UPDATE manual_close_attempts SET status = 'PARTIAL' "
-        "WHERE idempotency_key = 'f10b-unresolved-1'",
+        "UPDATE manual_close_attempts SET status = 'PARTIAL' WHERE idempotency_key = 'f10b-unresolved-1'",
     )
     await _insert_attempt(
         url,
@@ -449,19 +437,13 @@ async def test_downgrade_two_steps_drops_runner_columns_then_tables(
     """head → f10a 只删新列/未决索引；再 → c1d 删三表；upgrade head 恢复。"""
     url = migration_url
     assert await _column_exists(url, "manual_close_tasks", "requested_offset") is True
-    assert (
-        await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX)
-        is not None
-    )
+    assert await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX) is not None
 
     _alembic("downgrade", _PREVIOUS_REVISION, url=url)
     for table in _TABLES:
         assert await _table_exists(url, table) is True
     assert await _column_exists(url, "manual_close_tasks", "requested_offset") is False
-    assert (
-        await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX)
-        is None
-    )
+    assert await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX) is None
 
     _alembic("downgrade", _BASE_REVISION, url=url)
     for table in _TABLES:
@@ -471,10 +453,7 @@ async def test_downgrade_two_steps_drops_runner_columns_then_tables(
     for table in _TABLES:
         assert await _table_exists(url, table) is True
     assert await _column_exists(url, "manual_close_tasks", "requested_offset") is True
-    assert (
-        await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX)
-        is not None
-    )
+    assert await _index_definition(url, "manual_close_attempts", _UNRESOLVED_INDEX) is not None
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 

@@ -30,9 +30,7 @@ def _row_payload(trade: Any, order: Any) -> dict[str, object]:
     """ORM 行 → 投影输入（字段与迁移前调用点一致）。"""
     return {
         "instance_id": order.instance_id,
-        "account_id": (
-            trade.account_id if trade.account_id is not None else order.account_id
-        ),
+        "account_id": (trade.account_id if trade.account_id is not None else order.account_id),
         "contract": order.contract,
         "symbol": order.symbol,
         "direction": order.direction,
@@ -66,34 +64,24 @@ class ExecutionPositionReadPort(PositionReadPort):
         account_id: int | None = None,
     ) -> Sequence[PositionSnapshot]:
         """按订单实例（可选账号）投影持仓。"""
-        stmt = (
-            select(Trade, Order)
-            .join(Order, Trade.order_pk == Order.id)
-            .where(Order.instance_id == instance_id)
-        )
+        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).where(Order.instance_id == instance_id)
         if account_id is not None:
             stmt = stmt.where(Order.account_id == account_id)
         rows = (await session.execute(stmt)).all()
         projection = project_trades([_row_payload(trade, order) for trade, order in rows])
         return tuple(_snapshot(position) for position in projection.positions)
 
-    async def account_positions(
-        self, session: AsyncSession, account_id: int
-    ) -> Sequence[PositionSnapshot]:
+    async def account_positions(self, session: AsyncSession, account_id: int) -> Sequence[PositionSnapshot]:
         """按 ``Order.account_id`` 投影持仓（R-10 账号预检口径）。"""
         rows = (
             await session.execute(
-                select(Trade, Order)
-                .join(Order, Trade.order_pk == Order.id)
-                .where(Order.account_id == account_id)
+                select(Trade, Order).join(Order, Trade.order_pk == Order.id).where(Order.account_id == account_id)
             )
         ).all()
         projection = project_trades([_row_payload(trade, order) for trade, order in rows])
         return tuple(_snapshot(position) for position in projection.positions)
 
-    async def account_positions_coalesced(
-        self, session: AsyncSession, account_id: int
-    ) -> Sequence[PositionSnapshot]:
+    async def account_positions_coalesced(self, session: AsyncSession, account_id: int) -> Sequence[PositionSnapshot]:
         """按成交/订单账号兜底关系做账号级投影（保护单均价口径）。"""
         rows = (
             await session.execute(
@@ -103,9 +91,7 @@ class ExecutionPositionReadPort(PositionReadPort):
                 .order_by(Trade.ts)
             )
         ).all()
-        projection = project_account_trades(
-            [_row_payload(trade, order) for trade, order in rows]
-        )
+        projection = project_account_trades([_row_payload(trade, order) for trade, order in rows])
         return tuple(_snapshot(position) for position in projection.positions)
 
 

@@ -55,9 +55,7 @@ def _patch_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestOrderProjection:
-    async def test_overlong_signal_id_is_truncated_not_dropped(
-        self, db: Database
-    ) -> None:
+    async def test_overlong_signal_id_is_truncated_not_dropped(self, db: Database) -> None:
         """任何入口传入超长 signal_id 都不得让整行投影 INSERT 失败。"""
         await persist_order_record(_record(signal_id="manual-" + "a" * 32))
         async with db.session() as session:
@@ -106,9 +104,7 @@ class TestOrderProjection:
 
     async def test_reject_sets_reason(self, db: Database) -> None:
         await persist_order_record(_record(status="PENDING"))
-        await persist_order_record(
-            _record(status="REJECTED", reject_reason="CTP: 持仓不足")
-        )
+        await persist_order_record(_record(status="REJECTED", reject_reason="CTP: 持仓不足"))
         async with db.session() as session:
             row = (await session.execute(select(models.Order))).scalars().one()
         assert row.status == "REJECTED"
@@ -122,9 +118,7 @@ class TestOrderProjection:
                 reject_reason="CTP 拒单（柜台未提供原因；OrderSubmitStatus=4）",
             )
         )
-        await persist_order_record(
-            _record(status="REJECTED", reject_reason="CTP 报单错误 31: 资金不足")
-        )
+        await persist_order_record(_record(status="REJECTED", reject_reason="CTP 报单错误 31: 资金不足"))
         async with db.session() as session:
             row = (await session.execute(select(models.Order))).scalars().one()
         assert row.status == "REJECTED"
@@ -187,9 +181,7 @@ class TestOrderProjection:
         assert Decimal(str(events[0].detail["filled_total"])) == Decimal("3")
         assert any("超量成交" in record.getMessage() for record in caplog.records)
 
-    async def test_instance_id_placeholder_can_be_corrected_but_real_not_overwritten(
-        self, db: Database
-    ) -> None:
+    async def test_instance_id_placeholder_can_be_corrected_but_real_not_overwritten(self, db: Database) -> None:
         """manual → 真实实例可纠正；已有真实实例不被覆盖。"""
         await persist_order_record(_record(instance_id="manual", status="PENDING"))
         await persist_order_record(_record(instance_id="strategy-real", status="SUBMITTED"))
@@ -204,9 +196,7 @@ class TestOrderProjection:
             row = (await session.execute(select(models.Order))).scalars().one()
         assert row.instance_id == "strategy-real"
 
-    async def test_insert_uses_passed_quantity_without_filled_max(
-        self, db: Database
-    ) -> None:
+    async def test_insert_uses_passed_quantity_without_filled_max(self, db: Database) -> None:
         """插入时 quantity 使用传入值，不再取 max(quantity, filled)。"""
         async with db.session() as session:
             await upsert_order(
@@ -240,9 +230,7 @@ async def test_idempotency_reservation_merges_with_submit_projection(
     assert await claim_order_idempotency(record) is True
 
     # 提交投影沿用 adapters.submit 的 order_id（= instance-key）→ upsert 占位行。
-    await persist_order_record(
-        {**record, "order_ref": "101", "status": "SUBMITTED"}
-    )
+    await persist_order_record({**record, "order_ref": "101", "status": "SUBMITTED"})
     async with db.session() as session:
         rows = (await session.execute(select(models.Order))).scalars().all()
         assert len(rows) == 1
@@ -264,21 +252,26 @@ async def test_idempotency_reservation_rejects_duplicate_key_and_observes(
         orders = (await session.execute(select(models.Order))).scalars().all()
         assert len(orders) == 1  # 重复指令不得新增订单行
         risk = (
-            await session.execute(
-                select(models.RiskEvent).where(
-                    models.RiskEvent.rule == projection_module.DUPLICATE_ORDER_RULE
+            (
+                await session.execute(
+                    select(models.RiskEvent).where(models.RiskEvent.rule == projection_module.DUPLICATE_ORDER_RULE)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(risk) == 1
         audit = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action
-                    == projection_module.DUPLICATE_ORDER_AUDIT_ACTION
+            (
+                await session.execute(
+                    select(models.AuditLog).where(
+                        models.AuditLog.action == projection_module.DUPLICATE_ORDER_AUDIT_ACTION
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(audit) == 1
 
 
@@ -297,9 +290,7 @@ async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
     assert await claim_order_idempotency(pending) is True
     async with db.session() as session:
         before = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "ord-res-pending")
-            )
+            await session.execute(select(models.Order).where(models.Order.order_id == "ord-res-pending"))
         ).scalar_one()
     assert (before.status, before.reject_reason, before.order_ref) == (
         "PENDING",
@@ -309,14 +300,10 @@ async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
     assert await reject_order_reservation("ord-res-pending", "router refused") is True
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "ord-res-pending")
-            )
+            await session.execute(select(models.Order).where(models.Order.order_id == "ord-res-pending"))
         ).scalar_one()
     assert row.status == "REJECTED"
-    assert str(row.reject_reason).startswith(
-        projection_module.RESERVATION_REJECTED_PREFIX
-    )
+    assert str(row.reject_reason).startswith(projection_module.RESERVATION_REJECTED_PREFIX)
 
     submitted = {
         **_record(order_id="ord-res-submitted", idempotency_key="key-res-submitted"),
@@ -327,17 +314,11 @@ async def test_reject_order_reservation_sets_terminal_state_only_before_submit(
     }
     assert await claim_order_idempotency(submitted) is True
     # 提交投影补上 order_ref（已交柜台）
-    await persist_order_record(
-        {**submitted, "order_ref": "101", "status": "SUBMITTED"}
-    )
+    await persist_order_record({**submitted, "order_ref": "101", "status": "SUBMITTED"})
     assert await reject_order_reservation("ord-res-submitted", "late error") is False
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "ord-res-submitted"
-                )
-            )
+            await session.execute(select(models.Order).where(models.Order.order_id == "ord-res-submitted"))
         ).scalar_one()
     assert row.status == "SUBMITTED"
     assert row.order_ref == "101"

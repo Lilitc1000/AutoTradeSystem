@@ -30,9 +30,7 @@ NEW_REVISION = "a1b2c3d4e5f7"
 INTENT_KEY = "ctp-c-migration-intent"
 
 
-def _alembic(
-    *args: str, url: str, check: bool = True
-) -> subprocess.CompletedProcess[str]:
+def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
@@ -44,8 +42,7 @@ def _alembic(
     )
     if check:
         assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-            f"{proc.stderr}\n{proc.stdout}"
+            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
         )
     return proc
 
@@ -175,22 +172,28 @@ async def test_downgrade_fails_closed_when_bar_source_exists(alembic_env: str) -
     """有 CTP/TQ 回退证据时拒绝降级，不静默丢审计列。"""
     url = alembic_env
     await _seed_intent(url)
-    assert await _scalar(
-        url,
-        "SELECT bar_source FROM strategy_order_intents WHERE intent_key = :key",
-        {"key": INTENT_KEY},
-    ) == "tq_fallback"
+    assert (
+        await _scalar(
+            url,
+            "SELECT bar_source FROM strategy_order_intents WHERE intent_key = :key",
+            {"key": INTENT_KEY},
+        )
+        == "tq_fallback"
+    )
 
     proc = _alembic("downgrade", PREVIOUS_REVISION, url=url, check=False)
     assert proc.returncode != 0
     assert "downgrade 拒绝" in proc.stderr + proc.stdout
     # 失败不改变版本/列，数据仍在。
     assert await _column(url) is not None
-    assert await _scalar(
-        url,
-        "SELECT count(*) FROM strategy_order_intents WHERE intent_key = :key",
-        {"key": INTENT_KEY},
-    ) == 1
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM strategy_order_intents WHERE intent_key = :key",
+            {"key": INTENT_KEY},
+        )
+        == 1
+    )
 
     await _cleanup(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)

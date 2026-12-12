@@ -80,9 +80,7 @@ def test_kline_subscribe_failure_isolated_per_symbol() -> None:
     api = _FakeApi(fail_substrings=("hc",))
     failures: list[tuple[str, str]] = []
 
-    klines = tq_stream._subscribe_klines(
-        api, ["rb", "hc"], lambda symbol, reason: failures.append((symbol, reason))
-    )
+    klines = tq_stream._subscribe_klines(api, ["rb", "hc"], lambda symbol, reason: failures.append((symbol, reason)))
 
     assert ("rb", "1m") in klines
     assert ("hc", "1m") not in klines
@@ -95,9 +93,7 @@ def test_quote_batch_failure_falls_back_to_single() -> None:
     api = _FakeApi()
     failures: list[tuple[str, str]] = []
 
-    quotes = tq_stream._subscribe_quotes(
-        api, ["rb", "hc"], lambda symbol, reason: failures.append((symbol, reason))
-    )
+    quotes = tq_stream._subscribe_quotes(api, ["rb", "hc"], lambda symbol, reason: failures.append((symbol, reason)))
 
     assert list(quotes) == ["rb"]
     assert failures and failures[0][0] == "hc"
@@ -128,17 +124,7 @@ def test_detect_startup_gap_over_tq_window_needs_backfill() -> None:
 
 def test_detect_startup_gap_ignores_weekend_and_covered_window() -> None:
     # 周五收盘到周一开盘没有交易分钟差；非交易间隔不算缺口
-    assert (
-        tq_stream._detect_startup_gap(
-            "IF", datetime(2026, 11, 13, 15, 0), datetime(2026, 11, 16, 9, 30)
-        )
-        is None
-    )
+    assert tq_stream._detect_startup_gap("IF", datetime(2026, 11, 13, 15, 0), datetime(2026, 11, 16, 9, 30)) is None
     # TQ 序列已覆盖 Parquet 水位 → 无缺口
-    assert (
-        tq_stream._detect_startup_gap(
-            "rb", datetime(2026, 11, 10, 9, 10), datetime(2026, 11, 10, 9, 0)
-        )
-        is None
-    )
+    assert tq_stream._detect_startup_gap("rb", datetime(2026, 11, 10, 9, 10), datetime(2026, 11, 10, 9, 0)) is None
     assert tq_stream._detect_startup_gap("rb", None, datetime(2026, 11, 10, 9, 0)) is None

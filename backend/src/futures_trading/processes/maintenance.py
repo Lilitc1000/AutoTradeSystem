@@ -133,9 +133,7 @@ INTEGRITY_INTERVALS = derived_consistency.DERIVED_INTERVALS
 # （16:30 当日日线尚未落盘，且 day 由 backfill 提供，不由 build 派生）。
 TRACEABILITY_INTERVALS = ("1m", *INTEGRITY_INTERVALS)
 # 一致性完整问题清单落盘目录（日志可截断，报告不可截断）。
-DERIVED_CONSISTENCY_REPORT_DIR = (
-    DATA_ROOT / "acceptance" / "20261211" / "derived-consistency"
-)
+DERIVED_CONSISTENCY_REPORT_DIR = DATA_ROOT / "acceptance" / "20261211" / "derived-consistency"
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
@@ -233,9 +231,7 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
         status_path.unlink(missing_ok=True)
 
     if not ok:
-        logger.error(
-            "roll_map=FAIL（%s）——保留旧映射；阻断 contract_labels/roll_detect", reason
-        )
+        logger.error("roll_map=FAIL（%s）——保留旧映射；阻断 contract_labels/roll_detect", reason)
         return False
     if not status:
         logger.info("roll_map=OK（%s）", reason)
@@ -245,11 +241,7 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     if isinstance(unverified, int) and unverified > 0:
         # 本次新增/变更事件仍有未验证：无论状态字段是否写全都判硬失败。
         roll_validate = "FAIL"
-    parts = [
-        f"{name}={status[name]}"
-        for name in ("roll_map", "roll_events", "validate")
-        if name in status
-    ]
+    parts = [f"{name}={status[name]}" for name in ("roll_map", "roll_events", "validate") if name in status]
     if roll_validate is not None:
         parts.append(f"roll_validate={roll_validate}")
     skipped = status.get("roll_events_skipped", 0)
@@ -258,13 +250,12 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     if isinstance(unverified, int) and unverified:
         parts.append(f"validate_unverified={unverified}")
     summary = " ".join(parts) or "roll_map=OK"
-    failed = "FAIL" in {
-        str(status.get(key)) for key in ("roll_map", "roll_events", "validate")
-    } or str(roll_validate) == "FAIL"
+    failed = (
+        "FAIL" in {str(status.get(key)) for key in ("roll_map", "roll_events", "validate")}
+        or str(roll_validate) == "FAIL"
+    )
     if failed:
-        logger.error(
-            "%s（%s）——保留旧文件；阻断 contract_labels/roll_detect", summary, reason
-        )
+        logger.error("%s（%s）——保留旧文件；阻断 contract_labels/roll_detect", summary, reason)
     else:
         logger.info("%s（%s）", summary, reason)
     return not failed
@@ -288,9 +279,7 @@ def _configured_run_at() -> tuple[int, int]:
     return hour, minute
 
 
-def _seconds_until_next_run(
-    run_at: tuple[int, int] = DEFAULT_RUN_AT, now: datetime | None = None
-) -> float:
+def _seconds_until_next_run(run_at: tuple[int, int] = DEFAULT_RUN_AT, now: datetime | None = None) -> float:
     # 容器 TZ=Asia/Shanghai（见 PROJECT.md），本地时间即北京时间——
     # 直接用 datetime.now()，勿再自行 tz 转换（会重复 +8）
     moment = now or datetime.now()
@@ -300,9 +289,7 @@ def _seconds_until_next_run(
     return (target - moment).total_seconds()
 
 
-def _next_close_time(
-    now: datetime, close_times: tuple[tuple[int, int], ...] = CLOSE_RETRY_TIMES
-) -> datetime:
+def _next_close_time(now: datetime, close_times: tuple[tuple[int, int], ...] = CLOSE_RETRY_TIMES) -> datetime:
     """严格晚于 ``now`` 的最近收盘时点（按自然日，01:00/02:30 属次日凌晨）。"""
     targets = [now.replace(hour=h, minute=m, second=0, microsecond=0) for h, m in close_times]
     return min(target if target > now else target + timedelta(days=1) for target in targets)
@@ -402,9 +389,7 @@ def _day_session_close(symbol: str) -> time_of_day | None:
     return max(ends) if ends else None
 
 
-def _symbol_last_bar_issues(
-    symbol: str, today: date, loader: Callable[[str, str], pd.DataFrame | None]
-) -> list[str]:
+def _symbol_last_bar_issues(symbol: str, today: date, loader: Callable[[str, str], pd.DataFrame | None]) -> list[str]:
     """单品种末根/末桶完整性检查；返回问题列表（空 = 完整）。
 
     - 1m 末根必须覆盖今日日盘收盘前的最后 1 分钟；
@@ -432,9 +417,7 @@ def _symbol_last_bar_issues(
         return [f"{symbol}: 1m 今日 {today} 无数据（期望末根 {expected_last}）"]
     actual_last = today_ts.max().to_pydatetime()
     if actual_last < expected_last:
-        issues.append(
-            f"{symbol}: 1m 末根 {actual_last:%Y-%m-%d %H:%M} 早于期望 {expected_last:%H:%M}"
-        )
+        issues.append(f"{symbol}: 1m 末根 {actual_last:%Y-%m-%d %H:%M} 早于期望 {expected_last:%H:%M}")
     actual_minutes = set(pd.to_datetime(today_ts).dt.to_pydatetime())
 
     for interval, minutes in INTEGRITY_INTERVALS.items():
@@ -443,8 +426,7 @@ def _symbol_last_bar_issues(
         missing = sorted(expected - actual_minutes)
         if missing:
             issues.append(
-                f"{symbol}: {interval} 最后桶 {bucket:%H:%M} 缺 1m {len(missing)} 根"
-                f"（首个 {missing[0]:%H:%M}）"
+                f"{symbol}: {interval} 最后桶 {bucket:%H:%M} 缺 1m {len(missing)} 根（首个 {missing[0]:%H:%M}）"
             )
         df_interval = loader(symbol, interval)
         if df_interval is None or df_interval.empty or "ts" not in df_interval.columns:
@@ -487,9 +469,7 @@ def _integrity_gate(today: date) -> bool:
             logger.error("  %s", problem)
         if len(problems) > 10:
             logger.error("  ...另有 %d 项未列出", len(problems) - 10)
-        logger.error(
-            "integrity=FAIL（末根/末桶不完整 %d 项）——暂停 lifecycle/verify", len(problems)
-        )
+        logger.error("integrity=FAIL（末根/末桶不完整 %d 项）——暂停 lifecycle/verify", len(problems))
         return False
     logger.info("integrity=OK（1m 末根与全部分钟周期最后桶完整）")
     return True
@@ -497,9 +477,7 @@ def _integrity_gate(today: date) -> bool:
 
 def _is_blank_label(values: pd.Series) -> pd.Series:
     """标签列逐值判空：None/NaN/空串（含纯空白）都算缺失，非字符串按有值。"""
-    return values.isna() | values.map(
-        lambda value: isinstance(value, str) and not value.strip()
-    )
+    return values.isna() | values.map(lambda value: isinstance(value, str) and not value.strip())
 
 
 def _symbol_traceability_issues(
@@ -524,15 +502,11 @@ def _symbol_traceability_issues(
             continue
         for column in ("series", "contract"):
             if column not in rows.columns:
-                issues.append(
-                    f"{symbol}: {interval} 今日 {len(rows)} 行缺 {column} 列"
-                )
+                issues.append(f"{symbol}: {interval} 今日 {len(rows)} 行缺 {column} 列")
                 continue
             blank = _is_blank_label(rows[column])
             if bool(blank.any()):
-                issues.append(
-                    f"{symbol}: {interval} 今日 {int(blank.sum())} 行 {column} 为空"
-                )
+                issues.append(f"{symbol}: {interval} 今日 {int(blank.sum())} 行 {column} 为空")
     return issues
 
 
@@ -638,9 +612,7 @@ def _symbol_affected_day_problems(
     problems: list[str] = []
     for affected_day in derived_consistency.entry_days(entries):
         try:
-            report = derived_consistency.consistency_report(
-                [symbol], affected_day, loader=loader
-            )
+            report = derived_consistency.consistency_report([symbol], affected_day, loader=loader)
         except Exception as exc:  # noqa: BLE001 - 检查异常按保留 dirty 处理
             problems.append(f"{symbol}: {affected_day} 一致性检查异常 {exc}")
             continue
@@ -704,9 +676,7 @@ def run_finalize_once(runner: Callable[[list[str]], bool] = _run) -> bool:
     """
     ok = runner(list(FINALIZE_COMMAND))
     if not ok:
-        logger.warning(
-            "finalize=FAIL（TQ 末根补拉失败；缺失由 integrity 门禁暴露，继续后续步骤）"
-        )
+        logger.warning("finalize=FAIL（TQ 末根补拉失败；缺失由 integrity 门禁暴露，继续后续步骤）")
     return ok
 
 
@@ -838,9 +808,7 @@ def daily_maintenance(
         wait_seconds=build_lock_wait_seconds,
     )
     if not results["build"]:
-        logger.error(
-            "全量 build 失败或全局构建锁不可用/超时——跳过 lifecycle/verify（fail-closed）"
-        )
+        logger.error("全量 build 失败或全局构建锁不可用/超时——跳过 lifecycle/verify（fail-closed）")
         _log_summary(results)
         logger.info("映射刷新已先行执行（见上）；核心维护在此中止")
         return False
@@ -851,11 +819,7 @@ def daily_maintenance(
     #      仅 repaired 品种在 integrity/traceability/consistency 全部通过后
     #      按本轮 entry 快照 compare-and-delete，保留期间 tq_stream 新写入。
     try:
-        dirty_entries = (
-            dirty_reader()
-            if dirty_reader is not None
-            else derived_repair.read_dirty_entries()
-        )
+        dirty_entries = dirty_reader() if dirty_reader is not None else derived_repair.read_dirty_entries()
     except Exception as exc:  # noqa: BLE001 - 注入实现异常也不能拖垮核心维护
         logger.warning("读取派生脏标记异常（fail-soft）：%s", exc)
         dirty_entries = []
@@ -881,10 +845,7 @@ def daily_maintenance(
     # 5.2) contract 标签一致性门禁（build/dirty repair 之后、integrity 之前）。
     #      必须在 roll_map 刷新成功之后：映射失败时禁止用旧映射修标签。
     if not roll_map_ok:
-        logger.error(
-            "roll_map=FAIL——跳过 contract_labels/integrity/lifecycle/verify"
-            "（避免用旧映射修标签）"
-        )
+        logger.error("roll_map=FAIL——跳过 contract_labels/integrity/lifecycle/verify（避免用旧映射修标签）")
         _log_summary(results)
         return False
     results["contract_labels"] = contract_labels.run_gate(runner)
@@ -948,9 +909,7 @@ def daily_maintenance(
             try:
                 removed = clearer(redis_client, symbol, dirty_groups.get(symbol, []))
             except Exception as exc:  # noqa: BLE001 - 清标记失败只保留，不影响核心维护
-                logger.warning(
-                    "清除派生脏标记异常 %s（保留待下次重试）：%s", symbol, exc
-                )
+                logger.warning("清除派生脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
                 continue
             if removed is None:
                 logger.warning("清除派生脏标记失败 %s（保留待下次重试）", symbol)
@@ -991,8 +950,7 @@ def main() -> int:
         logger.error("维护时刻配置非法，拒绝启动（fail-closed）：%s", exc)
         return 2
     logger.info(
-        "maintenance 启动：每日 %02d:%02d 维护（%s）；收盘后 %s 短窗口重试末根"
-        "（+%ds，失败重试 2/5/10/20/30 分钟）",
+        "maintenance 启动：每日 %02d:%02d 维护（%s）；收盘后 %s 短窗口重试末根（+%ds，失败重试 2/5/10/20/30 分钟）",
         *run_at,
         f"来源 {RUN_AT_ENV}" if os.getenv(RUN_AT_ENV) else "默认时刻",
         "/".join(f"{h:02d}:{m:02d}" for h, m in CLOSE_RETRY_TIMES),
@@ -1015,7 +973,10 @@ def main() -> int:
         stop_before = _next_close_time(close_at) + CLOSE_RETRY_OFFSETS[0]
         logger.info(
             "距下次收盘后补拉 %.1f 分钟（%02d:%02d 收盘 +%ds）",
-            close_wait / 60, close_at.hour, close_at.minute, CLOSE_RETRY_OFFSETS[0].seconds,
+            close_wait / 60,
+            close_at.hour,
+            close_at.minute,
+            CLOSE_RETRY_OFFSETS[0].seconds,
         )
         time.sleep(close_wait)
         try:

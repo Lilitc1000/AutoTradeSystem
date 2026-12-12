@@ -15,6 +15,7 @@ from typing import Any
 from .....common.market_data_dto import Bar
 from .....strategy_sdk import CodeContext, IndicatorValue, Strategy
 from ....domain.strategy_contract import StrategyContractViolation
+from .strategy_indicator_cache import IndicatorCacheMixin
 from .strategy_ir_runtime import IrEvent
 from .strategy_live_code_bars import CodeBarsMixin
 from .strategy_live_code_context import _CodeContextAccess
@@ -37,6 +38,7 @@ from .strategy_live_runtime_types import (
 
 
 class CodeLiveRuntime(
+    IndicatorCacheMixin,
     CodeGateMixin,
     CodeBarsMixin,
     CodeFillsMixin,
@@ -58,21 +60,13 @@ class CodeLiveRuntime(
         bars: Mapping[tuple[str, str], Sequence[Bar]],
     ) -> None:
         if spec.code is None:
-            raise StrategyContractViolation(
-                "CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=spec.instance_id
-            )
+            raise StrategyContractViolation("CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=spec.instance_id)
         self.spec = spec
         # C5：执行窗口索引与入口 bar 必须同一时序口径（本地 naive）。
-        self._bars = {
-            key: [_local_bar(bar) for bar in value] for key, value in bars.items()
-        }
+        self._bars = {key: [_local_bar(bar) for bar in value] for key, value in bars.items()}
         self._symbols = _plan_symbols(spec.plan)
-        self._execution_tf = _runtime_text(
-            spec.runtime_config, "execution_timeframe", "execution"
-        )
-        self._evaluation_tfs = _runtime_list(
-            spec.runtime_config, "evaluation_timeframes", "evaluation"
-        )
+        self._execution_tf = _runtime_text(spec.runtime_config, "execution_timeframe", "execution")
+        self._evaluation_tfs = _runtime_list(spec.runtime_config, "evaluation_timeframes", "evaluation")
         execution_opens: dict[str, list[datetime]] = {}
         for (symbol, tf), items in self._bars.items():
             if tf == self._execution_tf:
@@ -96,15 +90,9 @@ class CodeLiveRuntime(
         self._closed: dict[tuple[str, int], list[Bar]] = {}
         self._decided: dict[tuple[str, str, str], datetime] = {}
         # SDK 指标缓存：同一闭合 bar 重复调用不重复演进状态（与 IR 同源）。
-        self._indicator_states: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
-        ] = {}
-        self._indicator_prev: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
-        ] = {}
-        self._indicator_cache: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
-        ] = {}
+        self._indicator_states: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]] = {}
+        self._indicator_prev: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal] = {}
+        self._indicator_cache: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue] = {}
         self._started: set[tuple[str, str]] = set()
         self._logs: list[tuple[str, str, datetime]] = []
         self._events: list[IrEvent] = []
@@ -130,12 +118,14 @@ class CodeLiveRuntime(
         # 换月门控：由父进程按 ownership.rolling_plan_id 周期刷新。
         self._rolling_symbols: frozenset[str] = frozenset()
         # CTP-C：bar 来源登记与按 symbol 的 bar 源阻断（与行情门禁隔离）。
-        self._bar_sources: OrderedDict[
-            tuple[str, str, datetime], str
-        ] = OrderedDict()
+        self._bar_sources: OrderedDict[tuple[str, str, datetime], str] = OrderedDict()
         self._bar_blocked: dict[str, str] = {}
         self._bar_blocked_detail: dict[str, str | None] = {}
 
+    # ---- 受控配置 ----
+    def set_sandbox_timeout(self, seconds: float) -> None:
+        """设置单事件沙箱超时（dry-run 受控配置；生产默认 15s）。"""
+        self._sandbox_timeout = float(seconds)
 
     # ---- 只读 ----
     @property
@@ -182,7 +172,58 @@ class CodeLiveRuntime(
     def drain_intents(self) -> list[LiveIntent]:
         return self._book.drain_intents()
 
+    @property
+    def evaluation_timeframes(self) -> tuple[str, ...]:
+        """实例评估周期（SDK Context 只读校验用）。"""
+        return tuple(self._evaluation_tfs)
 
+    @property
+    def watermark(self) -> datetime | None:
+        """当前事件水位（SDK 适配器生成事件时间戳用）。"""
+        return self._watermark
+
+    def has_symbol(self, symbol: str) -> bool:
+        """symbol 是否在 PLAN universe 内（SDK Context 只读校验用）。"""
+        return symbol in self._symbols
+
+    def closed_bars(self, symbol: str, minutes: int) -> list[Bar]:
+        """返回某品种/周期已闭合 bar 的副本（无该键返回空列表）。"""
+        return list(self._closed.get((symbol, minutes), []))
+
+    def rule_state(self, symbol: str, rule_id: str) -> dict[str, object]:
+        """返回 ``(symbol, rule)`` 的运行状态映射（不存在时返回空映射，不创建）。"""
+        return self._states.get((symbol, rule_id), {})
+
+    def ensure_rule_state(self, symbol: str, rule_id: str) -> dict[str, object]:
+        """返回（必要时创建）``(symbol, rule)`` 的运行状态映射。
+
+        返回内部可变 dict：``_CodeContextAccess`` 需在同一对象上读改写
+        phase/reason；其它调用方应只读，不得缓存该引用。
+        """
+        return self._states.setdefault((symbol, rule_id), {})
+
+    def append_log(self, message: str, level: str = "INFO", ts: datetime | None = None) -> None:
+        """追加 SDK 日志到父进程回收的日志缓冲（时间戳默认取当前时间）。"""
+        self._logs.append((level, message, ts or datetime.now()))
+
+    def emit_phase_changed(
+        self,
+        *,
+        symbol: str,
+        rule_id: str,
+        previous: object,
+        value: str,
+        reason: str | None,
+    ) -> None:
+        """写入 ``PHASE_CHANGED`` 事件（SDK 适配器受控入口，与 ``_emit`` 同口径）。"""
+        self._emit(
+            "PHASE_CHANGED",
+            ts=self._watermark or datetime.now(),
+            symbol=symbol,
+            rule_id=rule_id,
+            payload={"from": previous, "to": value},
+            reason=reason,
+        )
 
     def _context(self, rule_id: str, symbol: str, bar: Bar) -> CodeContext:
         access = _CodeContextAccess(self, symbol, rule_id)
@@ -210,14 +251,8 @@ class CodeLiveRuntime(
         intent: LiveIntent | None = None,
     ) -> None:
         self._seq += 1
-        state = (
-            self._states.get((symbol, rule_id))
-            if symbol is not None and rule_id is not None
-            else None
-        )
-        machine_state = (
-            str(state.get("machine_state") or "") or None if state is not None else None
-        )
+        state = self._states.get((symbol, rule_id)) if symbol is not None and rule_id is not None else None
+        machine_state = str(state.get("machine_state") or "") or None if state is not None else None
         phase = str(state.get("phase") or "") or None if state is not None else None
         self._events.append(
             IrEvent(
@@ -237,5 +272,3 @@ class CodeLiveRuntime(
                 reason=reason,
             )
         )
-
-

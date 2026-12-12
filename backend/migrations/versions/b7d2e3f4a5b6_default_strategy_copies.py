@@ -212,9 +212,7 @@ def _seed_existing_users() -> dict[str, int]:
                 stats["created"] += 1
         # 无论新建还是命中已有副本，都标记该用户已 seed，避免后续入口重复。
         conn.execute(
-            sa.text(
-                "UPDATE web_users SET default_strategy_seeded_at = now() WHERE id = :user_id"
-            ),
+            sa.text("UPDATE web_users SET default_strategy_seeded_at = now() WHERE id = :user_id"),
             {"user_id": user_id},
         )
     return stats

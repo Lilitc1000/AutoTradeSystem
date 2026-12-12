@@ -120,9 +120,7 @@ class StrategyInstance:
         existing = self.positions.get(contract)
         if existing is not None:
             if existing.direction is not direction:
-                raise InvariantViolationError(
-                    f"实例 {self.instance_id} 在 {contract} 上已存在反向持仓，请先平仓"
-                )
+                raise InvariantViolationError(f"实例 {self.instance_id} 在 {contract} 上已存在反向持仓，请先平仓")
             return existing
         position = Position(
             instance_id=self.instance_id,

@@ -75,9 +75,7 @@ def compute_instance_metrics(
 
     # 夏普（bar 收益率，无风险利率 0）
     returns = [
-        (equities[i] - equities[i - 1]) / equities[i - 1]
-        for i in range(1, len(equities))
-        if equities[i - 1] > ZERO
+        (equities[i] - equities[i - 1]) / equities[i - 1] for i in range(1, len(equities)) if equities[i - 1] > ZERO
     ]
     sharpe = ZERO
     if returns:

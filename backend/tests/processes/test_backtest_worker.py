@@ -55,9 +55,7 @@ class _FakeRedis:
         return 1
 
 
-async def _seed(
-    db: Database, run_id: str, *, created_at: datetime, **kwargs: Any
-) -> None:
+async def _seed(db: Database, run_id: str, *, created_at: datetime, **kwargs: Any) -> None:
     async with db.session() as session:
         session.add(
             BacktestRun(
@@ -78,11 +76,7 @@ async def _seed(
 
 async def _row(db: Database, run_id: str) -> BacktestRun:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(BacktestRun).where(BacktestRun.run_id == run_id)
-            )
-        ).scalar_one()
+        return (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one()
 
 
 def _worker(
@@ -96,9 +90,7 @@ def _worker(
     return worker
 
 
-async def test_runtime_sweep_requeues_orphan(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_runtime_sweep_requeues_orphan(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
     await _seed(db, "orphan", created_at=now - timedelta(minutes=10))
     enqueued: list[str] = []
@@ -119,9 +111,7 @@ async def test_runtime_sweep_requeues_orphan(
     assert redis.lock_owner is None
 
 
-async def test_runtime_sweep_skips_queued(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_runtime_sweep_skips_queued(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
     await _seed(db, "queued", created_at=now - timedelta(minutes=10))
     enqueued: list[str] = []
@@ -137,13 +127,9 @@ async def test_runtime_sweep_skips_queued(
     assert (await _row(db, "queued")).retry_count == 0
 
 
-async def test_runtime_sweep_cancel_and_exhausted_not_requeued(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_runtime_sweep_cancel_and_exhausted_not_requeued(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
-    await _seed(
-        db, "cancelled", created_at=now - timedelta(minutes=10), cancel_requested=True
-    )
+    await _seed(db, "cancelled", created_at=now - timedelta(minutes=10), cancel_requested=True)
     await _seed(
         db,
         "exhausted",
@@ -164,9 +150,7 @@ async def test_runtime_sweep_cancel_and_exhausted_not_requeued(
     assert (await _row(db, "exhausted")).status == "FAILED"
 
 
-async def test_runtime_sweep_lock_contention_skips(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_runtime_sweep_lock_contention_skips(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
     await _seed(db, "orphan", created_at=now - timedelta(minutes=10))
     enqueued: list[str] = []
@@ -184,9 +168,7 @@ async def test_runtime_sweep_lock_contention_skips(
     assert (await _row(db, "orphan")).retry_count == 0
 
 
-async def test_runtime_sweep_failure_does_not_raise(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_runtime_sweep_failure_does_not_raise(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(*_args: Any, **_kwargs: Any) -> list[str]:
         raise RuntimeError("redis down")
 

@@ -118,9 +118,7 @@ class _FakeSession:
 
 
 async def _owner(session, username: str) -> WebUser | None:
-    return (
-        await session.execute(select(WebUser).where(WebUser.username == username))
-    ).scalars().one_or_none()
+    return (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
 
 
 async def _ensure_owner(session, username: str) -> WebUser:
@@ -141,12 +139,14 @@ async def _ensure_owner(session, username: str) -> WebUser:
 
 async def _account(session, owner: WebUser) -> TradeAccount:
     row = (
-        await session.execute(
-            select(TradeAccount).where(
-                TradeAccount.owner_id == owner.id, TradeAccount.name == ACCOUNT_NAME
+        (
+            await session.execute(
+                select(TradeAccount).where(TradeAccount.owner_id == owner.id, TradeAccount.name == ACCOUNT_NAME)
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if row is not None:
         return row
     # 直接建行、**不走 AccountService.create_account**：该服务会给 owner 首个账号
@@ -200,26 +200,18 @@ async def _purge(session, *, owner_id: int | None = None) -> None:
         account_ids = [
             int(value)
             for value in (
-                await session.execute(
-                    select(TradeAccount.id).where(TradeAccount.owner_id == owner_id)
-                )
+                await session.execute(select(TradeAccount.id).where(TradeAccount.owner_id == owner_id))
             ).scalars()
         ]
     if account_ids:
         task_pks = (
-            await session.execute(
-                select(ManualCloseTask.id).where(
-                    ManualCloseTask.account_id.in_(account_ids)
-                )
-            )
-        ).scalars().all()
-        if task_pks:
-            await session.execute(
-                delete(ManualCloseLeg).where(ManualCloseLeg.task_id.in_(task_pks))
-            )
-        await session.execute(
-            delete(ManualCloseTask).where(ManualCloseTask.account_id.in_(account_ids))
+            (await session.execute(select(ManualCloseTask.id).where(ManualCloseTask.account_id.in_(account_ids))))
+            .scalars()
+            .all()
         )
+        if task_pks:
+            await session.execute(delete(ManualCloseLeg).where(ManualCloseLeg.task_id.in_(task_pks)))
+        await session.execute(delete(ManualCloseTask).where(ManualCloseTask.account_id.in_(account_ids)))
         await session.execute(
             delete(AuditLog).where(
                 AuditLog.action == "protective.auto_cancel",
@@ -227,22 +219,14 @@ async def _purge(session, *, owner_id: int | None = None) -> None:
             )
         )
         await session.execute(delete(Order).where(Order.account_id.in_(account_ids)))
-        await session.execute(
-            delete(ProtectiveOrder).where(ProtectiveOrder.account_id.in_(account_ids))
-        )
-        await session.execute(
-            delete(Position).where(Position.instance_id == INSTANCE_ID)
-        )
+        await session.execute(delete(ProtectiveOrder).where(ProtectiveOrder.account_id.in_(account_ids)))
+        await session.execute(delete(Position).where(Position.instance_id == INSTANCE_ID))
         await session.execute(delete(TradeAccount).where(TradeAccount.id.in_(account_ids)))
     else:
         # owner 行已被删/尚未建：按固定 id 兜底清理，避免孤儿行。
         await session.execute(delete(ManualCloseTask).where(ManualCloseTask.task_id == TASK_ID))
         await session.execute(delete(Order).where(Order.order_id == LEG_ORDER_ID))
-        await session.execute(
-            delete(ProtectiveOrder).where(
-                ProtectiveOrder.protective_id.in_([PO_TARGET, PO_CONTROL])
-            )
-        )
+        await session.execute(delete(ProtectiveOrder).where(ProtectiveOrder.protective_id.in_([PO_TARGET, PO_CONTROL])))
         await session.execute(delete(Position).where(Position.instance_id == INSTANCE_ID))
 
 
@@ -353,9 +337,7 @@ async def _drive(account_id: int) -> int:
         await runner.run_once()
         async with database.session() as session:
             status = (
-                await session.execute(
-                    select(ManualCloseTask.status).where(ManualCloseTask.task_id == TASK_ID)
-                )
+                await session.execute(select(ManualCloseTask.status).where(ManualCloseTask.task_id == TASK_ID))
             ).scalar_one_or_none()
         if status == "COMPLETED":
             return 1
@@ -365,25 +347,31 @@ async def _drive(account_id: int) -> int:
 async def _report(account_id: int) -> dict[str, object]:
     async with database.session() as session:
         task = (
-            await session.execute(
-                select(ManualCloseTask).where(ManualCloseTask.task_id == TASK_ID)
-            )
-        ).scalars().one_or_none()
+            (await session.execute(select(ManualCloseTask).where(ManualCloseTask.task_id == TASK_ID)))
+            .scalars()
+            .one_or_none()
+        )
         rows = (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.protective_id.in_([PO_TARGET, PO_CONTROL])
+            (
+                await session.execute(
+                    select(ProtectiveOrder).where(ProtectiveOrder.protective_id.in_([PO_TARGET, PO_CONTROL]))
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         audits = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == "protective.auto_cancel",
-                    AuditLog.detail["manual_close_task_id"].astext == TASK_ID,
+            (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.action == "protective.auto_cancel",
+                        AuditLog.detail["manual_close_task_id"].astext == TASK_ID,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     statuses = {row.protective_id: row.status for row in rows}
     return {
         "account_id": account_id,

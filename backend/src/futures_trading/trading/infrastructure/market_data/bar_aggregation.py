@@ -145,9 +145,7 @@ def _night_belongs_to(previous: date, day: date) -> bool:
     return True
 
 
-def day_window(
-    symbol: str, trade_day: datetime
-) -> tuple[datetime, datetime] | None:
+def day_window(symbol: str, trade_day: datetime) -> tuple[datetime, datetime] | None:
     """交易日 ``trade_day`` 的 day 聚合窗口 [start, end)（夜盘归次一交易日）。
 
     - ``trade_day`` 必须是交易日午夜；否则返回 None（无 session 正确 skip）；
@@ -173,9 +171,7 @@ def day_window(
     if not day_sessions:
         return None
     end = max(datetime.combine(day, session.end) for session in day_sessions)
-    start = _ceil_session_start(
-        datetime.combine(day, min(session.start for session in day_sessions))
-    )
+    start = _ceil_session_start(datetime.combine(day, min(session.start for session in day_sessions)))
     previous = previous_trading_day(day)
     if night_sessions and _night_belongs_to(previous, day):
         start = _ceil_session_start(datetime.combine(previous, night_sessions[0].start))
@@ -203,9 +199,7 @@ def bucket_start(ts: datetime, minutes: int) -> datetime:
     return midnight + timedelta(minutes=elapsed - elapsed % minutes)
 
 
-def trading_segments(
-    symbol: str, start: datetime, end: datetime
-) -> list[tuple[datetime, datetime]]:
+def trading_segments(symbol: str, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
     """返回 [start, end) 内与精确 session 重叠的连续交易段（升序）。"""
     segments: list[tuple[datetime, datetime]] = []
     day = (start - timedelta(days=1)).date()
@@ -340,9 +334,7 @@ def expected_minutes(symbol: str, start: datetime, end: datetime) -> set[datetim
     return expected
 
 
-def missing_minutes(
-    bars: Iterable[Bar], symbol: str, start: datetime, minutes: int
-) -> int:
+def missing_minutes(bars: Iterable[Bar], symbol: str, start: datetime, minutes: int) -> int:
     """桶内缺失的应有 1m 根数（0 表示完整；启动截断导致的头部缺失也计入）。"""
     actual = {bar.ts for bar in bars}
     expected = expected_minutes(symbol, start, start + timedelta(minutes=minutes))
@@ -418,9 +410,7 @@ class MultiIntervalAggregator:
       仍以 ``partial=True`` 发布供页面实时跳动。
     """
 
-    def __init__(
-        self, symbol: str, intervals: dict[str, int] | None = None
-    ) -> None:
+    def __init__(self, symbol: str, intervals: dict[str, int] | None = None) -> None:
         self.symbol = symbol
         self.intervals = dict(intervals or AGG_INTERVALS)
         # key=(interval, bucket_ts) → {1m ts: Bar}
@@ -459,9 +449,7 @@ class MultiIntervalAggregator:
         if self._calendar_warned:
             return
         self._calendar_warned = True
-        logger.warning(
-            "%s: 交易日历不可用，跳过 day 聚合（fail-closed）：%s", self.symbol, exc
-        )
+        logger.warning("%s: 交易日历不可用，跳过 day 聚合（fail-closed）：%s", self.symbol, exc)
 
     def _day_window_for(self, start: datetime) -> tuple[datetime, datetime] | None:
         """day 桶窗口；日历不可用/无 session 返回 None（调用方 skip）。"""
@@ -481,9 +469,7 @@ class MultiIntervalAggregator:
         self._forming_sig.pop((name, start), None)
         self._forming_first_seen.pop((name, start), None)
 
-    def _ingest_final(
-        self, bar: Bar, *, from_seed: bool = False, record_late: bool = True
-    ) -> None:
+    def _ingest_final(self, bar: Bar, *, from_seed: bool = False, record_late: bool = True) -> None:
         """把 1m final 放入所属大周期桶（已 final 桶只登记迟到，不重开）。
 
         ``from_seed=True`` 是启动 seed 自己的处理；seed 首次消费的 1m 若落入
@@ -551,9 +537,7 @@ class MultiIntervalAggregator:
         守卫 + 迟到宽限处理（官方日 K 由 backfill 写入）。
         """
         rows: list[Bar] = []
-        for (name, start), bucket in sorted(
-            self._buckets.items(), key=lambda item: item[0][1]
-        ):
+        for (name, start), bucket in sorted(self._buckets.items(), key=lambda item: item[0][1]):
             minutes = self.intervals[name]
             window: tuple[datetime, datetime] | None = None
             final_at: datetime | None
@@ -582,16 +566,10 @@ class MultiIntervalAggregator:
             late = now is not None and now - final_at > _LATE_FINAL_GRACE
             # day 正常 final 不需要逐分钟缺口口径（首根守卫已挡 open 失真）；
             # 只有迟到 day 需要缺数给 data_gap，避免每次日 K final 枚举全天。
-            gap = (
-                self._bucket_missing(start, bars, window, minutes)
-                if minutes != _DAY_MINUTES or late
-                else 0
-            )
+            gap = self._bucket_missing(start, bars, window, minutes) if minutes != _DAY_MINUTES or late else 0
             if late:
                 # 迟到 final：只 data_gap，绝不发布/落盘覆盖官方 day/分钟 K
-                self._pending_gaps.append(
-                    GapInfo(self.symbol, name, start, final_at, gap, late=True)
-                )
+                self._pending_gaps.append(GapInfo(self.symbol, name, start, final_at, gap, late=True))
                 self._finalized[name] = start
                 self._forget_bucket(name, start)
                 continue
@@ -606,15 +584,11 @@ class MultiIntervalAggregator:
                     start.isoformat(),
                     gap,
                 )
-                self._pending_gaps.append(
-                    GapInfo(self.symbol, name, start, final_at, gap)
-                )
+                self._pending_gaps.append(GapInfo(self.symbol, name, start, final_at, gap))
                 self._finalized[name] = start
                 self._forget_bucket(name, start)
                 continue
-            aggregated = aggregate_bucket(
-                bars, minutes, final=True, bucket_ts=start
-            )
+            aggregated = aggregate_bucket(bars, minutes, final=True, bucket_ts=start)
             if aggregated is not None:
                 rows.append(aggregated)
             self._remember_finalized(name, start, bucket)
@@ -622,9 +596,7 @@ class MultiIntervalAggregator:
             self._forget_bucket(name, start)
         return rows
 
-    def _remember_finalized(
-        self, name: str, start: datetime, bucket: dict[datetime, Bar]
-    ) -> None:
+    def _remember_finalized(self, name: str, start: datetime, bucket: dict[datetime, Bar]) -> None:
         """保留最近已 final 桶的 1m 快照（供 TQ 后到定稿覆盖时重算）。"""
         recent = self._recent_finalized.setdefault(name, [])
         recent.append((start, dict(bucket)))
@@ -647,11 +619,7 @@ class MultiIntervalAggregator:
                 self._warn_calendar(exc)
                 continue
             retained = next(
-                (
-                    bars
-                    for bucket_ts, bars in self._recent_finalized.get(name, [])
-                    if bucket_ts == start
-                ),
+                (bars for bucket_ts, bars in self._recent_finalized.get(name, []) if bucket_ts == start),
                 None,
             )
             if retained is None:
@@ -665,17 +633,13 @@ class MultiIntervalAggregator:
                 # 同值且同来源才幂等；同值的 TQ final 仍要覆盖 tick prov（清 provisional）
                 continue
             retained[bar.ts] = bar
-            aggregated = aggregate_bucket(
-                list(retained.values()), minutes, final=True, bucket_ts=start
-            )
+            aggregated = aggregate_bucket(list(retained.values()), minutes, final=True, bucket_ts=start)
             if aggregated is None:
                 continue
             rows.append(aggregated)
             # 已按 TQ 覆盖重算，不再把该 1m 当“不重写”的迟到根
             self._late_bars = [
-                (interval, ts)
-                for interval, ts in self._late_bars
-                if not (interval == name and ts == bar.ts)
+                (interval, ts) for interval, ts in self._late_bars if not (interval == name and ts == bar.ts)
             ]
         return rows
 
@@ -698,9 +662,7 @@ class MultiIntervalAggregator:
             self._seeded_1m[bar.ts] = None
             while len(self._seeded_1m) > _MAX_SEEDED_1M:
                 self._seeded_1m.pop(next(iter(self._seeded_1m)))
-            self._ingest_final(
-                bar, from_seed=True, record_late=not already_seeded
-            )
+            self._ingest_final(bar, from_seed=True, record_late=not already_seeded)
             rows.extend(self._drain(bar.ts + timedelta(minutes=1)))
         return rows
 
@@ -755,9 +717,7 @@ class MultiIntervalAggregator:
                 # 同分钟已有 1m final / forming 早于已定稿 1m：不得用旧值覆盖
                 continue
             merged = [*bucket.values(), bar]
-            aggregated = aggregate_bucket(
-                merged, minutes, final=False, bucket_ts=start
-            )
+            aggregated = aggregate_bucket(merged, minutes, final=False, bucket_ts=start)
             if aggregated is None:
                 continue
             if partial:

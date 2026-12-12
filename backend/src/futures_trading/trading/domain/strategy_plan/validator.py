@@ -347,11 +347,7 @@ def required_data(plan: dict[str, Any]) -> list[dict[str, str]]:
     execution = str(plan["timeframes"]["execution"])
     if execution not in timeframes:
         timeframes.append(execution)
-    return [
-        {"symbol": symbol, "timeframe": timeframe}
-        for symbol in symbols
-        for timeframe in timeframes
-    ]
+    return [{"symbol": symbol, "timeframe": timeframe} for symbol in symbols for timeframe in timeframes]
 
 
 def plan_rule_ids(plan: dict[str, Any]) -> list[str]:

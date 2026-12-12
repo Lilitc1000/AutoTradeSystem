@@ -101,21 +101,15 @@ class _DbRuntime:
             ownership=(),
         )
 
-    def attach_order(
-        self, intent_key: str, order_id: str, *, ts: datetime
-    ) -> None:
+    def attach_order(self, intent_key: str, order_id: str, *, ts: datetime) -> None:
         del ts
         self.attached.append((intent_key, order_id))
         keys = self._order_ids.setdefault(intent_key, [])
         keys.append(order_id)
-        self._intents[intent_key] = replace(
-            self._intents[intent_key], order_ids=",".join(keys)
-        )
+        self._intents[intent_key] = replace(self._intents[intent_key], order_ids=",".join(keys))
         self._dirty.add(intent_key)
 
-    def cancel_execution(
-        self, intent_key: str, reason: str, *, ts: datetime
-    ) -> None:
+    def cancel_execution(self, intent_key: str, reason: str, *, ts: datetime) -> None:
         del ts
         self.cancelled.append((intent_key, reason))
         self._intents[intent_key] = replace(
@@ -170,9 +164,7 @@ async def seeded_db(
     monkeypatch.setattr(strategy_live_flush, "database", db)
     audited: list[tuple[str, str, dict[str, object]]] = []
 
-    async def fake_audit(
-        action: str, actor: str, detail: dict[str, object]
-    ) -> None:
+    async def fake_audit(action: str, actor: str, detail: dict[str, object]) -> None:
         audited.append((action, actor, detail))
 
     async def fake_risk(*_args: object, **_kwargs: object) -> None:
@@ -248,25 +240,17 @@ def _live(instance_id: str, account_id: int) -> SimpleNamespace:
 
 async def _outbox_rows(db: Database) -> list[OrderOutbox]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(OrderOutbox).order_by(OrderOutbox.id)))
-            .scalars()
-            .all()
-        )
+        return list((await session.execute(select(OrderOutbox).order_by(OrderOutbox.id))).scalars().all())
 
 
 async def _intent_rows(db: Database) -> list[StrategyOrderIntent]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(StrategyOrderIntent))).scalars().all()
-        )
+        return list((await session.execute(select(StrategyOrderIntent))).scalars().all())
 
 
 async def _ownership_rows(db: Database) -> list[StrategyPositionOwnership]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
-        )
+        return list((await session.execute(select(StrategyPositionOwnership))).scalars().all())
 
 
 def _assert_near_utc_now(value: datetime | None, *, tolerance_seconds: float = 1.0) -> None:
@@ -302,9 +286,7 @@ async def test_strategy_intent_ownership_outbox_commit_in_one_transaction(
     monkeypatch.setattr(settings, "outbox_strategy_ttl_seconds", 60)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     rows = await _outbox_rows(db)
     assert len(rows) == 1
@@ -365,14 +347,10 @@ async def test_flush_opens_single_db_transaction(
             async with self._inner.session() as session:
                 yield session
 
-    monkeypatch.setattr(
-        strategy_live_flush, "database", _CountingDatabase(db)
-    )
+    monkeypatch.setattr(strategy_live_flush, "database", _CountingDatabase(db))
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     assert opens == 1
     assert len(await _outbox_rows(db)) == 1
@@ -395,19 +373,13 @@ async def test_skipped_intent_writes_no_outbox_and_is_cancelled(
         await persist_intents(session, [other])
     pending = _intent(instance_id=instance_id, account_id=account_id)
 
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=pending
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=pending)
 
     assert await _outbox_rows(db) == []
-    assert runtime.cancelled == [
-        (pending.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)
-    ]
+    assert runtime.cancelled == [(pending.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)]
     rows = await _intent_rows(db)
     assert {row.intent_key for row in rows} == {"key-other"}
-    assert any(
-        action == "strategy.live_intent_conflict_skipped" for action, _a, _d in audited
-    )
+    assert any(action == "strategy.live_intent_conflict_skipped" for action, _a, _d in audited)
 
 
 async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
@@ -429,9 +401,7 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
 
     assert await _outbox_rows(db) == []
     assert runtime.attached == []
-    assert runtime.cancelled == [
-        (intent.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)
-    ]
+    assert runtime.cancelled == [(intent.intent_key, strategy_core.ACTIVE_INTENT_CONFLICT)]
 
 
 async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
@@ -457,21 +427,15 @@ async def test_ownership_conflict_writes_no_outbox_and_cancels_intent(
             )
         )
 
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     assert await _outbox_rows(db) == []
-    assert runtime.cancelled == [
-        (intent.intent_key, OWNERSHIP_CONFLICT_REASON)
-    ]
+    assert runtime.cancelled == [(intent.intent_key, OWNERSHIP_CONFLICT_REASON)]
     rows = await _intent_rows(db)
     assert len(rows) == 1
     assert rows[0].status == "CANCELLED"
     assert rows[0].cancel_reason == OWNERSHIP_CONFLICT_REASON
-    assert any(
-        action == "strategy.ownership_conflict_skipped" for action, _a, _d in audited
-    )
+    assert any(action == "strategy.ownership_conflict_skipped" for action, _a, _d in audited)
 
 
 async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
@@ -507,9 +471,7 @@ async def test_shfe_close_multileg_shares_batch_id_and_leg_metadata(
         intent_id="intent-close-1",
     )
 
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     rows = await _outbox_rows(db)
     assert len(rows) == 2
@@ -557,27 +519,19 @@ async def test_duplicate_intent_keeps_existing_outbox_terminal_row(
     monkeypatch.setattr(strategy_core, "build_order_payload", fixed_payload)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
     rows = await _outbox_rows(db)
     assert len(rows) == 1
     first_expiry = rows[0].expires_at
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(OrderOutbox).where(
-                    OrderOutbox.idempotency_key == "fixed-idem-key"
-                )
-            )
+            await session.execute(select(OrderOutbox).where(OrderOutbox.idempotency_key == "fixed-idem-key"))
         ).scalar_one()
         row.status = "REJECTED"
         row.result_code = "TEST_TERMINAL"
         row.terminal_at = datetime.now(UTC)
 
-    await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     rows = await _outbox_rows(db)
     assert len(rows) == 1
@@ -603,7 +557,7 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
 
     with pytest.raises(RuntimeError, match="outbox insert failed"):
         await supervisor._publish_live_intents(
-                runtime,  # type: ignore[arg-type]
+            runtime,  # type: ignore[arg-type]
             _live(instance_id, account_id),  # type: ignore[arg-type]
             (intent,),
             Decimal("3500"),
@@ -632,7 +586,7 @@ async def test_non_positive_strategy_ttl_rejects_before_enqueue(
 
     with pytest.raises(ValueError, match="OUTBOX_STRATEGY_TTL_SECONDS"):
         await supervisor._publish_live_intents(
-                runtime,  # type: ignore[arg-type]
+            runtime,  # type: ignore[arg-type]
             _live(instance_id, account_id),  # type: ignore[arg-type]
             (intent,),
             Decimal("3500"),
@@ -656,36 +610,22 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", boom)
     intent = _intent(instance_id=instance_id, account_id=account_id)
 
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
 
     assert await _outbox_rows(db) == []
-    assert runtime.cancelled == [
-        (intent.intent_key, OWNERSHIP_CONFLICT_REASON)
-    ]
+    assert runtime.cancelled == [(intent.intent_key, OWNERSHIP_CONFLICT_REASON)]
     rows = await _intent_rows(db)
     assert len(rows) == 1
     assert rows[0].status == "CANCELLED"
     assert rows[0].cancel_reason == OWNERSHIP_CONFLICT_REASON
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == "strategy.ownership_precheck_failed"
-                    )
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == "strategy.ownership_precheck_failed")))
             .scalars()
             .all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(RiskEvent.rule == "OWNERSHIP_PRECHECK_FAILED")
-                )
-            )
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == "OWNERSHIP_PRECHECK_FAILED")))
             .scalars()
             .all()
         )
@@ -696,9 +636,7 @@ async def test_ownership_precheck_db_error_writes_transaction_evidence(
     assert risks[0].severity == RiskSeverity.HIGH
 
 
-async def _expire_outbox(
-    db: Database, outbox_id: str, *, status: str, result_code: str
-) -> None:
+async def _expire_outbox(db: Database, outbox_id: str, *, status: str, result_code: str) -> None:
     async with db.session() as session:
         await session.execute(
             update(OrderOutbox)
@@ -717,26 +655,21 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
     """outbox EXPIRED 且无订单：intent CANCELLED/OUTBOX_NOT_DELIVERED + 释放占位。"""
     db, account_id, instance_id, _audited = seeded_db
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
     rows = await _outbox_rows(db)
     assert len(rows) == 1
-    await _expire_outbox(
-        db, rows[0].outbox_id, status="EXPIRED", result_code="ORDER_EXPIRED"
-    )
+    await _expire_outbox(db, rows[0].outbox_id, status="EXPIRED", result_code="ORDER_EXPIRED")
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime, _live(instance_id, account_id)  # type: ignore[arg-type]
+        runtime,
+        _live(instance_id, account_id),  # type: ignore[arg-type]
     )
 
     assert len(converged) == 1
     assert converged[0]["intent_id"] == intent.intent_id
     assert converged[0]["result_code"] == "ORDER_EXPIRED"
-    assert runtime.cancelled == [
-        (intent.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)
-    ]
+    assert runtime.cancelled == [(intent.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)]
     intents = await _intent_rows(db)
     assert intents[0].status == "CANCELLED"
     assert intents[0].cancel_reason == "OUTBOX_NOT_DELIVERED"
@@ -744,7 +677,8 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
     _assert_near_utc_now(intents[0].updated_at)
 
     await supervisor._flush_live(
-        runtime, _live(instance_id, account_id)  # type: ignore[arg-type]
+        runtime,
+        _live(instance_id, account_id),  # type: ignore[arg-type]
     )
     ownership = await _ownership_rows(db)
     assert len(ownership) == 1
@@ -754,24 +688,12 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
 
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == "strategy.outbox_terminal_converged"
-                    )
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == "strategy.outbox_terminal_converged")))
             .scalars()
             .all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(RiskEvent.rule == "OUTBOX_NOT_DELIVERED")
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == "OUTBOX_NOT_DELIVERED"))).scalars().all()
         )
     assert len(audits) == 1
     assert audits[0].detail["intent_id"] == intent.intent_id
@@ -785,9 +707,7 @@ async def test_terminal_outbox_does_not_override_intent_with_order_row(
     """已有订单行（可能已下发）：outbox 终态不得把 intent 改成 CANCELLED。"""
     db, account_id, instance_id, _audited = seeded_db
     intent = _intent(instance_id=instance_id, account_id=account_id)
-    runtime = await _run_publish(
-        instance_id=instance_id, account_id=account_id, intent=intent
-    )
+    runtime = await _run_publish(instance_id=instance_id, account_id=account_id, intent=intent)
     rows = await _outbox_rows(db)
     outbox_row = rows[0]
     async with db.session() as session:
@@ -809,13 +729,12 @@ async def test_terminal_outbox_does_not_override_intent_with_order_row(
                 filled_quantity=Decimal("0"),
             )
         )
-    await _expire_outbox(
-        db, outbox_row.outbox_id, status="REJECTED", result_code="QUOTE_UNAVAILABLE"
-    )
+    await _expire_outbox(db, outbox_row.outbox_id, status="REJECTED", result_code="QUOTE_UNAVAILABLE")
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime, _live(instance_id, account_id)  # type: ignore[arg-type]
+        runtime,
+        _live(instance_id, account_id),  # type: ignore[arg-type]
     )
 
     assert converged == []
@@ -901,7 +820,8 @@ async def test_terminal_outbox_does_not_override_intent_with_order_ids(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent])
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime, _live(instance_id, account_id)  # type: ignore[arg-type]
+        runtime,
+        _live(instance_id, account_id),  # type: ignore[arg-type]
     )
 
     assert converged == []
@@ -1006,19 +926,16 @@ async def test_terminal_outbox_converges_only_intent_without_order_in_batch(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent_with_order, intent_without_order])
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime, _live(instance_id, account_id)  # type: ignore[arg-type]
+        runtime,
+        _live(instance_id, account_id),  # type: ignore[arg-type]
     )
 
     # 只收敛无订单的 intent；有订单的交给订单投影，runtime 也不取消。
     assert [item["intent_id"] for item in converged] == [intent_without_order.intent_id]
-    assert runtime.cancelled == [
-        (intent_without_order.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)
-    ]
+    assert runtime.cancelled == [(intent_without_order.intent_key, strategy_core.CANCEL_OUTBOX_NOT_DELIVERED)]
     rows = {row.intent_id: row for row in await _intent_rows(db)}
     assert rows[intent_without_order.intent_id].status == "CANCELLED"
-    assert rows[intent_without_order.intent_id].cancel_reason == (
-        "OUTBOX_NOT_DELIVERED"
-    )
+    assert rows[intent_without_order.intent_id].cancel_reason == ("OUTBOX_NOT_DELIVERED")
     _assert_near_utc_now(rows[intent_without_order.intent_id].updated_at)
     assert rows[intent_with_order.intent_id].status == "EXECUTING"
 
@@ -1103,9 +1020,7 @@ async def test_stop_cancels_pending_claimed_strategy_outbox_only(
             cancel_row.status = status
 
     async with db.session() as session:
-        await cancel_intents_for_instance_in_session(
-            session, instance_id, reason="test stop", actor="tester"
-        )
+        await cancel_intents_for_instance_in_session(session, instance_id, reason="test stop", actor="tester")
 
     rows = await _outbox_rows(db)
     by_key = {row.idempotency_key: row for row in rows}
@@ -1114,11 +1029,7 @@ async def test_stop_cancels_pending_claimed_strategy_outbox_only(
     assert by_key["stop-key-1"].status == "CANCELLED"
     assert by_key["stop-key-1"].result_code == "INSTANCE_STOPPED"
     assert by_key["stop-key-2"].status == "PUBLISHED"
-    cancel_by_target = {
-        str(row.target_order_id): row
-        for row in rows
-        if row.command_type == "CANCEL"
-    }
+    cancel_by_target = {str(row.target_order_id): row for row in rows if row.command_type == "CANCEL"}
     assert len(cancel_by_target) == 3
     for index, status in enumerate(cancel_statuses):
         cancel_row = cancel_by_target[f"stop-cancel-target-{index}"]
@@ -1134,15 +1045,7 @@ async def test_stop_cancels_pending_claimed_strategy_outbox_only(
     assert Decimal(ownership["cu"].reserved_qty or 0) == Decimal("1")
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == "order_outbox.cancelled"
-                    )
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == "order_outbox.cancelled"))).scalars().all()
         )
     assert len(audits) == 1
     assert audits[0].detail["trigger"] == "INSTANCE_CANCEL"
@@ -1218,9 +1121,7 @@ async def test_restart_cancels_pending_intent_outbox_keeps_executing(
             row.status = status
 
     async with db.session() as session:
-        report = await recover_instance_intents(
-            session, instance_id=instance_id, account_id=account_id
-        )
+        report = await recover_instance_intents(session, instance_id=instance_id, account_id=account_id)
 
     assert report.cancelled_pending == 1
     rows = await _outbox_rows(db)

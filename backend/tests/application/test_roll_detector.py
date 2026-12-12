@@ -167,16 +167,12 @@ def _fake_broker(
     async def _read(account_id: int | None) -> BrokerPositionSnapshot:
         if account_id is None:
             return BrokerPositionSnapshot([], SNAPSHOT_STALE, detail="no account")
-        return by_account.get(
-            int(account_id), BrokerPositionSnapshot([], SNAPSHOT_OK, detail="")
-        )
+        return by_account.get(int(account_id), BrokerPositionSnapshot([], SNAPSHOT_OK, detail=""))
 
     monkeypatch.setattr(detector, "read_broker_positions", _read)
 
 
-def _fake_local(
-    monkeypatch: pytest.MonkeyPatch, positions: list[DerivedPosition] | None = None
-) -> None:
+def _fake_local(monkeypatch: pytest.MonkeyPatch, positions: list[DerivedPosition] | None = None) -> None:
     async def _local(_account_id: int) -> list[DerivedPosition]:
         return list(positions or [])
 
@@ -293,13 +289,9 @@ class TestEventSource:
 
     async def test_position_avg_prefers_open_price_then_position_price(self) -> None:
         # Q-R9：柜台均价不用结算价；OpenPrice 优先，缺失才用 PositionPrice。
-        assert _position_avg_price({"OpenPrice": "3000", "PositionPrice": "2900"}) == Decimal(
-            "3000"
-        )
+        assert _position_avg_price({"OpenPrice": "3000", "PositionPrice": "2900"}) == Decimal("3000")
         assert _position_avg_price({"PositionPrice": "2900"}) == Decimal("2900")
-        assert _position_avg_price({"OpenPrice": "0", "PositionPrice": "2900"}) == Decimal(
-            "2900"
-        )
+        assert _position_avg_price({"OpenPrice": "0", "PositionPrice": "2900"}) == Decimal("2900")
         assert _position_avg_price({}) is None
 
     async def test_position_avg_weights_quantity_across_rows(self) -> None:
@@ -395,9 +387,7 @@ class TestDetection:
     async def test_disabled_account_is_not_planned(
         self, roll_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _owner_id, account_id = await _seed_account(
-            roll_db, username="disabled", owner_status="disabled"
-        )
+        _owner_id, account_id = await _seed_account(roll_db, username="disabled", owner_status="disabled")
         _fake_runtime(monkeypatch, active=(), disabled=(account_id,))
         _fake_broker(monkeypatch, {})
         _fake_local(monkeypatch)
@@ -670,9 +660,7 @@ class TestDetection:
         owner_id, account_id = await _seed_account(roll_db, username="pro")
         _fake_runtime(monkeypatch, active=(account_id,))
         await _add_ownership(roll_db, account_id=account_id, contract="rb2701")
-        await _add_protective(
-            roll_db, owner_id=owner_id, account_id=account_id, instance_id="strat-rb-1"
-        )
+        await _add_protective(roll_db, owner_id=owner_id, account_id=account_id, instance_id="strat-rb-1")
         _fake_broker(
             monkeypatch,
             {
@@ -713,9 +701,7 @@ class TestDetection:
         await detect(DAY, event_path=path)
 
         async with roll_db.session() as session:
-            rows = (
-                await session.execute(select(StrategyPositionOwnership))
-            ).scalars().all()
+            rows = (await session.execute(select(StrategyPositionOwnership))).scalars().all()
         assert len(rows) == 1
         assert rows[0].rolling_plan_id is None
 
@@ -809,9 +795,7 @@ class TestEventWindowAndObservation:
             },
         )
         _fake_local(monkeypatch)
-        path = _write_events(
-            tmp_path, {"rb": [_event_row(ts="2026-11-19T09:00:00")]}
-        )
+        path = _write_events(tmp_path, {"rb": [_event_row(ts="2026-11-19T09:00:00")]})
 
         report = await detect(DAY, event_path=path)
 

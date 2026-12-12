@@ -74,19 +74,14 @@ async def _outbox_order_state(command: OrderCommand) -> str:
     """
     async with database.session() as session:
         row = (
-            await session.execute(
-                select(Order).where(Order.idempotency_key == command.idempotency_key)
-            )
+            await session.execute(select(Order).where(Order.idempotency_key == command.idempotency_key))
         ).scalar_one_or_none()
     if row is None:
         # 占位返回 False 必有行；行被删/不可见时没有“占位未下发”的证据。
         return "unknown"
     if row.order_ref not in (None, "") or str(row.status).upper() in _SUBMITTED_ORDER_STATUSES:
         return "submitted"
-    if (
-        str(row.status).upper() == "PENDING"
-        and row.reject_reason == RESERVATION_REASON
-    ):
+    if str(row.status).upper() == "PENDING" and row.reject_reason == RESERVATION_REASON:
         return "orphan"
     return "unknown"
 
@@ -105,16 +100,11 @@ async def _strategy_outbox_intent_state(row: OrderOutbox) -> str:
     try:
         async with database.session() as session:
             intent = (
-                await session.execute(
-                    select(StrategyOrderIntent).where(
-                        StrategyOrderIntent.intent_id == signal_id
-                    )
-                )
+                await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == signal_id))
             ).scalar_one_or_none()
     except Exception as exc:  # noqa: BLE001 - DB 不可用绝不放行策略单
         logger.error(
-            "P0 策略 outbox intent 门控查询失败（保持 PUBLISHED 等重发）"
-            " outbox_id=%s signal_id=%s: %s",
+            "P0 策略 outbox intent 门控查询失败（保持 PUBLISHED 等重发） outbox_id=%s signal_id=%s: %s",
             row.outbox_id,
             signal_id,
             exc,

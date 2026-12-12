@@ -175,11 +175,7 @@ async def account_ids_for_owner(owner_id: int) -> list[int]:
     （Redis/CTP），观测接口不应为其引入额外依赖。
     """
     async with database.session() as session:
-        rows = (
-            await session.execute(
-                select(TradeAccount.id).where(TradeAccount.owner_id == int(owner_id))
-            )
-        ).scalars()
+        rows = (await session.execute(select(TradeAccount.id).where(TradeAccount.owner_id == int(owner_id)))).scalars()
         return [int(value) for value in rows]
 
 
@@ -195,9 +191,7 @@ async def _aggregate(
     counts: dict[str, int] = {status: 0 for status in ORDER_OUTBOX_STATUSES}
     status_rows = (
         await session.execute(
-            select(OrderOutbox.status, func.count(OrderOutbox.id))
-            .where(*scope)
-            .group_by(OrderOutbox.status)
+            select(OrderOutbox.status, func.count(OrderOutbox.id)).where(*scope).group_by(OrderOutbox.status)
         )
     ).all()
     for status, count in status_rows:
@@ -206,24 +200,15 @@ async def _aggregate(
 
     oldest = (
         await session.execute(
-            select(func.min(OrderOutbox.created_at)).where(
-                *scope, OrderOutbox.status.in_(ACTIVE_STATUSES)
-            )
+            select(func.min(OrderOutbox.created_at)).where(*scope, OrderOutbox.status.in_(ACTIVE_STATUSES))
         )
     ).scalar_one_or_none()
     oldest_age: float | None = None
     if oldest is not None:
-        oldest_age = max(
-            0.0, round((current - _aware(oldest)).total_seconds(), 3)
-        )
+        oldest_age = max(0.0, round((current - _aware(oldest)).total_seconds(), 3))
 
     max_attempt = int(
-        (
-            await session.execute(
-                select(func.max(OrderOutbox.attempt_count)).where(*scope)
-            )
-        ).scalar_one()
-        or 0
+        (await session.execute(select(func.max(OrderOutbox.attempt_count)).where(*scope))).scalar_one() or 0
     )
 
     data: dict[str, Any] = {
@@ -237,8 +222,7 @@ async def _aggregate(
         return data
 
     source_by_status: dict[str, dict[str, Any]] = {
-        source: {"source": source, "total": 0, "by_status": {}}
-        for source in ORDER_OUTBOX_SOURCES
+        source: {"source": source, "total": 0, "by_status": {}} for source in ORDER_OUTBOX_SOURCES
     }
     source_rows = (
         await session.execute(
@@ -252,9 +236,7 @@ async def _aggregate(
         )
     ).all()
     for source, status, count in source_rows:
-        view = source_by_status.setdefault(
-            str(source), {"source": str(source), "total": 0, "by_status": {}}
-        )
+        view = source_by_status.setdefault(str(source), {"source": str(source), "total": 0, "by_status": {}})
         view["total"] += int(count)
         view["by_status"][str(status)] = int(count)
     data["by_source"] = list(source_by_status.values())
@@ -273,9 +255,7 @@ async def _aggregate(
     ).all()
     for account_id, status, count in account_rows:
         key = int(account_id) if account_id is not None else None
-        view = account_by_status.setdefault(
-            key, {"account_id": key, "total": 0, "by_status": {}}
-        )
+        view = account_by_status.setdefault(key, {"account_id": key, "total": 0, "by_status": {}})
         view["total"] += int(count)
         view["by_status"][str(status)] = int(count)
     data["by_account"] = sorted(
@@ -293,9 +273,7 @@ async def summary(
     """outbox 概览（admin）：状态计数/最老非终态年龄/最大尝试/来源与账号汇总。"""
     current = _now(now)
     async with database.session() as session:
-        data = await _aggregate(
-            session, account_ids, current=current, include_breakdown=True
-        )
+        data = await _aggregate(session, account_ids, current=current, include_breakdown=True)
     data["generated_at"] = current.isoformat()
     return data
 
@@ -312,9 +290,7 @@ async def list_entries(
     limit = int(limit)
     if limit < 1 or limit > MAX_LIST_LIMIT:
         raise ValueError(f"outbox limit 必须在 1..{MAX_LIST_LIMIT}")
-    stmt = select(OrderOutbox).order_by(
-        OrderOutbox.created_at.desc(), OrderOutbox.id.desc()
-    )
+    stmt = select(OrderOutbox).order_by(OrderOutbox.created_at.desc(), OrderOutbox.id.desc())
     scope = _scope_clauses(account_ids)
     if scope:
         stmt = stmt.where(*scope)
@@ -327,12 +303,7 @@ async def list_entries(
     stmt = stmt.limit(limit)
     async with database.session() as session:
         rows = (await session.execute(stmt)).scalars().all()
-    items = [
-        _serialize_row(
-            row, include_payload_summary=False, include_last_error=True
-        )
-        for row in rows
-    ]
+    items = [_serialize_row(row, include_payload_summary=False, include_last_error=True) for row in rows]
     return {"items": items, "count": len(items), "limit": limit}
 
 
@@ -371,9 +342,7 @@ async def health_summary(
 
     async def _read() -> dict[str, Any]:
         async with database.session() as session:
-            return await _aggregate(
-                session, None, current=_now(now), include_breakdown=False
-            )
+            return await _aggregate(session, None, current=_now(now), include_breakdown=False)
 
     try:
         data = await asyncio.wait_for(_read(), timeout=timeout_seconds)

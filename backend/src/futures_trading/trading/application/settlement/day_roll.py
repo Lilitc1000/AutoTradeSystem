@@ -53,17 +53,11 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
         instances = (await session.execute(select(StrategyInstance))).scalars().all()
         existing = {
             (row.account_id, row.instance_id)
-            for row in (
-                await session.execute(select(DailyPnl).where(DailyPnl.date == day))
-            ).scalars().all()
+            for row in (await session.execute(select(DailyPnl).where(DailyPnl.date == day))).scalars().all()
         }
         # 实例归属账号：历史订单里唯一非空账号优先；否则用 owner 的激活账号；
         # 同一实例出现多个非空账号视为歧义（不混算，显式跳过并回报）。
-        order_rows = (
-            await session.execute(
-                select(Order.instance_id, Order.account_id).order_by(Order.id)
-            )
-        ).all()
+        order_rows = (await session.execute(select(Order.instance_id, Order.account_id).order_by(Order.id))).all()
         accounts_by_instance: dict[str, set[int]] = defaultdict(set)
         latest_account: dict[str, int | None] = {}
         for instance_id, row_account_id in order_rows:
@@ -99,9 +93,7 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
                 # fail-closed：跨账号实例既不写 DailyPnl、也不清零，
                 # 同时停止实例并写 P0 风险事件——不允许“DB 跳过写、运行期
                 # 清零”双轨继续跑（会丢失真实盈亏归属）。
-                ambiguous_error = (
-                    "成交跨多个交易账号，日切无法唯一归属；实例已停止（P0 风险事件）"
-                )
+                ambiguous_error = "成交跨多个交易账号，日切无法唯一归属；实例已停止（P0 风险事件）"
                 if instance.status != "STOPPED" or instance.last_error != ambiguous_error:
                     instance.status = "STOPPED"
                     instance.last_error = ambiguous_error
@@ -109,8 +101,7 @@ async def rollover_daily_pnl(now: datetime | None = None) -> dict[str, Any]:
                     detail = {
                         "instance_id": instance.instance_id,
                         "account_ids": sorted(
-                            int(item)
-                            for item in accounts_by_instance.get(instance.instance_id, set())
+                            int(item) for item in accounts_by_instance.get(instance.instance_id, set())
                         ),
                         "reason": "daily_roll_multiple_accounts",
                     }

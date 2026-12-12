@@ -30,13 +30,9 @@ TRADING_DAY = date(2026, 11, 6)  # 周五
 class TestRollMapRefresh:
     """换月映射刷新前置于 build/contract_labels；失败/未验证 hard gate 阻断后续。"""
 
-    def _map(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, latest: str
-    ) -> Path:
+    def _map(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, latest: str) -> Path:
         path = tmp_path / f"map_{latest}.json"
-        path.write_text(
-            json.dumps({"rb": {latest: "rb2601"}}), encoding="utf-8"
-        )
+        path.write_text(json.dumps({"rb": {latest: "rb2601"}}), encoding="utf-8")
         monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
         return path
 
@@ -48,18 +44,12 @@ class TestRollMapRefresh:
         assert need is True
         assert "stale" in reason
 
-    def test_should_refresh_missing_or_unreadable(
-        self, tmp_path: Path
-    ) -> None:
-        need, reason = maintenance.should_refresh_roll_map(
-            date(2026, 11, 6), tmp_path / "missing.json"
-        )
+    def test_should_refresh_missing_or_unreadable(self, tmp_path: Path) -> None:
+        need, reason = maintenance.should_refresh_roll_map(date(2026, 11, 6), tmp_path / "missing.json")
         assert need is True
         assert reason == "missing_or_unreadable"
 
-    def test_should_not_refresh_when_map_is_current(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_should_not_refresh_when_map_is_current(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         path = self._map(tmp_path, monkeypatch, "2026-11-06")
         need, reason = maintenance.should_refresh_roll_map(date(2026, 11, 6), path)
         assert need is False
@@ -69,21 +59,15 @@ class TestRollMapRefresh:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = self._map(tmp_path, monkeypatch, "2026-11-06")
-        need, _ = maintenance.should_refresh_roll_map(
-            date(2026, 11, 7), path, trading_day=date(2026, 11, 6)
-        )
+        need, _ = maintenance.should_refresh_roll_map(date(2026, 11, 7), path, trading_day=date(2026, 11, 6))
         assert need is False
 
-    def test_fresh_map_skips(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_fresh_map_skips(self, caplog: pytest.LogCaptureFixture) -> None:
         runner = FakeRunner()
         _, control = _control()
 
         with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
 
         assert not any("refresh_roll_data.py" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
@@ -100,46 +84,28 @@ class TestRollMapRefresh:
         _, control = _control()
 
         with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
 
         steps = runner.steps
-        refresh_index = next(
-            index for index, step in enumerate(steps) if "refresh_roll_data.py" in step
-        )
+        refresh_index = next(index for index, step in enumerate(steps) if "refresh_roll_data.py" in step)
         build_index = next(
-            index
-            for index, step in enumerate(steps)
-            if step.endswith("scripts/data/build_intervals.py")
+            index for index, step in enumerate(steps) if step.endswith("scripts/data/build_intervals.py")
         )
-        labels_index = next(
-            index
-            for index, step in enumerate(steps)
-            if "repair_bar_contract_labels.py" in step
-        )
+        labels_index = next(index for index, step in enumerate(steps) if "repair_bar_contract_labels.py" in step)
         assert refresh_index < build_index < labels_index
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "roll_map=OK" in text
 
-    def test_missing_map_triggers_refresh_before_build(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_map_triggers_refresh_before_build(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", tmp_path / "missing.json")
         runner = FakeRunner()
         _, control = _control()
 
-        assert maintenance.daily_maintenance(
-            runner=runner, control=control, today=TRADING_DAY
-        ) is True
+        assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
         steps = runner.steps
-        refresh_index = next(
-            index for index, step in enumerate(steps) if "refresh_roll_data.py" in step
-        )
+        refresh_index = next(index for index, step in enumerate(steps) if "refresh_roll_data.py" in step)
         build_index = next(
-            index
-            for index, step in enumerate(steps)
-            if step.endswith("scripts/data/build_intervals.py")
+            index for index, step in enumerate(steps) if step.endswith("scripts/data/build_intervals.py")
         )
         assert refresh_index < build_index
 
@@ -159,16 +125,12 @@ class TestRollMapRefresh:
                 runner=runner,
                 control=control,
                 today=TRADING_DAY,
-                roll_detect=lambda day, refresh_ok: detect_calls.append(
-                    (day, refresh_ok)
-                ),
+                roll_detect=lambda day, refresh_ok: detect_calls.append((day, refresh_ok)),
             )
 
         assert ok is False
         assert any("build_intervals.py" in step for step in runner.steps)
-        assert not any(
-            "repair_bar_contract_labels.py" in step for step in runner.steps
-        )
+        assert not any("repair_bar_contract_labels.py" in step for step in runner.steps)
         assert not any("lifecycle.py" in step for step in runner.steps)
         assert not any("verify_data.py --cross" in step for step in runner.steps)
         assert detect_calls == []
@@ -195,15 +157,11 @@ class TestRollMapRefresh:
         _, control = _control()
 
         with caplog.at_level(logging.ERROR, logger="maintenance"):
-            ok = maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            )
+            ok = maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY)
 
         assert ok is False
         assert any("build_intervals.py" in step for step in runner.steps)
-        assert not any(
-            "repair_bar_contract_labels.py" in step for step in runner.steps
-        )
+        assert not any("repair_bar_contract_labels.py" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "roll_validate=FAIL" in text
         assert "validate_unverified=1" in text
@@ -220,9 +178,7 @@ class TestRollMapRefresh:
         _, control = _control()
 
         with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is True
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
 
         assert not any("refresh_roll_data.py" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
@@ -240,9 +196,7 @@ class TestRollMapRefresh:
         _, control = _control()
 
         with caplog.at_level(logging.INFO, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is False
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is False
 
         assert not any("refresh_roll_data.py" in step for step in runner.steps)
         text = "\n".join(rec.getMessage() for rec in caplog.records)
@@ -277,9 +231,7 @@ class TestRollMapRefresh:
         def consistency(*_args: Any, **_kwargs: Any) -> Any:
             snapshot = runner.steps
             assert any("refresh_roll_data.py" in step for step in snapshot)
-            assert any(
-                step.endswith("scripts/data/build_intervals.py") for step in snapshot
-            )
+            assert any(step.endswith("scripts/data/build_intervals.py") for step in snapshot)
             assert any("repair_bar_contract_labels.py" in step for step in snapshot)
             return maintenance.derived_consistency.ConsistencyReport(
                 day=day,
@@ -308,19 +260,11 @@ class TestRollMapRefresh:
 
         assert ok is False
         steps = runner.steps
-        refresh_index = next(
-            index for index, step in enumerate(steps) if "refresh_roll_data.py" in step
-        )
+        refresh_index = next(index for index, step in enumerate(steps) if "refresh_roll_data.py" in step)
         build_index = next(
-            index
-            for index, step in enumerate(steps)
-            if step.endswith("scripts/data/build_intervals.py")
+            index for index, step in enumerate(steps) if step.endswith("scripts/data/build_intervals.py")
         )
-        labels_index = next(
-            index
-            for index, step in enumerate(steps)
-            if "repair_bar_contract_labels.py" in step
-        )
+        labels_index = next(index for index, step in enumerate(steps) if "repair_bar_contract_labels.py" in step)
         assert refresh_index < build_index < labels_index
         assert not any("lifecycle.py" in step for step in steps)
         assert not any("verify_data.py --cross" in step for step in steps)
@@ -328,8 +272,6 @@ class TestRollMapRefresh:
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "consistency=FAIL" in text
         assert "roll_map=SKIP" not in text
-
-
 
 
 class TestRollMapStatusHardGate:
@@ -347,18 +289,12 @@ class TestRollMapStatusHardGate:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        monkeypatch.setattr(
-            maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20")
-        )
-        runner = RollStatusRunner(
-            {"roll_map": "OK", "roll_events": "OK", "validate": "FAIL"}
-        )
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20"))
+        runner = RollStatusRunner({"roll_map": "OK", "roll_events": "OK", "validate": "FAIL"})
         _, control = _control()
 
         with caplog.at_level(logging.ERROR, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is False
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is False
 
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "validate=FAIL" in text
@@ -370,9 +306,7 @@ class TestRollMapStatusHardGate:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """本次新增/变更事件 unverified>0：即使子进程退出 0 也记 roll_validate=FAIL。"""
-        monkeypatch.setattr(
-            maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20")
-        )
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20"))
         runner = RollStatusRunner(
             {
                 "roll_map": "OK",
@@ -385,9 +319,7 @@ class TestRollMapStatusHardGate:
         _, control = _control()
 
         with caplog.at_level(logging.ERROR, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is False
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is False
 
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "roll_validate=FAIL" in text
@@ -400,9 +332,7 @@ class TestRollMapStatusHardGate:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """状态文件未写 roll_validate 时，validate_unverified>0 仍必须阻断。"""
-        monkeypatch.setattr(
-            maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20")
-        )
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", self._map_file(tmp_path, "2026-10-20"))
         runner = RollStatusRunner(
             {
                 "roll_map": "OK",
@@ -414,9 +344,7 @@ class TestRollMapStatusHardGate:
         _, control = _control()
 
         with caplog.at_level(logging.ERROR, logger="maintenance"):
-            assert maintenance.daily_maintenance(
-                runner=runner, control=control, today=TRADING_DAY
-            ) is False
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is False
 
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "roll_validate=FAIL" in text

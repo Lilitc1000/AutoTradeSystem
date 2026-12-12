@@ -59,9 +59,7 @@ TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
 # orders 已交柜台/终态：dispatcher 看到这些状态应把 outbox 收敛为 ACKED，
 # 不得按 ack 超时重发（与 trade_gateway._SUBMITTED_ORDER_STATUSES 同口径）。
-SUBMITTED_ORDER_STATUSES = frozenset(
-    {"SUBMITTED", "PARTIAL", "FILLED", "CANCELLED", "REJECTED"}
-)
+SUBMITTED_ORDER_STATUSES = frozenset({"SUBMITTED", "PARTIAL", "FILLED", "CANCELLED", "REJECTED"})
 
 # 非终态：永不删除，可继续被 dispatcher 处理。
 ACTIVE_STATUSES = (STATUS_PENDING, STATUS_CLAIMED, STATUS_PUBLISHED)
@@ -157,11 +155,7 @@ def normalize_request_payload(payload: Mapping[str, Any]) -> dict[str, str | Non
     ``"3500"`` 与 ``"3500.0"`` 指纹一致。
     """
     return {
-        field: (
-            None
-            if payload.get(field) is None
-            else _normalize_identity_value(field, payload.get(field))
-        )
+        field: (None if payload.get(field) is None else _normalize_identity_value(field, payload.get(field)))
         for field in REQUEST_FINGERPRINT_FIELDS
     }
 
@@ -173,31 +167,19 @@ def request_fingerprint(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def fingerprint_diff_fields(
-    left: Mapping[str, Any], right: Mapping[str, Any]
-) -> list[str]:
+def fingerprint_diff_fields(left: Mapping[str, Any], right: Mapping[str, Any]) -> list[str]:
     """返回两个 payload 指纹字段的差异字段名（诊断/409 文案用，不含取值）。"""
     left_normalized = normalize_request_payload(left)
     right_normalized = normalize_request_payload(right)
-    return [
-        field
-        for field in REQUEST_FINGERPRINT_FIELDS
-        if left_normalized[field] != right_normalized[field]
-    ]
+    return [field for field in REQUEST_FINGERPRINT_FIELDS if left_normalized[field] != right_normalized[field]]
 
 
-async def get_by_client_request_id(
-    session: AsyncSession, client_request_id: str
-) -> OrderOutbox | None:
+async def get_by_client_request_id(session: AsyncSession, client_request_id: str) -> OrderOutbox | None:
     """读取客户端请求幂等键对应的 outbox 行（同一事务内可见，§24.4）。"""
     if not client_request_id:
         return None
     return (
-        await session.execute(
-            select(OrderOutbox).where(
-                OrderOutbox.client_request_id == client_request_id
-            )
-        )
+        await session.execute(select(OrderOutbox).where(OrderOutbox.client_request_id == client_request_id))
     ).scalar_one_or_none()
 
 
@@ -260,9 +242,7 @@ def _payload_envelope(
         current = payload.get(field)
         if current is None:
             continue
-        if _normalize_identity_value(field, current) != _normalize_identity_value(
-            field, expected
-        ):
+        if _normalize_identity_value(field, current) != _normalize_identity_value(field, expected):
             raise ValueError(f"outbox payload.{field} 与行不一致")
     current_account = payload.get("account_id")
     if current_account is not None and str(current_account) != str(account_id):
@@ -386,12 +366,7 @@ async def enqueue(
         # 不指定冲突目标：同时覆盖 idempotency_key 与部分唯一索引
         # uq_order_outbox_client_request。冲突后按两个键回查既有行；
         # 两者都没有命中说明是 outbox_id 等非幂等键冲突，属编程错误。
-        statement = (
-            pg_insert(OrderOutbox)
-            .values(**values)
-            .on_conflict_do_nothing()
-            .returning(OrderOutbox.id)
-        )
+        statement = pg_insert(OrderOutbox).values(**values).on_conflict_do_nothing().returning(OrderOutbox.id)
         row_id = (await target.execute(statement)).scalar_one_or_none()
         if row_id is not None:
             inserted = await target.get(OrderOutbox, int(row_id))
@@ -399,9 +374,7 @@ async def enqueue(
                 raise RuntimeError("outbox 插入后无法读取行")
             return inserted
         existing = (
-            await target.execute(
-                select(OrderOutbox).where(OrderOutbox.idempotency_key == idempotency_key)
-            )
+            await target.execute(select(OrderOutbox).where(OrderOutbox.idempotency_key == idempotency_key))
         ).scalar_one_or_none()
         if existing is None and client_request_id is not None:
             existing = await get_by_client_request_id(target, client_request_id)
@@ -427,16 +400,12 @@ class CancelTargetUnavailableError(RuntimeError):
 
 def _cancel_keys(target_order_id: str) -> tuple[str, str]:
     """撤单指令键与观测 order_id（§23.2.2：sha256 截断，一次一值）。"""
-    idempotency_key = "cancel:" + hashlib.sha256(
-        f"{target_order_id}|{uuid.uuid4().hex}".encode()
-    ).hexdigest()[:32]
+    idempotency_key = "cancel:" + hashlib.sha256(f"{target_order_id}|{uuid.uuid4().hex}".encode()).hexdigest()[:32]
     order_id = "cancel-" + hashlib.sha256(target_order_id.encode()).hexdigest()[:24]
     return idempotency_key, order_id
 
 
-async def get_active_cancel(
-    session: AsyncSession, *, target_order_id: str
-) -> OrderOutbox | None:
+async def get_active_cancel(session: AsyncSession, *, target_order_id: str) -> OrderOutbox | None:
     """读取目标订单在途撤单行（同一事务内可见）。"""
     return (
         await session.execute(
@@ -479,9 +448,7 @@ async def enqueue_cancel(
     target_account = int(account_id)
     if target_account <= 0:
         raise ValueError("撤单 outbox account_id 必须为正整数")
-    effective_expires = expires_at or (
-        current + timedelta(seconds=max(1, int(settings.outbox_cancel_ttl_seconds)))
-    )
+    effective_expires = expires_at or (current + timedelta(seconds=max(1, int(settings.outbox_cancel_ttl_seconds))))
     _require_aware(effective_expires, "expires_at")
 
     existing = await get_active_cancel(session, target_order_id=target_order_id)
@@ -493,9 +460,7 @@ async def enqueue_cancel(
         )
         return existing, False
 
-    order = (
-        await session.execute(select(Order).where(Order.order_id == target_order_id))
-    ).scalar_one_or_none()
+    order = (await session.execute(select(Order).where(Order.order_id == target_order_id))).scalar_one_or_none()
     if order is None:
         raise CancelTargetUnavailableError(f"订单 {target_order_id} 不存在")
     if order.account_id is None or int(order.account_id) != target_account:
@@ -555,10 +520,7 @@ async def enqueue_cancel(
         # 部分唯一索引只覆盖在途 CANCEL；冲突即“同一订单已有在途撤单”。
         .on_conflict_do_nothing(
             index_elements=[OrderOutbox.target_order_id],
-            index_where=text(
-                "command_type = 'CANCEL' AND status IN "
-                "('PENDING','CLAIMED','PUBLISHED')"
-            ),
+            index_where=text("command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"),
         )
         .returning(OrderOutbox.id)
     )
@@ -589,9 +551,7 @@ async def get(outbox_id: str) -> OrderOutbox | None:
     """按对外命令 ID 读取行（观测/测试用，只读）。"""
     async with database.session() as session:
         return (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
+            await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))
         ).scalar_one_or_none()
 
 
@@ -688,19 +648,11 @@ async def requeue_ack_timeouts(
     dispatcher 日志告警（一般项，此处不改语义）。
     """
     current = _now(now)
-    timeout = (
-        ack_timeout_seconds
-        if ack_timeout_seconds is not None
-        else settings.outbox_ack_timeout_seconds
-    )
+    timeout = ack_timeout_seconds if ack_timeout_seconds is not None else settings.outbox_ack_timeout_seconds
     attempt_limit = max_attempts if max_attempts is not None else settings.outbox_max_attempts
-    age_limit = (
-        max_age_seconds if max_age_seconds is not None else settings.outbox_max_age_seconds
-    )
+    age_limit = max_age_seconds if max_age_seconds is not None else settings.outbox_max_age_seconds
     cancel_age_limit = (
-        cancel_max_age_seconds
-        if cancel_max_age_seconds is not None
-        else settings.outbox_cancel_max_age_seconds
+        cancel_max_age_seconds if cancel_max_age_seconds is not None else settings.outbox_cancel_max_age_seconds
     )
     cutoff = current - timedelta(seconds=max(0, int(timeout)))
     age_cutoff = current - timedelta(seconds=max(0, int(age_limit)))
@@ -725,11 +677,7 @@ async def requeue_ack_timeouts(
         converged_ids: list[int] = []
         skipped_ids: set[int] = set()
         # 只有 ORDER 行有对应 orders 行；CANCEL 行绝不按 idempotency_key 查订单。
-        order_rows = [
-            row
-            for row in timeout_rows
-            if str(row.command_type or COMMAND_ORDER) == COMMAND_ORDER
-        ]
+        order_rows = [row for row in timeout_rows if str(row.command_type or COMMAND_ORDER) == COMMAND_ORDER]
         if order_rows:
             keys = {str(row.idempotency_key) for row in order_rows}
             orders = (
@@ -747,10 +695,7 @@ async def requeue_ack_timeouts(
                 order = by_key.get(str(row.idempotency_key))
                 if order is None:
                     continue
-                if (
-                    order.order_ref not in (None, "")
-                    or str(order.status).upper() in SUBMITTED_ORDER_STATUSES
-                ):
+                if order.order_ref not in (None, "") or str(order.status).upper() in SUBMITTED_ORDER_STATUSES:
                     converged_ids.append(row.id)
                     continue
                 if (
@@ -785,15 +730,9 @@ async def requeue_ack_timeouts(
 
         converged_id_set = set(converged_ids)
         remaining_order_ids = [
-            row.id
-            for row in order_rows
-            if row.id not in skipped_ids and row.id not in converged_id_set
+            row.id for row in order_rows if row.id not in skipped_ids and row.id not in converged_id_set
         ]
-        remaining_cancel_ids = [
-            row.id
-            for row in timeout_rows
-            if str(row.command_type or "") == COMMAND_CANCEL
-        ]
+        remaining_cancel_ids = [row.id for row in timeout_rows if str(row.command_type or "") == COMMAND_CANCEL]
         if not remaining_order_ids and not remaining_cancel_ids:
             return 0, 0, acked_count
 
@@ -848,12 +787,8 @@ async def requeue_ack_timeouts(
                 int(getattr(requeue_result, "rowcount", 0) or 0),
             )
 
-        order_dead, order_requeued = await _apply(
-            remaining_order_ids, age_cutoff
-        )
-        cancel_dead, cancel_requeued = await _apply(
-            remaining_cancel_ids, cancel_age_cutoff
-        )
+        order_dead, order_requeued = await _apply(remaining_order_ids, age_cutoff)
+        cancel_dead, cancel_requeued = await _apply(remaining_cancel_ids, cancel_age_cutoff)
         dead_count = order_dead + cancel_dead
         requeue_count = order_requeued + cancel_requeued
         if dead_count:
@@ -932,13 +867,7 @@ async def claim(
         if not claimed_ids:
             return []
         rows = list(
-            (
-                await session.execute(
-                    select(OrderOutbox)
-                    .where(OrderOutbox.id.in_(claimed_ids))
-                    .order_by(OrderOutbox.id)
-                )
-            )
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.id.in_(claimed_ids)).order_by(OrderOutbox.id)))
             .scalars()
             .all()
         )
@@ -991,13 +920,9 @@ async def mark_publish_failed(
     """
     current = _now(now)
     attempt_limit = max_attempts if max_attempts is not None else settings.outbox_max_attempts
-    age_limit = (
-        max_age_seconds if max_age_seconds is not None else settings.outbox_max_age_seconds
-    )
+    age_limit = max_age_seconds if max_age_seconds is not None else settings.outbox_max_age_seconds
     cancel_age_limit = (
-        cancel_max_age_seconds
-        if cancel_max_age_seconds is not None
-        else settings.outbox_cancel_max_age_seconds
+        cancel_max_age_seconds if cancel_max_age_seconds is not None else settings.outbox_cancel_max_age_seconds
     )
     async with database.session() as session:
         statement = select(OrderOutbox).where(
@@ -1025,11 +950,7 @@ async def mark_publish_failed(
                 "updated_at": current,
             }
         else:
-            delay = (
-                delay_seconds
-                if delay_seconds is not None
-                else backoff_delay(row.attempt_count)
-            )
+            delay = delay_seconds if delay_seconds is not None else backoff_delay(row.attempt_count)
             values = {
                 "status": STATUS_PENDING,
                 "next_attempt_at": current + timedelta(seconds=max(0.0, delay)),
@@ -1307,9 +1228,7 @@ async def cancel_outbox_for_terminal_intents(
     count = int(getattr(result, "rowcount", 0) or 0)
     if not count:
         return 0
-    logger.info(
-        "outbox 策略单因 intent 已终态取消 count=%s instance=%s", count, instance_id
-    )
+    logger.info("outbox 策略单因 intent 已终态取消 count=%s instance=%s", count, instance_id)
     session.add(
         AuditLog(
             action=AUDIT_OUTBOX_CANCELLED,
@@ -1348,9 +1267,7 @@ async def requeue(
     - 未过期行重放不改变 ``expires_at``（除非显式传值）。
     """
     current = _now(now)
-    requested_expires = (
-        _require_aware(expires_at, "expires_at") if expires_at is not None else None
-    )
+    requested_expires = _require_aware(expires_at, "expires_at") if expires_at is not None else None
     if requested_expires is not None and requested_expires <= current:
         raise ValueError("outbox requeue expires_at 必须晚于当前时间")
     async with database.session() as session:
@@ -1375,9 +1292,7 @@ async def requeue(
         elif is_expired:
             original_ttl = row.expires_at - row.created_at
             if original_ttl <= timedelta(0):
-                original_ttl = timedelta(
-                    seconds=max(1, int(settings.outbox_manual_ttl_seconds))
-                )
+                original_ttl = timedelta(seconds=max(1, int(settings.outbox_manual_ttl_seconds)))
             effective_expires = current + original_ttl
             logger.info(
                 "outbox 手工重放重开有效期 outbox_id=%s expires_at=%s",

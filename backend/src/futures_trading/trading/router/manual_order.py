@@ -87,9 +87,7 @@ async def _load_order_account(user: CurrentUser, account_id: int) -> TradeAccoun
     """
     async with database.session() as session:
         row = await session.get(TradeAccount, int(account_id))
-    if row is None or (
-        not _is_admin(user) and int(row.owner_id or 0) != int(getattr(user, "id", 0) or 0)
-    ):
+    if row is None or (not _is_admin(user) and int(row.owner_id or 0) != int(getattr(user, "id", 0) or 0)):
         raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
     return row
 
@@ -145,9 +143,7 @@ def _queued_outbox_response(
     }
 
 
-def _client_request_conflict(
-    existing_payload: dict[str, Any], requested_payload: dict[str, Any]
-) -> HTTPException:
+def _client_request_conflict(existing_payload: dict[str, Any], requested_payload: dict[str, Any]) -> HTTPException:
     """409 参数冲突（只给差异字段名，不回显金额细节）。"""
     diff = outbox_service.fingerprint_diff_fields(existing_payload, requested_payload)
     suffix = f"（差异字段: {', '.join(diff)}）" if diff else ""
@@ -181,15 +177,11 @@ def _dedup_audit_detail(
     }
 
 
-async def _write_deduplicated_audit(
-    *, user: CurrentUser, detail: dict[str, Any]
-) -> None:
+async def _write_deduplicated_audit(*, user: CurrentUser, detail: dict[str, Any]) -> None:
     """幂等命中审计独立落库；失败只告警——重复请求的结论不能被审计故障改写。"""
     try:
         async with database.session() as session:
-            session.add(
-                AuditLog(action="manual_order", actor=user.username, detail=detail)
-            )
+            session.add(AuditLog(action="manual_order", actor=user.username, detail=detail))
     except Exception as exc:  # noqa: BLE001 - 审计失败不得把已成功的重复请求变成 5xx
         logger.warning(
             "手动单重复请求审计写入失败 client_request_id=%s: %s",
@@ -221,10 +213,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     if payload.offset != "OPEN":
         raise HTTPException(
             status_code=409,
-            detail=(
-                "LEGACY_CLOSE_DISABLED: 旧同步平仓已停用；"
-                "请使用 /api/trading/close-tasks（F-10 人工平仓任务）"
-            ),
+            detail=("LEGACY_CLOSE_DISABLED: 旧同步平仓已停用；请使用 /api/trading/close-tasks（F-10 人工平仓任务）"),
         )
 
     if payload.trailing_mode != "NONE":
@@ -248,9 +237,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
 
     # 手动单只接受 OPEN（平仓已 409），计划恒为单腿。保留列表形态以
     # 便在合约/业务变化时逐腿入队，绝不静默丢单。
-    plans: list[tuple[Offset, Decimal]] = [
-        (Offset(payload.offset), Decimal(payload.quantity))
-    ]
+    plans: list[tuple[Offset, Decimal]] = [(Offset(payload.offset), Decimal(payload.quantity))]
 
     # 人工单每次唯一：幂等键含 signal_id；若为 None，同合约同方向同开平
     # 的第二笔人工单会与第一笔撞键并被出口丢弃（实盘/仿真都会踩）。
@@ -289,9 +276,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                     account_id=account_id,
                     stop_loss_price=Price(payload.stop_loss_price) if payload.stop_loss_price is not None else None,
                     take_profit_price=(
-                        Price(payload.take_profit_price)
-                        if payload.take_profit_price is not None
-                        else None
+                        Price(payload.take_profit_price) if payload.take_profit_price is not None else None
                     ),
                     trailing_mode=payload.trailing_mode,
                     trail_distance=payload.trail_distance,
@@ -315,16 +300,10 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
         "effective_environment": effective_environment_value,
         "environment_warning": environment_warning_value,
         "live_check": live_check,
-        "stop_loss_price": (
-            str(payload.stop_loss_price) if payload.stop_loss_price is not None else None
-        ),
-        "take_profit_price": (
-            str(payload.take_profit_price) if payload.take_profit_price is not None else None
-        ),
+        "stop_loss_price": (str(payload.stop_loss_price) if payload.stop_loss_price is not None else None),
+        "take_profit_price": (str(payload.take_profit_price) if payload.take_profit_price is not None else None),
         "trailing_mode": payload.trailing_mode,
-        "trail_distance": (
-            str(payload.trail_distance) if payload.trail_distance is not None else None
-        ),
+        "trail_distance": (str(payload.trail_distance) if payload.trail_distance is not None else None),
         # 手动单恒走 outbox，审计与行同事务（INV-O1）。
         "plans": [[offset.value, format(lots.normalize(), "f")] for offset, lots in plans],
         "delivery": "outbox",
@@ -355,8 +334,7 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                         offset=str(command.offset),
                         quantity=command.quantity,
                         payload=command_to_payload(command),  # type: ignore[arg-type]
-                        expires_at=now
-                        + timedelta(seconds=settings.outbox_manual_ttl_seconds),
+                        expires_at=now + timedelta(seconds=settings.outbox_manual_ttl_seconds),
                         signal_id=signal_id,
                         batch_id=batch_id,
                         leg_no=leg_no,
@@ -412,13 +390,11 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
     # 不 publish（并发窗口由下方 enqueue 唯一索引兜底）。
     if client_request_id is not None:
         async with database.session() as session:
-            existing = await outbox_service.get_by_client_request_id(
-                session, client_request_id
-            )
+            existing = await outbox_service.get_by_client_request_id(session, client_request_id)
         if existing is not None:
-            if outbox_service.request_fingerprint(
-                existing.payload
-            ) != outbox_service.request_fingerprint(requested_payload):
+            if outbox_service.request_fingerprint(existing.payload) != outbox_service.request_fingerprint(
+                requested_payload
+            ):
                 raise _client_request_conflict(existing.payload, requested_payload)
             dedup_detail = _dedup_audit_detail(
                 client_request_id=client_request_id,
@@ -468,14 +444,12 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
             # 并发兜底：另一请求先插入同一 client_request_id 时 enqueue 返回
             # 既有行（outbox_id 不是本次生成值）。参数一致 → 记 dedup 审计；
             # 不一致 → 409，事务回滚（无 audit、无新 outbox 行）。
-            duplicate = (
-                client_request_id is not None and row.outbox_id != outbox_id
-            )
+            duplicate = client_request_id is not None and row.outbox_id != outbox_id
             if duplicate:
                 assert client_request_id is not None
-                if outbox_service.request_fingerprint(
-                    row.payload
-                ) != outbox_service.request_fingerprint(requested_payload):
+                if outbox_service.request_fingerprint(row.payload) != outbox_service.request_fingerprint(
+                    requested_payload
+                ):
                     raise _client_request_conflict(row.payload, requested_payload)
                 session.add(
                     AuditLog(

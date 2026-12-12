@@ -27,15 +27,11 @@ pytestmark = pytest.mark.asyncio
 
 
 def _admin(owner_id: int = 1) -> models.WebUser:
-    return models.WebUser(
-        id=owner_id, username=f"admin-{owner_id}", password_hash="x", role="admin"
-    )
+    return models.WebUser(id=owner_id, username=f"admin-{owner_id}", password_hash="x", role="admin")
 
 
 def _user(owner_id: int) -> models.WebUser:
-    return models.WebUser(
-        id=owner_id, username=f"user-{owner_id}", password_hash="x", role="user"
-    )
+    return models.WebUser(id=owner_id, username=f"user-{owner_id}", password_hash="x", role="user")
 
 
 def _account(account_id: int, owner_id: int) -> models.TradeAccount:
@@ -58,9 +54,7 @@ async def _seed(db: Database, *, admin_accounts: tuple[int, ...] = (11,)) -> Non
     async with db.session() as session:
         session.add_all(
             [
-                models.WebUser(
-                    id=1, username="admin-1", password_hash="x", role="admin"
-                ),
+                models.WebUser(id=1, username="admin-1", password_hash="x", role="admin"),
                 models.WebUser(id=2, username="user-2", password_hash="x", role="user"),
             ]
         )
@@ -80,9 +74,7 @@ async def accounts_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database
     async def _no_snapshot() -> Any:
         return None
 
-    monkeypatch.setattr(
-        accounts_module.AccountService, "_runtime_snapshot", staticmethod(_no_snapshot)
-    )
+    monkeypatch.setattr(accounts_module.AccountService, "_runtime_snapshot", staticmethod(_no_snapshot))
     return db
 
 
@@ -108,32 +100,24 @@ class TestAccountAuthRequiredContract:
         assert model.auth_code is None
 
     async def test_create_allows_blank_auth_fields_when_disabled(self) -> None:
-        model = accounts_module.AccountIn(
-            **self._create_body(auth_required=False, app_id="", auth_code="")
-        )
+        model = accounts_module.AccountIn(**self._create_body(auth_required=False, app_id="", auth_code=""))
         assert model.auth_required is False
 
     async def test_patch_omitted_auth_required_means_unchanged(self) -> None:
         assert accounts_module.AccountPatch().auth_required is None
         assert accounts_module.AccountPatch(auth_required=False).auth_required is False
 
-    async def test_create_forwards_blank_auth_when_disabled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_create_forwards_blank_auth_when_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, Any] = {}
 
         class _FakeService:
-            async def create_account(
-                self, payload: dict[str, Any], **_kwargs: Any
-            ) -> dict[str, Any]:
+            async def create_account(self, payload: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
                 captured.update(payload)
                 return {"ok": True}
 
         monkeypatch.setattr(accounts_module, "_service", _FakeService())
         result = await accounts_module.create_account(
-            accounts_module.AccountIn(
-                **self._create_body(auth_required=False, app_id="", auth_code="")
-            ),
+            accounts_module.AccountIn(**self._create_body(auth_required=False, app_id="", auth_code="")),
             _admin(),
         )
         assert result == {"ok": True}
@@ -143,9 +127,7 @@ class TestAccountAuthRequiredContract:
 
 
 class TestAccountsListScope:
-    async def test_admin_defaults_to_own_accounts(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_defaults_to_own_accounts(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         result = await accounts_module.list_accounts(_admin())
         assert [row["id"] for row in result["accounts"]] == [11]
@@ -153,9 +135,7 @@ class TestAccountsListScope:
         assert result["owner_name"] == "admin-1"
         assert result["scope"] == "self"
 
-    async def test_admin_without_own_accounts_gets_empty_list(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_without_own_accounts_gets_empty_list(self, accounts_db: Database) -> None:
         """管理员没有自有账号时默认空集合，不放大成全部账号。"""
         await _seed(accounts_db, admin_accounts=())
         result = await accounts_module.list_accounts(_admin())
@@ -164,9 +144,7 @@ class TestAccountsListScope:
         assert result["owner_name"] == "admin-1"
         assert result["scope"] == "self"
 
-    async def test_admin_explicit_owner_filter_sees_other_owner(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_explicit_owner_filter_sees_other_owner(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         result = await accounts_module.list_accounts(_admin(), owner_id=2)
         assert [row["id"] for row in result["accounts"]] == [12]
@@ -181,9 +159,7 @@ class TestAccountsListScope:
             await accounts_module.list_accounts(_admin(), owner_id=999)
         assert exc.value.status_code == 404
 
-    async def test_normal_user_defaults_to_own_accounts(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_defaults_to_own_accounts(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         result = await accounts_module.list_accounts(_user(2))
         assert [row["id"] for row in result["accounts"]] == [12]
@@ -191,9 +167,7 @@ class TestAccountsListScope:
         assert result["owner_name"] == "user-2"
         assert result["scope"] == "self"
 
-    async def test_normal_user_owner_filter_is_403(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_owner_filter_is_403(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         with pytest.raises(HTTPException) as exc:
             await accounts_module.list_accounts(_user(2), owner_id=1)
@@ -212,9 +186,7 @@ class TestManualOrderAccountScope:
                 limit_price=Decimal("3000"),
             )
 
-    async def test_normal_user_other_account_is_404(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_other_account_is_404(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         with pytest.raises(HTTPException) as exc:
             await manual_module.place_manual_order(
@@ -230,9 +202,7 @@ class TestManualOrderAccountScope:
             )
         assert exc.value.status_code == 404
 
-    async def test_admin_unknown_account_is_404(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_unknown_account_is_404(self, accounts_db: Database) -> None:
         await _seed(accounts_db)
         with pytest.raises(HTTPException) as exc:
             await manual_module.place_manual_order(
@@ -272,11 +242,7 @@ class TestManualOrderAccountScope:
         assert result["queued"] is True
         async with accounts_db.session() as session:
             row = (
-                await session.execute(
-                    select(models.OrderOutbox).where(
-                        models.OrderOutbox.account_id == 12
-                    )
-                )
+                await session.execute(select(models.OrderOutbox).where(models.OrderOutbox.account_id == 12))
             ).scalar_one()
         assert row.status == "PENDING"
         assert row.source == "MANUAL"

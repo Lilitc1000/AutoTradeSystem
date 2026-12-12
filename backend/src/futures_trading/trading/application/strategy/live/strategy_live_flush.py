@@ -72,9 +72,7 @@ RISK_OWNERSHIP_PRECHECK_FAILED = "OWNERSHIP_PRECHECK_FAILED"
 OWNERSHIP_PRECHECK_FAILED_REASON = "PRECHECK_FAILED"
 
 
-async def record_live_intent_skipped(
-    live: LiveInstance, intent_key: str, reason: str
-) -> None:
+async def record_live_intent_skipped(live: LiveInstance, intent_key: str, reason: str) -> None:
     """活动索引冲突未发单的运行期审计（风险事件已在 persist_intents 写）。"""
     detail = {
         "instance_id": live.instance_id,
@@ -84,9 +82,7 @@ async def record_live_intent_skipped(
         "published": False,
     }
     with contextlib.suppress(Exception):
-        await record_audit(
-            "strategy.live_intent_conflict_skipped", "system", detail
-        )
+        await record_audit("strategy.live_intent_conflict_skipped", "system", detail)
 
 
 async def flush_live(
@@ -162,9 +158,7 @@ async def persist_live_rows(
         skipped = set(result["skipped_keys"])
     # INV-O2-6：运行期已取消的 intent（DRAINING/账号切换/跳过等）
     # 不得让其未投递策略 outbox 继续被 dispatcher 投递。
-    await cancel_outbox_for_terminal_intents(
-        session, instance_id=live.instance_id
-    )
+    await cancel_outbox_for_terminal_intents(session, instance_id=live.instance_id)
     if snapshot.states:
         await persist_symbol_states(
             session,
@@ -205,18 +199,13 @@ async def flush_live_outbox(
     # 永远不投递，且 intent 会一直停在 EXECUTING。事务前 fail-closed。
     ttl_seconds = int(settings.outbox_strategy_ttl_seconds)
     if ttl_seconds <= 0:
-        raise ValueError(
-            "OUTBOX_STRATEGY_TTL_SECONDS 必须大于 0（当前 "
-            f"{ttl_seconds}）；策略单拒绝入队"
-        )
+        raise ValueError(f"OUTBOX_STRATEGY_TTL_SECONDS 必须大于 0（当前 {ttl_seconds}）；策略单拒绝入队")
     now = datetime.now()
     clock = datetime.now(UTC)
     skipped: set[str] = set()
     blocked: set[str] = set()
     async with database.session() as session:
-        blocked, _ = await reserve_ownership_in_session(
-            session, plan.reservations, runtime, live, now
-        )
+        blocked, _ = await reserve_ownership_in_session(session, plan.reservations, runtime, live, now)
         legs = [leg for leg in plan.legs if leg.intent_key not in blocked]
         for leg in legs:
             order_id = order_id_for_payload(leg.payload)
@@ -238,15 +227,9 @@ async def flush_live_outbox(
         if skipped:
             # 并发竞态下另一活动 intent 已占唯一索引：取消并同事务落终态，
             # 这些 intent 不得写 outbox（INV-O2-2）。
-            actions = {
-                intent.intent_key: intent.action for intent in runtime.intents
-            }
+            actions = {intent.intent_key: intent.action for intent in runtime.intents}
             for intent_key in sorted(skipped):
-                reason = (
-                    ACTIVE_CLOSE_CONFLICT
-                    if actions.get(intent_key) == "CLOSE"
-                    else ACTIVE_INTENT_CONFLICT
-                )
+                reason = ACTIVE_CLOSE_CONFLICT if actions.get(intent_key) == "CLOSE" else ACTIVE_INTENT_CONFLICT
                 runtime.cancel_execution(intent_key, reason, ts=now)
             extra_events = runtime.drain_events()
             if extra_events:
@@ -269,9 +252,7 @@ async def flush_live_outbox(
             now=clock,
         )
         # INV-O2-6：同事务收敛本实例“intent 已终态”的未投递 outbox。
-        await cancel_outbox_for_terminal_intents(
-            session, instance_id=live.instance_id
-        )
+        await cancel_outbox_for_terminal_intents(session, instance_id=live.instance_id)
         if snapshot.states:
             await persist_symbol_states(
                 session,
@@ -308,15 +289,9 @@ async def flush_live_outbox(
                 },
             )
     if skipped:
-        actions = {
-            intent.intent_key: intent.action for intent in runtime.intents
-        }
+        actions = {intent.intent_key: intent.action for intent in runtime.intents}
         for intent_key in sorted(skipped):
-            reason = (
-                ACTIVE_CLOSE_CONFLICT
-                if actions.get(intent_key) == "CLOSE"
-                else ACTIVE_INTENT_CONFLICT
-            )
+            reason = ACTIVE_CLOSE_CONFLICT if actions.get(intent_key) == "CLOSE" else ACTIVE_INTENT_CONFLICT
             await record_live_intent_skipped(live, intent_key, reason)
     return skipped, snapshot
 
@@ -444,14 +419,10 @@ async def write_live_runtime_state(
     if not isinstance(snapshot, LiveRuntimeSnapshot):
         return
     symbols = sorted(
-        set(live.symbols)
-        | {item.symbol for item in snapshot.ownership}
-        | {item.symbol for item in snapshot.states}
+        set(live.symbols) | {item.symbol for item in snapshot.ownership} | {item.symbol for item in snapshot.states}
     )
     raw_plan_source = live.spec.plan.get("source")
-    plan_source: str | None = (
-        raw_plan_source if isinstance(raw_plan_source, str) else None
-    )
+    plan_source: str | None = raw_plan_source if isinstance(raw_plan_source, str) else None
     await write_runtime_state(
         instance_id=live.instance_id,
         status=status,

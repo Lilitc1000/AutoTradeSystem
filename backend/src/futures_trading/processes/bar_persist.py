@@ -74,11 +74,7 @@ def append_canonical_bars(
     覆盖与跳过都发事件；覆盖后按 interval 写 dirty（``1m`` 触发全派生，
     day 不在修复链不写）。tick 自身（source=tick）不带 overwrite。
     """
-    overwrite_sources = (
-        frozenset({BAR_SOURCE_TICK})
-        if source and source != BAR_SOURCE_TICK
-        else frozenset()
-    )
+    overwrite_sources = frozenset({BAR_SOURCE_TICK}) if source and source != BAR_SOURCE_TICK else frozenset()
 
     def on_skipped(stamps: list[datetime]) -> None:
         publish(

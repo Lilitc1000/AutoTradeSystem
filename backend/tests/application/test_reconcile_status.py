@@ -46,28 +46,19 @@ def test_local_db_error_is_classified() -> None:
 
 
 def test_redis_error_is_classified() -> None:
-    assert (
-        classify_reconcile_error(RedisConnectionError("redis down"))
-        is ReconcileFailureClass.LOCAL_REDIS
-    )
+    assert classify_reconcile_error(RedisConnectionError("redis down")) is ReconcileFailureClass.LOCAL_REDIS
 
 
 def test_missing_column_is_schema_mismatch() -> None:
-    exc = ProgrammingError(
-        "SELECT * FROM orders", {}, Exception('column "account_id" does not exist')
-    )
+    exc = ProgrammingError("SELECT * FROM orders", {}, Exception('column "account_id" does not exist'))
     assert classify_reconcile_error(exc) is ReconcileFailureClass.SCHEMA_MISMATCH
     assert (
-        classify_reconcile_error(SchemaMismatchError("orders.account_id 缺失"))
-        is ReconcileFailureClass.SCHEMA_MISMATCH
+        classify_reconcile_error(SchemaMismatchError("orders.account_id 缺失")) is ReconcileFailureClass.SCHEMA_MISMATCH
     )
 
 
 def test_config_errors_are_classified() -> None:
-    assert (
-        classify_reconcile_error(ValidationError("账号配置缺失"))
-        is ReconcileFailureClass.CONFIG_ERROR
-    )
+    assert classify_reconcile_error(ValidationError("账号配置缺失")) is ReconcileFailureClass.CONFIG_ERROR
     # pydantic 构造需要真实字段，这里用带 config 文本的异常覆盖文本分类路径。
     assert (
         classify_reconcile_error(RuntimeError("invalid trading config: missing front"))
@@ -81,28 +72,18 @@ def test_unknown_error_does_not_guess() -> None:
 
 
 def test_outcome_marks_broker_diff_and_external_backfill() -> None:
+    assert classify_reconcile_outcome(ok=False) is ReconcileFailureClass.BROKER_DIFF
+    assert classify_reconcile_outcome(ok=True) is ReconcileFailureClass.NONE
     assert (
-        classify_reconcile_outcome(ok=False) is ReconcileFailureClass.BROKER_DIFF
-    )
-    assert (
-        classify_reconcile_outcome(ok=True) is ReconcileFailureClass.NONE
-    )
-    assert (
-        classify_reconcile_outcome(
-            ok=True, backfill_stats={"external_orders": 0, "external_trades": 0}
-        )
+        classify_reconcile_outcome(ok=True, backfill_stats={"external_orders": 0, "external_trades": 0})
         is ReconcileFailureClass.NONE
     )
     assert (
-        classify_reconcile_outcome(
-            ok=True, backfill_stats={"external_orders": 2, "external_trades": 0}
-        )
+        classify_reconcile_outcome(ok=True, backfill_stats={"external_orders": 2, "external_trades": 0})
         is ReconcileFailureClass.EXTERNAL_BACKFILL
     )
     assert (
-        classify_reconcile_outcome(
-            ok=True, backfill_stats={"external_orders": 0, "external_trades": 1}
-        )
+        classify_reconcile_outcome(ok=True, backfill_stats={"external_orders": 0, "external_trades": 1})
         is ReconcileFailureClass.EXTERNAL_BACKFILL
     )
 
@@ -141,9 +122,7 @@ def test_tracker_periodic_reconcile_uses_60s() -> None:
     """周期对账：next_retry_at 必须等于 60s 后的下一轮，而不是默认 2s。"""
     tracker = ReconcileStatusTracker()
     now = datetime(2026, 11, 14, 10, 0, tzinfo=UTC)
-    meta = tracker.record(
-        ok=False, checked_at=now, account_id=1, retry_delay_seconds=60
-    )
+    meta = tracker.record(ok=False, checked_at=now, account_id=1, retry_delay_seconds=60)
     assert meta.next_retry_at == (now + timedelta(seconds=60)).isoformat()
 
 
@@ -152,9 +131,7 @@ def test_tracker_preflight_schedule_is_10_20_30() -> None:
     tracker = ReconcileStatusTracker()
     now = datetime(2026, 11, 14, 10, 0, tzinfo=UTC)
     for delay in (10, 20, 30, 30):
-        meta = tracker.record(
-            ok=False, checked_at=now, account_id=None, retry_delay_seconds=delay
-        )
+        meta = tracker.record(ok=False, checked_at=now, account_id=None, retry_delay_seconds=delay)
         assert meta.next_retry_at == (now + timedelta(seconds=delay)).isoformat()
     assert meta.retry_count == 4
 
@@ -164,9 +141,7 @@ def test_tracker_resync_schedule_is_2_4_8_16_30() -> None:
     tracker = ReconcileStatusTracker()
     now = datetime(2026, 11, 14, 10, 0, tzinfo=UTC)
     for delay in (2, 4, 8, 16, 30):
-        meta = tracker.record(
-            ok=False, checked_at=now, account_id=3, retry_delay_seconds=delay
-        )
+        meta = tracker.record(ok=False, checked_at=now, account_id=3, retry_delay_seconds=delay)
         assert meta.next_retry_at == (now + timedelta(seconds=delay)).isoformat()
 
 
@@ -182,9 +157,7 @@ def test_tracker_explicit_next_retry_at_wins_over_delay() -> None:
         next_retry_at=now + timedelta(seconds=7),
     )
     assert meta.next_retry_at == (now + timedelta(seconds=7)).isoformat()
-    assert (
-        tracker.set_next_retry_at(3, now + timedelta(seconds=9)) is not None
-    )
+    assert tracker.set_next_retry_at(3, now + timedelta(seconds=9)) is not None
     assert tracker.get(3) is not None
     assert tracker.get(3).next_retry_at == (now + timedelta(seconds=9)).isoformat()  # type: ignore[union-attr]
 
@@ -236,9 +209,7 @@ def test_build_payload_without_backfill_stats_keeps_none() -> None:
         checked_at=checked_at,
         error="柜台查询失败",
         error_class=ReconcileFailureClass.QUERY_UNAVAILABLE,
-        meta=ReconcileStatusTracker().record(
-            ok=False, checked_at=checked_at, account_id=None
-        ),
+        meta=ReconcileStatusTracker().record(ok=False, checked_at=checked_at, account_id=None),
     )
     assert payload["external_orders"] is None
     assert payload["external_trades"] is None

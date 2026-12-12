@@ -58,9 +58,7 @@ class _Runtime:
     def bars(self, symbol: str, timeframe: str, n: int) -> list[Bar]:
         return [BAR][-n:]
 
-    def indicator(
-        self, name: str, symbol: str, timeframe: str, params: dict[str, Any]
-    ) -> IndicatorValue | None:
+    def indicator(self, name: str, symbol: str, timeframe: str, params: dict[str, Any]) -> IndicatorValue | None:
         return IndicatorValue(
             value=Decimal("1"),
             prev=None,
@@ -175,13 +173,7 @@ class TestStaticValidation:
             validate_strategy_code(code)
 
     def test_sensitive_name_as_parameter_is_rejected(self) -> None:
-        code = (
-            "def helper(open):\n"
-            "    return open\n"
-            "class S:\n"
-            "    def on_bar(self, ctx, bar):\n"
-            "        pass\n"
-        )
+        code = "def helper(open):\n    return open\nclass S:\n    def on_bar(self, ctx, bar):\n        pass\n"
         with pytest.raises(SdkPrivateAccessError, match="SDK_PRIVATE_ACCESS"):
             validate_strategy_code(code)
 
@@ -193,11 +185,7 @@ class TestStaticValidation:
             'ctx.open(bar.symbol, "LONG")',
             'ctx.open(bar.symbol, "LONG", stop_loss=None)',
         ):
-            code = (
-                "class S:\n"
-                "    def on_bar(self, ctx, bar):\n"
-                f"        {expression}\n"
-            )
+            code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
             with pytest.raises(ValidationError, match="lots"):
                 validate_strategy_code(code)
 
@@ -207,11 +195,7 @@ class TestStaticValidation:
             'ctx.open(bar.symbol, "LONG", lots=2, stop_loss=bar.close - 10)',
             'ctx.open(bar.symbol, "LONG", stop_loss=bar.close - 10)',
         ):
-            code = (
-                "class S:\n"
-                "    def on_bar(self, ctx, bar):\n"
-                f"        {expression}\n"
-            )
+            code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
             validate_strategy_code(code)
 
 
@@ -351,9 +335,7 @@ class TestIntentActions:
             {"quantity": "2"},
         ],
     )
-    def test_update_protective_records_invalid_arguments_without_raising(
-        self, kwargs: dict[str, Any]
-    ) -> None:
+    def test_update_protective_records_invalid_arguments_without_raising(self, kwargs: dict[str, Any]) -> None:
         """P1：非法参数不抛异常，只记录带 error 的动作，保留同 bar 合法动作。"""
         ctx = _ctx()
         ctx.open("rb", "LONG", lots=1)
@@ -409,9 +391,7 @@ def test_intent_action_is_frozen() -> None:
         (1440, "day"),
     ],
 )
-def test_context_interval_uses_plan_timeframe_labels(
-    minutes: int, expected: str
-) -> None:
+def test_context_interval_uses_plan_timeframe_labels(minutes: int, expected: str) -> None:
     """SDK 周期名必须与 PLAN/Parquet 一致：60 分钟是 ``60m``，不是 ``1h``。
 
     策略常写 ``ctx.bars(symbol, ctx.interval)``；返回别名会与

@@ -151,9 +151,7 @@ def _day_frame(path: Path) -> pd.DataFrame | None:
     return frame
 
 
-def _loose_window(
-    symbol: str, start: date, end: date
-) -> tuple[datetime, datetime]:
+def _loose_window(symbol: str, start: date, end: date) -> tuple[datetime, datetime]:
     """粗剪窗口：覆盖 start 交易日的夜盘起点到 end 交易日的收盘。
 
     不能用 ``start - 2 天``：有夜盘品种的周一交易日窗口从前一交易日（周五）
@@ -196,10 +194,7 @@ def _scan_symbol(
     # 先按交易日窗口粗剪，避免对整份历史逐行判交易日；起点必须覆盖
     # 前一交易日 21:00 夜盘（周一 start 不能只减自然日）。
     loose_start, loose_end = _loose_window(symbol, start, end)
-    loose = frame[
-        (frame["ts"] >= pd.Timestamp(loose_start))
-        & (frame["ts"] < pd.Timestamp(loose_end))
-    ].copy()
+    loose = frame[(frame["ts"] >= pd.Timestamp(loose_start)) & (frame["ts"] < pd.Timestamp(loose_end))].copy()
     if loose.empty:
         return [], [], {}
 
@@ -210,11 +205,7 @@ def _scan_symbol(
             return [], [{"symbol": symbol, "trading_day": "", "reason": "calendar_unavailable", "detail": ""}], {}
         trading_days.append(day)
     loose["_trading_day"] = trading_days
-    loose = loose[
-        loose["_trading_day"].map(
-            lambda value: value is not None and start <= value <= end
-        )
-    ]
+    loose = loose[loose["_trading_day"].map(lambda value: value is not None and start <= value <= end)]
     if loose.empty:
         return [], [], {}
     # 不 reset_index：group 的 index 即 Arrow 表行号，回填必须定点对应。
@@ -231,9 +222,7 @@ def _scan_symbol(
         day_key = trading_day.isoformat()
         series_values = {_text(value).lower() for value in group["series"]}
         if not series_values or "" in series_values:
-            blocked.append(
-                {"symbol": symbol, "trading_day": day_key, "reason": "series_missing", "detail": ""}
-            )
+            blocked.append({"symbol": symbol, "trading_day": day_key, "reason": "series_missing", "detail": ""})
             continue
         if not all(_is_legacy_series(value) for value in series_values):
             blocked.append(
@@ -246,9 +235,7 @@ def _scan_symbol(
             )
             continue
         if day_index is None or pd.Timestamp(trading_day) not in day_index.index:
-            blocked.append(
-                {"symbol": symbol, "trading_day": day_key, "reason": "day_row_missing", "detail": ""}
-            )
+            blocked.append({"symbol": symbol, "trading_day": day_key, "reason": "day_row_missing", "detail": ""})
             continue
         day_row = day_index.loc[pd.Timestamp(trading_day)]
         if isinstance(day_row, pd.DataFrame):
@@ -266,16 +253,10 @@ def _scan_symbol(
             continue
         ok, reason = _price_evidence_ok(group, day_row)
         if not ok:
-            blocked.append(
-                {"symbol": symbol, "trading_day": day_key, "reason": reason, "detail": ""}
-            )
+            blocked.append({"symbol": symbol, "trading_day": day_key, "reason": reason, "detail": ""})
             continue
         target = contract_key(normalize_contract_label(day_contract))
-        changed = [
-            int(index)
-            for index, value in group["contract"].items()
-            if _text(value).lower() != target
-        ]
+        changed = [int(index) for index, value in group["contract"].items() if _text(value).lower() != target]
         if not changed:
             planned.append(
                 {
@@ -296,9 +277,7 @@ def _scan_symbol(
                 "contract": target,
                 "changed_rows": len(changed),
                 "status": "planned",
-                "sample_before": sorted({_text(group.loc[index, "contract"]) for index in changed})[
-                    :SAMPLE_LIMIT
-                ],
+                "sample_before": sorted({_text(group.loc[index, "contract"]) for index in changed})[:SAMPLE_LIMIT],
             }
         )
     return planned, blocked, targets
@@ -313,10 +292,7 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 def _atomic_write_table(table: pa.Table, path: Path) -> None:
     compression = "snappy"
     with contextlib.suppress(OSError, pa.ArrowException, IndexError):
-        compression = str(
-            pq.ParquetFile(path).metadata.row_group(0).column(0).compression
-            or "snappy"
-        ).lower()
+        compression = str(pq.ParquetFile(path).metadata.row_group(0).column(0).compression or "snappy").lower()
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         pq.write_table(table, tmp, compression=compression)
@@ -446,8 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  ... 其余 {len(all_planned) - 20} 个 symbol/day 未展开", flush=True)
     for item in all_blocked[:20]:
         print(
-            f"[BLOCKED] {item['symbol']} {item['trading_day'] or '-'} "
-            f"reason={item['reason']} detail={item['detail']}",
+            f"[BLOCKED] {item['symbol']} {item['trading_day'] or '-'} reason={item['reason']} detail={item['detail']}",
             flush=True,
         )
     if len(all_blocked) > 20:
@@ -473,11 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(Path(args.report_json), report)
         return 0
 
-    backup_root = (
-        Path(args.backup_root)
-        if args.backup_root
-        else data_root / DEFAULT_BACKUP_SUBDIR
-    )
+    backup_root = Path(args.backup_root) if args.backup_root else data_root / DEFAULT_BACKUP_SUBDIR
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     backup_dir = backup_root / timestamp
     backup_dir.mkdir(parents=True, exist_ok=False)
@@ -525,8 +496,7 @@ def main(argv: list[str] | None = None) -> int:
         _write_json(Path(args.report_json), report)
     if failure is not None:
         print(
-            f"[错误] apply 中途失败（已处理 {len(entries)} 个文件，"
-            f"manifest 已保留，可用 --rollback 恢复）：{failure}",
+            f"[错误] apply 中途失败（已处理 {len(entries)} 个文件，manifest 已保留，可用 --rollback 恢复）：{failure}",
             flush=True,
         )
         return 2

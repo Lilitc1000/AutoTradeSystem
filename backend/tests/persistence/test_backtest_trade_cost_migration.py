@@ -46,8 +46,7 @@ def _alembic(*args: str, url: str) -> subprocess.CompletedProcess[str]:
 def _alembic_ok(*args: str, url: str) -> None:
     proc = _alembic(*args, url=url)
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -69,9 +68,7 @@ async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -
         await engine.dispose()
 
 
-async def _execute_returning(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _execute_returning(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     """写语句 + RETURNING：必须用 begin() 提交（connect() 退出会回滚）。"""
     engine = create_async_engine(url)
     try:
@@ -115,8 +112,7 @@ async def _ensure_previous(url: str) -> None:
 async def _seed_run_and_trade(url: str) -> None:
     await _execute(
         url,
-        "DELETE FROM backtest_trades WHERE run_pk IN "
-        "(SELECT id FROM backtest_runs WHERE run_id = 'bt-cost-mig')",
+        "DELETE FROM backtest_trades WHERE run_pk IN (SELECT id FROM backtest_runs WHERE run_id = 'bt-cost-mig')",
     )
     await _execute(
         url,
@@ -137,7 +133,7 @@ async def _seed_run_and_trade(url: str) -> None:
         'run_pk, symbol, contract, direction, "offset", quantity, price, '
         "commission, slippage_cost, fee_detail, ts"
         ") VALUES (:run_pk, 'rb', 'rb2701', 'LONG', 'OPEN', 1, 3000, 1, 10, "
-        "'{\"commission_mode\": \"PER_LOT\"}'::jsonb, now())",
+        '\'{"commission_mode": "PER_LOT"}\'::jsonb, now())',
         {"run_pk": run_pk},
     )
 
@@ -164,9 +160,7 @@ async def test_upgrade_is_idempotent_when_columns_already_exist() -> None:
     """create_all 已建列但版本停在上一版：upgrade 条件加列，不报错不丢数据。"""
     url = resolve_test_db_url()
     await _ensure_previous(url)
-    await _execute(
-        url, f"ALTER TABLE {_TABLE} ADD COLUMN IF NOT EXISTS slippage_cost numeric(20, 8)"
-    )
+    await _execute(url, f"ALTER TABLE {_TABLE} ADD COLUMN IF NOT EXISTS slippage_cost numeric(20, 8)")
     await _execute(url, f"ALTER TABLE {_TABLE} ADD COLUMN IF NOT EXISTS fee_detail jsonb")
     assert set(_COLUMNS) <= await _columns(url)
 
@@ -174,10 +168,7 @@ async def test_upgrade_is_idempotent_when_columns_already_exist() -> None:
     _alembic_ok("stamp", _PREVIOUS_REVISION, url=url)
     _alembic_ok("upgrade", "head", url=url)
     assert set(_COLUMNS) <= await _columns(url)
-    assert current_head() in {
-        str(row[0])
-        for row in await _fetch_all(url, "SELECT version_num FROM alembic_version")
-    }
+    assert current_head() in {str(row[0]) for row in await _fetch_all(url, "SELECT version_num FROM alembic_version")}
 
 
 async def test_downgrade_drops_columns_and_upgrade_rebuilds() -> None:

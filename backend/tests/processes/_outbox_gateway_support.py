@@ -71,9 +71,7 @@ def patch_gateway_db(monkeypatch: Any, db: Any) -> None:
         monkeypatch.setattr(module, "database", db)
 
 
-def stub_outbox_store(
-    monkeypatch: Any, get_outbox: Any, noop: Any
-) -> None:
+def stub_outbox_store(monkeypatch: Any, get_outbox: Any, noop: Any) -> None:
     """fake outbox 行读取与状态写回（不连 outbox 表）。"""
     monkeypatch.setattr(order_outbox_consumer, "get_outbox", get_outbox)
     for name in ("mark_outbox_ack", "mark_outbox_reject", "mark_outbox_dead"):

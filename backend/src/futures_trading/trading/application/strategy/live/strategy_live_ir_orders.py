@@ -30,9 +30,7 @@ class _IrOrdersBase:
 
 class IrOrdersMixin(_IrOrdersBase):
     # ---- C2 订单回执（order_id 维度）----
-    def attach_order(
-        self, intent_key: str, order_id: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def attach_order(self, intent_key: str, order_id: str, *, ts: datetime) -> LiveIntent | None:
         """登记 ``order_id → intent``（发布后立即调用，先落库再等回执）。"""
         intent = self._intent_objects.get(intent_key)
         if intent is None:
@@ -45,9 +43,7 @@ class IrOrdersMixin(_IrOrdersBase):
         if record is not None:
             record = replace(record, order_ids=self._order_ids_text(intent_key))
             self._intent_records[intent_key] = record
-            self._intent_revisions[intent_key] = (
-                self._intent_revisions.get(intent_key, 0) + 1
-            )
+            self._intent_revisions[intent_key] = self._intent_revisions.get(intent_key, 0) + 1
         return self._intent_records.get(intent_key)
 
     def order_intent_key(self, order_id: str) -> str | None:
@@ -130,14 +126,10 @@ class IrOrdersMixin(_IrOrdersBase):
         if total >= intent.quantity:
             return record
         if total <= ZERO and legs.all_rejected():
-            return self.apply_execution_reject(
-                intent_key, reason=reason or "ORDER_REJECTED", ts=ts
-            )
+            return self.apply_execution_reject(intent_key, reason=reason or "ORDER_REJECTED", ts=ts)
         return self._finish_unfilled(intent, "ORDER_CANCELLED", ts)
 
-    def _mark_ack_without_order_id(
-        self, intent: IrIntent, ts: datetime
-    ) -> LiveIntent | None:
+    def _mark_ack_without_order_id(self, intent: IrIntent, ts: datetime) -> LiveIntent | None:
         """无 order_id 的状态回执：不累计成交，标 UNKNOWN 等待对账。"""
         if intent.status != "EXECUTING":
             return self._intent_records.get(intent.intent_key)
@@ -166,9 +158,7 @@ class IrOrdersMixin(_IrOrdersBase):
         self._late_fills.clear()
         return items
 
-    def cancel_execution(
-        self, intent_key: str, reason: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def cancel_execution(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         """报单前 fail-closed 取消（未发出任何订单）：EXECUTING → CANCELLED。"""
         intent = self._intent_objects.get(intent_key)
         if intent is None:
@@ -195,9 +185,7 @@ class IrOrdersMixin(_IrOrdersBase):
         )
         return self._intent_records.get(intent_key)
 
-    def expire_order_acks(
-        self, now: datetime, timeout_seconds: float
-    ) -> tuple[LiveIntent, ...]:
+    def expire_order_acks(self, now: datetime, timeout_seconds: float) -> tuple[LiveIntent, ...]:
         """EXECUTING 超过确认时限 → UNKNOWN（不再永久 EXECUTING）。
 
         LIMIT 挂单可能长期不成交；超时只把 intent 标为 UNKNOWN 并记录事件，
@@ -234,9 +222,7 @@ class IrOrdersMixin(_IrOrdersBase):
                 expired.append(record)
         return tuple(expired)
 
-    def _finish_unfilled(
-        self, intent: IrIntent, reason: str, ts: datetime
-    ) -> LiveIntent | None:
+    def _finish_unfilled(self, intent: IrIntent, reason: str, ts: datetime) -> LiveIntent | None:
         """部分成交/未成交订单被撤/拒后的终态：已成交部分保留，intent 终结。"""
         if intent.status in ("EXECUTED", "CANCELLED", "REJECTED", "SUPERSEDED"):
             return self._intent_records.get(intent.intent_key)
@@ -264,9 +250,7 @@ class IrOrdersMixin(_IrOrdersBase):
         legs = self._order_legs.get(intent_key)
         return ",".join(legs.orders) if legs and legs.orders else None
 
-    def apply_execution_reject(
-        self, intent_key: str, *, reason: str, ts: datetime
-    ) -> LiveIntent | None:
+    def apply_execution_reject(self, intent_key: str, *, reason: str, ts: datetime) -> LiveIntent | None:
         """柜台/风控拒绝：intent → REJECTED，写状态事件（不重试）。"""
         intent = self._intent_objects.get(intent_key)
         if intent is None:
@@ -292,5 +276,3 @@ class IrOrdersMixin(_IrOrdersBase):
             reason=reason,
         )
         return self._intent_records.get(intent_key)
-
-

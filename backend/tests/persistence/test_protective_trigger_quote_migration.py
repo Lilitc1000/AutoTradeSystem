@@ -31,9 +31,7 @@ USERNAME = "ctp-d-migration-owner"
 PROTECTIVE_ID = "po-ctp-d-migration"
 
 
-def _alembic(
-    *args: str, url: str, check: bool = True
-) -> subprocess.CompletedProcess[str]:
+def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
@@ -45,8 +43,7 @@ def _alembic(
     )
     if check:
         assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-            f"{proc.stderr}\n{proc.stdout}"
+            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
         )
     return proc
 
@@ -202,22 +199,28 @@ async def test_downgrade_fails_closed_when_trigger_source_exists(
     """有 CTP/TQ 回退证据时拒绝降级，不静默丢审计列。"""
     url = alembic_env
     await _seed(url)
-    assert await _scalar(
-        url,
-        "SELECT trigger_quote_source FROM protective_orders WHERE protective_id = :pid",
-        {"pid": PROTECTIVE_ID},
-    ) == "tq_fallback"
+    assert (
+        await _scalar(
+            url,
+            "SELECT trigger_quote_source FROM protective_orders WHERE protective_id = :pid",
+            {"pid": PROTECTIVE_ID},
+        )
+        == "tq_fallback"
+    )
 
     proc = _alembic("downgrade", PREVIOUS_REVISION, url=url, check=False)
     assert proc.returncode != 0
     assert "downgrade 拒绝" in proc.stderr + proc.stdout
     # 失败不改变版本/列，数据仍在。
     assert "trigger_quote_source" in await _columns(url)
-    assert await _scalar(
-        url,
-        "SELECT count(*) FROM protective_orders WHERE protective_id = :pid",
-        {"pid": PROTECTIVE_ID},
-    ) == 1
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM protective_orders WHERE protective_id = :pid",
+            {"pid": PROTECTIVE_ID},
+        )
+        == 1
+    )
 
     await _cleanup(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
@@ -238,10 +241,7 @@ async def test_trigger_quote_source_rejects_unknown_value(alembic_env: str) -> N
         with pytest.raises(Exception, match="ck_protective_orders_trigger_quote_source"):
             async with engine.begin() as conn:
                 await conn.execute(
-                    text(
-                        "UPDATE protective_orders SET trigger_quote_source = 'bogus' "
-                        "WHERE protective_id = :pid"
-                    ),
+                    text("UPDATE protective_orders SET trigger_quote_source = 'bogus' WHERE protective_id = :pid"),
                     {"pid": PROTECTIVE_ID},
                 )
     finally:

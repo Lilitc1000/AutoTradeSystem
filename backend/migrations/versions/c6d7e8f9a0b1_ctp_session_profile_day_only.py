@@ -43,7 +43,7 @@ _NEW_VALUES = "('STANDARD','SIMNOW_7X24','DAY_ONLY')"
 
 def _set_allowed_values(values: str) -> None:
     for name in _LEGACY_CONSTRAINTS:
-        op.execute(f'ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {name}')
+        op.execute(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {name}")
     op.create_check_constraint(
         _CONSTRAINT,
         _TABLE,
@@ -57,14 +57,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    day_only = int(
-        bind.execute(
-            sa.text(
-                f"SELECT count(*) FROM {_TABLE} "
-                f"WHERE {_COLUMN} = 'DAY_ONLY'"
-            )
-        ).scalar_one()
-    )
+    day_only = int(bind.execute(sa.text(f"SELECT count(*) FROM {_TABLE} WHERE {_COLUMN} = 'DAY_ONLY'")).scalar_one())
     if day_only:
         raise RuntimeError(
             "存在 DAY_ONLY 账号，拒绝降级 ctp_session_profile 约束："

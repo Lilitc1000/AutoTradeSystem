@@ -83,9 +83,7 @@ def _is_missing(value: object) -> bool:
         return False
 
 
-def _iter_files(
-    root: Path, intervals: set[str], symbols: set[str] | None
-) -> list[Path]:
+def _iter_files(root: Path, intervals: set[str], symbols: set[str] | None) -> list[Path]:
     bars_root = root / "bars"
     files: list[Path] = []
     for interval in sorted(intervals):
@@ -99,9 +97,7 @@ def _iter_files(
     return files
 
 
-def _repair_table(
-    table: pa.Table, symbol: str, minutes: int
-) -> tuple[pa.Table, int, list[list[str]]]:
+def _repair_table(table: pa.Table, symbol: str, minutes: int) -> tuple[pa.Table, int, list[list[str]]]:
     """只补 symbol/interval_minutes 的缺失值；返回 (新表, 变更行数, 样本)。"""
     columns = set(table.column_names)
     row_count = table.num_rows
@@ -187,9 +183,7 @@ def _atomic_write_table(table: pa.Table, path: Path, compression: str) -> None:
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
     finally:
         if tmp.exists():
@@ -228,9 +222,7 @@ def _apply_file(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="派生 Parquet 的 symbol/interval_minutes 元数据修复（默认 dry-run）"
-    )
+    parser = argparse.ArgumentParser(description="派生 Parquet 的 symbol/interval_minutes 元数据修复（默认 dry-run）")
     parser.add_argument(
         "--data-root",
         default=str(DATA_ROOT),
@@ -258,9 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply and args.dry_run:
         parser.error("--apply 与 --dry-run 互斥")
 
-    intervals = {
-        item.strip() for item in args.intervals.split(",") if item.strip()
-    } or set(DEFAULT_INTERVALS)
+    intervals = {item.strip() for item in args.intervals.split(",") if item.strip()} or set(DEFAULT_INTERVALS)
     unknown = sorted(intervals - set(INTERVAL_MINUTES))
     if unknown:
         parser.error(f"未知周期: {','.join(unknown)}")
@@ -284,9 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         "apply": bool(args.apply),
         "intervals": sorted(intervals),
         "summary": summary,
-        "files": {
-            interval: dict(stat) for interval, stat in sorted(totals.items())
-        },
+        "files": {interval: dict(stat) for interval, stat in sorted(totals.items())},
         "changes": [
             {
                 "relpath": str(path.relative_to(data_root)),
@@ -312,11 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     if not changes:
         print("[完成] 没有缺失的 symbol/interval_minutes，未创建备份", flush=True)
         return 0
-    backup_root = (
-        Path(args.backup_root)
-        if args.backup_root
-        else data_root / DEFAULT_BACKUP_SUBDIR
-    )
+    backup_root = Path(args.backup_root) if args.backup_root else data_root / DEFAULT_BACKUP_SUBDIR
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     backup_dir = backup_root / timestamp
     backup_dir.mkdir(parents=True, exist_ok=False)
@@ -363,8 +347,7 @@ def main(argv: list[str] | None = None) -> int:
         _write_json(Path(args.report_json), report)
     if failure is not None:
         print(
-            f"[错误] apply 中途失败（已处理 {len(entries)} 个文件，"
-            f"manifest 已保留，可用 --rollback 恢复）：{failure}",
+            f"[错误] apply 中途失败（已处理 {len(entries)} 个文件，manifest 已保留，可用 --rollback 恢复）：{failure}",
             flush=True,
         )
         return 2

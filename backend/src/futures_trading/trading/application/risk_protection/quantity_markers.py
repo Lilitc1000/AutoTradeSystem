@@ -59,9 +59,7 @@ PROTECTIVE_QTY_EXPANDED_MARKER_TTL_SECONDS = PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECON
 PROTECTIVE_MARKER_REDIS_TIMEOUT_SECONDS = 0.5
 
 
-def _protective_order_within_new_order_grace(
-    row: ProtectiveOrder, cutoff: datetime
-) -> bool:
+def _protective_order_within_new_order_grace(row: ProtectiveOrder, cutoff: datetime) -> bool:
     """保护单是否处于新单宽限内（B-020 P1）。
 
     只认 ``created_at``：``updated_at`` 会被 trailing/策略高频改价持续刷新，
@@ -143,9 +141,7 @@ async def _read_quantity_expanded_markers(
     client = None
     try:
         client = _marker_redis_client()
-        values = await client.mget(
-            [_quantity_expanded_marker_key(pid) for pid in ids]
-        )
+        values = await client.mget([_quantity_expanded_marker_key(pid) for pid in ids])
     except Exception as exc:  # noqa: BLE001 - 读取失败由调用方 fail-closed
         _warn_marker_issue("读取", exc)
         return None
@@ -209,9 +205,7 @@ async def _note_quantity_sync_deferred(
         "protective_ids": protective_ids,
     }
     try:
-        since = datetime.now(UTC) - timedelta(
-            seconds=PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS
-        )
+        since = datetime.now(UTC) - timedelta(seconds=PROTECTIVE_QUANTITY_SYNC_THROTTLE_SECONDS)
         stmt = select(RiskEvent.id).where(
             RiskEvent.rule == PROTECTIVE_QUANTITY_SYNC_RULE,
             RiskEvent.created_at >= since,

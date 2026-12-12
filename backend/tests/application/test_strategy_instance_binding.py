@@ -51,9 +51,7 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     return db
 
 
-async def _seed_user(
-    db: Database, *, username: str = "b016-user", live_enabled: bool = False
-) -> WebUser:
+async def _seed_user(db: Database, *, username: str = "b016-user", live_enabled: bool = False) -> WebUser:
     async with db.session() as session:
         user = WebUser(
             username=username,
@@ -110,11 +108,7 @@ _RUNTIME_PLAN: dict[str, object] = {
 async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
     """测试版本确保为可运行 CODE 快照。"""
     async with db.session() as session:
-        strategy = (
-            await session.execute(
-                select(Strategy).where(Strategy.strategy_id == strategy_id)
-            )
-        ).scalar_one()
+        strategy = (await session.execute(select(Strategy).where(Strategy.strategy_id == strategy_id))).scalar_one()
         row = (
             await session.execute(
                 select(StrategyVersion).where(
@@ -141,11 +135,7 @@ async def _create_strategy(user: WebUser) -> str:
 async def _get_instance(db: Database, instance_id: str) -> StrategyInstance:
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyInstance).where(
-                    StrategyInstance.instance_id == instance_id
-                )
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one()
         return row
 
@@ -153,13 +143,7 @@ async def _get_instance(db: Database, instance_id: str) -> StrategyInstance:
 async def _audit_actions(db: Database, action: str) -> list[AuditLog]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(AuditLog)
-                    .where(AuditLog.action == action)
-                    .order_by(AuditLog.id)
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)))
             .scalars()
             .all()
         )
@@ -181,9 +165,7 @@ class TestCreateWithoutAccount:
         assert instance["bound_at"] is None
         assert instance["mode"] == "SIM"  # legacy 占位
 
-    async def test_start_without_active_account_is_rejected(
-        self, services: Database
-    ) -> None:
+    async def test_start_without_active_account_is_rejected(self, services: Database) -> None:
         user = await _seed_user(services)
         strategy_id = await _create_strategy(user)
         instance = await strategy_service.create_instance(
@@ -234,9 +216,7 @@ class TestStartBinding:
         assert audits[0].detail["environment"] == "SIM"
         assert audits[0].detail["old_account_id"] is None
 
-    async def test_binds_live_refused_without_live_enabled(
-        self, services: Database
-    ) -> None:
+    async def test_binds_live_refused_without_live_enabled(self, services: Database) -> None:
         user = await _seed_user(services, live_enabled=False)
         await _seed_account(services, 802, owner_id=user.id, environment="LIVE")
         strategy_id = await _create_strategy(user)
@@ -260,9 +240,7 @@ class TestStartBinding:
         audits = await _audit_actions(services, "strategy.start_rejected")
         assert audits[-1].detail["reason_code"] == "LIVE_DISABLED"
 
-    async def test_binds_live_with_live_enabled(
-        self, services: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_binds_live_with_live_enabled(self, services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         # P0：LIVE 启动必须能力门禁 PASS，API 同步判定与 supervisor 同源。
         monkeypatch.setattr(settings, "live_execution_capability", "PASS")
         user = await _seed_user(services, live_enabled=True)
@@ -347,9 +325,7 @@ class TestStartBinding:
     async def test_repeated_start_keeps_binding(self, services: Database) -> None:
         user = await _seed_user(services, live_enabled=True)
         await _seed_account(services, 805, owner_id=user.id, environment="SIM")
-        await _seed_account(
-            services, 806, owner_id=user.id, environment="SIM", is_active=False
-        )
+        await _seed_account(services, 806, owner_id=user.id, environment="SIM", is_active=False)
         strategy_id = await _create_strategy(user)
         instance = await strategy_service.create_instance(
             strategy_id,
@@ -363,13 +339,7 @@ class TestStartBinding:
         assert first["account_id"] == 805
         # 运行期直接切 active（绕过 API，模拟外部改库），重复 start 不改绑定。
         async with services.session() as session:
-            rows = (
-                await session.execute(
-                    select(TradeAccount).where(
-                        TradeAccount.owner_id == user.id
-                    )
-                )
-            ).scalars().all()
+            rows = (await session.execute(select(TradeAccount).where(TradeAccount.owner_id == user.id))).scalars().all()
             for row in rows:
                 row.is_active = row.id == 806
         second = await strategy_service.start_instance(
@@ -378,9 +348,7 @@ class TestStartBinding:
         assert second["account_id"] == 805
         assert second["execution_environment"] == "SIM"
 
-    async def test_historical_instance_without_runtime_is_retired(
-        self, services: Database
-    ) -> None:
+    async def test_historical_instance_without_runtime_is_retired(self, services: Database) -> None:
         """硬切换：无版本/无 runtime 的历史实例不得再启动或绑定账号。"""
         user = await _seed_user(services)
         await _seed_account(services, 807, owner_id=user.id, environment="SIM")
@@ -425,17 +393,13 @@ class TestStartBinding:
         assert row.bound_at is None
 
 
-async def test_live_start_without_capability_is_422(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_live_start_without_capability_is_422(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """P0：LIVE 未 PASS 能力门禁 → API 同步 422，不写 STARTING。"""
     monkeypatch.setattr(settings, "live_execution_capability", "")
     user = await _seed_user(services, username="cap-user", live_enabled=True)
     await _seed_account(services, 805, owner_id=user.id, environment="LIVE")
     strategy_id = await _create_strategy(user)
-    instance = await strategy_service.create_instance(
-        strategy_id, version=1, owner_id=user.id, is_admin=False
-    )
+    instance = await strategy_service.create_instance(strategy_id, version=1, owner_id=user.id, is_admin=False)
     with pytest.raises(StrategyContractError) as caught:
         await strategy_service.start_instance(
             instance["instance_id"],
@@ -461,9 +425,7 @@ async def test_live_start_with_unknown_account_environment_is_422(
     user = await _seed_user(services, username="env-user", live_enabled=True)
     await _seed_account(services, 806, owner_id=user.id, environment="UNKNOWN")
     strategy_id = await _create_strategy(user)
-    instance = await strategy_service.create_instance(
-        strategy_id, version=1, owner_id=user.id, is_admin=False
-    )
+    instance = await strategy_service.create_instance(strategy_id, version=1, owner_id=user.id, is_admin=False)
     with pytest.raises(StrategyContractError) as caught:
         await strategy_service.start_instance(
             instance["instance_id"],

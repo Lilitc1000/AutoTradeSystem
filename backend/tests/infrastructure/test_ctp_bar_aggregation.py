@@ -69,9 +69,7 @@ class TestCtpMinuteAggregator:
     def test_1m_ohlcv_volume_and_oi_are_from_same_contract(self) -> None:
         agg = CtpMinuteAggregator("rb", "rb2701")
         day = "2026-11-10"
-        assert (
-            agg.on_tick(_tick(_at(day, 9, 0, 0), 3500, 100, oi=1000)) is None
-        )
+        assert agg.on_tick(_tick(_at(day, 9, 0, 0), 3500, 100, oi=1000)) is None
         assert agg.on_tick(_tick(_at(day, 9, 0, 20), 3505, 120, oi=1010)) is None
         assert agg.on_tick(_tick(_at(day, 9, 0, 40), 3495, 130, oi=1005)) is None
 
@@ -182,12 +180,7 @@ class TestCtpSymbolBarAggregator:
         agg = CtpSymbolBarAggregator("rb")
         bars = _feed_minutes(agg, _at("2026-11-10", 9, 0), 15)
         # 09:15 第一笔 tick 闭合 09:14 后才定稿 15m 09:00 桶
-        bars.extend(
-            event.bar
-            for event in agg.feed_tick(
-                _tick(_at("2026-11-10", 9, 15, 0), 3520, 300), "rb2701"
-            )
-        )
+        bars.extend(event.bar for event in agg.feed_tick(_tick(_at("2026-11-10", 9, 15, 0), 3520, 300), "rb2701"))
         final = [bar for bar in bars if bar.final is True]
         fifteen = _events_of(final, 15)
         assert len(fifteen) == 1
@@ -251,11 +244,7 @@ class TestCtpSymbolBarAggregator:
         events += agg.feed_tick(_tick(_at(day, 9, 1, 0), 3503, 120), "rb2601")
         events += agg.feed_tick(_tick(_at(day, 9, 1, 1), 3602, 210), "rb2701")
 
-        closed_1m = [
-            event
-            for event in events
-            if event.bar.interval_minutes == 1 and event.bar.final is True
-        ]
+        closed_1m = [event for event in events if event.bar.interval_minutes == 1 and event.bar.final is True]
         by_contract = {event.contract: event for event in closed_1m}
         assert set(by_contract) == {"rb2601", "rb2701"}
         assert by_contract["rb2601"].bar.close == Price(Decimal("3502"))
@@ -280,7 +269,5 @@ class TestCtpSymbolBarAggregator:
         # 重连后新的 tick 不得闭合上一会话的 09:00 桶
         events = agg.feed_tick(_tick(_at(day, 9, 1, 0), 3502, 110), "rb2701")
         assert [
-            event.bar
-            for event in events
-            if event.bar.interval_minutes == 1 and event.bar.ts == _at(day, 9, 0)
+            event.bar for event in events if event.bar.interval_minutes == 1 and event.bar.ts == _at(day, 9, 0)
         ] == []

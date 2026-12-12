@@ -48,9 +48,7 @@ class CodeFillsMixin(_CodeFillsBase):
         quantity: Decimal | None = None,
         complete: bool = True,
     ) -> LiveIntent | None:
-        return self._book.apply_fill(
-            intent_key, ts=ts, quantity=quantity, complete=complete
-        )
+        return self._book.apply_fill(intent_key, ts=ts, quantity=quantity, complete=complete)
 
     def apply_reject(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         return self._book.apply_reject(intent_key, reason, ts=ts)
@@ -63,13 +61,9 @@ class CodeFillsMixin(_CodeFillsBase):
         ts: datetime,
         complete: bool = True,
     ) -> LiveIntent | None:
-        return self._book.apply_fill(
-            intent_key, ts=ts, quantity=quantity, complete=complete
-        )
+        return self._book.apply_fill(intent_key, ts=ts, quantity=quantity, complete=complete)
 
-    def apply_execution_reject(
-        self, intent_key: str, *, reason: str, ts: datetime
-    ) -> LiveIntent | None:
+    def apply_execution_reject(self, intent_key: str, *, reason: str, ts: datetime) -> LiveIntent | None:
         return self._book.apply_reject(intent_key, reason, ts=ts)
 
     def apply_external_close_fill(
@@ -95,9 +89,7 @@ class CodeFillsMixin(_CodeFillsBase):
         )
 
     # ---- C2 订单回执（order_id 维度）----
-    def attach_order(
-        self, intent_key: str, order_id: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def attach_order(self, intent_key: str, order_id: str, *, ts: datetime) -> LiveIntent | None:
         return self._book.attach_order(intent_key, order_id, ts=ts)
 
     def order_intent_key(self, order_id: str) -> str | None:
@@ -139,14 +131,10 @@ class CodeFillsMixin(_CodeFillsBase):
             reason=reason,
         )
 
-    def cancel_execution(
-        self, intent_key: str, reason: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def cancel_execution(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         return self._book.cancel_execution(intent_key, reason, ts=ts)
 
-    def expire_order_acks(
-        self, now: datetime, timeout_seconds: float
-    ) -> tuple[LiveIntent, ...]:
+    def expire_order_acks(self, now: datetime, timeout_seconds: float) -> tuple[LiveIntent, ...]:
         return self._book.expire_order_acks(now, timeout_seconds)
 
     def drain_late_fills(self) -> list[LateFill]:
@@ -181,8 +169,7 @@ class CodeFillsMixin(_CodeFillsBase):
                 )
             )
         decided = tuple(
-            DecidedBar(symbol, tf, rule_id, bar_ts)
-            for (symbol, tf, rule_id), bar_ts in self._decided.items()
+            DecidedBar(symbol, tf, rule_id, bar_ts) for (symbol, tf, rule_id), bar_ts in self._decided.items()
         )
         return LiveRuntimeSnapshot(
             instance_id=self.spec.instance_id,
@@ -200,18 +187,13 @@ class CodeFillsMixin(_CodeFillsBase):
         if snapshot.instance_id != self.spec.instance_id or snapshot.kind != LIVE_KIND_CODE:
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
         # C5：DB timestamptz 读出为 aware；统一换回本地 naive 再比较/落内存。
-        watermark = (
-            _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
-        )
-        if watermark is not None and (
-            self._watermark is None or watermark > self._watermark
-        ):
+        watermark = _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
+        if watermark is not None and (self._watermark is None or watermark > self._watermark):
             self._watermark = watermark
         self._seq = snapshot.last_event_seq
         self._live_exec_seen.clear()
         self._states = {
-            (item.symbol, item.rule_id): self._normalize_user_state(item.user_state)
-            for item in snapshot.states
+            (item.symbol, item.rule_id): self._normalize_user_state(item.user_state) for item in snapshot.states
         }
         for decided in snapshot.decided:
             bar_ts = _local_naive(decided.bar_ts)
@@ -220,10 +202,7 @@ class CodeFillsMixin(_CodeFillsBase):
             if previous is None or bar_ts > previous:
                 self._decided[key] = bar_ts
         self._book.restore_ownership(
-            [
-                replace(view, acquired_at=_local_naive(view.acquired_at))
-                for view in snapshot.ownership
-            ]
+            [replace(view, acquired_at=_local_naive(view.acquired_at)) for view in snapshot.ownership]
         )
         self._recovering = True
         if watermark is not None:
@@ -244,8 +223,7 @@ class CodeFillsMixin(_CodeFillsBase):
         last_bars = state.get("last_bars")
         if isinstance(last_bars, Mapping):
             state["last_bars"] = {
-                str(tf): _local_naive(ts) if isinstance(ts, datetime) else ts
-                for tf, ts in last_bars.items()
+                str(tf): _local_naive(ts) if isinstance(ts, datetime) else ts for tf, ts in last_bars.items()
             }
         return state
 

@@ -41,8 +41,7 @@ def run_gate(runner: Callable[[list[str]], bool]) -> bool:
         )
         return False
     logger.info(
-        "series=OK（最近 %d 天空 series 已按来源证据补为 contract；"
-        "legacy/无 contract 历史行按约定保留）",
+        "series=OK（最近 %d 天空 series 已按来源证据补为 contract；legacy/无 contract 历史行按约定保留）",
         BAR_SERIES_DAYS,
     )
     return True

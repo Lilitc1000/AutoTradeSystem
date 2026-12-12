@@ -54,11 +54,7 @@ async def _account_name_map(session: Any, account_ids: set[int]) -> dict[int, st
     """
     if not account_ids:
         return {}
-    rows = await session.execute(
-        select(TradeAccount.id, TradeAccount.name).where(
-            TradeAccount.id.in_(account_ids)
-        )
-    )
+    rows = await session.execute(select(TradeAccount.id, TradeAccount.name).where(TradeAccount.id.in_(account_ids)))
     return {int(account_id): str(name) for account_id, name in rows.all()}
 
 
@@ -115,13 +111,9 @@ async def list_settlements(
     if not is_admin and (owner_id is not None or aggregate):
         # 普通用户不能跨 owner 查询；aggregate 只允许“本人总视图”。
         if owner_id is not None:
-            raise HTTPException(
-                status_code=403, detail="普通用户不能跨交易账号或全量查看交易数据"
-            )
+            raise HTTPException(status_code=403, detail="普通用户不能跨交易账号或全量查看交易数据")
         if account_id is not None:
-            raise HTTPException(
-                status_code=422, detail="aggregate 不能与 account_id/owner_id 同时使用"
-            )
+            raise HTTPException(status_code=422, detail="aggregate 不能与 account_id/owner_id 同时使用")
         scope: dict[str, Any] = {
             "account_ids": await _owned_account_ids(user),
             "account_id": None,
@@ -162,15 +154,9 @@ async def list_settlements(
     if start_date is not None:
         filters.append(row_alias.date >= _cst_date_start(start_date))
     if end_date is not None:
-        filters.append(
-            row_alias.date < _cst_date_start(end_date + timedelta(days=1))
-        )
+        filters.append(row_alias.date < _cst_date_start(end_date + timedelta(days=1)))
     async with _session() as session:
-        total = (
-            await session.execute(
-                select(func.count()).select_from(row_alias).where(*filters)
-            )
-        ).scalar_one()
+        total = (await session.execute(select(func.count()).select_from(row_alias).where(*filters))).scalar_one()
         stmt = (
             select(row_alias)
             .where(*filters)
@@ -335,11 +321,7 @@ async def _load_visible_settlement(
         if row is None:
             raise _settlement_not_found(settlement_id)
         document = (
-            await session.execute(
-                select(SettlementDocument).where(
-                    SettlementDocument.settlement_id == row.id
-                )
-            )
+            await session.execute(select(SettlementDocument).where(SettlementDocument.settlement_id == row.id))
         ).scalar_one_or_none()
     if row.account_id is None:
         raise _settlement_not_found(settlement_id)
@@ -353,9 +335,7 @@ async def _load_visible_settlement(
 
 
 @router.get("/settlements/{settlement_id}")
-async def get_settlement_detail(
-    settlement_id: int, user: CurrentUser
-) -> dict[str, object]:
+async def get_settlement_detail(settlement_id: int, user: CurrentUser) -> dict[str, object]:
     """结算单详情：结算行白名单 + 结构化板块 + 导出能力。
 
     只返回 ``_SETTLEMENT_DETAIL_FIELDS`` 白名单列与 sections/状态字段，
@@ -370,20 +350,15 @@ async def get_settlement_detail(
         stored_positions=_settlement_stored_positions(row.settlement_positions),
     )
     payload: dict[str, object] = {
-        name: _settlement_json_value(getattr(row, name))
-        for name in _SETTLEMENT_DETAIL_FIELDS
+        name: _settlement_json_value(getattr(row, name)) for name in _SETTLEMENT_DETAIL_FIELDS
     }
     payload.update(
         {
             "sections": sections,
             "sections_status": sections_status,
-            "parse_warnings": (
-                list(document.parse_warnings or []) if document is not None else []
-            ),
+            "parse_warnings": (list(document.parse_warnings or []) if document is not None else []),
             "exportable": has_exportable_rows(sections),
-            "source_kind": (
-                "snapshot" if str(row.source).startswith("ctp:") else "formal"
-            ),
+            "source_kind": ("snapshot" if str(row.source).startswith("ctp:") else "formal"),
             "derived_from": derived_from,
         }
     )
@@ -397,9 +372,7 @@ def _settlement_csv_day(value: datetime) -> str:
 
 
 @router.get("/settlements/{settlement_id}/export.csv")
-async def export_settlement_csv(
-    settlement_id: int, user: CurrentUser
-) -> Response:
+async def export_settlement_csv(settlement_id: int, user: CurrentUser) -> Response:
     """单文件 CSV 导出：与详情同权限/同可见性。
 
     固定 17 列中文表头、UTF-8 BOM、CRLF；先完整构建 bytes 再一次性响应，

@@ -58,7 +58,9 @@ async def _seed_long(db: Database, account_id: int, contract: str = "rb2701") ->
         await session.flush()
         session.add(
             models.Trade(
-                order_pk=order.id, quantity=Decimal("2"), price=Decimal("3000"),
+                order_pk=order.id,
+                quantity=Decimal("2"),
+                price=Decimal("3000"),
                 ts=datetime.now(UTC),
             )
         )
@@ -66,20 +68,14 @@ async def _seed_long(db: Database, account_id: int, contract: str = "rb2701") ->
 
 async def test_broker_snapshot_is_preferred(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_broker(_account_id: int):
-        return [
-            {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "1"}
-        ], lock_guard.SNAPSHOT_OK
+        return [{"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "1"}], lock_guard.SNAPSHOT_OK
 
     monkeypatch.setattr(lock_guard, "broker_positions", fake_broker)
     with pytest.raises(LockedPositionError, match="锁仓"):
-        await ensure_no_locked_position(
-            account_id=1, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=1, contract="rb2701", direction="SHORT", offset="OPEN")
 
 
-async def test_local_projection_fallback_rejects_opposite_open(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_local_projection_fallback_rejects_opposite_open(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lock_guard, "database", db)
 
     async def no_broker(_account_id: int):
@@ -89,22 +85,14 @@ async def test_local_projection_fallback_rejects_opposite_open(
     account_id = await _account(db)
     await _seed_long(db, account_id)
     with pytest.raises(LockedPositionError, match="已有反向持仓"):
-        await ensure_no_locked_position(
-            account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN")
     # 同向加仓允许
-    await ensure_no_locked_position(
-        account_id=account_id, contract="rb2701", direction="LONG", offset="OPEN"
-    )
+    await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="LONG", offset="OPEN")
     # 平仓允许
-    await ensure_no_locked_position(
-        account_id=account_id, contract="rb2701", direction="SHORT", offset="CLOSE"
-    )
+    await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="CLOSE")
 
 
-async def test_no_position_allows_open(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_no_position_allows_open(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lock_guard, "database", db)
 
     async def no_broker(_account_id: int):
@@ -112,17 +100,13 @@ async def test_no_position_allows_open(
 
     monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
     account_id = await _account(db)
-    await ensure_no_locked_position(
-        account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
-    )
+    await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN")
     async with db.session() as session:
         count = len((await session.execute(select(models.Order))).scalars().all())
     assert count == 0
 
 
-async def test_unreliable_snapshot_fails_closed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_unreliable_snapshot_fails_closed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """快照存在但 ok=false 时必须 fail-closed，不得当权威或静默回退。"""
     monkeypatch.setattr(lock_guard, "database", db)
 
@@ -132,13 +116,9 @@ async def test_unreliable_snapshot_fails_closed(
     monkeypatch.setattr(lock_guard, "broker_positions", broken_snapshot)
     account_id = await _account(db)
     with pytest.raises(LockedPositionError, match="快照不可靠"):
-        await ensure_no_locked_position(
-            account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN")
     # 平仓不受影响
-    await ensure_no_locked_position(
-        account_id=account_id, contract="rb2701", direction="SHORT", offset="CLOSE"
-    )
+    await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="CLOSE")
 
 
 async def test_missing_snapshot_falls_back_and_logs_unreliable_source(
@@ -157,9 +137,7 @@ async def test_missing_snapshot_falls_back_and_logs_unreliable_source(
         caplog.at_level("WARNING", logger=lock_guard.__name__),
         pytest.raises(LockedPositionError, match="来源不可靠"),
     ):
-        await ensure_no_locked_position(
-            account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN")
     assert any("来源不可靠" in record.getMessage() for record in caplog.records)
 
 
@@ -203,9 +181,7 @@ async def test_bucket_warning_reconcile_allows_locked_position_detection(
                 "yesterday_quantity": "1",
             }
         ],
-        broker_positions=[
-            BrokerPosition("rb2701", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))
-        ],
+        broker_positions=[BrokerPosition("rb2701", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))],
         local_orders=[],
         broker_orders=[],
         local_trades=[],
@@ -228,9 +204,7 @@ async def test_bucket_warning_reconcile_allows_locked_position_detection(
 
     monkeypatch.setattr(lock_guard, "broker_positions", broker_snapshot_ok)
     with pytest.raises(LockedPositionError, match="已有反向持仓"):
-        await ensure_no_locked_position(
-            account_id=1, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=1, contract="rb2701", direction="SHORT", offset="OPEN")
 
 
 async def _seed_fill(
@@ -285,18 +259,26 @@ async def test_local_positions_nets_cross_instance_for_lock_check(
     monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
     account_id = await _account(db)
     await _seed_fill(
-        db, account_id, instance_id="strategy-a",
-        direction="LONG", offset="OPEN", quantity="2", tag="a-open",
+        db,
+        account_id,
+        instance_id="strategy-a",
+        direction="LONG",
+        offset="OPEN",
+        quantity="2",
+        tag="a-open",
     )
     await _seed_fill(
-        db, account_id, instance_id="protective",
-        direction="SHORT", offset="CLOSE", quantity="2", tag="p-close",
+        db,
+        account_id,
+        instance_id="protective",
+        direction="SHORT",
+        offset="CLOSE",
+        quantity="2",
+        tag="p-close",
     )
     assert await lock_guard.local_positions(account_id) == []
     # 账户已平仓：反向开仓不应被本地投影误判为锁仓。
-    await ensure_no_locked_position(
-        account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN"
-    )
+    await ensure_no_locked_position(account_id=account_id, contract="rb2701", direction="SHORT", offset="OPEN")
 
 
 async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
@@ -352,19 +334,13 @@ async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
 
     assert await lock_guard.local_positions(order_owner) == []
     positions = await lock_guard.local_positions(trade_owner)
-    assert [(p.contract, p.direction, p.quantity) for p in positions] == [
-        ("rb2701", "LONG", Decimal("2"))
-    ]
+    assert [(p.contract, p.direction, p.quantity) for p in positions] == [("rb2701", "LONG", Decimal("2"))]
 
     async def no_broker(_account_id: int):
         return [], lock_guard.SNAPSHOT_MISSING
 
     monkeypatch.setattr(lock_guard, "broker_positions", no_broker)
     # 订单账号无持仓 → 反向开仓放行；成交账号持多 2 手 → 反向开仓被拒。
-    await ensure_no_locked_position(
-        account_id=order_owner, contract="rb2701", direction="SHORT", offset="OPEN"
-    )
+    await ensure_no_locked_position(account_id=order_owner, contract="rb2701", direction="SHORT", offset="OPEN")
     with pytest.raises(LockedPositionError):
-        await ensure_no_locked_position(
-            account_id=trade_owner, contract="rb2701", direction="SHORT", offset="OPEN"
-        )
+        await ensure_no_locked_position(account_id=trade_owner, contract="rb2701", direction="SHORT", offset="OPEN")

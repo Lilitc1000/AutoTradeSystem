@@ -125,16 +125,12 @@ def prepare_contract(
     抛出统一契约错误，保证“不落无 PLAN 版本”。
     """
     if plan is None:
-        raise StrategyContractError(
-            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
-        )
+        raise StrategyContractError(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
     if kind == "IR":
         if ir is None:
             raise StrategyContractError(422, "IR_INVALID", "缺少 IR 本体", path="/ir")
         if str(source_code or "").strip():
-            raise StrategyContractError(
-                422, "IR_INVALID", "IR 版本不能包含策略代码", path="/source_code"
-            )
+            raise StrategyContractError(422, "IR_INVALID", "IR 版本不能包含策略代码", path="/source_code")
         request_params = dict(params or {})
         # ``risk`` 是版本级 R-10 风控保留键，不是 IR 策略参数；只留在 version.params，
         # 不写进 ir.params（否则会被 IR 参数白名单误判为未知参数）。
@@ -173,14 +169,10 @@ def prepare_contract(
         )
     if kind == "CODE":
         if ir is not None:
-            raise StrategyContractError(
-                422, "CODE_INVALID", "CODE 版本不能包含 IR", path="/ir"
-            )
+            raise StrategyContractError(422, "CODE_INVALID", "CODE 版本不能包含 IR", path="/ir")
         source = str(source_code or "")
         if not source.strip():
-            raise StrategyContractError(
-                422, "CODE_INVALID", "缺少策略源码 source_code", path="/source_code"
-            )
+            raise StrategyContractError(422, "CODE_INVALID", "缺少策略源码 source_code", path="/source_code")
         if entrypoints is None:
             raise StrategyContractError(
                 422,
@@ -192,17 +184,11 @@ def prepare_contract(
             # 新建 CODE 版本必须满足 SDK 安全边界（INV-SDK-05）。
             validate_strategy_code(source)
         except SdkPrivateAccessError as exc:
-            raise StrategyContractError(
-                422, "SDK_PRIVATE_ACCESS", str(exc), path="/source_code"
-            ) from exc
+            raise StrategyContractError(422, "SDK_PRIVATE_ACCESS", str(exc), path="/source_code") from exc
         except ValidationError as exc:
-            raise StrategyContractError(
-                422, "CODE_INVALID", str(exc), path="/source_code"
-            ) from exc
+            raise StrategyContractError(422, "CODE_INVALID", str(exc), path="/source_code") from exc
         code_entrypoints = normalize_code_entrypoints(entrypoints, source_code=source)
-        result = validate_plan_payload(
-            plan, mode="custom_code", entrypoints=code_entrypoints
-        )
+        result = validate_plan_payload(plan, mode="custom_code", entrypoints=code_entrypoints)
         schema = dict(params_schema or {})
         validate_schema_labels(schema)
         return PreparedContract(
@@ -221,9 +207,7 @@ def prepare_contract(
             params_schema=schema,
             warnings=list(result.get("warnings") or []),
         )
-    raise StrategyContractError(
-        422, "INVALID_STRATEGY_MODE", "只支持 IR 或 CODE 契约", mode=kind
-    )
+    raise StrategyContractError(422, "INVALID_STRATEGY_MODE", "只支持 IR 或 CODE 契约", mode=kind)
 
 
 def strategy_class_name(source_code: str) -> str | None:
@@ -240,9 +224,7 @@ def template_execution_timeframe(evaluation: list[str]) -> str:
     """模板执行周期：不超过最短评估周期的最大合法执行周期。"""
     shortest = min(evaluation, key=timeframe_minutes)
     candidates = [
-        timeframe
-        for timeframe in EXECUTION_TIMEFRAMES
-        if timeframe_minutes(timeframe) <= timeframe_minutes(shortest)
+        timeframe for timeframe in EXECUTION_TIMEFRAMES if timeframe_minutes(timeframe) <= timeframe_minutes(shortest)
     ]
     if not candidates:
         raise StrategyContractError(
@@ -260,11 +242,7 @@ def template_plan(
     universe: list[str] | None,
 ) -> dict[str, Any]:
     """常用模板 → STRATEGY_PLAN（source=form_generated，规则与模板一一对应）。"""
-    evaluation = [
-        timeframe
-        for timeframe in template.supported_intervals
-        if timeframe in SUPPORTED_TIMEFRAMES
-    ]
+    evaluation = [timeframe for timeframe in template.supported_intervals if timeframe in SUPPORTED_TIMEFRAMES]
     if not evaluation:
         raise StrategyContractError(
             422,
@@ -348,18 +326,12 @@ def plan_subscriptions(plan: dict[str, Any] | None) -> list[dict[str, str]]:
     if isinstance(timeframes, dict):
         raw_evaluation = timeframes.get("evaluation")
         if isinstance(raw_evaluation, list):
-            intervals.extend(
-                str(tf) for tf in raw_evaluation if isinstance(tf, str) and tf
-            )
+            intervals.extend(str(tf) for tf in raw_evaluation if isinstance(tf, str) and tf)
         execution = timeframes.get("execution")
         if isinstance(execution, str) and execution:
             intervals.append(execution)
     intervals = list(dict.fromkeys(intervals))
-    return [
-        {"symbol": symbol, "interval": interval}
-        for symbol in dict.fromkeys(symbols)
-        for interval in intervals
-    ]
+    return [{"symbol": symbol, "interval": interval} for symbol in dict.fromkeys(symbols) for interval in intervals]
 
 
 def subscription_set(items: list[dict[str, str]]) -> set[tuple[str, str]]:

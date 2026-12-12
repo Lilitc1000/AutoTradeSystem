@@ -161,9 +161,7 @@ async def _risks(db: Database, rule: str | None = None) -> list[RiskEvent]:
 
 
 class TestCreateAndReuse:
-    async def test_strategy_position_creates_waiting_plan_with_legs(
-        self, service_db: Database
-    ) -> None:
+    async def test_strategy_position_creates_waiting_plan_with_legs(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="plan-a")
         candidate = make_candidate(account_id=account_id, owner_id=owner_id)
 
@@ -192,9 +190,7 @@ class TestCreateAndReuse:
         assert [row.action for row in audits] == ["roll.detected", "roll.deferred"]
         assert await _risks(service_db) == []
 
-    async def test_repeated_detection_reuses_plan_and_audit_once(
-        self, service_db: Database
-    ) -> None:
+    async def test_repeated_detection_reuses_plan_and_audit_once(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="plan-reuse")
         candidate = make_candidate(account_id=account_id, owner_id=owner_id)
 
@@ -207,9 +203,7 @@ class TestCreateAndReuse:
         assert len(await _legs(service_db)) == 3
         assert len(await _audits(service_db)) == 2  # detected + deferred，各一次
 
-    async def test_concurrent_create_keeps_single_plan(
-        self, service_db: Database
-    ) -> None:
+    async def test_concurrent_create_keeps_single_plan(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="plan-race")
         candidate = make_candidate(account_id=account_id, owner_id=owner_id)
 
@@ -223,18 +217,12 @@ class TestCreateAndReuse:
         assert len(await _plans(service_db)) == 1
         assert len(await _legs(service_db)) == 3
 
-    async def test_account_isolation_plans_and_audits(
-        self, service_db: Database
-    ) -> None:
+    async def test_account_isolation_plans_and_audits(self, service_db: Database) -> None:
         owner_a, account_a = await _seed_account(service_db, username="iso-a")
         owner_b, account_b = await _seed_account(service_db, username="iso-b")
 
-        await service.create_or_reuse_plan(
-            make_candidate(account_id=account_a, owner_id=owner_a)
-        )
-        await service.create_or_reuse_plan(
-            make_candidate(account_id=account_b, owner_id=owner_b)
-        )
+        await service.create_or_reuse_plan(make_candidate(account_id=account_a, owner_id=owner_a))
+        await service.create_or_reuse_plan(make_candidate(account_id=account_b, owner_id=owner_b))
 
         plans = await _plans(service_db)
         assert {plan.account_id for plan in plans} == {account_a, account_b}
@@ -245,9 +233,7 @@ class TestCreateAndReuse:
 
 
 class TestPrecheckAndPolicy:
-    async def test_ownership_inconsistency_becomes_manual_required(
-        self, service_db: Database
-    ) -> None:
+    async def test_ownership_inconsistency_becomes_manual_required(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="manual-own")
         candidate = make_candidate(
             account_id=account_id,
@@ -268,9 +254,7 @@ class TestPrecheckAndPolicy:
         actions = {row.action for row in await _audits(service_db)}
         assert {"roll.precheck_blocked", "roll.manual_required"} <= actions
 
-    async def test_external_without_avg_marks_cost_unknown_followup(
-        self, service_db: Database
-    ) -> None:
+    async def test_external_without_avg_marks_cost_unknown_followup(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="cost-unknown")
         candidate = make_candidate(
             account_id=account_id,
@@ -294,9 +278,7 @@ class TestPrecheckAndPolicy:
         assert [leg.contract for leg in legs] == ["rb2701", "rb2701", "rb2705"]
         assert sum(leg.quantity for leg in legs if leg.leg_type == "CLOSE_OLD") == Decimal("3")
 
-    async def test_position_cap_reduces_open_and_writes_risk(
-        self, service_db: Database
-    ) -> None:
+    async def test_position_cap_reduces_open_and_writes_risk(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="cap")
         candidate = make_candidate(
             account_id=account_id,
@@ -318,9 +300,7 @@ class TestPrecheckAndPolicy:
         assert open_qty == Decimal("3")  # 新仓缩到上限
         assert len(await _risks(service_db, "ROLL_REDUCED_BY_POSITION_LIMIT")) == 1
 
-    async def test_protective_orders_become_cancel_and_rebuild_legs(
-        self, service_db: Database
-    ) -> None:
+    async def test_protective_orders_become_cancel_and_rebuild_legs(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="protective")
         candidate = make_candidate(
             account_id=account_id,
@@ -343,9 +323,7 @@ class TestPrecheckAndPolicy:
         assert rebuild.cost_basis_source == "BROKER_AVG"
         assert rebuild.cost_basis_price == Decimal("3000")
 
-    async def test_protective_quantity_above_ownership_is_manual_required(
-        self, service_db: Database
-    ) -> None:
+    async def test_protective_quantity_above_ownership_is_manual_required(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="protective-over")
         candidate = make_candidate(
             account_id=account_id,
@@ -363,9 +341,7 @@ class TestPrecheckAndPolicy:
 class TestObservationsAndRun:
     async def test_observation_deduped_per_day(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="observe")
-        observation = RollObservation(
-            account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_NO_POSITION
-        )
+        observation = RollObservation(account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_NO_POSITION)
 
         await service.record_observation(observation, day=DAY)
         await service.record_observation(observation, day=DAY)
@@ -375,13 +351,9 @@ class TestObservationsAndRun:
         assert audits[0].detail["account_id"] == account_id
         assert await _risks(service_db) == []
 
-    async def test_retained_observation_writes_high_and_no_plan(
-        self, service_db: Database
-    ) -> None:
+    async def test_retained_observation_writes_high_and_no_plan(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="retained")
-        observation = RollObservation(
-            account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_RETAINED
-        )
+        observation = RollObservation(account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_RETAINED)
 
         await service.record_observation(observation, day=DAY)
 
@@ -418,11 +390,7 @@ class TestObservationsAndRun:
         report = DetectionReport(
             DAY,
             (candidate,),
-            (
-                RollObservation(
-                    account_id, "hc", "hc2701", "hc2705", EVENT_TS, OBS_NO_POSITION
-                ),
-            ),
+            (RollObservation(account_id, "hc", "hc2701", "hc2705", EVENT_TS, OBS_NO_POSITION),),
             (),
             1,
         )
@@ -465,9 +433,7 @@ class TestObservationsAndRun:
 class TestCostBasisFallback:
     """P1：旧仓基准价优先柜台均价，其次本地成交加权均价；都无才 COST_UNKNOWN。"""
 
-    async def test_trades_avg_used_when_broker_avg_missing(
-        self, service_db: Database
-    ) -> None:
+    async def test_trades_avg_used_when_broker_avg_missing(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="basis-trades")
         candidate = make_candidate(
             account_id=account_id,
@@ -484,12 +450,8 @@ class TestCostBasisFallback:
         # 回退本地成交均价时来源必须标 TRADES，不能仍标 OWNERSHIP。
         assert plan.cost_basis_source == "TRADES"
 
-    async def test_trades_avg_fallback_labels_rebuild_leg_as_trades(
-        self, service_db: Database
-    ) -> None:
-        owner_id, account_id = await _seed_account(
-            service_db, username="basis-trades-protective"
-        )
+    async def test_trades_avg_fallback_labels_rebuild_leg_as_trades(self, service_db: Database) -> None:
+        owner_id, account_id = await _seed_account(service_db, username="basis-trades-protective")
         candidate = make_candidate(
             account_id=account_id,
             owner_id=owner_id,
@@ -500,15 +462,11 @@ class TestCostBasisFallback:
 
         await service.create_or_reuse_plan(candidate)
 
-        rebuild = next(
-            leg for leg in await _legs(service_db) if leg.leg_type == "PROTECTIVE_REBUILD"
-        )
+        rebuild = next(leg for leg in await _legs(service_db) if leg.leg_type == "PROTECTIVE_REBUILD")
         assert rebuild.cost_basis_source == "TRADES"
         assert rebuild.cost_basis_price == Decimal("3120")
 
-    async def test_missing_both_avg_and_manual_protective_is_manual_required(
-        self, service_db: Database
-    ) -> None:
+    async def test_missing_both_avg_and_manual_protective_is_manual_required(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="basis-none")
         candidate = make_candidate(
             account_id=account_id,
@@ -580,13 +538,9 @@ class TestCandidateIsolation:
 class TestConcurrentDedup:
     """P1：审计/风险 dedup 并发下仍最多写一次（事务级 advisory lock）。"""
 
-    async def test_concurrent_observation_writes_single_audit_and_risk(
-        self, service_db: Database
-    ) -> None:
+    async def test_concurrent_observation_writes_single_audit_and_risk(self, service_db: Database) -> None:
         _owner_id, account_id = await _seed_account(service_db, username="obs-race")
-        observation = RollObservation(
-            account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_RETAINED
-        )
+        observation = RollObservation(account_id, "rb", "rb2701", "rb2705", EVENT_TS, OBS_RETAINED)
 
         await asyncio.gather(
             service.record_observation(observation, day=DAY),

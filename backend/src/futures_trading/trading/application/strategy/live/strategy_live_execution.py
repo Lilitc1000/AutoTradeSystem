@@ -98,12 +98,8 @@ def build_order_payload(
       64 字符的 ``intent_key``，否则 orders.signal_id 溢出；
     - 限价 = 执行 bar open，不回退到信号 bar 收盘价。
     """
-    order_offset = offset or (
-        Offset.OPEN if intent.action == "OPEN" else Offset.CLOSE
-    )
-    order_quantity = Quantity(
-        Decimal(quantity) if quantity is not None else Decimal(intent.quantity)
-    )
+    order_offset = offset or (Offset.OPEN if intent.action == "OPEN" else Offset.CLOSE)
+    order_quantity = Quantity(Decimal(quantity) if quantity is not None else Decimal(intent.quantity))
     command = OrderCommand(
         instance_id=intent.instance_id,
         contract=intent.contract,
@@ -117,16 +113,8 @@ def build_order_payload(
         account_id=account_id if account_id is not None else intent.account_id,
         # CODE ``ctx.open`` 的绝对止损/止盈必须随报单到 trade_gateway，
         # 成交回报再由 FillWriter 建保护单；不能在下单链路静默丢弃。
-        stop_loss_price=(
-            Price(intent.stop_loss_price)
-            if intent.stop_loss_price is not None
-            else None
-        ),
-        take_profit_price=(
-            Price(intent.take_profit_price)
-            if intent.take_profit_price is not None
-            else None
-        ),
+        stop_loss_price=(Price(intent.stop_loss_price) if intent.stop_loss_price is not None else None),
+        take_profit_price=(Price(intent.take_profit_price) if intent.take_profit_price is not None else None),
     )
     return command_to_payload(command)
 
@@ -157,9 +145,7 @@ def split_close_plans_for_intent(
     ``CLOSE_TODAY`` 在后（先平昨，与人工平仓一致）；非 SHFE 只返回一条
     ``CLOSE``。数量超过柜台可平总量时返回空，禁止“按本地账本盲平”。
     """
-    close_direction = (
-        "SHORT" if str(intent.direction).upper() == "LONG" else "LONG"
-    )
+    close_direction = "SHORT" if str(intent.direction).upper() == "LONG" else "LONG"
     plans = split_close_plans(
         intent.contract,
         close_direction,
@@ -191,9 +177,7 @@ def parse_order_status(payload: dict[str, object]) -> LiveExecutionAck | None:
         return None
     if not signal_id and not payload.get("order_id"):
         return None
-    filled = _decimal(payload.get("filled")) or _decimal(
-        payload.get("filled_quantity")
-    )
+    filled = _decimal(payload.get("filled")) or _decimal(payload.get("filled_quantity"))
     error_code = str(payload.get("error_code") or "").strip() or None
     message = str(payload.get("msg") or "").strip() or None
     if status == STATUS_ERROR and error_code is None:

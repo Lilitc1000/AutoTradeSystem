@@ -75,9 +75,7 @@ async def _strategy_count(db: Database, owner_id: int) -> int:
     async with db.session() as session:
         return (
             await session.execute(
-                select(func.count())
-                .select_from(models.Strategy)
-                .where(models.Strategy.owner_id == owner_id)
+                select(func.count()).select_from(models.Strategy).where(models.Strategy.owner_id == owner_id)
             )
         ).scalar_one()
 
@@ -236,9 +234,7 @@ async def test_template_conflict_not_found_and_disabled(router_db: Database) -> 
     assert _detail_code(exc.value) == "TEMPLATE_NOT_FOUND"
 
 
-async def test_disabled_template_is_rejected(
-    router_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_disabled_template_is_rejected(router_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _, view = await _seed_user(router_db)
     template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
     assert template is not None
@@ -298,10 +294,6 @@ async def test_custom_creation_still_works_and_source_key_is_null(router_db: Dat
     assert result["source_template_key"] is None
     async with router_db.session() as session:
         row = (
-            await session.execute(
-                select(models.Strategy).where(
-                    models.Strategy.strategy_id == result["strategy_id"]
-                )
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == result["strategy_id"]))
         ).scalar_one()
         assert row.source_template_key is None

@@ -54,14 +54,18 @@ async def claim_triggered(
         cancelled_siblings: list[str] = []
         if row.oco_group:
             siblings = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.oco_group == row.oco_group,
-                        ProtectiveOrder.id != row.id,
-                        ProtectiveOrder.status == "ARMED",
+                (
+                    await session.execute(
+                        select(ProtectiveOrder).where(
+                            ProtectiveOrder.oco_group == row.oco_group,
+                            ProtectiveOrder.id != row.id,
+                            ProtectiveOrder.status == "ARMED",
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             for sibling in siblings:
                 sibling.status = "CANCELLED"
                 sibling.updated_at = datetime.now(UTC)
@@ -240,7 +244,5 @@ async def cancel_armed_protective_without_position(
             "after_status": "CANCELLED",
             "reason": reason,
         }
-        session.add(
-            AuditLog(action="protective.result", actor=actor, detail=detail)
-        )
+        session.add(AuditLog(action="protective.result", actor=actor, detail=detail))
         return detail

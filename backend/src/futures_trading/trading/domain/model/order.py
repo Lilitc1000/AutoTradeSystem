@@ -29,9 +29,7 @@ class OrderStatus(StrEnum):
     REJECTED = "REJECTED"  # 已拒绝（终态）
 
 
-_TERMINAL_STATUSES = frozenset(
-    {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED}
-)
+_TERMINAL_STATUSES = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
 
 _LEGAL_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PENDING: frozenset({OrderStatus.SUBMITTED, OrderStatus.REJECTED, OrderStatus.CANCELLED}),
@@ -111,9 +109,7 @@ class Order:
         if qty <= ZERO:
             raise ValueError(f"成交量必须为正，收到 {quantity}")
         if self.filled_quantity + qty > self.quantity:
-            raise ValueError(
-                f"成交累计量 {self.filled_quantity + qty} 超出订单量 {self.quantity}"
-            )
+            raise ValueError(f"成交累计量 {self.filled_quantity + qty} 超出订单量 {self.quantity}")
         if self.avg_fill_price is None or self.filled_quantity == ZERO:
             self.avg_fill_price = px
         else:

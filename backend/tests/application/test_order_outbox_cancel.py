@@ -33,9 +33,7 @@ NOW = datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-async def cancel_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int]:
+async def cancel_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int]:
     monkeypatch.setattr(outbox, "database", db)
     async with db.session() as session:
         account = TradeAccount(
@@ -105,9 +103,7 @@ async def _enqueue(
 
 async def _count(db: Database) -> int:
     async with db.session() as session:
-        return int(
-            (await session.execute(select(func.count(OrderOutbox.id)))).scalar_one()
-        )
+        return int((await session.execute(select(func.count(OrderOutbox.id)))).scalar_one())
 
 
 async def test_enqueue_cancel_copies_target_order_fields(

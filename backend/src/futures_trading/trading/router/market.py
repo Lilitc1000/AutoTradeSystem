@@ -106,16 +106,12 @@ def _apply_quote_change(payload: dict[str, Any]) -> None:
     """
     last = _f(payload.get("last"))
     base = _f(payload.get("pre_settlement"))
-    payload["change_base_source"] = (
-        payload.get("source") if base not in (None, 0) else None
-    )
+    payload["change_base_source"] = payload.get("source") if base not in (None, 0) else None
     if base in (None, 0):
         payload["change"] = None
         payload["change_pct"] = None
         payload["change_unavailable_reason"] = (
-            QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value
-            if last is not None
-            else None
+            QuoteUnavailableReason.PRE_SETTLEMENT_MISSING.value if last is not None else None
         )
         return
     if last is None:
@@ -163,9 +159,7 @@ def _day_fallback_quote(symbol: str) -> dict[str, Any] | None:
     }
 
 
-def _day_fallback_allowed(
-    snapshot: QuoteSnapshot, *, environment: str | None, account_id: int | None
-) -> bool:
+def _day_fallback_allowed(snapshot: QuoteSnapshot, *, environment: str | None, account_id: int | None) -> bool:
     """快照不可用时是否允许回落日线：仅非 LIVE（无 active 账号或 SIM）。
 
     LIVE 有 active 账号必须 fail-closed，绝不回落到 TQ/日线（INV-80-5/6）；
@@ -179,9 +173,7 @@ def _day_fallback_allowed(
     return not (environment == ENVIRONMENT_LIVE and account_id is not None)
 
 
-async def _resolve_quote_context(
-    user: Any, account_id: int | None
-) -> tuple[int | None, str | None]:
+async def _resolve_quote_context(user: Any, account_id: int | None) -> tuple[int | None, str | None]:
     """解析行情读取的账号上下文：显式账号必须属于本人；默认取当前 active 账号。
 
     无账号返回 ``(None, None)``——展示按“无 active 账号”处理（TQ research_only），
@@ -240,14 +232,11 @@ def _avg_turnover_20d(df: pd.DataFrame | None, multiplier: Decimal) -> Decimal |
         return None
 
 
-
 # 当日分时序列短期缓存：列表页每 5s 轮询 86 品种，同一交易日窗口在 TTL 内
 # 重复读 Parquet 没有意义。key=(symbol, 目标交易日)，交易日切换即换 key 自动
 # 失效；TTL 只需覆盖一次轮询间隔，避免陈旧数据跨过新 bar。
 TODAY_SERIES_CACHE_TTL_SECONDS = 10.0
-_TODAY_SERIES_CACHE: dict[
-    tuple[str, str], tuple[float, tuple[list[float], list[str], str | None, bool]]
-] = {}
+_TODAY_SERIES_CACHE: dict[tuple[str, str], tuple[float, tuple[list[float], list[str], str | None, bool]]] = {}
 
 # 夜盘 session 起点（集合竞价 20:55，首根 21:00）；与 bar_aggregation 同口径。
 _NIGHT_SESSION_START = dtime(20, 55)
@@ -295,9 +284,7 @@ def _series_points(df: pd.DataFrame | None) -> tuple[list[float], list[str]]:
     return today_closes, today_ts
 
 
-def _read_day_series(
-    symbol: str, trade_day: datetime
-) -> tuple[list[float], list[str], str | None]:
+def _read_day_series(symbol: str, trade_day: datetime) -> tuple[list[float], list[str], str | None]:
     """读单个交易日窗口的序列：1m 优先，缺失/不可读回退 5m。
 
     窗口由 ``day_window`` 给出（夜盘归次一交易日、周五夜盘归周一、长假前
@@ -314,9 +301,7 @@ def _read_day_series(
     return [], [], None
 
 
-def _today_series(
-    symbol: str, target: datetime
-) -> tuple[list[float], list[str], str | None, bool]:
+def _today_series(symbol: str, target: datetime) -> tuple[list[float], list[str], str | None, bool]:
     """目标交易日的列表分时序列（短期缓存；目标窗口无数据回退上一交易日）。
 
     与详情分时同口径：只取 ``day_window`` 的 ``[start, end)`` 内 1m（无则
@@ -332,9 +317,7 @@ def _today_series(
     if cached is not None and cached[0] > moment:
         return cached[1]
     # 顺手清理过期条目，避免长期运行时按交易日累积
-    for stale_key in [
-        k for k, (expires_at, _) in _TODAY_SERIES_CACHE.items() if expires_at <= moment
-    ]:
+    for stale_key in [k for k, (expires_at, _) in _TODAY_SERIES_CACHE.items() if expires_at <= moment]:
         _TODAY_SERIES_CACHE.pop(stale_key, None)
 
     payload: tuple[list[float], list[str], str | None, bool] = (
@@ -396,10 +379,7 @@ def _prev_settlement(symbol: str, prev_day: str) -> float | None:
         m["ts"] = pd.to_datetime(m["ts"])
         day_rows = m[(m["ts"] >= window_start) & (m["ts"] <= window_end)]
         if day_rows.empty:  # 无夜盘/数据缺失：按 prev_day 日盘时段兜底
-            day_rows = m[
-                (m["ts"] >= day_start + pd.Timedelta(hours=9))
-                & (m["ts"] <= window_end)
-            ]
+            day_rows = m[(m["ts"] >= day_start + pd.Timedelta(hours=9)) & (m["ts"] <= window_end)]
         if day_rows.empty:
             return None
         vol = pd.to_numeric(day_rows["volume"], errors="coerce").fillna(0)
@@ -461,17 +441,11 @@ async def list_instruments() -> dict[str, Any]:
         day_start_iso: str | None = None
         has_night: bool | None = None
         if target_day is not None:
-            today_closes, today_ts, day_start_iso, has_night = _today_series(
-                symbol, target_day
-            )
+            today_closes, today_ts, day_start_iso, has_night = _today_series(symbol, target_day)
         if has_night is None:
             has_night = _static_symbol_has_night(symbol)
         group = classify_exchange_eligibility(symbol)
-        score = (
-            _avg_turnover_20d(df, instrument.multiplier)
-            if group is EligibilityGroup.NO_GATE
-            else None
-        )
+        score = _avg_turnover_20d(df, instrument.multiplier) if group is EligibilityGroup.NO_GATE else None
         liquidity_entries.append(LiquidityEntry(symbol=symbol, group=group, score=score))
         drafts.append(
             {
@@ -558,9 +532,7 @@ async def batch_quotes(
             _apply_quote_change(payload)
             # 与 /api/market/quote 一致：非 LIVE（无 active 账号或 SIM）且快照
             # 不可用时逐品种回落日线静态快照；无日线则保留原 unavailable 项。
-            if _day_fallback_allowed(
-                snap, environment=environment, account_id=resolved_account
-            ):
+            if _day_fallback_allowed(snap, environment=environment, account_id=resolved_account):
                 fallback = _day_fallback_quote(symbol)
                 if fallback is not None:
                     payload = fallback
@@ -839,9 +811,7 @@ async def get_quote(
         payload = snapshot.to_payload()
         _apply_quote_change(payload)
         return payload
-    if not _day_fallback_allowed(
-        snapshot, environment=environment, account_id=resolved_account
-    ):
+    if not _day_fallback_allowed(snapshot, environment=environment, account_id=resolved_account):
         # LIVE 有 active 账号但 CTP 行情不可用：显式不可用，绝不用 TQ/日线顶替。
         payload = snapshot.to_payload()
         _apply_quote_change(payload)
@@ -880,9 +850,7 @@ def _manual_view_contract(payload: ManualViewIn) -> tuple[str, str]:
         contract = normalize_contract(payload.contract)
         symbol = _contract_symbol(contract)
         if not any(ch.isdigit() for ch in contract):
-            raise HTTPException(
-                status_code=400, detail="contract 需为具体合约（如 cu2701），不能只给品种"
-            )
+            raise HTTPException(status_code=400, detail="contract 需为具体合约（如 cu2701），不能只给品种")
         if payload.symbol is not None and payload.symbol != symbol:
             raise HTTPException(
                 status_code=400,
@@ -918,16 +886,12 @@ async def _manual_view_account(user: Any, account_id: int | None) -> int:
         return int(row.id)
     active = await AccountService().get_active_account(owner_id=owner_id)
     if active is None:
-        raise HTTPException(
-            status_code=409, detail="当前用户没有激活交易账号，请先激活后再请求行情"
-        )
+        raise HTTPException(status_code=409, detail="当前用户没有激活交易账号，请先激活后再请求行情")
     return int(active.id)
 
 
 @router.post("/ctp/manual-view")
-async def request_ctp_manual_view(
-    payload: ManualViewIn, user: CurrentUser
-) -> dict[str, Any]:
+async def request_ctp_manual_view(payload: ManualViewIn, user: CurrentUser) -> dict[str, Any]:
     """登记/续租 CTP 手动查看（``MANUAL_VIEW`` 短租）。
 
     写 ``md:ctp:want:{account_id}`` 并发布 ``md.ctp.subscribe`` delta：md_gateway
@@ -946,9 +910,7 @@ async def request_ctp_manual_view(
             manual_view_ttl_seconds=settings.md_ctp_manual_view_ttl_seconds,
         )
         try:
-            delta = await registry.add_manual_view(
-                account_id, contract, ttl_seconds=ttl_seconds
-            )
+            delta = await registry.add_manual_view(account_id, contract, ttl_seconds=ttl_seconds)
             plan = await registry.plan(account_id)
             if delta.to_subscribe:
                 await bus.publish(

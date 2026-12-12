@@ -23,9 +23,7 @@ async def _dedup_lock(session: AsyncSession, dedup_key: str) -> None:
     ``audit_log``/``risk_events`` 的 ``detail.dedup_key`` 无唯一约束，仅查询在
     并发（维护重入/多进程）下会重复写。事务级锁提交/回滚自动释放，无需迁移。
     """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": dedup_key}
-    )
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": dedup_key})
 
 
 async def _audit_once(

@@ -78,9 +78,7 @@ _PROBE_CALLS: dict[str, list[int]] = {"account_ids": []}
 def _fernet_key(monkeypatch: pytest.MonkeyPatch):
     """真实 Fernet：test 成功路径会 decrypt 种子账号凭证。"""
     crypto._fernet = None
-    monkeypatch.setattr(
-        crypto.settings, "settings_encryption_key", Fernet.generate_key().decode()
-    )
+    monkeypatch.setattr(crypto.settings, "settings_encryption_key", Fernet.generate_key().decode())
     yield
     crypto._fernet = None
 
@@ -125,9 +123,7 @@ class _FakeCtx:
         return _FakeProcess(**kwargs)
 
 
-def _fake_runner(
-    q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
-) -> None:
+def _fake_runner(q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str) -> None:
     """Fake CTP worker：立即 READY 并保持存活直到被终止。"""
     _PROBE_CALLS["account_ids"].append(int(config.user_id.rsplit("-", 1)[-1]))
     q.put({"type": "ready", "front_id": 1, "session_id": 2})
@@ -162,20 +158,14 @@ class _FakeBus:
 
 
 def _admin(actor_id: int = 1) -> WebUser:
-    return WebUser(
-        id=actor_id, username=f"admin-{actor_id}", password_hash="x", role="admin"
-    )
+    return WebUser(id=actor_id, username=f"admin-{actor_id}", password_hash="x", role="admin")
 
 
 def _user(actor_id: int = 2) -> WebUser:
-    return WebUser(
-        id=actor_id, username=f"user-{actor_id}", password_hash="x", role="user"
-    )
+    return WebUser(id=actor_id, username=f"user-{actor_id}", password_hash="x", role="user")
 
 
-def _account(
-    account_id: int, owner_id: int | None, *, is_active: bool, environment: str = "SIM"
-) -> TradeAccount:
+def _account(account_id: int, owner_id: int | None, *, is_active: bool, environment: str = "SIM") -> TradeAccount:
     return TradeAccount(
         id=account_id,
         owner_id=owner_id,
@@ -233,30 +223,18 @@ async def _row(db: Database, account_id: int) -> dict[str, Any] | None:
 
 async def _active_ids(db: Database) -> set[int]:
     rows = await _row(db, 11), await _row(db, 12), await _row(db, 14)
-    return {
-        account_id
-        for account_id, row in zip((11, 12, 14), rows, strict=True)
-        if row and row["is_active"]
-    }
+    return {account_id for account_id, row in zip((11, 12, 14), rows, strict=True) if row and row["is_active"]}
 
 
 async def _audit_rows(db: Database, action: str) -> list[dict[str, Any]]:
     """读取指定 action 的审计（脱离 session 的普通 dict，避免懒加载）。"""
     async with db.session() as session:
         rows = (
-            (
-                await session.execute(
-                    select(AuditLog)
-                    .where(AuditLog.action == action)
-                    .order_by(AuditLog.id)
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)))
             .scalars()
             .all()
         )
-        return [
-            {"actor": row.actor, "detail": dict(row.detail)} for row in rows
-        ]
+        return [{"actor": row.actor, "detail": dict(row.detail)} for row in rows]
 
 
 def _assert_scope_detail(
@@ -279,16 +257,12 @@ def _assert_scope_detail(
 
 
 @pytest.fixture
-async def accounts_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> Database:
+async def accounts_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     """真 PG + 账号服务绑定 + Fake worker/运行态/广播（不触 Redis/CTP）。"""
     monkeypatch.setattr(account_service_module, "database", db)
     monkeypatch.setattr(account_runtime, "database", db)
     monkeypatch.setattr(strategy_intent_service, "database", db)
-    monkeypatch.setattr(
-        account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
-    )
+    monkeypatch.setattr(account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry())
     monkeypatch.setattr(accounts_module, "MessageBus", _FakeBus)
     monkeypatch.setattr(
         accounts_module,
@@ -332,13 +306,9 @@ async def _invoke(
             request=request,
         )
     if kind == "delete":
-        return await accounts_module.delete_account(
-            account_id, user, owner_id=owner_id, scope=scope, request=request
-        )
+        return await accounts_module.delete_account(account_id, user, owner_id=owner_id, scope=scope, request=request)
     if kind == "test":
-        return await accounts_module.test_account(
-            account_id, user, owner_id=owner_id, scope=scope, request=request
-        )
+        return await accounts_module.test_account(account_id, user, owner_id=owner_id, scope=scope, request=request)
     if kind == "activate":
         return await accounts_module.activate_account(
             account_id, user, None, owner_id=owner_id, scope=scope, request=request
@@ -369,9 +339,7 @@ class TestCrossOwnerWithoutScope:
     """W-B3C-01~05：admin 无 scope 写他人账号一律 403，业务无副作用。"""
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_admin_other_owner_is_403_and_side_effect_free(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_admin_other_owner_is_403_and_side_effect_free(self, accounts_db: Database, kind: str) -> None:
         before = await _row(accounts_db, 12)
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 12, _admin())
@@ -383,9 +351,7 @@ class TestCrossOwnerWithoutScope:
             assert _PROBE_CALLS["account_ids"] == []
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_admin_null_owner_without_scope_is_403(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_admin_null_owner_without_scope_is_403(self, accounts_db: Database, kind: str) -> None:
         before = await _row(accounts_db, 13)
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 13, _admin())
@@ -398,9 +364,7 @@ class TestOwnerViewIsReadOnly:
     """W-B3C-06：owner_id 视图（含他人）下 5 个写接口全部只读。"""
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_admin_other_owner_view_is_403(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_admin_other_owner_view_is_403(self, accounts_db: Database, kind: str) -> None:
         before = await _row(accounts_db, 12)
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 12, _admin(), owner_id=2)
@@ -411,9 +375,7 @@ class TestOwnerViewIsReadOnly:
         if kind == "test":
             assert _PROBE_CALLS["account_ids"] == []
 
-    async def test_admin_own_owner_view_cannot_write_other_account(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_own_owner_view_cannot_write_other_account(self, accounts_db: Database) -> None:
         """owner_id=自己 但目标属于他人 → 视图与目标不一致，仍只读。"""
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 12, _admin(), owner_id=1)
@@ -425,37 +387,27 @@ class TestOwnerViewIsReadOnly:
 class TestOwnerViewSelfWrite:
     """W-B3C-07：admin owner_id=自己 写自己账号正常。"""
 
-    async def test_update_self_with_own_owner_view(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_update_self_with_own_owner_view(self, accounts_db: Database) -> None:
         result = await _invoke("update", 11, _admin(), owner_id=1)
         assert result["name"] == "改名"
         assert (await _row(accounts_db, 11))["name"] == "改名"
 
-    async def test_environment_self_with_own_owner_view_succeeds(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_environment_self_with_own_owner_view_succeeds(self, accounts_db: Database) -> None:
         result = await _invoke("environment", 11, _admin(), owner_id=1)
         assert result["environment"] == "LIVE"
         assert (await _row(accounts_db, 11))["environment"] == "LIVE"
 
-    async def test_test_self_with_own_owner_view_starts_worker(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_test_self_with_own_owner_view_starts_worker(self, accounts_db: Database) -> None:
         result = await _invoke("test", 11, _admin(), owner_id=1)
         assert result["ok"] is True
         assert _PROBE_CALLS["account_ids"] == [11]
 
-    async def test_activate_self_with_own_owner_view_is_idempotent(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_activate_self_with_own_owner_view_is_idempotent(self, accounts_db: Database) -> None:
         result = await _invoke("activate", 11, _admin(), owner_id=1)
         assert result["changed"] is False
         assert (await _row(accounts_db, 11))["is_active"] is True
 
-    async def test_delete_self_with_own_owner_view(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_delete_self_with_own_owner_view(self, accounts_db: Database) -> None:
         await _invoke("delete", 11, _admin(), owner_id=1)
         assert await _row(accounts_db, 11) is None
 
@@ -464,9 +416,7 @@ class TestGlobalScope:
     """W-B3C-08：admin scope=global 可跨 owner 写全部 5 个接口。"""
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_global_admin_can_write_other_owner(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_global_admin_can_write_other_owner(self, accounts_db: Database, kind: str) -> None:
         await _invoke(kind, 12, _admin(), scope="global")
         row = await _row(accounts_db, 12)
         if kind == "delete":
@@ -480,17 +430,13 @@ class TestGlobalScope:
         if kind == "test":
             assert row["last_test_ok"] is True
 
-    async def test_global_admin_activate_other_owner_switches_target_owner(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_global_admin_activate_other_owner_switches_target_owner(self, accounts_db: Database) -> None:
         """W-B3C-10：切换按目标账号 owner 执行，不切到 actor 自己的 owner。"""
         result = await _invoke("activate", 14, _admin(), scope="global")
         assert result["changed"] is True
         assert await _active_ids(accounts_db) == {11, 14}
 
-    async def test_global_admin_can_write_null_owner_account(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_global_admin_can_write_null_owner_account(self, accounts_db: Database) -> None:
         """W-B3C-12：owner_id IS NULL 仅 global admin 可写。"""
         await _invoke("update", 13, _admin(), scope="global")
         assert (await _row(accounts_db, 13))["name"] == "改名"
@@ -518,44 +464,34 @@ class TestNormalUser:
         assert result["changed"] is False
 
     @pytest.mark.parametrize("kind", ("update", "delete", "test", "activate"))
-    async def test_normal_user_other_account_is_404(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_normal_user_other_account_is_404(self, accounts_db: Database, kind: str) -> None:
         before = await _row(accounts_db, 11)
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 11, _user())
         assert exc.value.status_code == 404
         assert await _row(accounts_db, 11) == before
 
-    async def test_normal_user_environment_is_admin_only(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_environment_is_admin_only(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("environment", 12, _user())
         assert exc.value.status_code == 403
         assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_normal_user_owner_id_is_403(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_normal_user_owner_id_is_403(self, accounts_db: Database, kind: str) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 12, _user(), owner_id=2)
         assert exc.value.status_code == 403
         assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_normal_user_global_scope_is_403(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_normal_user_global_scope_is_403(self, accounts_db: Database, kind: str) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 12, _user(), scope="global")
         assert exc.value.status_code == 403
         assert _code(exc) == GLOBAL_SCOPE_ADMIN_ONLY
 
-    async def test_normal_user_null_owner_account_is_404(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_null_owner_account_is_404(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 13, _user())
         assert exc.value.status_code == 404
@@ -565,9 +501,7 @@ class TestScopeConflict:
     """W-B3C-11：owner_id 与 scope 冲突 / 非法 scope → 422。"""
 
     @pytest.mark.parametrize("scope", ("global", "self", "OWNER"))
-    async def test_owner_id_with_scope_is_422(
-        self, accounts_db: Database, scope: str
-    ) -> None:
+    async def test_owner_id_with_scope_is_422(self, accounts_db: Database, scope: str) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 12, _admin(), owner_id=2, scope=scope)
         assert exc.value.status_code == 422
@@ -575,9 +509,7 @@ class TestScopeConflict:
         assert (await _row(accounts_db, 12))["name"] == "acct-12"
 
     @pytest.mark.parametrize("scope", ("self", "owner", "GLOBAL", " "))
-    async def test_invalid_scope_is_422(
-        self, accounts_db: Database, scope: str
-    ) -> None:
+    async def test_invalid_scope_is_422(self, accounts_db: Database, scope: str) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("delete", 12, _admin(), scope=scope)
         assert exc.value.status_code == 422
@@ -603,9 +535,7 @@ class TestReadPathsUnchanged:
         assert {row["id"] for row in result["accounts"]} == {12, 14}
         assert result["scope"] == "owner"
 
-    async def test_admin_switch_preflight_still_reads(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_switch_preflight_still_reads(self, accounts_db: Database) -> None:
         result = await accounts_module.switch_preflight(14, _admin())
         assert result["target_account_id"] == 14
 
@@ -613,9 +543,7 @@ class TestReadPathsUnchanged:
 class TestServiceScope:
     """service 层直接调用同样 fail-closed（不依赖路由层）。"""
 
-    async def test_service_normal_user_other_owner_is_404(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_service_normal_user_other_owner_is_404(self, accounts_db: Database) -> None:
         service = AccountService()
         with pytest.raises(KeyError):
             await service.update_account(
@@ -625,9 +553,7 @@ class TestServiceScope:
             )
         assert (await _row(accounts_db, 11))["name"] == "acct-11"
 
-    async def test_service_admin_cross_owner_needs_global(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_service_admin_cross_owner_needs_global(self, accounts_db: Database) -> None:
         service = AccountService()
         with pytest.raises(AccountWriteScopeError) as exc:
             await service.delete_account(
@@ -645,9 +571,7 @@ class TestServiceScope:
 class TestSuccessAudit:
     """update/delete/test 成功写审计；detail 不含凭证。"""
 
-    async def test_update_writes_audit_without_secret_values(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_update_writes_audit_without_secret_values(self, accounts_db: Database) -> None:
         await accounts_module.update_account(
             12,
             accounts_module.AccountPatch(
@@ -680,12 +604,8 @@ class TestSuccessAudit:
         # 成功写不得产生拒绝审计。
         assert await _audit_rows(accounts_db, "account.write_denied") == []
 
-    async def test_delete_writes_audit_with_owner_and_instances(
-        self, accounts_db: Database
-    ) -> None:
-        await accounts_module.delete_account(
-            12, _user(), request=_http_request("DELETE", "/api/accounts/12")
-        )
+    async def test_delete_writes_audit_with_owner_and_instances(self, accounts_db: Database) -> None:
+        await accounts_module.delete_account(12, _user(), request=_http_request("DELETE", "/api/accounts/12"))
         rows = await _audit_rows(accounts_db, "account.deleted")
         assert len(rows) == 1
         assert rows[0]["actor"] == "user:2"
@@ -703,12 +623,8 @@ class TestSuccessAudit:
         assert detail["instances_cleared"] == []
         assert detail["active_instances_stopped"] == []
 
-    async def test_test_writes_audit_with_result_summary(
-        self, accounts_db: Database
-    ) -> None:
-        await accounts_module.test_account(
-            12, _user(), request=_http_request("POST", "/api/accounts/12/test")
-        )
+    async def test_test_writes_audit_with_result_summary(self, accounts_db: Database) -> None:
+        await accounts_module.test_account(12, _user(), request=_http_request("POST", "/api/accounts/12/test"))
         rows = await _audit_rows(accounts_db, "account.tested")
         assert len(rows) == 1
         assert rows[0]["actor"] == "user:2"
@@ -739,9 +655,7 @@ class TestSuccessAudit:
             cross_owner=True,
         )
 
-    async def test_activate_existing_audit_has_scope_fields(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_activate_existing_audit_has_scope_fields(self, accounts_db: Database) -> None:
         await _invoke("activate", 14, _admin(), scope="global")
         rows = await _audit_rows(accounts_db, "account.switch")
         assert len(rows) == 1
@@ -757,14 +671,10 @@ class TestSuccessAudit:
             cross_owner=True,
         )
 
-    async def test_environment_existing_audit_has_scope_fields(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_environment_existing_audit_has_scope_fields(self, accounts_db: Database) -> None:
         await _invoke("environment", 12, _admin(), scope="global")
         rows = await _audit_rows(accounts_db, "account.environment_changed")
-        corrections = [
-            row for row in rows if row["detail"].get("reason") == "admin_correction"
-        ]
+        corrections = [row for row in rows if row["detail"].get("reason") == "admin_correction"]
         assert len(corrections) == 1
         assert corrections[0]["actor"] == "admin:1"
         detail = corrections[0]["detail"]
@@ -783,9 +693,7 @@ class TestWriteDeniedAudit:
     """被 scope 拒绝的写请求写 ``account.write_denied``（不含凭证）。"""
 
     @pytest.mark.parametrize("kind", WRITE_KINDS)
-    async def test_all_write_endpoints_audit_denied(
-        self, accounts_db: Database, kind: str
-    ) -> None:
+    async def test_all_write_endpoints_audit_denied(self, accounts_db: Database, kind: str) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke(kind, 12, _admin())
         assert exc.value.status_code == 403
@@ -799,9 +707,7 @@ class TestWriteDeniedAudit:
         assert detail["method"] == method
         assert detail["path"] == path_template.format(account_id=12)
 
-    async def test_admin_cross_owner_denied_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_admin_cross_owner_denied_is_audited(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 12, _admin())
         assert exc.value.status_code == 403
@@ -841,9 +747,7 @@ class TestWriteDeniedAudit:
             view_owner_id=2,
         )
 
-    async def test_normal_user_other_account_404_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_other_account_404_is_audited(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("test", 11, _user())
         assert exc.value.status_code == 404
@@ -862,9 +766,7 @@ class TestWriteDeniedAudit:
             cross_owner=True,
         )
 
-    async def test_normal_user_owner_id_403_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_owner_id_403_is_audited(self, accounts_db: Database) -> None:
         """reviewer 一般项：resolve_write_scope 的 403 也写拒绝审计。"""
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 12, _user(), owner_id=2)
@@ -890,9 +792,7 @@ class TestWriteDeniedAudit:
             view_owner_id=2,
         )
 
-    async def test_normal_user_global_scope_403_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_normal_user_global_scope_403_is_audited(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException) as exc:
             await _invoke("delete", 12, _user(), scope="global")
         assert exc.value.status_code == 403
@@ -907,9 +807,7 @@ class TestWriteDeniedAudit:
         assert detail["method"] == "DELETE"
         assert detail["path"] == "/api/accounts/12"
 
-    async def test_owner_id_with_scope_422_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_owner_id_with_scope_422_is_audited(self, accounts_db: Database) -> None:
         """reviewer 一般项：owner_id 与 scope 冲突的 422 也写拒绝审计。"""
         with pytest.raises(HTTPException) as exc:
             await _invoke("update", 12, _admin(), owner_id=2, scope="global")
@@ -935,9 +833,7 @@ class TestWriteDeniedAudit:
             view_owner_id=2,
         )
 
-    async def test_environment_router_admin_only_403_is_audited(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_environment_router_admin_only_403_is_audited(self, accounts_db: Database) -> None:
         """reviewer 一般项：environment 路由层 403 也写拒绝审计。"""
         with pytest.raises(HTTPException) as exc:
             await _invoke("environment", 12, _user())
@@ -961,9 +857,7 @@ class TestWriteDeniedAudit:
             cross_owner=False,
         )
 
-    async def test_denied_audit_does_not_contain_secret_values(
-        self, accounts_db: Database
-    ) -> None:
+    async def test_denied_audit_does_not_contain_secret_values(self, accounts_db: Database) -> None:
         with pytest.raises(HTTPException):
             await accounts_module.update_account(
                 12,
@@ -986,9 +880,7 @@ class TestWriteDeniedAudit:
         async def _broken_audit(**kwargs: Any) -> None:
             raise RuntimeError("audit store down")
 
-        monkeypatch.setattr(
-            accounts_module, "record_account_write_denied", _broken_audit
-        )
+        monkeypatch.setattr(accounts_module, "record_account_write_denied", _broken_audit)
         with pytest.raises(HTTPException) as forbidden:
             await _invoke("update", 12, _admin())
         assert forbidden.value.status_code == 403
@@ -1015,9 +907,7 @@ class TestLockedRecheckRefreshingGet:
     4 个账号写路径的“锁前/锁内两次 scope 校验”会退化成同一份旧归属。
     """
 
-    @pytest.mark.parametrize(
-        "kind", ("update", "delete", "environment", "activate")
-    )
+    @pytest.mark.parametrize("kind", ("update", "delete", "environment", "activate"))
     async def test_locked_get_uses_populate_existing(
         self,
         accounts_db: Database,
@@ -1027,9 +917,7 @@ class TestLockedRecheckRefreshingGet:
         real_get = AsyncSession.get
         locked_calls: list[dict[str, Any]] = []
 
-        async def _recording_get(
-            self: AsyncSession, entity: Any, ident: Any, **kwargs: Any
-        ) -> Any:
+        async def _recording_get(self: AsyncSession, entity: Any, ident: Any, **kwargs: Any) -> Any:
             result = await real_get(self, entity, ident, **kwargs)
             if entity is TradeAccount and kwargs.get("with_for_update"):
                 locked_calls.append(dict(kwargs))
@@ -1040,9 +928,7 @@ class TestLockedRecheckRefreshingGet:
         assert locked_calls, f"{kind} 未对账号行加锁"
         assert all(call.get("populate_existing") is True for call in locked_calls)
 
-    async def test_populate_existing_get_emits_for_update_and_refreshes(
-        self, db: Database
-    ) -> None:
+    async def test_populate_existing_get_emits_for_update_and_refreshes(self, db: Database) -> None:
         """SQL 证据：身份缓存命中时仍发 FOR UPDATE 并读到并发转移后的归属。"""
         async with db.session() as session:
             session.add_all([_admin(), _user()])
@@ -1087,9 +973,7 @@ class TestLockedRecheckRefreshingGet:
                 assert refreshed.owner_id == 2
                 assert any("FOR UPDATE" in sql.upper() for sql in statements)
         finally:
-            event.remove(
-                db.engine.sync_engine, "before_cursor_execute", _capture
-            )
+            event.remove(db.engine.sync_engine, "before_cursor_execute", _capture)
 
 
 class TestTestConnectionScopeBeforeCooldown:
@@ -1113,9 +997,7 @@ class TestTestConnectionScopeBeforeCooldown:
     ) -> None:
         # 冷却窗口故意设成 30s；修复前会先睡满冷却，2s 超时即失败。
         monkeypatch.setattr(account_service_module, "_PROBE_COOLDOWN", 30)
-        monkeypatch.setattr(
-            account_service_module, "_LAST_PROBE_END", time.monotonic()
-        )
+        monkeypatch.setattr(account_service_module, "_LAST_PROBE_END", time.monotonic())
         user = _admin() if actor == "admin" else _user()
         with pytest.raises(HTTPException) as exc:
             await asyncio.wait_for(_invoke("test", account_id, user), timeout=2)

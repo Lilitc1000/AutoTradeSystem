@@ -72,9 +72,7 @@ async def test_downgrade_recreates_legacy_index_and_upgrade_drops_again(
     run_alembic("downgrade", PREVIOUS_REVISION, url=url)
     downgraded = await _trade_index_definitions(url)
     assert "UNIQUE INDEX" in downgraded[LEGACY_INDEX]
-    assert "WHERE ((trade_id IS NOT NULL) AND (account_id IS NULL))" in (
-        downgraded[LEGACY_INDEX]
-    )
+    assert "WHERE ((trade_id IS NOT NULL) AND (account_id IS NULL))" in (downgraded[LEGACY_INDEX])
 
     run_alembic("upgrade", current_head(), url=url)
     upgraded = await _trade_index_definitions(url)

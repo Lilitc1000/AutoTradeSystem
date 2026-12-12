@@ -73,9 +73,7 @@ class FakeRunner:
 class RollStatusRunner(FakeRunner):
     """在 refresh_roll_data 子进程成功时写 --status-json，供 maintenance 解析。"""
 
-    def __init__(
-        self, payload: dict[str, object], results: dict[str, bool] | None = None
-    ) -> None:
+    def __init__(self, payload: dict[str, object], results: dict[str, bool] | None = None) -> None:
         super().__init__(results)
         self.payload = payload
 
@@ -83,9 +81,7 @@ class RollStatusRunner(FakeRunner):
         ok = super().__call__(cmd)
         if ok and "refresh_roll_data.py" in " ".join(cmd):
             index = cmd.index("--status-json")
-            Path(cmd[index + 1]).write_text(
-                json.dumps(self.payload, ensure_ascii=False), encoding="utf-8"
-            )
+            Path(cmd[index + 1]).write_text(json.dumps(self.payload, ensure_ascii=False), encoding="utf-8")
         return ok
 
 
@@ -120,9 +116,7 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path.write_text(json.dumps({"rb": {"2026-11-06": "rb2601"}}), encoding="utf-8")
     monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
     # 一致性完整报告默认写真实 data/acceptance；单测隔离到 tmp，避免污染。
-    monkeypatch.setattr(
-        maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency"
-    )
+    monkeypatch.setattr(maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency")
     monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
     monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
     # 可追溯性门禁默认不扫描真实 data/bars：品种列表置空即快速通过；
@@ -132,6 +126,4 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # repair 语义由 TestDerivedDirtyRepair 注入 reader/runner 直接测。
     monkeypatch.setattr(maintenance.derived_repair, "read_dirty_entries", lambda *_a, **_k: [])
     # repair_symbols 默认会建 Redis 连接取 per-symbol 锁：测试用最小替身。
-    monkeypatch.setattr(
-        maintenance.derived_repair, "_redis_connection", lambda: FakeLockRedis()
-    )
+    monkeypatch.setattr(maintenance.derived_repair, "_redis_connection", lambda: FakeLockRedis())

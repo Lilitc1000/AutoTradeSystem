@@ -58,15 +58,11 @@ async def test_before_21_skips(db, monkeypatch: pytest.MonkeyPatch) -> None:
         assert instance.daily_pnl == Decimal("1200")
 
 
-async def test_utc_cross_midnight_uses_cst_21h_boundary(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_utc_cross_midnight_uses_cst_21h_boundary(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """UTC 输入也必须按 CST 21:00 判定：12:59:59 跳过，13:00 日切。"""
     await _seed(db)
     monkeypatch.setattr(day_roll, "database", db)
-    skipped = await day_roll.rollover_daily_pnl(
-        datetime(2026, 11, 2, 12, 59, 59, tzinfo=UTC)
-    )
+    skipped = await day_roll.rollover_daily_pnl(datetime(2026, 11, 2, 12, 59, 59, tzinfo=UTC))
     assert skipped["rolled"] == 0
     rolled = await day_roll.rollover_daily_pnl(datetime(2026, 11, 2, 13, 0, tzinfo=UTC))
     assert rolled["rolled"] == 1
@@ -147,9 +143,7 @@ async def _seed_account_trade(
         )
 
 
-async def test_rollover_isolates_accounts_and_is_idempotent(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_rollover_isolates_accounts_and_is_idempotent(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """A/B 两个账号分别写 DailyPnl，重复日切不新增行。"""
     async with db.session() as session:
         strategy = models.Strategy(
@@ -210,14 +204,10 @@ async def test_rollover_isolates_accounts_and_is_idempotent(
     assert again["rolled"] == 0
     assert again["skipped"] == 2
     async with db.session() as session:
-        assert (
-            await session.execute(select(models.DailyPnl))
-        ).scalars().all().__len__() == 2
+        assert (await session.execute(select(models.DailyPnl))).scalars().all().__len__() == 2
 
 
-async def test_rollover_skips_instance_with_multiple_accounts(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_rollover_skips_instance_with_multiple_accounts(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """跨账号实例不写 DailyPnl/不清零，同时停止实例并写 P0 风险事件。"""
     await _seed(db)
     await _seed_account_trade(
@@ -247,32 +237,34 @@ async def test_rollover_skips_instance_with_multiple_accounts(
         assert (await session.execute(select(models.DailyPnl))).scalars().all() == []
         instance = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == "si-day"
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == "si-day")
             )
         ).scalar_one()
         assert instance.daily_pnl == Decimal("1200")  # 运行期也不得被清零
         assert instance.status == "STOPPED"
         assert "跨多个交易账号" in str(instance.last_error)
         events = (
-            await session.execute(
-                select(models.RiskEvent).where(
-                    models.RiskEvent.rule == day_roll.DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE
+            (
+                await session.execute(
+                    select(models.RiskEvent).where(models.RiskEvent.rule == day_roll.DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(events) == 1
         assert events[0].severity == RiskSeverity.CRITICAL
         assert events[0].instance_id == "si-day"
         assert events[0].detail["account_ids"] == [101, 102]
         audits = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "strategy.day_roll_account_ambiguous"
+            (
+                await session.execute(
+                    select(models.AuditLog).where(models.AuditLog.action == "strategy.day_roll_account_ambiguous")
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(audits) == 1
 
     # 重复日切：不重复写风险事件/审计，也不改变实例状态。
@@ -281,10 +273,12 @@ async def test_rollover_skips_instance_with_multiple_accounts(
     assert again["stopped"] == []
     async with db.session() as session:
         events = (
-            await session.execute(
-                select(models.RiskEvent).where(
-                    models.RiskEvent.rule == day_roll.DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE
+            (
+                await session.execute(
+                    select(models.RiskEvent).where(models.RiskEvent.rule == day_roll.DAY_ROLL_ACCOUNT_AMBIGUOUS_RULE)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(events) == 1

@@ -60,17 +60,14 @@ class SettlementCostProfileReadPort(CostProfileReadPort):
         missing = sorted(wanted - latest.keys())
         if missing:
             raise CostProfileUnavailable(
-                f"品种 {', '.join(missing)} 缺少 {trade_date} 适用的成本配置"
-                "（COST_PROFILE_NOT_FOUND，已拒绝报单）"
+                f"品种 {', '.join(missing)} 缺少 {trade_date} 适用的成本配置（COST_PROFILE_NOT_FOUND，已拒绝报单）"
             )
         snapshots: list[CostProfileSnapshot] = []
         for symbol in sorted(latest):
             try:
                 profile = row_to_profile(latest[symbol])
             except CostProfileError as exc:
-                raise CostProfileUnavailable(
-                    f"品种 {symbol} 成本配置非法（{exc.code}）：{exc.message}"
-                ) from exc
+                raise CostProfileUnavailable(f"品种 {symbol} 成本配置非法（{exc.code}）：{exc.message}") from exc
             snapshots.append(CostProfileSnapshot(profile=profile))
         return tuple(snapshots)
 

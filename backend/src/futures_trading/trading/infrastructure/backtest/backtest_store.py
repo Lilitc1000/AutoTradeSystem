@@ -41,9 +41,7 @@ def save_equity_curve(run_id: str, points: list[tuple[datetime, Decimal]]) -> Pa
         return None
     path = equity_path(run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame = pd.DataFrame(
-        [{"ts": ts, "equity": str(equity)} for ts, equity in points]
-    )
+    frame = pd.DataFrame([{"ts": ts, "equity": str(equity)} for ts, equity in points])
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         frame.to_parquet(tmp, index=False)
@@ -65,13 +63,10 @@ def load_equity_curve(run_id: str, max_points: int = 2000) -> list[dict[str, str
     limit = max(2, max_points)
     if len(frame) > limit:
         # 等距取 limit 个点并强制包含首尾，避免 step 采样多出一点或漏掉末端。
-        indices = sorted(
-            {round(i * (len(frame) - 1) / (limit - 1)) for i in range(limit)}
-        )
+        indices = sorted({round(i * (len(frame) - 1) / (limit - 1)) for i in range(limit)})
         frame = frame.iloc[indices]
     return [
-        {"ts": pd.Timestamp(row.ts).isoformat(), "equity": str(row.equity)}
-        for row in frame.itertuples(index=False)
+        {"ts": pd.Timestamp(row.ts).isoformat(), "equity": str(row.equity)} for row in frame.itertuples(index=False)
     ]
 
 

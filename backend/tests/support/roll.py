@@ -146,9 +146,7 @@ async def seed_plan(
             direction=direction,
             trigger_source="validated_event",
             status=status,
-            ownership_kind=(
-                "MIXED" if strategy > 0 and manual > 0 else ("STRATEGY" if strategy > 0 else "MANUAL")
-            ),
+            ownership_kind=("MIXED" if strategy > 0 and manual > 0 else ("STRATEGY" if strategy > 0 else "MANUAL")),
             planned_qty=planned,
             strategy_qty=strategy,
             manual_qty=manual,
@@ -218,9 +216,7 @@ async def seed_plan(
             legs.append(
                 RollLeg(
                     plan_id=int(plan.id),
-                    leg_group=(
-                        "STRATEGY" if protective.instance_id else "MANUAL"
-                    ),
+                    leg_group=("STRATEGY" if protective.instance_id else "MANUAL"),
                     leg_type="PROTECTIVE_CANCEL",
                     seq=index,
                     contract=old_contract,
@@ -235,18 +231,14 @@ async def seed_plan(
             legs.append(
                 RollLeg(
                     plan_id=int(plan.id),
-                    leg_group=(
-                        "STRATEGY" if protective.instance_id else "MANUAL"
-                    ),
+                    leg_group=("STRATEGY" if protective.instance_id else "MANUAL"),
                     leg_type="PROTECTIVE_REBUILD",
                     seq=index,
                     contract=new_contract,
                     direction=direction,
                     quantity=Decimal(protective.quantity),
                     filled_qty=Decimal("0"),
-                    cost_basis_source=(
-                        "OWNERSHIP" if protective.instance_id else "TRADES"
-                    ),
+                    cost_basis_source=("OWNERSHIP" if protective.instance_id else "TRADES"),
                     cost_basis_price=Decimal("3000"),
                     protective_id=protective.protective_id,
                     status="PENDING",
@@ -420,22 +412,14 @@ def make_deps(
 
 async def load_legs(db: Database, plan_id: str) -> list[RollLeg]:
     async with db.session() as session:
-        plan = (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one()
-        rows = await session.execute(
-            select(RollLeg)
-            .where(RollLeg.plan_id == int(plan.id))
-            .order_by(RollLeg.id)
-        )
+        plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one()
+        rows = await session.execute(select(RollLeg).where(RollLeg.plan_id == int(plan.id)).order_by(RollLeg.id))
         return list(rows.scalars())
 
 
 async def reload_plan(db: Database, plan_id: str) -> RollPlan:
     async with db.session() as session:
-        return (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one()
+        return (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one()
 
 
 async def load_ownership(db: Database, account_id: int, symbol: str) -> StrategyPositionOwnership | None:

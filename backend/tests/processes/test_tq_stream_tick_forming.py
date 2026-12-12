@@ -67,9 +67,7 @@ def _kl_ns(pairs: list[tuple[str, float]]) -> pd.DataFrame:
     """按北京时间构造 tqsdk 真实格式的 kline（datetime=UTC 纳秒纪元）。"""
     return pd.DataFrame(
         {
-            "datetime": [
-                pd.Timestamp(ts, tz="Asia/Shanghai").tz_convert("UTC").value for ts, _ in pairs
-            ],
+            "datetime": [pd.Timestamp(ts, tz="Asia/Shanghai").tz_convert("UTC").value for ts, _ in pairs],
             "open": [close - 5 for _, close in pairs],
             "high": [close + 5 for _, close in pairs],
             "low": [close - 10 for _, close in pairs],
@@ -192,9 +190,7 @@ class TestFinalComesFromTqKline:
             minutes=1,
             emit_forming=False,
         )
-        assert [(int(r["datetime"]), final) for r, final in rows] == [
-            (int(kl["datetime"].iloc[0]), True)
-        ]
+        assert [(int(r["datetime"]), final) for r, final in rows] == [(int(kl["datetime"].iloc[0]), True)]
         assert last_final[key] == str(kl["datetime"].iloc[0])
 
     def test_next_kline_finalizes_previous_bar(self) -> None:
@@ -231,16 +227,12 @@ class TestFinalComesFromTqKline:
             minutes=1,
             emit_forming=False,
         )
-        assert [int(r["datetime"]) for r, final in rows if final] == [
-            int(kl2["datetime"].iloc[1])
-        ]
+        assert [int(r["datetime"]) for r, final in rows if final] == [int(kl2["datetime"].iloc[1])]
         assert float(rows[0][0]["close"]) == 3505.0
 
 
 class TestBatchAppendIdempotent:
-    def test_batch_append_once_and_repeat_is_idempotent(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_batch_append_once_and_repeat_is_idempotent(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         bars = [
             _bar_from_row(_row_at("2026-11-10 09:00", 3500.0), "rb", 1, "rb2701"),
@@ -258,9 +250,7 @@ class TestBatchAppendIdempotent:
             "09:02:00",
         ]
 
-    def test_final_overwrites_same_ts_value(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_final_overwrites_same_ts_value(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """同 ts 后到的 final 覆盖先前值（append_bars keep=last）。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         early = _bar_from_row(_row_at("2026-11-10 09:01", 3501.0), "rb", 1, "rb2701")
@@ -298,15 +288,10 @@ class TestStartupWatermark:
         expected = pd.Timestamp("2026-11-10 09:02", tz="Asia/Shanghai").tz_convert("UTC").value
         assert _watermark_from_parquet(beijing) == str(expected)
 
-    def test_latest_ts_reads_last_row_group(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_latest_ts_reads_last_row_group(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """大文件只读最后一个 row group：水位必须来自最新一根。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        bars = [
-            _bar_from_row(_row_at(f"2026-11-10 09:0{m}", 3500.0 + m), "rb", 1, "rb2701")
-            for m in range(3)
-        ]
+        bars = [_bar_from_row(_row_at(f"2026-11-10 09:0{m}", 3500.0 + m), "rb", 1, "rb2701") for m in range(3)]
         path = tmp_path / "bars" / "1m" / "rb.parquet"
         path.parent.mkdir(parents=True)
         # 每行一个 row group，强制“最后组”与“第 0 组”不同
@@ -318,10 +303,7 @@ class TestStartupWatermark:
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         # 停机前已落盘 09:00-09:02 三根；最后一根模拟旧版 forming 的近似值
-        old = [
-            _bar_from_row(_row_at(f"2026-11-10 09:0{m}", 3500.0 + m), "rb", 1, "rb2701")
-            for m in range(3)
-        ]
+        old = [_bar_from_row(_row_at(f"2026-11-10 09:0{m}", 3500.0 + m), "rb", 1, "rb2701") for m in range(3)]
         old[-1] = _bar_from_row(_row_at("2026-11-10 09:02", 9999.0), "rb", 1, "rb2701")
         parquet_store.append_bars(old, "rb", "1m")
 
@@ -332,9 +314,7 @@ class TestStartupWatermark:
         assert watermarks[("rb", "1m")] == _watermark_from_parquet(datetime(2026, 11, 10, 9, 1))
 
         # 重启后 TQ 序列已推进到 09:05（完成）+ 09:06（forming）
-        kl = _kl_ns(
-            [(f"2026-11-10 09:0{m}", 3500.0 + m) for m in range(7)]
-        )
+        kl = _kl_ns([(f"2026-11-10 09:0{m}", 3500.0 + m) for m in range(7)])
         last_forming: dict[tuple[str, str], str] = {}
         last_final: dict[tuple[str, str], str] = {}
         rows = _collect_persist_rows(
@@ -356,9 +336,7 @@ class TestStartupWatermark:
         ]
 
         # 批量补写后：09:00-09:05 连续，无 forming 根
-        new_bars = [
-            _bar_from_row(row, "rb", 1, "rb2701") for row, final in rows if final
-        ]
+        new_bars = [_bar_from_row(row, "rb", 1, "rb2701") for row, final in rows if final]
         parquet_store.append_bars(new_bars, "rb", "1m")
         df = pd.read_parquet(tmp_path / "bars" / "1m" / "rb.parquet")
         assert list(pd.to_datetime(df["ts"]).dt.strftime("%H:%M")) == [
@@ -422,9 +400,7 @@ class TestStartupWatermark:
             minutes=1,
             emit_forming=False,
         )
-        assert [int(r["datetime"]) for r, _ in rows] == [
-            int(resumed["datetime"].iloc[m]) for m in range(1, 5)
-        ]
+        assert [int(r["datetime"]) for r, _ in rows] == [int(resumed["datetime"].iloc[m]) for m in range(1, 5)]
 
 
 class TestSynthetic86Scale:
@@ -469,9 +445,7 @@ class TestSynthetic86Scale:
         symbols = [f"s{i:02d}" for i in range(86)]
         aggs = {symbol: BarAggregator(symbol, 1) for symbol in symbols}
         for index, symbol in enumerate(symbols):
-            aggs[symbol].on_tick(
-                _tick(T0, str(3000 + index), volume=1000 + index, oi=500 + index)
-            )
+            aggs[symbol].on_tick(_tick(T0, str(3000 + index), volume=1000 + index, oi=500 + index))
         last_final = {symbol: T0 for symbol in symbols}
         assert _collect_forming_bars(aggs, last_final, {}) == []
 
@@ -529,12 +503,8 @@ class TestSessionEndDetection:
 
     def test_recent_session_end_only_after_actual_close(self) -> None:
         assert _recent_session_end("rb", datetime(2026, 11, 10, 11, 29, 59)) is None
-        assert _recent_session_end(
-            "rb", datetime(2026, 11, 10, 11, 30, 1)
-        ) == datetime(2026, 11, 10, 11, 30)
-        assert _recent_session_end(
-            "ag", datetime(2026, 11, 11, 2, 30, 5)
-        ) == datetime(2026, 11, 11, 2, 30)
+        assert _recent_session_end("rb", datetime(2026, 11, 10, 11, 30, 1)) == datetime(2026, 11, 10, 11, 30)
+        assert _recent_session_end("ag", datetime(2026, 11, 11, 2, 30, 5)) == datetime(2026, 11, 11, 2, 30)
         # 午休中段没有刚结束的 session，不得反复 flush
         assert _recent_session_end("rb", datetime(2026, 11, 10, 12, 0)) is None
 
@@ -600,9 +570,7 @@ class TestTickFinalDrivesAggregation:
         agg = MultiIntervalAggregator("rb")
         for minute in range(0, 30):
             agg.on_final(_minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute))
-        corrected = _minute_bar(
-            datetime(2026, 11, 10, 11, 29), 3600, volume=99
-        )
+        corrected = _minute_bar(datetime(2026, 11, 10, 11, 29), 3600, volume=99)
         # 已 final 桶先收到迟到 1m（TQ 后到）：默认不重写
         assert agg.on_final(corrected) == []
         rows = agg.override_final(corrected)
@@ -654,9 +622,7 @@ class TestTickInsufficientCoverage:
         assert not state.take_insufficient("rb", last.ts)
 
     def test_tick_final_payload_is_provisional_and_tq_is_not(self) -> None:
-        tick_bar = replace(
-            _minute_bar(datetime(2026, 11, 10, 14, 59)), final=True, provisional=True
-        )
+        tick_bar = replace(_minute_bar(datetime(2026, 11, 10, 14, 59)), final=True, provisional=True)
         payload = _payload_from_bar(tick_bar, "rb2701")
         assert payload["final"] is True
         assert payload["provisional"] is True
@@ -676,9 +642,7 @@ class TestProvisionalNotPersisted:
 
     def test_provisional_1m_not_queued(self) -> None:
         pending: dict[tuple[str, str, str], list[Bar]] = {}
-        provisional = replace(
-            _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
-        )
+        provisional = replace(_minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True)
         assert _queue_persist_bars(pending, "rb", "1m", [provisional]) == 0
         assert pending == {}
 
@@ -688,9 +652,7 @@ class TestProvisionalNotPersisted:
         """provisional 不入 pending → 无 Parquet 文件 → 重启 load_bars/水位为空。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         pending: dict[tuple[str, str, str], list[Bar]] = {}
-        provisional = replace(
-            _minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True
-        )
+        provisional = replace(_minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True)
         _queue_persist_bars(pending, "rb", "1m", [provisional])
         for (symbol, interval, _source), bars in pending.items():
             parquet_store.append_bars(bars, symbol, interval)
@@ -699,9 +661,7 @@ class TestProvisionalNotPersisted:
         assert parquet_store.load_bars("rb", "1m") is None
         assert _load_watermarks({("rb", "1m"): object()}) == {}
 
-    def test_tq_final_1m_is_persisted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_tq_final_1m_is_persisted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         pending: dict[tuple[str, str, str], list[Bar]] = {}
         final = _minute_bar(datetime(2026, 11, 10, 14, 59), 3500)
@@ -715,9 +675,7 @@ class TestProvisionalNotPersisted:
         # 重启水位来自 TQ final，而不是 tick provisional
         assert _load_watermarks({("rb", "1m"): object()}) != {}
 
-    def test_big_intervals_persisted_only_after_tq_final(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_big_intervals_persisted_only_after_tq_final(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """全部大周期由 tick provisional 驱动时只展示；TQ final 覆盖后才落盘。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         aggregator = MultiIntervalAggregator("rb")
@@ -725,12 +683,8 @@ class TestProvisionalNotPersisted:
 
         # 11:00–11:28 已由 TQ 定稿；仅段末 11:29 是 tick 兜底的 provisional
         for minute in range(0, 29):
-            aggregator.on_final(
-                _minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute)
-            )
-        provisional_last = replace(
-            _minute_bar(datetime(2026, 11, 10, 11, 29), 3529), provisional=True
-        )
+            aggregator.on_final(_minute_bar(datetime(2026, 11, 10, 11, minute), 3500 + minute))
+        provisional_last = replace(_minute_bar(datetime(2026, 11, 10, 11, 29), 3529), provisional=True)
         for bar in aggregator.on_final(provisional_last):
             assert bar.provisional is True
             _queue_persist_bars(pending, "rb", interval_name(bar.interval_minutes), [bar])

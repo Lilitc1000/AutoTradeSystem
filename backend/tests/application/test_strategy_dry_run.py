@@ -48,7 +48,7 @@ CODE_OPEN = (
     "\n"
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
-    "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '        ctx.open(bar.symbol, "LONG", lots=1)\n'
 )
 
 CODE_TWO_RULES = (
@@ -56,11 +56,11 @@ CODE_TWO_RULES = (
     "\n"
     "class S1(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
-    "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '        ctx.open(bar.symbol, "LONG", lots=1)\n'
     "\n"
     "class S2(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
-    "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '        ctx.open(bar.symbol, "LONG", lots=1)\n'
 )
 
 CODE_UPDATE_PROTECTIVE = (
@@ -69,7 +69,7 @@ CODE_UPDATE_PROTECTIVE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        ctx.update_protective(\n"
-    "            bar.symbol, \"STOP_LOSS\", trigger_price=bar.close\n"
+    '            bar.symbol, "STOP_LOSS", trigger_price=bar.close\n'
     "        )\n"
 )
 
@@ -272,9 +272,7 @@ def _install_fake_sandbox(
 
 @pytest.mark.asyncio
 class TestStaticLayer:
-    async def test_invalid_code_fails_static_before_sandbox(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_invalid_code_fails_static_before_sandbox(self, monkeypatch: pytest.MonkeyPatch) -> None:
         created = _install_fake_sandbox(monkeypatch, _open_result)
         result = await run_dry_run(
             **_code_inputs(source_code="def broken(:\n"),
@@ -288,17 +286,13 @@ class TestStaticLayer:
         # 静态层失败不得启动 worker。
         assert created == []
 
-    async def test_private_access_is_rejected_statically(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_private_access_is_rejected_statically(self, monkeypatch: pytest.MonkeyPatch) -> None:
         code = CODE_OPEN.replace(
             'ctx.open(bar.symbol, "LONG", lots=1)',
             'ctx._runtime.open(bar.symbol, "LONG", lots=1)',
         )
         created = _install_fake_sandbox(monkeypatch, _open_result)
-        result = await run_dry_run(
-            **_code_inputs(source_code=code), sample_profile="minimal"
-        )
+        result = await run_dry_run(**_code_inputs(source_code=code), sample_profile="minimal")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_FAILED
         assert any(error.code == "SDK_PRIVATE_ACCESS" for error in result.errors)
@@ -324,23 +318,17 @@ class TestStaticLayer:
         assert result.errors[0].code == STRATEGY_DRY_RUN_TOO_LARGE
 
     async def test_unknown_sample_profile_is_invalid(self) -> None:
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="huge"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="huge")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_FAILED
         assert result.errors[0].code == "DRY_RUN_INPUT_INVALID"
 
-    async def test_sample_unavailable_when_symbol_has_no_metadata(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_sample_unavailable_when_symbol_has_no_metadata(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def missing(symbol: str) -> Any:
             raise KeyError(symbol)
 
         monkeypatch.setattr(dry_run_samples, "get_instrument", missing)
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="default"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="default")
         assert result.ok is False
         assert result.code == DRY_RUN_SAMPLE_UNAVAILABLE
         assert result.errors[0].code == DRY_RUN_SAMPLE_UNAVAILABLE
@@ -348,9 +336,7 @@ class TestStaticLayer:
 
 @pytest.mark.asyncio
 class TestCodeSimulationWithFakeSandbox:
-    async def test_success_runs_code_in_sandbox_and_fills(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_success_runs_code_in_sandbox_and_fills(self, monkeypatch: pytest.MonkeyPatch) -> None:
         created = _install_fake_sandbox(monkeypatch, _open_result)
         # 父进程执行路径一旦被调用就让用例失败。
         monkeypatch.setattr(
@@ -376,20 +362,15 @@ class TestCodeSimulationWithFakeSandbox:
         assert result.layers[LAYER_SIMULATION].ok is True
         assert result.sample is not None and result.sample["simulated"] is True
         assert result.actions and any(
-            action.action == "OPEN" and action.status == "EXECUTED"
-            for action in result.actions
+            action.action == "OPEN" and action.status == "EXECUTED" for action in result.actions
         )
         # D3：worker 初始 history 必须为空，避免未来 bar 泄漏。
         assert created and created[0].init is not None
         assert created[0].init["history"] == []
-        assert created[0].worker_module == (
-            "futures_trading.processes.live_sandbox_worker"
-        )
+        assert created[0].worker_module == ("futures_trading.processes.live_sandbox_worker")
         assert created[0].data_dir is None
 
-    async def test_update_protective_is_skipped_without_db_side_effects(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_update_protective_is_skipped_without_db_side_effects(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """含 ctx.update_protective 的 CODE dry-run 在无 DB 下 PASS 且零写。"""
         created = _install_fake_sandbox(monkeypatch, _protective_update_result)
 
@@ -420,13 +401,9 @@ class TestCodeSimulationWithFakeSandbox:
         assert result.layers[LAYER_SIMULATION].ok is True
         # 必须真的把动作驱动到父进程，否则上面的零调用断言是空洞的。
         assert created and created[0].requests
-        assert not any(
-            error.code.startswith("PROTECTIVE") for error in result.errors
-        )
+        assert not any(error.code.startswith("PROTECTIVE") for error in result.errors)
 
-    async def test_worker_exception_fails_simulation(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_worker_exception_fails_simulation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_sandbox(
             monkeypatch,
             lambda _payload: {
@@ -438,17 +415,13 @@ class TestCodeSimulationWithFakeSandbox:
                 "private_access": False,
             },
         )
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="default"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="default")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_FAILED
         assert result.layers[LAYER_SIMULATION].ok is False
         assert any(error.code == "STATE_INVALID" for error in result.errors)
 
-    async def test_private_access_result_fails_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_private_access_result_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_sandbox(
             monkeypatch,
             lambda _payload: {
@@ -460,16 +433,12 @@ class TestCodeSimulationWithFakeSandbox:
                 "private_access": True,
             },
         )
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="default"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="default")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_FAILED
         assert any(error.code == "SDK_PRIVATE_ACCESS" for error in result.errors)
 
-    async def test_event_timeout_fails_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_event_timeout_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def slow(_payload: dict[str, Any]) -> dict[str, Any]:
             await asyncio.sleep(0.2)
             return _open_result(_payload)
@@ -484,23 +453,17 @@ class TestCodeSimulationWithFakeSandbox:
         assert result.code == STRATEGY_DRY_RUN_TIMEOUT
         assert result.errors[0].code == STRATEGY_DRY_RUN_TIMEOUT
 
-    async def test_sandbox_unavailable_fails_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_sandbox_unavailable_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def unavailable(**_kwargs: Any) -> _FakeSandbox:
             raise SandboxUnavailable("bwrap 不存在")
 
         monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", unavailable)
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="default"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="default")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_UNAVAILABLE
         assert result.layers[LAYER_SANDBOX].ok is False
 
-    async def test_risk_denied_fails_simulation(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_risk_denied_fails_simulation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_sandbox(monkeypatch, _open_result)
         result = await run_dry_run(
             **{
@@ -515,9 +478,7 @@ class TestCodeSimulationWithFakeSandbox:
         assert any(error.code == "RISK_DENIED" for error in result.errors)
         assert any(action.status == "REJECTED" for action in result.actions)
 
-    async def test_cross_rule_ownership_conflict_fails_simulation(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_cross_rule_ownership_conflict_fails_simulation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_sandbox(monkeypatch, _open_result)
         plan = _plan(rule_ids=["s1", "s2"])
         result = await run_dry_run(
@@ -531,13 +492,9 @@ class TestCodeSimulationWithFakeSandbox:
         assert result.ok is False
         assert any(error.code == "OWNERSHIP_CONFLICT" for error in result.errors)
 
-    async def test_minimal_profile_only_runs_sandbox_layer(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_minimal_profile_only_runs_sandbox_layer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_fake_sandbox(monkeypatch, _open_result)
-        result = await run_dry_run(
-            **_code_inputs(), sample_profile="minimal"
-        )
+        result = await run_dry_run(**_code_inputs(), sample_profile="minimal")
         assert result.ok is True, result.errors
         assert LAYER_SANDBOX in result.layers
         assert LAYER_SIMULATION not in result.layers
@@ -565,15 +522,11 @@ class TestIrReplay:
         assert result.sample["profile"] == "minimal"
         assert result.sample["bars"] == 1
 
-    async def test_ir_replay_exception_maps_to_failed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_ir_replay_exception_maps_to_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(_self: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("replay exploded")
 
-        monkeypatch.setattr(
-            strategy_live_runtime.IrLiveRuntime, "replay", boom
-        )
+        monkeypatch.setattr(strategy_live_runtime.IrLiveRuntime, "replay", boom)
         result = await run_dry_run(**_ir_inputs(), sample_profile="default")
         assert result.ok is False
         assert result.code == STRATEGY_DRY_RUN_FAILED
@@ -608,9 +561,7 @@ class TestIrReplay:
             params_schema={},
             params={},
         )
-        result = await run_dry_run(
-            instance=instance, version=version, sample_profile="default"
-        )
+        result = await run_dry_run(instance=instance, version=version, sample_profile="default")
         assert result.ok is True, result.errors
 
 
@@ -618,9 +569,7 @@ class TestDryRunGate:
     """保存/启动门禁：含 PROTECTIVE_UPDATE 的 CODE 不再判 STRATEGY_DRY_RUN_FAILED。"""
 
     @pytest.mark.asyncio
-    async def test_save_and_start_gate_accept_update_protective_code(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_save_and_start_gate_accept_update_protective_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from futures_trading.trading.application.strategy.dry_run import gate as gate
 
         _install_fake_sandbox(monkeypatch, _protective_update_result)
@@ -658,9 +607,7 @@ class TestDryRunGate:
             code_hash=None,
         )
         # 保存门禁：失败会抛 StrategyDryRunError。
-        await gate.ensure_prepared_dry_run(
-            prepared, client=_RealDryRunClient()
-        )
+        await gate.ensure_prepared_dry_run(prepared, client=_RealDryRunClient())
 
         instance = SimpleNamespace(
             instance_id="inst-dry",
@@ -683,9 +630,7 @@ class TestDryRunGate:
             params={},
         )
         # 启动门禁：失败会抛 StrategyDryRunError（不进 STARTING）。
-        await gate.ensure_instance_dry_run(
-            instance, version, client=_RealDryRunClient()
-        )
+        await gate.ensure_instance_dry_run(instance, version, client=_RealDryRunClient())
 
 
 class TestRiskParserParity:
@@ -750,9 +695,7 @@ class TestZeroSideEffects:
             "futures_trading.trading.application.strategy.live.strategy_live_store",
         )
         for module in imported:
-            assert not any(
-                module == item or module.startswith(item + ".") for item in forbidden
-            ), module
+            assert not any(module == item or module.startswith(item + ".") for item in forbidden), module
 
     def test_module_has_no_trade_order_publish_entry(self) -> None:
         source = inspect.getsource(strategy_dry_run)

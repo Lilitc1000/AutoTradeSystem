@@ -85,8 +85,7 @@ def _alembic(*args: str, url: str) -> subprocess.CompletedProcess[str]:
 def _alembic_ok(*args: str, url: str) -> None:
     proc = _alembic(*args, url=url)
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -99,9 +98,7 @@ async def _execute(url: str, sql: str, params: dict[str, Any] | None = None) -> 
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -127,8 +124,7 @@ async def _column_names(url: str, table: str = _TABLE) -> set[str]:
 async def _index_definition(url: str, index: str) -> str | None:
     rows = await _fetch_all(
         url,
-        "SELECT indexdef FROM pg_indexes "
-        "WHERE tablename = :table AND indexname = :index",
+        "SELECT indexdef FROM pg_indexes WHERE tablename = :table AND indexname = :index",
         {"table": _TABLE, "index": index},
     )
     return str(rows[0][0]) if rows else None
@@ -197,9 +193,7 @@ def _revision_reaches_order_outbox(revision: str) -> bool:
 async def _cleanup(url: str) -> None:
     if await _table_exists(url):
         await _execute(url, f'DELETE FROM "{_TABLE}"')
-    await _execute(
-        url, "DELETE FROM trade_accounts WHERE user_id = :user_id", {"user_id": _TEST_USER}
-    )
+    await _execute(url, "DELETE FROM trade_accounts WHERE user_id = :user_id", {"user_id": _TEST_USER})
 
 
 @pytest_asyncio.fixture
@@ -283,8 +277,7 @@ async def test_upgrade_creates_table_constraints_and_indexes(migration_url: str)
         )
         for row in await _fetch_all(
             url,
-            "SELECT conname, contype, confdeltype FROM pg_constraint "
-            "WHERE conrelid = CAST(:table AS regclass)",
+            "SELECT conname, contype, confdeltype FROM pg_constraint WHERE conrelid = CAST(:table AS regclass)",
             {"table": _TABLE},
         )
     }
@@ -300,10 +293,7 @@ async def test_upgrade_creates_table_constraints_and_indexes(migration_url: str)
     ):
         assert constraints[name][0] == "c"
     # FK: trade_accounts ON DELETE SET NULL → confdeltype='n'
-    assert any(
-        contype == "f" and deltype == "n"
-        for contype, deltype in constraints.values()
-    )
+    assert any(contype == "f" and deltype == "n" for contype, deltype in constraints.values())
 
     indexes = {
         row[0]: str(row[1])
@@ -335,9 +325,7 @@ async def test_unique_and_check_constraints(migration_url: str) -> None:
     await _insert_outbox(url, account_id=account_id)
 
     with pytest.raises(IntegrityError):
-        await _insert_outbox(
-            url, account_id=account_id, outbox_id="ob-migration-1", idempotency_key="other"
-        )
+        await _insert_outbox(url, account_id=account_id, outbox_id="ob-migration-1", idempotency_key="other")
     with pytest.raises(IntegrityError):
         await _insert_outbox(
             url,
@@ -369,14 +357,12 @@ async def test_unique_and_check_constraints(migration_url: str) -> None:
     with pytest.raises(IntegrityError):
         await _execute(
             url,
-            "UPDATE order_outbox SET leg_no = 1, leg_count = 1 "
-            "WHERE outbox_id = 'ob-migration-1'",
+            "UPDATE order_outbox SET leg_no = 1, leg_count = 1 WHERE outbox_id = 'ob-migration-1'",
         )
     with pytest.raises(IntegrityError):
         await _execute(
             url,
-            "UPDATE order_outbox SET attempt_count = -1 "
-            "WHERE outbox_id = 'ob-migration-1'",
+            "UPDATE order_outbox SET attempt_count = -1 WHERE outbox_id = 'ob-migration-1'",
         )
 
 
@@ -435,9 +421,7 @@ async def test_ensure_head_recovers_when_version_ahead_but_table_missing(
 
     assert await _table_exists(url) is True
     assert await _current_revision(url) == current_head()
-    assert {"command_type", "target_order_id", "client_request_id"} <= (
-        await _column_names(url)
-    )
+    assert {"command_type", "target_order_id", "client_request_id"} <= (await _column_names(url))
 
 
 async def test_downgrade_fail_closed_when_non_empty_then_drop_and_recreate(
@@ -527,8 +511,7 @@ async def test_upgrade_adds_cancel_columns_constraints_and_indexes(
         row[0]
         for row in await _fetch_all(
             url,
-            "SELECT conname FROM pg_constraint "
-            "WHERE conrelid = CAST(:table AS regclass) AND contype = 'c'",
+            "SELECT conname FROM pg_constraint WHERE conrelid = CAST(:table AS regclass) AND contype = 'c'",
             {"table": _TABLE},
         )
     }
@@ -580,23 +563,16 @@ async def test_cancel_target_check_and_active_unique(migration_url: str) -> None
             {"account_id": account_id},
         )
 
-    await _insert_cancel_outbox(
-        url, account_id=account_id, outbox_id="ob-cancel-1", target_order_id="o-1"
-    )
+    await _insert_cancel_outbox(url, account_id=account_id, outbox_id="ob-cancel-1", target_order_id="o-1")
     # 同一订单在途只能一行。
     with pytest.raises(IntegrityError):
-        await _insert_cancel_outbox(
-            url, account_id=account_id, outbox_id="ob-cancel-2", target_order_id="o-1"
-        )
+        await _insert_cancel_outbox(url, account_id=account_id, outbox_id="ob-cancel-2", target_order_id="o-1")
     # 终态后允许新行重试（不同 outbox_id 与幂等键）。
     await _execute(
         url,
-        "UPDATE order_outbox SET status = 'ACKED', terminal_at = now() "
-        "WHERE outbox_id = 'ob-cancel-1'",
+        "UPDATE order_outbox SET status = 'ACKED', terminal_at = now() WHERE outbox_id = 'ob-cancel-1'",
     )
-    await _insert_cancel_outbox(
-        url, account_id=account_id, outbox_id="ob-cancel-3", target_order_id="o-1"
-    )
+    await _insert_cancel_outbox(url, account_id=account_id, outbox_id="ob-cancel-3", target_order_id="o-1")
 
 
 async def test_client_request_id_unique_when_present(migration_url: str) -> None:
@@ -605,7 +581,7 @@ async def test_client_request_id_unique_when_present(migration_url: str) -> None
     await _execute(
         url,
         "INSERT INTO order_outbox (outbox_id, source, account_id, instance_id, "
-        "idempotency_key, order_id, contract, symbol, direction, \"offset\", "
+        'idempotency_key, order_id, contract, symbol, direction, "offset", '
         "quantity, payload, client_request_id, expires_at) VALUES "
         "('ob-client-1', 'MANUAL', :account_id, 'manual', 'idem-client-1', "
         "'manual-client-1', 'rb2701', 'rb', 'LONG', 'OPEN', 1, '{}'::jsonb, "
@@ -616,7 +592,7 @@ async def test_client_request_id_unique_when_present(migration_url: str) -> None
         await _execute(
             url,
             "INSERT INTO order_outbox (outbox_id, source, account_id, instance_id, "
-            "idempotency_key, order_id, contract, symbol, direction, \"offset\", "
+            'idempotency_key, order_id, contract, symbol, direction, "offset", '
             "quantity, payload, client_request_id, expires_at) VALUES "
             "('ob-client-2', 'MANUAL', :account_id, 'manual', 'idem-client-2', "
             "'manual-client-2', 'rb2701', 'rb', 'LONG', 'OPEN', 1, '{}'::jsonb, "
@@ -653,7 +629,7 @@ async def test_downgrade_fail_closed_with_client_request_id(
     await _execute(
         url,
         "INSERT INTO order_outbox (outbox_id, source, account_id, instance_id, "
-        "idempotency_key, order_id, contract, symbol, direction, \"offset\", "
+        'idempotency_key, order_id, contract, symbol, direction, "offset", '
         "quantity, payload, client_request_id, expires_at) VALUES "
         "('ob-client-down', 'MANUAL', :account_id, 'manual', 'idem-client-down', "
         "'manual-client-down', 'rb2701', 'rb', 'LONG', 'OPEN', 1, '{}'::jsonb, "

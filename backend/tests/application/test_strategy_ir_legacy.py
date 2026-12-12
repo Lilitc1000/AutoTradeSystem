@@ -22,9 +22,7 @@ STRATEGY_ID = "stg-b8a-legacy"
 async def ir_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     patch_strategy_service_db(monkeypatch, db)
     async with db.session() as session:
-        await session.execute(
-            models.Strategy.__table__.delete().where(models.Strategy.strategy_id == STRATEGY_ID)
-        )
+        await session.execute(models.Strategy.__table__.delete().where(models.Strategy.strategy_id == STRATEGY_ID))
     return db
 
 
@@ -191,6 +189,6 @@ async def test_runnable_requires_kind_specific_snapshot(ir_db: Database) -> None
     assert [item["runnable"] for item in detail["versions"]] == [
         False,  # LEGACY
         False,  # IR 缺 ir
-        True,   # CODE 完整
+        True,  # CODE 完整
         False,  # CODE 缺 code
     ]

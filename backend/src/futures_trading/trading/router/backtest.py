@@ -113,9 +113,7 @@ def _error(status_code: int, code: str, message: str, **context: object) -> HTTP
 async def _requested_strategy(user: CurrentUser, strategy_id: str | None) -> dict[str, Any]:
     """显式 strategy_id 或当前用户默认 CODE 策略；都没有则 422。"""
     if strategy_id:
-        return await get_strategy(
-            strategy_id, owner_id=user.id, is_admin=_is_admin(user)
-        )
+        return await get_strategy(strategy_id, owner_id=user.id, is_admin=_is_admin(user))
     default = await get_default_strategy(owner_id=user.id)
     if default is None:
         raise _error(
@@ -133,18 +131,12 @@ def _requested_version(strategy: dict[str, Any], requested: int | None) -> dict[
     if version_number is None:
         version_number = strategy.get("current_version")
         if version_number is None:
-            version_number = max(
-                (int(item["version"]) for item in versions), default=None
-            )
+            version_number = max((int(item["version"]) for item in versions), default=None)
         if version_number is None:
             raise ValidationError(f"策略 {strategy.get('strategy_id')} 没有可用版本")
-    version = next(
-        (item for item in versions if item["version"] == version_number), None
-    )
+    version = next((item for item in versions if item["version"] == version_number), None)
     if version is None:
-        raise ValidationError(
-            f"策略 {strategy.get('strategy_id')} 不存在版本 {version_number}"
-        )
+        raise ValidationError(f"策略 {strategy.get('strategy_id')} 不存在版本 {version_number}")
     return cast(dict[str, Any], version)
 
 
@@ -204,9 +196,7 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
             raw["signal_intervals"] = req.signal_intervals
             raw["execution_interval"] = req.execution_interval
         spec = BacktestJobSpec.from_dict(raw)
-        run_id = await create_run(
-            spec, owner_id=user.id, enforce_quota=not _is_admin(user)
-        )
+        run_id = await create_run(spec, owner_id=user.id, enforce_quota=not _is_admin(user))
     except StrategyContractViolation as exc:
         raise _error(exc.status_code, exc.code, exc.message, path=exc.path, **exc.context) from exc
     except ValidationError as exc:
@@ -262,15 +252,9 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
             raw["compiled_hash"] = version.get("compiled_hash")
             raw["params_schema"] = version.get("params_schema") or {}
             raw_ir_params = ir_payload.get("params") if isinstance(ir_payload, dict) else None
-            base_params: dict[str, Any] = (
-                dict(raw_ir_params) if isinstance(raw_ir_params, dict) else {}
-            )
+            base_params: dict[str, Any] = dict(raw_ir_params) if isinstance(raw_ir_params, dict) else {}
             # ``risk`` 是版本级系统保留键，不属于 IR 策略参数。
-            raw["base_params"] = {
-                str(key): value
-                for key, value in base_params.items()
-                if key != "risk"
-            }
+            raw["base_params"] = {str(key): value for key, value in base_params.items() if key != "risk"}
             # IR 不适用复权：无论请求传什么，都以 none 执行（INV-S10-08）。
             raw["roll_adjust"] = "none"
             # 结构/PLAN 一致性/int-only 网格/遮蔽预检先于成本模型。
@@ -335,11 +319,7 @@ async def list_runs(
         runs = result.scalars().all()
         items: list[dict[str, Any]] = []
         for run in runs:
-            progress = (
-                await read_progress(run.run_id, run.progress)
-                if run.status == "RUNNING"
-                else run.progress
-            )
+            progress = await read_progress(run.run_id, run.progress) if run.status == "RUNNING" else run.progress
             items.append(_run_summary(run, progress))
         return {"runs": items}
 
@@ -347,16 +327,10 @@ async def list_runs(
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
-        progress = (
-            await read_progress(run.run_id, run.progress)
-            if run.status == "RUNNING"
-            else run.progress
-        )
+        progress = await read_progress(run.run_id, run.progress) if run.status == "RUNNING" else run.progress
         return _run_summary(run, progress)
 
 
@@ -369,9 +343,7 @@ async def list_run_trades(
 ) -> dict[str, Any]:
     """回测成交明细分页（C17）：``{run_id,total,trades}``，鉴权同 run（越权 404）。"""
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise _error(
                 404,
@@ -381,11 +353,7 @@ async def list_run_trades(
             )
         total = int(
             (
-                await session.execute(
-                    select(func.count(BacktestTrade.id)).where(
-                        BacktestTrade.run_pk == run.id
-                    )
-                )
+                await session.execute(select(func.count(BacktestTrade.id)).where(BacktestTrade.run_pk == run.id))
             ).scalar_one()
         )
         rows = (
@@ -411,9 +379,7 @@ async def list_run_trades(
 @router.post("/runs/{run_id}/cancel")
 async def cancel_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
     try:
@@ -426,9 +392,7 @@ async def cancel_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
 @router.get("/reports/{run_id}")
 async def get_report(run_id: str, user: CurrentUser) -> dict[str, Any]:
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         trades_result = await session.execute(
@@ -452,9 +416,7 @@ async def get_equity(
 ) -> dict[str, Any]:
     """权益曲线（Parquet 读取 + 等距降采样）。"""
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         # 权益曲线唯一来源是 Parquet；无文件即空曲线，不回退 report JSONB。
@@ -478,9 +440,7 @@ async def get_timeline(
     LEGACY/非 IR 回测返回空集合。
     """
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or not _can_see(run, user):
             raise _error(
                 404,

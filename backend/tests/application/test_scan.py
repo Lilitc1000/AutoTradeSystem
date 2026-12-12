@@ -46,17 +46,13 @@ def _scan_raises(raw: dict[str, Any], match: str) -> ScanRequestError:
 class TestGridSchemaValidation:
     def test_custom_int_param_is_scannable(self) -> None:
         schema = {"lookback": {"type": "int", "label": "回看", "default": 10, "min": 5, "max": 50}}
-        plan = normalize_scan(
-            _scan_raw(params_schema=schema, grid={"lookback": [10, 20]})
-        )
+        plan = normalize_scan(_scan_raw(params_schema=schema, grid={"lookback": [10, 20]}))
         assert plan.grid == {"lookback": (10, 20)}
         assert len(plan.candidates) == 2
         assert {candidate.params["lookback"] for candidate in plan.candidates} == {10, 20}
 
     def test_default_fast_slow_atr_params_still_pass(self) -> None:
-        plan = normalize_scan(
-            _scan_raw(grid={"fast_window": [5, 10], "slow_window": [20, 30]})
-        )
+        plan = normalize_scan(_scan_raw(grid={"fast_window": [5, 10], "slow_window": [20, 30]}))
         assert plan.grid == {"fast_window": (5, 10), "slow_window": (20, 30)}
         assert len(plan.candidates) == 4
 
@@ -78,9 +74,7 @@ class TestGridSchemaValidation:
         _scan_raises(_scan_raw(params_schema=schema, grid={name: [1]}), "不是整数类型")
 
     def test_bare_default_schema_infers_int_but_rejects_float(self) -> None:
-        int_plan = normalize_scan(
-            _scan_raw(params_schema={"lookback": 10}, grid={"lookback": [5, 10]})
-        )
+        int_plan = normalize_scan(_scan_raw(params_schema={"lookback": 10}, grid={"lookback": [5, 10]}))
         assert int_plan.grid == {"lookback": (5, 10)}
         _scan_raises(
             _scan_raw(params_schema={"ratio": 1.5}, grid={"ratio": [1]}),
@@ -117,17 +111,10 @@ class TestGridSchemaValidation:
         assert exc.value.code == "SCAN_TOO_MANY_CANDIDATES"
 
 
-def _stub_sandbox_error(
-    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
-) -> None:
+def _stub_sandbox_error(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> None:
     """把 bwrap 命令替换为直接输出结构化 error JSONL 的本机子进程。"""
     line = json.dumps(payload, ensure_ascii=True)
-    script = (
-        "import sys\n"
-        "sys.stdin.readline()\n"
-        f"sys.stdout.write({line!r} + '\\n')\n"
-        "sys.stdout.flush()\n"
-    )
+    script = f"import sys\nsys.stdin.readline()\nsys.stdout.write({line!r} + '\\n')\nsys.stdout.flush()\n"
     monkeypatch.setattr(scan_module, "ensure_cache_readable", lambda: None)
     monkeypatch.setattr(scan_module, "sandbox_preexec", lambda _limits: None)
     monkeypatch.setattr(
@@ -173,9 +160,7 @@ def test_run_sandboxed_scan_keeps_string_error_as_internal_failure(
     """旧字符串 error 仍按内部错误 fail-closed，不猜测状态码。"""
     from futures_trading.common.errors import ValidationError
 
-    _stub_sandbox_error(
-        monkeypatch, {"type": "error", "error": "RuntimeError: boom"}
-    )
+    _stub_sandbox_error(monkeypatch, {"type": "error", "error": "RuntimeError: boom"})
     with pytest.raises(ValidationError, match="RuntimeError: boom"):
         scan_module.run_sandboxed_scan(_scan_raw(), {})
 

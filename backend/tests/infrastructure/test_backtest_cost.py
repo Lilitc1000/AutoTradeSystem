@@ -43,9 +43,7 @@ def instrument() -> Instrument:
     )
 
 
-def _bar(
-    open_price: str = "3500", *, contract: str = "rb2510", ts: datetime | None = None
-) -> Bar:
+def _bar(open_price: str = "3500", *, contract: str = "rb2510", ts: datetime | None = None) -> Bar:
     value = Decimal(open_price)
     return Bar(
         symbol="rb",
@@ -132,9 +130,7 @@ class TestCommission:
         assert broker.commission_total == Decimal("3.51") + Decimal("7.03")
         assert broker.trade_log[-1]["close_bucket"] == "TODAY"
 
-    def test_roll_positions_to_new_day_moves_today_to_yesterday(
-        self, instrument: Instrument
-    ) -> None:
+    def test_roll_positions_to_new_day_moves_today_to_yesterday(self, instrument: Instrument) -> None:
         broker = _broker(instrument, cost_model=_notional_model())
         broker.submit(_command(qty="1"))
         broker.on_bar(_bar())
@@ -166,9 +162,7 @@ class TestCommission:
         with pytest.raises(CostProfileNotFoundError):
             broker.on_bar(_bar())
 
-    def test_close_yesterday_exceeds_yesterday_bucket_fails_closed(
-        self, instrument: Instrument
-    ) -> None:
+    def test_close_yesterday_exceeds_yesterday_bucket_fails_closed(self, instrument: Instrument) -> None:
         broker = _broker(instrument, cost_model=_notional_model())
         broker.submit(_command())
         broker.on_bar(_bar())
@@ -177,9 +171,7 @@ class TestCommission:
         with pytest.raises(InsufficientPositionError):
             broker.on_bar(_bar("3510"))
 
-    def test_missing_close_today_bucket_fails_closed_in_backtest(
-        self, instrument: Instrument
-    ) -> None:
+    def test_missing_close_today_bucket_fails_closed_in_backtest(self, instrument: Instrument) -> None:
         profile = CostProfile(
             symbol="rb",
             effective_from=TEST_EFFECTIVE_FROM,
@@ -197,9 +189,7 @@ class TestCommission:
         with pytest.raises(CostProfileIncompleteError):
             broker.on_bar(_bar("3510"))
 
-    def test_night_session_trade_date_uses_next_trading_day(
-        self, instrument: Instrument
-    ) -> None:
+    def test_night_session_trade_date_uses_next_trading_day(self, instrument: Instrument) -> None:
         # 周五 21:00 夜盘归下周一（2026-11-16），版本解析必须按交易日而非自然日。
         old = CostProfile(
             symbol="rb",
@@ -298,9 +288,7 @@ class TestMargin:
 
 
 class TestCostSummary:
-    def test_summary_carries_versions_totals_and_comparability(
-        self, instrument: Instrument
-    ) -> None:
+    def test_summary_carries_versions_totals_and_comparability(self, instrument: Instrument) -> None:
         broker = _broker(instrument)
         broker.submit(_command())
         broker.on_bar(_bar())
@@ -323,9 +311,7 @@ class TestCostSummary:
 
 
 @pytest.mark.db
-async def test_build_job_cost_model_missing_profile_fails_closed(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_build_job_cost_model_missing_profile_fails_closed(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """生产入口：DB 无该品种 profile → CostProfileError（worker 转任务 FAILED）。"""
     from futures_trading.trading.application.settlement import CostProfileError
     from futures_trading.trading.application.settlement import cost_profile as cost_profile_service

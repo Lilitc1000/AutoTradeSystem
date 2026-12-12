@@ -34,9 +34,7 @@ def _admin() -> models.WebUser:
 
 
 def _user(user_id: int, role: str = "user") -> models.WebUser:
-    return models.WebUser(
-        id=user_id, username=f"wb-{user_id}", password_hash="x", role=role
-    )
+    return models.WebUser(id=user_id, username=f"wb-{user_id}", password_hash="x", role=role)
 
 
 async def _seed_owners_and_accounts(db: Database) -> None:
@@ -137,16 +135,11 @@ async def no_broker(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestOrdersPagination:
-    async def test_page_total_and_stable_id_order(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_page_total_and_stable_id_order(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_owners_and_accounts(db)
         _wire_trading(monkeypatch, db)
         # 同 created_at：排序必须以 id DESC 决胜，分页不漂移。
-        orders = [
-            await _seed_order(db, suffix=f"p{index}", account_id=311)
-            for index in range(1, 6)
-        ]
+        orders = [await _seed_order(db, suffix=f"p{index}", account_id=311) for index in range(1, 6)]
 
         first = await orders_module.list_orders(_admin(), aggregate=True, page=1, limit=2)
         second = await orders_module.list_orders(_admin(), aggregate=True, page=2, limit=2)
@@ -159,17 +152,11 @@ class TestOrdersPagination:
         assert [order["id"] for order in second["orders"]] == expected_ids[2:4]
         assert [order["id"] for order in last["orders"]] == expected_ids[4:]
 
-    async def test_filters_and_total_are_post_filter(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_filters_and_total_are_post_filter(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_owners_and_accounts(db)
         _wire_trading(monkeypatch, db)
-        await _seed_order(
-            db, suffix="long", account_id=311, direction="LONG", offset="OPEN"
-        )
-        await _seed_order(
-            db, suffix="short", account_id=311, direction="SHORT", offset="CLOSE"
-        )
+        await _seed_order(db, suffix="long", account_id=311, direction="LONG", offset="OPEN")
+        await _seed_order(db, suffix="short", account_id=311, direction="SHORT", offset="CLOSE")
         await _seed_order(
             db,
             suffix="other-contract",
@@ -178,37 +165,25 @@ class TestOrdersPagination:
             direction="LONG",
         )
 
-        long_orders = await orders_module.list_orders(
-            _admin(), aggregate=True, direction="long", page=1, limit=20
-        )
+        long_orders = await orders_module.list_orders(_admin(), aggregate=True, direction="long", page=1, limit=20)
         assert {order["order_id"] for order in long_orders["orders"]} == {
             "wb-o-long",
             "wb-o-other-contract",
         }
         assert long_orders["total"] == 2
 
-        close_orders = await orders_module.list_orders(
-            _admin(), aggregate=True, offset="close", page=1, limit=20
-        )
+        close_orders = await orders_module.list_orders(_admin(), aggregate=True, offset="close", page=1, limit=20)
         assert [order["order_id"] for order in close_orders["orders"]] == ["wb-o-short"]
         assert close_orders["total"] == 1
 
-        by_contract = await orders_module.list_orders(
-            _admin(), aggregate=True, contract="ag2701", page=1, limit=20
-        )
-        assert [order["order_id"] for order in by_contract["orders"]] == [
-            "wb-o-other-contract"
-        ]
+        by_contract = await orders_module.list_orders(_admin(), aggregate=True, contract="ag2701", page=1, limit=20)
+        assert [order["order_id"] for order in by_contract["orders"]] == ["wb-o-other-contract"]
         assert by_contract["total"] == 1
 
-    async def test_time_range_filter_and_reverse_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_time_range_filter_and_reverse_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_owners_and_accounts(db)
         _wire_trading(monkeypatch, db)
-        await _seed_order(
-            db, suffix="early", account_id=311, created_at=BASE_TS
-        )
+        await _seed_order(db, suffix="early", account_id=311, created_at=BASE_TS)
         await _seed_order(
             db,
             suffix="late",
@@ -237,22 +212,16 @@ class TestOrdersPagination:
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "TRADE_TIME_RANGE_INVALID"
 
-    async def test_open_with_status_conflict_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_open_with_status_conflict_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire_trading(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                _admin(), aggregate=True, open=True, status="PENDING"
-            )
+            await orders_module.list_orders(_admin(), aggregate=True, open=True, status="PENDING")
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "ORDER_FILTER_CONFLICT"
 
 
 class TestTradesPagination:
-    async def test_page_total_and_stable_id_order(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_page_total_and_stable_id_order(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_owners_and_accounts(db)
         _wire_trading(monkeypatch, db)
         order = await _seed_order(
@@ -263,17 +232,10 @@ class TestTradesPagination:
             quantity=Decimal("3"),
             filled=Decimal("3"),
         )
-        trades = [
-            await _seed_trade(db, order=order, trade_id=f"T-{index}")
-            for index in range(1, 4)
-        ]
+        trades = [await _seed_trade(db, order=order, trade_id=f"T-{index}") for index in range(1, 4)]
 
-        first = await trades_module.list_trades(
-            _admin(), account_id=311, page=1, limit=2
-        )
-        second = await trades_module.list_trades(
-            _admin(), account_id=311, page=2, limit=2
-        )
+        first = await trades_module.list_trades(_admin(), account_id=311, page=1, limit=2)
+        second = await trades_module.list_trades(_admin(), account_id=311, page=2, limit=2)
 
         assert first["total"] == 3
         assert (first["page"], first["limit"]) == (1, 2)
@@ -281,9 +243,7 @@ class TestTradesPagination:
         assert [trade["id"] for trade in first["trades"]] == expected_ids[:2]
         assert [trade["id"] for trade in second["trades"]] == expected_ids[2:]
 
-    async def test_direction_offset_and_time_range(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_direction_offset_and_time_range(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_owners_and_accounts(db)
         _wire_trading(monkeypatch, db)
         open_order = await _seed_order(
@@ -312,15 +272,11 @@ class TestTradesPagination:
             ts=BASE_TS + timedelta(hours=1),
         )
 
-        closes = await trades_module.list_trades(
-            _admin(), account_id=311, offset="CLOSE", limit=20
-        )
+        closes = await trades_module.list_trades(_admin(), account_id=311, offset="CLOSE", limit=20)
         assert [item["trade_id"] for item in closes["trades"]] == ["T-CLOSE"]
         assert closes["total"] == 1
 
-        shorts = await trades_module.list_trades(
-            _admin(), account_id=311, direction="short", limit=20
-        )
+        shorts = await trades_module.list_trades(_admin(), account_id=311, direction="short", limit=20)
         assert [item["trade_id"] for item in shorts["trades"]] == ["T-CLOSE"]
 
         ranged = await trades_module.list_trades(
@@ -333,9 +289,7 @@ class TestTradesPagination:
         assert [item["trade_id"] for item in ranged["trades"]] == ["T-CLOSE"]
         assert ranged["total"] == 1
 
-    async def test_reverse_time_range_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_reverse_time_range_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire_trading(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
             await trades_module.list_trades(
@@ -397,9 +351,7 @@ class TestPositionsPagination:
 
 
 class TestProtectivePagination:
-    async def _seed(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> tuple[int, int]:
+    async def _seed(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
         await _seed_owners_and_accounts(db)
         patch_protective_database(monkeypatch, db)
         monkeypatch.setattr(protective_router, "database", db)
@@ -442,9 +394,7 @@ class TestProtectivePagination:
             await session.flush()
         return 311, 312
 
-    async def test_page_total_and_stable_id_order(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_page_total_and_stable_id_order(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await self._seed(db, monkeypatch)
         user_a = _user(111)
 
@@ -457,19 +407,13 @@ class TestProtectivePagination:
             "wb-po-3",
             "wb-po-2",
         ]
-        assert [row["protective_id"] for row in second["protective_orders"]] == [
-            "wb-po-1"
-        ]
+        assert [row["protective_id"] for row in second["protective_orders"]] == ["wb-po-1"]
 
-    async def test_status_filter_and_account_isolation(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_status_filter_and_account_isolation(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         ca, cb = await self._seed(db, monkeypatch)
         user_a = _user(111)
 
-        armed = await protective_router.list_all(
-            user_a, status="armed", page=1, limit=20
-        )
+        armed = await protective_router.list_all(user_a, status="armed", page=1, limit=20)
         assert armed["total"] == 2
         assert {row["protective_id"] for row in armed["protective_orders"]} == {
             "wb-po-1",

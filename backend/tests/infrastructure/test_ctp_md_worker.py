@@ -138,9 +138,7 @@ def test_md_worker_dynamic_subscribe_and_unsubscribe(monkeypatch: pytest.MonkeyP
     assert api.unsubscribe_calls[-1] == ["ag2701"]
 
 
-def test_md_worker_resubscribes_full_set_after_reconnect(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_md_worker_resubscribes_full_set_after_reconnect(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """断线保留需求；重连按集合全量重订，动态合约不能丢。"""
     _q, cmd_q, api = _start(monkeypatch, tmp_path, ["rb2701"])
 

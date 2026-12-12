@@ -126,9 +126,7 @@ def _payload(instance_id: str, *, offset: str = "OPEN", signal_id: str = "s-1") 
         "source": "MANUAL",
         # 真实 outbox 信封由发送端按 OrderCommand 生成幂等键；消费端
         # 缺失/不一致即 fail-closed（F-82），fixture 必须与之一致。
-        "idempotency_key": make_idempotency_key(
-            instance_id, signal_id or "", Direction.LONG, Offset(offset), "m2701"
-        ),
+        "idempotency_key": make_idempotency_key(instance_id, signal_id or "", Direction.LONG, Offset(offset), "m2701"),
     }
     _OUTBOX_ROWS[outbox_id] = _outbox_row(payload, outbox_id)
     return payload
@@ -315,9 +313,7 @@ async def _count(db: Database, model: Any, *where: Any) -> int:
 
 
 # ---------------------------------------------------------------- 顺序与回执
-async def test_margin_denial_blocks_before_reserve_with_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_margin_denial_blocks_before_reserve_with_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A13/A15：拒绝发生在 reserve 之前，状态/风险事件/审计/策略日志齐全。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -362,19 +358,9 @@ async def test_margin_denial_blocks_before_reserve_with_audit(
     assert status[0]["risk_rule"] == mr.SYMBOL_MARGIN_LIMIT_RULE
     assert "risk_detail" in status[0]
     assert "保证金占比" in status[0]["msg"]
-    assert any(
-        channel == f"{STATUS_CHANNEL}.acct.7" for channel, _payload in bus.published
-    )
-    assert (
-        await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE
-        )
-        == 1
-    )
-    assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
-        == 1
-    )
+    assert any(channel == f"{STATUS_CHANNEL}.acct.7" for channel, _payload in bus.published)
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE) == 1
+    assert await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION) == 1
     assert (
         await _count(
             db,
@@ -385,9 +371,7 @@ async def test_margin_denial_blocks_before_reserve_with_audit(
     )
 
 
-async def test_margin_runs_after_permission_and_before_reserve(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_margin_runs_after_permission_and_before_reserve(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
     calls: list[str] = []
@@ -417,9 +401,7 @@ async def test_margin_runs_after_permission_and_before_reserve(
     assert calls == ["permission", "margin", "reserve", "execute"]
 
 
-async def test_margin_guard_exception_fails_closed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_margin_guard_exception_fails_closed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     bus = _Bus([(tg.ORDER_CHANNEL, _payload("si-guard"))])
     executor = _Executor()
@@ -445,9 +427,7 @@ async def test_margin_guard_exception_fails_closed(
     assert status[0]["error_code"] == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_rejection_does_not_consume_idempotency_key(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_rejection_does_not_consume_idempotency_key(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A10：第一次拒绝未占位；同 signal_id 第二次可正常执行。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -464,9 +444,7 @@ async def test_rejection_does_not_consume_idempotency_key(
     async def margin_check(_command: OrderCommand) -> mr.MarginDenial | None:
         attempts.append(1)
         if len(attempts) == 1:
-            return mr.MarginDenial(
-                mr.SYMBOL_MARGIN_LIMIT_RULE, "拒绝", {"instance_id": instance_id}
-            )
+            return mr.MarginDenial(mr.SYMBOL_MARGIN_LIMIT_RULE, "拒绝", {"instance_id": instance_id})
         return None
 
     async def reserve(_command: OrderCommand) -> bool:
@@ -508,9 +486,7 @@ async def test_manual_and_close_are_not_evaluated() -> None:
     )
 
 
-async def test_margin_drift_warns_without_blocking(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_margin_drift_warns_without_blocking(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """RC-D：本地 profile 估算与柜台 CurrMargin 偏差 >10% 只写 P1，不阻断。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -526,12 +502,7 @@ async def test_margin_drift_warns_without_blocking(
         account_funds=_funds,
     )
     assert denial is None  # 只告警，不阻断
-    assert (
-        await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT
-        )
-        == 1
-    )
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT) == 1
     assert (
         await _count(
             db,
@@ -560,17 +531,10 @@ async def test_margin_drift_alert_write_failure_still_allows_order(
         account_funds=_funds,
     )
     assert denial is None  # 告警失败不得转成 MARGIN_DATA_UNAVAILABLE_RULE
-    assert (
-        await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT
-        )
-        == 0
-    )
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == tg.MARGIN_ESTIMATE_DRIFT) == 0
 
 
-async def test_order_margin_check_returns_denial_from_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_order_margin_check_returns_denial_from_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
     denial = await tg._order_margin_check(
@@ -582,9 +546,7 @@ async def test_order_margin_check_returns_denial_from_db(
     assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
 
-async def test_order_margin_check_missing_frozen_config(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_order_margin_check_missing_frozen_config(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     await _seed_instance(db)
     async with db.session() as session:
@@ -604,9 +566,7 @@ async def test_order_margin_check_missing_frozen_config(
     assert denial.error_code == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_order_margin_check_allows_below_limit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_order_margin_check_allows_below_limit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
     assert (
@@ -627,9 +587,7 @@ async def _production_margin(command: OrderCommand):
     )
 
 
-async def test_publish_failure_does_not_break_order_loop(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_publish_failure_does_not_break_order_loop(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """严重问题 2：拒绝回执发布异常只告警，消费循环不退出、拒绝结果保持。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -646,25 +604,13 @@ async def test_publish_failure_does_not_break_order_loop(
             {"instance_id": instance_id, "result": "DENIED"},
         )
 
-    await consume_orders(
-        executor, bus, logger, margin_check=margin_check
-    )
+    await consume_orders(executor, bus, logger, margin_check=margin_check)
     assert executor.executed == []
-    assert (
-        await _count(
-            db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE
-        )
-        == 1
-    )
-    assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
-        == 1
-    )
+    assert await _count(db, models.RiskEvent, models.RiskEvent.rule == mr.SYMBOL_MARGIN_LIMIT_RULE) == 1
+    assert await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION) == 1
 
 
-async def test_quote_unavailable_through_consumer(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_quote_unavailable_through_consumer(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A4 出口层：市价开仓无 md:last → MARGIN_DATA_UNAVAILABLE_RULE，不下发柜台。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -674,18 +620,14 @@ async def test_quote_unavailable_through_consumer(
     bus = _Bus([(tg.ORDER_CHANNEL, payload)])
     executor = _Executor()
 
-    await consume_orders(
-        executor, bus, logger, margin_check=_production_margin
-    )
+    await consume_orders(executor, bus, logger, margin_check=_production_margin)
     assert executor.executed == []
     status = [item for channel, item in bus.published if channel == STATUS_CHANNEL]
     assert status[0]["status"] == "ERROR"
     assert status[0]["error_code"] == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_stale_quote_at_gateway(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_stale_quote_at_gateway(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A5 出口层：行情过期 → MARGIN_DATA_UNAVAILABLE_RULE。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -704,9 +646,7 @@ async def test_stale_quote_at_gateway(
     assert "过期" in denial.message
 
 
-async def test_missing_metadata_at_gateway(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_missing_metadata_at_gateway(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A6 出口层：乘数/保证金率缺失 → MARGIN_DATA_UNAVAILABLE_RULE。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -724,17 +664,13 @@ async def test_missing_metadata_at_gateway(
     assert denial.error_code == mr.MARGIN_DATA_UNAVAILABLE_RULE
 
 
-async def test_manual_order_produces_no_margin_risk_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_manual_order_produces_no_margin_risk_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A9：手工单不评估 R-10，也不产生 risk_events/audit。"""
     _patch_gateway_db(monkeypatch, db)
     bus = _Bus([(tg.ORDER_CHANNEL, _payload("manual"))])
     executor = _Executor()
 
-    await consume_orders(
-        executor, bus, logger, margin_check=_production_margin
-    )
+    await consume_orders(executor, bus, logger, margin_check=_production_margin)
     assert len(executor.executed) == 1
     assert (
         await _count(
@@ -744,15 +680,10 @@ async def test_manual_order_produces_no_margin_risk_audit(
         )
         == 0
     )
-    assert (
-        await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION)
-        == 0
-    )
+    assert await _count(db, models.AuditLog, models.AuditLog.action == mr.MARGIN_RISK_AUDIT_ACTION) == 0
 
 
-async def test_exact_symbol_limit_passes_at_gateway(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_exact_symbol_limit_passes_at_gateway(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A1 出口层：等于单品种上限通过。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)
@@ -766,9 +697,7 @@ async def test_exact_symbol_limit_passes_at_gateway(
     )
 
 
-async def test_one_unit_over_limit_rejected_at_gateway(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_one_unit_over_limit_rejected_at_gateway(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A2 出口层：超 1 个最小单位拒绝。"""
     _patch_gateway_db(monkeypatch, db)
     instance_id = await _seed_instance(db)

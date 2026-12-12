@@ -56,9 +56,7 @@ _LEGACY_DUPLICATE_REASON = "legacy_duplicate"
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="B7 遗留活动订单修复：按柜台快照把已撤单标记 CANCELLED（不删账本）"
-    )
+    parser = argparse.ArgumentParser(description="B7 遗留活动订单修复：按柜台快照把已撤单标记 CANCELLED（不删账本）")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="只诊断，不写库（默认）")
     mode.add_argument("--apply", action="store_true", help="执行修复（需 --confirm-apply）")
@@ -158,9 +156,7 @@ async def _run(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {
         "mode": "apply" if args.apply else "dry-run",
         "account_id": args.account_id,
-        "snapshot_source": (
-            str(args.broker_orders_json) if args.broker_orders_json else "ctp" if args.ctp else None
-        ),
+        "snapshot_source": (str(args.broker_orders_json) if args.broker_orders_json else "ctp" if args.ctp else None),
         "accounts": [],
         "applied": [],
     }
@@ -170,9 +166,7 @@ async def _run(args: argparse.Namespace) -> int:
             if args.account_id is not None:
                 account_ids = [args.account_id]
             else:
-                account_ids = list(
-                    (await session.execute(select(TradeAccount.id))).scalars().all()
-                )
+                account_ids = list((await session.execute(select(TradeAccount.id))).scalars().all())
         for account_id in account_ids:
             snapshot = await _load_snapshot(args, int(account_id))
             keys = cancelled_snapshot_keys(snapshot)
@@ -189,11 +183,7 @@ async def _run(args: argparse.Namespace) -> int:
                     .scalars()
                     .all()
                 )
-            local_active = [
-                row
-                for row in rows
-                if row.reject_reason != _LEGACY_DUPLICATE_REASON
-            ]
+            local_active = [row for row in rows if row.reject_reason != _LEGACY_DUPLICATE_REASON]
             candidates = [
                 row
                 for row in local_active
@@ -204,17 +194,10 @@ async def _run(args: argparse.Namespace) -> int:
                 )
                 in keys
             ]
-            unmatched = [
-                row
-                for row in local_active
-                if row not in candidates
-            ]
+            unmatched = [row for row in local_active if row not in candidates]
             account_payload: dict[str, Any] = {
                 "account_id": account_id,
-                "broker_cancelled_keys": [
-                    {"front_id": f, "session_id": s, "order_ref": r}
-                    for f, s, r in sorted(keys)
-                ],
+                "broker_cancelled_keys": [{"front_id": f, "session_id": s, "order_ref": r} for f, s, r in sorted(keys)],
                 "local_active_count": len(local_active),
                 "candidates": [_account_facts(row) for row in candidates],
                 "unmatched_active": [_account_facts(row) for row in unmatched],

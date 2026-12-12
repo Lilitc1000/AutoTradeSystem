@@ -41,9 +41,7 @@ def _assert_no_direct_publish_channel() -> None:
 
 
 @pytest.fixture
-async def manual_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int, WebUser]:
+async def manual_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int, WebUser]:
     monkeypatch.setattr(manual_module, "database", db)
 
     async def _allow(**_kwargs: Any) -> None:
@@ -95,11 +93,7 @@ async def _audit_count(db: Database) -> int:
     async with db.session() as session:
         return int(
             (
-                await session.execute(
-                    select(func.count(AuditLog.id)).where(
-                        AuditLog.action == "manual_order"
-                    )
-                )
+                await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action == "manual_order"))
             ).scalar_one()
         )
 
@@ -171,9 +165,7 @@ async def test_outbox_enqueue_failure_rolls_back_audit_and_returns_503(
     async def _fail(**_kwargs: Any) -> Any:
         raise RuntimeError("outbox insert failed")
 
-    monkeypatch.setattr(
-        manual_module, "outbox_service", SimpleNamespace(enqueue=_fail)
-    )
+    monkeypatch.setattr(manual_module, "outbox_service", SimpleNamespace(enqueue=_fail))
 
     with pytest.raises(HTTPException) as exc_info:
         await manual_module.place_manual_order(_payload(account_id), user)
@@ -196,9 +188,7 @@ async def test_outbox_uses_id_returned_by_enqueue(
     async def _enqueue_returns_existing(**_kwargs: Any) -> Any:
         return SimpleNamespace(outbox_id="00000000-0000-0000-0000-000000000001")
 
-    monkeypatch.setattr(
-        manual_module, "outbox_service", SimpleNamespace(enqueue=_enqueue_returns_existing)
-    )
+    monkeypatch.setattr(manual_module, "outbox_service", SimpleNamespace(enqueue=_enqueue_returns_existing))
 
     result = await manual_module.place_manual_order(_payload(account_id), user)
 
@@ -213,13 +203,7 @@ async def test_outbox_uses_id_returned_by_enqueue(
 async def _audits(db: Database) -> list[AuditLog]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(AuditLog)
-                    .where(AuditLog.action == "manual_order")
-                    .order_by(AuditLog.id)
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == "manual_order").order_by(AuditLog.id)))
             .scalars()
             .all()
         )
@@ -261,9 +245,7 @@ async def test_client_request_id_conflict_is_409_without_side_effects(
         _payload(account_id, client_request_id="req-conflict", quantity=2), user
     )
     with pytest.raises(HTTPException) as exc_info:
-        await manual_module.place_manual_order(
-            _payload(account_id, client_request_id="req-conflict", quantity=3), user
-        )
+        await manual_module.place_manual_order(_payload(account_id, client_request_id="req-conflict", quantity=3), user)
 
     assert exc_info.value.status_code == 409
     detail = str(exc_info.value.detail)

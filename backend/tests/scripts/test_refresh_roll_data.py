@@ -178,9 +178,7 @@ def test_force_map_refreshes_even_when_fresh(tmp_path: Path) -> None:
     assert "fetch_contract_map.py" in runner.steps[0]
 
 
-def test_credentials_loaded_from_devcontainer_env(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_credentials_loaded_from_devcontainer_env(tmp_path: Path, monkeypatch) -> None:
     """无环境变量时从 .devcontainer/.env 读凭证；编排不得误判为无凭证。"""
     env_file = tmp_path / ".env"
     env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
@@ -192,9 +190,7 @@ def test_credentials_loaded_from_devcontainer_env(
     assert script.has_tq_credentials() is True
 
 
-def test_refresh_uses_env_file_credentials_for_stale_map(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_refresh_uses_env_file_credentials_for_stale_map(tmp_path: Path, monkeypatch) -> None:
     """.env 有凭证时，需要刷新必须走 fetch 而不是 SKIP/FAIL。"""
     env_file = tmp_path / ".env"
     env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
@@ -219,9 +215,7 @@ def test_refresh_uses_env_file_credentials_for_stale_map(
     assert "fetch_contract_map.py" in runner.steps[0]
 
 
-def test_run_injects_env_file_credentials_into_subprocess(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_run_injects_env_file_credentials_into_subprocess(tmp_path: Path, monkeypatch) -> None:
     """fetch/validate 子脚本只读 env：编排必须把 .env 凭证注入，且环境变量优先。"""
     env_file = tmp_path / ".env"
     env_file.write_text("TQ_USER=envuser\nTQ_PASS=envpass\n", encoding="utf-8")
@@ -293,11 +287,11 @@ def test_main_returns_nonzero_when_any_step_fails(monkeypatch) -> None:
         script,
         "refresh",
         lambda **_kwargs: {
-        "roll_map": "SKIP",
-        "roll_events": "OK",
-        "validate": "OK",
-        "roll_validate": "OK",
-    },
+            "roll_map": "SKIP",
+            "roll_events": "OK",
+            "validate": "OK",
+            "roll_validate": "OK",
+        },
     )
     assert script.main() == 0
 
@@ -470,9 +464,7 @@ def test_build_skipped_count_is_exposed_in_status(tmp_path: Path) -> None:
     def runner(cmd: list[str]) -> bool:
         if "build_roll_events.py" in " ".join(cmd):
             index = cmd.index("--status-json")
-            Path(cmd[index + 1]).write_text(
-                json.dumps({"skipped": [skipped_reason]}), encoding="utf-8"
-            )
+            Path(cmd[index + 1]).write_text(json.dumps({"skipped": [skipped_reason]}), encoding="utf-8")
         return True
 
     status = script.refresh(
@@ -494,9 +486,7 @@ def test_no_added_symbols_skips_validate(tmp_path: Path) -> None:
     """无新增事件时不再空跑 validate（全量会超时，空跑也无意义）。"""
     map_path = tmp_path / "main_contract_history.json"
     _write_map(map_path, "2026-11-09")
-    runner = FakeRunner(
-        build_status={"status": "NO_CHANGE", "added": 0, "added_symbols": [], "skipped": []}
-    )
+    runner = FakeRunner(build_status={"status": "NO_CHANGE", "added": 0, "added_symbols": [], "skipped": []})
 
     status = _refresh(map_path, runner)
 

@@ -49,9 +49,7 @@ def _scope_counts() -> list[_ScopeCount]:
     bind = op.get_bind()
     counts: list[_ScopeCount] = []
     for table, column in _SCOPE_COLUMNS:
-        count = bind.execute(
-            sa.text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")
-        ).scalar_one()
+        count = bind.execute(sa.text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")).scalar_one()
         counts.append({"table": table, "column": column, "count": count})
     return counts
 
@@ -104,9 +102,7 @@ def _write_audit_committed(action: str, detail: dict[str, object]) -> None:
 
 
 def _blocked_message(counts: list[_ScopeCount], total: int) -> str:
-    detail = ", ".join(
-        f"{row['table']}.{row['column']}={row['count']}" for row in counts
-    )
+    detail = ", ".join(f"{row['table']}.{row['column']}={row['count']}" for row in counts)
     return (
         f"无法回滚 {revision}：仍有 {total} 行账号归属数据（{detail}），"
         "删除这些列会丢失账号/订单归属，已中止且未删除任何行。"

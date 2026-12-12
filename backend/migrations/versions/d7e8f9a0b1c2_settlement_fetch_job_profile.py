@@ -35,19 +35,13 @@ _COLUMN = "ctp_session_profile"
 
 
 def _table_exists(bind: sa.engine.Connection) -> bool:
-    return (
-        bind.execute(sa.text("SELECT to_regclass('settlement_fetch_jobs')")).scalar()
-        is not None
-    )
+    return bind.execute(sa.text("SELECT to_regclass('settlement_fetch_jobs')")).scalar() is not None
 
 
 def _column_exists(bind: sa.engine.Connection, name: str) -> bool:
     return bool(
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = :table AND column_name = :column"
-            ),
+            sa.text("SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column"),
             {"table": _TABLE, "column": name},
         ).scalar()
     )

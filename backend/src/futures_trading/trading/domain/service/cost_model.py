@@ -77,9 +77,7 @@ class CommissionDetail:
             "symbol": self.symbol,
             "offset": self.offset,
             "commission_mode": self.commission_mode.value,
-            "close_bucket": (
-                self.close_bucket.value if self.close_bucket is not None else None
-            ),
+            "close_bucket": (self.close_bucket.value if self.close_bucket is not None else None),
             "per_lot": _plain(self.per_lot) if self.per_lot is not None else None,
             "rate": _plain(self.rate) if self.rate is not None else None,
             "exchange_fee": _plain(self.exchange_fee),
@@ -214,9 +212,7 @@ class CostModel:
         )
 
     @staticmethod
-    def _detail_bucket(
-        offset: Offset, close_bucket: CloseBucket | str | None
-    ) -> CloseBucket | None:
+    def _detail_bucket(offset: Offset, close_bucket: CloseBucket | str | None) -> CloseBucket | None:
         """明细里的今昨桶：开仓 None；平今/平昨按 offset 收敛。"""
         if offset is Offset.OPEN:
             return None
@@ -226,9 +222,7 @@ class CostModel:
             return CloseBucket.YESTERDAY
         if close_bucket is None:
             # _select_rates 已对通用 CLOSE 缺桶 fail-closed；此处仅收窄类型。
-            raise CostProfileIncompleteError(
-                "通用平仓 CLOSE 必须给出 close_bucket（TODAY/YESTERDAY）"
-            )
+            raise CostProfileIncompleteError("通用平仓 CLOSE 必须给出 close_bucket（TODAY/YESTERDAY）")
         return _coerce_enum(close_bucket, CloseBucket, "close_bucket")
 
     @staticmethod
@@ -259,9 +253,7 @@ class CostModel:
         raise ValidationError(f"未知开平标志：{offset!r}")
 
     @staticmethod
-    def _bucket_rates(
-        profile: CostProfile, bucket: CloseBucket | str
-    ) -> tuple[Decimal | None, Decimal | None, str]:
+    def _bucket_rates(profile: CostProfile, bucket: CloseBucket | str) -> tuple[Decimal | None, Decimal | None, str]:
         resolved = _coerce_enum(bucket, CloseBucket, "close_bucket")
         if resolved is CloseBucket.TODAY:
             return profile.close_today_per_lot, profile.close_today_rate, "close_today"
@@ -440,11 +432,7 @@ def cost_model_from_snapshot(
     if not isinstance(raw_profiles, list) or not raw_profiles:
         raise ValidationError("成本快照缺少 profiles")
     try:
-        profiles = [
-            profile_from_payload(item)
-            for item in raw_profiles
-            if isinstance(item, Mapping)
-        ]
+        profiles = [profile_from_payload(item) for item in raw_profiles if isinstance(item, Mapping)]
     except (TypeError, ValueError) as exc:
         raise ValidationError(f"成本快照 profile 非法：{exc}") from exc
     if len(profiles) != len(raw_profiles):
@@ -470,9 +458,7 @@ def cost_snapshot_hash(model: CostModel) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def profile_report_value(
-    profiles: Iterable[CostProfile], field: str, *, enum: bool = False
-) -> str | dict[str, str]:
+def profile_report_value(profiles: Iterable[CostProfile], field: str, *, enum: bool = False) -> str | dict[str, str]:
     """报告字段：所有 profile 一致返回单值，不一致返回 ``symbol → 值``。
 
     多品种计费模式/券商加收可能不同，报告不得静默取某一个品种冒充全局值。

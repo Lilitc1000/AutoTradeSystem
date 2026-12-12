@@ -191,9 +191,7 @@ class LiquidityAssessment:
     default_selected: bool
 
 
-def classify_exchange_eligibility(
-    symbol: str, *, registered: frozenset[str] | None = None
-) -> EligibilityGroup:
+def classify_exchange_eligibility(symbol: str, *, registered: frozenset[str] | None = None) -> EligibilityGroup:
     """按硬编码适当性映射分组；未注册品种返回 ``UNKNOWN``（映射缺失）。
 
     ``registered`` 便于单测注入；生产调用按注册表（大小写不敏感）。

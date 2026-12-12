@@ -149,9 +149,7 @@ class CanonicalBarArbiter:
 
     # ---- 输入 ----
 
-    def on_tq_final(
-        self, payload: dict[str, Any], *, now: datetime | None = None
-    ) -> list[CanonicalBar]:
+    def on_tq_final(self, payload: dict[str, Any], *, now: datetime | None = None) -> list[CanonicalBar]:
         """TQ 源 final 候选：宽限内等 CTP，超时回退 TQ。"""
         moment = now or self._now()
         if _is_final_payload(payload) and _is_tz_aware_ts(payload.get("ts")):
@@ -175,9 +173,7 @@ class CanonicalBarArbiter:
             return []
         pending = self._pending.get(key)
         if pending is None:
-            pending = _Pending(
-                deadline=candidate.close_at + self._grace, tq=candidate
-            )
+            pending = _Pending(deadline=candidate.close_at + self._grace, tq=candidate)
             self._pending[key] = pending
         else:
             pending.tq = candidate
@@ -185,9 +181,7 @@ class CanonicalBarArbiter:
             return self._decide(key, pending.tq, None, moment)
         return []
 
-    def on_ctp_bar(
-        self, payload: dict[str, Any], *, now: datetime | None = None
-    ) -> list[CanonicalBar]:
+    def on_ctp_bar(self, payload: dict[str, Any], *, now: datetime | None = None) -> list[CanonicalBar]:
         """CTP 源 bar：只接受定稿 final + 合法账号/引用合约，到达即决策。"""
         moment = now or self._now()
         symbol = str(payload.get("symbol") or "")
@@ -195,15 +189,9 @@ class CanonicalBarArbiter:
         ts = payload.get("ts")
         account_id = payload.get("account_id")
         if str(payload.get("source") or "") != "ctp":
-            self._reject(
-                symbol, interval_minutes, ts, "source_not_ctp", moment, account_id=account_id
-            )
+            self._reject(symbol, interval_minutes, ts, "source_not_ctp", moment, account_id=account_id)
             return []
-        if (
-            isinstance(account_id, bool)
-            or not isinstance(account_id, int)
-            or account_id <= 0
-        ):
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
             self._reject(
                 symbol,
                 interval_minutes,
@@ -278,9 +266,7 @@ class CanonicalBarArbiter:
                 contract=candidate.contract,
             )
             return []
-        if self._eligible is not None and not self._eligible(
-            candidate.bar.symbol, candidate.contract, account_id
-        ):
+        if self._eligible is not None and not self._eligible(candidate.bar.symbol, candidate.contract, account_id):
             self._reject(
                 symbol,
                 interval_minutes,
@@ -298,9 +284,7 @@ class CanonicalBarArbiter:
             return []
         # 宽限内的 TQ 候选等待被 CTP 取代；CTP 到达即决策，pending 不会再留 CTP。
         pending = self._pending.pop(key, None)
-        return self._decide(
-            key, candidate, pending.tq if pending is not None else None, moment
-        )
+        return self._decide(key, candidate, pending.tq if pending is not None else None, moment)
 
     def flush_due(self, now: datetime | None = None) -> list[CanonicalBar]:
         """宽限到期仍无 CTP 的 TQ 候选 → canonical（TQ 回退）。"""
@@ -330,9 +314,7 @@ class CanonicalBarArbiter:
             candidate.bar.ts,
         )
 
-    def _parse(
-        self, payload: dict[str, Any], source: str
-    ) -> _Candidate | None:
+    def _parse(self, payload: dict[str, Any], source: str) -> _Candidate | None:
         """payload → 候选；非定稿/字段非法返回 None（fail-closed 不猜）。"""
         if not isinstance(payload, dict):
             return None

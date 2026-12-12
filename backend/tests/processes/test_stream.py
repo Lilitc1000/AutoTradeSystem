@@ -71,9 +71,7 @@ class _FakeRedis:
         self.closed = True
 
 
-def _install_fake_redis(
-    monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]] | None = None
-) -> _FakeRedis:
+def _install_fake_redis(monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]] | None = None) -> _FakeRedis:
     fake = _FakeRedis(_FakePubsub(messages))
     monkeypatch.setattr(stream_module.redis, "from_url", lambda *_a, **_k: fake)
     return fake
@@ -261,9 +259,7 @@ async def test_quotes_batch_channel_is_allowed(monkeypatch: pytest.MonkeyPatch) 
     )
     response = await stream_module.stream(user=_user(101), channels="md.quotes.batch")
     event = await _first_event(response)
-    assert fake.pubsub_instance.subscribed == (
-        f"{settings.redis_key_prefix}:md.quotes.batch",
-    )
+    assert fake.pubsub_instance.subscribed == (f"{settings.redis_key_prefix}:md.quotes.batch",)
     assert event["channel"] == "md.quotes.batch"
     assert event["payload"] == {"type": "quotes.batch", "count": 86, "quotes": {}}
 
@@ -306,9 +302,7 @@ async def test_whitelist_rejects_internal_channels(channel: str) -> None:
 async def test_whitelist_rejects_physical_channel_name() -> None:
     """前端只能传逻辑名；带物理前缀的请求 400。"""
     with pytest.raises(HTTPException) as exc:
-        await stream_module.stream(
-            user=_user(101), channels=f"{settings.redis_key_prefix}:md.tick.rb"
-        )
+        await stream_module.stream(user=_user(101), channels=f"{settings.redis_key_prefix}:md.tick.rb")
     assert exc.value.status_code == 400
 
 

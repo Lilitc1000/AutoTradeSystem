@@ -102,12 +102,9 @@ def _ir(
             "cmp": cmp,
             "right": {"kind": "CONST", "value": right},
         },
-        "actions": actions
-        if actions is not None
-        else [{"type": "OPEN", "direction": "LONG", "lots": lots}],
+        "actions": actions if actions is not None else [{"type": "OPEN", "direction": "LONG", "lots": lots}],
         "execution": {"mode": "next_open"},
-        "cooldown": cooldown
-        or {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
+        "cooldown": cooldown or {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
         "params": {},
     }
     if state_machine is not None:
@@ -193,9 +190,7 @@ def _run_ir(
         initial_capital=Decimal("1000000"),
         risk_per_trade_pct=Decimal("0.01"),
         cost_model=cost_model or legacy_cost_model(),
-        position_cap_per_symbol=(
-            Quantity(Decimal(position_cap)) if position_cap is not None else None
-        ),
+        position_cap_per_symbol=(Quantity(Decimal(position_cap)) if position_cap is not None else None),
     )
     result = IrBacktestEngine(
         runtime,
@@ -232,19 +227,8 @@ class TestIrRoll:
         assert runtime.trades[-1]["offset"] == "OPEN"
         assert runtime.trades[-1]["contract"] == "rb2605"
         # INV-ROLL-11：平旧不触发普通 FLAT 释放，开新也不重复 ACQUIRED。
-        assert [
-            event for event in result.events if event.event_type == "OWNERSHIP_RELEASED"
-        ] == []
-        assert (
-            len(
-                [
-                    event
-                    for event in result.events
-                    if event.event_type == "OWNERSHIP_ACQUIRED"
-                ]
-            )
-            == 1
-        )
+        assert [event for event in result.events if event.event_type == "OWNERSHIP_RELEASED"] == []
+        assert len([event for event in result.events if event.event_type == "OWNERSHIP_ACQUIRED"]) == 1
 
         report = build_ir_report(
             config=IrBacktestConfig(
@@ -279,21 +263,14 @@ class TestIrRoll:
         ]
         runtime, result = _run_ir(actions=actions)
         assert result.roll_events[0]["status"] == "EXECUTED"
-        migrated = [
-            event for event in result.events if event.event_type == "PROTECTION_MIGRATED"
-        ]
+        migrated = [event for event in result.events if event.event_type == "PROTECTION_MIGRATED"]
         assert len(migrated) == 1
         payload = migrated[0].payload
         new_fill_avg = Decimal(str(payload["new_fill_avg"]))
         old_avg = Decimal("3501")  # 旧仓成交价 = 3500 + 1 tick 滑点
-        assert Decimal(str(payload["stop_price"])) == new_fill_avg - (
-            old_avg - Decimal("3401")
-        )
-        assert Decimal(str(payload["take_profit_price"])) == new_fill_avg + (
-            Decimal("3701") - old_avg
-        )
+        assert Decimal(str(payload["stop_price"])) == new_fill_avg - (old_avg - Decimal("3401"))
+        assert Decimal(str(payload["take_profit_price"])) == new_fill_avg + (Decimal("3701") - old_avg)
         assert runtime.ownership["rb"].contract == "rb2605"
-
 
 
 def _always_true() -> dict[str, Any]:
@@ -316,9 +293,7 @@ def _open_then_close_machine() -> dict[str, Any]:
                     {
                         "to": "IN_POSITION",
                         "when": cond,
-                        "actions": [
-                            {"type": "OPEN", "direction": "LONG", "lots": 1}
-                        ],
+                        "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                     }
                 ]
             },
@@ -358,11 +333,7 @@ class TestIrRollOwnershipAndCooldown:
         assert result.roll_events[0]["status"] == "EXECUTED"
         # 换月在 BASE+21 成交（index=21），规则 CLOSE 在 close BASE+30 评估
         # （index=30，相差 9 ≤ 15）。若换月误写 last_close_index，会被拦下。
-        closes = [
-            trade
-            for trade in result.trades
-            if trade["contract"] == "rb2605" and trade["offset"] == "CLOSE"
-        ]
+        closes = [trade for trade in result.trades if trade["contract"] == "rb2605" and trade["offset"] == "CLOSE"]
         assert len(closes) == 1
         assert "rb" not in runtime.ownership
 
@@ -370,9 +341,7 @@ class TestIrRollOwnershipAndCooldown:
         """IR risk.max_symbol_margin_pct 反推单品种上限余额并缩量新仓。"""
         # rb：乘数 10、保证金率 0.12；新合约执行 open=3600 → 1 手占用 4320。
         # 100 万资金 × 0.432% = 4320 → 上限 1 手，旧仓 2 手需缩量 1 手。
-        runtime, result = _run_ir(
-            lots=2, risk={"max_symbol_margin_pct": "0.00432"}
-        )
+        runtime, result = _run_ir(lots=2, risk={"max_symbol_margin_pct": "0.00432"})
         event = result.roll_events[0]
         assert event["status"] == "EXECUTED"
         assert event["position_cap_source"] == "IR_RISK_MARGIN"

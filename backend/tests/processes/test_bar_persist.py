@@ -46,21 +46,15 @@ def _capture_persist() -> tuple[
     def publish(name: str, payload: dict) -> None:
         published.append((name, payload))
 
-    def mark_dirty(
-        symbol: str, interval: str, ts: datetime, *, reason: str = ""
-    ) -> None:
+    def mark_dirty(symbol: str, interval: str, ts: datetime, *, reason: str = "") -> None:
         dirty.append((symbol, interval, ts, reason))
 
     return published, dirty, publish, mark_dirty
 
 
-def test_official_overwrites_tick_and_marks_dirty(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_official_overwrites_tick_and_marks_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-    parquet_store.append_bars(
-        [_persist_bar("2026-11-10T14:59:00", 3500)], "rb", "1m", source="tick"
-    )
+    parquet_store.append_bars([_persist_bar("2026-11-10T14:59:00", 3500)], "rb", "1m", source="tick")
     published, dirty, publish, mark_dirty = _capture_persist()
 
     append_canonical_bars(
@@ -80,18 +74,12 @@ def test_official_overwrites_tick_and_marks_dirty(
     assert rows["series"].tolist() == ["rb2701"]
     assert rows["contract"].tolist() == ["rb2701"]
     assert [name for name, _ in published] == ["md.bar.tick_overwritten"]
-    assert dirty == [
-        ("rb", "1m", datetime(2026, 11, 10, 14, 59), "tick_overwritten")
-    ]
+    assert dirty == [("rb", "1m", datetime(2026, 11, 10, 14, 59), "tick_overwritten")]
 
 
-def test_tick_source_never_overwrites_existing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tick_source_never_overwrites_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-    parquet_store.append_bars(
-        [_persist_bar("2026-11-10T14:59:00", 3500)], "rb", "1m", source="tq"
-    )
+    parquet_store.append_bars([_persist_bar("2026-11-10T14:59:00", 3500)], "rb", "1m", source="tq")
     published, dirty, publish, mark_dirty = _capture_persist()
 
     persist_tick_bar(
@@ -108,9 +96,7 @@ def test_tick_source_never_overwrites_existing(
     assert dirty == []
 
 
-def test_day_overwrite_does_not_mark_derived_dirty(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_day_overwrite_does_not_mark_derived_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     day = Bar(
         symbol="rb",
@@ -141,9 +127,7 @@ def test_day_overwrite_does_not_mark_derived_dirty(
     assert [name for name, _ in published] == ["md.bar.tick_overwritten"]
 
 
-def test_tick_persist_write_failure_calls_on_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tick_persist_write_failure_calls_on_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """W-T-10：tick 落盘失败不冒泡，必须回调 on_error（上层据此发事件）。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
 

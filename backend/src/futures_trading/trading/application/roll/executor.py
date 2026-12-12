@@ -210,9 +210,7 @@ def _tick_size(symbol: str) -> Decimal:
     return Decimal(str(instrument.tick_size))
 
 
-def _next_exec_bar(
-    symbol: str, now: datetime, *, include_current: bool = False
-) -> datetime:
+def _next_exec_bar(symbol: str, now: datetime, *, include_current: bool = False) -> datetime:
     """事件后第一个可交易时段的执行 bar（session 起点 + 5 分钟）。
 
     只用交易日历 + 品种静态 session，不读 DB/网络行情；日历不可用时抛
@@ -289,9 +287,7 @@ _OFFSET_CODE = {
 }
 
 
-def order_signal_id(
-    plan_id: str, leg: RollLeg, offset: Offset | None = None
-) -> str:
+def order_signal_id(plan_id: str, leg: RollLeg, offset: Offset | None = None) -> str:
     """订单 ``signal_id``：由 plan/腿/offset 派生且 ≤32 字符（INV-ROLL-12）。
 
     必须包含 leg_type 与 offset：同组 close/open（或平今/平昨）共用 seq 时
@@ -366,11 +362,7 @@ class RollExecutor:
             if final is not None and final.status == "COMPLETED":
                 if plan_id not in report.completed:
                     report.completed.append(plan_id)
-            elif (
-                final is not None
-                and final.status == ROLL_STATUS_MANUAL_REQUIRED
-                and plan_id not in report.manual
-            ):
+            elif final is not None and final.status == ROLL_STATUS_MANUAL_REQUIRED and plan_id not in report.manual:
                 report.manual.append(plan_id)
             if not progressed:
                 return
@@ -427,9 +419,7 @@ class RollExecutor:
                 # 仍在目标 bar 窗口内但当前不满足精确 session（如午休），等下一轮。
                 await self._defer(plan.plan_id, "OUTSIDE_EXEC_WINDOW")
                 return False
-            await self._update_plan(
-                plan.plan_id, target_exec_bar_ts=nxt, last_error=REASON_EXEC_BAR_MISSED
-            )
+            await self._update_plan(plan.plan_id, target_exec_bar_ts=nxt, last_error=REASON_EXEC_BAR_MISSED)
             await self._risk(
                 plan,
                 RISK_EXEC_BAR_MISSED,
@@ -466,9 +456,7 @@ class RollExecutor:
             return False
 
         remaining = _remaining_close_qty(legs)
-        held = _snapshot_direction_qty(
-            snapshot, plan.old_contract, Direction(str(plan.direction))
-        )
+        held = _snapshot_direction_qty(snapshot, plan.old_contract, Direction(str(plan.direction)))
         if held < remaining:
             # 柜台持仓少于计划：归属/数据不一致，不猜测（设计 §5/§11）。
             await self._mark_manual(
@@ -538,9 +526,7 @@ class RollExecutor:
         if not cancel_legs:
             await self._set_status(plan, "CLOSE_SUBMITTED")
             return True
-        rows = await self._protective_rows(
-            [str(leg.protective_id) for leg in cancel_legs if leg.protective_id]
-        )
+        rows = await self._protective_rows([str(leg.protective_id) for leg in cancel_legs if leg.protective_id])
         for leg in cancel_legs:
             if leg.status in ("CANCELLED", "FILLED"):
                 continue
@@ -576,9 +562,7 @@ class RollExecutor:
                         return True
                     await self._defer(plan.plan_id, "PROTECTIVE_CANCEL_FAILED")
                     return False
-            await self._finish_leg(
-                leg, status="CANCELLED", error=REASON_PROTECTIVE_MIGRATED
-            )
+            await self._finish_leg(leg, status="CANCELLED", error=REASON_PROTECTIVE_MIGRATED)
         await self._set_status(plan, "CLOSE_SUBMITTED")
         await self._audit(
             plan,
@@ -594,9 +578,7 @@ class RollExecutor:
 
     async def _handle_close(self, plan: RollPlan, legs: list[RollLeg]) -> bool:
         close_legs = [leg for leg in legs if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD]
-        if close_legs and all(
-            Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in close_legs
-        ):
+        if close_legs and all(Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in close_legs):
             if plan.status != "CLOSE_FILLED":
                 await self._set_status(plan, "CLOSE_FILLED")
                 await self._audit(
@@ -648,11 +630,7 @@ class RollExecutor:
             command = self._order_command(
                 plan,
                 leg,
-                instance_id=(
-                    strategy_instance or "manual"
-                    if leg.leg_group == ROLL_LEG_GROUP_STRATEGY
-                    else "manual"
-                ),
+                instance_id=(strategy_instance or "manual" if leg.leg_group == ROLL_LEG_GROUP_STRATEGY else "manual"),
                 direction=_close_direction(plan),
                 offset=offset,
                 quantity=Quantity(quantity),
@@ -723,8 +701,7 @@ class RollExecutor:
             await self._set_status(plan, "PROTECTIVE_REBUILDING")
             return True
         if all(
-            Decimal(leg.filled_qty) >= Decimal(leg.quantity)
-            or leg.status in ("PARTIAL", "CANCELLED")
+            Decimal(leg.filled_qty) >= Decimal(leg.quantity) or leg.status in ("PARTIAL", "CANCELLED")
             for leg in open_legs
         ):
             if plan.status != "OPEN_FILLED":
@@ -778,11 +755,7 @@ class RollExecutor:
             command = self._order_command(
                 plan,
                 leg,
-                instance_id=(
-                    strategy_instance or "manual"
-                    if leg.leg_group == ROLL_LEG_GROUP_STRATEGY
-                    else "manual"
-                ),
+                instance_id=(strategy_instance or "manual" if leg.leg_group == ROLL_LEG_GROUP_STRATEGY else "manual"),
                 direction=Direction(str(plan.direction)),
                 offset=Offset.OPEN,
                 quantity=Quantity(remaining),
@@ -803,9 +776,7 @@ class RollExecutor:
                 plan,
                 AUDIT_OPEN_SUBMITTED,
                 "open_submitted",
-                planned_open_qty=str(
-                    sum((Decimal(leg.quantity) for leg in open_legs), ZERO)
-                ),
+                planned_open_qty=str(sum((Decimal(leg.quantity) for leg in open_legs), ZERO)),
                 reduced_qty=str(plan.reduced_qty),
                 dedup="open_submitted",
             )
@@ -818,9 +789,7 @@ class RollExecutor:
             if result.avg_price is not None and filled > ZERO:
                 leg_id = int(leg.id)
                 self._fill_qty[leg_id] = self._fill_qty.get(leg_id, ZERO) + filled
-                self._fill_notional[leg_id] = self._fill_notional.get(
-                    leg_id, ZERO
-                ) + filled * Decimal(result.avg_price)
+                self._fill_notional[leg_id] = self._fill_notional.get(leg_id, ZERO) + filled * Decimal(result.avg_price)
             await self._update_leg(
                 leg.id,
                 filled_qty=total,
@@ -867,17 +836,13 @@ class RollExecutor:
         if accounts_ok is None:
             await self._defer(plan.plan_id, "ACCOUNT_NOT_CONNECTED")
             return False
-        rebuild_legs = [
-            leg for leg in legs if leg.leg_type == ROLL_LEG_TYPE_PROTECTIVE_REBUILD
-        ]
+        rebuild_legs = [leg for leg in legs if leg.leg_type == ROLL_LEG_TYPE_PROTECTIVE_REBUILD]
         if not rebuild_legs:
             await self._set_status(plan, "PROTECTIVE_REBUILT")
             return True
 
         open_filled = _group_filled(legs, ROLL_LEG_TYPE_OPEN_NEW)
-        old_rows = await self._protective_rows(
-            [str(leg.protective_id) for leg in rebuild_legs if leg.protective_id]
-        )
+        old_rows = await self._protective_rows([str(leg.protective_id) for leg in rebuild_legs if leg.protective_id])
         specs: list[dict[str, Any]] = []
         failures: list[str] = []
         oco_map: dict[str, str] = {}
@@ -900,9 +865,7 @@ class RollExecutor:
             # 不能当成价格非法（否则含保护单的换月必然裸仓转人工）。
             probe = self.deps.price_validator
             if probe is not None:
-                available = probe(
-                    int(plan.account_id), plan.symbol, plan.new_contract, avg
-                )
+                available = probe(int(plan.account_id), plan.symbol, plan.new_contract, avg)
                 if available is None:
                     await self._defer(
                         plan.plan_id,
@@ -910,11 +873,7 @@ class RollExecutor:
                         risk=(RISK_QUOTE_UNAVAILABLE, RiskSeverity.HIGH),
                     )
                     return False
-            cost_basis = (
-                Decimal(leg.cost_basis_price)
-                if leg.cost_basis_price is not None
-                else None
-            )
+            cost_basis = Decimal(leg.cost_basis_price) if leg.cost_basis_price is not None else None
             if cost_basis is None:
                 failures.append(f"{leg.protective_id}:COST_UNKNOWN")
                 continue
@@ -928,9 +887,7 @@ class RollExecutor:
                 price_validator=self._price_validator(plan),
             )
             if migrated.price is None or migrated.reason is not None:
-                failures.append(
-                    f"{leg.protective_id}:{migrated.reason or 'PRICE_INVALID'}"
-                )
+                failures.append(f"{leg.protective_id}:{migrated.reason or 'PRICE_INVALID'}")
                 continue
             specs.append(
                 {
@@ -959,9 +916,7 @@ class RollExecutor:
 
         if failures:
             # 任一条不合法：整组不提交，恢复旧单并转人工（OCO 整组同成同败）。
-            for protective_id in {
-                str(leg.protective_id) for leg in rebuild_legs if leg.protective_id
-            }:
+            for protective_id in {str(leg.protective_id) for leg in rebuild_legs if leg.protective_id}:
                 await restore_for_roll(protective_id, plan_id=plan.plan_id)
             await self._mark_manual(
                 plan,
@@ -975,9 +930,7 @@ class RollExecutor:
         # 幂等：若本轮已创建过计划保护单（重启/重入），视为已重建。
         existing = await list_roll_protectives(plan.plan_id)
         if existing:
-            by_source = {
-                str(row.roll_source_protective_id): row for row in existing
-            }
+            by_source = {str(row.roll_source_protective_id): row for row in existing}
             for item in specs:
                 row = by_source.get(str(item["protective_id"]))
                 if row is not None:
@@ -989,13 +942,9 @@ class RollExecutor:
             await self._set_status(plan, "PROTECTIVE_REBUILT")
             return True
 
-        created = await create_roll_protectives(
-            plan_id=plan.plan_id, items=specs, actor="roll"
-        )
+        created = await create_roll_protectives(plan_id=plan.plan_id, items=specs, actor="roll")
         for item, row in zip(specs, created, strict=True):
-            await self._finish_leg_by_id(
-                int(item["leg_id"]), status="FILLED", protective_id=row.protective_id
-            )
+            await self._finish_leg_by_id(int(item["leg_id"]), status="FILLED", protective_id=row.protective_id)
         await self._set_status(plan, "PROTECTIVE_REBUILT")
         await self._audit(
             plan,
@@ -1023,10 +972,7 @@ class RollExecutor:
                 severity=RiskSeverity.HIGH,
             )
             return True
-        close_done = all(
-            Decimal(leg.filled_qty) >= Decimal(leg.quantity)
-            for leg in close_legs
-        )
+        close_done = all(Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in close_legs)
         open_filled = sum(
             (Decimal(leg.filled_qty) for leg in open_legs),
             ZERO,
@@ -1073,8 +1019,7 @@ class RollExecutor:
             (
                 Decimal(leg.filled_qty)
                 for leg in legs
-                if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW
-                and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+                if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
             ),
             ZERO,
         )
@@ -1083,8 +1028,7 @@ class RollExecutor:
             (
                 Decimal(leg.filled_qty)
                 for leg in legs
-                if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD
-                and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+                if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
             ),
             ZERO,
         )
@@ -1142,9 +1086,7 @@ class RollExecutor:
 
     # ------------------------------------------------------------ 失败/人工/取消
 
-    async def _failed_attempt(
-        self, plan: RollPlan, leg: RollLeg, error: str, *, kind: str
-    ) -> str:
+    async def _failed_attempt(self, plan: RollPlan, leg: RollLeg, error: str, *, kind: str) -> str:
         """失败/零成交计数；返回 ``retry`` / ``partial`` / ``manual``。
 
         - ``retry``：未达上限，等下一轮（30s）复用同一计划重试；
@@ -1155,21 +1097,15 @@ class RollExecutor:
         await self._update_leg(leg.id, attempts=attempts, error=error)
         await self._sync_plan_filled(plan)
         plan.attempts = max(int(plan.attempts), attempts)
-        await self._update_plan(
-            plan.plan_id, attempts=int(plan.attempts), last_error=error
-        )
+        await self._update_plan(plan.plan_id, attempts=int(plan.attempts), last_error=error)
         if attempts < self.deps.max_attempts:
             await self._defer(plan.plan_id, f"RETRY:{error}")
             return "retry"
         if kind == "open" and Decimal(leg.filled_qty) > ZERO:
             # §9：旧腿已全平、新腿部分成交 → 迁移已成交部分并转人工，不再补开。
-            await self._update_leg(
-                leg.id, status="PARTIAL", error=REASON_PARTIAL_STUCK
-            )
+            await self._update_leg(leg.id, status="PARTIAL", error=REASON_PARTIAL_STUCK)
             leg.status = "PARTIAL"
-            await self._risk(
-                plan, RISK_PARTIAL_STUCK, RiskSeverity.HIGH, f"OPEN_PARTIAL:{error}"
-            )
+            await self._risk(plan, RISK_PARTIAL_STUCK, RiskSeverity.HIGH, f"OPEN_PARTIAL:{error}")
             return "partial"
         await self._mark_manual(
             plan,
@@ -1179,9 +1115,7 @@ class RollExecutor:
         )
         return "manual"
 
-    async def _restore_old_protectives(
-        self, plan: RollPlan, legs: Sequence[RollLeg]
-    ) -> None:
+    async def _restore_old_protectives(self, plan: RollPlan, legs: Sequence[RollLeg]) -> None:
         """平旧未清时的兜底：按剩余量恢复旧保护单（设计 §11）。"""
         remaining = _remaining_close_qty(legs)
         if remaining <= ZERO:
@@ -1210,9 +1144,7 @@ class RollExecutor:
                 )
 
     async def _overfill(self, plan: RollPlan, leg: RollLeg, total: Decimal) -> None:
-        await self._update_leg(
-            leg.id, filled_qty=leg.quantity, status="FILLED", error="ROLL_OVERFILL"
-        )
+        await self._update_leg(leg.id, filled_qty=leg.quantity, status="FILLED", error="ROLL_OVERFILL")
         await self._mark_manual(
             plan,
             f"OVERFILL:{plan.plan_id}:{leg.id}:{total}>{leg.quantity}",
@@ -1278,8 +1210,7 @@ class RollExecutor:
                 (
                     Decimal(leg.filled_qty)
                     for leg in legs
-                    if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW
-                    and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+                    if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
                 ),
                 ZERO,
             )
@@ -1287,8 +1218,7 @@ class RollExecutor:
                 (
                     Decimal(leg.filled_qty)
                     for leg in legs
-                    if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD
-                    and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+                    if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
                 ),
                 ZERO,
             )
@@ -1308,14 +1238,10 @@ class RollExecutor:
                 row.closed_for_roll_qty = ZERO
                 row.rolling_plan_id = None
 
-    async def _mark_cancelled(
-        self, plan: RollPlan, *, actor: str, reason: str
-    ) -> None:
+    async def _mark_cancelled(self, plan: RollPlan, *, actor: str, reason: str) -> None:
         if Decimal(plan.close_filled) > ZERO:
             # 已发生成交的计划不允许取消（INV-ROLL-17）。
-            await self._mark_manual(
-                plan, f"CANCEL_REJECTED:{reason}", risk_rule=RISK_MANUAL_REQUIRED
-            )
+            await self._mark_manual(plan, f"CANCEL_REJECTED:{reason}", risk_rule=RISK_MANUAL_REQUIRED)
             return
         await self._restore_ownership(plan)
         await self._update_plan(
@@ -1324,9 +1250,7 @@ class RollExecutor:
             finished_at=self.deps.now(),
             last_error=reason,
         )
-        await self._audit(
-            plan, AUDIT_CANCELLED, reason, dedup="cancelled", actor=actor
-        )
+        await self._audit(plan, AUDIT_CANCELLED, reason, dedup="cancelled", actor=actor)
 
     # ------------------------------------------------------------ 提交/记账
 
@@ -1374,9 +1298,7 @@ class RollExecutor:
             )
             return None, f"BLOCKED:{exc.reason}", exc.retryable
         except Exception as exc:  # noqa: BLE001 - 必须确认是否已落单后再决定重试
-            logger.warning(
-                "换月订单提交失败 plan=%s leg=%s: %s", plan.plan_id, leg.id, exc
-            )
+            logger.warning("换月订单提交失败 plan=%s leg=%s: %s", plan.plan_id, leg.id, exc)
             existing = await _find_order_by_command(command)
             if existing is not None:
                 status = str(existing.status)
@@ -1392,9 +1314,7 @@ class RollExecutor:
             return None, "REJECTED", False
         return result, None, False
 
-    async def _remember_leg_order(
-        self, leg: RollLeg, command: OrderCommand, error: str
-    ) -> None:
+    async def _remember_leg_order(self, leg: RollLeg, command: OrderCommand, error: str) -> None:
         """记录本次订单号，确保下一轮按订单投影判断在途/已成交而不重下。"""
         order_id = _order_id_of(command)
         if leg.order_id == order_id:
@@ -1413,9 +1333,7 @@ class RollExecutor:
             (Decimal(leg.filled_qty) for leg in legs if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW),
             ZERO,
         )
-        await self._update_plan(
-            plan.plan_id, close_filled=close_filled, open_filled=open_filled
-        )
+        await self._update_plan(plan.plan_id, close_filled=close_filled, open_filled=open_filled)
         plan.close_filled = close_filled
         plan.open_filled = open_filled
         # INV-ROLL-11：平旧成交只累加 closed_for_roll_qty，不递减 remaining。
@@ -1423,8 +1341,7 @@ class RollExecutor:
             (
                 Decimal(leg.filled_qty)
                 for leg in legs
-                if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD
-                and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+                if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
             ),
             ZERO,
         )
@@ -1441,9 +1358,7 @@ class RollExecutor:
                     .values(closed_for_roll_qty=strategy_close)
                 )
 
-    async def _group_fill_avg(
-        self, plan: RollPlan, legs: Sequence[RollLeg], leg_group: str
-    ) -> Decimal | None:
+    async def _group_fill_avg(self, plan: RollPlan, legs: Sequence[RollLeg], leg_group: str) -> Decimal | None:
         """该归属组开新腿的实际成交均价（价差迁移基准）。
 
         均价必须按**所有轮次**成交加权：先看本轮内存累计成交额（跨多次
@@ -1467,9 +1382,7 @@ class RollExecutor:
             return None
         return notional / total
 
-    async def _leg_weighted_avg(
-        self, plan: RollPlan, leg: RollLeg
-    ) -> Decimal | None:
+    async def _leg_weighted_avg(self, plan: RollPlan, leg: RollLeg) -> Decimal | None:
         """单腿全轮加权均价：内存累计成交额优先，其次订单投影聚合。"""
         filled = Decimal(leg.filled_qty)
         if filled <= ZERO:
@@ -1478,20 +1391,14 @@ class RollExecutor:
         mem_qty = self._fill_qty.get(leg_id, ZERO)
         if mem_qty >= filled and mem_qty > ZERO:
             return self._fill_notional[leg_id] / mem_qty
-        orders = await _load_orders_by_signal(
-            int(plan.account_id), [order_signal_id(plan.plan_id, leg)]
-        )
+        orders = await _load_orders_by_signal(int(plan.account_id), [order_signal_id(plan.plan_id, leg)])
         priced = [order for order in orders if order.avg_fill_price is not None]
         db_qty = sum((Decimal(order.filled_quantity) for order in priced), ZERO)
         if db_qty >= filled and db_qty > ZERO:
             notional = sum(
                 (
                     Decimal(order.filled_quantity)
-                    * (
-                        Decimal(order.avg_fill_price)
-                        if order.avg_fill_price is not None
-                        else ZERO
-                    )
+                    * (Decimal(order.avg_fill_price) if order.avg_fill_price is not None else ZERO)
                     for order in priced
                 ),
                 ZERO,
@@ -1499,18 +1406,14 @@ class RollExecutor:
             return notional / db_qty
         return None
 
-    def _price_validator(
-        self, plan: RollPlan
-    ) -> Callable[[Decimal], bool] | None:
+    def _price_validator(self, plan: RollPlan) -> Callable[[Decimal], bool] | None:
         """交易所价格范围校验器（可选注入；缺省只做 tick/相对均价校验）。"""
         validator = self.deps.price_validator
         if validator is None:
             return None
 
         def _check(price: Decimal) -> bool:
-            result = validator(
-                int(plan.account_id), plan.symbol, plan.new_contract, price
-            )
+            result = validator(int(plan.account_id), plan.symbol, plan.new_contract, price)
             # None 已由 rebuild 前的可用性探针拦截；这里出现只说明报价在迁移
             # 期间消失：按不合法处理（恢复旧单转人工），不静默放行。
             return result is True
@@ -1530,9 +1433,7 @@ class RollExecutor:
                         StrategyPositionOwnership.symbol == plan.symbol,
                         StrategyPositionOwnership.released_at.is_(None),
                     )
-                    .order_by(
-                        (StrategyPositionOwnership.rolling_plan_id == plan.plan_id).desc()
-                    )
+                    .order_by((StrategyPositionOwnership.rolling_plan_id == plan.plan_id).desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
@@ -1542,9 +1443,7 @@ class RollExecutor:
 
     # ------------------------------------------------------------ DB/事件辅助
 
-    async def _reconcile_legs(
-        self, plan: RollPlan, legs: list[RollLeg]
-    ) -> bool:
+    async def _reconcile_legs(self, plan: RollPlan, legs: list[RollLeg]) -> bool:
         """重启/重入恢复：按已挂订单的累计成交量追平腿进度（只增不减）。
 
         订单仍在途时保留腿订单号，handler 提交前会等它收敛，避免重复下单；
@@ -1558,9 +1457,7 @@ class RollExecutor:
         }
         if not prefixes:
             return False
-        rows = await _load_orders_by_signal(
-            int(plan.account_id), sorted(set(prefixes.values()))
-        )
+        rows = await _load_orders_by_signal(int(plan.account_id), sorted(set(prefixes.values())))
         by_prefix: dict[str, list[Order]] = {prefix: [] for prefix in prefixes.values()}
         for row in rows:
             signal = str(row.signal_id or "")
@@ -1578,35 +1475,24 @@ class RollExecutor:
             orders = by_prefix.get(leg_prefix, [])
             if not orders:
                 continue
-            self._leg_order_status[int(leg.id)] = [
-                str(order.status) for order in orders
-            ]
+            self._leg_order_status[int(leg.id)] = [str(order.status) for order in orders]
             # 多轮追单（不同 round_id）共享 signal 前缀：累计全部轮次成交，
             # 避免只读首轮 order_id 导致后轮成交漏记、剩余高估超量。
-            filled = sum(
-                (Decimal(order.filled_quantity) for order in orders), ZERO
-            )
+            filled = sum((Decimal(order.filled_quantity) for order in orders), ZERO)
             if filled > Decimal(leg.quantity):
                 await self._overfill(plan, leg, filled)
                 return True
             if filled > Decimal(leg.filled_qty):
-                status = (
-                    "FILLED" if filled >= Decimal(leg.quantity) else "SUBMITTED"
-                )
+                status = "FILLED" if filled >= Decimal(leg.quantity) else "SUBMITTED"
                 await self._update_leg(leg.id, filled_qty=filled, status=status)
                 leg.filled_qty = filled
                 leg.status = status
             if can_judge_stuck:
-                active = [
-                    order
-                    for order in orders
-                    if str(order.status) not in ORDER_TERMINAL_STATUSES
-                ]
+                active = [order for order in orders if str(order.status) not in ORDER_TERMINAL_STATUSES]
                 for order in active:
                     if (
                         order.updated_at is not None
-                        and (now - _as_local(order.updated_at)).total_seconds()
-                        > self.deps.order_stuck_seconds
+                        and (now - _as_local(order.updated_at)).total_seconds() > self.deps.order_stuck_seconds
                     ):
                         await self._mark_manual(
                             plan,
@@ -1634,9 +1520,7 @@ class RollExecutor:
             logger.warning("换月读取柜台持仓失败 account=%s: %s", plan.account_id, exc)
             return None
 
-    async def _rolling_ownership(
-        self, plan: RollPlan
-    ) -> StrategyPositionOwnership | None:
+    async def _rolling_ownership(self, plan: RollPlan) -> StrategyPositionOwnership | None:
         async with database.session() as session:
             return (
                 await session.execute(
@@ -1648,40 +1532,30 @@ class RollExecutor:
                 )
             ).scalar_one_or_none()
 
-    async def _protective_rows(
-        self, protective_ids: Sequence[str]
-    ) -> dict[str, ProtectiveOrder]:
+    async def _protective_rows(self, protective_ids: Sequence[str]) -> dict[str, ProtectiveOrder]:
         if not protective_ids:
             return {}
         async with database.session() as session:
             rows = (
                 await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.protective_id.in_(list(protective_ids))
-                    )
+                    select(ProtectiveOrder).where(ProtectiveOrder.protective_id.in_(list(protective_ids)))
                 )
             ).scalars()
             return {str(row.protective_id): row for row in rows}
 
     async def _update_plan(self, plan_id: str, **fields: Any) -> None:
         async with database.session() as session:
-            await session.execute(
-                update(RollPlan).where(RollPlan.plan_id == plan_id).values(**fields)
-            )
+            await session.execute(update(RollPlan).where(RollPlan.plan_id == plan_id).values(**fields))
 
     async def _update_leg(self, leg_id: int, **fields: Any) -> None:
         async with database.session() as session:
-            await session.execute(
-                update(RollLeg).where(RollLeg.id == leg_id).values(**fields)
-            )
+            await session.execute(update(RollLeg).where(RollLeg.id == leg_id).values(**fields))
 
     async def _finish_leg(self, leg: RollLeg, *, status: str, error: str | None = None) -> None:
         await self._update_leg(leg.id, status=status, error=error)
         leg.status = status
 
-    async def _finish_leg_by_id(
-        self, leg_id: int, *, status: str, protective_id: str | None = None
-    ) -> None:
+    async def _finish_leg_by_id(self, leg_id: int, *, status: str, protective_id: str | None = None) -> None:
         fields: dict[str, Any] = {"status": status}
         if protective_id is not None:
             fields["protective_id"] = protective_id
@@ -1789,9 +1663,7 @@ async def _active_plan_ids() -> list[str]:
     async with database.session() as session:
         rows = (
             await session.execute(
-                select(RollPlan.plan_id)
-                .where(RollPlan.status.not_in(TERMINAL_STATUSES))
-                .order_by(RollPlan.id)
+                select(RollPlan.plan_id).where(RollPlan.status.not_in(TERMINAL_STATUSES)).order_by(RollPlan.id)
             )
         ).scalars()
         return [str(row) for row in rows]
@@ -1799,18 +1671,20 @@ async def _active_plan_ids() -> list[str]:
 
 async def _load_plan(plan_id: str) -> tuple[RollPlan | None, list[RollLeg]]:
     async with database.session() as session:
-        plan = (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one_or_none()
-        legs = list(
-            (
-                await session.execute(
-                    select(RollLeg)
-                    .where(RollLeg.plan_id == int(plan.id))
-                    .order_by(RollLeg.leg_group.desc(), RollLeg.seq)
-                )
-            ).scalars()
-        ) if plan is not None else []
+        plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one_or_none()
+        legs = (
+            list(
+                (
+                    await session.execute(
+                        select(RollLeg)
+                        .where(RollLeg.plan_id == int(plan.id))
+                        .order_by(RollLeg.leg_group.desc(), RollLeg.seq)
+                    )
+                ).scalars()
+            )
+            if plan is not None
+            else []
+        )
         return plan, legs
 
 
@@ -1823,9 +1697,7 @@ async def _find_order_by_command(command: OrderCommand) -> Order | None:
     """按幂等键派生 order_id 查订单投影（submit 异常后防重复下单）。"""
     async with database.session() as session:
         return (
-            await session.execute(
-                select(Order).where(Order.order_id == _order_id_of(command))
-            )
+            await session.execute(select(Order).where(Order.order_id == _order_id_of(command)))
         ).scalar_one_or_none()
 
 
@@ -1838,19 +1710,13 @@ def _result_from_order(order: Order) -> ExecutionResult:
         filled=Quantity(filled),
         remaining=Quantity(remaining),
         attempts=1,
-        avg_price=(
-            Price(Decimal(order.avg_fill_price))
-            if order.avg_fill_price is not None
-            else None
-        ),
+        avg_price=(Price(Decimal(order.avg_fill_price)) if order.avg_fill_price is not None else None),
         completed=str(order.status) == "FILLED",
         rejected=str(order.status) == "REJECTED",
     )
 
 
-async def _load_orders_by_signal(
-    account_id: int, prefixes: Sequence[str]
-) -> list[Order]:
+async def _load_orders_by_signal(account_id: int, prefixes: Sequence[str]) -> list[Order]:
     """按 signal 前缀聚合同一腿的所有追单轮次（round_id 不同、signal 相同）。"""
     if not prefixes:
         return []
@@ -1873,11 +1739,7 @@ async def _fallback_account_state(account_id: int) -> RollAccountState | None:
     且 ``active=False`` 会让计划保持等待，不会越权下单。
     """
     async with database.session() as session:
-        row = (
-            await session.execute(
-                select(TradeAccount).where(TradeAccount.id == account_id)
-            )
-        ).scalar_one_or_none()
+        row = (await session.execute(select(TradeAccount).where(TradeAccount.id == account_id))).scalar_one_or_none()
     if row is None:
         return None
     return RollAccountState(
@@ -1905,9 +1767,7 @@ def _remaining_close_qty(legs: Sequence[RollLeg]) -> Decimal:
     )
 
 
-def _snapshot_direction_qty(
-    snapshot: BrokerPositionSnapshot, contract: str, direction: Direction
-) -> Decimal:
+def _snapshot_direction_qty(snapshot: BrokerPositionSnapshot, contract: str, direction: Direction) -> Decimal:
     return sum(
         (
             Decimal(position.quantity)
@@ -1951,8 +1811,7 @@ def _close_slices(
     side = [
         position
         for position in snapshot.positions
-        if position.contract == plan.old_contract
-        and position.direction == str(plan.direction)
+        if position.contract == plan.old_contract and position.direction == str(plan.direction)
     ]
     today = sum((Decimal(position.today_quantity) for position in side), ZERO)
     yesterday = sum((Decimal(position.yesterday_quantity) for position in side), ZERO)
@@ -2017,12 +1876,8 @@ async def retry_plan(plan_id: str, *, actor: str, reason: str) -> dict[str, Any]
     if not close_legs:
         raise ValueError("计划无可执行平旧腿，不能重试（零腿计划请人工取消）")
     open_legs = [leg for leg in legs if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW]
-    close_done = all(
-        Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in close_legs
-    ) if close_legs else True
-    open_done = all(
-        Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in open_legs
-    ) if open_legs else True
+    close_done = all(Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in close_legs) if close_legs else True
+    open_done = all(Decimal(leg.filled_qty) >= Decimal(leg.quantity) for leg in open_legs) if open_legs else True
     if not close_done:
         status = "CLOSE_SUBMITTED"
     elif not open_done:
@@ -2055,9 +1910,7 @@ async def retry_plan(plan_id: str, *, actor: str, reason: str) -> dict[str, Any]
     return {"plan_id": plan_id, "status": status}
 
 
-async def manual_resolve_plan(
-    plan_id: str, *, actor: str, reason: str
-) -> dict[str, Any]:
+async def manual_resolve_plan(plan_id: str, *, actor: str, reason: str) -> dict[str, Any]:
     """人工确认已线下处理：保持终态 ``MANUAL_REQUIRED``，写原因与审计。
 
     同时解除换月门控（``rolling_plan_id``），并按 STRATEGY 腿组实际成交收敛
@@ -2070,8 +1923,7 @@ async def manual_resolve_plan(
         (
             Decimal(leg.filled_qty)
             for leg in legs
-            if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW
-            and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+            if leg.leg_type == ROLL_LEG_TYPE_OPEN_NEW and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
         ),
         ZERO,
     )
@@ -2079,8 +1931,7 @@ async def manual_resolve_plan(
         (
             Decimal(leg.filled_qty)
             for leg in legs
-            if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD
-            and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
+            if leg.leg_type == ROLL_LEG_TYPE_CLOSE_OLD and leg.leg_group == ROLL_LEG_GROUP_STRATEGY
         ),
         ZERO,
     )
@@ -2088,9 +1939,7 @@ async def manual_resolve_plan(
     now = now_cst()
     async with database.session() as session:
         await session.execute(
-            update(RollPlan)
-            .where(RollPlan.plan_id == plan_id)
-            .values(finished_at=plan.finished_at or now)
+            update(RollPlan).where(RollPlan.plan_id == plan_id).values(finished_at=plan.finished_at or now)
         )
         if strategy_qty > ZERO:
             row = (
@@ -2116,10 +1965,7 @@ async def manual_resolve_plan(
         await _audit_once(
             session,
             action=AUDIT_MANUAL_RESOLVE,
-            dedup_key=(
-                f"roll:{plan_id}:manual_resolve:{actor}:{reason[:40]}:"
-                f"{ROLL_STATUS_MANUAL_REQUIRED}"
-            ),
+            dedup_key=(f"roll:{plan_id}:manual_resolve:{actor}:{reason[:40]}:{ROLL_STATUS_MANUAL_REQUIRED}"),
             detail={
                 "account_id": plan.account_id,
                 "plan_id": plan_id,
@@ -2138,9 +1984,7 @@ async def cancel_plan(plan_id: str, *, actor: str, reason: str) -> dict[str, Any
     """
     plan, legs = await _require_plan(plan_id)
     if plan.status not in CANCELLABLE_STATUSES:
-        raise ValueError(
-            f"计划状态 {plan.status} 不允许取消（仅未提交平旧可取消）"
-        )
+        raise ValueError(f"计划状态 {plan.status} 不允许取消（仅未提交平旧可取消）")
     if Decimal(plan.close_filled) > ZERO or any(leg.order_id for leg in legs):
         raise ValueError("计划已提交平旧/已有成交，不能取消")
     async with database.session() as session:

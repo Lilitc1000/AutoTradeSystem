@@ -54,6 +54,15 @@ class SignalPipeline:
         self._orders = order_port
         self._instruments = instruments
 
+    def register_instrument(self, symbol: str, instrument: Instrument) -> None:
+        """注册/替换品种元数据（与构造时传入的 dict 共用同一对象）。
+
+        ``StrategyRuntime`` 换月后要把 pipeline 的品种合约指向新主力，必须与
+        runtime 的 ``instruments`` 共用同一 ``Instrument`` 实例，否则信号回退
+        合约与真实持仓分叉。
+        """
+        self._instruments[symbol] = instrument
+
     def process(
         self,
         signal: Signal,
@@ -119,12 +128,8 @@ class SignalPipeline:
         instance = portfolio.instances.get(signal.instance_id)
         if instance is None:
             return SignalOutcome(signal, "IGNORED", f"实例 {signal.instance_id} 未注册")
-        current_exposure = portfolio.instrument_exposure(
-            signal.symbol, {contract: Price(price)}
-        )
-        exposure_cap = Decimal(portfolio.equity) * Decimal(
-            portfolio.constraints.instrument_exposure_cap_pct
-        )
+        current_exposure = portfolio.instrument_exposure(signal.symbol, {contract: Price(price)})
+        exposure_cap = Decimal(portfolio.equity) * Decimal(portfolio.constraints.instrument_exposure_cap_pct)
         slice_remaining = Decimal(instance.capital_slice) + Decimal(instance.daily_pnl)
         sizing = calculate(
             SizingInput(

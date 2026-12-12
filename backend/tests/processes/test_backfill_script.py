@@ -48,9 +48,7 @@ class TestLatestTradingDay:
         # 2026-11-08 是周日
         assert backfill._latest_trading_day(datetime(2026, 11, 8, 21, 49)) == "2026-11-06"
 
-    def test_saturday_dawn_keeps_friday_not_next_monday(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_saturday_dawn_keeps_friday_not_next_monday(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """周六凌晨仍在周五夜盘时段，最新已完成交易日是周五。"""
         monkeypatch.setattr(backfill, "_latest_1m_ts", lambda: pd.Timestamp("2026-11-07 01:00"))
         assert backfill._latest_trading_day(datetime(2026, 11, 7, 1, 0)) == "2026-11-06"
@@ -137,9 +135,7 @@ class TestLatest1mTs:
             self._write(symbol, ["2026-11-06 14:59"], self.OLD_MTIME + 1000 + index)
 
         # 16:30 运行：最新 ts 已是 11-09 日盘收盘，目标日不能被旧 mtime 文件拉回 11-06
-        assert (
-            backfill._latest_trading_day(datetime(2026, 11, 9, 16, 30)) == "2026-11-09"
-        )
+        assert backfill._latest_trading_day(datetime(2026, 11, 9, 16, 30)) == "2026-11-09"
 
     def test_skips_unreadable_file(self) -> None:
         broken = backfill.ROOT / "1m" / "bad.parquet"
@@ -304,9 +300,7 @@ class TestBackfillSubprocess:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """显式 --allow-stale-target：允许继续（dry-run 只列缺口），但必须醒目告警。"""
-        monkeypatch.setattr(
-            sys, "argv", ["backfill.py", "--allow-stale-target", "--dry-run"]
-        )
+        monkeypatch.setattr(sys, "argv", ["backfill.py", "--allow-stale-target", "--dry-run"])
         monkeypatch.setattr(backfill, "_latest_trading_day", lambda *_a, **_k: "2026-11-05")
         monkeypatch.setattr(backfill, "_calendar_trading_day", lambda *_a, **_k: "2026-11-06")
         run, calls = _fake_run()
@@ -427,18 +421,14 @@ class TestBackfillSubprocess:
     ) -> None:
         """单批 subprocess 超时只记失败，不能中止后续分片。"""
         # 31 个品种 → 30 + 1 两个分片
-        monkeypatch.setattr(
-            backfill, "find_gaps", lambda *_a, **_k: {"1m": [f"s{i}" for i in range(31)]}
-        )
+        monkeypatch.setattr(backfill, "find_gaps", lambda *_a, **_k: {"1m": [f"s{i}" for i in range(31)]})
         calls: list[list[str]] = []
 
         def run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
             calls.append(cmd)
             if len(calls) == 1:
                 raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
-            return SimpleNamespace(
-                returncode=0, stdout="[完成] ExHq 写入 1 个组合，未取到 0 个", stderr=""
-            )
+            return SimpleNamespace(returncode=0, stdout="[完成] ExHq 写入 1 个组合，未取到 0 个", stderr="")
 
         monkeypatch.setattr(backfill.subprocess, "run", run)
 

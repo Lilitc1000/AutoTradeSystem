@@ -55,9 +55,7 @@ def _runtime(
 
 def _signal_and_execution() -> tuple[Bar, list[Bar]]:
     # 执行 bar 固定 3500，便于断言默认滑点 0 与保证金边界。
-    execution = [
-        _bar("rb", 1, BASE + timedelta(minutes=index), "3500") for index in range(20)
-    ]
+    execution = [_bar("rb", 1, BASE + timedelta(minutes=index), "3500") for index in range(20)]
     return _bar("rb", 15, BASE, "3500"), execution
 
 
@@ -128,9 +126,7 @@ class TestIrTradingDayBucket:
 class TestIrMargin:
     def test_insufficient_margin_rejects_and_counts(self) -> None:
         signal, execution = _signal_and_execution()
-        runtime = _runtime(
-            default_cost_model(), capital="1000", bars=_bars(signal, execution)
-        )
+        runtime = _runtime(default_cost_model(), capital="1000", bars=_bars(signal, execution))
         _drive_signal(runtime, signal, execution)
         assert runtime.trades == []
         assert runtime.cancelled_reasons.get("MARGIN_INSUFFICIENT") == 1
@@ -141,9 +137,7 @@ class TestIrMargin:
     def test_exact_boundary_passes(self) -> None:
         # 保证金 4200 + 手续费 10.01，可用恰好等于二者之和。
         signal, execution = _signal_and_execution()
-        runtime = _runtime(
-            default_cost_model(), capital="4210.01", bars=_bars(signal, execution)
-        )
+        runtime = _runtime(default_cost_model(), capital="4210.01", bars=_bars(signal, execution))
         _drive_signal(runtime, signal, execution)
         assert len(runtime.trades) == 1
         assert Decimal(str(runtime.cost_report()["margin_peak"])) == Decimal("4200")
@@ -154,9 +148,7 @@ class TestIrMargin:
         _drive_signal(runtime, signal, execution)
         assert Decimal(str(runtime.cost_report()["margin_peak"])) == Decimal("4200")
         # 持仓期间执行 bar close 抬升到 4000：峰值按 4000 重估为 4800。
-        runtime.on_execution_bar(
-            _bar("rb", 1, BASE + timedelta(minutes=30), "4000")
-        )
+        runtime.on_execution_bar(_bar("rb", 1, BASE + timedelta(minutes=30), "4000"))
         assert Decimal(str(runtime.cost_report()["margin_peak"])) == Decimal("4800")
 
 

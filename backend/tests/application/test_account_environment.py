@@ -36,9 +36,7 @@ from futures_trading.trading.router.accounts import AccountIn, AccountPatch
         (123, "LIVE"),
     ],
 )
-def test_effective_environment_only_explicit_sim_is_sim(
-    raw: object, expected: str
-) -> None:
+def test_effective_environment_only_explicit_sim_is_sim(raw: object, expected: str) -> None:
     """INV-87-11/18：只有显式 SIM 才按 SIM；其余（含非法/空/缺失）一律 LIVE。"""
     assert effective_environment(raw) == expected
 
@@ -54,9 +52,7 @@ def test_effective_environment_only_explicit_sim_is_sim(
         (None, "UNKNOWN"),
     ],
 )
-def test_normalize_environment_collapses_invalid_to_unknown(
-    raw: object, expected: str
-) -> None:
+def test_normalize_environment_collapses_invalid_to_unknown(raw: object, expected: str) -> None:
     assert normalize_environment(raw) == expected
 
 
@@ -71,9 +67,7 @@ def test_normalize_environment_collapses_invalid_to_unknown(
         (None, None, None),
     ],
 )
-def test_environment_warning_is_hint_only(
-    raw: object, broker_id: object, expected: str | None
-) -> None:
+def test_environment_warning_is_hint_only(raw: object, broker_id: object, expected: str | None) -> None:
     """INV-87-18：声明 SIM 但 broker 非提示集合 → 仅提示码。"""
     assert environment_warning(raw, broker_id) == expected
 
@@ -118,14 +112,8 @@ def test_account_in_ctp_session_profile_defaults_standard() -> None:
 
 
 def test_account_in_normalizes_ctp_session_profile_case() -> None:
-    assert (
-        AccountIn(**_account_in_payload(ctp_session_profile=" simnow_7x24 ")).ctp_session_profile
-        == "SIMNOW_7X24"
-    )
-    assert (
-        AccountIn(**_account_in_payload(ctp_session_profile=" day_only ")).ctp_session_profile
-        == "DAY_ONLY"
-    )
+    assert AccountIn(**_account_in_payload(ctp_session_profile=" simnow_7x24 ")).ctp_session_profile == "SIMNOW_7X24"
+    assert AccountIn(**_account_in_payload(ctp_session_profile=" day_only ")).ctp_session_profile == "DAY_ONLY"
 
 
 @pytest.mark.parametrize("value", ["GUESSED", "7X24", "", "   "])

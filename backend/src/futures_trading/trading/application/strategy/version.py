@@ -87,12 +87,7 @@ async def add_version(
     source = str(source_code or "")
 
     contract_mode = mode_token
-    if contract_mode is None and (
-        plan is not None
-        or ir is not None
-        or source_code is not None
-        or bool(code)
-    ):
+    if contract_mode is None and (plan is not None or ir is not None or source_code is not None or bool(code)):
         contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
     if contract_mode == "CODE" and entrypoints is None:
         # 新版复用上一版入口映射：前端只改代码/参数时不得因缺 entrypoints 失败，
@@ -112,9 +107,7 @@ async def add_version(
         )
 
     if prepared is None:
-        raise StrategyContractError(
-            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
-        )
+        raise StrategyContractError(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
     params_dict = prepared.params
     # INV-R10-13：``params.risk`` 非法 422 RISK_CONFIG_INVALID，版本不落库。
     parse_risk_config(params_dict)
@@ -122,9 +115,7 @@ async def add_version(
     version_code = prepared.code
     version_code_hash = prepared.code_hash
     # INV-B2-07：加版本写库前真实 dry-run；失败版本不落库，事务外执行。
-    await ensure_prepared_dry_run(
-        prepared, initial_capital=settings.initial_capital
-    )
+    await ensure_prepared_dry_run(prepared, initial_capital=settings.initial_capital)
     async with database.session() as session:
         # F-102：同一策略的版本追加用行锁串行化；并发双击时后到请求
         # 能看到先到请求已提交的最新版本，命中下面的重复窗口后直接复用。
@@ -236,9 +227,7 @@ async def switch_current_version(
     只影响新建实例/详情默认版本，不改变运行实例已绑版本。
     """
     async with database.session() as session:
-        strategy = await _get_strategy_row(
-            session, strategy_id, for_update=True
-        )
+        strategy = await _get_strategy_row(session, strategy_id, for_update=True)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
         target = (
             await session.execute(
@@ -330,9 +319,7 @@ async def delete_version(
         total = int(
             (
                 await session.execute(
-                    select(func.count(StrategyVersion.id)).where(
-                        StrategyVersion.strategy_pk == strategy.id
-                    )
+                    select(func.count(StrategyVersion.id)).where(StrategyVersion.strategy_pk == strategy.id)
                 )
             ).scalar_one()
         )
@@ -346,9 +333,7 @@ async def delete_version(
             )
         in_use = (
             await session.execute(
-                select(StrategyInstance.instance_id)
-                .where(StrategyInstance.strategy_version_pk == target.id)
-                .limit(1)
+                select(StrategyInstance.instance_id).where(StrategyInstance.strategy_version_pk == target.id).limit(1)
             )
         ).first()
         if in_use is not None:

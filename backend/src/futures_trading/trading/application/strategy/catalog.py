@@ -97,12 +97,7 @@ async def create_strategy(
     source = str(source_code or "")
 
     contract_mode = mode_token
-    if contract_mode is None and (
-        plan is not None
-        or ir is not None
-        or source_code is not None
-        or bool(code)
-    ):
+    if contract_mode is None and (plan is not None or ir is not None or source_code is not None or bool(code)):
         # 未显式传 mode 时按入参推断：有 IR 走 IR，有代码/入口走 CODE，
         # 只有 plan 时按 IR 处理并报明确的缺 IR 错误。
         contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
@@ -125,9 +120,7 @@ async def create_strategy(
                 template_key=template_key,
             )
         if template_key is None:
-            raise StrategyContractError(
-                422, "TEMPLATE_NOT_FOUND", "策略模板不存在", template_key=None
-            )
+            raise StrategyContractError(422, "TEMPLATE_NOT_FOUND", "策略模板不存在", template_key=None)
         template = default_strategies.get_template(template_key)
         if template is None:
             raise StrategyContractError(
@@ -143,9 +136,7 @@ async def create_strategy(
                 "策略模板已禁用",
                 template_key=template_key,
             )
-        prepared = prepare_template_contract(
-            template, universe=universe, params=params
-        )
+        prepared = prepare_template_contract(template, universe=universe, params=params)
         source_template_key = template.key
     elif contract_mode in ("IR", "CODE"):
         if template_key is not None:
@@ -165,9 +156,7 @@ async def create_strategy(
             params=params,
         )
     else:
-        raise StrategyContractError(
-            422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan"
-        )
+        raise StrategyContractError(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
 
     params_dict = prepared.params
     # INV-R10-13：首版 params.risk 非法即拒绝，策略/版本都不落库。
@@ -184,16 +173,11 @@ async def create_strategy(
     version_code = prepared.code
     version_code_hash = prepared.code_hash
     version_code_entrypoints = prepared.code_entrypoints
-    symbols = [
-        str(symbol)
-        for symbol in prepared.plan["universe"]["symbols"]
-    ]
+    symbols = [str(symbol) for symbol in prepared.plan["universe"]["symbols"]]
 
     # INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
     # 避免 20s 沙箱预算期间持有任何 DB 锁。
-    await ensure_prepared_dry_run(
-        prepared, initial_capital=settings.initial_capital
-    )
+    await ensure_prepared_dry_run(prepared, initial_capital=settings.initial_capital)
 
     strategy_id = f"stg-{uuid.uuid4().hex[:12]}"
     async with database.session() as session:
@@ -222,9 +206,7 @@ async def create_strategy(
                 .scalars()
                 .all()
             )
-            seeded_copy = any(
-                version.changelog == SEED_COPY_CHANGELOG for version in versions
-            )
+            seeded_copy = any(version.changelog == SEED_COPY_CHANGELOG for version in versions)
             if not seeded_copy:
                 return strategy_dict(
                     duplicate,
@@ -319,8 +301,7 @@ async def seed_default_strategy(
     if template is None or not template.enabled:
         # 模板注册表缺失/禁用属于启动配置错误：用户创建返回 5xx 并整体回滚。
         raise RuntimeError(
-            "默认策略模板不可用，用户创建已回滚"
-            f"（template_key={default_strategies.DEFAULT_TEMPLATE_KEY}）"
+            f"默认策略模板不可用，用户创建已回滚（template_key={default_strategies.DEFAULT_TEMPLATE_KEY}）"
         )
     owner_id = int(user.id)
     # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额（R-22）。
@@ -391,9 +372,7 @@ async def seed_default_strategy(
     return strategy_brief(strategy)
 
 
-async def list_strategies(
-    *, owner_id: int | None = None, all_owners: bool = False
-) -> list[dict[str, Any]]:
+async def list_strategies(*, owner_id: int | None = None, all_owners: bool = False) -> list[dict[str, Any]]:
     """C10：按 owner 过滤（``all_owners`` 仅 admin 使用），并附实例聚合状态。"""
     async with database.session() as session:
         stmt = select(Strategy).order_by(Strategy.created_at.desc())
@@ -403,21 +382,13 @@ async def list_strategies(
         ids = [row.id for row in rows]
         summaries = await _instance_summaries(session, ids)
         updated = await _strategy_updated_at(session, ids)
-        usernames = await _owner_usernames(
-            session, [row.owner_id for row in rows]
-        )
+        usernames = await _owner_usernames(session, [row.owner_id for row in rows])
         out: list[dict[str, Any]] = []
         for row in rows:
             data = strategy_brief(row)
-            data["owner_username"] = (
-                usernames.get(int(row.owner_id))
-                if row.owner_id is not None
-                else None
-            )
+            data["owner_username"] = usernames.get(int(row.owner_id)) if row.owner_id is not None else None
             data["current_version"] = row.current_version
-            data["instance_summary"] = summaries.get(
-                row.id, _instance_summary([])
-            )
+            data["instance_summary"] = summaries.get(row.id, _instance_summary([]))
             # Strategy 无 updated_at 列：以最新版本创建时间派生（切换版本不改内容时间）。
             data["updated_at"] = (updated.get(row.id) or row.created_at).isoformat()
             out.append(data)
@@ -432,8 +403,7 @@ async def get_default_strategy(*, owner_id: int) -> dict[str, Any] | None:
                 select(Strategy)
                 .where(
                     Strategy.owner_id == owner_id,
-                    Strategy.source_template_key
-                    == default_strategies.DEFAULT_TEMPLATE_KEY,
+                    Strategy.source_template_key == default_strategies.DEFAULT_TEMPLATE_KEY,
                 )
                 .limit(1)
             )
@@ -444,9 +414,7 @@ async def get_default_strategy(*, owner_id: int) -> dict[str, Any] | None:
     return await get_strategy(strategy_id, owner_id=owner_id, is_admin=False)
 
 
-async def get_strategy(
-    strategy_id: str, *, owner_id: int | None = None, is_admin: bool = True
-) -> dict[str, Any]:
+async def get_strategy(strategy_id: str, *, owner_id: int | None = None, is_admin: bool = True) -> dict[str, Any]:
     async with database.session() as session:
         strategy = await _get_strategy_row(session, strategy_id)
         _ensure_access(strategy.owner_id, owner_id, is_admin)
@@ -489,9 +457,7 @@ async def delete_strategy(
         _ensure_access(strategy.owner_id, owner_id, is_admin)
         has_instance = (
             await session.execute(
-                select(StrategyInstance.instance_id)
-                .where(StrategyInstance.strategy_pk == strategy.id)
-                .limit(1)
+                select(StrategyInstance.instance_id).where(StrategyInstance.strategy_pk == strategy.id).limit(1)
             )
         ).first()
         if has_instance is not None:

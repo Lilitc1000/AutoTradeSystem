@@ -34,21 +34,13 @@ _TRIGGERS = ("schedule", "restart", "login", "manual")
 
 
 def _table_exists(bind: sa.engine.Connection) -> bool:
-    return (
-        bind.execute(
-            sa.text("SELECT to_regclass('settlement_fetch_jobs')")
-        ).scalar()
-        is not None
-    )
+    return bind.execute(sa.text("SELECT to_regclass('settlement_fetch_jobs')")).scalar() is not None
 
 
 def _index_exists(bind: sa.engine.Connection, name: str) -> bool:
     return (
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM pg_indexes "
-                "WHERE tablename = :table AND indexname = :index"
-            ),
+            sa.text("SELECT 1 FROM pg_indexes WHERE tablename = :table AND indexname = :index"),
             {"table": _TABLE, "index": name},
         ).scalar()
         is not None
@@ -68,18 +60,10 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column("account_id", sa.Integer(), nullable=False),
         sa.Column("trading_day", sa.Date(), nullable=False),
-        sa.Column(
-            "source", sa.String(length=16), nullable=False, server_default="ctp"
-        ),
-        sa.Column(
-            "status", sa.String(length=16), nullable=False, server_default="PENDING"
-        ),
-        sa.Column(
-            "priority", sa.SmallInteger(), nullable=False, server_default=sa.text("0")
-        ),
-        sa.Column(
-            "attempts", sa.SmallInteger(), nullable=False, server_default=sa.text("0")
-        ),
+        sa.Column("source", sa.String(length=16), nullable=False, server_default="ctp"),
+        sa.Column("status", sa.String(length=16), nullable=False, server_default="PENDING"),
+        sa.Column("priority", sa.SmallInteger(), nullable=False, server_default=sa.text("0")),
+        sa.Column("attempts", sa.SmallInteger(), nullable=False, server_default=sa.text("0")),
         sa.Column(
             "max_attempts",
             sa.SmallInteger(),
@@ -92,9 +76,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("now()"),
         ),
-        sa.Column(
-            "window_deadline", sa.DateTime(timezone=True), nullable=False
-        ),
+        sa.Column("window_deadline", sa.DateTime(timezone=True), nullable=False),
         sa.Column("lease_owner", sa.String(length=64), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
@@ -134,12 +116,8 @@ def upgrade() -> None:
         ),
         # alembic op.create_table 沿用 Base 命名约定
         # ``ck_%(table_name)s_%(constraint_name)s``。
-        sa.CheckConstraint(
-            f"status IN ({_sql_in(_STATUSES)})", name="status"
-        ),
-        sa.CheckConstraint(
-            f"trigger IN ({_sql_in(_TRIGGERS)})", name="trigger"
-        ),
+        sa.CheckConstraint(f"status IN ({_sql_in(_STATUSES)})", name="status"),
+        sa.CheckConstraint(f"trigger IN ({_sql_in(_TRIGGERS)})", name="trigger"),
     )
     op.create_index(
         _DUE_INDEX,

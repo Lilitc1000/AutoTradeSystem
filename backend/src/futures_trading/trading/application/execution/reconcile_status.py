@@ -152,9 +152,7 @@ def classify_reconcile_error(exc: BaseException | str | None) -> ReconcileFailur
 
 
 def _looks_like_schema_mismatch(text: str) -> bool:
-    return any(word in text for word in _SCHEMA_KEYWORDS) and any(
-        word in text for word in _SCHEMA_MISSING_KEYWORDS
-    )
+    return any(word in text for word in _SCHEMA_KEYWORDS) and any(word in text for word in _SCHEMA_MISSING_KEYWORDS)
 
 
 def _is_redis_error(exc: BaseException) -> bool:
@@ -177,9 +175,7 @@ def _is_query_error(exc: BaseException, text: str) -> bool:
     return any(word in text for word in _QUERY_KEYWORDS)
 
 
-def classify_reconcile_outcome(
-    *, ok: bool, backfill_stats: Mapping[str, int] | None = None
-) -> ReconcileFailureClass:
+def classify_reconcile_outcome(*, ok: bool, backfill_stats: Mapping[str, int] | None = None) -> ReconcileFailureClass:
     """把对账结论归类：差异 → BROKER_DIFF；外部补账 → EXTERNAL_BACKFILL。"""
     if not ok:
         return ReconcileFailureClass.BROKER_DIFF
@@ -261,9 +257,7 @@ class ReconcileStatusTracker:
           resync 2/4/8/16/30s）；
         - 都不给时回退默认 2/4/8/16/30s 退避（旧调用不传参数时走此分支）。
         """
-        meta = self._meta.setdefault(
-            None if account_id is None else int(account_id), ReconcileMeta()
-        )
+        meta = self._meta.setdefault(None if account_id is None else int(account_id), ReconcileMeta())
         stamp = _as_utc(checked_at).isoformat()
         meta.last_sync_at = stamp
         if ok:
@@ -275,26 +269,16 @@ class ReconcileStatusTracker:
             if next_retry_at is not None:
                 meta.next_retry_at = _as_utc(next_retry_at).isoformat()
             else:
-                delay = (
-                    float(retry_delay_seconds)
-                    if retry_delay_seconds is not None
-                    else retry_delay(meta.retry_count)
-                )
-                meta.next_retry_at = (
-                    _as_utc(checked_at) + timedelta(seconds=delay)
-                ).isoformat()
+                delay = float(retry_delay_seconds) if retry_delay_seconds is not None else retry_delay(meta.retry_count)
+                meta.next_retry_at = (_as_utc(checked_at) + timedelta(seconds=delay)).isoformat()
         return meta
 
-    def set_next_retry_at(
-        self, account_id: int | None, next_retry_at: datetime | None
-    ) -> ReconcileMeta | None:
+    def set_next_retry_at(self, account_id: int | None, next_retry_at: datetime | None) -> ReconcileMeta | None:
         """调度真正变化时纠正 ``next_retry_at``（不增加 retry_count）。"""
         meta = self.get(account_id)
         if meta is None:
             return None
-        meta.next_retry_at = (
-            _as_utc(next_retry_at).isoformat() if next_retry_at is not None else None
-        )
+        meta.next_retry_at = _as_utc(next_retry_at).isoformat() if next_retry_at is not None else None
         return meta
 
     def get(self, account_id: int | None = None) -> ReconcileMeta | None:
@@ -337,12 +321,8 @@ def build_reconcile_payload(
         "last_success_at": meta.last_success_at if meta is not None else None,
         "retry_count": meta.retry_count if meta is not None else 0,
         "next_retry_at": meta.next_retry_at if meta is not None else None,
-        "external_orders": (
-            int(stats.get("external_orders", 0) or 0) if stats is not None else None
-        ),
-        "external_trades": (
-            int(stats.get("external_trades", 0) or 0) if stats is not None else None
-        ),
+        "external_orders": (int(stats.get("external_orders", 0) or 0) if stats is not None else None),
+        "external_trades": (int(stats.get("external_trades", 0) or 0) if stats is not None else None),
         "backfill_stats": stats,
     }
 

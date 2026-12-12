@@ -79,9 +79,7 @@ def _scope_counts() -> list[_ScopeCount]:
     bind = op.get_bind()
     counts: list[_ScopeCount] = []
     for table, column in _SCOPE_COLUMNS:
-        count = bind.execute(
-            sa.text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")
-        ).scalar_one()
+        count = bind.execute(sa.text(f"SELECT count(*) FROM {table} WHERE {column} IS NOT NULL")).scalar_one()
         counts.append({"table": table, "column": column, "count": count})
     return counts
 
@@ -134,9 +132,7 @@ def _write_audit_committed(action: str, detail: dict[str, object]) -> None:
 
 
 def _blocked_message(counts: list[_ScopeCount], total: int) -> str:
-    detail = ", ".join(
-        f"{row['table']}.{row['column']}={row['count']}" for row in counts
-    )
+    detail = ", ".join(f"{row['table']}.{row['column']}={row['count']}" for row in counts)
     return (
         f"无法回滚 {revision}：仍有 {total} 行账号归属数据（{detail}），"
         "删除这些列会丢失账本归属，已中止且未删除任何行。"
@@ -190,9 +186,7 @@ def upgrade() -> None:
         """
     )
     op.drop_constraint("uq_trades_trade_id", "trades", type_="unique")
-    op.create_unique_constraint(
-        "uq_trades_account_trade_id", "trades", ["account_id", "trade_id"]
-    )
+    op.create_unique_constraint("uq_trades_account_trade_id", "trades", ["account_id", "trade_id"])
     _record_unresolved("trades", "order_account_null_or_trade_unlinked")
 
     # ---------------------------------------------------------------- daily_pnl
@@ -311,28 +305,16 @@ def downgrade() -> None:
     _guard_account_scope_downgrade()
     op.drop_constraint("uq_trades_account_trade_id", "trades", type_="unique")
     op.drop_constraint("uq_daily_pnl_account_instance_date", "daily_pnl", type_="unique")
-    op.drop_constraint(
-        "uq_settlements_account_date_source", "settlements", type_="unique"
-    )
+    op.drop_constraint("uq_settlements_account_date_source", "settlements", type_="unique")
     op.create_unique_constraint("uq_trades_trade_id", "trades", ["trade_id"])
-    op.create_unique_constraint(
-        "uq_daily_pnl_instance_date", "daily_pnl", ["instance_id", "date"]
-    )
-    op.create_unique_constraint(
-        "uq_settlements_date_source", "settlements", ["date", "source"]
-    )
+    op.create_unique_constraint("uq_daily_pnl_instance_date", "daily_pnl", ["instance_id", "date"])
+    op.create_unique_constraint("uq_settlements_date_source", "settlements", ["date", "source"])
     op.drop_index("ix_settlements_account_id", table_name="settlements")
-    op.drop_constraint(
-        "fk_settlements_account_id_trade_accounts", "settlements", type_="foreignkey"
-    )
+    op.drop_constraint("fk_settlements_account_id_trade_accounts", "settlements", type_="foreignkey")
     op.drop_column("settlements", "account_id")
     op.drop_index("ix_daily_pnl_account_id", table_name="daily_pnl")
-    op.drop_constraint(
-        "fk_daily_pnl_account_id_trade_accounts", "daily_pnl", type_="foreignkey"
-    )
+    op.drop_constraint("fk_daily_pnl_account_id_trade_accounts", "daily_pnl", type_="foreignkey")
     op.drop_column("daily_pnl", "account_id")
     op.drop_index("ix_trades_account_id", table_name="trades")
-    op.drop_constraint(
-        "fk_trades_account_id_trade_accounts", "trades", type_="foreignkey"
-    )
+    op.drop_constraint("fk_trades_account_id_trade_accounts", "trades", type_="foreignkey")
     op.drop_column("trades", "account_id")

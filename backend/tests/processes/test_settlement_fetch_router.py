@@ -55,6 +55,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(jobs, "database", db)
     patch_strategy_service_db(monkeypatch, db)
+
+
 def _load_cli() -> Any:
     spec = importlib.util.spec_from_file_location("settlement_fetch_cli", _CLI_PATH)
     assert spec is not None and spec.loader is not None
@@ -149,9 +151,7 @@ async def test_jobs_requires_admin(db: Database, monkeypatch: pytest.MonkeyPatch
 # ------------------------------------------------------------------ summary
 
 
-async def test_summary_counts_success_rate_and_heartbeat(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_summary_counts_success_rate_and_heartbeat(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93001, 93002, 93003, 93004, 93005])
     await _add_job(db, 93001, status=jobs.STATUS_SUCCESS, attempts=1)
@@ -241,9 +241,7 @@ async def test_summary_heartbeat_degrades_when_redis_unavailable(
 # ------------------------------------------------------------------ jobs
 
 
-async def test_jobs_pagination_status_filter_and_whitelist(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_jobs_pagination_status_filter_and_whitelist(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93101, 93102, 93103, 93104])
     await _add_job(db, 93101, status=jobs.STATUS_PENDING)
@@ -259,34 +257,30 @@ async def test_jobs_pagination_status_filter_and_whitelist(
     )
     monkeypatch.setattr(observability_module, "_SETTLEMENT_FETCH_ERROR_MSG_LIMIT", 10)
 
-    first = await observability_module.settlement_fetch_jobs_list(
-        _admin(), status=None, page=1, limit=2
-    )
+    first = await observability_module.settlement_fetch_jobs_list(_admin(), status=None, page=1, limit=2)
     assert first["total"] == 4
     assert first["page"] == 1
     assert first["limit"] == 2
     assert len(first["jobs"]) == 2
 
-    second = await observability_module.settlement_fetch_jobs_list(
-        _admin(), status=None, page=2, limit=2
-    )
+    second = await observability_module.settlement_fetch_jobs_list(_admin(), status=None, page=2, limit=2)
     assert len(second["jobs"]) == 2
-    assert await observability_module.settlement_fetch_jobs_list(
-        _admin(), status=None, page=3, limit=2
-    ) == {"jobs": [], "total": 4, "page": 3, "limit": 2, "status": None}
+    assert await observability_module.settlement_fetch_jobs_list(_admin(), status=None, page=3, limit=2) == {
+        "jobs": [],
+        "total": 4,
+        "page": 3,
+        "limit": 2,
+        "status": None,
+    }
 
     # 小写 status 规范化为大写后过滤。
-    pending = await observability_module.settlement_fetch_jobs_list(
-        _admin(), status="pending", page=1, limit=10
-    )
+    pending = await observability_module.settlement_fetch_jobs_list(_admin(), status="pending", page=1, limit=10)
     assert pending["total"] == 3
     assert {item["status"] for item in pending["jobs"]} == {"PENDING"}
     assert pending["status"] == "PENDING"
 
     with pytest.raises(HTTPException) as exc:
-        await observability_module.settlement_fetch_jobs_list(
-            _admin(), status="bogus", page=1, limit=10
-        )
+        await observability_module.settlement_fetch_jobs_list(_admin(), status="bogus", page=1, limit=10)
     assert exc.value.status_code == 422
 
     item = pending["jobs"][0]
@@ -304,9 +298,7 @@ async def test_jobs_pagination_status_filter_and_whitelist(
     ):
         assert forbidden not in item
 
-    exhausted = await observability_module.settlement_fetch_jobs_list(
-        _admin(), status="exhausted", page=1, limit=10
-    )
+    exhausted = await observability_module.settlement_fetch_jobs_list(_admin(), status="exhausted", page=1, limit=10)
     error_item = exhausted["jobs"][0]
     # last_error_msg 在响应层再次截断（常量被本测试临时设为 10）。
     assert error_item["last_error_msg"] == "0123456789"
@@ -321,9 +313,7 @@ async def test_jobs_pagination_status_filter_and_whitelist(
 # ------------------------------------------------------------------ retry
 
 
-async def test_retry_only_exhausted_jobs_can_be_revived(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_retry_only_exhausted_jobs_can_be_revived(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93201, 93202, 93203])
     job_id = await _add_job(
@@ -399,9 +389,7 @@ async def test_retry_no_new_empty_revives_but_plain_empty_rejected(
     rejected = await jobs.retry_exhausted(plain_empty_id, now=NOW)
     assert rejected.ok is False
     assert rejected.reason == jobs.RETRY_NOT_EXHAUSTED
-    assert rejected.message == jobs.RETRY_REASON_MESSAGES[
-        jobs.RETRY_NOT_EXHAUSTED
-    ]
+    assert rejected.message == jobs.RETRY_REASON_MESSAGES[jobs.RETRY_NOT_EXHAUSTED]
     assert "NO_NEW_SETTLEMENT" in (rejected.message or "")
     unchanged = await _job_status(db, plain_empty_id)
     assert unchanged is not None
@@ -432,9 +420,7 @@ async def test_retry_after_all_windows_moves_deadline_to_next_primary(
     assert row.window_deadline == datetime(2026, 11, 4, 23, 0, tzinfo=CST)
 
 
-async def test_retry_allows_inactive_account(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_retry_allows_inactive_account(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """inactive 账号允许人工复活：其结算在窗口内由 D 通道直连拉取。"""
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93301], is_active=False)
@@ -456,9 +442,7 @@ async def test_retry_allows_inactive_account(
     assert row.window_deadline > NOW
 
 
-async def test_retry_rejects_simnow_7x24_without_reviving(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_retry_rejects_simnow_7x24_without_reviving(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93311], profiles={93311: "SIMNOW_7X24"})
     job_id = await _add_job(
@@ -478,9 +462,7 @@ async def test_retry_rejects_simnow_7x24_without_reviving(
     assert row.attempts == 6
 
 
-async def test_retry_day_only_after_window_uses_next_day_window(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_retry_day_only_after_window_uses_next_day_window(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """DAY_ONLY 窗口全过后必须顺延到下一个工作日 09:00–09:30，不得回落 18:30。"""
     _wire(monkeypatch, db)
     await _seed_accounts(db, [93321], profiles={93321: "DAY_ONLY"})
@@ -549,12 +531,7 @@ async def test_cli_enqueue_requires_valid_day(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(jobs, "enqueue", _fail_enqueue)
     assert await asyncio.to_thread(cli.main, ["--enqueue", "93001"]) == 2
-    assert (
-        await asyncio.to_thread(
-            cli.main, ["--enqueue", "93001", "--day", "2026-13-99"]
-        )
-        == 2
-    )
+    assert await asyncio.to_thread(cli.main, ["--enqueue", "93001", "--day", "2026-13-99"]) == 2
 
 
 async def test_cli_enqueue_reports_window_closed(
@@ -566,12 +543,7 @@ async def test_cli_enqueue_reports_window_closed(
         return False
 
     monkeypatch.setattr(jobs, "enqueue", _not_written)
-    assert (
-        await asyncio.to_thread(
-            cli.main, ["--enqueue", "93001", "--day", "2026-11-03"]
-        )
-        == 1
-    )
+    assert await asyncio.to_thread(cli.main, ["--enqueue", "93001", "--day", "2026-11-03"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["enqueued"] is False
     assert payload["account_id"] == 93001
@@ -618,12 +590,7 @@ async def test_cli_retry_success_writes_audit_without_sensitive_data(
     monkeypatch.setattr(jobs, "retry_exhausted", _revived)
     monkeypatch.setattr(strategy_service, "record_audit", _audit)
 
-    assert (
-        await asyncio.to_thread(
-            cli.main, ["--retry", "7", "--actor", "ops-test"]
-        )
-        == 0
-    )
+    assert await asyncio.to_thread(cli.main, ["--retry", "7", "--actor", "ops-test"]) == 0
     assert len(audits) == 1
     action, actor, detail = audits[0]
     assert action == "settlement.fetch.retry"

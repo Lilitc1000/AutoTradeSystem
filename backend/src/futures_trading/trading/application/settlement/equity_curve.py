@@ -94,9 +94,7 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
         return empty
 
     # 总盈亏金额只依赖首尾权益（不插值、不累加交易级盈亏），Q10 口径 A。
-    total_pnl = (equities[-1] - equities[0]).quantize(
-        _MONEY_QUANT, rounding=ROUND_HALF_UP
-    )
+    total_pnl = (equities[-1] - equities[0]).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
 
     returns: list[float] = []
     for previous, current in zip(equities[:-1], equities[1:], strict=True):
@@ -121,9 +119,7 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
     return {
         "total_return": _ratio(empyrical.cum_returns_final(array)),
         "total_pnl": total_pnl,
-        "annual_return": _ratio(
-            empyrical.annual_return(array, period="daily", annualization=ANNUALIZATION)
-        ),
+        "annual_return": _ratio(empyrical.annual_return(array, period="daily", annualization=ANNUALIZATION)),
         "max_drawdown": _ratio(empyrical.max_drawdown(array)),
         "max_drawdown_duration_days": max_duration,
         "sharpe": _ratio(
@@ -142,11 +138,7 @@ def _equity_metrics(series: EquitySeries) -> dict[str, Any]:
                 annualization=ANNUALIZATION,
             )
         ),
-        "calmar": _ratio(
-            empyrical.calmar_ratio(
-                array, period="daily", annualization=ANNUALIZATION
-            )
-        ),
+        "calmar": _ratio(empyrical.calmar_ratio(array, period="daily", annualization=ANNUALIZATION)),
         "profit_factor": None,
         "win_rate": None,
         "expectancy": None,
@@ -187,9 +179,7 @@ def _trading_day(moment: datetime) -> date:
             return candidate
         return next_trading_day(candidate)
     except TradingCalendarError as exc:
-        logger.warning(
-            "交易日历不可用，权益交易日回退 21:00 口径（%s）：%s", candidate, exc
-        )
+        logger.warning("交易日历不可用，权益交易日回退 21:00 口径（%s）：%s", candidate, exc)
         return candidate
 
 
@@ -207,11 +197,7 @@ def _trade_metrics(closed: list[RealizedClose]) -> dict[str, Any]:
     # 时不得按 1 元/点计算（会让期望值严重偏小、盈亏比跨品种失真）；
     # 直接置 None（前端显示 --），不臆造金额。
     amounts = (
-        [
-            item.pnl * multiplier
-            for item, multiplier in zip(closed, multipliers, strict=True)
-            if multiplier is not None
-        ]
+        [item.pnl * multiplier for item, multiplier in zip(closed, multipliers, strict=True) if multiplier is not None]
         if all(multiplier is not None for multiplier in multipliers)
         else None
     )
@@ -237,9 +223,7 @@ def _trade_metrics(closed: list[RealizedClose]) -> dict[str, Any]:
         gross_profit = sum((value for value in amounts if value > 0), Decimal("0"))
         gross_loss = -sum((value for value in amounts if value < 0), Decimal("0"))
         total = sum(amounts, Decimal("0"))
-        metrics["profit_factor"] = (
-            _ratio(gross_profit / gross_loss) if gross_loss > 0 else None
-        )
+        metrics["profit_factor"] = _ratio(gross_profit / gross_loss) if gross_loss > 0 else None
         metrics["expectancy"] = _ratio(total / Decimal(len(amounts)))
     return metrics
 
@@ -338,10 +322,7 @@ async def build_equity_curve(
         )
     metrics.update(_trade_metrics(close_trade_pnls(trade_rows)))
 
-    points = [
-        {"date": day.isoformat(), "equity": _serialize(by_day[day])}
-        for day in ordered_days
-    ]
+    points = [{"date": day.isoformat(), "equity": _serialize(by_day[day])} for day in ordered_days]
     return {
         "account_id": account_id,
         "range": {

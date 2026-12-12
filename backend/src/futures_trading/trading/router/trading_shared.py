@@ -65,9 +65,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
     return out
 
 
-def _api_error(
-    status_code: int, code: str, message: str, **context: object
-) -> HTTPException:
+def _api_error(status_code: int, code: str, message: str, **context: object) -> HTTPException:
     """新增端点统一错误体（§8.1.1）。"""
     return HTTPException(
         status_code=status_code,
@@ -112,9 +110,7 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
     async with _session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         if account_ids is not None:
-            stmt = stmt.where(
-                func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
-            )
+            stmt = stmt.where(func.coalesce(Trade.account_id, Order.account_id).in_(account_ids))
         result = await session.execute(stmt)
         rows = result.all()
     trades: list[dict[str, Any]] = []
@@ -122,11 +118,7 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
         trades.append(
             {
                 "instance_id": order.instance_id,
-                "account_id": (
-                    trade.account_id
-                    if trade.account_id is not None
-                    else order.account_id
-                ),
+                "account_id": (trade.account_id if trade.account_id is not None else order.account_id),
                 "contract": order.contract,
                 "symbol": order.symbol,
                 "direction": order.direction,

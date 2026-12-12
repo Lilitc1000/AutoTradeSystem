@@ -23,9 +23,7 @@ OLD = {
 
 
 def _bar(day: date, contract: str, volume: float, close_oi: float) -> script.DailyBar:
-    return script.DailyBar(
-        day=day, contract=contract, volume=volume, close_oi=close_oi
-    )
+    return script.DailyBar(day=day, contract=contract, volume=volume, close_oi=close_oi)
 
 
 def _write(path: Path, payload: object) -> None:
@@ -37,11 +35,7 @@ def _load(path: Path) -> object:
 
 
 def _backups(directory: Path) -> list[Path]:
-    return [
-        path
-        for path in directory.glob("secondary_contract_history.*.json")
-        if path.name != script.AUDIT_NAME
-    ]
+    return [path for path in directory.glob("secondary_contract_history.*.json") if path.name != script.AUDIT_NAME]
 
 
 def test_normalize_daily_timestamp_utc16_to_next_cst_date() -> None:
@@ -200,9 +194,7 @@ def test_update_refuses_regressed_merge(monkeypatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr(script, "merge_maps", regress)
 
-    rc = script.update_mapping(
-        path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=tmp_path / "backups"
-    )
+    rc = script.update_mapping(path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=tmp_path / "backups")
 
     assert rc == 1
     assert path.read_bytes() == before
@@ -215,9 +207,7 @@ def test_corrupt_existing_mapping_is_not_overwritten(tmp_path: Path) -> None:
     before = path.read_bytes()
     backup_dir = tmp_path / "backups"
 
-    rc = script.update_mapping(
-        path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir
-    )
+    rc = script.update_mapping(path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir)
 
     assert rc == 1
     assert path.read_bytes() == before
@@ -258,9 +248,7 @@ def test_dry_run_does_not_write_or_backup(tmp_path: Path) -> None:
     before = path.read_bytes()
     backup_dir = tmp_path / "backups"
 
-    rc = script.update_mapping(
-        path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir, dry_run=True
-    )
+    rc = script.update_mapping(path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir, dry_run=True)
 
     assert rc == 0
     assert path.read_bytes() == before
@@ -315,9 +303,7 @@ def test_first_generation_writes_without_backup(tmp_path: Path) -> None:
     path = tmp_path / "secondary_contract_history.json"
     backup_dir = tmp_path / "backups"
 
-    rc = script.update_mapping(
-        path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir
-    )
+    rc = script.update_mapping(path, {"jd": {"2026-11-20": "jd2702"}}, backup_dir=backup_dir)
 
     assert rc == 0
     assert _load(path) == {"jd": {"2026-11-20": "jd2702"}}

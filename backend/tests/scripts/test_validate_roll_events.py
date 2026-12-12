@@ -180,9 +180,7 @@ def test_merge_carries_previous_result_for_same_key() -> None:
     assert empty == []
     assert merged["rb"][0]["verified"] is True
     assert merged["rb"][0]["validation"] == "ok_tq_daily"
-    assert merged["rb"][0]["validation_note"] == (
-        "price from TQ specific contract daily open"
-    )
+    assert merged["rb"][0]["validation_note"] == ("price from TQ specific contract daily open")
 
 
 def test_merge_carries_previous_unverified_result_too() -> None:
@@ -206,24 +204,20 @@ def test_merge_does_not_carry_result_when_price_or_contract_changed() -> None:
     price_changed.pop("verified")
     contract_changed.pop("verified")
 
-    merged, _, _ = script.merge_validated_events(
-        {"rb": [price_changed, contract_changed]}, previous, {"rb"}
-    )
+    merged, _, _ = script.merge_validated_events({"rb": [price_changed, contract_changed]}, previous, {"rb"})
 
     assert "verified" not in merged["rb"][0]
     assert "verified" not in merged["rb"][1]
 
 
 def test_merge_marks_only_new_or_changed_events_for_validation() -> None:
-    """"待校验"集合 = 缺 verified 的行；旧同 key 事件全部跳过（不整品种重跑）。"""
+    """ "待校验"集合 = 缺 verified 的行；旧同 key 事件全部跳过（不整品种重跑）。"""
     carried = dict(OLD_EVENT)
     carried.pop("verified")
     carried.pop("validation")
     previous = {"rb": [{**carried, "verified": True, "validation": "ok_tq_daily"}]}
 
-    merged, _, _ = script.merge_validated_events(
-        {"rb": [carried, NEW_EVENT]}, previous, {"rb"}
-    )
+    merged, _, _ = script.merge_validated_events({"rb": [carried, NEW_EVENT]}, previous, {"rb"})
     pending = [event for event in merged["rb"] if "verified" not in event]
 
     assert pending == [NEW_EVENT]

@@ -105,9 +105,7 @@ class _CoordinatorMd:
         self.unsubscribed.extend(contracts)
         return contracts
 
-    def set_listeners(
-        self, *, tick: Any = None, subscription: Any = None, session: Any = None
-    ) -> None:
+    def set_listeners(self, *, tick: Any = None, subscription: Any = None, session: Any = None) -> None:
         self.listeners = {"tick": tick, "subscription": subscription, "session": session}
 
 
@@ -152,9 +150,7 @@ def _coordinator(
     md = _CoordinatorMd()
     redis = _CoordinatorRedis()
     publisher = _Publisher()
-    registry = CtpSubscriptionRegistry(
-        InMemorySubscriptionStore(), grace_seconds=grace, now=lambda: _NOW
-    )
+    registry = CtpSubscriptionRegistry(InMemorySubscriptionStore(), grace_seconds=grace, now=lambda: _NOW)
     manager = CtpSubscriptionManager(
         redis,
         served_account_id=_ACCOUNT,
@@ -503,9 +499,9 @@ async def test_apply_session_state_marks_down_and_reprobes_on_up() -> None:
     down = await manager.state(_ACCOUNT, _CONTRACT)
     assert down is not None
     assert down.capability.value == "session_down"
-    assert json.loads(
-        redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{_CONTRACT}"]
-    )["capability"] == "session_down"
+    assert (
+        json.loads(redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{_CONTRACT}"])["capability"] == "session_down"
+    )
 
     await G._apply_session_state(manager, _ACCOUNT, "up")
     up = await manager.state(_ACCOUNT, _CONTRACT)
@@ -536,9 +532,7 @@ async def test_apply_session_state_down_covers_subscribed_contracts_without_stat
 
     assert set(affected) == {_CONTRACT, "cu2701"}
     for contract in (_CONTRACT, "cu2701"):
-        payload = json.loads(
-            redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{contract}"]
-        )
+        payload = json.loads(redis.strings[f"{_PREFIX}:md:ctp:capability:{_ACCOUNT}:{contract}"])
         assert payload["capability"] == "session_down"
         assert payload["reason"] == "CTP_SESSION_UNAVAILABLE"
     # 只为 capability 失效，不伪造 /md:ctp:subs 订阅状态。
@@ -552,12 +546,8 @@ async def test_unsubscribed_registry_residue_is_cleaned_without_ctp_unsubscribe(
     await coordinator.sync_once(now=_NOW)
 
     # 模拟上一会话残留 IF2612：引用早已归零且过宽限，但当前 _subscribed 没有它。
-    await registry.update_source(
-        _ACCOUNT, "POSITION", ["IF2612"], now=_NOW - timedelta(seconds=301)
-    )
-    await registry.update_source(
-        _ACCOUNT, "POSITION", [], now=_NOW - timedelta(seconds=301)
-    )
+    await registry.update_source(_ACCOUNT, "POSITION", ["IF2612"], now=_NOW - timedelta(seconds=301))
+    await registry.update_source(_ACCOUNT, "POSITION", [], now=_NOW - timedelta(seconds=301))
     await registry.update_source(_ACCOUNT, "POSITION", [_CONTRACT], now=_NOW)
 
     await coordinator.sync_once(now=_NOW)

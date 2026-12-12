@@ -81,10 +81,7 @@ def _bar(
 
 def _history(count: int = 20) -> list[Bar]:
     start = datetime(2026, 1, 5, 9, 0)
-    return [
-        _bar(start + timedelta(minutes=15 * index))
-        for index in range(count)
-    ]
+    return [_bar(start + timedelta(minutes=15 * index)) for index in range(count)]
 
 
 def _runtime(
@@ -116,9 +113,7 @@ def _transitions(runtime: StrategyRuntime) -> list[dict]:
     return [op for op in runtime.drain_pending_ops() if op.get("op") == "transition"]
 
 
-def _pending_payload(
-    *, intent_hint: str, pending_id: str = "pnd-drain", direction: str = "LONG"
-) -> dict:
+def _pending_payload(*, intent_hint: str, pending_id: str = "pnd-drain", direction: str = "LONG") -> dict:
     return {
         "pending_id": pending_id,
         "signal_id": pending_id,
@@ -195,9 +190,7 @@ def test_draining_discards_residual_open_pending() -> None:
     runtime.preload({("rb", 15): _history()})
     runtime.start()
 
-    outcomes = runtime.on_bar(
-        _bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505")
-    )
+    outcomes = runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
 
     assert outcomes == []
     assert runtime.drain_orders() == []
@@ -224,11 +217,7 @@ def test_draining_executes_lowercase_close_pending() -> None:
     runtime = _runtime(
         NOOP_CODE,
         draining=True,
-        pending=[
-            _pending_payload(
-                intent_hint="close", pending_id="pnd-lower-close", direction="SHORT"
-            )
-        ],
+        pending=[_pending_payload(intent_hint="close", pending_id="pnd-lower-close", direction="SHORT")],
     )
     runtime.preload({("rb", 15): _history()})
     runtime.restore_positions(

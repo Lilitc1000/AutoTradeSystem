@@ -94,9 +94,7 @@ class _ScanWorkerFakeRedis:
 
 
 def _request_payload(raw: dict[str, Any] | None = None) -> str:
-    return encode_request(
-        ScanJobRequest(request_id=_RID, raw=raw or _RAW, cost_snapshot=_COST)
-    )
+    return encode_request(ScanJobRequest(request_id=_RID, raw=raw or _RAW, cost_snapshot=_COST))
 
 
 def _fake_scan_runner(
@@ -115,9 +113,7 @@ def _scan_worker(
     *,
     ir_runner: backtest_worker.ScanRunner | None = None,
 ) -> backtest_worker.BacktestWorker:
-    return backtest_worker.BacktestWorker(
-        scan_runner=runner, ir_scan_runner=ir_runner
-    )
+    return backtest_worker.BacktestWorker(scan_runner=runner, ir_scan_runner=ir_runner)
 
 
 def _response(redis: _ScanWorkerFakeRedis) -> dict[str, Any]:
@@ -156,9 +152,7 @@ async def test_scan_dispatches_ir_to_ir_runner() -> None:
         return {"strategy_id": "stg-ir", "results": [], "failures": []}
 
     redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload(_IR_RAW)})
-    await _scan_worker(_code, ir_runner=_ir)._scan_consumer.process_request(
-        _RID, redis=redis
-    )
+    await _scan_worker(_code, ir_runner=_ir)._scan_consumer.process_request(_RID, redis=redis)
 
     assert calls == ["ir"]
     payload = _response(redis)
@@ -243,9 +237,7 @@ async def test_scan_all_candidates_failed_keeps_failures() -> None:
     error = _response(redis)["error"]
     assert error["status_code"] == 422
     assert error["code"] == "SCAN_ALL_CANDIDATES_FAILED"
-    assert error["context"]["failures"] == [
-        {"candidate_index": 0, "code": "CANDIDATE_FAILED"}
-    ]
+    assert error["context"]["failures"] == [{"candidate_index": 0, "code": "CANDIDATE_FAILED"}]
 
 
 async def test_scan_real_runner_maps_structured_sandbox_error_to_422(
@@ -270,12 +262,7 @@ async def test_scan_real_runner_maps_structured_sandbox_error_to_422(
         },
     }
     line = json.dumps(payload, ensure_ascii=True)
-    script = (
-        "import sys\n"
-        "sys.stdin.readline()\n"
-        f"sys.stdout.write({line!r} + '\\n')\n"
-        "sys.stdout.flush()\n"
-    )
+    script = f"import sys\nsys.stdin.readline()\nsys.stdout.write({line!r} + '\\n')\nsys.stdout.flush()\n"
     monkeypatch.setattr(scan_module, "ensure_cache_readable", lambda: None)
     monkeypatch.setattr(scan_module, "sandbox_preexec", lambda _limits: None)
     monkeypatch.setattr(
@@ -286,9 +273,7 @@ async def test_scan_real_runner_maps_structured_sandbox_error_to_422(
 
     redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload()})
     # 不注入 runner → 使用真实 run_sandboxed_scan。
-    await backtest_worker.BacktestWorker()._scan_consumer.process_request(
-        _RID, redis=redis
-    )
+    await backtest_worker.BacktestWorker()._scan_consumer.process_request(_RID, redis=redis)
 
     error = _response(redis)["error"]
     assert error["status_code"] == 422
@@ -340,9 +325,7 @@ async def test_scan_loop_consumes_when_backtest_queue_empty() -> None:
         del args, kwargs
         return result
 
-    redis = _ScanWorkerFakeRedis(
-        {request_key(_PREFIX, _RID): _request_payload()}, scan_items=[_RID]
-    )
+    redis = _ScanWorkerFakeRedis({request_key(_PREFIX, _RID): _request_payload()}, scan_items=[_RID])
     worker = _scan_worker(_ok_runner)
     worker._redis = redis  # type: ignore[assignment]
 

@@ -34,9 +34,7 @@ LEASE = "dispatch-cancel-test"
 
 
 @pytest.fixture
-async def dispatch_cancel_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int]:
+async def dispatch_cancel_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int]:
     monkeypatch.setattr(outbox, "database", db)
     async with db.session() as session:
         account = TradeAccount(
@@ -91,11 +89,7 @@ async def _enqueue_cancel(db: Database, account_id: int) -> OrderOutbox:
 
 async def _load(db: Database, outbox_id: str) -> OrderOutbox:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
-        ).scalar_one()
+        return (await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))).scalar_one()
 
 
 async def _mark_published(

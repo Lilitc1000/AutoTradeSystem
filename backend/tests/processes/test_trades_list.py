@@ -35,11 +35,7 @@ async def _seed(db: Database) -> dict[str, int]:
     """两个用户/账号 + 开平成交 + 另一合约成交（时间递增）。"""
     async with db.session() as session:
         for user_id in (111, 112):
-            session.add(
-                models.WebUser(
-                    id=user_id, username=f"trades-{user_id}", password_hash="x", role="user"
-                )
-            )
+            session.add(models.WebUser(id=user_id, username=f"trades-{user_id}", password_hash="x", role="user"))
         await session.flush()
         for account_id, owner_id in ((311, 111), (312, 112)):
             session.add(
@@ -59,9 +55,7 @@ async def _seed(db: Database) -> dict[str, int]:
             )
         await session.flush()
 
-        async def _order(
-            order_id: str, account_id: int, contract: str, direction: str, offset: str
-        ) -> models.Order:
+        async def _order(order_id: str, account_id: int, contract: str, direction: str, offset: str) -> models.Order:
             order = models.Order(
                 order_id=order_id,
                 idempotency_key=f"trades-k-{order_id}",
@@ -130,9 +124,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(account_service_module, "database", db)
 
 
-async def test_list_trades_includes_order_fields_and_fifo_pnl(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_includes_order_fields_and_fifo_pnl(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
 
@@ -170,35 +162,25 @@ async def test_list_trades_includes_order_fields_and_fifo_pnl(
     assert latest["local_received_at"] == latest["created_at"]
 
 
-async def test_list_trades_contract_filter(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_contract_filter(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
 
-    result = await trades_module.list_trades(
-        _admin(), account_id=None, contract="rb2701", aggregate=True, limit=100
-    )
+    result = await trades_module.list_trades(_admin(), account_id=None, contract="rb2701", aggregate=True, limit=100)
     assert {item["contract"] for item in result["trades"]} == {"rb2701"}
     assert {item["trade_id"] for item in result["trades"]} == {"L-T1", "L-T2"}
 
-    empty = await trades_module.list_trades(
-        _admin(), account_id=None, contract="rb9999", aggregate=True, limit=100
-    )
+    empty = await trades_module.list_trades(_admin(), account_id=None, contract="rb9999", aggregate=True, limit=100)
     assert empty["trades"] == []
 
 
-async def test_list_trades_time_range_is_inclusive(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_time_range_is_inclusive(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
 
     start = (BASE_TS + timedelta(hours=1)).isoformat()
     end = (BASE_TS + timedelta(hours=2)).isoformat()
-    result = await trades_module.list_trades(
-        _admin(), account_id=None, start=start, end=end, aggregate=True, limit=100
-    )
+    result = await trades_module.list_trades(_admin(), account_id=None, start=start, end=end, aggregate=True, limit=100)
     assert [item["trade_id"] for item in result["trades"]] == ["L-T3", "L-T2"]
 
     # K 线按范围只取平仓标记：pnl 仍要重放范围外的开仓成交
@@ -213,9 +195,7 @@ async def test_list_trades_time_range_is_inclusive(
     assert only_close["trades"][0]["pnl"] == "10"
 
 
-async def test_list_trades_invalid_time_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_invalid_time_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, db)
     for kwargs in (
         {"start": "not-a-time"},
@@ -231,9 +211,7 @@ async def test_list_trades_invalid_time_is_422(
         }
 
 
-async def test_list_trades_rejects_other_users_account_as_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_rejects_other_users_account_as_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     user_a = models.WebUser(id=111, username="trades-111", password_hash="x", role="user")
@@ -248,9 +226,7 @@ async def test_list_trades_owner_coalesce_does_not_leak_cross_account(
 ) -> None:
     """订单 A + 成交 B：归属按 coalesce，只出现在 B 账号下（P1）。"""
     async with db.session() as session:
-        session.add(
-            models.WebUser(id=121, username="trades-coalesce", password_hash="x", role="user")
-        )
+        session.add(models.WebUser(id=121, username="trades-coalesce", password_hash="x", role="user"))
         await session.flush()
         for account_id in (411, 412):
             session.add(
@@ -310,17 +286,11 @@ async def test_list_trades_owner_coalesce_does_not_leak_cross_account(
     assert b["trades"][0]["local_received_at"] is not None
 
 
-async def test_list_trades_item_account_id_uses_coalesce(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_list_trades_item_account_id_uses_coalesce(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """历史成交 account_id 为 NULL：列表项回显订单归属账号（与过滤/详情一致）。"""
     await _seed(db)
     async with db.session() as session:
-        order = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "t-open")
-            )
-        ).scalars().one()
+        order = (await session.execute(select(models.Order).where(models.Order.order_id == "t-open"))).scalars().one()
         session.add(
             models.Trade(
                 order_pk=order.id,

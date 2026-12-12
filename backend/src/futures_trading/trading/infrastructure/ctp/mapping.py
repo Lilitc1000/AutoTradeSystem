@@ -125,9 +125,7 @@ def ctp_to_order_status(
     """
     if ctp_order_submit_status == "4":
         return OrderStatus.REJECTED
-    if ctp_status == "5" and (
-        pending_cancel or (authoritative and ctp_order_submit_status == "3")
-    ):
+    if ctp_status == "5" and (pending_cancel or (authoritative and ctp_order_submit_status == "3")):
         return OrderStatus.CANCELLED
     return {
         "0": OrderStatus.FILLED,
@@ -286,6 +284,7 @@ def tick_to_payload(tick: Tick) -> dict[str, Any]:
     为标量字符串；bids/asks 为 [[price, volume], ...] 买一→买五 / 卖一→卖五。
     ``pre_settlement`` 必须与 last 同源（INV-80-4/7），不得由调用方补。
     """
+
     def _p(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
 

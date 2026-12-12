@@ -56,12 +56,8 @@ def upgrade() -> None:
     op.create_index("ix_protective_orders_account_id", "protective_orders", ["account_id"], unique=False)
     op.create_index("ix_protective_orders_oco_group", "protective_orders", ["oco_group"], unique=False)
     op.create_index("ix_protective_orders_status", "protective_orders", ["status"], unique=False)
-    op.create_index(
-        "ix_protective_orders_owner_status", "protective_orders", ["owner_id", "status"], unique=False
-    )
-    op.create_index(
-        "ix_protective_orders_account_status", "protective_orders", ["account_id", "status"], unique=False
-    )
+    op.create_index("ix_protective_orders_owner_status", "protective_orders", ["owner_id", "status"], unique=False)
+    op.create_index("ix_protective_orders_account_status", "protective_orders", ["account_id", "status"], unique=False)
 
 
 def downgrade() -> None:

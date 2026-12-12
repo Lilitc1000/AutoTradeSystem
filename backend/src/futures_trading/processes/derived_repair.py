@@ -76,9 +76,7 @@ INCOMPLETE_LOG_INTERVAL_SECONDS = 30 * 60
 _INCOMPLETE_LOG_AT: dict[str, datetime] = {}
 
 
-def _log_incomplete_deferred(
-    symbol: str, reason: str, *, now: datetime | None = None
-) -> bool:
+def _log_incomplete_deferred(symbol: str, reason: str, *, now: datetime | None = None) -> bool:
     """记录一次 1m/末桶缺口 deferred；同品种 30 分钟内只打印一条。
 
     返回是否实际打印。缺口不 build、不清 dirty，由 backfill/实时补写或
@@ -86,9 +84,7 @@ def _log_incomplete_deferred(
     """
     moment = now or datetime.now()
     previous = _INCOMPLETE_LOG_AT.get(symbol)
-    if previous is not None and moment - previous < timedelta(
-        seconds=INCOMPLETE_LOG_INTERVAL_SECONDS
-    ):
+    if previous is not None and moment - previous < timedelta(seconds=INCOMPLETE_LOG_INTERVAL_SECONDS):
         return False
     _INCOMPLETE_LOG_AT[symbol] = moment
     logger.warning("derived_repair=DEFERRED reason=incomplete_1m symbol=%s：%s", symbol, reason)
@@ -186,10 +182,7 @@ def merge_dirty_entries(
             entries = [item for item in parsed if isinstance(item, dict)]
 
     identity = (str(entry.get("late_interval")), str(entry.get("late_ts")))
-    if not any(
-        (str(item.get("late_interval")), str(item.get("late_ts"))) == identity
-        for item in entries
-    ):
+    if not any((str(item.get("late_interval")), str(item.get("late_ts"))) == identity for item in entries):
         entries.append(dict(entry))
     if limit > 0 and len(entries) > limit:
         entries = entries[-limit:]
@@ -498,9 +491,7 @@ def repair_symbols(
     lock_client: Any | None = None,
     global_lock_wait_seconds: float = 0.0,
     entries: Iterable[Mapping[str, Any]] | None = None,
-    completeness_checker: (
-        Callable[[str, list[dict[str, Any]]], str | None] | None
-    ) = None,
+    completeness_checker: (Callable[[str, list[dict[str, Any]]], str | None] | None) = None,
 ) -> RepairOutcome:
     """逐 symbol 加锁后，用 dirty entry 最早日期做 ``--replace-start`` 修复。
 
@@ -522,9 +513,7 @@ def repair_symbols(
     entry_list = list(entries or [])
     start_days = dirty_start_days(entry_list)
     ordered_set = set(start_days)
-    ordered_set.update(
-        str(symbol).strip() for symbol in (symbols or []) if str(symbol).strip()
-    )
+    ordered_set.update(str(symbol).strip() for symbol in (symbols or []) if str(symbol).strip())
     ordered = sorted(ordered_set)
     if not ordered:
         logger.info("derived_repair=SKIP（无脏标记）")
@@ -551,8 +540,7 @@ def repair_symbols(
         global_token = acquire_global_build_lock(connection, global_lock_wait_seconds)
         if global_token is None:
             logger.info(
-                "获取派生修复锁失败（全局构建锁被占用/不可用，fail-soft，"
-                "本轮延后 %d 品种：%s）",
+                "获取派生修复锁失败（全局构建锁被占用/不可用，fail-soft，本轮延后 %d 品种：%s）",
                 len(ordered),
                 ",".join(ordered),
             )
@@ -652,8 +640,7 @@ def repair_symbols(
                 failed=sorted(set(repairable) | set(missing_days)),
             )
         logger.info(
-            "derived_repair=OK（%d 品种：%s，replace-start=%s）"
-            "——等待内容门禁通过后清标记",
+            "derived_repair=OK（%d 品种：%s，replace-start=%s）——等待内容门禁通过后清标记",
             len(repairable),
             ",".join(repairable),
             replace_start.isoformat(),
@@ -704,9 +691,7 @@ def run_full_build(
             connection = _redis_connection()
             created = True
         except Exception as exc:  # noqa: BLE001 - 无法确认互斥时必须 fail-closed
-            logger.error(
-                "全局构建锁不可用，无法安全执行全量 build（fail-closed）：%s", exc
-            )
+            logger.error("全局构建锁不可用，无法安全执行全量 build（fail-closed）：%s", exc)
             return False
     token: str | None = None
     try:

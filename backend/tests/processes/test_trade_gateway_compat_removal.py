@@ -48,9 +48,7 @@ async def test_active_configs_without_accounts_is_fail_closed(
     def no_env_fallback(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("无账号时不得回退 .env SimNow 配置")
 
-    monkeypatch.setattr(
-        account_service_module.AccountService, "runtime_configs_with_state", no_configs
-    )
+    monkeypatch.setattr(account_service_module.AccountService, "runtime_configs_with_state", no_configs)
     monkeypatch.setattr(adapters_module.CtpConfig, "from_settings", no_env_fallback)
     try:
         assert await gateway._active_configs() == []

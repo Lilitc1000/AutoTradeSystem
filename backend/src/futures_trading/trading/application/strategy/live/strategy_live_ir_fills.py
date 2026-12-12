@@ -83,16 +83,10 @@ class IrFillsMixin(_IrFillsBase):
         if not late:
             intent.status = "EXECUTED" if terminal else "EXECUTING"
         if delta > ZERO:
-            applied = self._apply_ownership_delta(
-                intent, delta=delta, ts=ts, late=late
-            )
+            applied = self._apply_ownership_delta(intent, delta=delta, ts=ts, late=late)
             # 迟到路径把未应用的缺口也推进水位：缺口已发风险事件，重复回执
             # 不得再次告警/重复记账。
-            self._executed_qty[intent_key] = (
-                max(previous + applied, cumulative)
-                if late
-                else previous + delta
-            )
+            self._executed_qty[intent_key] = max(previous + applied, cumulative) if late else previous + delta
             if applied > ZERO:
                 self._emit(
                     "INTENT_EXECUTED",
@@ -111,11 +105,7 @@ class IrFillsMixin(_IrFillsBase):
                         "late_fill": late,
                         "order_id": order_id,
                     },
-                    reason=(
-                        "intent 终态后的迟到成交已回填 ownership，需对账确认"
-                        if late
-                        else intent.reason
-                    ),
+                    reason=("intent 终态后的迟到成交已回填 ownership，需对账确认" if late else intent.reason),
                 )
             if late:
                 self._late_fills.append(
@@ -142,14 +132,10 @@ class IrFillsMixin(_IrFillsBase):
             order_ids=self._order_ids_text(intent_key),
         )
         self._intent_records[intent.intent_key] = record
-        self._intent_revisions[intent.intent_key] = (
-            self._intent_revisions.get(intent.intent_key, 0) + 1
-        )
+        self._intent_revisions[intent.intent_key] = self._intent_revisions.get(intent.intent_key, 0) + 1
         return self._intent_records.get(intent_key)
 
-    def _apply_ownership_delta(
-        self, intent: IrIntent, *, delta: Decimal, ts: datetime, late: bool
-    ) -> Decimal:
+    def _apply_ownership_delta(self, intent: IrIntent, *, delta: Decimal, ts: datetime, late: bool) -> Decimal:
         """把本笔新增成交应用到 ownership；返回实际应用量。
 
         迟到开仓若 ownership 已属于其它 rule，不覆盖（否则会偷走别人的持仓
@@ -379,4 +365,3 @@ class IrFillsMixin(_IrFillsBase):
             reason="外部/手工平仓成交平到 0，释放归属",
         )
         return True
-

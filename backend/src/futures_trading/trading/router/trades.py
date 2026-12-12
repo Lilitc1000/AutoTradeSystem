@@ -83,9 +83,7 @@ async def _trade_pnl_map(rows: list[tuple[Trade, Order]]) -> dict[int, str | Non
         for account_key, contract_key in keys:
             condition = Order.contract == contract_key
             if account_key is None:
-                condition = and_(
-                    condition, Trade.account_id.is_(None), Order.account_id.is_(None)
-                )
+                condition = and_(condition, Trade.account_id.is_(None), Order.account_id.is_(None))
             else:
                 condition = and_(condition, scope == account_key)
             conditions.append(condition)
@@ -98,9 +96,7 @@ async def _trade_pnl_map(rows: list[tuple[Trade, Order]]) -> dict[int, str | Non
         async with _session() as session:
             all_rows = (await session.execute(stmt)).all()
         for trade, order in all_rows:
-            grouped.setdefault(_trade_scope_key(trade, order), []).append(
-                _trade_pnl_input(trade, order)
-            )
+            grouped.setdefault(_trade_scope_key(trade, order), []).append(_trade_pnl_input(trade, order))
     out: dict[int, str | None] = {}
     for trade, order in rows:
         result = trade_pnl(grouped.get(_trade_scope_key(trade, order), []), int(trade.id))
@@ -156,9 +152,7 @@ async def list_trades(
         )
     conditions: list[Any] = []
     if account_ids is not None:
-        conditions.append(
-            func.coalesce(Trade.account_id, Order.account_id).in_(account_ids)
-        )
+        conditions.append(func.coalesce(Trade.account_id, Order.account_id).in_(account_ids))
     if contract:
         conditions.append(Order.contract == contract)
     if direction:
@@ -200,15 +194,11 @@ async def list_trades(
         # 历史成交 account_id 为 NULL 时，若直接回显 NULL 会与列表过滤
         # （按 order.account_id 归到该账号）自相矛盾（C06 复审）。
         effective_account_id = (
-            trade.account_id
-            if trade.account_id is not None
-            else (order.account_id if order is not None else None)
+            trade.account_id if trade.account_id is not None else (order.account_id if order is not None else None)
         )
         item.update(
             {
-                "account_id": (
-                    int(effective_account_id) if effective_account_id is not None else None
-                ),
+                "account_id": (int(effective_account_id) if effective_account_id is not None else None),
                 "order_id": order.order_id if order is not None else None,
                 "instance_id": order.instance_id if order is not None else None,
                 "symbol": order.symbol if order is not None else None,
@@ -222,9 +212,7 @@ async def list_trades(
                 #   InsertTime），缺失/旧行 → null；
                 # - local_received_at：本行落库接收时间（trades.created_at），
                 #   ts 仍是按柜台 TradeDate+TradeTime 解析的成交时间。
-                "broker_insert_time": (
-                    order.broker_insert_time if order is not None else None
-                ),
+                "broker_insert_time": (order.broker_insert_time if order is not None else None),
                 "broker_trading_day": (trade.trade_date or "").strip() or None,
                 "local_received_at": item.get("created_at"),
             }
@@ -253,9 +241,7 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
     async with _session() as session:
         target = (
             await session.execute(
-                select(Trade, Order)
-                .join(Order, Trade.order_pk == Order.id)
-                .where(Trade.id == trade_pk)
+                select(Trade, Order).join(Order, Trade.order_pk == Order.id).where(Trade.id == trade_pk)
             )
         ).first()
     if target is None:
@@ -277,17 +263,13 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
         .order_by(Trade.ts, Trade.id)
     )
     if account_id is None:
-        pnl_stmt = pnl_stmt.where(
-            Trade.account_id.is_(None), Order.account_id.is_(None)
-        )
+        pnl_stmt = pnl_stmt.where(Trade.account_id.is_(None), Order.account_id.is_(None))
     else:
         pnl_stmt = pnl_stmt.where(scope == int(account_id))
     async with _session() as session:
         pnl_rows = (await session.execute(pnl_stmt)).all()
 
-    pnl_result = trade_pnl(
-        [_trade_pnl_input(t, o) for t, o in pnl_rows], trade_pk
-    )
+    pnl_result = trade_pnl([_trade_pnl_input(t, o) for t, o in pnl_rows], trade_pk)
     commission = trade.commission
     unknown_fields: list[str] = []
     # CTP 逐笔手续费不可得，缺失时按 0 落库；0 不得当作真实值展示。
@@ -323,9 +305,7 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
         "broker_insert_time": order.broker_insert_time,
         "broker_trading_day": trade_date,
         "local_received_at": (
-            trade.created_at.isoformat()
-            if isinstance(trade.created_at, datetime)
-            else str(trade.created_at)
+            trade.created_at.isoformat() if isinstance(trade.created_at, datetime) else str(trade.created_at)
         ),
         "pnl": _fmt(pnl_result.pnl),
         "pnl_source": pnl_result.source,
@@ -334,16 +314,12 @@ async def get_trade_detail(trade_pk: int, user: CurrentUser) -> dict[str, object
 
 
 @router.get("/signals")
-async def list_signals(
-    user: CurrentUser, limit: int = Query(default=50, ge=1, le=200)
-) -> dict[str, object]:
+async def list_signals(user: CurrentUser, limit: int = Query(default=50, ge=1, le=200)) -> dict[str, object]:
     """信号历史（最新在前）；普通用户仅自己的策略实例。"""
     async with _session() as session:
         stmt = select(Signal).order_by(Signal.id.desc()).limit(limit)
         if not _is_admin(user):
-            owned_instances = select(StrategyInstance.instance_id).where(
-                StrategyInstance.owner_id == user.id
-            )
+            owned_instances = select(StrategyInstance.instance_id).where(StrategyInstance.owner_id == user.id)
             stmt = stmt.where(Signal.instance_id.in_(owned_instances))
         rows = (await session.execute(stmt)).scalars().all()
     return {"signals": [_row_to_dict(r) for r in rows]}

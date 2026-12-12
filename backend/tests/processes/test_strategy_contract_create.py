@@ -172,9 +172,7 @@ async def contract_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database
     return db
 
 
-async def _seed_user(
-    db: Database, username: str, *, role: str = "admin"
-) -> SimpleNamespace:
+async def _seed_user(db: Database, username: str, *, role: str = "admin") -> SimpleNamespace:
     async with db.session() as session:
         user = models.WebUser(
             username=username,
@@ -202,11 +200,7 @@ async def _strategy_count(db: Database, *, name: str | None = None) -> int:
 async def _version_count(db: Database, strategy_id: str) -> int:
     async with db.session() as session:
         strategy = (
-            await session.execute(
-                select(models.Strategy).where(
-                    models.Strategy.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).scalar_one()
         return int(
             (
@@ -222,11 +216,7 @@ async def _version_count(db: Database, strategy_id: str) -> int:
 async def _versions(db: Database, strategy_id: str) -> list[models.StrategyVersion]:
     async with db.session() as session:
         strategy = (
-            await session.execute(
-                select(models.Strategy).where(
-                    models.Strategy.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).scalar_one()
         return list(
             (
@@ -286,9 +276,7 @@ async def test_create_ir_merges_request_params_into_ir(contract_db: Database) ->
     admin = await _seed_user(contract_db, "ir-param-admin")
     plan = _plan()
     ir = _ir()
-    ir["params_schema"] = {
-        "fast": {"label": "快线周期", "type": "int", "default": 20, "min": 2}
-    }
+    ir["params_schema"] = {"fast": {"label": "快线周期", "type": "int", "default": 20, "min": 2}}
     result = await strategies.create(
         strategies.StrategyCreate(
             name="IR 参数合并",
@@ -572,9 +560,7 @@ async def test_invalid_plan_and_ir_are_not_persisted(contract_db: Database) -> N
     bad_ir["schema_version"] = 2
     with pytest.raises(HTTPException) as excinfo:
         await strategies.create(
-            strategies.StrategyCreate(
-                name="非法 IR", mode="ir", plan=_plan(), ir=bad_ir
-            ),
+            strategies.StrategyCreate(name="非法 IR", mode="ir", plan=_plan(), ir=bad_ir),
             admin,
         )
     detail = _detail(excinfo.value)
@@ -585,9 +571,7 @@ async def test_invalid_plan_and_ir_are_not_persisted(contract_db: Database) -> N
     bad_plan["rules"] = []
     with pytest.raises(HTTPException) as excinfo:
         await strategies.create(
-            strategies.StrategyCreate(
-                name="非法 PLAN", mode="ir", plan=bad_plan, ir=_ir()
-            ),
+            strategies.StrategyCreate(name="非法 PLAN", mode="ir", plan=bad_plan, ir=_ir()),
             admin,
         )
     assert _detail(excinfo.value)["code"] == "PLAN_INVALID"

@@ -214,9 +214,7 @@ async def apply_cancelled_orders_from_snapshot(
     return changed
 
 
-def _insert_time_candidates(
-    raw: Mapping[str, Any], local_created_at: datetime | None = None
-) -> tuple[datetime, ...]:
+def _insert_time_candidates(raw: Mapping[str, Any], local_created_at: datetime | None = None) -> tuple[datetime, ...]:
     """订单快照报单时间候选（UTC aware）。
 
     CTP ``TradingDay`` 在 7x24 仿真中可能是虚拟交易日（与 InsertTime 所在
@@ -248,9 +246,7 @@ def _insert_time_candidates(
         if day in seen:
             continue
         seen.add(day)
-        candidates.append(
-            datetime.combine(day, parsed_time, tzinfo=CST).astimezone(UTC)
-        )
+        candidates.append(datetime.combine(day, parsed_time, tzinfo=CST).astimezone(UTC))
     return tuple(candidates)
 
 
@@ -271,10 +267,7 @@ def _time_matches(raw: Mapping[str, Any], local_created_at: datetime | None) -> 
     if local_created_at.tzinfo is None:
         local_created_at = local_created_at.replace(tzinfo=UTC)
     for insert_time in _insert_time_candidates(raw, local_created_at):
-        if (
-            abs((insert_time - local_created_at).total_seconds())
-            <= ORDER_LINK_TIME_WINDOW_SECONDS
-        ):
+        if abs((insert_time - local_created_at).total_seconds()) <= ORDER_LINK_TIME_WINDOW_SECONDS:
             return True
     return False
 
@@ -326,17 +319,13 @@ def _order_record(
         "status": status,
         "filled_quantity": filled,
         "avg_fill_price": None,
-        "reject_reason": (
-            reject_reason_from_ctp(raw) if status == "REJECTED" else None
-        ),
+        "reject_reason": (reject_reason_from_ctp(raw) if status == "REJECTED" else None),
         "order_ref": ref or None,
         "front_id": _int(raw.get("FrontID")) or None,
         "session_id": _int(raw.get("SessionID")) or None,
         # 柜台报单时间/交易日原样保存（HH:MM:SS / YYYYMMDD），
         # 不做日期拼接或时区转换；缺失保持 NULL。
-        "broker_insert_time": str(
-            raw.get("InsertTime") or raw.get("OrderInsertTime") or ""
-        ).strip() or None,
+        "broker_insert_time": str(raw.get("InsertTime") or raw.get("OrderInsertTime") or "").strip() or None,
         "broker_trading_day": str(raw.get("TradingDay") or "").strip() or None,
     }
 
@@ -399,9 +388,7 @@ def _match_unbound_no_ref(
         return None, False
     # 业务键回填必须能验证报单时间。快照缺 InsertTime/TradingDay 时
     # 不得因为业务键唯一就直接关联——历史 FILLED 订单会被新外部单占用。
-    has_insert_time = bool(
-        str(raw.get("InsertTime") or raw.get("OrderInsertTime") or "").strip()
-    )
+    has_insert_time = bool(str(raw.get("InsertTime") or raw.get("OrderInsertTime") or "").strip())
     if not has_insert_time:
         logger.warning(
             "订单快照缺少 InsertTime/TradingDay，无法验证报单时间，跳过业务键关联"
@@ -410,11 +397,7 @@ def _match_unbound_no_ref(
             len(candidates),
         )
         return None, False
-    matched = [
-        (order_id, created_at)
-        for order_id, created_at in candidates
-        if _time_matches(raw, created_at)
-    ]
+    matched = [(order_id, created_at) for order_id, created_at in candidates if _time_matches(raw, created_at)]
     if len(matched) == 1:
         logger.warning(
             "订单快照无三件套，按 contract/direction/offset/quantity/时间 唯一关联"
@@ -432,8 +415,7 @@ def _match_unbound_no_ref(
         )
         return None, True
     logger.warning(
-        "订单快照业务键有 %d 个无 OrderRef 的本地候选，但报单时间无法校验匹配，"
-        "已跳过关联（OrderRef=%s，不猜测）",
+        "订单快照业务键有 %d 个无 OrderRef 的本地候选，但报单时间无法校验匹配，已跳过关联（OrderRef=%s，不猜测）",
         len(candidates),
         raw.get("OrderRef"),
     )
@@ -494,9 +476,7 @@ def _resolve_order_id(
         else:
             # OrderRef 已被其他本地行占用时不能再按业务键关联（可能是 ref 复用）。
             if not by_ref.get(ref) and unbound_no_ref:
-                matched_id, ambiguous = _match_unbound_no_ref(
-                    raw, unbound_no_ref=unbound_no_ref
-                )
+                matched_id, ambiguous = _match_unbound_no_ref(raw, unbound_no_ref=unbound_no_ref)
                 if matched_id is not None:
                     return matched_id, False
                 if ambiguous:
@@ -517,11 +497,7 @@ def _resolve_order_id(
         return external, True
     # 缺 FrontID/SessionID 时只能按 OrderRef 关联：只允许关联活动单；
     # 历史终态行即使 ref 相同也不得回填（OrderRef 可能被新会话复用）。
-    local = [
-        order_id
-        for order_id in by_ref.get(ref, [])
-        if active_order_ids is None or order_id in active_order_ids
-    ]
+    local = [order_id for order_id in by_ref.get(ref, []) if active_order_ids is None or order_id in active_order_ids]
     if len(local) == 1:
         return local[0], False
     if len(local) > 1:
@@ -532,8 +508,7 @@ def _resolve_order_id(
         return None, False
     if by_ref.get(ref):
         logger.warning(
-            "订单快照缺三件套且 OrderRef=%s 只命中本地终态订单，拒绝回填三件套"
-            "（历史行不可被新外部单占用）",
+            "订单快照缺三件套且 OrderRef=%s 只命中本地终态订单，拒绝回填三件套（历史行不可被新外部单占用）",
             ref,
         )
         return None, False
@@ -585,9 +560,7 @@ def _resolve_trade_order_id(
 
 async def _promote_fill_status(session: Any, order_pk: int) -> None:
     """成交补拉后按累计量推进状态（不回退终态；超量订单保持 PARTIAL）。"""
-    order = (
-        await session.execute(select(Order).where(Order.id == order_pk))
-    ).scalar_one_or_none()
+    order = (await session.execute(select(Order).where(Order.id == order_pk))).scalar_one_or_none()
     if order is None or order.status not in ("PENDING", "SUBMITTED", "PARTIAL"):
         return
     if order.filled_quantity <= 0:
@@ -599,11 +572,7 @@ async def _promote_fill_status(session: Any, order_pk: int) -> None:
     # 成交累计超过委托量时不得提升为 FILLED（否则看起来像正常全成，
     # 对账也无法发现超量）。refresh_order_fill 已写 P0 风险事件。
     total = (
-        await session.execute(
-            select(func.coalesce(func.sum(Trade.quantity), 0)).where(
-                Trade.order_pk == order_pk
-            )
-        )
+        await session.execute(select(func.coalesce(func.sum(Trade.quantity), 0)).where(Trade.order_pk == order_pk))
     ).scalar_one()
     if Decimal(str(total)) > Decimal(str(order.quantity)):
         return
@@ -653,11 +622,7 @@ async def _rebuild_protective(
     时才保留现有剩余量，并在保护单 ``error`` 上写显式可信度标记。
     """
     order = (
-        await session.execute(
-            select(Order)
-            .where(Order.id == order_pk)
-            .execution_options(populate_existing=True)
-        )
+        await session.execute(select(Order).where(Order.id == order_pk).execution_options(populate_existing=True))
     ).scalar_one_or_none()
     if order is None or order.offset != "OPEN":
         return
@@ -669,22 +634,12 @@ async def _rebuild_protective(
     if filled <= 0:
         return
     existing_rows = (
-        (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.parent_order_id == order.order_id
-                )
-            )
-        )
+        (await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.parent_order_id == order.order_id)))
         .scalars()
         .all()
     )
     quantity_by_kind: dict[str, Decimal] = {}
-    trust_note = (
-        "保护量保留原值（成交补拉不可信"
-        + (f"：{untrusted_reason}" if untrusted_reason else "")
-        + "）"
-    )
+    trust_note = "保护量保留原值（成交补拉不可信" + (f"：{untrusted_reason}" if untrusted_reason else "") + "）"
     for row in existing_rows:
         if row.status != "ARMED":
             continue
@@ -702,9 +657,7 @@ async def _rebuild_protective(
         if remaining <= 0:
             # 父单累计成交量已被本保护单全部平掉；不要写入 0（表约束
             # quantity > 0），保留当前值并显式标记，交由执行链路终结。
-            row.error = (
-                f"父单累计成交量 {filled} 已全部平仓，保留当前保护量待执行链路终结"
-            )
+            row.error = f"父单累计成交量 {filled} 已全部平仓，保留当前保护量待执行链路终结"
             row.updated_at = datetime.now(UTC)
             quantity_by_kind[row.kind] = Decimal(str(row.quantity))
             continue
@@ -726,9 +679,7 @@ async def _rebuild_protective(
     )
 
 
-async def apply_broker_snapshot(
-    snapshot: Mapping[str, Any], *, account_id: int
-) -> dict[str, int]:
+async def apply_broker_snapshot(snapshot: Mapping[str, Any], *, account_id: int) -> dict[str, int]:
     """把柜台订单/成交快照幂等应用到本地 PG（不发布 trade.fill）。
 
     返回统计，便于日志证明“重启期间补齐了哪些数据”。
@@ -763,23 +714,13 @@ async def apply_broker_snapshot(
             trade_totals[ref] = trade_totals.get(ref, Decimal("0")) + _dec(raw.get("Volume"))
 
     async with database.session() as session:
-        rows = (
-            (
-                await session.execute(
-                    select(Order).where(Order.account_id == account_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = (await session.execute(select(Order).where(Order.account_id == account_id))).scalars().all()
         by_key: dict[tuple[int, int, str], str] = {}
         by_ref: dict[str, list[str]] = {}
         by_ref_unbound: dict[str, list[str]] = {}
         active_order_ids: set[str] = set()
         status_by_order_id: dict[str, str] = {}
-        unbound_no_ref: dict[
-            tuple[str, str, str, Decimal], list[tuple[str, datetime | None]]
-        ] = {}
+        unbound_no_ref: dict[tuple[str, str, str, Decimal], list[tuple[str, datetime | None]]] = {}
         for row in rows:
             if row.reject_reason == LEGACY_DUPLICATE_REASON:
                 # 已合并的遗留重复行不参与快照映射，否则同一三件套
@@ -828,9 +769,7 @@ async def apply_broker_snapshot(
             )
             if order_id is None:
                 stats["skipped"] += 1
-                logger.warning(
-                    "订单快照无法定位本地订单（缺 OrderRef）：%s", raw.get("InstrumentID")
-                )
+                logger.warning("订单快照无法定位本地订单（缺 OrderRef）：%s", raw.get("InstrumentID"))
                 continue
             record = _order_record(raw, order_id=order_id, account_id=account_id)
             if record is None:
@@ -886,9 +825,7 @@ async def apply_broker_snapshot(
                 if front_id and session_id:
                     by_key[(front_id, session_id, ref)] = order_id
                 for key in list(unbound_no_ref):
-                    unbound_no_ref[key] = [
-                        item for item in unbound_no_ref[key] if item[0] != order_id
-                    ]
+                    unbound_no_ref[key] = [item for item in unbound_no_ref[key] if item[0] != order_id]
 
         touched: set[int] = set()
         for raw in raw_trades:
@@ -897,9 +834,7 @@ async def apply_broker_snapshot(
                 # 无柜台唯一号无法幂等补拉，宁可跳过也不制造重复成交
                 stats["skipped"] += 1
                 stats["trade_skipped"] += 1
-                logger.warning(
-                    "成交快照缺少 TradeID，已跳过（无法幂等）：%s", raw.get("InstrumentID")
-                )
+                logger.warning("成交快照缺少 TradeID，已跳过（无法幂等）：%s", raw.get("InstrumentID"))
                 continue
             # 先看成交是否已存在（FillWriter 可能已落库）。已存在时只
             # 按 trades 聚合刷新订单，绝不把本轮 Volume 当 filled 写进订单。
@@ -919,9 +854,7 @@ async def apply_broker_snapshot(
                 await refresh_order_fill(session, order_pk)
                 touched.add(order_pk)
                 continue
-            order_id = _resolve_trade_order_id(
-                raw, by_ref=by_ref, snapshot_refs=snapshot_refs
-            )
+            order_id = _resolve_trade_order_id(raw, by_ref=by_ref, snapshot_refs=snapshot_refs)
             if order_id is None:
                 stats["skipped"] += 1
                 stats["trade_skipped"] += 1
@@ -931,16 +864,12 @@ async def apply_broker_snapshot(
                 # 区分“本地补账”与“外部终端补账”。
                 stats["external_trades"] += 1
             order_row = (
-                await session.execute(
-                    select(Order.id, Order.account_id).where(Order.order_id == order_id)
-                )
+                await session.execute(select(Order.id, Order.account_id).where(Order.order_id == order_id))
             ).one_or_none()
             if order_row is not None:
                 # 补拉成交的账号必须与订单归属一致；
                 # 不一致时跳过并告警，绝不写跨账号成交行。
-                if order_row.account_id is not None and int(order_row.account_id) != int(
-                    account_id
-                ):
+                if order_row.account_id is not None and int(order_row.account_id) != int(account_id):
                     stats["skipped"] += 1
                     stats["trade_skipped"] += 1
                     logger.error(
@@ -965,9 +894,7 @@ async def apply_broker_snapshot(
                     stats["skipped"] += 1
                     stats["trade_skipped"] += 1
                     continue
-                logger.warning(
-                    "成交补拉缺少订单快照，创建占位订单 %s（委托量未知，已标记）", order_id
-                )
+                logger.warning("成交补拉缺少订单快照，创建占位订单 %s（委托量未知，已标记）", order_id)
                 order_pk = await upsert_order(session, fallback)
             # 补拉成交同样保留柜台手续费；缺失/为 0 不得静默。
             raw_commission = raw.get("Commission")
@@ -975,8 +902,7 @@ async def apply_broker_snapshot(
             if raw_commission in (None, ""):
                 stats["commission_missing"] += 1
                 logger.warning(
-                    "成交补拉缺少手续费（柜台快照未返回 Commission），按 0 落库："
-                    "trade_id=%s order_id=%s contract=%s",
+                    "成交补拉缺少手续费（柜台快照未返回 Commission），按 0 落库：trade_id=%s order_id=%s contract=%s",
                     trade_id,
                     order_id,
                     raw.get("InstrumentID"),
@@ -984,8 +910,7 @@ async def apply_broker_snapshot(
             elif commission == Decimal("0"):
                 stats["commission_zero"] += 1
                 logger.warning(
-                    "成交补拉手续费为 0（柜台明确返回），请用结算单/资金流水核对："
-                    "trade_id=%s order_id=%s contract=%s",
+                    "成交补拉手续费为 0（柜台明确返回），请用结算单/资金流水核对：trade_id=%s order_id=%s contract=%s",
                     trade_id,
                     order_id,
                     raw.get("InstrumentID"),
@@ -1017,9 +942,7 @@ async def apply_broker_snapshot(
         # 成交补拉有 skipped/歧义时，数量口径不可信，只保留原剩余量。
         trades_trusted = stats["trade_skipped"] == 0
         untrusted_reason = (
-            f"成交补拉跳过 {stats['trade_skipped']} 条（缺 TradeID/OrderRef 歧义等）"
-            if not trades_trusted
-            else None
+            f"成交补拉跳过 {stats['trade_skipped']} 条（缺 TradeID/OrderRef 歧义等）" if not trades_trusted else None
         )
         for order_pk in touched:
             await _rebuild_protective(
@@ -1030,8 +953,7 @@ async def apply_broker_snapshot(
             )
 
     logger.info(
-        "柜台快照已应用 account=%s：订单 %d（外部 %d），成交新增 %d，重复 %d，跳过 %d，"
-        "手续费缺失 %d，手续费为零 %d",
+        "柜台快照已应用 account=%s：订单 %d（外部 %d），成交新增 %d，重复 %d，跳过 %d，手续费缺失 %d，手续费为零 %d",
         account_id,
         stats["orders"],
         stats["external_orders"],

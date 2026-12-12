@@ -119,13 +119,9 @@ def repair_cycle(
     """
     read = entries_reader or read_dirty_entries
     moment = now or datetime.now()
-    in_window = window_checker or (
-        lambda symbols: any(_defer_for_session(symbol, moment) for symbol in symbols)
-    )
+    in_window = window_checker or (lambda symbols: any(_defer_for_session(symbol, moment) for symbol in symbols))
     check_consistency = consistency_checker or _default_consistency_checker
-    clear = clearer or (
-        lambda client, symbol, entries: clear_dirty_entries(client, symbol, entries)
-    )
+    clear = clearer or (lambda client, symbol, entries: clear_dirty_entries(client, symbol, entries))
 
     entries = read()
     grouped = group_dirty_entries(entries)
@@ -141,14 +137,10 @@ def repair_cycle(
         try:
             removed = clear(redis_client, symbol, no_source_entries)
         except (RedisError, OSError, ValueError, RuntimeError) as exc:
-            logger.warning(
-                "清除 NO_SOURCE 品种脏标记异常 %s（保留待下次重试）：%s", symbol, exc
-            )
+            logger.warning("清除 NO_SOURCE 品种脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
             continue
         if removed is None:
-            logger.warning(
-                "清除 NO_SOURCE 品种脏标记失败 %s（保留待下次重试）", symbol
-            )
+            logger.warning("清除 NO_SOURCE 品种脏标记失败 %s（保留待下次重试）", symbol)
             continue
         cleared.append(symbol)
     if repairer is not None:
@@ -156,14 +148,9 @@ def repair_cycle(
     else:
 
         def repair(symbols: list[str]) -> RepairOutcome:
-            dirty = [
-                entry
-                for symbol in symbols
-                for entry in grouped.get(symbol, [])
-            ]
-            return repair_symbols(
-                symbols, lock_client=redis_client, entries=dirty
-            )
+            dirty = [entry for symbol in symbols for entry in grouped.get(symbol, [])]
+            return repair_symbols(symbols, lock_client=redis_client, entries=dirty)
+
     window_deferred: list[str] = []
     eligible: list[str] = []
     for symbol in sorted(grouped):

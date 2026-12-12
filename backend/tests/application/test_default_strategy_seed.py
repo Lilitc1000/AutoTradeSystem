@@ -40,19 +40,13 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
 
 async def _user_row(db: Database, username: str = "alice") -> WebUser:
     async with db.session() as session:
-        return (
-            await session.execute(select(WebUser).where(WebUser.username == username))
-        ).scalar_one()
+        return (await session.execute(select(WebUser).where(WebUser.username == username))).scalar_one()
 
 
 async def _copies(db: Database) -> list[Strategy]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(Strategy).where(Strategy.source_template_key == TEMPLATE_KEY)
-                )
-            )
+            (await session.execute(select(Strategy).where(Strategy.source_template_key == TEMPLATE_KEY)))
             .scalars()
             .all()
         )
@@ -73,15 +67,9 @@ async def test_create_user_seeds_one_editable_default_copy(services: Database) -
 
     async with services.session() as session:
         version = (
-            await session.execute(
-                select(StrategyVersion).where(StrategyVersion.strategy_pk == copy.id)
-            )
+            await session.execute(select(StrategyVersion).where(StrategyVersion.strategy_pk == copy.id))
         ).scalar_one()
-        audit = (
-            await session.execute(
-                select(AuditLog).where(AuditLog.action == "strategy.seed_default")
-            )
-        ).scalar_one()
+        audit = (await session.execute(select(AuditLog).where(AuditLog.action == "strategy.seed_default"))).scalar_one()
     template = default_strategies.get_template(TEMPLATE_KEY)
     assert template is not None
     assert version.code == template.code
@@ -106,9 +94,7 @@ async def test_seed_is_idempotent_and_does_not_duplicate(services: Database) -> 
     async with services.session() as session:
         count = (
             await session.execute(
-                select(func.count())
-                .select_from(Strategy)
-                .where(Strategy.source_template_key == TEMPLATE_KEY)
+                select(func.count()).select_from(Strategy).where(Strategy.source_template_key == TEMPLATE_KEY)
             )
         ).scalar_one()
     assert count == 1
@@ -120,9 +106,7 @@ async def test_deleted_copy_is_not_reseeded(services: Database) -> None:
     marker = user.default_strategy_seeded_at
     copy = (await _copies(services))[0]
     assert marker is not None
-    await strategy_service.delete_strategy(
-        copy.strategy_id, owner_id=user.id, is_admin=False
-    )
+    await strategy_service.delete_strategy(copy.strategy_id, owner_id=user.id, is_admin=False)
     assert await _copies(services) == []
     async with services.session() as session:
         row = await session.get(WebUser, user.id)
@@ -133,38 +117,24 @@ async def test_deleted_copy_is_not_reseeded(services: Database) -> None:
     assert await _copies(services) == []
 
 
-async def test_seed_failure_rolls_back_user_creation(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_seed_failure_rolls_back_user_creation(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(default_strategies, "get_template", lambda _key: None)
     with pytest.raises(RuntimeError):
         await user_service.create_user(username="rollback", password="password8")
     async with services.session() as session:
-        users = (
-            await session.execute(
-                select(WebUser).where(WebUser.username == "rollback")
-            )
-        ).scalar_one_or_none()
-        strategies = (
-            await session.execute(
-                select(Strategy).where(Strategy.owner_id.is_not(None))
-            )
-        ).scalars().all()
+        users = (await session.execute(select(WebUser).where(WebUser.username == "rollback"))).scalar_one_or_none()
+        strategies = (await session.execute(select(Strategy).where(Strategy.owner_id.is_not(None)))).scalars().all()
     assert users is None
     assert strategies == []
 
 
-async def test_e2e_seed_creates_default_copy_once(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_e2e_seed_creates_default_copy_once(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R-22：E2E 脚本与 create_user 共用 seed，重复执行不新增。"""
     monkeypatch.setattr(e2e_seed, "database", services)
     monkeypatch.setattr(
         e2e_seed,
         "settings",
-        SimpleNamespace(
-            database_url="postgresql+asyncpg://user:secret@db:5432/autotrade_test"
-        ),
+        SimpleNamespace(database_url="postgresql+asyncpg://user:secret@db:5432/autotrade_test"),
     )
     monkeypatch.setenv("E2E_USERNAME", "e2e_b7_seed")
     monkeypatch.setenv("E2E_PASSWORD", "E2e-Str0ng-Pass-1234")

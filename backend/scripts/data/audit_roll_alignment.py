@@ -346,9 +346,7 @@ def render_markdown(report: AuditReport) -> str:
             "|---|---|---|---|---|---:|---:|---:|---:|---|---|---|",
         ]
     )
-    focus_rows = [
-        row for row in report.rows if row["status"] in {"old", "both", "unknown"}
-    ]
+    focus_rows = [row for row in report.rows if row["status"] in {"old", "both", "unknown"}]
     for row in focus_rows:
         lines.append(
             f"| {row['symbol']} | {row['ts']} | {_format_number(row['bar_ts'])} | "
@@ -362,8 +360,7 @@ def render_markdown(report: AuditReport) -> str:
     lines.extend(
         [
             "",
-            f"> `no_bar` 共 {report.status['no_bar']} 条，多为早于 1m 数据起点的旧事件，"
-            "只计数不逐条列出。",
+            f"> `no_bar` 共 {report.status['no_bar']} 条，多为早于 1m 数据起点的旧事件，只计数不逐条列出。",
             "",
         ]
     )
@@ -396,15 +393,9 @@ def write_report(report: AuditReport, output_dir: Path) -> tuple[Path, Path]:
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="只读审计换月事件与 1m bar 的价格对齐（不修改 Parquet）"
-    )
-    parser.add_argument(
-        "--events", default=str(DEFAULT_EVENTS), help="换月事件 JSON（默认 validated）"
-    )
-    parser.add_argument(
-        "--bars-dir", default=str(DEFAULT_BARS_DIR), help="1m Parquet 目录"
-    )
+    parser = argparse.ArgumentParser(description="只读审计换月事件与 1m bar 的价格对齐（不修改 Parquet）")
+    parser.add_argument("--events", default=str(DEFAULT_EVENTS), help="换月事件 JSON（默认 validated）")
+    parser.add_argument("--bars-dir", default=str(DEFAULT_BARS_DIR), help="1m Parquet 目录")
     parser.add_argument("--start", default="", help="事件 ts 起始（ISO，闭区间）")
     parser.add_argument("--end", default="", help="事件 ts 结束（ISO；纯日期含当日）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种；缺省全部")
@@ -432,9 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         print("--start 晚于 --end", file=sys.stderr)
         return 2
     symbols = (
-        None
-        if not args.symbols or args.symbols == "all"
-        else {symbol for symbol in args.symbols.split(",") if symbol}
+        None if not args.symbols or args.symbols == "all" else {symbol for symbol in args.symbols.split(",") if symbol}
     )
     try:
         events = load_events(events_path)

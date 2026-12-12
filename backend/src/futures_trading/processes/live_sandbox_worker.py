@@ -183,9 +183,7 @@ class _WorkerAccess:
                         quantity=Decimal(str(item.get("quantity") or "0")),
                         avg_price=Decimal(str(item.get("avg_price") or "0")),
                         ownership_rule=(
-                            str(item["ownership_rule"])
-                            if item.get("ownership_rule") is not None
-                            else None
+                            str(item["ownership_rule"]) if item.get("ownership_rule") is not None else None
                         ),
                     )
                 )
@@ -211,11 +209,7 @@ class _WorkerAccess:
                         direction=str(item.get("direction") or ""),
                         quantity=Decimal(str(item.get("quantity") or "0")),
                         status=str(item.get("status") or ""),
-                        reason=(
-                            str(item["reason"])
-                            if item.get("reason") is not None
-                            else None
-                        ),
+                        reason=(str(item["reason"]) if item.get("reason") is not None else None),
                     )
                 )
             except (KeyError, ValueError):
@@ -230,16 +224,12 @@ class _WorkerAccess:
     def set_phase(self, value: str, symbol: str) -> None:
         if symbol != self._symbol:
             raise ValueError("SDK 不能跨品种写 phase")
-        self._worker.states.setdefault((self._symbol, self._rule_id), {})[
-            "phase"
-        ] = value
+        self._worker.states.setdefault((self._symbol, self._rule_id), {})["phase"] = value
 
     def set_reason(self, value: str, symbol: str) -> None:
         if symbol != self._symbol:
             raise ValueError("SDK 不能跨品种写 reason")
-        self._worker.states.setdefault((self._symbol, self._rule_id), {})[
-            "reason"
-        ] = value
+        self._worker.states.setdefault((self._symbol, self._rule_id), {})["reason"] = value
 
     def log(self, message: str, level: str = "INFO") -> None:
         self._worker.logs.append((str(level), str(message)[:2000]))
@@ -267,28 +257,16 @@ class LiveCodeWorker:
         raw_entrypoints = init.get("entrypoints")
         if not isinstance(raw_entrypoints, dict) or not raw_entrypoints:
             raise ValueError("CODE 沙箱缺少 code.entrypoints")
-        self.entrypoints: dict[str, str] = {
-            str(key): str(value) for key, value in raw_entrypoints.items()
-        }
+        self.entrypoints: dict[str, str] = {str(key): str(value) for key, value in raw_entrypoints.items()}
         # 保存与父进程一致的双重校验（静态 + 入口存在）。
         validate_strategy_code(code)
-        self.instances: dict[str, Strategy] = load_code_entrypoints(
-            code, self.entrypoints
-        )
+        self.instances: dict[str, Strategy] = load_code_entrypoints(code, self.entrypoints)
         raw_params = init.get("params")
-        self.params: dict[str, object] = (
-            dict(raw_params) if isinstance(raw_params, dict) else {}
-        )
+        self.params: dict[str, object] = dict(raw_params) if isinstance(raw_params, dict) else {}
         raw_symbols = init.get("symbols")
-        self.symbols = (
-            [str(item) for item in raw_symbols]
-            if isinstance(raw_symbols, list)
-            else []
-        )
+        self.symbols = [str(item) for item in raw_symbols] if isinstance(raw_symbols, list) else []
         raw_tfs = init.get("evaluation_timeframes")
-        self.evaluation_timeframes = (
-            [str(item) for item in raw_tfs] if isinstance(raw_tfs, list) else []
-        )
+        self.evaluation_timeframes = [str(item) for item in raw_tfs] if isinstance(raw_tfs, list) else []
         self.states: dict[tuple[str, str], dict[str, object]] = {}
         raw_state = init.get("state")
         if isinstance(raw_state, dict):
@@ -300,15 +278,9 @@ class LiveCodeWorker:
                     self.states[(symbol, rule_id)] = dict(value)
         self.started: set[tuple[str, str]] = set()
         self.closed: dict[tuple[str, int], list[Bar]] = {}
-        self.indicator_states: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
-        ] = {}
-        self.indicator_prev: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
-        ] = {}
-        self.indicator_cache: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
-        ] = {}
+        self.indicator_states: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]] = {}
+        self.indicator_prev: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal] = {}
+        self.indicator_cache: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue] = {}
         self.logs: list[tuple[str, str]] = []
         history = init.get("history")
         if isinstance(history, list):
@@ -370,7 +342,7 @@ class LiveCodeWorker:
             error = str(exc)
         except Exception as exc:  # noqa: BLE001 - 用户代码异常只影响本 (symbol,rule)
             error = f"{type(exc).__name__}: {exc}"
-        logs = self._drain_logs()
+        logs = self.drain_logs()
         actions = [_action_payload(action) for action in ctx.actions]
         state = self.states.get((symbol, rule_id), {})
         return _result(
@@ -391,9 +363,7 @@ class LiveCodeWorker:
         for symbol, rule_id in sorted(self.started):
             bars: list[Bar] | None = None
             for timeframe in self.evaluation_timeframes:
-                candidate = self.closed.get(
-                    (symbol, timeframe_minutes(timeframe))
-                )
+                candidate = self.closed.get((symbol, timeframe_minutes(timeframe)))
                 if candidate and (bars is None or candidate[-1].ts > bars[-1].ts):
                     bars = candidate
             if not bars:
@@ -414,15 +384,13 @@ class LiveCodeWorker:
                 errors.append(f"{type(exc).__name__}: {exc}")
         return {"type": "result", "stopped": True, "error": "; ".join(errors) or None}
 
-    def _drain_logs(self) -> list[dict[str, str]]:
+    def drain_logs(self) -> list[dict[str, str]]:
+        """取出用户 stdout/stderr 与 SDK 日志（取后清空，供父进程落库）。"""
         logs = self._drain_user_output()
         pending, self.logs = self.logs, []
         return [
             *logs,
-            *[
-                {"level": level, "message": message}
-                for level, message in pending
-            ],
+            *[{"level": level, "message": message} for level, message in pending],
         ]
 
     def _drain_user_output(self) -> list[dict[str, str]]:
@@ -451,15 +419,11 @@ def _action_payload(action: IntentAction) -> dict[str, object]:
         "reason": action.reason,
         "lots": action.lots,
         "stop_loss": str(action.stop_loss) if action.stop_loss is not None else None,
-        "take_profit": (
-            str(action.take_profit) if action.take_profit is not None else None
-        ),
+        "take_profit": (str(action.take_profit) if action.take_profit is not None else None),
         "intent_id": action.intent_id,
         # R-08：策略更新自身保护单的声明字段；实例/账号/合约由父进程注入。
         "kind": action.kind,
-        "trigger_price": (
-            str(action.trigger_price) if action.trigger_price is not None else None
-        ),
+        "trigger_price": (str(action.trigger_price) if action.trigger_price is not None else None),
         "quantity": action.quantity,
         # 参数非法的声明动作仍回传原因，父进程只拒绝该条，不清空整批。
         "error": action.error,
@@ -536,7 +500,7 @@ def main() -> None:
             "type": "ready",
             "instance_id": worker.instance_id,
             "entrypoints": list(worker.entrypoints),
-            "logs": worker._drain_logs(),  # noqa: SLF001 - ready 消息读取内部日志缓冲
+            "logs": worker.drain_logs(),
         }
     )
     for line in sys.stdin:

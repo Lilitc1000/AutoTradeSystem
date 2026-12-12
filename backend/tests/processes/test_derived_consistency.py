@@ -55,23 +55,17 @@ class TestConsistency:
         assert dc.consistency_ok(["rb"], TRADING_DAY, loader=loader)
 
     def test_price_difference_over_tolerance_fails(self) -> None:
-        loader = loader_for(
-            one_minute_frame(), derived_frame(close=3505.02)
-        )
+        loader = loader_for(one_minute_frame(), derived_frame(close=3505.02))
         problems = dc.consistency_issues(["rb"], TRADING_DAY, loader=loader)
         assert any("5m 最后桶 14:55 close 不一致" in problem for problem in problems)
         assert not dc.consistency_ok(["rb"], TRADING_DAY, loader=loader)
 
     def test_price_difference_within_tolerance_passes(self) -> None:
-        loader = loader_for(
-            one_minute_frame(), derived_frame(close=3505.01)
-        )
+        loader = loader_for(one_minute_frame(), derived_frame(close=3505.01))
         assert dc.consistency_issues(["rb"], TRADING_DAY, loader=loader) == []
 
     def test_volume_difference_fails(self) -> None:
-        loader = loader_for(
-            one_minute_frame(), derived_frame(volume=51.0)
-        )
+        loader = loader_for(one_minute_frame(), derived_frame(volume=51.0))
         problems = dc.consistency_issues(["rb"], TRADING_DAY, loader=loader)
         assert any("volume 不一致" in problem for problem in problems)
 
@@ -87,9 +81,7 @@ class TestConsistency:
         one = one_minute_frame().assign(
             ts=pd.to_datetime(
                 [
-                    datetime.combine(TRADING_DAY, datetime.min.time()).replace(
-                        hour=9, minute=minute
-                    )
+                    datetime.combine(TRADING_DAY, datetime.min.time()).replace(hour=9, minute=minute)
                     for minute in range(5)
                 ]
             )
@@ -168,9 +160,7 @@ class TestConsistency:
                 "source": ["tq"],
             }
         )
-        report = dc.consistency_report(
-            ["AP"], day, loader=loader_for(one, derived)
-        )
+        report = dc.consistency_report(["AP"], day, loader=loader_for(one, derived))
 
         assert report.lineage == ()
         assert any("桶内 1m 不完整" in issue.message for issue in report.numeric)
@@ -208,6 +198,7 @@ class TestConsistency:
                 "source": ["tq"],
             }
         )
+
         def loader(_symbol: str, interval: str) -> pd.DataFrame | None:
             if interval == "1m":
                 return one
@@ -250,6 +241,7 @@ class TestConsistency:
                 "source": ["tq"],
             }
         )
+
         def loader(_symbol: str, interval: str) -> pd.DataFrame | None:
             if interval == "1m":
                 return one
@@ -271,8 +263,6 @@ class TestConsistency:
 
     def test_no_source_symbol_is_skipped(self) -> None:
         assert dc.consistency_issues(["WH"], TRADING_DAY, loader=lambda *_a: None) == []
-
-
 
 
 class TestIncompleteLastMinute:

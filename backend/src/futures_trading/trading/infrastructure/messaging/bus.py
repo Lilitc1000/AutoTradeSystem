@@ -118,9 +118,7 @@ class MessageBus:
         语义收敛为 TQ-only；CTP 必须走 ``save_ctp_quote_snapshot``，
         禁止双写同一 key（后写覆盖先写会丢 pre_settlement/OHLC/盘口）。
         """
-        await self.client.set(
-            self.channel(f"md:last:{symbol}"), _dumps(payload), ex=QUOTE_SNAPSHOT_TTL_SECONDS
-        )
+        await self.client.set(self.channel(f"md:last:{symbol}"), _dumps(payload), ex=QUOTE_SNAPSHOT_TTL_SECONDS)
 
     async def get_quote_snapshot(self, symbol: str) -> dict[str, Any] | None:
         raw = await self.client.get(self.channel(f"md:last:{symbol}"))
@@ -142,9 +140,7 @@ class MessageBus:
         code = _require_contract(contract)
         return self.channel(f"md:ctp:last:{account}:{code}")
 
-    async def save_ctp_quote_snapshot(
-        self, account_id: int, contract: str, payload: dict[str, Any]
-    ) -> None:
+    async def save_ctp_quote_snapshot(self, account_id: int, contract: str, payload: dict[str, Any]) -> None:
         """写 CTP 账号级行情快照（保留期见 QUOTE_SNAPSHOT_TTL_SECONDS）。**仅 md_gateway 调用**。"""
         await self.client.set(
             self.ctp_quote_key(account_id, contract),
@@ -152,9 +148,7 @@ class MessageBus:
             ex=QUOTE_SNAPSHOT_TTL_SECONDS,
         )
 
-    async def get_ctp_quote_snapshot(
-        self, account_id: int, contract: str
-    ) -> dict[str, Any] | None:
+    async def get_ctp_quote_snapshot(self, account_id: int, contract: str) -> dict[str, Any] | None:
         """读指定账号的 CTP 行情快照；key 非法或 JSON 损坏返回 None。"""
         try:
             key = self.ctp_quote_key(account_id, contract)

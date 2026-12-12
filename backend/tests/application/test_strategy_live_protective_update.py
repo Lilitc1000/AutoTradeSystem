@@ -67,9 +67,7 @@ class TestProtectiveUpdateRuntime:
     )
 
     @staticmethod
-    def _protective_runtime(
-        account_id: int | None = 7, *, source_code: str | None = None
-    ) -> CodeLiveRuntime:
+    def _protective_runtime(account_id: int | None = 7, *, source_code: str | None = None) -> CodeLiveRuntime:
         signal = _bar("rb", 15, BASE, "3500")
         spec = load_live_spec(
             instance_id="si-protective",
@@ -149,19 +147,13 @@ class TestProtectiveUpdateRuntime:
         rejected = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("action") == "PROTECTIVE_UPDATE"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("action") == "PROTECTIVE_UPDATE"
         ]
         assert rejected
-        assert (
-            rejected[-1].payload.get("error_code")
-            == "PROTECTIVE_UPDATE_UNAVAILABLE"
-        )
+        assert rejected[-1].payload.get("error_code") == "PROTECTIVE_UPDATE_UNAVAILABLE"
 
     @pytest.mark.asyncio
-    async def test_update_uses_frozen_instance_and_account(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_update_uses_frozen_instance_and_account(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = self._protective_runtime()
         signal = self._seed_ownership(runtime)
         calls: list[dict[str, Any]] = []
@@ -193,9 +185,7 @@ class TestProtectiveUpdateRuntime:
                 "reason": "tighten",
             }
         )
-        await runtime._handle_protective_updates(
-            [request], "rb", "s1", signal, BASE + timedelta(minutes=15)
-        )
+        await runtime._handle_protective_updates([request], "rb", "s1", signal, BASE + timedelta(minutes=15))
         assert calls == [
             {
                 "instance_id": runtime.spec.instance_id,
@@ -208,14 +198,10 @@ class TestProtectiveUpdateRuntime:
                 "reason": "tighten",
             }
         ]
-        assert not any(
-            event.event_type == "INTENT_REJECTED" for event in runtime.events
-        )
+        assert not any(event.event_type == "INTENT_REJECTED" for event in runtime.events)
 
     @pytest.mark.asyncio
-    async def test_failure_writes_event_and_risk_with_p1(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_failure_writes_event_and_risk_with_p1(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = self._protective_runtime()
         signal = self._seed_ownership(runtime)
         rejected: list[dict[str, Any]] = []
@@ -265,21 +251,15 @@ class TestProtectiveUpdateRuntime:
         events = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("action") == "PROTECTIVE_UPDATE"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("action") == "PROTECTIVE_UPDATE"
         ]
         assert events
-        assert (
-            events[-1].payload.get("error_code")
-            == "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND"
-        )
+        assert events[-1].payload.get("error_code") == "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND"
         assert rejected and rejected[0]["severity"] == RiskSeverity.HIGH
         assert rejected[0]["reason_code"] == "PROTECTIVE_STRATEGY_UPDATE_NOT_FOUND"
 
     @pytest.mark.asyncio
-    async def test_identity_mismatch_is_p0(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_identity_mismatch_is_p0(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = self._protective_runtime()
         signal = self._seed_ownership(runtime)
         rejected: list[dict[str, Any]] = []
@@ -313,16 +293,12 @@ class TestProtectiveUpdateRuntime:
                 "trigger_price": "3490",
             }
         )
-        await runtime._handle_protective_updates(
-            [request], "rb", "s1", signal, BASE + timedelta(minutes=15)
-        )
+        await runtime._handle_protective_updates([request], "rb", "s1", signal, BASE + timedelta(minutes=15))
         assert rejected and rejected[0]["severity"] == RiskSeverity.CRITICAL
         assert rejected[0]["protective_id"] == "po-other"
 
     @pytest.mark.asyncio
-    async def test_missing_account_rejects_without_service_call(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_account_rejects_without_service_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = self._protective_runtime(account_id=None)
         signal = _bar("rb", 15, BASE, "3500")
         rejected: list[dict[str, Any]] = []
@@ -351,17 +327,11 @@ class TestProtectiveUpdateRuntime:
                 "trigger_price": "3490",
             }
         )
-        await runtime._handle_protective_updates(
-            [request], "rb", "s1", signal, BASE + timedelta(minutes=15)
-        )
-        assert rejected and rejected[0]["reason_code"] == (
-            "PROTECTIVE_STRATEGY_UPDATE_NO_ACCOUNT"
-        )
+        await runtime._handle_protective_updates([request], "rb", "s1", signal, BASE + timedelta(minutes=15))
+        assert rejected and rejected[0]["reason_code"] == ("PROTECTIVE_STRATEGY_UPDATE_NO_ACCOUNT")
 
     @pytest.mark.asyncio
-    async def test_symbol_mismatch_is_rejected_without_service_call(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_symbol_mismatch_is_rejected_without_service_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """P2：请求品种与当前 bar 品种不一致时拒绝，不更新当前品种。"""
         runtime = self._protective_runtime()
         signal = self._seed_ownership(runtime)
@@ -391,26 +361,19 @@ class TestProtectiveUpdateRuntime:
                 "trigger_price": "3490",
             }
         )
-        await runtime._handle_protective_updates(
-            [request], "rb", "s1", signal, BASE + timedelta(minutes=15)
-        )
-        assert rejected and rejected[0]["reason_code"] == (
-            "PROTECTIVE_SYMBOL_MISMATCH"
-        )
+        await runtime._handle_protective_updates([request], "rb", "s1", signal, BASE + timedelta(minutes=15))
+        assert rejected and rejected[0]["reason_code"] == ("PROTECTIVE_SYMBOL_MISMATCH")
         assert rejected[0]["symbol"] == "hc"
         events = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("action") == "PROTECTIVE_UPDATE"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("action") == "PROTECTIVE_UPDATE"
         ]
         assert events
         assert events[-1].payload.get("error_code") == "PROTECTIVE_SYMBOL_MISMATCH"
 
     @pytest.mark.asyncio
-    async def test_invalid_update_in_same_bar_keeps_valid_actions(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_invalid_update_in_same_bar_keeps_valid_actions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """P1：同 bar 的合法 OPEN 保留，只有带 error 的 update 被拒绝。"""
         runtime = self._protective_runtime()
         signal = self._seed_ownership(runtime)
@@ -464,14 +427,11 @@ class TestProtectiveUpdateRuntime:
             },
         )
         assert [request.action for request in handled] == ["OPEN"]
-        assert rejected and rejected[0]["reason_code"] == (
-            "PROTECTIVE_UPDATE_INVALID"
-        )
+        assert rejected and rejected[0]["reason_code"] == ("PROTECTIVE_UPDATE_INVALID")
         events = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("action") == "PROTECTIVE_UPDATE"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("action") == "PROTECTIVE_UPDATE"
         ]
         assert events
         assert events[-1].payload.get("error_code") == "PROTECTIVE_UPDATE_INVALID"
@@ -614,13 +574,17 @@ class TestProtectiveUpdateRuntime:
         # 真实 service 指向测试库；柜台持仓快照是唯一外部依赖替身（无 CTP）。
         from futures_trading.trading.application.risk_protection import query as protective_query
         from tests.support.protective import patch_protective_database
+
         patch_protective_database(monkeypatch, db)
+
         async def _snapshot(
             _account_id: int,
         ) -> tuple[list[dict[str, Any]], str, str]:
-            return [
-                {"InstrumentID": "rb2510", "PosiDirection": "2", "Position": "2"}
-            ], strategy_live_code_protective.protective_service.SNAPSHOT_OK, ""
+            return (
+                [{"InstrumentID": "rb2510", "PosiDirection": "2", "Position": "2"}],
+                strategy_live_code_protective.protective_service.SNAPSHOT_OK,
+                "",
+            )
 
         monkeypatch.setattr(
             protective_query,
@@ -667,11 +631,7 @@ class TestProtectiveUpdateRuntime:
 
         async with db.session() as session:
             row = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.protective_id == protective_id
-                    )
-                )
+                await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
             ).scalar_one()
             assert row.trigger_price == Decimal("3490")
             assert row.quantity == Decimal("2")
@@ -679,9 +639,7 @@ class TestProtectiveUpdateRuntime:
             audits = list(
                 (
                     await session.execute(
-                        select(AuditLog)
-                        .where(AuditLog.action == "protective.update")
-                        .order_by(AuditLog.id)
+                        select(AuditLog).where(AuditLog.action == "protective.update").order_by(AuditLog.id)
                     )
                 )
                 .scalars()
@@ -713,20 +671,14 @@ class TestProtectiveUpdateRuntime:
 
         async with db.session() as session:
             row = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.protective_id == protective_id
-                    )
-                )
+                await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
             ).scalar_one()
             assert row.trigger_price == Decimal("3490")
             assert row.quantity == Decimal("2")
             audits = list(
                 (
                     await session.execute(
-                        select(AuditLog)
-                        .where(AuditLog.action == "protective.update")
-                        .order_by(AuditLog.id)
+                        select(AuditLog).where(AuditLog.action == "protective.update").order_by(AuditLog.id)
                     )
                 )
                 .scalars()
@@ -748,23 +700,16 @@ class TestProtectiveUpdateRuntime:
         assert detail["code"] == "PROTECTIVE_STRATEGY_MANAGED"
         async with db.session() as session:
             row = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.protective_id == protective_id
-                    )
-                )
+                await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
             ).scalar_one()
             assert row.trigger_price == Decimal("3490")
             assert row.quantity == Decimal("2")
-            risk_events = list(
-                (await session.execute(select(RiskEvent))).scalars().all()
-            )
+            risk_events = list((await session.execute(select(RiskEvent))).scalars().all())
             assert risk_events == []
 
         rejected = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("action") == "PROTECTIVE_UPDATE"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("action") == "PROTECTIVE_UPDATE"
         ]
         assert rejected == []

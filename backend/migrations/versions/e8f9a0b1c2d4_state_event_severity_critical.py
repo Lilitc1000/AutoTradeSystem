@@ -56,9 +56,7 @@ def _set_allowed_values(values: str) -> None:
 
 def upgrade() -> None:
     _drop_constraints()
-    op.execute(
-        f"UPDATE {_TABLE} SET severity = 'CRITICAL' WHERE severity = 'P0'"
-    )
+    op.execute(f"UPDATE {_TABLE} SET severity = 'CRITICAL' WHERE severity = 'P0'")
     op.create_check_constraint(
         _CONSTRAINT,
         _TABLE,
@@ -68,9 +66,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     _drop_constraints()
-    op.execute(
-        f"UPDATE {_TABLE} SET severity = 'P0' WHERE severity = 'CRITICAL'"
-    )
+    op.execute(f"UPDATE {_TABLE} SET severity = 'P0' WHERE severity = 'CRITICAL'")
     op.create_check_constraint(
         _CONSTRAINT,
         _TABLE,

@@ -187,7 +187,6 @@ class IrProtection:
     take_profit_kind: str | None = None
 
 
-
 @dataclass
 class _RuleState:
     """单个 ``(symbol, rule)`` 的独立状态。"""
@@ -299,9 +298,7 @@ class IrRuntime:
             str(rule["id"]): dict(rule) for rule in rules if isinstance(rule, dict)
         }
         timeframes = ir.get("timeframes")
-        if not isinstance(timeframes, dict) or not isinstance(
-            timeframes.get("evaluation"), list
-        ):
+        if not isinstance(timeframes, dict) or not isinstance(timeframes.get("evaluation"), list):
             raise ValidationError("IR timeframes 必须是 {execution, evaluation}")
         self._execution_tf = str(timeframes.get("execution") or "")
         self._evaluation_tfs = [str(tf) for tf in timeframes["evaluation"]]
@@ -320,9 +317,7 @@ class IrRuntime:
         # 换月新仓的单品种上限余额（INV-ROLL-4/23）。None = 调用方未提供，
         # 运行时再尝试从 IR risk.max_symbol_margin_pct 反推（见 _roll_position_cap）。
         self._position_cap_per_symbol = (
-            None
-            if position_cap_per_symbol is None
-            else Quantity(Decimal(position_cap_per_symbol))
+            None if position_cap_per_symbol is None else Quantity(Decimal(position_cap_per_symbol))
         )
 
         # 参数解析顺序：规则 params > 顶层 params > schema.default（INV-IR-09）。
@@ -333,9 +328,7 @@ class IrRuntime:
             if isinstance(field, dict)
         }
         params_value = ir.get("params")
-        self._top_params: dict[str, object] = (
-            dict(params_value) if isinstance(params_value, dict) else {}
-        )
+        self._top_params: dict[str, object] = dict(params_value) if isinstance(params_value, dict) else {}
         self._rule_params: dict[str, dict[str, object]] = {
             rule_id: self._resolve_params(rule) for rule_id, rule in self._rules.items()
         }
@@ -362,9 +355,7 @@ class IrRuntime:
             self._exec_bars[symbol] = {bar.ts: bar for bar in items}
             self._exec_open_ts[symbol] = sorted({bar.ts for bar in items})
         self._exec_close_ts: dict[str, set[datetime]] = {
-            symbol: {
-                ts + timedelta(minutes=self._exec_minutes) for ts in by_ts
-            }
+            symbol: {ts + timedelta(minutes=self._exec_minutes) for ts in by_ts}
             for symbol, by_ts in self._exec_bars.items()
         }
 
@@ -389,9 +380,7 @@ class IrRuntime:
         self._decided_fingerprint: dict[tuple[str, str, str], tuple[object, ...]] = {}
         # CTP-C：父进程选源后登记的 bar 来源（(symbol, timeframe, ts) → 来源）；
         # 只用于给 LiveIntent 标注，回测/未登记路径保持 None。
-        self._bar_sources: OrderedDict[
-            tuple[str, str, datetime], str
-        ] = OrderedDict()
+        self._bar_sources: OrderedDict[tuple[str, str, datetime], str] = OrderedDict()
         self._exec_bar_index: dict[str, int] = {symbol: 0 for symbol in self._symbols}
         self._watermark: datetime | None = None
         self._last_event_ts: datetime | None = None
@@ -697,17 +686,12 @@ class IrRuntime:
         instrument = self._instruments.get(event.symbol)
         tick_size = Decimal(instrument.tick_size) if instrument is not None else Decimal("1")
         multiplier = Decimal(instrument.multiplier) if instrument is not None else Decimal("1")
-        shfe_like = (
-            instrument.exchange in SHFE_LIKE_EXCHANGES
-            if instrument is not None
-            else None
-        )
+        shfe_like = instrument.exchange in SHFE_LIKE_EXCHANGES if instrument is not None else None
         is_long = ownership.direction == "LONG"
         direction = Direction.LONG if is_long else Direction.SHORT
         protection = self._protections.get(event.symbol)
         if protection is not None and (
-            protection.contract != ownership.contract
-            or protection.rule_id != ownership.rule_id
+            protection.contract != ownership.contract or protection.rule_id != ownership.rule_id
         ):
             protection = None
 
@@ -765,9 +749,7 @@ class IrRuntime:
         row["cost_basis_source"] = decision.cost_basis_source
         row["blocked_reasons"] = list(decision.blocked_reasons)
         if decision.manual_required or not decision.executable or decision.close_qty <= ZERO:
-            row["status"] = (
-                decision.initial_status if decision.close_qty > ZERO else "NO_ROLLABLE_QTY"
-            )
+            row["status"] = decision.initial_status if decision.close_qty > ZERO else "NO_ROLLABLE_QTY"
             self._roll_events.append(row)
             return
 
@@ -775,9 +757,7 @@ class IrRuntime:
         close_price = Decimal(self._execution_price(Decimal(bar.open), close_side, tick_size))
         open_price = Decimal(self._execution_price(Decimal(bar.open), direction, tick_size))
         commission_before = self._commission_total
-        self._slippage_total += (
-            abs(close_price - Decimal(bar.open)) * multiplier * decision.close_qty
-        )
+        self._slippage_total += abs(close_price - Decimal(bar.open)) * multiplier * decision.close_qty
         migrated: dict[str, Decimal] = {}
         for plan in decision.protective_plans:
             resolved = plan.resolve(open_price, tick_size=tick_size)
@@ -844,9 +824,7 @@ class IrRuntime:
                 row["cost"] = str(self._commission_total - commission_before)
                 self._roll_events.append(row)
                 return
-            self._slippage_total += (
-                abs(open_price - Decimal(bar.open)) * multiplier * decision.open_qty
-            )
+            self._slippage_total += abs(open_price - Decimal(bar.open)) * multiplier * decision.open_qty
             if migrated:
                 self._protections[event.symbol] = IrProtection(
                     rule_id=ownership.rule_id,
@@ -858,9 +836,7 @@ class IrRuntime:
                     stop_price=migrated.get("STOP_LOSS"),
                     stop_kind=protection.stop_kind if protection is not None else None,
                     take_profit_price=migrated.get("TAKE_PROFIT"),
-                    take_profit_kind=(
-                        protection.take_profit_kind if protection is not None else None
-                    ),
+                    take_profit_kind=(protection.take_profit_kind if protection is not None else None),
                 )
                 self._emit(
                     "PROTECTION_MIGRATED",
@@ -873,16 +849,8 @@ class IrRuntime:
                         "old_contract": event.old_contract,
                         "new_contract": event.new_contract,
                         "new_fill_avg": str(open_price),
-                        "stop_price": (
-                            str(migrated["STOP_LOSS"])
-                            if "STOP_LOSS" in migrated
-                            else None
-                        ),
-                        "take_profit_price": (
-                            str(migrated["TAKE_PROFIT"])
-                            if "TAKE_PROFIT" in migrated
-                            else None
-                        ),
+                        "stop_price": (str(migrated["STOP_LOSS"]) if "STOP_LOSS" in migrated else None),
+                        "take_profit_price": (str(migrated["TAKE_PROFIT"]) if "TAKE_PROFIT" in migrated else None),
                     },
                     reason="保护单价差迁移",
                 )
@@ -960,9 +928,7 @@ class IrRuntime:
             price = self._execution_price(Decimal(bar.open), side, tick_size)
             if not self._apply_open(intent, price, multiplier, bar):
                 return
-            self._slippage_total += (
-                abs(price - Decimal(bar.open)) * multiplier * intent.quantity
-            )
+            self._slippage_total += abs(price - Decimal(bar.open)) * multiplier * intent.quantity
             return
         ownership = self._ownership.get(intent.symbol)
         if ownership is None or ownership.rule_id != intent.rule_id:
@@ -974,9 +940,7 @@ class IrRuntime:
         self._apply_close(intent, price, multiplier, bar, ownership)
         self._slippage_total += abs(price - Decimal(bar.open)) * multiplier * quantity
 
-    def _fill_open(
-        self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
-    ) -> bool:
+    def _fill_open(self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar) -> bool:
         """开仓账务公共部分：保证金/持仓/手续费/成交流水/意图终态。
 
         不处理 ownership、cooldown 与状态事件——普通开仓见 ``_apply_open``，
@@ -997,9 +961,7 @@ class IrRuntime:
             avg_price=price,
             multiplier=multiplier,
         )
-        commission, fee_detail = self._commission(
-            intent, Offset.OPEN, price, quantity, multiplier, bar, None
-        )
+        commission, fee_detail = self._commission(intent, Offset.OPEN, price, quantity, multiplier, bar, None)
         self._balance -= Decimal(commission)
         self._trades.append(
             self._trade_row(
@@ -1019,9 +981,7 @@ class IrRuntime:
         self._drop_pending(intent)
         return True
 
-    def _apply_open(
-        self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
-    ) -> bool:
+    def _apply_open(self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar) -> bool:
         if not self._fill_open(intent, price, multiplier, bar):
             return False
         quantity = intent.quantity
@@ -1033,9 +993,9 @@ class IrRuntime:
             remaining_qty=quantity,
             acquired_at=bar.ts,
         )
-        self._states[self._state_key(intent.symbol, intent.rule_id)].cooldown[
-            "last_open_index"
-        ] = self._exec_bar_index.get(intent.symbol, 0)
+        self._states[self._state_key(intent.symbol, intent.rule_id)].cooldown["last_open_index"] = (
+            self._exec_bar_index.get(intent.symbol, 0)
+        )
         self._emit(
             "INTENT_EXECUTED",
             ts=_bar_close_ts(bar),
@@ -1122,9 +1082,7 @@ class IrRuntime:
         if position.direction is Direction.SHORT:
             diff = -diff
         realized = diff * quantity * multiplier
-        commission, fee_detail = self._commission(
-            intent, Offset.CLOSE, price, quantity, multiplier, bar, close_bucket
-        )
+        commission, fee_detail = self._commission(intent, Offset.CLOSE, price, quantity, multiplier, bar, close_bucket)
         self._balance += realized - Decimal(commission)
         position.quantity -= quantity
         if position.quantity <= ZERO:
@@ -1155,9 +1113,7 @@ class IrRuntime:
         ownership: IrOwnership,
     ) -> None:
         quantity = min(intent.quantity, ownership.remaining_qty)
-        filled = self._fill_close(
-            intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar)
-        )
+        filled = self._fill_close(intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar))
         if filled is None:
             return
         quantity, realized = filled
@@ -1217,17 +1173,13 @@ class IrRuntime:
         假 FLAT 事件），**不写** cooldown（否则换月后 N 根内策略 CLOSE 被误拦）。
         """
         quantity = min(intent.quantity, ownership.remaining_qty)
-        filled = self._fill_close(
-            intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar)
-        )
+        filled = self._fill_close(intent, price, multiplier, bar, quantity, self._close_bucket(ownership, bar))
         if filled is None:
             return
         quantity, _realized = filled
         ownership.closed_for_roll_qty += quantity
 
-    def _release_roll_ownership(
-        self, ownership: IrOwnership, symbol: str, intent: IrIntent, bar: Bar
-    ) -> None:
+    def _release_roll_ownership(self, ownership: IrOwnership, symbol: str, intent: IrIntent, bar: Bar) -> None:
         """超限缩量到 0：旧腿全平后按设计 §9 释放归属（``ROLL_FLAT``）。"""
         contract = ownership.contract
         ownership.remaining_qty = ZERO
@@ -1246,9 +1198,7 @@ class IrRuntime:
             reason="换月缩量到 0 释放归属",
         )
 
-    def _roll_position_cap(
-        self, symbol: str, bar: Bar, multiplier: Decimal
-    ) -> tuple[Quantity | None, str]:
+    def _roll_position_cap(self, symbol: str, bar: Bar, multiplier: Decimal) -> tuple[Quantity | None, str]:
         """换月新仓的单品种上限余额与来源（INV-ROLL-4/23）。
 
         优先用调用方显式传入的实例上限；否则由 IR ``risk.max_symbol_margin_pct``
@@ -1261,23 +1211,13 @@ class IrRuntime:
         risk = self.ir.get("risk")
         pct = risk.get("max_symbol_margin_pct") if isinstance(risk, Mapping) else None
         instrument = self._instruments.get(symbol)
-        margin_rate = (
-            Decimal(instrument.margin_rate) if instrument is not None else ZERO
-        )
+        margin_rate = Decimal(instrument.margin_rate) if instrument is not None else ZERO
         price = Decimal(bar.open)
         ratio = as_decimal(pct)
-        if (
-            ratio is None
-            or ratio <= ZERO
-            or margin_rate <= ZERO
-            or price <= ZERO
-            or multiplier <= ZERO
-        ):
+        if ratio is None or ratio <= ZERO or margin_rate <= ZERO or price <= ZERO or multiplier <= ZERO:
             return None, "NOT_CONFIGURED"
         per_lot = price * multiplier * margin_rate
-        cap = (self._initial_capital * ratio / per_lot).to_integral_value(
-            rounding=ROUND_FLOOR
-        )
+        cap = (self._initial_capital * ratio / per_lot).to_integral_value(rounding=ROUND_FLOOR)
         return Quantity(cap), "IR_RISK_MARGIN"
 
     def _trade_row(
@@ -1316,15 +1256,11 @@ class IrRuntime:
 
     # ------------------------------------------------------------------ 成本（A2）
 
-    def _execution_price(
-        self, intended: Decimal, direction: Direction, tick_size: Decimal
-    ) -> Decimal:
+    def _execution_price(self, intended: Decimal, direction: Direction, tick_size: Decimal) -> Decimal:
         """成交价：CostModel 滑点（默认 NONE → 原价）。缺少模型即 fail-closed。"""
         if self._cost_model is None:
             raise ValidationError("IR 回测必须注入 CostModel（成本口径不能静默回退）")
-        return Decimal(
-            self._cost_model.slippage_price(Price(intended), direction, tick_size)
-        )
+        return Decimal(self._cost_model.slippage_price(Price(intended), direction, tick_size))
 
     def _commission(
         self,
@@ -1364,9 +1300,7 @@ class IrRuntime:
     def _update_margin_peak(self, bar: Bar) -> None:
         if self._cost_model is None:
             return
-        self._margin_peak = max(
-            self._margin_peak, self._occupied_margin(trading_day_of(bar.ts))
-        )
+        self._margin_peak = max(self._margin_peak, self._occupied_margin(trading_day_of(bar.ts)))
 
     def _occupied_margin(self, trade_date: date) -> Decimal:
         if self._cost_model is None:
@@ -1387,17 +1321,13 @@ class IrRuntime:
             )
         return total
 
-    def _margin_available(
-        self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar
-    ) -> bool:
+    def _margin_available(self, intent: IrIntent, price: Decimal, multiplier: Decimal, bar: Bar) -> bool:
         """开仓前可用保证金校验（INV-COST-9）；不足拒绝并计数，不静默缩量。"""
         if self._cost_model is None:
             raise ValidationError("IR 回测必须注入 CostModel（成本口径不能静默回退）")
         trade_date = self._trading_date(bar.ts)
         required = Decimal(
-            self._cost_model.margin_required(
-                price, intent.quantity, multiplier, trade_date, symbol=intent.symbol
-            )
+            self._cost_model.margin_required(price, intent.quantity, multiplier, trade_date, symbol=intent.symbol)
         )
         fee = Decimal(
             self._cost_model.commission(
@@ -1423,9 +1353,7 @@ class IrRuntime:
         )
         return {
             "snapshot_hash": (
-                cost_snapshot_hash(self._cost_model)
-                if self._cost_model is not None
-                else "NOT_APPLICABLE"
+                cost_snapshot_hash(self._cost_model) if self._cost_model is not None else "NOT_APPLICABLE"
             ),
             "profile_versions": [
                 {
@@ -1439,9 +1367,7 @@ class IrRuntime:
             "commission_mode": profile_report_value(profiles, "commission_mode", enum=True),
             "broker_per_lot_fee": profile_report_value(profiles, "broker_per_lot_fee"),
             "commission_total": str(self._commission_total),
-            "slippage_mode": (
-                self._cost_model.slippage.mode.value if self._cost_model is not None else "NONE"
-            ),
+            "slippage_mode": (self._cost_model.slippage.mode.value if self._cost_model is not None else "NONE"),
             "slippage_total": str(self._slippage_total),
             "roll_cost": str(roll_cost),
             "margin_peak": str(self._margin_peak),
@@ -1452,9 +1378,7 @@ class IrRuntime:
         }
 
     # ------------------------------------------------------------------ 保护单
-    def _register_protections(
-        self, intent: IrIntent, fill_price: Decimal, bar: Bar
-    ) -> None:
+    def _register_protections(self, intent: IrIntent, fill_price: Decimal, bar: Bar) -> None:
         """OPEN 成交后按成交价把 stop/take_profit 距离换算为绝对触发价。
 
         - ``stop`` 是距离（ATR/TICKS/PERCENT/FIXED），多头减、空头加；
@@ -1483,9 +1407,7 @@ class IrRuntime:
                 tick_size,
             )
             if stop_distance > ZERO:
-                candidate = (
-                    fill_price - stop_distance if direction == "LONG" else fill_price + stop_distance
-                )
+                candidate = fill_price - stop_distance if direction == "LONG" else fill_price + stop_distance
                 if candidate > ZERO:
                     stop_price = candidate
                     stop_kind = str(intent.stop.get("kind") or "")
@@ -1504,12 +1426,9 @@ class IrRuntime:
             )
             candidate = ZERO
             if tp_distance > ZERO:
-                candidate = (
-                    fill_price + tp_distance if direction == "LONG" else fill_price - tp_distance
-                )
+                candidate = fill_price + tp_distance if direction == "LONG" else fill_price - tp_distance
             valid = candidate > ZERO and (
-                (direction == "LONG" and candidate > fill_price)
-                or (direction == "SHORT" and candidate < fill_price)
+                (direction == "LONG" and candidate > fill_price) or (direction == "SHORT" and candidate < fill_price)
             )
             if valid:
                 take_profit_price = candidate
@@ -1548,9 +1467,7 @@ class IrRuntime:
                 "fill_price": str(fill_price),
                 "stop_price": str(stop_price) if stop_price is not None else None,
                 "stop_kind": stop_kind,
-                "take_profit_price": (
-                    str(take_profit_price) if take_profit_price is not None else None
-                ),
+                "take_profit_price": (str(take_profit_price) if take_profit_price is not None else None),
                 "take_profit_kind": take_profit_kind,
             },
             reason="保护单注册",
@@ -1610,9 +1527,7 @@ class IrRuntime:
         else:
             self._protection_stats["triggered_take_profit"] += 1
 
-    def _release_rule_pending_for_manual_close(
-        self, symbol: str, rule_id: str, event_ts: datetime
-    ) -> None:
+    def _release_rule_pending_for_manual_close(self, symbol: str, rule_id: str, event_ts: datetime) -> None:
         """手工平仓前精确处理本规则本品种的 PENDING intent（不静默 pop）。
 
         OPEN → ``CANCELLED``（``MANUAL_CLOSE``）；CLOSE → ``SUPERSEDED``
@@ -1649,19 +1564,13 @@ class IrRuntime:
             return
         tf = _TF_BY_MINUTES.get(bar.interval_minutes)
         evaluate_on_value = rule.get("evaluate_on")
-        evaluate_on = (
-            [str(item) for item in evaluate_on_value]
-            if isinstance(evaluate_on_value, list)
-            else []
-        )
+        evaluate_on = [str(item) for item in evaluate_on_value] if isinstance(evaluate_on_value, list) else []
         if tf is None or tf not in evaluate_on:
             return
         symbol = bar.symbol
         rule_symbols_value = rule.get("symbols")
         rule_symbols = (
-            [str(item) for item in rule_symbols_value]
-            if isinstance(rule_symbols_value, list)
-            else self._symbols
+            [str(item) for item in rule_symbols_value] if isinstance(rule_symbols_value, list) else self._symbols
         )
         if symbol not in rule_symbols:
             return
@@ -1677,7 +1586,10 @@ class IrRuntime:
         state.last_evaluated_by_tf[tf] = bar.ts
         rule_params = self._rule_params.get(rule_id, {})
         result = self.evaluate_condition(
-            rule["conditions"], symbol, close_ts, rule_params=rule_params  # type: ignore[arg-type]
+            rule["conditions"],  # type: ignore[arg-type]
+            symbol,
+            close_ts,
+            rule_params=rule_params,
         )
         self._record_lookahead(close_ts, symbol, rule_id, tf, result.used_bars)
         self._update_data_gap(state, symbol, rule_id, tf, close_ts, result.data_gap)
@@ -1710,9 +1622,7 @@ class IrRuntime:
         trade_taken = False
         machine = rule.get("state_machine")
         if isinstance(machine, dict):
-            trade_taken = self._run_state_machine(
-                machine, state, rule, symbol, bar, tf, close_ts, rule_params
-            )
+            trade_taken = self._run_state_machine(machine, state, rule, symbol, bar, tf, close_ts, rule_params)
         if result.value == TRUE:
             actions = rule.get("actions") or []
             if isinstance(actions, list):
@@ -1767,12 +1677,8 @@ class IrRuntime:
             condition = transition.get("when")
             if not isinstance(condition, dict):
                 continue
-            result = self.evaluate_condition(
-                condition, symbol, event_ts, rule_params=rule_params
-            )
-            self._record_lookahead(
-                event_ts, symbol, str(rule["id"]), tf, result.used_bars
-            )
+            result = self.evaluate_condition(condition, symbol, event_ts, rule_params=rule_params)
+            self._record_lookahead(event_ts, symbol, str(rule["id"]), tf, result.used_bars)
             if result.value != TRUE:
                 continue
             target = str(transition.get("to") or "")
@@ -1822,9 +1728,7 @@ class IrRuntime:
         rule_params: Mapping[str, object] | None = None,
     ) -> ConditionResult:
         """公开的三值条件求值（单测真值表直接复用）。"""
-        value, used, gap = self._eval_node(
-            node, symbol, event_ts, rule_params or {}
-        )
+        value, used, gap = self._eval_node(node, symbol, event_ts, rule_params or {})
         return ConditionResult(value=value, used_bars=used, data_gap=gap)
 
     def _eval_node(
@@ -1845,9 +1749,7 @@ class IrRuntime:
             for arg in args:
                 if not isinstance(arg, dict):
                     return UNKNOWN, used, gap
-                value, child_used, child_gap = self._eval_node(
-                    arg, symbol, event_ts, rule_params
-                )
+                value, child_used, child_gap = self._eval_node(arg, symbol, event_ts, rule_params)
                 values.append(value)
                 used.extend(child_used)
                 gap = gap or child_gap
@@ -1920,9 +1822,7 @@ class IrRuntime:
             offset = _as_int(operand.get("offset"))
             current, missing = self._bar_field(symbol, tf, field_name, event_ts, offset, used)
             if need_prev and missing is None:
-                previous, _ = self._bar_field(
-                    symbol, tf, field_name, event_ts, offset + 1, used
-                )
+                previous, _ = self._bar_field(symbol, tf, field_name, event_ts, offset + 1, used)
             if current is None:
                 return ZERO, None, used, missing or "insufficient"
             return current, previous, used, missing
@@ -1933,9 +1833,7 @@ class IrRuntime:
             offset = _as_int(operand.get("offset"))
             if not isinstance(params, dict):
                 return ZERO, None, [], "insufficient"
-            series = self._series.get(
-                self._series_key(symbol, tf, name, {str(k): v for k, v in params.items()})
-            )
+            series = self._series.get(self._series_key(symbol, tf, name, {str(k): v for k, v in params.items()}))
             if series is None:
                 return ZERO, None, [], "insufficient"
             current, close_ts = series.value_at(event_ts, offset)
@@ -2030,9 +1928,7 @@ class IrRuntime:
             return None, "insufficient"
         return Decimal(value), None
 
-    def _latest_bar(
-        self, symbol: str, tf: str, event_ts: datetime, offset: int
-    ) -> tuple[Bar | None, str | None]:
+    def _latest_bar(self, symbol: str, tf: str, event_ts: datetime, offset: int) -> tuple[Bar | None, str | None]:
         bars = self._closed.get((symbol, tf))
         if not bars:
             return None, "insufficient"
@@ -2045,9 +1941,7 @@ class IrRuntime:
             return None, "gap"
         return bars[index], None
 
-    def _stale(
-        self, tf: str, event_ts: datetime, close_ts: datetime | None
-    ) -> bool:
+    def _stale(self, tf: str, event_ts: datetime, close_ts: datetime | None) -> bool:
         if close_ts is None:
             return True
         gap = timedelta(minutes=STALE_GAP_MULTIPLIER * timeframe_minutes(tf))
@@ -2100,8 +1994,7 @@ class IrRuntime:
                 self._lookahead_violations.append(violation)
             if self._lookahead_enabled:
                 raise LookaheadViolation(
-                    f"读取未来 bar：{symbol} {tf} close_ts={close_ts.isoformat()} > "
-                    f"event_ts={event_ts.isoformat()}",
+                    f"读取未来 bar：{symbol} {tf} close_ts={close_ts.isoformat()} > event_ts={event_ts.isoformat()}",
                     violations=self._lookahead_violations,
                 )
 
@@ -2151,9 +2044,7 @@ class IrRuntime:
             if action_type in ("OPEN", "CLOSE", "CANCEL"):
                 if trade_taken:
                     continue
-                trade_taken = self._execute_trade_action(
-                    action, state, rule, symbol, bar, tf, event_ts
-                )
+                trade_taken = self._execute_trade_action(action, state, rule, symbol, bar, tf, event_ts)
         return trade_taken
 
     def _execute_trade_action(
@@ -2365,20 +2256,14 @@ class IrRuntime:
                 return ZERO
             return stop_distance * ratio
         if kind in STOP_KINDS:
-            return self._stop_distance(
-                take_profit, symbol, signal_tf, event_ts, fill_price, tick_size
-            )
+            return self._stop_distance(take_profit, symbol, signal_tf, event_ts, fill_price, tick_size)
         return ZERO
 
-    def _default_stop_distance(
-        self, symbol: str, tf: str, event_ts: datetime, price: Decimal
-    ) -> Decimal:
+    def _default_stop_distance(self, symbol: str, tf: str, event_ts: datetime, price: Decimal) -> Decimal:
         atr = self._atr_value(symbol, tf, 14, event_ts)
         return atr if atr > ZERO else price * Decimal("0.01")
 
-    def _atr_value(
-        self, symbol: str, tf: str, period: int, event_ts: datetime
-    ) -> Decimal:
+    def _atr_value(self, symbol: str, tf: str, period: int, event_ts: datetime) -> Decimal:
         """按 Wilder ATR 计算最近闭合值（开仓动作很少，直接按缓存计算）。"""
         bars = self._closed.get((symbol, tf))
         if not bars:
@@ -2434,9 +2319,7 @@ class IrRuntime:
         # 无下一根执行 bar 时仍创建 intent 以保留完整生命周期；用信号 close 作
         # 占位（不参与撮合），并立即 CANCELLED。
         stored_open_ts = execution_open_ts if execution_open_ts is not None else event_ts
-        intent_key = _intent_key(
-            self.instance_id, rule_id, symbol, action, direction, event_ts
-        )
+        intent_key = _intent_key(self.instance_id, rule_id, symbol, action, direction, event_ts)
         intent = IrIntent(
             intent_id=f"intent-{intent_key[:16]}",
             intent_key=intent_key,
@@ -2473,11 +2356,7 @@ class IrRuntime:
                 "execution_open_ts": execution_open_ts,
                 "execution_timeframe": self._execution_tf,
                 "execution_mode": "next_open",
-                **(
-                    {"protective_order": True}
-                    if intent.stop is not None or intent.take_profit is not None
-                    else {}
-                ),
+                **({"protective_order": True} if intent.stop is not None or intent.take_profit is not None else {}),
             },
             reason=reason,
         )
@@ -2505,11 +2384,7 @@ class IrRuntime:
         """
         opens = self._exec_open_ts.get(symbol) or []
         immediate_next_bar = signal_timeframe == self._execution_tf == "1m"
-        index = (
-            bisect_left(opens, signal_close_ts)
-            if immediate_next_bar
-            else bisect_right(opens, signal_close_ts)
-        )
+        index = bisect_left(opens, signal_close_ts) if immediate_next_bar else bisect_right(opens, signal_close_ts)
         if index >= len(opens):
             return None
         return opens[index]
@@ -2616,9 +2491,7 @@ class IrRuntime:
             )
             # INV-EX-05：数据缺口转为 True 时取消本 (symbol, rule) 的 PENDING
             # OPEN；恢复后重新评估，旧 intent 不复活，CLOSE 保留。
-            self._cancel_pending_open(
-                symbol, rule_id, "DATA_GAP", event_ts
-            )
+            self._cancel_pending_open(symbol, rule_id, "DATA_GAP", event_ts)
         elif not gap and state.data_gap:
             state.data_gap = False
             state.error_state = "NORMAL"
@@ -2673,9 +2546,7 @@ class IrRuntime:
     def _state_key(self, symbol: str, rule_id: str) -> tuple[str, str]:
         return symbol, rule_id
 
-    def _new_state(
-        self, rule: dict[str, object], symbol: str, rule_id: str
-    ) -> _RuleState:
+    def _new_state(self, rule: dict[str, object], symbol: str, rule_id: str) -> _RuleState:
         machine = rule.get("state_machine")
         initial: str | None = None
         if isinstance(machine, dict):
@@ -2718,9 +2589,7 @@ class IrRuntime:
                         if not isinstance(transitions, list):
                             continue
                         for transition in transitions:
-                            if isinstance(transition, dict) and isinstance(
-                                transition.get("when"), dict
-                            ):
+                            if isinstance(transition, dict) and isinstance(transition.get("when"), dict):
                                 trees.append(transition["when"])  # type: ignore[arg-type]
             refs: list[tuple[str, str, dict[str, object]]] = []
             for tree in trees:
@@ -2733,9 +2602,7 @@ class IrRuntime:
         return {key: list(value.values()) for key, value in buckets.items()}
 
     @staticmethod
-    def _series_key(
-        symbol: str, tf: str, name: str, params: Mapping[str, object]
-    ) -> tuple[str, str, str]:
+    def _series_key(symbol: str, tf: str, name: str, params: Mapping[str, object]) -> tuple[str, str, str]:
         return symbol, tf, f"{name}:{json.dumps(dict(params), sort_keys=True, default=str)}"
 
 

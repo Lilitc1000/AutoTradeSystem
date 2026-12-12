@@ -90,12 +90,8 @@ IR_RULE_KEYS = frozenset(
 )
 IR_EXECUTION_KEYS = frozenset({"mode", "max_slippage_ticks"})
 IR_COOLDOWN_KEYS = frozenset({"after_open_bars", "after_close_bars", "scope"})
-IR_POSITION_POLICY_KEYS = frozenset(
-    {"ownership", "reverse", "stack", "adopt_external", "max_open_per_symbol"}
-)
-IR_RISK_KEYS = frozenset(
-    {"per_trade_pct", "stop_multiplier", "max_symbol_margin_pct", "max_total_margin_pct"}
-)
+IR_POSITION_POLICY_KEYS = frozenset({"ownership", "reverse", "stack", "adopt_external", "max_open_per_symbol"})
+IR_RISK_KEYS = frozenset({"per_trade_pct", "stop_multiplier", "max_symbol_margin_pct", "max_total_margin_pct"})
 IR_META_KEYS = frozenset({"name", "description", "tags"})
 IR_STAGE_KEYS = frozenset({"preset", "preset_version", "params"})
 PARAM_FIELD_KEYS = frozenset(
@@ -324,9 +320,7 @@ def _validate_meta(value: object) -> dict[str, Any] | None:
 def _validate_position_policy(value: object) -> dict[str, Any]:
     obj = expect_object(value, "/position_policy", code="IR_INVALID", allowed=IR_POSITION_POLICY_KEYS)
     require_keys(obj, tuple(IR_POSITION_POLICY_KEYS), "/position_policy", code="IR_INVALID")
-    ownership = expect_string(
-        obj["ownership"], "/position_policy/ownership", code="IR_POLICY_UNSUPPORTED"
-    )
+    ownership = expect_string(obj["ownership"], "/position_policy/ownership", code="IR_POLICY_UNSUPPORTED")
     if ownership != "open_rule":
         fail("IR_POLICY_UNSUPPORTED", "v1 仅支持 ownership=open_rule", "/position_policy/ownership")
     for key in ("reverse", "stack", "adopt_external"):
@@ -338,9 +332,7 @@ def _validate_position_policy(value: object) -> dict[str, Any]:
                 f"/position_policy/{key}",
                 policy=key,
             )
-    max_open = expect_int(
-        obj["max_open_per_symbol"], "/position_policy/max_open_per_symbol", code="IR_INVALID"
-    )
+    max_open = expect_int(obj["max_open_per_symbol"], "/position_policy/max_open_per_symbol", code="IR_INVALID")
     if max_open != 1:
         fail("IR_POLICY_UNSUPPORTED", "v1 固定 max_open_per_symbol=1", "/position_policy/max_open_per_symbol")
     return {
@@ -877,9 +869,7 @@ def _check_transition(
     ctx: _RuleContext,
     states: dict[str, Any],
 ) -> dict[str, Any]:
-    obj = expect_object(
-        value, path, code="IR_INVALID", allowed=frozenset({"to", "when", "actions"})
-    )
+    obj = expect_object(value, path, code="IR_INVALID", allowed=frozenset({"to", "when", "actions"}))
     require_keys(obj, ("to", "when"), path, code="IR_INVALID")
     target = expect_string(obj["to"], json_pointer(path, "to"), code="IR_INVALID")
     if target not in states:
@@ -944,18 +934,14 @@ def _check_action(value: object, path: str, ctx: _RuleContext) -> dict[str, Any]
             )
         return normalized
     if action_type in ("CLOSE", "CANCEL"):
-        obj = expect_object(
-            value, path, code="IR_INVALID", allowed=frozenset({"type", "scope"})
-        )
+        obj = expect_object(value, path, code="IR_INVALID", allowed=frozenset({"type", "scope"}))
         require_keys(obj, ("type", "scope"), path, code="IR_INVALID")
         scope = expect_string(obj["scope"], json_pointer(path, "scope"), code="IR_INVALID")
         if scope != "rule":
             fail("IR_REFERENCE_UNKNOWN", "v1 只允许 scope=rule", json_pointer(path, "scope"))
         return {"type": action_type, "scope": "rule"}
     if action_type in ("SET_PHASE", "SET_REASON"):
-        obj = expect_object(
-            value, path, code="IR_INVALID", allowed=frozenset({"type", "value"})
-        )
+        obj = expect_object(value, path, code="IR_INVALID", allowed=frozenset({"type", "value"}))
         require_keys(obj, ("type", "value"), path, code="IR_INVALID")
         text = expect_string(obj["value"], json_pointer(path, "value"), code="IR_INVALID", max_length=200)
         return {"type": action_type, "value": text}
@@ -1039,9 +1025,7 @@ def _check_stop(value: object, path: str, ctx: _RuleContext) -> dict[str, Any]:
         if "period" in obj:
             # 预设的 ``atr`` 参数必须落到 ATR 周期；缺失时由运行时默认周期兜底，
             # 但显式值不得被吞掉或降级为默认值。
-            normalized["period"] = expect_int(
-                obj["period"], json_pointer(path, "period"), code="IR_INVALID", minimum=2
-            )
+            normalized["period"] = expect_int(obj["period"], json_pointer(path, "period"), code="IR_INVALID", minimum=2)
     else:
         if "period" in obj:
             fail(

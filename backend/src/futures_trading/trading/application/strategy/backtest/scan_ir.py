@@ -141,11 +141,7 @@ def run_ir_scan(
     """
     plan, inputs = prepare_ir_scan(raw)
     snapshot = dict(cost_snapshot) if isinstance(cost_snapshot, Mapping) else {}
-    cost_model = (
-        cost_model_from_snapshot(snapshot, holiday_margin_day=is_holiday_margin_day)
-        if snapshot
-        else None
-    )
+    cost_model = cost_model_from_snapshot(snapshot, holiday_margin_day=is_holiday_margin_day) if snapshot else None
     return execute_ir_scan(
         plan,
         inputs,
@@ -162,9 +158,7 @@ def _normalize_ir_scan(raw: Mapping[str, Any]) -> tuple[ScanPlan, IrValidation]:
     plan_payload = raw.get("plan")
     ir_payload = raw.get("ir")
     if not isinstance(plan_payload, Mapping) or not isinstance(ir_payload, Mapping):
-        raise ScanRequestError(
-            "SCAN_PLAN_MISMATCH", "IR 扫描缺少 PLAN/IR 冻结快照", field="plan"
-        )
+        raise ScanRequestError("SCAN_PLAN_MISMATCH", "IR 扫描缺少 PLAN/IR 冻结快照", field="plan")
     try:
         plan_result = validate_plan(dict(plan_payload), mode="ir")
         ir_result = validate_ir(dict(ir_payload), plan=plan_result.normalized_plan)
@@ -227,13 +221,9 @@ def _normalize_ir_scan(raw: Mapping[str, Any]) -> tuple[ScanPlan, IrValidation]:
             roll_adjust="none",
             grid=grid,
             candidates=candidates,
-            initial_capital=positive_decimal(
-                raw.get("initial_capital"), "initial_capital", Decimal("1000000")
-            ),
+            initial_capital=positive_decimal(raw.get("initial_capital"), "initial_capital", Decimal("1000000")),
             risk_per_trade_pct=risk_pct(raw.get("risk_per_trade_pct")),
-            stop_multiplier=positive_decimal(
-                raw.get("stop_multiplier"), "stop_multiplier", Decimal("2")
-            ),
+            stop_multiplier=positive_decimal(raw.get("stop_multiplier"), "stop_multiplier", Decimal("2")),
             start_date=start_date,
             end_date=end_date,
             strategy_code="",
@@ -257,19 +247,13 @@ def _plan_shape(plan: Mapping[str, Any]) -> tuple[list[str], list[str], str]:
     return symbols, evaluation, str(timeframes["execution"])
 
 
-def _require_snapshot_hashes(
-    raw: Mapping[str, Any], plan_hash: str, compiled_hash: str
-) -> None:
+def _require_snapshot_hashes(raw: Mapping[str, Any], plan_hash: str, compiled_hash: str) -> None:
     expected_plan = str(raw.get("plan_hash") or "")
     if expected_plan and expected_plan != plan_hash:
-        raise ScanRequestError(
-            "PLAN_HASH_MISMATCH", "PLAN 快照与版本 hash 不一致"
-        )
+        raise ScanRequestError("PLAN_HASH_MISMATCH", "PLAN 快照与版本 hash 不一致")
     expected_compiled = str(raw.get("compiled_hash") or "")
     if expected_compiled and expected_compiled != compiled_hash:
-        raise ScanRequestError(
-            "IR_SNAPSHOT_MISMATCH", "IR 快照与版本 compiled_hash 不一致"
-        )
+        raise ScanRequestError("IR_SNAPSHOT_MISMATCH", "IR 快照与版本 compiled_hash 不一致")
 
 
 def _require_plan_request_match(
@@ -303,9 +287,7 @@ def _require_plan_request_match(
             actual=requested_signals,
         )
     raw_execution = raw.get("execution_interval")
-    requested_execution = (
-        str(raw_execution).strip() if raw_execution not in (None, "") else ""
-    )
+    requested_execution = str(raw_execution).strip() if raw_execution not in (None, "") else ""
     if not requested_execution or requested_execution != execution:
         raise ScanRequestError(
             "SCAN_PLAN_MISMATCH",
@@ -316,9 +298,7 @@ def _require_plan_request_match(
         )
 
 
-def _reject_shadowed_params(
-    ir: Mapping[str, Any], grid: Mapping[str, tuple[int, ...]]
-) -> None:
+def _reject_shadowed_params(ir: Mapping[str, Any], grid: Mapping[str, tuple[int, ...]]) -> None:
     """INV-S10-12：网格字段被规则 params 覆盖时 422，不静默跑无效扫描。"""
     rules_value = ir.get("rules")
     rules = rules_value if isinstance(rules_value, list) else []
@@ -366,9 +346,7 @@ def _base_params(
     try:
         validate_ir(probe, plan=dict(plan))
     except StrategyContractViolation as exc:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID", f"参数校验失败：{exc.message}"
-        ) from exc
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数校验失败：{exc.message}") from exc
     return base
 
 
@@ -406,9 +384,7 @@ def _execute_candidate(
         cost_model=cost_model,
         lookahead_check=True,
     )
-    engine = IrBacktestEngine(
-        runtime, inputs.bars, roll_book=inputs.roll_book, roll_mode="auto"
-    )
+    engine = IrBacktestEngine(runtime, inputs.bars, roll_book=inputs.roll_book, roll_mode="auto")
     result = engine.run(cancel_check=check)
     metrics = compute_instance_metrics(
         result.equity_curve,
@@ -419,15 +395,9 @@ def _execute_candidate(
     return candidate_result_row(candidate, plan.execution_interval, metrics)
 
 
-def _cancel_checker(
-    exec_timeout_seconds: float | None, cancel_event: threading.Event | None
-) -> CancelCheck:
+def _cancel_checker(exec_timeout_seconds: float | None, cancel_event: threading.Event | None) -> CancelCheck:
     """超时/关闭检查：抛异常而非返回 False，避免候选异常处理吞掉整批信号。"""
-    deadline = (
-        None
-        if exec_timeout_seconds is None
-        else monotonic() + max(0.1, float(exec_timeout_seconds))
-    )
+    deadline = None if exec_timeout_seconds is None else monotonic() + max(0.1, float(exec_timeout_seconds))
 
     def check() -> bool:
         if cancel_event is not None and cancel_event.is_set():

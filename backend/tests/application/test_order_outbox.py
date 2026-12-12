@@ -35,9 +35,7 @@ NOW = datetime(2026, 11, 22, 10, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-async def outbox_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int]:
+async def outbox_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int]:
     """把服务绑到测试库，并建一个生产端账号（producer 必须非空）。"""
     monkeypatch.setattr(outbox, "database", db)
     async with db.session() as session:
@@ -86,11 +84,7 @@ async def _enqueue(account_id: int, **overrides: Any) -> OrderOutbox:
 
 async def _load(db: Database, outbox_id: str) -> OrderOutbox:
     async with db.session() as session:
-        row = (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
-        ).scalar_one()
+        row = (await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))).scalar_one()
         return row
 
 
@@ -301,13 +295,7 @@ async def test_purge_terminal_only_deletes_expired_terminal_rows(
 
     assert deleted == 2
     async with db.session() as session:
-        remaining = set(
-            (
-                await session.execute(select(OrderOutbox.outbox_id))
-            )
-            .scalars()
-            .all()
-        )
+        remaining = set((await session.execute(select(OrderOutbox.outbox_id))).scalars().all())
     assert remaining == {pending.outbox_id, recent_rejected.outbox_id}
 
 
@@ -374,20 +362,13 @@ async def test_requeue_accepts_explicit_expiry_and_rejects_past_value(
     await outbox.mark_dead(row.outbox_id, result_code="POISON", now=NOW)
 
     explicit = NOW + timedelta(seconds=120)
-    assert (
-        await outbox.requeue(
-            row.outbox_id, force=True, expires_at=explicit, now=NOW
-        )
-        is True
-    )
+    assert await outbox.requeue(row.outbox_id, force=True, expires_at=explicit, now=NOW) is True
     assert (await _load(db, row.outbox_id)).expires_at == explicit
 
     another = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=10))
     await outbox.mark_dead(another.outbox_id, result_code="POISON", now=NOW)
     with pytest.raises(ValueError, match="expires_at"):
-        await outbox.requeue(
-            another.outbox_id, force=True, expires_at=NOW - timedelta(seconds=1), now=NOW
-        )
+        await outbox.requeue(another.outbox_id, force=True, expires_at=NOW - timedelta(seconds=1), now=NOW)
 
 
 async def test_enqueue_rejects_payload_row_field_conflicts(

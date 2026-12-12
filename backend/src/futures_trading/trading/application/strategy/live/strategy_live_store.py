@@ -117,11 +117,7 @@ async def persist_intents(
     skipped_keys: list[str] = []
     for item in intents:
         existing = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == item.intent_key
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == item.intent_key))
         ).scalar_one_or_none()
         if existing is None:
             conflict = await _active_intent_conflict(session, item)
@@ -174,10 +170,7 @@ async def persist_intents(
             inserted += 1
             continue
         if existing.status in INTENT_ACTIVE_STATUSES:
-            changed = (
-                item.status != existing.status
-                or item.order_ids != existing.order_ids
-            )
+            changed = item.status != existing.status or item.order_ids != existing.order_ids
             # CTP-C：migration 前的活动行可能没有来源；只允许 NULL → 首次
             # 补写，已有非空 bar_source 不得被迟到源/重复快照改写。
             if existing.bar_source is None and item.bar_source is not None:
@@ -213,9 +206,7 @@ def _is_active_intent_conflict(error: IntegrityError) -> bool:
     return ACTIVE_INTENT_INDEX in str(orig or error)
 
 
-async def _active_intent_conflict(
-    session: AsyncSession, item: LiveIntent
-) -> StrategyOrderIntent | None:
+async def _active_intent_conflict(session: AsyncSession, item: LiveIntent) -> StrategyOrderIntent | None:
     """同 (instance,symbol,action,account) 的其它活动 intent（不同 key）。"""
     account_key = item.account_id if item.account_id is not None else -1
     return (
@@ -341,11 +332,7 @@ async def persist_symbol_states(
                 )
             )
         ).scalar_one_or_none()
-        if (
-            row is not None
-            and version is not None
-            and version < int(row.last_event_seq or 0)
-        ):
+        if row is not None and version is not None and version < int(row.last_event_seq or 0):
             skipped += 1
             continue
         if row is None:
@@ -429,14 +416,18 @@ async def reserve_open_ownership(
             _record_ownership_conflict(session, item, None, "ACCOUNT_MISSING")
             continue
         existing = (
-            await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.account_id == item.account_id,
-                    StrategyPositionOwnership.symbol == item.symbol,
-                    StrategyPositionOwnership.released_at.is_(None),
+            (
+                await session.execute(
+                    select(StrategyPositionOwnership).where(
+                        StrategyPositionOwnership.account_id == item.account_id,
+                        StrategyPositionOwnership.symbol == item.symbol,
+                        StrategyPositionOwnership.released_at.is_(None),
+                    )
                 )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
         if existing is not None:
             if existing.instance_id == item.instance_id:
                 if Decimal(existing.reserved_qty or 0) <= 0:
@@ -447,9 +438,7 @@ async def reserve_open_ownership(
                     continue
                 if Decimal(existing.reserved_qty or 0) < item.quantity:
                     existing.reserved_qty = item.quantity
-                    existing.opened_qty = max(
-                        Decimal(existing.opened_qty or 0), item.quantity
-                    )
+                    existing.opened_qty = max(Decimal(existing.opened_qty or 0), item.quantity)
                     existing.updated_at = stamp
                 continue
             blocked.add(item.intent_key)
@@ -507,12 +496,8 @@ def _record_ownership_conflict(
         "quantity": str(item.quantity),
         "conflict_instance_id": conflict.instance_id if conflict is not None else None,
         "conflict_rule_id": conflict.rule_id if conflict is not None else None,
-        "conflict_remaining_qty": (
-            str(conflict.remaining_qty) if conflict is not None else None
-        ),
-        "conflict_reserved_qty": (
-            str(conflict.reserved_qty) if conflict is not None else None
-        ),
+        "conflict_remaining_qty": (str(conflict.remaining_qty) if conflict is not None else None),
+        "conflict_reserved_qty": (str(conflict.reserved_qty) if conflict is not None else None),
         "reason": reason,
     }
     session.add(AuditLog(action=AUDIT_OWNERSHIP_CONFLICT, actor="system", detail=detail))
@@ -537,29 +522,29 @@ async def _reserved_symbols_with_active_open(
     if not symbols:
         return set()
     account_filter = (
-        StrategyOrderIntent.account_id.is_(None)
-        if account_id is None
-        else StrategyOrderIntent.account_id == account_id
+        StrategyOrderIntent.account_id.is_(None) if account_id is None else StrategyOrderIntent.account_id == account_id
     )
     rows = (
-        await session.execute(
-            select(StrategyOrderIntent.symbol)
-            .where(
-                StrategyOrderIntent.instance_id == instance_id,
-                StrategyOrderIntent.action == "OPEN",
-                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                StrategyOrderIntent.symbol.in_(symbols),
-                account_filter,
+        (
+            await session.execute(
+                select(StrategyOrderIntent.symbol)
+                .where(
+                    StrategyOrderIntent.instance_id == instance_id,
+                    StrategyOrderIntent.action == "OPEN",
+                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
+                    StrategyOrderIntent.symbol.in_(symbols),
+                    account_filter,
+                )
+                .distinct()
             )
-            .distinct()
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return {str(symbol) for symbol in rows}
 
 
-async def rolling_symbols(
-    session: AsyncSession, instance_id: str, account_id: int | None
-) -> frozenset[str]:
+async def rolling_symbols(session: AsyncSession, instance_id: str, account_id: int | None) -> frozenset[str]:
     """该实例/账号正在换月（``rolling_plan_id`` 非空）的品种集合。
 
     只读：供 ``strategy_core`` 每根 bar 刷新 runtime 门控；DB 异常必须向上抛，
@@ -607,9 +592,7 @@ async def persist_ownership(
     if version is not None:
         instance_seq = (
             await session.execute(
-                select(StrategyInstance.last_event_seq).where(
-                    StrategyInstance.instance_id == instance_id
-                )
+                select(StrategyInstance.last_event_seq).where(StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one_or_none()
         if instance_seq is not None and version < int(instance_seq or 0):
@@ -663,19 +646,14 @@ async def persist_ownership(
         symbols={
             str(row.symbol)
             for row in rows
-            if Decimal(row.reserved_qty or 0) > 0
-            and str(row.symbol) not in active_symbols
+            if Decimal(row.reserved_qty or 0) > 0 and str(row.symbol) not in active_symbols
         },
     )
     inserted = updated = released = skipped = 0
     for item in active:
         released_at = last_released.get(item.symbol)
         acquired_at = to_local_naive(item.acquired_at)
-        if (
-            released_at is not None
-            and acquired_at is not None
-            and acquired_at < released_at
-        ):
+        if released_at is not None and acquired_at is not None and acquired_at < released_at:
             # 旧快照（建立时间早于释放时间）不得复活 FLAT 归属。
             skipped += 1
             continue
@@ -741,9 +719,7 @@ async def persist_ownership(
         row.remaining_qty = Decimal("0")
         row.reserved_qty = Decimal("0")
         row.released_at = stamp
-        row.release_reason = (
-            RESERVATION_RELEASE_REASON if was_reserved else "FLAT"
-        )
+        row.release_reason = RESERVATION_RELEASE_REASON if was_reserved else "FLAT"
         row.updated_at = stamp
         released += 1
     return {
@@ -770,18 +746,10 @@ async def load_runtime_snapshot(
     取事件表最大值，保证重启后 seq 单调（INV-OBS-01）。
     """
     instance = (
-        await session.execute(
-            select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-        )
+        await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
     ).scalar_one_or_none()
     state_rows = list(
-        (
-            await session.execute(
-                select(StrategySymbolState).where(
-                    StrategySymbolState.instance_id == instance_id
-                )
-            )
-        )
+        (await session.execute(select(StrategySymbolState).where(StrategySymbolState.instance_id == instance_id)))
         .scalars()
         .all()
     )
@@ -791,18 +759,14 @@ async def load_runtime_snapshot(
     for row in state_rows:
         last_bars = {
             str(tf): parsed
-            for tf, value in (
-                row.last_bars.items() if isinstance(row.last_bars, Mapping) else ()
-            )
+            for tf, value in (row.last_bars.items() if isinstance(row.last_bars, Mapping) else ())
             if (parsed := _parse_dt(value)) is not None
         }
         # 状态表没有独立的 last_evaluated_by_tf 列：last_bars 已是最后登记
         # 的闭合 bar，重启用同一水位恢复“已决策”，避免同一 bar 二次决策。
         last_evaluated = dict(last_bars)
         cooldown = (
-            {str(key): int(value) for key, value in row.cooldown.items()}
-            if isinstance(row.cooldown, Mapping)
-            else {}
+            {str(key): int(value) for key, value in row.cooldown.items()} if isinstance(row.cooldown, Mapping) else {}
         )
         user_state = row.state if isinstance(row.state, Mapping) else {}
         states.append(
@@ -826,9 +790,7 @@ async def load_runtime_snapshot(
         for tf, bar_ts in last_evaluated.items():
             decided.append(DecidedBar(row.symbol, tf, row.rule_id, bar_ts))
         row_updated = to_local_naive(row.updated_at)
-        if row_updated is not None and (
-            last_state_ts is None or row_updated > last_state_ts
-        ):
+        if row_updated is not None and (last_state_ts is None or row_updated > last_state_ts):
             last_state_ts = row_updated
     ownership_stmt = select(StrategyPositionOwnership).where(
         StrategyPositionOwnership.instance_id == instance_id,
@@ -842,9 +804,7 @@ async def load_runtime_snapshot(
         ),
     )
     if account_id is not None:
-        ownership_stmt = ownership_stmt.where(
-            StrategyPositionOwnership.account_id == account_id
-        )
+        ownership_stmt = ownership_stmt.where(StrategyPositionOwnership.account_id == account_id)
     ownership = [
         OwnershipView(
             symbol=row.symbol,
@@ -859,16 +819,12 @@ async def load_runtime_snapshot(
     ]
     max_event_ts = (
         await session.execute(
-            select(func.max(StrategyStateEvent.ts)).where(
-                StrategyStateEvent.instance_id == instance_id
-            )
+            select(func.max(StrategyStateEvent.ts)).where(StrategyStateEvent.instance_id == instance_id)
         )
     ).scalar_one_or_none()
     max_seq = (
         await session.execute(
-            select(func.max(StrategyStateEvent.seq)).where(
-                StrategyStateEvent.instance_id == instance_id
-            )
+            select(func.max(StrategyStateEvent.seq)).where(StrategyStateEvent.instance_id == instance_id)
         )
     ).scalar_one_or_none()
     watermark = to_local_naive(max_event_ts) or last_state_ts
@@ -896,9 +852,7 @@ async def persist_runtime_progress(
 ) -> None:
     """更新实例级事件水位（``strategy_instances.last_event_seq``）。"""
     instance = (
-        await session.execute(
-            select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-        )
+        await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
     ).scalar_one_or_none()
     if instance is None:
         raise ValueError(f"实例不存在：{instance_id}")

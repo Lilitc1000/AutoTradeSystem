@@ -20,11 +20,7 @@ _ROOT_STATE: dict[str, int] = {}
 
 
 def _ats_handlers() -> list[logging.Handler]:
-    return [
-        handler
-        for handler in logging.getLogger().handlers
-        if isinstance(handler, AtsStreamHandler)
-    ]
+    return [handler for handler in logging.getLogger().handlers if isinstance(handler, AtsStreamHandler)]
 
 
 def test_setup_logging_keeps_caplog_capture(

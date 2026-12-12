@@ -96,7 +96,6 @@ class PositionView:
         return self.quantity if self.direction is Direction.LONG else -self.quantity
 
 
-
 class SdkPrivateAccessError(ValidationError):
     """SDK 私有属性/动态访问命中（保存 422；运行时终止该实例）。"""
 
@@ -189,9 +188,7 @@ class _RuntimeOps:
         def bars(symbol: str, timeframe: str, n: int) -> Any:
             return runtime.bars(symbol, timeframe, n)
 
-        def indicator(
-            name: str, symbol: str, timeframe: str, params: dict[str, Any]
-        ) -> Any:
+        def indicator(name: str, symbol: str, timeframe: str, params: dict[str, Any]) -> Any:
             return runtime.indicator(name, symbol, timeframe, params)
 
         def position(symbol: str) -> Any:
@@ -347,9 +344,7 @@ class CodeContext:
         ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
         return tuple(cast(Sequence[Bar], ops.bars(symbol, timeframe, n)))
 
-    def indicator(
-        self, name: str, symbol: str, timeframe: str, **params: Any
-    ) -> IndicatorValue | None:
+    def indicator(self, name: str, symbol: str, timeframe: str, **params: Any) -> IndicatorValue | None:
         """白名单指标在 ``timeframe`` 最近闭合 bar 上的值。"""
         if name not in SUPPORTED_INDICATORS:
             raise ValidationError(f"不支持的指标 {name!r}；可选 {SUPPORTED_INDICATORS}")
@@ -426,21 +421,13 @@ class CodeContext:
         """声明平仓意图；只允许平本规则 ownership（scope 仅支持 rule）。"""
         if scope != "rule":
             raise ValidationError("close 只支持 scope='rule'")
-        self.actions.append(
-            IntentAction(action="CLOSE", symbol=symbol, reason=reason)
-        )
+        self.actions.append(IntentAction(action="CLOSE", symbol=symbol, reason=reason))
 
-    def cancel(
-        self, symbol: str, *, intent_id: str | None = None, scope: str = "rule"
-    ) -> None:
+    def cancel(self, symbol: str, *, intent_id: str | None = None, scope: str = "rule") -> None:
         """取消本规则本 symbol 的 PENDING intent（可按 intent_id 精确取消）。"""
         if scope != "rule":
             raise ValidationError("cancel 只支持 scope='rule'")
-        self.actions.append(
-            IntentAction(
-                action="CANCEL", symbol=symbol, intent_id=intent_id
-            )
-        )
+        self.actions.append(IntentAction(action="CANCEL", symbol=symbol, intent_id=intent_id))
 
     def update_protective(
         self,
@@ -480,11 +467,7 @@ class CodeContext:
             if price is not None and price <= 0:
                 error = error or "trigger_price 必须为正"
             if quantity is not None:
-                if (
-                    isinstance(quantity, bool)
-                    or not isinstance(quantity, int)
-                    or quantity <= 0
-                ):
+                if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
                     error = error or "quantity 必须为正整数"
                 else:
                     normalized_quantity = quantity
@@ -545,9 +528,7 @@ def _direction_text(direction: Direction | str) -> str:
         return direction.value
     text = str(direction).strip().upper()
     if text not in {Direction.LONG.value, Direction.SHORT.value}:
-        raise ValidationError(
-            f"direction 只能是 {Direction.LONG.value}/{Direction.SHORT.value}"
-        )
+        raise ValidationError(f"direction 只能是 {Direction.LONG.value}/{Direction.SHORT.value}")
     return text
 
 
@@ -647,7 +628,6 @@ SENSITIVE_NAME_REFS = frozenset(
 FORBIDDEN_ATTRIBUTE_CALLS = frozenset({"format", "format_map"})
 
 
-
 def validate_strategy_code(code: str) -> None:
     """保存前校验：语法 + 导入白名单（不执行用户代码）。
 
@@ -696,41 +676,25 @@ def _check_import(module: str, lineno: int) -> None:
         return
     if module == "futures_trading.strategy_sdk":
         return
-    raise ValidationError(
-        f"第 {lineno} 行导入了不允许的模块 {module!r}；"
-        f"只允许标准库和 futures_trading.strategy_sdk"
-    )
+    raise ValidationError(f"第 {lineno} 行导入了不允许的模块 {module!r}；只允许标准库和 futures_trading.strategy_sdk")
 
 
 def _check_strategy_ast(tree: ast.AST) -> None:
     """CODE 静态安全边界：私有属性/动态访问命中即 422。"""
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
-            raise SdkPrivateAccessError(
-                f"第 {node.lineno} 行禁止访问私有属性 {node.attr!r}"
-            )
+            raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止访问私有属性 {node.attr!r}")
         if isinstance(node, ast.Name) and node.id in SENSITIVE_NAME_REFS:
             # 不仅是调用：别名/赋值/作为参数传递同样会绕过运行时防护。
-            raise SdkPrivateAccessError(
-                f"第 {node.lineno} 行禁止引用敏感名字 {node.id!r}"
-            )
+            raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止引用敏感名字 {node.id!r}")
         if isinstance(node, ast.arg) and node.arg in SENSITIVE_NAME_REFS:
-            raise SdkPrivateAccessError(
-                f"第 {node.lineno} 行禁止用敏感名字 {node.arg!r} 作为参数"
-            )
+            raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止用敏感名字 {node.arg!r} 作为参数")
         if isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name) and func.id in FORBIDDEN_CALLS:
-                raise SdkPrivateAccessError(
-                    f"第 {node.lineno} 行禁止调用动态/文件/网络入口 {func.id!r}"
-                )
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr in FORBIDDEN_ATTRIBUTE_CALLS
-            ):
-                raise SdkPrivateAccessError(
-                    f"第 {node.lineno} 行禁止使用 {func.attr!r} 动态读取属性"
-                )
+                raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止调用动态/文件/网络入口 {func.id!r}")
+            if isinstance(func, ast.Attribute) and func.attr in FORBIDDEN_ATTRIBUTE_CALLS:
+                raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止使用 {func.attr!r} 动态读取属性")
             if isinstance(func, ast.Attribute) and func.attr == "open":
                 _check_open_lots_call(node)
 
@@ -742,9 +706,7 @@ def _check_open_lots_call(node: ast.Call) -> None:
     - ``lots="risk"``（含默认不写）必须提供 ``stop_loss``，否则运行期
       无法计算风险手数，保存即 422（不允许静默回退 1 手）。
     """
-    lots_keyword = next(
-        (keyword for keyword in node.keywords if keyword.arg == "lots"), None
-    )
+    lots_keyword = next((keyword for keyword in node.keywords if keyword.arg == "lots"), None)
     if lots_keyword is not None:
         value_node = lots_keyword.value
         if (
@@ -753,20 +715,14 @@ def _check_open_lots_call(node: ast.Call) -> None:
             and isinstance(value_node.operand, ast.Constant)
             and isinstance(value_node.operand.value, int)
         ):
-            raise ValidationError(
-                f"第 {value_node.lineno} 行 lots 只支持 'risk' 或正整数"
-            )
+            raise ValidationError(f"第 {value_node.lineno} 行 lots 只支持 'risk' 或正整数")
         if isinstance(value_node, ast.Constant):
             value = value_node.value
-            valid = (
-                isinstance(value, str) and value.strip().lower() == "risk"
-            ) or (
+            valid = (isinstance(value, str) and value.strip().lower() == "risk") or (
                 isinstance(value, int) and not isinstance(value, bool) and value > 0
             )
             if not valid:
-                raise ValidationError(
-                    f"第 {value_node.lineno} 行 lots 只支持 'risk' 或正整数"
-                )
+                raise ValidationError(f"第 {value_node.lineno} 行 lots 只支持 'risk' 或正整数")
     lots_is_risk = lots_keyword is None or (
         isinstance(lots_keyword.value, ast.Constant)
         and isinstance(lots_keyword.value.value, str)
@@ -774,12 +730,9 @@ def _check_open_lots_call(node: ast.Call) -> None:
     )
     if not lots_is_risk:
         return
-    stop_keyword = next(
-        (keyword for keyword in node.keywords if keyword.arg == "stop_loss"), None
-    )
+    stop_keyword = next((keyword for keyword in node.keywords if keyword.arg == "stop_loss"), None)
     has_stop = stop_keyword is not None and not (
-        isinstance(stop_keyword.value, ast.Constant)
-        and stop_keyword.value.value is None
+        isinstance(stop_keyword.value, ast.Constant) and stop_keyword.value.value is None
     )
     if not has_stop:
         raise ValidationError(
@@ -788,10 +741,7 @@ def _check_open_lots_call(node: ast.Call) -> None:
         )
 
 
-
-def load_strategy(
-    code: str, module_name: str = "user_strategy"
-) -> LoadedStrategy:
+def load_strategy(code: str, module_name: str = "user_strategy") -> LoadedStrategy:
     """在 runner 内加载用户代码（API 只做 validate，不调用本函数）。"""
     validate_strategy_code(code)
     namespace: dict[str, Any] = {"__name__": module_name}
@@ -858,17 +808,13 @@ def load_code_entrypoints(
             or cls is Strategy
             or getattr(cls, "__module__", None) != module_name
         ):
-            raise ValidationError(
-                f"入口类 {class_name!r} 不存在或不是 Strategy 子类（rule={rule_id}）"
-            )
+            raise ValidationError(f"入口类 {class_name!r} 不存在或不是 Strategy 子类（rule={rule_id}）")
         try:
             loaded[rule_id] = cls()
         except SdkPrivateAccessError:
             raise
         except Exception as exc:
-            raise ValidationError(
-                f"策略入口 {class_name} 实例化失败：{type(exc).__name__}: {exc}"
-            ) from exc
+            raise ValidationError(f"策略入口 {class_name} 实例化失败：{type(exc).__name__}: {exc}") from exc
     return loaded
 
 

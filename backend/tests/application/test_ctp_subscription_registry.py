@@ -80,9 +80,7 @@ async def test_reference_returns_within_grace_cancels_unsubscribe() -> None:
     await registry.update_source(ACCOUNT, POSITION, ["rb2701"], now=NOW)
     await registry.update_source(ACCOUNT, POSITION, [], now=NOW)
 
-    delta = await registry.update_source(
-        ACCOUNT, POSITION, ["rb2701"], now=NOW + timedelta(seconds=60)
-    )
+    delta = await registry.update_source(ACCOUNT, POSITION, ["rb2701"], now=NOW + timedelta(seconds=60))
     plan = await registry.plan(ACCOUNT, now=NOW + timedelta(seconds=400))
 
     assert delta.to_subscribe == ("rb2701",)

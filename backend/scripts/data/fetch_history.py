@@ -74,9 +74,6 @@ def fetch_minute(symbol: str, period: str) -> pd.DataFrame | None:
     return df
 
 
-
-
-
 def fetch_minute_deep(symbol: str, period: str, months: int = 24) -> pd.DataFrame | None:
     """多合约月份拼接 + 主力连续补齐的分钟历史（免费源最长连续序列）。
 
@@ -116,9 +113,7 @@ def fetch_minute_deep(symbol: str, period: str, months: int = 24) -> pd.DataFram
             df0["interval_minutes"] = int(period)
             df0["contract"] = f"{symbol}0"
             keep = ["symbol", "interval_minutes", "ts", "open", "high", "low", "close", "volume", "hold", "contract"]
-            frames.append(
-                df0[[c for c in keep if c in df0.columns]].rename(columns={"hold": "open_interest"})
-            )
+            frames.append(df0[[c for c in keep if c in df0.columns]].rename(columns={"hold": "open_interest"}))
     except Exception:  # noqa: BLE001 - 主力连续不可用时分钟历史仍可用，忽略该段
         pass
     if not frames:
@@ -186,11 +181,7 @@ def main() -> int:
 
     from futures_trading.common.instrument_registry import known_symbols  # noqa: PLC0415
 
-    symbols = (
-        known_symbols()
-        if args.all_symbols
-        else [s.strip() for s in args.symbols.split(",") if s.strip()]
-    )
+    symbols = known_symbols() if args.all_symbols else [s.strip() for s in args.symbols.split(",") if s.strip()]
 
     interval = INTERVAL_ALIAS[args.interval]
     for symbol in symbols:
@@ -200,11 +191,7 @@ def main() -> int:
                 df = fetch_daily(symbol)
             else:
                 period = {"1m": "1", "15m": "15", "30m": "30", "60m": "60", "5m": "5"}[interval]
-                df = (
-                    fetch_minute_deep(symbol, period, args.months)
-                    if args.deep
-                    else fetch_minute(symbol, period)
-                )
+                df = fetch_minute_deep(symbol, period, args.months) if args.deep else fetch_minute(symbol, period)
         except Exception as exc:  # noqa: BLE001 - 单品种抓取失败记录后跳过，继续下一品种
             print(f"  [失败] {type(exc).__name__}: {exc}")
             continue

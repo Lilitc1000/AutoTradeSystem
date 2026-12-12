@@ -238,9 +238,7 @@ class Settings(BaseSettings):
             if int(getattr(self, field)) < 1:
                 raise ValueError(f"{field} 必须 >= 1")
         if self.outbox_cancel_max_age_seconds > self.outbox_cancel_ttl_seconds:
-            raise ValueError(
-                "outbox_cancel_max_age_seconds 必须 <= outbox_cancel_ttl_seconds"
-            )
+            raise ValueError("outbox_cancel_max_age_seconds 必须 <= outbox_cancel_ttl_seconds")
         return self
 
 

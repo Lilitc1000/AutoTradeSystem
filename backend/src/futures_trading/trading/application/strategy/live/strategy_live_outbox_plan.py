@@ -58,9 +58,7 @@ def _build_live_outbox_legs(
         leg_count = counts[intent_key]
         leg_no = seen[intent_key]
         seen[intent_key] += 1
-        batch_id = (
-            str(uuid5(NAMESPACE_URL, intent_key)) if leg_count > 1 else None
-        )
+        batch_id = str(uuid5(NAMESPACE_URL, intent_key)) if leg_count > 1 else None
         legs.append(
             LiveOutboxLeg(
                 payload=payload,

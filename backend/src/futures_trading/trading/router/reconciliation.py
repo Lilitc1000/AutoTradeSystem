@@ -107,36 +107,17 @@ def _aggregate_reconcile_fields(known: list[dict[str, Any]]) -> dict[str, Any]:
     failed = [item for item in known if not item.get("ok")]
     if failed:
         error_class = str(failed[0].get("error_class") or "UNKNOWN")
-    elif any(
-        str(item.get("error_class") or "") == ReconcileFailureClass.EXTERNAL_BACKFILL
-        for item in known
-    ):
+    elif any(str(item.get("error_class") or "") == ReconcileFailureClass.EXTERNAL_BACKFILL for item in known):
         error_class = str(ReconcileFailureClass.EXTERNAL_BACKFILL)
     else:
         error_class = str(ReconcileFailureClass.NONE)
-    external_orders = [
-        int(item["external_orders"])
-        for item in known
-        if item.get("external_orders") is not None
-    ]
-    external_trades = [
-        int(item["external_trades"])
-        for item in known
-        if item.get("external_trades") is not None
-    ]
-    next_retries = [
-        str(item["next_retry_at"]) for item in known if item.get("next_retry_at")
-    ]
+    external_orders = [int(item["external_orders"]) for item in known if item.get("external_orders") is not None]
+    external_trades = [int(item["external_trades"]) for item in known if item.get("external_trades") is not None]
+    next_retries = [str(item["next_retry_at"]) for item in known if item.get("next_retry_at")]
     return {
         "error_class": error_class,
-        "last_sync_at": max(
-            (str(item.get("last_sync_at") or "") for item in known), default=""
-        )
-        or None,
-        "last_success_at": max(
-            (str(item.get("last_success_at") or "") for item in known), default=""
-        )
-        or None,
+        "last_sync_at": max((str(item.get("last_sync_at") or "") for item in known), default="") or None,
+        "last_success_at": max((str(item.get("last_success_at") or "") for item in known), default="") or None,
         "retry_count": max((int(item.get("retry_count") or 0) for item in known), default=0),
         "next_retry_at": min(next_retries) if next_retries else None,
         "external_orders": sum(external_orders) if external_orders else None,
@@ -172,9 +153,7 @@ async def reconciliation_status(
             async with _session() as session:
                 row = await session.get(TradeAccount, account_id)
             if row is None:
-                raise HTTPException(
-                    status_code=404, detail=f"交易账号 {account_id} 不存在"
-                )
+                raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
             owner_context = int(row.owner_id) if row.owner_id is not None else None
             account_raw = await client.get(reconcile_key(account_id))
             legacy_raw = await client.get(legacy_key)
@@ -194,9 +173,7 @@ async def reconciliation_status(
                     "source": source,
                 }
             legacy_payload = (
-                _reconcile_status_from_payload(_parse_reconcile_payload(legacy_raw))
-                if legacy_raw is not None
-                else None
+                _reconcile_status_from_payload(_parse_reconcile_payload(legacy_raw)) if legacy_raw is not None else None
             )
             payload = _reconcile_status_from_payload(_parse_reconcile_payload(raw))
             # 全局预检 degraded 优先于账号级旧 ok=true：不能掩盖不可用状态。
@@ -223,13 +200,7 @@ async def reconciliation_status(
         if scope["account_ids"] is None:
             async with _session() as session:
                 account_ids = list(
-                    (
-                        await session.execute(
-                            select(TradeAccount.id).order_by(TradeAccount.id)
-                        )
-                    )
-                    .scalars()
-                    .all()
+                    (await session.execute(select(TradeAccount.id).order_by(TradeAccount.id))).scalars().all()
                 )
         else:
             account_ids = list(scope["account_ids"])
@@ -237,15 +208,11 @@ async def reconciliation_status(
         for target in account_ids:
             raw = await client.get(reconcile_key(target))
             accounts[str(target)] = (
-                _reconcile_status_from_payload(_parse_reconcile_payload(raw))
-                if raw is not None
-                else None
+                _reconcile_status_from_payload(_parse_reconcile_payload(raw)) if raw is not None else None
             )
         legacy_raw = await client.get(legacy_key)
         legacy_payload = (
-            _reconcile_status_from_payload(_parse_reconcile_payload(legacy_raw))
-            if legacy_raw is not None
-            else None
+            _reconcile_status_from_payload(_parse_reconcile_payload(legacy_raw)) if legacy_raw is not None else None
         )
         known = [item for item in accounts.values() if item is not None]
         if not known and legacy_raw is None:
@@ -264,17 +231,8 @@ async def reconciliation_status(
             }
         result: dict[str, Any] = {
             "ok": bool(known) and all(bool(item.get("ok")) for item in known),
-            "status": (
-                "unknown"
-                if not known
-                else "ready"
-                if all(bool(item.get("ok")) for item in known)
-                else "error"
-            ),
-            "checked_at": max(
-                (str(item.get("checked_at") or "") for item in known), default=None
-            )
-            or None,
+            "status": ("unknown" if not known else "ready" if all(bool(item.get("ok")) for item in known) else "error"),
+            "checked_at": max((str(item.get("checked_at") or "") for item in known), default=None) or None,
             "diffs": [
                 f"账号 {target}: {diff}"
                 for target, item in accounts.items()

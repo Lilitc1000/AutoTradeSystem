@@ -86,9 +86,7 @@ async def test_create_maps_manual_close_error_to_http(
     monkeypatch: pytest.MonkeyPatch, status_code: int, code: str
 ) -> None:
     async def _create(**_kwargs: Any) -> dict[str, Any]:
-        raise ManualCloseError(
-            status_code, code, "处理中", contract="rb2701", remaining="0"
-        )
+        raise ManualCloseError(status_code, code, "处理中", contract="rb2701", remaining="0")
 
     monkeypatch.setattr(router_module, "create_close_task", _create)
 

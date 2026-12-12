@@ -36,13 +36,17 @@ async def main() -> None:
     validate_database_allowed(settings.database_url, os.environ.get("E2E_ALLOW_DB"))
     async with database.session() as session:
         rows = (
-            await session.execute(
-                select(InstrumentCostProfile).order_by(
-                    InstrumentCostProfile.symbol,
-                    InstrumentCostProfile.effective_from,
+            (
+                await session.execute(
+                    select(InstrumentCostProfile).order_by(
+                        InstrumentCostProfile.symbol,
+                        InstrumentCostProfile.effective_from,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         earliest: dict[str, InstrumentCostProfile] = {}
         has_early: set[str] = set()
         for row in rows:

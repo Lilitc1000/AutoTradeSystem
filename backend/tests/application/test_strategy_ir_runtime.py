@@ -110,9 +110,7 @@ def _rule(
         "timeframes": timeframes,
         "evaluate_on": evaluate_on or timeframes,
         "conditions": conditions or _condition(tf=timeframes[0]),
-        "actions": actions if actions is not None else [
-            {"type": "OPEN", "direction": "LONG", "lots": 1}
-        ],
+        "actions": actions if actions is not None else [{"type": "OPEN", "direction": "LONG", "lots": 1}],
         "execution": {"mode": "next_open"},
         "cooldown": cooldown or {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
         "params": {},
@@ -172,8 +170,7 @@ def _runtime(
 
 def _exec_bars(symbol: str = "rb", minutes: int = 1, count: int = 30) -> list[Bar]:
     return [
-        _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index))
-        for index in range(count)
+        _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index)) for index in range(count)
     ]
 
 
@@ -211,10 +208,7 @@ class TestExecutionSemantics:
 
     def test_15m_signal_to_3m_execution(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
-        execution = [
-            _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-            for index in range(10)
-        ]
+        execution = [_bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(10)]
         runtime = _runtime(
             plan=_plan(execution="3m"),
             ir=_ir(execution="3m"),
@@ -228,10 +222,7 @@ class TestExecutionSemantics:
 
     def test_missing_execution_bar_cancels_immediately(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
-        execution = [
-            _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-            for index in (0, 1, 2, 3, 4)
-        ]
+        execution = [_bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in (0, 1, 2, 3, 4)]
         runtime = _runtime(
             plan=_plan(execution="3m"),
             ir=_ir(execution="3m"),
@@ -256,10 +247,7 @@ class TestExecutionSemantics:
 
     def test_second_bar_does_not_revive_cancelled_intent(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
-        execution = [
-            _bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index))
-            for index in range(16)
-        ]
+        execution = [_bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(16)]
         runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         _drive_signal(runtime, signal, execution)
         assert runtime.trades == []
@@ -267,9 +255,7 @@ class TestExecutionSemantics:
 
 
 class TestConditionLogic:
-    def _eval(
-        self, runtime: IrRuntime, node: dict[str, Any], event_ts: datetime
-    ) -> str:
+    def _eval(self, runtime: IrRuntime, node: dict[str, Any], event_ts: datetime) -> str:
         return runtime.evaluate_condition(node, "rb", event_ts).value
 
     def test_three_valued_and_or_not(self) -> None:
@@ -320,13 +306,9 @@ class TestConditionLogic:
     def test_and_chain_uses_multiple_timeframes_asof(self) -> None:
         bars: dict[tuple[str, str], list[Bar]] = {
             ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(30)
+                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(30)
             ],
-            ("rb", "15m"): [
-                _bar("rb", 15, BASE + timedelta(minutes=15 * index), "3500")
-                for index in range(6)
-            ],
+            ("rb", "15m"): [_bar("rb", 15, BASE + timedelta(minutes=15 * index), "3500") for index in range(6)],
             ("rb", "60m"): [_bar("rb", 60, BASE, "3500"), _bar("rb", 60, BASE + timedelta(minutes=60), "3500")],
         }
         condition = {
@@ -356,14 +338,10 @@ class TestConditionLogic:
             for bar in items:
                 runtime.register_bar(bar)
         # 09:18 时 60m 尚未闭合 → UNKNOWN（不读未来 60m）。
-        early = runtime.evaluate_condition(
-            condition, "rb", BASE + timedelta(minutes=18)
-        )
+        early = runtime.evaluate_condition(condition, "rb", BASE + timedelta(minutes=18))
         assert early.value == UNKNOWN
         assert early.data_gap is False
-        late = runtime.evaluate_condition(
-            condition, "rb", BASE + timedelta(minutes=63)
-        )
+        late = runtime.evaluate_condition(condition, "rb", BASE + timedelta(minutes=63))
         assert late.value == TRUE
         assert all(close_ts <= BASE + timedelta(minutes=63) for _, close_ts in late.used_bars)
 
@@ -387,14 +365,10 @@ class TestIsolationAndOwnership:
             for bar in items:
                 runtime.register_bar(bar)
         # rb 的 15m 最近闭合 09:15，但事件 12:00 已超过 stale_gap → DATA_GAP。
-        rb_gap = runtime.evaluate_condition(
-            _condition(tf="15m"), "rb", BASE + timedelta(hours=3)
-        )
+        rb_gap = runtime.evaluate_condition(_condition(tf="15m"), "rb", BASE + timedelta(hours=3))
         assert rb_gap.data_gap is True
         assert rb_gap.value == UNKNOWN
-        i_ok = runtime.evaluate_condition(
-            _condition(tf="15m"), "i", BASE + timedelta(minutes=15)
-        )
+        i_ok = runtime.evaluate_condition(_condition(tf="15m"), "i", BASE + timedelta(minutes=15))
         assert i_ok.value == TRUE
         assert i_ok.data_gap is False
 
@@ -470,9 +444,7 @@ class TestMultiRuleGapRecovery:
         rb_60 = _bar("rb", 60, BASE, "3500")  # close 10:00
         rb_15_open = _bar("rb", 15, BASE + timedelta(minutes=60), "3500")  # close 10:15
         rb_15_gap = _bar("rb", 15, BASE + timedelta(minutes=180), "3500")  # close 12:15
-        rb_15_recover = _bar(
-            "rb", 15, BASE + timedelta(minutes=240), "3500"
-        )  # close 13:15
+        rb_15_recover = _bar("rb", 15, BASE + timedelta(minutes=240), "3500")  # close 13:15
         i_15_gap = _bar("i", 15, BASE + timedelta(minutes=180), "800")  # close 12:15
         execution_rb = _exec_bars("rb", count=300)
         execution_i = _exec_bars("i", count=300)
@@ -551,11 +523,7 @@ class TestMultiRuleGapRecovery:
 
     def test_data_gap_is_isolated_per_symbol_and_rule(self) -> None:
         runtime, _bars = self._drive_to_gap()
-        gaps = [
-            event
-            for event in runtime.events
-            if event.event_type == "DATA_GAP" and event.rule_id == "rule_a"
-        ]
+        gaps = [event for event in runtime.events if event.event_type == "DATA_GAP" and event.rule_id == "rule_a"]
         assert gaps and gaps[-1].symbol == "rb"
         assert gaps[-1].ts == BASE + timedelta(minutes=195)
         # 同品种的另一条规则（只依赖 15m）在缺口时刻仍正常决策。
@@ -590,9 +558,7 @@ class TestMultiRuleGapRecovery:
         ]
         for bar in late_history:
             assert runtime.register_bar(bar) is False
-        dropped = [
-            event for event in runtime.events if event.event_type == "LATE_BAR_DROPPED"
-        ]
+        dropped = [event for event in runtime.events if event.event_type == "LATE_BAR_DROPPED"]
         assert len(dropped) >= len(late_history)
         # 迟到 bar 未进入闭合缓存，as-of 只看到断线前与恢复后的真实 bar。
         assert len(runtime._closed[("rb", "60m")]) == 1
@@ -604,9 +570,7 @@ class TestMultiRuleGapRecovery:
         runtime.on_signal_bar(bars["rb_15_recover"], "rule_a")
         runtime.on_signal_bar(bars["rb_15_recover"], "rule_c")
         recovered = [
-            event
-            for event in runtime.events
-            if event.event_type == "DATA_GAP_RECOVERED" and event.rule_id == "rule_a"
+            event for event in runtime.events if event.event_type == "DATA_GAP_RECOVERED" and event.rule_id == "rule_a"
         ]
         assert recovered and recovered[-1].ts == BASE + timedelta(minutes=255)
         assert [
@@ -618,22 +582,13 @@ class TestMultiRuleGapRecovery:
         ]
         # 去重：重复同一根 final 15m bar 不重复决策/事件。
         before = len(
-            [
-                event
-                for event in runtime.events
-                if event.event_type == "PHASE_CHANGED" and event.rule_id == "rule_a"
-            ]
+            [event for event in runtime.events if event.event_type == "PHASE_CHANGED" and event.rule_id == "rule_a"]
         )
         assert runtime.register_bar(bars["rb_15_recover"]) is False
         runtime.on_signal_bar(bars["rb_15_recover"], "rule_a")
         assert (
             len(
-                [
-                    event
-                    for event in runtime.events
-                    if event.event_type == "PHASE_CHANGED"
-                    and event.rule_id == "rule_a"
-                ]
+                [event for event in runtime.events if event.event_type == "PHASE_CHANGED" and event.rule_id == "rule_a"]
             )
             == before
         )
@@ -646,9 +601,7 @@ class TestMultiRuleGapRecovery:
         recover_60 = _bar("rb", 60, BASE + timedelta(minutes=180), "3550")
         self._register(runtime, BASE + timedelta(minutes=240), recover_60)
         runtime.advance_to(BASE + timedelta(minutes=270))
-        forming = _bar(
-            "rb", 15, BASE + timedelta(minutes=255), "3500", final=False
-        )
+        forming = _bar("rb", 15, BASE + timedelta(minutes=255), "3500", final=False)
         assert runtime.register_bar(forming) is False
         runtime.on_signal_bar(forming, "rule_c")
         assert not [
@@ -978,9 +931,7 @@ class TestReplaySafety:
 class TestProtectiveOrders:
     """IR 回测 stop/take_profit：距离换算绝对价、按 bar 高低触发、报告统计。"""
 
-    def _runtime_with_actions(
-        self, actions: list[dict[str, Any]], *, execution: list[Bar]
-    ) -> IrRuntime:
+    def _runtime_with_actions(self, actions: list[dict[str, Any]], *, execution: list[Bar]) -> IrRuntime:
         signal = _bar("rb", 15, BASE, "3500")
         history = [
             _bar("rb", 15, BASE - timedelta(minutes=30), "3480"),
@@ -996,9 +947,7 @@ class TestProtectiveOrders:
 
     @staticmethod
     def _registration(runtime: IrRuntime) -> dict[str, object]:
-        events = [
-            event for event in runtime.events if event.event_type == "PROTECTION_REGISTERED"
-        ]
+        events = [event for event in runtime.events if event.event_type == "PROTECTION_REGISTERED"]
         assert len(events) == 1
         return events[0].payload
 
@@ -1201,8 +1150,7 @@ class TestProtectiveOrders:
         assert runtime.lookahead_violations == []
         # 信号 bar 收盘 09:15 已包含在 ATR 中，但不得读取未来 15m bar。
         assert all(
-            event.bar_close_ts is None or event.bar_close_ts <= BASE + timedelta(minutes=17)
-            for event in runtime.events
+            event.bar_close_ts is None or event.bar_close_ts <= BASE + timedelta(minutes=17) for event in runtime.events
         )
 
 

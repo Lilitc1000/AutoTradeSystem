@@ -13,9 +13,7 @@ import os
 import sys
 import time
 
-FRONT = sys.argv[1] if len(sys.argv) > 1 else os.getenv(
-    "CTP_MD_FRONT", "tcp://182.254.243.31:40011"
-)
+FRONT = sys.argv[1] if len(sys.argv) > 1 else os.getenv("CTP_MD_FRONT", "tcp://182.254.243.31:40011")
 BROKER = os.getenv("CTP_BROKER_ID", "9999")
 USER = os.getenv("SIMNOW_USER_ID", "")
 PASSWORD = os.getenv("SIMNOW_PASSWORD", "")

@@ -149,16 +149,13 @@ async def cancel_intents_for_instance_in_session(
     outbox；``PUBLISHED`` 不取消（由 gateway intent 门控/expiry 收敛）。
     """
     rows = (
-        (
-            await session.execute(
-                select(*_INTENT_COLUMNS).where(
-                    StrategyOrderIntent.instance_id == instance_id,
-                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                )
+        await session.execute(
+            select(*_INTENT_COLUMNS).where(
+                StrategyOrderIntent.instance_id == instance_id,
+                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
             )
         )
-        .all()
-    )
+    ).all()
     cancelled = await _cancel_intent_rows(session, rows, reason=reason, actor=actor)
     await cancel_active_strategy_outbox(
         session,
@@ -169,9 +166,7 @@ async def cancel_intents_for_instance_in_session(
     )
     # intent 全部取消后，纯占位（无真实持仓）失去意义；不释放会让实例永久
     # 停止/删除后仍有 reserved_qty>0 行挡住其它实例（C5 后遗症）。
-    await _release_instance_reservations_in_session(
-        session, instance_id=instance_id, actor=actor
-    )
+    await _release_instance_reservations_in_session(session, instance_id=instance_id, actor=actor)
     return cancelled
 
 
@@ -188,16 +183,13 @@ async def cancel_intents_for_account_in_session(
     outbox（账号停用后未投递策略单不得再发）。
     """
     rows = (
-        (
-            await session.execute(
-                select(*_INTENT_COLUMNS).where(
-                    StrategyOrderIntent.account_id == account_id,
-                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                )
+        await session.execute(
+            select(*_INTENT_COLUMNS).where(
+                StrategyOrderIntent.account_id == account_id,
+                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
             )
         )
-        .all()
-    )
+    ).all()
     cancelled = await _cancel_intent_rows(session, rows, reason=reason, actor=actor)
     await cancel_active_strategy_outbox(
         session,
@@ -222,17 +214,14 @@ async def cancel_open_intents_for_account_in_session(
     仍保留，其 outbox 也必须保留（账号切换后仍需减仓）。
     """
     rows = (
-        (
-            await session.execute(
-                select(*_INTENT_COLUMNS).where(
-                    StrategyOrderIntent.account_id == account_id,
-                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                    StrategyOrderIntent.action == "OPEN",
-                )
+        await session.execute(
+            select(*_INTENT_COLUMNS).where(
+                StrategyOrderIntent.account_id == account_id,
+                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
+                StrategyOrderIntent.action == "OPEN",
             )
         )
-        .all()
-    )
+    ).all()
     cancelled = await _cancel_intent_rows(session, rows, reason=reason, actor=actor)
     signal_ids = [str(item["intent_id"]) for item in cancelled]
     await cancel_active_strategy_outbox(
@@ -254,9 +243,7 @@ async def cancel_open_intents_for_account(
 ) -> list[dict[str, Any]]:
     """切换提交后取消旧账号未执行的 OPEN intent（独立事务，失败由巡检兜底）。"""
     async with database.session() as session:
-        return await cancel_open_intents_for_account_in_session(
-            session, account_id, reason=reason, actor=actor
-        )
+        return await cancel_open_intents_for_account_in_session(session, account_id, reason=reason, actor=actor)
 
 
 async def cancel_intents_for_owner(
@@ -291,31 +278,24 @@ async def _cancel_intents_for_owner_in_session(
     live_only: bool,
     actor: str,
 ) -> list[dict[str, Any]]:
-    instance_query = select(StrategyInstance.instance_id).where(
-        StrategyInstance.owner_id == owner_id
-    )
+    instance_query = select(StrategyInstance.instance_id).where(StrategyInstance.owner_id == owner_id)
     if live_only:
         # B-016：按绑定账号 effective_environment 判定；无绑定/账号缺失按 LIVE
         # fail-closed（与 strategy_service.list_permission_revoked_owners 一致）。
-        instance_query = instance_query.outerjoin(
-            TradeAccount, TradeAccount.id == StrategyInstance.account_id
-        ).where(
+        instance_query = instance_query.outerjoin(TradeAccount, TradeAccount.id == StrategyInstance.account_id).where(
             or_(
                 StrategyInstance.account_id.is_(None),
                 func.upper(func.trim(func.coalesce(TradeAccount.environment, ""))) != "SIM",
             )
         )
     rows = (
-        (
-            await session.execute(
-                select(*_INTENT_COLUMNS).where(
-                    StrategyOrderIntent.instance_id.in_(instance_query),
-                    StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
-                )
+        await session.execute(
+            select(*_INTENT_COLUMNS).where(
+                StrategyOrderIntent.instance_id.in_(instance_query),
+                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
             )
         )
-        .all()
-    )
+    ).all()
     cancelled = await _cancel_intent_rows(session, rows, reason=reason, actor=actor)
     # INV-O2-6：用户禁用/实盘权限撤销/删除同样要取消未投递策略 outbox。
     await cancel_active_strategy_outbox(
@@ -484,19 +464,9 @@ async def converge_intents_for_terminal_outbox_in_session(
         return []
     # “无订单”：orders 表存在该幂等键或 intent 记录的任一 order_id（含占位行）
     # 即不动，交给订单投影/恢复收敛。
-    keys = {
-        str(row.idempotency_key)
-        for rows in by_signal.values()
-        for row in rows
-    }
+    keys = {str(row.idempotency_key) for rows in by_signal.values() for row in rows}
     existing_keys = set(
-        (
-            await session.execute(
-                select(Order.idempotency_key).where(Order.idempotency_key.in_(keys))
-            )
-        )
-        .scalars()
-        .all()
+        (await session.execute(select(Order.idempotency_key).where(Order.idempotency_key.in_(keys)))).scalars().all()
     )
     intent_order_ids_by_intent: dict[str, set[str]] = {}
     for intent in intents:
@@ -505,21 +475,11 @@ async def converge_intents_for_terminal_outbox_in_session(
         if isinstance(raw, str):
             ids.update(part.strip() for part in raw.split(",") if part.strip())
         intent_order_ids_by_intent[intent.intent_id] = ids
-    all_intent_order_ids = (
-        set().union(*intent_order_ids_by_intent.values())
-        if intent_order_ids_by_intent
-        else set()
-    )
+    all_intent_order_ids = set().union(*intent_order_ids_by_intent.values()) if intent_order_ids_by_intent else set()
     existing_order_ids: set[str] = set()
     if all_intent_order_ids:
         existing_order_ids = set(
-            (
-                await session.execute(
-                    select(Order.order_id).where(
-                        Order.order_id.in_(all_intent_order_ids)
-                    )
-                )
-            )
+            (await session.execute(select(Order.order_id).where(Order.order_id.in_(all_intent_order_ids))))
             .scalars()
             .all()
         )
@@ -565,9 +525,7 @@ async def converge_intents_for_terminal_outbox_in_session(
             "result_codes": [str(row.result_code or "") for row in rows],
             "cancel_reason": CANCEL_OUTBOX_NOT_DELIVERED,
         }
-        session.add(
-            AuditLog(action=AUDIT_OUTBOX_TERMINAL_CONVERGED, actor="system", detail=detail)
-        )
+        session.add(AuditLog(action=AUDIT_OUTBOX_TERMINAL_CONVERGED, actor="system", detail=detail))
         session.add(
             RiskEvent(
                 rule=RISK_OUTBOX_NOT_DELIVERED,

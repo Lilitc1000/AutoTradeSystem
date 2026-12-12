@@ -40,20 +40,12 @@ async def roll_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
 
 async def _protectives(db: Database) -> list[ProtectiveOrder]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(
-                    select(ProtectiveOrder).order_by(ProtectiveOrder.id)
-                )
-            ).scalars()
-        )
+        return list((await session.execute(select(ProtectiveOrder).order_by(ProtectiveOrder.id))).scalars())
 
 
 async def _risks(db: Database, rule: str) -> list[RiskEvent]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))).scalars()
-        )
+        return list((await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))).scalars())
 
 
 async def _seed(
@@ -101,9 +93,7 @@ async def _seed(
 
 
 class TestPriceDelta:
-    async def test_long_stop_and_take_profit_migrate_by_delta(
-        self, roll_db: Database
-    ) -> None:
+    async def test_long_stop_and_take_profit_migrate_by_delta(self, roll_db: Database) -> None:
         account_id = await _seed(
             roll_db,
             protectives=[
@@ -134,12 +124,8 @@ class TestPriceDelta:
         # OCO 整组：旧组两条腿迁移到同一个新组。
         assert len({row.oco_group for row in new}) == 1
         assert by_kind["STOP_LOSS"].oco_group != "oco-old"
-        assert {
-            row.roll_source_protective_id for row in new
-        } == {"po-old-0", "po-old-1"}
-        assert (
-            await support.reload_plan(roll_db, PLAN)
-        ).status == "COMPLETED"
+        assert {row.roll_source_protective_id for row in new} == {"po-old-0", "po-old-1"}
+        assert (await support.reload_plan(roll_db, PLAN)).status == "COMPLETED"
 
     async def test_short_stop_migrates_by_delta(self, roll_db: Database) -> None:
         account_id = await _seed(
@@ -164,14 +150,10 @@ class TestPriceDelta:
 
 
 class TestInvalidPrice:
-    async def test_crossing_new_avg_restores_old_and_manual(
-        self, roll_db: Database
-    ) -> None:
+    async def test_crossing_new_avg_restores_old_and_manual(self, roll_db: Database) -> None:
         # 多头止损 3200、旧基准 3000 → 价差 +200；新均价 3000 → 3200
         # 高于新均价，止损方向非法 → 不迁移并恢复旧单。
-        account_id = await _seed(
-            roll_db, protectives=[("STOP_LOSS", "3200", "LTE")]
-        )
+        account_id = await _seed(roll_db, protectives=[("STOP_LOSS", "3200", "LTE")])
         submit = support.FakeSubmit(avg="3000")
         deps = support.make_deps(account_id=account_id, submit=submit)
 
@@ -207,9 +189,7 @@ class TestInvalidPrice:
 
 
 class TestReducedQuantity:
-    async def test_rebuild_uses_actual_open_quantity(
-        self, roll_db: Database
-    ) -> None:
+    async def test_rebuild_uses_actual_open_quantity(self, roll_db: Database) -> None:
         account_id = await _seed(
             roll_db,
             open_qty="3",
@@ -230,18 +210,10 @@ class TestReducedQuantity:
 
 
 class TestMultiRoundOpenAverage:
-    async def test_two_round_open_prices_weighted_for_protective(
-        self, roll_db: Database
-    ) -> None:
-        account_id = await _seed(
-            roll_db, protectives=[("STOP_LOSS", "2900", "LTE")]
-        )
+    async def test_two_round_open_prices_weighted_for_protective(self, roll_db: Database) -> None:
+        account_id = await _seed(roll_db, protectives=[("STOP_LOSS", "2900", "LTE")])
         async with roll_db.session() as session:
-            plan = (
-                await session.execute(
-                    select(RollPlan).where(RollPlan.plan_id == PLAN)
-                )
-            ).scalar_one()
+            plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == PLAN))).scalar_one()
             plan.status = "CLOSE_FILLED"
             plan.close_filled = Decimal("5")
             await session.execute(
@@ -252,9 +224,7 @@ class TestMultiRoundOpenAverage:
                 )
                 .values(filled_qty=Decimal("5"), status="FILLED")
             )
-        submit = support.FakeSubmit(
-            results=[support.fill("5", "2", avg="3100")], avg="3120"
-        )
+        submit = support.FakeSubmit(results=[support.fill("5", "2", avg="3100")], avg="3120")
         deps = support.make_deps(account_id=account_id, submit=submit)
         runner = RollExecutor(deps)
 
@@ -269,15 +239,9 @@ class TestMultiRoundOpenAverage:
 
 
 class TestRebuildIdempotent:
-    async def test_existing_rebuilt_protective_is_not_duplicated(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_existing_rebuilt_protective_is_not_duplicated(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         old = await support.seed_protective(
             roll_db,
             protective_id="po-old-0",

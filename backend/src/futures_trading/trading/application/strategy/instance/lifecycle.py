@@ -106,9 +106,7 @@ async def _preflight_start_dry_run(
     # 事务已提交/关闭；detached ORM 属性已加载（expire_on_commit=False），
     # 只读组装请求，不触发额外 IO。
     try:
-        await ensure_instance_dry_run(
-            instance, version, account_id=snapshot.account_id
-        )
+        await ensure_instance_dry_run(instance, version, account_id=snapshot.account_id)
     except StrategyDryRunError as exc:
         await record_audit(
             "strategy.start_rejected",
@@ -172,9 +170,7 @@ async def start_instance(
         version_mode = strategy_version_run_mode(version)
         if runtime_kind not in ("IR", "CODE") or version_mode != runtime_kind:
             reason_code = (
-                "LEGACY_STRATEGY_RETIRED"
-                if runtime_kind not in ("IR", "CODE")
-                else "INSTANCE_RUNTIME_MISMATCH"
+                "LEGACY_STRATEGY_RETIRED" if runtime_kind not in ("IR", "CODE") else "INSTANCE_RUNTIME_MISMATCH"
             )
             reason = (
                 "历史策略实例只读，不能启动；请新建 IR/CODE 版本与实例"
@@ -243,9 +239,7 @@ async def start_instance(
                 exc.message,
                 instance_id=instance_id,
             ) from exc
-        instance.risk_limits = freeze_risk_limits(
-            risk_config, version=int(version.version)
-        )
+        instance.risk_limits = freeze_risk_limits(risk_config, version=int(version.version))
         owner = await _lock_active_owner(session, instance.owner_id, instance_id=instance_id)
         account = await _get_active_account(session, instance.owner_id)
         if account is None:
@@ -328,9 +322,7 @@ async def start_instance(
                 )
         if instance.owner_id is not None:
             try:
-                await ensure_instance_start(
-                    session, instance.owner_id, environment=environment
-                )
+                await ensure_instance_start(session, instance.owner_id, environment=environment)
             except ValidationError as exc:
                 await record_audit(
                     "strategy.start_rejected",
@@ -364,9 +356,7 @@ async def start_instance(
                     "environment": environment,
                     "old_account_id": old_account_id,
                     "account_environment": account.environment,
-                    "environment_warning": environment_warning(
-                        account.environment, account.broker_id
-                    ),
+                    "environment_warning": environment_warning(account.environment, account.broker_id),
                 },
             )
         )
@@ -374,33 +364,31 @@ async def start_instance(
         return instance_brief(instance)
 
 
-async def _get_active_account(
-    session: AsyncSession, owner_id: int | None
-) -> TradeAccount | None:
+async def _get_active_account(session: AsyncSession, owner_id: int | None) -> TradeAccount | None:
     """事务内读取 owner 当前 active 账号（与 start 绑定同事务，避免竞态）。"""
     if owner_id is None:
         return None
     row = (
-        await session.execute(
-            select(TradeAccount)
-            .where(TradeAccount.owner_id == owner_id, TradeAccount.is_active.is_(True))
-            .order_by(TradeAccount.id)
-            .limit(1)
+        (
+            await session.execute(
+                select(TradeAccount)
+                .where(TradeAccount.owner_id == owner_id, TradeAccount.is_active.is_(True))
+                .order_by(TradeAccount.id)
+                .limit(1)
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     return cast(TradeAccount | None, row)
 
 
-async def _lock_active_owner(
-    session: AsyncSession, owner_id: int | None, *, instance_id: str
-) -> WebUser:
+async def _lock_active_owner(session: AsyncSession, owner_id: int | None, *, instance_id: str) -> WebUser:
     """启动前锁定并校验实例 owner（INV-87-7 fail-closed）。"""
     if owner_id is None:
         raise ValidationError(f"策略实例 {instance_id} 缺少归属用户，拒绝启动")
     owner = (
-        await session.execute(
-            select(WebUser).where(WebUser.id == owner_id).with_for_update(read=True)
-        )
+        await session.execute(select(WebUser).where(WebUser.id == owner_id).with_for_update(read=True))
     ).scalar_one_or_none()
     if owner is None or owner.status != "active":
         raise ValidationError("用户已被管理员禁用，不能启动策略实例")

@@ -319,38 +319,20 @@ class BrokerEventReplay:
         return [event.to_local() for event in self.positions]
 
     def broker_orders(self) -> list[BrokerOrder]:
-        return [
-            event.to_broker()
-            for event in (*self.orders, *self._broker_only_orders)
-        ]
+        return [event.to_broker() for event in (*self.orders, *self._broker_only_orders)]
 
     def broker_trades(self) -> list[BrokerTrade]:
-        return [
-            event.to_broker()
-            for event in (*self.trades, *self._broker_only_trades)
-        ]
+        return [event.to_broker() for event in (*self.trades, *self._broker_only_trades)]
 
     def broker_positions(self) -> list[BrokerPosition]:
-        return [
-            event.to_broker()
-            for event in (*self.positions, *self._broker_only_positions)
-        ]
+        return [event.to_broker() for event in (*self.positions, *self._broker_only_positions)]
 
     def snapshot(self) -> dict[str, list[dict[str, Any]]]:
         """柜台查询快照（订单/成交/持仓），按断线补拉后的完整柜台侧生成。"""
         return {
-            "orders": [
-                event.to_ctp()
-                for event in (*self.orders, *self._broker_only_orders)
-            ],
-            "trades": [
-                event.to_ctp()
-                for event in (*self.trades, *self._broker_only_trades)
-            ],
-            "positions": [
-                event.to_ctp()
-                for event in (*self.positions, *self._broker_only_positions)
-            ],
+            "orders": [event.to_ctp() for event in (*self.orders, *self._broker_only_orders)],
+            "trades": [event.to_ctp() for event in (*self.trades, *self._broker_only_trades)],
+            "positions": [event.to_ctp() for event in (*self.positions, *self._broker_only_positions)],
         }
 
 

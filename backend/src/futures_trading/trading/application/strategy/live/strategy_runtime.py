@@ -71,6 +71,7 @@ from ...roll import (
     RollVerdict,
 )
 from ..backtest.signal_pipeline import SignalOutcome, SignalPipeline
+from .strategy_indicator_cache import IndicatorCacheMixin
 
 HISTORY_LIMIT = 5000
 
@@ -176,7 +177,7 @@ def _aligned_contract(symbol: str, contract: str) -> str:
     if contract.startswith(symbol):
         return contract
     if contract[: len(symbol)].lower() == symbol.lower():
-        return f"{symbol}{contract[len(symbol):]}"
+        return f"{symbol}{contract[len(symbol) :]}"
     return contract
 
 
@@ -195,9 +196,7 @@ def _wilder_atr14(bars: list[Bar], period: int = ATR_PERIOD) -> Decimal | None:
         high = Decimal(bar.high)
         low = Decimal(bar.low)
         close = Decimal(bar.close)
-        true_ranges.append(
-            max(high - low, abs(high - previous_close), abs(low - previous_close))
-        )
+        true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
         previous_close = close
     if len(true_ranges) < period:
         return None
@@ -228,7 +227,6 @@ def _same_bar_values(left: Bar, right: Bar) -> bool:
         and Decimal(left.volume) == Decimal(right.volume)
         and Decimal(left.open_interest) == Decimal(right.open_interest)
     )
-
 
 
 @dataclass(frozen=True)
@@ -276,17 +274,13 @@ class _PendingSignal:
             "intent_hint": self.intent_hint,
             "signal_ts": self.signal_ts.isoformat(),
             "signal_bar_close": str(self.signal_bar_close),
-            "atr14_at_signal": (
-                str(self.atr14_at_signal) if self.atr14_at_signal is not None else None
-            ),
+            "atr14_at_signal": (str(self.atr14_at_signal) if self.atr14_at_signal is not None else None),
             "gap_atr_mult": str(self.gap_atr_mult),
             "gap_pct": str(self.gap_pct),
             "stop_loss": str(self.stop_loss) if self.stop_loss is not None else None,
             "take_profit": str(self.take_profit) if self.take_profit is not None else None,
             "trailing_mode": self.trailing_mode,
-            "trail_distance": (
-                str(self.trail_distance) if self.trail_distance is not None else None
-            ),
+            "trail_distance": (str(self.trail_distance) if self.trail_distance is not None else None),
             "account_id": self.account_id,
             "strategy_version_pk": self.strategy_version_pk,
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -315,36 +309,19 @@ def _pending_from_payload(payload: Mapping[str, Any]) -> _PendingSignal:
         signal_ts=_comparable_ts(datetime.fromisoformat(str(payload["signal_ts"]))),
         signal_bar_close=Decimal(str(payload["signal_bar_close"])),
         atr14_at_signal=(
-            Decimal(str(payload["atr14_at_signal"]))
-            if payload.get("atr14_at_signal") not in (None, "")
-            else None
+            Decimal(str(payload["atr14_at_signal"])) if payload.get("atr14_at_signal") not in (None, "") else None
         ),
-        gap_atr_mult=_positive_decimal(payload.get("gap_atr_mult"))
-        or DEFAULT_GAP_ATR_MULT,
+        gap_atr_mult=_positive_decimal(payload.get("gap_atr_mult")) or DEFAULT_GAP_ATR_MULT,
         gap_pct=_positive_decimal(payload.get("gap_pct")) or DEFAULT_GAP_PCT,
-        stop_loss=(
-            Decimal(str(payload["stop_loss"]))
-            if payload.get("stop_loss") not in (None, "")
-            else None
-        ),
-        take_profit=(
-            Decimal(str(payload["take_profit"]))
-            if payload.get("take_profit") not in (None, "")
-            else None
-        ),
+        stop_loss=(Decimal(str(payload["stop_loss"])) if payload.get("stop_loss") not in (None, "") else None),
+        take_profit=(Decimal(str(payload["take_profit"])) if payload.get("take_profit") not in (None, "") else None),
         trailing_mode=str(payload.get("trailing_mode") or "NONE"),
         trail_distance=(
-            Decimal(str(payload["trail_distance"]))
-            if payload.get("trail_distance") not in (None, "")
-            else None
+            Decimal(str(payload["trail_distance"])) if payload.get("trail_distance") not in (None, "") else None
         ),
         intent_hint=str(payload.get("intent_hint") or "UNKNOWN").strip().upper(),
         account_id=int(payload["account_id"]) if payload.get("account_id") else None,
-        strategy_version_pk=(
-            int(payload["strategy_version_pk"])
-            if payload.get("strategy_version_pk")
-            else None
-        ),
+        strategy_version_pk=(int(payload["strategy_version_pk"]) if payload.get("strategy_version_pk") else None),
         status=str(payload.get("status") or "PENDING"),
         created_at=_optional_datetime(payload.get("created_at")),
         expires_at=_optional_datetime(payload.get("expires_at")),
@@ -390,7 +367,7 @@ def _interval_name(minutes: int) -> str:
     return f"{minutes}m"
 
 
-class StrategyRuntime:
+class StrategyRuntime(IndicatorCacheMixin):
     """单实例策略运行内核。"""
 
     def __init__(
@@ -470,9 +447,7 @@ class StrategyRuntime:
             self.order_port = self.broker
         self.pipeline = SignalPipeline(RiskEngine(), self.order_port, self.instruments)
 
-        self.bars: dict[tuple[str, int], list[Bar]] = {
-            key: [] for key in self.subscriptions
-        }
+        self.bars: dict[tuple[str, int], list[Bar]] = {key: [] for key in self.subscriptions}
         # F-82：final 决策水位——(symbol, interval) → 最后一个已决策的 final ts。
         # 从 state 的保留键恢复，保证进程/容器重启后同一 final ts 不重复决策。
         raw_state = dict(state or {})
@@ -506,15 +481,9 @@ class StrategyRuntime:
         # SDK ``ctx.indicator``：与 IR/live 同源 ``compute_indicator``，
         # 按 (symbol,timeframe,name,params) 缓存同一根闭合 bar 的结果，状态型
         # 指标（ema/atr/rsi/macd）不得在同一 bar 重复演进。
-        self._indicator_states: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]
-        ] = {}
-        self._indicator_prev: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal
-        ] = {}
-        self._indicator_cache: dict[
-            tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue
-        ] = {}
+        self._indicator_states: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], dict[str, object]] = {}
+        self._indicator_prev: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], Decimal] = {}
+        self._indicator_cache: dict[tuple[str, str, str, tuple[tuple[str, str], ...]], IndicatorValue] = {}
         # B-6：换月裁决缓存（最近一根已收信号 bar 的结论，只读不重算）。
         # 实例状态：恢复持仓（restore_positions）时初始化为缺失——换月走
         # fail-closed CLOSE_ONLY + P1，禁止臆测 HOLD。
@@ -607,14 +576,8 @@ class StrategyRuntime:
         self.start()
         outcomes: list[SignalOutcome] = []
         last_bar = self._last_bar()
-        if (
-            last_bar is not None
-            and last_bar.final is True
-            and not self._is_duplicate_final(last_bar)
-        ):
-            self.final_watermarks[
-                (last_bar.symbol, last_bar.interval_minutes)
-            ] = last_bar.ts
+        if last_bar is not None and last_bar.final is True and not self._is_duplicate_final(last_bar):
+            self.final_watermarks[(last_bar.symbol, last_bar.interval_minutes)] = last_bar.ts
             outcomes = self._call_strategy(last_bar)
         self.recovering = False
         return outcomes
@@ -694,9 +657,7 @@ class StrategyRuntime:
         self.last_bar_ts = bar.ts
         return outcomes
 
-    def on_signal_bar(
-        self, bar: Bar, *, raw_bar: Bar | None = None
-    ) -> list[SignalOutcome]:
+    def on_signal_bar(self, bar: Bar, *, raw_bar: Bar | None = None) -> list[SignalOutcome]:
         """回测多周期：信号 bar 收盘 → 只产意图/报单，不立刻撮合。
 
         ``raw_bar`` 是同一信号 bar 的未复权形态，供内置适配器做 raw sizing/
@@ -718,9 +679,7 @@ class StrategyRuntime:
         self.last_bar_ts = bar.ts
         return outcomes
 
-    def _update_roll_verdict(
-        self, bar: Bar, outcomes: list[SignalOutcome]
-    ) -> None:
+    def _update_roll_verdict(self, bar: Bar, outcomes: list[SignalOutcome]) -> None:
         """B-6：按本根已收信号 bar 的结论更新该品种裁决缓存。
 
         推导与内置 engine 同构：EXECUTED 平仓（信号方向与持仓反向）→ FLAT；
@@ -731,24 +690,18 @@ class StrategyRuntime:
         seq = self._verdict_seq.get(symbol, 0) + 1
         self._verdict_seq[symbol] = seq
         ts = bar.ts + timedelta(minutes=bar.interval_minutes)
-        executed = [
-            outcome for outcome in outcomes if outcome.status == "EXECUTED"
-        ]
+        executed = [outcome for outcome in outcomes if outcome.status == "EXECUTED"]
         if executed:
             last = executed[-1]
             position = self._symbol_position(symbol)
             if position is not None and position.direction is not last.signal.direction:
                 self._last_verdict[symbol] = RollVerdict("FLAT", None, ts, seq)
                 return
-            self._last_verdict[symbol] = RollVerdict(
-                "HOLD", last.signal.direction, ts, seq
-            )
+            self._last_verdict[symbol] = RollVerdict("HOLD", last.signal.direction, ts, seq)
             return
         position = self._symbol_position(symbol)
         if position is not None:
-            self._last_verdict[symbol] = RollVerdict(
-                "HOLD", position.direction, ts, seq
-            )
+            self._last_verdict[symbol] = RollVerdict("HOLD", position.direction, ts, seq)
             return
         self._last_verdict[symbol] = RollVerdict("FLAT", None, ts, seq)
 
@@ -784,22 +737,14 @@ class StrategyRuntime:
         ts = event.ts
         # B-4（设计 §4）：成交前 dry-resolve，目标合约非法/无元数据时两腿一笔不下。
         if not new_contract or not is_contract_of(symbol, new_contract):
-            raise StrategyRuntimeError(
-                f"换月目标合约非法 {symbol}: {old_contract}->{new_contract}"
-            )
+            raise StrategyRuntimeError(f"换月目标合约非法 {symbol}: {old_contract}->{new_contract}")
         try:
             get_instrument(symbol, contract=_aligned_contract(symbol, new_contract))
         except KeyError as exc:
-            raise StrategyRuntimeError(
-                f"换月目标合约无法解析品种元数据 {symbol} {new_contract}: {exc}"
-            ) from exc
+            raise StrategyRuntimeError(f"换月目标合约无法解析品种元数据 {symbol} {new_contract}: {exc}") from exc
         # B-6：换月前问一次裁决（缺失/超时 fail-closed，INV-B6-3）。
         verdict = self._last_verdict.get(symbol)
-        lag = (
-            self._verdict_seq.get(symbol, 0) - verdict.seq
-            if verdict is not None
-            else 0
-        )
+        lag = self._verdict_seq.get(symbol, 0) - verdict.seq if verdict is not None else 0
         handled = 0
         close_only = False
         reason = ""
@@ -811,9 +756,7 @@ class StrategyRuntime:
             # 归一化比较，而不是原始字符串：事件侧 CZCE 大写(TA501)、
             # 持仓/行情侧归一后小写(ta501)。只靠 is_contract_of 不够，
             # 因为它不解决 old/new 的大小写差异。
-            if _contract_key(position.contract) != old_key or not is_contract_of(
-                symbol, position.contract
-            ):
+            if _contract_key(position.contract) != old_key or not is_contract_of(symbol, position.contract):
                 continue
             branch_close_only = True
             branch_reason = "VERDICT_MISSING"
@@ -887,24 +830,13 @@ class StrategyRuntime:
                             "new_contract": new_contract,
                             "reason": branch_reason,
                             "verdict_action": verdict.action if verdict else None,
-                            "verdict_direction": (
-                                verdict.direction.value
-                                if verdict and verdict.direction
-                                else None
-                            ),
-                            "verdict_ts": (
-                                verdict.ts.isoformat()
-                                if verdict and verdict.ts
-                                else None
-                            ),
+                            "verdict_direction": (verdict.direction.value if verdict and verdict.direction else None),
+                            "verdict_ts": (verdict.ts.isoformat() if verdict and verdict.ts else None),
                             "ts": ts.isoformat(),
                         },
                     }
                 )
-                if (
-                    (verdict is None or lag > ROLL_VERDICT_MAX_LAG)
-                    and not missing_recorded
-                ):
+                if (verdict is None or lag > ROLL_VERDICT_MAX_LAG) and not missing_recorded:
                     missing_recorded = True
                     self.observations.append(
                         {
@@ -942,15 +874,9 @@ class StrategyRuntime:
             reason=reason,
             verdict_action=verdict.action if verdict else None,
             verdict_direction=(
-                verdict.direction.value
-                if verdict is not None and verdict.direction is not None
-                else None
+                verdict.direction.value if verdict is not None and verdict.direction is not None else None
             ),
-            verdict_ts=(
-                verdict.ts.isoformat()
-                if verdict is not None and verdict.ts is not None
-                else None
-            ),
+            verdict_ts=(verdict.ts.isoformat() if verdict is not None and verdict.ts is not None else None),
         )
 
     def _sync_instrument(self, symbol: str, contract: str) -> Instrument:
@@ -962,16 +888,13 @@ class StrategyRuntime:
         """
         instrument = get_instrument(symbol, contract=_aligned_contract(symbol, contract))
         self.instruments[symbol] = instrument
-        self.pipeline._instruments[symbol] = instrument  # noqa: SLF001 - pipeline 共享同一对象
+        self.pipeline.register_instrument(symbol, instrument)
         return instrument
 
     def _has_open_contract(self, contract: str) -> bool:
         """是否存在该合约的非平仓位（大小写不敏感）。"""
         key = _contract_key(contract)
-        return any(
-            _contract_key(position.contract) == key
-            for position in self.instance.open_positions()
-        )
+        return any(_contract_key(position.contract) == key for position in self.instance.open_positions())
 
     def _apply_roll_state(
         self,
@@ -1050,9 +973,7 @@ class StrategyRuntime:
 
     def position(self, symbol: str) -> PositionView | None:
         candidates = [
-            position
-            for position in self.instance.open_positions()
-            if self._symbol_of(position.contract) == symbol
+            position for position in self.instance.open_positions() if self._symbol_of(position.contract) == symbol
         ]
         if not candidates:
             return None
@@ -1061,10 +982,7 @@ class StrategyRuntime:
         quantity = sum((Decimal(p.quantity) for p in candidates), ZERO)
         if quantity <= 0:
             return None
-        avg = (
-            sum((Decimal(p.avg_price or 0) * Decimal(p.quantity) for p in candidates), ZERO)
-            / quantity
-        )
+        avg = sum((Decimal(p.avg_price or 0) * Decimal(p.quantity) for p in candidates), ZERO) / quantity
         direction = Direction.LONG if candidates[0].direction is Direction.LONG else Direction.SHORT
         return PositionView(
             symbol=symbol,
@@ -1076,8 +994,7 @@ class StrategyRuntime:
 
     def positions(self) -> list[PositionView]:
         return [
-            position_view(position, self._symbol_of(position.contract))
-            for position in self.instance.open_positions()
+            position_view(position, self._symbol_of(position.contract)) for position in self.instance.open_positions()
         ]
 
     @property
@@ -1100,8 +1017,7 @@ class StrategyRuntime:
         """导出用户 state + F-82 决策水位（供父进程持久化）。"""
         state = dict(self.state)
         state[WATERMARK_STATE_KEY] = {
-            f"{symbol}|{minutes}": ts.isoformat()
-            for (symbol, minutes), ts in self.final_watermarks.items()
+            f"{symbol}|{minutes}": ts.isoformat() for (symbol, minutes), ts in self.final_watermarks.items()
         }
         return state
 
@@ -1262,15 +1178,11 @@ class StrategyRuntime:
                 signal.direction is direction and contract == pending_contract
                 for pending_contract, direction in suppressed
             ):
-                outcomes.append(
-                    SignalOutcome(signal, "IGNORED", "PENDING_ALREADY_EXECUTED")
-                )
+                outcomes.append(SignalOutcome(signal, "IGNORED", "PENDING_ALREADY_EXECUTED"))
                 continue
             if self.draining:
                 # W-MA-D/INV-MA-11：DRAINING 只允许平仓，不 park 新 PENDING。
-                intent = self._net_intent(
-                    signal.direction, signal.symbol, contract, Decimal(bar.close)
-                )
+                intent = self._net_intent(signal.direction, signal.symbol, contract, Decimal(bar.close))
                 if intent != "CLOSE":
                     self.log(
                         f"DRAINING 实例忽略新开仓/加仓信号 {signal.symbol} {contract} "
@@ -1278,9 +1190,7 @@ class StrategyRuntime:
                         "WARNING",
                         bar.ts,
                     )
-                    outcomes.append(
-                        SignalOutcome(signal, "IGNORED", "DRAINING_NO_NEW_OPEN")
-                    )
+                    outcomes.append(SignalOutcome(signal, "IGNORED", "DRAINING_NO_NEW_OPEN"))
                     continue
             if park_untradable and not self._is_tradable_moment(signal.symbol, bar):
                 self._park_signal(bar, signal, contract)
@@ -1298,9 +1208,7 @@ class StrategyRuntime:
             outcomes.append(outcome)
         return outcomes
 
-    def _signals_from_actions(
-        self, actions: list[IntentAction], bar: Bar
-    ) -> list[Signal]:
+    def _signals_from_actions(self, actions: list[IntentAction], bar: Bar) -> list[Signal]:
         """SDK 声明动作 → 回测 Signal。
 
         回测沿用既有 ``SignalPipeline`` 仓位/风控口径（ATR × stop_multiplier）；
@@ -1357,8 +1265,7 @@ class StrategyRuntime:
                 # 回测本地保护单不支持策略侧改价/改量（与实盘父进程 DB 路径
                 # 不同源）；显式留日志，不静默伪装成功。
                 self.log(
-                    f"回测不支持策略更新保护单，忽略 {action.symbol} "
-                    f"{action.kind or ''}".strip(),
+                    f"回测不支持策略更新保护单，忽略 {action.symbol} {action.kind or ''}".strip(),
                     "WARNING",
                     bar.ts,
                 )
@@ -1375,10 +1282,7 @@ class StrategyRuntime:
             for pending in self.pending.values()
             if pending.status == "PENDING"
             and pending.symbol == action.symbol
-            and (
-                action.intent_id is None
-                or action.intent_id in {pending.pending_id, pending.signal_id}
-            )
+            and (action.intent_id is None or action.intent_id in {pending.pending_id, pending.signal_id})
         ]
         if not targets:
             self.log(
@@ -1437,11 +1341,7 @@ class StrategyRuntime:
         if is_contract_of(signal.symbol, bar.contract):
             return _contract_key(bar.contract)
         instrument = self.instruments.get(signal.symbol)
-        return (
-            _contract_key(instrument.contract)
-            if instrument is not None
-            else _contract_key(bar.contract)
-        )
+        return _contract_key(instrument.contract) if instrument is not None else _contract_key(bar.contract)
 
     def _is_tradable_moment(self, symbol: str, bar: Bar) -> bool:
         """信号 bar 定稿时刻是否可下单（§1A.5：半开区间、naive 本地时间）。"""
@@ -1476,12 +1376,9 @@ class StrategyRuntime:
                 "ts": signal.ts.isoformat(),
                 "rule": "同一 signal_id 重复挂起，忽略",
             }
-            self.observations.append(
-                {"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail}
-            )
+            self.observations.append({"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail})
             self.log(
-                f"重复 PENDING 信号已忽略 {signal.symbol} {contract} "
-                f"signal_id={signal.signal_id}",
+                f"重复 PENDING 信号已忽略 {signal.symbol} {contract} signal_id={signal.signal_id}",
                 "WARNING",
                 bar.ts,
             )
@@ -1509,9 +1406,7 @@ class StrategyRuntime:
                 "kept_signal_id": kept.signal_id,
                 "rule": "同向同合约合并，保留最早",
             }
-            self.observations.append(
-                {"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail}
-            )
+            self.observations.append({"rule": RISK_PENDING_MERGED, "severity": RiskSeverity.MEDIUM, "detail": detail})
             self.log(
                 f"同向 PENDING 已存在，合并忽略新信号 {signal.symbol} {contract} "
                 f"{signal.direction.value} ts={signal.ts.isoformat()} "
@@ -1612,9 +1507,7 @@ class StrategyRuntime:
             pct if pct is not None else DEFAULT_GAP_PCT,
         )
 
-    def _net_intent(
-        self, direction: Direction, symbol: str, contract: str, price: Decimal
-    ) -> str:
+    def _net_intent(self, direction: Direction, symbol: str, contract: str, price: Decimal) -> str:
         """创建时组合净敞口预判（仅观测；执行时重算）。"""
         net = self.portfolio.net_direction(symbol, {contract: Price(price)})
         if net is None:
@@ -1631,9 +1524,7 @@ class StrategyRuntime:
         candidates = [
             item
             for item in self.pending.values()
-            if item.status == "PENDING"
-            and item.symbol == bar.symbol
-            and item.interval_minutes == bar.interval_minutes
+            if item.status == "PENDING" and item.symbol == bar.symbol and item.interval_minutes == bar.interval_minutes
         ]
         if not candidates:
             return []
@@ -1694,13 +1585,8 @@ class StrategyRuntime:
                 )
                 continue
             # 换月：执行 bar 的当前合约已不是创建时快照的合约 → 作废不追单。
-            if (
-                not is_contract_of(pending.symbol, pending.contract)
-                or (
-                    bar.contract
-                    and pending.contract
-                    and _contract_key(bar.contract) != _contract_key(pending.contract)
-                )
+            if not is_contract_of(pending.symbol, pending.contract) or (
+                bar.contract and pending.contract and _contract_key(bar.contract) != _contract_key(pending.contract)
             ):
                 self._discard_pending(
                     pending,
@@ -1759,11 +1645,7 @@ class StrategyRuntime:
                         "symbol": pending.symbol,
                         "contract": pending.contract,
                         "direction": pending.direction.value,
-                        "expires_at": (
-                            pending.expires_at.isoformat()
-                            if pending.expires_at is not None
-                            else None
-                        ),
+                        "expires_at": (pending.expires_at.isoformat() if pending.expires_at is not None else None),
                     },
                 },
             }
@@ -1773,12 +1655,8 @@ class StrategyRuntime:
             "WARNING",
         )
 
-    def _execute_pending_signal(
-        self, pending: _PendingSignal, bar: Bar, first_price: Decimal
-    ) -> SignalOutcome | None:
-        gap_mode, gap_abs, gap_ratio, threshold, exceeded = self._gap_decision(
-            pending, first_price
-        )
+    def _execute_pending_signal(self, pending: _PendingSignal, bar: Bar, first_price: Decimal) -> SignalOutcome | None:
+        gap_mode, gap_abs, gap_ratio, threshold, exceeded = self._gap_decision(pending, first_price)
         intent = self._net_intent(pending.direction, pending.symbol, pending.contract, first_price)
         detail = {
             "pending_id": pending.pending_id,
@@ -1789,11 +1667,7 @@ class StrategyRuntime:
             "signal_ts": pending.signal_ts.isoformat(),
             "signal_bar_close": str(pending.signal_bar_close),
             "first_price": str(first_price),
-            "atr14_at_signal": (
-                str(pending.atr14_at_signal)
-                if pending.atr14_at_signal is not None
-                else None
-            ),
+            "atr14_at_signal": (str(pending.atr14_at_signal) if pending.atr14_at_signal is not None else None),
             "gap_abs": str(gap_abs),
             "gap_ratio": str(gap_ratio),
             "gap_mode": gap_mode,
@@ -1815,11 +1689,7 @@ class StrategyRuntime:
             return None
         # D-82-9 A：实际裁决为平仓时豁免 gap（风控优先，避免该平不平）。
         if intent != "CLOSE" and exceeded:
-            rule = (
-                RISK_PENDING_GAP_UNVERIFIABLE
-                if gap_mode == "UNVERIFIABLE"
-                else RISK_PENDING_GAP_EXCEEDED
-            )
+            rule = RISK_PENDING_GAP_UNVERIFIABLE if gap_mode == "UNVERIFIABLE" else RISK_PENDING_GAP_EXCEEDED
             reason = (
                 "首价/信号价不可用于 gap 判定"
                 if gap_mode == "UNVERIFIABLE"
@@ -2084,9 +1954,7 @@ class StrategyRuntime:
                 # B-4 收口 B：真实月份合约是唯一真相，单向回写品种状态；
                 # 连续码（9999/KQ/RBL8）永不作真相源。
                 instrument = self.instruments.get(bar.symbol)
-                if instrument is None or _contract_key(
-                    instrument.contract
-                ) != _contract_key(bar.contract):
+                if instrument is None or _contract_key(instrument.contract) != _contract_key(bar.contract):
                     # 单向：bar 月份合约 → registry 形式回写一次；之后键相等
                     # 不再写，故不会在 TA505/ta505 之间来回抖动。
                     self._sync_instrument(bar.symbol, bar.contract)
@@ -2176,9 +2044,7 @@ class StrategyRuntime:
                 self.instance.daily_pnl = Money(Decimal(self.instance.daily_pnl) + Decimal(realized))
                 if existing.is_flat():
                     self.instance.close_position(contract)
-            self.portfolio.equity = Money(
-                Decimal(self.instance.capital_slice) + Decimal(self.instance.daily_pnl)
-            )
+            self.portfolio.equity = Money(Decimal(self.instance.capital_slice) + Decimal(self.instance.daily_pnl))
             if trade_id:
                 self._remember_trade_id(trade_id)
             self._protect_from_fill(order)
@@ -2188,9 +2054,7 @@ class StrategyRuntime:
             return
         if order.offset is not Offset.OPEN:
             parent = getattr(order, "order_id", "")
-            self._protections = [
-                p for p in self._protections if p.parent_id != parent
-            ]
+            self._protections = [p for p in self._protections if p.parent_id != parent]
             return
         stop = getattr(order, "stop_loss_price", None)
         take = getattr(order, "take_profit_price", None)
@@ -2264,9 +2128,7 @@ class StrategyRuntime:
                 protection.trigger = min(protection.trigger or reference, reference + distance)
                 protection.trail_reference = reference
 
-    def _close_from_protection(
-        self, protection: _LocalProtection, price: Decimal, bar: Bar
-    ) -> None:
+    def _close_from_protection(self, protection: _LocalProtection, price: Decimal, bar: Bar) -> None:
         assert self.broker is not None
         order = Order(
             order_id=f"PROT-{protection.parent_id}-{protection.kind}",
@@ -2281,12 +2143,9 @@ class StrategyRuntime:
         )
         self.broker.force_fill(order, Quantity(protection.quantity), Price(price), bar.ts)
         self._apply_fills([order])
-        self._protections = [
-            p for p in self._protections if p.parent_id != protection.parent_id
-        ]
+        self._protections = [p for p in self._protections if p.parent_id != protection.parent_id]
         self.log(
-            f"回测保护单触发 {protection.kind} {protection.contract} "
-            f"qty={protection.quantity} price={price}",
+            f"回测保护单触发 {protection.kind} {protection.contract} qty={protection.quantity} price={price}",
             "WARNING",
             bar.ts,
         )
@@ -2312,9 +2171,7 @@ class _BacktestCodeRuntimeView:
     def _minutes(self, symbol: str, timeframe: str) -> int:
         minutes = _minutes(timeframe)
         if (symbol, minutes) not in self._runtime.subscriptions:
-            raise StrategyRuntimeError(
-                f"品种 {symbol!r} 的周期 {timeframe!r} 不在策略订阅内"
-            )
+            raise StrategyRuntimeError(f"品种 {symbol!r} 的周期 {timeframe!r} 不在策略订阅内")
         return minutes
 
     def bars(self, symbol: str, timeframe: str, n: int) -> list[Bar]:
@@ -2336,18 +2193,18 @@ class _BacktestCodeRuntimeView:
         params_key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
         key = (symbol, timeframe, name, params_key)
         close_ts = rows[-1].ts + timedelta(minutes=minutes)
-        cached = self._runtime._indicator_cache.get(key)  # noqa: SLF001 - 回测适配器读指标缓存
+        cached = self._runtime.indicator_cache_get(key)
         if cached is not None and cached.bar_close_ts == close_ts:
             return cached
-        state = self._runtime._indicator_states.setdefault(key, {})  # noqa: SLF001 - 回测适配器读写指标状态
+        state = self._runtime.indicator_state(key)
         value = compute_indicator(name, params, rows, state)
         if value is None:
             # 数据不足：不写缓存（下一根继续尝试），由 SDK 转 UNKNOWN。
             return None
-        previous = self._runtime._indicator_prev.get(key)  # noqa: SLF001 - 回测适配器读指标缓存
+        previous = self._runtime.indicator_prev_get(key)
         result = IndicatorValue(value=value, prev=previous, bar_close_ts=close_ts)
-        self._runtime._indicator_prev[key] = value  # noqa: SLF001 - 回测适配器写指标 prev 缓存
-        self._runtime._indicator_cache[key] = result  # noqa: SLF001 - 回测适配器写指标结果缓存
+        self._runtime.indicator_prev_set(key, value)
+        self._runtime.indicator_cache_set(key, result)
         return result
 
     def position(self, symbol: str) -> PositionView | None:

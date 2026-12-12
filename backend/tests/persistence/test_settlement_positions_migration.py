@@ -31,10 +31,7 @@ COLUMN = "settlement_positions"
 LEGACY_SOURCE = "mig-pos-legacy"
 SNAPSHOT_SOURCE = "mig-pos-snapshot"
 TEST_DATE = datetime(2026, 1, 2, tzinfo=UTC)
-_SNAPSHOT_JSON = (
-    '[{"contract": "rb2701", "direction": "LONG", '
-    '"quantity": "2", "avg_price": "3044.5"}]'
-)
+_SNAPSHOT_JSON = '[{"contract": "rb2701", "direction": "LONG", "quantity": "2", "avg_price": "3044.5"}]'
 
 _INSERT_LEGACY = """
 INSERT INTO settlements (account_id, date, source, diff_summary, imported_at)
@@ -53,8 +50,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -82,9 +78,7 @@ async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -172,8 +166,7 @@ async def test_downgrade_fails_closed_when_positions_present(
             {"date": TEST_DATE, "source": SNAPSHOT_SOURCE},
         ),
         (
-            f"UPDATE settlements SET {COLUMN} = '{_SNAPSHOT_JSON}'::jsonb "
-            "WHERE source = :source",
+            f"UPDATE settlements SET {COLUMN} = '{_SNAPSHOT_JSON}'::jsonb WHERE source = :source",
             {"source": SNAPSHOT_SOURCE},
         ),
     )

@@ -173,7 +173,6 @@ QUOTE_BATCH_CHANNEL = "md.quotes.batch"
 QUOTE_BATCH_INTERVAL_SECONDS = 0.4
 
 
-
 def _opt(value: Any) -> str | None:
     if value is None or value != value:  # None / NaN
         return None
@@ -370,11 +369,7 @@ class QuoteBatchPublisher:
     ) -> bool:
         """到达节拍且有内容变化时发布一次；返回是否真的发出。"""
         moment = self._clock()
-        if (
-            not force
-            and self._last_at is not None
-            and moment - self._last_at < self._interval
-        ):
+        if not force and self._last_at is not None and moment - self._last_at < self._interval:
             return False
         self._last_at = moment
         batch = _batch_payload(quotes, now=now, symbols=symbols)
@@ -404,9 +399,7 @@ def _to_beijing(value: Any) -> pd.Timestamp:
     return pd.Timestamp(value, tz="UTC").tz_convert(CST.key).tz_localize(None)
 
 
-def _bar_payload(
-    row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool
-) -> dict[str, Any]:
+def _bar_payload(row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool) -> dict[str, Any]:
     """TQSDK kline row → bar payload（与 CTP 的 _bar_payload 约定一致）。
 
     F-82：实时 payload 必须显式携带 ``final``——消费侧对缺字段 fail-closed
@@ -432,9 +425,7 @@ def _bar_payload(
     }
 
 
-def _bar_from_row(
-    row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool = True
-) -> Bar:
+def _bar_from_row(row: Any, symbol: str, interval_minutes: int, contract: str, *, final: bool = True) -> Bar:
     """TQSDK kline row → 落盘 Bar。
 
     F-88：open_interest 必须取 close_oi，与 `_bar_payload` 发布口径一致；
@@ -512,9 +503,7 @@ def _payload_from_bar(bar: Bar, contract: str) -> dict[str, Any]:
     }
 
 
-def _tq_source_channels(
-    symbol: str, payload: Mapping[str, Any]
-) -> list[tuple[str, dict[str, Any]]]:
+def _tq_source_channels(symbol: str, payload: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """TQ 源频道发布计划（CTP-B）：只发 ``source=tq`` 的 bar。
 
     ``md.bar.tq.{symbol}`` 是 LIVE 策略/仲裁的 TQ 源；tick provisional
@@ -709,9 +698,7 @@ def _load_watermarks(klines: dict[tuple[str, str], Any]) -> dict[tuple[str, str]
     return watermarks
 
 
-def _local_day_seed_bars(
-    symbol: str, *, now: datetime | None = None
-) -> list[tuple[Bar, str]]:
+def _local_day_seed_bars(symbol: str, *, now: datetime | None = None) -> list[tuple[Bar, str]]:
     """本地 1m Parquet 中当前交易日窗口的已完成 1m（启动聚合 seed 用）。
 
     返回 ``(bar, source)``：source 来自 Parquet ``source`` 列（旧文件缺列/
@@ -762,26 +749,20 @@ def _local_day_seed_bars(
     ]
 
 
-def _merge_seed_bars(
-    local: list[tuple[Bar, str]], tq: list[Bar]
-) -> list[tuple[Bar, str]]:
+def _merge_seed_bars(local: list[tuple[Bar, str]], tq: list[Bar]) -> list[tuple[Bar, str]]:
     """合并启动 seed 1m：本地完整当日窗口打底，TQ 200 根覆盖同 ts 并补尾部。
 
     两者同 ts 以 TQ 最新值为准（source 标 ``tq``）；本地独有的窗口首根保留
     原 source（旧文件为 ``legacy``）——这正是 day open/high/volume 正确的
     关键。调用方据此拒绝把跨源/来源不可判定的桶写入 Parquet。
     """
-    merged: dict[datetime, tuple[Bar, str]] = {
-        bar.ts: (bar, source) for bar, source in local
-    }
+    merged: dict[datetime, tuple[Bar, str]] = {bar.ts: (bar, source) for bar, source in local}
     for bar in tq:
         merged[bar.ts] = (bar, "tq")
     return [merged[ts] for ts in sorted(merged)]
 
 
-def _seed_bucket_sources(
-    bar: Bar, entries: Sequence[tuple[Bar, str]]
-) -> set[str]:
+def _seed_bucket_sources(bar: Bar, entries: Sequence[tuple[Bar, str]]) -> set[str]:
     """seed 派生桶涉及的 1m 来源集合；无法判定时返回空集（调用方不写）。
 
     day 用 ``bucket_start`` 的交易日归属（夜盘归次一交易日），分钟周期用
@@ -798,9 +779,7 @@ def _seed_bucket_sources(
     return sources
 
 
-def _seed_writable_bars(
-    bars: Sequence[Bar], entries: Sequence[tuple[Bar, str]]
-) -> list[Bar]:
+def _seed_writable_bars(bars: Sequence[Bar], entries: Sequence[tuple[Bar, str]]) -> list[Bar]:
     """seed 派生桶中可安全落盘的桶：1m 来源集合必须恰好是 ``{"tq"}``。
 
     CTP/legacy/跨源或无法判定的桶一律不写（留 gap 给 backfill/build），
@@ -828,20 +807,14 @@ def _is_new_bar(seen: dict[tuple[str, str], str], key: tuple[str, str], ts: str)
     return True
 
 
-def _recent_session_end(
-    symbol: str, now: datetime, grace: timedelta = SESSION_FLUSH_GRACE
-) -> datetime | None:
+def _recent_session_end(symbol: str, now: datetime, grace: timedelta = SESSION_FLUSH_GRACE) -> datetime | None:
     """now 之前 grace 窗口内刚结束的 session 段结束时刻（无则 None）。
 
     多取未来 1 分钟再过滤 `end <= now`，避免 trading_segments 把区间末端
     裁剪成“伪结束时刻”（如 11:29:30 不应把 11:29:30 当收盘）。
     """
     low = now - grace
-    ends = [
-        hi
-        for _lo, hi in trading_segments(symbol, low, now + timedelta(minutes=1))
-        if low <= hi <= now
-    ]
+    ends = [hi for _lo, hi in trading_segments(symbol, low, now + timedelta(minutes=1)) if low <= hi <= now]
     return max(ends) if ends else None
 
 
@@ -868,9 +841,7 @@ def _queue_persist_bars(
     persistable = [
         bar
         for bar in bars
-        if bar.final
-        and not bar.partial
-        and (not bar.provisional or (allow_provisional_tick and tick_source))
+        if bar.final and not bar.partial and (not bar.provisional or (allow_provisional_tick and tick_source))
     ]
     if not persistable:
         return 0
@@ -1062,9 +1033,7 @@ def _with_retry[T](action: Callable[[], T], *, what: str) -> T:
 
 def _open_kline(api: Any, symbol: str) -> Any:
     """订阅单品种 1m 序列（显式 data_length=200，缺口上限与之一致）。"""
-    return api.get_kline_serial(
-        _tq_symbol(symbol), INTERVAL_SECONDS["1m"], data_length=TQ_KLINE_LENGTH
-    )
+    return api.get_kline_serial(_tq_symbol(symbol), INTERVAL_SECONDS["1m"], data_length=TQ_KLINE_LENGTH)
 
 
 def _subscribe_quotes(
@@ -1138,9 +1107,7 @@ def _subscribe_klines(
     return klines
 
 
-def _detect_startup_gap(
-    symbol: str, latest: datetime | None, first: datetime
-) -> dict[str, Any] | None:
+def _detect_startup_gap(symbol: str, latest: datetime | None, first: datetime) -> dict[str, Any] | None:
     """比较 Parquet 1m 水位与 TQ 序列首根，返回超窗缺口标记（无缺口 None）。
 
     只看交易分钟（`expected_minutes`），周末/午休/夜盘间隔不算缺口；
@@ -1316,11 +1283,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     def _clear_data_gap(symbol: str, interval: str, *, reason: str) -> None:
         """清除某周期缺口标记；symbol 级标记仅在无其他周期缺口时删除。"""
         r.delete(channel(f"md:data_gap:{symbol}:{interval}"))
-        other_keys = [
-            channel(f"md:data_gap:{symbol}:{name}")
-            for name in ("1m", *AGG_INTERVALS)
-            if name != interval
-        ]
+        other_keys = [channel(f"md:data_gap:{symbol}:{name}") for name in ("1m", *AGG_INTERVALS) if name != interval]
         if not r.exists(*other_keys):
             r.delete(channel(f"md:data_gap:{symbol}"))
         publish(
@@ -1395,11 +1358,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # 展示路径，C 批 LIVE 策略按 source 过滤，不得混入 TQ 源频道。
             for source_channel, source_payload in _tq_source_channels(symbol, payload):
                 publish(source_channel, source_payload)
-            if (
-                aggregated.final is not True
-                or aggregated.provisional
-                or aggregated.partial
-            ):
+            if aggregated.final is not True or aggregated.provisional or aggregated.partial:
                 # 非定稿只展示：默认不落盘（_queue_persist_bars 也会过滤）。
                 # 唯一例外是 session 末根 tick 1m 驱动的派生桶：先落盘再发布，
                 # 保证重启后 REST 仍可见（读端按 source=tick 映射 provisional）。
@@ -1421,10 +1380,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                                 "symbol": symbol,
                                 "interval": interval,
                                 "gap_start": aggregated.ts.isoformat(),
-                                "gap_end": (
-                                    aggregated.ts
-                                    + timedelta(minutes=aggregated.interval_minutes)
-                                ).isoformat(),
+                                "gap_end": (aggregated.ts + timedelta(minutes=aggregated.interval_minutes)).isoformat(),
                                 "missing_minutes": aggregated.interval_minutes,
                                 "tq_window": TQ_KLINE_LENGTH,
                                 "needs_backfill": False,
@@ -1492,9 +1448,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         try:
             refs = r.hgetall(channel(f"md:ctp:want:{int(account_id)}"))
         except Exception as exc:  # noqa: BLE001 - 观测失败按非引用拒绝（不跨合约放行）
-            logger.warning(
-                "读取 CTP 引用合约失败（account=%s）：%s", account_id, str(exc)[:120]
-            )
+            logger.warning("读取 CTP 引用合约失败（account=%s）：%s", account_id, str(exc)[:120])
             return False
         return wanted in {str(key).strip().lower() for key in refs}
 
@@ -1504,9 +1458,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         emit=publish,
     )
 
-    def _emit_canonical(
-        items: list[CanonicalBar], pending: dict[tuple[str, str, str], list[Bar]]
-    ) -> None:
+    def _emit_canonical(items: list[CanonicalBar], pending: dict[tuple[str, str, str], list[Bar]]) -> None:
         """发布仲裁产出的 canonical final，并按来源排队落盘。"""
         for item in items:
             publish(f"md.bar.{item.bar.symbol}", item.payload)
@@ -1531,9 +1483,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 mark_derived_dirty=_mark_derived_dirty,
             )
 
-    def _drain_ctp_bars(
-        pending: dict[tuple[str, str, str], list[Bar]], *, now: datetime
-    ) -> None:
+    def _drain_ctp_bars(pending: dict[tuple[str, str, str], list[Bar]], *, now: datetime) -> None:
         """消费 CTP 源频道（非阻塞）；单轮上限防止行情洪峰阻塞主循环。"""
         for _ in range(_CTP_BAR_DRAIN_LIMIT):
             msg = bar_ps.get_message(timeout=0)
@@ -1581,8 +1531,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         tq_bars: list[Bar] = []
         if kl is not None and len(kl) >= 2:
             tq_bars = [
-                _bar_from_row(_row_mapping(kl, index), symbol, 1, contract, final=True)
-                for index in range(len(kl) - 1)
+                _bar_from_row(_row_mapping(kl, index), symbol, 1, contract, final=True) for index in range(len(kl) - 1)
             ]
         local_entries = _local_day_seed_bars(symbol)
         entries = _merge_seed_bars(local_entries, tq_bars)
@@ -1623,9 +1572,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     )
                 if writable:
                     # skip_existing：磁盘已有官方 K 的 ts 一律保留，seed 只补空白
-                    append_bars(
-                        writable, symbol, name, skip_existing=True, source="tq"
-                    )
+                    append_bars(writable, symbol, name, skip_existing=True, source="tq")
         logger.info(
             "启动聚合补写 %s：%s",
             symbol,
@@ -1791,9 +1738,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # seed 不计入 tick 覆盖，单条启动快照不得产生可发布 final。
             _feed_forming_tick(symbol, quote, seed=True)
         # 启动初值批量：列表页订阅后立即有完整 86 品种快照（不必等下一次变化）
-        batch_publisher.maybe_publish(
-            quotes, now=datetime.now(), symbols=symbols, force=True
-        )
+        batch_publisher.maybe_publish(quotes, now=datetime.now(), symbols=symbols, force=True)
         last_push = time.time()
         last_slow = 0.0
         last_subscribe_retry = 0.0
@@ -1966,14 +1911,10 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     if not final:
                         # 1m forming：只发布 + 派生大周期 forming，不落盘
                         publish(f"md.bar.{symbol}", payload)
-                        forming_bar = _bar_from_row(
-                            row, symbol, minutes, contract, final=False
-                        )
+                        forming_bar = _bar_from_row(row, symbol, minutes, contract, final=False)
                         for aggregated in aggregator.on_forming(forming_bar):
                             agg_payload = _payload_from_bar(aggregated, contract)
-                            for source_channel, source_payload in _tq_source_channels(
-                                symbol, agg_payload
-                            ):
+                            for source_channel, source_payload in _tq_source_channels(symbol, agg_payload):
                                 publish(source_channel, source_payload)
                             publish(f"md.bar.{symbol}", agg_payload)
                         continue
@@ -1986,9 +1927,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         # TQ 200 根窗口已覆盖并补写到 gap_end，解除 1m 标记
                         _clear_data_gap(symbol, "1m", reason="tq_window_bridged")
                         gap_clearable.pop(symbol, None)
-                    if tick_final_state is not None and tick_final_state.take_insufficient(
-                        symbol, bar.ts
-                    ):
+                    if tick_final_state is not None and tick_final_state.take_insufficient(symbol, bar.ts):
                         # tick 覆盖不足的暂行缺口已被 TQ final 补齐
                         _clear_data_gap(symbol, "1m", reason="tq_final_arrived")
                     # TQ 定稿 final 交 canonical 仲裁：宽限内 CTP 优先，否则回退
@@ -2007,9 +1946,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                             *aggregated_rows,
                             *aggregator.override_final(bar),
                         ]
-                    _publish_aggregated(
-                        symbol, contract, aggregated_rows, pending_final, now=now_dt
-                    )
+                    _publish_aggregated(symbol, contract, aggregated_rows, pending_final, now=now_dt)
                     for gap_info in aggregator.pop_gaps():
                         _mark_data_gap(
                             {
@@ -2070,9 +2007,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                     publish(f"md.bar.{symbol}", payload)
                     for aggregated in _ensure_aggregator(symbol).on_forming(bar):
                         agg_payload = _payload_from_bar(aggregated, contract)
-                        for source_channel, source_payload in _tq_source_channels(
-                            symbol, agg_payload
-                        ):
+                        for source_channel, source_payload in _tq_source_channels(symbol, agg_payload):
                             publish(source_channel, source_payload)
                         publish(f"md.bar.{symbol}", agg_payload)
     except KeyboardInterrupt:

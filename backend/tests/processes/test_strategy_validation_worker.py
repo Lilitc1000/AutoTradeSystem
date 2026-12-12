@@ -45,7 +45,7 @@ CODE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        if ctx.position(bar.symbol) is None:\n"
-    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '            ctx.open(bar.symbol, "LONG", lots=1)\n'
     "        else:\n"
     "            ctx.close(bar.symbol)\n"
 )
@@ -183,9 +183,7 @@ def test_response_request_id_must_match() -> None:
         encode_response,
     )
 
-    raw = encode_response(
-        ValidationResponse(request_id="other", ok=True, result={"ok": True})
-    )
+    raw = encode_response(ValidationResponse(request_id="other", ok=True, result={"ok": True}))
     with pytest.raises(ValidationProtocolError):
         decode_response(raw, request_id="rid-1")
 
@@ -210,9 +208,7 @@ async def test_worker_writes_response_and_deletes_request() -> None:
     response = decode_response(resp_raw, request_id="rid-ok")
     assert response.ok is True
     assert request_key("autotrade", "rid-ok") not in redis.values
-    assert redis.ttl[response_key("autotrade", "rid-ok")] == (
-        settings.validation_response_ttl_seconds
-    )
+    assert redis.ttl[response_key("autotrade", "rid-ok")] == (settings.validation_response_ttl_seconds)
 
 
 async def test_worker_malformed_request_returns_error_and_never_runs() -> None:
@@ -227,9 +223,7 @@ async def test_worker_malformed_request_returns_error_and_never_runs() -> None:
     worker = StrategyValidationWorker(runner=_runner)
     await worker.process_request("bad", redis=redis)
 
-    response = decode_response(
-        redis.values[response_key("autotrade", "bad")], request_id="bad"
-    )
+    response = decode_response(redis.values[response_key("autotrade", "bad")], request_id="bad")
     assert response.ok is False
     assert response.error is not None
     assert response.error["code"] == "STRATEGY_DRY_RUN_UNAVAILABLE"
@@ -247,9 +241,7 @@ async def test_worker_runner_exception_is_explicit_error() -> None:
     worker = StrategyValidationWorker(runner=_runner)
     await worker.process_request("boom", redis=redis)
 
-    response = decode_response(
-        redis.values[response_key("autotrade", "boom")], request_id="boom"
-    )
+    response = decode_response(redis.values[response_key("autotrade", "boom")], request_id="boom")
     assert response.ok is False
     assert response.error is not None
     assert response.error["code"] == "STRATEGY_DRY_RUN_UNAVAILABLE"
@@ -274,9 +266,7 @@ async def test_worker_semaphore_limits_concurrency() -> None:
     for index in range(total):
         rid = f"rid-{index}"
         redis.lists.setdefault(jobs_key(settings.redis_key_prefix), []).append(rid)
-        redis.values[request_key(settings.redis_key_prefix, rid)] = encode_request(
-            _request(rid)
-        )
+        redis.values[request_key(settings.redis_key_prefix, rid)] = encode_request(_request(rid))
     active = 0
     max_active = 0
     release = asyncio.Event()
@@ -300,13 +290,7 @@ async def test_worker_semaphore_limits_concurrency() -> None:
     assert max_active == 2
     release.set()
     for _ in range(200):
-        if len(
-            [
-                key
-                for key in redis.values
-                if ":validation:resp:" in key
-            ]
-        ) == total:
+        if len([key for key in redis.values if ":validation:resp:" in key]) == total:
             break
         await asyncio.sleep(0.01)
     worker._stop.set()
@@ -348,9 +332,7 @@ def test_validation_modules_do_not_import_db_ctp_or_supervisor(path: Path) -> No
     )
     modules = _imported_modules(path)
     for module in modules:
-        assert not any(token in module for token in forbidden_tokens), (
-            f"{path.name} import {module}"
-        )
+        assert not any(token in module for token in forbidden_tokens), f"{path.name} import {module}"
 
 
 def _service_block(text: str, name: str) -> str:
@@ -366,9 +348,7 @@ def _service_block(text: str, name: str) -> str:
 
 
 def _config_lines(block: str) -> str:
-    return "\n".join(
-        line for line in block.splitlines() if not line.lstrip().startswith("#")
-    )
+    return "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
 
 
 def test_compose_validation_has_caps_but_no_db_or_ctp() -> None:
@@ -395,18 +375,14 @@ def test_compose_api_has_validation_url_without_caps() -> None:
 
 # ---------------------------------------------------------------- 真实 bwrap
 
-REQUIRES_BWRAP = pytest.mark.skipif(
-    shutil.which("bwrap") is None, reason="环境无 bwrap"
-)
+REQUIRES_BWRAP = pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
 
 
 @REQUIRES_BWRAP
 async def test_worker_real_bwrap_minimal_code_roundtrip() -> None:
     redis = FakeRedis()
     request = _request("rid-bwrap", profile="minimal")
-    redis.values[request_key(settings.redis_key_prefix, "rid-bwrap")] = encode_request(
-        request
-    )
+    redis.values[request_key(settings.redis_key_prefix, "rid-bwrap")] = encode_request(request)
     worker = StrategyValidationWorker()
 
     await worker.process_request("rid-bwrap", redis=redis)

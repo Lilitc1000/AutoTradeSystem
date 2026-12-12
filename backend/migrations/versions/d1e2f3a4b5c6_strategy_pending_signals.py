@@ -68,22 +68,14 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("risk_rule", sa.String(length=32), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
-        sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.CheckConstraint("interval_minutes > 0", name="ck_pending_interval_minutes"),
         sa.CheckConstraint("gap_atr_mult > 0", name="ck_pending_gap_atr_mult"),
         sa.CheckConstraint("gap_pct > 0", name="ck_pending_gap_pct"),
         sa.ForeignKeyConstraint(["owner_id"], ["web_users.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(
-            ["account_id"], ["trade_accounts.id"], ondelete="SET NULL"
-        ),
-        sa.ForeignKeyConstraint(
-            ["strategy_version_pk"], ["strategy_versions.id"], ondelete="SET NULL"
-        ),
+        sa.ForeignKeyConstraint(["account_id"], ["trade_accounts.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["strategy_version_pk"], ["strategy_versions.id"], ondelete="SET NULL"),
         sa.UniqueConstraint("pending_id"),
         sa.UniqueConstraint("signal_id"),
     )
@@ -97,9 +89,7 @@ def upgrade() -> None:
         "strategy_pending_signals",
         ["instance_id"],
     )
-    op.create_index(
-        "ix_strategy_pending_signals_status", "strategy_pending_signals", ["status"]
-    )
+    op.create_index("ix_strategy_pending_signals_status", "strategy_pending_signals", ["status"])
     op.create_index(
         "uq_pending_active",
         "strategy_pending_signals",
@@ -150,9 +140,7 @@ def downgrade() -> None:
     )
     op.drop_index("ix_pending_expires", table_name="strategy_pending_signals")
     op.drop_index("uq_pending_active", table_name="strategy_pending_signals")
-    op.drop_index(
-        "ix_strategy_pending_signals_status", table_name="strategy_pending_signals"
-    )
+    op.drop_index("ix_strategy_pending_signals_status", table_name="strategy_pending_signals")
     op.drop_index(
         "ix_strategy_pending_signals_instance_id",
         table_name="strategy_pending_signals",

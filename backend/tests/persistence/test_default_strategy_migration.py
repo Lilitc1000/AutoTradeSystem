@@ -37,8 +37,7 @@ def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedPr
     )
     if check:
         assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-            f"{proc.stderr}\n{proc.stdout}"
+            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
         )
     return proc
 
@@ -236,7 +235,5 @@ async def test_downgrade_drops_columns_but_keeps_user_strategies(alembic_env: st
         {"owner_id": user_id},
     )
     assert after[0][0] == 1
-    user = await _fetch_all(
-        url, "SELECT count(*) FROM web_users WHERE id = :user_id", {"user_id": user_id}
-    )
+    user = await _fetch_all(url, "SELECT count(*) FROM web_users WHERE id = :user_id", {"user_id": user_id})
     assert user[0][0] == 1

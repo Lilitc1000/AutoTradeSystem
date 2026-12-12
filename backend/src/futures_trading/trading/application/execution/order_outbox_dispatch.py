@@ -99,13 +99,10 @@ def _payload_problem(row: OrderOutbox) -> str | None:
     return None
 
 
-async def _mark_dead_poison(
-    row: OrderOutbox, problem: str, logger: logging.Logger
-) -> bool:
+async def _mark_dead_poison(row: OrderOutbox, problem: str, logger: logging.Logger) -> bool:
     """毒 payload 转 DEAD；日志含 outbox_id/错误码但不含完整 payload。"""
     logger.error(
-        "P0 outbox 毒 payload 转 DEAD outbox_id=%s account_id=%s idempotency_key=%s"
-        " error_code=%s",
+        "P0 outbox 毒 payload 转 DEAD outbox_id=%s account_id=%s idempotency_key=%s error_code=%s",
         row.outbox_id,
         row.account_id,
         row.idempotency_key,
@@ -166,10 +163,7 @@ async def dispatch_once(
             if await _mark_dead_poison(row, problem, log):
                 dead += 1
             continue
-        is_cancel = (
-            str(getattr(row, "command_type", None) or outbox.COMMAND_ORDER)
-            == outbox.COMMAND_CANCEL
-        )
+        is_cancel = str(getattr(row, "command_type", None) or outbox.COMMAND_ORDER) == outbox.COMMAND_CANCEL
         publisher = publish_cancel if is_cancel else publish
         if publisher is None:
             if await _mark_dead_poison(row, PUBLISH_CANCEL_MISSING, log):
@@ -190,8 +184,7 @@ async def dispatch_once(
                 now=current,
             )
             log.warning(
-                "outbox 发布失败 outbox_id=%s account_id=%s attempt=%s error=%s"
-                " 写回=%s",
+                "outbox 发布失败 outbox_id=%s account_id=%s attempt=%s error=%s 写回=%s",
                 row.outbox_id,
                 row.account_id,
                 row.attempt_count,
@@ -199,9 +192,7 @@ async def dispatch_once(
                 written,
             )
             continue
-        written = await outbox.mark_published(
-            row.outbox_id, lease_owner=lease_owner, now=current
-        )
+        written = await outbox.mark_published(row.outbox_id, lease_owner=lease_owner, now=current)
         if written:
             published += 1
         else:

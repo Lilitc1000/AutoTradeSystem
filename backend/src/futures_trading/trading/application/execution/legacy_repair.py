@@ -124,14 +124,9 @@ def _needs_followup(manual: Order, external: Order) -> bool:
         return True
     if Decimal(str(manual.quantity)) != Decimal(str(external.quantity)):
         return True
-    if _STATUS_RANK.get(str(manual.status), 0) < _STATUS_RANK.get(
-        str(external.status), 0
-    ):
+    if _STATUS_RANK.get(str(manual.status), 0) < _STATUS_RANK.get(str(external.status), 0):
         return True
-    if (
-        external.limit_price is not None
-        and Decimal(str(manual.limit_price or 0)) != Decimal(str(external.limit_price))
-    ):
+    if external.limit_price is not None and Decimal(str(manual.limit_price or 0)) != Decimal(str(external.limit_price)):
         return True
     return manual.reject_reason == MISSING_SUBMIT_PROJECTION
 
@@ -174,35 +169,21 @@ async def find_legacy_duplicates(
         parsed = parse_external_key(external.order_id)
         order_ref = str(external.order_ref or (parsed[2] if parsed else "") or "") or None
         front_id = external.front_id if external.front_id is not None else (parsed[0] if parsed else None)
-        session_id = (
-            external.session_id if external.session_id is not None else (parsed[1] if parsed else None)
-        )
+        session_id = external.session_id if external.session_id is not None else (parsed[1] if parsed else None)
         business_matches = [row for row in locals_ if _link_target(row, external)]
         matches = business_matches
         # 同一业务键多笔候选时，用时间差收敛；无法唯一确定则不猜。
         if len(matches) > 1:
-            timed_with_delta = [
-                (row, _seconds_between(row.created_at, external.created_at))
-                for row in matches
-            ]
-            timed: list[tuple[Order, float]] = [
-                (row, delta) for row, delta in timed_with_delta if delta is not None
-            ]
+            timed_with_delta = [(row, _seconds_between(row.created_at, external.created_at)) for row in matches]
+            timed: list[tuple[Order, float]] = [(row, delta) for row, delta in timed_with_delta if delta is not None]
             timed.sort(key=lambda item: item[1] or 0.0)
-            in_window = [
-                (row, delta)
-                for row, delta in timed
-                if delta <= LEGACY_LINK_TIME_WINDOW_SECONDS
-            ]
+            in_window = [(row, delta) for row, delta in timed if delta <= LEGACY_LINK_TIME_WINDOW_SECONDS]
             if len(in_window) == 1:
                 matches = [in_window[0][0]]
             elif len(timed) >= 2:
                 best, best_delta = timed[0]
                 second_delta = timed[1][1]
-                if (
-                    best_delta <= LEGACY_MAX_LINK_SECONDS
-                    and second_delta - best_delta >= LEGACY_LINK_MARGIN_SECONDS
-                ):
+                if best_delta <= LEGACY_MAX_LINK_SECONDS and second_delta - best_delta >= LEGACY_LINK_MARGIN_SECONDS:
                     matches = [best]
                 else:
                     matches = [row for row, _ in timed]
@@ -211,10 +192,7 @@ async def find_legacy_duplicates(
         trades_to_move = await _count_trades(session, int(external.id))
         if len(matches) == 1:
             target = matches[0]
-            already_done = (
-                external.reject_reason == LEGACY_DUPLICATE_REASON
-                and not _needs_followup(target, external)
-            )
+            already_done = external.reject_reason == LEGACY_DUPLICATE_REASON and not _needs_followup(target, external)
             candidates.append(
                 LegacyDuplicateCandidate(
                     account_id=external.account_id,
@@ -225,9 +203,7 @@ async def find_legacy_duplicates(
                     session_id=session_id,
                     action="skip" if already_done else "link",
                     trades_to_move=trades_to_move,
-                    time_delta_seconds=_seconds_between(
-                        target.created_at, external.created_at
-                    ),
+                    time_delta_seconds=_seconds_between(target.created_at, external.created_at),
                     reason="已修复（无需变更）" if already_done else None,
                 )
             )
@@ -260,10 +236,7 @@ async def find_legacy_duplicates(
                 action="ambiguous",
                 trades_to_move=trades_to_move,
                 time_delta_seconds=None,
-                reason=(
-                    f"业务键匹配到 {len(business_matches)} 个本地订单，"
-                    "时间窗口内无唯一候选（需人工核对）"
-                ),
+                reason=(f"业务键匹配到 {len(business_matches)} 个本地订单，时间窗口内无唯一候选（需人工核对）"),
             )
         )
     return candidates
@@ -298,12 +271,7 @@ async def apply_legacy_repair(
                     .execution_options(populate_existing=True)
                 )
             ).scalar_one_or_none()
-            if (
-                manual is None
-                or not candidate.order_ref
-                or candidate.front_id is None
-                or candidate.session_id is None
-            ):
+            if manual is None or not candidate.order_ref or candidate.front_id is None or candidate.session_id is None:
                 # 三字段不完整时无法完成关联：不标记外部行，留给人工核对。
                 stats["skipped"] += 1
                 continue
@@ -316,16 +284,12 @@ async def apply_legacy_repair(
             # 补齐三字段（只补缺失，不覆盖已有值）
             manual.order_ref = manual.order_ref or candidate.order_ref
             manual.front_id = manual.front_id if manual.front_id is not None else candidate.front_id
-            manual.session_id = (
-                manual.session_id if manual.session_id is not None else candidate.session_id
-            )
+            manual.session_id = manual.session_id if manual.session_id is not None else candidate.session_id
             # 合并委托量/委托价/状态（外部行是柜台快照，权威口径）。
             manual.quantity = Decimal(str(external.quantity))
             if external.limit_price is not None:
                 manual.limit_price = Decimal(str(external.limit_price))
-            if _STATUS_RANK.get(str(external.status), 0) >= _STATUS_RANK.get(
-                str(manual.status), 0
-            ):
+            if _STATUS_RANK.get(str(external.status), 0) >= _STATUS_RANK.get(str(manual.status), 0):
                 manual.status = str(external.status)
             # 提交投影失败标记已失效：三字段/委托量已由柜台快照补齐。
             if manual.reject_reason == MISSING_SUBMIT_PROJECTION:
@@ -336,9 +300,7 @@ async def apply_legacy_repair(
                 cast(
                     CursorResult[Any],
                     await session.execute(
-                        update(Trade)
-                        .where(Trade.order_pk == external.id)
-                        .values(order_pk=manual.id)
+                        update(Trade).where(Trade.order_pk == external.id).values(order_pk=manual.id)
                     ),
                 ).rowcount
                 or 0

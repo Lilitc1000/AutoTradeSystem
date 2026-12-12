@@ -196,10 +196,7 @@ class TestLateSource:
             )
             is None
         )
-        assert [
-            item.source
-            for item in selector.poll(close_ts + timedelta(seconds=5))
-        ] == [BAR_SOURCE_TQ_FALLBACK]
+        assert [item.source for item in selector.poll(close_ts + timedelta(seconds=5))] == [BAR_SOURCE_TQ_FALLBACK]
 
 
 class TestAccountIsolation:
@@ -217,9 +214,7 @@ class TestAccountIsolation:
             is None
         )
         # 该 ts 未被 B 账号占用：本账号仍可按 TQ 回退决策。
-        selector_grace = LiveBarSelector(
-            account_id=7, grace_seconds=0.0, started_at=BASE
-        )
+        selector_grace = LiveBarSelector(account_id=7, grace_seconds=0.0, started_at=BASE)
         selector_grace.offer(
             bar=bar,
             timeframe="1m",
@@ -384,13 +379,10 @@ def test_ir_export_snapshot_carries_bar_observability() -> None:
     runtime.on_signal_bar(signal, "s1")
     assert runtime.set_bar_source_blocked("rb", "BAR_SOURCE_UNAVAILABLE") is True
 
-    state = next(
-        item for item in runtime.export_snapshot().states if item.symbol == "rb"
-    )
+    state = next(item for item in runtime.export_snapshot().states if item.symbol == "rb")
     assert state.last_bar_source == BAR_SOURCE_TQ_FALLBACK
     assert state.last_bar_ts == signal.ts
     assert state.bar_blocked_reason == "BAR_SOURCE_UNAVAILABLE"
-
 
 
 def test_intent_book_records_bar_source() -> None:
@@ -427,7 +419,7 @@ _CODE_OPEN_SOURCE = (
     "\n"
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
-    "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '        ctx.open(bar.symbol, "LONG", lots=1)\n'
 )
 
 
@@ -456,8 +448,7 @@ def _bar_source_missing_events(runtime: object) -> list[object]:
     return [
         event
         for event in runtime.events  # type: ignore[attr-defined]
-        if event.event_type == "INTENT_REJECTED"
-        and event.payload.get("error_code") == "BAR_SOURCE_MISSING"
+        if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "BAR_SOURCE_MISSING"
     ]
 
 

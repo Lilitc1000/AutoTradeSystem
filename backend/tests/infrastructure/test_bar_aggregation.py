@@ -126,12 +126,8 @@ class TestBucketBoundaries:
         assert bucket_final_at("rb", _at(night, 22, 55), 5) == _at(night, 23, 0)
         assert bucket_final_at("rb", _at(night, 23, 0), 60) is None
         # cu 夜盘到 01:00；ag 到 02:30
-        assert bucket_final_at("cu", datetime(2026, 11, 11, 0, 0), 60) == datetime(
-            2026, 11, 11, 1, 0
-        )
-        assert bucket_final_at("ag", datetime(2026, 11, 11, 2, 0), 60) == datetime(
-            2026, 11, 11, 2, 30
-        )
+        assert bucket_final_at("cu", datetime(2026, 11, 11, 0, 0), 60) == datetime(2026, 11, 11, 1, 0)
+        assert bucket_final_at("ag", datetime(2026, 11, 11, 2, 0), 60) == datetime(2026, 11, 11, 2, 30)
         # 02:30 后无夜盘，03:00 桶不生成
         assert bucket_final_at("ag", datetime(2026, 11, 11, 3, 0), 60) is None
 
@@ -223,25 +219,17 @@ class TestMultiIntervalAggregator:
         day = "2026-11-10"
         agg = MultiIntervalAggregator("rb")
         rows = _feed(agg, _at(day, 11, 0), 30)  # 11:00–11:29
-        assert any(
-            bar.interval_minutes == 60 and bar.ts == _at(day, 11, 0) for bar in rows
-        )
+        assert any(bar.interval_minutes == 60 and bar.ts == _at(day, 11, 0) for bar in rows)
         rows = _feed(agg, _at(day, 14, 0), 60)  # 14:00–14:59
-        assert any(
-            bar.interval_minutes == 5 and bar.ts == _at(day, 14, 55) for bar in rows
-        )
-        assert any(
-            bar.interval_minutes == 60 and bar.ts == _at(day, 14, 0) for bar in rows
-        )
+        assert any(bar.interval_minutes == 5 and bar.ts == _at(day, 14, 55) for bar in rows)
+        assert any(bar.interval_minutes == 60 and bar.ts == _at(day, 14, 0) for bar in rows)
 
     def test_seed_skips_buckets_at_or_before_watermark(self) -> None:
         agg = MultiIntervalAggregator("rb")
         agg.restore_watermarks({"5m": _at("2026-11-10", 9, 0)})
         bars = [_bar(_at("2026-11-10", 9, minute), 3500 + minute) for minute in range(10)]
         rows = agg.seed(bars)
-        assert [bar.ts for bar in rows if bar.interval_minutes == 5] == [
-            _at("2026-11-10", 9, 5)
-        ]
+        assert [bar.ts for bar in rows if bar.interval_minutes == 5] == [_at("2026-11-10", 9, 5)]
 
     def test_seeded_1m_replay_is_not_late(self) -> None:
         """seed 已补写 14:59 派生桶后，实时回放同一 1m 不得再判 late。
@@ -318,9 +306,7 @@ class TestMultiIntervalAggregator:
         for minute in (1, 2, 3, 4):  # 缺首根 09:00
             agg.on_final(_bar(_at(day, 9, minute), 3500 + minute), now=_at(day, 9, minute))
         gaps = agg.pop_gaps()
-        assert [(gap.bucket_ts, gap.missing_minutes, gap.late) for gap in gaps] == [
-            (_at(day, 9, 0), 1, False)
-        ]
+        assert [(gap.bucket_ts, gap.missing_minutes, gap.late) for gap in gaps] == [(_at(day, 9, 0), 1, False)]
         assert agg.pending_buckets() == []
 
     def test_seed_skips_incomplete_bucket_and_advances_watermark(self) -> None:
@@ -330,9 +316,7 @@ class TestMultiIntervalAggregator:
         bars = [_bar(_at(day, 9, minute), 3500 + minute) for minute in range(2, 10)]
         rows = agg.seed(bars)
         # 09:00 桶缺 09:00/09:01 → 跳过；09:05 桶（09:05–09:09）完整 → 补写
-        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [
-            (_at(day, 9, 5), 5)
-        ]
+        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [(_at(day, 9, 5), 5)]
         # 水位已推进到 09:05：后续迟到 1m 不得重开不完整桶再 final
         agg.seed([_bar(_at(day, 9, 0), 3500)])
         assert agg.pending_buckets() == []
@@ -362,9 +346,7 @@ class TestMultiIntervalAggregator:
         for minute in range(4):
             agg.on_final(_bar(_at(day, 9, minute), 3500 + minute), now=_at(day, 9, minute))
         rows = agg.on_final(_bar(_at(day, 9, 4), 3504), now=_at(day, 9, 6))
-        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [
-            (_at(day, 9, 0), 5)
-        ]
+        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [(_at(day, 9, 0), 5)]
 
     def test_night_roll_keeps_last_contract(self) -> None:
         night = _at("2026-11-10", 21, 0)
@@ -428,16 +410,11 @@ class TestExtendedIntervalBoundaries:
         rows = _feed(agg, _at("2026-11-10", 9, 0), 2)
         assert rows == []
         rows = _feed(agg, _at("2026-11-10", 9, 2), 1)
-        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [
-            (_at("2026-11-10", 9, 0), 3)
-        ]
+        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [(_at("2026-11-10", 9, 0), 3)]
 
     def test_seed_supports_extended_intervals(self) -> None:
         agg = MultiIntervalAggregator("rb", {"3m": 3, "30m": 30, "4h": 240})
-        bars = [
-            _bar(_at("2026-11-10", 9, minute), 3500 + minute)
-            for minute in range(30)
-        ]
+        bars = [_bar(_at("2026-11-10", 9, minute), 3500 + minute) for minute in range(30)]
         rows = agg.seed(bars)
         threes = [bar for bar in rows if bar.interval_minutes == 3]
         assert [bar.ts for bar in threes] == [
@@ -559,9 +536,7 @@ class TestDayTradingDayAttribution:
         assert agg.on_final(_bar(_at("2026-11-10", 14, 59), 3540, symbol="zz")) == []
         assert agg.pending_buckets() == []
 
-    def test_day_skips_when_calendar_unavailable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_day_skips_when_calendar_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _raise(_day: object) -> bool:
             raise TradingCalendarError("test: 日历不可用")
 
@@ -604,9 +579,7 @@ class TestDayTradingDayAttribution:
         """无夜盘品种（IF）：day 聚合窗口就是当日 09:30–15:00。"""
         agg = MultiIntervalAggregator("IF", {"day": 1440})
         agg.on_final(_bar(_at("2026-11-10", 9, 30), 3500, symbol="IF", contract="IF2612"))
-        rows = agg.on_final(
-            _bar(_at("2026-11-10", 14, 59), 3540, symbol="IF", contract="IF2612")
-        )
+        rows = agg.on_final(_bar(_at("2026-11-10", 14, 59), 3540, symbol="IF", contract="IF2612"))
         assert [bar.ts for bar in rows] == [_at("2026-11-10", 0, 0)]
         assert rows[0].open == Price(Decimal("3499"))
 
@@ -620,9 +593,7 @@ class TestDayTradingDayAttribution:
                 _bar(_at("2026-11-11", 14, 59), 3620),
             ]
         )
-        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [
-            (_at("2026-11-11", 0, 0), 1440)
-        ]
+        assert [(bar.ts, bar.interval_minutes) for bar in rows] == [(_at("2026-11-11", 0, 0), 1440)]
 
     def test_day_watermark_skips_finalized_trading_day(self) -> None:
         agg = MultiIntervalAggregator("rb", {"day": 1440})
@@ -639,9 +610,7 @@ class TestDayTradingDayAttribution:
         # 夜盘/日盘已由 TQ 定稿，仅段末 tick 兜底是 provisional
         for ts in (_at("2026-11-09", 21, 0), _at("2026-11-10", 9, 0)):
             agg.on_final(_bar(ts, 3500))
-        rows = agg.on_final(
-            replace(_bar(_at("2026-11-10", 14, 59), 3540), provisional=True)
-        )
+        rows = agg.on_final(replace(_bar(_at("2026-11-10", 14, 59), 3540), provisional=True))
         assert len(rows) == 1 and rows[0].provisional is True
         corrected = agg.override_final(_bar(_at("2026-11-10", 14, 59), 3540))
         assert len(corrected) == 1
@@ -673,24 +642,16 @@ class TestDayTradingDayAttribution:
         assert [b for b in agg.on_final(_bar(_at("2026-11-10", 9, 0), 3500)) if b.interval_minutes == 1440] == []
         # 盘中 day forming 可见并实时跳动
         partial_rows = [
-            b
-            for b in agg.on_forming(_bar(_at("2026-11-10", 9, 1), 3501, final=False))
-            if b.interval_minutes == 1440
+            b for b in agg.on_forming(_bar(_at("2026-11-10", 9, 1), 3501, final=False)) if b.interval_minutes == 1440
         ]
         assert len(partial_rows) == 1
         assert partial_rows[0].final is False and partial_rows[0].partial is True
         # 收盘时刻首根仍缺失 → final 不发布、桶被放弃（不落盘）
-        assert [
-            b
-            for b in agg.on_final(_bar(_at("2026-11-10", 14, 59), 3540))
-            if b.interval_minutes == 1440
-        ] == []
+        assert [b for b in agg.on_final(_bar(_at("2026-11-10", 14, 59), 3540)) if b.interval_minutes == 1440] == []
         assert agg.pending_buckets() == []
         # 放弃后不再发布 partial forming
         assert [
-            b
-            for b in agg.on_forming(_bar(_at("2026-11-10", 14, 58), 3540, final=False))
-            if b.interval_minutes == 1440
+            b for b in agg.on_forming(_bar(_at("2026-11-10", 14, 58), 3540, final=False)) if b.interval_minutes == 1440
         ] == []
 
     def test_day_partial_forming_clears_when_first_bar_arrives(self) -> None:
@@ -698,16 +659,12 @@ class TestDayTradingDayAttribution:
         agg = MultiIntervalAggregator("rb", {"day": 1440})
         # 首根 21:00 的 forming 已到 → 非 partial
         first = [
-            b
-            for b in agg.on_forming(_bar(_at("2026-11-13", 21, 0), 3500, final=False))
-            if b.interval_minutes == 1440
+            b for b in agg.on_forming(_bar(_at("2026-11-13", 21, 0), 3500, final=False)) if b.interval_minutes == 1440
         ]
         assert len(first) == 1 and first[0].partial is False
         # 首根之后继续跳动
         nxt = [
-            b
-            for b in agg.on_forming(_bar(_at("2026-11-13", 21, 1), 3520, final=False))
-            if b.interval_minutes == 1440
+            b for b in agg.on_forming(_bar(_at("2026-11-13", 21, 1), 3520, final=False)) if b.interval_minutes == 1440
         ]
         assert len(nxt) == 1
         assert nxt[0].ts == _at("2026-11-16", 0, 0)  # 周五夜盘归下周一
@@ -755,8 +712,6 @@ class TestProvisionalPropagation:
 
     def test_seed_rejects_provisional_bars(self) -> None:
         agg = MultiIntervalAggregator("rb")
-        seeded = agg.seed(
-            [replace(_bar(_at("2026-11-10", 11, 29), 3529), provisional=True)]
-        )
+        seeded = agg.seed([replace(_bar(_at("2026-11-10", 11, 29), 3529), provisional=True)])
         assert seeded == []
         assert agg.pending_buckets() == []

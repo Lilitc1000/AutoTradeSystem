@@ -60,8 +60,10 @@ def main() -> int:
     args = parser.parse_args()
 
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()
-    print(f"[生命周期] interval={args.interval} 保留 {args.days} 天  品种 {len(symbols)} 个 "
-          f"{'(实际清理)' if args.apply else '(预览)'}")
+    print(
+        f"[生命周期] interval={args.interval} 保留 {args.days} 天  品种 {len(symbols)} 个 "
+        f"{'(实际清理)' if args.apply else '(预览)'}"
+    )
     kept = prune(args.interval, args.days, symbols, apply=args.apply)
     total = sum(kept.values())
     print(f"[完成] 保留总计 {total} 根（interval={args.interval}）")

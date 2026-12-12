@@ -59,9 +59,7 @@ async def _run_strategy_instances(
             .all()
         )
     if not instance_ids:
-        raise StrategyContractError(
-            409, "NO_INSTANCE", "该策略没有实例", strategy_id=strategy_id
-        )
+        raise StrategyContractError(409, "NO_INSTANCE", "该策略没有实例", strategy_id=strategy_id)
     results: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
     for instance_id in instance_ids:
@@ -81,20 +79,13 @@ async def _run_strategy_instances(
                     is_admin=is_admin,
                 )
             )
-            results.append(
-                {"instance_id": instance_id, "status": brief["status"]}
-            )
+            results.append({"instance_id": instance_id, "status": brief["status"]})
         except ValidationError as exc:
             failed.append(
                 {
                     "instance_id": instance_id,
                     "code": (
-                        getattr(exc, "code", None)
-                        or (
-                            "INSTANCE_START_FAILED"
-                            if start
-                            else "INSTANCE_STOP_FAILED"
-                        )
+                        getattr(exc, "code", None) or ("INSTANCE_START_FAILED" if start else "INSTANCE_STOP_FAILED")
                     ),
                     "message": str(exc),
                 }
@@ -191,14 +182,8 @@ async def _stop_instances_by_owner(
     live_only: bool,
     actor: str,
 ) -> list[str]:
-    owner_filter = (
-        StrategyInstance.owner_id.is_(None)
-        if owner_id is None
-        else StrategyInstance.owner_id == owner_id
-    )
-    stmt = select(StrategyInstance).where(
-        owner_filter, StrategyInstance.status.in_(ONLINE_STATUSES)
-    )
+    owner_filter = StrategyInstance.owner_id.is_(None) if owner_id is None else StrategyInstance.owner_id == owner_id
+    stmt = select(StrategyInstance).where(owner_filter, StrategyInstance.status.in_(ONLINE_STATUSES))
     rows = list((await session.execute(stmt.with_for_update())).scalars().all())
     if live_only:
         # B-016：按绑定账号 effective_environment 判定；无绑定/账号缺失按
@@ -208,17 +193,14 @@ async def _stop_instances_by_owner(
         if account_ids:
             env_rows = (
                 await session.execute(
-                    select(TradeAccount.id, TradeAccount.environment).where(
-                        TradeAccount.id.in_(account_ids)
-                    )
+                    select(TradeAccount.id, TradeAccount.environment).where(TradeAccount.id.in_(account_ids))
                 )
             ).all()
             envs = {int(account_id): environment for account_id, environment in env_rows}
         rows = [
             row
             for row in rows
-            if effective_environment(envs.get(int(row.account_id)) if row.account_id else None)
-            == "LIVE"
+            if effective_environment(envs.get(int(row.account_id)) if row.account_id else None) == "LIVE"
         ]
     if not rows:
         return []
@@ -299,9 +281,7 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
                     WebUser.live_enabled.label("live_enabled"),
                 )
                 .outerjoin(WebUser, WebUser.id == StrategyInstance.owner_id)
-                .outerjoin(
-                    TradeAccount, TradeAccount.id == StrategyInstance.account_id
-                )
+                .outerjoin(TradeAccount, TradeAccount.id == StrategyInstance.account_id)
                 .where(StrategyInstance.status.in_(ONLINE_STATUSES))
             )
         ).all()
@@ -323,10 +303,7 @@ async def list_permission_revoked_owners() -> list[dict[str, Any]]:
                 "live_only": False,
             }
             continue
-        if (
-            effective_environment(row.account_environment) == "LIVE"
-            and not bool(row.live_enabled)
-        ):
+        if effective_environment(row.account_environment) == "LIVE" and not bool(row.live_enabled):
             grouped.setdefault(
                 owner_id,
                 {

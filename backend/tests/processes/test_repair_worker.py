@@ -26,11 +26,7 @@ def _service_block(text: str, name: str) -> str:
     rest = text[start + len(marker) :]
     end = len(rest)
     for line in rest.splitlines(keepends=True):
-        if (
-            line.startswith("  ")
-            and not line.startswith("    ")
-            and line.rstrip().endswith(":")
-        ):
+        if line.startswith("  ") and not line.startswith("    ") and line.rstrip().endswith(":"):
             end = rest.index(line)
             break
     return rest[:end]
@@ -38,9 +34,7 @@ def _service_block(text: str, name: str) -> str:
 
 def _config_lines(block: str) -> str:
     """去掉注释行，避免注释里的关键词干扰安全断言。"""
-    return "\n".join(
-        line for line in block.splitlines() if not line.lstrip().startswith("#")
-    )
+    return "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
 
 
 def _entry(symbol: str, late_ts: str = "2026-11-06T14:55:00") -> dict[str, str]:
@@ -183,9 +177,7 @@ class TestRepairCycle:
     @pytest.fixture(autouse=True)
     def _complete_last_1m(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """默认前置检查读生产 1m；本类用显式覆盖或统一放行，避免依赖磁盘状态。"""
-        monkeypatch.setattr(
-            derived_repair, "incomplete_last_minute", lambda _s, _e: None
-        )
+        monkeypatch.setattr(derived_repair, "incomplete_last_minute", lambda _s, _e: None)
 
     def test_symbol_in_trading_window_is_deferred(self) -> None:
         repaired: list[list[str]] = []
@@ -238,9 +230,7 @@ class TestRepairCycle:
             ("2026-12-11T14:55:00", date(2026, 12, 11)),
         ],
     )
-    def test_only_late_ts_day_is_checked_and_cleared(
-        self, late_ts: str, expected_day: date
-    ) -> None:
+    def test_only_late_ts_day_is_checked_and_cleared(self, late_ts: str, expected_day: date) -> None:
         """只查 dirty late_ts 所属日：12-11 无 1m 不阻断 12-10 的清理。"""
         entries = [_entry("rb", late_ts)]
         checks: list[tuple[list[str], date]] = []
@@ -352,9 +342,7 @@ class TestRepairCycle:
         assert counts["cleared"] == 1
         assert json.loads(str(client.values[dirty_key])) == [new]
 
-    def test_shared_lock_prevents_build_when_other_service_holds_it(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_shared_lock_prevents_build_when_other_service_holds_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """maintenance/其它 worker 持有锁时，本轮直接延后且不调用 build。"""
         lock_key = f"{settings.redis_key_prefix}:md:derived_repair_lock:rb"
         client = _FakeRedis({lock_key: "other-service-token"})
@@ -377,9 +365,7 @@ class TestRepairCycle:
         assert counts["repaired"] == 0
         assert client.values[lock_key] == "other-service-token"
 
-    def test_global_build_lock_prevents_build(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_global_build_lock_prevents_build(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """maintenance 全量 build 持有全局构建锁时本轮不 build。"""
         lock_key = f"{settings.redis_key_prefix}:md:derived_build_lock"
         client = _FakeRedis({lock_key: "maintenance-token"})
@@ -402,9 +388,7 @@ class TestRepairCycle:
         assert counts["repaired"] == 0
         assert client.values[lock_key] == "maintenance-token"
 
-    def test_build_runs_under_global_lock_and_releases(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_build_runs_under_global_lock_and_releases(self, monkeypatch: pytest.MonkeyPatch) -> None:
         lock_key = f"{settings.redis_key_prefix}:md:derived_build_lock"
         client = _FakeRedis()
         inside: list[bool] = []
@@ -426,13 +410,9 @@ class TestRepairCycle:
         assert lock_key not in client.values
         assert counts["repaired"] == 1
 
-    def test_redis_unavailable_defers_without_building(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_redis_unavailable_defers_without_building(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _BrokenRedis(_FakeRedis):
-            def set(
-                self, _key: object, _value: object, **_options: object
-            ) -> bool:
+            def set(self, _key: object, _value: object, **_options: object) -> bool:
                 raise OSError("redis down")
 
         built: list[list[str]] = []
@@ -494,11 +474,7 @@ class TestRepairCycle:
                 clearer=lambda _client, _symbol, _entries: 1,
             )
 
-        summaries = [
-            rec.getMessage()
-            for rec in caplog.records
-            if rec.getMessage().startswith("repair_worker round:")
-        ]
+        summaries = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("repair_worker round:")]
         assert len(summaries) == 1
         assert "dirty=1" in summaries[0]
         assert "repaired=1" in summaries[0]
@@ -512,10 +488,7 @@ class TestRepairCycle:
         assert repaired == []
         assert counts["dirty"] == 0
 
-
-    def test_default_repair_uses_replace_start(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_default_repair_uses_replace_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         client = _FakeRedis()
         built: list[list[str]] = []
         monkeypatch.setattr(derived_repair, "_run_command", _build_recorder(built))
@@ -540,9 +513,7 @@ class TestRepairCycle:
         assert "--replace" not in built[0]
         assert counts["repaired"] == 1
 
-    def test_no_valid_late_ts_does_not_guess_full_replace(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_valid_late_ts_does_not_guess_full_replace(self, monkeypatch: pytest.MonkeyPatch) -> None:
         built: list[list[str]] = []
         monkeypatch.setattr(derived_repair, "_run_command", _build_recorder(built))
 
@@ -557,20 +528,14 @@ class TestRepairCycle:
         assert counts["repair_failed"] == 1
         assert counts["repaired"] == 0
 
-    def test_default_checker_keeps_dirty_on_skipped(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_default_checker_keeps_dirty_on_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """默认一致性检查遇到 skipped（无法验证）不得 compare-delete。"""
         monkeypatch.setattr(
             repair_worker,
             "consistency_report",
             lambda _symbols, day, **_kwargs: derived_consistency.ConsistencyReport(
                 day=day,
-                skipped=(
-                    derived_consistency.ConsistencyIssue(
-                        "rb", "1m", "", "skipped", "rb: 1m 无数据，跳过"
-                    ),
-                ),
+                skipped=(derived_consistency.ConsistencyIssue("rb", "1m", "", "skipped", "rb: 1m 无数据，跳过"),),
             ),
         )
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
@@ -585,20 +550,14 @@ class TestRepairCycle:
         assert counts["consistency_failed"] == 1
         assert cleared == []
 
-    def test_default_checker_allows_no_source_whitelist(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_default_checker_allows_no_source_whitelist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """NO_SOURCE 品种的 skipped 不阻塞 cleanup（显式白名单）。"""
         monkeypatch.setattr(
             repair_worker,
             "consistency_report",
             lambda _symbols, day, **_kwargs: derived_consistency.ConsistencyReport(
                 day=day,
-                skipped=(
-                    derived_consistency.ConsistencyIssue(
-                        "jr", "*", "", "skipped", "jr: NO_SOURCE 品种跳过"
-                    ),
-                ),
+                skipped=(derived_consistency.ConsistencyIssue("jr", "*", "", "skipped", "jr: NO_SOURCE 品种跳过"),),
             ),
         )
         entries = [_entry("jr")]
@@ -675,9 +634,7 @@ class TestIntervalConfig:
         assert repair_worker._configured_interval() == 15
 
     @pytest.mark.parametrize("value", ["0", "-5", "abc", "1.5"])
-    def test_invalid_env_fails_closed(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
-    ) -> None:
+    def test_invalid_env_fails_closed(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
         monkeypatch.setenv(repair_worker.REPAIR_INTERVAL_ENV, value)
         with pytest.raises(ValueError, match="非法|越界"):
             repair_worker._configured_interval()

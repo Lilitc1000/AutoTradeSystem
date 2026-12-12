@@ -27,12 +27,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "orders", sa.Column("broker_insert_time", sa.String(length=64), nullable=True)
-    )
-    op.add_column(
-        "orders", sa.Column("broker_trading_day", sa.String(length=8), nullable=True)
-    )
+    op.add_column("orders", sa.Column("broker_insert_time", sa.String(length=64), nullable=True))
+    op.add_column("orders", sa.Column("broker_trading_day", sa.String(length=8), nullable=True))
 
 
 def downgrade() -> None:

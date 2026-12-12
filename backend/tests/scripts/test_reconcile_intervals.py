@@ -111,10 +111,7 @@ class TestDeriveBuckets:
         assert counts.get("missing_1m", 0) == 0
 
     def test_missing_1m_is_recorded_per_bucket(self) -> None:
-        bars = [
-            _bar(_at("2026-11-10", 9, minute), 3500 + minute)
-            for minute in (0, 1, 3, 4)
-        ]
+        bars = [_bar(_at("2026-11-10", 9, minute), 3500 + minute) for minute in (0, 1, 3, 4)]
         facts, _, _, _ = script.derive_buckets(
             bars,
             "rb",
@@ -125,9 +122,7 @@ class TestDeriveBuckets:
         assert facts[_at("2026-11-10", 9, 0)].missing_1m == 1
 
     def test_current_day_and_unfinished_bucket_excluded(self) -> None:
-        bars = [
-            _bar(_at("2026-11-10", 9, minute), 3500 + minute) for minute in range(5)
-        ]
+        bars = [_bar(_at("2026-11-10", 9, minute), 3500 + minute) for minute in range(5)]
         same_day, counts, _, _ = script.derive_buckets(
             bars,
             "rb",
@@ -295,9 +290,7 @@ class TestReport:
         assert "pass-secret" not in text
         assert "<redacted>" in text
 
-    def test_write_reports_outputs_json_and_markdown_without_credentials(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_write_reports_outputs_json_and_markdown_without_credentials(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setenv("TQ_PASS", "pass-secret")
         report = {
             "generated_at": "2026-11-16T14:00:00",

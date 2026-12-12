@@ -51,9 +51,7 @@ def validate_roll_adjust(value: object) -> str:
     """校验并返回 roll_adjust；非法值抛 ``ValidationError``（fail-closed）。"""
     text = str(value)
     if text not in ROLL_ADJUST_MODES:
-        raise ValidationError(
-            f"roll_adjust 必须是 {'/'.join(ROLL_ADJUST_MODES)}，收到 {text}"
-        )
+        raise ValidationError(f"roll_adjust 必须是 {'/'.join(ROLL_ADJUST_MODES)}，收到 {text}")
     return text
 
 
@@ -139,11 +137,7 @@ def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[
             normalized[symbol] = list(bars)
             continue
         contracts = {str(bar.contract or "") for bar in bars}
-        months = {
-            contract.lower()
-            for contract in contracts
-            if _is_month_contract(symbol, contract)
-        }
+        months = {contract.lower() for contract in contracts if _is_month_contract(symbol, contract)}
         if any(not _is_month_contract(symbol, contract) for contract in contracts):
             label = f"{symbol}9999"
         elif len(months) == 1:
@@ -151,10 +145,7 @@ def normalize_contracts(bars_by_symbol: dict[str, list[Bar]]) -> dict[str, list[
         else:
             _reject_same_ts_contract_conflicts(symbol, bars)
             label = f"{symbol}9999"
-        normalized[symbol] = [
-            bar if str(bar.contract or "") == label else replace(bar, contract=label)
-            for bar in bars
-        ]
+        normalized[symbol] = [bar if str(bar.contract or "") == label else replace(bar, contract=label) for bar in bars]
     return normalized
 
 
@@ -166,28 +157,21 @@ def _reject_same_ts_contract_conflicts(symbol: str, bars: list[Bar]) -> None:
     for ts, labels in by_ts.items():
         if len(labels) > 1:
             raise ValidationError(
-                f"品种 {symbol} 回测同一时刻出现多个月份合约 {sorted(labels)} @ {ts}："
-                "同品种同刻只允许一个合约标签"
+                f"品种 {symbol} 回测同一时刻出现多个月份合约 {sorted(labels)} @ {ts}：同品种同刻只允许一个合约标签"
             )
 
 
 class RollBook:
     """symbol → 按时间升序的换月事件。"""
 
-    def __init__(
-        self, events: dict[str, list[RollEvent]], *, source_present: bool = True
-    ) -> None:
+    def __init__(self, events: dict[str, list[RollEvent]], *, source_present: bool = True) -> None:
         # 保留“有 key 但区间内 0 条”的品种，报告才能区分 NO_EVENT_DATA /
         # NO_EVENT_IN_RANGE（设计 §4 两种文案）。
         # source_present：事件文件是否存在。缺文件时报告须显式标记
         # NO_ROLL_DATA，不能伪装成“该品种无事件/不适用”（P1）。
         self.source_present = source_present
         self._known = set(events)
-        self._events = {
-            symbol: sorted(rows, key=lambda item: item.ts)
-            for symbol, rows in events.items()
-            if rows
-        }
+        self._events = {symbol: sorted(rows, key=lambda item: item.ts) for symbol, rows in events.items() if rows}
         # 精确匹配置信度高于大小写兜底：先建全量索引，冲突时保留首个。
         self._by_lower: dict[str, str] = {}
         for symbol in sorted(self._known):
@@ -218,9 +202,7 @@ class RollBook:
         for symbol, rows in raw.items():
             if not isinstance(rows, list):
                 continue
-            events[str(symbol)] = [
-                RollEvent.from_dict(str(symbol), row) for row in rows if isinstance(row, dict)
-            ]
+            events[str(symbol)] = [RollEvent.from_dict(str(symbol), row) for row in rows if isinstance(row, dict)]
         return cls(events)
 
     @classmethod
@@ -271,11 +253,7 @@ class RollBook:
         if start is None and end is None:
             return self
         filtered = {
-            symbol: [
-                event
-                for event in rows
-                if self._trading_day_in_scope(event.ts, start, end)
-            ]
+            symbol: [event for event in rows if self._trading_day_in_scope(event.ts, start, end)]
             for symbol, rows in self._events.items()
         }
         kept = RollBook(filtered, source_present=self.source_present)
@@ -284,19 +262,14 @@ class RollBook:
         kept._by_lower = dict(self._by_lower)
         return kept
 
-    def _trading_day_in_scope(
-        self, ts: datetime, start: date | None, end: date | None
-    ) -> bool:
+    def _trading_day_in_scope(self, ts: datetime, start: date | None, end: date | None) -> bool:
         """事件 ts 所属交易日是否落在 [start, end]（fail-closed）。"""
         try:
             trading_day = trading_day_of(ts)
         except TradingCalendarError as exc:
-            raise ValidationError(
-                f"交易日历不可用，换月事件区间裁剪无法判定（fail-closed）：{exc}"
-            ) from exc
-        return (start is None or trading_day >= start) and (
-            end is None or trading_day <= end
-        )
+            raise ValidationError(f"交易日历不可用，换月事件区间裁剪无法判定（fail-closed）：{exc}") from exc
+        return (start is None or trading_day >= start) and (end is None or trading_day <= end)
+
     def symbols(self) -> list[str]:
         return sorted(self._events)
 
@@ -304,9 +277,7 @@ class RollBook:
         return [event for rows in self._events.values() for event in rows if event.ts == ts]
 
     def stats(self, symbols: list[str] | None = None) -> dict[str, int]:
-        rows = [
-            event for symbol in (symbols or self.symbols()) for event in self.events(symbol)
-        ]
+        rows = [event for symbol in (symbols or self.symbols()) for event in self.events(symbol)]
         verified = sum(1 for event in rows if event.verified)
         return {
             "roll_count": len(rows),
@@ -317,9 +288,7 @@ class RollBook:
             "roll_tq_daily": sum(1 for event in rows if event.source == "tq_daily"),
             "roll_tdx": sum(1 for event in rows if event.source in {"tdx", "l7_l8"}),
             "roll_tqsdk": sum(1 for event in rows if event.source == "tqsdk"),
-            "roll_mapping_exceptions": sum(
-                1 for event in rows if event.mapping_override
-            ),
+            "roll_mapping_exceptions": sum(1 for event in rows if event.mapping_override),
         }
 
     def apply_contracts(self, bars: list[Bar], contract_map: MainContractMap) -> list[Bar]:
@@ -334,9 +303,7 @@ class RollBook:
         try:
             return trading_day_of(moment)
         except TradingCalendarError as exc:
-            raise ValidationError(
-                f"交易日历不可用，复权边界无法判定（fail-closed）：{exc}"
-            ) from exc
+            raise ValidationError(f"交易日历不可用，复权边界无法判定（fail-closed）：{exc}") from exc
 
     def adjust_bars(
         self,
@@ -364,9 +331,7 @@ class RollBook:
         if not events or mode == "none":
             return list(bars)
         # 事件交易日只与事件相关，逐事件算一次；bar 逐根判定（Q5）。
-        timelines = [
-            (self._trading_day_fail_closed(event.ts), event) for event in events
-        ]
+        timelines = [(self._trading_day_fail_closed(event.ts), event) for event in events]
         adjusted: list[Bar] = []
         for bar in bars:
             bar_td = self._trading_day_fail_closed(bar.ts)

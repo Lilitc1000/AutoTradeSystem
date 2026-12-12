@@ -267,11 +267,7 @@ class TestProtectiveMigration:
                 cost_basis_price=Decimal("3000"),
                 cost_basis_source="BROKER_AVG",
                 broker_avg_price=Decimal("3000"),
-                protectives=(
-                    protective(
-                        quantity=q("5"), instance_id=None, oco_group=None
-                    ),
-                ),
+                protectives=(protective(quantity=q("5"), instance_id=None, oco_group=None),),
             )
         )
 
@@ -287,11 +283,7 @@ class TestProtectiveMigration:
                 external_qty=q("0"),
                 cost_basis_price=Decimal("3000"),
                 broker_avg_price=Decimal("3000"),
-                protectives=(
-                    protective(
-                        quantity=q("5"), instance_id=None, oco_group=None
-                    ),
-                ),
+                protectives=(protective(quantity=q("5"), instance_id=None, oco_group=None),),
             )
         )
 
@@ -307,9 +299,7 @@ class TestProtectiveMigration:
                 today_qty=q("0"),
                 yesterday_qty=q("8"),
                 broker_avg_price=None,
-                protectives=(
-                    protective(protective_id="po-manual", quantity=q("5"), instance_id=None),
-                ),
+                protectives=(protective(protective_id="po-manual", quantity=q("5"), instance_id=None),),
             )
         )
 

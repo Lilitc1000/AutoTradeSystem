@@ -298,9 +298,7 @@ def _build_trend_pullback(params: dict[str, Any]) -> dict[str, Any]:
                                 "type": "OPEN",
                                 "direction": "LONG",
                                 "lots": "risk",
-                                "stop": _stop(
-                                    atr_mult, confirm_tf, atr_period=atr_period
-                                ),
+                                "stop": _stop(atr_mult, confirm_tf, atr_period=atr_period),
                                 "take_profit": _take_profit_from_rr(params["rr"]),
                             }
                         ],

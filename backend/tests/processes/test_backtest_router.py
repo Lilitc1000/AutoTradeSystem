@@ -57,6 +57,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
         return _code_strategy()
 
     monkeypatch.setattr(backtest, "get_default_strategy", _default)
+
+
 async def _list(
     user: SimpleNamespace,
     *,
@@ -65,9 +67,7 @@ async def _list(
     owner_id: int | None = None,
 ) -> dict[str, object]:
     """直接调用路由时补齐 FastAPI Query 默认值。"""
-    return await backtest.list_runs(
-        user, limit=limit, scope=scope, owner_id=owner_id
-    )
+    return await backtest.list_runs(user, limit=limit, scope=scope, owner_id=owner_id)
 
 
 async def _trades(
@@ -123,11 +123,7 @@ async def _seed_runs(db: Database) -> None:
         )
         run_pk = int(
             (
-                await session.execute(
-                    select(models.BacktestRun.id).where(
-                        models.BacktestRun.run_id == "bt-user-a"
-                    )
-                )
+                await session.execute(select(models.BacktestRun.id).where(models.BacktestRun.run_id == "bt-user-a"))
             ).scalar_one()
         )
         # 三笔成交：验证分页 total 与 ts 顺序。
@@ -178,9 +174,7 @@ async def _seed_runs(db: Database) -> None:
 
 
 class TestListRuns:
-    async def test_normal_user_sees_only_own(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_normal_user_sees_only_own(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         result = await _list(_user(8101))
@@ -190,18 +184,14 @@ class TestListRuns:
         assert result["runs"][0]["start_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
         assert result["runs"][0]["end_date"] == datetime(2026, 11, 10, tzinfo=UTC).isoformat()
 
-    async def test_normal_user_scope_all_is_403(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_normal_user_scope_all_is_403(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
             await _list(_user(8101), scope="all")
         assert exc.value.status_code == 403
 
-    async def test_normal_user_other_owner_is_403(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_normal_user_other_owner_is_403(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
@@ -218,9 +208,7 @@ class TestListRuns:
         assert mine["runs"] == []
         all_runs = await _list(admin, scope="all")
         assert {run["run_id"] for run in all_runs["runs"]} == {"bt-user-a", "bt-user-b"}
-        assert next(run for run in all_runs["runs"] if run["run_id"] == "bt-user-b")[
-            "strategy_name"
-        ] is None
+        assert next(run for run in all_runs["runs"] if run["run_id"] == "bt-user-b")["strategy_name"] is None
 
     async def test_admin_owner_filter_and_missing_owner_404(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
@@ -236,9 +224,7 @@ class TestListRuns:
 
 
 class TestRunTrades:
-    async def test_pagination_total_and_order(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_pagination_total_and_order(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         page = await _trades("bt-user-a", _user(8101), offset=1, limit=1)
@@ -248,9 +234,7 @@ class TestRunTrades:
         assert page["trades"][0]["offset"] == "CLOSE"
         assert Decimal(page["trades"][0]["pnl"]) == Decimal("10")
 
-    async def test_trade_cost_fields_contract(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_trade_cost_fields_contract(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """RC-C2：API 透出 slippage_cost/fee_detail；缺失保持 null。"""
         await _seed_runs(db)
         _wire(monkeypatch, db)
@@ -284,9 +268,7 @@ class TestRunTrades:
 class TestRunTimeline:
     """回测时间线 API（鉴权/参数转发/空结果）。"""
 
-    async def test_timeline_returns_parquet_payload(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_timeline_returns_parquet_payload(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         calls: dict[str, Any] = {}
@@ -317,9 +299,7 @@ class TestRunTimeline:
             "event_type": "CONDITION_TRUE",
         }
 
-    async def test_timeline_other_user_is_404(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_timeline_other_user_is_404(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
@@ -339,14 +319,10 @@ class TestRunTimeline:
 class TestRunEquity:
     """权益曲线只读 Parquet：旧任务 report.equity_curve 残留不再回退。"""
 
-    async def _set_report(
-        self, db: Database, run_id: str, report: dict[str, Any] | None
-    ) -> None:
+    async def _set_report(self, db: Database, run_id: str, report: dict[str, Any] | None) -> None:
         async with db.session() as session:
             run = (
-                await session.execute(
-                    select(models.BacktestRun).where(models.BacktestRun.run_id == run_id)
-                )
+                await session.execute(select(models.BacktestRun).where(models.BacktestRun.run_id == run_id))
             ).scalar_one()
             run.report = report
 
@@ -360,15 +336,11 @@ class TestRunEquity:
             {"equity_curve": [{"ts": "2026-11-10T00:00:00+00:00", "equity": "1000000"}]},
         )
         _wire(monkeypatch, db)
-        monkeypatch.setattr(
-            backtest, "load_equity_curve", lambda *_args, **_kwargs: []
-        )
+        monkeypatch.setattr(backtest, "load_equity_curve", lambda *_args, **_kwargs: [])
         result = await backtest.get_equity("bt-user-a", _user(8101), max_points=2000)
         assert result == {"run_id": "bt-user-a", "points": []}
 
-    async def test_new_task_returns_parquet_points(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_new_task_returns_parquet_points(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         points = [{"ts": "2026-11-10T00:00:00+00:00", "equity": "1000000"}]
@@ -388,9 +360,7 @@ class TestRunEquity:
 class TestCreateJobDefaultVersion:
     async def _seed_strategy(self, db: Database) -> tuple[SimpleNamespace, str]:
         async with db.session() as session:
-            user = models.WebUser(
-                username="bt-owner", password_hash="x", role="user"
-            )
+            user = models.WebUser(username="bt-owner", password_hash="x", role="user")
             session.add(user)
             await session.flush()
             user_id = int(user.id)
@@ -402,9 +372,7 @@ class TestCreateJobDefaultVersion:
         )
         return _user(user_id), strategy["strategy_id"]
 
-    async def test_missing_version_uses_current_version(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_version_uses_current_version(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         user, strategy_id = await self._seed_strategy(db)
         captured: dict[str, object] = {}
@@ -435,9 +403,7 @@ class TestCreateJobDefaultVersion:
         assert result["run_id"] == "bt-fake"
         assert captured["version"] == 2
 
-    async def test_explicit_missing_version_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_explicit_missing_version_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         user, strategy_id = await self._seed_strategy(db)
         with pytest.raises(HTTPException) as exc:
@@ -454,9 +420,7 @@ class TestCreateJobDefaultVersion:
 
 
 class TestRunDetailSummary:
-    async def test_detail_exposes_actual_range(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_detail_exposes_actual_range(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_runs(db)
         _wire(monkeypatch, db)
         detail = await backtest.get_run("bt-user-a", _user(8101))
@@ -471,9 +435,7 @@ class TestCreateJobDateRange:
         with pytest.raises(PydanticValidationError):
             backtest.JobRequest(symbols=["rb"], start_date="2026-13-01")
 
-    async def test_start_after_end_is_422(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_start_after_end_is_422(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _default(*, owner_id: int) -> dict[str, Any]:
             del owner_id
             return _code_strategy()
@@ -508,6 +470,7 @@ class TestRollAdjustSingleSource:
 
 class TestCreateJobRollAdjust:
     """B-5：roll_adjust 三种合法值通过请求入口，非法值 422（Pydantic）。"""
+
     @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
     async def test_request_accepts_three_modes(self, value: str) -> None:
         req = backtest.JobRequest(symbols=["rb"], roll_adjust=value)
@@ -520,9 +483,7 @@ class TestCreateJobRollAdjust:
         with pytest.raises(PydanticValidationError):
             backtest.JobRequest(symbols=["rb"], roll_adjust="backward")
 
-    async def test_create_job_passes_roll_adjust_to_spec(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_create_job_passes_roll_adjust_to_spec(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         captured: dict[str, object] = {}
 
@@ -540,9 +501,7 @@ class TestCreateJobRollAdjust:
         monkeypatch.setattr(backtest, "record_audit", _noop)
 
         result = await backtest.create_job(
-            backtest.JobRequest(
-                symbols=["rb"], signal_intervals=["15m"], roll_adjust="none"
-            ),
+            backtest.JobRequest(symbols=["rb"], signal_intervals=["15m"], roll_adjust="none"),
             _user(8101),
         )
         assert result["run_id"] == "bt-roll-adjust"
@@ -604,9 +563,7 @@ async def _seed_scan_strategy(
     db: Database, *, kind: str, plan: dict[str, Any] | None = None
 ) -> tuple[SimpleNamespace, str]:
     async with db.session() as session:
-        user = models.WebUser(
-            username=f"scan-{kind}", password_hash="x", role="admin"
-        )
+        user = models.WebUser(username=f"scan-{kind}", password_hash="x", role="admin")
         session.add(user)
         await session.flush()
         user_id = int(user.id)
@@ -620,9 +577,7 @@ async def _seed_scan_strategy(
     async with db.session() as session:
         version = (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy["id"]
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy["id"])
             )
         ).scalar_one()
         version.kind = kind
@@ -662,9 +617,7 @@ class TestScanStrategyDispatch:
         async def _fake_cost(_raw: dict[str, Any]):
             return legacy_cost_model()
 
-        async def _fake_submit(
-            raw: dict[str, Any], snapshot: dict[str, Any]
-        ) -> dict[str, Any]:
+        async def _fake_submit(raw: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
             captured["raw"] = raw
             captured["snapshot"] = snapshot
             return result or {
@@ -685,9 +638,7 @@ class TestScanStrategyDispatch:
         monkeypatch.setattr(backtest, "submit_scan", _fake_submit)
         return captured
 
-    async def test_code_scan_runs_in_sandbox(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_code_scan_runs_in_sandbox(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         captured = await self._wire_scan(monkeypatch)
         user, strategy_id = await _seed_scan_strategy(
@@ -695,9 +646,7 @@ class TestScanStrategyDispatch:
             kind="CODE",
             plan=_code_strategy()["versions"][0]["plan"],
         )
-        result = await backtest.create_scan(
-            _scan_request(strategy_id=strategy_id), user
-        )
+        result = await backtest.create_scan(_scan_request(strategy_id=strategy_id), user)
         assert captured["raw"]["strategy_code"] == CODE
         assert captured["raw"]["strategy_id"] == strategy_id
         assert captured["raw"]["strategy_version"] == 1
@@ -705,9 +654,7 @@ class TestScanStrategyDispatch:
         assert captured["snapshot"]["profiles"]
         assert result["strategy_id"] == strategy_id
 
-    async def test_legacy_scan_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_legacy_scan_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         await self._wire_scan(monkeypatch)
         user, strategy_id = await _seed_scan_strategy(db, kind="LEGACY")
@@ -716,9 +663,7 @@ class TestScanStrategyDispatch:
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "LEGACY_BACKTEST_READONLY"
 
-    async def test_default_strategy_used_when_absent(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_default_strategy_used_when_absent(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         captured = await self._wire_scan(monkeypatch)
 
@@ -727,15 +672,11 @@ class TestScanStrategyDispatch:
             return _code_strategy()
 
         monkeypatch.setattr(backtest, "get_default_strategy", _default)
-        result = await backtest.create_scan(
-            _scan_request(), _user(8301, "admin")
-        )
+        result = await backtest.create_scan(_scan_request(), _user(8301, "admin"))
         assert captured["raw"]["strategy_id"] == "stg-default"
         assert result["strategy_id"] == "stg-default"
 
-    async def test_no_default_strategy_is_422(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_no_default_strategy_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
 
         async def _none(*, owner_id: int) -> None:
@@ -748,9 +689,7 @@ class TestScanStrategyDispatch:
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "STRATEGY_REQUIRED"
 
-    async def test_structure_error_precedes_cost_model(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_structure_error_precedes_cost_model(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """设计 §5.1：结构/周期预检先于成本模型构建。"""
         _wire(monkeypatch, db)
 
@@ -808,9 +747,7 @@ class TestCreateJobRuntimeGate:
             async with db.session() as session:
                 version = (
                     await session.execute(
-                        select(models.StrategyVersion).where(
-                            models.StrategyVersion.strategy_pk == strategy["id"]
-                        )
+                        select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy["id"])
                     )
                 ).scalar_one()
                 version.kind = "LEGACY"
@@ -821,9 +758,7 @@ class TestCreateJobRuntimeGate:
             async with db.session() as session:
                 version = (
                     await session.execute(
-                        select(models.StrategyVersion).where(
-                            models.StrategyVersion.strategy_pk == strategy["id"]
-                        )
+                        select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy["id"])
                     )
                 ).scalar_one()
                 version.kind = "IR"
@@ -848,9 +783,7 @@ class TestCreateJobRuntimeGate:
                 version.compiled_hash = "b" * 64
         return user_id, str(strategy["strategy_id"])
 
-    async def test_legacy_version_is_readonly(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_legacy_version_is_readonly(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         user_id, strategy_id = await self._seed(db, "LEGACY")
         with pytest.raises(HTTPException) as exc:
@@ -865,9 +798,7 @@ class TestCreateJobRuntimeGate:
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "LEGACY_BACKTEST_READONLY"
 
-    async def test_ir_version_creates_ir_backtest_job(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_ir_version_creates_ir_backtest_job(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """IR 版本走 IR 引擎；universe/timeframes/execution 取冻结 PLAN。"""
         _wire(monkeypatch, db)
         user_id, strategy_id = await self._seed(db, "IR")

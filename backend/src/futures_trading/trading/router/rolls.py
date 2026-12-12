@@ -131,9 +131,7 @@ async def list_all(
 async def detail(plan_id: str, user: CurrentUser) -> dict[str, Any]:
     """计划详情：腿、事件、风险事件、失败原因与成本（无基准价 NOT_APPLICABLE）。"""
     try:
-        return await get_roll_plan(
-            plan_id, owner_id=int(user.id), is_admin=_admin(user)
-        )
+        return await get_roll_plan(plan_id, owner_id=int(user.id), is_admin=_admin(user))
     except RollError as exc:
         raise _roll_error(exc) from exc
 
@@ -160,9 +158,7 @@ async def create(payload: RollCreate, user: CurrentUser) -> dict[str, Any]:
 
 
 @router.post("/{plan_id}/retry")
-async def retry(
-    plan_id: str, payload: RollAction, user: CurrentUser
-) -> dict[str, Any]:
+async def retry(plan_id: str, payload: RollAction, user: CurrentUser) -> dict[str, Any]:
     """人工重试：仅 ``MANUAL_REQUIRED``/``RETRY_WAIT``，否则 409。"""
     try:
         return await retry_roll_plan(
@@ -179,9 +175,7 @@ async def retry(
 
 
 @router.post("/{plan_id}/manual-resolve")
-async def manual_resolve(
-    plan_id: str, payload: RollResolve, user: CurrentUser
-) -> dict[str, Any]:
+async def manual_resolve(plan_id: str, payload: RollResolve, user: CurrentUser) -> dict[str, Any]:
     """人工确认已线下处理（原因必填）；仅 ``MANUAL_REQUIRED``。"""
     try:
         return await manual_resolve_roll_plan(
@@ -198,9 +192,7 @@ async def manual_resolve(
 
 
 @router.post("/{plan_id}/cancel")
-async def cancel(
-    plan_id: str, payload: RollAction, user: CurrentUser
-) -> dict[str, Any]:
+async def cancel(plan_id: str, payload: RollAction, user: CurrentUser) -> dict[str, Any]:
     """取消未提交平旧/无成交的计划；已提交平旧或终态返回 409。"""
     try:
         return await cancel_roll_plan(

@@ -55,11 +55,7 @@ def test_repair_table_only_fills_two_metadata_columns(tmp_path: Path) -> None:
     assert repaired.column("interval_minutes").to_pylist() == [3.0] * 4
     # 已有非空值不得被覆盖
     assert samples  # 至少记录了缺失样本
-    other = [
-        column
-        for column in table.column_names
-        if column not in {"symbol", "interval_minutes"}
-    ]
+    other = [column for column in table.column_names if column not in {"symbol", "interval_minutes"}]
     assert repaired.select(other).equals(table.select(other))
 
 

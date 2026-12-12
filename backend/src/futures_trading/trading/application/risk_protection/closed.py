@@ -32,9 +32,7 @@ async def _closed_quantity(session: Any, protective_id: str) -> Decimal:
     return Decimal(str(total or 0))
 
 
-async def _closed_projection_state(
-    session: Any, protective_id: str
-) -> tuple[Decimal, Decimal]:
+async def _closed_projection_state(session: Any, protective_id: str) -> tuple[Decimal, Decimal]:
     """本保护单平仓成交投影：(trades 汇总, 订单累计成交量汇总)。
 
     前者是账本权威；后者来自订单回报/快照。若前者小于后者，说明有成交
@@ -54,9 +52,7 @@ async def _closed_projection_state(
     return trade_total, Decimal(str(order_total or 0))
 
 
-async def protective_closed_quantity(
-    protective_id: str, *, db_session: AsyncSession | None = None
-) -> Decimal:
+async def protective_closed_quantity(protective_id: str, *, db_session: AsyncSession | None = None) -> Decimal:
     """该保护单触发后已平仓的成交量（按执行器 signal_id 精确归集）。
 
     同一账户/合约可能有多个保护单同时持仓；只有 ``signal_id =
@@ -84,11 +80,7 @@ async def protective_parent_remaining(
     async def _resolve(session: Any) -> tuple[Decimal | None, str | None]:
         if not parent_order_id:
             return None, "保护单缺少父订单，无法确认本单剩余量"
-        parent = (
-            await session.execute(
-                select(Order).where(Order.order_id == parent_order_id)
-            )
-        ).scalar_one_or_none()
+        parent = (await session.execute(select(Order).where(Order.order_id == parent_order_id))).scalar_one_or_none()
         if parent is None:
             return None, f"父订单 {parent_order_id} 不存在"
         if parent.offset != "OPEN":
@@ -97,11 +89,7 @@ async def protective_parent_remaining(
         if filled <= 0:
             return None, f"父订单 {parent_order_id} 累计成交量为 0"
         projected = (
-            await session.execute(
-                select(func.coalesce(func.sum(Trade.quantity), 0)).where(
-                    Trade.order_pk == parent.id
-                )
-            )
+            await session.execute(select(func.coalesce(func.sum(Trade.quantity), 0)).where(Trade.order_pk == parent.id))
         ).scalar_one()
         projected = Decimal(str(projected or 0))
         if projected < filled:
@@ -109,9 +97,7 @@ async def protective_parent_remaining(
                 None,
                 f"父订单成交投影不完整（filled={filled} trades={projected}）",
             )
-        closed, closed_reported = await _closed_projection_state(
-            session, protective_id
-        )
+        closed, closed_reported = await _closed_projection_state(session, protective_id)
         if closed < closed_reported:
             return (
                 None,
@@ -130,9 +116,7 @@ async def protective_parent_remaining(
         return await _resolve(session)
 
 
-async def list_residual_protective_orders(
-    protective_id: str, *, db_session: AsyncSession | None = None
-) -> list[Order]:
+async def list_residual_protective_orders(protective_id: str, *, db_session: AsyncSession | None = None) -> list[Order]:
     """本保护单仍处于活动状态的残留订单（PENDING/SUBMITTED/PARTIAL）。"""
 
     async def _resolve(session: Any) -> list[Order]:

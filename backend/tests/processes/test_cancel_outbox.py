@@ -104,9 +104,7 @@ class _FakeCancelRouter:
 
 
 @pytest.fixture
-async def cancel_outbox_env(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, WebUser, int]:
+async def cancel_outbox_env(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, WebUser, int]:
     monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
     patch_strategy_service_db(monkeypatch, db)
@@ -163,33 +161,17 @@ async def cancel_outbox_env(
 
 async def _outbox_rows(db: Database) -> list[OrderOutbox]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(select(OrderOutbox).order_by(OrderOutbox.id))
-            )
-            .scalars()
-            .all()
-        )
+        return list((await session.execute(select(OrderOutbox).order_by(OrderOutbox.id))).scalars().all())
 
 
 async def _audits(db: Database) -> list[AuditLog]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == "order.cancel.request"
-                    )
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == "order.cancel.request"))).scalars().all()
         )
 
 
-async def _enqueue_cancel_row(
-    db: Database, account_id: int, *, actor: str = "alice"
-) -> OrderOutbox:
+async def _enqueue_cancel_row(db: Database, account_id: int, *, actor: str = "alice") -> OrderOutbox:
     async with db.session() as session:
         row, _ = await outbox.enqueue_cancel(
             session,
@@ -205,11 +187,7 @@ async def _enqueue_cancel_row(
 
 async def _load_row(db: Database, outbox_id: str) -> OrderOutbox:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
-        ).scalar_one()
+        return (await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))).scalar_one()
 
 
 # ------------------------------------------------------------------ API
@@ -220,9 +198,7 @@ async def test_api_cancel_enqueues_outbox_without_publish(
 ) -> None:
     db, user, account_id = cancel_outbox_env
 
-    result = await orders_module.cancel_order(
-        "o-cancel-api", user, orders_module.CancelOrderIn(reason="risk off")
-    )
+    result = await orders_module.cancel_order("o-cancel-api", user, orders_module.CancelOrderIn(reason="risk off"))
 
     assert result["accepted"] is True
     assert result["queued"] is True
@@ -262,9 +238,7 @@ async def test_api_cancel_terminal_order_is_409_without_outbox(
 ) -> None:
     db, user, account_id = cancel_outbox_env
     async with db.session() as session:
-        await session.execute(
-            update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED")
-        )
+        await session.execute(update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED"))
 
     with pytest.raises(HTTPException) as exc:
         await orders_module.cancel_order("o-cancel-api", user, None)
@@ -312,9 +286,7 @@ async def test_gateway_cancel_outbox_acked_on_router_return(
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "CANCEL_REQUESTED"
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses[0]["outbox_id"] == row.outbox_id
     assert statuses[0]["status"] == "CANCEL_REQUESTED"
     # 回执 outbox_status 是 outbox 行状态，不是业务回执状态。
@@ -349,9 +321,7 @@ async def test_gateway_cancel_outbox_target_terminal_skips_router(
     db, _user, account_id = cancel_outbox_env
     row = await _enqueue_cancel_row(db, account_id)
     async with db.session() as session:
-        await session.execute(
-            update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED")
-        )
+        await session.execute(update(Order).where(Order.order_id == "o-cancel-api").values(status="FILLED"))
     router = _FakeCancelRouter()
     bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
@@ -361,9 +331,7 @@ async def test_gateway_cancel_outbox_target_terminal_skips_router(
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "ALREADY_TERMINAL"
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses[0]["outbox_status"] == "ACKED"
     assert statuses[0]["status"] == "FILLED"
 
@@ -374,11 +342,7 @@ async def test_gateway_cancel_outbox_triple_missing_rejected(
     db, _user, account_id = cancel_outbox_env
     row = await _enqueue_cancel_row(db, account_id)
     async with db.session() as session:
-        await session.execute(
-            update(Order)
-            .where(Order.order_id == "o-cancel-api")
-            .values(order_ref=None)
-        )
+        await session.execute(update(Order).where(Order.order_id == "o-cancel-api").values(order_ref=None))
     router = _FakeCancelRouter()
     bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
@@ -388,9 +352,7 @@ async def test_gateway_cancel_outbox_triple_missing_rejected(
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "CANCEL_TRIPLE_MISSING"
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses[0]["outbox_status"] == "REJECTED"
     assert statuses[0]["status"] == "REJECTED"
 
@@ -401,11 +363,7 @@ async def test_gateway_cancel_outbox_target_missing_rejected(
     db, _user, account_id = cancel_outbox_env
     row = await _enqueue_cancel_row(db, account_id)
     async with db.session() as session:
-        await session.execute(
-            update(Order).where(Order.order_id == "o-cancel-api").values(
-                order_id="o-renamed"
-            )
-        )
+        await session.execute(update(Order).where(Order.order_id == "o-cancel-api").values(order_id="o-renamed"))
     router = _FakeCancelRouter()
     bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
 
@@ -463,9 +421,7 @@ async def test_gateway_cancel_outbox_router_error_stays_active(
     row = await _enqueue_cancel_row(db, account_id)
     async with db.session() as session:
         await session.execute(
-            update(OrderOutbox)
-            .where(OrderOutbox.outbox_id == row.outbox_id)
-            .values(status=outbox.STATUS_PUBLISHED)
+            update(OrderOutbox).where(OrderOutbox.outbox_id == row.outbox_id).values(status=outbox.STATUS_PUBLISHED)
         )
     router = _FakeCancelRouter(error=RuntimeError("会话未就绪"))
     bus = _FakeConsumeBus([(CANCEL_CHANNEL, _message(row))])
@@ -476,9 +432,7 @@ async def test_gateway_cancel_outbox_router_error_stays_active(
     # 暂态：不写终态，保持 PUBLISHED 等 dispatcher 重发。
     assert stored.status == outbox.STATUS_PUBLISHED
     assert stored.result_code is None
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses == []
 
 
@@ -496,9 +450,7 @@ async def test_gateway_cancel_outbox_terminal_row_only_replays(
     assert router.calls == []
     stored = await _load_row(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses[0]["replay"] is True
     # 字段分离：outbox_status 是行状态（ACKED），status 是业务回执，
     # 绝不能把 ACKED 当业务 status 回放给前端。
@@ -525,9 +477,7 @@ async def test_gateway_cancel_outbox_terminal_replay_falls_back_to_replayed(
     await consume_cancels(router, bus, tg.logger)
 
     assert router.calls == []
-    statuses = [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ]
+    statuses = [payload for channel, payload in bus.published if channel == STATUS_CHANNEL]
     assert statuses[0]["replay"] is True
     assert statuses[0]["outbox_status"] == "ACKED"
     assert statuses[0]["status"] == "REPLAYED"
@@ -576,6 +526,4 @@ async def test_gateway_cancel_message_rejects_non_cancel_outbox_row(
     stored = await _load_row(db, order_row.outbox_id)
     assert stored.status == outbox.STATUS_PENDING
     assert stored.result_code is None
-    assert [
-        payload for channel, payload in bus.published if channel == STATUS_CHANNEL
-    ] == []
+    assert [payload for channel, payload in bus.published if channel == STATUS_CHANNEL] == []

@@ -81,9 +81,7 @@ def _run_series_repair(root: Path, *extra: str) -> int:
     )
 
 
-def test_dry_run_reports_counts_without_writing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_reports_counts_without_writing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _series_root(tmp_path)
     before = (root / "bars/1m/rb.parquet").read_bytes()
 
@@ -146,9 +144,7 @@ def test_rollback_restores_original_files(tmp_path: Path) -> None:
     assert (root / "bars/1m/rb.parquet").read_bytes() == before
 
 
-def test_unconverged_apply_exits_nonzero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unconverged_apply_exits_nonzero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """apply 后来源已知仍空（写盘未生效）必须非零退出，供 maintenance FAIL。"""
     root = _series_root(tmp_path)
     monkeypatch.setattr(script, "_atomic_write_table", lambda *_a, **_k: None)
@@ -198,6 +194,4 @@ def test_manifest_records_filled_rows_and_hashes(tmp_path: Path) -> None:
     entries = {entry["relpath"]: entry for entry in payload["entries"]}
     assert entries["bars/1m/rb.parquet"]["filled_rows"] == 4
     assert entries["bars/1m/rb.parquet"]["mismatch_after"] == 0
-    assert entries["bars/1m/rb.parquet"]["sha256_before"] != (
-        entries["bars/1m/rb.parquet"]["sha256_after"]
-    )
+    assert entries["bars/1m/rb.parquet"]["sha256_before"] != (entries["bars/1m/rb.parquet"]["sha256_after"])

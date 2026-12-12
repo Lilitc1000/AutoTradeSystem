@@ -56,9 +56,7 @@ async def resolve_account_scope(
     is_admin = bool(getattr(user, "role", None) == "admin")
     user_id = int(user.id) if getattr(user, "id", None) is not None else None
     if not is_admin and (owner_id is not None or aggregate):
-        raise HTTPException(
-            status_code=403, detail="普通用户不能跨交易账号或全量查看交易数据"
-        )
+        raise HTTPException(status_code=403, detail="普通用户不能跨交易账号或全量查看交易数据")
     if aggregate and (account_id is not None or owner_id is not None):
         raise HTTPException(
             status_code=422,
@@ -78,18 +76,12 @@ async def resolve_account_scope(
             async with session_factory.session() as session:
                 row = await session.get(TradeAccount, int(account_id))
             if row is None:
-                raise HTTPException(
-                    status_code=404, detail=f"交易账号 {account_id} 不存在"
-                )
+                raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
             scope_owner = int(row.owner_id) if row.owner_id is not None else None
         else:
-            if user_id is None or int(account_id) not in await _account_ids_for_owner(
-                user_id
-            ):
+            if user_id is None or int(account_id) not in await _account_ids_for_owner(user_id):
                 # 不区分“不存在/他人账号”，避免泄露账号归属。
-                raise HTTPException(
-                    status_code=404, detail=f"交易账号 {account_id} 不存在"
-                )
+                raise HTTPException(status_code=404, detail=f"交易账号 {account_id} 不存在")
             scope_owner = user_id
         return {
             "account_ids": [int(account_id)],
@@ -99,9 +91,7 @@ async def resolve_account_scope(
             "aggregate": False,
         }
     target_owner = int(owner_id) if owner_id is not None else user_id
-    account_ids = (
-        await _account_ids_for_owner(target_owner) if target_owner is not None else []
-    )
+    account_ids = await _account_ids_for_owner(target_owner) if target_owner is not None else []
     return {
         "account_ids": account_ids,
         "account_id": None,
@@ -111,9 +101,7 @@ async def resolve_account_scope(
     }
 
 
-def resolve_write_scope(
-    user: CurrentUser, *, owner_id: int | None = None, scope: str | None = None
-) -> WriteScope:
+def resolve_write_scope(user: CurrentUser, *, owner_id: int | None = None, scope: str | None = None) -> WriteScope:
     """解析账号写接口的 owner/global scope。
 
     - 都不传 → self：只允许写本人账号；
@@ -160,6 +148,4 @@ def resolve_write_scope(
                 "message": "普通用户不能按 owner_id 操作交易账号",
             },
         )
-    return WriteScope(
-        mode="self", actor_id=actor_id, actor_role=role, view_owner_id=owner_id
-    )
+    return WriteScope(mode="self", actor_id=actor_id, actor_role=role, view_owner_id=owner_id)

@@ -128,8 +128,7 @@ async def test_failed_result_maps_422_with_layers_actions_logs() -> None:
             "verdict": "FAIL",
             "code": "STRATEGY_DRY_RUN_FAILED",
             "message": "策略运行检查未通过",
-            "layers": {"static": {"ok": True, "duration_ms": 1},
-                       "simulation": {"ok": False, "duration_ms": 2}},
+            "layers": {"static": {"ok": True, "duration_ms": 1}, "simulation": {"ok": False, "duration_ms": 2}},
             "actions": [{"symbol": "rb"}],
             "logs": [{"level": "INFO", "message": "x"}],
             "errors": [{"layer": "simulation", "code": "STATE_INVALID", "message": "boom"}],
@@ -155,9 +154,7 @@ async def test_failed_result_maps_422_with_layers_actions_logs() -> None:
         (ValidationBusy("full"), 429, "STRATEGY_DRY_RUN_BUSY"),
     ],
 )
-async def test_transport_errors_map_fail_closed(
-    error: Exception, status: int, code: str
-) -> None:
+async def test_transport_errors_map_fail_closed(error: Exception, status: int, code: str) -> None:
     with pytest.raises(gate.StrategyDryRunError) as excinfo:
         await _execute(_Client(error=error))
     assert excinfo.value.status_code == status
@@ -362,9 +359,7 @@ async def _strategy_count(db: Database, owner_id: int) -> int:
         return int(
             (
                 await session.execute(
-                    select(func.count(models.Strategy.id)).where(
-                        models.Strategy.owner_id == owner_id
-                    )
+                    select(func.count(models.Strategy.id)).where(models.Strategy.owner_id == owner_id)
                 )
             ).scalar_one()
         )
@@ -396,9 +391,7 @@ async def _create_gate_strategy(_db: Database, user: models.WebUser) -> dict[str
 async def _mark_code(db: Database, strategy_id: str, version: int = 1) -> None:
     async with db.session() as session:
         strategy = (
-            await session.execute(
-                select(models.Strategy).where(models.Strategy.strategy_id == strategy_id)
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).scalar_one()
         row = (
             await session.execute(
@@ -438,9 +431,7 @@ async def _use_client(monkeypatch: pytest.MonkeyPatch, client) -> None:
     monkeypatch.setattr(gate, "default_validation_client", lambda: client)
 
 
-async def test_create_gate_failure_no_strategy(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_create_gate_failure_no_strategy(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(services, "gate-create")
     await _use_client(monkeypatch, _FailClient())
     with pytest.raises(gate.StrategyDryRunError):
@@ -471,9 +462,7 @@ async def test_create_gate_failure_no_strategy(
     assert created["strategy_id"]
 
 
-async def test_add_version_gate_failure_no_version(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_add_version_gate_failure_no_version(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(services, "gate-version")
     created = await _create_gate_strategy(services, user)
     strategy_id = str(created["strategy_id"])
@@ -522,9 +511,7 @@ async def test_start_gate_failure_keeps_stopped_and_no_risk_limits(
     async with services.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one()
         assert row.status == "STOPPED"
@@ -540,9 +527,7 @@ async def test_start_gate_failure_keeps_stopped_and_no_risk_limits(
     async with services.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one()
         assert row.status == "STARTING"
@@ -598,9 +583,7 @@ async def test_client_missing_worker_heartbeat_is_unavailable() -> None:
     )
 
     redis = _FakeRedis()
-    client = RedisValidationClient(
-        redis_url="redis://validation@example", redis_client=redis
-    )
+    client = RedisValidationClient(redis_url="redis://validation@example", redis_client=redis)
     with pytest.raises(ValidationUnavailable):
         await client.submit(ValidationRequest(request_id="rid", kind="CODE"))
 
@@ -617,9 +600,7 @@ async def test_client_timeout_is_explicit(monkeypatch: pytest.MonkeyPatch) -> No
     redis.values[worker_heartbeat_key(settings.redis_key_prefix)] = "alive"
     monkeypatch.setattr(settings, "validation_wait_timeout_seconds", 0.05)
     monkeypatch.setattr(settings, "validation_poll_interval_seconds", 0.01)
-    client = RedisValidationClient(
-        redis_url="redis://validation@example", redis_client=redis
-    )
+    client = RedisValidationClient(redis_url="redis://validation@example", redis_client=redis)
     with pytest.raises(ValidationTimeout):
         await client.submit(ValidationRequest(request_id="rid", kind="CODE"))
     assert f"{settings.redis_key_prefix}:validation:req:rid" in redis.deleted
@@ -642,9 +623,7 @@ async def test_client_queue_full_is_busy(monkeypatch: pytest.MonkeyPatch) -> Non
     redis.lists[jobs_key(settings.redis_key_prefix)] = ["pending"]
     monkeypatch.setattr(settings, "validation_max_queue", 1)
     monkeypatch.setattr(settings, "validation_busy_wait_seconds", 0.0)
-    client = RedisValidationClient(
-        redis_url="redis://validation@example", redis_client=redis
-    )
+    client = RedisValidationClient(redis_url="redis://validation@example", redis_client=redis)
     with pytest.raises(ValidationBusy):
         await client.submit(ValidationRequest(request_id="rid", kind="CODE"))
 
@@ -668,9 +647,7 @@ async def test_client_protocol_mismatch_is_unavailable() -> None:
     redis.values[response_key(settings.redis_key_prefix, "rid")] = encode_response(
         ValidationResponse(request_id="other", ok=True, result={"ok": True})
     )
-    client = RedisValidationClient(
-        redis_url="redis://validation@example", redis_client=redis
-    )
+    client = RedisValidationClient(redis_url="redis://validation@example", redis_client=redis)
     with pytest.raises(ValidationProtocol):
         await client.submit(ValidationRequest(request_id="rid", kind="CODE"))
 
@@ -695,9 +672,7 @@ async def test_client_success_cleans_response_and_request() -> None:
     redis.values[response_key(prefix, "rid")] = encode_response(
         ValidationResponse(request_id="rid", ok=True, result={"ok": True})
     )
-    client = RedisValidationClient(
-        redis_url="redis://validation@example", redis_client=redis
-    )
+    client = RedisValidationClient(redis_url="redis://validation@example", redis_client=redis)
     result = await client.submit(ValidationRequest(request_id="rid", kind="CODE"))
     assert result == {"ok": True}
     assert response_key(prefix, "rid") not in redis.values

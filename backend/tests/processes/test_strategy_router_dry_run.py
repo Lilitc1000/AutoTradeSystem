@@ -76,8 +76,16 @@ async def test_draft_ir_params_merge_before_dispatch(
 
     async def _execute(input: gate.DryRunInput, **_kwargs):
         captured.append(input)
-        return {"ok": True, "verdict": "PASS", "layers": {}, "actions": [],
-                "logs": [], "errors": [], "duration_ms": 1, "sample": None}
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "layers": {},
+            "actions": [],
+            "logs": [],
+            "errors": [],
+            "duration_ms": 1,
+            "sample": None,
+        }
 
     monkeypatch.setattr(strategies, "execute_dry_run", _execute)
     payload = strategies.DryRunRequest(
@@ -167,9 +175,7 @@ async def _seed_version(db: Database) -> tuple[models.WebUser, str]:
     strategy_id = str(created["strategy_id"])
     async with db.session() as session:
         strategy = (
-            await session.execute(
-                select(models.Strategy).where(models.Strategy.strategy_id == strategy_id)
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).scalar_one()
         version = (
             await session.execute(
@@ -190,16 +196,22 @@ async def _seed_version(db: Database) -> tuple[models.WebUser, str]:
         return user, strategy_id
 
 
-async def test_saved_version_dry_run_uses_snapshot(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_saved_version_dry_run_uses_snapshot(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, strategy_id = await _seed_version(services)
     captured: list[gate.DryRunInput] = []
 
     async def _execute(input: gate.DryRunInput, **_kwargs):
         captured.append(input)
-        return {"ok": True, "verdict": "PASS", "layers": {}, "actions": [],
-                "logs": [], "errors": [], "duration_ms": 1, "sample": None}
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "layers": {},
+            "actions": [],
+            "logs": [],
+            "errors": [],
+            "duration_ms": 1,
+            "sample": None,
+        }
 
     monkeypatch.setattr(strategies, "execute_dry_run", _execute)
     payload = strategies.DryRunRequest(strategy_id=strategy_id, version=1)

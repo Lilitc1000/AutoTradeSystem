@@ -256,9 +256,7 @@ class CtpSymbolBarAggregator:
 
     # ---- 输入 ----
 
-    def feed_tick(
-        self, tick: Tick, contract: str, *, now: datetime | None = None
-    ) -> list[CtpBarEvent]:
+    def feed_tick(self, tick: Tick, contract: str, *, now: datetime | None = None) -> list[CtpBarEvent]:
         """喂 tick，返回需要发布的 1m/派生 bar 事件（升序、已去重）。"""
         minute = self._minutes.get(contract)
         if minute is None:
@@ -454,9 +452,7 @@ class CtpBarPipeline:
         events = self.feed_tick(tick, contract)
         await self._publish_events(events)
 
-    def feed_tick(
-        self, tick: Tick, contract: str, *, now: datetime | None = None
-    ) -> list[tuple[str, dict[str, Any]]]:
+    def feed_tick(self, tick: Tick, contract: str, *, now: datetime | None = None) -> list[tuple[str, dict[str, Any]]]:
         """同步聚合 + 更新健康状态，返回 ``(channel, payload)`` 列表（可测）。"""
         moment = now or self._now()
         self._last_tick_ts = tick.ts
@@ -547,10 +543,7 @@ class CtpBarPipeline:
             reason = "no_subscription"
         elif not self._first_tick_ok:
             ready = False
-            if (
-                self._session_up_at is not None
-                and moment - self._session_up_at > self._first_tick_timeout
-            ):
+            if self._session_up_at is not None and moment - self._session_up_at > self._first_tick_timeout:
                 reason = "first_tick_timeout"
             else:
                 reason = "waiting_first_tick"
@@ -568,17 +561,12 @@ class CtpBarPipeline:
             "session_up": self._session_up,
             "md_ready": ready,
             "epoch": self._epoch(),
-            "last_tick_ts": (
-                self._last_tick_ts.isoformat() if self._last_tick_ts is not None else None
-            ),
+            "last_tick_ts": (self._last_tick_ts.isoformat() if self._last_tick_ts is not None else None),
             "first_tick_ok": self._first_tick_ok,
             "max_gap_ms": age_ms,
             "subscribed": subscribed,
             "canonical_eligible": bool(
-                self._environment == ENVIRONMENT_LIVE
-                and self._session_up
-                and self._first_tick_ok
-                and subscribed
+                self._environment == ENVIRONMENT_LIVE and self._session_up and self._first_tick_ok and subscribed
             ),
             "reason": reason,
             "updated_at": moment.isoformat(),
@@ -608,16 +596,13 @@ class CtpBarPipeline:
         wanted = str(contract or "").strip().lower()
         if not wanted:
             return False
-        return wanted in {
-            str(item).strip().lower() for item in self._subscriptions() if str(item).strip()
-        }
+        return wanted in {str(item).strip().lower() for item in self._subscriptions() if str(item).strip()}
+
     async def write_health(self, *, now: datetime | None = None) -> None:
         if self._redis is None:
             return
         payload = self.health_payload(now=now)
-        await self._redis.set(
-            self.health_key(), json.dumps(payload, ensure_ascii=False), ex=self._health_ttl
-        )
+        await self._redis.set(self.health_key(), json.dumps(payload, ensure_ascii=False), ex=self._health_ttl)
         self._last_health_write = now or self._now()
 
     # ---- 观测 ----
@@ -652,27 +637,19 @@ class CtpBarPipeline:
                 await self.flush_due(now=moment)
                 if (
                     self._last_health_write is None
-                    or (moment - self._last_health_write).total_seconds()
-                    >= self._health_interval
+                    or (moment - self._last_health_write).total_seconds() >= self._health_interval
                 ):
                     await self.write_health(now=moment)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - bar/健康失败不能拖垮行情进程
-                logger.warning(
-                    "CTP bar 管道循环失败（%s），下一轮重试：%s", type(exc).__name__, exc
-                )
+                logger.warning("CTP bar 管道循环失败（%s），下一轮重试：%s", type(exc).__name__, exc)
             await asyncio.sleep(self._flush_interval)
 
     # ---- 内部 ----
 
-    def _payloads(
-        self, events: list[CtpBarEvent]
-    ) -> list[tuple[str, dict[str, Any]]]:
-        return [
-            (f"{CTP_BAR_CHANNEL_PREFIX}.{event.bar.symbol}", self._payload(event))
-            for event in events
-        ]
+    def _payloads(self, events: list[CtpBarEvent]) -> list[tuple[str, dict[str, Any]]]:
+        return [(f"{CTP_BAR_CHANNEL_PREFIX}.{event.bar.symbol}", self._payload(event)) for event in events]
 
     def _payload(self, event: CtpBarEvent) -> dict[str, Any]:
         bar = event.bar
@@ -706,9 +683,7 @@ class CtpBarPipeline:
             "bar_source": CTP_BAR_SOURCE,
         }
 
-    async def _publish_events(
-        self, events: list[tuple[str, dict[str, Any]]]
-    ) -> None:
+    async def _publish_events(self, events: list[tuple[str, dict[str, Any]]]) -> None:
         for channel, payload in events:
             await self._publish(channel, payload)
 

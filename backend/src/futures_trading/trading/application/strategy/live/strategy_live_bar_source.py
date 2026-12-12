@@ -90,21 +90,13 @@ class LiveBarSelector:
         grace_seconds: float | None = None,
         started_at: datetime | None = None,
     ) -> None:
-        self._account_id = (
-            int(account_id)
-            if isinstance(account_id, int) and not isinstance(account_id, bool)
-            else None
-        )
-        grace = (
-            LIVE_CTP_BAR_GRACE_SECONDS if grace_seconds is None else grace_seconds
-        )
+        self._account_id = int(account_id) if isinstance(account_id, int) and not isinstance(account_id, bool) else None
+        grace = LIVE_CTP_BAR_GRACE_SECONDS if grace_seconds is None else grace_seconds
         self._grace = timedelta(seconds=max(0.0, float(grace)))
         self.started_at = started_at or datetime.now()
         # (symbol, timeframe, bar_ts) → 已决策来源；OrderedDict 提供 LRU 上限
         self._decided: OrderedDict[tuple[str, str, datetime], str] = OrderedDict()
-        self._pending: OrderedDict[
-            tuple[str, str, datetime], _PendingTq
-        ] = OrderedDict()
+        self._pending: OrderedDict[tuple[str, str, datetime], _PendingTq] = OrderedDict()
         # (symbol, timeframe) → 最近一次选中 final 的收盘时刻（无 bar 暂停判据）
         self._last_final_close: dict[tuple[str, str], datetime] = {}
 
@@ -155,9 +147,7 @@ class LiveBarSelector:
             if decided is not None:
                 if decided == BAR_SOURCE_CTP:
                     return None
-                return LateSourceDrop(
-                    bar=bar, source=BAR_SOURCE_CTP, selected_source=decided
-                )
+                return LateSourceDrop(bar=bar, source=BAR_SOURCE_CTP, selected_source=decided)
             self._pending.pop(key, None)
             return self._decide(key, bar, BAR_SOURCE_CTP, account_id)
         if source != BAR_SOURCE_TQ:
@@ -181,9 +171,7 @@ class LiveBarSelector:
             pending = self._pending.pop(key)
             if key in self._decided:
                 continue
-            selections.append(
-                self._decide(key, pending.bar, BAR_SOURCE_TQ_FALLBACK, None)
-            )
+            selections.append(self._decide(key, pending.bar, BAR_SOURCE_TQ_FALLBACK, None))
         return selections
 
     # ---- 内部 ----

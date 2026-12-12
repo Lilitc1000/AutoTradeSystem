@@ -169,9 +169,7 @@ class TestReadDirtyEntries:
                         }
                     ]
                 ),
-                _key("i").encode(): json.dumps(
-                    [{"late_interval": "15m", "late_ts": "2026-11-06T14:45:00"}]
-                ).encode(),
+                _key("i").encode(): json.dumps([{"late_interval": "15m", "late_ts": "2026-11-06T14:45:00"}]).encode(),
             }
         )
 
@@ -182,9 +180,7 @@ class TestReadDirtyEntries:
         assert entries[0]["late_ts"] == "2026-11-06T14:45:00"
         assert entries[1]["created_at"] == "2026-11-06T15:01:00"
 
-    def test_corrupt_or_non_list_value_is_skipped(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_corrupt_or_non_list_value_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
         client = FakeRedis(
             {
                 _key("rb"): "{not-json",
@@ -201,9 +197,7 @@ class TestReadDirtyEntries:
         assert "解析失败" in text
         assert "格式异常" in text
 
-    def test_redis_scan_error_is_fail_soft(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_redis_scan_error_is_fail_soft(self, caplog: pytest.LogCaptureFixture) -> None:
         client = FakeRedis(scan_error=OSError("redis down"))
 
         with caplog.at_level(logging.WARNING, logger="derived_repair"):
@@ -228,9 +222,7 @@ class TestReadDirtyEntries:
         assert client.values[_key("rb")] == raw
 
     def test_dirty_symbols_dedupes(self) -> None:
-        assert dr.dirty_symbols(
-            [{"symbol": "rb"}, {"symbol": "rb"}, {"symbol": "i"}, {"symbol": ""}]
-        ) == ["i", "rb"]
+        assert dr.dirty_symbols([{"symbol": "rb"}, {"symbol": "rb"}, {"symbol": "i"}, {"symbol": ""}]) == ["i", "rb"]
 
     def test_group_dirty_entries_drops_missing_symbol(self) -> None:
         grouped = dr.group_dirty_entries([_entry("rb"), _entry("rb"), _entry("i"), {"no": 1}])
@@ -277,9 +269,7 @@ class TestRepairSymbols:
 
     def test_empty_symbols_does_not_run_subprocess(self) -> None:
         calls: list[list[str]] = []
-        outcome = dr.repair_symbols(
-            [], runner=_success_runner(calls), lock_client=FakeRedis()
-        )
+        outcome = dr.repair_symbols([], runner=_success_runner(calls), lock_client=FakeRedis())
         assert outcome.repaired == []
         assert calls == []
 
@@ -337,9 +327,7 @@ class TestRepairSymbols:
             assert _lock_key("rb") in client.values
             raise OSError("spawn failed")
 
-        outcome = dr.repair_symbols(
-            ["rb"], runner=boom, lock_client=client, entries=[_entry("rb")]
-        )
+        outcome = dr.repair_symbols(["rb"], runner=boom, lock_client=client, entries=[_entry("rb")])
 
         assert outcome.failed == ["rb"]
         assert _lock_key("rb") not in client.values
@@ -352,16 +340,12 @@ class TestRepairSymbols:
             client.values[_lock_key("rb")] = "new-owner-token"
             return True
 
-        outcome = dr.repair_symbols(
-            ["rb"], runner=runner, lock_client=client, entries=[_entry("rb")]
-        )
+        outcome = dr.repair_symbols(["rb"], runner=runner, lock_client=client, entries=[_entry("rb")])
 
         assert outcome.repaired == ["rb"]
         assert client.values[_lock_key("rb")] == "new-owner-token"
 
-    def test_redis_unavailable_defers_all_fail_soft(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_redis_unavailable_defers_all_fail_soft(self, caplog: pytest.LogCaptureFixture) -> None:
         client = FakeRedis(set_error=OSError("redis down"))
         calls: list[list[str]] = []
 
@@ -377,18 +361,14 @@ class TestRepairSymbols:
         assert calls == []
         assert any("获取全局构建锁失败" in rec.getMessage() for rec in caplog.records)
 
-    def test_connection_error_defers_without_running(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_connection_error_defers_without_running(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom() -> Any:
             raise OSError("redis down")
 
         monkeypatch.setattr(dr, "_redis_connection", boom)
         calls: list[list[str]] = []
 
-        outcome = dr.repair_symbols(
-            ["rb"], runner=_success_runner(calls), entries=[_entry("rb")]
-        )
+        outcome = dr.repair_symbols(["rb"], runner=_success_runner(calls), entries=[_entry("rb")])
 
         assert outcome.deferred == ["rb"]
         assert outcome.repaired == []
@@ -433,13 +413,10 @@ class TestRepairSymbols:
         def boom(_cmd: list[str]) -> bool:
             raise OSError("spawn failed")
 
-        outcome = dr.repair_symbols(
-            ["rb"], runner=boom, lock_client=client, entries=[_entry("rb")]
-        )
+        outcome = dr.repair_symbols(["rb"], runner=boom, lock_client=client, entries=[_entry("rb")])
 
         assert outcome.failed == ["rb"]
         assert _global_lock_key() not in client.values
-
 
     def test_earliest_late_ts_date_across_symbols_is_used(self) -> None:
         """多品种修复取全部目标中最早的 late_ts 日作为 replace-start。"""
@@ -497,15 +474,12 @@ class TestRepairSymbols:
             ]
         ]
 
-
     def test_day_only_symbol_never_appears_in_repair_command(self) -> None:
         """读取过滤后，仅含 day 残留的品种不产生修复命令，分钟周期照常修复。"""
         client = FakeRedis(
             {
                 _key("rb"): json.dumps([_entry("rb", late_interval="3m")]),
-                _key("dayonly"): json.dumps(
-                    [_entry("dayonly", late_interval="day")]
-                ),
+                _key("dayonly"): json.dumps([_entry("dayonly", late_interval="day")]),
             }
         )
         entries = dr.read_dirty_entries(client)
@@ -569,25 +543,11 @@ class TestRepairSymbolsIncomplete1m:
 
         with caplog.at_level(logging.WARNING, logger="derived_repair"):
             assert dr._log_incomplete_deferred("rb", "缺 14:59", now=now) is True
-            assert (
-                dr._log_incomplete_deferred(
-                    "rb", "缺 14:59", now=now + timedelta(minutes=29)
-                )
-                is False
-            )
+            assert dr._log_incomplete_deferred("rb", "缺 14:59", now=now + timedelta(minutes=29)) is False
             assert dr._log_incomplete_deferred("i", "缺 14:59", now=now) is True
-            assert (
-                dr._log_incomplete_deferred(
-                    "rb", "缺 14:59", now=now + timedelta(minutes=30)
-                )
-                is True
-            )
+            assert dr._log_incomplete_deferred("rb", "缺 14:59", now=now + timedelta(minutes=30)) is True
 
-        logs = [
-            record
-            for record in caplog.records
-            if "reason=incomplete_1m" in record.getMessage()
-        ]
+        logs = [record for record in caplog.records if "reason=incomplete_1m" in record.getMessage()]
         assert len(logs) == 3
 
     def test_only_complete_symbols_are_rebuilt(self) -> None:
@@ -690,9 +650,7 @@ class TestClearDirtyEntries:
         assert dr.clear_dirty_entries(client, "rb", [day]) == 0
         assert _key("rb") in client.values
 
-    def test_pipeline_error_is_fail_soft(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_pipeline_error_is_fail_soft(self, caplog: pytest.LogCaptureFixture) -> None:
         client = FakeRedis({_key("rb"): json.dumps([_entry("rb")])}, pipeline_error=OSError("boom"))
 
         with caplog.at_level(logging.WARNING, logger="derived_repair"):
@@ -726,9 +684,7 @@ class TestGlobalBuildLock:
         client = FakeRedis({_global_lock_key(): "other"})
         assert dr.acquire_global_build_lock(client, 0) is None
 
-    def test_wait_retries_until_released(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_wait_retries_until_released(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _FlakyRedis(FakeRedis):
             def __init__(self) -> None:
                 super().__init__({_global_lock_key(): "other"})
@@ -782,9 +738,7 @@ class TestRunFullBuild:
         client = FakeRedis({_global_lock_key(): "worker-token"})
         calls: list[list[str]] = []
 
-        assert dr.run_full_build(
-            _success_runner(calls), lock_client=client, wait_seconds=0
-        ) is False
+        assert dr.run_full_build(_success_runner(calls), lock_client=client, wait_seconds=0) is False
         assert calls == []
         assert client.values[_global_lock_key()] == "worker-token"
 
@@ -792,9 +746,7 @@ class TestRunFullBuild:
         client = FakeRedis(set_error=OSError("redis down"))
         calls: list[list[str]] = []
 
-        assert dr.run_full_build(
-            _success_runner(calls), lock_client=client, wait_seconds=0
-        ) is False
+        assert dr.run_full_build(_success_runner(calls), lock_client=client, wait_seconds=0) is False
         assert calls == []
 
     def test_runner_exception_releases_lock_and_fails(self) -> None:

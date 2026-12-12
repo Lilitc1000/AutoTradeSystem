@@ -77,9 +77,7 @@ class TestBatchPayload:
         assert entry["change_pct"] == 0.29
 
     def test_missing_pre_settlement_has_no_change(self) -> None:
-        entry = _batch_payload(
-            {"rb": _quote(pre_settlement=None)}, now=NOW
-        )["quotes"]["rb"]
+        entry = _batch_payload({"rb": _quote(pre_settlement=None)}, now=NOW)["quotes"]["rb"]
         assert entry["change"] is None
         assert entry["change_pct"] is None
         assert entry["last"] == "3510"
@@ -96,17 +94,13 @@ class TestBatchPayload:
         assert entry["change"] == 10.0
 
     def test_stale_quality_when_quote_older_than_display_window(self) -> None:
-        entry = _batch_payload(
-            {"rb": _quote(ts="2026-11-10 09:25:00")}, now=NOW
-        )["quotes"]["rb"]
+        entry = _batch_payload({"rb": _quote(ts="2026-11-10 09:25:00")}, now=NOW)["quotes"]["rb"]
         assert entry["quality"] == "stale"
         assert entry["available"] is True
         assert entry["live"] is False
 
     def test_missing_last_is_unavailable(self) -> None:
-        entry = _batch_payload(
-            {"rb": _quote(last=None)}, now=NOW
-        )["quotes"]["rb"]
+        entry = _batch_payload({"rb": _quote(last=None)}, now=NOW)["quotes"]["rb"]
         assert entry["last"] == ""
         assert entry["quality"] == "unavailable"
         assert entry["available"] is False

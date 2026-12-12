@@ -39,9 +39,7 @@ def test_position_bucket_mismatch_is_warning_not_blocking() -> None:
     """总持仓一致、今昨仓不一致 → ok=True + warning，不阻断报单。"""
     report = reconcile(
         local_positions=[_local_pos(qty="1", today="0", yesterday="1")],
-        broker_positions=[
-            BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))
-        ],
+        broker_positions=[BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))],
         local_orders=[],
         broker_orders=[],
         local_trades=[],
@@ -59,9 +57,7 @@ def test_position_total_mismatch_still_blocks_even_if_buckets_match() -> None:
     """总持仓不一致必须继续阻断，不能被今昨仓降级逻辑吞掉。"""
     report = reconcile(
         local_positions=[_local_pos(qty="2", today="1", yesterday="1")],
-        broker_positions=[
-            BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))
-        ],
+        broker_positions=[BrokerPosition("rb2601", "LONG", Decimal("1"), Decimal("1"), Decimal("0"))],
         local_orders=[],
         broker_orders=[],
         local_trades=[],
@@ -131,9 +127,7 @@ def test_idempotency_reservation_without_order_ref_is_skipped() -> None:
     assert any("缺 OrderRef" in diff for diff in compare_orders([broken], []))
     # 占位行一旦拿到 OrderRef，就必须按三件套正常核对（不能继续跳过）
     submitted = {**local, "order_ref": "101", "front_id": 1, "session_id": 2}
-    assert any(
-        "柜台不存在" in diff for diff in compare_orders([submitted], [])
-    )
+    assert any("柜台不存在" in diff for diff in compare_orders([submitted], []))
 
 
 def test_orders_match_by_three_tuple() -> None:
@@ -297,9 +291,7 @@ def test_reconcile_trade_date_prefers_account_trading_day() -> None:
 
 def test_reconcile_trade_date_falls_back_to_snapshot_trade_date() -> None:
     """资金快照缺 TradingDay（旧 worker）时回退成交快照，不能凭空缩小范围。"""
-    assert (
-        reconcile_trade_date({}, [{"TradeDate": "20261110"}]) == "20261110"
-    )
+    assert reconcile_trade_date({}, [{"TradeDate": "20261110"}]) == "20261110"
     assert reconcile_trade_date({}, []) is None
 
 
@@ -340,11 +332,7 @@ def test_trades_match_by_broker_trade_date_not_natural_day() -> None:
     根因：本地 ts 自然日早于当前自然日，旧逻辑按 ``now()``
     过滤为 0，trade_diffs 永久非空。
     """
-    broker = [
-        BrokerTrade(
-            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
-        )
-    ]
+    broker = [BrokerTrade("388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102")]
     report = reconcile(
         local_positions=[],
         broker_positions=[],
@@ -360,11 +348,7 @@ def test_trades_match_by_broker_trade_date_not_natural_day() -> None:
 
 def test_local_trade_date_empty_falls_back_to_trading_day_start() -> None:
     """本地 trade_date 为空时回退交易日起点（20261102 → 20261101 21:00 CST）。"""
-    broker = [
-        BrokerTrade(
-            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
-        )
-    ]
+    broker = [BrokerTrade("388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102")]
     # 北京 2026-11-02 10:00（UTC 02:00）属于交易日 20261102
     ok_report = reconcile(
         local_positions=[],
@@ -392,11 +376,7 @@ def test_local_trade_date_empty_falls_back_to_trading_day_start() -> None:
 
 def test_broker_trade_date_filters_local_trades_of_other_days() -> None:
     """柜台交易日 20261102 时，本地 20261103 的成交不能混入本次对账。"""
-    broker = [
-        BrokerTrade(
-            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102"
-        )
-    ]
+    broker = [BrokerTrade("388", "780751196", "rb2701", "LONG", "OPEN", Decimal("1"), "20261102")]
     diffs = compare_trades(
         [
             _local_trade(trade_date="20261103", ts="2026-11-03T02:00:00+00:00"),
@@ -414,11 +394,7 @@ def test_empty_broker_trade_date_keeps_legacy_unfiltered_behavior() -> None:
         _local_trade(trade_date="20261102", ts="2026-11-02T02:00:00+00:00"),
         _local_trade(trade_date="20261103", ts="2026-11-03T02:00:00+00:00"),
     ]
-    broker = [
-        BrokerTrade(
-            "388", "780751196", "rb2701", "LONG", "OPEN", Decimal("2"), None
-        )
-    ]
+    broker = [BrokerTrade("388", "780751196", "rb2701", "LONG", "OPEN", Decimal("2"), None)]
     assert compare_trades(local, broker) == ()
 
 
@@ -429,11 +405,7 @@ def test_previous_day_snapshot_trades_cannot_block_current_day() -> None:
     日盘的 IF/rb 成交会被一起纳入，而柜台快照不返回它们 → 永久 diff。
     按资金快照 TradingDay=20261111 过滤后两侧都为空，成交对账必须通过。
     """
-    broker = [
-        BrokerTrade(
-            "199", "13218", "sc2612", "LONG", "OPEN", Decimal("1"), "20261110"
-        )
-    ]
+    broker = [BrokerTrade("199", "13218", "sc2612", "LONG", "OPEN", Decimal("1"), "20261110")]
     report = reconcile(
         local_positions=[],
         broker_positions=[],
@@ -452,11 +424,7 @@ def test_previous_day_snapshot_trades_cannot_block_current_day() -> None:
 
 def test_current_trading_day_night_session_trade_matches() -> None:
     """当交易日夜盘（北京 11-10 21:05，归属 20261111）必须计入且能匹配。"""
-    broker = [
-        BrokerTrade(
-            "199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111"
-        )
-    ]
+    broker = [BrokerTrade("199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111")]
     diffs = compare_trades(
         [_local_trade(trade_date="20261111", ts="2026-11-10T13:05:14+00:00")],
         broker,
@@ -467,11 +435,7 @@ def test_current_trading_day_night_session_trade_matches() -> None:
 
 def test_null_trade_date_cross_day_night_session_uses_day_start_boundary() -> None:
     """trade_date NULL 时按交易日起点（前一日 21:00）判定跨日夜盘归属。"""
-    broker = [
-        BrokerTrade(
-            "199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111"
-        )
-    ]
+    broker = [BrokerTrade("199", "13218", "rb2701", "LONG", "OPEN", Decimal("1"), "20261111")]
     # 北京 11-10 21:00 整 = 20261111 交易日起点 → 计入
     inside = compare_trades(
         [_local_trade(trade_date=None, ts="2026-11-10T13:00:00+00:00")],
@@ -491,11 +455,7 @@ def test_null_trade_date_cross_day_night_session_uses_day_start_boundary() -> No
 
 def test_history_trade_date_not_swept_into_current_day() -> None:
     """历史交易日成交（本地/柜台同为 20261110）不能混入 20261111 对账。"""
-    broker = [
-        BrokerTrade(
-            "215510", "215510", "rb2701", "LONG", "OPEN", Decimal("1"), "20261110"
-        )
-    ]
+    broker = [BrokerTrade("215510", "215510", "rb2701", "LONG", "OPEN", Decimal("1"), "20261110")]
     diffs = compare_trades(
         [_local_trade(trade_date="20261110", ts="2026-11-10T05:35:15+00:00")],
         broker,
@@ -619,9 +579,7 @@ def test_broker_event_replay_surfaces_late_fill_after_reconnect() -> None:
                 trade_date="20261102",
             )
         ],
-        positions=[
-            BrokerPositionEvent("rb2601", "LONG", "2", today="1", yesterday="1")
-        ],
+        positions=[BrokerPositionEvent("rb2601", "LONG", "2", today="1", yesterday="1")],
     )
 
     baseline = reconcile(

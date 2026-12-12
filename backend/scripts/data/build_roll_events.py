@@ -159,9 +159,7 @@ def normalize_daily_opens(frame: pd.DataFrame | None) -> dict[date, float]:
     opens: dict[date, float] = {}
     if "datetime" not in frame.columns or "open" not in frame.columns:
         return {}
-    stamps = pd.to_datetime(frame["datetime"], unit="ns", utc=True).dt.tz_convert(
-        "Asia/Shanghai"
-    )
+    stamps = pd.to_datetime(frame["datetime"], unit="ns", utc=True).dt.tz_convert("Asia/Shanghai")
     for stamp, price in zip(stamps, frame["open"], strict=True):
         try:
             value = float(price)
@@ -175,9 +173,7 @@ def normalize_daily_opens(frame: pd.DataFrame | None) -> dict[date, float]:
     return opens
 
 
-def symbol_has_night(
-    symbol: str, sessions_fn: SessionsFn = static_sessions
-) -> bool | None:
+def symbol_has_night(symbol: str, sessions_fn: SessionsFn = static_sessions) -> bool | None:
     """精确判定品种是否有夜盘；未知品种返回 None（fail-closed）。
 
     不能直接用 `trading_sessions.has_night`：其宽表 `NO_NIGHT` 不含 jd/si 等
@@ -266,9 +262,7 @@ def select_event_ts(
         and row.get("ts")
     ]
     for ts_text in candidates:
-        if _ts_matches_roll_date(
-            ts_text, plan.roll_date, trading_day_of_fn=trading_day_of_fn
-        ):
+        if _ts_matches_roll_date(ts_text, plan.roll_date, trading_day_of_fn=trading_day_of_fn):
             return _normalize_reused_ts(ts_text, cffex=cffex)
     # 同 (old,new) 可能是主力往返回切（不同 roll_date），旧 ts 不可复用，
     # 必须按本次 roll_date 新算，否则两条事件会共用同一 ts（历史重复数据）。
@@ -341,8 +335,7 @@ def build_symbol_events(
             )
         except TradingCalendarError as exc:
             stats.missing.append(
-                f"{plan.roll_date} {plan.old_contract}->{plan.new_contract}: "
-                f"交易日历不可用（fail-closed）: {exc}"
+                f"{plan.roll_date} {plan.old_contract}->{plan.new_contract}: 交易日历不可用（fail-closed）: {exc}"
             )
             continue
         rows.append(_event_from_plan(plan, ts, float(old_price), float(new_price)))
@@ -540,11 +533,7 @@ def added_symbols(stats: Mapping[str, SymbolStats]) -> list[str]:
 
 def changed_symbols(stats: Mapping[str, SymbolStats]) -> list[str]:
     """本次新增或更新了事件的品种（refresh 校验集合；价格被重算也要重校验）。"""
-    return sorted(
-        symbol
-        for symbol, item in stats.items()
-        if item.added > 0 or item.updated > 0
-    )
+    return sorted(symbol for symbol, item in stats.items() if item.added > 0 or item.updated > 0)
 
 
 def status_payload(result: BuildResult, *, dry_run: bool = False) -> dict[str, object]:
@@ -556,14 +545,8 @@ def status_payload(result: BuildResult, *, dry_run: bool = False) -> dict[str, o
     否则 validated 会继续保留旧价格。
     """
     totals = result.totals()
-    skipped = [
-        f"{symbol}: {reason}"
-        for symbol, item in result.stats.items()
-        for reason in item.missing
-    ]
-    skipped.extend(
-        f"{symbol}: {item.error}" for symbol, item in result.stats.items() if item.error
-    )
+    skipped = [f"{symbol}: {reason}" for symbol, item in result.stats.items() for reason in item.missing]
+    skipped.extend(f"{symbol}: {item.error}" for symbol, item in result.stats.items() if item.error)
     return {
         "status": "DRY_RUN" if dry_run else "OK",
         "source": SOURCE,
@@ -588,9 +571,7 @@ def write_status(path_text: str, payload: Mapping[str, object]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps(dict(payload), ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        tmp.write_text(json.dumps(dict(payload), ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
     except OSError as exc:
         print(f"[警告] 状态文件写入失败：{exc}", file=sys.stderr)
@@ -632,9 +613,7 @@ class TqDailyFetcher:
         if key in self._cache:
             return self._cache[key]
         try:
-            frame = self._api.get_kline_serial(
-                key, DAILY_SECONDS, data_length=DAILY_LENGTH
-            )
+            frame = self._api.get_kline_serial(key, DAILY_SECONDS, data_length=DAILY_LENGTH)
         except Exception as exc:  # noqa: BLE001 - 单合约取数失败按缺失处理并记录
             self.errors[key] = str(exc)[:120]
             self._cache[key] = {}
@@ -683,9 +662,7 @@ def main() -> int:
     )
     parser.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))
     parser.add_argument("--dry-run", action="store_true", help="只打印摘要，不落盘")
-    parser.add_argument(
-        "--status-json", default="", help="把本轮统计写入该 JSON（供 refresh 解析）"
-    )
+    parser.add_argument("--status-json", default="", help="把本轮统计写入该 JSON（供 refresh 解析）")
     args = parser.parse_args()
 
     mapping_path = Path(args.map)
@@ -743,9 +720,7 @@ def main() -> int:
         exchange = "?"
         with contextlib.suppress(KeyError):
             exchange = get_instrument(symbol).exchange.value
-        _print_symbol_report(
-            symbol, result.events.get(symbol, []), result.stats[symbol], exchange
-        )
+        _print_symbol_report(symbol, result.events.get(symbol, []), result.stats[symbol], exchange)
 
     totals = result.totals()
     write_events(

@@ -99,12 +99,7 @@ class TestMultiPeriod:
                 _bar(15, BASE + timedelta(minutes=15), "3510"),
             ]
         }
-        execution_bars = {
-            "rb": [
-                _bar(1, BASE + timedelta(minutes=i), str(3500 + i))
-                for i in range(20)
-            ]
-        }
+        execution_bars = {"rb": [_bar(1, BASE + timedelta(minutes=i), str(3500 + i)) for i in range(20)]}
         engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
         result = engine.run()
         assert result.trades
@@ -122,10 +117,16 @@ class TestMultiPeriod:
 
     def test_backtest_protective_stop_closes_position(self) -> None:
         runtime = StrategyRuntime(
-            instance_id="si-stop", strategy_code=CODE_STOP, params={},
-            subscriptions=[{"symbol": "rb", "interval": "15m"}], mode="BACKTEST",
-            capital_slice=Decimal("1000000"), slice_peak=Decimal("1000000"),
-            daily_pnl=Decimal("0"), state={}, cost_model=legacy_cost_model(),
+            instance_id="si-stop",
+            strategy_code=CODE_STOP,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
         )
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
         execution_bars = {}
@@ -135,9 +136,15 @@ class TestMultiPeriod:
             low = Decimal("3390") if i == 3 else value - Decimal("5")
             bars.append(
                 Bar(
-                    symbol="rb", interval_minutes=1, ts=BASE + timedelta(minutes=15 + i),
-                    open=value, high=value + Decimal("5"), low=low, close=value,
-                    volume=Decimal("100"), contract="rb2510",
+                    symbol="rb",
+                    interval_minutes=1,
+                    ts=BASE + timedelta(minutes=15 + i),
+                    open=value,
+                    high=value + Decimal("5"),
+                    low=low,
+                    close=value,
+                    volume=Decimal("100"),
+                    contract="rb2510",
                 )
             )
         execution_bars["rb"] = bars
@@ -161,17 +168,9 @@ class TestMultiPeriod:
             cost_model=legacy_cost_model(),
         )
         signal_bars = {
-            ("rb", 15): [
-                _bar(15, BASE + timedelta(minutes=15 * index), str(3500 + index))
-                for index in range(4)
-            ]
+            ("rb", 15): [_bar(15, BASE + timedelta(minutes=15 * index), str(3500 + index)) for index in range(4)]
         }
-        execution_bars = {
-            "rb": [
-                _bar(1, BASE + timedelta(minutes=index), str(3500 + index))
-                for index in range(80)
-            ]
-        }
+        execution_bars = {"rb": [_bar(1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(80)]}
         engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
         result = engine.run()
 
@@ -182,9 +181,7 @@ class TestMultiPeriod:
     def test_report_contains_intervals(self) -> None:
         runtime = _runtime()
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
-        execution_bars = {
-            "rb": [_bar(1, BASE + timedelta(minutes=i), "3500") for i in range(15)]
-        }
+        execution_bars = {"rb": [_bar(1, BASE + timedelta(minutes=i), "3500") for i in range(15)]}
         engine = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars)
         result = engine.run()
         report = build_strategy_report(
@@ -231,8 +228,7 @@ class TestRollOver:
         }
         execution_bars = {
             "rb": [
-                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605")
-                for i in range(20)
+                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605") for i in range(20)
             ]
         }
         roll_book = RollBook(
@@ -422,10 +418,13 @@ class TestRollAdjust:
                 ]
             }
         )
-        with patch(
-            "futures_trading.trading.application.roll.book.trading_day_of",
-            side_effect=TradingCalendarError("日历不可用"),
-        ), pytest.raises(ValidationError, match="fail-closed"):
+        with (
+            patch(
+                "futures_trading.trading.application.roll.book.trading_day_of",
+                side_effect=TradingCalendarError("日历不可用"),
+            ),
+            pytest.raises(ValidationError, match="fail-closed"),
+        ):
             book.adjust_bars([_bar(15, BASE, "3000")], mode="difference")
 
 
@@ -615,25 +614,14 @@ class TestConditionalRollB6:
         assert row["verdict_action"] == "FLAT"
         assert int(row["qty"]) > 0  # 平旧腿是真实成交
         # 平旧价 = 事件旧价（CODE 内核价格口径不变），无开新腿成交
-        close_trades = [
-            t
-            for t in result.trades
-            if t["contract"] == "rb2510" and t["offset"] == "CLOSE"
-        ]
-        assert close_trades and all(
-            Decimal(str(t["price"])) == Decimal("3510") for t in close_trades
-        )
-        reopen = [
-            t for t in result.trades
-            if t["contract"] == "rb2605" and t["offset"] == "OPEN"
-        ]
+        close_trades = [t for t in result.trades if t["contract"] == "rb2510" and t["offset"] == "CLOSE"]
+        assert close_trades and all(Decimal(str(t["price"])) == Decimal("3510") for t in close_trades)
+        reopen = [t for t in result.trades if t["contract"] == "rb2605" and t["offset"] == "OPEN"]
         assert len(reopen) == 1  # 下一信号 bar 重开一次（旧码会在换月时点先开）
         assert reopen[0]["ts"] >= BASE + timedelta(minutes=45)
         # 重开后持仓在新合约上
         assert runtime.instruments["rb"].contract == "rb2605"
-        assert [
-            p.contract for p in runtime.instance.open_positions()
-        ] == ["rb2605"]
+        assert [p.contract for p in runtime.instance.open_positions()] == ["rb2605"]
         # INFO 留痕，无裁决缺失 P1
         rules = [str(obs["rule"]) for obs in runtime.observations]
         assert "ROLL_CLOSE_ONLY" in rules

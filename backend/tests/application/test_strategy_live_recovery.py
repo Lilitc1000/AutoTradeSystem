@@ -56,9 +56,7 @@ async def test_split_order_ids_is_stable_and_deduped() -> None:
 
 
 async def test_decide_requires_order_identity() -> None:
-    decision = decide_intent_recovery(
-        intent_id="i1", order_ids=(), orders={}
-    )
+    decision = decide_intent_recovery(intent_id="i1", order_ids=(), orders={})
     assert decision.status == "UNKNOWN"
     assert decision.unresolved is True
 
@@ -77,9 +75,7 @@ async def test_decide_active_order_requests_cancel_and_stays_unknown() -> None:
 
 
 async def test_decide_missing_local_order_stays_unknown() -> None:
-    decision = decide_intent_recovery(
-        intent_id="i1", order_ids=("o1",), orders={}
-    )
+    decision = decide_intent_recovery(intent_id="i1", order_ids=("o1",), orders={})
     assert decision.status == "UNKNOWN"
     assert decision.cancel_orders == ("o1",)
 
@@ -312,21 +308,15 @@ async def test_recovery_cancels_pending_without_publishing(recovery_db) -> None:
     assert report.can_trade is True
     async with recovery_db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id == "i-pending"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-pending"))
         ).scalar_one()
         assert row.status == "CANCELLED"
         assert row.cancel_reason == recovery.RESTART_DROP_REASON
         audits = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == recovery.AUDIT_INTENT_RECOVERY
-                )
-            )
-        ).scalars().all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == recovery.AUDIT_INTENT_RECOVERY)))
+            .scalars()
+            .all()
+        )
         assert audits
 
 
@@ -350,11 +340,7 @@ async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
                 contract="cu2701",
             )
         )
-        session.add(
-            _order_row(
-                order_id="o-other", status="PARTIAL", filled="1", account_id=8
-            )
-        )
+        session.add(_order_row(order_id="o-other", status="PARTIAL", filled="1", account_id=8))
     async with recovery_db.session() as session:
         report = await recover_instance_intents(
             session,
@@ -365,14 +351,14 @@ async def test_recovery_ignores_other_account_intents(recovery_db) -> None:
     assert report.unknown == 0
     async with recovery_db.session() as session:
         rows = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id.in_(
-                        ("i-other", "i-other-pending")
-                    )
+            (
+                await session.execute(
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id.in_(("i-other", "i-other-pending")))
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert {row.status for row in rows} == {"EXECUTING", "PENDING"}
 
 
@@ -387,9 +373,7 @@ async def test_recovery_null_account_intent_fail_closed(recovery_db) -> None:
                 account_id=None,
             )
         )
-        session.add(
-            _order_row(order_id="o-null", status="PARTIAL", filled="1")
-        )
+        session.add(_order_row(order_id="o-null", status="PARTIAL", filled="1"))
     async with recovery_db.session() as session:
         report = await recover_instance_intents(
             session,
@@ -401,20 +385,14 @@ async def test_recovery_null_account_intent_fail_closed(recovery_db) -> None:
     assert "i-null" in report.unresolved_intents
     async with recovery_db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id == "i-null"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-null"))
         ).scalar_one()
         assert row.status == "EXECUTING"
         risks = (
-            await session.execute(
-                select(RiskEvent).where(
-                    RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN
-                )
-            )
-        ).scalars().all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN)))
+            .scalars()
+            .all()
+        )
         assert risks
 
 
@@ -423,21 +401,15 @@ async def test_recovery_converges_terminal_order(recovery_db) -> None:
         session.add(_intent(intent_id="i-done", status="EXECUTING", order_ids="o-done"))
         session.add(_order_row(order_id="o-done", status="FILLED", filled="5"))
     async with recovery_db.session() as session:
-        report = await recover_instance_intents(
-            session, instance_id="si-recovery", account_id=7
-        )
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
     assert report.executed == 1
     assert report.can_trade is True
 
 
 async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> None:
     async with recovery_db.session() as session:
-        session.add(
-            _intent(intent_id="i-active", status="EXECUTING", order_ids="o-active")
-        )
-        session.add(
-            _order_row(order_id="o-active", status="PARTIAL", filled="2")
-        )
+        session.add(_intent(intent_id="i-active", status="EXECUTING", order_ids="o-active"))
+        session.add(_order_row(order_id="o-active", status="PARTIAL", filled="2"))
     async with recovery_db.session() as session:
         report = await recover_instance_intents(
             session,
@@ -448,13 +420,7 @@ async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> N
     assert report.can_trade is False
     async with recovery_db.session() as session:
         cancel_rows = list(
-            (
-                await session.execute(
-                    select(OrderOutbox).where(
-                        OrderOutbox.target_order_id == "o-active"
-                    )
-                )
-            )
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.target_order_id == "o-active")))
             .scalars()
             .all()
         )
@@ -462,18 +428,14 @@ async def test_recovery_cancels_active_order_and_stays_unknown(recovery_db) -> N
         assert cancel_rows[0].command_type == "CANCEL"
         assert cancel_rows[0].account_id == 7
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id == "i-active"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-active"))
         ).scalar_one()
         assert row.status == "UNKNOWN"
         risks = (
-            await session.execute(
-                select(RiskEvent).where(RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN)
-            )
-        ).scalars().all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == recovery.RISK_RECOVERY_UNKNOWN)))
+            .scalars()
+            .all()
+        )
         assert risks
 
 
@@ -617,9 +579,7 @@ async def test_ownership_one_vs_broker_two_blocks_recovery(recovery_db) -> None:
         )
     assert len(diffs) == 1
     assert diffs[0].startswith("ag/ag2702/LONG: ownership=1.0000 broker=2")
-    payload = recovery.recovery_audit_payload(
-        "si-own-mismatch", recovery.IntentRecoveryReport(), ownership_diffs=diffs
-    )
+    payload = recovery.recovery_audit_payload("si-own-mismatch", recovery.IntentRecoveryReport(), ownership_diffs=diffs)
     assert payload["ownership_diffs"] == diffs
     assert payload["can_trade"] is False
 
@@ -679,17 +639,13 @@ async def test_recovery_open_executed_rebuilds_ownership(recovery_db) -> None:
             )
         )
     async with recovery_db.session() as session:
-        report = await recover_instance_intents(
-            session, instance_id="si-recovery", account_id=7
-        )
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
     assert report.executed == 1
     async with recovery_db.session() as session:
         rows = list(
             (
                 await session.execute(
-                    select(StrategyPositionOwnership).where(
-                        StrategyPositionOwnership.instance_id == "si-recovery"
-                    )
+                    select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-recovery")
                 )
             )
             .scalars()
@@ -738,16 +694,12 @@ async def test_recovery_open_rejected_releases_reservation(recovery_db) -> None:
             )
         )
     async with recovery_db.session() as session:
-        report = await recover_instance_intents(
-            session, instance_id="si-recovery", account_id=7
-        )
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
     assert report.rejected == 1
     async with recovery_db.session() as session:
         row = (
             await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.instance_id == "si-recovery"
-                )
+                select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-recovery")
             )
         ).scalar_one()
     assert row.released_at is not None
@@ -793,16 +745,12 @@ async def test_recovery_close_filled_reduces_ownership(recovery_db) -> None:
             )
         )
     async with recovery_db.session() as session:
-        report = await recover_instance_intents(
-            session, instance_id="si-recovery", account_id=7
-        )
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
     assert report.executed == 1
     async with recovery_db.session() as session:
         row = (
             await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.instance_id == "si-recovery"
-                )
+                select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-recovery")
             )
         ).scalar_one()
     assert Decimal(row.remaining_qty) == Decimal("0")
@@ -824,9 +772,7 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
                 order_ids="o-active-outbox",
             )
         )
-        session.add(
-            _order_row(order_id="o-active-outbox", status="PARTIAL", filled="2")
-        )
+        session.add(_order_row(order_id="o-active-outbox", status="PARTIAL", filled="2"))
     async with recovery_db.session() as session:
         report = await recover_instance_intents(
             session,
@@ -838,13 +784,7 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
     # 硬切后撤单只写 outbox，不在事务内 direct publish（INV-O4A-7）。
     async with recovery_db.session() as session:
         rows = list(
-            (
-                await session.execute(
-                    select(OrderOutbox).where(
-                        OrderOutbox.target_order_id == "o-active-outbox"
-                    )
-                )
-            )
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.target_order_id == "o-active-outbox")))
             .scalars()
             .all()
         )
@@ -857,11 +797,7 @@ async def test_recovery_writes_cancel_outbox_in_same_transaction(
         assert row.quantity == Decimal("3")
         assert row.expires_at.tzinfo is not None
         intent = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id == "i-active-outbox"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-active-outbox"))
         ).scalar_one()
         assert intent.status == "UNKNOWN"
 
@@ -877,9 +813,7 @@ async def test_recovery_cancel_outbox_rolls_back_with_transaction(
                 order_ids="o-rollback-outbox",
             )
         )
-        session.add(
-            _order_row(order_id="o-rollback-outbox", status="PARTIAL", filled="1")
-        )
+        session.add(_order_row(order_id="o-rollback-outbox", status="PARTIAL", filled="1"))
 
     with pytest.raises(RuntimeError, match="force rollback"):
         async with recovery_db.session() as session:
@@ -892,13 +826,7 @@ async def test_recovery_cancel_outbox_rolls_back_with_transaction(
 
     async with recovery_db.session() as session:
         rows = list(
-            (
-                await session.execute(
-                    select(OrderOutbox).where(
-                        OrderOutbox.target_order_id == "o-rollback-outbox"
-                    )
-                )
-            )
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.target_order_id == "o-rollback-outbox")))
             .scalars()
             .all()
         )
@@ -906,9 +834,7 @@ async def test_recovery_cancel_outbox_rolls_back_with_transaction(
         assert rows == []
         intent = (
             await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_id == "i-rollback-outbox"
-                )
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-rollback-outbox")
             )
         ).scalar_one()
         assert intent.status == "EXECUTING"

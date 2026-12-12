@@ -77,9 +77,7 @@ def _run_scan(request: dict[str, Any]) -> dict[str, Any]:
         done += 1
         _send({"type": "progress", "pct": min(100, done * 100 // total)})
 
-    result = execute_scan(
-        plan, data, _cost_model(request), on_start=_progress
-    )
+    result = execute_scan(plan, data, _cost_model(request), on_start=_progress)
     result["strategy_id"] = request.get("strategy_id")
     result["strategy_version"] = request.get("strategy_version")
     return result

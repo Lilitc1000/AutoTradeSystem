@@ -54,15 +54,11 @@ class PositionReadPort(Protocol):
         """按 ``Order.instance_id``（可选 ``Order.account_id``）投影实例持仓。"""
         ...
 
-    async def account_positions(
-        self, session: Any, account_id: int
-    ) -> Sequence[PositionSnapshot]:
+    async def account_positions(self, session: Any, account_id: int) -> Sequence[PositionSnapshot]:
         """按 ``Order.account_id`` 投影账号持仓（保持 R-10 出口既有查询语义）。"""
         ...
 
-    async def account_positions_coalesced(
-        self, session: Any, account_id: int
-    ) -> Sequence[PositionSnapshot]:
+    async def account_positions_coalesced(self, session: Any, account_id: int) -> Sequence[PositionSnapshot]:
         """按 ``coalesce(Trade.account_id, Order.account_id)`` 做账号级投影。
 
         保护单查询用它取账号维度持仓均价；跨实例合并长短腿，语义与

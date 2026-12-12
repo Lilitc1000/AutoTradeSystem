@@ -126,11 +126,7 @@ class IrExecutionMixin(_IrExecutionBase):
         """
         opens: list[datetime] = self._exec_open_ts.get(symbol) or []
         immediate_next_bar = signal_timeframe == self._execution_tf == "1m"
-        index = (
-            bisect_left(opens, signal_close_ts)
-            if immediate_next_bar
-            else bisect_right(opens, signal_close_ts)
-        )
+        index = bisect_left(opens, signal_close_ts) if immediate_next_bar else bisect_right(opens, signal_close_ts)
         if index < len(opens):
             return opens[index]
         if not self._live:
@@ -166,9 +162,7 @@ class IrExecutionMixin(_IrExecutionBase):
         if bar_key in self._live_exec_seen:
             return ()
         self._live_exec_seen.add(bar_key)
-        self._exec_bar_index[bar.symbol] = (
-            self._exec_bar_index.get(bar.symbol, 0) + 1
-        )
+        self._exec_bar_index[bar.symbol] = self._exec_bar_index.get(bar.symbol, 0) + 1
         handed: list[LiveIntent] = []
         for intent in list(self._pending.values()):
             if intent.symbol != bar.symbol or intent.status != "PENDING":
@@ -234,10 +228,7 @@ class IrExecutionMixin(_IrExecutionBase):
             state = self._states.get(self._state_key(intent.symbol, intent.rule_id))
             if state is not None and state.data_gap:
                 return "DATA_GAP"
-            if (
-                intent.symbol in self._external_positions
-                and intent.symbol not in self._ownership
-            ):
+            if intent.symbol in self._external_positions and intent.symbol not in self._ownership:
                 return "EXTERNAL_POSITION_BLOCKED"
             if intent.symbol in self._ownership:
                 return "POSITION_HELD_BLOCKED"
@@ -245,23 +236,15 @@ class IrExecutionMixin(_IrExecutionBase):
                 return "POSITION_HELD_BLOCKED"
             return None
         ownership = self._ownership.get(intent.symbol)
-        if (
-            ownership is None
-            or ownership.rule_id != intent.rule_id
-            or ownership.direction != intent.direction
-        ):
+        if ownership is None or ownership.rule_id != intent.rule_id or ownership.direction != intent.direction:
             return "NO_POSITION"
-        if self._active_close_intent(
-            intent.symbol, exclude_key=intent.intent_key
-        ) is not None:
+        if self._active_close_intent(intent.symbol, exclude_key=intent.intent_key) is not None:
             # 执行前二次预检：创建后若出现更早的活动 CLOSE（含 UNKNOWN），
             # 本条不得再发单，避免同 (instance,symbol,CLOSE,account) 重复平仓。
             return CLOSE_IN_FLIGHT
         return None
 
-    def _active_close_intent(
-        self, symbol: str, *, exclude_key: str | None = None
-    ) -> IrIntent | None:
+    def _active_close_intent(self, symbol: str, *, exclude_key: str | None = None) -> IrIntent | None:
         """同 symbol 已有活动 CLOSE intent（PENDING/EXECUTING/UNKNOWN）。
 
         与 ``uq_strategy_intent_active`` 的 ``(instance,symbol,action,account)``
@@ -281,11 +264,6 @@ class IrExecutionMixin(_IrExecutionBase):
     def _active_execution_open(self, symbol: str) -> IrIntent | None:
         """同 symbol 是否已有 EXECUTING/UNKNOWN 的 OPEN（防重复开仓）。"""
         for record in self._intent_objects.values():
-            if (
-                record.symbol == symbol
-                and record.action == "OPEN"
-                and record.status in ("EXECUTING", "UNKNOWN")
-            ):
+            if record.symbol == symbol and record.action == "OPEN" and record.status in ("EXECUTING", "UNKNOWN"):
                 return record
         return None
-

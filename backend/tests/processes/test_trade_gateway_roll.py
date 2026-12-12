@@ -70,9 +70,7 @@ class BusStub:
 
 
 class RouterStub:
-    def __init__(
-        self, *, error: Exception | None = None, submitted: bool = False
-    ) -> None:
+    def __init__(self, *, error: Exception | None = None, submitted: bool = False) -> None:
         self.commands: list[Any] = []
         self.calls = 0
         self.error = error
@@ -115,6 +113,7 @@ async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
         "_tick_from_snapshot",
         lambda _self, contract, *_args: support.tick(contract),
     )
+
     # 默认放行普通订单门控；R-10/行情拦截用例单独覆盖。
     async def _allow(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -133,13 +132,9 @@ def gateway() -> TradeGateway:
     return instance
 
 
-async def _seed_plan(
-    db: Database, *, username: str, plan_id: str
-) -> tuple[int, int]:
+async def _seed_plan(db: Database, *, username: str, plan_id: str) -> tuple[int, int]:
     owner_id, account_id = await support.seed_account(db, username=username)
-    await support.seed_ownership(
-        db, account_id=account_id, symbol="rb", contract="rb2701"
-    )
+    await support.seed_ownership(db, account_id=account_id, symbol="rb", contract="rb2701")
     await support.seed_plan(
         db,
         plan_id=plan_id,
@@ -161,12 +156,8 @@ async def _status(db: Database, plan_id: str) -> str:
 
 
 class TestAccountGates:
-    async def test_retained_session_defers_and_does_not_submit(
-        self, gw_db: Database, gateway: TradeGateway
-    ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-retained", plan_id="roll-gw0000000001"
-        )
+    async def test_retained_session_defers_and_does_not_submit(self, gw_db: Database, gateway: TradeGateway) -> None:
+        _, account_id = await _seed_plan(gw_db, username="gw-retained", plan_id="roll-gw0000000001")
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id, retained=True, active=False)}
 
@@ -181,9 +172,7 @@ class TestAccountGates:
         gateway: TradeGateway,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-window", plan_id="roll-gw0000000002"
-        )
+        _, account_id = await _seed_plan(gw_db, username="gw-window", plan_id="roll-gw0000000002")
         monkeypatch.setattr(executor, "_default_in_window", lambda *_: False)
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id)}  # type: ignore[dict-item]
@@ -195,28 +184,18 @@ class TestAccountGates:
         assert plan.status == "WAITING_EXEC_BAR"
         assert plan.target_exec_bar_ts is not None
 
-    async def test_resync_incomplete_defers(
-        self, gw_db: Database, gateway: TradeGateway
-    ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-resync", plan_id="roll-gw0000000003"
-        )
+    async def test_resync_incomplete_defers(self, gw_db: Database, gateway: TradeGateway) -> None:
+        _, account_id = await _seed_plan(gw_db, username="gw-resync", plan_id="roll-gw0000000003")
         router = RouterStub()
-        sessions = {
-            account_id: SessionStub(account_id, resync_complete=False)
-        }
+        sessions = {account_id: SessionStub(account_id, resync_complete=False)}
 
         await gateway._roll_once(sessions, router)  # type: ignore[arg-type]
 
         assert router.commands == []
         assert await _status(gw_db, "roll-gw0000000003") == "WAITING_EXEC_BAR"
 
-    async def test_unreconciled_account_closes_only(
-        self, gw_db: Database, gateway: TradeGateway
-    ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-reconcile", plan_id="roll-gw0000000004"
-        )
+    async def test_unreconciled_account_closes_only(self, gw_db: Database, gateway: TradeGateway) -> None:
+        _, account_id = await _seed_plan(gw_db, username="gw-reconcile", plan_id="roll-gw0000000004")
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id, reconciled=False)}
 
@@ -229,9 +208,7 @@ class TestAccountGates:
 
 async def _complete_close(db: Database, plan_id: str) -> None:
     async with db.session() as session:
-        plan = (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one()
+        plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one()
         plan.status = "CLOSE_FILLED"
         plan.close_filled = Decimal("5")
         await session.execute(
@@ -251,9 +228,7 @@ class TestRiskGates:
         gateway: TradeGateway,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-r10", plan_id="roll-gw0000000010"
-        )
+        _, account_id = await _seed_plan(gw_db, username="gw-r10", plan_id="roll-gw0000000010")
         await _complete_close(gw_db, "roll-gw0000000010")
 
         async def _deny(_command: Any) -> MarginDenial:
@@ -274,15 +249,11 @@ class TestRiskGates:
         gateway: TradeGateway,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-quote", plan_id="roll-gw0000000011"
-        )
+        _, account_id = await _seed_plan(gw_db, username="gw-quote", plan_id="roll-gw0000000011")
         await _complete_close(gw_db, "roll-gw0000000011")
 
         async def _deny(_command: Any) -> Any:
-            return gateway_module.ExecutionQuoteDenial(
-                "QUOTE_UNAVAILABLE", "行情不可用", {}
-            )
+            return gateway_module.ExecutionQuoteDenial("QUOTE_UNAVAILABLE", "行情不可用", {})
 
         monkeypatch.setattr(gateway_module, "_order_quote_check", _deny)
         router = RouterStub()
@@ -296,9 +267,7 @@ class TestRiskGates:
     async def test_submit_exception_with_submitted_order_not_retried(
         self, gw_db: Database, gateway: TradeGateway
     ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-exc", plan_id="roll-gw0000000012"
-        )
+        _, account_id = await _seed_plan(gw_db, username="gw-exc", plan_id="roll-gw0000000012")
         router = RouterStub(error=RuntimeError("socket timeout"), submitted=True)
         sessions = {account_id: SessionStub(account_id)}  # type: ignore[dict-item]
 
@@ -330,9 +299,7 @@ def _quote(
 
 
 class TestPriceRangeAssembly:
-    async def test_validator_uses_account_and_new_contract(
-        self, gateway: TradeGateway
-    ) -> None:
+    async def test_validator_uses_account_and_new_contract(self, gateway: TradeGateway) -> None:
         captured: list[tuple[str, str | None, int | None]] = []
 
         def _read(symbol: str, contract: str | None, account_id: int | None) -> QuoteSnapshot:
@@ -344,23 +311,15 @@ class TestPriceRangeAssembly:
         assert gateway._roll_price_validator(7, "rb", "rb2705", Decimal("5000")) is False
         assert captured == [("rb", "rb2705", 7), ("rb", "rb2705", 7)]
 
-    async def test_validator_returns_none_when_quote_missing(
-        self, gateway: TradeGateway
-    ) -> None:
+    async def test_validator_returns_none_when_quote_missing(self, gateway: TradeGateway) -> None:
         gateway._read_quote = lambda *_args: _quote(  # type: ignore[method-assign]
             account_id=7, quality=QuoteQuality.UNAVAILABLE, pre_settlement=None
         )
         assert gateway._roll_price_validator(7, "rb", "rb2705", Decimal("3100")) is None
 
-    async def test_protective_rebuild_passes_with_real_validator(
-        self, gw_db: Database, gateway: TradeGateway
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            gw_db, username="gw-price"
-        )
-        await support.seed_ownership(
-            gw_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_protective_rebuild_passes_with_real_validator(self, gw_db: Database, gateway: TradeGateway) -> None:
+        owner_id, account_id = await support.seed_account(gw_db, username="gw-price")
+        await support.seed_ownership(gw_db, account_id=account_id, symbol="rb", contract="rb2701")
         old = await support.seed_protective(
             gw_db,
             protective_id="po-gw-1",
@@ -388,12 +347,14 @@ class TestPriceRangeAssembly:
         assert await _status(gw_db, "roll-gw0000000013") == "COMPLETED"
         async with gw_db.session() as session:
             new = (
-                await session.execute(
-                    select(ProtectiveOrder).where(
-                        ProtectiveOrder.roll_plan_id == "roll-gw0000000013"
+                (
+                    await session.execute(
+                        select(ProtectiveOrder).where(ProtectiveOrder.roll_plan_id == "roll-gw0000000013")
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         assert len(new) == 1
         assert new[0].trigger_price == Decimal("3000")
 
@@ -405,9 +366,7 @@ class TestAssemblyAndIsolation:
         gateway: TradeGateway,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _, account_id = await _seed_plan(
-            gw_db, username="gw-assembly", plan_id="roll-gw0000000005"
-        )
+        _, account_id = await _seed_plan(gw_db, username="gw-assembly", plan_id="roll-gw0000000005")
         captured: dict[str, Any] = {}
 
         async def _fake_run(deps: Any) -> Any:
@@ -434,19 +393,11 @@ class TestAssemblyAndIsolation:
         assert state.reconciled is False
         assert state.resync_complete is False
         assert state.profile == "STANDARD"
-        assert await gateway._account_profiles([account_id]) == {
-            account_id: "STANDARD"
-        }
+        assert await gateway._account_profiles([account_id]) == {account_id: "STANDARD"}
 
-    async def test_two_accounts_only_touch_own_plans(
-        self, gw_db: Database, gateway: TradeGateway
-    ) -> None:
-        _, account_a = await _seed_plan(
-            gw_db, username="gw-a", plan_id="roll-gw0000000006"
-        )
-        _, account_b = await _seed_plan(
-            gw_db, username="gw-b", plan_id="roll-gw0000000007"
-        )
+    async def test_two_accounts_only_touch_own_plans(self, gw_db: Database, gateway: TradeGateway) -> None:
+        _, account_a = await _seed_plan(gw_db, username="gw-a", plan_id="roll-gw0000000006")
+        _, account_b = await _seed_plan(gw_db, username="gw-b", plan_id="roll-gw0000000007")
         router = RouterStub()
         sessions = {account_a: SessionStub(account_a)}
 
@@ -456,8 +407,6 @@ class TestAssemblyAndIsolation:
         assert await _status(gw_db, "roll-gw0000000006") == "COMPLETED"
         assert await _status(gw_db, "roll-gw0000000007") == "WAITING_EXEC_BAR"
 
-    async def test_roll_loop_returns_immediately_when_stopping(
-        self, gateway: TradeGateway
-    ) -> None:
+    async def test_roll_loop_returns_immediately_when_stopping(self, gateway: TradeGateway) -> None:
         gateway._stopping = True
         await gateway._roll_loop({}, RouterStub())  # type: ignore[arg-type]

@@ -38,9 +38,7 @@ RISK_PARAMS_SCHEMA: dict[str, Any] = {
 class StrategyContractError(ValidationError):
     """策略/版本/实例契约错误（C10–C15）：路由映射为统一 ``{code,message,context}``。"""
 
-    def __init__(
-        self, status_code: int, code: str, message: str, **context: object
-    ) -> None:
+    def __init__(self, status_code: int, code: str, message: str, **context: object) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
@@ -68,10 +66,7 @@ def validate_schema_labels(params_schema: dict[str, Any]) -> None:
         str(key)
         for key, field in params_schema.items()
         if key != "risk"
-        and (
-            not isinstance(field, dict)
-            or not str(field.get("label") or field.get("title") or "").strip()
-        )
+        and (not isinstance(field, dict) or not str(field.get("label") or field.get("title") or "").strip())
     ]
     if missing:
         raise StrategyContractError(
@@ -162,17 +157,9 @@ def param_value_error(field: dict[str, Any], value: Any) -> str | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         minimum = param_bound(field, "min", "minimum")
         maximum = param_bound(field, "max", "maximum")
-        if (
-            isinstance(minimum, (int, float))
-            and not isinstance(minimum, bool)
-            and value < minimum
-        ):
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
             return f"不能小于 {minimum}"
-        if (
-            isinstance(maximum, (int, float))
-            and not isinstance(maximum, bool)
-            and value > maximum
-        ):
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
             return f"不能大于 {maximum}"
     return None
 

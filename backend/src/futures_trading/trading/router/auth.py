@@ -105,11 +105,7 @@ async def get_current_user(request: Request) -> WebUser:
         raise HTTPException(status_code=401, detail="会话无效或已过期，请重新登录")
     username = str(payload.get("sub", ""))
     async with database.session() as session:
-        user = (
-            (await session.execute(select(WebUser).where(WebUser.username == username)))
-            .scalars()
-            .one_or_none()
-        )
+        user = (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
     if user is None:
         raise HTTPException(status_code=401, detail="用户不存在或已被删除")
     if user.status != "active":
@@ -132,9 +128,7 @@ async def require_admin(user: CurrentUser) -> WebUser:
 AdminUser = Annotated[WebUser, Depends(require_admin)]
 
 
-def _set_session_cookie(
-    response: Response, username: str, role: str, token_version: int = 0
-) -> None:
+def _set_session_cookie(response: Response, username: str, role: str, token_version: int = 0) -> None:
     token = create_access_token(username, role, token_version=token_version)
     response.set_cookie(
         COOKIE_NAME,
@@ -148,9 +142,7 @@ def _set_session_cookie(
 
 
 def _clear_session_cookie(response: Response) -> None:
-    response.delete_cookie(
-        COOKIE_NAME, path="/", httponly=True, samesite="strict", secure=settings.web_cookie_secure
-    )
+    response.delete_cookie(COOKIE_NAME, path="/", httponly=True, samesite="strict", secure=settings.web_cookie_secure)
 
 
 def _audit(session: Any, action: str, actor: str, detail: dict[str, Any]) -> None:
@@ -199,9 +191,7 @@ async def bootstrap(payload: BootstrapIn, response: Response) -> dict[str, Any]:
     if payload.password != payload.password_confirm:
         raise HTTPException(status_code=422, detail="两次输入的密码不一致")
     async with database.session() as session:
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _BOOTSTRAP_LOCK_KEY}
-        )
+        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _BOOTSTRAP_LOCK_KEY})
         count = (await session.execute(select(func.count()).select_from(WebUser))).scalar_one()
         if count > 0:
             raise HTTPException(status_code=409, detail="系统已初始化——请直接登录")
@@ -233,9 +223,7 @@ async def login(payload: CredentialsIn, response: Response) -> dict[str, Any]:
     user: WebUser | None = None
     async with database.session() as session:
         user = (
-            (await session.execute(select(WebUser).where(WebUser.username == payload.username)))
-            .scalars()
-            .one_or_none()
+            (await session.execute(select(WebUser).where(WebUser.username == payload.username))).scalars().one_or_none()
         )
         if user is None or not verify_password(payload.password, user.password_hash):
             failure = "invalid_credentials"
@@ -282,9 +270,7 @@ async def logout(request: Request, response: Response) -> dict[str, bool]:
 
 
 @router.post("/change-password")
-async def change_password(
-    payload: PasswordChangeIn, user: CurrentUser, response: Response
-) -> dict[str, bool]:
+async def change_password(payload: PasswordChangeIn, user: CurrentUser, response: Response) -> dict[str, bool]:
     """修改当前账号密码：校验旧密码 → 重哈希。
 
     改密/rehash 后递增 token_version，旧 JWT 立即失效；审计只记用户名。

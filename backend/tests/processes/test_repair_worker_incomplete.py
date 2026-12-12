@@ -17,9 +17,7 @@ from .test_repair_worker import (
 
 
 class TestRepairCycleIncomplete1m:
-    def test_incomplete_last_1m_defers_without_building(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_incomplete_last_1m_defers_without_building(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """P1：1m 末根缺失时不得每轮重建派生周期，只 deferred 等补齐。"""
         built: list[list[str]] = []
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
@@ -70,21 +68,13 @@ class TestRepairCycleIncomplete1m:
                     redis_client=_FakeRedis(),
                 )
 
-        logs = [
-            record
-            for record in caplog.records
-            if "reason=incomplete_1m" in record.getMessage()
-        ]
+        logs = [record for record in caplog.records if "reason=incomplete_1m" in record.getMessage()]
         assert len(logs) == 1
 
-    def test_complete_last_1m_resumes_build(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_complete_last_1m_resumes_build(self, monkeypatch: pytest.MonkeyPatch) -> None:
         built: list[list[str]] = []
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
-        monkeypatch.setattr(
-            derived_repair, "incomplete_last_minute", lambda _symbol, _entries: None
-        )
+        monkeypatch.setattr(derived_repair, "incomplete_last_minute", lambda _symbol, _entries: None)
         monkeypatch.setattr(
             derived_repair,
             "_run_command",

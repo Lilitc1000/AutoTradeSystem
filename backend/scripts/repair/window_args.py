@@ -49,12 +49,8 @@ def add_window_args(
         default=None,
         help=f"最近 N 个自然日（默认 {default_days}；与 --start/--end 互斥）",
     )
-    parser.add_argument(
-        "--start", type=iso_date, required=False, help="起始交易日（含，需与 --end 同用）"
-    )
-    parser.add_argument(
-        "--end", type=iso_date, required=False, help="结束交易日（含，需与 --start 同用）"
-    )
+    parser.add_argument("--start", type=iso_date, required=False, help="起始交易日（含，需与 --end 同用）")
+    parser.add_argument("--end", type=iso_date, required=False, help="结束交易日（含，需与 --start 同用）")
     parser.add_argument(
         "--intervals",
         default="",
@@ -93,6 +89,4 @@ def resolve_window(
 
 def resolve_intervals(args: argparse.Namespace, default: Sequence[str]) -> set[str]:
     """逗号分隔周期；空值回退默认集合。"""
-    return {
-        item.strip() for item in args.intervals.split(",") if item.strip()
-    } or set(default)
+    return {item.strip() for item in args.intervals.split(",") if item.strip()} or set(default)

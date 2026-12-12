@@ -67,9 +67,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
         self._exec_minutes = timeframe_minutes(execution_timeframe)
         self._exec_opens = {symbol: list(opens) for symbol, opens in execution_opens.items()}
         self._exec_close_ts = {
-            symbol: {
-                ts + timedelta(minutes=self._exec_minutes) for ts in opens
-            }
+            symbol: {ts + timedelta(minutes=self._exec_minutes) for ts in opens}
             for symbol, opens in self._exec_opens.items()
         }
         self._emit = emit
@@ -104,11 +102,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
 
     @property
     def pending_intents(self) -> tuple[LiveIntent, ...]:
-        return tuple(
-            entry.intent
-            for entry in self._entries.values()
-            if entry.intent.status == "PENDING"
-        )
+        return tuple(entry.intent for entry in self._entries.values() if entry.intent.status == "PENDING")
 
     @property
     def ownership_view(self) -> dict[str, OwnershipView]:
@@ -167,9 +161,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                 return intent
         return None
 
-    def active_close(
-        self, symbol: str, *, exclude_key: str | None = None
-    ) -> LiveIntent | None:
+    def active_close(self, symbol: str, *, exclude_key: str | None = None) -> LiveIntent | None:
         """同 symbol 任意 rule 的活动 CLOSE intent（含 UNKNOWN，防重复平仓）。
 
         与 :meth:`active_open` 同一活动状态集合；``exclude_key`` 供执行窗口
@@ -225,9 +217,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
         active_key = self._active.get((symbol, rule_id))
         if active_key is not None and active_key != key:
             self._transition(active_key, "SUPERSEDED", "新信号取代旧 intent", signal_bar_close_ts)
-        execution_open_ts = self.next_execution_open(
-            symbol, signal_bar_close_ts, signal_timeframe
-        )
+        execution_open_ts = self.next_execution_open(symbol, signal_bar_close_ts, signal_timeframe)
         intent = LiveIntent(
             intent_id=f"intent-{key[:16]}",
             intent_key=key,
@@ -239,8 +229,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
             action=action,
             direction=direction,
             quantity=Decimal(quantity),
-            quantity_mode=quantity_mode
-            or ("RISK" if action == "OPEN" else "ALL"),
+            quantity_mode=quantity_mode or ("RISK" if action == "OPEN" else "ALL"),
             requested_lots=requested_lots,
             signal_bar_close_ts=signal_bar_close_ts,
             signal_bar_close=Decimal(signal_bar_close),
@@ -269,12 +258,8 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                 "quantity": str(quantity),
                 "quantity_mode": intent.quantity_mode,
                 "requested_lots": intent.requested_lots,
-                "stop_loss_price": (
-                    str(stop_loss_price) if stop_loss_price is not None else None
-                ),
-                "take_profit_price": (
-                    str(take_profit_price) if take_profit_price is not None else None
-                ),
+                "stop_loss_price": (str(stop_loss_price) if stop_loss_price is not None else None),
+                "take_profit_price": (str(take_profit_price) if take_profit_price is not None else None),
                 "intent_key": key,
                 "execution_open_ts": execution_open_ts,
                 "execution_timeframe": self.execution_timeframe,
@@ -295,14 +280,8 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
     ) -> datetime | None:
         """紧邻信号收盘的执行 bar 开盘；1m→1m 用 ``>=`` 不跳根。"""
         opens = self._exec_opens.get(symbol) or []
-        immediate_next_bar = (
-            signal_timeframe == self.execution_timeframe == "1m"
-        )
-        index = (
-            bisect_left(opens, signal_close_ts)
-            if immediate_next_bar
-            else bisect_right(opens, signal_close_ts)
-        )
+        immediate_next_bar = signal_timeframe == self.execution_timeframe == "1m"
+        index = bisect_left(opens, signal_close_ts) if immediate_next_bar else bisect_right(opens, signal_close_ts)
         if index < len(opens):
             return opens[index]
         if not self._live:
@@ -394,16 +373,11 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
             if deadline > event_ts:
                 continue
             if deadline == event_ts and (
-                not cancel_at_deadline
-                or event_ts in self._exec_close_ts.get(intent.symbol, set())
+                not cancel_at_deadline or event_ts in self._exec_close_ts.get(intent.symbol, set())
             ):
                 # 同一时刻的执行 bar 会先被 executable 处理，留给执行窗口。
                 continue
-            reason = (
-                "EXECUTION_WINDOW_MISSED"
-                if entry.handed_at is not None
-                else "EXECUTION_BAR_MISSING"
-            )
+            reason = "EXECUTION_WINDOW_MISSED" if entry.handed_at is not None else "EXECUTION_BAR_MISSING"
             self.cancel(key, reason, event_ts)
 
     # ---- 内部 ----
@@ -421,15 +395,11 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
             cancel_reason=cancel_reason,
             error_code=error_code,
         )
-        self._entries[intent.intent_key] = replace(
-            self._entries[intent.intent_key], intent=updated
-        )
+        self._entries[intent.intent_key] = replace(self._entries[intent.intent_key], intent=updated)
         self._touch(updated)
         return updated
 
-    def _transition(
-        self, intent_key: str, status: str, reason: str, ts: datetime
-    ) -> None:
+    def _transition(self, intent_key: str, status: str, reason: str, ts: datetime) -> None:
         entry = self._entries.get(intent_key)
         if entry is None or entry.intent.status != "PENDING":
             return
@@ -448,6 +418,4 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
         )
 
     def _touch(self, intent: LiveIntent) -> None:
-        self._revisions[intent.intent_key] = (
-            self._revisions.get(intent.intent_key, 0) + 1
-        )
+        self._revisions[intent.intent_key] = self._revisions.get(intent.intent_key, 0) + 1

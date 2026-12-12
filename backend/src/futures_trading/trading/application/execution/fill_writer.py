@@ -91,8 +91,7 @@ def _warn_commission(
         return
     if source == "invalid":
         logger.warning(
-            "成交手续费非法（无法解析），按 0 落库：order_id=%s trade_id=%s "
-            "contract=%s trade_date=%s",
+            "成交手续费非法（无法解析），按 0 落库：order_id=%s trade_id=%s contract=%s trade_date=%s",
             order_id,
             trade_id,
             contract,
@@ -225,8 +224,7 @@ class FillWriter:
                     # fail-closed：成交账号与订单归属不一致时拒绝落库，
                     # 不得写出跨账号成交行；写 P0 风险事件供对账/人工处置。
                     logger.error(
-                        "成交账号与订单归属不一致，拒绝落库：order_id=%s trade_id=%s "
-                        "order_account=%s fill_account=%s",
+                        "成交账号与订单归属不一致，拒绝落库：order_id=%s trade_id=%s order_account=%s fill_account=%s",
                         order_id,
                         trade_id,
                         existing_order.account_id,
@@ -247,9 +245,7 @@ class FillWriter:
                     )
                     return False
                 if trade_id is not None:
-                    existing_trade = await _find_trade(
-                        session, account_id=account_id, trade_id=trade_id
-                    )
+                    existing_trade = await _find_trade(session, account_id=account_id, trade_id=trade_id)
                     if existing_trade is not None:
                         return False  # M16：重复回报不落库、不加订单成交量
                 if existing_order is None:

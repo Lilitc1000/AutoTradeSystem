@@ -12,8 +12,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '8e4dedeaab12'
-down_revision: str | None = '0001'
+revision: str = "8e4dedeaab12"
+down_revision: str | None = "0001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -40,9 +40,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_trade_accounts"),
         sa.UniqueConstraint("broker_id", "user_id", name="uq_trade_accounts_broker_user"),
     )
-    op.create_index(
-        "ix_trade_accounts_active", "trade_accounts", ["is_active"], unique=False
-    )
+    op.create_index("ix_trade_accounts_active", "trade_accounts", ["is_active"], unique=False)
 
 
 def downgrade() -> None:

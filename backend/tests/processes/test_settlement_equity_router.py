@@ -78,9 +78,7 @@ async def _seed_accounts(db: Database) -> None:
 
 
 class TestImportAuto:
-    async def test_recognizes_ctp_and_persists_equity(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_recognizes_ctp_and_persists_equity(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         result = await imports_module.import_settlement_auto_api(
@@ -91,9 +89,7 @@ class TestImportAuto:
         assert result["imported"] == 1
         assert result["results"][0]["equity"] == "1000000.00"
 
-    async def test_recognizes_csv(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_recognizes_csv(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         result = await imports_module.import_settlement_auto_api(
@@ -104,9 +100,7 @@ class TestImportAuto:
         assert result["imported"] == 1
         assert result["results"][0]["source"] == "broker"
 
-    async def test_csv_equity_is_imported(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_csv_equity_is_imported(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """F-31：CSV 权益列必须传入 import，而不是固定为缺失。"""
         await _seed_accounts(db)
         _wire(monkeypatch, db)
@@ -124,18 +118,14 @@ class TestImportAuto:
 
         async with db.session() as session:
             rows = (
-                await session.execute(
-                    select(models.Settlement).where(
-                        models.Settlement.account_id == 92001
-                    )
-                )
-            ).scalars().all()
+                (await session.execute(select(models.Settlement).where(models.Settlement.account_id == 92001)))
+                .scalars()
+                .all()
+            )
         # 同 (account_id, date, source) 幂等覆盖：自动/直接导入都写同一行。
         assert [row.diff_summary["equity"] for row in rows] == ["1000000.00"]
 
-    async def test_unrecognized_and_empty_payload(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_unrecognized_and_empty_payload(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
@@ -173,40 +163,30 @@ class TestImportAuto:
         assert missing.value.status_code == 404
         assert missing.value.detail["code"] == "ACCOUNT_NOT_FOUND"
 
-    async def test_too_large_is_422_and_writes_nothing(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_too_large_is_422_and_writes_nothing(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """WS2-19：原文超限走 SETTLEMENT_TOO_LARGE，结算行/原文都不落库。"""
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as exc:
             await imports_module.import_settlement_auto_api(
-                imports_module.SettlementAutoIn(
-                    text="x\n" * (MAX_RAW_LINES + 1), account_id=92001
-                ),
+                imports_module.SettlementAutoIn(text="x\n" * (MAX_RAW_LINES + 1), account_id=92001),
                 _admin(),
             )
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "SETTLEMENT_TOO_LARGE"
         async with db.session() as session:
             settlements = (
-                await session.execute(
-                    select(models.Settlement).where(
-                        models.Settlement.account_id == 92001
-                    )
-                )
-            ).scalars().all()
-            documents = (
-                await session.execute(select(models.SettlementDocument))
-            ).scalars().all()
+                (await session.execute(select(models.Settlement).where(models.Settlement.account_id == 92001)))
+                .scalars()
+                .all()
+            )
+            documents = (await session.execute(select(models.SettlementDocument))).scalars().all()
         assert settlements == []
         assert documents == []
 
 
 class TestEquityCurve:
-    async def test_owner_can_read_and_other_user_gets_404(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_owner_can_read_and_other_user_gets_404(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         result = await settlements_module.settlement_equity_curve(_user(9202), account_id=92002)
@@ -218,23 +198,17 @@ class TestEquityCurve:
             await settlements_module.settlement_equity_curve(_user(9202), account_id=92001)
         assert exc.value.status_code == 404
 
-    async def test_admin_can_read_any_account(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_admin_can_read_any_account(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         result = await settlements_module.settlement_equity_curve(_admin(), account_id=92002)
         assert result["account_id"] == 92002
 
-    async def test_date_validation(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_date_validation(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_accounts(db)
         _wire(monkeypatch, db)
         with pytest.raises(HTTPException) as invalid:
-            await settlements_module.settlement_equity_curve(
-                _admin(), account_id=92001, start="2026/11/01"
-            )
+            await settlements_module.settlement_equity_curve(_admin(), account_id=92001, start="2026/11/01")
         assert invalid.value.status_code == 422
         assert invalid.value.detail["code"] == "SETTLEMENT_DATE_INVALID"
 
@@ -258,16 +232,13 @@ async def test_detail_route_does_not_shadow_equity_curve() -> None:
     paths = list(app.openapi()["paths"])
     equity_index = paths.index("/api/trading/settlements/equity-curve")
     detail_index = paths.index("/api/trading/settlements/{settlement_id}")
-    export_index = paths.index(
-        "/api/trading/settlements/{settlement_id}/export.csv"
-    )
+    export_index = paths.index("/api/trading/settlements/{settlement_id}/export.csv")
     assert equity_index < detail_index < export_index
 
     target = "/settlements/equity-curve"
     matched = next(
         route
         for route in settlements_module.router.routes
-        if getattr(route, "path_regex", None) is not None
-        and route.path_regex.match(target)
+        if getattr(route, "path_regex", None) is not None and route.path_regex.match(target)
     )
     assert matched.path == "/settlements/equity-curve"

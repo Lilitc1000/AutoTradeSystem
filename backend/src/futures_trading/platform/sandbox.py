@@ -98,15 +98,12 @@ def _probe_nproc_floor() -> int:
     for candidate in (4096, 8192, 16384, 32768, 65536):
         code = chr(10).join(template).format(limit=candidate)
         try:
-            result = subprocess.run(
-                [sys.executable, "-c", code], capture_output=True, timeout=30, check=False
-            )
+            result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.SubprocessError):
             continue
         if result.returncode == 0:
             return candidate
     return 65536
-
 
 
 def _ambient_process_count() -> int:
@@ -157,9 +154,7 @@ def build_sandbox_command(
     # /usr/share/zoneinfo 已随 /usr 只读挂载；再挂 /etc/localtime 作为镜像
     # 时区配置的兜底，避免 TZ 数据库缺失时回退 UTC。
     localtime = Path("/etc/localtime")
-    localtime_bind = (
-        ["--ro-bind", str(localtime), "/etc/localtime"] if localtime.exists() else []
-    )
+    localtime_bind = ["--ro-bind", str(localtime), "/etc/localtime"] if localtime.exists() else []
     argv = [
         bwrap,
         "--die-with-parent",
@@ -259,9 +254,7 @@ class SandboxProcess:
         self._queue: asyncio.Queue[dict[str, Any] | Exception | None] = asyncio.Queue()
 
     async def start(self, init_payload: dict[str, Any]) -> None:
-        argv = build_sandbox_command(
-            worker_module=self.worker_module, data_dir=self.data_dir
-        )
+        argv = build_sandbox_command(worker_module=self.worker_module, data_dir=self.data_dir)
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -303,8 +296,9 @@ class SandboxProcess:
             item = await asyncio.wait_for(self._queue.get(), timeout)
         except TimeoutError as exc:
             raise SandboxError(
-                f"策略实例 {self.instance_id} 等待 worker 响应超时"
-                f"（{timeout:.0f}s）" if timeout is not None else "等待 worker 响应超时"
+                f"策略实例 {self.instance_id} 等待 worker 响应超时（{timeout:.0f}s）"
+                if timeout is not None
+                else "等待 worker 响应超时"
             ) from exc
         if item is None:
             raise SandboxError(f"策略实例 {self.instance_id} 沙箱已关闭")
@@ -322,9 +316,7 @@ class SandboxProcess:
             return
         elapsed = time.monotonic() - max(self._pending_since, self._last_activity)
         if elapsed > self.event_timeout_seconds:
-            raise SandboxError(
-                f"策略实例 {self.instance_id} 单事件超时 {self.event_timeout_seconds:.0f}s，已终止沙箱"
-            )
+            raise SandboxError(f"策略实例 {self.instance_id} 单事件超时 {self.event_timeout_seconds:.0f}s，已终止沙箱")
 
     async def stop(self, *, timeout: float = 5.0) -> None:
         if self._proc is None or self._closed:

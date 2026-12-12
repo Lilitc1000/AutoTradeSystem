@@ -144,9 +144,7 @@ def _covers_target(ts: pd.Series, interval: str, target: pd.Timestamp) -> bool:
     recent = ts[ts.dt.normalize() >= target - pd.Timedelta(days=4)]
     trading_day = recent.map(fetch_exhq._trading_day_of)  # noqa: SLF001 - 复用 fetch_exhq 交易日口径
     day_bars = recent[(trading_day == target) & (recent.dt.hour >= 8) & (recent.dt.hour < 21)]
-    return not day_bars.empty and bool(
-        day_bars.max() >= target + pd.Timedelta(hours=14, minutes=55)
-    )
+    return not day_bars.empty and bool(day_bars.max() >= target + pd.Timedelta(hours=14, minutes=55))
 
 
 def find_gaps(target_day: str | None = None) -> dict[str, list[str]]:
@@ -300,9 +298,7 @@ def main() -> int:
                         flush=True,
                     )
                     return 1
-                override_note = (
-                    f"⚠ 目标交易日已按显式授权回退（{target_day} < 日历 {expected_day}）"
-                )
+                override_note = f"⚠ 目标交易日已按显式授权回退（{target_day} < 日历 {expected_day}）"
                 print(
                     f"[补缺] {override_note}，已按显式授权继续"
                     "（仅限数据源临时停更/本地落盘延迟，需人工确认数据完整性）",
@@ -403,8 +399,7 @@ def main() -> int:
                 failed_batches += 1
     print(
         f"[补缺] 完成：写入 {written_total}，未取到 {missed_total}"
-        f"（共 {total_missing} 个组合）；未取到的由下次维护重试"
-        + (f"；{override_note}" if override_note else ""),
+        f"（共 {total_missing} 个组合）；未取到的由下次维护重试" + (f"；{override_note}" if override_note else ""),
         flush=True,
     )
     if failed_batches:

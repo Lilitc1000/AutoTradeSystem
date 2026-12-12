@@ -115,9 +115,7 @@ class RedisScanClient:
             raise ScanUnavailable("扫描 Redis 未配置（REDIS_URL 为空），拒绝扫描")
         return redis_async.from_url(self._redis_url, decode_responses=True)
 
-    async def submit(
-        self, raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    async def submit(self, raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]) -> dict[str, Any]:
         """投递扫描请求并等待结构化结果；失败按类型抛 ``ScanClientError``。"""
         request_id = uuid.uuid4().hex
         request = ScanJobRequest(
@@ -128,9 +126,7 @@ class RedisScanClient:
         client = self._make_client()
         prefix = settings.redis_key_prefix
         try:
-            payload = encode_request(
-                request, max_bytes=int(settings.backtest_scan_max_request_bytes)
-            )
+            payload = encode_request(request, max_bytes=int(settings.backtest_scan_max_request_bytes))
         except BacktestScanProtocolError as exc:
             await _close(client)
             raise ScanTooLarge(str(exc)) from exc
@@ -170,9 +166,7 @@ class RedisScanClient:
 
     async def _ensure_worker_alive(self, client: Any, prefix: str) -> None:
         if not await client.exists(worker_heartbeat_key(prefix)):
-            raise ScanUnavailable(
-                "backtest_worker 未启动或心跳缺失，拒绝扫描"
-            )
+            raise ScanUnavailable("backtest_worker 未启动或心跳缺失，拒绝扫描")
 
     async def _ensure_queue_available(self, client: Any, prefix: str) -> None:
         max_queue = max(1, int(settings.backtest_scan_max_queue))
@@ -185,12 +179,8 @@ class RedisScanClient:
         if pending >= max_queue:
             raise ScanBusy(f"扫描队列已满（{pending}/{max_queue}），请稍后重试")
 
-    async def _wait_for_response(
-        self, client: Any, prefix: str, request_id: str
-    ) -> str:
-        deadline = time.monotonic() + max(
-            0.1, float(settings.backtest_scan_wait_timeout_seconds)
-        )
+    async def _wait_for_response(self, client: Any, prefix: str, request_id: str) -> str:
+        deadline = time.monotonic() + max(0.1, float(settings.backtest_scan_wait_timeout_seconds))
         poll = max(0.0, float(settings.backtest_scan_poll_interval_seconds))
         resp_key = response_key(prefix, request_id)
         while True:
@@ -201,9 +191,7 @@ class RedisScanClient:
                 # 删除请求 key，避免 worker 迟到执行；TTL 仅兜底。
                 await _delete_quietly(client, request_key(prefix, request_id))
                 if not await client.exists(worker_heartbeat_key(prefix)):
-                    raise ScanUnavailable(
-                        "backtest_worker 在等待期间停止，扫描未完成"
-                    )
+                    raise ScanUnavailable("backtest_worker 在等待期间停止，扫描未完成")
                 raise ScanTimeout("扫描等待超时，worker 未在预算内返回")
             await asyncio.sleep(poll)
 

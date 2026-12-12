@@ -40,9 +40,7 @@ PROTECTIVE_STRATEGY_UPDATE_THROTTLE_SECONDS = 60.0
 PROTECTIVE_STRATEGY_IDENTITY_MISMATCH = "PROTECTIVE_STRATEGY_IDENTITY_MISMATCH"
 
 
-def _strategy_update_error(
-    status_code: int, code: str, message: str, **context: Any
-) -> ProtectiveError:
+def _strategy_update_error(status_code: int, code: str, message: str, **context: Any) -> ProtectiveError:
     return ProtectiveError(status_code, code, message, **context)
 
 
@@ -115,11 +113,7 @@ async def update_strategy_protective_order(
             )
     if quantity is not None:
         quantity = Decimal(str(quantity))
-        if (
-            not quantity.is_finite()
-            or quantity <= 0
-            or quantity != quantity.to_integral_value()
-        ):
+        if not quantity.is_finite() or quantity <= 0 or quantity != quantity.to_integral_value():
             raise _strategy_update_error(
                 422,
                 "PROTECTIVE_QUANTITY_INVALID",
@@ -226,8 +220,7 @@ async def update_strategy_protective_order(
                 session,
                 account_id=int(row.account_id),
                 contract=_normalize_contract(row.contract),
-                symbol=row.symbol
-                or "".join(ch for ch in row.contract if not ch.isdigit()),
+                symbol=row.symbol or "".join(ch for ch in row.contract if not ch.isdigit()),
                 position_direction=row.position_direction,
                 kind=row.kind,
                 trigger_price=trigger_price,
@@ -318,9 +311,7 @@ async def record_strategy_protective_update_rejection(
     }
     try:
         async with database.session() as session:
-            since = datetime.now(UTC) - timedelta(
-                seconds=PROTECTIVE_STRATEGY_UPDATE_THROTTLE_SECONDS
-            )
+            since = datetime.now(UTC) - timedelta(seconds=PROTECTIVE_STRATEGY_UPDATE_THROTTLE_SECONDS)
             existing = await session.execute(
                 select(RiskEvent.id)
                 .where(

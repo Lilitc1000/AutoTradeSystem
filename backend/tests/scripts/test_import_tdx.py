@@ -85,9 +85,7 @@ class TestBuildSymbolContract:
 class TestMergeFillOnlySource:
     """CTP-B：新 TDX 行标 source=tdx，既有旧行不得被改写来源。"""
 
-    def test_merge_fill_only_preserves_existing_rows_without_source(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_merge_fill_only_preserves_existing_rows_without_source(self, monkeypatch: pytest.MonkeyPatch) -> None:
         new = pd.DataFrame({"ts": [pd.Timestamp("2026-11-10 09:00")], "source": ["tdx"]})
         existing = pd.DataFrame({"ts": [pd.Timestamp("2026-11-07 09:00")]})
         monkeypatch.setattr(import_tdx, "load_bars_df", lambda *_args, **_kwargs: existing)
@@ -124,10 +122,12 @@ class TestNormalizeTdxTime:
 
     def test_monday_dawn_moves_back_to_saturday(self) -> None:
         """11-09 00:30（TDX 交易日日期）→ 11-07 00:29（自然日）。"""
-        df = self._frame([
-            (datetime(2026, 11, 6, 9, 1), 3000),
-            (datetime(2026, 11, 9, 0, 30), 3100),
-        ])
+        df = self._frame(
+            [
+                (datetime(2026, 11, 6, 9, 1), 3000),
+                (datetime(2026, 11, 9, 0, 30), 3100),
+            ]
+        )
         calendar = [date(2026, 11, 6), date(2026, 11, 9)]
 
         out = import_tdx.normalize_tdx_time(df, calendar)
@@ -139,10 +139,12 @@ class TestNormalizeTdxTime:
 
     def test_weekday_dawn_stays_on_same_day(self) -> None:
         """普通交易日的凌晨 bar 已是自然日（周二凌晨仍属周二）。"""
-        df = self._frame([
-            (datetime(2026, 11, 9, 9, 1), 3000),  # 前一交易日日盘
-            (datetime(2026, 11, 10, 1, 0), 3100),  # 交易日 11-10 的凌晨
-        ])
+        df = self._frame(
+            [
+                (datetime(2026, 11, 9, 9, 1), 3000),  # 前一交易日日盘
+                (datetime(2026, 11, 10, 1, 0), 3100),  # 交易日 11-10 的凌晨
+            ]
+        )
         calendar = [date(2026, 11, 9), date(2026, 11, 10)]
 
         out = import_tdx.normalize_tdx_time(df, calendar)
@@ -199,10 +201,12 @@ class TestNormalizeTdxTime:
         2026-11 事故：旧实现先减 1 分钟再判 night，00:00 变成 23:59 后被当成
         夜盘再往前推一天，每天 00:00 bar 被写到前前一日 23:59，目标日保留旧脏行。
         """
-        df = self._frame([
-            (datetime(2026, 11, 9, 9, 1), 3000),
-            (datetime(2026, 11, 10, 0, 0), 3100),
-        ])
+        df = self._frame(
+            [
+                (datetime(2026, 11, 9, 9, 1), 3000),
+                (datetime(2026, 11, 10, 0, 0), 3100),
+            ]
+        )
         calendar = [date(2026, 11, 9), date(2026, 11, 10)]
 
         out = import_tdx.normalize_tdx_time(df, calendar)
@@ -256,10 +260,12 @@ class TestBuildSymbolAnchoredTradingDay:
                 (datetime(2026, 11, 9, 9, 1), 3100, 30),
             ],
         )
-        day_df = _day_frame([
-            (date(2026, 11, 6), 3000, "rb2701"),
-            (date(2026, 11, 9), 3100, "rb2701"),
-        ])
+        day_df = _day_frame(
+            [
+                (date(2026, 11, 6), 3000, "rb2701"),
+                (date(2026, 11, 9), 3100, "rb2701"),
+            ]
+        )
 
         out, stats = import_tdx.build_symbol_anchored(tmp_path, "rb", "rb", day_df)
 
@@ -295,10 +301,12 @@ class TestBuildSymbolAnchoredTradingDay:
                 (datetime(2026, 11, 9, 9, 1), 3150, 30),
             ],
         )
-        day_df = _day_frame([
-            (date(2026, 11, 6), 3000, "rb2701"),
-            (date(2026, 11, 9), 3150, "rb2705"),
-        ])
+        day_df = _day_frame(
+            [
+                (date(2026, 11, 6), 3000, "rb2701"),
+                (date(2026, 11, 9), 3150, "rb2705"),
+            ]
+        )
 
         out, stats = import_tdx.build_symbol_anchored(tmp_path, "rb", "rb", day_df)
 

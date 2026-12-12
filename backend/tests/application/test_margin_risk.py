@@ -38,9 +38,7 @@ def test_default_limits_are_30_and_90() -> None:
 
 
 def test_version_overrides_and_null_closes() -> None:
-    config = mr.parse_risk_config(
-        {"risk": {"max_symbol_margin_pct": "0.25", "max_total_margin_pct": None}}
-    )
+    config = mr.parse_risk_config({"risk": {"max_symbol_margin_pct": "0.25", "max_total_margin_pct": None}})
     assert config.max_symbol_margin_pct == Decimal("0.25")
     assert config.max_total_margin_pct is None
     assert config.source == "version"
@@ -94,9 +92,7 @@ def test_parse_frozen_limits_fail_closed() -> None:
     with pytest.raises(mr.RiskDataUnavailable):
         mr.parse_frozen_limits({"max_symbol_margin_pct": "0.3"})
     with pytest.raises(mr.RiskDataUnavailable):
-        mr.parse_frozen_limits(
-            {"max_symbol_margin_pct": "0", "max_total_margin_pct": "0.9"}
-        )
+        mr.parse_frozen_limits({"max_symbol_margin_pct": "0", "max_total_margin_pct": "0.9"})
 
 
 def test_describe_risk_falls_back_on_invalid_history() -> None:
@@ -384,12 +380,8 @@ async def test_total_limit_exceeded(db: Database) -> None:
         "frozen_at": datetime.now().isoformat(),
     }
     instance_id = await _seed_instance(db, risk_limits=limits)
-    await _seed_position(
-        db, instance_id, contract="rb2701", symbol="rb", price="2500", quantity="100"
-    )
-    await _seed_position(
-        db, instance_id, contract="m2701", symbol="m", price="300000", quantity="1"
-    )
+    await _seed_position(db, instance_id, contract="rb2701", symbol="rb", price="2500", quantity="100")
+    await _seed_position(db, instance_id, contract="m2701", symbol="m", price="300000", quantity="1")
     denial = await _evaluate(db, _cmd(instance_id, price="300000.01"))
     assert denial is not None
     assert denial.error_code == mr.TOTAL_MARGIN_LIMIT_RULE
@@ -404,12 +396,8 @@ async def test_total_below_limit_passes(db: Database) -> None:
         "frozen_at": datetime.now().isoformat(),
     }
     instance_id = await _seed_instance(db, risk_limits=limits)
-    await _seed_position(
-        db, instance_id, contract="rb2701", symbol="rb", price="2500", quantity="100"
-    )
-    await _seed_position(
-        db, instance_id, contract="m2701", symbol="m", price="300000", quantity="1"
-    )
+    await _seed_position(db, instance_id, contract="rb2701", symbol="rb", price="2500", quantity="100")
+    await _seed_position(db, instance_id, contract="m2701", symbol="m", price="300000", quantity="1")
     assert await _evaluate(db, _cmd(instance_id, price="299999.99")) is None
 
 
@@ -417,9 +405,7 @@ async def test_market_order_without_quote_fails_closed(db: Database) -> None:
     """R10-A4：市价开仓无 md:last → MARGIN_DATA_UNAVAILABLE_RULE。"""
     instance_id = await _seed_instance(db)
     with pytest.raises(mr.RiskDataUnavailable, match="行情快照缺失"):
-        await _evaluate(
-            db, _cmd(instance_id, price_type=PriceType.MARKET)
-        )
+        await _evaluate(db, _cmd(instance_id, price_type=PriceType.MARKET))
 
 
 async def test_stale_quote_fails_closed(db: Database) -> None:
@@ -454,9 +440,7 @@ async def test_quote_contract_mismatch_fails_closed(db: Database) -> None:
         )
 
 
-async def test_instrument_metadata_missing_fails_closed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_instrument_metadata_missing_fails_closed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """R10-A6：乘数元数据缺失 → MARGIN_DATA_UNAVAILABLE_RULE（保证金率改由 profile）。"""
     instance_id = await _seed_instance(db)
 
@@ -471,14 +455,8 @@ async def test_instrument_metadata_missing_fails_closed(
 async def test_close_and_manual_are_exempt(db: Database) -> None:
     """R10-A8/A9：平仓与手工单不评估 R-10。"""
     instance_id = await _seed_instance(db)
-    assert (
-        await _evaluate(db, _cmd(instance_id, price="9999999", offset=Offset.CLOSE))
-        is None
-    )
-    assert (
-        await _evaluate(db, _cmd("manual", price="9999999", account_id=1))
-        is None
-    )
+    assert await _evaluate(db, _cmd(instance_id, price="9999999", offset=Offset.CLOSE)) is None
+    assert await _evaluate(db, _cmd("manual", price="9999999", account_id=1)) is None
 
 
 async def test_open_inflight_orders_are_counted(db: Database) -> None:
@@ -501,12 +479,8 @@ async def test_open_inflight_orders_are_counted(db: Database) -> None:
 async def test_symbol_aggregates_across_contracts(db: Database) -> None:
     """INV-R10-5：单品种按 symbol 跨合约聚合（换月旧/新合约合并）。"""
     instance_id = await _seed_instance(db)
-    await _seed_position(
-        db, instance_id, contract="m2612", symbol="m", price="150000", quantity="1"
-    )
-    denial = await _evaluate(
-        db, _cmd(instance_id, contract="m2701", price="150000.01")
-    )
+    await _seed_position(db, instance_id, contract="m2612", symbol="m", price="150000", quantity="1")
+    denial = await _evaluate(db, _cmd(instance_id, contract="m2701", price="150000.01"))
     assert denial is not None
     assert denial.error_code == mr.SYMBOL_MARGIN_LIMIT_RULE
 
@@ -561,9 +535,7 @@ async def test_both_limits_closed_allows_without_quote(db: Database) -> None:
         "frozen_at": datetime.now().isoformat(),
     }
     instance_id = await _seed_instance(db, risk_limits=limits)
-    assert (
-        await _evaluate(db, _cmd(instance_id, price_type=PriceType.MARKET)) is None
-    )
+    assert await _evaluate(db, _cmd(instance_id, price_type=PriceType.MARKET)) is None
 
 
 async def test_multiple_instances_are_not_mixed(db: Database) -> None:
@@ -590,9 +562,7 @@ async def test_profile_margin_rate_replaces_registry_estimate(db: Database) -> N
     async with db.session() as session:
         row = (
             await session.execute(
-                select(models.InstrumentCostProfile).where(
-                    models.InstrumentCostProfile.symbol == "m"
-                )
+                select(models.InstrumentCostProfile).where(models.InstrumentCostProfile.symbol == "m")
             )
         ).scalar_one()
         row.margin_exchange_rate = Decimal("0.20")
@@ -770,9 +740,7 @@ async def test_funds_precheck_missing_broker_fields_returns_none(db: Database) -
 
 
 # ---------------------------------------------------------------- Decimal 有限性
-@pytest.mark.parametrize(
-    "value", ["0", "-1", "NaN", "Infinity", "-Infinity", None, "abc"]
-)
+@pytest.mark.parametrize("value", ["0", "-1", "NaN", "Infinity", "-Infinity", None, "abc"])
 def test_positive_finite_rejects_non_finite_or_non_positive(value: object) -> None:
     with pytest.raises(mr.RiskDataUnavailable):
         mr._positive_finite(value, field="test")
@@ -805,9 +773,7 @@ async def test_infinite_limit_price_fails_closed(db: Database) -> None:
 
 async def test_nan_position_avg_price_fails_closed(db: Database) -> None:
     instance_id = await _seed_instance(db)
-    await _seed_position(
-        db, instance_id, contract="m2612", symbol="m", price="NaN", quantity="1"
-    )
+    await _seed_position(db, instance_id, contract="m2612", symbol="m", price="NaN", quantity="1")
     with pytest.raises(mr.RiskDataUnavailable, match="持仓 m2612 均价非法"):
         await _evaluate(db, _cmd(instance_id, price="1"))
 
@@ -828,16 +794,12 @@ async def test_invalid_quote_last_fails_closed(db: Database, last: str) -> None:
         )
 
 
-async def test_nan_instrument_multiplier_fails_closed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_nan_instrument_multiplier_fails_closed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     instance_id = await _seed_instance(db)
     monkeypatch.setattr(
         mr,
         "get_instrument",
-        lambda _symbol: SimpleNamespace(
-            multiplier=Decimal("NaN"), margin_rate=Decimal("0.1")
-        ),
+        lambda _symbol: SimpleNamespace(multiplier=Decimal("NaN"), margin_rate=Decimal("0.1")),
     )
     with pytest.raises(mr.RiskDataUnavailable, match="乘数非法"):
         await _evaluate(db, _cmd(instance_id))
@@ -855,15 +817,11 @@ class _FixedPositionPort:
     async def account_positions(self, *_args: object, **_kwargs: object) -> tuple[PositionSnapshot, ...]:
         return self._positions
 
-    async def account_positions_coalesced(
-        self, *_args: object, **_kwargs: object
-    ) -> tuple[PositionSnapshot, ...]:
+    async def account_positions_coalesced(self, *_args: object, **_kwargs: object) -> tuple[PositionSnapshot, ...]:
         return self._positions
 
 
-async def test_nan_position_quantity_fails_closed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_nan_position_quantity_fails_closed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """INV-R10-8：NaN 持仓数量不能被 ``> 0`` 静默过滤，必须拒绝 OPEN。"""
     instance_id = await _seed_instance(db)
     nan_position = PositionSnapshot(
@@ -883,9 +841,7 @@ async def test_nan_position_quantity_fails_closed(
         await _evaluate(db, _cmd(instance_id, price="1"))
 
 
-async def test_zero_position_is_skipped_without_error(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_zero_position_is_skipped_without_error(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """正常 0 仓显式跳过，不被当作异常；也不计入保证金。"""
     instance_id = await _seed_instance(db)
     zero = PositionSnapshot(

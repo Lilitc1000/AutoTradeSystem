@@ -65,9 +65,7 @@ def _natural_trading_day(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(script, "trading_day_of", lambda ts: ts.date())
 
 
-def test_dry_run_writes_nothing_and_reports_plan(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_writes_nothing_and_reports_plan(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     path = _write_legacy_bars(root, "1m", "AP", _minute_frame())
     _write_legacy_bars(root, "day", "AP", _legacy_day_frame())
@@ -159,9 +157,7 @@ def test_continuous_day_contract_is_blocked_not_guessed(tmp_path: Path) -> None:
     assert report["blocked"][0]["reason"] == "day_contract_not_concrete"
 
 
-def test_apply_midway_failure_keeps_manifest_for_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_apply_midway_failure_keeps_manifest_for_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """apply 中途异常：已改文件必须已写入 manifest，仍可 rollback（INV-D-7）。"""
     root = tmp_path / "data"
     ap_path = _write_legacy_bars(root, "1m", "AP", _minute_frame())
@@ -173,9 +169,7 @@ def test_apply_midway_failure_keeps_manifest_for_rollback(
     real_apply = script._apply_file
     calls = {"count": 0}
 
-    def flaky_apply(
-        path: Path, data_root: Path, backup_dir: Path, targets: dict[int, str]
-    ) -> dict[str, Any] | None:
+    def flaky_apply(path: Path, data_root: Path, backup_dir: Path, targets: dict[int, str]) -> dict[str, Any] | None:
         calls["count"] += 1
         if calls["count"] == 2:  # AP 成功后，处理 RB 时模拟写盘失败
             raise OSError("模拟写盘失败")
@@ -196,9 +190,7 @@ def test_apply_midway_failure_keeps_manifest_for_rollback(
     )
 
     assert code == 2
-    manifests = list(
-        (root / "backups" / "legacy-contract-repair").glob("*/manifest.json")
-    )
+    manifests = list((root / "backups" / "legacy-contract-repair").glob("*/manifest.json"))
     assert len(manifests) == 1
     payload = json.loads(manifests[0].read_text())
     assert [entry["relpath"] for entry in payload["entries"]] == ["bars/1m/AP.parquet"]
@@ -229,9 +221,7 @@ def test_rollback_aborts_when_target_modified_after_apply(tmp_path: Path) -> Non
         )
         == 0
     )
-    manifest = next(
-        (root / "backups" / "legacy-contract-repair").glob("*/manifest.json")
-    )
+    manifest = next((root / "backups" / "legacy-contract-repair").glob("*/manifest.json"))
     modified = pd.read_parquet(path)
     modified.loc[0, "close"] = 999.0
     modified.to_parquet(path, index=False)
@@ -247,9 +237,7 @@ def test_loose_window_includes_previous_trading_day_night(
     """粗剪起点必须取交易日窗口（周一 = 周五 21:00），不能只减自然日。"""
     window_start = pd.Timestamp("2026-12-04 21:00").to_pydatetime()
     window_end = pd.Timestamp("2026-12-09 15:00").to_pydatetime()
-    monkeypatch.setattr(
-        script, "day_window", lambda _symbol, _day: (window_start, window_end)
-    )
+    monkeypatch.setattr(script, "day_window", lambda _symbol, _day: (window_start, window_end))
 
     start, end = script._loose_window("AP", date(2026, 12, 7), date(2026, 12, 9))
 
@@ -257,13 +245,11 @@ def test_loose_window_includes_previous_trading_day_night(
     assert end == window_end
 
 
-def test_scan_symbol_covers_friday_night_assigned_to_monday(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_scan_symbol_covers_friday_night_assigned_to_monday(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """12-07 交易日窗口含 12-04 21:00 夜盘：粗剪不得漏掉该段。"""
-    rows = [
-        (f"2026-12-04 22:0{i}:00", 100.0 + i) for i in range(5)
-    ] + [(f"2026-12-07 09:0{i}:00", 105.0 + i) for i in range(5)]
+    rows = [(f"2026-12-04 22:0{i}:00", 100.0 + i) for i in range(5)] + [
+        (f"2026-12-07 09:0{i}:00", 105.0 + i) for i in range(5)
+    ]
     frame = pd.DataFrame(
         {
             "symbol": ["AP"] * 10,
@@ -315,9 +301,7 @@ def test_scan_symbol_covers_friday_night_assigned_to_monday(
         ),
     )
 
-    planned, blocked, targets = script._scan_symbol(
-        path, date(2026, 12, 7), date(2026, 12, 9)
-    )
+    planned, blocked, targets = script._scan_symbol(path, date(2026, 12, 7), date(2026, 12, 9))
 
     assert blocked == []
     assert planned[0]["trading_day"] == "2026-12-07"

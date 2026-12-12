@@ -100,9 +100,7 @@ class _RecordingBroker:
 
 class TestPriceAnchors:
     def test_bar_anchor_prefers_previous_close_and_uses_exec_open(self) -> None:
-        anchor = BarRollPriceAnchor(
-            prev_close=Decimal("3000"), bar_open=Decimal("3020")
-        )
+        anchor = BarRollPriceAnchor(prev_close=Decimal("3000"), bar_open=Decimal("3020"))
         assert anchor.old_price == Decimal("3000")
         assert anchor.new_price == Decimal("3020")
 
@@ -112,9 +110,7 @@ class TestPriceAnchors:
         assert anchor.new_price == Decimal("3020")
 
     def test_event_anchor_keeps_event_prices(self) -> None:
-        anchor = EventRollPriceAnchor(
-            event_old_price=Decimal("3400"), event_new_price=Decimal("3700")
-        )
+        anchor = EventRollPriceAnchor(event_old_price=Decimal("3400"), event_new_price=Decimal("3700"))
         assert anchor.old_price == Decimal("3400")
         assert anchor.new_price == Decimal("3700")
 
@@ -174,12 +170,8 @@ class TestExecutionPlan:
         plan = RollExecutionPlan(
             symbol="rb",
             exec_ts=TS,
-            close_legs=(
-                _leg("ROLL-C-1", offset=Offset.CLOSE, price="3000"),
-            ),
-            open_legs=(
-                _leg("ROLL-O-1", offset=Offset.OPEN, price="3020"),
-            ),
+            close_legs=(_leg("ROLL-C-1", offset=Offset.CLOSE, price="3000"),),
+            open_legs=(_leg("ROLL-O-1", offset=Offset.OPEN, price="3020"),),
         )
         orders = build_roll_orders(plan, "bt-1")
         assert [order.order_id for order in orders] == ["ROLL-C-1", "ROLL-O-1"]

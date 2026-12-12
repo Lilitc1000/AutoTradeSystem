@@ -43,9 +43,7 @@ def _write_bars(
     return path
 
 
-def test_dry_run_reports_without_writing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_reports_without_writing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     path = _write_bars(root, "1m", "rb", ["RB2701", "RBL8", None])
     before = path.read_bytes()
@@ -61,9 +59,7 @@ def test_dry_run_reports_without_writing(
     assert "未写入任何文件" in output
 
 
-def test_apply_only_changes_contract_and_rollback_restores(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_apply_only_changes_contract_and_rollback_restores(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     backup_root = tmp_path / "backup"
     path = _write_bars(root, "1m", "rb", ["RB2701", "RBL8", "rb2705"])
@@ -116,25 +112,19 @@ def test_apply_only_changes_contract_and_rollback_restores(
     assert list(pd.read_parquet(path)["contract"]) == ["RB2701", "RBL8", "rb2705"]
 
 
-def test_clean_file_creates_no_backup(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_clean_file_creates_no_backup(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     backup_root = tmp_path / "backup"
     _write_bars(root, "day", "rb", ["rb2701", "rbl8", None])
 
-    code = script.main(
-        ["--data-root", str(root), "--apply", "--backup-root", str(backup_root)]
-    )
+    code = script.main(["--data-root", str(root), "--apply", "--backup-root", str(backup_root)])
 
     assert code == 0
     assert not backup_root.exists()
     assert "没有需要修改" in capsys.readouterr().out
 
 
-def test_rollback_rejects_tampered_backup(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_rollback_rejects_tampered_backup(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     backup_root = tmp_path / "backup"
     path = _write_bars(root, "1m", "rb", ["RB2701"])
@@ -152,9 +142,7 @@ def test_rollback_rejects_tampered_backup(
     assert "备份校验失败" in capsys.readouterr().out
 
 
-def test_file_without_contract_column_is_skipped(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_file_without_contract_column_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "data"
     path = _write_bars(root, "min1", "rb", [None], with_contract=False)
     before = path.read_bytes()

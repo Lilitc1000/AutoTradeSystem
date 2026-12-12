@@ -64,9 +64,7 @@ def _bar(
     )
 
 
-def _payload(
-    bar: Bar, *, account_id: int | None = None, source: str | None = None
-) -> dict[str, object]:
+def _payload(bar: Bar, *, account_id: int | None = None, source: str | None = None) -> dict[str, object]:
     payload: dict[str, object] = dict(bar_to_payload(bar))
     if account_id is not None:
         payload["account_id"] = account_id
@@ -82,9 +80,7 @@ class _ChannelBus:
         self._messages = messages
         self.subscribed: tuple[str, ...] = ()
 
-    async def subscribe(
-        self, *channels: str
-    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+    async def subscribe(self, *channels: str) -> AsyncIterator[tuple[str, dict[str, object]]]:
         self.subscribed = channels
         for message in self._messages:
             yield message
@@ -214,9 +210,7 @@ def _prepare(
     async def fake_roll(*_args: object, **_kwargs: object) -> None:
         return None
 
-    async def fake_audit(
-        action: str, _actor: str, detail: dict[str, object]
-    ) -> None:
+    async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
         audits.append((action, detail))
 
     async def fake_log(*_args: object, **_kwargs: object) -> None:
@@ -277,9 +271,7 @@ async def test_live_ctp_bar_wins_and_tq_is_not_used(monkeypatch: pytest.MonkeyPa
     assert orders[0]["limit_price"] == "3503"
     assert _open_intent(runtime).bar_source == BAR_SOURCE_CTP
     # 同 ts 的 TQ final 只被忽略，不产生第二次评估/决策。
-    true_events = [
-        event for event in runtime.events if event.event_type == "CONDITION_TRUE"
-    ]
+    true_events = [event for event in runtime.events if event.event_type == "CONDITION_TRUE"]
     assert len(true_events) == 1
 
 
@@ -287,9 +279,7 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """宽限内无本账号 CTP → TQ 回退；迟到 CTP 只写审计、不重评。"""
-    monkeypatch.setattr(
-        strategy_live_bar_source, "LIVE_CTP_BAR_GRACE_SECONDS", 0.0
-    )
+    monkeypatch.setattr(strategy_live_bar_source, "LIVE_CTP_BAR_GRACE_SECONDS", 0.0)
     signal_tq = _bar(minutes=15, ts=BASE, close="3500")
     signal_ctp = _bar(minutes=15, ts=BASE, close="3600")
     exec_tq = _bar(minutes=1, ts=BASE + timedelta(minutes=16), open_price="3502")
@@ -320,9 +310,7 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
     assert late[0][1]["late_source"] == "ctp"
     assert late[0][1]["selected_source"] == BAR_SOURCE_TQ_FALLBACK
     # 迟到 CTP 不产生第二次条件评估。
-    true_events = [
-        event for event in runtime.events if event.event_type == "CONDITION_TRUE"
-    ]
+    true_events = [event for event in runtime.events if event.event_type == "CONDITION_TRUE"]
     assert len(true_events) == 1
 
 
@@ -345,7 +333,9 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
     runtime.enable_live()
 
     await supervisor._consume_live_bars(
-        runtime, _live(environment="SIM"), bus  # type: ignore[arg-type]
+        runtime,
+        _live(environment="SIM"),
+        bus,  # type: ignore[arg-type]
     )
 
     assert set(bus.subscribed) == {"md.bar.tq.rb"}
@@ -378,9 +368,7 @@ async def test_no_final_pauses_new_open_and_recovers(
     supervisor._live_bar_selectors[live.instance_id] = selector
     await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
 
-    assert runtime.bar_source_blocked_reason("rb") == (
-        strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE
-    )
+    assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
     cancelled = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
     assert cancelled.status == "CANCELLED"
     assert cancelled.cancel_reason == strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE
@@ -400,9 +388,7 @@ async def test_no_final_pauses_new_open_and_recovers(
     await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
 
     assert runtime.bar_source_blocked_reason("rb") is None
-    assert any(
-        event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events
-    )
+    assert any(event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events)
 
 
 async def test_single_missing_final_pauses_open_within_design_timeout(
@@ -426,23 +412,22 @@ async def test_single_missing_final_pauses_open_within_design_timeout(
     now = datetime.now()
     selector = LiveBarSelector(account_id=7, grace_seconds=0.0, started_at=now)
     last = _bar(minutes=1, ts=now - timedelta(seconds=128), open_price="3500")
-    assert selector.offer(
-        bar=last,
-        timeframe="1m",
-        source=BAR_SOURCE_TQ,
-        account_id=None,
-        now=now,
-    ) is not None
+    assert (
+        selector.offer(
+            bar=last,
+            timeframe="1m",
+            source=BAR_SOURCE_TQ,
+            account_id=None,
+            now=now,
+        )
+        is not None
+    )
     supervisor._live_bar_selectors[live.instance_id] = selector
 
     await supervisor._watch_live_bar_sources(runtime, live)  # type: ignore[arg-type]
 
-    assert runtime.bar_source_blocked_reason("rb") == (
-        strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE
-    )
-    assert {
-        item.intent_key: item for item in runtime.intents
-    }[intent.intent_key].status == "CANCELLED"
+    assert runtime.bar_source_blocked_reason("rb") == (strategy_core.BLOCK_BAR_SOURCE_UNAVAILABLE)
+    assert {item.intent_key: item for item in runtime.intents}[intent.intent_key].status == "CANCELLED"
     assert any(event.event_type == "DATA_GAP" for event in runtime.events)
     assert flushes, "暂停状态变化必须落库"
 
@@ -454,18 +439,14 @@ async def test_live_bar_channels_include_both_sources() -> None:
         "md.bar.ctp.rb",
         "md.bar.tq.rb",
     }
-    assert strategy_core.StrategySupervisor._live_bar_channels(live, is_live=False) == [
-        "md.bar.tq.rb"
-    ]
+    assert strategy_core.StrategySupervisor._live_bar_channels(live, is_live=False) == ["md.bar.tq.rb"]
 
 
 async def test_tq_fallback_without_ctp_quote_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """宽限回退 TQ 但本账号无可用 CTP 报价：取消执行，绝不发 TQ 价单。"""
-    monkeypatch.setattr(
-        strategy_live_bar_source, "LIVE_CTP_BAR_GRACE_SECONDS", 0.0
-    )
+    monkeypatch.setattr(strategy_live_bar_source, "LIVE_CTP_BAR_GRACE_SECONDS", 0.0)
     signal_tq = _bar(minutes=15, ts=BASE, close="3500")
     exec_tq = _bar(minutes=1, ts=BASE + timedelta(minutes=16), open_price="3502")
     bus = _ChannelBus(
@@ -519,9 +500,7 @@ async def test_tq_fallback_without_ctp_quote_keeps_close(
         reason="test-close",
         contract="rb2510",
     )
-    close_intent = next(
-        item for item in runtime.intents if item.action == "CLOSE"
-    )
+    close_intent = next(item for item in runtime.intents if item.action == "CLOSE")
     exec_bar = _bar(minutes=1, ts=BASE + timedelta(minutes=16), open_price="3502")
     bus = _ChannelBus([])
     await supervisor._process_live_bar(

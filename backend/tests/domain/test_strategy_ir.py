@@ -205,9 +205,7 @@ def test_condition_op_whitelist_rejects_expressions() -> None:
 
 def test_condition_leaf_requires_tf() -> None:
     ir = _ir()
-    ir["rules"][0]["conditions"] = _cmp(
-        {"kind": "BAR_FIELD", "field": "close"}, "GT", {"kind": "CONST", "value": "0"}
-    )
+    ir["rules"][0]["conditions"] = _cmp({"kind": "BAR_FIELD", "field": "close"}, "GT", {"kind": "CONST", "value": "0"})
     exc = _raises(ir)
     assert exc.code == "IR_INVALID"
     assert exc.path == "/rules/0/conditions/left/tf"
@@ -446,9 +444,7 @@ def test_take_profit_rr_is_normalized_with_stop() -> None:
             "take_profit": {"kind": "RR", "mult": 2},
         },
     )
-    action = validate_ir(ir).normalized_ir["rules"][0]["state_machine"]["states"]["ARMED"][
-        "on"
-    ][0]["actions"][0]
+    action = validate_ir(ir).normalized_ir["rules"][0]["state_machine"]["states"]["ARMED"]["on"][0]["actions"][0]
     assert action["take_profit"] == {"kind": "RR", "mult": 2}
     assert action["stop"]["kind"] == "ATR"
 
@@ -500,9 +496,7 @@ def test_unknown_or_invalid_params_are_rejected() -> None:
     assert _raises(ir).code == "IR_PARAM_INVALID"
 
     ir = _ir()
-    ir["params_schema"] = {
-        "mode": {"label": "模式", "type": "enum", "default": "a", "options": ["a", "b"]}
-    }
+    ir["params_schema"] = {"mode": {"label": "模式", "type": "enum", "default": "a", "options": ["a", "b"]}}
     ir["params"] = {"mode": "c"}
     assert _raises(ir).code == "IR_PARAM_INVALID"
 
@@ -597,15 +591,10 @@ def test_preset_errors(stage: dict[str, Any], evaluation: list[str], code: str) 
 
 
 def test_ir_schema_file_is_strict_contract_document() -> None:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "src/futures_trading/trading/domain/strategy_ir/schema_v1.json"
-    )
+    path = Path(__file__).resolve().parents[2] / "src/futures_trading/trading/domain/strategy_ir/schema_v1.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     assert schema["additionalProperties"] is False
-    assert {"schema_version", "universe", "timeframes", "rules", "position_policy"} <= set(
-        schema["required"]
-    )
+    assert {"schema_version", "universe", "timeframes", "rules", "position_policy"} <= set(schema["required"])
     assert "condition" in schema["$defs"]
     execution = schema["$defs"]["rule"]["properties"]["execution"]
     assert execution["additionalProperties"] is False

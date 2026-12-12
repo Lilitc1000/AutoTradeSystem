@@ -96,9 +96,7 @@ def _purge_stale_settlement_requests(now: float | None = None) -> int:
     moment = time.monotonic() if now is None else now
     with _SETTLEMENT_LOCK:
         stale = [
-            rid
-            for rid, started in _SETTLEMENT_STARTED_AT.items()
-            if moment - started > _SETTLEMENT_PENDING_TTL_SECONDS
+            rid for rid, started in _SETTLEMENT_STARTED_AT.items() if moment - started > _SETTLEMENT_PENDING_TTL_SECONDS
         ]
         for rid in stale:
             _SETTLEMENT_PACKETS.pop(rid, None)
@@ -144,7 +142,6 @@ def _classify_settlement(raw: bytes) -> tuple[str, str | None]:
     if len(text.splitlines()) > _SETTLEMENT_MAX_LINES:
         return "too_large", None
     return "ok", text
-
 
 
 _FIELDS = (
@@ -346,12 +343,8 @@ def _handle_cmd(
         # TradingDay 必须固定 YYYYMMDD（char[9]）。父进程已规范化，
         # 此处第二道防线只拒绝非法值，不抛异常（避免杀死交易 worker）。
         trading_day = str(values.get("TradingDay") or "")
-        if trading_day and (
-            len(trading_day) != 8 or not trading_day.isdigit()
-        ):
-            logger.error(
-                "[ctp-worker-td] 拒绝结算单查询：TradingDay 必须为 YYYYMMDD"
-            )
+        if trading_day and (len(trading_day) != 8 or not trading_day.isdigit()):
+            logger.error("[ctp-worker-td] 拒绝结算单查询：TradingDay 必须为 YYYYMMDD")
             return
         # 字段对象跨查询复用：AccountID/CurrencyID/TradingDay 必须显式
         # 置空（空=柜台最近一份），避免上一次查询的目标日残留。
@@ -388,9 +381,7 @@ def _clean_flow(config: Any, name: str) -> str:
     return path
 
 
-def _run_td(
-    q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: Any
-) -> None:
+def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: Any) -> None:
     """交易子进程：认证 → 登录 → 结算单确认 → 指令循环。
 
     q：实时回报队列（ORDER/TRADE/READY/DISCONNECTED）
@@ -418,6 +409,7 @@ def _run_td(
             }
         )
         return True
+
     def _put_reject(kind: str, field: Any, fields: tuple[str, ...], pRspInfo: Any, source: str) -> None:
         """报单/撤单错误回报：带字段快照 + 错误码入实时队列，父进程落投影。"""
         if pRspInfo is None or int(getattr(pRspInfo, "ErrorID", 0) or 0) == 0:
@@ -586,18 +578,14 @@ def _run_td(
         def OnRtnTrade(self, pTrade: Any) -> None:
             q.put({"type": TRADE, "data": _snapshot(pTrade, _TRADE_FIELDS)})
 
-        def OnRspOrderInsert(
-            self, pInputOrder: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
-        ) -> None:
+        def OnRspOrderInsert(self, pInputOrder: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             """报单即时拒单：柜台同步错误只走此回调，不能静默丢弃。"""
             _put_reject(ORDER_ERROR, pInputOrder, _ORDER_INPUT_FIELDS, pRspInfo, "OnRspOrderInsert")
 
         def OnErrRtnOrderInsert(self, pInputOrder: Any, pRspInfo: Any) -> None:
             _put_reject(ORDER_ERROR, pInputOrder, _ORDER_INPUT_FIELDS, pRspInfo, "OnErrRtnOrderInsert")
 
-        def OnRspOrderAction(
-            self, pInputOrderAction: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
-        ) -> None:
+        def OnRspOrderAction(self, pInputOrderAction: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             """撤单请求响应；有错误时告警并落订单投影，不能静默。"""
             _put_reject(ACTION_ERROR, pInputOrderAction, _ACTION_FIELDS, pRspInfo, "OnRspOrderAction")
 
@@ -644,9 +632,7 @@ def _run_td(
                     }
                 )
             if bIsLast:
-                query_target.put(
-                    {"type": ORDER_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)}
-                )
+                query_target.put({"type": ORDER_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)})
 
         def OnRspQryTrade(self, pTrade: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if _put_query_error(pRspInfo, nRequestID):
@@ -660,9 +646,7 @@ def _run_td(
                     }
                 )
             if bIsLast:
-                query_target.put(
-                    {"type": TRADE_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)}
-                )
+                query_target.put({"type": TRADE_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)})
 
         def OnRspQryInvestorPosition(self, pPosition: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if _put_query_error(pRspInfo, nRequestID):
@@ -676,9 +660,7 @@ def _run_td(
                     }
                 )
             if bIsLast:
-                query_target.put(
-                    {"type": POSITION_DONE, "request_id": _request_id(nRequestID)}
-                )
+                query_target.put({"type": POSITION_DONE, "request_id": _request_id(nRequestID)})
 
         def OnRspQrySettlementInfo(
             self,
@@ -699,11 +681,7 @@ def _run_td(
                     _SETTLEMENT_TARGET_DAYS.pop(rid, None)
                     _SETTLEMENT_STARTED_AT.pop(rid, None)
                 return
-            content = (
-                getattr(pSettlementInfo, "Content", None)
-                if pSettlementInfo is not None
-                else None
-            )
+            content = getattr(pSettlementInfo, "Content", None) if pSettlementInfo is not None else None
             chunk = _settlement_content_bytes(content)
             with _SETTLEMENT_LOCK:
                 packets = _SETTLEMENT_PACKETS.setdefault(rid, [])
@@ -775,8 +753,15 @@ def _run_td(
                 time.sleep(0.05)
                 continue
             _handle_cmd(
-                api, cmd, order_field, action_field, acct_field, pos_field,
-                qry_order_field, qry_trade_field, qry_settlement_field,
+                api,
+                cmd,
+                order_field,
+                action_field,
+                acct_field,
+                pos_field,
+                qry_order_field,
+                qry_trade_field,
+                qry_settlement_field,
             )
     finally:
         stop.set()  # F-114：通知 watchdog 退出（lifetime/信号/认证失败均适用）
@@ -857,7 +842,6 @@ def _run_md(
         CThostFtdcReqUserLoginField,
     )
 
-
     logged_in = threading.Event()
     # worker 侧维护“当前应订阅集合”。断线只清登录态，不清集合；
     # 重连成功（OnRspUserLogin 再次回调）时按集合全量重订，否则动态追加的
@@ -911,9 +895,7 @@ def _run_md(
                     getattr(pRspInfo, "ErrorMsg", ""),
                 )
 
-        def OnRspUnSubMarketData(
-            self, pSpecific: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
-        ) -> None:
+        def OnRspUnSubMarketData(self, pSpecific: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             error_id = int(getattr(pRspInfo, "ErrorID", 0) or 0) if pRspInfo is not None else 0
             contract = str(getattr(pSpecific, "InstrumentID", "") or "")
             q.put(

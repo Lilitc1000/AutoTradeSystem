@@ -38,13 +38,9 @@ def _load_frame() -> Any:
 class TestTickProvisionalRows:
     """source=tick 是唯一允许落盘的 provisional 终态。"""
 
-    def test_tick_is_mapped_to_provisional_on_read(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_tick_is_mapped_to_provisional_on_read(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick"
-        )
+        parquet_store.append_bars([_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick")
 
         frame = parquet_store.load_bars_df("rb", "5m")
         assert frame is not None
@@ -68,9 +64,7 @@ class TestTickProvisionalRows:
             source="tq",
         )
         # 末根由 tick 覆盖为 provisional（模拟 session-end 写盘）
-        parquet_store.append_bars(
-            [_tick_bar("2026-11-10T14:59:00", 3501)], "rb", "5m", source="tick"
-        )
+        parquet_store.append_bars([_tick_bar("2026-11-10T14:59:00", 3501)], "rb", "5m", source="tick")
 
         default = parquet_store.load_bars("rb", "5m")
         assert default is not None
@@ -119,9 +113,7 @@ class TestTickProvisionalRows:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick"
-        )
+        parquet_store.append_bars([_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick")
         overwritten: list[datetime] = []
         skipped: list[datetime] = []
         added = parquet_store.append_bars(
@@ -145,9 +137,7 @@ class TestTickProvisionalRows:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tq"
-        )
+        parquet_store.append_bars([_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tq")
         skipped: list[datetime] = []
         parquet_store.append_bars(
             [_tick_bar("2026-11-10T14:59:00", 3600)],
@@ -167,9 +157,7 @@ class TestTickProvisionalRows:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick"
-        )
+        parquet_store.append_bars([_tick_bar("2026-11-10T14:59:00", 3500)], "rb", "5m", source="tick")
         parquet_store.append_bars(
             [_tick_bar("2026-11-10T14:59:00", 3600)],
             "rb",

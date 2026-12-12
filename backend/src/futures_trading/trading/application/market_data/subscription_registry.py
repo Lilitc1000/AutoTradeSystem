@@ -163,9 +163,7 @@ class CtpSubscriptionRegistry:
 
     @staticmethod
     def _sources_map(demands: Mapping[str, ContractDemand]) -> Mapping[str, frozenset[str]]:
-        return MappingProxyType(
-            {contract: demand.sources for contract, demand in demands.items() if demand.active}
-        )
+        return MappingProxyType({contract: demand.sources for contract, demand in demands.items() if demand.active})
 
     @staticmethod
     def _validate_source(source: str) -> str:
@@ -206,9 +204,7 @@ class CtpSubscriptionRegistry:
             if sources:
                 after[contract] = ContractDemand(frozenset(sources), None, manual_until)
             else:
-                after[contract] = ContractDemand(
-                    frozenset(), demand.empty_since or moment, manual_until
-                )
+                after[contract] = ContractDemand(frozenset(), demand.empty_since or moment, manual_until)
 
         for contract in desired:
             if contract in after:
@@ -234,9 +230,7 @@ class CtpSubscriptionRegistry:
             empty=not any(demand.active for demand in after.values()),
         )
 
-    async def drop_source(
-        self, account_id: int, source: str, *, now: datetime | None = None
-    ) -> SubscriptionDelta:
+    async def drop_source(self, account_id: int, source: str, *, now: datetime | None = None) -> SubscriptionDelta:
         """移除某来源的全部引用（账号切换/停用、策略停止时使用）。"""
         return await self.update_source(account_id, source, (), now=now)
 
@@ -259,9 +253,7 @@ class CtpSubscriptionRegistry:
         sources = set(demand.sources)
         sources.add(MANUAL_VIEW)
         after = dict(before)
-        after[code] = ContractDemand(
-            frozenset(sources), None, moment + timedelta(seconds=ttl)
-        )
+        after[code] = ContractDemand(frozenset(sources), None, moment + timedelta(seconds=ttl))
         to_subscribe = (code,) if not demand.active else ()
         await self._save(account_id, after)
         to_unsubscribe = tuple(sorted(self._expired(after, moment)))
@@ -271,9 +263,7 @@ class CtpSubscriptionRegistry:
             empty=not any(item.active for item in after.values()),
         )
 
-    async def sweep_expired_manual_views(
-        self, account_id: int, *, now: datetime | None = None
-    ) -> SubscriptionDelta:
+    async def sweep_expired_manual_views(self, account_id: int, *, now: datetime | None = None) -> SubscriptionDelta:
         """清理已过期的手动查看租约；引用归零的合约进入宽限计时。"""
         moment = self._clock(now)
         before = await self._load(account_id)
@@ -312,9 +302,7 @@ class CtpSubscriptionRegistry:
         return {
             contract
             for contract, demand in demands.items()
-            if not demand.active
-            and demand.empty_since is not None
-            and now - demand.empty_since >= grace
+            if not demand.active and demand.empty_since is not None and now - demand.empty_since >= grace
         }
 
     async def plan(self, account_id: int, *, now: datetime | None = None) -> SubscriptionPlan:
@@ -326,9 +314,7 @@ class CtpSubscriptionRegistry:
         active = tuple(sorted(contract for contract, demand in demands.items() if demand.active))
         # 宽限中的合约（引用已归零但未到期）仍保持订阅，等待可能重新出现的引用；
         # 它们不计入 active，也不进入本轮退订集合。
-        contracts = tuple(
-            sorted(contract for contract in demands if contract not in expired)
-        )
+        contracts = tuple(sorted(contract for contract in demands if contract not in expired))
         to_unsubscribe = tuple(sorted(expired))
         return SubscriptionPlan(
             account_id=account_id,
@@ -340,9 +326,7 @@ class CtpSubscriptionRegistry:
             empty=not active,
         )
 
-    async def acknowledge_unsubscribed(
-        self, account_id: int, contracts: Iterable[str]
-    ) -> None:
+    async def acknowledge_unsubscribed(self, account_id: int, contracts: Iterable[str]) -> None:
         """退订成功后删除对应条目，避免下一轮重复发送退订请求。
 
         若宽限内引用已经恢复，则保留条目（不能把恢复的需求删掉）。
@@ -351,11 +335,7 @@ class CtpSubscriptionRegistry:
         if not targets:
             return
         demands = await self._load(account_id)
-        kept = {
-            contract: demand
-            for contract, demand in demands.items()
-            if contract not in targets or demand.active
-        }
+        kept = {contract: demand for contract, demand in demands.items() if contract not in targets or demand.active}
         if kept:
             await self._save(account_id, kept)
         else:
@@ -364,15 +344,11 @@ class CtpSubscriptionRegistry:
     async def want_contracts(self, account_id: int) -> dict[str, frozenset[str]]:
         """当前引用集合（调试/验收；只返回仍有引用的合约）。"""
         demands = await self._load(account_id)
-        return {
-            contract: demand.sources for contract, demand in demands.items() if demand.active
-        }
+        return {contract: demand.sources for contract, demand in demands.items() if demand.active}
 
     # ---- 账号切换/停用 ----
 
-    async def retire_account(
-        self, account_id: int, *, now: datetime | None = None
-    ) -> AccountRetirement:
+    async def retire_account(self, account_id: int, *, now: datetime | None = None) -> AccountRetirement:
         """安全移除账号可失效来源；持仓/保护单/未完成委托硬保留。
 
         单账号 md_gateway 无法同时服务两个账号，切换时必须把旧账号的

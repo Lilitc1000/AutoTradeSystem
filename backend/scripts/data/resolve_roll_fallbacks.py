@@ -156,13 +156,10 @@ def main() -> int:
         # 把对应的 roll_events.json（价格源）同步，保证重建/回测不会回到 TDX 错价。
         for symbol, rows in targets.items():
             source_rows = {
-                (str(e["ts"]), str(e["old_contract"]), str(e["new_contract"])): e
-                for e in source.get(symbol, [])
+                (str(e["ts"]), str(e["old_contract"]), str(e["new_contract"])): e for e in source.get(symbol, [])
             }
             for event in rows:
-                target = source_rows.get(
-                    (str(event["ts"]), str(event["old_contract"]), str(event["new_contract"]))
-                )
+                target = source_rows.get((str(event["ts"]), str(event["old_contract"]), str(event["new_contract"])))
                 if target is None:
                     continue
                 target["old_price"] = event["old_price"]
@@ -173,10 +170,7 @@ def main() -> int:
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, path)
 
-    print(
-        f"filled={filled} mapping_anomaly={mapping_anomalies} missing={missing} "
-        f"dry_run={args.dry_run}"
-    )
+    print(f"filled={filled} mapping_anomaly={mapping_anomalies} missing={missing} dry_run={args.dry_run}")
     return 0
 
 

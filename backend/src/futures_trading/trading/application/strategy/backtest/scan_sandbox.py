@@ -49,9 +49,7 @@ def iter_sandbox_messages(
             raise ScanExecutionCancelled("扫描被 worker 停止")
         if deadline is not None and monotonic() >= deadline:
             raise ScanExecutionTimeout("扫描执行超过预算，已终止沙箱")
-        ready, _, _ = select.select(
-            [fd], [], [], _READ_POLL_SECONDS if watch else None
-        )
+        ready, _, _ = select.select([fd], [], [], _READ_POLL_SECONDS if watch else None)
         if not ready:
             continue
         chunk = os.read(fd, _READ_CHUNK_BYTES)

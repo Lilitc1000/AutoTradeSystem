@@ -147,9 +147,7 @@ class ScanExecution:
 
 def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
     """校验并规范化扫描请求；任何非法输入在加载/执行前 422（fail-closed）."""
-    symbols = tuple(
-        dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or []) if str(symbol))
-    )
+    symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or []) if str(symbol)))
     if not symbols:
         raise ScanRequestError("SCAN_DATA_MISSING", "请至少选择一个品种")
 
@@ -170,16 +168,12 @@ def normalize_scan(raw: Mapping[str, Any]) -> ScanPlan:
 
     execution = str(raw.get("execution_interval") or "").strip()
     if not execution:
-        raise ScanRequestError(
-            "SCAN_EXECUTION_INTERVAL_INVALID", "必须指定执行周期"
-        )
+        raise ScanRequestError("SCAN_EXECUTION_INTERVAL_INVALID", "必须指定执行周期")
     _require_interval(execution, "执行周期")
 
     strategy_code = str(raw.get("strategy_code") or "")
     if not strategy_code.strip():
-        raise ScanRequestError(
-            "SCAN_STRATEGY_MISSING", "扫描缺少策略代码（只支持 CODE 策略版本）"
-        )
+        raise ScanRequestError("SCAN_STRATEGY_MISSING", "扫描缺少策略代码（只支持 CODE 策略版本）")
 
     base_params = _normalize_base_params(raw)
     grid = normalize_int_grid(raw.get("grid"), raw.get("params_schema"))
@@ -251,9 +245,7 @@ def optional_int(raw: object) -> int | None:
 def _require_interval(interval: str, label: str) -> None:
     if interval not in SUPPORTED_INTERVALS:
         raise ScanRequestError(
-            "SCAN_EXECUTION_INTERVAL_INVALID"
-            if label == "执行周期"
-            else "SCAN_SIGNAL_INTERVAL_INVALID",
+            "SCAN_EXECUTION_INTERVAL_INVALID" if label == "执行周期" else "SCAN_SIGNAL_INTERVAL_INVALID",
             f"不支持的{label}：{interval}",
             interval=interval,
         )
@@ -271,9 +263,7 @@ def _normalize_base_params(raw: Mapping[str, Any]) -> dict[str, Any]:
     return base
 
 
-def normalize_int_grid(
-    raw: Any, params_schema: Any
-) -> dict[str, tuple[int, ...]]:
+def normalize_int_grid(raw: Any, params_schema: Any) -> dict[str, tuple[int, ...]]:
     """按策略版本 ``params_schema`` 校验扫描网格；只允许整数参数。
 
     CODE 与 IR 共用：参数名必须在 schema 中且为 ``int``，扫描值是整数且满足
@@ -327,9 +317,7 @@ def scannable_int_fields(schema: Any) -> dict[str, dict[str, Any]]:
 def _scannable_int_field(name: str, schema: Mapping[str, Any]) -> dict[str, Any]:
     """取扫描参数的 schema 字段；不存在或非整数类型即 422。"""
     if name not in schema:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID", f"参数 {name} 不在策略定义中，无法扫描", param=name
-        )
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {name} 不在策略定义中，无法扫描", param=name)
     raw_field = schema[name]
     field = dict(raw_field) if isinstance(raw_field, Mapping) else {"default": raw_field}
     if param_type(field) != "int":
@@ -347,17 +335,13 @@ def _param_int(value: object, key: str, field: dict[str, Any]) -> int:
     try:
         number = Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID", f"参数 {key} 的值不是整数：{value}"
-        ) from exc
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 的值不是整数：{value}") from exc
     if number != number.to_integral_value():
         raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 必须是整数：{value}")
     parsed = int(number)
     reason = param_value_error(field, parsed)
     if reason is not None:
-        raise ScanRequestError(
-            "SCAN_GRID_INVALID", f"参数 {key} 的扫描值 {parsed} {reason}", param=key
-        )
+        raise ScanRequestError("SCAN_GRID_INVALID", f"参数 {key} 的扫描值 {parsed} {reason}", param=key)
     return parsed
 
 
@@ -404,9 +388,7 @@ def load_scan_data(plan: ScanPlan) -> ScanData:
         try:
             instruments[symbol] = get_instrument(symbol)
         except KeyError as exc:
-            raise ScanRequestError(
-                "SCAN_DATA_MISSING", f"未注册品种：{symbol}", symbol=symbol
-            ) from exc
+            raise ScanRequestError("SCAN_DATA_MISSING", f"未注册品种：{symbol}", symbol=symbol) from exc
 
     cache: dict[tuple[str, str], list[Bar]] = {}
 
@@ -423,9 +405,7 @@ def load_scan_data(plan: ScanPlan) -> ScanData:
     execution_bars: dict[str, list[Bar]] = {}
     for symbol in plan.symbols:
         for interval in plan.signal_intervals:
-            signal_bars[(symbol, _interval_minutes(interval))] = load(
-                symbol, interval, "signal"
-            )
+            signal_bars[(symbol, _interval_minutes(interval))] = load(symbol, interval, "signal")
         execution_bars[symbol] = load(symbol, plan.execution_interval, "execution")
 
     return ScanData(
@@ -436,9 +416,7 @@ def load_scan_data(plan: ScanPlan) -> ScanData:
     )
 
 
-def _load_interval_bars(
-    plan: ScanPlan, symbol: str, interval: str, cycle: str
-) -> list[Bar]:
+def _load_interval_bars(plan: ScanPlan, symbol: str, interval: str, cycle: str) -> list[Bar]:
     label = "执行数据" if cycle == "execution" else "历史数据"
     loaded = load_bars(symbol, interval)
     if not loaded:
@@ -543,24 +521,15 @@ def _execute_candidate(
         for (symbol, minutes), bars in data.signal_bars.items()
         if minutes == signal_minutes and symbol in universe
     }
-    missing = [
-        symbol
-        for symbol in plan.symbols
-        if (symbol, signal_minutes) not in signal_bars
-    ]
+    missing = [symbol for symbol in plan.symbols if (symbol, signal_minutes) not in signal_bars]
     if missing:
         # 预检应已 fail-closed；手工构造 ScanData 缺序列时也不得静默空跑。
-        raise ValidationError(
-            f"候选 {candidate.signal_interval} 缺少信号序列：{', '.join(missing)}"
-        )
+        raise ValidationError(f"候选 {candidate.signal_interval} 缺少信号序列：{', '.join(missing)}")
     try:
         contract_map = load_contract_map()
     except ValidationError:
         contract_map = None
-    subscriptions = [
-        {"symbol": symbol, "interval": candidate.signal_interval}
-        for symbol in plan.symbols
-    ]
+    subscriptions = [{"symbol": symbol, "interval": candidate.signal_interval} for symbol in plan.symbols]
     runtime = StrategyRuntime(
         instance_id=f"scan-{candidate.candidate_index}",
         strategy_code=plan.strategy_code,
@@ -595,9 +564,7 @@ def _execute_candidate(
     return candidate_result_row(candidate, plan.execution_interval, metrics)
 
 
-def candidate_result_row(
-    candidate: ScanCandidate, execution_interval: str, metrics: Any
-) -> dict[str, Any]:
+def candidate_result_row(candidate: ScanCandidate, execution_interval: str, metrics: Any) -> dict[str, Any]:
     """候选成功行（CODE/IR 共用字段集合与字符串化口径）。"""
     return {
         "candidate_index": candidate.candidate_index,
@@ -615,9 +582,7 @@ def params_payload(params: Mapping[str, Any]) -> dict[str, str]:
     return {str(key): str(value) for key, value in sorted(params.items())}
 
 
-def failure_row(
-    plan: ScanPlan, candidate: ScanCandidate, exc: Exception
-) -> dict[str, Any]:
+def failure_row(plan: ScanPlan, candidate: ScanCandidate, exc: Exception) -> dict[str, Any]:
     return {
         "candidate_index": candidate.candidate_index,
         "signal_interval": candidate.signal_interval,
@@ -666,10 +631,7 @@ def build_scan_response(plan: ScanPlan, execution: ScanExecution) -> dict[str, A
         "strategy_version": plan.strategy_version,
         "signal_intervals": list(plan.signal_intervals),
         "execution_interval": plan.execution_interval,
-        "grid": {
-            key: [str(value) for value in plan.grid[key]]
-            for key in sorted(plan.grid)
-        },
+        "grid": {key: [str(value) for value in plan.grid[key]] for key in sorted(plan.grid)},
         "candidate_count": len(plan.candidates),
         "evaluated_count": len(plan.candidates),
         "partial": bool(execution.failures),
@@ -695,9 +657,7 @@ def execute_scan(
     """线性执行预检后的扫描计划并组装响应。"""
     if cost_model is None:
         raise ValidationError("回测缺少 CostModel：必须由 backtest_service 用 DB 成本配置构建")
-    execution = scan_candidates(
-        plan, data, cost_model, on_start=on_start, on_end=on_end
-    )
+    execution = scan_candidates(plan, data, cost_model, on_start=on_start, on_end=on_end)
     return build_scan_response(plan, execution)
 
 
@@ -712,9 +672,7 @@ def _raise_sandbox_error(error: object) -> None:
         raw_status = error.get("status_code")
         status_code = (
             raw_status
-            if isinstance(raw_status, int)
-            and not isinstance(raw_status, bool)
-            and raw_status >= 400
+            if isinstance(raw_status, int) and not isinstance(raw_status, bool) and raw_status >= 400
             else None
         )
         context = error.get("context")
@@ -752,11 +710,7 @@ def run_sandboxed_scan(
         worker_module="futures_trading.processes.backtest_sandbox_worker",
         data_dir=DATA_ROOT,
     )
-    deadline = (
-        None
-        if exec_timeout_seconds is None
-        else monotonic() + max(0.1, float(exec_timeout_seconds))
-    )
+    deadline = None if exec_timeout_seconds is None else monotonic() + max(0.1, float(exec_timeout_seconds))
     proc: subprocess.Popen[bytes] | None = None
     result: dict[str, Any] | None = None
     try:
@@ -772,9 +726,7 @@ def run_sandboxed_scan(
             (json.dumps({"run_id": "scan", "request": request}, ensure_ascii=False, default=str) + "\n").encode()
         )
         proc.stdin.close()
-        for message in iter_sandbox_messages(
-            proc, deadline=deadline, cancel_event=cancel_event
-        ):
+        for message in iter_sandbox_messages(proc, deadline=deadline, cancel_event=cancel_event):
             kind = str(message.get("type", ""))
             if kind == "error":
                 _raise_sandbox_error(message.get("error"))

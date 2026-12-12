@@ -63,10 +63,7 @@ def _bar(
 
 
 def _exec_bars(symbol: str = "rb", count: int = 40) -> list[Bar]:
-    return [
-        _bar(symbol, 1, BASE + timedelta(minutes=index), str(3500 + index))
-        for index in range(count)
-    ]
+    return [_bar(symbol, 1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(count)]
 
 
 def _condition(*, cmp: str = "GT", value: str = "0") -> dict[str, Any]:
@@ -110,9 +107,7 @@ def _rule(
         "timeframes": ["15m"],
         "evaluate_on": ["15m"],
         "conditions": _condition(),
-        "actions": actions
-        if actions is not None
-        else [{"type": "OPEN", "direction": "LONG", "lots": 1}],
+        "actions": actions if actions is not None else [{"type": "OPEN", "direction": "LONG", "lots": 1}],
         "execution": {"mode": "next_open"},
         "cooldown": {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
         "params": {},
@@ -187,9 +182,7 @@ class TestExecutionWindow:
         # 同一根 final bar 重投/重复驱动不得二次执行。
         assert runtime.execution_window(bar) == ()
 
-        payload = build_order_payload(
-            handed[0], account_id=7, limit_price=Decimal(bar.open)
-        )
+        payload = build_order_payload(handed[0], account_id=7, limit_price=Decimal(bar.open))
         assert len(str(payload["signal_id"])) <= 32
         assert payload["signal_id"] == intent.intent_id
         assert payload["offset"] == "OPEN"
@@ -200,13 +193,9 @@ class TestExecutionWindow:
 
     def test_live_predicts_next_open_without_future_bars(self) -> None:
         """生产流没有未来执行 bar：按 session 预测下一根，而不是取消。"""
-        history = [
-            bar for bar in _exec_bars(count=16)
-        ]
+        history = [bar for bar in _exec_bars(count=16)]
         signal = _bar("rb", 15, BASE, "3500")
-        runtime = _runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): history}
-        )
+        runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): history})
         intent = _open_pending(runtime, signal)
         assert intent.status == "PENDING"
         assert intent.execution_open_ts == BASE + timedelta(minutes=16)
@@ -237,9 +226,7 @@ class TestExecutionWindow:
         signal = _bar("rb", 15, BASE, "3500")
         runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         intent = _open_pending(runtime, signal)
-        dead = _bar(
-            "rb", 1, intent.execution_open_ts, "3500", volume="0"
-        )
+        dead = _bar("rb", 1, intent.execution_open_ts, "3500", volume="0")
         runtime.register_bar(dead)
         assert runtime.execution_window(dead) == ()
         assert runtime.intents[0].status == "CANCELLED"
@@ -254,9 +241,7 @@ class TestExecutionWindow:
         runtime.register_bar(bar)
         handed = runtime.execution_window(bar)[0]
         ts = bar.ts + timedelta(minutes=1)
-        rejected = runtime.apply_execution_reject(
-            handed.intent_key, reason="RISK_MARGIN_LIMIT", ts=ts
-        )
+        rejected = runtime.apply_execution_reject(handed.intent_key, reason="RISK_MARGIN_LIMIT", ts=ts)
         assert rejected is not None
         assert rejected.status == "REJECTED"
         assert rejected.error_code == "RISK_MARGIN_LIMIT"
@@ -276,9 +261,7 @@ class TestOwnership:
                         {
                             "to": "LONG",
                             "when": _condition(cmp="GT", value="3000"),
-                            "actions": [
-                                {"type": "OPEN", "direction": "LONG", "lots": 1}
-                            ],
+                            "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                         }
                     ]
                 },
@@ -307,9 +290,7 @@ class TestOwnership:
             },
         )
         open_intent = _open_pending(runtime, first)
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         handed = runtime.execution_window(open_bar)[0]
         runtime.apply_execution_fill(
@@ -326,9 +307,7 @@ class TestOwnership:
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
         assert close_intent.action == "CLOSE"
-        close_bar = next(
-            bar for bar in execution if bar.ts == close_intent.execution_open_ts
-        )
+        close_bar = next(bar for bar in execution if bar.ts == close_intent.execution_open_ts)
         runtime.register_bar(close_bar)
         close_handed = runtime.execution_window(close_bar)[0]
         runtime.apply_execution_fill(
@@ -346,8 +325,7 @@ class TestOwnership:
         )
         assert runtime.ownership_view == {}
         assert any(
-            event.event_type == "OWNERSHIP_RELEASED"
-            and event.payload["release_reason"] == "FLAT"
+            event.event_type == "OWNERSHIP_RELEASED" and event.payload["release_reason"] == "FLAT"
             for event in runtime.events
         )
 
@@ -373,14 +351,10 @@ class TestOwnership:
         runtime.note_bar_source(first, BAR_SOURCE_TQ)
         runtime.on_signal_bar(first, "s1")
         open_intent = runtime.pending_intents[0]
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         handed = runtime.execution_window(open_bar)[0]
-        runtime.apply_execution_fill(
-            handed.intent_key, quantity=Decimal("1"), ts=open_bar.ts
-        )
+        runtime.apply_execution_fill(handed.intent_key, quantity=Decimal("1"), ts=open_bar.ts)
 
         runtime.register_bar(second)
         runtime.note_bar_source(second, BAR_SOURCE_TQ)
@@ -394,10 +368,7 @@ class TestOwnership:
         ]
         assert opens == []
         blocked = [
-            event
-            for event in runtime.events
-            if event.event_type == "POSITION_HELD_BLOCKED"
-            and event.rule_id == "s2"
+            event for event in runtime.events if event.event_type == "POSITION_HELD_BLOCKED" and event.rule_id == "s2"
         ]
         assert blocked
         assert blocked[-1].payload["owner_rule"] == "s1"
@@ -407,18 +378,13 @@ class TestExternalPosition:
     def test_external_position_blocks_open(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=40)
-        runtime = _runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         runtime.set_external_positions({"rb"})
         runtime.register_bar(signal)
         runtime.note_bar_source(signal, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.pending_intents == ()
-        assert any(
-            event.event_type == "EXTERNAL_POSITION_BLOCKED"
-            for event in runtime.events
-        )
+        assert any(event.event_type == "EXTERNAL_POSITION_BLOCKED" for event in runtime.events)
 
 
 class TestRestart:
@@ -450,10 +416,7 @@ class TestRestart:
         restarted.note_bar_source(later, BAR_SOURCE_TQ)
         restarted.on_signal_bar(later, "s1")
         assert restarted.pending_intents == ()
-        assert any(
-            event.event_type == "POSITION_HELD_BLOCKED"
-            for event in restarted.events
-        )
+        assert any(event.event_type == "POSITION_HELD_BLOCKED" for event in restarted.events)
 
 
 class TestCodeRuntimeExecution:
@@ -462,7 +425,7 @@ class TestCodeRuntimeExecution:
         "\n"
         "class S(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+        '        ctx.open(bar.symbol, "LONG", lots=1)\n'
     )
 
     def test_code_intent_handed_once_and_fill_updates_ownership(self) -> None:
@@ -476,9 +439,7 @@ class TestCodeRuntimeExecution:
             code_entrypoints={"s1": "S"},
             initial_capital=Decimal("1000000"),
         )
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         assert isinstance(runtime, CodeLiveRuntime)
         runtime.enable_live()
         runtime.register_bar(signal)
@@ -490,9 +451,7 @@ class TestCodeRuntimeExecution:
         handed = runtime.execution_window(bar)
         assert len(handed) == 1 and handed[0].status == "EXECUTING"
         assert runtime.execution_window(bar) == ()
-        runtime.apply_execution_fill(
-            handed[0].intent_key, quantity=Decimal("1"), ts=bar.ts
-        )
+        runtime.apply_execution_fill(handed[0].intent_key, quantity=Decimal("1"), ts=bar.ts)
         assert runtime.ownership_view["rb"].rule_id == "s1"
 
 
@@ -506,7 +465,7 @@ class TestCodeCloseDedup:
         "    def on_bar(self, ctx, bar):\n"
         "        pos = ctx.position(bar.symbol)\n"
         "        if pos is None or pos.is_flat:\n"
-        "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+        '            ctx.open(bar.symbol, "LONG", lots=1)\n'
         "        else:\n"
         "            ctx.close(bar.symbol)\n"
     )
@@ -538,15 +497,11 @@ class TestCodeCloseDedup:
         runtime.note_bar_source(signal_open, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal_open, "s1")
         open_intent = runtime.pending_intents[0]
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         handed = runtime.execution_window(open_bar)
         assert len(handed) == 1 and handed[0].status == "EXECUTING"
-        runtime.apply_execution_fill(
-            handed[0].intent_key, quantity=Decimal("1"), ts=open_bar.ts
-        )
+        runtime.apply_execution_fill(handed[0].intent_key, quantity=Decimal("1"), ts=open_bar.ts)
 
         # 第二根信号：有持仓 → CLOSE，处于 PENDING。
         runtime.register_bar(signal_close)
@@ -557,25 +512,17 @@ class TestCodeCloseDedup:
         close_intent = closes[0]
 
         def trigger_close(offset_minutes: int) -> None:
-            bar = _bar(
-                "rb", 15, BASE + timedelta(minutes=offset_minutes), "3300"
-            )
+            bar = _bar("rb", 15, BASE + timedelta(minutes=offset_minutes), "3300")
             runtime.register_bar(bar)
             runtime.note_bar_source(bar, BAR_SOURCE_TQ)
             runtime.on_signal_bar(bar, "s1")
 
         def assert_blocked(status: str) -> None:
-            closes_now = [
-                intent for intent in runtime.intents if intent.action == "CLOSE"
-            ]
+            closes_now = [intent for intent in runtime.intents if intent.action == "CLOSE"]
             assert len(closes_now) == 1
             assert closes_now[0].intent_key == close_intent.intent_key
             assert closes_now[0].status == status
-            blocked = [
-                event
-                for event in runtime.events
-                if event.event_type == "CLOSE_IN_FLIGHT"
-            ]
+            blocked = [event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"]
             assert blocked
             assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
             assert blocked[-1].payload["owner_status"] == status
@@ -585,25 +532,17 @@ class TestCodeCloseDedup:
         assert_blocked("PENDING")
 
         # EXECUTING：执行窗口交出后仍阻断。
-        close_bar = next(
-            bar for bar in execution if bar.ts == close_intent.execution_open_ts
-        )
+        close_bar = next(bar for bar in execution if bar.ts == close_intent.execution_open_ts)
         runtime.register_bar(close_bar)
         handed_close = runtime.execution_window(close_bar)
-        assert [intent.intent_key for intent in handed_close] == [
-            close_intent.intent_key
-        ]
+        assert [intent.intent_key for intent in handed_close] == [close_intent.intent_key]
         assert handed_close[0].status == "EXECUTING"
-        runtime.attach_order(
-            close_intent.intent_key, "close-leg-1", ts=close_bar.ts
-        )
+        runtime.attach_order(close_intent.intent_key, "close-leg-1", ts=close_bar.ts)
         trigger_close(45)
         assert_blocked("EXECUTING")
 
         # UNKNOWN：确认超时后仍阻断，避免重复平仓。
-        expired = runtime.expire_order_acks(
-            close_bar.ts + timedelta(minutes=30), 300
-        )
+        expired = runtime.expire_order_acks(close_bar.ts + timedelta(minutes=30), 300)
         assert [intent.intent_key for intent in expired] == [close_intent.intent_key]
         assert expired[0].status == "UNKNOWN"
         trigger_close(60)
@@ -640,26 +579,16 @@ class TestOrderStatusParsing:
 
 class TestNextIntervalOpen:
     def test_next_bar_open_respects_sessions(self) -> None:
-        assert next_interval_open("rb", datetime(2026, 1, 5, 9, 15), 1) == datetime(
-            2026, 1, 5, 9, 16
-        )
+        assert next_interval_open("rb", datetime(2026, 1, 5, 9, 15), 1) == datetime(2026, 1, 5, 9, 16)
         # 10:15 小节休息不是开盘；下一根 10:30。
-        assert next_interval_open("rb", datetime(2026, 1, 5, 10, 15), 1) == datetime(
-            2026, 1, 5, 10, 30
-        )
+        assert next_interval_open("rb", datetime(2026, 1, 5, 10, 15), 1) == datetime(2026, 1, 5, 10, 30)
         # 日盘收盘后进入夜盘 21:00。
-        assert next_interval_open("rb", datetime(2026, 1, 5, 14, 59), 1) == datetime(
-            2026, 1, 5, 21, 0
-        )
+        assert next_interval_open("rb", datetime(2026, 1, 5, 14, 59), 1) == datetime(2026, 1, 5, 21, 0)
         # 15m 网格。
-        assert next_interval_open("rb", datetime(2026, 1, 5, 9, 5), 15) == datetime(
-            2026, 1, 5, 9, 15
-        )
+        assert next_interval_open("rb", datetime(2026, 1, 5, 9, 5), 15) == datetime(2026, 1, 5, 9, 15)
 
     def test_cffex_auction_aligns_to_0930(self) -> None:
-        assert next_interval_open("IF", datetime(2026, 1, 5, 9, 25), 1) == datetime(
-            2026, 1, 5, 9, 30
-        )
+        assert next_interval_open("IF", datetime(2026, 1, 5, 9, 25), 1) == datetime(2026, 1, 5, 9, 30)
 
     def test_unknown_symbol_fails_closed(self) -> None:
         assert next_interval_open("zz", datetime(2026, 1, 5, 9, 0), 1) is None
@@ -698,12 +627,8 @@ def _live_intent(
         execution_timeframe="1m",
         execution_open_ts=BASE + timedelta(minutes=1),
         status="EXECUTING",
-        stop_loss_price=(
-            Decimal(stop_loss_price) if stop_loss_price is not None else None
-        ),
-        take_profit_price=(
-            Decimal(take_profit_price) if take_profit_price is not None else None
-        ),
+        stop_loss_price=(Decimal(stop_loss_price) if stop_loss_price is not None else None),
+        take_profit_price=(Decimal(take_profit_price) if take_profit_price is not None else None),
     )
 
 
@@ -799,9 +724,7 @@ class TestShfeCloseSplit:
             [_position("SHORT", today="1", yesterday="0")],
             is_shfe=True,
         )
-        assert [(plan.offset, plan.quantity) for plan in plans] == [
-            (Offset.CLOSE_TODAY, Decimal("1"))
-        ]
+        assert [(plan.offset, plan.quantity) for plan in plans] == [(Offset.CLOSE_TODAY, Decimal("1"))]
 
     def test_insufficient_broker_position_returns_empty(self) -> None:
         intent = _live_intent(action="CLOSE", direction="LONG", quantity="2")
@@ -817,9 +740,7 @@ class TestShfeCloseSplit:
         assert split_close_plans_for_intent(intent, [], is_shfe=True) == []
 
     def test_non_shfe_uses_single_close(self) -> None:
-        intent = _live_intent(
-            action="CLOSE", direction="LONG", quantity="1", contract="IF2512", symbol="IF"
-        )
+        intent = _live_intent(action="CLOSE", direction="LONG", quantity="1", contract="IF2512", symbol="IF")
         plans = split_close_plans_for_intent(
             intent,
             [
@@ -836,9 +757,7 @@ class TestShfeCloseSplit:
             ],
             is_shfe=False,
         )
-        assert [(plan.offset, plan.quantity) for plan in plans] == [
-            (Offset.CLOSE, Decimal("1"))
-        ]
+        assert [(plan.offset, plan.quantity) for plan in plans] == [(Offset.CLOSE, Decimal("1"))]
 
     def test_contract_exchange_detection(self) -> None:
         assert is_shfe_like_contract("rb", "rb2510") is True
@@ -918,14 +837,10 @@ class TestOrderFillBackfill:
             ts=bar.ts,
             complete=False,
         )
-        expired = runtime.expire_order_acks(
-            bar.ts + timedelta(seconds=301), 300
-        )
+        expired = runtime.expire_order_acks(bar.ts + timedelta(seconds=301), 300)
         assert [item.status for item in expired] == ["UNKNOWN"]
         assert runtime.intents[0].status == "UNKNOWN"
-        assert any(
-            event.event_type == "INTENT_UNKNOWN" for event in runtime.events
-        )
+        assert any(event.event_type == "INTENT_UNKNOWN" for event in runtime.events)
         # UNKNOWN 不伪造成交；迟到成交仍能推进为 EXECUTED。
         runtime.apply_order_terminal(
             handed.intent_key,
@@ -946,9 +861,7 @@ class TestOrderFillBackfill:
             bars={("rb", "15m"): [first, second], ("rb", "1m"): execution},
         )
         open_intent = _open_pending(runtime, first)
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         open_handed = runtime.execution_window(open_bar)[0]
         runtime.attach_order(open_handed.intent_key, "open-1", ts=open_bar.ts)
@@ -963,9 +876,7 @@ class TestOrderFillBackfill:
         runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
-        close_bar = next(
-            bar for bar in execution if bar.ts == close_intent.execution_open_ts
-        )
+        close_bar = next(bar for bar in execution if bar.ts == close_intent.execution_open_ts)
         runtime.register_bar(close_bar)
         close_handed = runtime.execution_window(close_bar)[0]
         # SHFE 平仓拆两腿：昨 1 + 今 0（这里只验证两腿累计聚合，不重复开仓）。
@@ -1002,9 +913,7 @@ class TestOrderFillBackfill:
             bars={("rb", "15m"): [first, second], ("rb", "1m"): execution},
         )
         open_intent = _open_pending(runtime, first)
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         open_handed = runtime.execution_window(open_bar)[0]
         runtime.attach_order(open_handed.intent_key, "open-1", ts=open_bar.ts)
@@ -1019,9 +928,7 @@ class TestOrderFillBackfill:
         runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
         close_intent = runtime.pending_intents[0]
-        close_bar = next(
-            bar for bar in execution if bar.ts == close_intent.execution_open_ts
-        )
+        close_bar = next(bar for bar in execution if bar.ts == close_intent.execution_open_ts)
         runtime.register_bar(close_bar)
         return runtime, runtime.execution_window(close_bar)[0], close_bar
 
@@ -1089,8 +996,7 @@ class TestOrderFillBackfill:
         assert runtime.ownership_view == {}
         assert runtime.drain_late_fills() == []
         assert any(
-            event.event_type == "INTENT_UNKNOWN"
-            and event.payload.get("reason") == "ORDER_STATUS_WITHOUT_ORDER_ID"
+            event.event_type == "INTENT_UNKNOWN" and event.payload.get("reason") == "ORDER_STATUS_WITHOUT_ORDER_ID"
             for event in runtime.events
         )
 
@@ -1223,16 +1129,13 @@ class TestOrderFillBackfill:
         from dataclasses import replace
 
         signal = replace(_bar("rb", 15, BASE, "3500"), contract="")
-        runtime = _runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=40)}
-        )
+        runtime = _runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=40)})
         runtime.register_bar(signal)
         runtime.note_bar_source(signal, BAR_SOURCE_TQ)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.intents == ()
         assert any(
-            event.event_type == "INTENT_REJECTED"
-            and event.payload.get("error_code") == "CONTRACT_MISSING"
+            event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "CONTRACT_MISSING"
             for event in runtime.events
         )
 
@@ -1250,9 +1153,7 @@ class _TestMachineRule:
                         {
                             "to": "LONG",
                             "when": _condition(cmp="GT", value="3000"),
-                            "actions": [
-                                {"type": "OPEN", "direction": "LONG", "lots": 1}
-                            ],
+                            "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                         }
                     ]
                 },
@@ -1316,20 +1217,14 @@ class TestCloseDedup:
             bars={("rb", "15m"): [first, second], ("rb", "1m"): execution},
         )
         open_intent = _open_pending(runtime, first)
-        open_bar = next(
-            bar for bar in execution if bar.ts == open_intent.execution_open_ts
-        )
+        open_bar = next(bar for bar in execution if bar.ts == open_intent.execution_open_ts)
         runtime.register_bar(open_bar)
         handed = runtime.execution_window(open_bar)[0]
-        runtime.apply_execution_fill(
-            handed.intent_key, quantity=Decimal("1"), ts=open_bar.ts
-        )
+        runtime.apply_execution_fill(handed.intent_key, quantity=Decimal("1"), ts=open_bar.ts)
         runtime.register_bar(second)
         runtime.note_bar_source(second, BAR_SOURCE_TQ)
         runtime.on_signal_bar(second, "s1")
-        close_intent = next(
-            intent for intent in runtime.pending_intents if intent.action == "CLOSE"
-        )
+        close_intent = next(intent for intent in runtime.pending_intents if intent.action == "CLOSE")
         return runtime, execution, close_intent
 
     def test_pending_close_blocks_second_close(self) -> None:
@@ -1343,9 +1238,7 @@ class TestCloseDedup:
         assert len(closes) == 1
         assert closes[0].intent_key == close_intent.intent_key
         assert closes[0].status == "PENDING"
-        blocked = [
-            event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"
-        ]
+        blocked = [event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"]
         assert blocked
         assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
         assert blocked[-1].payload["owner_status"] == "PENDING"
@@ -1353,9 +1246,7 @@ class TestCloseDedup:
     def test_multileg_executing_and_unknown_close_not_recreated(self) -> None:
         """多腿部分成交保持 EXECUTING；超时 UNKNOWN 后仍不得再建 CLOSE。"""
         runtime, execution, close_intent = self._opened_with_close_signal()
-        close_bar = next(
-            bar for bar in execution if bar.ts == close_intent.execution_open_ts
-        )
+        close_bar = next(bar for bar in execution if bar.ts == close_intent.execution_open_ts)
         runtime.register_bar(close_bar)
         handed = runtime.execution_window(close_bar)
         assert len(handed) == 1 and handed[0].status == "EXECUTING"
@@ -1378,9 +1269,7 @@ class TestCloseDedup:
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1 and closes[0].status == "EXECUTING"
 
-        expired = runtime.expire_order_acks(
-            close_bar.ts + timedelta(minutes=30), 300
-        )
+        expired = runtime.expire_order_acks(close_bar.ts + timedelta(minutes=30), 300)
         assert [intent.intent_key for intent in expired] == [key]
         assert expired[0].status == "UNKNOWN"
 
@@ -1390,8 +1279,6 @@ class TestCloseDedup:
         runtime.on_signal_bar(fourth, "s1")
         closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1 and closes[0].status == "UNKNOWN"
-        blocked = [
-            event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"
-        ]
+        blocked = [event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"]
         assert len(blocked) >= 2
         assert blocked[-1].payload["owner_status"] == "UNKNOWN"

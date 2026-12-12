@@ -39,9 +39,7 @@ _COLUMN = "code_entrypoints"
 def _column_row() -> Row[Any] | None:
     """返回目标列的元数据行（不存在时 None）；表缺失即视为迁移链异常。"""
     bind = op.get_bind()
-    table_oid = bind.execute(
-        sa.text("SELECT to_regclass(:name)"), {"name": f"public.{_TABLE}"}
-    ).scalar()
+    table_oid = bind.execute(sa.text("SELECT to_regclass(:name)"), {"name": f"public.{_TABLE}"}).scalar()
     if table_oid is None:
         raise RuntimeError(f"无法执行 {revision}：{_TABLE} 表不存在，迁移链状态异常")
     return bind.execute(

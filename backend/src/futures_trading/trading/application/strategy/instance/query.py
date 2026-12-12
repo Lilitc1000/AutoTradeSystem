@@ -66,17 +66,9 @@ async def _find_recent_contract_strategy(
     if contract.code_hash is not None:
         stmt = stmt.where(StrategyVersion.code_hash == contract.code_hash)
     if contract.code_entrypoints is not None:
-        stmt = stmt.where(
-            StrategyVersion.code_entrypoints == contract.code_entrypoints
-        )
-    stmt = (
-        stmt.where(Strategy.owner_id.is_(None))
-        if owner_id is None
-        else stmt.where(Strategy.owner_id == owner_id)
-    )
-    row = (
-        await session.execute(stmt.order_by(Strategy.created_at.desc()).limit(1))
-    ).scalars().first()
+        stmt = stmt.where(StrategyVersion.code_entrypoints == contract.code_entrypoints)
+    stmt = stmt.where(Strategy.owner_id.is_(None)) if owner_id is None else stmt.where(Strategy.owner_id == owner_id)
+    row = (await session.execute(stmt.order_by(Strategy.created_at.desc()).limit(1))).scalars().first()
     return cast(Strategy | None, row)
 
 
@@ -137,17 +129,11 @@ async def _find_recent_duplicate_instance(
         if owner_id is None
         else stmt.where(StrategyInstance.owner_id == owner_id)
     )
-    row = (
-        await session.execute(
-            stmt.order_by(StrategyInstance.created_at.desc()).limit(1)
-        )
-    ).scalars().first()
+    row = (await session.execute(stmt.order_by(StrategyInstance.created_at.desc()).limit(1))).scalars().first()
     return cast(StrategyInstance | None, row)
 
 
-async def _get_strategy_row(
-    session: Any, strategy_id: str, *, for_update: bool = False
-) -> Strategy:
+async def _get_strategy_row(session: Any, strategy_id: str, *, for_update: bool = False) -> Strategy:
     stmt = select(Strategy).where(Strategy.strategy_id == strategy_id)
     if for_update:
         stmt = stmt.with_for_update()
@@ -157,12 +143,8 @@ async def _get_strategy_row(
     return cast(Strategy, row)
 
 
-async def _get_instance_row(
-    session: Any, instance_id: str, *, for_update: bool = False
-) -> StrategyInstance:
-    stmt = select(StrategyInstance).where(
-        StrategyInstance.instance_id == instance_id
-    )
+async def _get_instance_row(session: Any, instance_id: str, *, for_update: bool = False) -> StrategyInstance:
+    stmt = select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
     if for_update:
         stmt = stmt.with_for_update()
     row = (await session.execute(stmt)).scalar_one_or_none()
@@ -214,9 +196,7 @@ def _ensure_access(owner_id: int | None, user_id: int | None, is_admin: bool) ->
     if is_admin:
         return
     if owner_id is None or owner_id != user_id:
-        raise StrategyContractError(
-            404, "STRATEGY_NOT_FOUND", "策略不存在或无权访问"
-        )
+        raise StrategyContractError(404, "STRATEGY_NOT_FOUND", "策略不存在或无权访问")
 
 
 async def _has_active_instances(session: AsyncSession, strategy_pk: int) -> bool:
@@ -252,38 +232,24 @@ def _instance_summary(statuses: list[str]) -> dict[str, Any]:
     }
 
 
-async def _owner_username(
-    session: AsyncSession, owner_id: int | None
-) -> str | None:
+async def _owner_username(session: AsyncSession, owner_id: int | None) -> str | None:
     """C10/C11：策略归属用户名；owner 为空/用户不存在返回 None（不崩）。"""
     if owner_id is None:
         return None
-    username = (
-        await session.execute(
-            select(WebUser.username).where(WebUser.id == owner_id)
-        )
-    ).scalar_one_or_none()
+    username = (await session.execute(select(WebUser.username).where(WebUser.id == owner_id))).scalar_one_or_none()
     return str(username) if username is not None else None
 
 
-async def _owner_usernames(
-    session: AsyncSession, owner_ids: list[int | None]
-) -> dict[int, str]:
+async def _owner_usernames(session: AsyncSession, owner_ids: list[int | None]) -> dict[int, str]:
     """批量取归属用户名，避免列表 N+1；查不到的用户不在结果中。"""
     ids = {int(owner_id) for owner_id in owner_ids if owner_id is not None}
     if not ids:
         return {}
-    rows = (
-        await session.execute(
-            select(WebUser.id, WebUser.username).where(WebUser.id.in_(ids))
-        )
-    ).all()
+    rows = (await session.execute(select(WebUser.id, WebUser.username).where(WebUser.id.in_(ids)))).all()
     return {int(user_id): str(username) for user_id, username in rows}
 
 
-async def _instance_summaries(
-    session: AsyncSession, strategy_pks: list[int]
-) -> dict[int, dict[str, Any]]:
+async def _instance_summaries(session: AsyncSession, strategy_pks: list[int]) -> dict[int, dict[str, Any]]:
     if not strategy_pks:
         return {}
     rows = (
@@ -296,15 +262,10 @@ async def _instance_summaries(
     grouped: dict[int, list[str]] = {}
     for strategy_pk, status in rows:
         grouped.setdefault(int(strategy_pk), []).append(str(status))
-    return {
-        strategy_pk: _instance_summary(statuses)
-        for strategy_pk, statuses in grouped.items()
-    }
+    return {strategy_pk: _instance_summary(statuses) for strategy_pk, statuses in grouped.items()}
 
 
-async def _strategy_updated_at(
-    session: AsyncSession, strategy_pks: list[int]
-) -> dict[int, datetime]:
+async def _strategy_updated_at(session: AsyncSession, strategy_pks: list[int]) -> dict[int, datetime]:
     """C10 ``updated_at``：以最新版本创建时间派生（Strategy 无该列，不新增 migration）。"""
     if not strategy_pks:
         return {}
@@ -318,8 +279,4 @@ async def _strategy_updated_at(
             .group_by(StrategyVersion.strategy_pk)
         )
     ).all()
-    return {
-        int(strategy_pk): updated_at
-        for strategy_pk, updated_at in rows
-        if updated_at is not None
-    }
+    return {int(strategy_pk): updated_at for strategy_pk, updated_at in rows if updated_at is not None}

@@ -133,7 +133,7 @@ def _belongs_to(symbol: str, contract: str) -> bool:
     code = _normalize_contract(contract)
     if not code or not code.upper().startswith(symbol.upper()):
         return False
-    digits = code[len(symbol):]
+    digits = code[len(symbol) :]
     # 郑商所 3 位（CF701）、其余交易所 4 位（rb2701）；月份必须 01–12
     if not digits.isdigit() or len(digits) not in (3, 4):
         return False

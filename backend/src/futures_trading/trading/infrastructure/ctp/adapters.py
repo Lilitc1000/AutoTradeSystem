@@ -189,9 +189,7 @@ class CtpConfig:
         self.trade_front = trade_front
         self.flow_dir = flow_dir
         self.account_id = account_id
-        self.ctp_session_profile = ctp_session_profile_or_default(
-            ctp_session_profile
-        ).value
+        self.ctp_session_profile = ctp_session_profile_or_default(ctp_session_profile).value
         # F-115：构造期不做统一校验——同一份配置可能只用于 md（行情登录
         # 不写 AppID/AuthCode），统一校验会让 md_gateway 因无关字段误杀。
         # 由 _start_worker / run_ctp_worker 按实际路径（mode）校验。
@@ -444,9 +442,7 @@ class CtpMarketData(MarketDataPort):
                 self.instruments[code] = instrument
             self._subscribed.append(code)
             self._contract_to_symbol[code] = instrument.symbol
-            self._aggregators.setdefault(
-                instrument.symbol, BarAggregator(instrument.symbol, self.interval_minutes)
-            )
+            self._aggregators.setdefault(instrument.symbol, BarAggregator(instrument.symbol, self.interval_minutes))
             added.append(code)
         if added:
             self._send_cmd({"action": "subscribe", "contracts": added})
@@ -523,9 +519,7 @@ class CtpMarketData(MarketDataPort):
             ready = await asyncio.to_thread(self._drain_until_ready, 20)
             self._restart_count = 0
             started = True
-            logger.info(
-                "CTP 行情 worker 已（重新）启动，按当前 %d 个合约重订", len(self._subscribed)
-            )
+            logger.info("CTP 行情 worker 已（重新）启动，按当前 %d 个合约重订", len(self._subscribed))
             if ready:
                 # 重连 READY = 新会话可用，但首 tick 前仍是 pending/unknown；
                 # reader 会拦旧快照，直到 on_tick 置 verified。
@@ -563,7 +557,6 @@ class CtpMarketData(MarketDataPort):
             worker.terminate()
             await asyncio.to_thread(worker.join, 5)
         return worker is not None
-
 
     def _start_worker(self) -> None:
         """启动（或重启）CTP worker 子进程。"""
@@ -680,7 +673,6 @@ class CtpMarketData(MarketDataPort):
         codes = [s.encode("utf-8") for s in self._subscribed]
         self._api.SubscribeMarketData(codes, len(codes))
 
-
     async def _consume(self) -> None:
         """父进程侧消费：worker 子进程消息 → tick 映射 → 快照/总线。
 
@@ -744,9 +736,7 @@ class CtpMarketData(MarketDataPort):
         elif kind == SUBSCRIBE_RESULT:
             logger.error("CTP 订阅被拒 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-")
         else:
-            logger.warning(
-                "CTP 退订失败 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-"
-            )
+            logger.warning("CTP 退订失败 contract=%s error_id=%s: %s", contract, error_id, error_msg or "-")
         callback = self._subscription_listener
         if callback is None:
             return
@@ -786,9 +776,7 @@ class CtpMarketData(MarketDataPort):
         tick = mapping.ctp_depth_to_tick(payload, symbol=symbol)
         self._tick_count += 1
         if self._tick_count % 20 == 1:
-            logger.debug(
-                "CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice")
-            )
+            logger.debug("CTP tick 流: %s 第 %d 笔 last=%s", contract, self._tick_count, payload.get("LastPrice"))
         # 只维护 latest_bar 的端口读法，不发布 canonical md.bar（canonical 唯一源 TQ）
         agg = self._aggregators.get(symbol)
         if agg is None:
@@ -805,9 +793,7 @@ class CtpMarketData(MarketDataPort):
         account_id = self.snapshot_account_id
         if account_id is None:
             if not self._missing_account_warned:
-                logger.error(
-                    "CTP 行情缺少合法 account_id，拒绝写快照（fail-closed，不写 md:last/md:ctp:last）"
-                )
+                logger.error("CTP 行情缺少合法 account_id，拒绝写快照（fail-closed，不写 md:last/md:ctp:last）")
                 self._missing_account_warned = True
         else:
             tick_payload["account_id"] = account_id
@@ -825,9 +811,7 @@ class CtpMarketData(MarketDataPort):
         # 合约匹配 tick 是唯一的能力验证依据（不假设有行情权限）。
         # 只对当前实际订阅的合约上报，避免柜台推送的漂移合约伪造 verified。
         if contract in self._subscribed:
-            await self._notify_tick(
-                contract, self._session_epoch if epoch is None else epoch
-            )
+            await self._notify_tick(contract, self._session_epoch if epoch is None else epoch)
 
 
 class CtpTradeGateway(OrderPort):
@@ -1035,9 +1019,7 @@ class CtpTradeGateway(OrderPort):
                         status=OrderStatus(str(row.get("status") or "SUBMITTED")),
                         filled_quantity=Quantity(Decimal(str(row.get("filled_quantity") or "0"))),
                         avg_fill_price=(
-                            Decimal(str(row["avg_fill_price"]))
-                            if row.get("avg_fill_price") not in (None, "")
-                            else None
+                            Decimal(str(row["avg_fill_price"])) if row.get("avg_fill_price") not in (None, "") else None
                         ),
                         reject_reason=str(row["reject_reason"]) if row.get("reject_reason") else None,
                     )
@@ -1259,11 +1241,7 @@ class CtpTradeGateway(OrderPort):
     @property
     def ready(self) -> bool:
         """当前 CTP 会话是否可用于报单/查询（worker 存活且已登录）。"""
-        return (
-            self._worker is not None
-            and self._worker.is_alive()
-            and self._ready.is_set()
-        )
+        return self._worker is not None and self._worker.is_alive() and self._ready.is_set()
 
     def _next_request_id(self) -> int:
         self._request_id += 1
@@ -1313,10 +1291,7 @@ class CtpTradeGateway(OrderPort):
                     continue
                 kind = item.get("type")
                 if kind == QUERY_ERROR:
-                    raise RuntimeError(
-                        "柜台查询失败 "
-                        f"{action} ErrorID={item.get('error_id')} {item.get('error_msg')}"
-                    )
+                    raise RuntimeError(f"柜台查询失败 {action} ErrorID={item.get('error_id')} {item.get('error_msg')}")
                 if kind == item_type:
                     collected.append(item.get("data") or {})
                 elif kind == done_type:
@@ -1432,9 +1407,7 @@ class CtpTradeGateway(OrderPort):
         """
         return await self.reconciliation_snapshot()
 
-    def _query_settlement_sync(
-        self, trading_day: str | date | datetime | None, *, timeout: float
-    ) -> dict[str, Any]:
+    def _query_settlement_sync(self, trading_day: str | date | datetime | None, *, timeout: float) -> dict[str, Any]:
         """同步查询正式结算单（只读通道，独立查询队列 + request_id）。
 
         与 ``_query`` 同构，但 SETTLEMENT_INFO 是一条终态消息（worker 在
@@ -1454,9 +1427,7 @@ class CtpTradeGateway(OrderPort):
             "TradingDay": _ctp_trading_day(trading_day),
         }
         with self._query_lock:
-            self._send_cmd(
-                "query_settlement", {**values, "request_id": request_id}
-            )
+            self._send_cmd("query_settlement", {**values, "request_id": request_id})
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 try:
@@ -1478,15 +1449,10 @@ class CtpTradeGateway(OrderPort):
                     continue
                 kind = item.get("type")
                 if kind == QUERY_ERROR:
-                    raise RuntimeError(
-                        "柜台结算单查询失败 "
-                        f"ErrorID={item.get('error_id')} {item.get('error_msg')}"
-                    )
+                    raise RuntimeError(f"柜台结算单查询失败 ErrorID={item.get('error_id')} {item.get('error_msg')}")
                 if kind == SETTLEMENT_INFO:
                     return item
-            raise TimeoutError(
-                f"柜台结算单查询超时（{timeout:.0f}s 未收到 {SETTLEMENT_INFO}）"
-            )
+            raise TimeoutError(f"柜台结算单查询超时（{timeout:.0f}s 未收到 {SETTLEMENT_INFO}）")
 
     async def query_settlement(
         self,
@@ -1499,9 +1465,7 @@ class CtpTradeGateway(OrderPort):
         返回 worker 的 SETTLEMENT_INFO 消息（status/packets/trading_day/
         raw_b64）；网关只做只读中转，不落库、不改订单路径。
         """
-        return await asyncio.to_thread(
-            self._query_settlement_sync, trading_day, timeout=timeout
-        )
+        return await asyncio.to_thread(self._query_settlement_sync, trading_day, timeout=timeout)
 
     # ---- 内部 ----
 
@@ -1649,9 +1613,7 @@ class CtpTradeGateway(OrderPort):
         self._order_ref_seq += 1
         return str(self._order_ref_seq % 1_000_000_000)
 
-    def _match_order(
-        self, order_ref: str, front_id: int | None = None, session_id: int | None = None
-    ) -> Order | None:
+    def _match_order(self, order_ref: str, front_id: int | None = None, session_id: int | None = None) -> Order | None:
         """按三件套匹配（有 FrontID/SessionID 时）；成交回报无会话字段时按当前会话 ref。"""
         if not order_ref:
             return None
@@ -1665,9 +1627,7 @@ class CtpTradeGateway(OrderPort):
         # 成交回报不带 FrontID/SessionID；重启后从 DB 恢复的旧订单若 ref
         # 唯一可安全匹配（仍有歧义则不猜，交对账/修复通道处理）。
         candidates = [
-            candidate
-            for order_id, candidate in self._orders.items()
-            if self._order_refs.get(order_id) == order_ref
+            candidate for order_id, candidate in self._orders.items() if self._order_refs.get(order_id) == order_ref
         ]
         return candidates[0] if len(candidates) == 1 else None
 
@@ -1685,21 +1645,14 @@ class CtpTradeGateway(OrderPort):
         meta = self._order_meta.get(order.order_id, {})
         try:
             front_id = int(payload.get("FrontID") or meta.get("front_id") or self._front_id or 0)
-            session_id = int(
-                payload.get("SessionID") or meta.get("session_id") or self._session_id or 0
-            )
+            session_id = int(payload.get("SessionID") or meta.get("session_id") or self._session_id or 0)
             order_ref = str(
-                payload.get("OrderRef")
-                or meta.get("order_ref")
-                or self._order_refs.get(order.order_id)
-                or ""
+                payload.get("OrderRef") or meta.get("order_ref") or self._order_refs.get(order.order_id) or ""
             )
             protective = self._protective.get(order.order_id, {})
             # 柜台报单时间/交易日原样透传（不做日期拼接/时区转换）；
             # 成交/提交投影没有这两个字段时保持 None，由 upsert 只补齐不覆盖。
-            broker_insert_time = str(
-                payload.get("InsertTime") or payload.get("OrderInsertTime") or ""
-            ).strip() or None
+            broker_insert_time = str(payload.get("InsertTime") or payload.get("OrderInsertTime") or "").strip() or None
             broker_trading_day = str(payload.get("TradingDay") or "").strip() or None
             self._record_sink(
                 {
@@ -1715,14 +1668,10 @@ class CtpTradeGateway(OrderPort):
                     "offset": str(order.offset),
                     "quantity": str(order.quantity),
                     "price_type": str(order.price_type),
-                    "limit_price": (
-                        str(order.limit_price) if order.limit_price is not None else None
-                    ),
+                    "limit_price": (str(order.limit_price) if order.limit_price is not None else None),
                     "status": str(order.status),
                     "filled_quantity": str(order.filled_quantity),
-                    "avg_fill_price": (
-                        str(order.avg_fill_price) if order.avg_fill_price is not None else None
-                    ),
+                    "avg_fill_price": (str(order.avg_fill_price) if order.avg_fill_price is not None else None),
                     "reject_reason": reject_reason or order.reject_reason,
                     "stop_loss_price": (
                         str(protective.get("stop_loss_price"))
@@ -1736,9 +1685,7 @@ class CtpTradeGateway(OrderPort):
                     ),
                     "trailing_mode": protective.get("trailing_mode") or "NONE",
                     "trail_distance": (
-                        str(protective.get("trail_distance"))
-                        if protective.get("trail_distance") is not None
-                        else None
+                        str(protective.get("trail_distance")) if protective.get("trail_distance") is not None else None
                     ),
                     "broker_insert_time": broker_insert_time,
                     "broker_trading_day": broker_trading_day,
@@ -1883,9 +1830,7 @@ class CtpTradeGateway(OrderPort):
         )
         reason = mapping.ctp_error_reason("CTP 报单错误", error_id, error_msg)
         if order is None:
-            logger.warning(
-                "收到无法匹配的报单错误回报（source=%s）：%s data=%s", source, reason, payload
-            )
+            logger.warning("收到无法匹配的报单错误回报（source=%s）：%s data=%s", source, reason, payload)
             return
         if not order.is_final:
             try:
@@ -1893,9 +1838,7 @@ class CtpTradeGateway(OrderPort):
             except Exception:  # noqa: BLE001 - 状态机已过期仍需落原因
                 order.reject_reason = reason
             self._emit_order_record(order, reject_reason=reason)
-        elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(
-            order.reject_reason
-        ):
+        elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(order.reject_reason):
             # OnRtnOrder 先到且 StatusMsg 为空时只落了占位原因；
             # 随后到达的真实 ErrorID/ErrorMsg 必须替换占位，不能因终态丢弃。
             order.reject_reason = reason
@@ -1934,14 +1877,11 @@ class CtpTradeGateway(OrderPort):
         )
         reason = mapping.ctp_error_reason("CTP 撤单错误", error_id, error_msg)
         if order is None:
-            logger.warning(
-                "收到无法匹配的撤单错误回报（source=%s）：%s data=%s", source, reason, payload
-            )
+            logger.warning("收到无法匹配的撤单错误回报（source=%s）：%s data=%s", source, reason, payload)
             return
         if _is_benign_cancel_error(error_id, error_msg):
             logger.info(
-                "订单 %s 撤单结果为已终结/不可撤（source=%s ErrorID=%s %s），"
-                "状态保持 %s，不写 reject_reason",
+                "订单 %s 撤单结果为已终结/不可撤（source=%s ErrorID=%s %s），状态保持 %s，不写 reject_reason",
                 order.order_id,
                 source,
                 error_id,
@@ -1986,9 +1926,7 @@ class CtpTradeGateway(OrderPort):
             reason = mapping.reject_reason_from_ctp(payload)
             if not order.is_final:
                 order.reject(reason)
-            elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(
-                order.reject_reason
-            ):
+            elif order.status is OrderStatus.REJECTED and mapping.is_placeholder_reject_reason(order.reject_reason):
                 order.reject_reason = reason
         if order.is_final:
             self._pending_cancel.discard(order.order_id)

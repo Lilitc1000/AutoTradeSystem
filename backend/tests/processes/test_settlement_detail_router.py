@@ -72,15 +72,11 @@ DETAIL_FIELDS = {
 
 
 def _admin() -> models.WebUser:
-    return models.WebUser(
-        id=ADMIN_ID, username="settle-admin", password_hash="x", role="admin"
-    )
+    return models.WebUser(id=ADMIN_ID, username="settle-admin", password_hash="x", role="admin")
 
 
 def _user(user_id: int) -> models.WebUser:
-    return models.WebUser(
-        id=user_id, username=f"settle-{user_id}", password_hash="x", role="user"
-    )
+    return models.WebUser(id=user_id, username=f"settle-{user_id}", password_hash="x", role="user")
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
@@ -96,15 +92,9 @@ async def _seed(db: Database) -> None:
     async with db.session() as session:
         session.add_all(
             [
-                models.WebUser(
-                    id=ADMIN_ID, username="settle-admin", password_hash="x", role="admin"
-                ),
-                models.WebUser(
-                    id=OWNER_ID, username="settle-owner", password_hash="x", role="user"
-                ),
-                models.WebUser(
-                    id=OTHER_ID, username="settle-other", password_hash="x", role="user"
-                ),
+                models.WebUser(id=ADMIN_ID, username="settle-admin", password_hash="x", role="admin"),
+                models.WebUser(id=OWNER_ID, username="settle-owner", password_hash="x", role="user"),
+                models.WebUser(id=OTHER_ID, username="settle-other", password_hash="x", role="user"),
             ]
         )
         await session.flush()
@@ -146,9 +136,7 @@ async def _import_ctp(
     return await _settlement_id(db, account_id, source)
 
 
-async def _import_snapshot(
-    db: Database, source: str, *, account_id: int = ACCOUNT_ID
-) -> int:
+async def _import_snapshot(db: Database, source: str, *, account_id: int = ACCOUNT_ID) -> int:
     await settlement_module.import_settlement(
         date=datetime(2026, 11, 2, 16, 0, tzinfo=UTC),
         source=source,
@@ -164,9 +152,7 @@ async def _import_snapshot(
     return await _settlement_id(db, account_id, source)
 
 
-async def _settlement_id(
-    db: Database, account_id: int | None, source: str
-) -> int:
+async def _settlement_id(db: Database, account_id: int | None, source: str) -> int:
     stmt = select(models.Settlement.id).where(models.Settlement.source == source)
     if account_id is None:
         stmt = stmt.where(models.Settlement.account_id.is_(None))
@@ -200,9 +186,7 @@ def _csv_rows(payload: bytes) -> list[list[str]]:
     return list(csv.reader(io.StringIO(payload.decode("utf-8-sig"), newline="")))
 
 
-async def test_owner_detail_whitelist_and_no_raw_leak(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_owner_detail_whitelist_and_no_raw_leak(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     settlement_id = await _import_ctp(db, "broker")
@@ -229,9 +213,7 @@ async def test_owner_detail_whitelist_and_no_raw_leak(
     assert "raw_text" not in serialized
 
 
-async def test_permission_matrix_owner_other_admin_null(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_permission_matrix_owner_other_admin_null(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     settlement_id = await _import_ctp(db, "broker")
@@ -239,9 +221,7 @@ async def test_permission_matrix_owner_other_admin_null(
 
     admin_detail = await settlements_module.get_settlement_detail(settlement_id, _admin())
     assert admin_detail["id"] == settlement_id
-    owner_detail = await settlements_module.get_settlement_detail(
-        settlement_id, _user(OWNER_ID)
-    )
+    owner_detail = await settlements_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
     assert owner_detail["id"] == settlement_id
 
     checks = (
@@ -279,30 +259,22 @@ async def test_snapshot_superseded_returns_404_for_detail_and_export(
         assert exc.value.detail["code"] == "SETTLEMENT_SNAPSHOT_SUPERSEDED"
 
 
-async def test_snapshot_without_formal_is_visible_and_exportable(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_snapshot_without_formal_is_visible_and_exportable(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    detail = await settlements_module.get_settlement_detail(
-        snapshot_id, _user(OWNER_ID)
-    )
+    detail = await settlements_module.get_settlement_detail(snapshot_id, _user(OWNER_ID))
     assert detail["source_kind"] == "snapshot"
     assert detail["sections_status"] == "snapshot_only"
     assert detail["exportable"] is True
 
-    response = await settlements_module.export_settlement_csv(
-        snapshot_id, _user(OWNER_ID)
-    )
+    response = await settlements_module.export_settlement_csv(snapshot_id, _user(OWNER_ID))
     rows = _csv_rows(response.body)
     assert [row[0] for row in rows[1:]] == ["资金状况", "持仓明细"]
 
 
-async def test_form_naive_date_hides_same_cst_day_snapshot(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_form_naive_date_hides_same_cst_day_snapshot(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """表单 naive 日期（无时区）与同日快照必须落成同一 CST 自然日。"""
     await _seed(db)
     _wire(monkeypatch, db)
@@ -320,9 +292,7 @@ async def test_form_naive_date_hides_same_cst_day_snapshot(
     )
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    listing = await settlements_module.list_settlements(
-        _admin(), account_id=ACCOUNT_ID, limit=50
-    )
+    listing = await settlements_module.list_settlements(_admin(), account_id=ACCOUNT_ID, limit=50)
     assert [row["source"] for row in listing["settlements"]] == ["broker"]
 
     for check in (
@@ -354,16 +324,14 @@ async def test_json_import_without_funds_or_positions_returns_422(
 
     async with db.session() as session:
         count = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "broker")
-            )
-        ).scalars().all()
+            (await session.execute(select(models.Settlement).where(models.Settlement.source == "broker")))
+            .scalars()
+            .all()
+        )
     assert count == []
 
 
-async def test_legacy_utc_midnight_formal_hides_new_cst_snapshot(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_legacy_utc_midnight_formal_hides_new_cst_snapshot(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """历史 UTC 00:00 正式单与新口径 CST 00:00 快照按 CST 自然日同日隐藏。"""
     await _seed(db)
     _wire(monkeypatch, db)
@@ -379,9 +347,7 @@ async def test_legacy_utc_midnight_formal_hides_new_cst_snapshot(
         )
     snapshot_id = await _import_snapshot(db, f"ctp:{ACCOUNT_ID}")
 
-    listing = await settlements_module.list_settlements(
-        _admin(), account_id=ACCOUNT_ID, limit=50
-    )
+    listing = await settlements_module.list_settlements(_admin(), account_id=ACCOUNT_ID, limit=50)
     assert [row["source"] for row in listing["settlements"]] == ["broker"]
 
     for check in (
@@ -394,9 +360,7 @@ async def test_legacy_utc_midnight_formal_hides_new_cst_snapshot(
         assert exc.value.detail["code"] == "SETTLEMENT_SNAPSHOT_SUPERSEDED"
 
 
-async def test_legacy_row_legacy_missing_derives_positions(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_legacy_row_legacy_missing_derives_positions(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     settlement_id = await _insert_legacy(
@@ -411,9 +375,7 @@ async def test_legacy_row_legacy_missing_derives_positions(
         ],
     )
 
-    detail = await settlements_module.get_settlement_detail(
-        settlement_id, _user(OWNER_ID)
-    )
+    detail = await settlements_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
     assert detail["sections_status"] == "legacy_missing"
     assert detail["derived_from"] == "settlement_positions"
     assert detail["exportable"] is True
@@ -422,24 +384,18 @@ async def test_legacy_row_legacy_missing_derives_positions(
     assert sections["positions"]["derived_from"] == "settlement_positions"
     assert sections["trades"]["status"] == "absent"
 
-    response = await settlements_module.export_settlement_csv(
-        settlement_id, _user(OWNER_ID)
-    )
+    response = await settlements_module.export_settlement_csv(settlement_id, _user(OWNER_ID))
     rows = _csv_rows(response.body)
     assert [row[0] for row in rows[1:]] == ["持仓明细"]
     assert rows[1][3] == "rb2701"
 
 
-async def test_legacy_row_without_positions_export_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_legacy_row_without_positions_export_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     settlement_id = await _insert_legacy(db, positions=None)
 
-    detail = await settlements_module.get_settlement_detail(
-        settlement_id, _user(OWNER_ID)
-    )
+    detail = await settlements_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
     assert detail["sections"] is None
     assert detail["sections_status"] == "legacy_missing"
     assert detail["exportable"] is False
@@ -450,9 +406,7 @@ async def test_legacy_row_without_positions_export_is_422(
     assert exc.value.detail["code"] == "SETTLEMENT_EXPORT_EMPTY"
 
 
-async def test_export_headers_bom_and_audit_without_content(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_export_headers_bom_and_audit_without_content(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     _wire(monkeypatch, db)
     settlement_id = await _import_ctp(db, "broker")
@@ -475,12 +429,10 @@ async def test_export_headers_bom_and_audit_without_content(
 
     async with db.session() as session:
         audits = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "settlement.export"
-                )
-            )
-        ).scalars().all()
+            (await session.execute(select(models.AuditLog).where(models.AuditLog.action == "settlement.export")))
+            .scalars()
+            .all()
+        )
     assert len(audits) == 1
     audit = audits[0]
     assert audit.actor == "settle-admin"
@@ -507,18 +459,14 @@ async def test_export_build_failure_returns_no_partial_and_no_audit(
 
     async with db.session() as session:
         audits = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "settlement.export"
-                )
-            )
-        ).scalars().all()
+            (await session.execute(select(models.AuditLog).where(models.AuditLog.action == "settlement.export")))
+            .scalars()
+            .all()
+        )
     assert audits == []
 
 
-async def test_detail_requires_document_absence_to_be_explicit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_detail_requires_document_absence_to_be_explicit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """CSV/JSON 归一化通道无原文：状态 raw_missing，且不伪造其它板块。"""
     await _seed(db)
     _wire(monkeypatch, db)
@@ -534,9 +482,7 @@ async def test_detail_requires_document_absence_to_be_explicit(
     )
     settlement_id = await _settlement_id(db, ACCOUNT_ID, "broker-json")
 
-    detail = await settlements_module.get_settlement_detail(
-        settlement_id, _user(OWNER_ID)
-    )
+    detail = await settlements_module.get_settlement_detail(settlement_id, _user(OWNER_ID))
     assert detail["sections_status"] == "raw_missing"
     assert detail["derived_from"] is None
     assert detail["exportable"] is True

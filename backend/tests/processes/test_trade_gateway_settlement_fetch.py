@@ -100,9 +100,7 @@ def _session(gateway: Any, account_id: int = 1) -> SimpleNamespace:
     return SimpleNamespace(account_id=account_id, gateway=gateway, active=True, retained=False)
 
 
-def _payload(
-    job_id: str, *, account_id: Any = 1, trading_day: str = "20261103"
-) -> dict[str, Any]:
+def _payload(job_id: str, *, account_id: Any = 1, trading_day: str = "20261103") -> dict[str, Any]:
     return {
         "job_id": job_id,
         "account_id": account_id,
@@ -119,9 +117,7 @@ async def _handle(
     bus: FakeBus,
     redis: FakeRedis,
 ) -> None:
-    await gateway._handle_settlement_fetch_request(
-        sessions, payload, bus=bus, client=redis
-    )
+    await gateway._handle_settlement_fetch_request(sessions, payload, bus=bus, client=redis)
 
 
 async def test_success_writes_result_key_and_publishes_done() -> None:
@@ -291,12 +287,8 @@ async def test_loop_isolates_single_request_exception() -> None:
         timeout=3,
     )
 
-    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-bad"])[
-        "error_code"
-    ] == "QUERY_FAILED"
-    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-good"])[
-        "ok"
-    ] is True
+    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-bad"])["error_code"] == "QUERY_FAILED"
+    assert json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-good"])["ok"] is True
     assert len(bus.published) == 2
 
 
@@ -319,9 +311,7 @@ async def test_session_not_ready_returns_session_not_ready_without_querying() ->
         redis=redis,
     )
 
-    result = json.loads(
-        redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-not-ready"]
-    )
+    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-not-ready"])
     assert result["ok"] is False
     assert result["error_code"] == "SESSION_NOT_READY"
     assert "raw_b64" not in result
@@ -342,9 +332,7 @@ async def test_missing_account_id_is_invalid_request() -> None:
         redis=redis,
     )
 
-    result = json.loads(
-        redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-no-account"]
-    )
+    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-no-account"])
     assert result["ok"] is False
     assert result["error_code"] == "INVALID_REQUEST"
     assert "raw_b64" not in result
@@ -393,9 +381,7 @@ async def test_invalid_trading_day_format_is_invalid_request() -> None:
 async def test_ok_with_empty_raw_is_query_failed() -> None:
     """``ok`` 仅表示拿到可导入原文；原文为空必须 QUERY_FAILED。"""
     gateway = TradeGateway([], dry_run=True)
-    fake_gateway = FakeGateway(
-        result={"status": "ok", "trading_day": "20261103", "packets": 1, "raw_b64": ""}
-    )
+    fake_gateway = FakeGateway(result={"status": "ok", "trading_day": "20261103", "packets": 1, "raw_b64": ""})
     bus = FakeBus()
     redis = FakeRedis()
 
@@ -407,9 +393,7 @@ async def test_ok_with_empty_raw_is_query_failed() -> None:
         redis=redis,
     )
 
-    result = json.loads(
-        redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-empty-raw"]
-    )
+    result = json.loads(redis.data[f"{tg_module.SETTLEMENT_FETCH_RESULT_KEY}:job-empty-raw"])
     assert result["ok"] is False
     assert result["error_code"] == "QUERY_FAILED"
     assert "raw_b64" not in result

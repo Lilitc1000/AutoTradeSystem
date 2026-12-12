@@ -77,14 +77,10 @@ async def _seed_run(db: Database) -> None:
 
 async def _count_events(db: Database) -> int:
     async with db.session() as session:
-        return int(
-            (await session.execute(select(func.count()).select_from(StrategyStateEvent))).scalar_one()
-        )
+        return int((await session.execute(select(func.count()).select_from(StrategyStateEvent))).scalar_one())
 
 
-async def test_finish_run_does_not_write_state_events(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_finish_run_does_not_write_state_events(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(backtest_service, "database", db)
     await _seed_run(db)
     status = await backtest_service.finish_run(RUN_ID, _report())
@@ -115,9 +111,7 @@ async def test_finish_run_does_not_touch_run_id_named_instance_events(
         )
     await backtest_service.finish_run(RUN_ID, _report())
     async with db.session() as session:
-        rows = (
-            (await session.execute(select(StrategyStateEvent))).scalars().all()
-        )
+        rows = (await session.execute(select(StrategyStateEvent))).scalars().all()
     assert len(rows) == 1
     assert rows[0].event_type == "OWNERSHIP_ACQUIRED"
     assert rows[0].payload == {"source": "live"}

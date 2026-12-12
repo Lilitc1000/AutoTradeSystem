@@ -152,17 +152,13 @@ async def test_scan_normal_response_returns_result_and_cleans_keys() -> None:
         return await original_set(key, value, ex=ex)
 
     redis.set = set_and_capture  # type: ignore[method-assign]
-    redis.response = encode_response(
-        ScanJobResponse(request_id="placeholder", ok=True, result=result)
-    )
+    redis.response = encode_response(ScanJobResponse(request_id="placeholder", ok=True, result=result))
     # request_id 未知时用占位会触发 request_id 不一致；先拿到 id 再设置响应。
     original_get = redis.get
 
     async def get(key: str) -> str | None:
         if ":backtest:scan:resp:" in key:
-            redis.response = encode_response(
-                ScanJobResponse(request_id=request_id["id"], ok=True, result=result)
-            )
+            redis.response = encode_response(ScanJobResponse(request_id=request_id["id"], ok=True, result=result))
         return await original_get(key)
 
     redis.get = get  # type: ignore[method-assign]

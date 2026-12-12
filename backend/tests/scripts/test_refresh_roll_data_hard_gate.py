@@ -53,9 +53,7 @@ def test_old_unverified_history_is_not_recounted(tmp_path: Path) -> None:
     status = _refresh(map_path, runner)
 
     assert status["roll_validate"] == "OK"
-    assert json.loads(validated.read_text(encoding="utf-8")) == {
-        "rb": [old_event, new_event]
-    }
+    assert json.loads(validated.read_text(encoding="utf-8")) == {"rb": [old_event, new_event]}
 
 
 def test_new_changed_event_unverified_restores_previous_validated(
@@ -101,5 +99,3 @@ def test_new_changed_event_unverified_restores_previous_validated(
     assert status["validate"] == "OK"
     assert status["roll_validate"] == "FAIL"
     assert validated.read_text(encoding="utf-8") == previous
-
-

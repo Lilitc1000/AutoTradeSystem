@@ -96,15 +96,9 @@ class TestSessionTargets:
         def _checker(_day: Any) -> bool:
             return True
 
-        assert script.is_close_target(
-            "rb", DAY.replace(hour=10, minute=14), trading_day_checker=_checker
-        )
-        assert not script.is_close_target(
-            "rb", DAY.replace(hour=10, minute=15), trading_day_checker=_checker
-        )
-        assert script.is_close_target(
-            "rb", DAY.replace(hour=11, minute=29), trading_day_checker=_checker
-        )
+        assert script.is_close_target("rb", DAY.replace(hour=10, minute=14), trading_day_checker=_checker)
+        assert not script.is_close_target("rb", DAY.replace(hour=10, minute=15), trading_day_checker=_checker)
+        assert script.is_close_target("rb", DAY.replace(hour=11, minute=29), trading_day_checker=_checker)
 
     def test_cffex_session_targets_are_unchanged(self) -> None:
         targets = script._session_targets_for_day(static_sessions("IF"), DAY)
@@ -116,12 +110,8 @@ class TestSessionTargets:
         def _checker(_day: Any) -> bool:
             return True
 
-        assert script.is_close_target(
-            "IF", DAY.replace(hour=11, minute=29), trading_day_checker=_checker
-        )
-        assert not script.is_close_target(
-            "IF", DAY.replace(hour=10, minute=14), trading_day_checker=_checker
-        )
+        assert script.is_close_target("IF", DAY.replace(hour=11, minute=29), trading_day_checker=_checker)
+        assert not script.is_close_target("IF", DAY.replace(hour=10, minute=14), trading_day_checker=_checker)
 
     def test_cffex_treasury_last_bar_is_1514(self) -> None:
         targets = script._session_targets_for_day(static_sessions("T"), DAY)
@@ -134,9 +124,7 @@ class TestSessionTargets:
         since = DAY.replace(hour=9, minute=30)
         until = DAY.replace(hour=15, minute=0)
 
-        targets = script.session_end_targets(
-            "rb", since, until, trading_day_checker=lambda _day: True
-        )
+        targets = script.session_end_targets("rb", since, until, trading_day_checker=lambda _day: True)
 
         assert DAY.replace(hour=10, minute=14) in targets
         assert DAY.replace(hour=11, minute=29) in targets
@@ -222,9 +210,7 @@ class TestKlineWindow:
         assert length == script.TQ_KLINE_MIN_LENGTH
 
     def test_target_beyond_tq_limit_is_rejected(self) -> None:
-        assert (
-            script._kline_data_length(TARGET, TARGET + timedelta(days=8)) is None
-        )
+        assert script._kline_data_length(TARGET, TARGET + timedelta(days=8)) is None
 
     def test_fetch_passes_computed_length_and_rejects_beyond_window(self) -> None:
         mapping = MainContractMap({"rb": {"2026-12-01": "rb2601"}})
@@ -233,24 +219,18 @@ class TestKlineWindow:
             def __init__(self) -> None:
                 self.kwargs: dict[str, object] = {}
 
-            def get_kline_serial(
-                self, _symbol: str, _seconds: int, **kwargs: object
-            ) -> Any:
+            def get_kline_serial(self, _symbol: str, _seconds: int, **kwargs: object) -> Any:
                 self.kwargs = kwargs
                 return None
 
         api = _Api()
-        bar, reason = script.fetch_target_bar(
-            api, "rb", TARGET, contract_map=mapping, now=TARGET + timedelta(hours=12)
-        )
+        bar, reason = script.fetch_target_bar(api, "rb", TARGET, contract_map=mapping, now=TARGET + timedelta(hours=12))
         assert bar is None
         assert reason == "tq_empty"
         assert api.kwargs["data_length"] == script.TQ_KLINE_MIN_LENGTH
 
         api.kwargs = {}
-        bar, reason = script.fetch_target_bar(
-            api, "rb", TARGET, contract_map=mapping, now=TARGET + timedelta(days=8)
-        )
+        bar, reason = script.fetch_target_bar(api, "rb", TARGET, contract_map=mapping, now=TARGET + timedelta(days=8))
         assert bar is None
         assert reason == "target_out_of_window"
         assert api.kwargs == {}
@@ -264,9 +244,7 @@ class TestFinalizeTarget:
                 "rb",
                 TARGET,
                 client=object(),
-                fetcher=lambda *_a: (_ for _ in ()).throw(
-                    AssertionError("已有定稿不得取数")
-                ),
+                fetcher=lambda *_a: (_ for _ in ()).throw(AssertionError("已有定稿不得取数")),
                 source_reader=lambda *_a, src=source: src,
                 dirty_writer=_Dirty(),
                 appender=lambda *a, calls=appender_calls, **_kwargs: calls.append(a) or 1,
@@ -306,9 +284,7 @@ class TestFinalizeTarget:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_final_bar(TARGET, volume="10", provisional=True)], "rb", "1m", source="tick"
-        )
+        parquet_store.append_bars([_final_bar(TARGET, volume="10", provisional=True)], "rb", "1m", source="tick")
         assert parquet_store.bar_source_at("rb", "1m", TARGET) == "tick"
 
         dirty = _Dirty()
@@ -333,9 +309,7 @@ class TestFinalizeTarget:
 
 
 class TestRunOnce:
-    def test_no_source_symbols_are_skipped_without_connections(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_source_symbols_are_skipped_without_connections(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom() -> Any:
             raise AssertionError("无目标时不得建 Redis/TQ 连接")
 
@@ -346,9 +320,7 @@ class TestRunOnce:
 
         assert counts == {}
 
-    def test_no_targets_exits_without_connections(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_targets_exits_without_connections(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom() -> Any:
             raise AssertionError("无目标时不得建 Redis/TQ 连接")
 
@@ -358,14 +330,10 @@ class TestRunOnce:
 
         assert script.run_once(symbols=["rb"]) == {}
 
-    def test_only_missing_targets_are_fetched(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_only_missing_targets_are_fetched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         complete = TARGET - timedelta(hours=4)
         missing = TARGET
-        monkeypatch.setattr(
-            script, "session_end_targets", lambda *_a, **_k: [complete, missing]
-        )
+        monkeypatch.setattr(script, "session_end_targets", lambda *_a, **_k: [complete, missing])
         state: dict[datetime, str | None] = {complete: "tq", missing: None}
         fetched: list[datetime] = []
         dirty = _Dirty()
@@ -374,9 +342,7 @@ class TestRunOnce:
             fetched.append(target)
             return _final_bar(target), ""
 
-        def appender(
-            bars: list[Bar], _symbol: str, _interval: str, **_kwargs: Any
-        ) -> int:
+        def appender(bars: list[Bar], _symbol: str, _interval: str, **_kwargs: Any) -> int:
             state[bars[0].ts] = "tq"
             return 1
 
@@ -394,18 +360,14 @@ class TestRunOnce:
         assert counts["done"] == 1
         assert dirty.calls == [("rb", missing)]
 
-    def test_manual_target_rejects_non_close_ts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_manual_target_rejects_non_close_ts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(script, "is_close_target", lambda *_a, **_k: False)
 
         counts = script.run_once(symbols=["rb"], target_ts=TARGET)
 
         assert counts == {"invalid_target": 1}
 
-    def test_failed_fetch_is_counted_by_reason(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_failed_fetch_is_counted_by_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(script, "session_end_targets", lambda *_a, **_k: [TARGET])
 
         counts = script.run_once(
@@ -448,8 +410,6 @@ def test_main_returns_nonzero_when_targets_not_finalized(
 def test_main_returns_zero_when_all_targets_finalized(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        script, "run_once", lambda **_kwargs: {"checked": 1, "done": 1, "existing": 1}
-    )
+    monkeypatch.setattr(script, "run_once", lambda **_kwargs: {"checked": 1, "done": 1, "existing": 1})
 
     assert script.main(["--symbols", "rb"]) == 0

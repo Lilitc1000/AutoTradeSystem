@@ -166,9 +166,7 @@ async def test_quote_gate_requires_executable_live_quote() -> None:
         async def read_async(self, **_kwargs: object) -> QuoteSnapshot:
             return self.snapshot
 
-    unavailable = _snapshot(
-        QuoteQuality.UNAVAILABLE, QuoteUnavailableReason.CTP_SESSION_NOT_READY
-    )
+    unavailable = _snapshot(QuoteQuality.UNAVAILABLE, QuoteUnavailableReason.CTP_SESSION_NOT_READY)
     assert (
         await strategy_live_gate.live_quote_unavailable_reason(
             environment="LIVE",
@@ -211,9 +209,7 @@ async def test_live_gate_denies_when_capability_not_passed(
     assert result.reason_code == CODE_CAPABILITY_UNAVAILABLE
 
 
-async def test_live_gate_allows_capability_and_marks_retained_only(
-    gate_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_live_gate_allows_capability_and_marks_retained_only(gate_db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "live_execution_capability", "PASS")
     result = await evaluate_live_gate(_live())
     assert result.allowed is True
@@ -229,9 +225,7 @@ async def test_live_gate_allows_capability_and_marks_retained_only(
     assert retained.retained_only is True
 
 
-async def test_sim_account_is_not_blocked_by_live_capability(
-    gate_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_sim_account_is_not_blocked_by_live_capability(gate_db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "live_execution_capability", "")
     async with gate_db.session() as session:
         account = await session.get(TradeAccount, 7)
@@ -242,9 +236,7 @@ async def test_sim_account_is_not_blocked_by_live_capability(
     assert result.environment == "SIM"
 
 
-async def test_live_gate_rejects_live_disabled_owner(
-    gate_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_live_gate_rejects_live_disabled_owner(gate_db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "live_execution_capability", "PASS")
     async with gate_db.session() as session:
         owner = await session.get(WebUser, 1)
@@ -255,9 +247,7 @@ async def test_live_gate_rejects_live_disabled_owner(
     assert result.reason_code == CODE_PERMISSION_LIVE_DISABLED
 
 
-async def test_live_gate_rejects_unknown_environment(
-    gate_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_live_gate_rejects_unknown_environment(gate_db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "live_execution_capability", "PASS")
     async with gate_db.session() as session:
         account = await session.get(TradeAccount, 7)
@@ -303,9 +293,7 @@ async def test_quote_gate_injects_capability_client(
 ) -> None:
     """P0：默认路径必须把 capability_client 注入 reader（session_down 优先）。"""
     captured: dict[str, object] = {}
-    unavailable = _snapshot(
-        QuoteQuality.UNAVAILABLE, QuoteUnavailableReason.CTP_SESSION_UNAVAILABLE
-    )
+    unavailable = _snapshot(QuoteQuality.UNAVAILABLE, QuoteUnavailableReason.CTP_SESSION_UNAVAILABLE)
 
     class _Reader:
         async def read_async(self, **_kwargs: object) -> QuoteSnapshot:
@@ -355,9 +343,7 @@ async def test_session_down_overrides_fresh_snapshot() -> None:
 
     class _CapabilityClient:
         async def get(self, _key: str) -> str:
-            return json.dumps(
-                {"capability": "session_down", "state": "subscribed"}
-            )
+            return json.dumps({"capability": "session_down", "state": "subscribed"})
 
     reader = QuoteSnapshotReader(
         async_client=_SnapshotClient(),

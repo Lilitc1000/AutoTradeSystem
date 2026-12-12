@@ -33,19 +33,13 @@ _SHA_INDEX = "ix_settlement_documents_sha"
 
 
 def _table_exists(bind: sa.engine.Connection) -> bool:
-    return (
-        bind.execute(sa.text("SELECT to_regclass('settlement_documents')")).scalar()
-        is not None
-    )
+    return bind.execute(sa.text("SELECT to_regclass('settlement_documents')")).scalar() is not None
 
 
 def _index_exists(bind: sa.engine.Connection, name: str) -> bool:
     return (
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM pg_indexes "
-                "WHERE tablename = :table AND indexname = :index"
-            ),
+            sa.text("SELECT 1 FROM pg_indexes WHERE tablename = :table AND indexname = :index"),
             {"table": _TABLE, "index": name},
         ).scalar()
         is not None
@@ -97,9 +91,7 @@ def upgrade() -> None:
             name="fk_settlement_documents_settlement_id_settlements",
             ondelete="CASCADE",
         ),
-        sa.UniqueConstraint(
-            "settlement_id", name="uq_settlement_documents_settlement_id"
-        ),
+        sa.UniqueConstraint("settlement_id", name="uq_settlement_documents_settlement_id"),
         # alembic 的 op.create_table 沿用 Base 命名约定
         # ``ck_%(table_name)s_%(constraint_name)s``，最终约束名为
         # ``ck_settlement_documents_status``（与模型/create_all 一致）。
@@ -122,10 +114,7 @@ def downgrade() -> None:
     if not _table_exists(bind):
         return
     rows = bind.execute(
-        sa.text(
-            f"SELECT count(*) FROM {_TABLE} "
-            "WHERE raw_text IS NOT NULL OR sections IS NOT NULL"
-        )
+        sa.text(f"SELECT count(*) FROM {_TABLE} WHERE raw_text IS NOT NULL OR sections IS NOT NULL")
     ).scalar_one()
     if int(rows or 0) > 0:
         raise RuntimeError(

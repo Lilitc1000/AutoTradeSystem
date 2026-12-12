@@ -255,9 +255,7 @@ def select_target_bar(
     return bar, ""
 
 
-def _kline_data_length(
-    target_ts: datetime, now: datetime | None = None
-) -> int | None:
+def _kline_data_length(target_ts: datetime, now: datetime | None = None) -> int | None:
     """按目标距今分钟数计算 TQ 序列长度；超出服务端上限返回 None（拒绝）。
 
     TQ 只返回最近 ``data_length`` 根：固定 200 根无法覆盖约 6 小时前的
@@ -456,9 +454,7 @@ def run_once(
     requested = symbols or known_symbols()
     skipped_no_source = [s for s in requested if _is_no_source(s)]
     if skipped_no_source:
-        logger.info(
-            "finalize 跳过 NO_SOURCE 品种（无行情源）：%s", ",".join(skipped_no_source)
-        )
+        logger.info("finalize 跳过 NO_SOURCE 品种（无行情源）：%s", ",".join(skipped_no_source))
     selected = [s for s in requested if not _is_no_source(s)]
 
     targets: list[tuple[str, datetime]] = []
@@ -491,11 +487,7 @@ def run_once(
         )
         return dict(counts)
 
-    needed = [
-        (symbol, target)
-        for symbol, target in targets
-        if _needs_finalize(source_reader(symbol, "1m", target))
-    ]
+    needed = [(symbol, target) for symbol, target in targets if _needs_finalize(source_reader(symbol, "1m", target))]
     counts["checked"] = len(targets)
     if not needed:
         logger.info("finalize 目标 %d 个均已有定稿，无需补写", len(targets))
@@ -519,12 +511,8 @@ def run_once(
             mapping = contract_map if contract_map is not None else _load_contract_map()
             active_api = connection_api
 
-            def default_fetcher(
-                symbol: str, target: datetime
-            ) -> tuple[Bar | None, str]:
-                return fetch_target_bar(
-                    active_api, symbol, target, contract_map=mapping, now=current
-                )
+            def default_fetcher(symbol: str, target: datetime) -> tuple[Bar | None, str]:
+                return fetch_target_bar(active_api, symbol, target, contract_map=mapping, now=current)
 
             fetcher = default_fetcher
         active_fetcher = fetcher
@@ -575,9 +563,7 @@ def _configure_logging() -> None:
     if logger.handlers:
         return
     handler = logging.StreamHandler()
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s [finalize_last_bar] %(message)s")
-    )
+    handler.setFormatter(logging.Formatter("%(asctime)s [finalize_last_bar] %(message)s"))
     logger.addHandler(handler)
 
 
@@ -587,9 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="只扫描一次后退出（默认语义）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部注册品种）")
     parser.add_argument("--target-ts", default="", help="目标 bar ts（手工补根）")
-    parser.add_argument(
-        "--hours", type=int, default=SCAN_WINDOW_HOURS, help="回看窗口小时（默认 12）"
-    )
+    parser.add_argument("--hours", type=int, default=SCAN_WINDOW_HOURS, help="回看窗口小时（默认 12）")
     args = parser.parse_args(argv)
     _configure_logging()
     symbols = [item.strip() for item in args.symbols.split(",") if item.strip()]
@@ -607,9 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     if counts.get("invalid_target"):
         return 2
     if _has_failures(counts):
-        logger.warning(
-            "finalize=FAIL（有目标未补成功，稍后重试；counts=%s）", counts
-        )
+        logger.warning("finalize=FAIL（有目标未补成功，稍后重试；counts=%s）", counts)
         return 1
     return 0
 

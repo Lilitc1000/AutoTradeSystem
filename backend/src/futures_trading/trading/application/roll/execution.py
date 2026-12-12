@@ -56,10 +56,7 @@ class RollScheduleDecision(StrEnum):
 class RollBroker(Protocol):
     """执行机制所需的最小 broker 面：只调用既有 ``force_fill``。"""
 
-    def force_fill(
-        self, order: Order, quantity: Quantity, price: Price, ts: datetime
-    ) -> Order:
-        ...
+    def force_fill(self, order: Order, quantity: Quantity, price: Price, ts: datetime) -> Order: ...
 
 
 class RollPriceAnchor(Protocol):
@@ -111,8 +108,7 @@ class EventRollPriceAnchor:
 class RollScheduler(Protocol):
     """换月执行时点接口；只描述“何时执行”，不决定“是否换月”。"""
 
-    def decide(self, event_ts: datetime, bar_ts: datetime) -> RollScheduleDecision:
-        ...
+    def decide(self, event_ts: datetime, bar_ts: datetime) -> RollScheduleDecision: ...
 
 
 @dataclass(frozen=True)
@@ -146,11 +142,7 @@ class EventClockScheduler:
     """CODE 调度：事件 ts <= 当前合并时间戳即到期（保持现有事件时钟）。"""
 
     def decide(self, event_ts: datetime, bar_ts: datetime) -> RollScheduleDecision:
-        return (
-            RollScheduleDecision.EXECUTE
-            if event_ts <= bar_ts
-            else RollScheduleDecision.WAIT
-        )
+        return RollScheduleDecision.EXECUTE if event_ts <= bar_ts else RollScheduleDecision.WAIT
 
     def is_due(self, event_ts: datetime, current_ts: datetime) -> bool:
         return self.decide(event_ts, current_ts) is RollScheduleDecision.EXECUTE
@@ -236,9 +228,7 @@ class RollExecutor:
         return build_roll_orders(plan, instance_id)
 
     @staticmethod
-    def force_fill(
-        orders: list[Order], broker: RollBroker, ts: datetime
-    ) -> None:
+    def force_fill(orders: list[Order], broker: RollBroker, ts: datetime) -> None:
         force_fill_orders(orders, broker, ts)
 
     @classmethod
@@ -259,11 +249,7 @@ def roll_cost(trade_log: list[dict[str, object]], order_ids: tuple[str, ...]) ->
     """换月事件手续费合计（平旧 + 开新两腿，来自 broker 成交流水）。"""
     wanted = set(order_ids)
     return sum(
-        (
-            Decimal(str(trade.get("commission", 0)))
-            for trade in trade_log
-            if str(trade.get("order_id", "")) in wanted
-        ),
+        (Decimal(str(trade.get("commission", 0))) for trade in trade_log if str(trade.get("order_id", "")) in wanted),
         ZERO,
     )
 
@@ -345,16 +331,10 @@ class RollFillLedger:
             self.event["open_price"] = str(self.open_notional / open_qty)
         planned_close = Decimal(str(self.event.get("close_qty") or "0"))
         planned_open = Decimal(str(self.event.get("open_qty") or "0"))
-        if close_qty >= planned_close and (
-            self.close_only
-            or planned_open <= ZERO
-            or open_qty >= planned_open
-        ):
+        if close_qty >= planned_close and (self.close_only or planned_open <= ZERO or open_qty >= planned_open):
             # B-6：CLOSE_ONLY 行级状态——平旧腿是真实成交，不用
             # SKIPPED_*（误导对账），也不记 EXECUTED（未完成完整换月）。
-            self.event["status"] = (
-                ROLL_STATUS_CLOSE_ONLY if self.close_only else ROLL_STATUS_EXECUTED
-            )
+            self.event["status"] = ROLL_STATUS_CLOSE_ONLY if self.close_only else ROLL_STATUS_EXECUTED
             return True
         if close_qty > ZERO or open_qty > ZERO:
             self.event["status"] = ROLL_STATUS_PARTIAL
@@ -377,9 +357,7 @@ def build_roll_event_row(
     ``event_price_diff_pct``），不做阈值判定；仅当偏差超过 5%（合约或交易日
     错配的信号）才记 ``price_check="suspicious"``。
     """
-    diff_old, diff_new, pct_old, pct_new = event_price_diff(
-        event, old_price, new_price
-    )
+    diff_old, diff_new, pct_old, pct_new = event_price_diff(event, old_price, new_price)
     basis = new_price - old_price
     row: dict[str, object] = {
         "symbol": symbol,
@@ -417,10 +395,7 @@ def build_roll_event_row(
         "event_price_diff_pct": {"old": pct_old, "new": pct_new},
         "verified": event.verified,
     }
-    if (
-        abs(pct_old) > SUSPICIOUS_PRICE_DIFF_PCT
-        or abs(pct_new) > SUSPICIOUS_PRICE_DIFF_PCT
-    ):
+    if abs(pct_old) > SUSPICIOUS_PRICE_DIFF_PCT or abs(pct_new) > SUSPICIOUS_PRICE_DIFF_PCT:
         row["price_check"] = "suspicious"
     return row
 

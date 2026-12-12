@@ -225,7 +225,9 @@ python3 scripts/quality/test_helpers.py baseline --update --scope backend --reas
 `minTokens=100`、`minLines=10`；后端扫描整个 `backend/`，排除 `migrations/`、`generated/`、
 二进制与 `.venv`/`__pycache__`，**不排除 `tests/`**。包装脚本 `duplication.py` 把 jscpd
 报告写入临时目录，基线 `baseline/duplication.json` 冻结每个范围的重复块数、重复行数与百分比；
-任一门禁指标上升即失败，`lines`/`sources` 只记录不判定（总行数随新代码增长属正常）。
+`clones`/`duplicated_lines` 上升即失败；`percentage` 仅报告，只有绝对重复量也上升时才作为
+失败证据（分母效应见 `docs/agents/quality-baseline.md` §3.23）；`lines`/`sources` 只记录不判定
+（总行数随新代码增长属正常）。
 
 ```bash
 python3 scripts/quality/duplication.py check --scope backend

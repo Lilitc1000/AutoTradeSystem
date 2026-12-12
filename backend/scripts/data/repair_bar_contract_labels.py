@@ -96,11 +96,7 @@ def _load_mapping(path: Path) -> dict[str, dict[str, str]]:
     for symbol, days in raw.items():
         if not isinstance(days, dict):
             continue
-        mapping[str(symbol)] = {
-            str(day): str(contract)
-            for day, contract in days.items()
-            if contract is not None
-        }
+        mapping[str(symbol)] = {str(day): str(contract) for day, contract in days.items() if contract is not None}
     return mapping
 
 
@@ -115,17 +111,13 @@ class _TradingDayResolver:
         cached = self._cache.get(key)
         if cached is not None:
             return cached
-        sample = datetime.combine(
-            key[0], time(21, 0) if key[1] else time(9, 0)
-        )
+        sample = datetime.combine(key[0], time(21, 0) if key[1] else time(9, 0))
         resolved: date = trading_day_of(sample)
         self._cache[key] = resolved
         return resolved
 
 
-def _iter_files(
-    root: Path, intervals: set[str], symbols: set[str]
-) -> list[Path]:
+def _iter_files(root: Path, intervals: set[str], symbols: set[str]) -> list[Path]:
     bars_root = root / "bars"
     files: list[Path] = []
     for interval in sorted(intervals):
@@ -185,15 +177,11 @@ def _repair_table(
         stats["changed"] += 1
         changed += 1
         if len(samples) < SAMPLE_LIMIT:
-            samples.append(
-                [str(moment), old_label, new_label, day_key]
-            )
+            samples.append([str(moment), old_label, new_label, day_key])
 
     if changed == 0:
         return table, 0, blocked, day_stats, samples
-    new_table = table.set_column(
-        contract_index, field, pa.array(new_values, type=field.type)
-    )
+    new_table = table.set_column(contract_index, field, pa.array(new_values, type=field.type))
     return new_table, changed, blocked, day_stats, samples
 
 
@@ -238,21 +226,16 @@ def _scan_file(
     except (OSError, pa.ArrowException) as exc:
         print(f"[跳过] 无法读取 {path}: {exc}", flush=True)
         return None
-    repaired, changed, blocked, day_stats, samples = _repair_table(
-        table, path.stem, mapping, start, end
-    )
+    repaired, changed, blocked, day_stats, samples = _repair_table(table, path.stem, mapping, start, end)
     mismatch_after = _mismatch_rows(repaired, path.stem, mapping, start, end)
     return table.num_rows, changed, blocked, mismatch_after, day_stats, samples
 
 
-def _print_day_stats(
-    symbol: str, day_stats: dict[str, dict[str, int]]
-) -> None:
+def _print_day_stats(symbol: str, day_stats: dict[str, dict[str, int]]) -> None:
     for day_key in sorted(day_stats):
         stats = day_stats[day_key]
         print(
-            f"  {symbol} {day_key} changed={stats['changed']} "
-            f"blocked={stats['blocked']}",
+            f"  {symbol} {day_key} changed={stats['changed']} blocked={stats['blocked']}",
             flush=True,
         )
 
@@ -286,9 +269,7 @@ def _format_blocked(details: list[dict[str, Any]], limit: int = 8) -> str:
     for item in details:
         key = (str(item["symbol"]), str(item["day"]))
         grouped[key] = grouped.get(key, 0) + int(item["blocked_rows"])
-    labels = [
-        f"{symbol}@{day}({rows}行)" for (symbol, day), rows in sorted(grouped.items())
-    ]
+    labels = [f"{symbol}@{day}({rows}行)" for (symbol, day), rows in sorted(grouped.items())]
     if len(labels) > limit:
         return "，".join(labels[:limit]) + f" 等 {len(labels)} 项"
     return "，".join(labels)
@@ -318,9 +299,7 @@ def _apply_file(
     end: date,
 ) -> dict[str, Any] | None:
     table = pq.read_table(path)
-    repaired, changed, blocked, day_stats, samples = _repair_table(
-        table, path.stem, mapping, start, end
-    )
+    repaired, changed, blocked, day_stats, samples = _repair_table(table, path.stem, mapping, start, end)
     if changed == 0:
         return None
     relpath = path.relative_to(data_root)
@@ -337,9 +316,7 @@ def _apply_file(
         "backup": str(backup_rel),
         "changed_rows": changed,
         "blocked_rows": blocked,
-        "mismatch_after": _mismatch_rows(
-            written, path.stem, mapping, start, end
-        ),
+        "mismatch_after": _mismatch_rows(written, path.stem, mapping, start, end),
         "total_rows": table.num_rows,
         "sha256_before": sha_before,
         "sha256_after": sha256_file(path),
@@ -349,9 +326,7 @@ def _apply_file(
 
 
 def main(argv: list[str] | None = None, today: date | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="按主力映射修复 K 线 contract 标签（只改 contract；默认 dry-run）"
-    )
+    parser = argparse.ArgumentParser(description="按主力映射修复 K 线 contract 标签（只改 contract；默认 dry-run）")
     add_window_args(
         parser,
         default_days=DEFAULT_DAYS,
@@ -385,11 +360,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     start, end = resolve_window(args, parser, today, default_days=DEFAULT_DAYS)
     intervals = resolve_intervals(args, DEFAULT_INTERVALS)
     data_root = Path(args.data_root)
-    mapping_path = (
-        Path(args.mapping)
-        if args.mapping
-        else data_root / "main_contract_history.json"
-    )
+    mapping_path = Path(args.mapping) if args.mapping else data_root / "main_contract_history.json"
     if not mapping_path.exists():
         print(f"[错误] 缺少主力映射: {mapping_path}", flush=True)
         return 2
@@ -399,13 +370,9 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         print(f"[错误] 主力映射不可读: {exc}", flush=True)
         return 2
 
-    explicit_symbols = {
-        item.strip() for item in args.symbols.split(",") if item.strip()
-    }
+    explicit_symbols = {item.strip() for item in args.symbols.split(",") if item.strip()}
     symbols = set(explicit_symbols) if explicit_symbols else set(known_symbols())
-    skipped_no_source = sorted(
-        symbol for symbol in symbols if symbol.upper() in NO_SOURCE_SYMBOLS
-    )
+    skipped_no_source = sorted(symbol for symbol in symbols if symbol.upper() in NO_SOURCE_SYMBOLS)
     symbols -= set(skipped_no_source)
     skipped_no_mapping: list[str] = []
     if explicit_symbols:
@@ -465,8 +432,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         )
         if day_stats:
             print(
-                f"[{path.parent.name}] {path.stem} changed={changed} "
-                f"blocked={blocked}",
+                f"[{path.parent.name}] {path.stem} changed={changed} blocked={blocked}",
                 flush=True,
             )
             _print_day_stats(path.stem, day_stats)
@@ -527,25 +493,18 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
             )
         else:
             print(
-                "[dry-run] 未写入任何文件；确认影响面后加 --apply"
-                "（写前自动备份 + manifest）",
+                "[dry-run] 未写入任何文件；确认影响面后加 --apply（写前自动备份 + manifest）",
                 flush=True,
             )
         return 0
 
     if not changes:
         if totals["blocked_rows"]:
-            _print_blocked_error(
-                blocked_details, totals["blocked_rows"], manifest=None
-            )
+            _print_blocked_error(blocked_details, totals["blocked_rows"], manifest=None)
             return 4
         print("[完成] 没有需要修正的 contract 标签，未创建备份", flush=True)
         return 0
-    backup_root = (
-        Path(args.backup_root)
-        if args.backup_root
-        else data_root / DEFAULT_BACKUP_SUBDIR
-    )
+    backup_root = Path(args.backup_root) if args.backup_root else data_root / DEFAULT_BACKUP_SUBDIR
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     backup_dir = backup_root / timestamp
     backup_dir.mkdir(parents=True, exist_ok=False)
@@ -564,9 +523,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     apply_error: Exception | None = None
     for path, _stats in changes:
         try:
-            entry = _apply_file(
-                path, data_root, backup_dir, mapping, start, end
-            )
+            entry = _apply_file(path, data_root, backup_dir, mapping, start, end)
         except Exception as exc:  # noqa: BLE001 - 已改文件必须先落 manifest
             apply_error = exc
             break
@@ -585,9 +542,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         except OSError as exc:
             apply_error = exc
             break
-    applied_mismatch = sum(
-        int(entry.get("mismatch_after", 0)) for entry in manifest_entries
-    )
+    applied_mismatch = sum(int(entry.get("mismatch_after", 0)) for entry in manifest_entries)
     totals["mismatch_after"] = applied_mismatch
     try:
         _flush_manifest()
@@ -606,9 +561,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         return 2
     if totals["blocked_rows"]:
         # 映射缺失的行没被“修好也没被校验”；报错退出让 maintenance fail-closed。
-        _print_blocked_error(
-            blocked_details, totals["blocked_rows"], manifest=manifest_path
-        )
+        _print_blocked_error(blocked_details, totals["blocked_rows"], manifest=manifest_path)
         return 4
     if applied_mismatch:
         print(
@@ -618,8 +571,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         )
         return 3
     print(
-        f"[完成] 写入 {len(manifest_entries)} 个文件；mismatch_after=0；"
-        f"manifest={manifest_path}",
+        f"[完成] 写入 {len(manifest_entries)} 个文件；mismatch_after=0；manifest={manifest_path}",
         flush=True,
     )
     return 0

@@ -254,9 +254,7 @@ async def set_symbol_phase(
         timeframe = _state_text(timeframe, "timeframe", max_length=8)
     async with database.session() as session:
         instance = await _get_instance_row(session, instance_id, for_update=True)
-        state = await _load_symbol_state(
-            session, instance_id, symbol, rule_id, for_update=True
-        )
+        state = await _load_symbol_state(session, instance_id, symbol, rule_id, for_update=True)
         previous = state.phase if state is not None else None
         if state is None:
             state = StrategySymbolState(
@@ -312,9 +310,7 @@ async def set_symbol_reason(
     reason = _state_text(reason, "reason", max_length=2000)
     async with database.session() as session:
         await _get_instance_row(session, instance_id, for_update=True)
-        state = await _load_symbol_state(
-            session, instance_id, symbol, rule_id, for_update=True
-        )
+        state = await _load_symbol_state(session, instance_id, symbol, rule_id, for_update=True)
         if state is None:
             state = StrategySymbolState(
                 instance_id=instance_id,
@@ -351,9 +347,7 @@ def _instance_rule_ids(instance: StrategyInstance) -> dict[str, list[str]]:
     if isinstance(plan_rules_value, list):
         raw_plan_rules = plan_rules_value
     plan_rule_ids = [
-        str(rule["id"])
-        for rule in raw_plan_rules
-        if isinstance(rule, dict) and rule.get("id") is not None
+        str(rule["id"]) for rule in raw_plan_rules if isinstance(rule, dict) and rule.get("id") is not None
     ]
     ir = instance.ir_snapshot if isinstance(instance.ir_snapshot, dict) else {}
     raw_ir_rules: list[Any] = []
@@ -406,9 +400,7 @@ def _position_dict(row: StrategyPositionOwnership | None) -> dict[str, Any] | No
     }
 
 
-async def ensure_risk_limits_frozen(
-    session: AsyncSession, instance: StrategyInstance
-) -> None:
+async def ensure_risk_limits_frozen(session: AsyncSession, instance: StrategyInstance) -> None:
     """risk_limits 为 NULL 时一次性冻结绑定版本（升级前 RUNNING 遗留）。
 
     - 只补 NULL，绝不重写已有快照（INV-R10-2）；
@@ -432,6 +424,4 @@ async def ensure_risk_limits_frozen(
             exc.message,
         )
         return
-    instance.risk_limits = freeze_risk_limits(
-        config, version=int(version.version) if version is not None else None
-    )
+    instance.risk_limits = freeze_risk_limits(config, version=int(version.version) if version is not None else None)

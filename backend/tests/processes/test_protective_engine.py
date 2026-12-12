@@ -27,6 +27,8 @@ from futures_trading.trading.infrastructure.persistence.models import (
 from tests.support.protective import patch_protective_database
 from tests.support.replay import TickEvent, TickReplay
 
+from ._protective_gateway_support import protective_gateway
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -51,8 +53,11 @@ class _Executor:
         self._seq = 0
 
     async def execute(
-        self, command: OrderCommand, tick: Tick | None = None  # noqa: ARG002 - 协议签名
+        self,
+        command: OrderCommand,
+        tick: Tick | None = None,
     ) -> Any:
+        del tick
         from futures_trading.trading.application.execution import ExecutionResult
 
         self.commands.append(command)
@@ -117,24 +122,38 @@ async def _seed(db: Database) -> tuple[int, int]:
         session.add(account)
         await session.flush()
         stop = ProtectiveOrder(
-            protective_id="po-engine-stop", owner_id=user.id, account_id=account.id,
-            contract="rb2701", symbol="rb", position_direction="LONG", kind="STOP_LOSS",
-            trigger_price=Decimal("3000"), trigger_when="LTE", quantity=Decimal("1"),
-            oco_group="oco-engine", status="ARMED",
+            protective_id="po-engine-stop",
+            owner_id=user.id,
+            account_id=account.id,
+            contract="rb2701",
+            symbol="rb",
+            position_direction="LONG",
+            kind="STOP_LOSS",
+            trigger_price=Decimal("3000"),
+            trigger_when="LTE",
+            quantity=Decimal("1"),
+            oco_group="oco-engine",
+            status="ARMED",
         )
         take = ProtectiveOrder(
-            protective_id="po-engine-take", owner_id=user.id, account_id=account.id,
-            contract="rb2701", symbol="rb", position_direction="LONG", kind="TAKE_PROFIT",
-            trigger_price=Decimal("3200"), trigger_when="GTE", quantity=Decimal("1"),
-            oco_group="oco-engine", status="ARMED",
+            protective_id="po-engine-take",
+            owner_id=user.id,
+            account_id=account.id,
+            contract="rb2701",
+            symbol="rb",
+            position_direction="LONG",
+            kind="TAKE_PROFIT",
+            trigger_price=Decimal("3200"),
+            trigger_when="GTE",
+            quantity=Decimal("1"),
+            oco_group="oco-engine",
+            status="ARMED",
         )
         session.add_all([stop, take])
         return user.id, account.id
 
 
-async def test_stop_triggers_close_and_cancels_oco(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_stop_triggers_close_and_cancels_oco(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
     owner_id, account_id = await _seed(db)
@@ -148,22 +167,8 @@ async def test_stop_triggers_close_and_cancels_oco(
         reconciled=True,
         active=True,
     )
-    gateway = TradeGateway([], dry_run=True)
-    gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
-    monkeypatch.setattr(
-        gateway,
-        "_protective_tick",
-        lambda _contract: Tick(
-            symbol="rb",
-            ts=datetime.now(UTC),
-            last_price=Price(Decimal("2990")),
-            volume=Quantity(Decimal("1")),
-        ),
-    )
-    try:
+    async with protective_gateway(monkeypatch, account_id) as gateway:
         await gateway._check_protectives({account_id: session})
-    finally:
-        gateway._quote_redis.close()
     assert len(executor.commands) == 1
     command = executor.commands[0]
     assert command.account_id == account_id
@@ -215,9 +220,7 @@ class _RecordingLogger:
         self.records.append((40, message % args))
 
 
-async def test_missing_quote_warns_and_is_throttled(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_missing_quote_warns_and_is_throttled(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """行情缺失不能静默：WARNING 限频告警，且不触发、不改变状态。"""
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)
@@ -227,9 +230,7 @@ async def test_missing_quote_warns_and_is_throttled(
     recorder = _RecordingLogger()
     gateway.logger = recorder  # type: ignore[assignment]
     executor = session.executor
-    monkeypatch.setattr(
-        gateway, "_quote_payload", lambda _symbol, _contract=None, _account_id=None: None
-    )
+    monkeypatch.setattr(gateway, "_quote_payload", lambda _symbol, _contract=None, _account_id=None: None)
     try:
         await gateway._check_protectives({account_id: session})
         await gateway._check_protectives({account_id: session})
@@ -249,20 +250,14 @@ async def _wait_risk_event(db: Database, rule: str) -> None:
 
     for _ in range(50):
         async with db.session() as db_session:
-            count = (
-                await db_session.execute(
-                    select(RiskEvent.id).where(RiskEvent.rule == rule)
-                )
-            ).scalars().all()
+            count = (await db_session.execute(select(RiskEvent.id).where(RiskEvent.rule == rule))).scalars().all()
         if count:
             return
         await asyncio.sleep(0.02)
     raise AssertionError(f"未写入风险事件 {rule}")
 
 
-async def test_contract_mismatch_defers_and_writes_risk_event(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_contract_mismatch_defers_and_writes_risk_event(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload contract 与保护单合约不一致：不触发、保持 ARMED、P1 告警。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -289,9 +284,7 @@ async def test_contract_mismatch_defers_and_writes_risk_event(
     await _assert_no_trigger(db)
 
 
-async def test_missing_contract_main_quote_triggers(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_missing_contract_main_quote_triggers(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload 无 contract 且保护单即当前主力（resolve 结果）：允许触发。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -314,9 +307,7 @@ async def test_missing_contract_main_quote_triggers(
     assert executor.commands[0].contract == "rb2701"
 
 
-async def test_missing_contract_non_main_defers(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_missing_contract_non_main_defers(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload 无 contract 且保护单不是当前主力：合约不可确认，延后。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -340,9 +331,7 @@ async def test_missing_contract_non_main_defers(
     await _assert_no_trigger(db)
 
 
-async def test_stale_quote_defers_without_trigger(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_stale_quote_defers_without_trigger(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """行情超过 120s：延后保持 ARMED，不得用旧价触发。"""
     from datetime import timedelta
 
@@ -374,9 +363,7 @@ async def test_stale_quote_defers_without_trigger(
     assert any("过期" in text for text in warnings), warnings
 
 
-async def test_contract_matched_quote_triggers(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_contract_matched_quote_triggers(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """payload contract 带交易所前缀时归一化匹配，正常触发。"""
     patch_protective_database(monkeypatch, db)
     owner_id, account_id = await _seed(db)

@@ -52,9 +52,7 @@ async def _seed_strategy(db: Database) -> tuple[SimpleNamespace, str]:
     strategy = await strategy_service.create_strategy(
         name="router", owner_id=user_id, is_admin=False, **code_contract_kwargs(CODE)
     )
-    student = SimpleNamespace(
-        id=user_id, role="user", live_enabled=False, username="router-user"
-    )
+    student = SimpleNamespace(id=user_id, role="user", live_enabled=False, username="router-user")
     return student, str(strategy["strategy_id"])
 
 
@@ -80,18 +78,14 @@ async def test_create_instance_without_active_account_is_stopped(router_db: Data
 async def test_old_client_mode_is_ignored(router_db: Database) -> None:
     """旧前端多传 mode 不 422，也不影响新语义。"""
     user, strategy_id = await _seed_strategy(router_db)
-    payload = strategies.InstanceCreate.model_validate(
-        {"version": 1, "mode": "BACKTEST"}
-    )
+    payload = strategies.InstanceCreate.model_validate({"version": 1, "mode": "BACKTEST"})
     result = await strategies.new_instance(strategy_id, payload, user)
     assert result["status"] == "STOPPED"
     assert result["mode"] == "SIM"
     assert result["execution_environment"] is None
 
 
-async def test_start_live_without_capability_returns_422(
-    router_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_start_live_without_capability_returns_422(router_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """P0：start API 同步调用 live gate；能力未 PASS 直接 422。"""
     monkeypatch.setattr(settings, "live_execution_capability", "")
     user, strategy_id = await _seed_strategy(router_db)
@@ -115,9 +109,7 @@ async def test_start_live_without_capability_returns_422(
                 is_active=True,
             )
         )
-    created = await strategies.new_instance(
-        strategy_id, strategies.InstanceCreate(version=1), user
-    )
+    created = await strategies.new_instance(strategy_id, strategies.InstanceCreate(version=1), user)
     with pytest.raises(HTTPException) as caught:
         await strategies.start(created["instance_id"], user)
     assert caught.value.status_code == 422

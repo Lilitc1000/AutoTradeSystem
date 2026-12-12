@@ -40,9 +40,7 @@ def derived_frame(
     """构造单根 5m 派生样本（14:55 桶）。"""
     return pd.DataFrame(
         {
-            "ts": pd.to_datetime(
-                [datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)]
-            ),
+            "ts": pd.to_datetime([datetime.combine(day, datetime.min.time()).replace(hour=14, minute=55)]),
             "open": [3500.0],
             "high": [3506.0],
             "low": [3498.0],
@@ -52,9 +50,7 @@ def derived_frame(
     )
 
 
-def loader_for(
-    one: pd.DataFrame, derived: pd.DataFrame
-) -> Callable[[str, str], pd.DataFrame | None]:
+def loader_for(one: pd.DataFrame, derived: pd.DataFrame) -> Callable[[str, str], pd.DataFrame | None]:
     """只提供 1m/5m 的 loader（其它周期返回 None）。"""
 
     def load(_symbol: str, interval: str) -> pd.DataFrame | None:

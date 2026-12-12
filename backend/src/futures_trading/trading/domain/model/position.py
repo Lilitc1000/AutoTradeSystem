@@ -78,13 +78,9 @@ class Position:
         if qty <= ZERO:
             raise InvalidFillError(f"平仓量必须为正，收到 {fill.quantity}")
         if qty > self.quantity:
-            raise InsufficientPositionError(
-                f"平仓量 {qty} 超过持仓 {self.quantity}（contract={self.contract}）"
-            )
+            raise InsufficientPositionError(f"平仓量 {qty} 超过持仓 {self.quantity}（contract={self.contract}）")
         if close_today and qty > self.today_quantity:
-            raise InsufficientPositionError(
-                f"平今量 {qty} 超过今仓 {self.today_quantity}（contract={self.contract}）"
-            )
+            raise InsufficientPositionError(f"平今量 {qty} 超过今仓 {self.today_quantity}（contract={self.contract}）")
         if self.avg_price is None:
             raise InsufficientPositionError("持仓均价为空，无法平仓")
         entry = Decimal(self.avg_price)

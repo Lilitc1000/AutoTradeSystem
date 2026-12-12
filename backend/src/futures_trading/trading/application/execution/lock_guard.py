@@ -106,9 +106,7 @@ async def local_positions(account_id: int) -> list[DerivedPosition]:
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
-            "account_id": (
-                trade.account_id if trade.account_id is not None else order.account_id
-            ),
+            "account_id": (trade.account_id if trade.account_id is not None else order.account_id),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -139,8 +137,7 @@ async def ensure_no_locked_position(
         # 快照存在但不可信（对账失败/写入不完整）：无法判断真实反向持仓，
         # 反向开仓必须 fail-closed，不得拿不可靠快照当权威（P1）。
         raise LockedPositionError(
-            f"柜台持仓快照不可靠（对账未通过或数据不完整），无法校验锁仓，"
-            f"已拒绝 {contract} 开仓；请等待对账恢复后重试"
+            f"柜台持仓快照不可靠（对账未通过或数据不完整），无法校验锁仓，已拒绝 {contract} 开仓；请等待对账恢复后重试"
         )
     quantity = Decimal("0")
     if state == SNAPSHOT_OK:
@@ -153,8 +150,7 @@ async def ensure_no_locked_position(
     else:
         # 完全缺失才回退本地投影；记录来源不可靠，便于排查外部终端持仓盲区。
         logger.warning(
-            "柜台持仓快照缺失（account=%s），锁仓检查回退本地 trades 投影，"
-            "外部终端持仓可能不可见（来源不可靠）",
+            "柜台持仓快照缺失（account=%s），锁仓检查回退本地 trades 投影，外部终端持仓可能不可见（来源不可靠）",
             account_id,
         )
         for position in await local_positions(int(account_id)):
@@ -164,8 +160,7 @@ async def ensure_no_locked_position(
     if quantity > 0:
         source = "柜台" if state == SNAPSHOT_OK else "本地（来源不可靠）"
         raise LockedPositionError(
-            f"禁止锁仓：{contract} 已有反向持仓 {format(quantity.normalize(), 'f')} 手"
-            f"（{opposite}，{source}），需先平"
+            f"禁止锁仓：{contract} 已有反向持仓 {format(quantity.normalize(), 'f')} 手（{opposite}，{source}），需先平"
         )
 
 

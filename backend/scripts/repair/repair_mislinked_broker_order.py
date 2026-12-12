@@ -51,9 +51,7 @@ _TERMINAL = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="B6 误关联修复：解除历史订单被错误回填的柜台三件套（不删账本）"
-    )
+    parser = argparse.ArgumentParser(description="B6 误关联修复：解除历史订单被错误回填的柜台三件套（不删账本）")
     parser.add_argument("--order-id", required=True, help="被误关联的本地 order_id")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="只诊断，不写库（默认）")
@@ -102,21 +100,11 @@ def _order_facts(order: Order, trades: list[Trade]) -> dict[str, Any]:
 
 
 async def _diagnose(session: Any, order_id: str) -> tuple[dict[str, Any], list[str]]:
-    order = (
-        await session.execute(select(Order).where(Order.order_id == order_id))
-    ).scalar_one_or_none()
+    order = (await session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
     if order is None:
         return {"order_id": order_id, "found": False}, ["订单不存在，无法诊断"]
 
-    trades = (
-        (
-            await session.execute(
-                select(Trade).where(Trade.order_pk == order.id).order_by(Trade.ts)
-            )
-        )
-        .scalars()
-        .all()
-    )
+    trades = (await session.execute(select(Trade).where(Trade.order_pk == order.id).order_by(Trade.ts))).scalars().all()
     facts = _order_facts(order, list(trades))
     notes: list[str] = []
 
@@ -177,30 +165,15 @@ async def _diagnose(session: Any, order_id: str) -> tuple[dict[str, Any], list[s
     if order.status not in _TERMINAL and order.status not in _ACTIVE:
         notes.append(f"未知状态 {order.status!r}，请人工核对")
     if order.status in _TERMINAL and order.order_ref:
-        notes.append(
-            "目标为终态但带柜台三件套：若成交 ts 早于三件套对应柜台订单，"
-            "高度疑似历史行被新外部快照回填"
-        )
+        notes.append("目标为终态但带柜台三件套：若成交 ts 早于三件套对应柜台订单，高度疑似历史行被新外部快照回填")
     if any(str(trade.trade_id or "").strip() for trade in trades):
-        notes.append(
-            "目标订单存在柜台成交号（trade_id 非空）：不能仅凭时间判断误关联，"
-            "apply 将拒绝，需人工核对"
-        )
+        notes.append("目标订单存在柜台成交号（trade_id 非空）：不能仅凭时间判断误关联，apply 将拒绝，需人工核对")
     else:
-        notes.append(
-            "目标订单成交均无柜台成交号（trade_id 为空）：符合“历史手工成交被"
-            "新外部订单占用三件套”的特征"
-        )
+        notes.append("目标订单成交均无柜台成交号（trade_id 为空）：符合“历史手工成交被新外部订单占用三件套”的特征")
     if triple_rows:
-        notes.append(
-            f"同一三件套仍被其他 {len(triple_rows)} 行占用：apply 将拒绝，"
-            "避免解除后映射到错误行"
-        )
+        notes.append(f"同一三件套仍被其他 {len(triple_rows)} 行占用：apply 将拒绝，避免解除后映射到错误行")
     if not any(row.order_id.startswith("ctp:") for row in business_rows):
-        notes.append(
-            "同业务键没有外部 ctp:* 行：解除后等待 trade_gateway 重启同步/对账"
-            "按柜台快照重建外部订单行"
-        )
+        notes.append("同业务键没有外部 ctp:* 行：解除后等待 trade_gateway 重启同步/对账按柜台快照重建外部订单行")
     proposed: list[str] = []
     if (
         order.order_ref
@@ -220,9 +193,7 @@ async def _diagnose(session: Any, order_id: str) -> tuple[dict[str, Any], list[s
     return {"found": True, "order": facts, "notes": notes}, notes
 
 
-def _validate_apply(
-    args: argparse.Namespace, payload: dict[str, Any]
-) -> list[str]:
+def _validate_apply(args: argparse.Namespace, payload: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     if not args.apply:
         return errors
@@ -242,10 +213,7 @@ def _validate_apply(
         errors.append("当前 SessionID 与 --expect-session-id 不一致")
     if order.get("same_triple_orders"):
         errors.append("同一三件套仍被其他行占用，拒绝解除")
-    if any(
-        str(trade.get("trade_id") or "").strip()
-        for trade in order.get("trades") or []
-    ):
+    if any(str(trade.get("trade_id") or "").strip() for trade in order.get("trades") or []):
         errors.append("目标订单含柜台成交号，拒绝自动解除，需人工核对")
     return errors
 

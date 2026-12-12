@@ -31,9 +31,7 @@ pytestmark = pytest.mark.asyncio
 async def _seed(db: Database) -> tuple[int, int]:
     """两个 ARMED OCO 腿；返回 (stop_id, take_id)。"""
     async with db.session() as session:
-        user = WebUser(
-            username="status-audit", password_hash=hash_password("password8"), role="user"
-        )
+        user = WebUser(username="status-audit", password_hash=hash_password("password8"), role="user")
         session.add(user)
         await session.flush()
         account = TradeAccount(
@@ -84,14 +82,10 @@ async def _seed(db: Database) -> tuple[int, int]:
 
 async def _audits(db: Database) -> list[AuditLog]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(AuditLog).order_by(AuditLog.id))).scalars().all()
-        )
+        return list((await session.execute(select(AuditLog).order_by(AuditLog.id))).scalars().all())
 
 
-async def test_trigger_and_oco_cancel_write_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_trigger_and_oco_cancel_write_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_protective_database(monkeypatch, db)
     stop_id, take_id = await _seed(db)
 
@@ -117,15 +111,11 @@ async def test_trigger_and_oco_cancel_write_audit(
     assert oco["after_status"] == "CANCELLED"
 
 
-async def test_result_and_rearm_write_audit_idempotently(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_result_and_rearm_write_audit_idempotently(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_protective_database(monkeypatch, db)
     stop_id, _ = await _seed(db)
     quote_ts = datetime.now(UTC)
-    await service.claim_triggered(
-        stop_id, quote_source="tq_fallback", quote_ts=quote_ts, reduce_only=True
-    )
+    await service.claim_triggered(stop_id, quote_source="tq_fallback", quote_ts=quote_ts, reduce_only=True)
     await service.mark_triggered_result(stop_id, status="EXECUTING")
     # 重复写同一状态幂等：不重复审计
     await service.mark_triggered_result(stop_id, status="EXECUTING")
@@ -150,9 +140,7 @@ async def test_result_and_rearm_write_audit_idempotently(
     assert actions.count("protective.result") == 1
 
 
-async def test_rejected_result_is_audited(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_rejected_result_is_audited(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_protective_database(monkeypatch, db)
     stop_id, _ = await _seed(db)
     await service.claim_triggered(stop_id)
@@ -173,9 +161,7 @@ async def test_rejected_result_is_audited(
 async def _seed_sweep_scope(db: Database) -> tuple[int, int]:
     """两个账号 + 一个 owner；返回 (account_id, other_account_id)。"""
     async with db.session() as session:
-        user = WebUser(
-            username="sweep-owner", password_hash=hash_password("password8"), role="user"
-        )
+        user = WebUser(username="sweep-owner", password_hash=hash_password("password8"), role="user")
         session.add(user)
         await session.flush()
         account = TradeAccount(
@@ -238,9 +224,7 @@ async def _add_protective(
                 # 默认早于 flat sweep 新单宽限，保证“已存在的单”参与撤销判定；
                 # 专门验证宽限的用例显式传“刚创建”时间。
                 created_at=created_at
-                or datetime.now(UTC) - timedelta(
-                    seconds=service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60
-                ),
+                or datetime.now(UTC) - timedelta(seconds=service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60),
             )
         )
 
@@ -254,11 +238,7 @@ async def _statuses(db: Database) -> dict[str, str]:
 async def _auto_cancel_audits(db: Database) -> list[dict[str, Any]]:
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == service.AUDIT_PROTECTIVE_AUTO_CANCEL
-                )
-            )
+            await session.execute(select(AuditLog).where(AuditLog.action == service.AUDIT_PROTECTIVE_AUTO_CANCEL))
         ).scalars()
         return [dict(row.detail) for row in rows]
 
@@ -333,9 +313,7 @@ async def test_reverse_direction_and_other_contract_do_not_block_or_cross_cancel
     await _add_protective(db, other_account_id, "sweep-other-account")
 
     # 柜台只剩 rb2701 空头 + rb2705 多头：rb2701 多头 scope 已 flat。
-    result = await _sweep(
-        db, account_id, {("rb2701", "SHORT"), ("rb2705", "LONG")}
-    )
+    result = await _sweep(db, account_id, {("rb2701", "SHORT"), ("rb2705", "LONG")})
 
     assert [item["protective_id"] for item in result["cancelled"]] == ["sweep-long"]
     statuses = await _statuses(db)
@@ -365,9 +343,7 @@ async def test_strategy_and_manual_protectives_both_cancelled(db: Database) -> N
 async def test_non_armed_statuses_untouched(db: Database) -> None:
     account_id, _ = await _seed_sweep_scope(db)
     for status in ("TRIGGERED", "EXECUTING", "FILLED", "CANCELLED"):
-        await _add_protective(
-            db, account_id, f"sweep-{status.lower()}", status=status
-        )
+        await _add_protective(db, account_id, f"sweep-{status.lower()}", status=status)
 
     result = await _sweep(db, account_id, set())
 
@@ -438,9 +414,7 @@ async def test_non_terminal_roll_plan_and_roll_rows_are_skipped(db: Database) ->
 
     result = await _sweep(db, account_id, set())
 
-    assert [item["protective_id"] for item in result["cancelled"]] == [
-        "sweep-roll-row-terminal"
-    ]
+    assert [item["protective_id"] for item in result["cancelled"]] == ["sweep-roll-row-terminal"]
     assert {item["protective_id"] for item in result["skipped"]} == {
         "sweep-old",
         "sweep-new",
@@ -483,9 +457,7 @@ async def test_terminal_roll_plan_does_not_block_sweep(db: Database) -> None:
 
     result = await _sweep(db, account_id, set())
 
-    assert [item["protective_id"] for item in result["cancelled"]] == [
-        "sweep-after-roll"
-    ]
+    assert [item["protective_id"] for item in result["cancelled"]] == ["sweep-after-roll"]
     assert (await _statuses(db))["sweep-after-roll"] == "CANCELLED"
 
 
@@ -530,17 +502,11 @@ async def test_new_protective_kept_within_grace_then_cancelled_after_grace(
     assert await _auto_cancel_audits(db) == []
 
     # 下一轮快照时两单已超过宽限：按同一 scope 撤（人工/策略一致）。
-    stale_created_at = datetime.now(UTC) - timedelta(
-        seconds=service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 1
-    )
+    stale_created_at = datetime.now(UTC) - timedelta(seconds=service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 1)
     async with db.session() as session:
         await session.execute(
             update(ProtectiveOrder)
-            .where(
-                ProtectiveOrder.protective_id.in_(
-                    ["sweep-new-manual", "sweep-new-strategy"]
-                )
-            )
+            .where(ProtectiveOrder.protective_id.in_(["sweep-new-manual", "sweep-new-strategy"]))
             .values(created_at=stale_created_at)
         )
 
@@ -559,18 +525,10 @@ async def test_target_scopes_narrows_sql_lock_and_only_cancels_target(
 ) -> None:
     """target_scopes 在 SELECT 阶段收窄：只锁/只撤目标 scope，其它行保持 ARMED。"""
     account_id, other_account_id = await _seed_sweep_scope(db)
-    await _add_protective(
-        db, account_id, "target-hit", contract="rb2701", direction="LONG"
-    )
-    await _add_protective(
-        db, account_id, "other-contract", contract="rb2705", direction="LONG"
-    )
-    await _add_protective(
-        db, account_id, "other-direction", contract="rb2701", direction="SHORT"
-    )
-    await _add_protective(
-        db, other_account_id, "other-account", contract="rb2701", direction="LONG"
-    )
+    await _add_protective(db, account_id, "target-hit", contract="rb2701", direction="LONG")
+    await _add_protective(db, account_id, "other-contract", contract="rb2705", direction="LONG")
+    await _add_protective(db, account_id, "other-direction", contract="rb2701", direction="SHORT")
+    await _add_protective(db, other_account_id, "other-account", contract="rb2701", direction="LONG")
 
     locked_sql: list[str] = []
 

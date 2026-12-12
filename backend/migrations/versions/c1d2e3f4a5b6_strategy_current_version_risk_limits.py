@@ -55,9 +55,7 @@ def upgrade() -> None:
     )
     op.add_column(
         "strategy_instances",
-        sa.Column(
-            "risk_limits", postgresql.JSONB(astext_type=sa.Text()), nullable=True
-        ),
+        sa.Column("risk_limits", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     )
     # 不回填 risk_limits：历史实例无风控快照，避免把“未配置”写成“无限额”。
 

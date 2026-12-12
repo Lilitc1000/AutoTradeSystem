@@ -40,6 +40,8 @@ def _local_bar(bar: Bar) -> Bar:
     if bar.ts.tzinfo is None:
         return bar
     return replace(bar, ts=_local_naive(bar.ts))
+
+
 def _latest_bar_source(
     sources: Mapping[tuple[str, str, datetime], str], symbol: str
 ) -> tuple[str | None, datetime | None]:
@@ -52,6 +54,8 @@ def _latest_bar_source(
         if source_symbol == symbol:
             return source, bar_ts
     return None, None
+
+
 def _shift_bar(
     bar: Bar,
     *,
@@ -82,6 +86,8 @@ def _shift_bar(
         close=Price(bar.close + offset),
         adj=True,
     )
+
+
 @dataclass(frozen=True)
 class _LiveEvent:
     """CODE replay 的排序事件。"""
@@ -93,6 +99,8 @@ class _LiveEvent:
     rule_id: str
     kind: str
     bar: Bar
+
+
 class _SignalRequest:
     """SDK 动作请求（父进程统一走 ownership/intent/风控）。
 
@@ -193,10 +201,15 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
     kind = str(raw_kind).strip().upper() if raw_kind not in (None, "") else None
     raw_symbol = item.get("symbol")
     symbol = str(raw_symbol).strip() if raw_symbol not in (None, "") else None
-    if kind is not None and action == "PROTECTIVE_UPDATE" and kind not in {
-        "STOP_LOSS",
-        "TAKE_PROFIT",
-    }:
+    if (
+        kind is not None
+        and action == "PROTECTIVE_UPDATE"
+        and kind
+        not in {
+            "STOP_LOSS",
+            "TAKE_PROFIT",
+        }
+    ):
         error = error or f"kind 只支持 STOP_LOSS/TAKE_PROFIT：{raw_kind!r}"
         kind = None
     trigger_price = decimal_field(item.get("trigger_price"), "trigger_price")
@@ -204,9 +217,7 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
         error = error or "trigger_price 必须为正"
         trigger_price = None
     quantity = decimal_field(item.get("quantity"), "quantity")
-    if quantity is not None and (
-        quantity <= 0 or quantity != quantity.to_integral_value()
-    ):
+    if quantity is not None and (quantity <= 0 or quantity != quantity.to_integral_value()):
         error = error or "quantity 必须为正整数"
         quantity = None
     if action == "PROTECTIVE_UPDATE":
@@ -218,13 +229,9 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
             error = error or "PROTECTIVE_UPDATE 至少需要 trigger_price 或 quantity"
     return _SignalRequest(
         action=action,
-        direction=(
-            str(item["direction"]) if item.get("direction") is not None else None
-        ),
+        direction=(str(item["direction"]) if item.get("direction") is not None else None),
         reason=str(item.get("reason") or ""),
-        intent_id=(
-            str(item["intent_id"]) if item.get("intent_id") is not None else None
-        ),
+        intent_id=(str(item["intent_id"]) if item.get("intent_id") is not None else None),
         lots=lots,
         stop_loss=decimal_field(item.get("stop_loss"), "stop_loss"),
         take_profit=decimal_field(item.get("take_profit"), "take_profit"),
@@ -234,6 +241,8 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
         symbol=symbol,
         error=error,
     )
+
+
 def _protection_price_error(
     stop_loss: Decimal | None,
     take_profit: Decimal | None,
@@ -256,12 +265,16 @@ def _protection_price_error(
         if direction == "SHORT" and take_profit >= close:
             return "空头 take_profit 必须低于信号收盘价"
     return None
+
+
 def _is_shfe_symbol(symbol: str) -> bool:
     """品种是否 SHFE/INE；元数据缺失按 True（平仓禁止盲发通用 CLOSE）。"""
     try:
         return get_instrument(symbol).exchange in SHFE_LIKE_EXCHANGES
     except KeyError:
         return True
+
+
 def bar_rejection_reason(bar: Bar) -> str | None:
     """行情门禁：返回拒绝原因；``None`` 表示可进入决策缓存。"""
     if bar.provisional:
@@ -271,6 +284,8 @@ def bar_rejection_reason(bar: Bar) -> str | None:
     if bar.final is not True:
         return BAR_REJECT_FINAL_MISSING
     return None
+
+
 def _build_code_events(
     bars: Mapping[tuple[str, str], Sequence[Bar]],
     symbols: Sequence[str],
@@ -285,15 +300,9 @@ def _build_code_events(
         minutes = timeframe_minutes(tf)
         for bar in items:
             close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
-            events.append(
-                _LiveEvent(close_ts, 0, minutes, symbol, "", "bar", bar)
-            )
+            events.append(_LiveEvent(close_ts, 0, minutes, symbol, "", "bar", bar))
             if tf == execution_tf:
-                events.append(
-                    _LiveEvent(
-                        close_ts, 1, execution_minutes, symbol, "", "execution", bar
-                    )
-                )
+                events.append(_LiveEvent(close_ts, 1, execution_minutes, symbol, "", "execution", bar))
     for rule_id in entrypoints:
         for symbol in symbols:
             for tf in evaluation_tfs:
@@ -319,6 +328,8 @@ def _build_code_events(
         )
     )
     return events
+
+
 def _runtime_config_from_plan(plan: Mapping[str, object]) -> dict[str, object]:
     """从已校验 PLAN 复制执行调度快照（与 strategy_service 同口径）。"""
     universe = plan.get("universe")
@@ -348,39 +359,37 @@ def _runtime_config_from_plan(plan: Mapping[str, object]) -> dict[str, object]:
         "execution_timeframe": execution,
         "mode": mode,
     }
+
+
 def _plan_symbols(plan: Mapping[str, object]) -> list[str]:
     universe = plan.get("universe")
     if isinstance(universe, dict) and isinstance(universe.get("symbols"), list):
         return [str(symbol) for symbol in universe["symbols"]]
     return []
-def _runtime_text(
-    config: Mapping[str, object], primary: str, legacy: str
-) -> str:
+
+
+def _runtime_text(config: Mapping[str, object], primary: str, legacy: str) -> str:
     value = config.get(primary) or config.get(legacy)
     if not isinstance(value, str) or not value:
-        raise StrategyContractViolation(
-            "PLAN_INVALID", f"runtime_config 缺少 {primary}，无法确定执行周期"
-        )
+        raise StrategyContractViolation("PLAN_INVALID", f"runtime_config 缺少 {primary}，无法确定执行周期")
     return value
-def _runtime_list(
-    config: Mapping[str, object], primary: str, legacy: str
-) -> list[str]:
+
+
+def _runtime_list(config: Mapping[str, object], primary: str, legacy: str) -> list[str]:
     value = config.get(primary) or config.get(legacy)
     if not isinstance(value, list) or not value:
-        raise StrategyContractViolation(
-            "PLAN_INVALID", f"runtime_config 缺少 {primary}，无法确定评估周期"
-        )
+        raise StrategyContractViolation("PLAN_INVALID", f"runtime_config 缺少 {primary}，无法确定评估周期")
     return [str(item) for item in value]
-def _resolved_params(
-    params: Mapping[str, object], schema: Mapping[str, object]
-) -> dict[str, object]:
+
+
+def _resolved_params(params: Mapping[str, object], schema: Mapping[str, object]) -> dict[str, object]:
     resolved = {
-        key: value.get("default")
-        for key, value in schema.items()
-        if isinstance(value, dict) and "default" in value
+        key: value.get("default") for key, value in schema.items() if isinstance(value, dict) and "default" in value
     }
     resolved.update(params)
     return resolved
+
+
 def _ownership_views(
     ownership: Mapping[str, IrOwnership],
 ) -> dict[str, OwnershipView]:
@@ -397,24 +406,24 @@ def _ownership_views(
         for symbol, item in ownership.items()
         if item.released_at is None
     }
+
+
 def _string_dict(value: object) -> dict[str, Any]:
     """只接受 JSON 对象（str 键）；调用方已在契约层校验类型。"""
     if not isinstance(value, dict):
         return {}
     return {str(key): item for key, item in value.items()}
+
+
 def _entrypoint_map(value: object) -> dict[str, str]:
     if not isinstance(value, dict) or not value:
-        raise StrategyContractViolation(
-            "CODE_INVALID", "CODE 版本缺少 code.entrypoints 映射"
-        )
+        raise StrategyContractViolation("CODE_INVALID", "CODE 版本缺少 code.entrypoints 映射")
     mapped: dict[str, str] = {}
     for key, class_name in value.items():
         rule_id = str(key).strip()
         name = str(class_name or "").strip()
         if not rule_id or not name:
-            raise StrategyContractViolation(
-                "CODE_INVALID", "code.entrypoints 的 rule_id 与类名都不能为空"
-            )
+            raise StrategyContractViolation("CODE_INVALID", "code.entrypoints 的 rule_id 与类名都不能为空")
         mapped[rule_id] = name
     return mapped
 
@@ -432,6 +441,4 @@ def replay_ir(
     cancel_check: Callable[[], bool] | None = None,
 ) -> IrBacktestResult:
     """IR replay：复用回测事件引擎（sandbox 用 bar.open 撮合）。"""
-    return runtime.replay(
-        progress_callback=progress_callback, cancel_check=cancel_check
-    )
+    return runtime.replay(progress_callback=progress_callback, cancel_check=cancel_check)

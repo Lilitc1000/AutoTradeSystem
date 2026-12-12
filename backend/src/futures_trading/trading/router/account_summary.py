@@ -96,9 +96,7 @@ async def _broker_account_snapshot(account_id: int) -> tuple[dict[str, Any] | No
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:
-        raw = await client.get(
-            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
-        )
+        raw = await client.get(f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}")
         if not raw:
             return None, None
         payload = json.loads(raw)
@@ -180,9 +178,7 @@ async def account_summary(
     broker_account: dict[str, Any] | None = None
     broker_checked_at: str | None = None
     if scoped_account_id is not None:
-        broker_account, broker_checked_at = await _broker_account_snapshot(
-            scoped_account_id
-        )
+        broker_account, broker_checked_at = await _broker_account_snapshot(scoped_account_id)
     # F-97：五项资金指标逐字段标明来源，柜台快照缺失字段显式回落并标记，
     # 不再用 0 冒充缺失值，也不让前端自行估算。
     #   BROKER    = 柜台字段（Balance/CloseProfit/PositionProfit/CurrMargin/Available）
@@ -227,22 +223,15 @@ async def account_summary(
             available = equity - margin_used
             field_sources["available"] = (
                 "DERIVED"
-                if field_sources["equity"] == "BROKER"
-                and field_sources["margin_used"] == "BROKER"
+                if field_sources["equity"] == "BROKER" and field_sources["margin_used"] == "BROKER"
                 else "ESTIMATE"
             )
-        equity_source = (
-            "BROKER" if field_sources["equity"] == "BROKER" else "LOCAL"
-        )
+        equity_source = "BROKER" if field_sources["equity"] == "BROKER" else "LOCAL"
     else:
         available = equity - margin_used
-        field_sources["available"] = (
-            "DERIVED" if field_sources["equity"] == "DAILY_PNL" else "ESTIMATE"
-        )
+        field_sources["available"] = "DERIVED" if field_sources["equity"] == "DAILY_PNL" else "ESTIMATE"
         equity_source = "LOCAL"
-    estimated_fields = [
-        name for name, origin in field_sources.items() if origin == "ESTIMATE"
-    ]
+    estimated_fields = [name for name, origin in field_sources.items() if origin == "ESTIMATE"]
     risk = margin_used / equity if equity > Decimal("0") else None
     return {
         "equity": _fmt(equity),
@@ -261,11 +250,7 @@ async def account_summary(
         "pnl_account_id": scoped_account_id if usable_pnl else None,
         "pnl_instances": len(usable_pnl),
         # account=单账号；owned=自有账号汇总（默认）；aggregate=显式全量。
-        "pnl_scope": (
-            "account"
-            if scoped_account_id is not None
-            else ("aggregate" if scope["aggregate"] else "owned")
-        ),
+        "pnl_scope": ("account" if scoped_account_id is not None else ("aggregate" if scope["aggregate"] else "owned")),
         "daily_pnl_available": bool(usable_pnl),
         "estimated": equity_source == "LOCAL" and not usable_pnl,  # true = 无柜台权益的本地估算
         "source": source,

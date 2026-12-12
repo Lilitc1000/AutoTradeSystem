@@ -58,9 +58,7 @@ def _merge_fee_details(
         values = {str(detail.get(key)) for detail in details}
         if len(values) > 1:
             merged[key] = None
-    merged["exchange_fee"] = str(
-        sum(Decimal(str(detail["exchange_fee"])) for detail in details)
-    )
+    merged["exchange_fee"] = str(sum(Decimal(str(detail["exchange_fee"])) for detail in details))
     merged["total"] = str(sum(Decimal(str(detail["total"])) for detail in details))
     merged["min_applied"] = any(bool(detail.get("min_applied")) for detail in details)
     return merged
@@ -206,10 +204,7 @@ class BacktestBroker:
             if position.instance_id != order.instance_id or position.is_flat():
                 continue
             same_contract = position.contract == order.contract
-            same_symbol = (
-                order.symbol != ""
-                and self._symbol_of(position.contract) == order.symbol
-            )
+            same_symbol = order.symbol != "" and self._symbol_of(position.contract) == order.symbol
             if not (same_contract or same_symbol):
                 continue
             if position.direction is not order.direction:
@@ -265,9 +260,7 @@ class BacktestBroker:
         if bar.adj:
             # INV-ADJ-1（fail-fast，路 A 设计 §1 Q2）：复权价永不进入撮合，
             # 成交/手续费/滑点必须全部基于真实价。
-            raise ValidationError(
-                f"{bar.symbol} 撮合收到后复权 bar（INV-ADJ-1）：{bar.ts}"
-            )
+            raise ValidationError(f"{bar.symbol} 撮合收到后复权 bar（INV-ADJ-1）：{bar.ts}")
         self._mark_prices(bar)
         # 持仓期间也按最新价重估保证金峰值（不只在开仓成交时）。
         self._update_margin_peak(bar)
@@ -306,9 +299,7 @@ class BacktestBroker:
         """返回本根 bar 上该订单的成交价；不可成交返回 None。"""
         if order.price_type is PriceType.MARKET:
             # 市价单：按 bar 开盘价 + 成本模型滑点（默认 NONE → 原价）
-            return self._cost_model.slippage_price(
-                Price(Decimal(bar.open)), order.direction, self._tick_size(order)
-            )
+            return self._cost_model.slippage_price(Price(Decimal(bar.open)), order.direction, self._tick_size(order))
         # 限价单：价格穿透判定
         limit = Decimal(order.limit_price) if order.limit_price is not None else None
         if limit is None:
@@ -355,9 +346,7 @@ class BacktestBroker:
             else:
                 # 通用 CLOSE：按今昨桶拆分计费（无今仓时退化为平昨）。
                 close_bucket = CloseBucket.TODAY if today_qty > ZERO else CloseBucket.YESTERDAY
-            commission, fee_detail = self._commission_split(
-                order, price, bar, today_qty, yesterday_qty
-            )
+            commission, fee_detail = self._commission_split(order, price, bar, today_qty, yesterday_qty)
             realized = ZERO
             if today_qty > ZERO:
                 realized += Decimal(position.reduce(Fill(Quantity(today_qty), price), close_today=True))
@@ -481,32 +470,24 @@ class BacktestBroker:
         fee = ZERO
         details: list[dict[str, object]] = []
         if today_qty > ZERO:
-            part, detail = self._commission(
-                order, price, Quantity(today_qty), bar, CloseBucket.TODAY
-            )
+            part, detail = self._commission(order, price, Quantity(today_qty), bar, CloseBucket.TODAY)
             fee += Decimal(part)
             if detail is not None:
                 details.append(detail)
         if yesterday_qty > ZERO:
-            part, detail = self._commission(
-                order, price, Quantity(yesterday_qty), bar, CloseBucket.YESTERDAY
-            )
+            part, detail = self._commission(order, price, Quantity(yesterday_qty), bar, CloseBucket.YESTERDAY)
             fee += Decimal(part)
             if detail is not None:
                 details.append(detail)
         return Money(fee), _merge_fee_details(details)
 
-    def _split_close(
-        self, order: Order, position: Position, quantity: Decimal
-    ) -> tuple[Decimal, Decimal]:
+    def _split_close(self, order: Order, position: Position, quantity: Decimal) -> tuple[Decimal, Decimal]:
         """按订单开平标志 + Position 今昨构成拆分平仓量；矛盾即 fail-closed。"""
         today_available = Decimal(position.today_quantity)
         yesterday_available = Decimal(position.yesterday_quantity)
         if order.offset is Offset.CLOSE_TODAY:
             if quantity > today_available:
-                raise InsufficientPositionError(
-                    f"平今量 {quantity} 超过今仓 {today_available}（{position.contract}）"
-                )
+                raise InsufficientPositionError(f"平今量 {quantity} 超过今仓 {today_available}（{position.contract}）")
             return quantity, ZERO
         if order.offset is Offset.CLOSE_YESTERDAY:
             if quantity > yesterday_available:
@@ -523,9 +504,7 @@ class BacktestBroker:
             )
         return today_qty, yesterday_qty
 
-    def _slippage_cost(
-        self, order: Order, price: Price, quantity: Quantity, multiplier: Decimal, bar: Bar
-    ) -> Decimal:
+    def _slippage_cost(self, order: Order, price: Price, quantity: Quantity, multiplier: Decimal, bar: Bar) -> Decimal:
         """逐笔滑点成本 = |成交价 − 计划价| × 乘数 × 数量（限价单不滑点）。"""
         if order.price_type is not PriceType.MARKET:
             return ZERO
@@ -554,9 +533,7 @@ class BacktestBroker:
             )
         return total
 
-    def _margin_available(
-        self, order: Order, price: Price, quantity: Quantity, bar: Bar
-    ) -> bool:
+    def _margin_available(self, order: Order, price: Price, quantity: Quantity, bar: Bar) -> bool:
         """开仓前保证金可用性校验；平仓不校验。"""
         if order.offset is not Offset.OPEN:
             return True
@@ -580,25 +557,19 @@ class BacktestBroker:
             symbol=order.symbol,
             trade_date=trade_date,
         )
-        equity = Decimal(
-            self.equity({key: Price(value) for key, value in self._mark.items()})
-        )
+        equity = Decimal(self.equity({key: Price(value) for key, value in self._mark.items()}))
         occupied = self._occupied_margin(trade_date)
         return equity - occupied >= Decimal(required) + Decimal(fee)
 
     def _update_margin_peak(self, bar: Bar) -> None:
-        self.margin_peak = max(
-            self.margin_peak, self._occupied_margin(trading_day_of(bar.ts))
-        )
+        self.margin_peak = max(self.margin_peak, self._occupied_margin(trading_day_of(bar.ts)))
 
     def cost_summary(self, *, roll_cost: Decimal = ZERO) -> dict[str, object]:
         """报告 cost 块（设计 §7）。"""
         profiles = tuple(self._cost_model.profiles)
         capital = Decimal(self.initial_capital)
         utilization = (
-            (Decimal(self.margin_peak) / capital * Decimal("100")).quantize(Decimal("0.01"))
-            if capital > ZERO
-            else ZERO
+            (Decimal(self.margin_peak) / capital * Decimal("100")).quantize(Decimal("0.01")) if capital > ZERO else ZERO
         )
         return {
             "snapshot_hash": cost_snapshot_hash(self._cost_model),

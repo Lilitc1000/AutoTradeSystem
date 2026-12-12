@@ -102,8 +102,7 @@ async def _cleanup(url: str) -> None:
         url,
         ("DELETE FROM strategy_instances WHERE instance_id = :iid", {"iid": INSTANCE_ID}),
         (
-            "DELETE FROM strategy_versions WHERE strategy_pk IN "
-            "(SELECT id FROM strategies WHERE strategy_id = :sid)",
+            "DELETE FROM strategy_versions WHERE strategy_pk IN (SELECT id FROM strategies WHERE strategy_id = :sid)",
             {"sid": STRATEGY_ID},
         ),
         ("DELETE FROM strategies WHERE strategy_id = :sid", {"sid": STRATEGY_ID}),
@@ -615,9 +614,7 @@ async def test_downgrade_fail_closed_when_stale_pending_table_not_empty(
     assert failed.returncode != 0
     assert "strategy_pending_signals_stale" in f"{failed.stderr}\n{failed.stdout}"
     assert await _table_exists(url, "strategy_pending_signals_stale")
-    rows = await _fetch_all(
-        url, "SELECT pending_id FROM strategy_pending_signals_stale"
-    )
+    rows = await _fetch_all(url, "SELECT pending_id FROM strategy_pending_signals_stale")
     assert [row.pending_id for row in rows] == ["stale-1"]
 
     await _execute(url, ("DELETE FROM strategy_pending_signals_stale", {}))

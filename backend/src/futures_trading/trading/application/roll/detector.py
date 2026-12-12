@@ -249,9 +249,7 @@ def contract_is_valid(symbol: str, contract: str) -> bool:
     return 1 <= int(digits[-2:]) <= 12
 
 
-def _latest_events(
-    events: Sequence[ValidatedRollEvent], day: date
-) -> list[ValidatedRollEvent]:
+def _latest_events(events: Sequence[ValidatedRollEvent], day: date) -> list[ValidatedRollEvent]:
     """只保留判定日（最近已收盘交易日）的事件 + 去重。
 
     旧事件不进入判定：账号仓位每日变化，重评过期事件会把换月计划作用到
@@ -300,9 +298,7 @@ def _conflicted_symbols(events: Sequence[ValidatedRollEvent]) -> set[str]:
     """同日同品种出现多条矛盾事件 → 不猜，人工处理。"""
     by_symbol: dict[tuple[str, date], set[tuple[str, str]]] = {}
     for event in events:
-        by_symbol.setdefault((event.symbol, event.event_ts.date()), set()).add(
-            (event.old_contract, event.new_contract)
-        )
+        by_symbol.setdefault((event.symbol, event.event_ts.date()), set()).add((event.old_contract, event.new_contract))
     return {symbol for (symbol, _day), pairs in by_symbol.items() if len(pairs) > 1}
 
 
@@ -325,9 +321,7 @@ def _position_avg(positions: Sequence[DerivedPosition]) -> Decimal | None:
     return weighted / total
 
 
-async def _default_quote_ready(
-    account_id: int, symbol: str, contract: str, environment: str
-) -> bool:
+async def _default_quote_ready(account_id: int, symbol: str, contract: str, environment: str) -> bool:
     """默认行情门禁：只认可执行快照（LIVE 认 CTP，SIM 按既有选源）。
 
     16:30 收盘后返回 False 属于正常；异常一律 fail-closed 返回 False。
@@ -389,9 +383,7 @@ async def _runtime_accounts() -> tuple[list[RollAccount], str | None]:
     return out, None
 
 
-async def _ownership_map(
-    account_ids: set[int], symbols: set[str]
-) -> dict[tuple[int, str], StrategyPositionOwnership]:
+async def _ownership_map(account_ids: set[int], symbols: set[str]) -> dict[tuple[int, str], StrategyPositionOwnership]:
     """活动 ownership 行（``released_at IS NULL``，账号+品种唯一）。"""
     if not account_ids or not symbols:
         return {}
@@ -408,9 +400,7 @@ async def _ownership_map(
     return {(int(row.account_id or -1), row.symbol): row for row in rows}
 
 
-async def _protective_map(
-    account_ids: set[int], contracts: set[str]
-) -> dict[tuple[int, str], list[ProtectiveOrder]]:
+async def _protective_map(account_ids: set[int], contracts: set[str]) -> dict[tuple[int, str], list[ProtectiveOrder]]:
     """活动保护单（ARMED/TRIGGERED/EXECUTING），按账号+旧合约分组。"""
     if not account_ids or not contracts:
         return {}
@@ -430,9 +420,7 @@ async def _protective_map(
     return out
 
 
-async def _position_cap(
-    instance_id: str | None, symbol: str, price: Decimal | None
-) -> tuple[Quantity | None, str]:
+async def _position_cap(instance_id: str | None, symbol: str, price: Decimal | None) -> tuple[Quantity | None, str]:
     """策略单品种手数上限（与 IR runtime ``_roll_position_cap`` 同源）。
 
     口径：``risk_limits.max_symbol_margin_pct × capital_slice / (价格 × 乘数 ×
@@ -444,9 +432,7 @@ async def _position_cap(
         return None, "NOT_CONFIGURED"
     async with database.session() as session:
         instance = (
-            await session.execute(
-                select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one_or_none()
     if instance is None or not isinstance(instance.risk_limits, dict):
         return None, "NOT_CONFIGURED"
@@ -560,10 +546,7 @@ def _filter_protectives(
     unmatched: list[str] = []
     for row in protectives:
         is_manual = row.instance_id is None
-        is_owner_strategy = (
-            ownership_instance_id is not None
-            and str(row.instance_id) == ownership_instance_id
-        )
+        is_owner_strategy = ownership_instance_id is not None and str(row.instance_id) == ownership_instance_id
         if is_manual or is_owner_strategy:
             matched.append(row)
         else:
@@ -638,17 +621,13 @@ async def _build_candidate(
         external = ZERO
 
     instance_id = ownership.instance_id if ownership is not None and strategy > ZERO else None
-    matched_protectives, unmatched_protectives = _filter_protectives(
-        protectives, ownership_instance_id=instance_id
-    )
+    matched_protectives, unmatched_protectives = _filter_protectives(protectives, ownership_instance_id=instance_id)
     if unmatched_protectives:
         # 旧合约存在不属于活动 ownership/手工组的保护单：归属无法确定，
         # 不混组自动迁移，转人工（设计 §8）。
         blockers.append(BLOCK_PROTECTIVE_OWNERSHIP_UNMATCHED)
     cap, cap_source = await _position_cap(instance_id, event.symbol, avg)
-    quote_ready = await _quote_ready_provider(
-        account.account_id, event.symbol, event.old_contract, account.environment
-    )
+    quote_ready = await _quote_ready_provider(account.account_id, event.symbol, event.old_contract, account.environment)
     trades_avg = _local_avg_price(local, contract=event.old_contract, direction=direction)
     return RollCandidate(
         account_id=account.account_id,
@@ -715,9 +694,7 @@ async def evaluate_manual_candidate(
     )
     accounts, error = await _runtime_accounts()
     if error is not None:
-        return RollObservation(
-            account_id, symbol, old_contract, new_contract, moment, OBS_ACCOUNTS_UNAVAILABLE, error
-        )
+        return RollObservation(account_id, symbol, old_contract, new_contract, moment, OBS_ACCOUNTS_UNAVAILABLE, error)
     account = next((item for item in accounts if item.account_id == account_id), None)
     if account is None:
         # 账号未纳入运行时（未激活/账号不存在/registry 不可用）：不能预检。
@@ -731,18 +708,12 @@ async def evaluate_manual_candidate(
             f"account {account_id} not in runtime registry",
         )
     if account.is_disabled:
-        return RollObservation(
-            account.account_id, symbol, old_contract, new_contract, moment, OBS_DISABLED
-        )
+        return RollObservation(account.account_id, symbol, old_contract, new_contract, moment, OBS_DISABLED)
     if account.owner_id is None:
-        return RollObservation(
-            account.account_id, symbol, old_contract, new_contract, moment, OBS_OWNER_MISSING
-        )
+        return RollObservation(account.account_id, symbol, old_contract, new_contract, moment, OBS_OWNER_MISSING)
     if account.is_retained:
         # 设计 §17：retained 账号不自动移仓；手工入口同样不建计划。
-        return RollObservation(
-            account.account_id, symbol, old_contract, new_contract, moment, OBS_RETAINED
-        )
+        return RollObservation(account.account_id, symbol, old_contract, new_contract, moment, OBS_RETAINED)
     snapshot = await read_broker_positions(account.account_id)
     if snapshot.state != SNAPSHOT_OK:
         return RollObservation(
@@ -766,12 +737,10 @@ async def evaluate_manual_candidate(
             OBS_SNAPSHOT_UNAVAILABLE,
             f"local_positions_failed:{exc}",
         )
-    ownership = (
-        await _ownership_map({account.account_id}, {symbol})
-    ).get((account.account_id, symbol))
-    protectives = (
-        await _protective_map({account.account_id}, {old_contract})
-    ).get((account.account_id, old_contract), ())
+    ownership = (await _ownership_map({account.account_id}, {symbol})).get((account.account_id, symbol))
+    protectives = (await _protective_map({account.account_id}, {old_contract})).get(
+        (account.account_id, old_contract), ()
+    )
     try:
         return await _build_candidate(
             account,
@@ -808,9 +777,7 @@ async def detect(
     observations: list[RollObservation] = []
 
     if accounts_error is not None:
-        observations.append(
-            RollObservation(None, None, None, None, None, OBS_ACCOUNTS_UNAVAILABLE, accounts_error)
-        )
+        observations.append(RollObservation(None, None, None, None, None, OBS_ACCOUNTS_UNAVAILABLE, accounts_error))
         return DetectionReport(day, (), tuple(observations), event_errors, len(window))
 
     verified = [event for event in window if event.is_verified]

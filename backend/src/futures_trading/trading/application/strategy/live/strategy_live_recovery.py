@@ -74,6 +74,7 @@ RISK_RECOVERY_INCONSISTENT = "RECOVERY_OWNERSHIP_INCONSISTENT"
 
 _TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
+
 @dataclass(frozen=True)
 class OrderRecoveryState:
     """恢复时读取的订单投影（只取判断所需字段）。"""
@@ -178,9 +179,7 @@ def decide_intent_recovery(
             reason=f"重启恢复：累计成交 {filled} >= 委托 {target}",
             filled=filled,
         )
-    if target <= 0 and all(
-        str(state.status).upper() == "FILLED" for state in states
-    ):
+    if target <= 0 and all(str(state.status).upper() == "FILLED" for state in states):
         return IntentRecoveryDecision(
             intent_id=intent_id,
             status="EXECUTED",
@@ -227,18 +226,14 @@ def ownership_diffs(
         ownership_keys.add(key)
         broker_qty = broker.get(key, Decimal("0"))
         if broker_qty != Decimal(remaining):
-            diffs.append(
-                f"{symbol}/{contract}/{direction}: ownership={remaining} broker={broker_qty}"
-            )
+            diffs.append(f"{symbol}/{contract}/{direction}: ownership={remaining} broker={broker_qty}")
     # P0：柜台有、本实例无归属 = 外部持仓（含其它策略/终端仓位）。
     # 无 ownership 的实例也必须在这里判差异，绝不能因“本实例没有归属”
     # 就当成一致放行（那样外部持仓会直接叠加到新开仓上）。
     for (contract, direction), broker_qty in broker.items():
         if (contract, direction) in ownership_keys or broker_qty == 0:
             continue
-        diffs.append(
-            f"EXTERNAL/{contract}/{direction}: ownership=0 broker={broker_qty}"
-        )
+        diffs.append(f"EXTERNAL/{contract}/{direction}: ownership=0 broker={broker_qty}")
     return diffs
 
 
@@ -473,15 +468,19 @@ async def _recover_ownership_delta(
     if action not in {"OPEN", "CLOSE"}:
         return
     existing = (
-        await session.execute(
-            select(StrategyPositionOwnership).where(
-                StrategyPositionOwnership.instance_id == row.instance_id,
-                StrategyPositionOwnership.account_id == row.account_id,
-                StrategyPositionOwnership.symbol == row.symbol,
-                StrategyPositionOwnership.released_at.is_(None),
+        (
+            await session.execute(
+                select(StrategyPositionOwnership).where(
+                    StrategyPositionOwnership.instance_id == row.instance_id,
+                    StrategyPositionOwnership.account_id == row.account_id,
+                    StrategyPositionOwnership.symbol == row.symbol,
+                    StrategyPositionOwnership.released_at.is_(None),
+                )
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     filled = Decimal(decision.filled or 0)
 
     if action == "OPEN":
@@ -568,9 +567,7 @@ def _record_recovery_ownership_conflict(
         "filled": str(filled),
         "reason": "RECOVERY_OWNERSHIP_CONFLICT",
     }
-    session.add(
-        AuditLog(action=AUDIT_OWNERSHIP_CONFLICT, actor="system", detail=detail)
-    )
+    session.add(AuditLog(action=AUDIT_OWNERSHIP_CONFLICT, actor="system", detail=detail))
     session.add(
         RiskEvent(
             rule=RISK_OWNERSHIP_CONFLICT,

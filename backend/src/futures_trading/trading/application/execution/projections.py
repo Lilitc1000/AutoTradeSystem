@@ -83,9 +83,7 @@ def _trade_date_start(value: object) -> datetime | None:
     return trading_day_start(day)
 
 
-def _ordered_trades(
-    trades: list[dict[str, object]], now_day: datetime
-) -> list[dict[str, object]]:
+def _ordered_trades(trades: list[dict[str, object]], now_day: datetime) -> list[dict[str, object]]:
     """成交按 ts 正序（ts 缺失时用柜台 TradeDate，最后用当日兜底）。"""
 
     def _sort_key(item: tuple[int, dict[str, object]]) -> tuple[int, datetime, int]:
@@ -211,9 +209,7 @@ class _Leg:
 ACCOUNT_LEVEL_INSTANCE_ID = "account"
 
 
-def _group_key(
-    trade: dict[str, object], *, account_level: bool
-) -> tuple[str, str]:
+def _group_key(trade: dict[str, object], *, account_level: bool) -> tuple[str, str]:
     """投影分组键 → (实例或账号标识, 合约)。
 
     实例级（默认）按 instance_id 分组，保持 project_trades 的既有语义；
@@ -266,9 +262,7 @@ def _project(
         # 判断全部历史成交。历史成交重放（如 11-01/11-02 成交在 11-04
         # 重启时重算）必须先回放交易日边界，否则历史 CLOSE_TODAY 会因
         # today=0 被跳过，凭空残留多头。
-        trade_day = trading_day_start(ts) if ts is not None else (
-            _trade_date_start(trade.get("trade_date")) or now_day
-        )
+        trade_day = trading_day_start(ts) if ts is not None else (_trade_date_start(trade.get("trade_date")) or now_day)
         last_day = group_day.get(key)
         if last_day is None or trade_day > last_day:
             if last_day is not None:
@@ -331,9 +325,7 @@ def _project(
                 continue
             positions.append(
                 DerivedPosition(
-                    instance_id=(
-                        ACCOUNT_LEVEL_INSTANCE_ID if account_level else group_id
-                    ),
+                    instance_id=(ACCOUNT_LEVEL_INSTANCE_ID if account_level else group_id),
                     contract=contract,
                     symbol=symbols[(group_id, contract)],
                     direction=direction,
@@ -426,9 +418,7 @@ def close_trade_pnls(
             continue
         legs = groups.setdefault(contract, {"LONG": _Leg(), "SHORT": _Leg()})
         ts = _parse_ts(trade.get("ts"))
-        trade_day = trading_day_start(ts) if ts is not None else (
-            _trade_date_start(trade.get("trade_date")) or now_day
-        )
+        trade_day = trading_day_start(ts) if ts is not None else (_trade_date_start(trade.get("trade_date")) or now_day)
         last_day = group_day.get(contract)
         if last_day is None or trade_day > last_day:
             if last_day is not None:
@@ -481,7 +471,6 @@ def close_trade_pnls(
     return out
 
 
-
 @dataclass(frozen=True)
 class TradePnl:
     """单笔成交的平仓盈亏（C06b 成交详情）。
@@ -526,9 +515,7 @@ def trade_pnl(
         if quantity <= ZERO:
             continue
         ts = _parse_ts(trade.get("ts"))
-        trade_day = trading_day_start(ts) if ts is not None else (
-            _trade_date_start(trade.get("trade_date")) or now_day
-        )
+        trade_day = trading_day_start(ts) if ts is not None else (_trade_date_start(trade.get("trade_date")) or now_day)
         if last_day is None or trade_day > last_day:
             if last_day is not None:
                 for leg in legs.values():

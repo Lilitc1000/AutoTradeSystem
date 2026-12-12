@@ -81,9 +81,7 @@ def test_all_null_high_low_is_reported_without_type_error() -> None:
     assert any("high/low 全为 null" in m for m in rep.issues)
 
 
-def _verify_with_frame(
-    monkeypatch: pytest.MonkeyPatch, df: pd.DataFrame
-) -> Report:
+def _verify_with_frame(monkeypatch: pytest.MonkeyPatch, df: pd.DataFrame) -> Report:
     """只跑 1m 周期，load_bars_df 返回被测坏帧（不做文件 IO）。"""
     monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"1m": 1})
     monkeypatch.setattr(verify_data, "load_bars_df", lambda *_a, **_k: df)
@@ -131,18 +129,14 @@ class TestFutureDates:
         _check_future(rep, "rb", "day", _rows(), "2026-10-22")
         assert rep.issues == []
 
-    def test_verify_symbol_reports_future_bar(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_verify_symbol_reports_future_bar(self, monkeypatch: pytest.MonkeyPatch) -> None:
         df = _rows()
         df.loc[1, "ts"] = pd.Timestamp("2026-11-09 09:00")
         rep = _verify_with_frame(monkeypatch, df)
         # 主层消息同样带层名前缀，便于与 bars_l7 区分
         assert any("bars/1m/rb" in m and "未来日期" in m for m in rep.issues)
 
-    def test_future_only_ignores_other_issues(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_future_only_ignores_other_issues(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """--future-only 只查未来日期：缺列等噪音不参与门禁。"""
         df = _rows().drop(columns=["volume"])
         df.loc[1, "ts"] = pd.Timestamp("2026-11-09 09:00")
@@ -181,31 +175,21 @@ class TestTodayCoverage:
         df.loc[1, "ts"] = pd.Timestamp(f"{day} 11:29")
         return df
 
-    def test_saturday_dawn_night_bars_do_not_trigger_missing_close(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_saturday_dawn_night_bars_do_not_trigger_missing_close(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """周五夜盘跨零点归自然日周六；周六 16:30 校验时不得报“未覆盖收盘”。"""
         df = _rows()
         df.loc[0, "ts"] = pd.Timestamp("2026-11-06 21:00")
         df.loc[1, "ts"] = pd.Timestamp("2026-11-07 02:29")
-        rep = self._verify(
-            monkeypatch, df, "2026-11-07", as_of=datetime(2026, 11, 7, 16, 30)
-        )
+        rep = self._verify(monkeypatch, df, "2026-11-07", as_of=datetime(2026, 11, 7, 16, 30))
         assert not any("未覆盖收盘" in m for m in rep.issues)
 
-    def test_missing_day_session_close_is_still_reported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_day_session_close_is_still_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """交易日只有早盘、没到 14:55：收盘后仍须报未覆盖收盘。"""
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: True)
-        rep = self._verify(
-            monkeypatch, _rows(), "2026-10-22", as_of=datetime(2026, 10, 22, 16, 30)
-        )
+        rep = self._verify(monkeypatch, _rows(), "2026-10-22", as_of=datetime(2026, 10, 22, 16, 30))
         assert any("未覆盖收盘" in m for m in rep.issues)
 
-    def test_intraday_1130_skips_today_coverage(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_intraday_1130_skips_today_coverage(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """盘中 11:29（未到 16:30 收盘）不报“未覆盖收盘”，不计 issue。"""
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: True)
         rep = self._verify(
@@ -216,9 +200,7 @@ class TestTodayCoverage:
         )
         assert not any("未覆盖收盘" in m for m in rep.issues)
 
-    def test_after_close_1630_reports_missing_close(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_after_close_1630_reports_missing_close(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """16:30 maintenance 时刻仍检查当日完整收盘：早盘数据必须报未覆盖。"""
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: True)
         rep = self._verify(
@@ -229,14 +211,10 @@ class TestTodayCoverage:
         )
         assert any("未覆盖收盘" in m for m in rep.issues)
 
-    def test_non_trading_day_skips_today_coverage(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_non_trading_day_skips_today_coverage(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """非交易日（周末/节假日）没有“今日日盘”，即使收盘后也整体跳过。"""
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: False)
-        rep = self._verify(
-            monkeypatch, _rows(), "2026-10-22", as_of=datetime(2026, 10, 22, 16, 30)
-        )
+        rep = self._verify(monkeypatch, _rows(), "2026-10-22", as_of=datetime(2026, 10, 22, 16, 30))
         assert not any("未覆盖收盘" in m for m in rep.issues)
 
     @staticmethod
@@ -256,32 +234,20 @@ class TestTodayCoverage:
         verify_data.verify_symbol(symbol, rep, today, check_cross=False, as_of=as_of)
         return rep
 
-    def test_missing_target_day_bar_is_reported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_target_day_bar_is_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """交易日收盘后 day 缺目标日 = 未补，必须报 incomplete_close（不能假绿）。"""
-        rep = self._verify_day(
-            monkeypatch, _rows(), "2026-11-09", as_of=datetime(2026, 11, 9, 16, 30)
-        )
+        rep = self._verify_day(monkeypatch, _rows(), "2026-11-09", as_of=datetime(2026, 11, 9, 16, 30))
         assert any("目标日 2026-11-09 无日线 bar" in m for m in rep.issues)
-        assert [record.kind for record in rep.records] == [
-            verify_data.KIND_INCOMPLETE_CLOSE
-        ]
+        assert [record.kind for record in rep.records] == [verify_data.KIND_INCOMPLETE_CLOSE]
 
-    def test_present_target_day_bar_is_not_reported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_present_target_day_bar_is_not_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         df = _rows()
         df.loc[0, "ts"] = pd.Timestamp("2026-11-09 00:00")
         df.loc[1, "ts"] = pd.Timestamp("2026-11-08 00:00")
-        rep = self._verify_day(
-            monkeypatch, df, "2026-11-09", as_of=datetime(2026, 11, 9, 16, 30)
-        )
+        rep = self._verify_day(monkeypatch, df, "2026-11-09", as_of=datetime(2026, 11, 9, 16, 30))
         assert not any("无日线 bar" in m for m in rep.issues)
 
-    def test_non_trading_day_missing_day_bar_is_skipped(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_non_trading_day_missing_day_bar_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rep = self._verify_day(
             monkeypatch,
             _rows(),
@@ -291,18 +257,12 @@ class TestTodayCoverage:
         )
         assert not any("无日线 bar" in m for m in rep.issues)
 
-    def test_intraday_missing_day_bar_is_skipped(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_intraday_missing_day_bar_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """盘中（未到收盘）day 可能尚未落盘，不报缺失。"""
-        rep = self._verify_day(
-            monkeypatch, _rows(), "2026-11-09", as_of=datetime(2026, 11, 9, 11, 30)
-        )
+        rep = self._verify_day(monkeypatch, _rows(), "2026-11-09", as_of=datetime(2026, 11, 9, 11, 30))
         assert not any("无日线 bar" in m for m in rep.issues)
 
-    def test_l7_missing_day_bar_is_not_reported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_l7_missing_day_bar_is_not_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """L7 日线滞后不代表主层数据失败（维护只保证次主连 1m）。"""
         monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"day": 1440})
         monkeypatch.setattr(verify_data, "_load_layer_df", lambda *_a, **_k: _rows())
@@ -328,9 +288,7 @@ class TestTodayCoverage:
         assert verify_data.NO_SOURCE is fetch_exhq.NO_SOURCE is backfill.NO_SOURCE
 
     @pytest.mark.parametrize("symbol", NO_SOURCE_SYMBOLS)
-    def test_no_source_missing_target_day_is_not_reported(
-        self, monkeypatch: pytest.MonkeyPatch, symbol: str
-    ) -> None:
+    def test_no_source_missing_target_day_is_not_reported(self, monkeypatch: pytest.MonkeyPatch, symbol: str) -> None:
         """无源品种长期停更：day 目标日缺失不计维护失败（JR/LR/PM/RI/WH）。"""
         rep = self._verify_day(
             monkeypatch,
@@ -341,9 +299,7 @@ class TestTodayCoverage:
         )
         assert not any("无日线 bar" in m for m in rep.issues)
 
-    def test_non_no_source_missing_target_day_is_still_reported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_non_no_source_missing_target_day_is_still_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """跳过范围仅限 5 个无源品种，其他品种 day 缺失仍报。"""
         rep = self._verify_day(
             monkeypatch,
@@ -355,9 +311,7 @@ class TestTodayCoverage:
         assert any("目标日 2026-11-09 无日线 bar" in m for m in rep.issues)
 
     @pytest.mark.parametrize("symbol", NO_SOURCE_SYMBOLS)
-    def test_no_source_future_bar_is_still_reported(
-        self, monkeypatch: pytest.MonkeyPatch, symbol: str
-    ) -> None:
+    def test_no_source_future_bar_is_still_reported(self, monkeypatch: pytest.MonkeyPatch, symbol: str) -> None:
         """无源品种只跳过 day 覆盖：未来日期等真实问题仍检查。"""
         df = _rows()
         df.loc[1, "ts"] = pd.Timestamp("2026-11-10 00:00")
@@ -371,9 +325,7 @@ class TestTodayCoverage:
         assert any("未来日期" in m for m in rep.issues)
 
     @pytest.mark.parametrize("symbol", NO_SOURCE_SYMBOLS)
-    def test_no_source_bad_file_is_still_reported(
-        self, monkeypatch: pytest.MonkeyPatch, symbol: str
-    ) -> None:
+    def test_no_source_bad_file_is_still_reported(self, monkeypatch: pytest.MonkeyPatch, symbol: str) -> None:
         """无源品种的坏文件（缺列）仍报，不被 day 覆盖豁免连带跳过。"""
         rep = self._verify_day(
             monkeypatch,
@@ -443,9 +395,7 @@ class TestTodayCoverage:
         assert "无日线 bar" not in out
 
     @staticmethod
-    def _run_main(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, as_of: str
-    ) -> int:
+    def _run_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, as_of: str) -> int:
         exceptions = tmp_path / "exceptions.json"
         exceptions.write_text("[]", encoding="utf-8")
         df = TestTodayCoverage._intraday_rows("2026-11-09")
@@ -521,9 +471,7 @@ class TestJumpTimeSpan:
 
     def test_1m_jump_across_gap_is_still_reported(self) -> None:
         """1m 不做时间跨度豁免（真实数据缺失断档需暴露）。"""
-        df = self._frame(
-            ["2026-11-06 14:59", "2026-11-09 09:00"], [100.0, 79.0]
-        )
+        df = self._frame(["2026-11-06 14:59", "2026-11-09 09:00"], [100.0, 79.0])
         rep = Report()
 
         verify_data._check_jumps(rep, "rb", "1m", df)
@@ -559,16 +507,12 @@ class TestL7JumpSkip:
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: False)
         rep = Report()
 
-        verify_data.verify_symbol(
-            "rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_BARS
-        )
+        verify_data.verify_symbol("rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_BARS)
 
         assert any("bars/1m/rb: 价格跳变 >20% 1 处" in m for m in rep.issues)
         assert verify_data.KIND_JUMP in {record.kind for record in rep.records}
 
-    def test_l7_layer_skips_jump_but_keeps_other_checks(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_l7_layer_skips_jump_but_keeps_other_checks(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         df = self._jump_frame()
         df.loc[0, "high"] = 90.0  # high<low：L7 的 OHLC 检查不能被跳变豁免连带跳过
         _write_layer(tmp_path, verify_data.LAYER_L7, "1m", df)
@@ -577,9 +521,7 @@ class TestL7JumpSkip:
         monkeypatch.setattr(verify_data, "is_trading_day", lambda _day: False)
         rep = Report()
 
-        verify_data.verify_symbol(
-            "rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_L7
-        )
+        verify_data.verify_symbol("rb", rep, TODAY, check_cross=False, layer=verify_data.LAYER_L7)
 
         assert not any("价格跳变" in m for m in rep.issues)
         assert verify_data.KIND_JUMP not in {record.kind for record in rep.records}
@@ -621,9 +563,7 @@ class TestL7Layer:
         assert any("bars_l7/day/rb" in m and "未来日期" in m for m in rep.issues)
         assert any("bars_l7/1m/rb" in m and "未来日期" in m for m in rep.issues)
 
-    def test_normal_l7_is_not_reported(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_normal_l7_is_not_reported(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         _write_layer(tmp_path, verify_data.LAYER_L7, "day", _rows())
         _write_layer(tmp_path, verify_data.LAYER_L7, "1m", _rows())
         monkeypatch.setattr(verify_data, "DATA_ROOT", tmp_path)
@@ -647,9 +587,7 @@ class TestL7Layer:
 
         assert rep.issues == []
 
-    def test_full_verify_reports_l7_future_row(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_full_verify_reports_l7_future_row(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         _write_layer(tmp_path, verify_data.LAYER_L7, "day", _future_rows())
         monkeypatch.setattr(verify_data, "DATA_ROOT", tmp_path)
         monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"day": 1440})
@@ -660,9 +598,7 @@ class TestL7Layer:
 
         assert any("bars_l7/day/rb" in m and "未来日期" in m for m in rep.issues)
 
-    def test_full_verify_l7_missing_files_is_not_no_data(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    def test_full_verify_l7_missing_files_is_not_no_data(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setattr(verify_data, "DATA_ROOT", tmp_path)
         monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"day": 1440, "1m": 1})
         monkeypatch.setattr(verify_data, "load_bars_df", lambda *_a, **_k: None)
@@ -819,9 +755,7 @@ class TestDataQualityExceptions:
         extra_args: tuple[str, ...] = (),
     ) -> int:
         path = TestDataQualityExceptions._write(tmp_path, entries)
-        monkeypatch.setattr(
-            verify_data, "verify_symbol", TestDataQualityExceptions._fake_verify(issues)
-        )
+        monkeypatch.setattr(verify_data, "verify_symbol", TestDataQualityExceptions._fake_verify(issues))
         monkeypatch.setattr(
             sys,
             "argv",
@@ -851,9 +785,7 @@ class TestDataQualityExceptions:
         out = capsys.readouterr().out
         assert "问题 31 条：新问题 31 条，已知豁免 0 条" in out
 
-    def test_single_exact_entry_whitelists_only_matching_issue(
-        self, tmp_path: Path
-    ) -> None:
+    def test_single_exact_entry_whitelists_only_matching_issue(self, tmp_path: Path) -> None:
         bb_jump = self._issue()
         fb_ohlc = self._issue(
             symbol="fb",
@@ -895,9 +827,7 @@ class TestDataQualityExceptions:
         entries, errors = self._load(tmp_path, [self._entry(layer="bars")])
         assert errors == []
 
-        verdict = classify_issues(
-            [self._issue(layer=verify_data.LAYER_L7)], entries, today=date(2026, 11, 9)
-        )
+        verdict = classify_issues([self._issue(layer=verify_data.LAYER_L7)], entries, today=date(2026, 11, 9))
 
         assert verdict.known == []
         assert len(verdict.new_issues) == 1
@@ -910,9 +840,7 @@ class TestDataQualityExceptions:
     ) -> None:
         entries = [self._entry(expires_at="2026-01-02")]
 
-        assert (
-            self._run_main(monkeypatch, tmp_path, entries=entries, issues=[self._issue()]) == 1
-        )
+        assert self._run_main(monkeypatch, tmp_path, entries=entries, issues=[self._issue()]) == 1
 
         out = capsys.readouterr().out
         assert "新问题 1 条，已知豁免 0 条" in out
@@ -926,9 +854,7 @@ class TestDataQualityExceptions:
     ) -> None:
         entries = [self._entry()]
 
-        assert (
-            self._run_main(monkeypatch, tmp_path, entries=entries, issues=[self._issue()]) == 0
-        )
+        assert self._run_main(monkeypatch, tmp_path, entries=entries, issues=[self._issue()]) == 0
 
         out = capsys.readouterr().out
         assert "已知豁免 1 条" in out
@@ -990,9 +916,7 @@ class TestDataQualityExceptions:
             "unknown_kind": [self._entry(kind="not_a_kind")],
             "unknown_source": [self._entry(source="unknown")],
             "bad_date": [self._entry(expires_at="2099/12/31")],
-            "expires_before_created": [
-                self._entry(expires_at="2025-12-31", created_at="2026-01-01")
-            ],
+            "expires_before_created": [self._entry(expires_at="2025-12-31", created_at="2026-01-01")],
             "unknown_field": [self._entry(unexpected="field")],
             "wildcard_match": [self._entry(match="价格跳变*")],
             "duplicate_entry": [self._entry(), self._entry()],

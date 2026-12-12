@@ -104,9 +104,7 @@ async def update_protective_order(
                 session,
                 account_id=row.account_id,
                 contract=_normalize_contract(row.contract),
-                symbol=row.symbol or "".join(
-                    ch for ch in row.contract if not ch.isdigit()
-                ),
+                symbol=row.symbol or "".join(ch for ch in row.contract if not ch.isdigit()),
                 position_direction=row.position_direction,
                 kind=row.kind,
                 trigger_price=trigger_price,
@@ -148,9 +146,7 @@ async def update_oco_group(
     价格校验与单腿一致。
     """
     if stop_loss_price is None and take_profit_price is None:
-        raise ProtectiveError(
-            422, "OCO_NO_CHANGE", "至少提供止损价或止盈价并产生实际变化"
-        )
+        raise ProtectiveError(422, "OCO_NO_CHANGE", "至少提供止损价或止盈价并产生实际变化")
     requested: dict[str, Decimal] = {}
     if stop_loss_price is not None:
         requested["STOP_LOSS"] = stop_loss_price
@@ -177,14 +173,10 @@ async def update_oco_group(
             .all()
         )
         if not rows:
-            raise ProtectiveError(
-                404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group
-            )
+            raise ProtectiveError(404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group)
         if not is_admin and any(int(row.owner_id) != int(owner_id) for row in rows):
             # 越权与不存在同码，不泄露他人 OCO 组存在性（§8.1.2）。
-            raise ProtectiveError(
-                404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group
-            )
+            raise ProtectiveError(404, "OCO_NOT_FOUND", "OCO 组不存在", oco_group=group)
         # 混合组（任一脚为策略维护）整组拒绝，避免只改手工腿
         # 造成 OCO 两腿价格由不同来源维护；策略侧只允许更新单腿。
         _ensure_not_strategy_managed(
@@ -218,17 +210,10 @@ async def update_oco_group(
                     kind=kind,
                 )
             if price <= 0:
-                raise ProtectiveError(
-                    422, "OCO_NO_CHANGE", "触发价必须为正", oco_group=group, kind=kind
-                )
+                raise ProtectiveError(422, "OCO_NO_CHANGE", "触发价必须为正", oco_group=group, kind=kind)
         # 先完成全部校验，再统一写；任何一条失败都整体回滚。
         unchanged = all(
-            all(
-                row.trigger_price == price
-                for row in rows
-                if row.kind == kind
-            )
-            for kind, price in requested.items()
+            all(row.trigger_price == price for row in rows if row.kind == kind) for kind, price in requested.items()
         )
         if unchanged:
             raise ProtectiveError(
@@ -245,9 +230,7 @@ async def update_oco_group(
                     session,
                     account_id=row.account_id,
                     contract=_normalize_contract(row.contract),
-                    symbol=row.symbol or "".join(
-                        ch for ch in row.contract if not ch.isdigit()
-                    ),
+                    symbol=row.symbol or "".join(ch for ch in row.contract if not ch.isdigit()),
                     position_direction=row.position_direction,
                     kind=row.kind,
                     trigger_price=price,

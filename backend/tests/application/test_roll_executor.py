@@ -44,12 +44,8 @@ async def test_local_time_helpers_use_cst_without_plus_eight() -> None:
     """naive 按 CST 贴时区不 +8；aware UTC 换到 CST 墙钟（16:00 跨自然日）。"""
     naive = datetime(2026, 11, 3, 21, 0)
     assert executor._as_local(naive) == datetime(2026, 11, 3, 21, 0, tzinfo=CST)
-    assert executor._naive_local(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(
-        2026, 11, 3, 23, 59, 59
-    )
-    assert executor._naive_local(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(
-        2026, 11, 4, 0, 0
-    )
+    assert executor._naive_local(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(2026, 11, 3, 23, 59, 59)
+    assert executor._naive_local(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(2026, 11, 4, 0, 0)
 
 
 @pytest.fixture
@@ -86,31 +82,17 @@ async def _seed(
 
 async def _risks(db: Database, rule: str) -> list[RiskEvent]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(RiskEvent.rule == rule)
-                )
-            ).scalars()
-        )
+        return list((await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))).scalars())
 
 
 async def _audits(db: Database, action: str) -> list[AuditLog]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(
-                    select(AuditLog).where(AuditLog.action == action)
-                )
-            ).scalars()
-        )
+        return list((await session.execute(select(AuditLog).where(AuditLog.action == action))).scalars())
 
 
 class TestHappyPath:
     async def test_close_then_open_then_complete(self, roll_db: Database) -> None:
-        account_id, plan_id = await _seed(
-            roll_db, close_legs=["2", "3"], strategy_qty="5"
-        )
+        account_id, plan_id = await _seed(roll_db, close_legs=["2", "3"], strategy_qty="5")
         submit = support.FakeSubmit()
         deps = support.make_deps(account_id=account_id, submit=submit)
 
@@ -134,16 +116,9 @@ class TestHappyPath:
         assert submit.commands[1].quantity == Decimal("3")
         assert submit.commands[2].direction is Direction.LONG
         assert submit.commands[0].direction is Direction.SHORT
-        assert all(
-            command.account_id == account_id for command in submit.commands
-        )
-        assert all(
-            len(command.signal_id or "") <= 32 for command in submit.commands
-        )
-        assert all(
-            (command.signal_id or "").startswith(plan_id)
-            for command in submit.commands
-        )
+        assert all(command.account_id == account_id for command in submit.commands)
+        assert all(len(command.signal_id or "") <= 32 for command in submit.commands)
+        assert all((command.signal_id or "").startswith(plan_id) for command in submit.commands)
 
         ownership = await support.load_ownership(roll_db, account_id, "rb")
         assert ownership is not None
@@ -196,36 +171,25 @@ class TestHappyPath:
 
 
 class TestNeverOpenBeforeClose:
-    async def test_partial_close_does_not_submit_open(
-        self, roll_db: Database
-    ) -> None:
+    async def test_partial_close_does_not_submit_open(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db, close_legs=["2", "3"])
-        submit = support.FakeSubmit(
-            results=[support.fill("2", "2")], zero_close=True
-        )
+        submit = support.FakeSubmit(results=[support.fill("2", "2")], zero_close=True)
         deps = support.make_deps(account_id=account_id, submit=submit)
 
         for _ in range(3):
             await RollExecutor(deps).run_once()
 
         assert submit.commands
-        assert all(
-            c.offset in (Offset.CLOSE_TODAY, Offset.CLOSE_YESTERDAY)
-            for c in submit.commands
-        )
+        assert all(c.offset in (Offset.CLOSE_TODAY, Offset.CLOSE_YESTERDAY) for c in submit.commands)
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "MANUAL_REQUIRED"
         assert plan.close_filled == Decimal("2")
         assert not any(c.offset is Offset.OPEN for c in submit.commands)
         assert await _risks(roll_db, "ROLL_PARTIAL_STUCK")
 
-    async def test_submit_error_counts_as_retry(
-        self, roll_db: Database
-    ) -> None:
+    async def test_submit_error_counts_as_retry(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db, close_legs=["5"])
-        submit = support.FakeSubmit(
-            results=[RuntimeError("account not reconciled")] * 3
-        )
+        submit = support.FakeSubmit(results=[RuntimeError("account not reconciled")] * 3)
         deps = support.make_deps(account_id=account_id, submit=submit)
 
         for _ in range(3):
@@ -251,15 +215,11 @@ class TestOverfill:
 
 
 class TestMixedOwnershipFallback:
-    async def test_partial_strategy_close_does_not_inflate_ownership(
-        self, roll_db: Database
-    ) -> None:
+    async def test_partial_strategy_close_does_not_inflate_ownership(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, strategy_qty="5", close_legs=["5"])
         # 混仓：同一计划补 MANUAL 组 3 手（手工/外部仓不参与 ownership）。
         async with roll_db.session() as session:
-            plan = (
-                await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-            ).scalar_one()
+            plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one()
             plan.planned_qty = Decimal("8")
             plan.manual_qty = Decimal("3")
             plan.ownership_kind = "MIXED"
@@ -312,9 +272,7 @@ class TestMixedOwnershipFallback:
 
 
 class TestMultiRoundReconcile:
-    async def test_reconcile_aggregates_all_rounds_of_leg(
-        self, roll_db: Database
-    ) -> None:
+    async def test_reconcile_aggregates_all_rounds_of_leg(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, close_legs=["5"])
         legs = await support.load_legs(roll_db, plan_id)
         leg = legs[0]
@@ -354,11 +312,7 @@ class TestMultiRoundReconcile:
                     ),
                 ]
             )
-            await session.execute(
-                update(RollLeg)
-                .where(RollLeg.id == leg.id)
-                .values(order_id="strat-rb-1-r1")
-            )
+            await session.execute(update(RollLeg).where(RollLeg.id == leg.id).values(order_id="strat-rb-1-r1"))
         submit = support.FakeSubmit()
         deps = support.make_deps(
             account_id=account_id,
@@ -374,9 +328,7 @@ class TestMultiRoundReconcile:
 
 
 class TestTerminalZeroFill:
-    async def test_rejected_reservation_retries_with_new_round(
-        self, roll_db: Database
-    ) -> None:
+    async def test_rejected_reservation_retries_with_new_round(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, close_legs=["5"])
         legs = await support.load_legs(roll_db, plan_id)
         leg = legs[0]
@@ -431,9 +383,7 @@ class TestAccountGates:
     async def test_retained_defers_without_orders(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db)
         submit = support.FakeSubmit()
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, retained=True
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, retained=True)
 
         await RollExecutor(deps).run_once()
 
@@ -442,14 +392,10 @@ class TestAccountGates:
         assert plan.status == "WAITING_EXEC_BAR"
         assert await _risks(roll_db, RISK_RETAINED)
 
-    async def test_disabled_account_cancels_before_close(
-        self, roll_db: Database
-    ) -> None:
+    async def test_disabled_account_cancels_before_close(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db)
         submit = support.FakeSubmit()
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, active=False, retained=False
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, active=False, retained=False)
 
         await RollExecutor(deps).run_once()
 
@@ -457,14 +403,10 @@ class TestAccountGates:
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "CANCELLED"
 
-    async def test_unreconciled_account_defers_open_only(
-        self, roll_db: Database
-    ) -> None:
+    async def test_unreconciled_account_defers_open_only(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db, close_legs=["5"])
         submit = support.FakeSubmit()
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, reconciled=False
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, reconciled=False)
 
         await RollExecutor(deps).run_once()
 
@@ -477,14 +419,10 @@ class TestAccountGates:
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "CLOSE_FILLED"
 
-    async def test_resync_incomplete_defers_everything(
-        self, roll_db: Database
-    ) -> None:
+    async def test_resync_incomplete_defers_everything(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db)
         submit = support.FakeSubmit()
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, resync_complete=False
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, resync_complete=False)
 
         await RollExecutor(deps).run_once()
 
@@ -509,9 +447,7 @@ class TestAccountGates:
 
 class TestExecutionBar:
     async def test_waits_when_target_in_future(self, roll_db: Database) -> None:
-        account_id, _ = await _seed(
-            roll_db, target=support.NOW + timedelta(hours=1)
-        )
+        account_id, _ = await _seed(roll_db, target=support.NOW + timedelta(hours=1))
         submit = support.FakeSubmit()
         deps = support.make_deps(account_id=account_id, submit=submit)
 
@@ -519,14 +455,10 @@ class TestExecutionBar:
 
         assert submit.commands == []
 
-    async def test_missed_bar_rolls_forward_with_risk(
-        self, roll_db: Database
-    ) -> None:
+    async def test_missed_bar_rolls_forward_with_risk(self, roll_db: Database) -> None:
         account_id, _ = await _seed(roll_db)
         submit = support.FakeSubmit()
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, in_window=False
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, in_window=False)
 
         await RollExecutor(deps).run_once()
 
@@ -538,9 +470,7 @@ class TestExecutionBar:
 
 
 class TestRestartRecovery:
-    async def test_reconciles_filled_order_without_resubmitting(
-        self, roll_db: Database
-    ) -> None:
+    async def test_reconciles_filled_order_without_resubmitting(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, close_legs=["2", "3"])
         legs = await support.load_legs(roll_db, plan_id)
         first = legs[0]
@@ -585,9 +515,7 @@ class TestRestartRecovery:
         plan = await support.reload_plan(roll_db, PLAN)
         assert plan.status == "COMPLETED"
 
-    async def test_inflight_order_blocks_resubmit(
-        self, roll_db: Database
-    ) -> None:
+    async def test_inflight_order_blocks_resubmit(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, close_legs=["5"])
         legs = await support.load_legs(roll_db, plan_id)
         async with roll_db.session() as session:
@@ -597,9 +525,7 @@ class TestRestartRecovery:
                     idempotency_key="key-pending",
                     account_id=account_id,
                     instance_id="strat-rb-1",
-                    signal_id=order_signal_id(
-                        plan_id, legs[0], Offset.CLOSE_TODAY
-                    ),
+                    signal_id=order_signal_id(plan_id, legs[0], Offset.CLOSE_TODAY),
                     contract="rb2701",
                     symbol="rb",
                     direction="SHORT",
@@ -610,11 +536,7 @@ class TestRestartRecovery:
                     filled_quantity=Decimal("0"),
                 )
             )
-            await session.execute(
-                update(RollLeg)
-                .where(RollLeg.id == legs[0].id)
-                .values(order_id="strat-rb-1-pending")
-            )
+            await session.execute(update(RollLeg).where(RollLeg.id == legs[0].id).values(order_id="strat-rb-1-pending"))
         submit = support.FakeSubmit()
         deps = support.make_deps(account_id=account_id, submit=submit)
 
@@ -627,9 +549,7 @@ class TestRestartRecovery:
             "WAITING_EXEC_BAR",
         )
 
-    async def test_stuck_order_becomes_manual_after_timeout(
-        self, roll_db: Database
-    ) -> None:
+    async def test_stuck_order_becomes_manual_after_timeout(self, roll_db: Database) -> None:
         account_id, plan_id = await _seed(roll_db, close_legs=["5"])
         legs = await support.load_legs(roll_db, plan_id)
         async with roll_db.session() as session:
@@ -639,9 +559,7 @@ class TestRestartRecovery:
                     idempotency_key="key-stuck",
                     account_id=account_id,
                     instance_id="strat-rb-1",
-                    signal_id=order_signal_id(
-                        plan_id, legs[0], Offset.CLOSE_TODAY
-                    ),
+                    signal_id=order_signal_id(plan_id, legs[0], Offset.CLOSE_TODAY),
                     contract="rb2701",
                     symbol="rb",
                     direction="SHORT",
@@ -653,11 +571,7 @@ class TestRestartRecovery:
                     updated_at=support.NOW - timedelta(hours=2),
                 )
             )
-            await session.execute(
-                update(RollLeg)
-                .where(RollLeg.id == legs[0].id)
-                .values(order_id="strat-rb-1-stuck")
-            )
+            await session.execute(update(RollLeg).where(RollLeg.id == legs[0].id).values(order_id="strat-rb-1-stuck"))
         submit = support.FakeSubmit()
         deps = support.make_deps(account_id=account_id, submit=submit)
 
@@ -672,9 +586,7 @@ class TestAccountIsolation:
     async def test_two_accounts_do_not_cross(self, roll_db: Database) -> None:
         account_a, plan_a = await _seed(roll_db)
         owner_b, account_b = await support.seed_account(roll_db, username="roll-b")
-        await support.seed_ownership(
-            roll_db, account_id=account_b, symbol="rb", contract="rb2701"
-        )
+        await support.seed_ownership(roll_db, account_id=account_b, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id="roll-bbbbbbbbbbbb",
@@ -688,19 +600,13 @@ class TestAccountIsolation:
 
         assert all(c.account_id == account_a for c in submit.commands)
         assert (await support.reload_plan(roll_db, plan_a)).status == "COMPLETED"
-        assert (
-            await support.reload_plan(roll_db, "roll-bbbbbbbbbbbb")
-        ).status == "WAITING_EXEC_BAR"
+        assert (await support.reload_plan(roll_db, "roll-bbbbbbbbbbbb")).status == "WAITING_EXEC_BAR"
 
 
 class TestEmptyLegPlan:
-    async def test_zero_leg_plan_is_manual_not_completed(
-        self, roll_db: Database
-    ) -> None:
+    async def test_zero_leg_plan_is_manual_not_completed(self, roll_db: Database) -> None:
         """预检阻断计划（零腿）不得被空转标 COMPLETED（review P0）。"""
-        owner_id, account_id = await support.seed_account(
-            roll_db, username="roll-empty"
-        )
+        owner_id, account_id = await support.seed_account(roll_db, username="roll-empty")
         await support.seed_plan(
             roll_db,
             plan_id="roll-empty000001",
@@ -723,16 +629,10 @@ class TestEmptyLegPlan:
 
 
 class TestRetryAudit:
-    async def test_retry_audit_dedups_by_to_status(
-        self, roll_db: Database
-    ) -> None:
+    async def test_retry_audit_dedups_by_to_status(self, roll_db: Database) -> None:
         """同一 actor+reason 的真实二次转换必须写审计（dedup_key 含 to_status）。"""
-        owner_id, account_id = await support.seed_account(
-            roll_db, username="roll-retry-audit"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+        owner_id, account_id = await support.seed_account(roll_db, username="roll-retry-audit")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id="roll-retryaudit1",
@@ -740,17 +640,11 @@ class TestRetryAudit:
             account_id=account_id,
             status="MANUAL_REQUIRED",
         )
-        first = await executor.retry_plan(
-            "roll-retryaudit1", actor="ops", reason="same"
-        )
+        first = await executor.retry_plan("roll-retryaudit1", actor="ops", reason="same")
         assert first["status"] == "CLOSE_SUBMITTED"
 
         async with roll_db.session() as session:
-            plan = (
-                await session.execute(
-                    select(RollPlan).where(RollPlan.plan_id == "roll-retryaudit1")
-                )
-            ).scalar_one()
+            plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == "roll-retryaudit1"))).scalar_one()
             await session.execute(
                 update(RollLeg)
                 .where(
@@ -760,13 +654,9 @@ class TestRetryAudit:
                 .values(filled_qty=RollLeg.quantity)
             )
             await session.execute(
-                update(RollPlan)
-                .where(RollPlan.plan_id == "roll-retryaudit1")
-                .values(status="MANUAL_REQUIRED")
+                update(RollPlan).where(RollPlan.plan_id == "roll-retryaudit1").values(status="MANUAL_REQUIRED")
             )
 
-        second = await executor.retry_plan(
-            "roll-retryaudit1", actor="ops", reason="same"
-        )
+        second = await executor.retry_plan("roll-retryaudit1", actor="ops", reason="same")
         assert second["status"] == "OPEN_SUBMITTED"
         assert len(await _audits(roll_db, "roll.retry")) == 2

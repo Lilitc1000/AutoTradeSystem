@@ -82,9 +82,7 @@ def _direction(value: object) -> str:
 def _aggregate(rows: list[dict[str, Any]]) -> dict[tuple[str, str], Decimal]:
     out: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
     for row in rows:
-        out[(str(row.get("contract", "")), _direction(row.get("direction")))] += _dec(
-            row.get("quantity")
-        )
+        out[(str(row.get("contract", "")), _direction(row.get("direction")))] += _dec(row.get("quantity"))
     return out
 
 
@@ -113,9 +111,7 @@ def serialize_positions(positions: list[SettlementPosition]) -> list[dict[str, A
     ]
 
 
-def diff_positions(
-    local: list[dict[str, Any]], imported: list[SettlementPosition]
-) -> tuple[str, ...]:
+def diff_positions(local: list[dict[str, Any]], imported: list[SettlementPosition]) -> tuple[str, ...]:
     local_agg = _aggregate(local)
     imported_agg = _aggregate(
         [
@@ -130,9 +126,7 @@ def diff_positions(
     diffs: list[str] = []
     for key in sorted(set(local_agg) | set(imported_agg)):
         if local_agg[key] != imported_agg[key]:
-            diffs.append(
-                f"持仓不一致 {key[0]} {key[1]} 本地={local_agg[key]} 结算={imported_agg[key]}"
-            )
+            diffs.append(f"持仓不一致 {key[0]} {key[1]} 本地={local_agg[key]} 结算={imported_agg[key]}")
     return tuple(diffs)
 
 
@@ -146,16 +140,12 @@ async def _local_positions(account_id: int | None = None) -> list[dict[str, Any]
     async with database.session() as session:
         stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
         if account_id is not None:
-            stmt = stmt.where(
-                func.coalesce(Trade.account_id, Order.account_id) == account_id
-            )
+            stmt = stmt.where(func.coalesce(Trade.account_id, Order.account_id) == account_id)
         rows = (await session.execute(stmt)).all()
     trades: list[dict[str, object]] = [
         {
             "instance_id": order.instance_id,
-            "account_id": (
-                trade.account_id if trade.account_id is not None else order.account_id
-            ),
+            "account_id": (trade.account_id if trade.account_id is not None else order.account_id),
             "contract": order.contract,
             "symbol": order.symbol,
             "direction": order.direction,
@@ -353,11 +343,7 @@ async def _upsert_settlement(
         "settlement_positions": stored_positions,
         "imported_at": datetime.now(UTC),
     }
-    update_set = {
-        key: value
-        for key, value in values.items()
-        if key not in ("account_id", "date", "source")
-    }
+    update_set = {key: value for key, value in values.items() if key not in ("account_id", "date", "source")}
     stmt: Any = pg_insert(Settlement).values(**values)
     stmt = stmt.on_conflict_do_update(
         index_elements=["account_id", "date", "source"],
@@ -388,11 +374,7 @@ async def _upsert_document(
         raw_bytes, raw_sha256 = None, None
 
     existing = (
-        await session.execute(
-            select(SettlementDocument).where(
-                SettlementDocument.settlement_id == settlement_id
-            )
-        )
+        await session.execute(select(SettlementDocument).where(SettlementDocument.settlement_id == settlement_id))
     ).scalar_one_or_none()
 
     sections = document.sections
@@ -430,11 +412,7 @@ async def _upsert_document(
     stmt = pg_insert(SettlementDocument).values(**values)
     stmt = stmt.on_conflict_do_update(
         index_elements=["settlement_id"],
-        set_={
-            key: value
-            for key, value in values.items()
-            if key not in ("settlement_id", "created_at")
-        },
+        set_={key: value for key, value in values.items() if key not in ("settlement_id", "created_at")},
     )
     await session.execute(stmt)
 
@@ -483,9 +461,7 @@ async def import_settlement(
             stored_positions=stored_positions,
         )
         if document is not None:
-            await _upsert_document(
-                session, settlement_id=settlement_id, document=document
-            )
+            await _upsert_document(session, settlement_id=settlement_id, document=document)
     return {
         "date": day.isoformat(),
         "source": source,
@@ -534,9 +510,7 @@ def _positions_from_sections(sections: Mapping[str, Any]) -> list[SettlementPosi
     return positions
 
 
-def parse_ctp_settlement(
-    text: str, *, default_date: datetime | None = None
-) -> dict[str, Any]:
+def parse_ctp_settlement(text: str, *, default_date: datetime | None = None) -> dict[str, Any]:
     """解析 CTP/期货公司标准文本结算单。
 
     解析固定 7 板块（资金/出入金/成交/平仓/持仓/汇总/交割），
@@ -598,12 +572,7 @@ def parse_settlement_auto(
     stripped = text.strip()
     if not stripped:
         return None
-    looks_ctp = (
-        "|" in stripped
-        or "客户权益" in stripped
-        or "持仓明细" in stripped
-        or "Position Detail" in stripped
-    )
+    looks_ctp = "|" in stripped or "客户权益" in stripped or "持仓明细" in stripped or "Position Detail" in stripped
     if looks_ctp:
         parsed = parse_ctp_settlement(stripped, default_date=default_date)
         if parsed["equity"] is not None or parsed["positions"]:
@@ -658,9 +627,7 @@ def _broker_trading_day(value: object) -> datetime | None:
     if isinstance(value, datetime):
         return normalize_business_day(value)
     if isinstance(value, date_type):
-        return normalize_business_day(
-            datetime(value.year, value.month, value.day)
-        )
+        return normalize_business_day(datetime(value.year, value.month, value.day))
     text = str(value or "").strip()
     if not text:
         return None
@@ -722,9 +689,7 @@ def _parse_fetched_settlement_payload(
     else:
         fallback_day = _broker_trading_day(broker_trading_day)
         if fallback_day is None:
-            raise FetchedSettlementError(
-                "DAY_UNKNOWN", "结算单内无日期且柜台 TradingDay 缺失"
-            )
+            raise FetchedSettlementError("DAY_UNKNOWN", "结算单内无日期且柜台 TradingDay 缺失")
         document_day = fallback_day
     target_day = to_cst(target).date()
     document_cst_day = to_cst(document_day).date()
@@ -733,8 +698,7 @@ def _parse_fetched_settlement_payload(
         # 不是日期异常，按空类可重试直到窗口关闭。
         raise FetchedSettlementError(
             "NO_NEW_SETTLEMENT",
-            f"柜台返回上一交易日结算单 {document_cst_day.isoformat()} "
-            f"< 目标交易日 {target_day.isoformat()}",
+            f"柜台返回上一交易日结算单 {document_cst_day.isoformat()} < 目标交易日 {target_day.isoformat()}",
         )
     if document_cst_day > target_day:
         raise FetchedSettlementError(
@@ -758,9 +722,7 @@ def _parse_fetched_settlement_payload(
     }
 
 
-async def _import_parsed_fetched_settlement(
-    account_id: int, parsed: Mapping[str, Any]
-) -> dict[str, Any]:
+async def _import_parsed_fetched_settlement(account_id: int, parsed: Mapping[str, Any]) -> dict[str, Any]:
     """唯一存储路径：``import_settlement`` + document 同事务。"""
     return await import_settlement(
         date=parsed["date"],
@@ -814,9 +776,7 @@ async def parse_fetched_settlement(
     return {"already_present": False, "imported": True, **result}
 
 
-async def has_formal_settlement(
-    account_id: int, trading_day: datetime | date_type | str
-) -> bool:
+async def has_formal_settlement(account_id: int, trading_day: datetime | date_type | str) -> bool:
     """同账号同 CST 日是否已有正式单（``source NOT LIKE 'ctp:%'``）。
 
     ``ctp`` 正式单命中该条件（冒号才是自动快照）；因此重复拉取也返回

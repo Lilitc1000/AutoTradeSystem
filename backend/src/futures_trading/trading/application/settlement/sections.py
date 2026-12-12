@@ -179,15 +179,11 @@ def build_minimal_sections(
     sections = empty_sections()
     items: list[dict[str, Any]] = []
     if equity is not None:
-        items.append(
-            {"key": "equity", "label": "客户权益", "value": _format_decimal(equity)}
-        )
+        items.append({"key": "equity", "label": "客户权益", "value": _format_decimal(equity)})
     for key in ("balance", "available", "margin", "commission"):
         value = (cash or {}).get(key)
         if value is not None:
-            items.append(
-                {"key": key, "label": _FUND_LABELS.get(key, key), "value": _format_decimal(value)}
-            )
+            items.append({"key": key, "label": _FUND_LABELS.get(key, key), "value": _format_decimal(value)})
     if items:
         sections["funds"] = {"status": "parsed", "reason": None, "items": items}
 
@@ -619,10 +615,7 @@ def _is_zero_summary(line: str) -> bool:
 
 
 def _is_total_summary(line: str) -> bool:
-    return bool(
-        re.search(r"共\s*\d+\s*条", line)
-        or re.search(r"(?:total|合计)\s*[:：]?\s*\d+", line, re.IGNORECASE)
-    )
+    return bool(re.search(r"共\s*\d+\s*条", line) or re.search(r"(?:total|合计)\s*[:：]?\s*\d+", line, re.IGNORECASE))
 
 
 def _field_for_cell(cell: str, section: str) -> str | None:
@@ -647,10 +640,7 @@ def _header_mapping(cells: Sequence[str], section: str) -> dict[str, int] | None
     # 表头是文本标签；出现日期/数值单元格说明这是数据行（如
     # ``|2026-11-24|入金|1000.00|...|``）。若不拦截，“入金” 会满足
     # cash_flows 的 amount 别名要求，数据行被当成表头吞掉。
-    if any(
-        _number_text(cell) is not None or _normalize_date(cell) is not None
-        for cell in non_empty
-    ):
+    if any(_number_text(cell) is not None or _normalize_date(cell) is not None for cell in non_empty):
         return None
     mapping: dict[str, int] = {}
     for index, cell in enumerate(cells):
@@ -663,11 +653,7 @@ def _header_mapping(cells: Sequence[str], section: str) -> dict[str, int] | None
         return None
     required = _REQUIRED_HEADER_FIELDS[section]
     missing = [field for field in required if field not in mapping]
-    if (
-        section == "cash_flows"
-        and "amount" in missing
-        and ("amount_in" in mapping or "amount_out" in mapping)
-    ):
+    if section == "cash_flows" and "amount" in missing and ("amount_in" in mapping or "amount_out" in mapping):
         missing.remove("amount")
     if missing:
         return None
@@ -903,9 +889,7 @@ def _parse_row(
     return {field: values.get(field) for field in _ROW_FIELDS[section]}, []
 
 
-def _merge_section(
-    existing: Mapping[str, Any], incoming: Mapping[str, Any], key: str
-) -> dict[str, Any]:
+def _merge_section(existing: Mapping[str, Any], incoming: Mapping[str, Any], key: str) -> dict[str, Any]:
     """同一板块标题重复出现时合并，避免后续空段覆盖已解析内容。
 
     真实结算单会在明细后再次出现 ``出入金`` 标题（后续为备注自由文本），
@@ -949,8 +933,7 @@ def parse_ctp_sections(text: str) -> SectionParseResult:
         sections[segment.key] = section
         warnings.extend(section_warnings)
     has_unparsed = any(
-        isinstance(sections[key], Mapping) and sections[key].get("status") == _STATUS_UNPARSED
-        for key in SECTION_KEYS
+        isinstance(sections[key], Mapping) and sections[key].get("status") == _STATUS_UNPARSED for key in SECTION_KEYS
     )
     return SectionParseResult(
         sections=sections,

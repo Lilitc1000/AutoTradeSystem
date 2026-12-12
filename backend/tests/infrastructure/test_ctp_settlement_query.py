@@ -220,26 +220,18 @@ def _run_settlement_query(
             query_q,
             W.SETTLEMENT_INFO if error is None else W.QUERY_ERROR,
         )
-        call = next(
-            item
-            for item in _FakeTraderApi.instances[-1].calls
-            if item[0] == "ReqQrySettlementInfo"
-        )
+        call = next(item for item in _FakeTraderApi.instances[-1].calls if item[0] == "ReqQrySettlementInfo")
         return response, call[1], int(call[2])
     finally:
         thread.join(timeout=2.0)
 
 
-def test_settlement_query_aggregates_three_gbk_packets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_aggregates_three_gbk_packets(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """3 包按到达顺序拼接，跨包中文无损，request_id/TradingDay 透传。"""
     raw = _TEXT.encode("gbk")
     third = len(raw) // 3
     packets = [raw[:third], raw[third : third * 2], raw[third * 2 :]]
-    response, field, request_id = _run_settlement_query(
-        monkeypatch, tmp_path, packets=packets
-    )
+    response, field, request_id = _run_settlement_query(monkeypatch, tmp_path, packets=packets)
 
     assert response["status"] == "ok"
     assert response["packets"] == 3
@@ -257,65 +249,43 @@ def test_settlement_query_aggregates_three_gbk_packets(
     assert request_id == 101
 
 
-def test_settlement_query_empty_content_is_empty(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_empty_content_is_empty(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """ErrorID=0 + 全空白内容 → EMPTY，不回传原文。"""
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=[b"", b"  \r\n\t"]
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=[b"", b"  \r\n\t"])
     assert response["status"] == "empty"
     assert response["packets"] == 2
     assert "raw_b64" not in response
 
 
-def test_settlement_query_bad_gbk_is_decode_failed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_bad_gbk_is_decode_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """GBK 解码失败 → DECODE_FAILED，不回传原文。"""
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=[b"\xff\xfe"]
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=[b"\xff\xfe"])
     assert response["status"] == "decode_failed"
     assert "raw_b64" not in response
 
 
-def test_settlement_query_non_latin1_str_is_decode_failed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_non_latin1_str_is_decode_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """str 无法用 latin-1 还原字节 → DECODE_FAILED（不猜编码）。"""
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=["€ 结算单"]
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=["€ 结算单"])
     assert response["status"] == "decode_failed"
     assert "raw_b64" not in response
 
 
-def test_settlement_query_over_two_mib_is_too_large(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_over_two_mib_is_too_large(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """拼接后 >2 MiB → TOO_LARGE，不传原文。"""
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=[b"a" * (2 * 1024 * 1024 + 1)]
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=[b"a" * (2 * 1024 * 1024 + 1)])
     assert response["status"] == "too_large"
     assert "raw_b64" not in response
 
 
-def test_settlement_query_over_line_limit_is_too_large(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_over_line_limit_is_too_large(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """拼接后 >20000 行 → TOO_LARGE，不传原文。"""
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=[b"a\n" * 20001]
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=[b"a\n" * 20001])
     assert response["status"] == "too_large"
     assert "raw_b64" not in response
 
 
-def test_settlement_query_error_id_is_query_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_settlement_query_error_id_is_query_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """柜台 ErrorID!=0 → QUERY_ERROR（不得当成空结果）。"""
     response, _field, _rid = _run_settlement_query(
         monkeypatch,
@@ -336,9 +306,7 @@ def test_settlement_query_raw_text_never_logged(
     """INV-S3-01/W3-14 相关：worker 日志只含分类/包数/字节数，不含原文。"""
     caplog.set_level(logging.INFO)
     packets = [_TEXT.encode("gbk")]
-    response, _field, _rid = _run_settlement_query(
-        monkeypatch, tmp_path, packets=packets
-    )
+    response, _field, _rid = _run_settlement_query(monkeypatch, tmp_path, packets=packets)
     assert response["status"] == "ok"
     assert "SECRET_RAW_TOKEN" not in caplog.text
     assert "客户权益" not in caplog.text
@@ -426,16 +394,10 @@ def test_settlement_query_bislast_false_emits_nothing_and_is_purged(
             }
         )
         time.sleep(0.3)
-        assert not [
-            item
-            for item in _drain(query_q)
-            if item.get("type") == W.SETTLEMENT_INFO
-        ]
+        assert not [item for item in _drain(query_q) if item.get("type") == W.SETTLEMENT_INFO]
         with W._SETTLEMENT_LOCK:
             assert 202 in W._SETTLEMENT_PACKETS
-        cleared = W._purge_stale_settlement_requests(
-            now=time.monotonic() + W._SETTLEMENT_PENDING_TTL_SECONDS + 1
-        )
+        cleared = W._purge_stale_settlement_requests(now=time.monotonic() + W._SETTLEMENT_PENDING_TTL_SECONDS + 1)
         assert cleared >= 1
         with W._SETTLEMENT_LOCK:
             assert 202 not in W._SETTLEMENT_PACKETS
@@ -467,11 +429,7 @@ def test_settlement_query_rejects_non_yyyymmdd_without_killing_worker(
         import time
 
         time.sleep(0.2)
-        assert not [
-            item
-            for item in _drain(query_q)
-            if item.get("type") in (W.SETTLEMENT_INFO, W.QUERY_ERROR)
-        ]
+        assert not [item for item in _drain(query_q) if item.get("type") in (W.SETTLEMENT_INFO, W.QUERY_ERROR)]
         # worker 未退出：再发合法请求仍能得到结果。
         cmd_q.put(
             {

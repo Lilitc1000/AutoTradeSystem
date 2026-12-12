@@ -35,8 +35,7 @@ def run_alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 

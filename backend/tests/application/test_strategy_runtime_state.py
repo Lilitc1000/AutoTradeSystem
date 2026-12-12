@@ -220,9 +220,7 @@ class TestSymbolsPayload:
 
 
 class TestRedisStore:
-    async def test_write_read_delete_roundtrip(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_write_read_delete_roundtrip(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeRedis()
         monkeypatch.setattr(state_store, "_client", lambda: fake)
         symbols = state_store.symbols_payload(
@@ -253,9 +251,7 @@ class TestRedisStore:
         assert await state_store.read_runtime_state(INSTANCE_ID) is None
         assert state_store.seq_key(INSTANCE_ID) not in fake.strings
 
-    async def test_redis_failure_is_swallowed_for_write(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_redis_failure_is_swallowed_for_write(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(state_store, "_client", lambda: _FakeRedis(fail=True))
         await state_store.write_runtime_state(
             instance_id=INSTANCE_ID,
@@ -268,9 +264,7 @@ class TestRedisStore:
             symbols={},
         )
 
-    async def test_corrupt_cache_falls_back_to_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_corrupt_cache_falls_back_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeRedis()
         fake.hashes[state_store.runtime_key(INSTANCE_ID)] = {
             "schema_version": "99",
@@ -395,9 +389,7 @@ class TestStateApiSource:
         assert result["symbols"]["rb"]["rules"]["trend"]["last_bar_source"] is None
         assert result["status"] == "RUNNING"
 
-    async def test_redis_miss_falls_back_to_db(
-        self, state_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_redis_miss_falls_back_to_db(self, state_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_instance(state_db)
 
         async def fake_read(_instance_id: str) -> None:
@@ -416,18 +408,14 @@ class TestStateApiSource:
         assert result["symbols"]["i"]["bar_blocked_reason"] is None
         assert result["symbols"]["i"]["rules"]["trend"]["last_bar_source"] is None
 
-    async def test_symbol_filter_on_redis_hit(
-        self, state_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_symbol_filter_on_redis_hit(self, state_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await _seed_instance(state_db)
 
         async def fake_read(_instance_id: str) -> dict[str, Any]:
             return {"symbols": {"rb": {"rules": {}, "declared": {}}}}
 
         monkeypatch.setattr(strategy_state_payload, "read_runtime_state", fake_read)
-        result = await strategy_service.get_instance_state(
-            INSTANCE_ID, symbol="i"
-        )
+        result = await strategy_service.get_instance_state(INSTANCE_ID, symbol="i")
         # 请求的 symbol 不在缓存 → 回源 DB，不能返回空 symbols 假装声明过
         assert result["source"] == "db"
         assert set(result["symbols"]) == {"i"}

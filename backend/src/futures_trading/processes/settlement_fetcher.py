@@ -244,9 +244,7 @@ class SettlementFetcher(ProcessBase):
         self._clock = clock or now_cst
         self._sleep = sleep or asyncio.sleep
         self._owner = f"{self.name}:{uuid.uuid4().hex[:12]}"
-        self._session_gate = SessionGate(
-            settings.settlement_fetch_session_interval_seconds
-        )
+        self._session_gate = SessionGate(settings.settlement_fetch_session_interval_seconds)
         # INV-S3-13：全局单实例 lease 是否已由本进程持有。
         self._owner_lease_held = False
         # 每日定时入队按“本地自然日”去重（与启动/登录补拉幂等，不重复行）。
@@ -292,12 +290,8 @@ class SettlementFetcher(ProcessBase):
                     await job_queue.release_expired_leases(now=now)
                     await job_queue.close_stale_windows(now=now)
                 except Exception as exc:  # noqa: BLE001 - 单轮 DB 异常不退出进程
-                    self.logger.warning(
-                        "结算单拉取窗口维护失败（下一轮重试）：%s", exc
-                    )
-                    await self._wait_or_stop(
-                        settings.settlement_fetch_poll_seconds
-                    )
+                    self.logger.warning("结算单拉取窗口维护失败（下一轮重试）：%s", exc)
+                    await self._wait_or_stop(settings.settlement_fetch_poll_seconds)
                     continue
                 # 每日定时入队必须在窗口外也执行：DAY_ONLY 无主窗口，若只在
                 # 18:30–23:00 内判断，则次日 09:00 的补拉 job 永远不会创建。
@@ -308,17 +302,13 @@ class SettlementFetcher(ProcessBase):
                     await self._sleep_until_window(now)
                     continue
                 if not await self._ensure_owner_lease():
-                    self.logger.info(
-                        "结算单拉取 owner lease 被其它实例持有，本进程等待（不 claim）"
-                    )
+                    self.logger.info("结算单拉取 owner lease 被其它实例持有，本进程等待（不 claim）")
                     await self._wait_or_stop(settings.settlement_fetch_poll_seconds)
                     continue
                 try:
                     await self._drain_once(now)
                 except Exception as exc:  # noqa: BLE001 - claim 失败退避，不拖垮进程
-                    self.logger.warning(
-                        "结算单拉取 claim/处理异常（下一轮重试）：%s", exc
-                    )
+                    self.logger.warning("结算单拉取 claim/处理异常（下一轮重试）：%s", exc)
                 await self._wait_or_stop(settings.settlement_fetch_poll_seconds)
         finally:
             await self._release_owner_lease()
@@ -338,9 +328,7 @@ class SettlementFetcher(ProcessBase):
                 if str(current or "") != self._owner:
                     self._owner_lease_held = False
                     return False
-                await client.set(
-                    OWNER_LEASE_KEY, self._owner, ex=_OWNER_LEASE_TTL_SECONDS
-                )
+                await client.set(OWNER_LEASE_KEY, self._owner, ex=_OWNER_LEASE_TTL_SECONDS)
                 return True
             acquired = await client.set(
                 OWNER_LEASE_KEY,
@@ -369,9 +357,7 @@ class SettlementFetcher(ProcessBase):
 
     async def _preflight(self) -> None:
         if not str(settings.settings_encryption_key or "").strip():
-            raise RuntimeError(
-                "SETTINGS_ENCRYPTION_KEY 缺失：无法解密账号凭证，结算单拉取拒绝启动"
-            )
+            raise RuntimeError("SETTINGS_ENCRYPTION_KEY 缺失：无法解密账号凭证，结算单拉取拒绝启动")
         async with database.session() as session:
             await session.execute(text("SELECT 1"))
         client = self._redis_client()
@@ -412,13 +398,10 @@ class SettlementFetcher(ProcessBase):
                 )
                 continue
             except Exception as exc:  # noqa: BLE001 - 单日入队失败不拖垮启动
-                self.logger.warning(
-                    "启动补拉 day=%s 失败（继续其他日期）：%s", day, exc
-                )
+                self.logger.warning("启动补拉 day=%s 失败（继续其他日期）：%s", day, exc)
                 continue
             self.logger.info(
-                "启动补拉 day=%s candidates=%s written=%s skipped_window=%s "
-                "skipped_unsupported=%s",
+                "启动补拉 day=%s candidates=%s written=%s skipped_window=%s skipped_unsupported=%s",
                 day,
                 result.candidates,
                 result.written,
@@ -428,11 +411,7 @@ class SettlementFetcher(ProcessBase):
 
     async def _all_account_ids(self) -> list[int]:
         async with database.session() as session:
-            rows = (
-                await session.execute(
-                    select(TradeAccount.id).order_by(TradeAccount.id)
-                )
-            ).scalars().all()
+            rows = (await session.execute(select(TradeAccount.id).order_by(TradeAccount.id))).scalars().all()
         return [int(value) for value in rows if value is not None]
 
     async def _enqueue_daily(self, now: datetime) -> None:
@@ -465,22 +444,17 @@ class SettlementFetcher(ProcessBase):
             # 当天已检查（非交易日）：标记以避免每轮重复查询/刷日志；
             # 日历异常分支不标记，保留下一轮重试。
             self._last_daily_enqueue_day = today
-            self.logger.info(
-                "每日结算入队跳过 day=%s reason=skipped_non_trading_day", today
-            )
+            self.logger.info("每日结算入队跳过 day=%s reason=skipped_non_trading_day", today)
             return
         try:
             account_ids = await self._all_account_ids()
         except Exception as exc:  # noqa: BLE001 - DB 异常下一轮重试，不标记完成
-            self.logger.warning(
-                "每日结算入队读取账号失败（下一轮重试）：%s", exc
-            )
+            self.logger.warning("每日结算入队读取账号失败（下一轮重试）：%s", exc)
             return
         if not account_ids:
             self._last_daily_enqueue_day = today
             self.logger.info(
-                "每日结算入队 day=%s candidates=0 written=0 skipped_window=0 "
-                "skipped_unsupported=0（无交易账号）",
+                "每日结算入队 day=%s candidates=0 written=0 skipped_window=0 skipped_unsupported=0（无交易账号）",
                 today,
             )
             return
@@ -492,14 +466,11 @@ class SettlementFetcher(ProcessBase):
                 now=now,
             )
         except Exception as exc:  # noqa: BLE001 - 入队失败下一轮重试，不标记完成
-            self.logger.warning(
-                "每日结算入队失败 day=%s（下一轮重试）：%s", today, exc
-            )
+            self.logger.warning("每日结算入队失败 day=%s（下一轮重试）：%s", today, exc)
             return
         self._last_daily_enqueue_day = today
         self.logger.info(
-            "每日结算入队 day=%s candidates=%s written=%s skipped_window=%s "
-            "skipped_unsupported=%s",
+            "每日结算入队 day=%s candidates=%s written=%s skipped_window=%s skipped_unsupported=%s",
             today,
             result.candidates,
             result.written,
@@ -516,11 +487,7 @@ class SettlementFetcher(ProcessBase):
                 start = datetime.combine(day, spec.start, tzinfo=CST)
                 if start > local:
                     candidates.append(start)
-        delay = (
-            min((moment - local).total_seconds() for moment in candidates)
-            if candidates
-            else 300.0
-        )
+        delay = min((moment - local).total_seconds() for moment in candidates) if candidates else 300.0
         await self._wait_or_stop(min(max(delay, 1.0), 300.0))
 
     async def _drain_once(self, now: datetime) -> None:
@@ -590,17 +557,13 @@ class SettlementFetcher(ProcessBase):
                     now=self._now(),
                 )
             except Exception as finish_exc:  # noqa: BLE001 - lease 过期会回收
-                self.logger.warning(
-                    "结算单作业失败写回失败 job=%s：%s", job.id, finish_exc
-                )
+                self.logger.warning("结算单作业失败写回失败 job=%s：%s", job.id, finish_exc)
 
     async def _process(self, job: job_queue.FetchJob) -> None:
         now = self._now()
         meta = await self._load_account_meta(job.account_id)
         if meta is None:
-            await self._cancel(
-                job, job_queue.ERROR_ACCOUNT_DELETED, "账号已删除，取消拉取"
-            )
+            await self._cancel(job, job_queue.ERROR_ACCOUNT_DELETED, "账号已删除，取消拉取")
             return
         # SIMNOW_7X24 不支持结算拉取：历史遗留 job 可能仍被 claim（旧版入队
         # 未按 profile 跳过），这里读到账号 meta 后直接取消，绝不发起会话。
@@ -640,14 +603,10 @@ class SettlementFetcher(ProcessBase):
             )
             return
         if job.account_id not in snapshot.known_ids:
-            await self._cancel(
-                job, job_queue.ERROR_ACCOUNT_DELETED, "账号已删除，取消拉取"
-            )
+            await self._cancel(job, job_queue.ERROR_ACCOUNT_DELETED, "账号已删除，取消拉取")
             return
 
-        result = await self._fetch(
-            job, snapshot=snapshot, profile=meta.ctp_session_profile
-        )
+        result = await self._fetch(job, snapshot=snapshot, profile=meta.ctp_session_profile)
         if not result.ok:
             await self._fail_job(job, result, now=self._now())
             return
@@ -655,14 +614,10 @@ class SettlementFetcher(ProcessBase):
         # 查询完成到导入前复核账号（INV-S3-11）：删除/变更都不拿旧凭证结果写新账号。
         problem = await self._recheck_account(meta)
         if problem == "deleted":
-            await self._cancel(
-                job, job_queue.ERROR_ACCOUNT_DELETED, "账号在查询期间被删除"
-            )
+            await self._cancel(job, job_queue.ERROR_ACCOUNT_DELETED, "账号在查询期间被删除")
             return
         if problem == "changed":
-            await self._cancel(
-                job, job_queue.ERROR_ACCOUNT_CHANGED, "账号在查询期间被修改"
-            )
+            await self._cancel(job, job_queue.ERROR_ACCOUNT_CHANGED, "账号在查询期间被修改")
             return
 
         try:
@@ -740,9 +695,7 @@ class SettlementFetcher(ProcessBase):
             return
 
         if imported.get("already_present"):
-            await job_queue.mark_success(
-                job.id, lease_owner=self._owner, already_present=True, now=self._now()
-            )
+            await job_queue.mark_success(job.id, lease_owner=self._owner, already_present=True, now=self._now())
             return
         await job_queue.mark_success(
             job.id,
@@ -761,9 +714,7 @@ class SettlementFetcher(ProcessBase):
             result.provider or "-",
         )
 
-    async def _cancel(
-        self, job: job_queue.FetchJob, error_code: str, message: str
-    ) -> None:
+    async def _cancel(self, job: job_queue.FetchJob, error_code: str, message: str) -> None:
         await job_queue.mark_cancelled(
             job.id,
             lease_owner=self._owner,
@@ -771,9 +722,7 @@ class SettlementFetcher(ProcessBase):
             error_msg=message,
             now=self._now(),
         )
-        self.logger.warning(
-            "结算单作业取消 job=%s account=%s code=%s", job.id, job.account_id, error_code
-        )
+        self.logger.warning("结算单作业取消 job=%s account=%s code=%s", job.id, job.account_id, error_code)
 
     async def _cleanup(self) -> None:
         """关闭 MessageBus 连接（ProcessBase 只负责心跳 Redis）。"""
@@ -794,9 +743,7 @@ class SettlementFetcher(ProcessBase):
             return AccountMeta(
                 account_id=int(row.id),
                 updated_at=row.updated_at,
-                ctp_session_profile=ctp_session_profile_or_default(
-                    row.ctp_session_profile
-                ),
+                ctp_session_profile=ctp_session_profile_or_default(row.ctp_session_profile),
             )
 
     async def _recheck_account(self, meta: AccountMeta) -> str | None:
@@ -814,20 +761,12 @@ class SettlementFetcher(ProcessBase):
         async with database.session() as session:
             row = await session.get(TradeAccount, account_id)
             if row is None:
-                raise DirectQueryError(
-                    job_queue.ERROR_ACCOUNT_DELETED, "账号不存在"
-                )
+                raise DirectQueryError(job_queue.ERROR_ACCOUNT_DELETED, "账号不存在")
             try:
                 password = decrypt(row.encrypted_password)
-                auth_code = (
-                    decrypt(row.encrypted_auth_code)
-                    if row.encrypted_auth_code
-                    else ""
-                )
+                auth_code = decrypt(row.encrypted_auth_code) if row.encrypted_auth_code else ""
             except Exception as exc:
-                raise DirectQueryError(
-                    job_queue.ERROR_CREDENTIAL_INVALID, "账号凭证不可解密"
-                ) from exc
+                raise DirectQueryError(job_queue.ERROR_CREDENTIAL_INVALID, "账号凭证不可解密") from exc
             config = CtpConfig(
                 broker_id=row.broker_id,
                 user_id=row.user_id,
@@ -870,12 +809,8 @@ class SettlementFetcher(ProcessBase):
             return result
         # G 探测本身可能等待到跨入交易时段；用当前时刻重新判定。
         moment = self._now()
-        if (
-            not trade_connection_allowed(profile, moment)
-            and (
-                snapshot.is_active(job.account_id)
-                or snapshot.is_retained(job.account_id)
-            )
+        if not trade_connection_allowed(profile, moment) and (
+            snapshot.is_active(job.account_id) or snapshot.is_retained(job.account_id)
         ):
             # 2026-11-25 事故：18:30 主窗口开始、夜盘 20:55 才重连 CTP，
             # 窗口开启前的 NO_SESSION 是预期状态；推迟到 20:55 而不是按
@@ -883,8 +818,7 @@ class SettlementFetcher(ProcessBase):
             return self._defer_to_trade_window(
                 profile,
                 moment,
-                "CTP 交易连接窗口未开启（active/retained 账号网关无会话），"
-                "推迟到下一窗口",
+                "CTP 交易连接窗口未开启（active/retained 账号网关无会话），推迟到下一窗口",
                 provider=CHANNEL_GATEWAY,
             )
         if job.account_id in snapshot.retained_ids:
@@ -917,9 +851,7 @@ class SettlementFetcher(ProcessBase):
             retry_at=next_trade_connection_open(profile, now),
         )
 
-    async def _fail_job(
-        self, job: job_queue.FetchJob, result: ChannelResult, *, now: datetime
-    ) -> None:
+    async def _fail_job(self, job: job_queue.FetchJob, result: ChannelResult, *, now: datetime) -> None:
         """失败收敛；``DEFERRED`` 推迟到指定窗口，其余走作业队列表退避。"""
         code = result.error_code or job_queue.ERROR_NETWORK
         delay: int | None = None
@@ -1035,9 +967,7 @@ class SettlementFetcher(ProcessBase):
                 "NO_SESSION": GATEWAY_NO_SESSION,
                 "SESSION_NOT_READY": job_queue.ERROR_GATEWAY_UNAVAILABLE,
             }.get(error_code.upper(), job_queue.ERROR_GATEWAY_UNAVAILABLE)
-            return ChannelResult.failure(
-                code, error_code or "网关返回失败", provider=CHANNEL_GATEWAY
-            )
+            return ChannelResult.failure(code, error_code or "网关返回失败", provider=CHANNEL_GATEWAY)
         raw_b64 = str(payload.get("raw_b64") or "")
         if not raw_b64:
             return ChannelResult.failure(
@@ -1053,9 +983,7 @@ class SettlementFetcher(ProcessBase):
             provider=CHANNEL_GATEWAY,
         )
 
-    async def _direct_query(
-        self, job: job_queue.FetchJob, *, profile: CtpSessionProfile
-    ) -> ChannelResult:
+    async def _direct_query(self, job: job_queue.FetchJob, *, profile: CtpSessionProfile) -> ChannelResult:
         """D 通道：先按会话间隔节流，再复核运行态/窗口，最后起 worker。
 
         原实现把节流和读凭证放在二次复核之后，20s 的 ``SessionGate.wait`` 可能
@@ -1119,8 +1047,7 @@ class SettlementFetcher(ProcessBase):
             # （网关不为 inactive 账号常连），仍属高风险操作，留明确日志便于
             # 与 trade_gateway 会话时间线对照；不含凭证/PII。
             self.logger.warning(
-                "inactive direct settlement during trading account=%s job=%s "
-                "window=%s profile=%s",
+                "inactive direct settlement during trading account=%s job=%s window=%s profile=%s",
                 job.account_id,
                 job.id,
                 deadline.isoformat(),
@@ -1141,9 +1068,7 @@ class SettlementFetcher(ProcessBase):
         except DirectQueryError as exc:
             return ChannelResult.failure(exc.code, str(exc), provider=CHANNEL_DIRECT)
         except TimeoutError as exc:
-            return ChannelResult.failure(
-                job_queue.ERROR_NETWORK, f"D 通道超时：{exc}", provider=CHANNEL_DIRECT
-            )
+            return ChannelResult.failure(job_queue.ERROR_NETWORK, f"D 通道超时：{exc}", provider=CHANNEL_DIRECT)
         except Exception as exc:  # noqa: BLE001 - worker 启动/崩溃按网络失败
             return ChannelResult.failure(
                 job_queue.ERROR_NETWORK,
@@ -1221,17 +1146,13 @@ class SettlementFetcher(ProcessBase):
                     break
             if not ready:
                 if auth_error:
-                    raise DirectQueryError(
-                        job_queue.ERROR_AUTH, "CTP 认证/登录失败"
-                    )
+                    raise DirectQueryError(job_queue.ERROR_AUTH, "CTP 认证/登录失败")
                 if not worker.is_alive():
                     raise DirectQueryError(
                         job_queue.ERROR_NETWORK,
                         f"worker 提前退出 exitcode={worker.exitcode}",
                     )
-                raise DirectQueryError(
-                    job_queue.ERROR_NETWORK, "等待 CTP READY 超时"
-                )
+                raise DirectQueryError(job_queue.ERROR_NETWORK, "等待 CTP READY 超时")
 
             request_id = 1
             cmd_q.put(

@@ -71,9 +71,7 @@ def runtime_config_from_version(
 
     raw_timeframes = plan.get("timeframes")
     timeframes: dict[str, Any] = raw_timeframes if isinstance(raw_timeframes, dict) else {}
-    evaluation = [
-        str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)
-    ]
+    evaluation = [str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)]
     if not evaluation:
         evaluation = list(dict.fromkeys(item["interval"] for item in subscriptions))
     execution = timeframes.get("execution")
@@ -112,11 +110,7 @@ def rule_summaries(
     if not isinstance(plan, dict):
         return [], []
     raw_plan_rules = plan.get("rules")
-    plan_rules = (
-        [rule for rule in raw_plan_rules if isinstance(rule, dict)]
-        if isinstance(raw_plan_rules, list)
-        else []
-    )
+    plan_rules = [rule for rule in raw_plan_rules if isinstance(rule, dict)] if isinstance(raw_plan_rules, list) else []
     ir_rules: dict[str, dict[str, Any]] = {}
     if isinstance(ir, dict):
         raw_ir_rules = ir.get("rules")
@@ -126,9 +120,7 @@ def rule_summaries(
                     ir_rules[str(rule["id"])] = rule
     raw_timeframes = plan.get("timeframes")
     timeframes: dict[str, Any] = raw_timeframes if isinstance(raw_timeframes, dict) else {}
-    default_evaluation = [
-        str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)
-    ]
+    default_evaluation = [str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)]
     default_execution = timeframes.get("execution")
     summaries: list[dict[str, Any]] = []
     chains: list[str] = []
@@ -138,17 +130,13 @@ def rule_summaries(
             continue
         ir_rule: dict[str, Any] = ir_rules.get(rule_id) or {}
         raw_execution = rule.get("execution")
-        execution: dict[str, Any] = (
-            raw_execution if isinstance(raw_execution, dict) else {}
-        )
+        execution: dict[str, Any] = raw_execution if isinstance(raw_execution, dict) else {}
         execution_timeframe = execution.get("timeframe") or default_execution
         mode = execution.get("mode") or "next_open"
         evaluate_on = [
             str(tf) for tf in (ir_rule.get("evaluate_on") or []) if isinstance(tf, str)
         ] or default_evaluation
-        rule_timeframes = [
-            str(tf) for tf in (ir_rule.get("timeframes") or []) if isinstance(tf, str)
-        ]
+        rule_timeframes = [str(tf) for tf in (ir_rule.get("timeframes") or []) if isinstance(tf, str)]
         state_machine = ir_rule.get("state_machine")
         states: dict[str, Any] | None = None
         if isinstance(state_machine, dict):
@@ -205,9 +193,7 @@ def strategy_dict(
         None,
     )
     data["code"] = (current.code if current else row.code) or ""
-    data["params_schema"] = (
-        current.params_schema if current else row.params_schema
-    ) or {}
+    data["params_schema"] = (current.params_schema if current else row.params_schema) or {}
     # §8.2：生效值 = 当前版本 params.risk 合并默认；running 实例存在时只读。
     risk_limits, risk_source = describe_risk(current.params if current else None)
     data["risk_limits"] = risk_limits

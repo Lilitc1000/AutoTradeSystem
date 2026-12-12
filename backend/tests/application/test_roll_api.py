@@ -55,15 +55,11 @@ async def api_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     return db
 
 
-def _user(
-    *, user_id: int, username: str, role: str = "user"
-) -> Any:
+def _user(*, user_id: int, username: str, role: str = "user") -> Any:
     return SimpleNamespace(id=user_id, username=username, role=role)
 
 
-async def _seed_owner(
-    db: Database, *, username: str, role: str = "user"
-) -> int:
+async def _seed_owner(db: Database, *, username: str, role: str = "user") -> int:
     async with db.session() as session:
         user = WebUser(
             username=username,
@@ -75,9 +71,7 @@ async def _seed_owner(
         return int(user.id)
 
 
-async def _seed_account(
-    db: Database, *, owner_id: int, name: str, is_active: bool = True
-) -> int:
+async def _seed_account(db: Database, *, owner_id: int, name: str, is_active: bool = True) -> int:
     async with db.session() as session:
         account = TradeAccount(
             owner_id=owner_id,
@@ -258,9 +252,7 @@ def _install_manual_env(
     monkeypatch.setattr(detector, "_position_cap", _cap_not_configured)
 
 
-def _patch_scope_accounts(
-    monkeypatch: pytest.MonkeyPatch, mapping: dict[int, list[int]]
-) -> None:
+def _patch_scope_accounts(monkeypatch: pytest.MonkeyPatch, mapping: dict[int, list[int]]) -> None:
     async def _ids(owner_id: int) -> list[int]:
         return list(mapping.get(int(owner_id), []))
 
@@ -333,14 +325,10 @@ class TestAuthAndScope:
         b = await _seed_owner(api_db, username="api-b")
         admin = await _seed_owner(api_db, username="api-admin", role="admin")
         ca = await _seed_account(api_db, owner_id=a, name="api-a-1")
-        ca_retained = await _seed_account(
-            api_db, owner_id=a, name="api-a-2", is_active=False
-        )
+        ca_retained = await _seed_account(api_db, owner_id=a, name="api-a-2", is_active=False)
         cb = await _seed_account(api_db, owner_id=b, name="api-b-1")
         await _seed_plan(api_db, plan_id="roll-a1", owner_id=a, account_id=ca)
-        await _seed_plan(
-            api_db, plan_id="roll-a2", owner_id=a, account_id=ca_retained
-        )
+        await _seed_plan(api_db, plan_id="roll-a2", owner_id=a, account_id=ca_retained)
         await _seed_plan(api_db, plan_id="roll-b1", owner_id=b, account_id=cb)
         _patch_scope_accounts(monkeypatch, {a: [ca, ca_retained], b: [cb], admin: []})
 
@@ -350,45 +338,31 @@ class TestAuthAndScope:
 
         # 普通用户越权 403（沿用 account_scope 既有语义）。
         with pytest.raises(HTTPException) as exc:
-            await router_module.list_all(
-                _user(user_id=b, username="api-b"), owner_id=a
-            )
+            await router_module.list_all(_user(user_id=b, username="api-b"), owner_id=a)
         assert exc.value.status_code == 403
 
         # 管理员默认只看自己；显式 owner_id 才扩围。
-        empty = await router_module.list_all(
-            _user(user_id=admin, username="api-admin", role="admin")
-        )
+        empty = await router_module.list_all(_user(user_id=admin, username="api-admin", role="admin"))
         assert empty["rolls"] == []
-        widened = await router_module.list_all(
-            _user(user_id=admin, username="api-admin", role="admin"), owner_id=b
-        )
+        widened = await router_module.list_all(_user(user_id=admin, username="api-admin", role="admin"), owner_id=b)
         assert [row["plan_id"] for row in widened["rolls"]] == ["roll-b1"]
 
-        filtered = await router_module.list_all(
-            _user(user_id=a, username="api-a"), status="waiting_exec_bar"
-        )
+        filtered = await router_module.list_all(_user(user_id=a, username="api-a"), status="waiting_exec_bar")
         assert {row["plan_id"] for row in filtered["rolls"]} == {"roll-a1", "roll-a2"}
 
         # 显式 account_id：仅该账号计划（账号隔离）。
-        single = await router_module.list_all(
-            _user(user_id=a, username="api-a"), account_id=ca
-        )
+        single = await router_module.list_all(_user(user_id=a, username="api-a"), account_id=ca)
         assert [row["plan_id"] for row in single["rolls"]] == ["roll-a1"]
 
         with pytest.raises(HTTPException) as exc:
-            await router_module.list_all(
-                _user(user_id=a, username="api-a"), status="NOT_A_STATUS"
-            )
+            await router_module.list_all(_user(user_id=a, username="api-a"), status="NOT_A_STATUS")
         assert exc.value.status_code == 422
         detail = exc.value.detail
         assert isinstance(detail, dict)
         assert detail["code"] == "VALIDATION_ERROR"
         assert detail["context"] == {"status": "NOT_A_STATUS"}
 
-    async def test_detail_and_actions_reject_non_owner_as_403(
-        self, api_db: Database
-    ) -> None:
+    async def test_detail_and_actions_reject_non_owner_as_403(self, api_db: Database) -> None:
         a = await _seed_owner(api_db, username="api-owner")
         b = await _seed_owner(api_db, username="api-other")
         ca = await _seed_account(api_db, owner_id=a, name="api-owner-1")
@@ -403,15 +377,9 @@ class TestAuthAndScope:
 
         for call in (
             lambda: router_module.detail("roll-owner", other),
-            lambda: router_module.retry(
-                "roll-owner", router_module.RollAction(), other
-            ),
-            lambda: router_module.cancel(
-                "roll-owner", router_module.RollAction(), other
-            ),
-            lambda: router_module.manual_resolve(
-                "roll-owner", router_module.RollResolve(reason="已线下处理"), other
-            ),
+            lambda: router_module.retry("roll-owner", router_module.RollAction(), other),
+            lambda: router_module.cancel("roll-owner", router_module.RollAction(), other),
+            lambda: router_module.manual_resolve("roll-owner", router_module.RollResolve(reason="已线下处理"), other),
         ):
             with pytest.raises(HTTPException) as exc:
                 await call()
@@ -429,9 +397,7 @@ class TestAuthAndScope:
 
 
 class TestManualCreate:
-    async def test_dry_run_has_no_side_effects(
-        self, api_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_dry_run_has_no_side_effects(self, api_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         owner = await _seed_owner(api_db, username="api-dry")
         ca = await _seed_account(api_db, owner_id=owner, name="api-dry-1")
         _install_manual_env(monkeypatch, account_id=ca)
@@ -490,19 +456,11 @@ class TestManualCreate:
         # rb 属 SHFE：平旧拆今仓 2 + 昨仓 3，再加开新腿。
         assert await _count(api_db, RollLeg) == 3
         async with api_db.session() as session:
-            plan = (
-                await session.execute(select(RollPlan))
-            ).scalar_one()
+            plan = (await session.execute(select(RollPlan))).scalar_one()
             assert plan.trigger_source == "manual"
             assert plan.owner_id == owner
             assert plan.status == "WAITING_EXEC_BAR"
-            audits = list(
-                (
-                    await session.execute(
-                        select(AuditLog).where(AuditLog.action == "roll.detected")
-                    )
-                ).scalars()
-            )
+            audits = list((await session.execute(select(AuditLog).where(AuditLog.action == "roll.detected"))).scalars())
             assert len(audits) == 1
             assert audits[0].actor == "api-real"
 
@@ -565,9 +523,7 @@ class TestManualCreate:
         assert context["reason"] == OBS_RETAINED
         assert await _count(api_db, RollPlan) == 0
 
-    async def test_create_rejects_other_owner_account_as_403(
-        self, api_db: Database
-    ) -> None:
+    async def test_create_rejects_other_owner_account_as_403(self, api_db: Database) -> None:
         a = await _seed_owner(api_db, username="api-ca")
         b = await _seed_owner(api_db, username="api-cb")
         ca = await _seed_account(api_db, owner_id=a, name="api-ca-1")
@@ -589,9 +545,7 @@ class TestManualCreate:
 
 
 class TestActions:
-    async def test_retry_only_manual_required_else_409(
-        self, api_db: Database
-    ) -> None:
+    async def test_retry_only_manual_required_else_409(self, api_db: Database) -> None:
         owner = await _seed_owner(api_db, username="api-retry")
         ca = await _seed_account(api_db, owner_id=owner, name="api-retry-1")
         await _seed_plan(
@@ -611,15 +565,11 @@ class TestActions:
         )
         user = _user(user_id=owner, username="api-retry")
 
-        result = await router_module.retry(
-            "roll-retry-ok", router_module.RollAction(reason="复核后重试"), user
-        )
+        result = await router_module.retry("roll-retry-ok", router_module.RollAction(reason="复核后重试"), user)
         assert result["status"] == "CLOSE_SUBMITTED"
 
         with pytest.raises(HTTPException) as exc:
-            await router_module.retry(
-                "roll-retry-bad", router_module.RollAction(), user
-            )
+            await router_module.retry("roll-retry-bad", router_module.RollAction(), user)
         assert exc.value.status_code == 409
         assert _detail_code(exc.value) == service.ERROR_STATE_INVALID
 
@@ -634,15 +584,11 @@ class TestActions:
             new_contract="rb2709",
         )
         with pytest.raises(HTTPException) as exc:
-            await router_module.retry(
-                "roll-retry-empty", router_module.RollAction(), user
-            )
+            await router_module.retry("roll-retry-empty", router_module.RollAction(), user)
         assert exc.value.status_code == 409
         assert _detail_code(exc.value) == service.ERROR_STATE_INVALID
 
-    async def test_manual_resolve_requires_reason_and_keeps_terminal(
-        self, api_db: Database
-    ) -> None:
+    async def test_manual_resolve_requires_reason_and_keeps_terminal(self, api_db: Database) -> None:
         owner = await _seed_owner(api_db, username="api-resolve")
         ca = await _seed_account(api_db, owner_id=owner, name="api-resolve-1")
         await _seed_plan(
@@ -670,22 +616,13 @@ class TestActions:
         )
         assert result["status"] == ROLL_STATUS_MANUAL_REQUIRED
         async with api_db.session() as session:
-            actions = [
-                row.action
-                for row in (
-                    await session.execute(select(AuditLog).order_by(AuditLog.id))
-                ).scalars()
-            ]
+            actions = [row.action for row in (await session.execute(select(AuditLog).order_by(AuditLog.id))).scalars()]
         assert "roll.manual_resolve" in actions
 
-    async def test_cancel_only_when_close_not_submitted(
-        self, api_db: Database
-    ) -> None:
+    async def test_cancel_only_when_close_not_submitted(self, api_db: Database) -> None:
         owner = await _seed_owner(api_db, username="api-cancel")
         ca = await _seed_account(api_db, owner_id=owner, name="api-cancel-1")
-        await _seed_plan(
-            api_db, plan_id="roll-cancel-ok", owner_id=owner, account_id=ca
-        )
+        await _seed_plan(api_db, plan_id="roll-cancel-ok", owner_id=owner, account_id=ca)
         await _seed_plan(
             api_db,
             plan_id="roll-cancel-filled",
@@ -696,15 +633,11 @@ class TestActions:
         )
         user = _user(user_id=owner, username="api-cancel")
 
-        result = await router_module.cancel(
-            "roll-cancel-ok", router_module.RollAction(reason="不需要移仓"), user
-        )
+        result = await router_module.cancel("roll-cancel-ok", router_module.RollAction(reason="不需要移仓"), user)
         assert result["status"] == "CANCELLED"
 
         with pytest.raises(HTTPException) as exc:
-            await router_module.cancel(
-                "roll-cancel-filled", router_module.RollAction(), user
-            )
+            await router_module.cancel("roll-cancel-filled", router_module.RollAction(), user)
         assert exc.value.status_code == 409
         assert _detail_code(exc.value) == service.ERROR_STATE_INVALID
 
@@ -718,35 +651,23 @@ class TestActions:
             new_contract="rb2711",
         )
         with pytest.raises(HTTPException) as exc:
-            await router_module.cancel(
-                "roll-cancel-prot", router_module.RollAction(), user
-            )
+            await router_module.cancel("roll-cancel-prot", router_module.RollAction(), user)
         assert exc.value.status_code == 409
         assert _detail_code(exc.value) == service.ERROR_STATE_INVALID
 
 
 class TestDetailContract:
-    async def test_detail_has_legs_events_costs_and_not_applicable(
-        self, api_db: Database
-    ) -> None:
+    async def test_detail_has_legs_events_costs_and_not_applicable(self, api_db: Database) -> None:
         owner = await _seed_owner(api_db, username="api-detail")
         ca = await _seed_account(api_db, owner_id=owner, name="api-detail-1")
-        await _seed_plan(
-            api_db, plan_id="roll-detail", owner_id=owner, account_id=ca
-        )
+        await _seed_plan(api_db, plan_id="roll-detail", owner_id=owner, account_id=ca)
         async with api_db.session() as session:
-            leg = (
-                await session.execute(
-                    select(RollLeg).where(RollLeg.leg_type == "CLOSE_OLD")
-                )
-            ).scalar_one()
+            leg = (await session.execute(select(RollLeg).where(RollLeg.leg_type == "CLOSE_OLD"))).scalar_one()
             leg.cost_basis_source = "BROKER_AVG"
             leg.cost_basis_price = Decimal("3000")
             await session.flush()
 
-        detail = await router_module.detail(
-            "roll-detail", _user(user_id=owner, username="api-detail")
-        )
+        detail = await router_module.detail("roll-detail", _user(user_id=owner, username="api-detail"))
 
         assert detail["account_id"] == ca
         assert detail["status"] == "WAITING_EXEC_BAR"
@@ -765,11 +686,7 @@ async def test_router_is_registered() -> None:
     """api_dashboard 必须注册换月路由；未登录 401 由路由依赖链验证。"""
     from futures_trading.processes import api_dashboard
 
-    paths = {
-        path
-        for path in api_dashboard.app.openapi()["paths"]
-        if path.startswith("/api/rolls")
-    }
+    paths = {path for path in api_dashboard.app.openapi()["paths"] if path.startswith("/api/rolls")}
     assert paths == {
         "/api/rolls",
         "/api/rolls/{plan_id}",

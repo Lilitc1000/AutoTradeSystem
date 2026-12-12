@@ -36,8 +36,10 @@ class ProbeBus:
         print(f"[bar] {payload.get('symbol')} {payload.get('interval_minutes')}m close={payload.get('close')}")
 
     async def publish(self, channel: str, payload: dict) -> None:
-        print(f"[{channel}] order={payload.get('order_id')} status={payload.get('status')} "
-              f"filled={payload.get('filled_quantity')} avg={payload.get('avg_fill_price')}")
+        print(
+            f"[{channel}] order={payload.get('order_id')} status={payload.get('status')} "
+            f"filled={payload.get('filled_quantity')} avg={payload.get('avg_fill_price')}"
+        )
 
 
 async def main() -> int:

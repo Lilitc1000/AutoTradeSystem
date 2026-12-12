@@ -67,9 +67,7 @@ async def _broker_position_snapshot(
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:
-        raw = await client.get(
-            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
-        )
+        raw = await client.get(f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}")
         if not raw:
             return [], SNAPSHOT_MISSING, "没有柜台持仓快照（同步尚未完成或已过期）"
         try:
@@ -93,9 +91,7 @@ async def _broker_position_snapshot(
             )
         if age < -BROKER_SNAPSHOT_FUTURE_TOLERANCE_SECONDS:
             return [], SNAPSHOT_STALE, "快照时间在未来（时钟异常）"
-        reconcile_raw = await client.get(
-            f"{settings.redis_key_prefix}:trade:reconcile:{account_id}"
-        )
+        reconcile_raw = await client.get(f"{settings.redis_key_prefix}:trade:reconcile:{account_id}")
         if not reconcile_raw:
             return [], SNAPSHOT_UNRELIABLE, "最近对账状态不可用"
         try:
@@ -104,9 +100,7 @@ async def _broker_position_snapshot(
             return [], SNAPSHOT_UNRELIABLE, "最近对账状态损坏"
         if not isinstance(reconcile_payload, dict) or reconcile_payload.get("ok") is not True:
             return [], SNAPSHOT_UNRELIABLE, "柜台对账未通过"
-        positions = [
-            row for row in (payload.get("positions") or []) if isinstance(row, dict)
-        ]
+        positions = [row for row in (payload.get("positions") or []) if isinstance(row, dict)]
         return positions, SNAPSHOT_OK, ""
     except Exception as exc:  # noqa: BLE001 - Redis 异常同样 fail-closed
         return [], SNAPSHOT_MISSING, f"柜台持仓快照读取失败: {exc}"
@@ -114,9 +108,7 @@ async def _broker_position_snapshot(
         await client.aclose()
 
 
-async def _local_avg_price(
-    session: Any, account_id: int, contract: str, direction: str
-) -> Decimal | None:
+async def _local_avg_price(session: Any, account_id: int, contract: str, direction: str) -> Decimal | None:
     """本账号该合约该方向的持仓均价（trades 账号级投影；柜台快照无均价字段）。
 
     账号级投影按（账号, 合约）分组并跨实例合并长短腿：保护单平仓实例与
@@ -130,9 +122,7 @@ async def _local_avg_price(
     Order.account_id)``（成交行账号缺失/不一致时按订单账号归属）；投影规则
     由 execution 的 ``PositionReadPort`` 实现复用，本模块不复制。
     """
-    positions = await get_position_read_port().account_positions_coalesced(
-        session, account_id
-    )
+    positions = await get_position_read_port().account_positions_coalesced(session, account_id)
     total_quantity = ZERO
     total_cost = ZERO
     for position in positions:
@@ -208,9 +198,7 @@ async def _require_position_and_price(
     )
 
 
-async def _latest_critical_risks(
-    session: Any, rows: list[ProtectiveOrder]
-) -> dict[str, dict[str, Any]]:
+async def _latest_critical_risks(session: Any, rows: list[ProtectiveOrder]) -> dict[str, dict[str, Any]]:
     """批量取每张保护单最近一条 CRITICAL ``PROTECTIVE_*`` 风险事件（只读）。
 
     契约：
@@ -243,11 +231,7 @@ async def _latest_critical_risks(
             continue
         expected_account = account_by_id.get(protective_id)
         detail_account = detail.get("account_id")
-        if (
-            expected_account is not None
-            and detail_account is not None
-            and str(detail_account) != str(expected_account)
-        ):
+        if expected_account is not None and detail_account is not None and str(detail_account) != str(expected_account):
             continue
         result[protective_id] = {
             "rule": event.rule,
@@ -288,9 +272,7 @@ async def list_protective_orders(
             raise ValidationError("oco_group 必须为非空字符串，最多 64 字符")
     async with database.session() as session:
         # R-26：列表稳定排序，避免同秒创建时翻页顺序漂移。
-        stmt = select(ProtectiveOrder).order_by(
-            ProtectiveOrder.created_at.desc(), ProtectiveOrder.id.desc()
-        )
+        stmt = select(ProtectiveOrder).order_by(ProtectiveOrder.created_at.desc(), ProtectiveOrder.id.desc())
         if not is_admin:
             stmt = stmt.where(ProtectiveOrder.owner_id == owner_id)
         elif owner_filter is not None:
@@ -321,11 +303,11 @@ async def list_armed_protective_orders() -> list[ProtectiveOrder]:
         return list(
             (
                 await session.execute(
-                    select(ProtectiveOrder)
-                    .where(ProtectiveOrder.status == "ARMED")
-                    .order_by(ProtectiveOrder.id)
+                    select(ProtectiveOrder).where(ProtectiveOrder.status == "ARMED").order_by(ProtectiveOrder.id)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
 
 
@@ -337,31 +319,19 @@ async def list_stuck_protective_orders(account_id: int | None = None) -> list[Pr
     对账恢复，否则保护单永久卡住、剩余仓位裸奔。
     """
     async with database.session() as session:
-        stmt = select(ProtectiveOrder).where(
-            ProtectiveOrder.status.in_(("TRIGGERED", "EXECUTING"))
-        )
+        stmt = select(ProtectiveOrder).where(ProtectiveOrder.status.in_(("TRIGGERED", "EXECUTING")))
         if account_id is not None:
             stmt = stmt.where(ProtectiveOrder.account_id == account_id)
-        return list(
-            (await session.execute(stmt.order_by(ProtectiveOrder.id))).scalars().all()
-        )
+        return list((await session.execute(stmt.order_by(ProtectiveOrder.id))).scalars().all())
 
 
-async def protective_order_statuses(
-    order_ids: list[str], *, db_session: AsyncSession | None = None
-) -> dict[str, str]:
+async def protective_order_statuses(order_ids: list[str], *, db_session: AsyncSession | None = None) -> dict[str, str]:
     """批量读取订单投影状态（撤单确认的 DB 回退来源）。"""
     if not order_ids:
         return {}
 
     async def _resolve(session: Any) -> dict[str, str]:
-        rows = (
-            await session.execute(
-                select(Order.order_id, Order.status).where(
-                    Order.order_id.in_(order_ids)
-                )
-            )
-        ).all()
+        rows = (await session.execute(select(Order.order_id, Order.status).where(Order.order_id.in_(order_ids)))).all()
         return {str(order_id): str(status) for order_id, status in rows}
 
     if db_session is not None:

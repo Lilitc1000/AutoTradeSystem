@@ -142,10 +142,7 @@ def test_duplicate_fund_aliases_choose_canonical_item() -> None:
 基础保证金 Initial Margin： 20.00  保证金占用 Margin Occupied： 10.00
 手 续 费 Commission： 1.00  交割手续费 Delivery Fee： 2.00
 """
-    funds = {
-        item["key"]: item["value"]
-        for item in parse_ctp_sections(text).sections["funds"]["items"]
-    }
+    funds = {item["key"]: item["value"] for item in parse_ctp_sections(text).sections["funds"]["items"]}
     assert funds == {"equity": "100.00", "margin": "10.00", "commission": "1.00"}
 
 
@@ -468,9 +465,7 @@ async def _document_counts(db, account_id: int) -> tuple[int, int]:
     async with db.session() as session:
         settlements = (
             await session.execute(
-                select(func.count()).select_from(models.Settlement).where(
-                    models.Settlement.account_id == account_id
-                )
+                select(func.count()).select_from(models.Settlement).where(models.Settlement.account_id == account_id)
             )
         ).scalar_one()
         documents = (
@@ -487,9 +482,7 @@ async def _document_counts(db, account_id: int) -> tuple[int, int]:
     return int(settlements), int(documents)
 
 
-async def test_document_failure_rolls_back_settlement_row(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_document_failure_rolls_back_settlement_row(db, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed_account(db, 501)
     monkeypatch.setattr(settlement_module, "database", db)
 
@@ -514,9 +507,7 @@ async def test_document_failure_rolls_back_settlement_row(
     assert await _document_counts(db, 501) == (0, 0)
 
 
-async def test_reimport_is_idempotent_and_reuses_sections_by_sha(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_reimport_is_idempotent_and_reuses_sections_by_sha(db, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed_account(db, 502)
     monkeypatch.setattr(settlement_module, "database", db)
     day = datetime(2026, 10, 21, 16, 0, tzinfo=UTC)
@@ -537,9 +528,7 @@ async def test_reimport_is_idempotent_and_reuses_sections_by_sha(
         document=document,
     )
     async with db.session() as session:
-        first = (
-            await session.execute(select(models.SettlementDocument))
-        ).scalars().one()
+        first = (await session.execute(select(models.SettlementDocument))).scalars().one()
         first_sha = first.raw_sha256
         assert first.raw_text == SAMPLE_CTP
         assert first.raw_bytes == len(SAMPLE_CTP.encode("utf-8"))
@@ -565,16 +554,12 @@ async def test_reimport_is_idempotent_and_reuses_sections_by_sha(
     )
     assert await _document_counts(db, 502) == (1, 1)
     async with db.session() as session:
-        stored = (
-            await session.execute(select(models.SettlementDocument))
-        ).scalars().one()
+        stored = (await session.execute(select(models.SettlementDocument))).scalars().one()
         assert stored.raw_sha256 == first_sha
         assert stored.sections["trades"]["status"] == "parsed"
 
 
-async def test_snapshot_and_json_minimal_sections(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_snapshot_and_json_minimal_sections(db, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed_account(db, 503)
     monkeypatch.setattr(settlement_module, "database", db)
     day = datetime(2026, 10, 21, 16, 0, tzinfo=UTC)
@@ -611,10 +596,10 @@ async def test_snapshot_and_json_minimal_sections(
 
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.SettlementDocument).order_by(models.SettlementDocument.id)
-            )
-        ).scalars().all()
+            (await session.execute(select(models.SettlementDocument).order_by(models.SettlementDocument.id)))
+            .scalars()
+            .all()
+        )
     snapshot, normalized = rows
     assert snapshot.raw_text is None
     assert snapshot.raw_format is None
@@ -630,9 +615,7 @@ async def test_snapshot_and_json_minimal_sections(
     assert normalized.sections["cash_flows"]["status"] == "absent"
 
 
-async def test_too_large_document_does_not_write_either_table(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_too_large_document_does_not_write_either_table(db, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed_account(db, 504)
     monkeypatch.setattr(settlement_module, "database", db)
     huge = "x\n" * (MAX_RAW_LINES + 1)

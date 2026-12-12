@@ -49,8 +49,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -64,9 +63,7 @@ async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -165,9 +162,7 @@ async def test_upgrade_adds_auth_required_default_true(alembic_env: str) -> None
             },
         ),
     )
-    defaulted = await _fetch_all(
-        url, "SELECT auth_required FROM trade_accounts WHERE id = 503"
-    )
+    defaulted = await _fetch_all(url, "SELECT auth_required FROM trade_accounts WHERE id = 503")
     assert defaulted[0].auth_required is True
 
     # NSight 类账号可显式关闭认证并持久化。
@@ -175,9 +170,7 @@ async def test_upgrade_adds_auth_required_default_true(alembic_env: str) -> None
         url,
         ("UPDATE trade_accounts SET auth_required = false WHERE id = 502", {}),
     )
-    updated = await _fetch_all(
-        url, "SELECT auth_required FROM trade_accounts WHERE id = 502"
-    )
+    updated = await _fetch_all(url, "SELECT auth_required FROM trade_accounts WHERE id = 502")
     assert updated[0].auth_required is False
 
     await _execute(url, ("DELETE FROM trade_accounts WHERE id = 503", {}))

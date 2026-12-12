@@ -83,9 +83,7 @@ class TestCommissionModes:
         assert fee == Decimal("5")
 
     def test_by_notional_keeps_decimal_precision(self) -> None:
-        model = make_model(
-            make_profile(commission_mode=CommissionMode.BY_NOTIONAL, open_rate=Decimal("0.000023"))
-        )
+        model = make_model(make_profile(commission_mode=CommissionMode.BY_NOTIONAL, open_rate=Decimal("0.000023")))
         fee = model.commission(
             Offset.OPEN,
             None,
@@ -99,9 +97,7 @@ class TestCommissionModes:
         assert fee == Decimal("2.453625")
 
     def test_broker_rate_adds_on_notional(self) -> None:
-        model = make_model(
-            make_profile(commission_mode=CommissionMode.BY_NOTIONAL, broker_rate=Decimal("0.00001"))
-        )
+        model = make_model(make_profile(commission_mode=CommissionMode.BY_NOTIONAL, broker_rate=Decimal("0.00001")))
         fee = model.commission(Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE)
         # 7 + 0.02 + 70000 × 0.00001
         assert fee == Decimal("7.72")
@@ -122,9 +118,7 @@ class TestCloseBuckets:
 
     def test_generic_close_uses_bucket_rates(self) -> None:
         model = make_model(make_profile())
-        today = model.commission(
-            Offset.CLOSE, CloseBucket.TODAY, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE
-        )
+        today = model.commission(Offset.CLOSE, CloseBucket.TODAY, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE)
         yesterday = model.commission(
             Offset.CLOSE, CloseBucket.YESTERDAY, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE
         )
@@ -155,9 +149,7 @@ class TestCloseBuckets:
             )
         )
         with pytest.raises(CostProfileIncompleteError, match="close_yesterday_rate"):
-            model.commission(
-                Offset.CLOSE_YESTERDAY, None, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE
-            )
+            model.commission(Offset.CLOSE_YESTERDAY, None, PRICE, QTY, MULT, symbol="rb", trade_date=TRADE_DATE)
 
     def test_conflicting_bucket_is_rejected(self) -> None:
         model = make_model(make_profile())
@@ -356,12 +348,8 @@ class TestVersionResolution:
         new = make_profile(effective_from=date(2026, 2, 2), open_per_lot=Decimal("5"))
         model = CostModel([old, new])
 
-        before = model.commission(
-            Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb", trade_date=date(2026, 2, 1)
-        )
-        on_boundary = model.commission(
-            Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb", trade_date=date(2026, 2, 2)
-        )
+        before = model.commission(Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb", trade_date=date(2026, 2, 1))
+        on_boundary = model.commission(Offset.OPEN, None, PRICE, QTY, MULT, symbol="rb", trade_date=date(2026, 2, 2))
         assert before == Decimal("6.02")
         assert on_boundary == Decimal("10.02")
 

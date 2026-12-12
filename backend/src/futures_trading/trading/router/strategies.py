@@ -233,9 +233,7 @@ async def dry_run(payload: DryRunRequest, user: CurrentUser) -> dict[str, Any]:
                 owner_id=user.id,
                 is_admin=_admin(user),
             )
-            dry_input = input_from_version_snapshot(
-                snapshot, sample_profile=payload.sample_profile
-            )
+            dry_input = input_from_version_snapshot(snapshot, sample_profile=payload.sample_profile)
         else:
             mode = normalize_strategy_mode(payload.mode)
             if mode not in ("IR", "CODE"):
@@ -292,9 +290,7 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
         raise _dry_run_error(exc) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await record_audit(
-        "strategy.create", user.username, {"strategy_id": result["strategy_id"]}
-    )
+    await record_audit("strategy.create", user.username, {"strategy_id": result["strategy_id"]})
     return result
 
 
@@ -311,9 +307,7 @@ async def list_all(
     if scope == "all" and not is_admin:
         raise _error(403, "SCOPE_FORBIDDEN", "只有管理员可以查看全部策略")
     if not is_admin:
-        return {
-            "strategies": await list_strategies(owner_id=user.id)
-        }
+        return {"strategies": await list_strategies(owner_id=user.id)}
     if owner_id is not None:
         if not await owner_exists(owner_id):
             raise _error(404, "OWNER_NOT_FOUND", "指定用户不存在")
@@ -325,9 +319,7 @@ async def list_all(
 
 @router.get("/instances")
 async def instances(user: CurrentUser) -> dict[str, Any]:
-    return {
-        "instances": await list_instances(owner_id=user.id, is_admin=_admin(user))
-    }
+    return {"instances": await list_instances(owner_id=user.id, is_admin=_admin(user))}
 
 
 @router.post("/instances/{instance_id}/start")
@@ -460,9 +452,7 @@ async def validate_plan_endpoint(payload: PlanValidateRequest, _user: CurrentUse
     if payload.plan is None:
         raise _error(422, "PLAN_MISSING", "缺少 STRATEGY_PLAN", path="/plan")
     try:
-        return validate_plan_payload(
-            payload.plan, mode=payload.mode, entrypoints=payload.entrypoints
-        )
+        return validate_plan_payload(payload.plan, mode=payload.mode, entrypoints=payload.entrypoints)
     except StrategyContractViolation as exc:
         raise _contract_violation(exc) from exc
 
@@ -475,9 +465,7 @@ async def validate_ir_endpoint(payload: IrValidateRequest, _user: CurrentUser) -
     if payload.ir is None:
         raise _error(422, "IR_INVALID", "缺少 IR 本体", path="/ir")
     try:
-        return validate_ir_payload(
-            payload.plan, payload.ir, params_schema=payload.params_schema
-        )
+        return validate_ir_payload(payload.plan, payload.ir, params_schema=payload.params_schema)
     except StrategyContractViolation as exc:
         raise _contract_violation(exc) from exc
 
@@ -499,17 +487,13 @@ async def expand_ir_endpoint(payload: IrExpandRequest, _user: CurrentUser) -> di
 @router.get("/{strategy_id}")
 async def detail(strategy_id: str, user: CurrentUser) -> dict[str, Any]:
     try:
-        return await get_strategy(
-            strategy_id, owner_id=user.id, is_admin=_admin(user)
-        )
+        return await get_strategy(strategy_id, owner_id=user.id, is_admin=_admin(user))
     except ValidationError as exc:
         raise _not_found() from exc
 
 
 @router.post("/{strategy_id}/versions")
-async def new_version(
-    strategy_id: str, payload: VersionCreate, user: CurrentUser
-) -> dict[str, Any]:
+async def new_version(strategy_id: str, payload: VersionCreate, user: CurrentUser) -> dict[str, Any]:
     try:
         result = await add_version(
             strategy_id,
@@ -544,9 +528,7 @@ async def new_version(
 
 
 @router.put("/{strategy_id}/current-version")
-async def switch_version(
-    strategy_id: str, payload: VersionSwitch, user: CurrentUser
-) -> dict[str, Any]:
+async def switch_version(strategy_id: str, payload: VersionSwitch, user: CurrentUser) -> dict[str, Any]:
     """C12：切换默认版本指针（运行中实例需先停止）。"""
     try:
         return await switch_current_version(
@@ -563,9 +545,7 @@ async def switch_version(
 
 
 @router.delete("/{strategy_id}/versions/{version}")
-async def remove_version(
-    strategy_id: str, version: int, user: CurrentUser
-) -> dict[str, Any]:
+async def remove_version(strategy_id: str, version: int, user: CurrentUser) -> dict[str, Any]:
     """C13：删除未被实例/回测引用的版本。"""
     try:
         return await delete_version(
@@ -648,9 +628,7 @@ async def stop_all(strategy_id: str, user: CurrentUser) -> Any:
 
 
 @router.post("/{strategy_id}/instances")
-async def new_instance(
-    strategy_id: str, payload: InstanceCreate, user: CurrentUser
-) -> dict[str, Any]:
+async def new_instance(strategy_id: str, payload: InstanceCreate, user: CurrentUser) -> dict[str, Any]:
     try:
         result = await create_instance(
             strategy_id,

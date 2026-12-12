@@ -188,9 +188,7 @@ class RedisSubscriptionStore:
         raw = await self._client.hgetall(self.key(account_id))
         return dict(raw or {})
 
-    async def save(
-        self, account_id: int, records: Mapping[str, Mapping[str, Any] | str]
-    ) -> None:
+    async def save(self, account_id: int, records: Mapping[str, Mapping[str, Any] | str]) -> None:
         key = self.key(account_id)
         await self._client.delete(key)
         if not records:
@@ -312,16 +310,12 @@ class CtpSubscriptionManager:
     async def state(self, account_id: int, contract: str) -> SubscriptionStatus | None:
         return (await self.states(account_id)).get(contract)
 
-    async def _save_state(
-        self, account_id: int, contract: str, status: SubscriptionStatus
-    ) -> None:
+    async def _save_state(self, account_id: int, contract: str, status: SubscriptionStatus) -> None:
         await self.states(account_id)
         self._states[int(account_id)][contract] = status
         await self._client.hset(self.subs_key(account_id), contract, status.to_json())
 
-    async def _save_capability(
-        self, account_id: int, contract: str, status: SubscriptionStatus
-    ) -> None:
+    async def _save_capability(self, account_id: int, contract: str, status: SubscriptionStatus) -> None:
         payload = {
             "capability": status.capability.value,
             "reason": status.reason,
@@ -361,9 +355,7 @@ class CtpSubscriptionManager:
 
     def _resend_due(self, status: SubscriptionStatus, moment: datetime) -> bool:
         """pending/pending_unsub 是否已到重发间隔（防止控制消息永久丢失）。"""
-        return status.since is None or (
-            moment - status.since
-        ).total_seconds() >= CONTROL_RESEND_SECONDS
+        return status.since is None or (moment - status.since).total_seconds() >= CONTROL_RESEND_SECONDS
 
     async def request_subscribe(
         self,
@@ -473,10 +465,7 @@ class CtpSubscriptionManager:
             if current is not None:
                 if current.state is SubscriptionState.UNSUBSCRIBED:
                     continue
-                if (
-                    current.state is SubscriptionState.PENDING_UNSUB
-                    and not self._resend_due(current, moment)
-                ):
+                if current.state is SubscriptionState.PENDING_UNSUB and not self._resend_due(current, moment):
                     continue
             pending.append(contract)
             await self._save_state(
@@ -510,9 +499,7 @@ class CtpSubscriptionManager:
             )
         return tuple(pending)
 
-    async def mark_subscribed(
-        self, account_id: int, contract: str, *, now: datetime | None = None
-    ) -> None:
+    async def mark_subscribed(self, account_id: int, contract: str, *, now: datetime | None = None) -> None:
         """收到合约匹配 tick：订阅成立且能力为 verified。"""
         moment = now or self._now()
         status = SubscriptionStatus(
@@ -598,9 +585,7 @@ class CtpSubscriptionManager:
             error_msg or "-",
         )
 
-    async def mark_unsubscribed(
-        self, account_id: int, contract: str, *, now: datetime | None = None
-    ) -> None:
+    async def mark_unsubscribed(self, account_id: int, contract: str, *, now: datetime | None = None) -> None:
         moment = now or self._now()
         # 退订后能力回到 unknown：旧快照只由 TTL 自然过期，不能再宣称 verified。
         status = SubscriptionStatus(
@@ -724,9 +709,7 @@ class CtpSubscriptionManager:
             logger.info("CTP 行情会话恢复 account=%s：重新探测 %s", account_id, affected)
         return tuple(affected)
 
-    async def check_probes(
-        self, *, now: datetime | None = None
-    ) -> tuple[tuple[int, str, Capability], ...]:
+    async def check_probes(self, *, now: datetime | None = None) -> tuple[tuple[int, str, Capability], ...]:
         """首 tick 探测超时：交易时段 no_tick，非交易时段 market_closed。"""
         moment = now or self._now()
         states = await self.states(self._served_account_id)
@@ -780,9 +763,7 @@ class PersistentDemandSnapshot:
         }
 
     def all_contracts(self) -> frozenset[str]:
-        return frozenset().union(
-            self.position, self.strategy, self.protective, self.pending_order
-        )
+        return frozenset().union(self.position, self.strategy, self.protective, self.pending_order)
 
 
 class PersistentSourceReader(Protocol):
@@ -817,7 +798,7 @@ def _contract_belongs_to(symbol: str, contract: str) -> bool:
     code = str(contract or "").split(".")[-1].strip()
     if not code or not code.upper().startswith(symbol.upper()):
         return False
-    digits = code[len(symbol):]
+    digits = code[len(symbol) :]
     if not digits.isdigit() or len(digits) not in (3, 4):
         return False
     return 1 <= int(digits[-2:]) <= 12
@@ -911,9 +892,7 @@ class DatabaseSourceReader:
         from ..persistence.models import TradeAccount  # noqa: PLC0415
 
         async with database.session() as session:
-            rows = await session.execute(
-                select(TradeAccount.id).where(TradeAccount.is_active.is_(True))
-            )
+            rows = await session.execute(select(TradeAccount.id).where(TradeAccount.is_active.is_(True)))
             return frozenset(int(value) for value in rows.scalars().all())
 
     async def broker_position_contracts(self, account_id: int) -> frozenset[str]:
@@ -1073,9 +1052,7 @@ async def apply_snapshot(
         (PROTECTIVE, snapshot.protective),
         (PENDING_ORDER, snapshot.pending_order),
     ):
-        deltas.append(
-            await registry.update_source(snapshot.account_id, source, sorted(contracts), now=now)
-        )
+        deltas.append(await registry.update_source(snapshot.account_id, source, sorted(contracts), now=now))
     return tuple(deltas)
 
 

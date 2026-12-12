@@ -33,9 +33,7 @@ from .scan import ScanRequestError
 class ScanClient(Protocol):
     """扫描投递 client 最小契约；测试/组合根注入。"""
 
-    async def submit(
-        self, raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]
-    ) -> dict[str, Any]: ...
+    async def submit(self, raw: Mapping[str, Any], cost_snapshot: Mapping[str, Any]) -> dict[str, Any]: ...
 
 
 def default_scan_client() -> ScanClient:
@@ -60,9 +58,7 @@ async def submit_scan(
     except ScanTimeout as exc:
         raise _error(504, "SCAN_TIMEOUT", str(exc)) from exc
     except ScanProtocol as exc:
-        raise _error(
-            503, "SCAN_PROTOCOL_INVALID", f"扫描响应协议不合法：{exc}"
-        ) from exc
+        raise _error(503, "SCAN_PROTOCOL_INVALID", f"扫描响应协议不合法：{exc}") from exc
     except ScanUnavailable as exc:
         raise _error(503, "SCAN_UNAVAILABLE", str(exc)) from exc
     except ScanExecutionFailed as exc:
@@ -73,9 +69,7 @@ async def submit_scan(
             **exc.context,
         ) from exc
     except Exception as exc:
-        raise _error(
-            503, "SCAN_UNAVAILABLE", f"扫描投递异常：{type(exc).__name__}"
-        ) from exc
+        raise _error(503, "SCAN_UNAVAILABLE", f"扫描投递异常：{type(exc).__name__}") from exc
 
 
 def _error(status: int, code: str, message: str) -> ScanRequestError:

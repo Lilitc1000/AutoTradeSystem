@@ -198,9 +198,7 @@ def test_missing_data_coverage_is_pure_and_case_insensitive() -> None:
         {"symbol": "i", "timeframe": "15m"},
         {"symbol": "rb", "timeframe": "3m"},
     ]
-    assert missing_data_coverage(required, {"15m": {"RB"}, "3m": {"rb"}}) == [
-        {"symbol": "i", "timeframe": "15m"}
-    ]
+    assert missing_data_coverage(required, {"15m": {"RB"}, "3m": {"rb"}}) == [{"symbol": "i", "timeframe": "15m"}]
 
 
 def test_check_data_coverage_uses_available_symbols(monkeypatch: pytest.MonkeyPatch) -> None:

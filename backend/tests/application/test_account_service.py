@@ -75,9 +75,7 @@ async def db(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         account_runtime,
         "DefaultRetainedProbe",
-        lambda: DefaultRetainedProbe(
-            database=database, broker_reader=no_broker_positions
-        ),
+        lambda: DefaultRetainedProbe(database=database, broker_reader=no_broker_positions),
     )
     yield database
     async with database.engine.begin() as conn:
@@ -254,9 +252,7 @@ class TestAutoActivation:
             )
             owner_id = int(owner.id)
 
-        view = await service.create_account(
-            _payload(user_id="auto-actv"), owner_id=owner_id
-        )
+        view = await service.create_account(_payload(user_id="auto-actv"), owner_id=owner_id)
         assert view["is_active"] is False
         assert view["auto_activated"] is False
         assert view["active_instance_ids"] == ["si-auto-activate"]
@@ -264,9 +260,7 @@ class TestAutoActivation:
         async with db.session() as session:
             assert await session.get(TradeAccount, view["id"]) is not None
 
-    async def test_create_first_account_still_auto_activates(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_create_first_account_still_auto_activates(self, service: AccountService, db: Database) -> None:
         async with db.session() as session:
             owner = WebUser(
                 username="auto-activate-ok",
@@ -276,9 +270,7 @@ class TestAutoActivation:
             session.add(owner)
             await session.flush()
             owner_id = int(owner.id)
-        view = await service.create_account(
-            _payload(user_id="auto-ok"), owner_id=owner_id
-        )
+        view = await service.create_account(_payload(user_id="auto-ok"), owner_id=owner_id)
         assert view["is_active"] is True
         assert view["auto_activated"] is True
         assert "activation_skipped_reason" not in view
@@ -292,9 +284,7 @@ class TestAccountEnvironment:
             rows = (
                 (
                     await session.execute(
-                        select(AuditLog)
-                        .where(AuditLog.action == "account.environment_changed")
-                        .order_by(AuditLog.id)
+                        select(AuditLog).where(AuditLog.action == "account.environment_changed").order_by(AuditLog.id)
                     )
                 )
                 .scalars()
@@ -302,9 +292,7 @@ class TestAccountEnvironment:
             )
         return [row for row in rows if row.detail.get("account_id") == account_id]
 
-    async def test_create_defaults_to_unknown_and_audits(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_create_defaults_to_unknown_and_audits(self, service: AccountService, db: Database) -> None:
         created = await service.create_account(_payload(), actor="alice")
         assert created["environment"] == "UNKNOWN"
         assert created["effective_environment"] == "LIVE"
@@ -319,19 +307,13 @@ class TestAccountEnvironment:
         assert audits[0].detail["effective_environment"] == "LIVE"
         assert audits[0].detail["reason"] == "create"
 
-    async def test_create_explicit_sim_is_returned_as_sim(
-        self, service: AccountService
-    ) -> None:
-        created = await service.create_account(
-            _payload(user_id="sim-1", environment="SIM"), actor="alice"
-        )
+    async def test_create_explicit_sim_is_returned_as_sim(self, service: AccountService) -> None:
+        created = await service.create_account(_payload(user_id="sim-1", environment="SIM"), actor="alice")
         assert created["environment"] == "SIM"
         assert created["effective_environment"] == "SIM"
         assert created["environment_warning"] is None
 
-    async def test_create_sim_with_non_hint_broker_warns_only(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_create_sim_with_non_hint_broker_warns_only(self, service: AccountService, db: Database) -> None:
         created = await service.create_account(
             _payload(user_id="sim-2", broker_id="8888", environment="SIM"), actor="alice"
         )
@@ -364,30 +346,20 @@ class TestAccountEnvironment:
                 )
         view = await service.list_accounts(owner_id=owner_id, is_admin=False)
         assert view[0]["environment"] == "UNKNOWN"
-        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == [
-            "create"
-        ]
+        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == ["create"]
 
-    async def test_patch_same_environment_is_noop(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_patch_same_environment_is_noop(self, service: AccountService, db: Database) -> None:
         """旧表单回显当前环境不算修改：允许通过且不新增审计。"""
         created = await service.create_account(_payload(), actor="owner")
-        updated = await service.update_account(
-            created["id"], {"name": "回显环境", "environment": "UNKNOWN"}
-        )
+        updated = await service.update_account(created["id"], {"name": "回显环境", "environment": "UNKNOWN"})
         assert updated["name"] == "回显环境"
         assert updated["environment"] == "UNKNOWN"
-        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == [
-            "create"
-        ]
+        assert [row.detail["reason"] for row in await self._audits(db, created["id"])] == ["create"]
 
     async def test_correct_environment_requires_admin(self, service: AccountService) -> None:
         created = await service.create_account(_payload())
         with pytest.raises(PermissionError, match="仅管理员"):
-            await service.correct_environment(
-                created["id"], "SIM", scope=_self_scope(actor_id=1), actor="owner"
-            )
+            await service.correct_environment(created["id"], "SIM", scope=_self_scope(actor_id=1), actor="owner")
 
     async def test_correct_environment_rejected_when_any_instance_bound(
         self, service: AccountService, db: Database
@@ -431,9 +403,7 @@ class TestAccountEnvironment:
                 )
             )
         with pytest.raises(AccountEnvironmentLockedError) as exc_info:
-            await service.correct_environment(
-                created["id"], "LIVE", scope=_global_scope(), actor="admin"
-            )
+            await service.correct_environment(created["id"], "LIVE", scope=_global_scope(), actor="admin")
         assert exc_info.value.instance_count == 1
         listed = await service.list_accounts(owner_id=owner_id, is_admin=False)
         assert listed[0]["environment"] == "UNKNOWN"
@@ -442,9 +412,7 @@ class TestAccountEnvironment:
         self, service: AccountService, db: Database
     ) -> None:
         created = await service.create_account(_payload(), actor="owner")
-        corrected = await service.correct_environment(
-            created["id"], "SIM", scope=_global_scope(), actor="admin"
-        )
+        corrected = await service.correct_environment(created["id"], "SIM", scope=_global_scope(), actor="admin")
         assert corrected["environment"] == "SIM"
         assert corrected["effective_environment"] == "SIM"
         assert corrected["environment_warning"] is None
@@ -470,9 +438,7 @@ class TestAccountEnvironment:
     async def test_correct_environment_rejects_unknown(self, service: AccountService) -> None:
         created = await service.create_account(_payload())
         with pytest.raises(ValidationError, match="SIM 或 LIVE"):
-            await service.correct_environment(
-                created["id"], "UNKNOWN", scope=_global_scope(), actor="admin"
-            )
+            await service.correct_environment(created["id"], "UNKNOWN", scope=_global_scope(), actor="admin")
 
 
 class TestEnvironmentRouter:
@@ -495,12 +461,8 @@ class TestEnvironmentRouter:
             await session.flush()
             owner_id = owner.id
         created = await service.create_account(_payload(), owner_id=owner_id)
-        owner_user = SimpleNamespace(
-            id=owner_id, role="user", username="env-router", live_enabled=False
-        )
-        admin_user = SimpleNamespace(
-            id=999, role="admin", username="admin", live_enabled=True
-        )
+        owner_user = SimpleNamespace(id=owner_id, role="user", username="env-router", live_enabled=False)
+        admin_user = SimpleNamespace(id=999, role="admin", username="admin", live_enabled=True)
         payload = accounts.EnvironmentCorrectIn(environment="SIM")
 
         with pytest.raises(HTTPException) as exc_info:
@@ -536,23 +498,17 @@ class TestEnvironmentRouter:
                 )
             )
         with pytest.raises(HTTPException) as exc_info:
-            await accounts.correct_environment(
-                created["id"], payload, admin_user, scope="global"
-            )
+            await accounts.correct_environment(created["id"], payload, admin_user, scope="global")
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail["instance_count"] == 1
 
-    async def test_router_admin_success_returns_environment_fields(
-        self, service: AccountService
-    ) -> None:
+    async def test_router_admin_success_returns_environment_fields(self, service: AccountService) -> None:
         from types import SimpleNamespace
 
         from futures_trading.trading.router import accounts
 
         created = await service.create_account(_payload())
-        admin_user = SimpleNamespace(
-            id=999, role="admin", username="admin", live_enabled=True
-        )
+        admin_user = SimpleNamespace(id=999, role="admin", username="admin", live_enabled=True)
         result = await accounts.correct_environment(
             created["id"],
             accounts.EnvironmentCorrectIn(environment="SIM"),
@@ -582,9 +538,7 @@ class TestOwnership:
         assert (await service.get_active_id(owner_id=aid)) == acct_a["id"]
         assert (await service.get_active_id(owner_id=bid)) == acct_b["id"]
         with pytest.raises(KeyError):
-            await service.update_account(
-                acct_b["id"], {"name": "hijack"}, scope=_self_scope(aid)
-            )
+            await service.update_account(acct_b["id"], {"name": "hijack"}, scope=_self_scope(aid))
         with pytest.raises(KeyError):
             await service.delete_account(acct_b["id"], scope=_self_scope(aid))
 
@@ -653,9 +607,7 @@ class TestConnectionProbe:
                 return
 
         service = AccountService(worker_runner=fake_runner)
-        created = await service.create_account(
-            _payload(auth_required=False, app_id="", auth_code="")
-        )
+        created = await service.create_account(_payload(auth_required=False, app_id="", auth_code=""))
         result = await service.test_connection(created["id"])
         assert result["ok"] is True
         # td 模式 = 走认证链；空值仍传给 CtpConfig，不因开关跳过 ReqAuthenticate。
@@ -743,9 +695,7 @@ class TestCtpFieldLimits:
         # 非法账号不得写库（包括自动激活等后续副作用）
         assert await service.list_accounts() == []
 
-    async def test_create_counts_utf8_bytes_not_characters(
-        self, service: AccountService
-    ) -> None:
+    async def test_create_counts_utf8_bytes_not_characters(self, service: AccountService) -> None:
         """5 个汉字 = 15 字节 > 12；按字符数（5）会漏判。"""
         with pytest.raises(ValidationError, match=r"user_id.*15 字节 > 12"):
             await service.create_account(_payload(user_id="资金账号超"))
@@ -786,14 +736,10 @@ class TestCtpFieldLimits:
         updated = await service.update_account(created["id"], {"user_id": "1" * 12})
         assert updated["user_id"] == "1" * 12
 
-    async def test_update_skips_unset_password_and_none_fields(
-        self, service: AccountService
-    ) -> None:
+    async def test_update_skips_unset_password_and_none_fields(self, service: AccountService) -> None:
         """PATCH 的密码空串/未传字段表示不修改（表单占位）；auth_code=None 同理。"""
         created = await service.create_account(_payload())
-        updated = await service.update_account(
-            created["id"], {"password": "", "auth_code": None}
-        )
+        updated = await service.update_account(created["id"], {"password": "", "auth_code": None})
         assert updated["user_id"] == "123456"
 
     @pytest.mark.parametrize(
@@ -807,9 +753,7 @@ class TestCtpFieldLimits:
             ("trade_front", "trade_front"),
         ],
     )
-    async def test_create_rejects_blank_required_field(
-        self, service: AccountService, field: str, label: str
-    ) -> None:
+    async def test_create_rejects_blank_required_field(self, service: AccountService, field: str, label: str) -> None:
         """strip 后为空的必填字段在创建时拒绝，不能把空串写库。"""
         with pytest.raises(ValidationError, match=rf"{label}.*不能为空"):
             await service.create_account(_payload(**{field: "   "}))
@@ -842,25 +786,17 @@ class TestCtpFieldLimits:
         assert view["user_id"] == "123456"
         assert view["broker_id"] == "9999"
 
-    async def test_create_accepts_value_padded_with_spaces(
-        self, service: AccountService
-    ) -> None:
+    async def test_create_accepts_value_padded_with_spaces(self, service: AccountService) -> None:
         """按 strip 后字节数校验：12 位账号 + 尾空格仍合法且不写入空格。"""
         view = await service.create_account(_payload(user_id="1" * 12 + " "))
         assert view["user_id"] == "1" * 12
 
-    async def test_update_accepts_value_padded_with_spaces(
-        self, service: AccountService
-    ) -> None:
+    async def test_update_accepts_value_padded_with_spaces(self, service: AccountService) -> None:
         created = await service.create_account(_payload())
-        updated = await service.update_account(
-            created["id"], {"user_id": "  " + "1" * 12 + "  "}
-        )
+        updated = await service.update_account(created["id"], {"user_id": "  " + "1" * 12 + "  "})
         assert updated["user_id"] == "1" * 12
 
-    async def test_validation_error_never_echoes_secret_values(
-        self, service: AccountService
-    ) -> None:
+    async def test_validation_error_never_echoes_secret_values(self, service: AccountService) -> None:
         """超长错误只含字段/上限/字节数，绝不回显密码或认证码内容。"""
         secret_password = "p" * 41
         with pytest.raises(ValidationError) as exc_info:
@@ -880,9 +816,7 @@ class TestCtpFieldLimits:
         ("field", "limit"),
         [("name", 64), ("md_front", 128), ("trade_front", 128)],
     )
-    async def test_create_db_text_boundary(
-        self, service: AccountService, field: str, limit: int
-    ) -> None:
+    async def test_create_db_text_boundary(self, service: AccountService, field: str, limit: int) -> None:
         """DB 列长按字符数：恰好上限通过，上限 +1 拒绝（不能等到 DB DataError）。"""
         exact = "x" * limit
         view = await service.create_account(_payload(**{field: exact}))
@@ -896,9 +830,7 @@ class TestCtpFieldLimits:
         ("field", "limit"),
         [("name", 64), ("md_front", 128), ("trade_front", 128)],
     )
-    async def test_update_db_text_boundary(
-        self, service: AccountService, field: str, limit: int
-    ) -> None:
+    async def test_update_db_text_boundary(self, service: AccountService, field: str, limit: int) -> None:
         """PATCH 同样受限：超长返回可读 ValidationError，原值保持不变。"""
         created = await service.create_account(_payload())
         exact = "x" * limit
@@ -911,9 +843,7 @@ class TestCtpFieldLimits:
         assert view[field] == exact
 
     @pytest.mark.parametrize("value", [None, "", "   "])
-    async def test_create_rejects_missing_or_blank_auth_code(
-        self, service: AccountService, value: str | None
-    ) -> None:
+    async def test_create_rejects_missing_or_blank_auth_code(self, service: AccountService, value: str | None) -> None:
         """用户决策：认证码必填——缺失/空串/空白都不得落库，错误只含字段名。"""
         payload = _payload()
         if value is None:
@@ -924,9 +854,7 @@ class TestCtpFieldLimits:
             await service.create_account(payload)
         assert await service.list_accounts() == []
 
-    async def test_create_non_empty_auth_code_is_encrypted(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_create_non_empty_auth_code_is_encrypted(self, service: AccountService, db: Database) -> None:
         view = await service.create_account(_payload(auth_code="AUTH-CODE"))
         assert view["has_auth_code"] is True
         config = await service.active_config_dict()
@@ -938,9 +866,7 @@ class TestCtpFieldLimits:
             assert row.encrypted_auth_code
             assert row.encrypted_auth_code != "AUTH-CODE"
 
-    async def test_update_empty_auth_code_is_rejected_and_keeps_secret(
-        self, service: AccountService
-    ) -> None:
+    async def test_update_empty_auth_code_is_rejected_and_keeps_secret(self, service: AccountService) -> None:
         """用户决策：PATCH 不再支持清空 auth_code；原值保持不变。"""
         created = await service.create_account(_payload(auth_code="AUTH-CODE"))
         assert created["has_auth_code"] is True
@@ -955,9 +881,7 @@ class TestCtpFieldLimits:
         assert config is not None
         assert config["auth_code"] == "AUTH-CODE"
 
-    async def test_update_omitted_auth_code_keeps_secret(
-        self, service: AccountService
-    ) -> None:
+    async def test_update_omitted_auth_code_keeps_secret(self, service: AccountService) -> None:
         """PATCH 省略 auth_code 表示不修改，已保存的认证码保持可用。"""
         created = await service.create_account(_payload(auth_code="AUTH-CODE"))
         updated = await service.update_account(created["id"], {"name": "改名"})
@@ -967,9 +891,7 @@ class TestCtpFieldLimits:
         assert config is not None
         assert config["auth_code"] == "AUTH-CODE"
 
-    async def test_update_non_empty_auth_code_reencrypts(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_update_non_empty_auth_code_reencrypts(self, service: AccountService, db: Database) -> None:
         created = await service.create_account(_payload(auth_code="AUTH-OLD"))
         await service.update_account(created["id"], {"auth_code": "AUTH-NEW"})
         config = await service.active_config_dict()
@@ -981,9 +903,7 @@ class TestCtpFieldLimits:
             assert row.encrypted_auth_code
             assert row.encrypted_auth_code != "AUTH-NEW"
 
-    async def test_update_empty_password_keeps_password(
-        self, service: AccountService
-    ) -> None:
+    async def test_update_empty_password_keeps_password(self, service: AccountService) -> None:
         """password="" 仍表示不修改，与 auth_code="" 清空语义区分。"""
         created = await service.create_account(_payload(password="old-pass"))
         updated = await service.update_account(created["id"], {"password": ""})
@@ -996,18 +916,14 @@ class TestCtpFieldLimits:
 class TestAuthRequired:
     """账号级认证开关：默认 true（SimNow），false（NSight）允许空且不按 BrokerID 猜测。"""
 
-    async def test_create_defaults_to_auth_required_true(
-        self, service: AccountService
-    ) -> None:
+    async def test_create_defaults_to_auth_required_true(self, service: AccountService) -> None:
         payload = _payload()
         payload.pop("app_id")
         view = await service.create_account(payload)
         assert view["auth_required"] is True
         assert view["app_id"] == "simnow_client_test"
 
-    @pytest.mark.parametrize(
-        ("field", "label"), [("app_id", "app_id"), ("auth_code", "auth_code")]
-    )
+    @pytest.mark.parametrize(("field", "label"), [("app_id", "app_id"), ("auth_code", "auth_code")])
     @pytest.mark.parametrize("blank", ["", "   "])
     async def test_create_true_rejects_blank_auth_fields(
         self, service: AccountService, field: str, label: str, blank: str
@@ -1022,9 +938,7 @@ class TestAuthRequired:
         self, service: AccountService, db: Database, blank: str
     ) -> None:
         """auth_required=false 时允许空值：库内为空串（不加密），配置下发为空。"""
-        view = await service.create_account(
-            _payload(auth_required=False, app_id=blank, auth_code=blank)
-        )
+        view = await service.create_account(_payload(auth_required=False, app_id=blank, auth_code=blank))
         assert view["auth_required"] is False
         assert view["app_id"] == ""
         assert view["has_auth_code"] is False
@@ -1038,9 +952,7 @@ class TestAuthRequired:
             assert row.app_id == ""
             assert row.encrypted_auth_code == ""
 
-    async def test_create_false_allows_missing_auth_fields(
-        self, service: AccountService
-    ) -> None:
+    async def test_create_false_allows_missing_auth_fields(self, service: AccountService) -> None:
         payload = _payload(auth_required=False)
         payload.pop("app_id")
         payload.pop("auth_code")
@@ -1052,9 +964,7 @@ class TestAuthRequired:
     async def test_create_false_non_empty_auth_code_is_encrypted_and_masked(
         self, service: AccountService, db: Database
     ) -> None:
-        view = await service.create_account(
-            _payload(auth_required=False, app_id="", auth_code="AUTH-CODE")
-        )
+        view = await service.create_account(_payload(auth_required=False, app_id="", auth_code="AUTH-CODE"))
         assert view["auth_required"] is False
         assert view["has_auth_code"] is True
         blob = repr(await service.list_accounts())
@@ -1070,9 +980,7 @@ class TestAuthRequired:
             assert row.encrypted_auth_code != "AUTH-CODE"
 
     @pytest.mark.parametrize("blank", ["", "   "])
-    async def test_update_false_can_clear_auth_fields(
-        self, service: AccountService, db: Database, blank: str
-    ) -> None:
+    async def test_update_false_can_clear_auth_fields(self, service: AccountService, db: Database, blank: str) -> None:
         created = await service.create_account(_payload(auth_code="AUTH-CODE"))
         updated = await service.update_account(
             created["id"],
@@ -1101,21 +1009,15 @@ class TestAuthRequired:
         self, service: AccountService, payload: dict[str, Any], match: str
     ) -> None:
         """false → true 必须补齐空字段，否则 422 且不改变开关。"""
-        created = await service.create_account(
-            _payload(auth_required=False, app_id="", auth_code="")
-        )
+        created = await service.create_account(_payload(auth_required=False, app_id="", auth_code=""))
         with pytest.raises(ValidationError, match=match):
             await service.update_account(created["id"], payload)
         view = (await service.list_accounts())[0]
         assert view["auth_required"] is False
         assert view["has_auth_code"] is False
 
-    async def test_update_enabling_auth_with_values_succeeds(
-        self, service: AccountService
-    ) -> None:
-        created = await service.create_account(
-            _payload(auth_required=False, app_id="", auth_code="")
-        )
+    async def test_update_enabling_auth_with_values_succeeds(self, service: AccountService) -> None:
+        created = await service.create_account(_payload(auth_required=False, app_id="", auth_code=""))
         updated = await service.update_account(
             created["id"],
             {"auth_required": True, "app_id": "app-id", "auth_code": "AUTH"},
@@ -1128,12 +1030,8 @@ class TestAuthRequired:
         assert config["app_id"] == "app-id"
         assert config["auth_code"] == "AUTH"
 
-    async def test_update_omitted_auth_required_keeps_current(
-        self, service: AccountService
-    ) -> None:
-        created = await service.create_account(
-            _payload(auth_required=False, app_id="", auth_code="")
-        )
+    async def test_update_omitted_auth_required_keeps_current(self, service: AccountService) -> None:
+        created = await service.create_account(_payload(auth_required=False, app_id="", auth_code=""))
         updated = await service.update_account(created["id"], {"name": "改名"})
         assert updated["auth_required"] is False
         assert updated["app_id"] == ""
@@ -1144,9 +1042,7 @@ class TestAccountRouterCtpFieldLimits:
     """路由层 422：校验下沉到 service，响应体只含 loc/msg/type，不回显提交值。"""
 
     @staticmethod
-    async def _call(
-        app: Any, method: str, path: str, body: dict[str, Any]
-    ) -> tuple[int, str]:
+    async def _call(app: Any, method: str, path: str, body: dict[str, Any]) -> tuple[int, str]:
         """最小 ASGI 调用（测试环境无 httpx，不能使用 TestClient）。"""
         import json
 
@@ -1179,9 +1075,7 @@ class TestAccountRouterCtpFieldLimits:
 
         await app(scope, receive, send)
         status = next(m["status"] for m in messages if m["type"] == "http.response.start")
-        payload = b"".join(
-            m.get("body", b"") for m in messages if m["type"] == "http.response.body"
-        )
+        payload = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
         return int(status), payload.decode()
 
     @staticmethod
@@ -1201,9 +1095,7 @@ class TestAccountRouterCtpFieldLimits:
         app.add_exception_handler(RequestValidationError, validation_exception_handler)
         app.include_router(accounts.router)
         # 校验发生在鉴权之后：注入测试用户，避免 401 抢在 422 之前。
-        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-            id=1, username="tester", role="admin"
-        )
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, username="tester", role="admin")
         return app
 
     async def test_create_missing_auth_code_is_422_without_echo(self) -> None:
@@ -1217,9 +1109,7 @@ class TestAccountRouterCtpFieldLimits:
         assert body["password"] not in text
 
     @pytest.mark.parametrize("auth_code", ["", "   "])
-    async def test_create_blank_auth_code_is_422_without_echo(
-        self, auth_code: str
-    ) -> None:
+    async def test_create_blank_auth_code_is_422_without_echo(self, auth_code: str) -> None:
         """真实 POST /api/accounts：空/空白 auth_code 由 service 判空，路由映射 422。
 
         走真实 ``_service``（不 monkeypatch），确保 create 路由的
@@ -1262,9 +1152,7 @@ class TestAccountRouterCtpFieldLimits:
         assert secret_password not in text
         assert secret_auth not in text
 
-    async def test_patch_validation_error_does_not_echo_secrets(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_patch_validation_error_does_not_echo_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """PATCH 敏感字段不再走 Pydantic；service 的错误映射也不含提交值。"""
         from futures_trading.trading.router import accounts
 
@@ -1290,9 +1178,7 @@ class TestAccountRouterCtpFieldLimits:
     async def test_validation_detail_keeps_only_safe_keys(self) -> None:
         import json
 
-        status, text = await self._call(
-            self._app(), "POST", "/api/accounts", {"name": 123}
-        )
+        status, text = await self._call(self._app(), "POST", "/api/accounts", {"name": 123})
         assert status == 422
         detail = json.loads(text)["detail"]
         assert detail
@@ -1307,10 +1193,7 @@ class TestAccountRouterCtpFieldLimits:
             validation_exception_handler,
         )
 
-        assert (
-            app.exception_handlers.get(RequestValidationError)
-            is validation_exception_handler
-        )
+        assert app.exception_handlers.get(RequestValidationError) is validation_exception_handler
 
 
 class TestCtpSessionProfile:
@@ -1320,43 +1203,27 @@ class TestCtpSessionProfile:
         created = await service.create_account(_payload())
         assert created["ctp_session_profile"] == "STANDARD"
 
-    async def test_create_and_update_explicit_profile(
-        self, service: AccountService
-    ) -> None:
-        created = await service.create_account(
-            _payload(user_id="md-7x24", ctp_session_profile="SIMNOW_7X24")
-        )
+    async def test_create_and_update_explicit_profile(self, service: AccountService) -> None:
+        created = await service.create_account(_payload(user_id="md-7x24", ctp_session_profile="SIMNOW_7X24"))
         assert created["ctp_session_profile"] == "SIMNOW_7X24"
 
-        updated = await service.update_account(
-            created["id"], {"ctp_session_profile": " standard "}
-        )
+        updated = await service.update_account(created["id"], {"ctp_session_profile": " standard "})
         assert updated["ctp_session_profile"] == "STANDARD"
 
         configs = await service.active_configs()
         mine = [row for row in configs if row["account_id"] == created["id"]]
         assert mine[0]["ctp_session_profile"] == "STANDARD"
 
-    async def test_invalid_profile_is_rejected_on_create_and_update(
-        self, service: AccountService
-    ) -> None:
+    async def test_invalid_profile_is_rejected_on_create_and_update(self, service: AccountService) -> None:
         with pytest.raises(ValidationError, match="STANDARD / SIMNOW_7X24"):
-            await service.create_account(
-                _payload(user_id="md-bad", ctp_session_profile="GUESSED")
-            )
+            await service.create_account(_payload(user_id="md-bad", ctp_session_profile="GUESSED"))
         created = await service.create_account(_payload(user_id="md-ok"))
         with pytest.raises(ValidationError, match="STANDARD / SIMNOW_7X24"):
-            await service.update_account(
-                created["id"], {"ctp_session_profile": "GUESSED"}
-            )
+            await service.update_account(created["id"], {"ctp_session_profile": "GUESSED"})
         listed = await service.list_accounts()
-        assert [row for row in listed if row["id"] == created["id"]][0][
-            "ctp_session_profile"
-        ] == "STANDARD"
+        assert [row for row in listed if row["id"] == created["id"]][0]["ctp_session_profile"] == "STANDARD"
 
-    async def test_non_owner_cannot_update_profile(
-        self, service: AccountService, db: Database
-    ) -> None:
+    async def test_non_owner_cannot_update_profile(self, service: AccountService, db: Database) -> None:
         async with db.session() as session:
             owner = WebUser(
                 username="md-owner",
@@ -1371,9 +1238,7 @@ class TestCtpSessionProfile:
             session.add_all([owner, other])
             await session.flush()
             owner_id, other_id = int(owner.id), int(other.id)
-        created = await service.create_account(
-            _payload(user_id="md-own"), owner_id=owner_id
-        )
+        created = await service.create_account(_payload(user_id="md-own"), owner_id=owner_id)
         with pytest.raises(KeyError, match="账号不存在"):
             await service.update_account(
                 created["id"],
@@ -1394,9 +1259,7 @@ class TestCtpSessionProfileRouter:
 
     @staticmethod
     async def _call(app: Any, method: str, path: str, body: Any) -> tuple[int, str]:
-        return await TestAccountRouterCtpFieldLimits._call(
-            app, method, path, body
-        )
+        return await TestAccountRouterCtpFieldLimits._call(app, method, path, body)
 
     async def test_create_invalid_profile_is_422(self) -> None:
         app = TestAccountRouterCtpFieldLimits._app()
@@ -1408,20 +1271,14 @@ class TestCtpSessionProfileRouter:
 
     async def test_update_invalid_profile_is_422(self) -> None:
         app = TestAccountRouterCtpFieldLimits._app()
-        status, text = await self._call(
-            app, "PUT", "/api/accounts/1", {"ctp_session_profile": "GUESSED"}
-        )
+        status, text = await self._call(app, "PUT", "/api/accounts/1", {"ctp_session_profile": "GUESSED"})
         assert status == 422
         assert "ctp_session_profile" in text
 
 
-async def test_count_local_positions_is_account_level(
-    db: Database, service: AccountService
-) -> None:
+async def test_count_local_positions_is_account_level(db: Database, service: AccountService) -> None:
     """切换预检的本地持仓计数按账号级投影：跨实例平仓后不得虚报 N 个持仓。"""
-    view = await service.create_account(
-        _payload(name="count-acct", user_id="count-user")
-    )
+    view = await service.create_account(_payload(name="count-acct", user_id="count-user"))
     account_id = int(view["id"])
     async with db.session() as session:
         for tag, instance_id in (
@@ -1484,8 +1341,6 @@ async def test_count_local_positions_is_account_level(
             )
         )
         await session.flush()
-        ok, count = await ExecutionAccountSummary().local_position_count(
-            session, account_id
-        )
+        ok, count = await ExecutionAccountSummary().local_position_count(session, account_id)
     assert ok is True
     assert count == 0

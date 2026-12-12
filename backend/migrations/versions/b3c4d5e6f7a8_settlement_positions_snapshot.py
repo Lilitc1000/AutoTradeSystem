@@ -39,9 +39,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    rows = bind.execute(
-        sa.text(f"SELECT count(*) FROM {_TABLE} WHERE {_COLUMN} IS NOT NULL")
-    ).scalar_one()
+    rows = bind.execute(sa.text(f"SELECT count(*) FROM {_TABLE} WHERE {_COLUMN} IS NOT NULL")).scalar_one()
     if int(rows or 0) > 0:
         raise RuntimeError(
             f"b3c4d5e6f7a8 downgrade 拒绝：{_TABLE} 存在 {rows} 行原始持仓留档，"

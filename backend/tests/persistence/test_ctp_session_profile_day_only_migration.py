@@ -56,8 +56,7 @@ def _alembic(*args: str, url: str) -> subprocess.CompletedProcess[str]:
 def _alembic_ok(*args: str, url: str) -> None:
     proc = _alembic(*args, url=url)
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）：\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）：\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -70,9 +69,7 @@ async def _execute(url: str, sql: str, params: dict[str, Any] | None = None) -> 
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -98,10 +95,7 @@ async def _insert_account(url: str, suffix: str, profile: str | None = None) -> 
             account_id = int(row[0])
             if profile is not None:
                 await conn.execute(
-                    text(
-                        "UPDATE trade_accounts SET ctp_session_profile = :profile "
-                        "WHERE id = :id"
-                    ),
+                    text("UPDATE trade_accounts SET ctp_session_profile = :profile WHERE id = :id"),
                     {"profile": profile, "id": account_id},
                 )
             return account_id
@@ -110,9 +104,7 @@ async def _insert_account(url: str, suffix: str, profile: str | None = None) -> 
 
 
 async def _cleanup(url: str) -> None:
-    await _execute(
-        url, "DELETE FROM trade_accounts WHERE name LIKE 'mig-day-only-%'"
-    )
+    await _execute(url, "DELETE FROM trade_accounts WHERE name LIKE 'mig-day-only-%'")
 
 
 @pytest_asyncio.fixture
@@ -136,8 +128,7 @@ async def test_upgrade_accepts_day_only_and_keeps_old_values(
 
     rows = await _fetch_all(
         url,
-        "SELECT id, ctp_session_profile FROM trade_accounts "
-        "WHERE id IN (:id1, :id2, :id3) ORDER BY id",
+        "SELECT id, ctp_session_profile FROM trade_accounts WHERE id IN (:id1, :id2, :id3) ORDER BY id",
         {"id1": standard_id, "id2": simnow_id, "id3": day_only_id},
     )
     assert [(row.id, row.ctp_session_profile) for row in rows] == [
@@ -149,8 +140,7 @@ async def test_upgrade_accepts_day_only_and_keeps_old_values(
     with pytest.raises(Exception, match=CONSTRAINT):
         await _execute(
             url,
-            "UPDATE trade_accounts SET ctp_session_profile = 'GUESSED' "
-            "WHERE id = :id",
+            "UPDATE trade_accounts SET ctp_session_profile = 'GUESSED' WHERE id = :id",
             {"id": standard_id},
         )
 
@@ -176,8 +166,7 @@ async def test_downgrade_to_two_values_keeps_data_and_rejects_day_only(
 
     rows = await _fetch_all(
         url,
-        "SELECT id, ctp_session_profile FROM trade_accounts "
-        "WHERE id IN (:id1, :id2) ORDER BY id",
+        "SELECT id, ctp_session_profile FROM trade_accounts WHERE id IN (:id1, :id2) ORDER BY id",
         {"id1": standard_id, "id2": simnow_id},
     )
     assert [(row.id, row.ctp_session_profile) for row in rows] == [
@@ -188,8 +177,7 @@ async def test_downgrade_to_two_values_keeps_data_and_rejects_day_only(
     with pytest.raises(Exception, match=CONSTRAINT):
         await _execute(
             url,
-            "UPDATE trade_accounts SET ctp_session_profile = 'DAY_ONLY' "
-            "WHERE id = :id",
+            "UPDATE trade_accounts SET ctp_session_profile = 'DAY_ONLY' WHERE id = :id",
             {"id": standard_id},
         )
 

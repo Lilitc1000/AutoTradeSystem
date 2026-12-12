@@ -42,34 +42,20 @@ async def test_business_date_uses_cst_without_plus_eight() -> None:
     # naive 按 CST 解释：不做 +8，11-02 16:00 仍是 11-02。
     assert settlements_module._business_date(datetime(2026, 11, 2, 16, 0)) == date(2026, 11, 2)
     cst = ZoneInfo("Asia/Shanghai")
-    assert settlements_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(
-        2026, 11, 3
-    )
+    assert settlements_module._business_date(datetime(2026, 11, 3, 0, 30, tzinfo=cst)) == date(2026, 11, 3)
     # UTC 15:59:59 仍是 CST 11-03，16:00 已跨到 CST 11-04。
-    assert settlements_module._business_date(
-        datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)
-    ) == date(2026, 11, 3)
-    assert settlements_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(
-        2026, 11, 4
-    )
+    assert settlements_module._business_date(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == date(2026, 11, 3)
+    assert settlements_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(2026, 11, 4)
 
 
 async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
     """CSV 文件名按 CST 展示：naive 按历史 UTC 解释，aware 按实际时区，不手算 +8。"""
     assert settlements_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
-    assert (
-        settlements_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
-        == "20261103"
-    )
-    assert (
-        settlements_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC))
-        == "20261104"
-    )
+    assert settlements_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == "20261103"
+    assert settlements_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == "20261104"
 
 
-async def _seed_account(
-    db: Database, account_id: int, *, owner_id: int | None = None
-) -> None:
+async def _seed_account(db: Database, account_id: int, *, owner_id: int | None = None) -> None:
     """落一个交易账号（P2：admin 显式 account_id 也会校验账号存在）。"""
     async with db.session() as session:
         if owner_id is not None and await session.get(models.WebUser, owner_id) is None:
@@ -272,12 +258,8 @@ class TestTradingRouter:
         assert account_level["local_positions"] == []
 
         # 显式 instance_id 保留实例级过滤（供实例详情使用）。
-        instance_level = await positions_module.list_positions(
-            _admin(), instance_id="i1", aggregate=True
-        )
-        assert [(p["instance_id"], p["quantity"]) for p in instance_level["positions"]] == [
-            ("i1", "3")
-        ]
+        instance_level = await positions_module.list_positions(_admin(), instance_id="i1", aggregate=True)
+        assert [(p["instance_id"], p["quantity"]) for p in instance_level["positions"]] == [("i1", "3")]
 
     async def test_list_positions_aggregate_keeps_accounts_separate(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -287,12 +269,8 @@ class TestTradingRouter:
         await _seed_account(trading_db, 318)
         await _seed_account(trading_db, 331)
         fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
-        await _seed_filled_trade(
-            trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000"
-        )
-        await _seed_filled_trade(
-            trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010"
-        )
+        await _seed_filled_trade(trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000")
+        await _seed_filled_trade(trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010")
 
         async def _no_broker(*_args):
             return [], None, False, False, None
@@ -302,17 +280,17 @@ class TestTradingRouter:
         result = await positions_module.list_positions(_admin(), aggregate=True)
         assert result["source"] == "LOCAL"
         assert len(result["local_positions"]) == 2
-        assert [
-            (p["contract"], p["direction"], p["quantity"])
-            for p in result["local_positions"]
-        ] == [("rb2701", "LONG", "1"), ("rb2701", "LONG", "1")]
+        assert [(p["contract"], p["direction"], p["quantity"]) for p in result["local_positions"]] == [
+            ("rb2701", "LONG", "1"),
+            ("rb2701", "LONG", "1"),
+        ]
         assert [p["avg_price"] for p in result["local_positions"]] == ["3000", "3010"]
 
         # 单账号视图只回本账号的腿，不与另一账号合并。
         single = await positions_module.list_positions(_admin(), account_id=318)
-        assert [
-            (p["contract"], p["quantity"], p["avg_price"]) for p in single["positions"]
-        ] == [("rb2701", "1", "3000")]
+        assert [(p["contract"], p["quantity"], p["avg_price"]) for p in single["positions"]] == [
+            ("rb2701", "1", "3000")
+        ]
 
     async def test_list_positions_single_account_still_nets_across_instances(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -321,9 +299,7 @@ class TestTradingRouter:
         await _clear_trade_ledger(trading_db)
         await _seed_account(trading_db, 318)
         fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
-        await _seed_filled_trade(
-            trading_db, account_id=318, instance_id="s318-open", ts=fill_ts
-        )
+        await _seed_filled_trade(trading_db, account_id=318, instance_id="s318-open", ts=fill_ts)
         await _seed_filled_trade(
             trading_db,
             account_id=318,
@@ -345,9 +321,7 @@ class TestTradingRouter:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(positions_module, "_broker_position_snapshot", _no_broker)
-        monkeypatch.setattr(
-            account_summary_module, "_broker_account_snapshot", _no_broker_account
-        )
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
         monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
             account_summary_module,
@@ -373,12 +347,8 @@ class TestTradingRouter:
         await _seed_account(trading_db, 318)
         await _seed_account(trading_db, 331)
         fill_ts = trading_day_start(datetime.now(UTC)) + timedelta(hours=2)
-        await _seed_filled_trade(
-            trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000"
-        )
-        await _seed_filled_trade(
-            trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010"
-        )
+        await _seed_filled_trade(trading_db, account_id=318, instance_id="s318", ts=fill_ts, price="3000")
+        await _seed_filled_trade(trading_db, account_id=331, instance_id="s331", ts=fill_ts, price="3010")
 
         async def _no_broker_account(_account_id: int) -> tuple[None, None]:
             return None, None
@@ -387,9 +357,7 @@ class TestTradingRouter:
             return {"rb": Decimal("3050")}
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(
-            account_summary_module, "_broker_account_snapshot", _no_broker_account
-        )
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
         monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
             account_summary_module,
@@ -408,16 +376,28 @@ class TestTradingRouter:
 
         async def _broker(*_args):
             return (
-                [{
-                    "id": 0, "account_id": 1, "instance_id": "broker",
-                    "contract": "IF2612", "symbol": "IF", "direction": "LONG",
-                    "quantity": "1", "today_quantity": "1", "yesterday_quantity": "0",
-                    "avg_price": "3980", "float_pnl": "-2400.5",
-                    "float_pnl_source": "BROKER",
-                    "updated_at": "2026-11-03T17:00:00+08:00",
-                    "source": "BROKER",
-                }],
-                "2026-11-03T17:00:00+08:00", True, True, None,
+                [
+                    {
+                        "id": 0,
+                        "account_id": 1,
+                        "instance_id": "broker",
+                        "contract": "IF2612",
+                        "symbol": "IF",
+                        "direction": "LONG",
+                        "quantity": "1",
+                        "today_quantity": "1",
+                        "yesterday_quantity": "0",
+                        "avg_price": "3980",
+                        "float_pnl": "-2400.5",
+                        "float_pnl_source": "BROKER",
+                        "updated_at": "2026-11-03T17:00:00+08:00",
+                        "source": "BROKER",
+                    }
+                ],
+                "2026-11-03T17:00:00+08:00",
+                True,
+                True,
+                None,
             )
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
@@ -433,9 +413,7 @@ class TestTradingRouter:
 
     async def test_list_orders_filter_by_status(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        result = await orders_module.list_orders(
-            _admin(), status="filled", instance_id=None, aggregate=True, limit=100
-        )
+        result = await orders_module.list_orders(_admin(), status="filled", instance_id=None, aggregate=True, limit=100)
         assert len(result["orders"]) == 1
         order = result["orders"][0]
         assert order["status"] == "FILLED"
@@ -543,9 +521,7 @@ class TestTradingRouter:
             return {"rb": Decimal("3050")}
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
-        monkeypatch.setattr(
-            account_summary_module, "_broker_account_snapshot", _no_broker_account
-        )
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
         monkeypatch.setattr(account_summary_module, "_last_prices", _prices)
         monkeypatch.setattr(
             account_summary_module,
@@ -562,12 +538,8 @@ class TestTradingRouter:
         assert result["realized"] == "150"  # (3050 - 3000) × 3，账号级 FIFO
 
         # 实例级接口不变：显式 instance_id 仍返回该实例的本地持仓。
-        instance_view = await positions_module.list_positions(
-            _admin(), instance_id="i1", aggregate=True
-        )
-        assert [
-            (p["instance_id"], p["quantity"]) for p in instance_view["positions"]
-        ] == [("i1", "1")]
+        instance_view = await positions_module.list_positions(_admin(), instance_id="i1", aggregate=True)
+        assert [(p["instance_id"], p["quantity"]) for p in instance_view["positions"]] == [("i1", "1")]
 
 
 class TestAccountSummaryBalance:
@@ -842,9 +814,7 @@ class TestAccountIsolation:
         assert [p["contract"] for p in positions_a["positions"]] == ["rb2701"]
         assert positions_a["positions"][0]["quantity"] == "2"
 
-        orders_a = await orders_module.list_orders(
-            user_a, status=None, instance_id=None, account_id=201, limit=100
-        )
+        orders_a = await orders_module.list_orders(user_a, status=None, instance_id=None, account_id=201, limit=100)
         assert [item["order_id"] for item in orders_a["orders"]] == ["iso-o-201"]
 
         trades_a = await trades_module.list_trades(user_a, account_id=201, limit=100)
@@ -855,18 +825,14 @@ class TestAccountIsolation:
         assert summary_a["equity"] == "111111"
         assert summary_a["pnl_account_id"] == 201
 
-        settlements_a = await settlements_module.list_settlements(
-            user_a, account_id=201, limit=50
-        )
+        settlements_a = await settlements_module.list_settlements(user_a, account_id=201, limit=50)
         assert [item["account_id"] for item in settlements_a["settlements"]] == [201]
 
         # 普通用户跨 owner 查询 → 404（不得返回他人数据）
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                user_a, status=None, instance_id=None, account_id=202, limit=100
-            )
+            await orders_module.list_orders(user_a, status=None, instance_id=None, account_id=202, limit=100)
         assert exc.value.status_code == 404
 
     async def test_reconciliation_status_per_account(
@@ -953,9 +919,7 @@ class TestAccountIsolation:
             },
         }
         fake.data[f"{legacy_key}:202"] = json.dumps(payload_b_new, ensure_ascii=False)
-        status_b_new = await reconciliation_module.reconciliation_status(
-            _admin(), account_id=202
-        )
+        status_b_new = await reconciliation_module.reconciliation_status(_admin(), account_id=202)
         assert status_b_new["error_class"] == "EXTERNAL_BACKFILL"
         assert status_b_new["last_sync_at"] == "2026-11-14T02:00:00+00:00"
         assert status_b_new["last_success_at"] == "2026-11-14T02:00:00+00:00"
@@ -1015,9 +979,7 @@ class TestAccountIsolation:
             "last_success_at": None,
             "retry_count": 1,
             "next_retry_at": "2026-11-14T02:00:10+00:00",
-            "failures": [
-                {"error_class": "LOCAL_DB", "message": "DB SELECT 1 失败"}
-            ],
+            "failures": [{"error_class": "LOCAL_DB", "message": "DB SELECT 1 失败"}],
         }
         account_ok = {
             "ok": True,
@@ -1109,15 +1071,9 @@ class TestAccountScopeDefaults:
         async with db.session() as session:
             session.add_all(
                 [
-                    models.WebUser(
-                        id=1, username="admin-scope", password_hash="x", role="admin"
-                    ),
-                    models.WebUser(
-                        id=101, username="scope-a", password_hash="x", role="user"
-                    ),
-                    models.WebUser(
-                        id=102, username="scope-b", password_hash="x", role="user"
-                    ),
+                    models.WebUser(id=1, username="admin-scope", password_hash="x", role="admin"),
+                    models.WebUser(id=101, username="scope-a", password_hash="x", role="user"),
+                    models.WebUser(id=102, username="scope-b", password_hash="x", role="user"),
                 ]
             )
             await session.flush()
@@ -1155,15 +1111,11 @@ class TestAccountScopeDefaults:
                     )
                 )
 
-    async def test_admin_defaults_to_own_accounts(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_admin_defaults_to_own_accounts(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await orders_module.list_orders(
-            _admin(), status=None, instance_id=None, limit=100
-        )
+        result = await orders_module.list_orders(_admin(), status=None, instance_id=None, limit=100)
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-211"]
         assert result["scope"] == "self"
         assert result["owner_id"] == 1
@@ -1175,9 +1127,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await orders_module.list_orders(
-            _admin(), status=None, instance_id=None, owner_id=101, limit=100
-        )
+        result = await orders_module.list_orders(_admin(), status=None, instance_id=None, owner_id=101, limit=100)
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-212"]
         assert result["scope"] == "owner"
         assert result["owner_id"] == 101
@@ -1188,9 +1138,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await orders_module.list_orders(
-            _admin(), status=None, instance_id=None, account_id=212, limit=100
-        )
+        result = await orders_module.list_orders(_admin(), status=None, instance_id=None, account_id=212, limit=100)
         assert [order["order_id"] for order in result["orders"]] == ["scope-o-212"]
         assert result["scope"] == "account"
         assert result["owner_id"] == 101
@@ -1201,9 +1149,7 @@ class TestAccountScopeDefaults:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        result = await orders_module.list_orders(
-            _admin(), status=None, instance_id=None, aggregate=True, limit=100
-        )
+        result = await orders_module.list_orders(_admin(), status=None, instance_id=None, aggregate=True, limit=100)
         assert result["aggregate"] is True
         assert result["scope"] == "aggregate"
         # trading_db fixture 预置的 o-1（无 account_id）也在全量视图中。
@@ -1214,38 +1160,26 @@ class TestAccountScopeDefaults:
             "scope-o-213",
         }
 
-    async def test_normal_user_owner_filter_is_403(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_normal_user_owner_filter_is_403(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=101, username="scope-a", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=101, username="scope-a", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                user_a, status=None, instance_id=None, owner_id=102, limit=100
-            )
+            await orders_module.list_orders(user_a, status=None, instance_id=None, owner_id=102, limit=100)
         assert exc.value.status_code == 403
 
-    async def test_normal_user_aggregate_is_403(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_normal_user_aggregate_is_403(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=101, username="scope-a", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=101, username="scope-a", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                user_a, status=None, instance_id=None, aggregate=True, limit=100
-            )
+            await orders_module.list_orders(user_a, status=None, instance_id=None, aggregate=True, limit=100)
         assert exc.value.status_code == 403
 
 
@@ -1266,9 +1200,7 @@ class TestAccountSummaryAggregation:
                 )
             )
             await session.flush()
-            for index, (realized, unrealized, equity) in enumerate(
-                (("10", "30", "100000"), ("20", "40", "20000"))
-            ):
+            for index, (realized, unrealized, equity) in enumerate((("10", "30", "100000"), ("20", "40", "20000"))):
                 session.add(
                     models.DailyPnl(
                         account_id=account_id,
@@ -1310,9 +1242,7 @@ class TestAccountSummaryAggregation:
         async def _broker_no_balance(_account_id: int):
             return ({"Available": "900000", "CurrMargin": "10000"}, "2026-11-04T10:00:00+08:00")
 
-        monkeypatch.setattr(
-            account_summary_module, "_broker_account_snapshot", _broker_no_balance
-        )
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _broker_no_balance)
         result = await account_summary_module.account_summary(_admin(), account_id=501)
         assert result["equity"] == "120000"  # 本地日切聚合，不是 Available
         assert result["equity_source"] == "LOCAL"
@@ -1508,13 +1438,9 @@ class TestSettlementAggregateScope:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=9101, username="settle-user-9101", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=9101, username="settle-user-9101", password_hash="x", role="user")
 
-        result = await settlements_module.list_settlements(
-            user_a, aggregate=True, limit=50
-        )
+        result = await settlements_module.list_settlements(user_a, aggregate=True, limit=50)
 
         assert result["aggregate"] is True
         assert result["scope"] == "self"
@@ -1535,20 +1461,14 @@ class TestSettlementAggregateScope:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=9101, username="settle-user-9101", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=9101, username="settle-user-9101", password_hash="x", role="user")
 
         with pytest.raises(HTTPException) as exc:
-            await settlements_module.list_settlements(
-                user_a, aggregate=True, account_id=910, limit=50
-            )
+            await settlements_module.list_settlements(user_a, aggregate=True, account_id=910, limit=50)
         assert exc.value.status_code == 422
 
         with pytest.raises(HTTPException) as exc:
-            await settlements_module.list_settlements(
-                user_a, aggregate=True, owner_id=9102, limit=50
-            )
+            await settlements_module.list_settlements(user_a, aggregate=True, owner_id=9102, limit=50)
         assert exc.value.status_code == 403
 
     async def test_admin_aggregate_excludes_legacy_null_row(
@@ -1557,9 +1477,7 @@ class TestSettlementAggregateScope:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await settlements_module.list_settlements(
-            _admin(), aggregate=True, limit=50
-        )
+        result = await settlements_module.list_settlements(_admin(), aggregate=True, limit=50)
         assert result["scope"] == "aggregate"
         by_source = {row["source"]: row for row in result["settlements"]}
         # NULL 归属历史行对 admin 全量也不可见。
@@ -1567,16 +1485,12 @@ class TestSettlementAggregateScope:
         assert by_source["ctp:912"]["account_name"] == "acct-912"
         assert all(row["account_id"] is not None for row in result["settlements"])
 
-    async def test_admin_owner_filter_unchanged(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_admin_owner_filter_unchanged(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
 
-        result = await settlements_module.list_settlements(
-            _admin(), owner_id=9102, limit=50
-        )
+        result = await settlements_module.list_settlements(_admin(), owner_id=9102, limit=50)
         assert [row["source"] for row in result["settlements"]] == ["ctp:912"]
 
 
@@ -1592,12 +1506,8 @@ class TestSettlementListFilters:
         async with db.session() as session:
             session.add_all(
                 [
-                    models.WebUser(
-                        id=9201, username="settle-owner-9201", password_hash="x", role="user"
-                    ),
-                    models.WebUser(
-                        id=9202, username="settle-owner-9202", password_hash="x", role="user"
-                    ),
+                    models.WebUser(id=9201, username="settle-owner-9201", password_hash="x", role="user"),
+                    models.WebUser(id=9202, username="settle-owner-9202", password_hash="x", role="user"),
                 ]
             )
             await session.flush()
@@ -1695,9 +1605,7 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await settlements_module.list_settlements(
-            _admin(), account_id=920, limit=50
-        )
+        result = await settlements_module.list_settlements(_admin(), account_id=920, limit=50)
         # 11-02 只保留正式单；同日快照被隐藏（11-01/11-03 无正式单仍可见）。
         assert [row["source"] for row in result["settlements"]] == [
             "ctp:920",
@@ -1710,9 +1618,7 @@ class TestSettlementListFilters:
 
             count = (
                 await session.execute(
-                    select(func.count())
-                    .select_from(models.Settlement)
-                    .where(models.Settlement.account_id == 920)
+                    select(func.count()).select_from(models.Settlement).where(models.Settlement.account_id == 920)
                 )
             ).scalar_one()
         assert count == 4  # 快照行未被删除
@@ -1723,36 +1629,26 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        result = await settlements_module.list_settlements(
-            _admin(), account_id=921, limit=50
-        )
+        result = await settlements_module.list_settlements(_admin(), account_id=921, limit=50)
         sources = {row["source"] for row in result["settlements"]}
         # 921 同日无正式单 → 快照可见；920 的正式单不影响它。
         assert sources == {"ctp:921", "broker"}
 
-    async def test_pagination_total_page_limit(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_pagination_total_page_limit(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
-        first = await settlements_module.list_settlements(
-            _admin(), account_id=920, page=1, limit=2
-        )
+        first = await settlements_module.list_settlements(_admin(), account_id=920, page=1, limit=2)
         assert first["total"] == 3
         assert first["page"] == 1
         assert first["limit"] == 2
         assert [row["source"] for row in first["settlements"]] == ["ctp:920", "simnow"]
 
-        second = await settlements_module.list_settlements(
-            _admin(), account_id=920, page=2, limit=2
-        )
+        second = await settlements_module.list_settlements(_admin(), account_id=920, page=2, limit=2)
         assert second["total"] == 3
         assert [row["source"] for row in second["settlements"]] == ["ctp:920"]
 
-    async def test_date_filter_inclusive_cst(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_date_filter_inclusive_cst(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
 
@@ -1765,14 +1661,10 @@ class TestSettlementListFilters:
         assert [row["source"] for row in single["settlements"]] == ["ctp:921"]
         assert single["total"] == 1
 
-        open_end = await settlements_module.list_settlements(
-            _admin(), account_id=921, start_date=date(2026, 11, 3)
-        )
+        open_end = await settlements_module.list_settlements(_admin(), account_id=921, start_date=date(2026, 11, 3))
         assert [row["source"] for row in open_end["settlements"]] == ["broker"]
 
-    async def test_start_after_end_returns_422(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_start_after_end_returns_422(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         from fastapi import HTTPException
 
         await self._seed(trading_db)
@@ -1794,13 +1686,9 @@ class TestSettlementListFilters:
         await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user = models.WebUser(
-            id=9201, username="settle-owner-9201", password_hash="x", role="user"
-        )
+        user = models.WebUser(id=9201, username="settle-owner-9201", password_hash="x", role="user")
 
-        result = await settlements_module.list_settlements(
-            user, aggregate=True, page=1, limit=50
-        )
+        result = await settlements_module.list_settlements(user, aggregate=True, page=1, limit=50)
         assert result["aggregate"] is True
         assert result["scope"] == "self"
         assert result["owner_id"] == 9201
@@ -1858,9 +1746,7 @@ class TestSettlementImportContract:
         monkeypatch.setattr(trading_shared, "database", trading_db)
         scoped = await settlements_module.list_settlements(_admin(), account_id=701, limit=50)
         assert [row["source"] for row in scoped["settlements"]] == ["ctp:701"]
-        unscoped = await settlements_module.list_settlements(
-            _admin(), account_id=None, aggregate=True, limit=50
-        )
+        unscoped = await settlements_module.list_settlements(_admin(), account_id=None, aggregate=True, limit=50)
         assert {row["source"] for row in unscoped["settlements"]} == {"ctp:701"}
 
 
@@ -1931,9 +1817,7 @@ class TestOpenOrderFilter:
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                _admin(), status="PENDING", open=True, instance_id=None, limit=100
-            )
+            await orders_module.list_orders(_admin(), status="PENDING", open=True, instance_id=None, limit=100)
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "ORDER_FILTER_CONFLICT"
 
@@ -1970,9 +1854,7 @@ class TestOpenOrderFilter:
         monkeypatch.setattr(account_service_module, "database", trading_db)
         user_a = models.WebUser(id=111, username="u-111", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
-            await orders_module.list_orders(
-                user_a, status=None, open=True, instance_id=None, account_id=312, limit=100
-            )
+            await orders_module.list_orders(user_a, status=None, open=True, instance_id=None, account_id=312, limit=100)
         assert exc.value.status_code == 404
 
 
@@ -2097,9 +1979,7 @@ class TestTradeDetail:
         ids = await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=111, username="detail-111", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=111, username="detail-111", password_hash="x", role="user")
         detail = await trades_module.get_trade_detail(ids["close"], user_a)
         assert detail["id"] == ids["close"]
         assert detail["account_id"] == 311
@@ -2131,9 +2011,7 @@ class TestTradeDetail:
         ids = await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=111, username="detail-111", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=111, username="detail-111", password_hash="x", role="user")
         detail = await trades_module.get_trade_detail(ids["open"], user_a)
         assert detail["pnl"] is None
         assert detail["pnl_source"] == "not_applicable"
@@ -2145,33 +2023,25 @@ class TestTradeDetail:
         ids = await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=111, username="detail-111", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=111, username="detail-111", password_hash="x", role="user")
         detail = await trades_module.get_trade_detail(ids["bare"], user_a)
         assert detail["trade_id"] is None
         assert detail["trade_date"] is None
         assert {"trade_id", "trade_date", "commission"} <= set(detail["unknown_fields"])
 
-    async def test_other_users_trade_is_404(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_other_users_trade_is_404(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         from fastapi import HTTPException
 
         ids = await self._seed(trading_db)
         monkeypatch.setattr(trading_shared, "database", trading_db)
         monkeypatch.setattr(account_service_module, "database", trading_db)
-        user_a = models.WebUser(
-            id=111, username="detail-111", password_hash="x", role="user"
-        )
+        user_a = models.WebUser(id=111, username="detail-111", password_hash="x", role="user")
         with pytest.raises(HTTPException) as exc:
             await trades_module.get_trade_detail(ids["other"], user_a)
         assert exc.value.status_code == 404
         assert exc.value.detail["code"] == "TRADE_NOT_FOUND"
 
-    async def test_missing_trade_is_404(
-        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_trade_is_404(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         from fastapi import HTTPException
 
         monkeypatch.setattr(trading_shared, "database", trading_db)
@@ -2192,9 +2062,7 @@ class TestTradeDetail:
 class TestBrokerSnapshotCorruption:
     """F-08：快照 JSON 损坏不得伪装成 BROKER 空持仓。"""
 
-    async def test_corrupt_snapshot_is_explicitly_unavailable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_corrupt_snapshot_is_explicitly_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _FakeRedis:
             async def get(self, key: str) -> str | None:
                 return "{not-json"
@@ -2205,9 +2073,7 @@ class TestBrokerSnapshotCorruption:
         import redis.asyncio as redis_async
 
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: _FakeRedis())
-        positions, checked_at, ok, available, error = (
-            await positions_module._broker_position_snapshot([1])
-        )
+        positions, checked_at, ok, available, error = await positions_module._broker_position_snapshot([1])
         assert positions == []
         assert checked_at is None
         assert ok is False
@@ -2245,9 +2111,7 @@ class TestPositionFloatPnl:
         monkeypatch.setattr(trading_shared, "account_environment", _sim)
 
     @staticmethod
-    def _install_redis(
-        monkeypatch: pytest.MonkeyPatch, *, payload: str, quote: str | None = None
-    ) -> None:
+    def _install_redis(monkeypatch: pytest.MonkeyPatch, *, payload: str, quote: str | None = None) -> None:
         class _FakeRedis:
             def __init__(self, data: dict[str, str]) -> None:
                 self.data = data
@@ -2293,9 +2157,7 @@ class TestPositionFloatPnl:
             ensure_ascii=False,
         )
 
-    async def test_broker_position_profit_wins_over_derived(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_broker_position_profit_wins_over_derived(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """柜台字段存在即原样输出，即使行情可得也不重算。"""
         self._install_redis(
             monkeypatch,
@@ -2314,9 +2176,7 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] == "-120.5"
         assert positions[0]["float_pnl_source"] == "BROKER"
 
-    async def test_broker_zero_profit_is_not_treated_as_missing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_broker_zero_profit_is_not_treated_as_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """柜台真实 0 是合法值，不得当作缺失去 DERIVED。"""
         self._install_redis(
             monkeypatch,
@@ -2335,9 +2195,7 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] == "0"
         assert positions[0]["float_pnl_source"] == "BROKER"
 
-    async def test_missing_broker_profit_derives_long_from_avg_and_quote(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_broker_profit_derives_long_from_avg_and_quote(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """缺失时用快照均价 + 后端 md:last：((3600-3500)*2*10)=2000。"""
         self._install_redis(
             monkeypatch,
@@ -2356,9 +2214,7 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] == "2000"
         assert positions[0]["float_pnl_source"] == "DERIVED"
 
-    async def test_missing_broker_profit_derives_short_sign(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_broker_profit_derives_short_sign(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """空头方向取反：((3600-3500)*2*10)*-1=-2000。"""
         self._install_redis(
             monkeypatch,
@@ -2376,9 +2232,7 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] == "-2000"
         assert positions[0]["float_pnl_source"] == "DERIVED"
 
-    async def test_missing_quote_returns_null_not_zero(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_quote_returns_null_not_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """无后端行情 → null/null，前端显示 --；绝不伪造 0。"""
         self._install_redis(
             monkeypatch,
@@ -2395,9 +2249,7 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
-    async def test_stale_or_mismatched_quote_is_unavailable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_stale_or_mismatched_quote_is_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """行情过期/合约不一致均不可用于 DERIVED（INV-R10-16 同口径）。"""
         payload = self._payload(
             {
@@ -2422,16 +2274,12 @@ class TestPositionFloatPnl:
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
-        self._install_redis(
-            monkeypatch, payload=payload, quote=self._quote(contract="SHFE.rb2705")
-        )
+        self._install_redis(monkeypatch, payload=payload, quote=self._quote(contract="SHFE.rb2705"))
         positions = (await positions_module._broker_position_snapshot([1]))[0]
         assert positions[0]["float_pnl"] is None
         assert positions[0]["float_pnl_source"] is None
 
-    async def test_invalid_broker_profit_falls_back_to_null(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_invalid_broker_profit_falls_back_to_null(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """柜台字段非法且无行情 → null/null，不抛错、不按 0 处理。"""
         self._install_redis(
             monkeypatch,

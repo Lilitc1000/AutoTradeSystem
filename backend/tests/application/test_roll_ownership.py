@@ -60,40 +60,22 @@ async def _mark_plan(
         )
 
 
-async def _fill_legs(
-    db: Database, *, close: str | None = None, open_filled: str | None = None
-) -> None:
+async def _fill_legs(db: Database, *, close: str | None = None, open_filled: str | None = None) -> None:
     async with db.session() as session:
-        legs = list(
-            (
-                await session.execute(
-                    select(RollLeg).where(RollLeg.plan_id.in_(select(RollPlan.id)))
-                )
-            ).scalars()
-        )
+        legs = list((await session.execute(select(RollLeg).where(RollLeg.plan_id.in_(select(RollPlan.id))))).scalars())
         for leg in legs:
             if leg.leg_type == "CLOSE_OLD" and close is not None:
                 leg.filled_qty = Decimal(close)
                 leg.status = "FILLED"
             if leg.leg_type == "OPEN_NEW" and open_filled is not None:
                 leg.filled_qty = Decimal(open_filled)
-                leg.status = (
-                    "FILLED"
-                    if Decimal(open_filled) >= Decimal(leg.quantity)
-                    else "PARTIAL"
-                )
+                leg.status = "FILLED" if Decimal(open_filled) >= Decimal(leg.quantity) else "PARTIAL"
 
 
 class TestCloseDoesNotDecrement:
-    async def test_close_only_accumulates_closed_for_roll(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_close_only_accumulates_closed_for_roll(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id=PLAN,
@@ -104,9 +86,7 @@ class TestCloseDoesNotDecrement:
         )
         submit = support.FakeSubmit()
         # 对账未通过：平旧可执行，开新延后 → 停在 CLOSE_FILLED。
-        deps = support.make_deps(
-            account_id=account_id, submit=submit, reconciled=False
-        )
+        deps = support.make_deps(account_id=account_id, submit=submit, reconciled=False)
 
         await RollExecutor(deps).run_once()
 
@@ -118,15 +98,9 @@ class TestCloseDoesNotDecrement:
         assert ownership.rolling_plan_id == PLAN
         assert ownership.released_at is None
 
-    async def test_open_migrates_contract_and_quantity(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_open_migrates_contract_and_quantity(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id=PLAN,
@@ -151,15 +125,9 @@ class TestCloseDoesNotDecrement:
 
 
 class TestReducedAndManual:
-    async def test_partial_open_migrates_actual_quantity_and_manual(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_partial_open_migrates_actual_quantity_and_manual(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id=PLAN,
@@ -170,9 +138,7 @@ class TestReducedAndManual:
         )
         await _mark_plan(roll_db, status="CLOSE_FILLED", close_filled="5")
         await _fill_legs(roll_db, close="5", open_filled="3")
-        deps = support.make_deps(
-            account_id=account_id, submit=support.FakeSubmit()
-        )
+        deps = support.make_deps(account_id=account_id, submit=support.FakeSubmit())
 
         await RollExecutor(deps).run_once()
 
@@ -185,15 +151,9 @@ class TestReducedAndManual:
         assert plan.status == "MANUAL_REQUIRED"
         assert plan.open_filled == Decimal("3")
 
-    async def test_zero_open_releases_ownership_with_roll_flat(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
-        await support.seed_ownership(
-            roll_db, account_id=account_id, symbol="rb", contract="rb2701"
-        )
+    async def test_zero_open_releases_ownership_with_roll_flat(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
+        await support.seed_ownership(roll_db, account_id=account_id, symbol="rb", contract="rb2701")
         await support.seed_plan(
             roll_db,
             plan_id=PLAN,
@@ -206,9 +166,7 @@ class TestReducedAndManual:
         )
         await _mark_plan(roll_db, status="CLOSE_FILLED", close_filled="5")
         await _fill_legs(roll_db, close="5")
-        deps = support.make_deps(
-            account_id=account_id, submit=support.FakeSubmit()
-        )
+        deps = support.make_deps(account_id=account_id, submit=support.FakeSubmit())
 
         await RollExecutor(deps).run_once()
 
@@ -219,12 +177,8 @@ class TestReducedAndManual:
         assert ownership.rolling_plan_id is None
         assert (await support.reload_plan(roll_db, PLAN)).status == "COMPLETED"
 
-    async def test_manual_only_plan_creates_no_ownership(
-        self, roll_db: Database
-    ) -> None:
-        owner_id, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
+    async def test_manual_only_plan_creates_no_ownership(self, roll_db: Database) -> None:
+        owner_id, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
         await support.seed_plan(
             roll_db,
             plan_id=PLAN,
@@ -234,18 +188,12 @@ class TestReducedAndManual:
             manual_qty="5",
             close_legs=["5"],
         )
-        deps = support.make_deps(
-            account_id=account_id, submit=support.FakeSubmit()
-        )
+        deps = support.make_deps(account_id=account_id, submit=support.FakeSubmit())
 
         await RollExecutor(deps).run_once()
 
         async with roll_db.session() as session:
-            rows = list(
-                (
-                    await session.execute(select(StrategyPositionOwnership))
-                ).scalars()
-            )
+            rows = list((await session.execute(select(StrategyPositionOwnership))).scalars())
         assert rows == []
         assert (await support.reload_plan(roll_db, PLAN)).status == "COMPLETED"
 
@@ -266,9 +214,7 @@ class TestStrategyGate:
             assert runtime._rolling_symbols == frozenset()  # type: ignore[attr-defined]
 
     async def test_store_lists_rolling_symbols(self, roll_db: Database) -> None:
-        _, account_id = await support.seed_account(
-            roll_db, username=f"roll-{PLAN}"
-        )
+        _, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")
         await support.seed_ownership(
             roll_db,
             account_id=account_id,
@@ -277,12 +223,8 @@ class TestStrategyGate:
             rolling_plan_id=PLAN,
         )
         async with roll_db.session() as session:
-            assert await rolling_symbols(session, "strat-rb-1", account_id) == frozenset(
-                {"rb"}
-            )
+            assert await rolling_symbols(session, "strat-rb-1", account_id) == frozenset({"rb"})
         async with roll_db.session() as session:
-            await session.execute(
-                update(StrategyPositionOwnership).values(rolling_plan_id=None)
-            )
+            await session.execute(update(StrategyPositionOwnership).values(rolling_plan_id=None))
         async with roll_db.session() as session:
             assert await rolling_symbols(session, "strat-rb-1", account_id) == frozenset()

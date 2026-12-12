@@ -88,10 +88,7 @@ class LiveGateResult:
 
 def live_capability_passed() -> bool:
     """tick 压测能力门禁：只有显式 ``PASS`` 才放行 LIVE。"""
-    return (
-        str(getattr(settings, "live_execution_capability", "") or "").strip().upper()
-        == LIVE_CAPABILITY_PASS
-    )
+    return str(getattr(settings, "live_execution_capability", "") or "").strip().upper() == LIVE_CAPABILITY_PASS
 
 
 async def evaluate_live_gate(live: LiveInstance) -> LiveGateResult:
@@ -213,10 +210,7 @@ def evaluate_live_account_gate(
             allowed=False,
             environment=environment,
             reason_code=CODE_CAPABILITY_UNAVAILABLE,
-            reason=(
-                "LIVE 实盘运行未启用：tick 能力门禁未通过（D-B8-01），"
-                "next_open 实盘不可用"
-            ),
+            reason=("LIVE 实盘运行未启用：tick 能力门禁未通过（D-B8-01），next_open 实盘不可用"),
             capability_required=True,
             detail=detail,
         )

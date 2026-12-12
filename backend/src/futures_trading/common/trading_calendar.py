@@ -126,9 +126,7 @@ def _write_cache(path: Path, calendar: _Calendar) -> None:
         "fetched_at": calendar.fetched_at.isoformat(timespec="seconds"),
         "holidays": sorted(d.isoformat() for d in calendar.holidays),
     }
-    fd, tmp_name = tempfile.mkstemp(
-        dir=path.parent, prefix=".trading_calendar.", suffix=".tmp"
-    )
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trading_calendar.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -156,9 +154,7 @@ def ensure_cache_readable() -> None:
 
 def _fetch_holidays(url: str) -> object:
     """默认 fetcher：拉取 TQSDK 公共节假日 JSON（测试通过 monkeypatch 替换）。"""
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "AutoTradeSystem/trading-calendar"}
-    )
+    request = urllib.request.Request(url, headers={"User-Agent": "AutoTradeSystem/trading-calendar"})
     with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -176,8 +172,7 @@ def _refresh(path: Path, url: str, fetcher: Fetcher, moment: datetime) -> _Calen
     )
     if not (calendar.first_year <= moment.year <= calendar.last_year):
         raise TradingCalendarError(
-            f"节假日数据只覆盖 {calendar.first_year}-{calendar.last_year} 年，"
-            f"不覆盖当前年份 {moment.year}"
+            f"节假日数据只覆盖 {calendar.first_year}-{calendar.last_year} 年，不覆盖当前年份 {moment.year}"
         )
     _write_cache(path, calendar)
     return calendar
@@ -208,7 +203,7 @@ def _load_calendar(
 
     path = Path(cache_path) if cache_path is not None else CACHE_PATH
     moment = now or datetime.now()
-    url = (os.getenv(HOLIDAY_URL_ENV, "").strip() or DEFAULT_HOLIDAY_URL)
+    url = os.getenv(HOLIDAY_URL_ENV, "").strip() or DEFAULT_HOLIDAY_URL
     fetch = fetcher or _fetch_holidays
 
     with _memory_lock:
@@ -247,9 +242,7 @@ def _load_calendar(
                     exc,
                 )
                 return cached
-            raise TradingCalendarError(
-                f"交易日历不可用（缓存缺失/不覆盖当前年份，刷新失败）：{exc}"
-            ) from exc
+            raise TradingCalendarError(f"交易日历不可用（缓存缺失/不覆盖当前年份，刷新失败）：{exc}") from exc
 
         _memory_calendar = refreshed
         _memory_path = path
@@ -281,9 +274,7 @@ def _as_date(value: date | datetime) -> date:
 def _ensure_covered(calendar: _Calendar, day: date) -> None:
     """日期越界明确报错，不猜测（缓存覆盖年份按年份粒度）。"""
     if not _covers_year(calendar, day.year):
-        raise TradingCalendarError(
-            f"交易日历不覆盖 {day}（数据源覆盖 {calendar.first_year}-{calendar.last_year} 年）"
-        )
+        raise TradingCalendarError(f"交易日历不覆盖 {day}（数据源覆盖 {calendar.first_year}-{calendar.last_year} 年）")
 
 
 def _is_open(calendar: _Calendar, day: date) -> bool:
@@ -324,9 +315,7 @@ def trading_day_of(
     tz 转换——自行 +8 会重复偏移。
     """
     day = moment.date()
-    if moment.hour >= 21 or not is_trading_day(
-        day, cache_path=cache_path, fetcher=fetcher, now=now
-    ):
+    if moment.hour >= 21 or not is_trading_day(day, cache_path=cache_path, fetcher=fetcher, now=now):
         return next_trading_day(day, cache_path=cache_path, fetcher=fetcher, now=now)
     return day
 

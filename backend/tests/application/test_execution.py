@@ -67,9 +67,7 @@ class FakeOrderPort:
     ``query`` 仍为非终态（执行器据此写撤单来源标记），再下一次才进入终态。
     """
 
-    def __init__(
-        self, fill_plan: list[str] | None = None, *, cancel_settle_queries: int = 2
-    ) -> None:
+    def __init__(self, fill_plan: list[str] | None = None, *, cancel_settle_queries: int = 2) -> None:
         self.fill_plan = fill_plan
         self.submitted: list[OrderCommand] = []
         self.cancelled: list[str] = []
@@ -224,7 +222,6 @@ class TestExecute:
         assert port.submitted[1].idempotency_key != command.idempotency_key
         assert service.has_submitted(command.idempotency_key)
 
-
     @pytest.mark.asyncio
     async def test_give_up_after_max_attempts(self) -> None:
         port = FakeOrderPort(fill_plan=["1", "1", "1", "1"])
@@ -279,16 +276,13 @@ class TestExecute:
             limit_price=Price(Decimal("3082")),
             signal_id="s2",
         )
-        result = await _service(
-            port, ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
-        ).execute(command)
+        result = await _service(port, ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)).execute(command)
         assert result.completed is True
         first = Decimal(port.submitted[0].limit_price or 0)
         second = Decimal(port.submitted[1].limit_price or 0)
         # 卖出向下追（更容易成交）
         assert second < first
         assert first == Decimal("3080")  # 买一(3082) - 2 tick
-
 
     @pytest.mark.asyncio
     async def test_market_command_chases_with_limit_orders(self) -> None:
@@ -321,9 +315,7 @@ class TestLimitNotChased:
         port = FakeOrderPort(fill_plan=["0"])
         config = ExecutionConfig(timeout_seconds=0.01, poll_interval=0.001)
         command = replace(_command("1"), limit_price=Price(Decimal("2900")))
-        service = ExecutionService(
-            port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config
-        )
+        service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config)
         order = service.submit(command)
         assert len(port.submitted) == 1
         assert Decimal(port.submitted[0].limit_price or 0) == Decimal("2900")
@@ -548,9 +540,7 @@ class TestCancelConfirmation:
             cancel_confirm_seconds=0.5,
             max_attempts=3,
         )
-        service = ExecutionService(
-            port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config
-        )
+        service = ExecutionService(port, lambda _c, _a=None: _tick(), {"rb": _instrument()}, config)
         service.submit(_command("10", price_type=PriceType.MARKET))
         assert len(port.submitted) == 2
         assert Decimal(port.submitted[1].quantity) == Decimal("5")
@@ -589,8 +579,7 @@ class TestW206Observability:
         """最坏耗时 = 每轮等待 + 每轮撤单确认；默认参数必须 < 30s。"""
         config = ExecutionConfig()
         worst_case = (
-            config.max_attempts * config.timeout_seconds
-            + (config.max_attempts - 1) * config.cancel_confirm_seconds
+            config.max_attempts * config.timeout_seconds + (config.max_attempts - 1) * config.cancel_confirm_seconds
         )
         assert worst_case < 30
 
@@ -615,9 +604,7 @@ class TestW206Observability:
             poll_interval=0.001,
             cancel_confirm_seconds=0.01,
         )
-        result = await _service(port, config).execute(
-            _command("10", price_type=PriceType.MARKET)
-        )
+        result = await _service(port, config).execute(_command("10", price_type=PriceType.MARKET))
         assert result.filled == Quantity(Decimal("9"))
         assert Decimal(result.filled) <= Decimal(result.requested)
         assert result.remaining == Quantity(Decimal("1"))
@@ -637,26 +624,16 @@ class TestW206Observability:
             max_attempts=3,
         )
         with caplog.at_level("INFO", logger=execution_module.__name__):
-            result = await _service(port, config).execute(
-                _command("10", price_type=PriceType.MARKET)
-            )
+            result = await _service(port, config).execute(_command("10", price_type=PriceType.MARKET))
         assert result.completed is True
         messages = [record.getMessage() for record in caplog.records]
-        first = next(
-            message
-            for message in messages
-            if "追价提交" in message and "attempt=1" in message
-        )
+        first = next(message for message in messages if "追价提交" in message and "attempt=1" in message)
         assert "resubmit=False" in first
         assert "remaining=10" in first
         assert "limit_price=3086" in first
         assert "wait_seconds=0.01" in first
         assert "cancel_confirm_seconds=0.05" in first
-        second = next(
-            message
-            for message in messages
-            if "追价提交" in message and "attempt=2" in message
-        )
+        second = next(message for message in messages if "追价提交" in message and "attempt=2" in message)
         assert "resubmit=True" in second
         assert "remaining=8" in second
         assert "limit_price=3088" in second
@@ -668,9 +645,7 @@ class TestW206Observability:
         assert "attempts=2" in done
 
     @pytest.mark.asyncio
-    async def test_cancel_timeout_logs_reason_and_stops_resubmit(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    async def test_cancel_timeout_logs_reason_and_stops_resubmit(self, caplog: pytest.LogCaptureFixture) -> None:
         """撤单未确认：日志含明确 reason，且不得重发订单。"""
         port = NeverFinalCancelPort(fill_plan=["0"])
         config = ExecutionConfig(
@@ -680,26 +655,16 @@ class TestW206Observability:
             max_attempts=3,
         )
         with caplog.at_level("WARNING", logger=execution_module.__name__):
-            result = await _service(port, config).execute(
-                _command("10", price_type=PriceType.MARKET)
-            )
+            result = await _service(port, config).execute(_command("10", price_type=PriceType.MARKET))
         assert len(port.submitted) == 1
         assert result.completed is False
-        warnings = [
-            record.getMessage()
-            for record in caplog.records
-            if record.levelname == "WARNING"
-        ]
+        warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
         assert any(
-            "reason=cancel_confirm_timeout" in message
-            and "attempt=1" in message
-            and "wait_seconds=0.01" in message
+            "reason=cancel_confirm_timeout" in message and "attempt=1" in message and "wait_seconds=0.01" in message
             for message in warnings
         )
 
-    def test_sync_chase_logs_round_fields(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_sync_chase_logs_round_fields(self, caplog: pytest.LogCaptureFixture) -> None:
         """同步入口（策略管线）同样输出轮次/重发日志。"""
         port = FakeOrderPort(fill_plan=["2", "8"])
         config = ExecutionConfig(
@@ -712,10 +677,7 @@ class TestW206Observability:
             _service(port, config).submit(_command("10", price_type=PriceType.MARKET))
         messages = [record.getMessage() for record in caplog.records]
         assert any(
-            "追价提交" in message
-            and "attempt=1" in message
-            and "remaining=10" in message
-            for message in messages
+            "追价提交" in message and "attempt=1" in message and "remaining=10" in message for message in messages
         )
         assert any(
             "追价提交" in message
@@ -724,7 +686,4 @@ class TestW206Observability:
             and "limit_price=3088" in message
             for message in messages
         )
-        assert any(
-            "追价结束" in message and "filled=10" in message and "attempts=2" in message
-            for message in messages
-        )
+        assert any("追价结束" in message and "filled=10" in message and "attempts=2" in message for message in messages)

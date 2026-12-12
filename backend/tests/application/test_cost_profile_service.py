@@ -47,11 +47,7 @@ def _payload(effective_from: date, **overrides: Any) -> dict[str, Any]:
 
 async def _count(db: Database) -> int:
     async with db.session() as session:
-        return int(
-            (
-                await session.execute(text("SELECT count(*) FROM instrument_cost_profiles"))
-            ).scalar_one()
-        )
+        return int((await session.execute(text("SELECT count(*) FROM instrument_cost_profiles"))).scalar_one())
 
 
 async def test_no_profile_resolves_fail_closed(cost_db: Database) -> None:
@@ -254,11 +250,7 @@ async def test_build_backtest_cost_model_injects_holiday_predicate(
     )
     assert await _count(cost_db) == 1
     model = await service.build_backtest_cost_model(["rb"], date(2026, 10, 8))
-    normal = model.margin_required(
-        Decimal("3500"), Decimal("1"), Decimal("10"), date(2026, 9, 29), symbol="rb"
-    )
-    holiday = model.margin_required(
-        Decimal("3500"), Decimal("1"), Decimal("10"), date(2026, 9, 30), symbol="rb"
-    )
+    normal = model.margin_required(Decimal("3500"), Decimal("1"), Decimal("10"), date(2026, 9, 29), symbol="rb")
+    holiday = model.margin_required(Decimal("3500"), Decimal("1"), Decimal("10"), date(2026, 9, 30), symbol="rb")
     assert Decimal(normal) == Decimal("4200")
     assert Decimal(holiday) == Decimal("7000")

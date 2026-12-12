@@ -107,9 +107,7 @@ class CodeBarsMixin(_CodeBarsBase):
             bars = self._closed[key]
             if not bars:
                 continue
-            self._closed[key] = [
-                _shift_bar(bar, offset=offset, factor=factor) for bar in bars
-            ]
+            self._closed[key] = [_shift_bar(bar, offset=offset, factor=factor) for bar in bars]
             shifted += len(bars)
         for state_key in [k for k in self._indicator_states if k[0] == symbol]:
             _symbol, timeframe, name, params_key = state_key
@@ -132,9 +130,7 @@ class CodeBarsMixin(_CodeBarsBase):
             self._indicator_cache.pop(state_key, None)
         return shifted
 
-    def seed_history(
-        self, bars: Mapping[tuple[str, str], Sequence[Bar]]
-    ) -> None:
+    def seed_history(self, bars: Mapping[tuple[str, str], Sequence[Bar]]) -> None:
         """预热历史闭合 bar：只建缓存/去重水位，不调用 on_bar 产生信号。"""
         last_close: datetime | None = None
         last_bar_ts: dict[tuple[str, str], datetime] = {}
@@ -165,17 +161,11 @@ class CodeBarsMixin(_CodeBarsBase):
                     merged: dict[str, datetime] = {}
                     if isinstance(existing, dict):
                         merged.update(
-                            {
-                                str(key): value
-                                for key, value in existing.items()
-                                if isinstance(value, datetime)
-                            }
+                            {str(key): value for key, value in existing.items() if isinstance(value, datetime)}
                         )
                     merged[timeframe] = bar_ts
                     state["last_bars"] = merged
-        if last_close is not None and (
-            self._watermark is None or last_close > self._watermark
-        ):
+        if last_close is not None and (self._watermark is None or last_close > self._watermark):
             self._watermark = last_close
 
     def advance_to(self, event_ts: datetime) -> None:
@@ -238,10 +228,7 @@ class CodeBarsMixin(_CodeBarsBase):
             state = self._states.get((intent.symbol, intent.rule_id))
             if state is not None and bool(state.get("data_gap", False)):
                 return "DATA_GAP"
-            if (
-                intent.symbol in self._external_positions
-                and intent.symbol not in self._book.ownership_view
-            ):
+            if intent.symbol in self._external_positions and intent.symbol not in self._book.ownership_view:
                 return "EXTERNAL_POSITION_BLOCKED"
             if intent.symbol in self._book.ownership_view:
                 return "POSITION_HELD_BLOCKED"
@@ -250,15 +237,9 @@ class CodeBarsMixin(_CodeBarsBase):
                 return "POSITION_HELD_BLOCKED"
             return None
         ownership = self._book.ownership_for(intent.symbol)
-        if (
-            ownership is None
-            or ownership.rule_id != intent.rule_id
-            or ownership.direction != intent.direction
-        ):
+        if ownership is None or ownership.rule_id != intent.rule_id or ownership.direction != intent.direction:
             return "NO_POSITION"
-        if self._book.active_close(
-            intent.symbol, exclude_key=intent.intent_key
-        ) is not None:
+        if self._book.active_close(intent.symbol, exclude_key=intent.intent_key) is not None:
             return CLOSE_IN_FLIGHT
         return None
 
@@ -301,4 +282,3 @@ class CodeBarsMixin(_CodeBarsBase):
             intents=self._book.intents,
             intent_cancelled_reason=self._book.cancelled_reasons,
         )
-

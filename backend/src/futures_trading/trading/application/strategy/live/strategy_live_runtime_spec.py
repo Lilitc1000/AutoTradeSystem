@@ -30,11 +30,9 @@ from .strategy_live_runtime_types import (
 
 def _ir_accepted_params_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     """提取可交给 IR validator 的参数定义（剔除系统保留命名空间 ``risk``）。"""
-    return {
-        name: field
-        for name, field in schema.items()
-        if name not in LIVE_IR_RESERVED_PARAM_SCHEMA_KEYS
-    }
+    return {name: field for name, field in schema.items() if name not in LIVE_IR_RESERVED_PARAM_SCHEMA_KEYS}
+
+
 def load_live_spec(
     *,
     instance_id: str,
@@ -78,21 +76,15 @@ def load_live_spec(
             instance_id=instance_id,
         )
     if plan is None:
-        raise StrategyContractViolation(
-            "PLAN_MISSING", "缺少 STRATEGY_PLAN，禁止加载运行时", instance_id=instance_id
-        )
+        raise StrategyContractViolation("PLAN_MISSING", "缺少 STRATEGY_PLAN，禁止加载运行时", instance_id=instance_id)
     if not isinstance(plan, dict):
-        raise StrategyContractViolation(
-            "PLAN_INVALID", "PLAN 必须是 JSON 对象", instance_id=instance_id
-        )
+        raise StrategyContractViolation("PLAN_INVALID", "PLAN 必须是 JSON 对象", instance_id=instance_id)
     schema = _string_dict(params_schema)
     runtime_params = _string_dict(params)
 
     if token == LIVE_KIND_IR:
         if not isinstance(ir, dict):
-            raise StrategyContractViolation(
-                "IR_INVALID", "IR 版本缺少 IR 本体", instance_id=instance_id
-            )
+            raise StrategyContractViolation("IR_INVALID", "IR 版本缺少 IR 本体", instance_id=instance_id)
         plan_result = validate_plan(plan, mode="ir")
         ir_result = validate_ir(
             ir,
@@ -107,10 +99,7 @@ def load_live_spec(
                 expected=expected_plan_hash,
                 actual=plan_result.plan_hash,
             )
-        if (
-            expected_compiled_hash is not None
-            and expected_compiled_hash != ir_result.compiled_hash
-        ):
+        if expected_compiled_hash is not None and expected_compiled_hash != ir_result.compiled_hash:
             raise StrategyContractViolation(
                 "IR_SNAPSHOT_MISMATCH",
                 "IR compiled_hash 与实例快照不一致，禁止启动",
@@ -150,20 +139,14 @@ def load_live_spec(
 
     entrypoints = _entrypoint_map(code_entrypoints)
     if not isinstance(source_code, str) or not source_code.strip():
-        raise StrategyContractViolation(
-            "CODE_INVALID", "CODE 版本缺少策略源码", instance_id=instance_id
-        )
+        raise StrategyContractViolation("CODE_INVALID", "CODE 版本缺少策略源码", instance_id=instance_id)
     try:
         validate_strategy_code(source_code)
     except SdkPrivateAccessError as exc:
-        raise StrategyContractViolation(
-            "SDK_PRIVATE_ACCESS", str(exc), instance_id=instance_id
-        ) from exc
+        raise StrategyContractViolation("SDK_PRIVATE_ACCESS", str(exc), instance_id=instance_id) from exc
     classes = strategy_class_names(source_code)
     missing = sorted(
-        f"{rule_id}:{class_name}"
-        for rule_id, class_name in entrypoints.items()
-        if class_name not in classes
+        f"{rule_id}:{class_name}" for rule_id, class_name in entrypoints.items() if class_name not in classes
     )
     if missing:
         raise StrategyContractViolation(
@@ -255,9 +238,7 @@ def load_live_spec_from_snapshot(*, instance: object, version: object) -> LiveRu
         ir = getattr(instance, "ir_snapshot", None)
         if not isinstance(ir, dict):
             ir = getattr(version, "ir", None)
-        compiled_hash = getattr(instance, "compiled_hash", None) or getattr(
-            version, "compiled_hash", None
-        )
+        compiled_hash = getattr(instance, "compiled_hash", None) or getattr(version, "compiled_hash", None)
         return load_live_spec(
             instance_id=instance_id,
             kind=kind,
@@ -267,9 +248,7 @@ def load_live_spec_from_snapshot(*, instance: object, version: object) -> LiveRu
             params=params,
             runtime_config=runtime_config,
             expected_plan_hash=resolved_plan_hash,
-            expected_compiled_hash=(
-                compiled_hash if isinstance(compiled_hash, str) else None
-            ),
+            expected_compiled_hash=(compiled_hash if isinstance(compiled_hash, str) else None),
             account_id=resolved_account,
             initial_capital=initial_capital,
         )

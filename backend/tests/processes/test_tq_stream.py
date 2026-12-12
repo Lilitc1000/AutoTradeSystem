@@ -114,10 +114,7 @@ def _kl_beijing(pairs: list[tuple[str, float]]) -> pd.DataFrame:
     """按北京时间构造 TQ 纳秒纪元 kline（datetime 为 UTC epoch ns）。"""
     return pd.DataFrame(
         {
-            "datetime": [
-                pd.Timestamp(ts, tz="Asia/Shanghai").tz_convert("UTC").value
-                for ts, _ in pairs
-            ],
+            "datetime": [pd.Timestamp(ts, tz="Asia/Shanghai").tz_convert("UTC").value for ts, _ in pairs],
             "close": [close for _, close in pairs],
         }
     )
@@ -175,15 +172,18 @@ class TestFormingAndClosedBarDedup:
         key = ("rb", "1m")
         kl = _kl([("2026-10-22 09:00", 3500.0), ("2026-10-22 09:01", 3501.0)])
 
-        assert len(
-            _collect_persist_rows(
-                kl,
-                force=True,
-                last_closed_ts=last_closed,
-                last_forming_ts=last_forming,
-                key=key,
+        assert (
+            len(
+                _collect_persist_rows(
+                    kl,
+                    force=True,
+                    last_closed_ts=last_closed,
+                    last_forming_ts=last_forming,
+                    key=key,
+                )
             )
-        ) == 2
+            == 2
+        )
         assert (
             _collect_persist_rows(
                 kl,
@@ -393,9 +393,7 @@ class TestFinalSemantics:
             ("ag", "2026-11-11 02:29", datetime(2026, 11, 11, 2, 30, 1)),
         ],
     )
-    def test_tq_last_bar_final_at_each_session_close(
-        self, symbol: str, last_ts: str, now: datetime
-    ) -> None:
+    def test_tq_last_bar_final_at_each_session_close(self, symbol: str, last_ts: str, now: datetime) -> None:
         """日盘/午休/夜盘三档/国债收盘：段末最后一根补发 final。"""
         key = (symbol, "1m")
         last_dt = datetime.fromisoformat(last_ts)
@@ -412,9 +410,7 @@ class TestFinalSemantics:
             minutes=1,
             emit_forming=False,
         )
-        assert [(_hhmm(r), final) for r, final in rows] == [
-            (last_dt.strftime("%H:%M"), True)
-        ]
+        assert [(_hhmm(r), final) for r, final in rows] == [(last_dt.strftime("%H:%M"), True)]
 
     def test_next_closed_bar_still_emitted_after_final_fallback(self) -> None:
         """兜底 final 后 tqsdk 推来下一根：上一根走完成 bar 路径再次 final（内容相同）。"""
@@ -455,9 +451,7 @@ class TestFinalSemantics:
             minutes=1,
             emit_forming=False,
         )
-        assert [(str(r["datetime"]), final) for r, final in rows] == [
-            (str(kl2["datetime"].iloc[1]), True)
-        ]
+        assert [(str(r["datetime"]), final) for r, final in rows] == [(str(kl2["datetime"].iloc[1]), True)]
 
 
 def _quote(**overrides: Any) -> SimpleNamespace:
@@ -498,9 +492,7 @@ class TestQuotePayloadFieldMapping:
 
     def test_missing_fields_stay_null_without_faking(self) -> None:
         """字段缺失/NaN 时保持 None，不用 open/last 等推导伪造高低。"""
-        payload = _quote_payload(
-            _quote(highest=float("nan"), lowest=None, average=float("nan")), "ag"
-        )
+        payload = _quote_payload(_quote(highest=float("nan"), lowest=None, average=float("nan")), "ag")
         assert payload["high"] is None
         assert payload["low"] is None
         assert payload["avg"] is None
@@ -585,9 +577,7 @@ class TestAllPeriodPayloads:
             (1440, "day"),
         ],
     )
-    def test_payload_interval_minutes_and_parquet_name(
-        self, minutes: int, name: str
-    ) -> None:
+    def test_payload_interval_minutes_and_parquet_name(self, minutes: int, name: str) -> None:
         payload = _payload_from_bar(self._bar(minutes, datetime(2026, 11, 10)), "rb2701")
         assert payload["interval_minutes"] == minutes
         assert payload["final"] is True
@@ -600,27 +590,15 @@ class TestAllPeriodPayloads:
     def test_day_provisional_final_not_queued(self) -> None:
         pending: dict[tuple[str, str, str], list[Bar]] = {}
         provisional = self._bar(1440, datetime(2026, 11, 10), provisional=True)
-        assert (
-            _queue_persist_bars(
-                pending, "rb", interval_name(1440), [provisional], source="tq"
-            )
-            == 0
-        )
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [provisional], source="tq") == 0
         assert pending == {}
         final = self._bar(1440, datetime(2026, 11, 10))
-        assert (
-            _queue_persist_bars(pending, "rb", interval_name(1440), [final], source="tq")
-            == 1
-        )
-        assert [bar.ts for bar in pending[("rb", "day", "tq")]] == [
-            datetime(2026, 11, 10)
-        ]
+        assert _queue_persist_bars(pending, "rb", interval_name(1440), [final], source="tq") == 1
+        assert [bar.ts for bar in pending[("rb", "day", "tq")]] == [datetime(2026, 11, 10)]
 
     def test_day_partial_forming_payload_and_not_queued(self) -> None:
         """缺首根的 day partial forming：payload 显式 partial=true，且不落盘。"""
-        partial = replace(
-            self._bar(1440, datetime(2026, 11, 10)), final=False, partial=True
-        )
+        partial = replace(self._bar(1440, datetime(2026, 11, 10)), final=False, partial=True)
         payload = _payload_from_bar(partial, "rb2701")
         assert payload["final"] is False
         assert payload["partial"] is True
@@ -638,9 +616,7 @@ class TestContractFallback:
     """quote 订阅失败时写具体主力合约或空串，不得写品种码（KQ.m@rb → rb）。"""
 
     @staticmethod
-    def _isolate_config(
-        monkeypatch: pytest.MonkeyPatch, path: Path
-    ) -> None:
+    def _isolate_config(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
         monkeypatch.setattr(tq_stream, "_MAIN_CONTRACT_PATH", path)
         monkeypatch.setattr(tq_stream, "_MAIN_CONTRACTS", {})
         monkeypatch.setattr(tq_stream, "_MAIN_CONTRACTS_MTIME", None)
@@ -658,9 +634,7 @@ class TestContractFallback:
         assert _configured_main_contract("rb") == "rb2701"
         assert _resolve_contract("rb", None) == "rb2701"
 
-    def test_missing_quote_without_config_returns_empty(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_quote_without_config_returns_empty(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self._isolate_config(monkeypatch, tmp_path / "missing.json")
         assert _resolve_contract("rb", None) == ""
 
@@ -694,9 +668,7 @@ def _seed_bar(ts: str, close: float, *, interval_minutes: int = 1) -> Bar:
 class TestLocalDaySeed:
     """2026-11-17：启动 day 聚合优先本地完整当日 1m（TQ 200 根会缺夜盘首根）。"""
 
-    def test_local_day_seed_reads_full_window_only(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_local_day_seed_reads_full_window_only(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """窗口外的脏行不得混入；窗口首根（前夜盘 21:00）必须保留。"""
         from futures_trading.trading.infrastructure.market_data import parquet_store
 
@@ -792,19 +764,13 @@ class TestLocalDaySeed:
         assert Decimal(str(day.low)) == Decimal("3598")
         assert Decimal(str(day.volume)) == Decimal("40")  # 3 根 final + forming
 
-    def test_local_day_seed_reads_source_column(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_local_day_seed_reads_source_column(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """本地 1m 的 source 随 seed 返回，供跨源判定；旧行按 legacy。"""
         from futures_trading.trading.infrastructure.market_data import parquet_store
 
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_seed_bar("2026-11-09T21:00:00", 3600)], "rb", "1m", source="tq"
-        )
-        parquet_store.append_bars(
-            [_seed_bar("2026-11-09T21:01:00", 3601)], "rb", "1m", source="ctp"
-        )
+        parquet_store.append_bars([_seed_bar("2026-11-09T21:00:00", 3600)], "rb", "1m", source="tq")
+        parquet_store.append_bars([_seed_bar("2026-11-09T21:01:00", 3601)], "rb", "1m", source="ctp")
         parquet_store.append_bars([_seed_bar("2026-11-09T21:02:00", 3602)], "rb", "1m")
 
         bars = tq_stream._local_day_seed_bars("rb", now=datetime(2026, 11, 10, 10, 0))
@@ -814,20 +780,13 @@ class TestLocalDaySeed:
     def test_seed_writable_bars_requires_pure_tq_source(self) -> None:
         """seed 派生桶只有全桶 1m 来源为 tq 才可写；CTP/legacy/跨源不写。"""
         bucket = _seed_bar("2026-11-10T09:00:00", 3500, interval_minutes=5)
-        pure_tq = [
-            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "tq") for i in range(5)
-        ]
+        pure_tq = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "tq") for i in range(5)]
         assert tq_stream._seed_writable_bars([bucket], pure_tq) == [bucket]
 
-        mixed = [
-            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "ctp" if i == 2 else "tq")
-            for i in range(5)
-        ]
+        mixed = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "ctp" if i == 2 else "tq") for i in range(5)]
         assert tq_stream._seed_writable_bars([bucket], mixed) == []
 
-        legacy = [
-            (_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "legacy") for i in range(5)
-        ]
+        legacy = [(_seed_bar(f"2026-11-10T09:0{i}:00", 3500 + i), "legacy") for i in range(5)]
         assert tq_stream._seed_writable_bars([bucket], legacy) == []
 
     def test_seed_bucket_sources_uses_trading_day_for_day_bucket(self) -> None:
@@ -1037,11 +996,7 @@ class TestSeedObservationsDoNotMarkDirty:
 
     @staticmethod
     def _infos(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-        return [
-            record
-            for record in caplog.records
-            if record.name == "tq_stream" and record.levelno == logging.INFO
-        ]
+        return [record for record in caplog.records if record.name == "tq_stream" and record.levelno == logging.INFO]
 
     def test_seed_late_bars_are_logged_without_dirty(
         self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
@@ -1059,9 +1014,7 @@ class TestSeedObservationsDoNotMarkDirty:
         )
 
         with caplog.at_level(logging.INFO, logger="tq_stream"):
-            tq_stream._report_seed_observations(
-                "rb", [], late, reporter=LateBarLogReporter()
-            )
+            tq_stream._report_seed_observations("rb", [], late, reporter=LateBarLogReporter())
 
         # late 已被消费（不会在实时主循环再被当作 live 迟到写 dirty）
         assert aggregator.pop_late_bars() == []
@@ -1077,9 +1030,7 @@ class TestSeedObservationsDoNotMarkDirty:
         self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         aggregator = tq_stream.MultiIntervalAggregator("rb", {"3m": 3, "5m": 5})
-        aggregator.seed(
-            [_seed_bar(f"2026-11-10T09:0{minute}:00", 3500) for minute in range(6)]
-        )
+        aggregator.seed([_seed_bar(f"2026-11-10T09:0{minute}:00", 3500) for minute in range(6)])
 
         writes: list[tuple[str, str, datetime]] = []
         monkeypatch.setattr(
@@ -1096,15 +1047,9 @@ class TestSeedObservationsDoNotMarkDirty:
             )
 
         assert writes == []
-        assert not [
-            record
-            for record in self._infos(caplog)
-            if "迟到 1m" in record.getMessage()
-        ]
+        assert not [record for record in self._infos(caplog) if "迟到 1m" in record.getMessage()]
 
-    def test_live_late_final_still_writes_dirty(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_live_late_final_still_writes_dirty(self, caplog: pytest.LogCaptureFixture) -> None:
         """实时 on_final 的真迟到仍走 _record_late_bars 写 dirty。"""
         aggregator = self._aggregator_with_finalized_3m()
         aggregator.on_final(
@@ -1130,15 +1075,16 @@ class TestSeedObservationsDoNotMarkDirty:
 
         with caplog.at_level(logging.INFO, logger="tq_stream"):
             _record_late_bars(
-                "rb", "aggregation", late, mark_dirty=mark_dirty,
+                "rb",
+                "aggregation",
+                late,
+                mark_dirty=mark_dirty,
                 reporter=LateBarLogReporter(),
             )
 
         key = "autotrade:md:derived_dirty:rb"
         stored = json.loads(client.values[key])
-        assert [(item["late_interval"], item["late_ts"]) for item in stored] == [
-            ("3m", "2026-11-10T09:01:00")
-        ]
+        assert [(item["late_interval"], item["late_ts"]) for item in stored] == [("3m", "2026-11-10T09:01:00")]
         infos = self._infos(caplog)
         assert len(infos) == 1
         assert "已写 dirty" in infos[0].getMessage()
@@ -1159,15 +1105,9 @@ class TestLateBarLogReporter:
 
     @staticmethod
     def _records(caplog: pytest.LogCaptureFixture, level: int) -> list[logging.LogRecord]:
-        return [
-            record
-            for record in caplog.records
-            if record.name == "tq_stream" and record.levelno == level
-        ]
+        return [record for record in caplog.records if record.name == "tq_stream" and record.levelno == level]
 
-    def test_multiple_intervals_emit_single_info(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_multiple_intervals_emit_single_info(self, caplog: pytest.LogCaptureFixture) -> None:
         reporter = LateBarLogReporter()
         late = self._late(
             datetime(2026, 12, 5, 14, 57),
@@ -1180,49 +1120,38 @@ class TestLateBarLogReporter:
         infos = self._records(caplog, logging.INFO)
         assert len(infos) == 1
         assert infos[0].getMessage() == (
-            "ap 2026-12-05：迟到 1m 3 根，影响 3m/5m/15m/30m/60m/4h，"
-            "最新 14:59，已写 dirty"
+            "ap 2026-12-05：迟到 1m 3 根，影响 3m/5m/15m/30m/60m/4h，最新 14:59，已写 dirty"
         )
         debug = self._records(caplog, logging.DEBUG)
         assert len(debug) == 1
         assert "tick_final" in debug[0].getMessage()
         assert "3m@2026-12-05T14:59:00" in debug[0].getMessage()
 
-    def test_second_batch_same_symbol_and_date_is_debug_only(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_second_batch_same_symbol_and_date_is_debug_only(self, caplog: pytest.LogCaptureFixture) -> None:
         reporter = LateBarLogReporter()
         day = datetime(2026, 12, 5, 14, 59)
         with caplog.at_level(logging.DEBUG, logger="tq_stream"):
             reporter.report("ap", "tick_final", self._late(day))
             caplog.clear()
-            reporter.report(
-                "ap", "aggregation", self._late(day + timedelta(minutes=1))
-            )
+            reporter.report("ap", "aggregation", self._late(day + timedelta(minutes=1)))
 
         assert self._records(caplog, logging.INFO) == []
         debug = self._records(caplog, logging.DEBUG)
         assert len(debug) == 1
         assert "aggregation" in debug[0].getMessage()
 
-    def test_different_date_emits_info_again(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_different_date_emits_info_again(self, caplog: pytest.LogCaptureFixture) -> None:
         reporter = LateBarLogReporter()
         with caplog.at_level(logging.DEBUG, logger="tq_stream"):
             reporter.report("ap", "tick_final", self._late(datetime(2026, 12, 5, 14, 59)))
-            reporter.report(
-                "ap", "aggregation", self._late(datetime(2026, 12, 6, 9, 0))
-            )
+            reporter.report("ap", "aggregation", self._late(datetime(2026, 12, 6, 9, 0)))
 
         infos = self._records(caplog, logging.INFO)
         assert len(infos) == 2
         assert infos[0].getMessage().startswith("ap 2026-12-05：")
         assert infos[1].getMessage().startswith("ap 2026-12-06：")
 
-    def test_empty_late_list_logs_nothing(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_empty_late_list_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         reporter = LateBarLogReporter()
         with caplog.at_level(logging.DEBUG, logger="tq_stream"):
             reporter.report("ap", "aggregation", [])
@@ -1230,9 +1159,7 @@ class TestLateBarLogReporter:
         assert self._records(caplog, logging.INFO) == []
         assert self._records(caplog, logging.DEBUG) == []
 
-    def test_tick_final_late_writes_dirty_key_with_single_info(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_tick_final_late_writes_dirty_key_with_single_info(self, caplog: pytest.LogCaptureFixture) -> None:
         """tick final 路径也必须写 dirty；日志仍按 symbol/日期只汇总一条 INFO。"""
         client = _FakeRedis()
         reporter = LateBarLogReporter()
@@ -1273,9 +1200,7 @@ class TestLateBarLogReporter:
         assert "迟到 1m 2 根" in infos[0].getMessage()
 
     @pytest.mark.parametrize("source", ["tick_final", "aggregation"])
-    def test_day_late_is_logged_but_not_written_dirty(
-        self, caplog: pytest.LogCaptureFixture, source: str
-    ) -> None:
+    def test_day_late_is_logged_but_not_written_dirty(self, caplog: pytest.LogCaptureFixture, source: str) -> None:
         """day 由 backfill 提供、不在修复链内：迟到只记日志，不写 dirty。"""
         calls: list[tuple[str, datetime]] = []
         reporter = LateBarLogReporter()

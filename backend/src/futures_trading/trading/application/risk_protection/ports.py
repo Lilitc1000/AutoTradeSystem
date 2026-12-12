@@ -28,18 +28,14 @@ def configure_cost_profile_read_port(port: CostProfileReadPort) -> None:
 def get_position_read_port() -> PositionReadPort:
     """取已注入的持仓端口；未装配时直接失败（不返回空投影）。"""
     if _position_read_port is None:
-        raise RuntimeError(
-            "risk_protection 需要注入 PositionReadPort（组合根装配）"
-        )
+        raise RuntimeError("risk_protection 需要注入 PositionReadPort（组合根装配）")
     return _position_read_port
 
 
 def get_cost_profile_read_port() -> CostProfileReadPort:
     """取已注入的成本配置端口；未装配时直接失败。"""
     if _cost_profile_read_port is None:
-        raise RuntimeError(
-            "risk_protection 需要注入 CostProfileReadPort（组合根装配）"
-        )
+        raise RuntimeError("risk_protection 需要注入 CostProfileReadPort（组合根装配）")
     return _cost_profile_read_port
 
 

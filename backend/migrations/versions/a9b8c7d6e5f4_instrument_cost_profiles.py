@@ -67,8 +67,7 @@ _MARGIN_NOTE = "保证金沿用当前 registry 近似值，待交易所/结算�
 # 早期区间回测只能用于相对比较（同一基准下的策略/参数对比），不得对外宣称
 # 与当年实盘逐笔一致；校准来源（BROKER_SETTLEMENT）到位后插新版本覆盖。
 _BACKFILL_NOTE = (
-    "回溯基准（effective_from=2020-01-01）：不是历史逐日精确费率，"
-    "仅用于相对比较/第一版回测；校准后插新版本覆盖。"
+    "回溯基准（effective_from=2020-01-01）：不是历史逐日精确费率，仅用于相对比较/第一版回测；校准后插新版本覆盖。"
 )
 
 # 品种级 seed（不含合约维度）。数值均为交易所基准的品种级近似，例外见 note。
@@ -116,8 +115,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "margin_exchange_rate": Decimal("0.12"),
         "note": (
             f"交易所标准来源：{SHFE_FEE_URL}；"
-            "CU 平今按 0.0001、平昨按 0.00005；特定合约（临近交割等）例外不参与计算；"
-            + _MARGIN_NOTE
+            "CU 平今按 0.0001、平昨按 0.00005；特定合约（临近交割等）例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     # ---- SHFE 白银：0.00001，AG 6/12 合约例外 ----
@@ -132,8 +130,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "margin_exchange_rate": Decimal("0.12"),
         "note": (
             f"交易所标准来源：{SHFE_FEE_URL}；"
-            "AG 6/12 合约手续费按 0.00005，本行为品种级基准，合约例外不参与计算；"
-            + _MARGIN_NOTE
+            "AG 6/12 合约手续费按 0.00005，本行为品种级基准，合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     # ---- SHFE 黄金：按手 10 元，平今 0；AU 6/12 合约例外 ----
@@ -148,8 +145,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "margin_exchange_rate": Decimal("0.09"),
         "note": (
             f"交易所标准来源：{SHFE_FEE_URL}；"
-            "AU 6/12 合约手续费按 20 元/手，本行为品种级基准，合约例外不参与计算；"
-            + _MARGIN_NOTE
+            "AU 6/12 合约手续费按 20 元/手，本行为品种级基准，合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     # ---- DCE 铁矿石/焦炭/焦煤/豆粕/豆油 ----
@@ -162,10 +158,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_rate": Decimal("0.0001"),
         "close_yesterday_rate": Decimal("0.0001"),
         "margin_exchange_rate": Decimal("0.13"),
-        "note": (
-            f"{_DCE_SOURCE_NOTE}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"{_DCE_SOURCE_NOTE}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "j",
@@ -176,10 +169,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_rate": Decimal("0.00014"),
         "close_yesterday_rate": Decimal("0.0001"),
         "margin_exchange_rate": Decimal("0.15"),
-        "note": (
-            f"{_DCE_SOURCE_NOTE}；"
-            "J 平今按 0.00014、开/平昨按 0.0001，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"{_DCE_SOURCE_NOTE}；J 平今按 0.00014、开/平昨按 0.0001，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "jm",
@@ -190,10 +180,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_rate": Decimal("0.0001"),
         "close_yesterday_rate": Decimal("0.0001"),
         "margin_exchange_rate": Decimal("0.15"),
-        "note": (
-            f"{_DCE_SOURCE_NOTE}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"{_DCE_SOURCE_NOTE}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "m",
@@ -204,10 +191,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_per_lot": Decimal("1.5"),
         "close_yesterday_per_lot": Decimal("1.5"),
         "margin_exchange_rate": Decimal("0.10"),
-        "note": (
-            f"{_DCE_SOURCE_NOTE}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"{_DCE_SOURCE_NOTE}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "y",
@@ -218,10 +202,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_per_lot": Decimal("2.5"),
         "close_yesterday_per_lot": Decimal("2.5"),
         "margin_exchange_rate": Decimal("0.10"),
-        "note": (
-            f"{_DCE_SOURCE_NOTE}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"{_DCE_SOURCE_NOTE}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     # ---- CZCE TA/MA/CF ----
     {
@@ -233,10 +214,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_per_lot": Decimal("3"),
         "close_yesterday_per_lot": Decimal("3"),
         "margin_exchange_rate": Decimal("0.10"),
-        "note": (
-            f"交易所标准来源：{CZCE_FEE_URL}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"交易所标准来源：{CZCE_FEE_URL}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "MA",
@@ -247,10 +225,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_rate": Decimal("0.0001"),
         "close_yesterday_rate": Decimal("0.0001"),
         "margin_exchange_rate": Decimal("0.10"),
-        "note": (
-            f"交易所标准来源：{CZCE_FEE_URL}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"交易所标准来源：{CZCE_FEE_URL}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     {
         "symbol": "CF",
@@ -261,10 +236,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_today_per_lot": Decimal("4.3"),
         "close_yesterday_per_lot": Decimal("4.3"),
         "margin_exchange_rate": Decimal("0.10"),
-        "note": (
-            f"交易所标准来源：{CZCE_FEE_URL}；"
-            "品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE
-        ),
+        "note": (f"交易所标准来源：{CZCE_FEE_URL}；品种级基准，特定合约例外不参与计算；" + _MARGIN_NOTE),
     },
     # ---- CFFEX 股指：开/平昨 0.000023，平今 0.00023 ----
     {
@@ -278,8 +250,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "margin_exchange_rate": Decimal("0.12"),
         "note": (
             f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；"
-            + _MARGIN_NOTE
+            "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     {
@@ -293,8 +264,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "margin_exchange_rate": Decimal("0.12"),
         "note": (
             f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；"
-            + _MARGIN_NOTE
+            "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     {
@@ -309,8 +279,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "note": (
             f"交易所标准来源：{CFFEX_FEE_URL}；"
             "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；"
-            "保证金取自 common/instrument_catalog.json 的 0.15（registry 目录近似值）；"
-            + _MARGIN_NOTE
+            "保证金取自 common/instrument_catalog.json 的 0.15（registry 目录近似值）；" + _MARGIN_NOTE
         ),
     },
     {
@@ -325,8 +294,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "note": (
             f"交易所标准来源：{CFFEX_FEE_URL}；"
             "股指开/平昨按 0.000023、平今按 0.00023，特定合约例外不参与计算；"
-            "保证金取自 common/instrument_catalog.json 的 0.18（registry 目录近似值）；"
-            + _MARGIN_NOTE
+            "保证金取自 common/instrument_catalog.json 的 0.18（registry 目录近似值）；" + _MARGIN_NOTE
         ),
     },
     # ---- CFFEX 国债：按手 3 元、平今 0；保证金取 registry/catalog 当前值 ----
@@ -340,8 +308,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_yesterday_per_lot": Decimal("3"),
         "margin_exchange_rate": Decimal("0.03"),
         "note": (
-            f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
+            f"交易所标准来源：{CFFEX_FEE_URL}；国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     {
@@ -354,8 +321,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_yesterday_per_lot": Decimal("3"),
         "margin_exchange_rate": Decimal("0.02"),
         "note": (
-            f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
+            f"交易所标准来源：{CFFEX_FEE_URL}；国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     {
@@ -368,8 +334,7 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_yesterday_per_lot": Decimal("3"),
         "margin_exchange_rate": Decimal("0.01"),
         "note": (
-            f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
+            f"交易所标准来源：{CFFEX_FEE_URL}；国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
     {
@@ -382,17 +347,13 @@ SEED_PROFILES: tuple[dict[str, object], ...] = (
         "close_yesterday_per_lot": Decimal("3"),
         "margin_exchange_rate": Decimal("0.05"),
         "note": (
-            f"交易所标准来源：{CFFEX_FEE_URL}；"
-            "国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
+            f"交易所标准来源：{CFFEX_FEE_URL}；国债开/平昨按 3 元/手、平今 0，特定合约例外不参与计算；" + _MARGIN_NOTE
         ),
     },
 )
 
 # ---- 全品种近似补种（source=MANUAL，禁止冒充 EXCHANGE_DEFAULT） ----
-APPROX_NOTE = (
-    "全品种近似 seed（近似，不是逐合约官方标准）；交易所标准未逐项核实；"
-    "合约例外未展开；保证金用 catalog 近似"
-)
+APPROX_NOTE = "全品种近似 seed（近似，不是逐合约官方标准）；交易所标准未逐项核实；合约例外未展开；保证金用 catalog 近似"
 _CFFEX_INDEX_SYMBOLS = frozenset({"IF", "IC", "IH", "IM"})
 
 
@@ -560,9 +521,7 @@ def upgrade() -> None:
         sa.Column("created_by", sa.String(length=64), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "symbol", "effective_from", name="uq_instrument_cost_profiles_symbol_effective_from"
-        ),
+        sa.UniqueConstraint("symbol", "effective_from", name="uq_instrument_cost_profiles_symbol_effective_from"),
         sa.CheckConstraint(
             "commission_mode IN ('PER_LOT','BY_NOTIONAL','PER_LOT_PLUS_NOTIONAL')",
             name="commission_mode",
@@ -597,9 +556,7 @@ def upgrade() -> None:
             "slippage_value >= 0 AND (slippage_mode <> 'NONE' OR slippage_value = 0)",
             name="slippage_value",
         ),
-        sa.CheckConstraint(
-            "broker_per_lot_fee >= 0", name="broker_per_lot_fee"
-        ),
+        sa.CheckConstraint("broker_per_lot_fee >= 0", name="broker_per_lot_fee"),
         sa.CheckConstraint(
             "open_per_lot >= 0 AND open_rate >= 0 AND close_per_lot >= 0 AND close_rate >= 0 "
             "AND (close_today_per_lot IS NULL OR close_today_per_lot >= 0) "
@@ -628,7 +585,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     # 历史库可能由 create_all 建表（仅唯一约束索引，无此显式索引），
     # 或已手工清理；用 IF EXISTS 保证降级可重入。
-    op.execute(
-        "DROP INDEX IF EXISTS ix_instrument_cost_profiles_symbol_effective_from"
-    )
+    op.execute("DROP INDEX IF EXISTS ix_instrument_cost_profiles_symbol_effective_from")
     op.drop_table("instrument_cost_profiles")

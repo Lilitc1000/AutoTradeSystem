@@ -87,9 +87,7 @@ def _outbox_row(
 
 
 @pytest.fixture
-async def api_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, dict[str, Any]]:
+async def api_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, dict[str, Any]]:
     """绑定测试库：admin + 两个普通 owner + 三账号 + 三条 outbox 行。"""
     monkeypatch.setattr(obs, "database", db)
     rows = {
@@ -220,29 +218,21 @@ def _raise_http(exc: Any) -> int:
 
 
 class TestAdminOnly:
-    async def test_summary_requires_admin(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_summary_requires_admin(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         with pytest.raises(HTTPException) as exc:
             await outbox_module.outbox_summary(seed["user_a"])
         assert _raise_http(exc) == 403
 
-    async def test_list_requires_admin(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_list_requires_admin(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         with pytest.raises(HTTPException) as exc:
-            await outbox_module.list_outbox(
-                seed["user_a"], status=None, source=None, account_id=None, limit=100
-            )
+            await outbox_module.list_outbox(seed["user_a"], status=None, source=None, account_id=None, limit=100)
         assert _raise_http(exc) == 403
 
 
 class TestSummaryApi:
-    async def test_admin_summary_matches_rows(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_admin_summary_matches_rows(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         data = await outbox_module.outbox_summary(seed["admin"])
         assert data["total"] == 3
@@ -265,13 +255,9 @@ class TestSummaryApi:
 
 
 class TestListApi:
-    async def test_filters_and_limit(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_filters_and_limit(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
-        result = await outbox_module.list_outbox(
-            seed["admin"], status=None, source=None, account_id=None, limit=100
-        )
+        result = await outbox_module.list_outbox(seed["admin"], status=None, source=None, account_id=None, limit=100)
         assert result["count"] == 3
         assert result["limit"] == 100
         assert result["filters"] == {
@@ -286,9 +272,7 @@ class TestListApi:
             "ob-a",
         ]
 
-        dead = await outbox_module.list_outbox(
-            seed["admin"], status="dead", source=None, account_id=None, limit=100
-        )
+        dead = await outbox_module.list_outbox(seed["admin"], status="dead", source=None, account_id=None, limit=100)
         assert dead["filters"]["status"] == "DEAD"
         assert [item["outbox_id"] for item in dead["outbox"]] == ["ob-b"]
 
@@ -306,61 +290,43 @@ class TestListApi:
         )
         assert [item["outbox_id"] for item in account_a["outbox"]] == ["ob-a"]
 
-        limited = await outbox_module.list_outbox(
-            seed["admin"], status=None, source=None, account_id=None, limit=1
-        )
+        limited = await outbox_module.list_outbox(seed["admin"], status=None, source=None, account_id=None, limit=1)
         assert limited["count"] == 1
         assert [item["outbox_id"] for item in limited["outbox"]] == ["ob-orphan"]
 
-    async def test_list_never_returns_payload(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_list_never_returns_payload(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
-        result = await outbox_module.list_outbox(
-            seed["admin"], status=None, source=None, account_id=None, limit=100
-        )
+        result = await outbox_module.list_outbox(seed["admin"], status=None, source=None, account_id=None, limit=100)
         rendered = str(result)
         assert "payload" not in rendered
         assert SECRET_PASSWORD not in rendered
         assert SECRET_FRONT not in rendered
 
-    async def test_invalid_filters_are_422(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_invalid_filters_are_422(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         admin = seed["admin"]
         with pytest.raises(HTTPException) as unknown_status:
-            await outbox_module.list_outbox(
-                admin, status="NOT_A_STATUS", source=None, account_id=None, limit=100
-            )
+            await outbox_module.list_outbox(admin, status="NOT_A_STATUS", source=None, account_id=None, limit=100)
         assert _raise_http(unknown_status) == 422
         assert unknown_status.value.detail["code"] == outbox_module.FILTER_INVALID
 
         with pytest.raises(HTTPException) as unknown_source:
-            await outbox_module.list_outbox(
-                admin, status=None, source="NOT_A_SOURCE", account_id=None, limit=100
-            )
+            await outbox_module.list_outbox(admin, status=None, source="NOT_A_SOURCE", account_id=None, limit=100)
         assert _raise_http(unknown_source) == 422
 
         for bad_limit in (0, obs.MAX_LIST_LIMIT + 1):
             with pytest.raises(HTTPException) as bad:
-                await outbox_module.list_outbox(
-                    admin, status=None, source=None, account_id=None, limit=bad_limit
-                )
+                await outbox_module.list_outbox(admin, status=None, source=None, account_id=None, limit=bad_limit)
             assert _raise_http(bad) == 422
             assert bad.value.detail["code"] == outbox_module.FILTER_INVALID
 
         with pytest.raises(HTTPException) as bad_account:
-            await outbox_module.list_outbox(
-                admin, status=None, source=None, account_id=0, limit=100
-            )
+            await outbox_module.list_outbox(admin, status=None, source=None, account_id=0, limit=100)
         assert _raise_http(bad_account) == 422
 
 
 class TestDetailApi:
-    async def test_owner_sees_own_redacted_detail(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_owner_sees_own_redacted_detail(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         entry = await outbox_module.get_outbox("ob-a", user=seed["user_a"])
         assert entry["outbox_id"] == "ob-a"
@@ -375,18 +341,14 @@ class TestDetailApi:
         assert SECRET_PASSWORD not in rendered
         assert SECRET_FRONT not in rendered
 
-    async def test_owner_cannot_see_other_account_or_orphan(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_owner_cannot_see_other_account_or_orphan(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         for outbox_id in ("ob-b", "ob-orphan", "ob-missing"):
             with pytest.raises(HTTPException) as exc:
                 await outbox_module.get_outbox(outbox_id, user=seed["user_a"])
             assert _raise_http(exc) == 404
 
-    async def test_admin_sees_all_accounts_and_last_error(
-        self, api_db: tuple[Database, dict[str, Any]]
-    ) -> None:
+    async def test_admin_sees_all_accounts_and_last_error(self, api_db: tuple[Database, dict[str, Any]]) -> None:
         _, seed = api_db
         entry = await outbox_module.get_outbox("ob-b", user=seed["admin"])
         assert entry["account_id"] == seed["account_b"]
@@ -454,9 +416,7 @@ class TestHealthz:
         async def _broken_summary() -> dict[str, Any]:
             raise RuntimeError("outbox table unavailable")
 
-        monkeypatch.setattr(
-            api_dashboard.order_outbox_observability, "health_summary", _broken_summary
-        )
+        monkeypatch.setattr(api_dashboard.order_outbox_observability, "health_summary", _broken_summary)
 
         result = await api_dashboard.healthz()
 
@@ -467,9 +427,7 @@ class TestHealthz:
         assert result["status"] == "ok"
         assert await _asgi_get(api_dashboard.app, "/healthz") == 200
 
-    async def test_healthz_db_failure_marks_outbox_unknown_but_200(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_healthz_db_failure_marks_outbox_unknown_but_200(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _BrokenDatabase:
             def session(self) -> Any:
                 raise RuntimeError("db down")

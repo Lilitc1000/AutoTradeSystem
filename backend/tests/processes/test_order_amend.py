@@ -106,23 +106,13 @@ async def _seed_order(
 async def _audits(db: Database, action: str) -> list[models.AuditLog]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(models.AuditLog).where(models.AuditLog.action == action)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(models.AuditLog).where(models.AuditLog.action == action))).scalars().all()
         )
 
 
 async def _order(db: Database, order_id: str = "o-1") -> models.Order:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == order_id)
-            )
-        ).scalars().one()
+        return (await session.execute(select(models.Order).where(models.Order.order_id == order_id))).scalars().one()
 
 
 async def _intents(db: Database, order_id: str = "o-1") -> list[models.OrderAmendIntent]:
@@ -141,18 +131,14 @@ async def _intents(db: Database, order_id: str = "o-1") -> list[models.OrderAmen
 
 
 def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
-    monkeypatch.setattr(
-        "futures_trading.trading.router.trading_shared.database", db
-    )
+    monkeypatch.setattr("futures_trading.trading.router.trading_shared.database", db)
     monkeypatch.setattr(account_service_module, "database", db)
     patch_strategy_service_db(monkeypatch, db)
     monkeypatch.setattr(amend_module, "ORDER_AMEND_CANCEL_CONFIRM_SECONDS", 0.2)
     monkeypatch.setattr(amend_module, "ORDER_AMEND_POLL_INTERVAL_SECONDS", 0.01)
 
 
-async def _owner_with_active_account(
-    db: Database, username: str = "amend-owner"
-) -> tuple[models.WebUser, int]:
+async def _owner_with_active_account(db: Database, username: str = "amend-owner") -> tuple[models.WebUser, int]:
     user = await _seed_user(db, username)
     account_id = await _seed_account(db, owner_id=user.id)
     return user, account_id
@@ -161,25 +147,19 @@ async def _owner_with_active_account(
 # ------------------------------------------------------------------ 成功
 
 
-async def test_amend_strategy_order_is_409(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_strategy_order_is_409(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-strategy")
     await _seed_order(db, account_id=account_id, instance_id="inst-1")
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
 
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "ORDER_NOT_AMENDABLE_STRATEGY"
 
 
-async def test_amend_partial_or_terminal_is_409(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_partial_or_terminal_is_409(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-partial")
     await _seed_order(db, account_id=account_id, order_id="o-partial", status="PARTIAL")
     await _seed_order(db, account_id=account_id, order_id="o-filled", status="FILLED")
@@ -187,24 +167,18 @@ async def test_amend_partial_or_terminal_is_409(
 
     for order_id in ("o-partial", "o-filled"):
         with pytest.raises(HTTPException) as exc:
-            await amend_module.amend_order(
-                order_id, amend_module.AmendOrderIn(quantity=4), user
-            )
+            await amend_module.amend_order(order_id, amend_module.AmendOrderIn(quantity=4), user)
         assert exc.value.status_code == 409
         assert exc.value.detail["code"] == "ORDER_NOT_AMENDABLE"
 
 
-async def test_amend_pending_order_is_allowed(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_pending_order_is_allowed(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-pending")
     await _seed_order(db, account_id=account_id, status="PENDING", filled="0")
     _wire_api(monkeypatch, db)
 
     confirmer = asyncio.create_task(_confirm_after_cancel_outbox(db))
-    result = await amend_module.amend_order(
-        "o-1", amend_module.AmendOrderIn(limit_price="3068"), user
-    )
+    result = await amend_module.amend_order("o-1", amend_module.AmendOrderIn(limit_price="3068"), user)
     await asyncio.wait_for(confirmer, timeout=3)
 
     assert result["cancel_status"] == "CANCELLED"
@@ -216,13 +190,9 @@ async def test_amend_pending_order_is_allowed(
 # ------------------------------------------------------------------ 参数校验
 
 
-async def test_amend_no_change_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_no_change_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-nochange")
-    await _seed_order(
-        db, account_id=account_id, quantity="3", filled="1", limit_price="3067"
-    )
+    await _seed_order(db, account_id=account_id, quantity="3", filled="1", limit_price="3067")
     _wire_api(monkeypatch, db)
 
     cases = [
@@ -237,51 +207,37 @@ async def test_amend_no_change_is_422(
         assert exc.value.detail["code"] == "AMEND_NO_CHANGE"
 
 
-async def test_amend_price_change_requires_limit_order(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_price_change_requires_limit_order(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-market")
-    await _seed_order(
-        db, account_id=account_id, price_type="MARKET", limit_price=None
-    )
+    await _seed_order(db, account_id=account_id, price_type="MARKET", limit_price=None)
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(limit_price="3070"), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(limit_price="3070"), user)
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "AMEND_PRICE_TYPE"
 
 
-async def test_amend_invalid_price_string_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_invalid_price_string_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-bad-price")
     await _seed_order(db, account_id=account_id)
     _wire_api(monkeypatch, db)
 
     for value in ("abc", "NaN", "0", "-1"):
         with pytest.raises(HTTPException) as exc:
-            await amend_module.amend_order(
-                "o-1", amend_module.AmendOrderIn(limit_price=value), user
-            )
+            await amend_module.amend_order("o-1", amend_module.AmendOrderIn(limit_price=value), user)
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] in {"AMEND_PRICE_INVALID", "AMEND_PRICE_TYPE"}
 
 
-async def test_amend_quantity_not_above_filled_is_422(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_quantity_not_above_filled_is_422(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, account_id = await _owner_with_active_account(db, "amend-below")
     await _seed_order(db, account_id=account_id, quantity="3", filled="2")
     _wire_api(monkeypatch, db)
 
     for quantity in (2, 1):
         with pytest.raises(HTTPException) as exc:
-            await amend_module.amend_order(
-                "o-1", amend_module.AmendOrderIn(quantity=quantity), user
-            )
+            await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=quantity), user)
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "AMEND_QUANTITY_BELOW_FILLED"
 
@@ -289,9 +245,7 @@ async def test_amend_quantity_not_above_filled_is_422(
 # ------------------------------------------------------------------ 归属 / 审计
 
 
-async def test_amend_rejects_other_users_order_as_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_rejects_other_users_order_as_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     owner = await _seed_user(db, "amend-victim")
     attacker = await _seed_user(db, "amend-attacker")
     victim_account = await _seed_account(db, owner_id=owner.id, name="victim")
@@ -300,30 +254,22 @@ async def test_amend_rejects_other_users_order_as_404(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), attacker
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), attacker)
     assert exc.value.status_code == 404
     assert exc.value.detail["code"] == "ORDER_NOT_FOUND"
 
 
-async def test_amend_missing_order_is_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_missing_order_is_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user, _account_id = await _owner_with_active_account(db, "amend-missing")
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "nope", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("nope", amend_module.AmendOrderIn(quantity=4), user)
     assert exc.value.status_code == 404
     assert exc.value.detail["code"] == "ORDER_NOT_FOUND"
 
 
-async def test_amend_admin_can_amend_other_users_manual_order(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_admin_can_amend_other_users_manual_order(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     owner = await _seed_user(db, "amend-admin-target")
     admin = await _seed_user(db, "amend-admin", role="admin")
     account_id = await _seed_account(db, owner_id=owner.id, name="admin-target")
@@ -331,9 +277,7 @@ async def test_amend_admin_can_amend_other_users_manual_order(
     _wire_api(monkeypatch, db)
 
     confirmer = asyncio.create_task(_confirm_after_cancel_outbox(db))
-    result = await amend_module.amend_order(
-        "o-1", amend_module.AmendOrderIn(quantity=4), admin
-    )
+    result = await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), admin)
     await asyncio.wait_for(confirmer, timeout=3)
 
     assert result["account_id"] == account_id
@@ -343,11 +287,7 @@ async def test_amend_admin_can_amend_other_users_manual_order(
 
 
 async def test_amend_route_is_registered_as_202() -> None:
-    routes = [
-        route
-        for route in amend_module.router.routes
-        if getattr(route, "path", "") == "/orders/{order_id}/amend"
-    ]
+    routes = [route for route in amend_module.router.routes if getattr(route, "path", "") == "/orders/{order_id}/amend"]
     assert routes, "改单路由未注册"
     assert routes[0].status_code == 202
     assert amend_module.ORDER_AMEND_CANCEL_CONFIRM_SECONDS == 10.0
@@ -356,21 +296,15 @@ async def test_amend_route_is_registered_as_202() -> None:
 # ------------------------------------------------------------------ 并发单飞
 
 
-async def test_amend_without_active_account_is_409_not_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_amend_without_active_account_is_409_not_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """普通用户无激活账号是前置条件缺失（409，与 C04 一致），不是 404。"""
     user = await _seed_user(db, "amend-noactive")
-    account_id = await _seed_account(
-        db, owner_id=user.id, name="noactive", active=False
-    )
+    account_id = await _seed_account(db, owner_id=user.id, name="noactive", active=False)
     await _seed_order(db, account_id=account_id)
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "NO_ACTIVE_ACCOUNT"
     assert await _intents(db) == []
@@ -381,15 +315,7 @@ async def test_amend_without_active_account_is_409_not_404(
 
 async def _outbox_rows(db: Database) -> list[models.OrderOutbox]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(
-                    select(models.OrderOutbox).order_by(models.OrderOutbox.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        return list((await session.execute(select(models.OrderOutbox).order_by(models.OrderOutbox.id))).scalars().all())
 
 
 async def _confirm_after_cancel_outbox(
@@ -414,9 +340,7 @@ async def _confirm_after_cancel_outbox(
             ).scalar_one_or_none()
             if row is not None:
                 await session.execute(
-                    update(models.Order)
-                    .where(models.Order.order_id == order_id)
-                    .values(status=status)
+                    update(models.Order).where(models.Order.order_id == order_id).values(status=status)
                 )
                 return row
         await asyncio.sleep(0.01)
@@ -437,9 +361,7 @@ async def test_amend_outbox_504_enqueues_cancel_but_never_replaces(
     monkeypatch.setattr(amend_module, "_wait_for_cancel_confirmation", _timeout)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
 
     assert exc.value.status_code == 504
     assert exc.value.detail["code"] == "CANCEL_NOT_CONFIRMED"
@@ -453,9 +375,7 @@ async def test_amend_outbox_504_enqueues_cancel_but_never_replaces(
     assert request_audits[0].detail["delivery"] == "outbox"
     result_audits = await _audits(db, "order.amend.result")
     assert result_audits[0].detail["result"] == "cancel_not_confirmed"
-    assert [row.status for row in await _intents(db)] == [
-        amend_module.AMEND_INTENT_CANCEL_NOT_CONFIRMED
-    ]
+    assert [row.status for row in await _intents(db)] == [amend_module.AMEND_INTENT_CANCEL_NOT_CONFIRMED]
 
 
 @pytest.mark.parametrize("terminal", ["FILLED", "REJECTED"])
@@ -463,9 +383,7 @@ async def test_amend_outbox_terminal_during_wait_is_409_without_replacement(
     db: Database, monkeypatch: pytest.MonkeyPatch, terminal: str
 ) -> None:
     """窗口内 FILLED/REJECTED → 409，不写 replacement，撤单行保留待 gateway 收敛。"""
-    user, account_id = await _owner_with_active_account(
-        db, f"amend-outbox-terminal-{terminal}"
-    )
+    user, account_id = await _owner_with_active_account(db, f"amend-outbox-terminal-{terminal}")
     await _seed_order(db, account_id=account_id, quantity="3", filled="0")
     _wire_api(monkeypatch, db)
 
@@ -475,9 +393,7 @@ async def test_amend_outbox_terminal_during_wait_is_409_without_replacement(
     monkeypatch.setattr(amend_module, "_wait_for_cancel_confirmation", _terminal)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
 
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "ORDER_NOT_AMENDABLE"
@@ -486,9 +402,7 @@ async def test_amend_outbox_terminal_during_wait_is_409_without_replacement(
     assert [row.command_type for row in rows] == ["CANCEL"]
     result_audits = await _audits(db, "order.amend.result")
     assert result_audits[0].detail["result"] == "order_terminal"
-    assert [row.status for row in await _intents(db)] == [
-        amend_module.AMEND_INTENT_TERMINAL
-    ]
+    assert [row.status for row in await _intents(db)] == [amend_module.AMEND_INTENT_TERMINAL]
 
 
 async def test_amend_outbox_cancelled_enqueues_replacement_and_returns_ids(
@@ -556,17 +470,13 @@ async def test_amend_outbox_cancel_enqueue_failure_rolls_back_request_audit(
     monkeypatch.setattr(amend_module, "enqueue_cancel", _fail)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
 
     assert exc.value.status_code == 502
     assert exc.value.detail["code"] == "AMEND_CANCEL_OUTBOX_FAILED"
     assert await _outbox_rows(db) == []
     assert await _audits(db, "order.amend.request") == []
-    assert [row.status for row in await _intents(db)] == [
-        amend_module.AMEND_INTENT_FAILED
-    ]
+    assert [row.status for row in await _intents(db)] == [amend_module.AMEND_INTENT_FAILED]
 
 
 async def test_amend_outbox_replacement_enqueue_failure_rolls_back_result_audit(
@@ -587,9 +497,7 @@ async def test_amend_outbox_replacement_enqueue_failure_rolls_back_result_audit(
     monkeypatch.setattr(amend_module, "enqueue", _fail)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user)
 
     assert exc.value.status_code == 502
     assert exc.value.detail["code"] == "REPLACE_FAILED"
@@ -597,9 +505,7 @@ async def test_amend_outbox_replacement_enqueue_failure_rolls_back_result_audit(
     assert [row.command_type for row in rows] == ["CANCEL"]
     result_audits = await _audits(db, "order.amend.result")
     assert [item.detail["result"] for item in result_audits] == ["replace_failed"]
-    assert [row.status for row in await _intents(db)] == [
-        amend_module.AMEND_INTENT_REPLACE_FAILED
-    ]
+    assert [row.status for row in await _intents(db)] == [amend_module.AMEND_INTENT_REPLACE_FAILED]
 
 
 async def test_amend_outbox_concurrent_single_flight_one_cancel_one_replacement(
@@ -619,17 +525,11 @@ async def test_amend_outbox_concurrent_single_flight_one_cancel_one_replacement(
 
     monkeypatch.setattr(amend_module, "_wait_for_cancel_confirmation", _blocking)
 
-    first = asyncio.create_task(
-        amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=4), user
-        )
-    )
+    first = asyncio.create_task(amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=4), user))
     await asyncio.wait_for(started.wait(), timeout=2)
 
     with pytest.raises(HTTPException) as exc:
-        await amend_module.amend_order(
-            "o-1", amend_module.AmendOrderIn(quantity=5), user
-        )
+        await amend_module.amend_order("o-1", amend_module.AmendOrderIn(quantity=5), user)
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "ORDER_AMEND_IN_PROGRESS"
     # 抢占失败方不得产生任何副作用。
@@ -640,6 +540,4 @@ async def test_amend_outbox_concurrent_single_flight_one_cancel_one_replacement(
     result = await asyncio.wait_for(first, timeout=5)
     assert result["queued"] is True
     assert [row.command_type for row in await _outbox_rows(db)] == ["CANCEL", "ORDER"]
-    assert [row.status for row in await _intents(db)] == [
-        amend_module.AMEND_INTENT_REPLACED
-    ]
+    assert [row.status for row in await _intents(db)] == [amend_module.AMEND_INTENT_REPLACED]

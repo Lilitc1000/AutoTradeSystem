@@ -81,16 +81,12 @@ def _assert_no_duplicate_null_rows() -> None:
     for table, sql, key_desc in _DUPLICATE_QUERIES:
         rows = _duplicate_rows(sql)
         if rows:
-            sample = "; ".join(
-                f"{key_desc} 组 n={row['n']} id={row['min_id']}..{row['max_id']}"
-                for row in rows
-            )
+            sample = "; ".join(f"{key_desc} 组 n={row['n']} id={row['min_id']}..{row['max_id']}" for row in rows)
             problems.append(f"{table}: {len(rows)} 组重复（{sample}）")
     if problems:
         raise RuntimeError(
             "P2-10 迁移中止：历史 NULL account_id 账本行存在重复，"
-            "不自动删除/合并任何行；请人工确认归属后重跑。"
-            + " | ".join(problems)
+            "不自动删除/合并任何行；请人工确认归属后重跑。" + " | ".join(problems)
         )
 
 

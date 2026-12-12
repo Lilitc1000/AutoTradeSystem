@@ -215,9 +215,7 @@ class LateBarLogReporter:
         for interval, ts in late:
             grouped.setdefault(ts.date(), []).append((interval, ts))
         for day, entries in sorted(grouped.items()):
-            detail = ", ".join(
-                f"{interval}@{ts.isoformat()}" for interval, ts in entries
-            )
+            detail = ", ".join(f"{interval}@{ts.isoformat()}" for interval, ts in entries)
             key = (symbol, day)
             if key in self._announced:
                 logger.debug(
@@ -253,22 +251,14 @@ class LateBarLogReporter:
             )
 
 
-def _should_persist_tick_derived(
-    bar: Bar, *, persist: bool, persist_provisional_tick: bool
-) -> bool:
+def _should_persist_tick_derived(bar: Bar, *, persist: bool, persist_provisional_tick: bool) -> bool:
     """tick 末根驱动的派生桶是否应落盘（source=tick，且受全局限流开关约束）。
 
     只有 ``persist=True``（ATS_PERSIST_BARS）且调用方显式允许 tick provisional
     （``persist_provisional_tick=True``）时才写；TQ/CTP 的 provisional、day
     partial 一律不写。
     """
-    return (
-        persist
-        and persist_provisional_tick
-        and bar.final is True
-        and bar.provisional
-        and not bar.partial
-    )
+    return persist and persist_provisional_tick and bar.final is True and bar.provisional and not bar.partial
 
 
 def _emit_tick_final(
@@ -402,5 +392,3 @@ def _emit_tick_final(
         mark_dirty=mark_derived_dirty,
         reporter=late_reporter,
     )
-
-

@@ -36,9 +36,7 @@ class _CodeGateBase:
     _emit: Callable[..., None]
 
 
-logger = logging.getLogger(
-    "futures_trading.trading.application.strategy.live.strategy_live_runtime"
-)
+logger = logging.getLogger("futures_trading.trading.application.strategy.live.strategy_live_runtime")
 
 
 class CodeGateMixin(_CodeGateBase):
@@ -99,9 +97,7 @@ class CodeGateMixin(_CodeGateBase):
         key = str(symbol)
         value = reason or None
         previous = self._bar_blocked.get(key)
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is None:
             if previous is None:
                 return False
@@ -152,9 +148,7 @@ class CodeGateMixin(_CodeGateBase):
         key = (str(symbol), str(contract))
         value = reason or None
         previous = self._quote_blocked.get(key)
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is None:
             if previous is None:
                 return False
@@ -177,9 +171,7 @@ class CodeGateMixin(_CodeGateBase):
             return False
         self._quote_blocked[key] = value
         self._quote_blocked_detail[key] = detail
-        self._book.cancel_pending_opens(
-            value, event_ts, symbol=key[0], contract=key[1]
-        )
+        self._book.cancel_pending_opens(value, event_ts, symbol=key[0], contract=key[1])
         self._emit(
             "DATA_GAP",
             ts=event_ts,
@@ -212,9 +204,7 @@ class CodeGateMixin(_CodeGateBase):
             return
         self._draining = value
         if value:
-            self._book.cancel_pending_opens(
-                "DRAINING", self._watermark or datetime.now()
-            )
+            self._book.cancel_pending_opens("DRAINING", self._watermark or datetime.now())
 
     def set_live_blocked(
         self,
@@ -230,9 +220,7 @@ class CodeGateMixin(_CodeGateBase):
         previous = self._live_block_reason
         self._live_block_reason = value
         self._live_block_detail = detail
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is not None:
             self._book.cancel_pending_opens(value, event_ts)
             self._emit(

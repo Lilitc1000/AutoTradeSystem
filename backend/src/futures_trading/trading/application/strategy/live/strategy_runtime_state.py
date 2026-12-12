@@ -95,28 +95,16 @@ def symbols_payload(
             rule_last_ts = (
                 state.last_bar_ts
                 if state is not None and state.last_bar_ts is not None
-                else (
-                    _max_last_bar(state.last_bars)
-                    if state is not None
-                    else None
-                )
+                else (_max_last_bar(state.last_bars) if state is not None else None)
             )
-            rule_blocked = (
-                state.bar_blocked_reason if state is not None else None
-            )
+            rule_blocked = state.bar_blocked_reason if state is not None else None
             entry = {
                 "machine_state": state.machine_state if state is not None else None,
                 "phase": state.phase if state is not None else None,
                 "reason": state.reason if state is not None else None,
-                "error_state": (
-                    state.error_state if state is not None else "NORMAL"
-                ),
+                "error_state": (state.error_state if state is not None else "NORMAL"),
                 "data_gap": bool(state.data_gap) if state is not None else False,
-                "last_bars": (
-                    {str(k): _iso(v) for k, v in state.last_bars.items()}
-                    if state is not None
-                    else {}
-                ),
+                "last_bars": ({str(k): _iso(v) for k, v in state.last_bars.items()} if state is not None else {}),
                 "last_event_seq": snapshot.last_event_seq,
                 "updated_at": stamp if state is not None else None,
                 "last_bar_source": rule_last_source,
@@ -228,9 +216,7 @@ async def write_runtime_state(
                 mapping=cast(
                     Any,
                     {
-                        "payload": json.dumps(
-                            payload, ensure_ascii=False, default=str
-                        ),
+                        "payload": json.dumps(payload, ensure_ascii=False, default=str),
                         "updated_at": _iso(heartbeat_at or datetime.now()) or "",
                     },
                 ),

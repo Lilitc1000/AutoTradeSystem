@@ -85,9 +85,7 @@ def calculate(inp: SizingInput) -> SizingResult:
     if margin_per_lot <= ZERO:
         raise ValidationError("每手保证金必须为正，请检查 price/multiplier/margin_rate")
 
-    room_l2 = Decimal(inp.constraints.instrument_exposure_cap) - Decimal(
-        inp.constraints.current_instrument_exposure
-    )
+    room_l2 = Decimal(inp.constraints.instrument_exposure_cap) - Decimal(inp.constraints.current_instrument_exposure)
     lots_l2 = floor_to_int(room_l2 / margin_per_lot) if room_l2 > ZERO else 0
 
     usable_margin = Decimal(inp.constraints.available_margin) * Decimal(inp.constraints.margin_usage_cap_pct)

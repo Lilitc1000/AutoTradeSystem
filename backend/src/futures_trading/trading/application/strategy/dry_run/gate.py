@@ -110,11 +110,7 @@ class DryRunInput:
         if self.kind.upper() != "IR" or not isinstance(self.ir, dict):
             return
         ir = dict(self.ir)
-        incoming = {
-            name: value
-            for name, value in (self.params or {}).items()
-            if name != "risk"
-        }
+        incoming = {name: value for name, value in (self.params or {}).items() if name != "risk"}
         if incoming:
             base = ir.get("params")
             merged = dict(base) if isinstance(base, dict) else {}
@@ -156,9 +152,7 @@ def default_validation_client() -> ValidationClient:
     return RedisValidationClient()
 
 
-def input_from_prepared(
-    prepared: object, *, initial_capital: Decimal | None = None
-) -> DryRunInput:
+def input_from_prepared(prepared: object, *, initial_capital: Decimal | None = None) -> DryRunInput:
     """从 ``_PreparedContract`` 属性组装（避免 service ↔ gate 反向 import）。"""
     return DryRunInput(
         kind=str(getattr(prepared, "kind", "")).upper(),
@@ -166,16 +160,12 @@ def input_from_prepared(
         plan=_dict_or_none(getattr(prepared, "plan", None)),
         ir=_dict_or_none(getattr(prepared, "ir", None)),
         source_code=_text_or_none(getattr(prepared, "code", None)),
-        code_entrypoints=_entrypoints(
-            getattr(prepared, "code_entrypoints", None)
-        ),
+        code_entrypoints=_entrypoints(getattr(prepared, "code_entrypoints", None)),
         params_schema=_dict_or_none(getattr(prepared, "params_schema", None)),
         params=_dict_or_none(getattr(prepared, "params", None)),
         runtime_config=None,
         expected_plan_hash=_text_or_none(getattr(prepared, "plan_hash", None)),
-        expected_compiled_hash=_text_or_none(
-            getattr(prepared, "compiled_hash", None)
-        ),
+        expected_compiled_hash=_text_or_none(getattr(prepared, "compiled_hash", None)),
         expected_code_hash=_text_or_none(getattr(prepared, "code_hash", None)),
         account_id=None,
         initial_capital=Decimal(initial_capital or settings.initial_capital),
@@ -194,16 +184,12 @@ def input_from_instance(
     plan = getattr(instance, "plan_snapshot", None)
     if not isinstance(plan, dict):
         plan = getattr(version, "plan", None)
-    plan_hash = getattr(instance, "plan_hash", None) or getattr(
-        version, "plan_hash", None
-    )
+    plan_hash = getattr(instance, "plan_hash", None) or getattr(version, "plan_hash", None)
     if kind == "IR":
         ir = getattr(instance, "ir_snapshot", None)
         if not isinstance(ir, dict):
             ir = getattr(version, "ir", None)
-        compiled_hash = getattr(instance, "compiled_hash", None) or getattr(
-            version, "compiled_hash", None
-        )
+        compiled_hash = getattr(instance, "compiled_hash", None) or getattr(version, "compiled_hash", None)
         expected_compiled = _text_or_none(compiled_hash)
         expected_code_hash = None
         source_code = None
@@ -319,20 +305,14 @@ async def execute_dry_run(
     except ValidationTimeout as exc:
         raise _error(504, STRATEGY_DRY_RUN_TIMEOUT, str(exc)) from exc
     except ValidationProtocol as exc:
-        raise _error(
-            503, STRATEGY_DRY_RUN_UNAVAILABLE, f"dry-run 响应协议不合法：{exc}"
-        ) from exc
+        raise _error(503, STRATEGY_DRY_RUN_UNAVAILABLE, f"dry-run 响应协议不合法：{exc}") from exc
     except ValidationUnavailable as exc:
         raise _error(503, STRATEGY_DRY_RUN_UNAVAILABLE, str(exc)) from exc
     except Exception as exc:
         logger.exception("dry-run 传输异常")
-        raise _error(
-            503, STRATEGY_DRY_RUN_UNAVAILABLE, f"dry-run 传输异常：{type(exc).__name__}"
-        ) from exc
+        raise _error(503, STRATEGY_DRY_RUN_UNAVAILABLE, f"dry-run 传输异常：{type(exc).__name__}") from exc
     if not isinstance(result, dict):
-        raise _error(
-            503, STRATEGY_DRY_RUN_UNAVAILABLE, "dry-run 结果不是对象，拒绝按 PASS 处理"
-        )
+        raise _error(503, STRATEGY_DRY_RUN_UNAVAILABLE, "dry-run 结果不是对象，拒绝按 PASS 处理")
     if result.get("ok") is True and result.get("verdict") == "PASS":
         return result
     # fail-closed：ok 必须是布尔 True 且 verdict 精确为 PASS；字符串 "true"/
@@ -347,9 +327,7 @@ async def ensure_prepared_dry_run(
     client: ValidationClient | None = None,
 ) -> None:
     """保存/加版本写库前调用；失败抛 ``StrategyDryRunError``（不落库）。"""
-    await execute_dry_run(
-        input_from_prepared(prepared, initial_capital=initial_capital), client=client
-    )
+    await execute_dry_run(input_from_prepared(prepared, initial_capital=initial_capital), client=client)
 
 
 async def ensure_instance_dry_run(
@@ -360,9 +338,7 @@ async def ensure_instance_dry_run(
     client: ValidationClient | None = None,
 ) -> None:
     """启动写 STARTING 前调用；失败抛 ``StrategyDryRunError``（不进 STARTING）。"""
-    await execute_dry_run(
-        input_from_instance(instance, version, account_id=account_id), client=client
-    )
+    await execute_dry_run(input_from_instance(instance, version, account_id=account_id), client=client)
 
 
 def _precheck_size(input: DryRunInput) -> None:
@@ -384,15 +360,9 @@ def _precheck_size(input: DryRunInput) -> None:
         if value is None:
             continue
         try:
-            size = len(
-                json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(
-                    "utf-8"
-                )
-            )
+            size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         except (TypeError, ValueError) as exc:
-            raise _error(
-                422, DRY_RUN_INPUT_INVALID, f"{name} 不是合法 JSON 对象"
-            ) from exc
+            raise _error(422, DRY_RUN_INPUT_INVALID, f"{name} 不是合法 JSON 对象") from exc
         if size > MAX_JSON_BYTES:
             raise _error(
                 413,

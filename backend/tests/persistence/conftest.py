@@ -102,9 +102,7 @@ def _parse(argv: list[str]) -> tuple[str, list[str], str] | None:
     return verb, args, config_path
 
 
-def _run_inprocess(
-    verb: str, args: list[str], config_path: str, env_overlay: dict[str, str]
-) -> tuple[int, str]:
+def _run_inprocess(verb: str, args: list[str], config_path: str, env_overlay: dict[str, str]) -> tuple[int, str]:
     """在工作线程里执行 alembic 命令，返回 (returncode, 合并输出)。"""
     from alembic import command
     from alembic.config import Config
@@ -280,7 +278,7 @@ async def _prepare_template(base_url: str) -> None:
     await _admin_exec(
         _swap_db(base_url, "postgres"),
         f'CREATE DATABASE "{_MIG_TEMPLATE_DB}"',
-        f'ALTER DATABASE "{_MIG_TEMPLATE_DB}" SET log_min_messages = \'fatal\'',
+        f"ALTER DATABASE \"{_MIG_TEMPLATE_DB}\" SET log_min_messages = 'fatal'",
     )
     rc, output = _run_inprocess(
         "upgrade",
@@ -313,16 +311,11 @@ def _mig_template_db() -> Iterator[None]:
         try:
             asyncio.run(_cleanup_all_mig_dbs(base_url))
         except Exception as exc:  # noqa: BLE001 - 临时库清理失败不掩盖测试结果，留待下轮启动清理
-            print(
-                f"[persistence conftest] mig 临时库清理失败（下轮会话启动清理）："
-                f"{exc.__class__.__name__}: {exc}"
-            )
+            print(f"[persistence conftest] mig 临时库清理失败（下轮会话启动清理）：{exc.__class__.__name__}: {exc}")
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _mig_isolated_db(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[None]:
+async def _mig_isolated_db(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """每个迁移用例一个独立临时库（head 模板克隆），跑完 DROP。
 
     模块内 import 的 `resolve_test_db_url` 在用例期间返回本用例临时库 URL，
@@ -337,7 +330,7 @@ async def _mig_isolated_db(
     await _admin_exec(
         _swap_db(base_url, "postgres"),
         f'CREATE DATABASE "{dbname}" TEMPLATE "{_MIG_TEMPLATE_DB}"',
-        f'ALTER DATABASE "{dbname}" SET log_min_messages = \'fatal\'',
+        f"ALTER DATABASE \"{dbname}\" SET log_min_messages = 'fatal'",
     )
     url = _swap_db(base_url, dbname)
     monkeypatch.setattr(request.module, "resolve_test_db_url", lambda: url, raising=False)

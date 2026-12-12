@@ -195,9 +195,7 @@ class _SubscriptionCoordinator:
             )
             if to_request:
                 self._md.subscribe_contracts(list(to_request))
-        to_unsubscribe = [
-            contract for contract in plan.to_unsubscribe if contract not in self._bootstrap
-        ]
+        to_unsubscribe = [contract for contract in plan.to_unsubscribe if contract not in self._bootstrap]
         if not to_unsubscribe:
             return
         # 注册表可能残留上一会话/历史合约（如 IF2612），但当前 CTP 会话实际
@@ -208,17 +206,13 @@ class _SubscriptionCoordinator:
         if not_subscribed:
             for contract in not_subscribed:
                 await self._manager.mark_unsubscribed(self._account_id, contract, now=now)
-            await self._registry.acknowledge_unsubscribed(
-                self._account_id, not_subscribed
-            )
+            await self._registry.acknowledge_unsubscribed(self._account_id, not_subscribed)
             logger.info(
                 "CTP 退订跳过（当前会话未实际订阅）：account=%s contracts=%s",
                 self._account_id,
                 not_subscribed,
             )
-        subscribed_to_cancel = [
-            contract for contract in to_unsubscribe if contract in actual
-        ]
+        subscribed_to_cancel = [contract for contract in to_unsubscribe if contract in actual]
         if not subscribed_to_cancel:
             return
         to_cancel = await self._manager.request_unsubscribe(
@@ -263,11 +257,7 @@ class _SubscriptionCoordinator:
         except (TypeError, ValueError):
             return
         raw_contracts = payload.get("contracts")
-        contracts = (
-            [str(item) for item in raw_contracts if item]
-            if isinstance(raw_contracts, (list, tuple))
-            else []
-        )
+        contracts = [str(item) for item in raw_contracts if item] if isinstance(raw_contracts, (list, tuple)) else []
         if not contracts:
             return
         if not self._manager.serves(account_id):
@@ -280,9 +270,7 @@ class _SubscriptionCoordinator:
         else:
             await self._unsubscribe_control(account_id, contracts, reason=reason)
 
-    async def _unsubscribe_control(
-        self, account_id: int, contracts: list[str], *, reason: str
-    ) -> None:
+    async def _unsubscribe_control(self, account_id: int, contracts: list[str], *, reason: str) -> None:
         """控制通道退订：未实际订阅的合约直接清理，不发 CTP 退订。"""
         actual = set(self._md.subscribed_contracts)
         not_subscribed = [contract for contract in contracts if contract not in actual]
@@ -299,21 +287,15 @@ class _SubscriptionCoordinator:
         subscribed = [contract for contract in contracts if contract in actual]
         if not subscribed:
             return
-        to_cancel = await self._manager.request_unsubscribe(
-            account_id, subscribed, reason=reason
-        )
+        to_cancel = await self._manager.request_unsubscribe(account_id, subscribed, reason=reason)
         if to_cancel:
             self._md.unsubscribe_contracts(list(to_cancel))
 
-    async def on_subscription_result(
-        self, contract: str, action: str, ok: bool, error_id: int, error_msg: str
-    ) -> None:
+    async def on_subscription_result(self, contract: str, action: str, ok: bool, error_id: int, error_msg: str) -> None:
         """柜台订阅/退订结果：失败显式记录，退订成功才删除注册表条目。"""
         if action == "subscribe":
             if not ok:
-                await self._manager.mark_denied(
-                    self._account_id, contract, error_id=error_id, error_msg=error_msg
-                )
+                await self._manager.mark_denied(self._account_id, contract, error_id=error_id, error_msg=error_msg)
             return
         if ok:
             await self._manager.mark_unsubscribed(self._account_id, contract)
@@ -322,6 +304,7 @@ class _SubscriptionCoordinator:
             await self._manager.mark_unsubscribe_failed(
                 self._account_id, contract, error_id=error_id, error_msg=error_msg
             )
+
 
 async def _apply_session_state(
     manager: CtpSubscriptionManager,
@@ -339,9 +322,7 @@ async def _apply_session_state(
     返回受影响合约（便于测试/日志核对）。
     """
     if state == "down":
-        return await manager.mark_session_down(
-            account_id, contracts=contracts, epoch=epoch
-        )
+        return await manager.mark_session_down(account_id, contracts=contracts, epoch=epoch)
     if state == "up":
         return await manager.mark_session_up(account_id, epoch=epoch)
     return ()
@@ -364,6 +345,7 @@ async def _build_coordinator(
         grace_seconds=settings.md_ctp_unsub_grace_seconds,
         manual_view_ttl_seconds=settings.md_ctp_manual_view_ttl_seconds,
     )
+
     # 能力探测的 no_tick/market_closed 也用账号级窗口，避免 7x24
     # 账号在 16:00-21:00 有回放行情时被误判为 market_closed。
     def _trading_window(contracts: Iterable[str]) -> bool:
@@ -408,6 +390,7 @@ async def _build_coordinator(
         interval_seconds=settings.md_ctp_sync_interval_seconds,
         bar_pipeline=pipeline,
     )
+
     async def _on_tick(contract: str, epoch: int) -> None:
         await manager.on_tick(account_id, contract, epoch=epoch)
 
@@ -476,9 +459,7 @@ class _MdSessionSupervisor:
         clock: Callable[[], float] | None = None,
         stall_timeout_seconds: float | None = None,
     ) -> None:
-        self._bootstrap = tuple(
-            normalize_contract(item) for item in bootstrap_contracts if normalize_contract(item)
-        )
+        self._bootstrap = tuple(normalize_contract(item) for item in bootstrap_contracts if normalize_contract(item))
         self._max_accounts = max(1, int(max_accounts or settings.md_max_accounts))
         self._interval = max(1, int(interval_seconds or settings.md_ctp_sync_interval_seconds))
         self._runtime_provider = runtime_provider
@@ -492,9 +473,7 @@ class _MdSessionSupervisor:
         # 主循环看门狗阈值（秒）：<=0 关闭看门狗（仅排障用）。
         # 优先级：显式参数 > 环境变量 > 默认值；非法环境变量回退默认，不阻塞启动。
         self._stall_timeout = (
-            _DEFAULT_STALL_TIMEOUT_SECONDS
-            if stall_timeout_seconds is None
-            else float(stall_timeout_seconds)
+            _DEFAULT_STALL_TIMEOUT_SECONDS if stall_timeout_seconds is None else float(stall_timeout_seconds)
         )
         if stall_timeout_seconds is None:
             raw = os.environ.get("MD_GATEWAY_STALL_TIMEOUT_SECONDS")
@@ -595,15 +574,9 @@ class _MdSessionSupervisor:
             retained_reasons=tuple(item.get("retained_reasons") or ()),
         )
         if coordinator is not None:
-            session.tasks.append(
-                asyncio.create_task(coordinator.run(), name=f"md-subs-{account_id}")
-            )
+            session.tasks.append(asyncio.create_task(coordinator.run(), name=f"md-subs-{account_id}"))
             if coordinator.bar_pipeline is not None:
-                session.tasks.append(
-                    asyncio.create_task(
-                        coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}"
-                    )
-                )
+                session.tasks.append(asyncio.create_task(coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}"))
         self._sessions[account_id] = session
         self._capacity_logged.discard(account_id)
         logger.info(
@@ -626,8 +599,7 @@ class _MdSessionSupervisor:
             result = await session.coordinator.registry.retire_account(account_id, now=moment)
             if not result.close_session:
                 logger.error(
-                    "行情账号 %s 运行态判定为关闭，但注册表仍有 %d 个硬来源（%s）："
-                    "保留会话（fail-safe）",
+                    "行情账号 %s 运行态判定为关闭，但注册表仍有 %d 个硬来源（%s）：保留会话（fail-safe）",
                     account_id,
                     len(result.remaining),
                     list(result.remaining),
@@ -719,9 +691,7 @@ class _MdSessionSupervisor:
     def _session_has_first_tick(session: _MdAccountSession) -> bool:
         """当前会话是否已收到行情首 tick；无 bar_pipeline 时回退登录就绪。"""
         coordinator = session.coordinator
-        pipeline = (
-            getattr(coordinator, "bar_pipeline", None) if coordinator is not None else None
-        )
+        pipeline = getattr(coordinator, "bar_pipeline", None) if coordinator is not None else None
         if pipeline is None:
             return bool(getattr(session.market_data, "ready", False))
         try:
@@ -742,9 +712,7 @@ class _MdSessionSupervisor:
                 # 注册表暂不可读不是“窗口关闭”：保留已建立会话，下一轮复查。
                 session.last_window_open = True
                 continue
-            window_open = not gate_enabled or in_market_session_window(
-                session.profile, contracts
-            )
+            window_open = not gate_enabled or in_market_session_window(session.profile, contracts)
             if window_open:
                 if not session.worker_started:
                     await session.market_data.resume()
@@ -769,9 +737,7 @@ class _MdSessionSupervisor:
         bus = self._control_bus or MessageBus()
         while True:
             try:
-                async for channel, payload in bus.subscribe(
-                    SUBSCRIBE_CHANNEL, UNSUBSCRIBE_CHANNEL
-                ):
+                async for channel, payload in bus.subscribe(SUBSCRIBE_CHANNEL, UNSUBSCRIBE_CHANNEL):
                     await self.handle_control(channel, payload)
             except asyncio.CancelledError:
                 raise
@@ -785,11 +751,7 @@ class _MdSessionSupervisor:
         except (TypeError, ValueError):
             return
         raw_contracts = payload.get("contracts")
-        contracts = (
-            [str(item) for item in raw_contracts if item]
-            if isinstance(raw_contracts, (list, tuple))
-            else []
-        )
+        contracts = [str(item) for item in raw_contracts if item] if isinstance(raw_contracts, (list, tuple)) else []
         if not contracts:
             return
         session = self._sessions.get(account_id)
@@ -804,9 +766,7 @@ class _MdSessionSupervisor:
             client = getattr(bus, "client", None)
             if client is None:
                 return
-            self._reject_manager = CtpSubscriptionManager(
-                client, served_account_id=-1
-            )
+            self._reject_manager = CtpSubscriptionManager(client, served_account_id=-1)
         await self._reject_manager.reject_unserved(account_id, contracts)
 
     # ---- 主循环 ----
@@ -861,14 +821,12 @@ class _MdSessionSupervisor:
                             any_window_open, _ = self._runtime_state()
                             if any_window_open:
                                 logger.info(
-                                    "到达 max_runtime=%d 分钟有效行情时间，"
-                                    "等待全部行情窗口关闭后退出",
+                                    "到达 max_runtime=%d 分钟有效行情时间，等待全部行情窗口关闭后退出",
                                     max_runtime_minutes,
                                 )
                         else:
                             logger.info(
-                                "到达 max_runtime=%d 分钟（wall-clock，行情门控已关闭），"
-                                "主动退出（守护将重启）",
+                                "到达 max_runtime=%d 分钟（wall-clock，行情门控已关闭），主动退出（守护将重启）",
                                 max_runtime_minutes,
                             )
                             return
@@ -876,8 +834,7 @@ class _MdSessionSupervisor:
                         any_window_open, _ = self._runtime_state()
                         if not any_window_open:
                             logger.info(
-                                "行情窗口已关闭，累计有效行情 %.1f 分钟"
-                                "（max_runtime=%d），主动退出（守护将重启）",
+                                "行情窗口已关闭，累计有效行情 %.1f 分钟（max_runtime=%d），主动退出（守护将重启）",
                                 active_seconds / 60,
                                 max_runtime_minutes,
                             )
@@ -996,8 +953,7 @@ async def _heartbeat(
                 stalled_for = loop.time() - progress()
                 if stalled_for > stall_timeout_seconds:
                     logger.critical(
-                        "md_gateway 主循环 %.0fs 未推进（阈值 %.0fs），"
-                        "停止心跳并退出，由容器 restart 策略重启",
+                        "md_gateway 主循环 %.0fs 未推进（阈值 %.0fs），停止心跳并退出，由容器 restart 策略重启",
                         stalled_for,
                         stall_timeout_seconds,
                     )
@@ -1012,9 +968,7 @@ async def _heartbeat(
                     ex=_HEARTBEAT_TTL_SECONDS,
                 )
             except Exception as exc:  # noqa: BLE001 - Redis 停机不得杀死心跳
-                logger.warning(
-                    "md_gateway 心跳写入失败（%s），下次重试", type(exc).__name__
-                )
+                logger.warning("md_gateway 心跳写入失败（%s），下次重试", type(exc).__name__)
             await asyncio.sleep(_HEARTBEAT_INTERVAL_SECONDS)
     finally:
         with contextlib.suppress(Exception):
@@ -1046,22 +1000,14 @@ async def _run_ctp(
         account_id=account_id,
         profile=profile,
         market_data=md,
-        coordinator=await _build_coordinator(
-            md, bootstrap_contracts=symbols, profile=profile
-        ),
+        coordinator=await _build_coordinator(md, bootstrap_contracts=symbols, profile=profile),
         contracts=tuple(symbols),
     )
     if session.coordinator is not None:
-        session.tasks.append(
-            asyncio.create_task(
-                session.coordinator.run(), name=f"md-subs-{account_id}"
-            )
-        )
+        session.tasks.append(asyncio.create_task(session.coordinator.run(), name=f"md-subs-{account_id}"))
         if session.coordinator.bar_pipeline is not None:
             session.tasks.append(
-                asyncio.create_task(
-                    session.coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}"
-                )
+                asyncio.create_task(session.coordinator.bar_pipeline.run(), name=f"md-bars-{account_id}")
             )
     supervisor.sessions[account_id] = session
     await supervisor.run(max_runtime_minutes=max_runtime_minutes)
@@ -1086,10 +1032,7 @@ async def _run_ctp_multi(
         logger.warning("行情账号首次查询失败（%s）：进入重试", type(exc).__name__)
         configs = None
     if configs is not None and not configs:
-        logger.error(
-            "无可用 active∪retained 交易账号：CTP 行情源 fail-closed，"
-            "不启动 CTP worker、不写行情快照"
-        )
+        logger.error("无可用 active∪retained 交易账号：CTP 行情源 fail-closed，不启动 CTP worker、不写行情快照")
         from ..trading.infrastructure.persistence.database import database  # noqa: PLC0415
 
         await database.dispose()
@@ -1132,9 +1075,7 @@ def main() -> None:
         # --symbols / MD_CTP_BOOTSTRAP_CONTRACTS 只是冷启动/排障用的
         # 可选基线；生产默认不传，期望集合完全由动态注册表按实际引用注入
         # （持仓/策略/保护单/未完成委托/手动查看）。
-        bootstrap = [
-            s.strip() for s in settings.md_ctp_bootstrap_contracts.split(",") if s.strip()
-        ]
+        bootstrap = [s.strip() for s in settings.md_ctp_bootstrap_contracts.split(",") if s.strip()]
         contracts = list(dict.fromkeys([*symbols, *bootstrap]))
         # W-MA-C：多账号 active∪retained；无账号时 _run_ctp_multi fail-closed。
         # CTP api 在各会话 worker 子进程内创建（spawn），不依赖 main 帧。

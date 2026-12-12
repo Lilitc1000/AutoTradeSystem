@@ -13,9 +13,7 @@ from futures_trading.common.market_data_dto import Bar, Tick
 from futures_trading.common.types import Price, Quantity
 
 
-def make_tick(
-    ts: datetime, price: str = "3500", volume: int = 1000, oi: int = 500
-) -> Tick:
+def make_tick(ts: datetime, price: str = "3500", volume: int = 1000, oi: int = 500) -> Tick:
     """构造一笔 rb tick（价格/量/持仓均为 Decimal）。"""
     return Tick(
         symbol="rb",

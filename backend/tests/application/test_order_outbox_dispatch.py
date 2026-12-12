@@ -83,11 +83,7 @@ async def _enqueue(account_id: int, **overrides: Any) -> OrderOutbox:
 
 async def _load(db: Database, outbox_id: str) -> OrderOutbox:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
-        ).scalar_one()
+        return (await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))).scalar_one()
 
 
 async def _mark_published(
@@ -119,9 +115,7 @@ async def test_dispatch_publishes_pending_and_marks_published(
     async def publish(payload: dict[str, Any]) -> None:
         published.append(payload)
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1)
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1))
 
     assert stats.claimed == 1
     assert stats.published == 1
@@ -143,9 +137,7 @@ async def test_dispatch_publish_failure_backs_off(
     async def publish(_payload: dict[str, Any]) -> None:
         raise ConnectionError("redis down")
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1)
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1))
 
     assert stats.publish_failed == 1
     stored = await _load(db, row.outbox_id)
@@ -166,9 +158,7 @@ async def test_dispatch_expires_due_without_publish(
     async def publish(payload: dict[str, Any]) -> None:
         published.append(payload)
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW)
 
     assert stats.expired == 1
     assert stats.claimed == 0
@@ -183,9 +173,7 @@ async def test_dispatch_ack_timeout_requeues_published(
 ) -> None:
     db, account_id = dispatch_db
     row = await _enqueue(account_id)
-    await _mark_published(
-        db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30)
-    )
+    await _mark_published(db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30))
     published: list[dict[str, Any]] = []
 
     async def publish(payload: dict[str, Any]) -> None:
@@ -255,9 +243,7 @@ async def test_dispatch_account_mismatch_marks_dead_without_publish(
     async def publish(payload: dict[str, Any]) -> None:
         published.append(payload)
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1)
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1))
 
     assert stats.dead == 1
     assert published == []
@@ -272,19 +258,13 @@ async def test_dispatch_missing_payload_marks_dead(
     db, account_id = dispatch_db
     row = await _enqueue(account_id)
     async with db.session() as session:
-        await session.execute(
-            update(OrderOutbox)
-            .where(OrderOutbox.outbox_id == row.outbox_id)
-            .values(payload={})
-        )
+        await session.execute(update(OrderOutbox).where(OrderOutbox.outbox_id == row.outbox_id).values(payload={}))
     published: list[dict[str, Any]] = []
 
     async def publish(payload: dict[str, Any]) -> None:
         published.append(payload)
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1)
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW + timedelta(seconds=1))
 
     assert stats.dead == 1
     assert published == []
@@ -313,9 +293,7 @@ async def test_dispatch_reclaims_expired_lease(
     async def publish(payload: dict[str, Any]) -> None:
         published.append(payload)
 
-    stats = await dispatch.dispatch_once(
-        publish=publish, lease_owner=LEASE, now=NOW
-    )
+    stats = await dispatch.dispatch_once(publish=publish, lease_owner=LEASE, now=NOW)
 
     assert stats.leases_released == 1
     assert stats.claimed == 1
@@ -350,9 +328,7 @@ async def test_dispatch_loop_exits_on_stop(
     dispatch_db: tuple[Database, int],
 ) -> None:
     db, account_id = dispatch_db
-    row = await _enqueue(
-        account_id, expires_at=datetime.now(UTC) + timedelta(seconds=60)
-    )
+    row = await _enqueue(account_id, expires_at=datetime.now(UTC) + timedelta(seconds=60))
     published: list[dict[str, Any]] = []
     stop = asyncio.Event()
 
@@ -388,9 +364,7 @@ async def test_dispatch_ack_timeout_with_submitted_order_converges_acked(
     """超时但订单已下发：收敛 ACKED（不重发、不 DEAD，orders 仍一行）。"""
     db, account_id = dispatch_db
     row = await _enqueue(account_id)
-    await _mark_published(
-        db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30)
-    )
+    await _mark_published(db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30))
     async with db.session() as session:
         session.add(
             Order(
@@ -430,9 +404,7 @@ async def test_dispatch_ack_timeout_with_submitted_order_converges_acked(
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "DUPLICATE_SUPPRESSED"
     async with db.session() as session:
-        assert int(
-            (await session.execute(select(func.count(Order.id)))).scalar_one()
-        ) == 1
+        assert int((await session.execute(select(func.count(Order.id)))).scalar_one()) == 1
 
 
 async def test_dispatch_ack_timeout_with_reservation_skips_requeue(
@@ -441,9 +413,7 @@ async def test_dispatch_ack_timeout_with_reservation_skips_requeue(
     """超时但订单仍是占位行：跳过本轮，不重发也不判 DEAD。"""
     db, account_id = dispatch_db
     row = await _enqueue(account_id)
-    await _mark_published(
-        db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30)
-    )
+    await _mark_published(db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30))
     async with db.session() as session:
         session.add(
             Order(
@@ -490,9 +460,7 @@ async def test_dispatch_ack_timeout_reservation_past_max_age_goes_dead(
     """占位超过最大年龄仍无下发证据：走原 DEAD 兜底，避免永久悬空。"""
     db, account_id = dispatch_db
     row = await _enqueue(account_id, now=NOW - timedelta(seconds=301))
-    await _mark_published(
-        db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30)
-    )
+    await _mark_published(db, row.outbox_id, attempt_count=1, last_published_at=NOW - timedelta(seconds=30))
     async with db.session() as session:
         session.add(
             Order(

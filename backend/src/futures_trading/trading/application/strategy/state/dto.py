@@ -57,16 +57,12 @@ def instance_universe(row: StrategyInstance) -> list[str]:
         return symbols
     plan = row.plan_snapshot if isinstance(row.plan_snapshot, dict) else {}
     plan_universe = plan.get("universe")
-    plan_symbols = (
-        plan_universe.get("symbols") if isinstance(plan_universe, dict) else plan_universe
-    )
+    plan_symbols = plan_universe.get("symbols") if isinstance(plan_universe, dict) else plan_universe
     symbols = dedupe_symbols(plan_symbols)
     if symbols:
         return symbols
     subscriptions = row.subscriptions if isinstance(row.subscriptions, list) else []
-    return dedupe_symbols(
-        sub.get("symbol") for sub in subscriptions if isinstance(sub, dict)
-    )
+    return dedupe_symbols(sub.get("symbol") for sub in subscriptions if isinstance(sub, dict))
 
 
 def dedupe_symbols(values: object) -> list[str]:

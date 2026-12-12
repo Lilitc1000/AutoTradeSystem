@@ -20,9 +20,7 @@ if TYPE_CHECKING:
     from .strategy_live_runtime_types import LiveRuntimeSpec
 
 
-logger = logging.getLogger(
-    "futures_trading.trading.application.strategy.live.strategy_live_runtime"
-)
+logger = logging.getLogger("futures_trading.trading.application.strategy.live.strategy_live_runtime")
 
 
 class _CodeProtectiveBase:
@@ -61,9 +59,7 @@ class CodeProtectiveMixin(_CodeProtectiveBase):
             if request.error:
                 error_code = "PROTECTIVE_UPDATE_INVALID"
                 error_reason = request.error
-            elif not requested_symbol or (
-                requested_symbol.lower() != current_symbol.lower()
-            ):
+            elif not requested_symbol or (requested_symbol.lower() != current_symbol.lower()):
                 error_code = "PROTECTIVE_SYMBOL_MISMATCH"
                 error_reason = (
                     f"保护单更新品种 {requested_symbol or request.symbol!r} 与当前 bar "
@@ -133,4 +129,3 @@ class CodeProtectiveMixin(_CodeProtectiveBase):
                 protective_id=protective_id,
                 severity=severity,
             )
-

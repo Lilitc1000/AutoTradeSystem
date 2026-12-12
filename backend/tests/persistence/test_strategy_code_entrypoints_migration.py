@@ -97,8 +97,7 @@ async def _cleanup(url: str) -> None:
     await _execute(
         url,
         (
-            "DELETE FROM strategy_versions WHERE strategy_pk IN "
-            "(SELECT id FROM strategies WHERE strategy_id = :sid)",
+            "DELETE FROM strategy_versions WHERE strategy_pk IN (SELECT id FROM strategies WHERE strategy_id = :sid)",
             {"sid": STRATEGY_ID},
         ),
         ("DELETE FROM strategies WHERE strategy_id = :sid", {"sid": STRATEGY_ID}),

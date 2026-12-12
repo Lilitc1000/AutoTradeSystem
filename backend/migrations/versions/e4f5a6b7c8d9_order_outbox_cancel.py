@@ -41,19 +41,13 @@ _CLIENT_REQUEST_INDEX = "uq_order_outbox_client_request"
 
 
 def _table_exists(bind: sa.engine.Connection) -> bool:
-    return (
-        bind.execute(sa.text("SELECT to_regclass('order_outbox')")).scalar()
-        is not None
-    )
+    return bind.execute(sa.text("SELECT to_regclass('order_outbox')")).scalar() is not None
 
 
 def _column_exists(bind: sa.engine.Connection, column: str) -> bool:
     return (
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = :table AND column_name = :column"
-            ),
+            sa.text("SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column"),
             {"table": _TABLE, "column": column},
         ).scalar()
         is not None
@@ -63,10 +57,7 @@ def _column_exists(bind: sa.engine.Connection, column: str) -> bool:
 def _constraint_exists(bind: sa.engine.Connection, name: str) -> bool:
     return (
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM pg_constraint "
-                "WHERE conrelid = CAST(:table AS regclass) AND conname = :name"
-            ),
+            sa.text("SELECT 1 FROM pg_constraint WHERE conrelid = CAST(:table AS regclass) AND conname = :name"),
             {"table": _TABLE, "name": name},
         ).scalar()
         is not None
@@ -76,10 +67,7 @@ def _constraint_exists(bind: sa.engine.Connection, name: str) -> bool:
 def _index_exists(bind: sa.engine.Connection, name: str) -> bool:
     return (
         bind.execute(
-            sa.text(
-                "SELECT 1 FROM pg_indexes "
-                "WHERE tablename = :table AND indexname = :index"
-            ),
+            sa.text("SELECT 1 FROM pg_indexes WHERE tablename = :table AND indexname = :index"),
             {"table": _TABLE, "index": name},
         ).scalar()
         is not None
@@ -92,10 +80,7 @@ def upgrade() -> None:
         # 表缺失说明迁移链断了（d3e4 建表迁移被跳过或库被手工改坏）；
         # 静默 return 会让 alembic_version 前进而 schema 缺席，后续所有写入
         # 在运行期才炸。这里必须 fail-closed，operator 需先修复建表迁移。
-        raise RuntimeError(
-            "e4f5a6b7c8d9 upgrade 拒绝：order_outbox 表不存在，"
-            "迁移链不完整（应先在 d3e4f5a6b7c8 建表）"
-        )
+        raise RuntimeError("e4f5a6b7c8d9 upgrade 拒绝：order_outbox 表不存在，迁移链不完整（应先在 d3e4f5a6b7c8 建表）")
     if not _column_exists(bind, "command_type"):
         op.add_column(
             _TABLE,
@@ -107,13 +92,9 @@ def upgrade() -> None:
             ),
         )
     if not _column_exists(bind, "target_order_id"):
-        op.add_column(
-            _TABLE, sa.Column("target_order_id", sa.String(length=64), nullable=True)
-        )
+        op.add_column(_TABLE, sa.Column("target_order_id", sa.String(length=64), nullable=True))
     if not _column_exists(bind, "client_request_id"):
-        op.add_column(
-            _TABLE, sa.Column("client_request_id", sa.String(length=64), nullable=True)
-        )
+        op.add_column(_TABLE, sa.Column("client_request_id", sa.String(length=64), nullable=True))
 
     # 约束名走 models 的命名约定（ck_<table>_<name>）：这里传裸名，
     # 全名用于存在性检查与降级删除。
@@ -137,9 +118,7 @@ def upgrade() -> None:
             _TABLE,
             ["target_order_id"],
             unique=True,
-            postgresql_where=sa.text(
-                "command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"
-            ),
+            postgresql_where=sa.text("command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"),
         )
     if not _index_exists(bind, _TARGET_INDEX):
         op.create_index(
@@ -164,9 +143,7 @@ def downgrade() -> None:
     if not _table_exists(bind):
         return
     if _column_exists(bind, "command_type"):
-        cancel_rows = bind.execute(
-            sa.text(f"SELECT count(*) FROM {_TABLE} WHERE command_type = 'CANCEL'")
-        ).scalar_one()
+        cancel_rows = bind.execute(sa.text(f"SELECT count(*) FROM {_TABLE} WHERE command_type = 'CANCEL'")).scalar_one()
         if int(cancel_rows or 0) > 0:
             raise RuntimeError(
                 "e4f5a6b7c8d9 downgrade 拒绝：order_outbox 存在 CANCEL 行"
@@ -175,9 +152,7 @@ def downgrade() -> None:
             )
     if _column_exists(bind, "client_request_id"):
         client_rows = bind.execute(
-            sa.text(
-                f"SELECT count(*) FROM {_TABLE} WHERE client_request_id IS NOT NULL"
-            )
+            sa.text(f"SELECT count(*) FROM {_TABLE} WHERE client_request_id IS NOT NULL")
         ).scalar_one()
         if int(client_rows or 0) > 0:
             raise RuntimeError(

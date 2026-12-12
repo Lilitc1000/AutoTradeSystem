@@ -153,9 +153,7 @@ async def create_instance(
         return instance_dict(instance, strategy, strategy_version, params)
 
 
-async def list_instances(
-    *, owner_id: int | None = None, is_admin: bool = True
-) -> list[dict[str, Any]]:
+async def list_instances(*, owner_id: int | None = None, is_admin: bool = True) -> list[dict[str, Any]]:
     async with database.session() as session:
         stmt = select(StrategyInstance).order_by(StrategyInstance.created_at.desc())
         if not is_admin:
@@ -190,16 +188,10 @@ async def delete_instance(
             )
         deleted_logs = int(
             (
-                await session.execute(
-                    select(func.count(StrategyLog.id)).where(
-                        StrategyLog.instance_id == instance_id
-                    )
-                )
+                await session.execute(select(func.count(StrategyLog.id)).where(StrategyLog.instance_id == instance_id))
             ).scalar_one()
         )
-        await session.execute(
-            delete(StrategyLog).where(StrategyLog.instance_id == instance_id)
-        )
+        await session.execute(delete(StrategyLog).where(StrategyLog.instance_id == instance_id))
         session.add(
             AuditLog(
                 action="strategy.instance.delete",

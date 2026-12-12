@@ -213,8 +213,7 @@ async def test_approximate_rows_are_manual_and_registry_is_covered(seeded_url: s
     # 人工改过的 EXCHANGE_DEFAULT 行必须保留，不能被近似 seed 覆盖。
     await _execute(
         url,
-        f"UPDATE {_TABLE} SET note = 'admin-kept', margin_exchange_rate = 0.99 "
-        "WHERE symbol = 'rb'",
+        f"UPDATE {_TABLE} SET note = 'admin-kept', margin_exchange_rate = 0.99 WHERE symbol = 'rb'",
     )
 
     result = await seed_script.seed_missing_profiles(url)
@@ -222,8 +221,7 @@ async def test_approximate_rows_are_manual_and_registry_is_covered(seeded_url: s
     assert result.inserted == 0
     rows = await _fetch_all(
         url,
-        "SELECT symbol, source, note FROM "
-        f"{_TABLE} WHERE symbol IN ('rb', 'lc', 'si', 'ps', 'sc') ORDER BY symbol",
+        f"SELECT symbol, source, note FROM {_TABLE} WHERE symbol IN ('rb', 'lc', 'si', 'ps', 'sc') ORDER BY symbol",
     )
     by_symbol = {row.symbol: row for row in rows}
     assert by_symbol["rb"].source == "EXCHANGE_DEFAULT"

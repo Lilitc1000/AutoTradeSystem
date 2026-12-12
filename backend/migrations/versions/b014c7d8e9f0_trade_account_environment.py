@@ -104,7 +104,5 @@ def downgrade() -> None:
         )
         """
     )
-    op.drop_constraint(
-        "ck_trade_accounts_environment", "trade_accounts", type_="check"
-    )
+    op.drop_constraint("ck_trade_accounts_environment", "trade_accounts", type_="check")
     op.drop_column("trade_accounts", "environment")

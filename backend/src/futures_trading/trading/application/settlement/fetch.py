@@ -103,9 +103,7 @@ CANCEL_ERRORS = frozenset(
     }
 )
 # 重试会造成重复放大或上游明确要求“最多 1 次”的失败。
-SINGLE_RETRY_ERRORS = frozenset(
-    {ERROR_DECODE_FAILED, ERROR_PARSE_FAILED}
-)
+SINGLE_RETRY_ERRORS = frozenset({ERROR_DECODE_FAILED, ERROR_PARSE_FAILED})
 NON_RETRY_ERRORS = frozenset({ERROR_TOO_LARGE})
 RETRYABLE_ERRORS = frozenset(
     {
@@ -457,10 +455,7 @@ async def _write_values(
     # profile 切换（STANDARD ⇄ DAY_ONLY）：旧窗口已不适用，采用新 plan 的
     # next_attempt_at/window_deadline，并把作业视为新窗口（重置 attempts、
     # 清空错误码）；仍只作用于 PENDING，绝不复活终态。
-    same_profile = (
-        SettlementFetchJob.ctp_session_profile
-        == stmt.excluded.ctp_session_profile
-    )
+    same_profile = SettlementFetchJob.ctp_session_profile == stmt.excluded.ctp_session_profile
     stmt = stmt.on_conflict_do_update(
         constraint="uq_settlement_fetch_jobs",
         set_={
@@ -468,9 +463,7 @@ async def _write_values(
             "priority": case(
                 (
                     same_profile,
-                    func.greatest(
-                        SettlementFetchJob.priority, stmt.excluded.priority
-                    ),
+                    func.greatest(SettlementFetchJob.priority, stmt.excluded.priority),
                 ),
                 else_=stmt.excluded.priority,
             ),
@@ -537,9 +530,7 @@ async def _load_account_profiles(
                 ).where(TradeAccount.id.in_(account_ids))
             )
         ).all()
-        return {
-            int(account_id): profile for account_id, profile in rows
-        }
+        return {int(account_id): profile for account_id, profile in rows}
 
     if session is not None:
         return await _run(session)
@@ -566,9 +557,7 @@ async def enqueue_many(
     """
     current = _now(now)
     day = normalize_trading_day(trading_day)
-    effective_priority = (
-        priority if priority is not None else (PRIORITY_LOGIN if trigger == TRIGGER_LOGIN else 0)
-    )
+    effective_priority = priority if priority is not None else (PRIORITY_LOGIN if trigger == TRIGGER_LOGIN else 0)
     valid_ids: list[int] = []
     candidates = 0
     skipped = 0
@@ -677,13 +666,17 @@ async def enqueue(
 async def _owner_account_ids(owner_id: int, *, limit: int) -> list[int]:
     async with database.session() as session:
         rows = (
-            await session.execute(
-                select(TradeAccount.id)
-                .where(TradeAccount.owner_id == owner_id)
-                .order_by(TradeAccount.id)
-                .limit(limit)
+            (
+                await session.execute(
+                    select(TradeAccount.id)
+                    .where(TradeAccount.owner_id == owner_id)
+                    .order_by(TradeAccount.id)
+                    .limit(limit)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return [int(value) for value in rows if value is not None]
 
 
@@ -839,8 +832,7 @@ async def _extend_standard_no_new_windows(
                 SettlementFetchJob.status == STATUS_PENDING,
                 SettlementFetchJob.window_deadline <= current,
                 SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
-                SettlementFetchJob.ctp_session_profile
-                == CtpSessionProfile.STANDARD.value,
+                SettlementFetchJob.ctp_session_profile == CtpSessionProfile.STANDARD.value,
             )
         )
     ).all()
@@ -856,8 +848,7 @@ async def _extend_standard_no_new_windows(
             # 日历不可用是全局性故障：不扩展也不落 EMPTY，下一轮再判定。
             if calendar_errors == 0:
                 logger.warning(
-                    "结算单拉取窗口扩展跳过：交易日历不可用"
-                    "（fail-closed，下一轮重试）：%s",
+                    "结算单拉取窗口扩展跳过：交易日历不可用（fail-closed，下一轮重试）：%s",
                     exc,
                 )
             calendar_errors += 1
@@ -882,8 +873,7 @@ async def _extend_standard_no_new_windows(
                 SettlementFetchJob.status == STATUS_PENDING,
                 SettlementFetchJob.window_deadline <= current,
                 SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
-                SettlementFetchJob.ctp_session_profile
-                == CtpSessionProfile.STANDARD.value,
+                SettlementFetchJob.ctp_session_profile == CtpSessionProfile.STANDARD.value,
             )
             .values(
                 status=STATUS_PENDING,
@@ -929,9 +919,7 @@ async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
                 status=STATUS_EMPTY,
                 # 保留原错误码（EMPTY/NO_NEW_SETTLEMENT），便于区分“空内容”与
                 # “柜台尚无新结算单”，不统一改写成 EMPTY。
-                last_error_msg=func.coalesce(
-                    SettlementFetchJob.last_error_msg, "窗口结束仍无可用结算单"
-                ),
+                last_error_msg=func.coalesce(SettlementFetchJob.last_error_msg, "窗口结束仍无可用结算单"),
                 lease_owner=None,
                 lease_expires_at=None,
                 updated_at=current,
@@ -952,9 +940,7 @@ async def close_stale_windows(*, now: datetime | None = None) -> dict[str, int]:
             )
             .values(
                 status=STATUS_EXHAUSTED,
-                last_error_code=func.coalesce(
-                    SettlementFetchJob.last_error_code, LEGACY_WINDOW_ELAPSED
-                ),
+                last_error_code=func.coalesce(SettlementFetchJob.last_error_code, LEGACY_WINDOW_ELAPSED),
                 lease_owner=None,
                 lease_expires_at=None,
                 updated_at=current,
@@ -991,11 +977,7 @@ async def claim(
     max_rows = limit if limit is not None else settings.settlement_fetch_max_concurrency
     if max_rows <= 0:
         raise ValueError("settlement_fetch max_concurrency 必须为正")
-    lease = (
-        lease_seconds
-        if lease_seconds is not None
-        else settings.settlement_fetch_lease_seconds
-    )
+    lease = lease_seconds if lease_seconds is not None else settings.settlement_fetch_lease_seconds
     async with database.session() as session:
         picked = list(
             (
@@ -1010,11 +992,8 @@ async def claim(
                         # 直到 window_deadline 由窗口关闭扫描收敛
                         # （空类转 EMPTY，其余转 EXHAUSTED，INV-S3-03）。
                         or_(
-                            SettlementFetchJob.attempts
-                            < SettlementFetchJob.max_attempts,
-                            SettlementFetchJob.last_error_code.in_(
-                                EMPTY_LIKE_ERRORS
-                            ),
+                            SettlementFetchJob.attempts < SettlementFetchJob.max_attempts,
+                            SettlementFetchJob.last_error_code.in_(EMPTY_LIKE_ERRORS),
                         ),
                         or_(
                             SettlementFetchJob.lease_expires_at.is_(None),
@@ -1037,24 +1016,28 @@ async def claim(
         if not picked:
             return []
         updated = (
-            await session.execute(
-                update(SettlementFetchJob)
-                .where(
-                    SettlementFetchJob.id.in_(picked),
-                    SettlementFetchJob.status == STATUS_PENDING,
-                    SettlementFetchJob.next_attempt_at <= current,
-                    SettlementFetchJob.window_deadline > current,
+            (
+                await session.execute(
+                    update(SettlementFetchJob)
+                    .where(
+                        SettlementFetchJob.id.in_(picked),
+                        SettlementFetchJob.status == STATUS_PENDING,
+                        SettlementFetchJob.next_attempt_at <= current,
+                        SettlementFetchJob.window_deadline > current,
+                    )
+                    .values(
+                        status=STATUS_CLAIMED,
+                        attempts=SettlementFetchJob.attempts + 1,
+                        lease_owner=lease_owner,
+                        lease_expires_at=current + timedelta(seconds=lease),
+                        updated_at=current,
+                    )
+                    .returning(SettlementFetchJob)
                 )
-                .values(
-                    status=STATUS_CLAIMED,
-                    attempts=SettlementFetchJob.attempts + 1,
-                    lease_owner=lease_owner,
-                    lease_expires_at=current + timedelta(seconds=lease),
-                    updated_at=current,
-                )
-                .returning(SettlementFetchJob)
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return [FetchJob.from_row(row) for row in updated]
 
 
@@ -1107,9 +1090,7 @@ def _decide_failure(
         deadline = deadline.replace(tzinfo=CST)
     over_window = current >= deadline
     previous_code = str(job.last_error_code or "").upper()
-    transition_from_empty = (
-        previous_code in EMPTY_LIKE_ERRORS and code not in EMPTY_LIKE_ERRORS
-    )
+    transition_from_empty = previous_code in EMPTY_LIKE_ERRORS and code not in EMPTY_LIKE_ERRORS
     # 空类 → 普通错误：本轮视为第 1 次尝试，避免历史空类重试推高的 attempts
     # 让普通错误提前触顶；``fail`` 会把同一场景的 attempts 重置为 1。
     effective_attempts = 1 if transition_from_empty else attempts
@@ -1252,11 +1233,7 @@ async def fail(
     current = _now(now)
     async with database.session() as session:
         row = await session.get(SettlementFetchJob, job_id)
-        if (
-            row is None
-            or row.status != STATUS_CLAIMED
-            or row.lease_owner != lease_owner
-        ):
+        if row is None or row.status != STATUS_CLAIMED or row.lease_owner != lease_owner:
             return None
         status, backoff = _decide_failure(row, error_code, current=current)
         previous_code = str(row.last_error_code or "").upper()
@@ -1307,10 +1284,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
     current = _now(now)
     async with database.session() as session:
         status_rows = (
-            await session.execute(
-                select(SettlementFetchJob.status, func.count())
-                .group_by(SettlementFetchJob.status)
-            )
+            await session.execute(select(SettlementFetchJob.status, func.count()).group_by(SettlementFetchJob.status))
         ).all()
         due_pending = int(
             (
@@ -1325,11 +1299,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
         )
         leased = int(
             (
-                await session.execute(
-                    select(func.count()).where(
-                        SettlementFetchJob.status == STATUS_CLAIMED
-                    )
-                )
+                await session.execute(select(func.count()).where(SettlementFetchJob.status == STATUS_CLAIMED))
             ).scalar_one()
         )
         no_new_settlement = int(
@@ -1337,8 +1307,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
                 await session.execute(
                     select(func.count()).where(
                         SettlementFetchJob.status == STATUS_EMPTY,
-                        SettlementFetchJob.last_error_code
-                        == ERROR_NO_NEW_SETTLEMENT,
+                        SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
                     )
                 )
             ).scalar_one()
@@ -1357,17 +1326,11 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
         ).all()
         oldest_pending = (
             await session.execute(
-                select(func.min(SettlementFetchJob.created_at)).where(
-                    SettlementFetchJob.status == STATUS_PENDING
-                )
+                select(func.min(SettlementFetchJob.created_at)).where(SettlementFetchJob.status == STATUS_PENDING)
             )
         ).scalar_one_or_none()
         max_attempt = int(
-            (
-                await session.execute(
-                    select(func.coalesce(func.max(SettlementFetchJob.attempts), 0))
-                )
-            ).scalar_one()
+            (await session.execute(select(func.coalesce(func.max(SettlementFetchJob.attempts), 0)))).scalar_one()
         )
         last_error_code = (
             await session.execute(
@@ -1389,15 +1352,9 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
     settled = counts[STATUS_SUCCESS] + counts[STATUS_EMPTY] + counts[STATUS_EXHAUSTED]
     # “无新结算单”是正常结果不是失败，不能拉低成功率。
     settled_denominator = settled - no_new_settlement
-    success_rate = (
-        round(counts[STATUS_SUCCESS] / settled_denominator, 4)
-        if settled_denominator > 0
-        else 0.0
-    )
+    success_rate = round(counts[STATUS_SUCCESS] / settled_denominator, 4) if settled_denominator > 0 else 0.0
     oldest_pending_age = (
-        max(0, int((current - _local(oldest_pending)).total_seconds()))
-        if oldest_pending is not None
-        else None
+        max(0, int((current - _local(oldest_pending)).total_seconds())) if oldest_pending is not None else None
     )
     return {
         "status_counts": counts,
@@ -1414,9 +1371,7 @@ async def summarize(*, now: datetime | None = None) -> dict[str, Any]:
         "max_attempt": max_attempt,
         "last_error_code": str(last_error_code) if last_error_code else None,
         "recent_error_codes": [
-            {"code": str(code), "count": int(count)}
-            for code, count in recent_errors
-            if code is not None
+            {"code": str(code), "count": int(count)} for code, count in recent_errors if code is not None
         ],
     }
 
@@ -1495,9 +1450,7 @@ async def retry_exhausted(
             return RetryResult(ok=False, reason=RETRY_NOT_FOUND, job_id=job_id)
         previous_status = str(row.status)
         revivable = previous_status == STATUS_EXHAUSTED or (
-            previous_status == STATUS_EMPTY
-            and str(row.last_error_code or "").upper()
-            == ERROR_NO_NEW_SETTLEMENT
+            previous_status == STATUS_EMPTY and str(row.last_error_code or "").upper() == ERROR_NO_NEW_SETTLEMENT
         )
         base = RetryResult(
             ok=False,
@@ -1551,8 +1504,7 @@ async def retry_exhausted(
                     SettlementFetchJob.status == STATUS_EXHAUSTED,
                     and_(
                         SettlementFetchJob.status == STATUS_EMPTY,
-                        SettlementFetchJob.last_error_code
-                        == ERROR_NO_NEW_SETTLEMENT,
+                        SettlementFetchJob.last_error_code == ERROR_NO_NEW_SETTLEMENT,
                     ),
                 ),
             )

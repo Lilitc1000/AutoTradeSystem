@@ -45,9 +45,7 @@ class TestTickProvisionalPersistence:
     ) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         pending: dict[tuple[str, str, str], list[Bar]] = {}
-        tick = replace(
-            _minute_bar(datetime(2026, 11, 10, 14, 59), 3500), provisional=True
-        )
+        tick = replace(_minute_bar(datetime(2026, 11, 10, 14, 59), 3500), provisional=True)
 
         # 默认旧行为：任何 provisional 都不入队
         assert _queue_persist_bars(pending, "rb", "1m", [tick], source="tick") == 0
@@ -82,9 +80,7 @@ class TestTickProvisionalPersistence:
 
     def test_tq_provisional_still_never_queued(self) -> None:
         pending: dict[tuple[str, str, str], list[Bar]] = {}
-        tq_provisional = replace(
-            _minute_bar(datetime(2026, 11, 10, 14, 59), 3500), provisional=True
-        )
+        tq_provisional = replace(_minute_bar(datetime(2026, 11, 10, 14, 59), 3500), provisional=True)
         assert (
             _queue_persist_bars(
                 pending,
@@ -117,9 +113,7 @@ def _session_end_tick_bar(volume_delta: int) -> tuple[Bar, Any]:
     """
     agg = BarAggregator("rb", 1)
     agg.on_tick(_tick(datetime(2026, 11, 10, 14, 59, 0), "3500", volume=1000))
-    agg.on_tick(
-        _tick(datetime(2026, 11, 10, 14, 59, 30), "3502", volume=1000 + volume_delta)
-    )
+    agg.on_tick(_tick(datetime(2026, 11, 10, 14, 59, 30), "3502", volume=1000 + volume_delta))
     bar = agg.flush()
     assert bar is not None
     assert bar.contract == ""
@@ -347,15 +341,9 @@ class TestShouldPersistTickDerived:
 
     def test_only_tick_provisional_with_global_persist(self) -> None:
         tick = replace(_minute_bar(datetime(2026, 11, 10, 14, 59)), provisional=True)
-        assert _should_persist_tick_derived(
-            tick, persist=True, persist_provisional_tick=True
-        )
-        assert not _should_persist_tick_derived(
-            tick, persist=False, persist_provisional_tick=True
-        )
-        assert not _should_persist_tick_derived(
-            tick, persist=True, persist_provisional_tick=False
-        )
+        assert _should_persist_tick_derived(tick, persist=True, persist_provisional_tick=True)
+        assert not _should_persist_tick_derived(tick, persist=False, persist_provisional_tick=True)
+        assert not _should_persist_tick_derived(tick, persist=True, persist_provisional_tick=False)
 
     def test_partial_or_tq_final_is_never_tick_persisted(self) -> None:
         base = _minute_bar(datetime(2026, 11, 10, 14, 59))
@@ -363,6 +351,4 @@ class TestShouldPersistTickDerived:
         tq_final = replace(base, final=True)
         forming = replace(base, provisional=True, final=False)
         for bar in (partial, tq_final, forming):
-            assert not _should_persist_tick_derived(
-                bar, persist=True, persist_provisional_tick=True
-            )
+            assert not _should_persist_tick_derived(bar, persist=True, persist_provisional_tick=True)

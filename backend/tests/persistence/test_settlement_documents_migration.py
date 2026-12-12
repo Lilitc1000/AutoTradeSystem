@@ -80,8 +80,7 @@ def _alembic(*args: str, url: str) -> subprocess.CompletedProcess[str]:
 def _alembic_ok(*args: str, url: str) -> None:
     proc = _alembic(*args, url=url)
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）：\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）：\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -94,9 +93,7 @@ async def _execute(url: str, sql: str, params: dict[str, Any] | None = None) -> 
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -171,8 +168,7 @@ async def _constraint(url: str, name: str) -> tuple[str, str | None] | None:
 async def _index_definition(url: str, name: str) -> str | None:
     rows = await _fetch_all(
         url,
-        "SELECT indexdef FROM pg_indexes "
-        "WHERE tablename = 'settlement_documents' AND indexname = :name",
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'settlement_documents' AND indexname = :name",
         {"name": name},
     )
     return str(rows[0][0]) if rows else None
@@ -237,9 +233,7 @@ async def test_upgrade_adds_table_and_keeps_legacy_row_without_document(
 
     unique = await _constraint(url, "uq_settlement_documents_settlement_id")
     assert unique is not None and unique[0] == "u"
-    fk = await _constraint(
-        url, "fk_settlement_documents_settlement_id_settlements"
-    )
+    fk = await _constraint(url, "fk_settlement_documents_settlement_id_settlements")
     assert fk is not None and fk[0] == "f" and fk[1] == "c"
     check = await _constraint(url, "ck_settlement_documents_status")
     assert check is not None and check[0] == "c"

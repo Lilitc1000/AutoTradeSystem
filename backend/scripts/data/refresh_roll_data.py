@@ -241,10 +241,7 @@ def _added_symbols(build_status: dict[str, object]) -> tuple[list[str], bool]:
 
 def _event_signature(row: dict[str, object]) -> tuple[str, ...]:
     """事件内容签名：只比较换月事实，不比较 verified/validation。"""
-    return tuple(
-        str(row.get(key, ""))
-        for key in ("ts", "old_contract", "new_contract", "old_price", "new_price")
-    )
+    return tuple(str(row.get(key, "")) for key in ("ts", "old_contract", "new_contract", "old_price", "new_price"))
 
 
 def _validated_rows(raw: object) -> dict[str, list[dict[str, object]]]:
@@ -283,9 +280,7 @@ def _count_unverified_changed(
 
     unverified = 0
     for symbol in symbols:
-        old_by_ts = {
-            str(row.get("ts", "")): row for row in old_by_symbol.get(symbol, [])
-        }
+        old_by_ts = {str(row.get("ts", "")): row for row in old_by_symbol.get(symbol, [])}
         for row in current.get(symbol, []):
             old = old_by_ts.get(str(row.get("ts", "")))
             if old is not None and _event_signature(old) == _event_signature(row):
@@ -425,8 +420,7 @@ def refresh(
                 # 本次确有新增/变更却无凭证校验：不能静默放行。
                 status["roll_validate"] = "FAIL"
                 print(
-                    "[失败] 缺少 TQ 凭证，本次新增/变更换月事件无法校验"
-                    "（roll_validate=FAIL），保留旧 validated",
+                    "[失败] 缺少 TQ 凭证，本次新增/变更换月事件无法校验（roll_validate=FAIL），保留旧 validated",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -457,9 +451,7 @@ def refresh(
                 flush=True,
             )
             if run(validate_cmd):
-                validate_unverified = _count_unverified_changed(
-                    validated_path, added_symbols, previous
-                )
+                validate_unverified = _count_unverified_changed(validated_path, added_symbols, previous)
                 validate_skipped = _missing_in_events(out_path, added_symbols)
                 status["validate"] = "OK"
                 if validate_unverified:

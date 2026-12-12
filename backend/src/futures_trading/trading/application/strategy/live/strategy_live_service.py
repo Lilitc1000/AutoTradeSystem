@@ -27,8 +27,7 @@ RUNTIME_ENV_SIM = "SIM"
 RUNTIME_ENV_LIVE = "LIVE"
 LIVE_DISABLED_CODE = "EXECUTION_CAPABILITY_UNAVAILABLE"
 LIVE_DISABLED_MESSAGE = (
-    "LIVE 实盘运行未启用：账号权限或 tick 能力门禁未通过（D-B8-01），"
-    "拒绝启动；不得降级为 SIM/replay 冒充实盘"
+    "LIVE 实盘运行未启用：账号权限或 tick 能力门禁未通过（D-B8-01），拒绝启动；不得降级为 SIM/replay 冒充实盘"
 )
 
 
@@ -61,11 +60,7 @@ async def load_live_instance(instance_id: str) -> LiveInstance | None:
     """
     async with database.session() as session:
         instance = (
-            await session.execute(
-                select(StrategyInstance).where(
-                    StrategyInstance.instance_id == instance_id
-                )
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one_or_none()
         if instance is None:
             return None
@@ -91,17 +86,13 @@ async def load_live_instance(instance_id: str) -> LiveInstance | None:
             )
         environment = str(instance.execution_environment or "").strip().upper()
         if instance.account_id is None:
-            raise ValidationError(
-                f"实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动"
-            )
+            raise ValidationError(f"实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动")
         config = spec.runtime_config
         symbols = _symbols(config, spec)
         evaluation = _timeframes(config, "evaluation_timeframes", "evaluation")
         execution = _timeframe(config, "execution_timeframe", "execution")
         if not symbols or not evaluation or execution is None:
-            raise ValidationError(
-                f"实例 {instance_id} 的 runtime_config 缺少品种/评估周期/执行周期"
-            )
+            raise ValidationError(f"实例 {instance_id} 的 runtime_config 缺少品种/评估周期/执行周期")
         for tf in evaluation:
             if timeframe_minutes(tf) < timeframe_minutes(execution):
                 raise StrategyContractViolation(
@@ -134,26 +125,18 @@ def _symbols(config: dict[str, object], spec: LiveRuntimeSpec) -> list[str]:
     if symbols:
         return symbols
     plan_universe = spec.plan.get("universe")
-    raw = (
-        plan_universe.get("symbols")
-        if isinstance(plan_universe, dict)
-        else plan_universe
-    )
+    raw = plan_universe.get("symbols") if isinstance(plan_universe, dict) else plan_universe
     return [str(item) for item in raw] if isinstance(raw, list) else []
 
 
-def _timeframes(
-    config: dict[str, object], primary: str, legacy: str
-) -> list[str]:
+def _timeframes(config: dict[str, object], primary: str, legacy: str) -> list[str]:
     value = config.get(primary) or config.get(legacy)
     if not isinstance(value, list):
         return []
     return [str(item) for item in value if str(item).strip()]
 
 
-def _timeframe(
-    config: dict[str, object], primary: str, legacy: str
-) -> str | None:
+def _timeframe(config: dict[str, object], primary: str, legacy: str) -> str | None:
     value = config.get(primary) or config.get(legacy)
     return str(value) if isinstance(value, str) and value else None
 

@@ -122,14 +122,7 @@ async def list_orders(
     if end_at is not None:
         conditions.append(Order.created_at <= end_at)
     async with _session() as session:
-        total = int(
-            (
-                await session.scalar(
-                    select(func.count()).select_from(Order).where(*conditions)
-                )
-            )
-            or 0
-        )
+        total = int((await session.scalar(select(func.count()).select_from(Order).where(*conditions))) or 0)
         stmt = (
             select(Order)
             .where(*conditions)
@@ -165,15 +158,11 @@ CANCELLABLE_ORDER_STATUSES = frozenset({"PENDING", "SUBMITTED", "PARTIAL"})
 class CancelOrderIn(BaseModel):
     """撤单请求。account_id 缺省时普通用户用当前激活账号。"""
 
-    account_id: int | None = Field(
-        default=None, description="交易账号；缺省用当前用户的激活账号"
-    )
+    account_id: int | None = Field(default=None, description="交易账号；缺省用当前用户的激活账号")
     reason: str | None = Field(default=None, max_length=200)
 
 
-async def _resolve_cancel_account(
-    order: Order, user: CurrentUser, explicit: int | None
-) -> int:
+async def _resolve_cancel_account(order: Order, user: CurrentUser, explicit: int | None) -> int:
     """解析撤单目标账号并做归属校验（越权一律 404，不泄露订单存在性）。"""
     owned = await _owned_account_ids(user)
     if explicit is not None:
@@ -190,15 +179,9 @@ async def _resolve_cancel_account(
                 detail=f"订单 {order.order_id} 缺少交易账号，无法路由撤单",
             )
         return int(order.account_id)
-    active = (
-        await AccountService().get_active_id(owner_id=user.id)
-        if getattr(user, "id", None) is not None
-        else None
-    )
+    active = await AccountService().get_active_id(owner_id=user.id) if getattr(user, "id", None) is not None else None
     if active is None:
-        raise HTTPException(
-            status_code=409, detail="当前用户没有激活交易账号，请先激活后再撤单"
-        )
+        raise HTTPException(status_code=409, detail="当前用户没有激活交易账号，请先激活后再撤单")
     if order.account_id is None or int(order.account_id) != int(active):
         raise HTTPException(status_code=404, detail=f"订单 {order.order_id} 不存在")
     return int(active)
@@ -336,23 +319,15 @@ async def cancel_order(
     投递。调用方应轮询 ``GET /api/trading/orders`` 直至 ``status=CANCELLED``。
     """
     async with _session() as session:
-        order = (
-            await session.execute(select(Order).where(Order.order_id == order_id))
-        ).scalar_one_or_none()
+        order = (await session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=404, detail=f"订单 {order_id} 不存在")
-    target_account = await _resolve_cancel_account(
-        order, user, payload.account_id if payload is not None else None
-    )
+    target_account = await _resolve_cancel_account(order, user, payload.account_id if payload is not None else None)
 
     status = str(order.status).upper()
     if status not in CANCELLABLE_ORDER_STATUSES:
         # 重复撤单/迟到请求：明确 409，但留审计便于追溯（不发布总线、不碰 CTP）。
-        detail = (
-            "订单已撤销（重复撤单无需处理）"
-            if status == "CANCELLED"
-            else f"订单已终态 {status}，无法撤单"
-        )
+        detail = "订单已撤销（重复撤单无需处理）" if status == "CANCELLED" else f"订单已终态 {status}，无法撤单"
         await record_audit(
             "order.cancel.request",
             user.username,

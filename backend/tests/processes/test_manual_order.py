@@ -30,9 +30,7 @@ def _manual_order(**kwargs: Any) -> manual_module.ManualOrderIn:
     return manual_module.ManualOrderIn(**kwargs)
 
 
-def _fake_account(
-    account_id: int, *, environment: str = "SIM", broker_id: str = "9999"
-) -> models.TradeAccount:
+def _fake_account(account_id: int, *, environment: str = "SIM", broker_id: str = "9999") -> models.TradeAccount:
     return models.TradeAccount(
         id=account_id,
         owner_id=1,
@@ -48,14 +46,10 @@ def _fake_account(
     )
 
 
-async def _seed_account(
-    db: Database, *, direction: str = "LONG", quantity: str = "2"
-) -> tuple[int, models.WebUser]:
+async def _seed_account(db: Database, *, direction: str = "LONG", quantity: str = "2") -> tuple[int, models.WebUser]:
     """造一个带 owner 的激活账号 + 期货持仓（锁仓校验用）。"""
     async with db.session() as session:
-        owner = models.WebUser(
-            username=f"lock-{datetime.now(UTC).timestamp()}", password_hash="x"
-        )
+        owner = models.WebUser(username=f"lock-{datetime.now(UTC).timestamp()}", password_hash="x")
         session.add(owner)
         await session.flush()
         account = models.TradeAccount(
@@ -117,9 +111,7 @@ async def test_unknown_contract_rejected() -> None:
 async def test_limit_without_price_rejected() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await manual_module.place_manual_order(
-            _manual_order(
-                contract="rb2701", direction="LONG", quantity=1, price_type="LIMIT"
-            ),
+            _manual_order(contract="rb2701", direction="LONG", quantity=1, price_type="LIMIT"),
             models.WebUser(id=1, username="admin", password_hash="x"),
         )
     assert exc_info.value.status_code == 400
@@ -210,9 +202,7 @@ class TestBrokerSnapshotFreshness:
         fake = self._FakeRedis(values)
         monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
 
-    async def test_fresh_ok_snapshot_is_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_fresh_ok_snapshot_is_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_redis(
             monkeypatch,
             json.dumps(
@@ -234,24 +224,17 @@ class TestBrokerSnapshotFreshness:
         snapshot = await broker_position_snapshot.read_broker_positions(1)
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_OK
         assert snapshot.checked_at is not None
-        assert [
-            (p.contract, p.today_quantity, p.yesterday_quantity)
-            for p in snapshot.positions
-        ] == [("rb2701", Decimal("1"), Decimal("2"))]
+        assert [(p.contract, p.today_quantity, p.yesterday_quantity) for p in snapshot.positions] == [
+            ("rb2701", Decimal("1"), Decimal("2"))
+        ]
 
-    async def test_missing_snapshot_is_not_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_snapshot_is_not_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_redis(monkeypatch, None)
         snapshot = await broker_position_snapshot.read_broker_positions(1)
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_MISSING
 
-    async def test_stale_snapshot_is_not_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        stale = datetime.now(UTC) - timedelta(
-            seconds=broker_position_snapshot.BROKER_SNAPSHOT_MAX_AGE_SECONDS + 1
-        )
+    async def test_stale_snapshot_is_not_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stale = datetime.now(UTC) - timedelta(seconds=broker_position_snapshot.BROKER_SNAPSHOT_MAX_AGE_SECONDS + 1)
         self._patch_redis(
             monkeypatch,
             json.dumps({"ok": True, "checked_at": stale.isoformat(), "positions": []}),
@@ -260,9 +243,7 @@ class TestBrokerSnapshotFreshness:
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_STALE
         assert "过期" in snapshot.detail
 
-    async def test_not_ok_snapshot_is_not_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_not_ok_snapshot_is_not_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_redis(
             monkeypatch,
             json.dumps(
@@ -276,24 +257,18 @@ class TestBrokerSnapshotFreshness:
         snapshot = await broker_position_snapshot.read_broker_positions(1)
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_UNRELIABLE
 
-    async def test_missing_checked_at_is_not_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_checked_at_is_not_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_redis(monkeypatch, json.dumps({"ok": True, "positions": []}))
         snapshot = await broker_position_snapshot.read_broker_positions(1)
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_UNRELIABLE
         assert "checked_at" in snapshot.detail
 
-    async def test_corrupt_snapshot_is_not_usable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_corrupt_snapshot_is_not_usable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_redis(monkeypatch, "{not-json")
         snapshot = await broker_position_snapshot.read_broker_positions(1)
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_UNRELIABLE
 
-    async def test_reconcile_failure_makes_snapshot_unusable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_reconcile_failure_makes_snapshot_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """最近一次对账失败时，旧快照不得继续放行平仓。"""
         self._patch_redis(
             monkeypatch,
@@ -310,9 +285,7 @@ class TestBrokerSnapshotFreshness:
         assert snapshot.state == broker_position_snapshot.SNAPSHOT_UNRELIABLE
         assert "对账未通过" in snapshot.detail
 
-    async def test_missing_reconcile_state_makes_snapshot_unusable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_reconcile_state_makes_snapshot_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """账号级对账状态缺失（同步停止/过期）同样 fail-closed。"""
         self._patch_redis(
             monkeypatch,
@@ -336,9 +309,7 @@ class TestBrokerSnapshotFreshness:
 class TestManualLockGuard:
     """决策 B：手动入口已有反向持仓时拒绝反向开仓。"""
 
-    async def test_opposite_open_rejected(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_opposite_open_rejected(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(manual_module, "database", db)
         monkeypatch.setattr(lock_guard, "database", db)
 

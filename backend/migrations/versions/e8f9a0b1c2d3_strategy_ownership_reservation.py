@@ -51,10 +51,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     rows = bind.execute(
-        sa.text(
-            "SELECT count(*) FROM strategy_position_ownership "
-            "WHERE released_at IS NULL AND reserved_qty > 0"
-        )
+        sa.text("SELECT count(*) FROM strategy_position_ownership WHERE released_at IS NULL AND reserved_qty > 0")
     ).scalar_one()
     if int(rows or 0) > 0:
         raise RuntimeError(
@@ -62,7 +59,5 @@ def downgrade() -> None:
             f"（{rows} 行，已发单未成交），删除 reserved_qty 会丢失发单证据；"
             "请先等待成交/取消并释放占位"
         )
-    op.drop_constraint(
-        "ck_strategy_ownership_reserved_qty", _TABLE, type_="check"
-    )
+    op.drop_constraint("ck_strategy_ownership_reserved_qty", _TABLE, type_="check")
     op.drop_column(_TABLE, "reserved_qty")

@@ -58,9 +58,7 @@ def _scope_filter(items: list[tuple[str, str]]) -> Any:
     )
 
 
-async def _roll_skip_index(
-    session: AsyncSession, account_id: int
-) -> tuple[set[str], dict[tuple[str, str], str]]:
+async def _roll_skip_index(session: AsyncSession, account_id: int) -> tuple[set[str], dict[tuple[str, str], str]]:
     """账号非终态换月计划索引：``(active_plan_ids, {(contract_key, direction): plan_id})``。
 
     flat sweep 与数量收敛共用同一换月边界，避免两处各写一份而产生偏差。
@@ -82,12 +80,8 @@ async def _roll_skip_index(
     ).all()
     for plan_id, old_contract, new_contract, direction in plans:
         active_plan_ids.add(str(plan_id))
-        roll_scopes.setdefault(
-            (contract_key(old_contract), str(direction)), str(plan_id)
-        )
-        roll_scopes.setdefault(
-            (contract_key(new_contract), str(direction)), str(plan_id)
-        )
+        roll_scopes.setdefault((contract_key(old_contract), str(direction)), str(plan_id))
+        roll_scopes.setdefault((contract_key(new_contract), str(direction)), str(plan_id))
     return active_plan_ids, roll_scopes
 
 
@@ -149,10 +143,7 @@ async def cancel_flat_armed_protectives(
     ``protective_auto_cancel_ids`` 来源。
     """
     account_id = int(account_id)
-    active_keys = {
-        (contract_key(contract), str(direction))
-        for contract, direction in active_scopes
-    }
+    active_keys = {(contract_key(contract), str(direction)) for contract, direction in active_scopes}
     target_items = _normalized_scopes(target_scopes)
     if target_items is not None and not target_items:
         return {"cancelled": [], "skipped": []}
@@ -162,15 +153,7 @@ async def cancel_flat_armed_protectives(
     )
     if target_items is not None:
         stmt = stmt.where(_scope_filter(target_items))
-    rows = list(
-        (
-            await session.execute(
-                stmt.order_by(ProtectiveOrder.id).with_for_update()
-            )
-        )
-        .scalars()
-        .all()
-    )
+    rows = list((await session.execute(stmt.order_by(ProtectiveOrder.id).with_for_update())).scalars().all())
     if not rows:
         return {"cancelled": [], "skipped": []}
     active_plan_ids, roll_scopes = await _roll_skip_index(session, account_id)
@@ -194,9 +177,7 @@ async def cancel_flat_armed_protectives(
         if scope in roll_scopes:
             skip_reason = AUTO_CANCEL_SKIP_ROLL_IN_PROGRESS
             roll_plan_id = roll_scopes[scope]
-        elif row.roll_plan_id is not None and (
-            skip_all_roll_rows or str(row.roll_plan_id) in active_plan_ids
-        ):
+        elif row.roll_plan_id is not None and (skip_all_roll_rows or str(row.roll_plan_id) in active_plan_ids):
             skip_reason = AUTO_CANCEL_SKIP_ROLL_ROW
             roll_plan_id = str(row.roll_plan_id)
         if skip_reason is not None:
@@ -231,9 +212,7 @@ async def cancel_flat_armed_protectives(
         }
         if source is not None:
             detail["source"] = source
-            detail["snapshot_at"] = (
-                snapshot_at.isoformat() if snapshot_at is not None else None
-            )
+            detail["snapshot_at"] = snapshot_at.isoformat() if snapshot_at is not None else None
         if audit_extra:
             detail.update(audit_extra)
         if write_audit:

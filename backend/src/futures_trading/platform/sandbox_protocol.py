@@ -66,9 +66,7 @@ class FillOrder:
         self.symbol = "".join(ch for ch in self.contract if not ch.isdigit())
         self.direction = Direction(str(payload.get("direction", "LONG")))
         self.offset = Offset(str(payload.get("offset", "OPEN")))
-        self.filled_quantity = int(
-            Decimal(str(payload.get("quantity") or payload.get("filled_quantity", "0")))
-        )
+        self.filled_quantity = int(Decimal(str(payload.get("quantity") or payload.get("filled_quantity", "0"))))
         price = payload.get("price") or payload.get("avg_fill_price")
         self.avg_fill_price = Decimal(str(price)) if price else None
         self.status = str(payload.get("status", ""))

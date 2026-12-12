@@ -15,9 +15,7 @@ from .....common.market_data_dto import Bar
 from .....common.types import Price, Quantity
 from ....domain.strategy_contract import TIMEFRAME_MINUTES
 
-_TF_BY_MINUTES: dict[int, str] = {
-    minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()
-}
+_TF_BY_MINUTES: dict[int, str] = {minutes: timeframe for timeframe, minutes in TIMEFRAME_MINUTES.items()}
 
 
 def _decimal(value: object) -> Decimal | None:

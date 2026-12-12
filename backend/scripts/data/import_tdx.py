@@ -67,15 +67,31 @@ MARKET_MAP = {
 }
 SKIP_MARKETS = {"42"}  # 未归类（T001-T036/IMCI），ATS 无对应品种
 
-LC1_DTYPE = np.dtype([
-    ("dcode", "<u2"), ("tcode", "<u2"), ("open", "<f4"), ("high", "<f4"),
-    ("low", "<f4"), ("close", "<f4"), ("amount", "<f4"), ("volume", "<i4"),
-    ("reserved", "<i4"),
-])
-DAY_DTYPE = np.dtype([
-    ("date", "<i4"), ("open", "<f4"), ("high", "<f4"), ("low", "<f4"),
-    ("close", "<f4"), ("amount", "<f4"), ("volume", "<i4"), ("reserved", "<i4"),
-])
+LC1_DTYPE = np.dtype(
+    [
+        ("dcode", "<u2"),
+        ("tcode", "<u2"),
+        ("open", "<f4"),
+        ("high", "<f4"),
+        ("low", "<f4"),
+        ("close", "<f4"),
+        ("amount", "<f4"),
+        ("volume", "<i4"),
+        ("reserved", "<i4"),
+    ]
+)
+DAY_DTYPE = np.dtype(
+    [
+        ("date", "<i4"),
+        ("open", "<f4"),
+        ("high", "<f4"),
+        ("low", "<f4"),
+        ("close", "<f4"),
+        ("amount", "<f4"),
+        ("volume", "<i4"),
+        ("reserved", "<i4"),
+    ]
+)
 
 STEM_RE = re.compile(r"^(?P<market>\d+)#(?P<code>.+)$")
 LETTERS_RE = re.compile(r"^(?P<letters>[A-Z]+)(?P<rest>.*)$")
@@ -124,17 +140,25 @@ def decode_lc1(path: Path) -> pd.DataFrame:
     y, r = divmod(d, 2048)
     m, dd = divmod(r, 100)
     t = arr["tcode"].astype(np.int64)
-    ts = pd.to_datetime({
-        "year": y + 2004, "month": m, "day": dd, "hour": t // 60, "minute": t % 60,
-    })
-    return pd.DataFrame({
-        "ts": ts,
-        "open": arr["open"].astype(np.float64),
-        "high": arr["high"].astype(np.float64),
-        "low": arr["low"].astype(np.float64),
-        "close": arr["close"].astype(np.float64),
-        "volume": arr["volume"].astype(np.float64),
-    })
+    ts = pd.to_datetime(
+        {
+            "year": y + 2004,
+            "month": m,
+            "day": dd,
+            "hour": t // 60,
+            "minute": t % 60,
+        }
+    )
+    return pd.DataFrame(
+        {
+            "ts": ts,
+            "open": arr["open"].astype(np.float64),
+            "high": arr["high"].astype(np.float64),
+            "low": arr["low"].astype(np.float64),
+            "close": arr["close"].astype(np.float64),
+            "volume": arr["volume"].astype(np.float64),
+        }
+    )
 
 
 def decode_day(path: Path) -> pd.DataFrame:
@@ -142,15 +166,17 @@ def decode_day(path: Path) -> pd.DataFrame:
     if arr.size == 0:
         return pd.DataFrame()
     ts = pd.to_datetime(arr["date"].astype(str), format="%Y%m%d")
-    return pd.DataFrame({
-        "ts": ts,
-        "open": arr["open"].astype(np.float64),
-        "high": arr["high"].astype(np.float64),
-        "low": arr["low"].astype(np.float64),
-        "close": arr["close"].astype(np.float64),
-        "volume": arr["volume"].astype(np.float64),
-        "open_interest": np.nan,  # 日线文件无持仓量
-    })
+    return pd.DataFrame(
+        {
+            "ts": ts,
+            "open": arr["open"].astype(np.float64),
+            "high": arr["high"].astype(np.float64),
+            "low": arr["low"].astype(np.float64),
+            "close": arr["close"].astype(np.float64),
+            "volume": arr["volume"].astype(np.float64),
+            "open_interest": np.nan,  # 日线文件无持仓量
+        }
+    )
 
 
 def pick_daily_main(merged: pd.DataFrame) -> pd.DataFrame:
@@ -437,9 +463,7 @@ def build_symbol_anchored(
     day["_td"] = day["ts"].dt.date
     anchor_close = day.set_index("_td")["close"].to_dict()
     anchor_contract = (
-        {d: norm_contract(v) for d, v in day.set_index("_td")["contract"].items()}
-        if "contract" in day.columns
-        else {}
+        {d: norm_contract(v) for d, v in day.set_index("_td")["contract"].items()} if "contract" in day.columns else {}
     )
 
     parts: list[pd.DataFrame] = []
@@ -575,11 +599,13 @@ def main() -> int:
     parser.add_argument("--intervals", default="1m", help="逗号分隔：1m,day")
     parser.add_argument("--dry-run", action="store_true", help="只统计不写入")
     parser.add_argument(
-        "--no-anchor", action="store_true",
+        "--no-anchor",
+        action="store_true",
         help="禁用 day 锚定拼接（默认开启：逐日按日线收盘选分钟来源）",
     )
     parser.add_argument(
-        "--full-replace", action="store_true",
+        "--full-replace",
+        action="store_true",
         help="整文件替换（不与现有合并）——时间约定修正后重建时必须使用，避免残留旧戳",
     )
     args = parser.parse_args()
@@ -661,8 +687,7 @@ def main() -> int:
             if not args.dry_run:
                 save_bars_atomic(combined, sym, interval)
 
-    print(f"[完成] TDX 序列 {total_new} 根, 实际补齐 {total_added} 根"
-          f"{'（dry-run）' if args.dry_run else ''}")
+    print(f"[完成] TDX 序列 {total_new} 根, 实际补齐 {total_added} 根{'（dry-run）' if args.dry_run else ''}")
     if not args.dry_run:
         print("提示：1m 导入后运行 scripts/data/build_intervals.py 派生 3m/5m/15m/30m/60m/4h")
     return 0

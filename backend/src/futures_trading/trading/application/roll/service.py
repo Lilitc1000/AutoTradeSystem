@@ -160,15 +160,12 @@ class CandidateEvaluation:
 class RollError(Exception):
     """换月 API 业务错误（设计 §14.3）；路由层映射为 ``{code, message, context}``。"""
 
-    def __init__(
-        self, status_code: int, code: str, message: str, **context: Any
-    ) -> None:
+    def __init__(self, status_code: int, code: str, message: str, **context: Any) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.context = context
-
 
 
 def _symbol_is_shfe_like(symbol: str) -> bool | None:
@@ -308,9 +305,7 @@ def _build_legs(decision: RollDecision, candidate: RollCandidate) -> list[RollLe
         )
     if close_allocated != Decimal(decision.close_qty):
         # 组分配与 policy 桶不一致属于实现缺陷：宁可失败也不落半成品计划。
-        raise ValueError(
-            f"换月平旧组分配不一致：{close_allocated} != {decision.close_qty}"
-        )
+        raise ValueError(f"换月平旧组分配不一致：{close_allocated} != {decision.close_qty}")
     for open_plan in decision.open_legs:
         add(
             leg_group=open_plan.leg_group,
@@ -398,11 +393,7 @@ def _new_plan_id() -> str:
 def _evaluate_candidate(candidate: RollCandidate) -> CandidateEvaluation:
     """候选 → policy 决策（纯计算，不碰 DB）；dry_run 与真实创建共用。"""
     decision = RollPolicy().decide(_build_input(candidate))
-    reasons = tuple(
-        dict.fromkeys(
-            list(decision.blocked_reasons) + list(candidate.precheck_blockers)
-        )
-    )
+    reasons = tuple(dict.fromkeys(list(decision.blocked_reasons) + list(candidate.precheck_blockers)))
     manual = decision.manual_required or bool(candidate.precheck_blockers)
     status = ROLL_STATUS_MANUAL_REQUIRED if manual else decision.initial_status
     # 先构建腿（纯计算，不碰 DB）：组分配不一致会直接失败，避免落半成品计划。
@@ -608,11 +599,7 @@ def _leg_view(leg: RollLeg) -> dict[str, Any]:
         "status": leg.status,
         "protective_id": leg.protective_id,
         "cost_basis_source": leg.cost_basis_source or "NOT_APPLICABLE",
-        "cost_basis_price": (
-            str(leg.cost_basis_price)
-            if leg.cost_basis_price is not None
-            else "NOT_APPLICABLE"
-        ),
+        "cost_basis_price": (str(leg.cost_basis_price) if leg.cost_basis_price is not None else "NOT_APPLICABLE"),
         "error": leg.error,
     }
 
@@ -645,11 +632,7 @@ def _plan_view(
         "close_filled": str(plan.close_filled),
         "open_filled": str(plan.open_filled),
         "cost_basis_source": plan.cost_basis_source or "NOT_APPLICABLE",
-        "cost_basis_price": (
-            str(plan.cost_basis_price)
-            if plan.cost_basis_price is not None
-            else "NOT_APPLICABLE"
-        ),
+        "cost_basis_price": (str(plan.cost_basis_price) if plan.cost_basis_price is not None else "NOT_APPLICABLE"),
         "event_ts": _iso(plan.event_ts),
         "decision_ts": _iso(plan.decision_ts),
         "target_exec_bar_ts": _iso(plan.target_exec_bar_ts),
@@ -706,9 +689,7 @@ def _evaluation_view(evaluation: CandidateEvaluation) -> dict[str, Any]:
         "reduced_qty": str(decision.reduced_qty),
         "cost_basis_source": decision.cost_basis_source or "NOT_APPLICABLE",
         "cost_basis_price": (
-            str(decision.cost_basis_price)
-            if decision.cost_basis_price is not None
-            else "NOT_APPLICABLE"
+            str(decision.cost_basis_price) if decision.cost_basis_price is not None else "NOT_APPLICABLE"
         ),
         "executable": decision.executable,
         "deferred": decision.deferred,
@@ -716,16 +697,12 @@ def _evaluation_view(evaluation: CandidateEvaluation) -> dict[str, Any]:
     }
 
 
-async def _require_account(
-    account_id: int, *, owner_id: int, is_admin: bool
-) -> tuple[int, int]:
+async def _require_account(account_id: int, *, owner_id: int, is_admin: bool) -> tuple[int, int]:
     """账号存在性/归属校验；非 owner 403 ``ROLL_FORBIDDEN``（设计 §14.3）。"""
     async with database.session() as session:
         account = await session.get(TradeAccount, int(account_id))
         if account is None:
-            raise RollError(
-                404, ERROR_PLAN_NOT_FOUND, f"交易账号 {account_id} 不存在"
-            )
+            raise RollError(404, ERROR_PLAN_NOT_FOUND, f"交易账号 {account_id} 不存在")
         account_owner = int(account.owner_id) if account.owner_id is not None else 0
         if not is_admin and account_owner != int(owner_id):
             raise RollError(403, ERROR_FORBIDDEN, "无权操作他人交易账号")
@@ -826,9 +803,7 @@ async def create_manual_plan(
             new_contract=new_contract,
         )
         if existing is not None:
-            reasons = [
-                item for item in str(existing.last_error or "").split(";") if item
-            ]
+            reasons = [item for item in str(existing.last_error or "").split(";") if item]
             return {
                 "dry_run": False,
                 "plan_id": existing.plan_id,
@@ -884,36 +859,24 @@ async def list_roll_plans(
         return [_plan_view(row) for row in rows]
 
 
-async def require_plan_access(
-    plan_id: str, *, owner_id: int, is_admin: bool = False
-) -> None:
+async def require_plan_access(plan_id: str, *, owner_id: int, is_admin: bool = False) -> None:
     """计划存在性 + 归属校验（写/详情入口统一出口）。"""
     async with database.session() as session:
-        plan = (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one_or_none()
+        plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one_or_none()
         if plan is None:
             raise RollError(404, ERROR_PLAN_NOT_FOUND, f"换月计划 {plan_id} 不存在")
         if not is_admin and int(plan.owner_id) != int(owner_id):
             raise RollError(403, ERROR_FORBIDDEN, "无权操作他人换月计划")
 
 
-async def get_roll_plan(
-    plan_id: str, *, owner_id: int, is_admin: bool = False
-) -> dict[str, Any]:
+async def get_roll_plan(plan_id: str, *, owner_id: int, is_admin: bool = False) -> dict[str, Any]:
     """计划详情：腿、事件、风险事件、失败原因与成本字段。"""
     await require_plan_access(plan_id, owner_id=owner_id, is_admin=is_admin)
     async with database.session() as session:
-        plan = (
-            await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))
-        ).scalar_one()
+        plan = (await session.execute(select(RollPlan).where(RollPlan.plan_id == plan_id))).scalar_one()
         legs = list(
             (
-                await session.execute(
-                    select(RollLeg)
-                    .where(RollLeg.plan_id == int(plan.id))
-                    .order_by(RollLeg.id)
-                )
+                await session.execute(select(RollLeg).where(RollLeg.plan_id == int(plan.id)).order_by(RollLeg.id))
             ).scalars()
         )
         events = list(
@@ -931,9 +894,7 @@ async def get_roll_plan(
         risks = list(
             (
                 await session.execute(
-                    select(RiskEvent)
-                    .where(RiskEvent.detail["plan_id"].astext == plan_id)
-                    .order_by(RiskEvent.id)
+                    select(RiskEvent).where(RiskEvent.detail["plan_id"].astext == plan_id).order_by(RiskEvent.id)
                 )
             ).scalars()
         )
@@ -1013,9 +974,7 @@ async def record_observation(observation: RollObservation, *, day: date) -> None
         f"{observation.old_contract}:{observation.new_contract}:{observation.reason}"
     )
     async with database.session() as session:
-        await _audit_once(
-            session, action=AUDIT_OBSERVED, dedup_key=dedup_key, detail=detail
-        )
+        await _audit_once(session, action=AUDIT_OBSERVED, dedup_key=dedup_key, detail=detail)
         risk = _OBSERVATION_RISKS.get(observation.reason)
         if risk is not None:
             rule, severity = risk

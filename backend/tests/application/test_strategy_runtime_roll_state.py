@@ -108,9 +108,7 @@ def _open(
         limit_price=Price(Decimal(price)),
     )
     assert runtime.broker is not None
-    runtime.broker.force_fill(
-        order, Quantity(Decimal(quantity)), Price(Decimal(price)), TS
-    )
+    runtime.broker.force_fill(order, Quantity(Decimal(quantity)), Price(Decimal(price)), TS)
     runtime._apply_fills([order])
 
 
@@ -195,18 +193,14 @@ def _roll_event(
     )
 
 
-def _hold_verdict(
-    runtime: StrategyRuntime, symbol: str, direction: Direction = Direction.LONG
-) -> None:
+def _hold_verdict(runtime: StrategyRuntime, symbol: str, direction: Direction = Direction.LONG) -> None:
     """B-6：预置「最近信号 bar 同向持有」裁决，让 roll 走 EXECUTED 双腿分支。
 
     本文件测的是 B-4 状态刷新（两分支共享），预置裁决只为复现正常回测里
     「信号 bar 已更新缓存」的前置状态；缺失/超时分支由 B-6 新用例覆盖。
     """
     seq = runtime._verdict_seq.get(symbol, 0)
-    runtime._last_verdict[symbol] = RollVerdict(
-        "HOLD", direction, TS, seq
-    )
+    runtime._last_verdict[symbol] = RollVerdict("HOLD", direction, TS, seq)
 
 
 class TestRollStateSync:
@@ -218,9 +212,7 @@ class TestRollStateSync:
         runtime._last_prices["rb"] = Price(Decimal("3280"))
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))
 
-        roll_result = runtime.roll_position(
-            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
-        )
+        roll_result = runtime.roll_position(_roll_event("rb", "rb2501", "rb2505", "3270", "3330"))
 
         assert roll_result.handled == 1
         assert roll_result.close_only is False
@@ -239,9 +231,7 @@ class TestRollStateSync:
         assert runtime._symbol_of("rb2501") == "rb"
         assert runtime._symbol_of("rb2505") == "rb"
         # 旧合约不再有活仓
-        assert all(
-            position.contract != "rb2501" for position in runtime.instance.open_positions()
-        )
+        assert all(position.contract != "rb2501" for position in runtime.instance.open_positions())
 
     def test_roll_position_normalizes_uppercase_contract_keys(self) -> None:
         runtime = _runtime()
@@ -250,9 +240,7 @@ class TestRollStateSync:
         runtime._last_prices["rb"] = Price(Decimal("3280"))
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))
 
-        assert runtime.roll_position(
-            _roll_event("rb", "RB2501", "RB2505", "3270", "3330")
-        ).handled == 1
+        assert runtime.roll_position(_roll_event("rb", "RB2501", "RB2505", "3270", "3330")).handled == 1
 
         # 键统一小写：不得出现 RB2505/rb2505 双键
         assert "RB2505" not in runtime._last_prices
@@ -266,9 +254,7 @@ class TestRollStateSync:
         _hold_verdict(runtime, "TA")
         assert runtime._symbol_of("ta2610") == "TA"
 
-        assert runtime.roll_position(
-            _roll_event("TA", "ta2610", "ta2701", "5000", "5050")
-        ).handled == 1
+        assert runtime.roll_position(_roll_event("TA", "ta2610", "ta2701", "5000", "5050")).handled == 1
 
         # 剥数字兜底会得到 "ta"≠"TA"：必须靠 _contract_symbols 命中
         assert runtime._symbol_of("ta2701") == "TA"
@@ -415,9 +401,7 @@ class TestCzceRollEndToEnd:
         )
         return runtime, result, report
 
-    def test_czce_roll_executes_and_contract_state_is_consistent(
-        self, _trading_calendar_cache: Path
-    ) -> None:
+    def test_czce_roll_executes_and_contract_state_is_consistent(self, _trading_calendar_cache: Path) -> None:
         # 真实事件 ts=2024-12-16；conftest 测试日历默认只覆盖 2025-2027，
         # 这里仅为该用例补 2024（与全历史 1m 用例同口径），不改产品日历。
         from futures_trading.common import trading_calendar
@@ -428,9 +412,7 @@ class TestCzceRollEndToEnd:
             | {f"2024-02-{day:02d}" for day in range(12, 17)}
             | {f"2024-10-{day:02d}" for day in range(1, 8)}
         )
-        _trading_calendar_cache.write_text(
-            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-        )
+        _trading_calendar_cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         trading_calendar.reset_cache()
 
         runtime, result, report = self._run()
@@ -483,9 +465,7 @@ class TestCzceRollEndToEnd:
         _open(runtime, "TA", "ta2610", "5000", quantity="5")
         _hold_verdict(runtime, "TA")
         # roll_position 的匹配必须归一：事件大写 TA2610 命中持仓小写 ta2610。
-        assert runtime.roll_position(
-            _roll_event("TA", "TA2610", "TA2701", "5000", "5050")
-        ).handled == 1
+        assert runtime.roll_position(_roll_event("TA", "TA2610", "TA2701", "5000", "5050")).handled == 1
         assert runtime.instruments["TA"].contract.lower() == "ta2701"
         position = runtime.position("TA")
         assert position is not None
@@ -499,21 +479,12 @@ class TestOldPriceConditionalRemoval:
         _open(runtime, "rb", "rb2505", "3330", quantity="6")
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))
 
-        runtime._apply_roll_state(
-            "rb", "rb2501", "rb2505", Price(Decimal("3330")), TS
-        )
+        runtime._apply_roll_state("rb", "rb2501", "rb2505", Price(Decimal("3330")), TS)
 
         assert runtime._last_prices["rb2501"] == Price(Decimal("3280"))
         assert runtime._last_prices["rb2505"] == Price(Decimal("3330"))
-        assert any(
-            level == "WARNING" and "rb2501" in message
-            for level, message, _ in runtime.logs
-        )
-        retained = [
-            item
-            for item in runtime.observations
-            if item["rule"] == RISK_ROLL_OLD_PRICE_RETAINED
-        ]
+        assert any(level == "WARNING" and "rb2501" in message for level, message, _ in runtime.logs)
+        retained = [item for item in runtime.observations if item["rule"] == RISK_ROLL_OLD_PRICE_RETAINED]
         assert retained and retained[0]["severity"] == RiskSeverity.HIGH
         assert retained[0]["detail"]["old_contract"] == "rb2501"
 
@@ -530,19 +501,13 @@ class TestOldPriceConditionalRemoval:
         )
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))
 
-        runtime._apply_roll_state(
-            "rb", "rb2501", "rb2505", Price(Decimal("3330")), TS
-        )
+        runtime._apply_roll_state("rb", "rb2501", "rb2505", Price(Decimal("3330")), TS)
 
         assert not runtime._has_open_contract("rb2501")
         assert "rb2501" not in runtime._last_prices
         assert runtime._last_prices["rb2505"] == Price(Decimal("3330"))
         # 必须是「删价」分支：不得残留 ROLL_OLD_PRICE_RETAINED 观测。
-        assert [
-            item
-            for item in runtime.observations
-            if item["rule"] == RISK_ROLL_OLD_PRICE_RETAINED
-        ] == []
+        assert [item for item in runtime.observations if item["rule"] == RISK_ROLL_OLD_PRICE_RETAINED] == []
 
 
 class TestNormalizeContractSelfHeal:
@@ -602,12 +567,7 @@ class TestOtherRuntimesKeepNoContractPriceCache:
         runtime._last_prices["TA"] = Price(Decimal("4812"))
         runtime._last_prices["ta501"] = Price(Decimal("4812"))
 
-        assert (
-            runtime.roll_position(
-                _roll_event("TA", "TA501", "TA505", "4812", "4910")
-            ).handled
-            == 1
-        )
+        assert runtime.roll_position(_roll_event("TA", "TA501", "TA505", "4812", "4910")).handled == 1
 
         # 旧合约键（含大写形态）都不得残留；新键只有一个身份键形态。
         assert "ta501" not in runtime._last_prices
@@ -648,9 +608,7 @@ class TestRollVerdictCloseOnlyB6:
         runtime._last_prices["rb"] = Price(Decimal("3280"))
         runtime._last_prices["rb2501"] = Price(Decimal("3280"))
 
-        result = runtime.roll_position(
-            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
-        )
+        result = runtime.roll_position(_roll_event("rb", "rb2501", "rb2505", "3270", "3330"))
 
         assert result.handled == 1
         assert result.close_only is True
@@ -659,9 +617,7 @@ class TestRollVerdictCloseOnlyB6:
         # 旧合约平掉、不留残留；无开新腿成交
         assert runtime.instance.open_positions() == []
         assert runtime.broker is not None
-        assert not any(
-            trade["contract"] == "rb2505" for trade in runtime.broker.trade_log
-        )
+        assert not any(trade["contract"] == "rb2505" for trade in runtime.broker.trade_log)
         # B-4 五项状态仍完整刷新到新主力（instruments 归属更新，供后续信号 bar 解析）
         assert runtime.instruments["rb"].contract == "rb2505"
         assert runtime.pipeline._instruments["rb"] is runtime.instruments["rb"]
@@ -670,11 +626,7 @@ class TestRollVerdictCloseOnlyB6:
         assert "rb2501" not in runtime._last_prices
         rules = [str(obs["rule"]) for obs in runtime.observations]
         assert "ROLL_CLOSE_ONLY" in rules
-        missing = next(
-            obs
-            for obs in runtime.observations
-            if obs["rule"] == "RISK_ROLL_VERDICT_MISSING"
-        )
+        missing = next(obs for obs in runtime.observations if obs["rule"] == "RISK_ROLL_VERDICT_MISSING")
         assert missing["severity"] == RiskSeverity.HIGH
 
     def test_verdict_stale_beyond_three_signal_bars_is_missing(self) -> None:
@@ -682,13 +634,9 @@ class TestRollVerdictCloseOnlyB6:
         runtime = _runtime()
         _open(runtime, "rb", "rb2501", "3280")
         runtime._verdict_seq["rb"] = 4
-        runtime._last_verdict["rb"] = RollVerdict(
-            "HOLD", Direction.LONG, TS, 0
-        )
+        runtime._last_verdict["rb"] = RollVerdict("HOLD", Direction.LONG, TS, 0)
 
-        result = runtime.roll_position(
-            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
-        )
+        result = runtime.roll_position(_roll_event("rb", "rb2501", "rb2505", "3270", "3330"))
 
         assert result.close_only is True
         assert result.reason == "VERDICT_STALE"
@@ -702,13 +650,9 @@ class TestRollVerdictCloseOnlyB6:
         runtime = _runtime()
         _open(runtime, "rb", "rb2501", "3280")
         runtime._verdict_seq["rb"] = 3
-        runtime._last_verdict["rb"] = RollVerdict(
-            "HOLD", Direction.LONG, TS, 0
-        )
+        runtime._last_verdict["rb"] = RollVerdict("HOLD", Direction.LONG, TS, 0)
 
-        result = runtime.roll_position(
-            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
-        )
+        result = runtime.roll_position(_roll_event("rb", "rb2501", "rb2505", "3270", "3330"))
 
         assert result.handled == 1
         assert result.close_only is False
@@ -718,13 +662,9 @@ class TestRollVerdictCloseOnlyB6:
         """裁决=反向持有（策略要做空）→ 只平旧，不开新腿。"""
         runtime = _runtime()
         _open(runtime, "rb", "rb2501", "3280")
-        runtime._last_verdict["rb"] = RollVerdict(
-            "HOLD", Direction.SHORT, TS, runtime._verdict_seq.get("rb", 0)
-        )
+        runtime._last_verdict["rb"] = RollVerdict("HOLD", Direction.SHORT, TS, runtime._verdict_seq.get("rb", 0))
 
-        result = runtime.roll_position(
-            _roll_event("rb", "rb2501", "rb2505", "3270", "3330")
-        )
+        result = runtime.roll_position(_roll_event("rb", "rb2501", "rb2505", "3270", "3330"))
 
         assert result.handled == 1
         assert result.close_only is True
@@ -732,10 +672,6 @@ class TestRollVerdictCloseOnlyB6:
         assert result.verdict_direction == "SHORT"
         assert runtime.instance.open_positions() == []
         assert runtime.broker is not None
-        assert not any(
-            trade["contract"] == "rb2505" for trade in runtime.broker.trade_log
-        )
+        assert not any(trade["contract"] == "rb2505" for trade in runtime.broker.trade_log)
         # 反向不是缺失：不写 P1
-        assert "RISK_ROLL_VERDICT_MISSING" not in [
-            str(obs["rule"]) for obs in runtime.observations
-        ]
+        assert "RISK_ROLL_VERDICT_MISSING" not in [str(obs["rule"]) for obs in runtime.observations]

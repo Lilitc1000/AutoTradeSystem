@@ -62,9 +62,7 @@ async def get_active_instances() -> list[dict[str, Any]]:
         return result
 
 
-async def load_runtime_payload(
-    instance_id: str, *, account_id: int | None = None
-) -> dict[str, Any] | None:
+async def load_runtime_payload(instance_id: str, *, account_id: int | None = None) -> dict[str, Any] | None:
     """supervisor 启动/恢复所需完整快照：代码、参数、订阅、持仓、state。
 
     ``account_id`` 非空时只恢复该账号的成交/持仓，避免多账号实例把 A/B
@@ -72,17 +70,13 @@ async def load_runtime_payload(
     """
     async with database.session() as session:
         instance = (
-            await session.execute(
-                select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one_or_none()
         if instance is None:
             return None
         strategy = await session.get(Strategy, instance.strategy_pk)
         version = (
-            await session.get(StrategyVersion, instance.strategy_version_pk)
-            if instance.strategy_version_pk
-            else None
+            await session.get(StrategyVersion, instance.strategy_version_pk) if instance.strategy_version_pk else None
         )
         if strategy is None:
             return None
@@ -131,11 +125,7 @@ async def load_runtime_payload(
 async def owner_exists(owner_id: int) -> bool:
     """C10：admin 指定 ``owner_id`` 时校验存在性（不存在 404，不泄露资源）。"""
     async with database.session() as session:
-        row = (
-            await session.execute(
-                select(WebUser.id).where(WebUser.id == owner_id)
-            )
-        ).first()
+        row = (await session.execute(select(WebUser.id).where(WebUser.id == owner_id))).first()
         return row is not None
 
 
@@ -166,9 +156,7 @@ async def record_risk_event(
 async def get_instance_status(instance_id: str) -> str | None:
     async with database.session() as session:
         instance = (
-            await session.execute(
-                select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one_or_none()
         return instance.status if instance else None
 

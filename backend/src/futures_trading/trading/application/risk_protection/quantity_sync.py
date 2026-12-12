@@ -65,10 +65,7 @@ async def sync_armed_protective_quantities(
     account_id: int,
     scope_totals: Mapping[tuple[str, str], Decimal],
     instance_totals: Mapping[tuple[str, str, str], Decimal] | None = None,
-    resolve_instance_total: Callable[
-        [str, str, str], Awaitable[Decimal | None]
-    ]
-    | None = None,
+    resolve_instance_total: Callable[[str, str, str], Awaitable[Decimal | None]] | None = None,
     source: str | None,
     now: datetime,
     snapshot_at: datetime | None = None,
@@ -116,33 +113,21 @@ async def sync_armed_protective_quantities(
     normalized_instance_totals: dict[tuple[str, str, str], Decimal] | None = None
     if instance_totals is not None:
         normalized_instance_totals = {
-            (str(instance_id), contract_key(contract), str(direction)): Decimal(
-                str(quantity)
-            )
+            (str(instance_id), contract_key(contract), str(direction)): Decimal(str(quantity))
             for (instance_id, contract, direction), quantity in instance_totals.items()
         }
     stmt = select(ProtectiveOrder).where(
         ProtectiveOrder.account_id == account_id,
         ProtectiveOrder.status == "ARMED",
     )
-    rows = list(
-        (
-            await session.execute(
-                stmt.order_by(ProtectiveOrder.id).with_for_update()
-            )
-        )
-        .scalars()
-        .all()
-    )
+    rows = list((await session.execute(stmt.order_by(ProtectiveOrder.id).with_for_update())).scalars().all())
     if not rows:
         return {"updated": [], "skipped": [], "deferred": []}
 
     active_plan_ids, roll_scopes = await _roll_skip_index(session, account_id)
     cutoff = now - timedelta(seconds=PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS)
     # 批量读成交扩量标记；None = Redis 读取失败 → 整批 fail-closed 不缩。
-    markers = await _read_quantity_expanded_markers(
-        row.protective_id for row in rows
-    )
+    markers = await _read_quantity_expanded_markers(row.protective_id for row in rows)
     instance_cache: dict[tuple[str, str, str], object] = {}
     legs: list[_QuantitySyncLeg] = []
     for row in rows:
@@ -190,9 +175,7 @@ async def sync_armed_protective_quantities(
             )
             legs.append(leg)
             continue
-        if row.roll_plan_id is not None and (
-            skip_all_roll_rows or str(row.roll_plan_id) in active_plan_ids
-        ):
+        if row.roll_plan_id is not None and (skip_all_roll_rows or str(row.roll_plan_id) in active_plan_ids):
             leg.skip = _quantity_sync_row_detail(
                 row,
                 account_id,
@@ -307,9 +290,7 @@ async def sync_armed_protective_quantities(
         legs.append(leg)
 
     # OCO 组存在非 ARMED 腿时整组不缩，避免只缩一腿造成组内不一致。
-    oco_groups = {
-        str(leg.row.oco_group) for leg in legs if leg.row.oco_group
-    }
+    oco_groups = {str(leg.row.oco_group) for leg in legs if leg.row.oco_group}
     not_armed_groups: set[str] = set()
     if oco_groups:
         not_armed_rows = (
@@ -364,9 +345,7 @@ async def sync_armed_protective_quantities(
                     )
                 )
             continue
-        blocking_deferred = next(
-            (leg.deferred for leg in members if leg.deferred), None
-        )
+        blocking_deferred = next((leg.deferred for leg in members if leg.deferred), None)
         if blocking_deferred is not None:
             for leg in members:
                 item = leg.deferred or _quantity_sync_row_detail(
@@ -400,9 +379,7 @@ async def sync_armed_protective_quantities(
                 )
             continue
 
-        group_candidate = min(
-            cast(Decimal, leg.candidate) for leg in members
-        )
+        group_candidate = min(cast(Decimal, leg.candidate) for leg in members)
         for leg in members:
             before = Decimal(leg.row.quantity)
             if group_candidate >= before:
@@ -454,13 +431,7 @@ def _quantity_sync_row_detail(
         "oco_group": row.oco_group,
         "before_quantity": _quantity_text(before_quantity),
         "after_quantity": _quantity_text(after_quantity),
-        "scope_quantity": (
-            _quantity_text(
-                Decimal(str(scope_quantity))
-            )
-            if scope_quantity is not None
-            else None
-        ),
+        "scope_quantity": (_quantity_text(Decimal(str(scope_quantity))) if scope_quantity is not None else None),
         "source": source,
         "snapshot_at": snapshot_at.isoformat() if snapshot_at is not None else None,
         "deferred_reason": None,
@@ -469,9 +440,7 @@ def _quantity_sync_row_detail(
         detail["reason"] = reason
         detail["deferred_reason"] = (
             reason
-            if reason.startswith(
-                ("SCOPE_QUANTITY_", "INSTANCE_QUANTITY_", "QUANTITY_", "GROUP_DEFERRED")
-            )
+            if reason.startswith(("SCOPE_QUANTITY_", "INSTANCE_QUANTITY_", "QUANTITY_", "GROUP_DEFERRED"))
             else None
         )
     if roll_plan_id is not None:

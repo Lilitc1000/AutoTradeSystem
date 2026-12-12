@@ -32,9 +32,7 @@ def fake_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["writes"].append((user, password))
 
     monkeypatch.setattr(preferences_module, "_write_env_credentials", _write)
-    monkeypatch.setattr(
-        preferences_module, "_read_env_credentials", lambda: ("tq-user@example.com", "fake")
-    )
+    monkeypatch.setattr(preferences_module, "_read_env_credentials", lambda: ("tq-user@example.com", "fake"))
     return calls
 
 

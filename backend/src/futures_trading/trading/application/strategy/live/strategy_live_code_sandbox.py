@@ -26,9 +26,7 @@ if TYPE_CHECKING:
     from .strategy_live_intent_book import LiveIntentBook
 
 
-logger = logging.getLogger(
-    "futures_trading.trading.application.strategy.live.strategy_live_runtime"
-)
+logger = logging.getLogger("futures_trading.trading.application.strategy.live.strategy_live_runtime")
 
 
 class _CodeSandboxBase:
@@ -61,6 +59,7 @@ class _CodeSandboxBase:
         close_ts: datetime,
     ) -> None:
         raise NotImplementedError
+
     on_signal_bar: Callable[..., None]
 
 
@@ -79,7 +78,6 @@ class CodeSandboxMixin(_CodeSandboxBase):
                 self.spec.code_entrypoints,
             )
         return self._entrypoints
-
 
     def _call_entrypoint(
         self,
@@ -110,11 +108,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
                 take_profit=action.take_profit,
                 kind=action.kind,
                 trigger_price=action.trigger_price,
-                quantity=(
-                    Decimal(action.quantity)
-                    if action.quantity is not None
-                    else None
-                ),
+                quantity=(Decimal(action.quantity) if action.quantity is not None else None),
                 symbol=action.symbol,
                 error=action.error,
             )
@@ -122,9 +116,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
         ]
         # 同步 replay/受控路径不落 DB：显式拒绝保护单更新，绝不静默丢弃；
         # 生产 SIM 由 ``evaluate_signal_bar`` 的沙箱结果路径正确 await 执行。
-        protective = [
-            request for request in requests if request.action == "PROTECTIVE_UPDATE"
-        ]
+        protective = [request for request in requests if request.action == "PROTECTIVE_UPDATE"]
         for request in protective:
             self._emit(
                 "INTENT_REJECTED",
@@ -141,11 +133,8 @@ class CodeSandboxMixin(_CodeSandboxBase):
                 },
                 reason="同步 replay 路径不支持保护单更新（生产走沙箱父进程落库）",
             )
-        requests = [
-            request for request in requests if request.action != "PROTECTIVE_UPDATE"
-        ]
+        requests = [request for request in requests if request.action != "PROTECTIVE_UPDATE"]
         self._handle_requests(requests, symbol, rule_id, bar, close_ts)
-
 
     # ---- CODE 沙箱 ----
     async def start_code_sandbox(self) -> None:
@@ -162,9 +151,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
         )
         try:
             await sandbox.start(self._sandbox_init_payload())
-            ready = await sandbox.next_message(
-                timeout=LIVE_CODE_START_TIMEOUT_SECONDS
-            )
+            ready = await sandbox.next_message(timeout=LIVE_CODE_START_TIMEOUT_SECONDS)
         except Exception as exc:
             await sandbox.close()
             if isinstance(exc, SandboxError):
@@ -193,10 +180,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
             raise StrategyContractViolation(
                 "CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=self.spec.instance_id
             )
-        state = {
-            f"{symbol}|{rule_id}": dict(payload)
-            for (symbol, rule_id), payload in self._states.items()
-        }
+        state = {f"{symbol}|{rule_id}": dict(payload) for (symbol, rule_id), payload in self._states.items()}
         history = [
             {
                 "symbol": symbol,
@@ -324,9 +308,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
                         )
                     )
         if bool(result.get("private_access")):
-            raise SdkPrivateAccessError(
-                str(result.get("error") or "运行时命中私有属性访问")
-            )
+            raise SdkPrivateAccessError(str(result.get("error") or "运行时命中私有属性访问"))
         phase = result.get("phase")
         if isinstance(phase, str):
             previous = state.get("phase")
@@ -356,14 +338,8 @@ class CodeSandboxMixin(_CodeSandboxBase):
                 if not isinstance(item, dict):
                     continue
                 requests.append(_signal_request(item))
-        protective = [
-            request for request in requests if request.action == "PROTECTIVE_UPDATE"
-        ]
+        protective = [request for request in requests if request.action == "PROTECTIVE_UPDATE"]
         if protective:
-            await self._handle_protective_updates(
-                protective, symbol, rule_id, bar, close_ts
-            )
-        other = [
-            request for request in requests if request.action != "PROTECTIVE_UPDATE"
-        ]
+            await self._handle_protective_updates(protective, symbol, rule_id, bar, close_ts)
+        other = [request for request in requests if request.action != "PROTECTIVE_UPDATE"]
         self._handle_requests(other, symbol, rule_id, bar, close_ts)

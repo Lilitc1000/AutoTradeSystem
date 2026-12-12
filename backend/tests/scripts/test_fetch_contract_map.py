@@ -95,9 +95,7 @@ def test_coverage_error_reports_date_regression() -> None:
     assert "倒退" in reason
 
 
-def test_update_refuses_regressed_merge(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_update_refuses_regressed_merge(monkeypatch, tmp_path: Path) -> None:
     path = tmp_path / "main_contract_history.json"
     _write(path, OLD)
     before = path.read_bytes()
@@ -120,7 +118,8 @@ def test_audit_records_symbols_latest_sha_and_backup(tmp_path: Path) -> None:
 
     assert (
         script.update_mapping(
-            path, {"rb": {"2026-11-04": "rb2605"}, "cu": {"2026-11-04": "cu2601"}},
+            path,
+            {"rb": {"2026-11-04": "rb2605"}, "cu": {"2026-11-04": "cu2601"}},
             backup_dir=backup_dir,
         )
         == 0
@@ -140,9 +139,7 @@ def test_dry_run_does_not_write_or_backup(tmp_path: Path) -> None:
     before = path.read_bytes()
     backup_dir = tmp_path / "backups"
 
-    rc = script.update_mapping(
-        path, {"rb": {"2026-11-04": "rb2605"}}, backup_dir=backup_dir, dry_run=True
-    )
+    rc = script.update_mapping(path, {"rb": {"2026-11-04": "rb2605"}}, backup_dir=backup_dir, dry_run=True)
 
     assert rc == 0
     assert path.read_bytes() == before
@@ -183,7 +180,8 @@ def test_structurally_invalid_mapping_is_not_overwritten(tmp_path: Path) -> None
     before = path.read_bytes()
 
     rc = script.update_mapping(
-        path, {"rb": {"2026-11-04": "rb2605"}, "cu": {"2026-11-04": "cu2601"}},
+        path,
+        {"rb": {"2026-11-04": "rb2605"}, "cu": {"2026-11-04": "cu2601"}},
         backup_dir=tmp_path / "backups",
     )
 

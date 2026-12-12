@@ -112,11 +112,7 @@ class PreferenceValue(BaseModel):
 async def get_preferences(user: CurrentUser) -> dict[str, Any]:
     """当前用户全部偏好（键值对）。"""
     async with database.session() as session:
-        rows = (
-            await session.execute(
-                select(UserPreference).where(UserPreference.user_id == user.id)
-            )
-        ).scalars().all()
+        rows = (await session.execute(select(UserPreference).where(UserPreference.user_id == user.id))).scalars().all()
     out: dict[str, Any] = {}
     for row in rows:
         try:
@@ -134,9 +130,7 @@ async def put_preference(key: str, body: PreferenceValue, user: CurrentUser) -> 
     async with database.session() as session:
         existing = (
             await session.execute(
-                select(UserPreference).where(
-                    UserPreference.user_id == user.id, UserPreference.key == key
-                )
+                select(UserPreference).where(UserPreference.user_id == user.id, UserPreference.key == key)
             )
         ).scalar_one_or_none()
         payload = json.dumps(body.value, ensure_ascii=False)

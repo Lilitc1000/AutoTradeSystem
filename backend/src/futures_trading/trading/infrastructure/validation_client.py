@@ -82,18 +82,14 @@ class RedisValidationClient:
         redis_url: str | None = None,
         redis_client: Any | None = None,
     ) -> None:
-        self._redis_url = (
-            settings.validation_redis_url if redis_url is None else redis_url
-        )
+        self._redis_url = settings.validation_redis_url if redis_url is None else redis_url
         self._redis_client = redis_client
 
     def _make_client(self) -> Any:
         if self._redis_client is not None:
             return self._redis_client
         if not self._redis_url:
-            raise ValidationUnavailable(
-                "validation Redis 未配置（VALIDATION_REDIS_URL 为空），拒绝 dry-run"
-            )
+            raise ValidationUnavailable("validation Redis 未配置（VALIDATION_REDIS_URL 为空），拒绝 dry-run")
         return redis_async.from_url(self._redis_url, decode_responses=True)
 
     async def submit(self, request: ValidationRequest) -> dict[str, Any]:
@@ -104,9 +100,7 @@ class RedisValidationClient:
         client = self._make_client()
         prefix = settings.redis_key_prefix
         try:
-            payload = encode_request(
-                request, max_bytes=int(settings.validation_max_request_bytes)
-            )
+            payload = encode_request(request, max_bytes=int(settings.validation_max_request_bytes))
         except ValidationProtocolError as exc:
             await _close(client)
             raise ValidationTooLarge(str(exc)) from exc
@@ -144,9 +138,7 @@ class RedisValidationClient:
 
     async def _ensure_worker_alive(self, client: Any, prefix: str) -> None:
         if not await client.exists(worker_heartbeat_key(prefix)):
-            raise ValidationUnavailable(
-                "strategy_validation worker 未启动或心跳缺失，拒绝 dry-run"
-            )
+            raise ValidationUnavailable("strategy_validation worker 未启动或心跳缺失，拒绝 dry-run")
 
     async def _ensure_queue_available(self, client: Any, prefix: str) -> None:
         max_queue = max(1, int(settings.validation_max_queue))
@@ -157,16 +149,10 @@ class RedisValidationClient:
         await asyncio.sleep(max(0.0, float(settings.validation_busy_wait_seconds)))
         pending = int(await client.llen(jobs_key(prefix)))
         if pending >= max_queue:
-            raise ValidationBusy(
-                f"validation 队列已满（{pending}/{max_queue}），请稍后重试"
-            )
+            raise ValidationBusy(f"validation 队列已满（{pending}/{max_queue}），请稍后重试")
 
-    async def _wait_for_response(
-        self, client: Any, prefix: str, request_id: str
-    ) -> str:
-        deadline = time.monotonic() + max(
-            0.1, float(settings.validation_wait_timeout_seconds)
-        )
+    async def _wait_for_response(self, client: Any, prefix: str, request_id: str) -> str:
+        deadline = time.monotonic() + max(0.1, float(settings.validation_wait_timeout_seconds))
         poll = max(0.0, float(settings.validation_poll_interval_seconds))
         resp_key = response_key(prefix, request_id)
         while True:
@@ -177,16 +163,12 @@ class RedisValidationClient:
                 # 请求 key 交给 TTL；主动清理避免 worker 迟到执行。
                 await _delete_quietly(client, request_key(prefix, request_id))
                 if not await client.exists(worker_heartbeat_key(prefix)):
-                    raise ValidationUnavailable(
-                        "validation worker 在等待期间停止，dry-run 未完成"
-                    )
+                    raise ValidationUnavailable("validation worker 在等待期间停止，dry-run 未完成")
                 raise ValidationTimeout("dry-run 等待超时，worker 未在预算内返回")
             await asyncio.sleep(poll)
 
 
-def _with_request_id(
-    request: ValidationRequest, request_id: str
-) -> ValidationRequest:
+def _with_request_id(request: ValidationRequest, request_id: str) -> ValidationRequest:
     """request_id 为空时补一个（数据类 frozen，重建实例）。"""
     data = request.to_payload()
     data["request_id"] = request_id

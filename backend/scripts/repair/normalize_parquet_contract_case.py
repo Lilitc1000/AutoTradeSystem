@@ -66,9 +66,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _iter_files(
-    root: Path, intervals: set[str] | None, symbols: set[str] | None
-) -> list[Path]:
+def _iter_files(root: Path, intervals: set[str] | None, symbols: set[str] | None) -> list[Path]:
     bars_root = root / "bars"
     if not bars_root.exists():
         return []
@@ -158,9 +156,7 @@ def _write_manifest(path: Path, payload: dict[str, Any]) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _apply_file(
-    path: Path, data_root: Path, backup_dir: Path, *, compression: str
-) -> dict[str, Any] | None:
+def _apply_file(path: Path, data_root: Path, backup_dir: Path, *, compression: str) -> dict[str, Any] | None:
     table = pq.read_table(path)
     normalized, changed, samples = _normalize_table(table)
     if changed == 0:
@@ -185,9 +181,7 @@ def _apply_file(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="P2-12 data/bars Parquet contract 列大小写归一（默认 dry-run）"
-    )
+    parser = argparse.ArgumentParser(description="P2-12 data/bars Parquet contract 列大小写归一（默认 dry-run）")
     parser.add_argument(
         "--data-root",
         default=str(DATA_ROOT),

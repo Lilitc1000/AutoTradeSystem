@@ -87,9 +87,7 @@ async def _insert_domain(
         )
         session.add(account)
         await session.flush()
-        session.add(
-            Settlement(account_id=account.id, date=now, source="reset-test")
-        )
+        session.add(Settlement(account_id=account.id, date=now, source="reset-test"))
 
         strategy = Strategy(
             strategy_id="stg-reset-legacy",
@@ -291,11 +289,7 @@ async def _insert_domain(
 
 async def _strategy_domain_table_count(db: Database, model: type) -> int:
     async with db.session() as session:
-        return int(
-            (
-                await session.execute(select(func.count()).select_from(model))
-            ).scalar_one()
-        )
+        return int((await session.execute(select(func.count()).select_from(model))).scalar_one())
 
 
 async def _domain_counts(db: Database) -> dict[str, int]:
@@ -306,11 +300,7 @@ async def _domain_counts(db: Database) -> dict[str, int]:
 async def _marker(db: Database, username: str) -> datetime | None:
     async with db.session() as session:
         value = (
-            await session.execute(
-                select(WebUser.default_strategy_seeded_at).where(
-                    WebUser.username == username
-                )
-            )
+            await session.execute(select(WebUser.default_strategy_seeded_at).where(WebUser.username == username))
         ).scalar_one_or_none()
         return cast("datetime | None", value)
 
@@ -325,9 +315,7 @@ async def _reset_strategy_versions(db: Database) -> list[StrategyVersion]:
         return list((await session.execute(select(StrategyVersion))).scalars().all())
 
 
-async def test_dry_run_counts_without_deleting(
-    db: Database, capsys: pytest.CaptureFixture[str]
-) -> None:
+async def test_dry_run_counts_without_deleting(db: Database, capsys: pytest.CaptureFixture[str]) -> None:
     await _insert_domain(db)
     before = await _domain_counts(db)
 
@@ -419,9 +407,7 @@ async def test_apply_refuses_orphan_protective_without_allow(db: Database) -> No
     assert await _domain_counts(db) == before
     assert await _strategy_domain_table_count(db, ProtectiveOrder) == 1
 
-    report = await script.reset_strategy_domain(
-        apply=True, allow_orphan_protectives=True, db=db
-    )
+    report = await script.reset_strategy_domain(apply=True, allow_orphan_protectives=True, db=db)
     assert report.applied is True
     assert report.active_strategy_protectives == 1
     # 保护单不在删除范围，保留为孤儿并提示 ops 处置。
@@ -430,9 +416,7 @@ async def test_apply_refuses_orphan_protective_without_allow(db: Database) -> No
 
 
 @pytest.mark.parametrize("status", ["TRIGGERED", "EXECUTING"])
-async def test_apply_refuses_non_armed_active_protective(
-    db: Database, status: str
-) -> None:
+async def test_apply_refuses_non_armed_active_protective(db: Database, status: str) -> None:
     """活动保护单口径含 TRIGGERED/EXECUTING，不只 ARMED。"""
     await _insert_domain(db, protective_status=status)
     before = await _domain_counts(db)
@@ -477,17 +461,10 @@ async def test_apply_records_archive_rows_affected_and_keeps_archive(
                 .limit(1)
             )
         ).scalar_one()
-        remaining = (
-            await session.execute(
-                text("SELECT count(*) FROM strategy_pending_signals_archive")
-            )
-        ).scalar_one()
+        remaining = (await session.execute(text("SELECT count(*) FROM strategy_pending_signals_archive"))).scalar_one()
         nulled = (
             await session.execute(
-                text(
-                    "SELECT count(*) FROM strategy_pending_signals_archive "
-                    "WHERE strategy_version_pk IS NULL"
-                )
+                text("SELECT count(*) FROM strategy_pending_signals_archive WHERE strategy_version_pk IS NULL")
             )
         ).scalar_one()
     assert detail["strategy_pending_signals_archive_affected"] == 1
@@ -496,9 +473,7 @@ async def test_apply_records_archive_rows_affected_and_keeps_archive(
     assert int(nulled) == 1
 
 
-async def test_apply_rolls_back_when_seed_fails(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_apply_rolls_back_when_seed_fails(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _insert_domain(db)
     before = await _domain_counts(db)
 

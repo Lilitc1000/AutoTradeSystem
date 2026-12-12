@@ -33,9 +33,7 @@ FILTER_INVALID = "OUTBOX_FILTER_INVALID"
 OBSERVABILITY_UNAVAILABLE = "OUTBOX_OBSERVABILITY_UNAVAILABLE"
 
 
-def _normalize_filter(
-    value: str | None, allowed: tuple[str, ...], field: str
-) -> str | None:
+def _normalize_filter(value: str | None, allowed: tuple[str, ...], field: str) -> str | None:
     """状态/来源归一 + 校验；空串按未传处理，未知值 422。"""
     if value is None:
         return None

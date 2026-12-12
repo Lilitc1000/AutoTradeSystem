@@ -95,9 +95,7 @@ def _wmae_username() -> str:
 
 
 async def _user(session, username: str) -> WebUser:
-    user = (
-        await session.execute(select(WebUser).where(WebUser.username == username))
-    ).scalars().one_or_none()
+    user = (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
     if user is None:
         raise SystemExit(f"E2E user not found: {username}")
     return user
@@ -105,9 +103,7 @@ async def _user(session, username: str) -> WebUser:
 
 async def _ensure_user(session, username: str, *, role: str, password: str | None) -> WebUser:
     validate_e2e_username(username)
-    user = (
-        await session.execute(select(WebUser).where(WebUser.username == username))
-    ).scalars().one_or_none()
+    user = (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
     if user is None:
         # other 用户不用于登录时给随机口令（不可知、不可登录）。
         raw_password = password or f"e2e-other-{uuid4().hex}"
@@ -128,12 +124,14 @@ async def _ensure_user(session, username: str, *, role: str, password: str | Non
 
 async def _account(session, owner: WebUser, name: str) -> TradeAccount:
     row = (
-        await session.execute(
-            select(TradeAccount).where(
-                TradeAccount.owner_id == owner.id, TradeAccount.name == name
+        (
+            await session.execute(
+                select(TradeAccount).where(TradeAccount.owner_id == owner.id, TradeAccount.name == name)
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if row is not None:
         return row
     created = await AccountService().create_account(
@@ -158,10 +156,10 @@ async def _account(session, owner: WebUser, name: str) -> TradeAccount:
 
 async def _strategy_pk(session, owner_id: int) -> int:
     pk = (
-        await session.execute(
-            select(Strategy.id).where(Strategy.owner_id == owner_id).order_by(Strategy.id)
-        )
-    ).scalars().first()
+        (await session.execute(select(Strategy.id).where(Strategy.owner_id == owner_id).order_by(Strategy.id)))
+        .scalars()
+        .first()
+    )
     if pk is None:
         raise SystemExit("缺少默认策略副本（seed_e2e_user/seed 用户应已创建）")
     return int(pk)
@@ -258,34 +256,24 @@ async def _purge(session, *, account_ids: list[int]) -> None:
     if not account_ids:
         return
     instance_ids = [SI_RUN, SI_RETAINED]
-    await session.execute(
-        delete(StrategyOrderIntent).where(StrategyOrderIntent.account_id.in_(account_ids))
-    )
-    order_pks = (
-        await session.execute(select(Order.id).where(Order.account_id.in_(account_ids)))
-    ).scalars().all()
+    await session.execute(delete(StrategyOrderIntent).where(StrategyOrderIntent.account_id.in_(account_ids)))
+    order_pks = (await session.execute(select(Order.id).where(Order.account_id.in_(account_ids)))).scalars().all()
     if order_pks:
         await session.execute(delete(Trade).where(Trade.order_pk.in_(order_pks)))
     await session.execute(delete(Order).where(Order.account_id.in_(account_ids)))
     await session.execute(delete(Position).where(Position.instance_id.in_(instance_ids)))
     await session.execute(delete(ProtectiveOrder).where(ProtectiveOrder.account_id.in_(account_ids)))
-    await session.execute(
-        delete(StrategyInstance).where(StrategyInstance.instance_id.in_(instance_ids))
-    )
+    await session.execute(delete(StrategyInstance).where(StrategyInstance.instance_id.in_(instance_ids)))
     await session.execute(delete(TradeAccount).where(TradeAccount.id.in_(account_ids)))
 
 
 async def _delete_all(session, wmae: WebUser) -> int:
     other_name = f"{wmae.username}{OTHER_SUFFIX}"
-    other = (
-        await session.execute(select(WebUser).where(WebUser.username == other_name))
-    ).scalars().one_or_none()
+    other = (await session.execute(select(WebUser).where(WebUser.username == other_name))).scalars().one_or_none()
     owners = [int(wmae.id)] + ([int(other.id)] if other is not None else [])
     account_ids = (
-        await session.execute(
-            select(TradeAccount.id).where(TradeAccount.owner_id.in_(owners))
-        )
-    ).scalars().all()
+        (await session.execute(select(TradeAccount.id).where(TradeAccount.owner_id.in_(owners)))).scalars().all()
+    )
     await _purge(session, account_ids=[int(v) for v in account_ids])
     await session.execute(delete(WebUser).where(WebUser.id.in_(owners)))
     return len(account_ids)
@@ -297,9 +285,7 @@ async def main() -> None:
     delete_mode = os.environ.get("E2E_DELETE") == "1"
     with_capacity = os.environ.get("E2E_WMAE_CAPACITY") == "1"
     async with database.session() as session:
-        wmae = (
-            await session.execute(select(WebUser).where(WebUser.username == username))
-        ).scalars().one_or_none()
+        wmae = (await session.execute(select(WebUser).where(WebUser.username == username))).scalars().one_or_none()
         if delete_mode:
             if wmae is None:
                 print(f"E2E W-MA-E user not found: {username}")
@@ -312,19 +298,15 @@ async def main() -> None:
         password = os.environ.get("E2E_WMAE_PASSWORD") or ""
         validate_e2e_password(username, password)
         wmae = await _ensure_user(session, username, role="admin", password=password)
-        other = await _ensure_user(
-            session, f"{username}{OTHER_SUFFIX}", role="user", password=None
-        )
+        other = await _ensure_user(session, f"{username}{OTHER_SUFFIX}", role="user", password=None)
         await session.commit()
         wmae = await _user(session, username)
         other = await _user(session, f"{username}{OTHER_SUFFIX}")
         strategy_pk = await _strategy_pk(session, int(wmae.id))
 
         stale_ids = (
-            await session.execute(
-                select(TradeAccount.id).where(TradeAccount.name.in_(ALL_NAMES))
-            )
-        ).scalars().all()
+            (await session.execute(select(TradeAccount.id).where(TradeAccount.name.in_(ALL_NAMES)))).scalars().all()
+        )
         await _purge(session, account_ids=[int(value) for value in stale_ids])
         await session.commit()
         wmae = await _user(session, username)
@@ -338,12 +320,8 @@ async def main() -> None:
             for index, name in enumerate(NAMES["capacity"]):
                 accounts[f"cap{index}"] = await _account(session, wmae, name)
 
-        await session.execute(
-            update(TradeAccount).where(TradeAccount.owner_id == wmae.id).values(is_active=False)
-        )
-        await session.execute(
-            update(TradeAccount).where(TradeAccount.owner_id == other.id).values(is_active=False)
-        )
+        await session.execute(update(TradeAccount).where(TradeAccount.owner_id == wmae.id).values(is_active=False))
+        await session.execute(update(TradeAccount).where(TradeAccount.owner_id == other.id).values(is_active=False))
         accounts["active"].is_active = True
         other_account.is_active = True
 

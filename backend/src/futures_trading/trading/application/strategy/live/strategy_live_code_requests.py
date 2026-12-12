@@ -84,10 +84,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
         # on_start 只做初始化，不产生交易意图（信号只允许在评估 bar 的 on_bar 产生，
         # 否则 execution_open_ts 可能早于信号收盘，破坏 next_open 语义）。
 
-
-    def _state_error(
-        self, symbol: str, rule_id: str, bar: Bar, exc: Exception
-    ) -> None:
+    def _state_error(self, symbol: str, rule_id: str, bar: Bar, exc: Exception) -> None:
         ts = bar.ts + timedelta(minutes=bar.interval_minutes)
         self._states.setdefault((symbol, rule_id), {})["error_state"] = "ERROR"
         self._emit(
@@ -161,9 +158,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                     reason="外部持仓默认不接管（adopt_external=false），禁止新开仓",
                 )
                 continue
-            if request.action == "OPEN" or (
-                request.action == "AUTO" and ownership is None
-            ):
+            if request.action == "OPEN" or (request.action == "AUTO" and ownership is None):
                 blocked = self._quote_block_reason(symbol, str(bar.contract or ""))
                 if blocked is not None:
                     self._emit(
@@ -180,19 +175,14 @@ class CodeRequestsMixin(_CodeRequestsBase):
                             "reason_code": blocked,
                             "detail": self._live_block_detail
                             if self._live_block_reason is not None
-                            else self._quote_blocked_detail.get(
-                                (symbol, str(bar.contract or ""))
-                            ),
+                            else self._quote_blocked_detail.get((symbol, str(bar.contract or ""))),
                         },
                         reason="行情/交易链路不可用，只允许减仓/保护，禁止新开仓",
                     )
                     continue
                 # CTP-C：LIVE 开仓必须能标注 bar 来源；未登记即拒绝，
                 # 不允许 NULL bar_source 落库（设计 §7.2）。
-                if (
-                    self.live_mode
-                    and self._bar_sources.get((symbol, tf, bar.ts)) is None
-                ):
+                if self.live_mode and self._bar_sources.get((symbol, tf, bar.ts)) is None:
                     self._emit(
                         "INTENT_REJECTED",
                         ts=close_ts,
@@ -205,10 +195,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                             "action": "OPEN",
                             "error_code": BAR_SOURCE_MISSING,
                         },
-                        reason=(
-                            "LIVE 开仓 intent 缺少 bar 来源（CTP/TQ 未登记），"
-                            "拒绝创建"
-                        ),
+                        reason=("LIVE 开仓 intent 缺少 bar 来源（CTP/TQ 未登记），拒绝创建"),
                     )
                     continue
                 if ownership is not None:
@@ -241,9 +228,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                     continue
                 action = "OPEN"
                 direction = request.direction
-                resolved = self._resolve_open_quantity(
-                    request, symbol, rule_id, bar, direction, tf, close_ts
-                )
+                resolved = self._resolve_open_quantity(request, symbol, rule_id, bar, direction, tf, close_ts)
                 if resolved is None:
                     continue
                 quantity, quantity_mode, requested_lots = resolved
@@ -264,10 +249,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                         reason="没有本规则的活动归属，拒绝平仓 intent",
                     )
                     continue
-                if (
-                    request.action == "AUTO"
-                    and ownership.direction == request.direction
-                ):
+                if request.action == "AUTO" and ownership.direction == request.direction:
                     self._emit(
                         "POSITION_HELD_BLOCKED",
                         ts=close_ts,
@@ -289,9 +271,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
             # 换月后新主力 bar 的 contract 与 ownership 不同：CLOSE 必须平
             # ownership 所在合约，否则会把旧仓归属错误消耗到新合约报单上。
             contract = (
-                ownership.contract
-                if action == "CLOSE" and ownership is not None
-                else str(bar.contract or "").strip()
+                ownership.contract if action == "CLOSE" and ownership is not None else str(bar.contract or "").strip()
             )
             if not contract:
                 # C2：live 禁止 {symbol}9999 占位；SHFE 平仓无法拆今昨时必须
@@ -313,11 +293,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                 )
                 continue
             if (self._recovering or self._draining) and action == "OPEN":
-                error_code = (
-                    "RECOVERY_OPEN_BLOCKED"
-                    if self._recovering
-                    else "DRAINING_OPEN_BLOCKED"
-                )
+                error_code = "RECOVERY_OPEN_BLOCKED" if self._recovering else "DRAINING_OPEN_BLOCKED"
                 reason_text = (
                     "恢复模式只允许保护性平仓，禁止新开仓"
                     if self._recovering
@@ -440,9 +416,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                 reason=reason,
             )
 
-        protection_error = _protection_price_error(
-            request.stop_loss, request.take_profit, direction, close
-        )
+        protection_error = _protection_price_error(request.stop_loss, request.take_profit, direction, close)
         if protection_error is not None:
             reject("PROTECTION_INVALID", protection_error)
             return None
@@ -483,9 +457,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
             reject("RISK_BUDGET_INVALID", "risk_per_trade_pct 必须为正")
             return None
         budget = Decimal(self.spec.initial_capital) * risk_pct
-        lots_value = int(
-            (budget / per_lot_risk).to_integral_value(rounding=ROUND_FLOOR)
-        )
+        lots_value = int((budget / per_lot_risk).to_integral_value(rounding=ROUND_FLOOR))
         return Decimal(max(1, lots_value)), "RISK", None
 
     def _cancel_request(
@@ -517,4 +489,3 @@ class CodeRequestsMixin(_CodeRequestsBase):
             )
             return
         self._book.cancel(target.intent_key, "ACTION_CANCEL", ts)
-

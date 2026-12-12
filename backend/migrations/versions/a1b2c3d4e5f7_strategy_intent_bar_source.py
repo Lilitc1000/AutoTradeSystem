@@ -65,9 +65,7 @@ def _constraint_exists(bind: Connection) -> bool:
 def upgrade() -> None:
     bind = op.get_bind()
     if not _column_exists(bind):
-        op.add_column(
-            _TABLE, sa.Column(_COLUMN, sa.String(length=16), nullable=True)
-        )
+        op.add_column(_TABLE, sa.Column(_COLUMN, sa.String(length=16), nullable=True))
     if not _constraint_exists(bind):
         op.create_check_constraint(
             _CONSTRAINT,
@@ -83,9 +81,7 @@ def downgrade() -> None:
             op.drop_constraint(_CONSTRAINT, _TABLE, type_="check")
         return
     rows = bind.execute(
-        sa.text(
-            "SELECT count(*) FROM strategy_order_intents WHERE bar_source IS NOT NULL"
-        )
+        sa.text("SELECT count(*) FROM strategy_order_intents WHERE bar_source IS NOT NULL")
     ).scalar_one()
     if int(rows or 0) > 0:
         raise RuntimeError(

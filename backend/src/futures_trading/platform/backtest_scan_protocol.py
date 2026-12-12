@@ -118,18 +118,14 @@ class ScanJobRequest:
     def from_payload(cls, payload: dict[str, Any]) -> ScanJobRequest:
         version = payload.get("schema_version")
         if version != SCHEMA_VERSION:
-            raise BacktestScanProtocolError(
-                f"协议 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）"
-            )
+            raise BacktestScanProtocolError(f"协议 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）")
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not request_id.strip():
             raise BacktestScanProtocolError("request_id 缺失或非法")
         return cls(
             request_id=request_id,
             raw=_require_mapping(payload.get("raw"), "raw"),
-            cost_snapshot=_require_mapping(
-                payload.get("cost_snapshot"), "cost_snapshot"
-            ),
+            cost_snapshot=_require_mapping(payload.get("cost_snapshot"), "cost_snapshot"),
             schema_version=version,
         )
 
@@ -161,9 +157,7 @@ class ScanJobResponse:
     def from_payload(cls, payload: dict[str, Any]) -> ScanJobResponse:
         version = payload.get("schema_version")
         if version != SCHEMA_VERSION:
-            raise BacktestScanProtocolError(
-                f"响应 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）"
-            )
+            raise BacktestScanProtocolError(f"响应 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）")
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not request_id.strip():
             raise BacktestScanProtocolError("响应 request_id 缺失或非法")
@@ -189,24 +183,18 @@ class ScanJobResponse:
         )
 
 
-def encode_request(
-    request: ScanJobRequest, *, max_bytes: int = MAX_REQUEST_BYTES
-) -> str:
+def encode_request(request: ScanJobRequest, *, max_bytes: int = MAX_REQUEST_BYTES) -> str:
     raw = _json_dumps(request.to_payload())
     _ensure_size(raw, max_bytes, "扫描请求")
     return raw
 
 
-def decode_request(
-    raw: str | bytes, *, max_bytes: int = MAX_REQUEST_BYTES
-) -> ScanJobRequest:
+def decode_request(raw: str | bytes, *, max_bytes: int = MAX_REQUEST_BYTES) -> ScanJobRequest:
     _ensure_size(raw, max_bytes, "扫描请求")
     return ScanJobRequest.from_payload(_as_mapping(raw))
 
 
-def encode_response(
-    response: ScanJobResponse, *, max_bytes: int = MAX_RESPONSE_BYTES
-) -> str:
+def encode_response(response: ScanJobResponse, *, max_bytes: int = MAX_RESPONSE_BYTES) -> str:
     raw = _json_dumps(response.to_payload())
     _ensure_size(raw, max_bytes, "扫描响应")
     return raw

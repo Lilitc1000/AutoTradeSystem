@@ -295,9 +295,7 @@ async def test_unserved_account_control_message_is_rejected() -> None:
         return [{"account_id": 331, "is_active": True, "retained_reasons": ["ACTIVE"]}]
 
     client = _CapabilityClient()
-    supervisor = _supervisor(
-        runtime_provider=runtime, control_bus=SimpleNamespace(client=client)
-    )
+    supervisor = _supervisor(runtime_provider=runtime, control_bus=SimpleNamespace(client=client))
     try:
         await supervisor.sync_once()
         await supervisor.handle_control(
@@ -305,9 +303,7 @@ async def test_unserved_account_control_message_is_rejected() -> None:
             {"account_id": 999, "contracts": ["rb2701"], "reason": "MANUAL_VIEW"},
         )
         # 未知账号没有会话：写 session_down，不误订阅现有会话（fail-closed）。
-        payload = json.loads(
-            client.strings["autotrade:md:ctp:capability:999:rb2701"]
-        )
+        payload = json.loads(client.strings["autotrade:md:ctp:capability:999:rb2701"])
         assert payload["capability"] == "session_down"
         assert supervisor.sessions[331].market_data.subscribed == ["rb2701"]
     finally:
@@ -328,6 +324,7 @@ async def test_session_profile_comes_from_account_config(
     expected: CtpSessionProfile,
 ) -> None:
     """318 读取账号配置 SIMNOW_7X24；331/空值默认 STANDARD，不按账号名猜测。"""
+
     async def runtime() -> list[dict[str, Any]]:
         return [
             {
@@ -344,5 +341,3 @@ async def test_session_profile_comes_from_account_config(
         assert supervisor.sessions[account_id].profile == expected
     finally:
         await supervisor.close_all()
-
-

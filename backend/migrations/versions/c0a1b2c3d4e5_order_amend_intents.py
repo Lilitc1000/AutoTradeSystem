@@ -40,9 +40,7 @@ def upgrade() -> None:
         sa.Column("account_id", sa.Integer(), nullable=True),
         sa.Column("actor", sa.String(length=64), nullable=False),
         sa.Column("new_signal_id", sa.String(length=32), nullable=True),
-        sa.Column(
-            "status", sa.String(length=24), nullable=False, server_default="ACTIVE"
-        ),
+        sa.Column("status", sa.String(length=24), nullable=False, server_default="ACTIVE"),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -56,9 +54,7 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
         ),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["account_id"], ["trade_accounts.id"], ondelete="SET NULL"
-        ),
+        sa.ForeignKeyConstraint(["account_id"], ["trade_accounts.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(
@@ -76,10 +72,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(
-        "ix_order_amend_intents_order_created", table_name="order_amend_intents"
-    )
-    op.drop_index(
-        "uq_order_amend_intents_active", table_name="order_amend_intents"
-    )
+    op.drop_index("ix_order_amend_intents_order_created", table_name="order_amend_intents")
+    op.drop_index("uq_order_amend_intents_active", table_name="order_amend_intents")
     op.drop_table("order_amend_intents")

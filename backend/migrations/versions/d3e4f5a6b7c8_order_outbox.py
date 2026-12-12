@@ -56,9 +56,7 @@ def upgrade() -> None:
         sa.Column("quantity", sa.Numeric(20, 4), nullable=False),
         sa.Column("payload", postgresql.JSONB(), nullable=False),
         sa.Column("payload_version", sa.SmallInteger(), nullable=False, server_default=sa.text("1")),
-        sa.Column(
-            "status", sa.String(length=16), nullable=False, server_default="PENDING"
-        ),
+        sa.Column("status", sa.String(length=16), nullable=False, server_default="PENDING"),
         sa.Column("attempt_count", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column(
             "next_attempt_at",
@@ -86,15 +84,12 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("now()"),
         ),
-        sa.ForeignKeyConstraint(
-            ["account_id"], ["trade_accounts.id"], ondelete="SET NULL"
-        ),
+        sa.ForeignKeyConstraint(["account_id"], ["trade_accounts.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("outbox_id", name="uq_order_outbox_id"),
         sa.UniqueConstraint("idempotency_key", name="uq_order_outbox_idem"),
         sa.CheckConstraint(
-            "status IN ('PENDING','CLAIMED','PUBLISHED','ACKED','REJECTED',"
-            "'EXPIRED','CANCELLED','DEAD')",
+            "status IN ('PENDING','CLAIMED','PUBLISHED','ACKED','REJECTED','EXPIRED','CANCELLED','DEAD')",
             name="status",
         ),
         sa.CheckConstraint(
@@ -156,9 +151,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    exists = bind.execute(
-        sa.text("SELECT to_regclass(:name)"), {"name": f"public.{_TABLE}"}
-    ).scalar()
+    exists = bind.execute(sa.text("SELECT to_regclass(:name)"), {"name": f"public.{_TABLE}"}).scalar()
     if exists is None:
         return
     rows = bind.execute(sa.text(f"SELECT count(*) FROM {_TABLE}")).scalar_one()

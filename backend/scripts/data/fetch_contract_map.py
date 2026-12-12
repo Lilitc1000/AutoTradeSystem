@@ -81,9 +81,7 @@ def latest_date(mapping: dict[str, dict[str, str]]) -> str | None:
     return max(latest.values()) if latest else None
 
 
-def merge_maps(
-    old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]
-) -> dict[str, dict[str, str]]:
+def merge_maps(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
     """旧映射为底、新结果覆盖同一日期；新结果缺失的品种/日期全部保留。"""
     merged: dict[str, dict[str, str]] = {symbol: dict(rows) for symbol, rows in old.items()}
     for symbol, rows in new.items():
@@ -91,9 +89,7 @@ def merge_maps(
     return merged
 
 
-def coverage_error(
-    old: dict[str, dict[str, str]], merged: dict[str, dict[str, str]]
-) -> str | None:
+def coverage_error(old: dict[str, dict[str, str]], merged: dict[str, dict[str, str]]) -> str | None:
     """覆盖倒退检查：品种不能丢、每品种最新日期不能早于旧值。返回原因或 None。"""
     old_latest = _latest_by_symbol(old)
     merged_latest = _latest_by_symbol(merged)
@@ -170,10 +166,7 @@ def update_mapping(
     symbols = len(merged)
     newest = latest_date(merged)
     if dry_run:
-        print(
-            f"[dry-run] 待写入 {path}：品种={symbols} 最新={newest} "
-            f"本次成功={len(fetched)} 失败={len(failed)}"
-        )
+        print(f"[dry-run] 待写入 {path}：品种={symbols} 最新={newest} 本次成功={len(fetched)} 失败={len(failed)}")
         return 0
 
     backup = _backup(path, backup_dir, now)
@@ -192,10 +185,7 @@ def update_mapping(
         "dry_run": False,
     }
     _write_audit(backup_dir, record)
-    print(
-        f"已写入 {path}：品种={symbols} 最新={newest} sha256={digest} "
-        f"备份={backup if backup else '无（首次生成）'}"
-    )
+    print(f"已写入 {path}：品种={symbols} 最新={newest} sha256={digest} 备份={backup if backup else '无（首次生成）'}")
     if failed:
         print(f"[部分失败] {len(failed)} 个品种本次未更新，已保留旧映射：{','.join(failed)}")
     return 0
@@ -218,11 +208,7 @@ def main() -> int:
 
     from tqsdk import TqApi, TqAuth
 
-    symbols = (
-        [item.strip() for item in args.symbols.split(",") if item.strip()]
-        if args.symbols
-        else known_symbols()
-    )
+    symbols = [item.strip() for item in args.symbols.split(",") if item.strip()] if args.symbols else known_symbols()
     api = TqApi(auth=TqAuth(user, password))
     fetched: dict[str, dict[str, str]] = {}
     failed: list[str] = []

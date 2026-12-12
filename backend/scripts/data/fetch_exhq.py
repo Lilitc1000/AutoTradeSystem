@@ -59,10 +59,10 @@ from futures_trading.trading.infrastructure.market_data.parquet_store import (
 EX_MARKET = {"SHFE": 30, "INE": 30, "DCE": 29, "CZCE": 28, "CFFEX": 47, "GFEX": 66}
 EX_HOSTS = [
     "116.205.143.214",  # 广州双线1（injoyai/tdx 实测首选）
-    "124.71.223.19",    # 广州双线2
-    "113.45.175.47",    # 广州双线4
-    "175.24.47.69",     # 上海双线7
-    "112.74.214.43",    # 北京双线1
+    "124.71.223.19",  # 广州双线2
+    "113.45.175.47",  # 广州双线4
+    "175.24.47.69",  # 上海双线7
+    "112.74.214.43",  # 北京双线1
 ]
 CATEGORY = {"1m": 8, "day": 4}  # ExHq K 线类型（实测 8=1 分钟、4=日线）
 PAGE = 50  # 服务端单次上限（2026-10-29 实测收紧：80 返回空、50 正常；原 700 已失效）
@@ -88,6 +88,7 @@ def _fetch_bars_paged(api, category: int, market: int, code: str, max_bars: int)
             break  # 取尽
     # TDX 返回升序（旧→新）——取最新 max_bars 根（[:max_bars] 会拿到最旧的！）
     return all_bars[-max_bars:] if all_bars else None
+
 
 def connect():
     """按序尝试服务器，返回已连接的 TdxExHq_API。"""
@@ -152,8 +153,7 @@ def _drop_future_bars(df: pd.DataFrame, label: str, today: pd.Timestamp) -> pd.D
     future = df["ts"].dt.normalize() > today
     if bool(future.any()):
         print(
-            f"[未来日期] {label}: 丢弃 {int(future.sum())} 根"
-            f"（最大 {df.loc[future, 'ts'].max()} > {today.date()}）",
+            f"[未来日期] {label}: 丢弃 {int(future.sum())} 根（最大 {df.loc[future, 'ts'].max()} > {today.date()}）",
             flush=True,
         )
         return df[~future]
@@ -259,9 +259,7 @@ def merge_save(
     """
     future = pd.to_datetime(df["ts"]).dt.normalize() > _today()
     if bool(future.any()):
-        raise ValueError(
-            f"拒绝写入未来日期 bar：{symbol} {interval} 最大 {pd.to_datetime(df['ts']).max()}"
-        )
+        raise ValueError(f"拒绝写入未来日期 bar：{symbol} {interval} 最大 {pd.to_datetime(df['ts']).max()}")
     if suffix == "L7":
         path = _secondary_path(symbol, interval)
         old = pd.read_parquet(path) if path.exists() else None
@@ -366,9 +364,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="通达信扩展行情取数（匿名，主力连续 L8）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种；缺省=全部注册品种")
     parser.add_argument("--intervals", default="1m,day")
-    parser.add_argument(
-        "--max-bars", type=int, default=700, help="最多根数；分钟线 --only-today 时下限 600"
-    )
+    parser.add_argument("--max-bars", type=int, default=700, help="最多根数；分钟线 --only-today 时下限 600")
     parser.add_argument("--only-today", action="store_true", help="仅保留最新交易日")
     parser.add_argument(
         "--target-day",
@@ -458,8 +454,7 @@ def main() -> int:
                         else:
                             dirty_failed.append(symbol)
                     print(
-                        f"  [进度 {ok}] {symbol} {suffix} {interval}"
-                        f" {len(df)} 根 {df['ts'].min()} ~ {df['ts'].max()}",
+                        f"  [进度 {ok}] {symbol} {suffix} {interval} {len(df)} 根 {df['ts'].min()} ~ {df['ts'].max()}",
                         flush=True,
                     )
             if breaker:
@@ -478,8 +473,7 @@ def main() -> int:
         print(f"[dirty] 1m 补写已标记 {len(dirty_marked)} 个品种", flush=True)
     if dirty_failed:
         print(
-            f"[失败] dirty_mark_failed {len(dirty_failed)} 个品种："
-            + ",".join(sorted(set(dirty_failed))),
+            f"[失败] dirty_mark_failed {len(dirty_failed)} 个品种：" + ",".join(sorted(set(dirty_failed))),
             flush=True,
         )
     if args.report_json:

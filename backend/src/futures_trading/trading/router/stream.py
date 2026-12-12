@@ -164,9 +164,7 @@ async def _authorize_scoped_channels(channels: list[str], user: WebUser) -> None
             if account_ids:
                 rows = (
                     await session.execute(
-                        select(TradeAccount.id, TradeAccount.owner_id).where(
-                            TradeAccount.id.in_(account_ids)
-                        )
+                        select(TradeAccount.id, TradeAccount.owner_id).where(TradeAccount.id.in_(account_ids))
                     )
                 ).all()
                 accounts = {int(row[0]): row[1] for row in rows}
@@ -175,13 +173,7 @@ async def _authorize_scoped_channels(channels: list[str], user: WebUser) -> None
                 existing_owners = {
                     int(value)
                     for value in (
-                        (
-                            await session.execute(
-                                select(WebUser.id).where(WebUser.id.in_(owner_ids))
-                            )
-                        )
-                        .scalars()
-                        .all()
+                        (await session.execute(select(WebUser.id).where(WebUser.id.in_(owner_ids)))).scalars().all()
                     )
                 }
     except SQLAlchemyError as exc:
@@ -198,9 +190,7 @@ async def _authorize_scoped_channels(channels: list[str], user: WebUser) -> None
     is_admin = user.role == "admin"
     for account_id in account_ids:
         owner_id = accounts.get(account_id)
-        if account_id not in accounts or (
-            not is_admin and (owner_id is None or int(owner_id) != int(user.id))
-        ):
+        if account_id not in accounts or (not is_admin and (owner_id is None or int(owner_id) != int(user.id))):
             raise HTTPException(
                 status_code=404,
                 detail={

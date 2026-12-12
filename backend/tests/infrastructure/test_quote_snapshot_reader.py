@@ -258,9 +258,7 @@ def test_sim_execution_uses_ctp_when_tq_is_missing_or_stale() -> None:
 
 def test_pre_settlement_missing_is_not_backfilled_from_other_source() -> None:
     """CTP pre_settlement 缺失 → None，不取 TQ 的昨结算。"""
-    snapshot = _select(
-        [_tq(_tq_payload(pre_settlement="9999")), _ctp(_ctp_payload(pre_settlement=None))]
-    )
+    snapshot = _select([_tq(_tq_payload(pre_settlement="9999")), _ctp(_ctp_payload(pre_settlement=None))])
 
     assert snapshot.source == "ctp"
     assert snapshot.pre_settlement is None
@@ -271,9 +269,7 @@ def test_pre_settlement_missing_is_not_backfilled_from_other_source() -> None:
 
 def test_depth_is_not_filled_from_other_source() -> None:
     """CTP 只有 1 档时不得用 TQ 的 5 档补齐。"""
-    snapshot = _select(
-        [_tq(_tq_payload(levels=5)), _ctp(_ctp_payload(levels=1))]
-    )
+    snapshot = _select([_tq(_tq_payload(levels=5)), _ctp(_ctp_payload(levels=1))])
 
     assert snapshot.source == "ctp"
     assert snapshot.depth_levels == 1
@@ -547,19 +543,13 @@ def test_reader_sim_reads_tq_symbol_key_and_falls_back_to_ctp() -> None:
     """SIM Reader 先读 TQ 品种 key；TQ 缺失时再读本账号 CTP key。"""
     tq_redis = _SyncRedis({f"{PREFIX}:md:last:rb": _dumped(_tq_payload())})
     reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=tq_redis)
-    snapshot = reader.read_sync(
-        environment="SIM", account_id=ACCOUNT, symbol="rb", contract=CONTRACT, now=NOW
-    )
+    snapshot = reader.read_sync(environment="SIM", account_id=ACCOUNT, symbol="rb", contract=CONTRACT, now=NOW)
     assert snapshot.source == "tq"
     assert snapshot.last == Decimal("3000")
 
-    ctp_redis = _SyncRedis(
-        {f"{PREFIX}:md:ctp:last:{ACCOUNT}:{CONTRACT}": _dumped(_ctp_payload())}
-    )
+    ctp_redis = _SyncRedis({f"{PREFIX}:md:ctp:last:{ACCOUNT}:{CONTRACT}": _dumped(_ctp_payload())})
     reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=ctp_redis)
-    fallback = reader.read_sync(
-        environment="SIM", account_id=ACCOUNT, symbol="rb", contract=CONTRACT, now=NOW
-    )
+    fallback = reader.read_sync(environment="SIM", account_id=ACCOUNT, symbol="rb", contract=CONTRACT, now=NOW)
     assert fallback.source == "ctp"
     assert fallback.last == 4000
     assert ctp_redis.reads == [
@@ -570,9 +560,7 @@ def test_reader_sim_reads_tq_symbol_key_and_falls_back_to_ctp() -> None:
 
 def test_reader_sync_returns_closed_from_retained_last_snapshot() -> None:
     """收盘后 md:last 仍保留最后 tick：reader 直接判 closed，不需要第二条 key。"""
-    redis = _SyncRedis(
-        {f"{PREFIX}:md:last:rb": _dumped(_tq_payload(ts=CLOSE_TS))}
-    )
+    redis = _SyncRedis({f"{PREFIX}:md:last:rb": _dumped(_tq_payload(ts=CLOSE_TS))})
     reader = QuoteSnapshotReader(prefix=PREFIX, sync_client=redis)
 
     snapshot = reader.read_sync(

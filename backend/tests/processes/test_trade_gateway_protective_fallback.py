@@ -89,8 +89,11 @@ class _Executor:
         self._seq = 0
 
     async def execute(
-        self, command: OrderCommand, tick: Tick | None = None  # noqa: ARG002 - 协议签名
+        self,
+        command: OrderCommand,
+        tick: Tick | None = None,
     ) -> Any:
+        del tick
         from futures_trading.trading.application.execution import ExecutionResult
 
         self.commands.append(command)
@@ -296,9 +299,7 @@ def _gateway(reader: _Reader, account_id: int) -> TradeGateway:
 async def _wait_risk_event(db: Database, rule: str) -> list[RiskEvent]:
     for _ in range(50):
         async with db.session() as session:
-            rows = (
-                await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))
-            ).scalars().all()
+            rows = (await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))).scalars().all()
         if rows:
             return list(rows)
         await asyncio.sleep(0.02)
@@ -307,30 +308,22 @@ async def _wait_risk_event(db: Database, rule: str) -> list[RiskEvent]:
 
 async def _risk_events(db: Database, rule: str) -> list[RiskEvent]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(RiskEvent).where(RiskEvent.rule == rule)))
-            .scalars()
-            .all()
-        )
+        return list((await session.execute(select(RiskEvent).where(RiskEvent.rule == rule))).scalars().all())
 
 
 async def _row(db: Database, protective_id: str) -> ProtectiveOrder:
     async with db.session() as session:
         return (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.protective_id == protective_id
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id)))
+            .scalars()
+            .one()
+        )
 
 
 # ---------------------------------------------------------------- 状态机全分支
 
 
-async def test_td_unavailable_keeps_armed_and_writes_p0(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_td_unavailable_keeps_armed_and_writes_p0(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """TD 不健康：即使 CTP/TQ 都有行情，也保持 ARMED、P0、不报单。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -356,9 +349,7 @@ async def test_td_unavailable_keeps_armed_and_writes_p0(
     assert events[0].detail["account_id"] == str(account_id)
 
 
-async def test_ctp_md_healthy_triggers_with_quote_source_ctp(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ctp_md_healthy_triggers_with_quote_source_ctp(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """TD 健康 + MD 健康：CTP tick 触发，来源落库为 ctp、非 reduce-only。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -388,20 +379,22 @@ async def test_ctp_md_healthy_triggers_with_quote_source_ctp(
     assert row.trigger_quote_ts is not None
     async with db.session() as session_db:
         audit = (
-            await session_db.execute(
-                select(AuditLog).where(
-                    AuditLog.action == "protective.trigger",
-                    AuditLog.detail["protective_id"].astext == "po-ctp-d-0",
+            (
+                await session_db.execute(
+                    select(AuditLog).where(
+                        AuditLog.action == "protective.trigger",
+                        AuditLog.detail["protective_id"].astext == "po-ctp-d-0",
+                    )
                 )
             )
-        ).scalars().one()
+            .scalars()
+            .one()
+        )
     assert audit.detail["quote_source"] == "ctp"
     assert audit.detail["reduce_only"] is False
 
 
-async def test_retained_session_can_trigger_protective(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_retained_session_can_trigger_protective(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """P0：retained（active=False）但有敞口的会话，TD ready 时必须能触发保护单。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -423,9 +416,7 @@ async def test_retained_session_can_trigger_protective(
     assert (await _row(db, "po-ctp-d-0")).status == "FILLED"
 
 
-async def test_md_unhealthy_fresh_tq_triggers_reduce_only(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_md_unhealthy_fresh_tq_triggers_reduce_only(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """TD 健康 + MD 不健康 + TQ 4s：TQ 回退触发，订单/审计标 reduce_only。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -526,9 +517,7 @@ async def test_tq_unavailable_keeps_armed_and_writes_p0(
     assert events[0].detail["reason"] == reason.value
 
 
-async def test_alert_is_throttled_but_retries_each_cycle(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_alert_is_throttled_but_retries_each_cycle(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """P1 限频只影响事件条数；每个周期继续尝试，行情恢复后立即触发。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -557,9 +546,7 @@ async def test_alert_is_throttled_but_retries_each_cycle(
     assert executor.commands[0].quote_source == "tq_fallback"
 
 
-async def test_unknown_environment_does_not_mark_tq_fallback(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_unknown_environment_does_not_mark_tq_fallback(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """环境缓存缺失时不得默认 LIVE 走 TQ 回退（否则 SIM 被误标）。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -608,9 +595,7 @@ async def test_md_healthy_but_ctp_quote_unusable_uses_tq_fallback(
     assert executor.commands[0].reduce_only is True
 
 
-async def test_account_isolation_for_health_and_trigger(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_account_isolation_for_health_and_trigger(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """账号隔离：A 的 CTP 健康只触发 A；B 的 MD 不健康 + TQ 过期保持 ARMED。"""
     patch_protective_database(monkeypatch, db)
     monkeypatch.setattr(tg_module, "database", db)
@@ -717,17 +702,13 @@ def test_tq_fallback_rejects_contract_mismatch_closed_and_zero_last() -> None:
     mismatch = QuoteSnapshotReader(
         sync_client=_SyncClient(_tq_payload(now.replace(second=0), contract="rb2705"))  # type: ignore[arg-type]
     )
-    result = mismatch.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now
-    )
+    result = mismatch.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.reason is QuoteUnavailableReason.CONTRACT_MISMATCH
 
     zero = QuoteSnapshotReader(
         sync_client=_SyncClient(_tq_payload(now.replace(second=0), last="0"))  # type: ignore[arg-type]
     )
-    result = zero.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now
-    )
+    result = zero.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
 
     # 收盘后：TQ 最后快照属于已结束 session，不做回退（不把收盘价当触发价）。
@@ -735,9 +716,7 @@ def test_tq_fallback_rejects_contract_mismatch_closed_and_zero_last() -> None:
     closed = QuoteSnapshotReader(
         sync_client=_SyncClient(_tq_payload(datetime(2026, 11, 18, 15, 0)))  # type: ignore[arg-type]
     )
-    result = closed.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=evening
-    )
+    result = closed.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=evening)
     assert result.reason is QuoteUnavailableReason.MARKET_CLOSED
 
 
@@ -745,24 +724,16 @@ def test_tq_fallback_rejects_payload_available_false_or_closed() -> None:
     """P1：payload 显式 available=false / quality=closed 时即使 ts 新鲜也拒。"""
     now = datetime(2026, 11, 18, 10, 0)
     closed = QuoteSnapshotReader(
-        sync_client=_SyncClient(
-            _tq_payload(now.replace(second=0), quality="closed", available=True)
-        )  # type: ignore[arg-type]
+        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="closed", available=True))  # type: ignore[arg-type]
     )
-    result = closed.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now
-    )
+    result = closed.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
     assert result.reason is QuoteUnavailableReason.MARKET_CLOSED
 
     unavailable = QuoteSnapshotReader(
-        sync_client=_SyncClient(
-            _tq_payload(now.replace(second=0), quality="unavailable", available=False)
-        )  # type: ignore[arg-type]
+        sync_client=_SyncClient(_tq_payload(now.replace(second=0), quality="unavailable", available=False))  # type: ignore[arg-type]
     )
-    result = unavailable.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now
-    )
+    result = unavailable.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
     assert result.reason is QuoteUnavailableReason.INVALID_PAYLOAD
 
@@ -776,9 +747,7 @@ def test_tq_fallback_rejects_payload_from_other_source() -> None:
         {"source": "ctp", "ts": now.replace(second=0).isoformat(), "last": "2990", "contract": CONTRACT}
     )
     reader = QuoteSnapshotReader(sync_client=_SyncClient(payload))  # type: ignore[arg-type]
-    result = reader.read_tq_fallback_sync(
-        symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now
-    )
+    result = reader.read_tq_fallback_sync(symbol=SYMBOL, contract=CONTRACT, max_age_seconds=5.0, now=now)
     assert result.available is False
     assert result.reason is QuoteUnavailableReason.INVALID_PAYLOAD
 
@@ -789,9 +758,7 @@ def test_md_health_missing_is_none() -> None:
     assert reader.read_md_health_sync(7) is None
 
 
-async def test_ordinary_open_unaffected_by_tq_fallback(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ordinary_open_unaffected_by_tq_fallback(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """普通开仓不走保护单路径：TQ 回退价格绝不进入 _read_quote 的 LIVE 执行源。"""
     monkeypatch.setattr(tg_module, "database", db)
     [(owner_id, account_id, _)] = await _seed(db)
@@ -807,4 +774,3 @@ async def test_ordinary_open_unaffected_by_tq_fallback(
     )
     assert snapshot.available is False
     assert snapshot.reason is QuoteUnavailableReason.CTP_NO_TICK
-

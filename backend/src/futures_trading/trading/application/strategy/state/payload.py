@@ -54,9 +54,7 @@ def _instance_state_payload(
     """构造 ``GET .../state`` 响应：每品种 phase/reason/持仓/更新时间 + declared。"""
     rule_ids_by_symbol = _instance_rule_ids(instance)
     universe = instance_universe(instance)
-    state_by_rule = {
-        (row.symbol, row.rule_id or ""): row for row in states
-    }
+    state_by_rule = {(row.symbol, row.rule_id or ""): row for row in states}
     ownership_by_symbol = {row.symbol: row for row in ownership_rows}
     if symbol is not None:
         wanted = [symbol]
@@ -79,9 +77,7 @@ def _instance_state_payload(
         for rule_id in rule_ids:
             rule_state = state_by_rule.get((current_symbol, rule_id))
             rule_last_bars = (
-                dict(rule_state.last_bars)
-                if rule_state is not None and isinstance(rule_state.last_bars, dict)
-                else {}
+                dict(rule_state.last_bars) if rule_state is not None and isinstance(rule_state.last_bars, dict) else {}
             )
             entry = {
                 "machine_state": rule_state.machine_state if rule_state is not None else None,
@@ -90,12 +86,8 @@ def _instance_state_payload(
                 "error_state": rule_state.error_state if rule_state is not None else "NORMAL",
                 "data_gap": bool(rule_state.data_gap) if rule_state is not None else False,
                 "last_bars": rule_last_bars,
-                "last_event_seq": (
-                    int(rule_state.last_event_seq or 0) if rule_state is not None else 0
-                ),
-                "updated_at": (
-                    _local_iso(rule_state.updated_at) if rule_state is not None else None
-                ),
+                "last_event_seq": (int(rule_state.last_event_seq or 0) if rule_state is not None else 0),
+                "updated_at": (_local_iso(rule_state.updated_at) if rule_state is not None else None),
                 # CTP-E 观测字段：DB 只持久化 state/last_bars，不保存 bar source
                 # 与运行期阻断；回源时如实给 null，不伪造（真实值优先取 Redis）。
                 "last_bar_source": None,
@@ -144,9 +136,7 @@ def _instance_state_payload(
     }
 
 
-def _state_base_payload(
-    instance: StrategyInstance, strategy: Strategy
-) -> dict[str, Any]:
+def _state_base_payload(instance: StrategyInstance, strategy: Strategy) -> dict[str, Any]:
     """状态 API 顶层元数据（DB 权威）；``symbols`` 由 Redis 或 DB 填充。"""
     return {
         "instance_id": instance.instance_id,
@@ -154,11 +144,7 @@ def _state_base_payload(
         "schema_version": STATE_EVENT_SCHEMA_VERSION,
         "status": instance.status,
         "runtime_kind": instance.runtime_kind,
-        "plan_source": (
-            instance.plan_snapshot.get("source")
-            if isinstance(instance.plan_snapshot, dict)
-            else None
-        ),
+        "plan_source": (instance.plan_snapshot.get("source") if isinstance(instance.plan_snapshot, dict) else None),
         "last_event_seq": int(instance.last_event_seq or 0),
         "heartbeat_at": _local_iso(instance.last_heartbeat_at),
         "updated_at": _local_iso(instance.updated_at),
@@ -208,9 +194,7 @@ def _cached_state_payload(
     """
     cached_symbols = cached.get("symbols")
     raw_symbols = dict(cached_symbols) if isinstance(cached_symbols, dict) else {}
-    symbols = {
-        key: _with_observability_fields(value) for key, value in raw_symbols.items()
-    }
+    symbols = {key: _with_observability_fields(value) for key, value in raw_symbols.items()}
     if symbol is not None:
         item = symbols.get(symbol)
         symbols = {symbol: item} if item is not None else {}
@@ -245,25 +229,14 @@ async def get_instance_state(
         if cached is not None:
             cached_symbols = cached.get("symbols")
             if isinstance(cached_symbols, dict) and (
-                (symbol is None and cached_symbols)
-                or (symbol is not None and symbol in cached_symbols)
+                (symbol is None and cached_symbols) or (symbol is not None and symbol in cached_symbols)
             ):
-                return _cached_state_payload(
-                    instance, strategy, cached, symbol=symbol
-                )
-        stmt = select(StrategySymbolState).where(
-            StrategySymbolState.instance_id == instance_id
-        )
+                return _cached_state_payload(instance, strategy, cached, symbol=symbol)
+        stmt = select(StrategySymbolState).where(StrategySymbolState.instance_id == instance_id)
         if symbol is not None:
             stmt = stmt.where(StrategySymbolState.symbol == symbol)
         states = list(
-            (
-                await session.execute(
-                    stmt.order_by(
-                        StrategySymbolState.symbol, StrategySymbolState.rule_id
-                    )
-                )
-            )
+            (await session.execute(stmt.order_by(StrategySymbolState.symbol, StrategySymbolState.rule_id)))
             .scalars()
             .all()
         )
@@ -272,21 +245,11 @@ async def get_instance_state(
             StrategyPositionOwnership.released_at.is_(None),
         )
         if symbol is not None:
-            ownership_stmt = ownership_stmt.where(
-                StrategyPositionOwnership.symbol == symbol
-            )
+            ownership_stmt = ownership_stmt.where(StrategyPositionOwnership.symbol == symbol)
         ownership_rows = list(
-            (
-                await session.execute(
-                    ownership_stmt.order_by(StrategyPositionOwnership.symbol)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(ownership_stmt.order_by(StrategyPositionOwnership.symbol))).scalars().all()
         )
-        return _instance_state_payload(
-            instance, strategy, states, ownership_rows, symbol=symbol
-        )
+        return _instance_state_payload(instance, strategy, states, ownership_rows, symbol=symbol)
 
 
 async def list_instance_events(
@@ -326,15 +289,7 @@ async def list_instance_events(
             stmt = stmt.where(StrategyStateEvent.symbol == symbol)
         if event_type is not None:
             stmt = stmt.where(StrategyStateEvent.event_type == event_type)
-        rows = list(
-            (
-                await session.execute(
-                    stmt.order_by(StrategyStateEvent.seq).limit(limit + 1)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = list((await session.execute(stmt.order_by(StrategyStateEvent.seq).limit(limit + 1))).scalars().all())
         has_more = len(rows) > limit
         items = rows[:limit]
         return {

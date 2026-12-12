@@ -74,9 +74,7 @@ def parse_ctp_session_profile(value: object) -> CtpSessionProfile:
     try:
         return CtpSessionProfile(text.upper())
     except ValueError as exc:
-        raise ValueError(
-            "CTP 服务窗口 profile 仅支持 STANDARD / SIMNOW_7X24 / DAY_ONLY"
-        ) from exc
+        raise ValueError("CTP 服务窗口 profile 仅支持 STANDARD / SIMNOW_7X24 / DAY_ONLY") from exc
 
 
 def ctp_session_profile_or_default(value: object) -> CtpSessionProfile:
@@ -100,9 +98,7 @@ def _in_day_only_window(moment: datetime) -> bool:
     return DAY_ONLY_OPEN_MINUTES <= minutes <= DAY_ONLY_CLOSE_MINUTES
 
 
-def in_ctp_service_window(
-    profile: CtpSessionProfile, now: datetime | None = None
-) -> bool:
+def in_ctp_service_window(profile: CtpSessionProfile, now: datetime | None = None) -> bool:
     """是否处于 CTP 前置服务窗口（naive 北京本地时间，禁止 +8/tz 转换）。
 
     - ``SIMNOW_7X24``：每天 ``[16:00, 次日 09:00)``，不区分周末/节假日；
@@ -133,9 +129,7 @@ def in_market_session_window(
     return in_trading_window(symbols, now)
 
 
-def trade_connection_allowed(
-    profile: CtpSessionProfile, now: datetime | None = None
-) -> bool:
+def trade_connection_allowed(profile: CtpSessionProfile, now: datetime | None = None) -> bool:
     """交易 worker 是否允许建连（trade_gateway 用）。
 
     ``STANDARD`` 使用通用交易宽窗口，用覆盖全部夜盘档位的探针品种，不依赖账号
@@ -150,10 +144,7 @@ def trade_connection_allowed(
     if in_trading_window(TRADE_WINDOW_PROBE_SYMBOLS, moment):
         return True
     minutes = moment.hour * 60 + moment.minute
-    return (
-        moment.weekday() < 5
-        and 15 * 60 + 5 < minutes <= TRADE_WINDOW_DAY_CLOSE_MINUTES
-    )
+    return moment.weekday() < 5 and 15 * 60 + 5 < minutes <= TRADE_WINDOW_DAY_CLOSE_MINUTES
 
 
 def _next_day_only_open(moment: datetime) -> datetime:
@@ -172,9 +163,7 @@ def _next_day_only_open(moment: datetime) -> datetime:
     return moment + timedelta(days=1)
 
 
-def next_ctp_service_open(
-    profile: CtpSessionProfile, now: datetime | None = None
-) -> datetime:
+def next_ctp_service_open(profile: CtpSessionProfile, now: datetime | None = None) -> datetime:
     """下一次 CTP 服务窗口开启时刻（用于窗口外日志）。
 
     ``SIMNOW_7X24``：窗口内返回次日 16:00，窗口外返回当天 16:00；
@@ -190,9 +179,7 @@ def next_ctp_service_open(
     if profile is not CtpSessionProfile.SIMNOW_7X24:
         return moment
     minutes = moment.hour * 60 + moment.minute
-    opens_today = minutes >= SIMNOW_7X24_CLOSE_MINUTES and (
-        minutes < SIMNOW_7X24_OPEN_MINUTES
-    )
+    opens_today = minutes >= SIMNOW_7X24_CLOSE_MINUTES and (minutes < SIMNOW_7X24_OPEN_MINUTES)
     anchor = moment if opens_today else moment + timedelta(days=1)
     return anchor.replace(hour=16, minute=0, second=0, microsecond=0)
 
@@ -202,9 +189,7 @@ def next_ctp_service_open(
 _NEXT_TRADE_CONNECTION_SEARCH_DAYS = 14
 
 
-def next_trade_connection_open(
-    profile: CtpSessionProfile, now: datetime | None = None
-) -> datetime:
+def next_trade_connection_open(profile: CtpSessionProfile, now: datetime | None = None) -> datetime:
     """下一次交易连接窗口开启时刻（结算拉取等调度方使用）。
 
     与 ``trade_connection_allowed`` **同口径**：窗口内直接返回 ``now``（不误

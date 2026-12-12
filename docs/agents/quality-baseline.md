@@ -172,7 +172,7 @@
 | 死代码 | vulture/knip 首次审计结果 | 新增文件 0；新增导出/依赖必须被引用 | `vulture` / `knip` |
 | 依赖方向 | 现有违规登记例外（infra→app 22、router→infra 34） | 新增违规 0 | `import-linter` + 自定义检查 |
 | 循环依赖 | 首次 `madge/import-linter` 审计结果 | 新增 0 | `madge --circular` / import-linter 层契约 |
-| 重复代码 | jscpd 全量基线（块数/百分比） | diff 重复块增量 ≤ 0 | `jscpd`（min-tokens 建议 100） |
+| 重复代码 | jscpd 全量基线（clones/duplicated_lines；percentage 仅记录与证据） | diff 重复块增量 ≤ 0 | `jscpd`（min-tokens 建议 100） |
 | 文件体量 | > 3000 行冻结清单；1500–3000 预警 | 新文件上限；被改文件净增上限 | `scripts/quality/file_size.py` |
 | `noqa` / `type: ignore` | 434 / 103 | 只减不增；新增必须带规则+原因 | 计数脚本 |
 | 测试 helper 重复 | 已知 helper 名清单 | 新增重复定义 = 0 | 自定义 AST/grep 检查 |
@@ -272,8 +272,11 @@ scripts/quality/
 - **重复块（jscpd）**：`scripts/quality/duplication.py` 包装 jscpd，后端配置
   `.jscpd.json`、前端配置 `frontend/.jscpd.json`（均 `minTokens=100`、`minLines=10`）；
   排除 `migrations/generated/二进制/node_modules/dist`，**不排除任何 `tests/`**。
-  `baseline/duplication.json` 冻结 `clones`/`duplicated_lines`/`percentage`（`lines`/`sources`
-  仅记录，不判定）。当前基线：后端 202 块 / 4,661 行 / 1.92%，前端 84 块 / 2,024 行 / 1.82%。
+  `baseline/duplication.json` 冻结 `clones`/`duplicated_lines`/`percentage`/`lines`/`sources`；
+  门禁只判**绝对重复量**（`clones`/`duplicated_lines`），`percentage` 仅报告，只有绝对量
+  同步上升时才作为失败证据；`lines`/`sources` 只记录（§3.23 口径修正）。
+  当前基线（2026-12-06 快照，最新值见 §3.23）：后端 202 块 / 4,661 行 / 1.92%，
+  前端 84 块 / 2,024 行 / 1.82%。
 - **入口**：`ratchet.sh backend|frontend|all` 已接入上述两项；`baseline` 一并生成/收紧；
   `explain helper:<名称>`、`explain dup:<范围>` 可定位。工具/配置/基线缺失一律 fail-closed。
 
@@ -852,6 +855,154 @@ fail-closed/消费循环/对账/重试语义**。
 - **非目标**：不改 `frontend/eslint.config.js`（ESLint 层由 frontend 角色处理）；
   不新增依赖；不提供 baseline/兼容放行。
 
+### 3.21 WQ-DUP 测试重复块收口（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md` §14（WQ-DUP）。承接 §3.17 的受控
+re-baseline：WQ-B1 删除行尾 noqa 后，jscpd 判重条件（minTokens=100 / minLines=10）
+暴露出原本被注释差异掩盖的测试 setup 重复，本批把重复数收回到 WQ-B1 之前的水平以下。
+
+- **定位方法**：以 WQ-B1 前一提交 `d421d2b`（196 块/4491 行）为基点，对基点与工作区
+  各跑一次 jscpd，并对每个重复块读取对应行区间、剥离 `# noqa` 后做文本哈希判等；
+  得到与派发事实一致的 **+8 / −3（196→201）**。按行号直接对比会因 noqa 行删除产生
+  大量伪新增（29/24），不能作为定位依据。
+- **新增 8 块处理**（全部为测试 setup 重复，未改任何断言语义）：
+
+  | 重复块 | 处理 |
+  |---|---|
+  | `tests/infrastructure/test_ctp_adapters.py` 内部 5 块（fake worker 启动 + 网关构造 + 首笔 submit + OrderRef，跨 9 个回调用例的不同公共子段） | 抽 `_start_trade_gateway(monkeypatch)` helper，返回 `(gateway, records, order, ref)`；9 个用例改为一行调用，`try/finally` 与回调、断言保持原样 |
+  | `tests/processes/test_protective_engine.py` ↔ `tests/processes/test_trade_gateway.py` 2 块（dry-run 网关 + `_account_environments="SIM"` + `_protective_tick` 固定行情 + try/close） | 抽 `tests/processes/_protective_gateway_support.py::protective_gateway` async context manager；两个文件 7 个用例共用（含抽取后连带收口的 partial_fill/plan_failure），退出时仍关闭 quote redis |
+  | `tests/processes/test_trade_gateway.py` 内部 1 块（rearm cooldown 与 rearm exhausted 的网关构造） | 复用同一 `protective_gateway`；两处 tick 时间保持原 `datetime.now()`（naive），默认 helper 仍为 UTC |
+
+  抽取后 `test_protective_partial_fill_*` 与 `test_protective_plan_failure_*` 之间新
+  形成 1 块（原与已改用例共享前缀），用同一 helper 一并收口；最终对比基点 **新增 0 块**。
+- **基线变化**（只更新 backend，frontend 未改）：clones **201→182**、
+  duplicated_lines **4582→4223**、percentage **1.81255%→1.671158%**；均低于
+  WQ-B1 前基线 196/4519。基线数值由
+  `python3 scripts/quality/duplication.py baseline --update --scope backend --reason "WQ-DUP 消除 WQ-B1 暴露的测试重复"`
+  生成，未手工编辑；脚本当前不把 `--reason` 写入 JSON，按 §3.17 既有口径补回顶层
+  `reason` 审计字段（不属于门禁数值）。`.jscpd.json` 的 minTokens/minLines 与 ignore 未改。
+- **覆盖保持**：未删除测试文件/用例，未删减断言、异常分支或场景；只把重复 setup 换成
+  helper 调用。消失的块（含 WQ-B1 前后的 3 块）均为 noqa 行差异或本次抽取后的块边界
+  变化，不是删除覆盖。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → 0（182/4223/1.6712%）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → 0（test-helpers 另有
+    `_FakeRedis 7<8`、`_tick 3<4` 的可收紧 INFO，本批不扩大范围）；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → 0；
+  - 定向 pytest：`test_protective_engine.py` + `test_ctp_adapters.py` +
+    `test_trade_gateway.py` → **215 passed**（26.64s）。
+- **非目标**：不改 `backend/src` 业务代码；不新增 noqa、不启用/禁用 lint 规则、
+  不改 jscpd 配置；不跑 T2 全量（本批只改测试结构）。
+
+### 3.22 WQ-SLF src SLF001 收口（2026-12-12）
+
+设计页：`docs/agents/wave-noqa-cleanup.md` §14（WQ-SLF）。承接 WQ-B1 的“先行为零
+风险”，本批把 `backend/src` 的 28 条 `SLF001` 全部改为公开/受控窄接口，**未保留
+任何 `SLF001` noqa**；未加 `src/**` per-file-ignore，未改 lint 规则，未改状态机/交易行为。
+
+- **消除方式**（按文件，28→0）：
+
+  | 位置 | 处理 |
+  |---|---|
+  | `strategy/live/strategy_live_code_context.py`（19） | 不再直接读写 runtime 私有字段；`_CodeRuntimeView` Protocol 改为声明窄接口 `evaluation_timeframes`/`watermark`/`has_symbol`/`closed_bars`/`indicator_*`/`rule_state`/`ensure_rule_state`/`append_log`/`emit_phase_changed`，实现由 `CodeLiveRuntime` 提供 |
+  | `strategy/live/strategy_runtime.py`（6） | 指标缓存改走两 runtime 共享的 `IndicatorCacheMixin`；`pipeline._instruments` 改走 `SignalPipeline.register_instrument` |
+  | `strategy/dry_run/strategy_dry_run.py`（2） | `IrLiveRuntime.set_cost_model` / `CodeLiveRuntime.set_sandbox_timeout` 受控配置方法替代私有赋值 |
+  | `processes/live_sandbox_worker.py`（1） | `LiveCodeWorker._drain_logs` 重命名为公共 `drain_logs`（取后清空语义不变） |
+
+- **新增文件**：`strategy/live/strategy_indicator_cache.py`（`IndicatorCacheMixin` +
+  `IndicatorKey`）。`CodeLiveRuntime` 与 `StrategyRuntime` 共用同一套受控指标缓存读写，
+  避免两个适配器各写一份私有访问；已在 `backend/.module-boundaries.toml` 显式登记到
+  `strategy` 域（`domain_registry` / `module_boundaries` / import-linter 均绿）。
+- **行为等价**：`closed_bars` 返回内部列表副本后再切片（原为内部列表切片）；`rule_state`
+  只读且不创建条目、`ensure_rule_state` 保留原 `setdefault` 语义；`emit_phase_changed`
+  透传原 `_emit(PHASE_CHANGED, …)` 参数；指标缓存键/写回顺序与 `prev` 读取不变；
+  dry-run 的 setter 只做原字段赋值（`set_sandbox_timeout` 额外 `float()` 归一）。
+- **基线变化**：`noqa_policy.json` 的 `backend/src.SLF001 28→0`、
+  `metrics.json` 的 `backend_src_noqa 378→350`；均由
+  `python3 scripts/quality/noqa_policy.py baseline --update --reason "WQ-SLF 消除 backend/src SLF001（28→0）"`
+  与 `python3 scripts/quality/metrics.py baseline --scope backend --update --reason "…"` 生成，
+  重复执行哈希不变（幂等）。`scripts/quality` 的 1 条测试内部 `SLF001` 保持不动。
+- **命令与结果**：
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → 0（含 RUF100）；
+  - `python3 scripts/quality/noqa_policy.py check --scope all` → 0；
+  - `python3 scripts/quality/metrics.py check --scope backend` → 0（350 已收紧）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → 0（import-linter 5 kept/0 broken）；
+  - 容器内 `mypy src` → Success（281 source files）；
+  - 定向 pytest 两批：`test_strategy_live_runtime`/`test_strategy_runtime`/
+    `test_strategy_runtime_roll_state`/`test_strategy_dry_run`/`test_strategy_dry_run_gate`/
+    `test_live_sandbox_worker`/`test_strategy_live_core`/`test_strategy_dry_run_bwrap` →
+    **230 passed**；`test_strategy_sdk_v2`/`test_strategy_sdk`/`test_strategy_live_execution`/
+    `test_strategy_live_gate`/`test_strategy_ir_runtime`/`test_strategy_ir_cost`/
+    `test_strategy_runtime_pending`/`test_strategy_runtime_state`/
+    `test_strategy_live_ctp_bars`/`test_trade_gateway` → **366 passed**。
+- **非目标**：不改 src 目录级忽略；不公开可写内部状态集合（`_closed`/`_states` 等仍由
+  runtime 封装，只暴露窄方法）；不跑 T2 全量（本批为质量门禁收口，行为不变）。
+
+### 3.23 WQ-FMT ruff format 历史债（2026-12-12）
+
+范围：**仅 `backend/`**（`backend/src`/`tests`/`scripts`/`migrations`），不改
+`frontend/`、不改 `.devcontainer/` 业务逻辑、不改任何业务语义。
+
+- **命令**：`backend/.venv/bin/ruff format backend/`（ruff 0.17.1）。
+- **前后文件数**：格式化前 `--check` 为 **652 个文件**（477 待重排 + 175 已合规）；
+  格式化后 **652 files already formatted**（0 待重排）。
+- **diff 规模**：`git diff --stat -- backend` = **478 files changed, +8123 / −20236**
+  （净减行来自把历史过度换行的代码合回单行；frontend 未因本批变化）。
+- **格式化连带的最小修复**（均为拆行后抑制/忽略落点失效，非业务改动）：
+  - `strategy/live/strategy_ir_runtime.py`：`# type: ignore[arg-type]` 原在整条调用
+    末行，拆行后 mypy 报错定位到首个参数行；只把该 ignore 移到实际报错参数行
+    （`rule["conditions"],`），未改调用与类型。
+  - 测试替身未用参数：拆行后行尾 noqa 只覆盖最后一个参数，`ARG001/ARG002` 漏抑制。
+    按“只减不增”改为在函数体 `del <参数>` 显式消费，并删除对应 noqa（共 11 条：
+    `test_strategy_live_core.py` 6、`test_trade_gateway.py` 1、
+    `test_trade_gateway_protective_fallback.py` 1、`test_protective_engine.py` 1、
+    `test_settlement_fetcher.py` 1、`test_strategy_core_account_binding.py` 1），
+    未改断言语义、未改 noqa 原因。
+- **验证与退出码**：
+  - `backend/.venv/bin/ruff format --check backend/` → **0**（652 already formatted）；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache`
+    → **0**（All checks passed，含 RUF100）；
+  - `python3 scripts/quality/noqa_policy.py check --scope all` → **0**
+    （backend/tests total 110→95、unreasoned 67→52，均低于 baseline）；
+  - `python3 scripts/quality/tests/test_noqa_policy.py` → **0**（17 tests OK）；
+    `test_metrics.py` → **0**（4 tests OK）；
+  - 容器内 `mypy --cache-dir /tmp/mypy-cache-wqfmt2 src` → **0**
+    （Success: no issues found in 281 source files，缓存用临时目录）；
+  - 定向 pytest（受 `del`/ignore 影响的 7 个文件）→ **0**；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **1（唯一失败项见下）**，
+    其余 file_size/metrics/noqa/test_helpers/naming/module_boundaries/import-linter/vulture 全绿。
+- **门禁口径修正：duplication 主指标改为绝对重复量**。格式化后 clones **182→176**、
+  duplicated_lines **4223→4061** 均下降（本应是收紧），但总行数 **252699→241076**
+  （格式化合行后大幅缩小分母），使 percentage **1.671158%→1.684531%** 上升。
+  原门禁把 percentage 与绝对量并列“只减不增”，会把纯格式批次误判为重复增长。修正：
+  - `scripts/quality/duplication.py`：`GATED_METRICS` 改为 **clones + duplicated_lines**；
+    percentage 仍报告/记录，只有 clones 或 duplicated_lines 也上升时才作为失败证据
+    （判定集中在纯函数 `judge()`），否则只打 INFO“分母效应”。
+  - `baseline --update` 仍拒绝 clones/duplicated_lines 上升；允许 percentage 因分母
+    单独变化（打印 INFO），并把 `--reason` 写入基线顶层 `reason`。
+  - 未新增 `--allow-increase`：真实重复增长仍失败——clones/duplicated_lines 任一上升即
+    失败；两者上升时 percentage 额外作为失败证据，不会被分母效应放过。
+- **baseline 变化**（只用脚本更新 backend，frontend 未动）：
+  clones **182→176**、duplicated_lines **4223→4061**、percentage
+  **1.671158%→1.684531%**、lines **252699→241076**、sources **560→561**；顶层
+  `reason` = “WQ-FMT 格式化减少总行导致 percentage 分母效应；绝对重复量下降”。
+  由 `python3 scripts/quality/duplication.py baseline --update --scope backend --reason "…"`
+  生成，未手工编辑。
+- **新增自测**：`scripts/quality/tests/test_duplication.py`（9 tests，纯标准库、mock jscpd）：
+  “clones/lines 下降 + percentage 上升 → 通过并输出分母效应”“clones 上升 + percentage
+  上升 → 失败且 percentage 作为证据”“baseline --update 拒绝 clones 上升 / 允许百分比
+  单独变化并写 reason”。
+- **口径修正后复跑**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → **0**
+    （176 块/4061 行/1.6845%，percentage 仅输出 + INFO）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（全部子检查绿，
+    import-linter 5 kept/0 broken）；
+  - `python3 scripts/quality/tests/test_duplication.py` → **0**（9 tests OK）；
+  - `backend/.venv/bin/ruff check scripts/quality/duplication.py
+    scripts/quality/tests/test_duplication.py --no-cache` → **0**。
+- **非目标**：不跑 T2 全量（本批纯格式，`r0f` 由 test 角色统一跑）；不改 jscpd 配置；
+  不改 migration/业务代码；不 commit。
+
 ---
 
 ## 4. 不变量（逐条可检验）
@@ -964,7 +1115,7 @@ fail-closed/消费循环/对账/重试语义**。
 | QG-05 | 依赖方向契约 | `cd backend && .venv/bin/lint-imports` | 退出 0；新增 `infrastructure → application` 时退出非 0 |
 | QG-06 | 无新增循环依赖 | `cd frontend && npx madge --circular src`；后端 import-linter | 退出 0；注入临时环后非 0 |
 | QG-07 | 新增文件无死代码 | `cd backend && .venv/bin/vulture src --min-confidence 80`；`cd frontend && npx knip --include files,exports,dependencies` | baseline 不上升；新增文件 0 命中 |
-| QG-08 | 无新增重复块 | `python3 scripts/quality/duplication.py check --scope all`（或 `ratchet.sh check`） | `clones`/`duplicated_lines`/`percentage` 不高于 baseline；`lines`/`sources` 仅记录 |
+| QG-08 | 无新增重复块 | `python3 scripts/quality/duplication.py check --scope all`（或 `ratchet.sh check`） | `clones`/`duplicated_lines` 不高于 baseline；`percentage` 仅记录（绝对量同步上升时作失败证据）；`lines`/`sources` 仅记录 |
 | QG-09 | 抑制注释只减不增 | `bash scripts/quality/ratchet.sh check` | `noqa`/`type: ignore` 计数 ≤ baseline |
 | QG-10 | 测试 helper 不重复 | `python3 scripts/quality/test_helpers.py check --scope all`（或 `ratchet.sh check`） | 新增同名重复定义 = 0；存量次数只减不增 |
 | QG-11 | CI 质量门禁 | GitLab pipeline `quality` stage | 干净树绿；注入违规红 |

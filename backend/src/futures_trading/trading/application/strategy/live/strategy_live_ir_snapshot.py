@@ -45,9 +45,11 @@ class _IrSnapshotBase:
     _late_fills: list[LateFill]
     _live_exec_seen: set[tuple[str, datetime]]
     _rules: dict[str, dict[str, object]]
+
     @property
     def ownership_view(self) -> dict[str, OwnershipView]:
         raise NotImplementedError
+
     _emit: Callable[..., None]
     _new_state: Callable[..., _RuleState]
 
@@ -77,8 +79,7 @@ class IrSnapshotMixin(_IrSnapshotBase):
                 )
             )
         decided = tuple(
-            DecidedBar(symbol, tf, rule_id, bar_ts)
-            for (symbol, tf, rule_id), bar_ts in self._decided.items()
+            DecidedBar(symbol, tf, rule_id, bar_ts) for (symbol, tf, rule_id), bar_ts in self._decided.items()
         )
         return LiveRuntimeSnapshot(
             instance_id=self.instance_id,
@@ -97,12 +98,8 @@ class IrSnapshotMixin(_IrSnapshotBase):
             raise ValidationError("恢复快照与运行时实例/kind 不匹配")
         # C5：DB timestamptz 读出为 aware，运行时 bar/水位是 naive 本地时间；
         # 恢复边界统一换回本地 naive，避免 aware/naive 混比 TypeError。
-        watermark = (
-            _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
-        )
-        if watermark is not None and (
-            self._watermark is None or watermark > self._watermark
-        ):
+        watermark = _local_naive(snapshot.watermark) if snapshot.watermark is not None else None
+        if watermark is not None and (self._watermark is None or watermark > self._watermark):
             self._watermark = watermark
         self._seq = snapshot.last_event_seq
         self._intent_records.clear()
@@ -124,17 +121,12 @@ class IrSnapshotMixin(_IrSnapshotBase):
             state.machine_state = item.machine_state
             state.phase = item.phase
             state.reason = item.reason
-            state.last_bars = {
-                tf: _local_naive(bar_ts) for tf, bar_ts in item.last_bars.items()
-            }
+            state.last_bars = {tf: _local_naive(bar_ts) for tf, bar_ts in item.last_bars.items()}
             state.cooldown = dict(item.cooldown)
             state.data_gap = item.data_gap
             state.error_state = item.error_state
             state.last_condition = item.last_condition
-            state.last_evaluated_by_tf = {
-                tf: _local_naive(bar_ts)
-                for tf, bar_ts in item.last_evaluated_by_tf.items()
-            }
+            state.last_evaluated_by_tf = {tf: _local_naive(bar_ts) for tf, bar_ts in item.last_evaluated_by_tf.items()}
         for decided in snapshot.decided:
             bar_ts = _local_naive(decided.bar_ts)
             key = (decided.symbol, decided.timeframe, decided.rule_id)
@@ -157,9 +149,7 @@ class IrSnapshotMixin(_IrSnapshotBase):
         self._pending.clear()
         self._positions.clear()
         for symbol, opens in self._exec_open_ts.items():
-            self._exec_bar_index[symbol] = (
-                bisect_right(opens, watermark) if watermark is not None else 0
-            )
+            self._exec_bar_index[symbol] = bisect_right(opens, watermark) if watermark is not None else 0
         self._recovering = True
         if watermark is not None:
             self._emit(

@@ -36,9 +36,7 @@ def load_manifest(manifest_path: Path) -> tuple[Path, list[dict[str, Any]]]:
     return data_root, entries
 
 
-def verify_backup(
-    manifest_path: Path, entry: dict[str, Any], data_root: Path
-) -> tuple[Path, Path]:
+def verify_backup(manifest_path: Path, entry: dict[str, Any], data_root: Path) -> tuple[Path, Path]:
     """校验备份存在且 sha256 与 manifest 一致，返回 ``(backup_path, target)``。"""
     backup_path = manifest_path.parent / str(entry["backup"])
     target = data_root / str(entry["relpath"])
@@ -47,10 +45,10 @@ def verify_backup(
     actual = sha256_file(backup_path)
     if actual != entry["sha256_before"]:
         raise ManifestError(
-            f"备份校验失败，已中止全部回滚: {backup_path} "
-            f"(期望 {entry['sha256_before']}，实际 {actual})"
+            f"备份校验失败，已中止全部回滚: {backup_path} (期望 {entry['sha256_before']}，实际 {actual})"
         )
     return backup_path, target
+
 
 def rollback_manifest(manifest_path: Path, *, dry_run: bool = False) -> int:
     """按 manifest 逐文件校验后原子回滚；任一校验失败整体中止（fail-closed）。
@@ -85,8 +83,7 @@ def rollback_manifest(manifest_path: Path, *, dry_run: bool = False) -> int:
             return 2
         if sha256_file(target) != expected_after:
             print(
-                f"[错误] 目标文件在 apply 后被其它写入修改，已中止全部回滚"
-                f"（避免覆盖丢失）: {target}",
+                f"[错误] 目标文件在 apply 后被其它写入修改，已中止全部回滚（避免覆盖丢失）: {target}",
                 flush=True,
             )
             return 2
@@ -110,11 +107,11 @@ def rollback_manifest(manifest_path: Path, *, dry_run: bool = False) -> int:
             print(f"[错误] 恢复后校验失败: {target}", flush=True)
             return 2
     print(
-        f"[完成] {'预览' if dry_run else '回滚'} {len(verified)} 个文件"
-        f"（manifest={manifest_path}）",
+        f"[完成] {'预览' if dry_run else '回滚'} {len(verified)} 个文件（manifest={manifest_path}）",
         flush=True,
     )
     return 0
+
 
 def add_common_repair_args(parser: Any) -> None:
     """Argparse 公共安全参数：默认 dry-run、显式 --apply、--rollback。"""
@@ -164,10 +161,8 @@ def print_scan_summary(
         )
     for path, rows, changed, samples in changes[:20]:
         print(
-            f"  {path.relative_to(data_root)}: {changed}/{rows} 行 "
-            f"样本={samples[:5]}",
+            f"  {path.relative_to(data_root)}: {changed}/{rows} 行 样本={samples[:5]}",
             flush=True,
         )
     if len(changes) > 20:
         print(f"  ... 其余 {len(changes) - 20} 个变更文件未展开", flush=True)
-

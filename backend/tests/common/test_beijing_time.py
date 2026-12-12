@@ -75,9 +75,7 @@ def test_trading_day_cst_aware_utc_matches_cst_wall_clock() -> None:
 
 
 def test_sql_cst_date_compiles_to_cst_date_expression() -> None:
-    compiled = str(
-        bt.sql_cst_date(Settlement.date).compile(compile_kwargs={"literal_binds": True})
-    )
+    compiled = str(bt.sql_cst_date(Settlement.date).compile(compile_kwargs={"literal_binds": True}))
     assert compiled.startswith("date(")
     assert "timezone('Asia/Shanghai'" in compiled
 

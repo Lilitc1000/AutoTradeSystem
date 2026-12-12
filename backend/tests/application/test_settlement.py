@@ -66,13 +66,8 @@ def test_snapshot_window_starts_at_1530_cst() -> None:
 
 def test_parse_csv_direction_aliases() -> None:
     """F-56：中文“多/空”与英文别名必须正确映射，不得都落到 SHORT。"""
-    groups = parse_settlement_csv(
-        "合约,方向,持仓量\nrb2701,多,2\nrb2701,空,1\nhc2701,LONG,1\nhc2701,SELL,1\n"
-    )
-    directions = {
-        (item.contract, item.direction): item.quantity
-        for item in groups[0]["positions"]
-    }
+    groups = parse_settlement_csv("合约,方向,持仓量\nrb2701,多,2\nrb2701,空,1\nhc2701,LONG,1\nhc2701,SELL,1\n")
+    directions = {(item.contract, item.direction): item.quantity for item in groups[0]["positions"]}
     assert directions == {
         ("rb2701", "LONG"): Decimal("2"),
         ("rb2701", "SHORT"): Decimal("1"),
@@ -186,9 +181,7 @@ async def _seed_trade(db, *, account_id: int, instance_id: str, quantity: str) -
 
 
 @pytest.mark.asyncio
-async def test_import_settlement_diff_only_selected_account(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_settlement_diff_only_selected_account(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """A 的结算 diff 只含 A 持仓，B 数据不参与。"""
     await _seed_trade(db, account_id=101, instance_id="si-a", quantity="2")
     await _seed_trade(db, account_id=102, instance_id="si-b", quantity="5")
@@ -213,9 +206,7 @@ async def test_import_settlement_diff_only_selected_account(
     assert result_b["ok"] is True
     assert result_b["local_position_count"] == 1
     async with db.session() as session:
-        rows = (
-            await session.execute(select(models.Settlement).order_by(models.Settlement.id))
-        ).scalars().all()
+        rows = (await session.execute(select(models.Settlement).order_by(models.Settlement.id))).scalars().all()
     assert [(row.account_id, row.source) for row in rows] == [
         (101, "ctp:101"),
         (102, "ctp:102"),
@@ -228,9 +219,7 @@ async def test_import_settlement_diff_only_selected_account(
         positions=[SettlementPosition("rb2701", "LONG", Decimal("2"))],
     )
     async with db.session() as session:
-        assert (
-            await session.execute(select(models.Settlement))
-        ).scalars().all().__len__() == 2
+        assert (await session.execute(select(models.Settlement))).scalars().all().__len__() == 2
 
 
 async def _seed_extra_trade(
@@ -277,9 +266,7 @@ async def _seed_extra_trade(
 
 
 @pytest.mark.asyncio
-async def test_import_settlement_diff_uses_account_level_projection(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_settlement_diff_uses_account_level_projection(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """3 实例各开 1 + manual 平 3：账号级 diff 应为空（实例级会报 4 条差异）。"""
     await _seed_trade(db, account_id=201, instance_id="strategy-a", quantity="1")
     for tag, instance_id in (("b", "strategy-b"), ("c", "strategy-c")):
@@ -317,9 +304,7 @@ async def test_import_settlement_diff_uses_account_level_projection(
 
 @pytest.mark.asyncio
 @pytest.mark.asyncio
-async def test_import_persists_original_positions(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_persists_original_positions(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """结算单原始持仓必须留档（含缺失均价 None），供以后重算。"""
     await _seed_trade(db, account_id=301, instance_id="si-pos", quantity="2")
     monkeypatch.setattr(settlement_module, "database", db)
@@ -336,9 +321,7 @@ async def test_import_persists_original_positions(
     )
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "ctp:301")
-            )
+            await session.execute(select(models.Settlement).where(models.Settlement.source == "ctp:301"))
         ).scalar_one()
     assert row.settlement_positions == [
         {
@@ -356,23 +339,19 @@ async def test_import_persists_original_positions(
     ]
 
     # 明确来源无持仓时写 []（区别于旧行 NULL=source_missing），且覆盖不新增行。
-    await settlement_module.import_settlement(
-        date=day, source="ctp:301", account_id=301, positions=[]
-    )
+    await settlement_module.import_settlement(date=day, source="ctp:301", account_id=301, positions=[])
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "ctp:301")
-            )
-        ).scalars().all()
+            (await session.execute(select(models.Settlement).where(models.Settlement.source == "ctp:301")))
+            .scalars()
+            .all()
+        )
     assert len(rows) == 1
     assert rows[0].settlement_positions == []
 
 
 @pytest.mark.asyncio
-async def test_legacy_settlement_row_keeps_null_source_missing(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_legacy_settlement_row_keeps_null_source_missing(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """旧行不回填：settlement_positions IS NULL 即 source_missing。"""
     monkeypatch.setattr(settlement_module, "database", db)
     async with db.session() as session:
@@ -386,19 +365,13 @@ async def test_legacy_settlement_row_keeps_null_source_missing(
         )
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.Settlement).where(
-                    models.Settlement.source == "legacy-null"
-                )
-            )
+            await session.execute(select(models.Settlement).where(models.Settlement.source == "legacy-null"))
         ).scalar_one()
     assert row.settlement_positions is None
 
 
 @pytest.mark.asyncio
-async def test_import_overwrites_positions_idempotently(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_overwrites_positions_idempotently(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """同 (account,date,source) 重复导入覆盖原始持仓，不新增行。"""
     await _seed_trade(db, account_id=302, instance_id="si-overwrite", quantity="2")
     monkeypatch.setattr(settlement_module, "database", db)
@@ -417,10 +390,10 @@ async def test_import_overwrites_positions_idempotently(
     )
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "ctp:302")
-            )
-        ).scalars().all()
+            (await session.execute(select(models.Settlement).where(models.Settlement.source == "ctp:302")))
+            .scalars()
+            .all()
+        )
     assert len(rows) == 1
     assert rows[0].settlement_positions == [
         {
@@ -432,9 +405,7 @@ async def test_import_overwrites_positions_idempotently(
     ]
 
 
-async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """Trade.account_id 与 Order.account_id 不一致时按 coalesce 归属。
 
     订单 101 + 成交 102：成交归 102（Trade 优先），101 的结算不得看到该持仓；
@@ -486,9 +457,7 @@ async def test_local_positions_uses_coalesce_owner_for_mismatched_trade(
 
     monkeypatch.setattr(settlement_module, "database", db)
     day = datetime(2026, 11, 2, 16, 0, tzinfo=UTC)
-    order_owner = await settlement_module.import_settlement(
-        date=day, source="ctp:101", account_id=101, positions=[]
-    )
+    order_owner = await settlement_module.import_settlement(date=day, source="ctp:101", account_id=101, positions=[])
     assert order_owner["local_position_count"] == 0
     assert order_owner["position_diffs"] == []
 
@@ -526,9 +495,7 @@ def test_parse_ctp_exposes_seven_sections_for_document() -> None:
 
 
 @pytest.mark.asyncio
-async def test_new_import_without_document_does_not_fabricate_raw(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_new_import_without_document_does_not_fabricate_raw(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """旧调用/测试不传 document 时不伪造原文；后续详情推导 legacy_missing。"""
     async with db.session() as session:
         session.add(
@@ -551,19 +518,17 @@ async def test_new_import_without_document_does_not_fabricate_raw(
     )
     async with db.session() as session:
         settlement = (
-            await session.execute(
-                select(models.Settlement).where(
-                    models.Settlement.source == "manual-no-doc"
-                )
-            )
+            await session.execute(select(models.Settlement).where(models.Settlement.source == "manual-no-doc"))
         ).scalar_one()
         documents = (
-            await session.execute(
-                select(models.SettlementDocument).where(
-                    models.SettlementDocument.settlement_id == settlement.id
+            (
+                await session.execute(
+                    select(models.SettlementDocument).where(models.SettlementDocument.settlement_id == settlement.id)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert documents == []
 
 
@@ -574,39 +539,24 @@ def test_normalize_business_day_uses_cst_natural_day() -> None:
     # naive（表单 YYYY-MM-DD）按 CST 解释。
     assert settlement_module.normalize_business_day(datetime(2026, 11, 3)) == expected
     # aware 输入取 CST 自然日，丢弃时刻。
-    assert (
-        settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 30, tzinfo=cst))
-        == expected
-    )
+    assert settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 30, tzinfo=cst)) == expected
     # 历史 UTC 00:00 行 = CST 08:00，同属 11-03。
-    assert (
-        settlement_module.normalize_business_day(datetime(2026, 11, 3, 0, 0, tzinfo=UTC))
-        == expected
-    )
+    assert settlement_module.normalize_business_day(datetime(2026, 11, 3, 0, 0, tzinfo=UTC)) == expected
     # UTC→CST 自然日边界：15:59:59 仍是 11-03，16:00:00 已跨到 11-04。
-    assert (
-        settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC))
-        == expected
+    assert settlement_module.normalize_business_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == expected
+    assert settlement_module.normalize_business_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(
+        2026, 11, 3, 16, 0, tzinfo=UTC
     )
-    assert settlement_module.normalize_business_day(
-        datetime(2026, 11, 3, 16, 0, tzinfo=UTC)
-    ) == datetime(2026, 11, 3, 16, 0, tzinfo=UTC)
 
 
 def test_cst_day_start_crosses_utc_midnight_at_cst_boundary() -> None:
     """无日期 CSV 的当天零点按 CST 自然日取，UTC 16:00 才换日。"""
-    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)).date() == date(
-        2026, 11, 3
-    )
-    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)).date() == date(
-        2026, 11, 4
-    )
+    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)).date() == date(2026, 11, 3)
+    assert settlement_module._cst_day_start(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)).date() == date(2026, 11, 4)
 
 
 @pytest.mark.asyncio
-async def test_form_naive_and_csv_same_cst_day_upsert_single_row(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_form_naive_and_csv_same_cst_day_upsert_single_row(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """表单 naive 日期与 CSV 文本日期导入同一 CST 日，只落一行（INV-S2-07）。"""
     await _seed_trade(db, account_id=401, instance_id="si-day", quantity="2")
     monkeypatch.setattr(settlement_module, "database", db)
@@ -635,9 +585,9 @@ async def test_form_naive_and_csv_same_cst_day_upsert_single_row(
 
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.source == "broker")
-            )
-        ).scalars().all()
+            (await session.execute(select(models.Settlement).where(models.Settlement.source == "broker")))
+            .scalars()
+            .all()
+        )
     assert len(rows) == 1
     assert rows[0].date == expected

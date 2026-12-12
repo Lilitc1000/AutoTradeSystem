@@ -126,10 +126,7 @@ class ExecutionService:
         key = command.idempotency_key
         if key in self._submitted_keys:
             return
-        if (
-            self._submitted_queue.maxlen
-            and len(self._submitted_queue) >= self._submitted_queue.maxlen
-        ):
+        if self._submitted_queue.maxlen and len(self._submitted_queue) >= self._submitted_queue.maxlen:
             self._submitted_keys.discard(self._submitted_queue[0])
         self._submitted_queue.append(key)
         self._submitted_keys.add(key)
@@ -234,9 +231,7 @@ class ExecutionService:
                 return False
         return True
 
-    def _cancel_and_wait_sync(
-        self, order: Order, *, execution_id: str = "", attempt: int = 0
-    ) -> bool:
+    def _cancel_and_wait_sync(self, order: Order, *, execution_id: str = "", attempt: int = 0) -> bool:
         """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。
 
         同步路径在事件循环外，无法 await 落库，因此不写
@@ -245,8 +240,7 @@ class ExecutionService:
         current = self.orders.query(order.order_id) or order
         if current.is_final:
             logger.info(
-                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s "
-                "status=%s filled=%s",
+                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s status=%s filled=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -255,8 +249,7 @@ class ExecutionService:
             )
             return True
         logger.info(
-            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s "
-            "status=%s filled=%s cancel_confirm_seconds=%s",
+            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s status=%s filled=%s cancel_confirm_seconds=%s",
             execution_id,
             attempt,
             order.order_id,
@@ -269,8 +262,7 @@ class ExecutionService:
             self.orders.cancel(order.order_id)
         except Exception as exc:  # noqa: BLE001 - 撤单失败不得继续追单
             logger.warning(
-                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d "
-                "order_id=%s error=%s",
+                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d order_id=%s error=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -305,9 +297,7 @@ class ExecutionService:
         )
         return False
 
-    def _report_overfill(
-        self, command: OrderCommand, requested: Decimal, filled: Decimal
-    ) -> None:
+    def _report_overfill(self, command: OrderCommand, requested: Decimal, filled: Decimal) -> None:
         logger.error(
             "执行超量：contract=%s requested=%s filled=%s（已上报 P0 风险事件）",
             command.contract,
@@ -421,8 +411,7 @@ class ExecutionService:
             self._wait_fill_sync(order, self.config.timeout_seconds)
             current = self.orders.query(order.order_id) or order
             logger.info(
-                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s "
-                "filled=%s remaining=%s",
+                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s filled=%s remaining=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -431,9 +420,7 @@ class ExecutionService:
                 max(requested - self._round_filled(round_orders), ZERO),
             )
             # 未等到终态/撤单确认就不得进入下一轮重发。
-            if not self._cancel_and_wait_sync(
-                order, execution_id=execution_id, attempt=attempt
-            ):
+            if not self._cancel_and_wait_sync(order, execution_id=execution_id, attempt=attempt):
                 break
 
         filled_total = self._round_filled(round_orders)
@@ -550,8 +537,7 @@ class ExecutionService:
             await self._wait_fill(order, self.config.timeout_seconds)
             current = self.orders.query(order.order_id) or order
             logger.info(
-                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s "
-                "filled=%s remaining=%s",
+                "追价轮次结果 execution_id=%s attempt=%d order_id=%s status=%s filled=%s remaining=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -561,9 +547,7 @@ class ExecutionService:
             )
             # 未成交/未终结则撤单，并等到终态/撤单确认后再重发；
             # 确认不了就停止（宁可少开，不让迟到成交叠加成超量）。
-            if not await self._cancel_and_wait(
-                order, execution_id=execution_id, attempt=attempt
-            ):
+            if not await self._cancel_and_wait(order, execution_id=execution_id, attempt=attempt):
                 break
 
         filled_total = self._round_filled(round_orders)
@@ -646,9 +630,7 @@ class ExecutionService:
         except Exception:
             logger.exception("执行器撤单标记写入失败 order_id=%s", order_id)
 
-    async def _cancel_and_wait(
-        self, order: Order, *, execution_id: str = "", attempt: int = 0
-    ) -> bool:
+    async def _cancel_and_wait(self, order: Order, *, execution_id: str = "", attempt: int = 0) -> bool:
         """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。
 
         INV-F10-24：进入时订单已终态 CANCELLED 只可能是任务之外的外部撤单
@@ -670,8 +652,7 @@ class ExecutionService:
                 )
                 return False
             logger.info(
-                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s "
-                "status=%s filled=%s",
+                "无需撤单：订单已终态 execution_id=%s attempt=%d order_id=%s status=%s filled=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -680,8 +661,7 @@ class ExecutionService:
             )
             return True
         logger.info(
-            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s "
-            "status=%s filled=%s cancel_confirm_seconds=%s",
+            "撤单请求 execution_id=%s attempt=%d order_id=%s reason=%s status=%s filled=%s cancel_confirm_seconds=%s",
             execution_id,
             attempt,
             order.order_id,
@@ -694,8 +674,7 @@ class ExecutionService:
             self.orders.cancel(order.order_id)
         except Exception as exc:  # noqa: BLE001 - 撤单失败不得继续追单
             logger.warning(
-                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d "
-                "order_id=%s error=%s",
+                "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d order_id=%s error=%s",
                 execution_id,
                 attempt,
                 order.order_id,
@@ -718,8 +697,7 @@ class ExecutionService:
                 )
                 return False
             logger.info(
-                "撤单请求后订单已终态，不写执行器撤单标记 execution_id=%s "
-                "attempt=%d order_id=%s status=%s filled=%s",
+                "撤单请求后订单已终态，不写执行器撤单标记 execution_id=%s attempt=%d order_id=%s status=%s filled=%s",
                 execution_id,
                 attempt,
                 order.order_id,

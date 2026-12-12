@@ -176,12 +176,8 @@ async def test_switch_cancels_open_and_keeps_close(intents_db: Database) -> None
     owner_id = await _seed_owner(intents_db)
     await _seed_account(intents_db, 202, owner_id=owner_id)
     await _seed_instance(intents_db, instance_id="i-202", owner_id=owner_id, account_id=202)
-    await _seed_intent(
-        intents_db, intent_id="intent-open", instance_id="i-202", account_id=202, action="OPEN"
-    )
-    await _seed_intent(
-        intents_db, intent_id="intent-close", instance_id="i-202", account_id=202, action="CLOSE"
-    )
+    await _seed_intent(intents_db, intent_id="intent-open", instance_id="i-202", account_id=202, action="OPEN")
+    await _seed_intent(intents_db, intent_id="intent-close", instance_id="i-202", account_id=202, action="CLOSE")
     await _seed_intent(
         intents_db,
         intent_id="intent-executing-open",
@@ -192,9 +188,7 @@ async def test_switch_cancels_open_and_keeps_close(intents_db: Database) -> None
         symbol="hc",
     )
 
-    cancelled = await strategy_intent_service.cancel_open_intents_for_account(
-        202, actor="tester"
-    )
+    cancelled = await strategy_intent_service.cancel_open_intents_for_account(202, actor="tester")
 
     assert {item["intent_id"] for item in cancelled} == {
         "intent-open",
@@ -207,19 +201,23 @@ async def test_switch_cancels_open_and_keeps_close(intents_db: Database) -> None
     }
     async with intents_db.session() as session:
         audits = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == strategy_intent_service.AUDIT_INTENT_CANCELLED
+            (
+                await session.execute(
+                    select(AuditLog).where(AuditLog.action == strategy_intent_service.AUDIT_INTENT_CANCELLED)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         risks = (
-            await session.execute(
-                select(RiskEvent).where(
-                    RiskEvent.rule == strategy_intent_service.RISK_INTENT_CANCELLED
+            (
+                await session.execute(
+                    select(RiskEvent).where(RiskEvent.rule == strategy_intent_service.RISK_INTENT_CANCELLED)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert len(audits) == 2
     assert len(risks) == 2
     assert {row.detail["action"] for row in audits} == {"OPEN"}
@@ -229,9 +227,7 @@ async def test_stop_instance_cancels_active_intents_only(intents_db: Database) -
     owner_id = await _seed_owner(intents_db, username="intent-stop")
     await _seed_account(intents_db, 202, owner_id=owner_id)
     await _seed_instance(intents_db, instance_id="i-202", owner_id=owner_id, account_id=202)
-    await _seed_intent(
-        intents_db, intent_id="intent-pending", instance_id="i-202", account_id=202, action="OPEN"
-    )
+    await _seed_intent(intents_db, intent_id="intent-pending", instance_id="i-202", account_id=202, action="OPEN")
     await _seed_intent(
         intents_db,
         intent_id="intent-executing",
@@ -280,12 +276,8 @@ async def test_delete_account_cancels_all_active_intents(intents_db: Database) -
     owner_id = await _seed_owner(intents_db, username="intent-delete")
     await _seed_account(intents_db, 202, owner_id=owner_id)
     await _seed_instance(intents_db, instance_id="i-202", owner_id=owner_id, account_id=202)
-    await _seed_intent(
-        intents_db, intent_id="intent-open", instance_id="i-202", account_id=202, action="OPEN"
-    )
-    await _seed_intent(
-        intents_db, intent_id="intent-close", instance_id="i-202", account_id=202, action="CLOSE"
-    )
+    await _seed_intent(intents_db, intent_id="intent-open", instance_id="i-202", account_id=202, action="OPEN")
+    await _seed_intent(intents_db, intent_id="intent-close", instance_id="i-202", account_id=202, action="CLOSE")
     # S-1 回归：策略下单 outbox 可被账号停用取消，但同账号/实例的撤单行
     # 是 reduce-only 降风险动作，绝不能被 producer 取消。
     async with intents_db.session() as session:
@@ -360,12 +352,8 @@ async def test_owner_cancel_live_only_keeps_sim_intents(intents_db: Database) ->
     await _seed_account(intents_db, 302, owner_id=owner_id, environment="SIM")
     await _seed_instance(intents_db, instance_id="i-live", owner_id=owner_id, account_id=301)
     await _seed_instance(intents_db, instance_id="i-sim", owner_id=owner_id, account_id=302)
-    await _seed_intent(
-        intents_db, intent_id="intent-live", instance_id="i-live", account_id=301, action="OPEN"
-    )
-    await _seed_intent(
-        intents_db, intent_id="intent-sim", instance_id="i-sim", account_id=302, action="OPEN"
-    )
+    await _seed_intent(intents_db, intent_id="intent-live", instance_id="i-live", account_id=301, action="OPEN")
+    await _seed_intent(intents_db, intent_id="intent-sim", instance_id="i-sim", account_id=302, action="OPEN")
 
     await strategy_intent_service.cancel_intents_for_owner(
         owner_id, reason=strategy_intent_service.CANCEL_LIVE_DISABLED, live_only=True

@@ -136,9 +136,7 @@ class FakeExecutor:
             self._gateway.positions = []
             return
         row["Position"] = str(position)
-        row["TodayPosition"] = str(
-            max(Decimal(str(row.get("TodayPosition", "0"))) - filled, ZERO)
-        )
+        row["TodayPosition"] = str(max(Decimal(str(row.get("TodayPosition", "0"))) - filled, ZERO))
         row["YdPosition"] = str(yesterday)
         self._gateway.positions = [row]
 
@@ -163,14 +161,8 @@ class FakeExecutor:
             async with self._db.session() as session:
                 session.add(
                     AuditLog(
-                        action=(
-                            "order.cancel.request"
-                            if cancel_audit == "system"
-                            else "order.cancel.executor"
-                        ),
-                        actor=(
-                            "manual-user" if cancel_audit == "system" else "trade_gateway"
-                        ),
+                        action=("order.cancel.request" if cancel_audit == "system" else "order.cancel.executor"),
+                        actor=("manual-user" if cancel_audit == "system" else "trade_gateway"),
                         detail={"order_id": record["order_id"], "result": "requested"},
                     )
                 )
@@ -287,11 +279,7 @@ async def _seed_account(db: Database) -> int:
 
 async def _load_task(db: Database, task_pk: int) -> ManualCloseTask:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(ManualCloseTask).where(ManualCloseTask.id == task_pk)
-            )
-        ).scalar_one()
+        return (await session.execute(select(ManualCloseTask).where(ManualCloseTask.id == task_pk))).scalar_one()
 
 
 async def _load_legs(db: Database, task_pk: int) -> list[ManualCloseLeg]:
@@ -299,9 +287,7 @@ async def _load_legs(db: Database, task_pk: int) -> list[ManualCloseLeg]:
         return list(
             (
                 await session.execute(
-                    select(ManualCloseLeg)
-                    .where(ManualCloseLeg.task_id == task_pk)
-                    .order_by(ManualCloseLeg.leg_no)
+                    select(ManualCloseLeg).where(ManualCloseLeg.task_id == task_pk).order_by(ManualCloseLeg.leg_no)
                 )
             ).scalars()
         )
@@ -462,22 +448,14 @@ async def _seed_attempt(
 async def _load_ownership(db: Database, pk: int) -> StrategyPositionOwnership:
     async with db.session() as session:
         return (
-            await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.id == pk
-                )
-            )
+            await session.execute(select(StrategyPositionOwnership).where(StrategyPositionOwnership.id == pk))
         ).scalar_one()
 
 
 async def _release_audits(db: Database) -> list[dict[str, Any]]:
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == runner_module.AUDIT_OWNERSHIP_RELEASED
-                )
-            )
+            await session.execute(select(AuditLog).where(AuditLog.action == runner_module.AUDIT_OWNERSHIP_RELEASED))
         ).scalars()
         return [dict(row.detail) for row in rows]
 
@@ -537,9 +515,7 @@ async def test_fill_completes_and_triggers_snapshot_callback(
     """对账未通过（B 口径）但实时持仓成功 → 只减仓成交并完成。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     session = FakeSession(executor, gateway, reconciled=False)
@@ -579,9 +555,7 @@ async def test_retryable_failure_budget_is_five_then_manual_required(
 ) -> None:
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     executor = FakeExecutor(db, behavior="raise_before_submit")
     session = FakeSession(executor, FakeGateway())
     clock = FakeClock()
@@ -624,9 +598,7 @@ async def test_pure_wait_does_not_consume_failures_but_deadline_does(
     """纯 WAIT 不计失败；30 分钟到点转 MANUAL_REQUIRED。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     clock = FakeClock()
     monkeypatch.setattr(settings, "manual_close_wait_backoff_seconds", (1,))
     runner = _runner({}, clock)  # 无会话 → WAIT
@@ -643,9 +615,7 @@ async def test_pure_wait_does_not_consume_failures_but_deadline_does(
     assert task.last_error_code == "DEADLINE_EXCEEDED"
     assert task.retryable_failure_count == 0
     assert task.wait_round_count > 0
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
 
 
 async def test_partial_fill_retries_remaining_with_new_attempt(
@@ -654,9 +624,7 @@ async def test_partial_fill_retries_remaining_with_new_attempt(
     """部分成交 + 执行器自身追价撤单 → 剩余量正常进入下一 attempt。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="partial_executor_cancel", gateway=gateway)
     session = FakeSession(executor, gateway)
@@ -694,9 +662,7 @@ async def test_partial_fill_user_cancel_supersedes_without_retry(
     """部分成交 + 用户撤单审计 → 外部接管，不重报剩余量。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="partial_system_cancel", gateway=gateway)
     session = FakeSession(executor, gateway)
@@ -718,10 +684,7 @@ async def test_partial_fill_user_cancel_supersedes_without_retry(
     assert attempts[0].filled_quantity == Decimal("1")
     assert attempts[0].error_code == "SUPERSEDED_BY_EXTERNAL_CANCEL"
     assert len(executor.calls) == 1
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED)
-        == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED) == 1
     # 终态后再次推进不会产生新委托（剩余量由用户自行处理）。
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
@@ -734,9 +697,7 @@ async def test_partial_fill_external_cancel_without_audit_supersedes(
     """部分成交 + 无标记外部撤单 → 视为接管，不重报剩余量。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="partial_external_cancel", gateway=gateway)
     session = FakeSession(executor, gateway)
@@ -756,10 +717,7 @@ async def test_partial_fill_external_cancel_without_audit_supersedes(
     assert attempts[0].filled_quantity == Decimal("1")
     assert attempts[0].error_code == "SUPERSEDED_BY_EXTERNAL_CANCEL"
     assert len(executor.calls) == 1
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED)
-        == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED) == 1
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
     assert await _count(db, Order) == 1
@@ -842,10 +800,7 @@ async def test_expired_lease_recovers_without_new_order(
     assert len(attempts) == 1
     assert attempts[0].status == "SUBMITTED"
     assert executor.calls == []
-    assert (
-        await _count(db, AuditLog, AuditLog.action == "manual_close.task.recovered")
-        == 1
-    )
+    assert await _count(db, AuditLog, AuditLog.action == "manual_close.task.recovered") == 1
 
 
 async def test_live_lease_is_not_stolen(runner_db: Database) -> None:
@@ -873,9 +828,7 @@ async def test_external_cancel_supersedes_without_retry(runner_db: Database) -> 
     """用户撤单审计 → 视为外部接管：转人工、不重报、不自动撤单。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     executor = FakeExecutor(db, behavior="zero_cancel")
     session = FakeSession(executor, FakeGateway())
     clock = FakeClock()
@@ -891,10 +844,7 @@ async def test_external_cancel_supersedes_without_retry(runner_db: Database) -> 
     assert attempts[0].error_code == "SUPERSEDED_BY_EXTERNAL_CANCEL"
     assert len(executor.calls) == 1
     assert executor.cancel_calls == []
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED)
-        == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_SUPERSEDED) == 1
     # 终态后再次推进不会产生新委托（遗留挂单由用户自行处理）。
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
@@ -911,9 +861,7 @@ async def test_executor_self_cancel_retries_with_new_attempt(
     """
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     sessions: dict[int, Any] = {
         account_id: FakeSession(
@@ -936,9 +884,7 @@ async def test_executor_self_cancel_retries_with_new_attempt(
     assert attempts[0].error_code == "ORDER_REJECTED"
 
     # 下一轮（模拟执行器重新报价并成交）必须创建新 attempt、新幂等键。
-    sessions[account_id] = FakeSession(
-        FakeExecutor(db, behavior="fill", gateway=gateway), gateway
-    )
+    sessions[account_id] = FakeSession(FakeExecutor(db, behavior="fill", gateway=gateway), gateway)
     assert task.next_retry_at is not None
     clock.now = task.next_retry_at + timedelta(seconds=1)
     assert await runner.run_once() == 1
@@ -957,9 +903,7 @@ async def test_external_terminal_cancel_without_audit_supersedes_without_retry(
     """外部终端/柜台撤单（无系统/执行器标记）→ 视为接管，不重报。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     executor = FakeExecutor(db, behavior="zero_external_cancel")
     session = FakeSession(executor, FakeGateway())
     clock = FakeClock()
@@ -987,9 +931,7 @@ async def test_overlap_treats_null_signal_order_as_other_reduction(
     """signal_id 为 NULL 的外部/对账补拉减仓单也必须让路（NOT IN 对 NULL 失效）。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     now = datetime.now(UTC)
     async with db.session() as session:
         session.add(
@@ -1024,9 +966,7 @@ async def test_overlap_treats_null_signal_order_as_other_reduction(
     assert task.last_error_code == "POSITION_OVERLAP"
     assert executor.calls == []
     assert await _count(db, Order) == 1
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_OVERLAP) == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_OVERLAP) == 1
 
 
 @pytest.mark.parametrize(
@@ -1053,9 +993,7 @@ async def test_cancelled_or_stolen_task_does_not_create_attempt(
     )
     async with db.session() as session:
         await session.execute(
-            update(ManualCloseTask)
-            .where(ManualCloseTask.id == task_pk)
-            .values(status=status, lease_owner=lease_owner)
+            update(ManualCloseTask).where(ManualCloseTask.id == task_pk).values(status=status, lease_owner=lease_owner)
         )
     executor = FakeExecutor(db, behavior="fill")
     clock = FakeClock()
@@ -1063,9 +1001,7 @@ async def test_cancelled_or_stolen_task_does_not_create_attempt(
     task, legs = await runner._load(task_pk)
     assert task.status == status
 
-    await runner._submit_attempt(
-        task, legs[0], Decimal("2"), tick=None, now=clock()
-    )
+    await runner._submit_attempt(task, legs[0], Decimal("2"), tick=None, now=clock())
 
     assert executor.calls == []
     assert await _count(db, ManualCloseAttempt) == 0
@@ -1088,17 +1024,12 @@ async def test_completed_flat_releases_ownership_and_audits(
     db = runner_db
     account_id = await _seed_account(db)
     ownership_pk = await _seed_ownership(db, account_id, remaining="2")
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1135,17 +1066,12 @@ async def test_completed_with_broker_position_still_open_does_not_release(
     db = runner_db
     account_id = await _seed_account(db)
     ownership_pk = await _seed_ownership(db, account_id, remaining="2")
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "1")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "1")])
     gateway = FakeGateway()  # 初始柜台 2 手，本次只平 1 手
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1172,17 +1098,12 @@ async def test_completed_does_not_release_other_contract(
         instance_id="si-other-contract",
         remaining="2",
     )
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1209,17 +1130,12 @@ async def test_completed_does_not_release_other_direction(
         instance_id="si-other-direction",
         remaining="2",
     )
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1246,17 +1162,12 @@ async def test_completed_does_not_release_rolling_ownership(
         remaining="2",
         rolling_plan_id="roll-0001",
     )
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1284,17 +1195,12 @@ async def test_completed_skips_reserved_placeholder(
         remaining="0",
         reserved="2",
     )
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1315,17 +1221,12 @@ async def test_completed_without_active_ownership_is_noop(
     """无 active ownership → 完成流程正常，不写释放审计。"""
     db = runner_db
     account_id = await _seed_account(db)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     task = await _load_task(db, task_pk)
     assert task.status == "COMPLETED"
@@ -1356,17 +1257,12 @@ async def test_release_scoped_to_task_account_and_symbol(
         instance_id="si-other-account",
         remaining="3",
     )
-    task_pk, task_id, _legs = await _make_task(
-        db, account_a, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_a, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
 
-    assert (
-        await _runner({account_a: FakeSession(executor, gateway)}, clock).run_once()
-        == 1
-    )
+    assert await _runner({account_a: FakeSession(executor, gateway)}, clock).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
 
@@ -1396,9 +1292,7 @@ async def test_repeated_completion_does_not_release_or_audit_again(
     db = runner_db
     account_id = await _seed_account(db)
     ownership_pk = await _seed_ownership(db, account_id, remaining="2")
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
@@ -1538,9 +1432,7 @@ async def _seed_protective(
 ) -> str:
     async with db.session() as session:
         # 默认早于数量收敛新单宽限，避免快照回调把刚种下的保护单当成新单跳过。
-        old = datetime.now(UTC) - timedelta(
-            seconds=po_service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60
-        )
+        old = datetime.now(UTC) - timedelta(seconds=po_service.PROTECTIVE_FLAT_SWEEP_MIN_AGE_SECONDS + 60)
         row = ProtectiveOrder(
             protective_id=f"po-{uuid4().hex[:10]}",
             owner_id=owner_id,
@@ -1568,11 +1460,7 @@ async def _seed_protective(
 async def _load_protective(db: Database, protective_id: str) -> ProtectiveOrder:
     async with db.session() as session:
         return (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.protective_id == protective_id
-                )
-            )
+            await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
         ).scalar_one()
 
 
@@ -1591,11 +1479,7 @@ async def _auto_cancel_audits(db: Database) -> list[dict[str, Any]]:
 async def _completed_audit_detail(db: Database, task_id: str) -> dict[str, Any]:
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.action == "manual_close.task.completed"
-                )
-            )
+            await session.execute(select(AuditLog).where(AuditLog.action == "manual_close.task.completed"))
         ).scalars()
         for row in rows:
             if row.detail.get("task_id") == task_id:
@@ -1674,16 +1558,11 @@ async def test_completed_flat_cancels_same_scope_armed_protectives_with_oco_sibl
     owner_id = await _seed_owner(db)
     main_id = await _seed_protective(db, account_id, owner_id, oco_group="oco-a")
     sibling_id = await _seed_protective(db, account_id, owner_id, oco_group="oco-a")
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert (await _load_protective(db, main_id)).status == "CANCELLED"
@@ -1706,9 +1585,7 @@ async def test_completed_flat_leaves_triggered_protective_untouched(
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
     triggered_id = await _seed_protective(db, account_id, owner_id, status="TRIGGERED")
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     task = await _load_task(db, task_pk)
     legs = await _load_legs(db, task_pk)
     runner = _runner({}, FakeClock())
@@ -1736,23 +1613,14 @@ async def test_completed_flat_does_not_touch_other_scope_protective_orders(
     account_id = await _seed_account(db)
     other_account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
-    other_contract = await _seed_protective(
-        db, account_id, owner_id, contract="rb2705"
-    )
+    other_contract = await _seed_protective(db, account_id, owner_id, contract="rb2705")
     other_account = await _seed_protective(db, other_account_id, owner_id)
-    other_direction = await _seed_protective(
-        db, account_id, owner_id, position_direction="SHORT"
-    )
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    other_direction = await _seed_protective(db, account_id, owner_id, position_direction="SHORT")
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     for protective_id in (other_contract, other_account, other_direction):
@@ -1772,16 +1640,11 @@ async def test_completed_flat_without_armed_writes_no_auto_cancel_audit(
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
     cancelled_id = await _seed_protective(db, account_id, owner_id, status="CANCELLED")
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert (await _load_protective(db, cancelled_id)).status == "CANCELLED"
@@ -1799,9 +1662,7 @@ async def test_repeated_completion_does_not_cancel_protectives_again(
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
     protective_id = await _seed_protective(db, account_id, owner_id)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
     clock = FakeClock()
@@ -1844,16 +1705,11 @@ async def test_auto_cancel_audit_detail_contains_scope_and_task_fields(
         kind="TAKE_PROFIT",
         quantity="2",
     )
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert await _auto_cancel_audits(db) == [
@@ -1885,25 +1741,18 @@ async def test_completed_flat_skips_scope_with_active_roll_plan(
     owner_id = await _seed_owner(db)
     plan_id = await _seed_roll_plan(db, account_id, owner_id, status="PROTECTIVE_REBUILDING")
     protective_id = await _seed_protective(db, account_id, owner_id)
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert (await _load_protective(db, protective_id)).status == "ARMED"
     assert await _auto_cancel_audits(db) == []
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 0
-    assert detail["protective_auto_cancel_skipped"] == [
-        {"reason": "ROLL_IN_PROGRESS", "roll_plan_id": plan_id}
-    ]
+    assert detail["protective_auto_cancel_skipped"] == [{"reason": "ROLL_IN_PROGRESS", "roll_plan_id": plan_id}]
 
 
 async def test_completed_flat_skips_roll_linked_row_when_plan_terminal(
@@ -1916,27 +1765,18 @@ async def test_completed_flat_skips_roll_linked_row_when_plan_terminal(
     plan_id = await _seed_roll_plan(db, account_id, owner_id, status="COMPLETED")
     linked_id = await _seed_protective(db, account_id, owner_id, roll_plan_id=plan_id)
     plain_id = await _seed_protective(db, account_id, owner_id)
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert (await _load_protective(db, linked_id)).status == "ARMED"
     assert (await _load_protective(db, plain_id)).status == "CANCELLED"
-    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [
-        plain_id
-    ]
+    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [plain_id]
     detail = await _completed_audit_detail(db, task_id)
-    assert detail["protective_auto_cancel_skipped"] == [
-        {"protective_id": linked_id, "reason": "ROLL_ROW"}
-    ]
+    assert detail["protective_auto_cancel_skipped"] == [{"protective_id": linked_id, "reason": "ROLL_ROW"}]
 
 
 async def test_completed_flat_records_pending_open_orders_without_auto_cancel(
@@ -1946,30 +1786,20 @@ async def test_completed_flat_records_pending_open_orders_without_auto_cancel(
     db = runner_db
     account_id = await _seed_account(db)
     open_order_id = await _seed_open_order(db, account_id, status="SUBMITTED")
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     detail = await _completed_audit_detail(db, task_id)
     assert detail["pending_open_orders"] == [open_order_id]
     assert executor.cancel_calls == []
     async with db.session() as session:
-        stored = (
-            await session.execute(select(Order).where(Order.order_id == open_order_id))
-        ).scalar_one()
+        stored = (await session.execute(select(Order).where(Order.order_id == open_order_id))).scalar_one()
     assert stored.status == "SUBMITTED"
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_PENDING_OPEN)
-        == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_PENDING_OPEN) == 1
 
 
 async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
@@ -1981,9 +1811,7 @@ async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
     owner_id = await _seed_owner(db)
     protective_id = await _seed_protective(db, account_id, owner_id)
     ownership_pk = await _seed_ownership(db, account_id, remaining="2")
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
 
     async def _raise(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("自动撤销保护单失败")
@@ -1992,10 +1820,7 @@ async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     task = await _load_task(db, task_pk)
     # 异常上抛语义不变（run_once 记日志后仍走原 defer）：活动态而非终态。
@@ -2008,10 +1833,7 @@ async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
     assert ownership.released_at is None
     assert await _release_audits(db) == []
     assert await _auto_cancel_audits(db) == []
-    assert (
-        await _count(db, AuditLog, AuditLog.action == "manual_close.task.completed")
-        == 0
-    )
+    assert await _count(db, AuditLog, AuditLog.action == "manual_close.task.completed") == 0
 
 
 async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
@@ -2022,9 +1844,7 @@ async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
     protective_id = await _seed_protective(db, account_id, owner_id)
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
 
     async def _raise(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("自动撤销保护单失败")
@@ -2054,9 +1874,7 @@ async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
     assert task.last_error_code == "DEADLINE_EXCEEDED"
     assert (await _load_protective(db, protective_id)).status == "ARMED"
     assert await _auto_cancel_audits(db) == []
-    assert (
-        await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
-    )
+    assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
 
 
 async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
@@ -2066,26 +1884,17 @@ async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
     db = runner_db
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
-    await _seed_roll_plan(
-        db, account_id, owner_id, direction="SHORT", status="PROTECTIVE_REBUILDING"
-    )
+    await _seed_roll_plan(db, account_id, owner_id, direction="SHORT", status="PROTECTIVE_REBUILDING")
     protective_id = await _seed_protective(db, account_id, owner_id)
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert (await _load_protective(db, protective_id)).status == "CANCELLED"
-    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [
-        protective_id
-    ]
+    assert [item["protective_id"] for item in await _auto_cancel_audits(db)] == [protective_id]
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 1
     assert detail["protective_auto_cancel_skipped"] == []
@@ -2099,15 +1908,9 @@ async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
     task_scope_id = await _seed_protective(db, account_id, owner_id)
-    other_contract_id = await _seed_protective(
-        db, account_id, owner_id, contract="rb2705"
-    )
-    other_direction_id = await _seed_protective(
-        db, account_id, owner_id, position_direction="SHORT"
-    )
-    task_pk, task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "2")]
-    )
+    other_contract_id = await _seed_protective(db, account_id, owner_id, contract="rb2705")
+    other_direction_id = await _seed_protective(db, account_id, owner_id, position_direction="SHORT")
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
     calls: list[dict[str, Any]] = []
     original = runner_module.cancel_flat_armed_protectives
 
@@ -2119,10 +1922,7 @@ async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
     gateway = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway)
 
-    assert (
-        await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once()
-        == 1
-    )
+    assert await _runner({account_id: FakeSession(executor, gateway)}, FakeClock()).run_once() == 1
 
     assert (await _load_task(db, task_pk)).status == "COMPLETED"
     assert len(calls) == 1
@@ -2160,12 +1960,8 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
     db = runner_db
     account_id = await _seed_account(db)
     owner_id = await _seed_owner(db)
-    protective_id = await _seed_protective(
-        db, account_id, owner_id, quantity="2"
-    )
-    task_pk, _task_id, _legs = await _make_task(
-        db, account_id, legs=[("CLOSE_YESTERDAY", "1")]
-    )
+    protective_id = await _seed_protective(db, account_id, owner_id, quantity="2")
+    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "1")])
     gateway_broker = FakeGateway()
     executor = FakeExecutor(db, behavior="fill", gateway=gateway_broker)
     runner_session = FakeSession(executor, gateway_broker)
@@ -2180,17 +1976,10 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
 
     async def _on_filled(account: int) -> None:
         callback_accounts.append(account)
-        await trade_gateway._refresh_position_snapshot(
-            account, {account: runner_session}
-        )
+        await trade_gateway._refresh_position_snapshot(account, {account: runner_session})
 
     try:
-        assert (
-            await _runner(
-                {account_id: runner_session}, FakeClock(), on_filled=_on_filled
-            ).run_once()
-            == 1
-        )
+        assert await _runner({account_id: runner_session}, FakeClock(), on_filled=_on_filled).run_once() == 1
     finally:
         trade_gateway._quote_redis.close()
 
@@ -2206,10 +1995,7 @@ async def test_partial_close_then_snapshot_callback_shrinks_protective(
         audits = (
             await session.execute(
                 select(AuditLog)
-                .where(
-                    AuditLog.action
-                    == po_service.AUDIT_PROTECTIVE_QUANTITY_SYNC
-                )
+                .where(AuditLog.action == po_service.AUDIT_PROTECTIVE_QUANTITY_SYNC)
                 .order_by(AuditLog.id)
             )
         ).scalars()

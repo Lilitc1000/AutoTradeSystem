@@ -128,10 +128,7 @@ def _run(
 
 
 def _one_minute_bars(symbol: str = "rb", count: int = 40) -> list[Bar]:
-    return [
-        _bar(symbol, 1, BASE + timedelta(minutes=index), str(3500 + index))
-        for index in range(count)
-    ]
+    return [_bar(symbol, 1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(count)]
 
 
 class TestEngine:
@@ -141,8 +138,7 @@ class TestEngine:
         bars = {
             ("rb", "15m"): [_bar("rb", 15, BASE, "3500")],
             ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(10)
+                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(10)
             ],
         }
         result = _run(plan, ir, bars)
@@ -170,10 +166,7 @@ class TestEngine:
         plan = _plan(execution="3m", evaluation=["3m"])
         ir = _ir(execution="3m", evaluation=["3m"])
         bars = {
-            ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(8)
-            ]
+            ("rb", "3m"): [_bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(8)]
         }
         result = _run(plan, ir, bars)
         executed = [event for event in result.events if event.event_type == "INTENT_EXECUTED"]
@@ -187,13 +180,9 @@ class TestEngine:
     def test_1h_15m_3m_cascade_only_triggers_after_all_closed(self) -> None:
         bars = {
             ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(30)
+                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(30)
             ],
-            ("rb", "15m"): [
-                _bar("rb", 15, BASE + timedelta(minutes=15 * index), "3500")
-                for index in range(6)
-            ],
+            ("rb", "15m"): [_bar("rb", 15, BASE + timedelta(minutes=15 * index), "3500") for index in range(6)],
             ("rb", "60m"): [
                 _bar("rb", 60, BASE, "3500"),
                 _bar("rb", 60, BASE + timedelta(minutes=60), "3500"),
@@ -237,9 +226,7 @@ class TestEngine:
         ir = _ir(execution="3m", evaluation=evaluation, rules=[rule])
         result = _run(plan, ir, bars)
         assert result.lookahead_violations == []
-        first_signal = next(
-            event for event in result.events if event.event_type == "CONDITION_TRUE"
-        )
+        first_signal = next(event for event in result.events if event.event_type == "CONDITION_TRUE")
         # 60m 第一根 10:00 才闭合，因此首个 CONDITION_TRUE 不可能早于 10:00。
         assert first_signal.ts >= BASE + timedelta(minutes=60)
         assert result.trades
@@ -258,7 +245,6 @@ class TestEngine:
         assert {trade["symbol"] for trade in result.trades} == {"rb", "i"}
         # 每个品种独立 ownership；平 rb 不影响 i。
         assert all(event.symbol in {"rb", "i"} for event in result.events)
-
 
     def test_data_gap_on_one_symbol_does_not_stop_others(self) -> None:
         evaluation = ["3m", "15m"]
@@ -285,18 +271,11 @@ class TestEngine:
                 _bar("rb", 15, BASE, "3500"),
                 _bar("rb", 15, BASE + timedelta(hours=3), "3500"),
             ],
-            ("i", "15m"): [
-                _bar("i", 15, BASE + timedelta(minutes=15 * index), "800")
-                for index in range(4)
-            ],
+            ("i", "15m"): [_bar("i", 15, BASE + timedelta(minutes=15 * index), "800") for index in range(4)],
             ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(22)
+                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(22)
             ],
-            ("i", "3m"): [
-                _bar("i", 3, BASE + timedelta(minutes=3 * index), str(800 + index))
-                for index in range(22)
-            ],
+            ("i", "3m"): [_bar("i", 3, BASE + timedelta(minutes=3 * index), str(800 + index)) for index in range(22)],
             ("rb", "1m"): _one_minute_bars("rb", count=70),
             ("i", "1m"): _one_minute_bars("i", count=70),
         }
@@ -338,8 +317,7 @@ class TestReport:
         bars = {
             ("rb", "15m"): [_bar("rb", 15, BASE, "3500")],
             ("rb", "3m"): [
-                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-                for index in range(10)
+                _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(10)
             ],
         }
         result = _run(plan, ir, bars)
@@ -525,9 +503,7 @@ class TestNextOpenByActualBarSequence:
     def test_report_records_param_snapshot(self) -> None:
         plan = _plan()
         ir = _ir()
-        ir["params_schema"] = {
-            "fast": {"label": "快线周期", "type": "int", "default": 20, "min": 2}
-        }
+        ir["params_schema"] = {"fast": {"label": "快线周期", "type": "int", "default": 20, "min": 2}}
         ir["params"] = {"fast": 20}
         bars = {
             ("rb", "15m"): [_bar("rb", 15, BASE, "3500")],

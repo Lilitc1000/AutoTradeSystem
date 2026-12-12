@@ -104,18 +104,12 @@ class ConsistencyReport:
         作为显式白名单排除；其余 skipped（无交易日窗口/日历不可用/1m 无数据）
         意味着修复结果未被验证，必须保留 dirty（INV-D-6 fail-closed）。
         """
-        return tuple(
-            issue
-            for issue in self.skipped
-            if issue.symbol.upper() not in NO_SOURCE_SYMBOLS
-        )
+        return tuple(issue for issue in self.skipped if issue.symbol.upper() not in NO_SOURCE_SYMBOLS)
 
     @property
     def clear_blocking_messages(self) -> list[str]:
         """清 dirty 门禁文本：numeric 问题 + 非白名单 skipped（任一即保留）。"""
-        return [
-            issue.message for issue in (*self.numeric, *self.blocking_skipped)
-        ]
+        return [issue.message for issue in (*self.numeric, *self.blocking_skipped)]
 
     def to_dict(self) -> dict[str, Any]:
         """完整报告（不可截断；maintenance 落盘使用）。"""
@@ -160,15 +154,11 @@ def _row_lineage(row: pd.Series, columns: Iterable[str]) -> tuple[str, str, str]
     series = _text(row.get("series")) if "series" in lineage_columns else ""
     # 旧文件/缺列 source 按 legacy 读（与 parquet_store.normalize_bar_source 同口径）；
     # 派生 source=tq 时仍会正确报 lineage mismatch。
-    source = (
-        _text(row.get("source")) if "source" in lineage_columns else ""
-    ) or "legacy"
+    source = (_text(row.get("source")) if "source" in lineage_columns else "") or "legacy"
     return contract, series, source
 
 
-def _trading_day_window(
-    symbol: str, day: date
-) -> tuple[datetime, datetime] | None:
+def _trading_day_window(symbol: str, day: date) -> tuple[datetime, datetime] | None:
     """交易日窗口 [start, end)；未知品种/非交易日/日历不可用返回 None。"""
     try:
         return day_window(symbol, datetime.combine(day, time_of_day.min))
@@ -192,9 +182,7 @@ def _symbol_consistency_report(
     lineage: list[ConsistencyIssue] = []
     skipped: list[ConsistencyIssue] = []
     if symbol.upper() in NO_SOURCE_SYMBOLS:
-        skipped.append(
-            ConsistencyIssue(symbol, "*", "", "skipped", f"{symbol}: NO_SOURCE 品种跳过")
-        )
+        skipped.append(ConsistencyIssue(symbol, "*", "", "skipped", f"{symbol}: NO_SOURCE 品种跳过"))
         return numeric, lineage, skipped
     window_bounds = _trading_day_window(symbol, day)
     if window_bounds is None:
@@ -214,9 +202,7 @@ def _symbol_consistency_report(
 
     df1 = loader(symbol, "1m")
     if df1 is None or df1.empty or "ts" not in df1.columns:
-        skipped.append(
-            ConsistencyIssue(symbol, "1m", "", "skipped", f"{symbol}: 1m 无数据，跳过")
-        )
+        skipped.append(ConsistencyIssue(symbol, "1m", "", "skipped", f"{symbol}: 1m 无数据，跳过"))
         return numeric, lineage, skipped
     ts1 = pd.to_datetime(df1["ts"])
     one_mask = (ts1 >= start_ts) & (ts1 < end_ts)
@@ -243,9 +229,7 @@ def _symbol_consistency_report(
         interval_ts = pd.to_datetime(frame["ts"])
         # 左标签桶可能早于窗口起点（4h 20:00 → 夜盘 21:00）：按桶与窗口
         # 有重叠筛选，不能用 ts 是否落在窗口内截断。
-        mask = (interval_ts < end_ts) & (
-            interval_ts + pd.Timedelta(minutes=minutes) > start_ts
-        )
+        mask = (interval_ts < end_ts) & (interval_ts + pd.Timedelta(minutes=minutes) > start_ts)
         if not bool(mask.any()):
             continue
         rows = frame.loc[mask].copy()
@@ -254,19 +238,11 @@ def _symbol_consistency_report(
         last = rows.iloc[-1]
         bucket = pd.Timestamp(last["ts"]).floor(f"{minutes}min")
         bucket_end = min(bucket + pd.Timedelta(minutes=minutes), end_ts)
-        bucket_rows = one_window[
-            (one_window["ts"] >= bucket) & (one_window["ts"] < bucket_end)
-        ]
+        bucket_rows = one_window[(one_window["ts"] >= bucket) & (one_window["ts"] < bucket_end)]
         bucket_label = f"{bucket:%Y-%m-%d %H:%M}"
         if bucket_rows.empty:
-            message = (
-                f"{symbol}: {interval} 当日最后桶 {bucket:%H:%M} 无对应 1m 数据"
-            )
-            numeric.append(
-                ConsistencyIssue(
-                    symbol, interval, bucket_label, "numeric", message, field="1m"
-                )
-            )
+            message = f"{symbol}: {interval} 当日最后桶 {bucket:%H:%M} 无对应 1m 数据"
+            numeric.append(ConsistencyIssue(symbol, interval, bucket_label, "numeric", message, field="1m"))
             continue
 
         derived_lineage = _row_lineage(last, rows.columns)
@@ -278,9 +254,7 @@ def _symbol_consistency_report(
                 if item is not None
             }
         )
-        if derived_lineage is not None and minute_lineages and set(minute_lineages) != {
-            derived_lineage
-        }:
+        if derived_lineage is not None and minute_lineages and set(minute_lineages) != {derived_lineage}:
             message = (
                 f"{symbol}: {interval} 最后桶 {bucket:%H:%M} 血缘不一致"
                 f"（派生={derived_lineage} 1m={minute_lineages}）；"
@@ -305,21 +279,14 @@ def _symbol_consistency_report(
             max(bucket.to_pydatetime(), start),
             bucket_end.to_pydatetime(),
         )
-        actual_minutes = {
-            stamp.to_pydatetime()
-            for stamp in pd.to_datetime(bucket_rows["ts"]).dropna()
-        }
+        actual_minutes = {stamp.to_pydatetime() for stamp in pd.to_datetime(bucket_rows["ts"]).dropna()}
         missing = sorted(expected_minutes_set - actual_minutes)
         if missing:
             message = (
                 f"{symbol}: {interval} 最后桶 {bucket:%H:%M} 桶内 1m 不完整"
                 f" 缺 {len(missing)} 根（首个 {missing[0]:%H:%M}）"
             )
-            numeric.append(
-                ConsistencyIssue(
-                    symbol, interval, bucket_label, "numeric", message, field="complete"
-                )
-            )
+            numeric.append(ConsistencyIssue(symbol, interval, bucket_label, "numeric", message, field="complete"))
             continue
 
         expected_values = {
@@ -332,29 +299,16 @@ def _symbol_consistency_report(
         for field_name, expected_value in expected_values.items():
             if field_name not in rows.columns:
                 message = f"{symbol}: {interval} 当日最后桶缺 {field_name} 列"
-                numeric.append(
-                    ConsistencyIssue(
-                        symbol, interval, bucket_label, "numeric", message, field=field_name
-                    )
-                )
+                numeric.append(ConsistencyIssue(symbol, interval, bucket_label, "numeric", message, field=field_name))
                 continue
             actual_raw = last[field_name]
             if pd.isna(actual_raw) or pd.isna(expected_value):
-                message = (
-                    f"{symbol}: {interval} 最后桶 {bucket:%H:%M} {field_name} 为空"
-                    "（派生或 1m 聚合缺值）"
-                )
-                numeric.append(
-                    ConsistencyIssue(
-                        symbol, interval, bucket_label, "numeric", message, field=field_name
-                    )
-                )
+                message = f"{symbol}: {interval} 最后桶 {bucket:%H:%M} {field_name} 为空（派生或 1m 聚合缺值）"
+                numeric.append(ConsistencyIssue(symbol, interval, bucket_label, "numeric", message, field=field_name))
                 continue
             actual = float(actual_raw)
             tolerance = (
-                DERIVED_CONSISTENCY_VOLUME_TOLERANCE
-                if field_name == "volume"
-                else DERIVED_CONSISTENCY_PRICE_TOLERANCE
+                DERIVED_CONSISTENCY_VOLUME_TOLERANCE if field_name == "volume" else DERIVED_CONSISTENCY_PRICE_TOLERANCE
             )
             if abs(actual - expected_value) > tolerance + 1e-9:
                 message = (
@@ -385,9 +339,7 @@ def consistency_report(
     skipped: list[ConsistencyIssue] = []
     for symbol in symbols:
         try:
-            symbol_numeric, symbol_lineage, symbol_skipped = _symbol_consistency_report(
-                symbol, day, loader
-            )
+            symbol_numeric, symbol_lineage, symbol_skipped = _symbol_consistency_report(symbol, day, loader)
         except Exception as exc:  # noqa: BLE001 - 单品种坏文件不能拖垮整轮检查
             symbol_numeric = [
                 ConsistencyIssue(
@@ -501,21 +453,12 @@ def _bucket_completeness_reason(
     end = max(expected) + timedelta(minutes=1)
     frame = range_loader(symbol, "1m", first, end)
     if frame is None or frame.empty or "ts" not in frame.columns:
-        return (
-            f"{interval_name(minutes)} 桶 {bucket:%m-%d %H:%M} "
-            f"缺 {len(expected)} 根 1m（窗口内无 1m 数据）"
-        )
-    actual = {
-        stamp.to_pydatetime()
-        for stamp in pd.to_datetime(frame["ts"]).dropna()
-    }
+        return f"{interval_name(minutes)} 桶 {bucket:%m-%d %H:%M} 缺 {len(expected)} 根 1m（窗口内无 1m 数据）"
+    actual = {stamp.to_pydatetime() for stamp in pd.to_datetime(frame["ts"]).dropna()}
     missing = sorted(expected - actual)
     if not missing:
         return None
-    return (
-        f"{interval_name(minutes)} 桶 {bucket:%m-%d %H:%M} "
-        f"缺 {len(missing)} 根 1m（首个 {missing[0]:%H:%M}）"
-    )
+    return f"{interval_name(minutes)} 桶 {bucket:%m-%d %H:%M} 缺 {len(missing)} 根 1m（首个 {missing[0]:%H:%M}）"
 
 
 def incomplete_last_minute(
@@ -523,9 +466,7 @@ def incomplete_last_minute(
     entries: Iterable[Mapping[str, Any]] = (),
     *,
     latest_loader: Callable[[str, str], datetime | None] = latest_ts,
-    range_loader: Callable[
-        [str, str, datetime, datetime], pd.DataFrame | None
-    ] = load_bars_range,
+    range_loader: Callable[[str, str, datetime, datetime], pd.DataFrame | None] = load_bars_range,
     now: datetime | None = None,
 ) -> str | None:
     """dirty 影响桶的 1m 是否齐全；缺根返回原因（build 前置门禁）。
@@ -596,9 +537,7 @@ def incomplete_last_minute(
                 return reason
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         # 检查失败按不完整处理：在无法确认 1m 完整时不得重建（fail-closed）。
-        logger.warning(
-            "%s: 检查最后 1m 桶失败（按不完整延后）：%s", symbol, str(exc)[:120]
-        )
+        logger.warning("%s: 检查最后 1m 桶失败（按不完整延后）：%s", symbol, str(exc)[:120])
         return "最后 1m 桶检查失败"
     return None
 
@@ -624,9 +563,7 @@ def dirty_start_days(entries: Iterable[Mapping[str, Any]]) -> dict[str, date]:
         if moment.time() < time_of_day(8, 0):
             trading_day = _late_trading_day(moment)
             window = _trading_day_window(symbol, trading_day)
-            start_day = (
-                window[0].date() if window is not None else trading_day
-            )
+            start_day = window[0].date() if window is not None else trading_day
         current = days.get(symbol)
         if current is None or start_day < current:
             days[symbol] = start_day

@@ -104,16 +104,10 @@ async def _seed_order(
             order_ref=order_ref,
             front_id=front_id,
             session_id=session_id,
-            stop_loss_price=(
-                Decimal(stop_loss_price) if stop_loss_price is not None else None
-            ),
-            take_profit_price=(
-                Decimal(take_profit_price) if take_profit_price is not None else None
-            ),
+            stop_loss_price=(Decimal(stop_loss_price) if stop_loss_price is not None else None),
+            take_profit_price=(Decimal(take_profit_price) if take_profit_price is not None else None),
             trailing_mode=trailing_mode,
-            trail_distance=(
-                Decimal(trail_distance) if trail_distance is not None else None
-            ),
+            trail_distance=(Decimal(trail_distance) if trail_distance is not None else None),
         )
         session.add(order)
         await session.flush()
@@ -235,10 +229,8 @@ async def test_order_snapshot_quantity_uses_volume_total_original(
     assert stats["external_orders"] == 1
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "ctp:1:2:201")
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "ctp:1:2:201"))).scalars().one()
+        )
     assert order.quantity == Decimal("3")
     assert order.filled_quantity == Decimal("1")
 
@@ -332,9 +324,7 @@ async def test_existing_fill_is_not_written_as_order_filled_quantity(
     assert stats["trades"] == 0
     async with db.session() as session:
         orders = (await session.execute(select(models.Order))).scalars().all()
-        trade_count = (
-            await session.execute(select(func.count()).select_from(models.Trade))
-        ).scalar_one()
+        trade_count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
     assert len(orders) == 1  # 不生成外部重复行
     assert trade_count == 1
     assert orders[0].quantity == Decimal("3")  # 委托量来自订单快照
@@ -342,9 +332,7 @@ async def test_existing_fill_is_not_written_as_order_filled_quantity(
     assert orders[0].status == "PARTIAL"
 
 
-async def test_missing_order_snapshot_creates_marked_placeholder(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_missing_order_snapshot_creates_marked_placeholder(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交快照无订单快照时创建占位订单，标记委托量未知且不冒充 FILLED。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
@@ -374,9 +362,7 @@ async def test_missing_order_snapshot_creates_marked_placeholder(
     assert trades[0].quantity == Decimal("2")
 
 
-async def test_order_snapshot_persists_broker_times_verbatim(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_order_snapshot_persists_broker_times_verbatim(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """快照的 InsertTime/TradingDay 原样落 orders，不拼日期/不转时区。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
@@ -398,9 +384,7 @@ async def test_order_snapshot_persists_broker_times_verbatim(
     assert order.broker_trading_day == "20261114"
 
 
-async def test_trade_placeholder_order_keeps_broker_trading_day(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_trade_placeholder_order_keeps_broker_trading_day(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交兜底订单无 InsertTime，但必须原样保留柜台 TradeDate。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
@@ -408,11 +392,7 @@ async def test_trade_placeholder_order_keeps_broker_trading_day(
         {
             "positions": [],
             "orders": [],
-            "trades": [
-                _trade_snapshot(
-                    OrderRef="901", TradeID="TR-901", Volume="1", TradeDate="20261113"
-                )
-            ],
+            "trades": [_trade_snapshot(OrderRef="901", TradeID="TR-901", Volume="1", TradeDate="20261113")],
         },
         account_id=account_id,
     )
@@ -446,8 +426,7 @@ async def test_trade_snapshot_missing_commission_counts_and_warns(
         trade = (await session.execute(select(models.Trade))).scalars().one()
     assert trade.commission == Decimal("0")
     assert any(
-        "成交补拉缺少手续费" in record.getMessage() and "TR-1" in record.getMessage()
-        for record in caplog.records
+        "成交补拉缺少手续费" in record.getMessage() and "TR-1" in record.getMessage() for record in caplog.records
     )
 
 
@@ -473,8 +452,7 @@ async def test_trade_snapshot_zero_commission_counts_and_warns(
         trade = (await session.execute(select(models.Trade))).scalars().one()
     assert trade.commission == Decimal("0")
     assert any(
-        "成交补拉手续费为 0" in record.getMessage() and "TR-1" in record.getMessage()
-        for record in caplog.records
+        "成交补拉手续费为 0" in record.getMessage() and "TR-1" in record.getMessage() for record in caplog.records
     )
 
 
@@ -509,21 +487,20 @@ async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
     assert first["trades"] == 1
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.account_id == account_id
+            (
+                await session.execute(
+                    select(models.ProtectiveOrder).where(models.ProtectiveOrder.account_id == account_id)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert {row.kind for row in rows} == {"STOP_LOSS", "TAKE_PROFIT"}
     assert {row.quantity for row in rows} == {Decimal("2")}
     assert {row.status for row in rows} == {"ARMED"}
     assert {row.parent_order_id for row in rows} == {"local-protected"}
     ids = {row.protective_id for row in rows}
-    fields = {
-        (row.kind, row.trailing_mode, row.trail_distance, row.trigger_price)
-        for row in rows
-    }
+    fields = {(row.kind, row.trailing_mode, row.trail_distance, row.trigger_price) for row in rows}
     assert ("STOP_LOSS", "TICKS", Decimal("5"), Decimal("2950")) in fields
 
     # 重复补拉：trade_id 幂等，保护单不重复创建
@@ -531,12 +508,14 @@ async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
     assert second["duplicates"] == 1
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.account_id == account_id
+            (
+                await session.execute(
+                    select(models.ProtectiveOrder).where(models.ProtectiveOrder.account_id == account_id)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert len(rows) == 2
     assert {row.protective_id for row in rows} == ids
 
@@ -565,17 +544,11 @@ async def test_broker_snapshot_without_protective_params_creates_no_bracket(
         account_id=account_id,
     )
     async with db.session() as session:
-        count = (
-            await session.execute(
-                select(func.count()).select_from(models.ProtectiveOrder)
-            )
-        ).scalar_one()
+        count = (await session.execute(select(func.count()).select_from(models.ProtectiveOrder))).scalar_one()
     assert count == 0
 
 
-async def test_ambiguous_trade_order_ref_is_skipped_not_merged(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ambiguous_trade_order_ref_is_skipped_not_merged(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交 OrderRef 对应多个本地订单时不猜测归属（跨会话误合并防护）。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
@@ -604,9 +577,7 @@ async def test_ambiguous_trade_order_ref_is_skipped_not_merged(
     assert stats["skipped"] == 1
     assert stats["trades"] == 0
     async with db.session() as session:
-        count = (
-            await session.execute(select(func.count()).select_from(models.Trade))
-        ).scalar_one()
+        count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
     assert count == 0
 
 
@@ -654,9 +625,7 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
                 protective_id=pid,
                 owner_id=(
                     await session.execute(
-                        select(models.TradeAccount.owner_id).where(
-                            models.TradeAccount.id == account_id
-                        )
+                        select(models.TradeAccount.owner_id).where(models.TradeAccount.id == account_id)
                     )
                 ).scalar_one(),
                 account_id=account_id,
@@ -687,21 +656,17 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
 
     snapshot = {
         "positions": [],
-        "orders": [
-            _order_snapshot(VolumeTotalOriginal="10", VolumeTraded="10")
-        ],
+        "orders": [_order_snapshot(VolumeTotalOriginal="10", VolumeTraded="10")],
         "trades": [_trade_snapshot(TradeID="TR-PARENT-10", Volume="10")],
     }
     first = await apply_broker_snapshot(snapshot, account_id=account_id)
     assert first["trades"] == 1
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.protective_id == pid
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.ProtectiveOrder).where(models.ProtectiveOrder.protective_id == pid)))
+            .scalars()
+            .one()
+        )
     assert row.status == "ARMED"
     assert row.quantity == Decimal("6")  # 不是父单累计成交量 10
 
@@ -710,12 +675,10 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
     assert second["duplicates"] == 1
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.protective_id == pid
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.ProtectiveOrder).where(models.ProtectiveOrder.protective_id == pid)))
+            .scalars()
+            .one()
+        )
     assert row.quantity == Decimal("6")
 
 
@@ -732,11 +695,7 @@ async def _seed_existing_protective(
 ) -> None:
     async with db.session() as session:
         owner_id = (
-            await session.execute(
-                select(models.TradeAccount.owner_id).where(
-                    models.TradeAccount.id == account_id
-                )
-            )
+            await session.execute(select(models.TradeAccount.owner_id).where(models.TradeAccount.id == account_id))
         ).scalar_one()
         session.add(
             models.ProtectiveOrder(
@@ -793,12 +752,14 @@ async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
     assert stats["external_trades"] == 0
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.protective_id == "po-grow"
+            (
+                await session.execute(
+                    select(models.ProtectiveOrder).where(models.ProtectiveOrder.protective_id == "po-grow")
                 )
             )
-        ).scalars().one()
+            .scalars()
+            .one()
+        )
     assert row.status == "ARMED"
     assert row.quantity == Decimal("10")  # closed == 0 → 父单累计成交量
 
@@ -842,12 +803,14 @@ async def test_resync_preserves_quantity_and_marks_untrusted_on_trade_skip(
     assert stats["trade_skipped"] == 1
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(
-                    models.ProtectiveOrder.protective_id == "po-trust"
+            (
+                await session.execute(
+                    select(models.ProtectiveOrder).where(models.ProtectiveOrder.protective_id == "po-trust")
                 )
             )
-        ).scalars().one()
+            .scalars()
+            .one()
+        )
     assert row.status == "ARMED"
     assert row.quantity == Decimal("4")  # 不可信：保留原剩余量
     assert "成交补拉不可信" in str(row.error)
@@ -976,11 +939,7 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
                     OrderStatus="1",
                 )
             ],
-            "trades": [
-                _trade_snapshot(
-                    OrderRef="501", TradeID="TR-501", Volume="1", Price="3067"
-                )
-            ],
+            "trades": [_trade_snapshot(OrderRef="501", TradeID="TR-501", Volume="1", Price="3067")],
         },
         account_id=account_id,
     )
@@ -1031,37 +990,38 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
         == ()
     )
     # 首启对账：成交按订单归属聚合后无 diff（本地 trade_date 与柜台一致）。
-    assert compare_trades(
-        [
-            {
-                "contract": "rb2701",
-                "direction": "LONG",
-                "offset": "OPEN",
-                "quantity": "1",
-                "trade_date": _trade_date(),
-                "ts": datetime.now(UTC).isoformat(),
-            }
-        ],
-        [
-            BrokerTrade(
-                trade_id="TR-501",
-                order_ref="501",
-                contract="rb2701",
-                direction="LONG",
-                offset="OPEN",
-                quantity=Decimal("1"),
-                trade_date=_trade_date(),
-            )
-        ],
-        trade_date=_trade_date(),
-    ) == ()
+    assert (
+        compare_trades(
+            [
+                {
+                    "contract": "rb2701",
+                    "direction": "LONG",
+                    "offset": "OPEN",
+                    "quantity": "1",
+                    "trade_date": _trade_date(),
+                    "ts": datetime.now(UTC).isoformat(),
+                }
+            ],
+            [
+                BrokerTrade(
+                    trade_id="TR-501",
+                    order_ref="501",
+                    contract="rb2701",
+                    direction="LONG",
+                    offset="OPEN",
+                    quantity=Decimal("1"),
+                    trade_date=_trade_date(),
+                )
+            ],
+            trade_date=_trade_date(),
+        )
+        == ()
+    )
 
 
 async def test_ctp_insert_time_is_parsed_as_beijing_time() -> None:
     """时间关联：CTP InsertTime 是北京时间，需转 UTC 再与 created_at 比较。"""
-    parsed = broker_sync_module._ctp_insert_time(
-        {"InsertTime": "16:29:32", "TradingDay": "20261104"}
-    )
+    parsed = broker_sync_module._ctp_insert_time({"InsertTime": "16:29:32", "TradingDay": "20261104"})
     assert parsed is not None
     assert parsed.isoformat() == "2026-11-04T08:29:32+00:00"
 
@@ -1107,22 +1067,16 @@ async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     )
     async with db.session() as session:
         external = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "ctp:1:-334493262:780751196"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "ctp:1:-334493262:780751196")))
+            .scalars()
+            .one()
+        )
         external.reject_reason = LEGACY_DUPLICATE_REASON
 
     stats = await apply_broker_snapshot(
         {
             "positions": [],
-            "orders": [
-                _order_snapshot(
-                    OrderRef="780751196", FrontID="1", SessionID="-334493262"
-                )
-            ],
+            "orders": [_order_snapshot(OrderRef="780751196", FrontID="1", SessionID="-334493262")],
             "trades": [],
         },
         account_id=account_id,
@@ -1410,14 +1364,10 @@ async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:
     """只有 5/3 视为撤单终态；3/3、5/5 不得进入撤单修复集合。"""
     snapshot = {
         "orders": [
-            {"OrderRef": "1", "FrontID": "1", "SessionID": "2",
-             "OrderStatus": "5", "OrderSubmitStatus": "3"},
-            {"OrderRef": "2", "FrontID": "1", "SessionID": "2",
-             "OrderStatus": "3", "OrderSubmitStatus": "3"},
-            {"OrderRef": "3", "FrontID": "1", "SessionID": "2",
-             "OrderStatus": "5", "OrderSubmitStatus": "5"},
-            {"OrderRef": "", "FrontID": "1", "SessionID": "2",
-             "OrderStatus": "5", "OrderSubmitStatus": "3"},
+            {"OrderRef": "1", "FrontID": "1", "SessionID": "2", "OrderStatus": "5", "OrderSubmitStatus": "3"},
+            {"OrderRef": "2", "FrontID": "1", "SessionID": "2", "OrderStatus": "3", "OrderSubmitStatus": "3"},
+            {"OrderRef": "3", "FrontID": "1", "SessionID": "2", "OrderStatus": "5", "OrderSubmitStatus": "5"},
+            {"OrderRef": "", "FrontID": "1", "SessionID": "2", "OrderStatus": "5", "OrderSubmitStatus": "3"},
         ]
     }
     assert cancelled_snapshot_keys(snapshot) == {(1, 2, "1")}
@@ -1452,23 +1402,21 @@ async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
         ]
     }
     async with db.session() as session:
-        changed = await apply_cancelled_orders_from_snapshot(
-            session, snapshot, account_id=account_id
-        )
+        changed = await apply_cancelled_orders_from_snapshot(session, snapshot, account_id=account_id)
     assert changed == ["manual-stale"]
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "manual-stale")
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "manual-stale"))).scalars().one()
+        )
         audits = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "order.cancelled_from_broker_snapshot"
+            (
+                await session.execute(
+                    select(models.AuditLog).where(models.AuditLog.action == "order.cancelled_from_broker_snapshot")
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert order.status == "CANCELLED"
     assert order.order_ref == "799708664"
     assert len(audits) == 1
@@ -1477,15 +1425,13 @@ async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
 
     # 第二次执行：已终态，不再变更、不再写审计
     async with db.session() as session:
-        assert await apply_cancelled_orders_from_snapshot(
-            session, snapshot, account_id=account_id
-        ) == []
+        assert await apply_cancelled_orders_from_snapshot(session, snapshot, account_id=account_id) == []
     async with db.session() as session:
         audit_count = (
             await session.execute(
-                select(func.count()).select_from(models.AuditLog).where(
-                    models.AuditLog.action == "order.cancelled_from_broker_snapshot"
-                )
+                select(func.count())
+                .select_from(models.AuditLog)
+                .where(models.AuditLog.action == "order.cancelled_from_broker_snapshot")
             )
         ).scalar_one()
     assert audit_count == 1
@@ -1509,25 +1455,29 @@ async def test_cancelled_snapshot_does_not_touch_normal_submitted_or_unmatched(
     snapshot = {
         "orders": [
             _order_snapshot(
-                OrderRef="100", FrontID="1", SessionID="2",
-                OrderStatus="3", OrderSubmitStatus="3",
+                OrderRef="100",
+                FrontID="1",
+                SessionID="2",
+                OrderStatus="3",
+                OrderSubmitStatus="3",
             ),
             _order_snapshot(
-                OrderRef="200", FrontID="1", SessionID="2",
-                OrderStatus="5", OrderSubmitStatus="3",
+                OrderRef="200",
+                FrontID="1",
+                SessionID="2",
+                OrderStatus="5",
+                OrderSubmitStatus="3",
             ),
         ]
     }
     async with db.session() as session:
-        assert await apply_cancelled_orders_from_snapshot(
-            session, snapshot, account_id=account_id
-        ) == []
+        assert await apply_cancelled_orders_from_snapshot(session, snapshot, account_id=account_id) == []
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "manual-normal")
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "manual-normal")))
+            .scalars()
+            .one()
+        )
     assert order.status == "SUBMITTED"
 
 
@@ -1558,12 +1508,10 @@ async def test_external_cancelled_order_snapshot_is_created_cancelled(
     assert stats["external_orders"] == 1
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "ctp:1:907630615:799708664"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "ctp:1:907630615:799708664")))
+            .scalars()
+            .one()
+        )
     assert order.status == "CANCELLED"
 
 
@@ -1594,18 +1542,14 @@ async def test_external_submitted_order_snapshot_is_created_submitted(
     assert stats["external_orders"] == 1
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "ctp:1:828003465:798491937"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "ctp:1:828003465:798491937")))
+            .scalars()
+            .one()
+        )
     assert order.status == "SUBMITTED"
 
 
-async def test_resync_snapshot_cancellation_writes_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_resync_snapshot_cancellation_writes_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """重启同步（apply_broker_snapshot）把活动单置 CANCELLED 必须审计。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
     account_id = await _seed_account(db)
@@ -1638,19 +1582,19 @@ async def test_resync_snapshot_cancellation_writes_audit(
     )
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "manual-resync-stale"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "manual-resync-stale")))
+            .scalars()
+            .one()
+        )
         audits = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "order.cancelled_from_broker_snapshot"
+            (
+                await session.execute(
+                    select(models.AuditLog).where(models.AuditLog.action == "order.cancelled_from_broker_snapshot")
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert order.status == "CANCELLED"
     assert len(audits) == 1
     assert audits[0].detail["path"] == "resync_snapshot"
@@ -1693,12 +1637,10 @@ async def test_snapshot_reject_without_status_msg_keeps_readable_reason(
     )
     async with db.session() as session:
         order = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "manual-resync-rejected"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "manual-resync-rejected")))
+            .scalars()
+            .one()
+        )
     assert order.status == "REJECTED"
     assert order.reject_reason is not None
     assert "柜台未提供原因" in order.reject_reason

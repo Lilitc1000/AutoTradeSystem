@@ -1,20 +1,20 @@
 {
-  "commit": "0fc7fd749e49a2cad173941c1ab8645cb5a7f70b",
-  "commit_date": "2026-12-10T18:25:32+08:00",
+  "commit": "da03c1d5b07645043938d7622f05bdfa135bc1a6",
+  "commit_date": "2026-12-12T05:29:47+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-B1 删除 noqa 注释暴露既有测试重复，无新增业务代码重复；仅 backend clones/duplicated_lines/percentage 受控更新，frontend 未改",
+  "reason": "WQ-FMT 格式化减少总行导致 percentage 分母效应；绝对重复量下降",
   "scopes": {
     "backend": {
-      "clones": 201,
-      "duplicated_lines": 4582,
-      "lines": 243250,
-      "percentage": 1.81255,
-      "sources": 528
+      "clones": 176,
+      "duplicated_lines": 4061,
+      "lines": 241076,
+      "percentage": 1.684531,
+      "sources": 561
     },
     "frontend": {
       "clones": 77,

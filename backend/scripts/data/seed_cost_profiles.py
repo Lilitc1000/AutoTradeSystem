@@ -41,10 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from futures_trading.common.settings import settings
 
 _MIGRATION_FILE = (
-    Path(__file__).resolve().parents[2]
-    / "migrations"
-    / "versions"
-    / "a9b8c7d6e5f4_instrument_cost_profiles.py"
+    Path(__file__).resolve().parents[2] / "migrations" / "versions" / "a9b8c7d6e5f4_instrument_cost_profiles.py"
 )
 _TABLE = "instrument_cost_profiles"
 
@@ -113,13 +110,9 @@ async def seed_missing_profiles(dsn: str | None = None) -> SeedResult:
     engine = create_async_engine(dsn or settings.database_url)
     try:
         async with engine.begin() as conn:
-            exists = (
-                await conn.execute(sa.text("SELECT to_regclass(:name)"), {"name": _TABLE})
-            ).scalar_one()
+            exists = (await conn.execute(sa.text("SELECT to_regclass(:name)"), {"name": _TABLE})).scalar_one()
             if exists is None:
-                raise RuntimeError(
-                    f"{_TABLE} 不存在；请先执行 alembic upgrade head，再运行本脚本"
-                )
+                raise RuntimeError(f"{_TABLE} 不存在；请先执行 alembic upgrade head，再运行本脚本")
             table = sa.table(_TABLE, *[sa.column(column) for column in rows[0]])
             stmt = (
                 pg_insert(table)

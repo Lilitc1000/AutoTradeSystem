@@ -38,9 +38,7 @@ class _IntentOrdersBase:
 
 class LiveIntentOrdersMixin(_IntentOrdersBase):
     # ---- C2 订单回执（order_id 维度）----
-    def attach_order(
-        self, intent_key: str, order_id: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def attach_order(self, intent_key: str, order_id: str, *, ts: datetime) -> LiveIntent | None:
         """登记 ``order_id → intent``（发布后立即调用，先落库再等回执）。"""
         entry = self._entries.get(intent_key)
         if entry is None:
@@ -75,9 +73,7 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         if legs is None or order_id not in legs.orders:
             return self._entries[intent_key].intent if intent_key in self._entries else None
         legs.set_filled(order_id, Decimal(cumulative))
-        late = (
-            self._entries[intent_key].intent.status in TERMINAL_INTENT_STATUSES
-        )
+        late = self._entries[intent_key].intent.status in TERMINAL_INTENT_STATUSES
         return self.apply_fill(
             intent_key,
             ts=ts,
@@ -133,18 +129,14 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         if total >= current.intent.quantity:
             return record
         if total <= ZERO and legs.all_rejected():
-            return self.apply_reject(
-                intent_key, reason or "ORDER_REJECTED", ts=ts
-            )
+            return self.apply_reject(intent_key, reason or "ORDER_REJECTED", ts=ts)
         return self._finish_unfilled(intent_key, "ORDER_CANCELLED", ts)
 
     def _order_ids_text(self, intent_key: str) -> str | None:
         legs = self._order_legs.get(intent_key)
         return ",".join(legs.orders) if legs and legs.orders else None
 
-    def _mark_ack_without_order_id(
-        self, intent: LiveIntent, ts: datetime
-    ) -> LiveIntent | None:
+    def _mark_ack_without_order_id(self, intent: LiveIntent, ts: datetime) -> LiveIntent | None:
         """无 order_id 的状态回执：不累计成交，标 UNKNOWN 等待对账。"""
         if intent.status != "EXECUTING":
             return self._entries[intent.intent_key].intent
@@ -173,18 +165,14 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         self._late_fills.clear()
         return items
 
-    def cancel_execution(
-        self, intent_key: str, reason: str, *, ts: datetime
-    ) -> LiveIntent | None:
+    def cancel_execution(self, intent_key: str, reason: str, *, ts: datetime) -> LiveIntent | None:
         """报单前 fail-closed 取消（未发出任何订单）：EXECUTING → CANCELLED。"""
         entry = self._entries.get(intent_key)
         if entry is None:
             return None
         if entry.intent.status not in ("PENDING", "EXECUTING", "UNKNOWN"):
             return entry.intent
-        intent = self._set_status(
-            entry.intent, "CANCELLED", cancel_reason=reason
-        )
+        intent = self._set_status(entry.intent, "CANCELLED", cancel_reason=reason)
         self._active.pop((intent.symbol, intent.rule_id), None)
         self._cancelled_reasons[reason] = self._cancelled_reasons.get(reason, 0) + 1
         self._emit(
@@ -205,9 +193,7 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         )
         return self._entries[intent_key].intent
 
-    def expire_order_acks(
-        self, now: datetime, timeout_seconds: float
-    ) -> tuple[LiveIntent, ...]:
+    def expire_order_acks(self, now: datetime, timeout_seconds: float) -> tuple[LiveIntent, ...]:
         """EXECUTING 超过确认时限 → UNKNOWN（不再永久 EXECUTING）。"""
         expired: list[LiveIntent] = []
         for intent_key, entry in list(self._entries.items()):
@@ -237,17 +223,13 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
             expired.append(self._entries[intent_key].intent)
         return tuple(expired)
 
-    def _finish_unfilled(
-        self, intent_key: str, reason: str, ts: datetime
-    ) -> LiveIntent | None:
+    def _finish_unfilled(self, intent_key: str, reason: str, ts: datetime) -> LiveIntent | None:
         entry = self._entries.get(intent_key)
         if entry is None:
             return None
         if entry.intent.status in ("EXECUTED", "CANCELLED", "REJECTED", "SUPERSEDED"):
             return entry.intent
-        intent = self._set_status(
-            entry.intent, "CANCELLED", cancel_reason=reason
-        )
+        intent = self._set_status(entry.intent, "CANCELLED", cancel_reason=reason)
         self._active.pop((intent.symbol, intent.rule_id), None)
         self._cancelled_reasons[reason] = self._cancelled_reasons.get(reason, 0) + 1
         self._emit(
@@ -298,9 +280,7 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         entry = self._entries.get(intent_key)
         if entry is None or entry.intent.status != "PENDING":
             return entry.intent if entry is not None else None
-        intent = self._set_status(
-            entry.intent, "CANCELLED", cancel_reason=reason
-        )
+        intent = self._set_status(entry.intent, "CANCELLED", cancel_reason=reason)
         self._active.pop((intent.symbol, intent.rule_id), None)
         self._cancelled_reasons[reason] = self._cancelled_reasons.get(reason, 0) + 1
         self._emit(
@@ -352,11 +332,7 @@ class LiveIntentOrdersMixin(_IntentOrdersBase):
         for entry in list(self._entries.values()):
             if entry.intent.status != "PENDING":
                 continue
-            reason = (
-                "EXECUTION_WINDOW_MISSED"
-                if entry.handed_at is not None
-                else "EXECUTION_BAR_MISSING"
-            )
+            reason = "EXECUTION_WINDOW_MISSED" if entry.handed_at is not None else "EXECUTION_BAR_MISSING"
             self.cancel(
                 entry.intent.intent_key,
                 reason,

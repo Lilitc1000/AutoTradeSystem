@@ -100,9 +100,7 @@ async def local_snapshot(
     *,
     trade_date: str | None = None,
     database: Database | None = None,
-) -> tuple[
-    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int
-]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int]:
     """读取指定账号的本地委托/成交，并从成交投影持仓。
 
     ``trade_date`` 非空（柜台当前交易日 TradingDay）时返回全部可识别成交，
@@ -175,17 +173,12 @@ async def local_snapshot(
         identifiable = [
             trade
             for trade in trades
-            if str(trade.get("trade_date") or "").strip()
-            or str(trade.get("trade_id") or "").strip()
+            if str(trade.get("trade_date") or "").strip() or str(trade.get("trade_id") or "").strip()
         ]
         skipped = len(trades) - len(identifiable)
         return positions, orders, identifiable, skipped
     day_start = trading_day_start(datetime.now(UTC))
-    today_trades = [
-        trade
-        for trade in trades
-        if trade["ts"] and datetime.fromisoformat(str(trade["ts"])) >= day_start
-    ]
+    today_trades = [trade for trade in trades if trade["ts"] and datetime.fromisoformat(str(trade["ts"])) >= day_start]
     return positions, orders, today_trades, 0
 
 
@@ -270,7 +263,7 @@ async def reconcile_once(
             trade_date=trade_date,
         )
         await reconcile_status_store.write_reconcile_status(report, account_id=account_id)
-        #单账号路径同样以成功柜台快照 sweep 归零保护单。
+        # 单账号路径同样以成功柜台快照 sweep 归零保护单。
         if account_id is not None:
             await converge_protectives(
                 account_id,
@@ -372,9 +365,7 @@ async def reconcile_session(
             local_orders,
             local_trades,
             legacy_skipped,
-        ) = await local_snapshot(
-            session.account_id, trade_date=trade_date, database=database
-        )
+        ) = await local_snapshot(session.account_id, trade_date=trade_date, database=database)
         report = reconcile(
             local_positions=local_positions,
             broker_positions=[broker_position(row) for row in snapshot["positions"]],
@@ -417,7 +408,7 @@ async def reconcile_session(
         except Exception:  # noqa: BLE001 - 资金快照失败不影响持仓展示
             account = {}
         await write_broker_positions(session.account_id, snapshot["positions"], report, account)
-        #周期对账拿到成功柜台快照后，按归零 scope sweep 保护单。
+        # 周期对账拿到成功柜台快照后，按归零 scope sweep 保护单。
         # 重新激活（retained→active）/断线重连走 _resync_session →
         # reconcile_session(from_resync=True)，同样会到这里 sweep，故不另设
         # retained 周期轮询入口。
@@ -432,14 +423,11 @@ async def reconcile_session(
         # - 失败：进入失败或差异签名变化时输出，持续相同差异不重复；
         # - 今昨仓诊断：每交易日或诊断内容变化时输出一次；
         # - legacy 跳过：每账号每交易日最多提示一次。
-        _reset_reconcile_log_state(
-            session, reconcile_log_day(str(snapshot.get("trading_day") or ""))
-        )
+        _reset_reconcile_log_state(session, reconcile_log_day(str(snapshot.get("trading_day") or "")))
         if legacy_skipped and not session.legacy_skip_logged:
             session.legacy_skip_logged = True
             logger.warning(
-                "账号 %s 对账跳过 %d 条无 trade_date/trade_id 的历史成交"
-                "（无法定位柜台归属）",
+                "账号 %s 对账跳过 %d 条无 trade_date/trade_id 的历史成交（无法定位柜台归属）",
                 session.account_id,
                 legacy_skipped,
             )
@@ -457,9 +445,7 @@ async def reconcile_session(
             session.reconcile_warn_signature = None
         if report.ok:
             if session.reconcile_log_ok is not True:
-                legacy_note = (
-                    f"，legacy 跳过 {legacy_skipped} 条" if legacy_skipped else ""
-                )
+                legacy_note = f"，legacy 跳过 {legacy_skipped} 条" if legacy_skipped else ""
                 if session.reconcile_log_ok is False:
                     logger.info(
                         "账号 %s CTP 对账恢复通过：持仓/委托/成交一致%s",
@@ -476,10 +462,7 @@ async def reconcile_session(
                 session.reconcile_fail_signature = None
         else:
             signature = reconcile_failure_signature(report)
-            if (
-                session.reconcile_log_ok is not False
-                or signature != session.reconcile_fail_signature
-            ):
+            if session.reconcile_log_ok is not False or signature != session.reconcile_fail_signature:
                 logger.warning(
                     "账号 %s CTP 对账未通过：持仓 %d，委托 %d，成交 %d",
                     session.account_id,
@@ -501,13 +484,8 @@ async def reconcile_session(
         # 异常时可能拿不到 TradingDay，按北京自然日作为日志跨日键。
         _reset_reconcile_log_state(session, reconcile_log_day(None))
         signature = f"{type(exc).__name__}: {exc}"
-        if (
-            session.reconcile_log_ok is not False
-            or signature != session.reconcile_fail_signature
-        ):
-            logger.warning(
-                "账号 %s 对账异常，已阻断报单: %s", session.account_id, exc
-            )
+        if session.reconcile_log_ok is not False or signature != session.reconcile_fail_signature:
+            logger.warning("账号 %s 对账异常，已阻断报单: %s", session.account_id, exc)
             session.reconcile_fail_signature = signature
         session.reconcile_log_ok = False
     # 对账期间若又发生重启/断线，本轮结论过期：不推进 epoch，保持阻断。

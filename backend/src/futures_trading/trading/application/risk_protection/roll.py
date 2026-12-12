@@ -34,20 +34,14 @@ from .models import (
 MIGRATED_REASON = "ROLL_PROTECTIVE_MIGRATED"
 
 
-async def cancel_for_roll(
-    protective_id: str, *, plan_id: str, reason: str = MIGRATED_REASON
-) -> dict[str, Any]:
+async def cancel_for_roll(protective_id: str, *, plan_id: str, reason: str = MIGRATED_REASON) -> dict[str, Any]:
     """平旧前撤旧保护单（设计 §8）：只允许 ARMED → CANCELLED。
 
     返回最新视图；TRIGGERED/EXECUTING 原样返回，由执行器延后本轮移仓。
     """
     async with database.session() as session:
         row = (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.protective_id == protective_id
-                )
-            )
+            await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
         ).scalar_one_or_none()
         if row is None:
             raise KeyError(f"保护单 {protective_id} 不存在")
@@ -83,11 +77,7 @@ async def restore_for_roll(
     """
     async with database.session() as session:
         row = (
-            await session.execute(
-                select(ProtectiveOrder).where(
-                    ProtectiveOrder.protective_id == protective_id
-                )
-            )
+            await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
         ).scalar_one_or_none()
         if row is None:
             raise KeyError(f"保护单 {protective_id} 不存在")

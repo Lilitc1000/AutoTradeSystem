@@ -74,9 +74,7 @@ def test_select_ts_no_night_uses_roll_date_0900() -> None:
 def test_select_ts_night_uses_previous_trading_day_2100() -> None:
     plan = script.RollPlan(date(2026, 11, 17), "rb2701", "rb2705")
 
-    ts = script.select_event_ts(
-        plan, [], has_night=True, prev_day_fn=lambda _day: date(2026, 11, 16)
-    )
+    ts = script.select_event_ts(plan, [], has_night=True, prev_day_fn=lambda _day: date(2026, 11, 16))
 
     assert ts == "2026-11-16T21:00:00"
 
@@ -146,9 +144,7 @@ def test_build_symbol_events_cffex_uses_0930_and_fixes_old_0900() -> None:
         "IF2701": {date(2026, 11, 17): 3873.0},
     }
 
-    rows, stats = script.build_symbol_events(
-        "IF", mapping, [], lambda _symbol, contract: opens[contract]
-    )
+    rows, stats = script.build_symbol_events("IF", mapping, [], lambda _symbol, contract: opens[contract])
 
     assert rows[0]["ts"] == "2026-11-17T09:30:00"
     assert stats.generated == 1
@@ -163,9 +159,7 @@ def test_build_symbol_events_cffex_uses_0930_and_fixes_old_0900() -> None:
             "source": "tq_daily",
         }
     ]
-    rows, stats = script.build_symbol_events(
-        "IF2612", mapping, existing, lambda _symbol, contract: opens[contract]
-    )
+    rows, stats = script.build_symbol_events("IF2612", mapping, existing, lambda _symbol, contract: opens[contract])
 
     assert rows[0]["ts"] == "2026-11-17T09:30:00"
     assert rows[0]["old_price"] == "3867.2"
@@ -233,9 +227,7 @@ def test_build_symbol_events_skips_missing_daily_open() -> None:
         "jd2701": {},  # 新合约缺日线
     }
 
-    rows, stats = script.build_symbol_events(
-        "jd", mapping, [], lambda _symbol, contract: opens[contract]
-    )
+    rows, stats = script.build_symbol_events("jd", mapping, [], lambda _symbol, contract: opens[contract])
 
     assert rows == []
     assert stats.generated == 0
@@ -250,9 +242,7 @@ def test_build_symbol_events_uses_daily_open_and_jd_0900() -> None:
         "jd2701": {date(2026, 11, 17): 3216.0},
     }
 
-    rows, stats = script.build_symbol_events(
-        "jd", mapping, [], lambda _symbol, contract: opens[contract]
-    )
+    rows, stats = script.build_symbol_events("jd", mapping, [], lambda _symbol, contract: opens[contract])
 
     assert rows == [
         {
@@ -438,9 +428,7 @@ def test_build_roll_events_preserves_other_symbols() -> None:
         "jd2701": {date(2026, 11, 17): 3216.0},
     }
 
-    result = script.build_roll_events(
-        mapping, existing, ["jd"], lambda _symbol, contract: opens.get(contract, {})
-    )
+    result = script.build_roll_events(mapping, existing, ["jd"], lambda _symbol, contract: opens.get(contract, {}))
 
     assert result.events["rb"] == existing["rb"]  # 非目标品种原样保留
     assert len(result.events["jd"]) == 2
@@ -465,9 +453,7 @@ def test_write_events_backs_up_and_writes_audit(tmp_path: Path) -> None:
 
     assert backup is not None and backup.exists()
     assert json.loads(backup.read_text(encoding="utf-8")) == {"old": []}
-    assert json.loads(out.read_text(encoding="utf-8")) == {
-        "jd": [{"ts": "2026-11-17T09:00:00"}]
-    }
+    assert json.loads(out.read_text(encoding="utf-8")) == {"jd": [{"ts": "2026-11-17T09:00:00"}]}
     audit = json.loads((backup_dir / script.AUDIT_NAME).read_text(encoding="utf-8"))
     assert audit["source"] == "tq_daily"
     assert audit["backup"] == str(backup)
@@ -504,9 +490,7 @@ def test_status_payload_reports_added_symbols_and_skipped() -> None:
         stats={
             "jd": script.SymbolStats(generated=1, added=1),
             "rb": script.SymbolStats(generated=1, updated=1),
-            "hc": script.SymbolStats(
-                missing=["2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"]
-            ),
+            "hc": script.SymbolStats(missing=["2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"]),
         },
     )
 
@@ -521,9 +505,7 @@ def test_status_payload_reports_added_symbols_and_skipped() -> None:
     assert payload["added_symbols"] == ["jd"]
     assert payload["changed_symbols"] == ["jd", "rb"]
     assert payload["events"] == 1
-    assert payload["skipped"] == [
-        "hc: 2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"
-    ]
+    assert payload["skipped"] == ["hc: 2026-11-17 hc2701->hc2705: 缺日线 old=有 new=无"]
     assert payload["skipped_count"] == 1
 
 

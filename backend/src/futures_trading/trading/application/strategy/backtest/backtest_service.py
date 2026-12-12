@@ -126,9 +126,7 @@ class BacktestJobSpec:
         symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or [])))
         if not symbols:
             raise ValidationError("回测品种不能为空")
-        roll_adjust = validate_roll_adjust(
-            raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST
-        )
+        roll_adjust = validate_roll_adjust(raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST)
         kind = raw.get("strategy_kind")
         try:
             return cls(
@@ -217,15 +215,11 @@ class BacktestJobSpec:
             available = set(list_symbols(interval))
             missing = [symbol for symbol in self.symbols if symbol not in available]
             if missing:
-                raise ValidationError(
-                    f"品种 {missing} 无 {interval} 历史数据（先导入行情或换周期）"
-                )
+                raise ValidationError(f"品种 {missing} 无 {interval} 历史数据（先导入行情或换周期）")
         execution_available = set(list_symbols(self.execution_interval))
         missing_exec = [symbol for symbol in self.symbols if symbol not in execution_available]
         if missing_exec:
-            raise ValidationError(
-                f"品种 {missing_exec} 无 {self.execution_interval} 执行数据"
-            )
+            raise ValidationError(f"品种 {missing_exec} 无 {self.execution_interval} 执行数据")
         for symbol in self.symbols:
             try:
                 get_instrument(symbol)
@@ -320,18 +314,11 @@ def _range_label(start: date | None, end: date | None) -> str:
     return f"{end.isoformat()} 前" if end else "全部历史"
 
 
-def _filter_bars_by_day(
-    bars: list[Bar], start: date | None, end: date | None
-) -> list[Bar]:
+def _filter_bars_by_day(bars: list[Bar], start: date | None, end: date | None) -> list[Bar]:
     """按 ``bar.ts`` 的自然日过滤（含起止日，R-11.3）；无日期不过滤。"""
     if start is None and end is None:
         return bars
-    return [
-        bar
-        for bar in bars
-        if (start is None or bar.ts.date() >= start)
-        and (end is None or bar.ts.date() <= end)
-    ]
+    return [bar for bar in bars if (start is None or bar.ts.date() >= start) and (end is None or bar.ts.date() <= end)]
 
 
 # R-11.3：过滤后至少 2 根才能形成“本根出信号 → 下一根 open 成交”的可运行区间。
@@ -442,9 +429,7 @@ async def request_cancel(run_id: str) -> str:
         await client.aclose()
 
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None:
             raise ValidationError(f"回测任务 {run_id} 不存在")
         if run.status == "PENDING":
@@ -459,9 +444,7 @@ async def request_cancel(run_id: str) -> str:
 async def claim_run(run_id: str) -> dict[str, Any] | None:
     """PENDING → RUNNING（返回请求快照）；已被取消/非 PENDING 返回 None。"""
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None or run.status != "PENDING" or run.request is None:
             return None
         run.status = "RUNNING"
@@ -474,9 +457,7 @@ async def claim_run(run_id: str) -> dict[str, Any] | None:
 async def finish_run(run_id: str, report: BacktestReport) -> str:
     """写入摘要/成交明细与成功状态；取消请求优先于成功。"""
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None:
             raise ValidationError(f"回测任务 {run_id} 不存在")
         if run.cancel_requested or run.status == "CANCELLED":
@@ -501,9 +482,7 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
         await session.execute(delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
         for trade in report.trades:
             raw_fee_detail = trade.get("fee_detail")
-            fee_detail = (
-                dict(raw_fee_detail) if isinstance(raw_fee_detail, dict) else None
-            )
+            fee_detail = dict(raw_fee_detail) if isinstance(raw_fee_detail, dict) else None
             session.add(
                 BacktestTrade(
                     run_pk=run.id,
@@ -516,9 +495,7 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
                     commission=Decimal(str(trade.get("commission", 0))),
                     # RC-C2：逐笔滑点/手续费明细可空；旧报告/夹具无值保持 NULL。
                     slippage_cost=(
-                        Decimal(str(trade["slippage_cost"]))
-                        if trade.get("slippage_cost") is not None
-                        else None
+                        Decimal(str(trade["slippage_cost"])) if trade.get("slippage_cost") is not None else None
                     ),
                     fee_detail=fee_detail,
                     pnl=Decimal(str(trade["pnl"])) if trade.get("pnl") is not None else None,
@@ -530,9 +507,7 @@ async def finish_run(run_id: str, report: BacktestReport) -> str:
 
 async def fail_run(run_id: str, error: str) -> None:
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None:
             return
         if run.cancel_requested or run.status == "CANCELLED":
@@ -546,9 +521,7 @@ async def fail_run(run_id: str, error: str) -> None:
 async def mark_cancelled(run_id: str) -> None:
     progress = await read_progress(run_id, 0)
     async with database.session() as session:
-        run = (
-            await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))
-        ).scalar_one_or_none()
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
         if run is None:
             return
         run.status = "CANCELLED"
@@ -565,11 +538,7 @@ async def recover_interrupted() -> list[str]:
     """
     requeue: list[str] = []
     async with database.session() as session:
-        runs = (
-            await session.execute(
-                select(BacktestRun).where(BacktestRun.status == "RUNNING")
-            )
-        ).scalars().all()
+        runs = (await session.execute(select(BacktestRun).where(BacktestRun.status == "RUNNING"))).scalars().all()
         now = datetime.now(UTC)
         for run in runs:
             if run.cancel_requested:
@@ -613,13 +582,17 @@ async def recover_pending_not_queued(
     requeue: list[str] = []
     async with database.session() as session:
         runs = (
-            await session.execute(
-                select(BacktestRun).where(
-                    BacktestRun.status == "PENDING",
-                    BacktestRun.created_at <= cutoff,
+            (
+                await session.execute(
+                    select(BacktestRun).where(
+                        BacktestRun.status == "PENDING",
+                        BacktestRun.created_at <= cutoff,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for run in runs:
             if run.run_id in queued_ids or run.run_id in skipped:
                 continue
@@ -761,10 +734,7 @@ def load_ir_backtest_inputs(
     if contract_map is not None:
         # 与 CODE 回测同源：主连拼接序列打真实合约标签，IR 换月才能识别
         # ownership.contract == 事件 old_contract。
-        bars = {
-            key: contract_map.apply_to_bars(rows, key[0])
-            for key, rows in bars.items()
-        }
+        bars = {key: contract_map.apply_to_bars(rows, key[0]) for key, rows in bars.items()}
     return IrBacktestInputs(
         bars=bars,
         instruments=instruments,
@@ -794,9 +764,7 @@ def _run_ir_job(
         ir_result.required_data,
         start_date=spec.start_date,
         end_date=spec.end_date,
-        load_bar=lambda symbol, timeframe: _load_range_bars(
-            symbol, timeframe, spec, data_label=f"{timeframe} 数据"
-        ),
+        load_bar=lambda symbol, timeframe: _load_range_bars(symbol, timeframe, spec, data_label=f"{timeframe} 数据"),
     )
     bars = inputs.bars
     runtime = IrRuntime(
@@ -811,9 +779,7 @@ def _run_ir_job(
         lookahead_check=True,
     )
     # 换月默认 auto：与 IR/CODE 回测/实盘共用 RollPolicy（设计 §13 INV-ROLL-18）。
-    engine = IrBacktestEngine(
-        runtime, bars, roll_book=inputs.roll_book, roll_mode="auto"
-    )
+    engine = IrBacktestEngine(runtime, bars, roll_book=inputs.roll_book, roll_mode="auto")
     result = engine.run(
         progress_callback=progress_callback,
         cancel_check=cancel_check,
@@ -881,18 +847,14 @@ def _run_strategy_job(
     code = str(spec.strategy_code)
     loaded = load_strategy(code)
     intervals = spec.signal_intervals or ("15m",)
-    subscriptions = tuple(
-        (symbol, interval) for symbol in spec.symbols for interval in intervals
-    )
+    subscriptions = tuple((symbol, interval) for symbol in spec.symbols for interval in intervals)
     signal_bars: dict[tuple[str, int], list] = {}
     for symbol, interval in subscriptions:
         bars = _load_range_bars(symbol, interval, spec)
         signal_bars[(symbol, _interval_minutes(interval))] = bars
     execution_bars: dict[str, list] = {}
     for symbol in spec.symbols:
-        execution_bars[symbol] = _load_range_bars(
-            symbol, spec.execution_interval, spec, data_label="执行数据"
-        )
+        execution_bars[symbol] = _load_range_bars(symbol, spec.execution_interval, spec, data_label="执行数据")
 
     roll_book = _load_scoped_roll_book(spec)
     try:
@@ -904,9 +866,7 @@ def _run_strategy_job(
         instance_id=run_id,
         strategy_code=code,
         params=spec.params,
-        subscriptions=[
-            {"symbol": symbol, "interval": interval} for symbol, interval in subscriptions
-        ],
+        subscriptions=[{"symbol": symbol, "interval": interval} for symbol, interval in subscriptions],
         mode="BACKTEST",
         capital_slice=spec.initial_capital,
         slice_peak=spec.initial_capital,
@@ -960,18 +920,14 @@ def _run_strategy_job(
             **roll_book.stats(list(spec.symbols)),
             # R-11.12：换月三态需要区分“事件文件缺失”和“该品种无事件”。
             roll_source_present=roll_book.source_present,
-            roll_has_symbols=any(
-                roll_book.has_symbol(symbol) for symbol in spec.symbols
-            ),
+            roll_has_symbols=any(roll_book.has_symbol(symbol) for symbol in spec.symbols),
         ),
         result=result,
         initial_capital=spec.initial_capital,
         risk_per_trade_pct=spec.risk_per_trade_pct,
     )
     if runtime.broker is not None:
-        report.config["cost"] = runtime.broker.cost_summary(
-            roll_cost=_roll_cost_from_trades(runtime.broker.trade_log)
-        )
+        report.config["cost"] = runtime.broker.cost_summary(roll_cost=_roll_cost_from_trades(runtime.broker.trade_log))
     return report
 
 
@@ -1037,11 +993,7 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
                 proc.wait()
         client.close()
 
-    created_at = (
-        _parse_ts(report_payload.get("created_at"))
-        if report_payload.get("created_at")
-        else None
-    )
+    created_at = _parse_ts(report_payload.get("created_at")) if report_payload.get("created_at") else None
     report = BacktestReport(
         run_id=run_id,
         config=dict(report_payload.get("config") or {}),

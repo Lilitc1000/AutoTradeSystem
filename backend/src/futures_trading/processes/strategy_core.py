@@ -341,9 +341,7 @@ class StrategySupervisor(ProcessBase):
         with contextlib.suppress(Exception):
             await record_audit("strategy.sdk_private_access", "system", payload)
         with contextlib.suppress(Exception):
-            await record_risk_event(
-                "SDK_PRIVATE_ACCESS", RiskSeverity.CRITICAL, live.instance_id, payload
-            )
+            await record_risk_event("SDK_PRIVATE_ACCESS", RiskSeverity.CRITICAL, live.instance_id, payload)
         with contextlib.suppress(Exception):
             await append_state_event(
                 live.instance_id,
@@ -384,24 +382,18 @@ class StrategySupervisor(ProcessBase):
         with contextlib.suppress(Exception):
             await set_instance_status(instance_id, "STOPPED", message)
 
-    async def _run_live_instance(
-        self, instance_id: str, payload: dict[str, object]
-    ) -> None:
+    async def _run_live_instance(self, instance_id: str, payload: dict[str, object]) -> None:
         """IR/CODE 生产入口（LEGACY 不会进入本函数）。"""
         environment = str(payload.get("execution_environment") or "").upper()
         owner_id = payload.get("owner_id")
         raw_account_id = payload.get("account_id")
-        bound_account_id = (
-            raw_account_id if isinstance(raw_account_id, int) else None
-        )
+        bound_account_id = raw_account_id if isinstance(raw_account_id, int) else None
         try:
             runtime_account_id = await resolve_runtime_account(
                 instance_id=instance_id, bound_account_id=bound_account_id
             )
         except NoActiveAccountError as exc:
-            await self._reject_live_instance(
-                instance_id, "NO_ACTIVE_ACCOUNT", str(exc), payload
-            )
+            await self._reject_live_instance(instance_id, "NO_ACTIVE_ACCOUNT", str(exc), payload)
             return
         try:
             live = await load_live_instance(instance_id)
@@ -448,11 +440,7 @@ class StrategySupervisor(ProcessBase):
         live = replace(live, environment=gate.environment)
         raw_positions = payload.get("positions")
         external_positions = (
-            {
-                str(item["symbol"])
-                for item in raw_positions
-                if isinstance(item, dict) and item.get("symbol")
-            }
+            {str(item["symbol"]) for item in raw_positions if isinstance(item, dict) and item.get("symbol")}
             if isinstance(raw_positions, list)
             else set()
         )
@@ -466,18 +454,14 @@ class StrategySupervisor(ProcessBase):
     @staticmethod
     def _load_live_history(live: LiveInstance) -> dict[tuple[str, str], list[Bar]]:
         """加载实例品种/周期的历史闭合 bar（只预热指标，不产生信号）。"""
-        timeframes = sorted(
-            set(live.evaluation_timeframes) | {live.execution_timeframe}
-        )
+        timeframes = sorted(set(live.evaluation_timeframes) | {live.execution_timeframe})
         history: dict[tuple[str, str], list[Bar]] = {}
         for symbol in live.symbols:
             for timeframe in timeframes:
                 try:
                     bars = load_bars(symbol, timeframe)
                 except Exception as exc:  # noqa: BLE001 - 单品种历史失败不阻断启动
-                    logger.warning(
-                        "加载历史失败 %s %s：%s", symbol, timeframe, exc
-                    )
+                    logger.warning("加载历史失败 %s %s：%s", symbol, timeframe, exc)
                     continue
                 if bars:
                     history[(symbol, timeframe)] = list(bars[-HISTORY_LIMIT:])
@@ -503,9 +487,7 @@ class StrategySupervisor(ProcessBase):
         # C2：记录本任务是否创建了 flush 锁。旧任务结束时若同实例已被新任务
         # 接管（新锁已写入），finally 不得按实例 id 直接 pop 删掉新锁。
         owned_flush_lock = live.instance_id not in self._live_flush_locks
-        flush_lock = self._live_flush_locks.setdefault(
-            live.instance_id, asyncio.Lock()
-        )
+        flush_lock = self._live_flush_locks.setdefault(live.instance_id, asyncio.Lock())
         self._live_status[live.instance_id] = live.status
         self._live_retained_only[live.instance_id] = retained_only
         try:
@@ -537,9 +519,7 @@ class StrategySupervisor(ProcessBase):
                 await record_audit(
                     AUDIT_INTENT_RECOVERY,
                     "system",
-                    recovery_audit_payload(
-                        live.instance_id, recovery, ownership_diffs=diffs
-                    ),
+                    recovery_audit_payload(live.instance_id, recovery, ownership_diffs=diffs),
                 )
             if diffs:
                 with contextlib.suppress(Exception):
@@ -620,18 +600,14 @@ class StrategySupervisor(ProcessBase):
                     name=f"live-monitor-{live.instance_id}",
                 ),
             ]
-            done, _pending = await asyncio.wait(
-                tasks, return_when=asyncio.FIRST_COMPLETED
-            )
+            done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task_error = task.exception()
                 if task_error is not None:
                     if isinstance(task_error, SdkPrivateAccessError):
                         # INV-SDK-04：运行时命中私有属性访问 → 终止实例，
                         # 不进入 RECOVERING 自动重启（用户代码需重写）。
-                        await self._stop_private_access(
-                            live, str(task_error), owner_id=owner_id
-                        )
+                        await self._stop_private_access(live, str(task_error), owner_id=owner_id)
                         return
                     raise task_error
         finally:
@@ -645,9 +621,7 @@ class StrategySupervisor(ProcessBase):
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            self._drop_flush_lock(
-                live.instance_id, owned=owned_flush_lock, lock=flush_lock
-            )
+            self._drop_flush_lock(live.instance_id, owned=owned_flush_lock, lock=flush_lock)
             self._live_status.pop(live.instance_id, None)
             self._live_retained_only.pop(live.instance_id, None)
             self._live_bar_selectors.pop(live.instance_id, None)
@@ -670,14 +644,10 @@ class StrategySupervisor(ProcessBase):
                     account_id=live.account_id,
                 )
         except Exception as exc:  # noqa: BLE001 - 恢复对账失败必须只减仓
-            logger.warning(
-                "实例 %s 恢复 ownership 对账失败：%s", live.instance_id, exc
-            )
+            logger.warning("实例 %s 恢复 ownership 对账失败：%s", live.instance_id, exc)
             return [f"RECOVERY_CHECK_FAILED:{exc}"]
 
-    def _drop_flush_lock(
-        self, instance_id: str, *, owned: bool, lock: asyncio.Lock
-    ) -> None:
+    def _drop_flush_lock(self, instance_id: str, *, owned: bool, lock: asyncio.Lock) -> None:
         """身份校验：只删除本任务创建且仍是最新引用的锁。
 
         旧 task 结束时同实例可能已被新 task 接管并写入新锁；按实例 id 直接
@@ -687,22 +657,14 @@ class StrategySupervisor(ProcessBase):
             self._live_flush_locks.pop(instance_id, None)
 
     @staticmethod
-    def _live_bar_channels(
-        live: LiveInstance, *, is_live: bool
-    ) -> list[str]:
+    def _live_bar_channels(live: LiveInstance, *, is_live: bool) -> list[str]:
         """本实例订阅的 bar 源频道。
 
         LIVE：本账号 ``md.bar.ctp.*`` + ``md.bar.tq.*``（选源在策略侧完成）；
         SIM：只 ``md.bar.tq.*``（TQ 是主源，不消费 CTP bar）。
         """
-        prefixes = (
-            (CTP_SOURCE_CHANNEL_PREFIX, TQ_SOURCE_CHANNEL_PREFIX)
-            if is_live
-            else (TQ_SOURCE_CHANNEL_PREFIX,)
-        )
-        return [
-            f"{prefix}.{symbol}" for symbol in live.symbols for prefix in prefixes
-        ]
+        prefixes = (CTP_SOURCE_CHANNEL_PREFIX, TQ_SOURCE_CHANNEL_PREFIX) if is_live else (TQ_SOURCE_CHANNEL_PREFIX,)
+        return [f"{prefix}.{symbol}" for symbol in live.symbols for prefix in prefixes]
 
     async def _consume_live_bars(
         self,
@@ -746,9 +708,7 @@ class StrategySupervisor(ProcessBase):
             finally:
                 queue.put_nowait(_done)
 
-        feed_task = asyncio.create_task(
-            _feed(), name=f"live-bars-feed-{live.instance_id}"
-        )
+        feed_task = asyncio.create_task(_feed(), name=f"live-bars-feed-{live.instance_id}")
         last_hb = 0.0
         loop = asyncio.get_running_loop()
         try:
@@ -818,9 +778,7 @@ class StrategySupervisor(ProcessBase):
         if channel.startswith(f"{CTP_SOURCE_CHANNEL_PREFIX}."):
             raw_account = raw.get("account_id")
             account_id = (
-                int(raw_account)
-                if isinstance(raw_account, int) and not isinstance(raw_account, bool)
-                else None
+                int(raw_account) if isinstance(raw_account, int) and not isinstance(raw_account, bool) else None
             )
             return selector.offer(
                 bar=bar,
@@ -837,9 +795,7 @@ class StrategySupervisor(ProcessBase):
             )
         return None
 
-    async def _record_late_source_drop(
-        self, live: LiveInstance, drop: LateSourceDrop
-    ) -> None:
+    async def _record_late_source_drop(self, live: LiveInstance, drop: LateSourceDrop) -> None:
         """迟到 CTP 源只观测：不重评、不改已落库 intent。"""
         payload = {
             "instance_id": live.instance_id,
@@ -880,13 +836,9 @@ class StrategySupervisor(ProcessBase):
         # 来源只用于标注 intent/观测，不改变执行价格（执行仍走 CTP 报价）。
         runtime.note_bar_source(bar, source)
         blocked_changed = False
-        if live.environment == "LIVE" and runtime.set_bar_source_blocked(
-            bar.symbol, None, ts=close_ts
-        ):
+        if live.environment == "LIVE" and runtime.set_bar_source_blocked(bar.symbol, None, ts=close_ts):
             blocked_changed = True
-        intents_before = [
-            (intent.intent_key, intent.status) for intent in runtime.intents
-        ]
+        intents_before = [(intent.intent_key, intent.status) for intent in runtime.intents]
         runtime.advance_to(close_ts)
         # 路 A（Q3③）：换月交易日首根 bar 到达时平移已注册指标窗口（空仓
         # 照做，与 roll_executor/门控无关）；必须在 register_bar 之前，触发
@@ -904,18 +856,14 @@ class StrategySupervisor(ProcessBase):
             await self._refresh_roll_gate(runtime, live)
             # LIVE 执行窗口前先过行情/交易会话门禁；不可用时
             # runtime 取消 PENDING OPEN（CLOSE 保留），恢复后下一根重评。
-            blocked_changed = (
-                await self._apply_live_execution_gate(runtime, live, bar, bus=bus)
-            ) or blocked_changed
+            blocked_changed = (await self._apply_live_execution_gate(runtime, live, bar, bus=bus)) or blocked_changed
             # 执行窗口必须先于同 close_ts 的信号评估（backtest 同排序）。
             handed = runtime.execution_window(bar)
         rule_ids = runtime.rules_for_timeframe(timeframe)
         for rule_id in rule_ids:
             # C3：CODE 在 bwrap worker 内执行；IR 同方法内同步求值。
             await runtime.evaluate_signal_bar(bar, rule_id)
-        intents_after = [
-            (intent.intent_key, intent.status) for intent in runtime.intents
-        ]
+        intents_after = [(intent.intent_key, intent.status) for intent in runtime.intents]
         skipped: set[str] = set()
         if handed or rule_ids or intents_after != intents_before or blocked_changed:
             skipped = await self._flush_live(runtime, live)
@@ -941,9 +889,7 @@ class StrategySupervisor(ProcessBase):
                             # bar / 恢复后的 CTP 报价；保护单不受影响。
                             kept_close += 1
                             continue
-                        runtime.cancel_execution(
-                            intent.intent_key, BLOCK_QUOTE_UNAVAILABLE, ts=now
-                        )
+                        runtime.cancel_execution(intent.intent_key, BLOCK_QUOTE_UNAVAILABLE, ts=now)
                     await self._flush_live(runtime, live)
                     with contextlib.suppress(Exception):
                         await log_message(
@@ -955,16 +901,10 @@ class StrategySupervisor(ProcessBase):
                         )
                     return
                 limit_price = ctp_price
-            await self._ensure_account_unchanged(
-                live.instance_id, live.owner_id, live.account_id
-            )
-            await self._publish_live_intents(
-                runtime, live, handed, limit_price, skipped=skipped
-            )
+            await self._ensure_account_unchanged(live.instance_id, live.owner_id, live.account_id)
+            await self._publish_live_intents(runtime, live, handed, limit_price, skipped=skipped)
 
-    async def _watch_live_bar_sources(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> None:
+    async def _watch_live_bar_sources(self, runtime: LiveRuntime, live: LiveInstance) -> None:
         """预期 close 后「宽限 + 2s」仍无 final → 暂停该品种新 OPEN（CTP-C）。
 
         - 只在交易时段判定（休市/节假日不是数据缺口）；
@@ -985,14 +925,11 @@ class StrategySupervisor(ProcessBase):
         for symbol in live.symbols:
             if not in_trading_window([symbol], now):
                 continue
-            baseline = selector.last_final_close(
-                symbol, live.execution_timeframe
-            ) or selector.started_at
+            baseline = selector.last_final_close(symbol, live.execution_timeframe) or selector.started_at
             expected_close = baseline + timedelta(minutes=minutes)
             stale = now > expected_close + timeout
             detail = (
-                f"{symbol}/{live.execution_timeframe}: 预期 "
-                f"{expected_close:%Y-%m-%d %H:%M} 收盘仍无可用 final bar"
+                f"{symbol}/{live.execution_timeframe}: 预期 {expected_close:%Y-%m-%d %H:%M} 收盘仍无可用 final bar"
                 if stale
                 else None
             )
@@ -1019,9 +956,7 @@ class StrategySupervisor(ProcessBase):
             self._live_roll_book = None
         return self._live_roll_book
 
-    def _prepare_live_roll_adjustment(
-        self, live: LiveInstance, history: dict[tuple[str, str], list[Bar]]
-    ) -> None:
+    def _prepare_live_roll_adjustment(self, live: LiveInstance, history: dict[tuple[str, str], list[Bar]]) -> None:
         """seed 前对历史窗口做精确后复权，并为每品种建增量平移器（路 A Q3③）。
 
         - seed 段只应用「事件交易日 <= seed 最新交易日」的事件（per-bar 精确，
@@ -1077,11 +1012,7 @@ class StrategySupervisor(ProcessBase):
                 continue
             if newest_td is not None:
                 try:
-                    scoped_events = [
-                        event
-                        for event in events
-                        if trading_day_of(event.ts) <= newest_td
-                    ]
+                    scoped_events = [event for event in events if trading_day_of(event.ts) <= newest_td]
                 except TradingCalendarError as exc:
                     logger.warning(
                         "实例 %s 品种 %s 换月事件交易日判定失败，不做复权: %s",
@@ -1100,9 +1031,7 @@ class StrategySupervisor(ProcessBase):
         if adjusters:
             self._live_roll_adjusters[live.instance_id] = adjusters
 
-    async def _apply_live_roll_shift(
-        self, runtime: LiveRuntime, live: LiveInstance, bar: Bar
-    ) -> None:
+    async def _apply_live_roll_shift(self, runtime: LiveRuntime, live: LiveInstance, bar: Bar) -> None:
         """换月交易日的首根 bar 到达时，平移该品种已注册指标窗口（路 A Q3③）。
 
         与 ``_refresh_roll_gate`` 同级但**独立**：空仓照做，roll_executor
@@ -1127,9 +1056,7 @@ class StrategySupervisor(ProcessBase):
         for event, kwargs in adjuster.on_bar_trading_day(bar_td):
             offset = kwargs.get("offset")
             factor = kwargs.get("factor")
-            shifted = runtime.shift_symbol_history(
-                bar.symbol, offset=offset, factor=factor
-            )
+            shifted = runtime.shift_symbol_history(bar.symbol, offset=offset, factor=factor)
             detail = (
                 f"指标窗口后复权平移 {bar.symbol} "
                 f"{event.old_contract}->{event.new_contract} "
@@ -1154,15 +1081,11 @@ class StrategySupervisor(ProcessBase):
                     },
                 )
 
-    async def _refresh_roll_gate(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> None:
+    async def _refresh_roll_gate(self, runtime: LiveRuntime, live: LiveInstance) -> None:
         """按 DB ownership 刷新换月门控；查询失败保持上一次值（fail-closed）。"""
         try:
             async with database.session() as session:
-                symbols = await rolling_symbols(
-                    session, live.instance_id, live.account_id
-                )
+                symbols = await rolling_symbols(session, live.instance_id, live.account_id)
         except Exception as exc:  # noqa: BLE001 - 门控查询失败不得放行新开仓
             self.logger.warning(
                 "实例 %s 换月门控查询失败，保持上一次门控: %s",
@@ -1208,9 +1131,7 @@ class StrategySupervisor(ProcessBase):
             session_reason = f"RECONCILE_STATUS_UNAVAILABLE:{exc}"
         if session_reason is not None:
             detail = f"交易会话不可用: {session_reason}"
-            if runtime.set_live_blocked(
-                BLOCK_TRADE_SESSION_UNAVAILABLE, detail=detail, ts=event_ts
-            ):
+            if runtime.set_live_blocked(BLOCK_TRADE_SESSION_UNAVAILABLE, detail=detail, ts=event_ts):
                 await self._record_live_gate_change(
                     live,
                     bar,
@@ -1221,9 +1142,7 @@ class StrategySupervisor(ProcessBase):
                 changed = True
             return changed
         if runtime.set_live_blocked(None, ts=event_ts):
-            await self._record_live_gate_change(
-                live, bar, scope="trade_session", reason=None, detail=None
-            )
+            await self._record_live_gate_change(live, bar, scope="trade_session", reason=None, detail=None)
             changed = True
 
         # P0：行情按 (symbol, contract) 隔离；capability_client 用于让
@@ -1240,11 +1159,7 @@ class StrategySupervisor(ProcessBase):
             )
         except Exception as exc:  # noqa: BLE001 - 行情不可判定按该合约不可用
             quote_reason = f"quote_gate_error:{exc}"
-        quote_detail = (
-            None
-            if quote_reason is None
-            else f"{bar.symbol}/{bar.contract}: {quote_reason}"
-        )
+        quote_detail = None if quote_reason is None else f"{bar.symbol}/{bar.contract}: {quote_reason}"
         if runtime.set_quote_blocked(
             bar.symbol,
             contract,
@@ -1284,9 +1199,7 @@ class StrategySupervisor(ProcessBase):
         }
         with contextlib.suppress(Exception):
             await record_audit(
-                "strategy.live_feed_blocked"
-                if reason is not None
-                else "strategy.live_feed_recovered",
+                "strategy.live_feed_blocked" if reason is not None else "strategy.live_feed_recovered",
                 "system",
                 payload,
             )
@@ -1294,11 +1207,7 @@ class StrategySupervisor(ProcessBase):
             label = "交易会话" if scope == "trade_session" else "该合约行情"
             await log_message(
                 live.instance_id,
-                (
-                    f"{label}不可用，停止新开仓（{detail}）"
-                    if reason is not None
-                    else f"{label}恢复，重新评估信号"
-                ),
+                (f"{label}不可用，停止新开仓（{detail}）" if reason is not None else f"{label}恢复，重新评估信号"),
                 "WARNING" if reason is not None else "INFO",
             )
 
@@ -1330,9 +1239,7 @@ class StrategySupervisor(ProcessBase):
         positions: list[DerivedPosition] = []
         snapshot_state = ""
         for intent in handed:
-            if intent.action != "CLOSE" or not is_shfe_like_contract(
-                intent.symbol, intent.contract
-            ):
+            if intent.action != "CLOSE" or not is_shfe_like_contract(intent.symbol, intent.contract):
                 payloads.append(
                     (
                         build_order_payload(
@@ -1382,22 +1289,12 @@ class StrategySupervisor(ProcessBase):
         blocked = set(skipped or ())
         if blocked:
             actions = {intent.intent_key: intent.action for intent in runtime.intents}
-            actions.update(
-                {intent.intent_key: intent.action for intent in handed}
-            )
+            actions.update({intent.intent_key: intent.action for intent in handed})
             for intent_key in sorted(blocked):
-                reason = (
-                    ACTIVE_CLOSE_CONFLICT
-                    if actions.get(intent_key) == "CLOSE"
-                    else ACTIVE_INTENT_CONFLICT
-                )
+                reason = ACTIVE_CLOSE_CONFLICT if actions.get(intent_key) == "CLOSE" else ACTIVE_INTENT_CONFLICT
                 runtime.cancel_execution(intent_key, reason, ts=now)
                 await record_live_intent_skipped(live, intent_key, reason)
-            payloads = [
-                (payload, intent_key)
-                for payload, intent_key in payloads
-                if intent_key not in blocked
-            ]
+            payloads = [(payload, intent_key) for payload, intent_key in payloads if intent_key not in blocked]
         # C5 P0：剩余 OPEN 必须先按 DB 活动 ownership（account+symbol）原子
         # 占位，冲突的 intent 直接取消、不报单——否则两个实例的成交会争用
         # uq_strategy_ownership_active，后到者柜台有仓但 ownership 缺失。
@@ -1430,27 +1327,19 @@ class StrategySupervisor(ProcessBase):
         - ``trade.fill``：订单累计成交量（``filled_quantity``）按 order_id
           回填；FILLED/CANCELLED/REJECTED 终态推进 intent，迟到成交不丢。
         """
-        async for channel, payload in bus.subscribe(
-            "trade.order.status", "trade.fill"
-        ):
+        async for channel, payload in bus.subscribe("trade.order.status", "trade.fill"):
             instance_id = str(payload.get("instance_id") or "")
             # 手动单等未登记 order_id 的平仓成交不带本实例 id；只放行平仓用于
             # 释放归属，其它实例成交与外部开仓不接管。
             if (
                 instance_id
                 and instance_id != live.instance_id
-                and not (
-                    channel == "trade.fill"
-                    and instance_id == "manual"
-                    and _is_close_fill(payload)
-                )
+                and not (channel == "trade.fill" and instance_id == "manual" and _is_close_fill(payload))
             ):
                 continue
             now = datetime.now()
             if channel == "trade.fill":
-                changed = await self._apply_trade_fill(
-                    runtime, live, dict(payload), now
-                )
+                changed = await self._apply_trade_fill(runtime, live, dict(payload), now)
             else:
                 changed = self._apply_order_status(runtime, live, dict(payload), now)
             # 终态后的迟到成交：runtime 已按 order_id 去重回填 ownership，
@@ -1459,9 +1348,7 @@ class StrategySupervisor(ProcessBase):
             if changed:
                 await self._flush_live(runtime, live)
 
-    async def _record_late_fills(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> None:
+    async def _record_late_fills(self, runtime: LiveRuntime, live: LiveInstance) -> None:
         """把迟到成交回填写入 audit + risk（开放格式，调用方去重由 runtime 保证）。"""
         drain = getattr(runtime, "drain_late_fills", None)
         if drain is None:
@@ -1499,9 +1386,9 @@ class StrategySupervisor(ProcessBase):
         ack = parse_order_status(payload)
         if ack is None:
             return False
-        intent_key = (
-            runtime.order_intent_key(ack.order_id) if ack.order_id else None
-        ) or self._intent_key_for_signal(runtime, ack.signal_id)
+        intent_key = (runtime.order_intent_key(ack.order_id) if ack.order_id else None) or self._intent_key_for_signal(
+            runtime, ack.signal_id
+        )
         if intent_key is None:
             # 撤单回执不带 instance_id/signal_id：属于其它实例时静默跳过。
             if payload.get("instance_id") or ack.signal_id:
@@ -1588,9 +1475,7 @@ class StrategySupervisor(ProcessBase):
             return False
         intent_key = runtime.order_intent_key(order_id)
         if intent_key is None:
-            if await self._apply_external_close_fill(
-                runtime, live, payload, order_id, now
-            ):
+            if await self._apply_external_close_fill(runtime, live, payload, order_id, now):
                 return True
             self.logger.warning(
                 "忽略未登记订单的成交 instance=%s order_id=%s（重启前订单由对账处理）",
@@ -1723,9 +1608,7 @@ class StrategySupervisor(ProcessBase):
                 return intent.intent_key
         return signal_id
 
-    async def _monitor_live(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> None:
+    async def _monitor_live(self, runtime: LiveRuntime, live: LiveInstance) -> None:
         """DRAINING 门控、订单 ack 超时、恢复重试与 Redis 心跳（无 bar 也续 TTL）。"""
         loop = asyncio.get_running_loop()
         last_recovery_check = loop.time() - LIVE_RECOVERY_RETRY_SECONDS
@@ -1736,15 +1619,11 @@ class StrategySupervisor(ProcessBase):
             if status not in LIVE_ACTIVE_STATUSES:
                 return
             self._live_status[live.instance_id] = status
-            draining = status == DRAINING_STATUS or self._live_retained_only.get(
-                live.instance_id, False
-            )
+            draining = status == DRAINING_STATUS or self._live_retained_only.get(live.instance_id, False)
             drainage_changed = draining != last_draining
             last_draining = draining
             runtime.set_draining(draining)
-            expired = runtime.expire_order_acks(
-                datetime.now(), LIVE_ORDER_ACK_TIMEOUT_SECONDS
-            )
+            expired = runtime.expire_order_acks(datetime.now(), LIVE_ORDER_ACK_TIMEOUT_SECONDS)
             if expired or drainage_changed:
                 # DRAINING 进入时 set_draining 会取消 PENDING OPEN，必须立即
                 # 落库终态/事件，不能等下一根 bar。
@@ -1767,9 +1646,7 @@ class StrategySupervisor(ProcessBase):
             await self._watch_live_bar_sources(runtime, live)
             await asyncio.sleep(5)
 
-    async def _converge_live_outbox_terminal(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> list[dict[str, object]]:
+    async def _converge_live_outbox_terminal(self, runtime: LiveRuntime, live: LiveInstance) -> list[dict[str, object]]:
         """outbox 进入 ``EXPIRED/REJECTED/DEAD`` 时收敛 intent（INV-O2-8）。
 
         - 仅当 intent 无 ``order_ids`` 且 orders 表无对应行时收敛为
@@ -1810,9 +1687,7 @@ class StrategySupervisor(ProcessBase):
             )
         return converged
 
-    async def _retry_live_recovery(
-        self, runtime: LiveRuntime, live: LiveInstance
-    ) -> None:
+    async def _retry_live_recovery(self, runtime: LiveRuntime, live: LiveInstance) -> None:
         """恢复保护期周期复核：订单收敛 + ownership/柜台一致才解除。
 
         SIM/LIVE 同一口径（C5 P0）：快照不可用或数量不一致时保持恢复保护期
@@ -1829,9 +1704,7 @@ class StrategySupervisor(ProcessBase):
                 )
             diffs = await self._recovery_ownership_diffs(live)
         except Exception as exc:  # noqa: BLE001 - 恢复复核失败保持只减仓
-            logger.warning(
-                "实例 %s 恢复复核失败，继续只减仓：%s", live.instance_id, exc
-            )
+            logger.warning("实例 %s 恢复复核失败，继续只减仓：%s", live.instance_id, exc)
             return
         if not report.can_trade or diffs:
             return
@@ -1841,14 +1714,10 @@ class StrategySupervisor(ProcessBase):
             await record_audit(
                 "strategy.recovery_completed",
                 "system",
-                recovery_audit_payload(
-                    live.instance_id, report, ownership_diffs=diffs
-                ),
+                recovery_audit_payload(live.instance_id, report, ownership_diffs=diffs),
             )
         with contextlib.suppress(Exception):
-            await log_message(
-                live.instance_id, "重启恢复完成：订单与柜台对账一致，恢复开仓", "INFO"
-            )
+            await log_message(live.instance_id, "重启恢复完成：订单与柜台对账一致，恢复开仓", "INFO")
 
     async def _flush_live(
         self,
@@ -1870,9 +1739,7 @@ class StrategySupervisor(ProcessBase):
             status=self._live_status.get(live.instance_id, "RUNNING"),
         )
 
-    async def _write_live_runtime_state(
-        self, runtime: LiveRuntime, live: LiveInstance, snapshot: object
-    ) -> None:
+    async def _write_live_runtime_state(self, runtime: LiveRuntime, live: LiveInstance, snapshot: object) -> None:
         """Redis 当前态刷新委托 application；status 取进程权威状态。"""
         await write_live_runtime_state(
             runtime,
@@ -1924,9 +1791,7 @@ class StrategySupervisor(ProcessBase):
             self.logger.error("%s", exc)
             await log_message(instance_id, str(exc), "ERROR")
             await record_audit("strategy.account_binding_changed", "system", detail)
-            await record_risk_event(
-                ACCOUNT_BINDING_CHANGED_RULE, RiskSeverity.CRITICAL, instance_id, detail
-            )
+            await record_risk_event(ACCOUNT_BINDING_CHANGED_RULE, RiskSeverity.CRITICAL, instance_id, detail)
             await set_instance_status(instance_id, "STOPPED", str(exc))
             raise
 
@@ -1934,9 +1799,7 @@ class StrategySupervisor(ProcessBase):
 def main() -> None:
     """运行 supervisor（唯一运行模式：从 PG 加载 SIM/LIVE 用户实例）。"""
     parser = argparse.ArgumentParser(description="策略引擎 supervisor")
-    parser.add_argument(
-        "--from-db", action="store_true", help="从 PG 加载活动策略实例（部署兼容参数）"
-    )
+    parser.add_argument("--from-db", action="store_true", help="从 PG 加载活动策略实例（部署兼容参数）")
     parser.parse_args()
     StrategySupervisor().run()
 

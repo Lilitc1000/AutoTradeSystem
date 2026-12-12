@@ -63,10 +63,7 @@ async def create_protective_order(
     derived_symbol = "".join(ch for ch in contract if not ch.isdigit())
     supplied_symbol = str(symbol).strip()
     if supplied_symbol and supplied_symbol != derived_symbol:
-        raise ValidationError(
-            f"symbol({supplied_symbol}) 与 contract({contract}) 不一致，"
-            f"应为 {derived_symbol}"
-        )
+        raise ValidationError(f"symbol({supplied_symbol}) 与 contract({contract}) 不一致，应为 {derived_symbol}")
     symbol = derived_symbol
     # 移动止损已下线（R-08/UI 入口已删）。新请求一律拒绝；
     # 旧 trailing 数据仍可读、可撤、不迁移。
@@ -98,9 +95,7 @@ async def create_protective_order(
         )
         if instance_id:
             instance = (
-                await session.execute(
-                    select(StrategyInstance).where(StrategyInstance.instance_id == instance_id)
-                )
+                await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
             ).scalar_one_or_none()
             if instance is None or (not is_admin and instance.owner_id != owner_id):
                 raise ValidationError(f"策略实例 {instance_id} 不属于当前用户")

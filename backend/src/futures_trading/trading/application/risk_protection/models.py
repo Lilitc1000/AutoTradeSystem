@@ -51,9 +51,7 @@ class ProtectiveError(Exception):
     与 ``KeyError``（404 不存在/越权）和 ``ValidationError``（旧 422 字符串）区分。
     """
 
-    def __init__(
-        self, status_code: int, code: str, message: str, **context: Any
-    ) -> None:
+    def __init__(self, status_code: int, code: str, message: str, **context: Any) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
@@ -65,9 +63,7 @@ def _fmt(value: Decimal | None) -> str | None:
     return str(value) if value is not None else None
 
 
-def _ensure_not_strategy_managed(
-    rows: list[ProtectiveOrder], **context: Any
-) -> None:
+def _ensure_not_strategy_managed(rows: list[ProtectiveOrder], **context: Any) -> None:
     """C08/C09：策略维护的保护单（``instance_id`` 非空）不允许人工改价。
 
     策略维护单的价格由策略代码（成交后 ``upsert_bracket_from_fill`` /
@@ -86,9 +82,7 @@ def _ensure_not_strategy_managed(
         )
 
 
-def _view(
-    row: ProtectiveOrder, *, risk: Mapping[str, Any] | None = None
-) -> dict[str, Any]:
+def _view(row: ProtectiveOrder, *, risk: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """保护单响应视图。
 
     ``risk`` 仅由列表接口批量注入（每张单最近一条 CRITICAL 风险事件）；单条操作
@@ -120,9 +114,7 @@ def _view(
         "triggered_at": row.triggered_at.isoformat() if row.triggered_at else None,
         # CTP-D：触发成功时的行情来源/报价时间（未触发为 None）。
         "trigger_quote_source": row.trigger_quote_source,
-        "trigger_quote_ts": (
-            row.trigger_quote_ts.isoformat() if row.trigger_quote_ts else None
-        ),
+        "trigger_quote_ts": (row.trigger_quote_ts.isoformat() if row.trigger_quote_ts else None),
         # CTP-E：最近一条 CRITICAL 风险事件（TD/行情不可用等）；无则全为 None。
         "last_risk_rule": risk["rule"] if risk else None,
         "last_risk_severity": risk["severity"] if risk else None,
@@ -179,9 +171,7 @@ def _tick_size(symbol: str) -> Decimal:
     try:
         instrument = get_instrument(symbol)
     except KeyError as exc:
-        raise ProtectiveError(
-            422, "INSTRUMENT_UNKNOWN", f"品种 {symbol} 缺少合约元数据，无法校验触发价"
-        ) from exc
+        raise ProtectiveError(422, "INSTRUMENT_UNKNOWN", f"品种 {symbol} 缺少合约元数据，无法校验触发价") from exc
     return Decimal(str(instrument.tick_size))
 
 
@@ -216,13 +206,9 @@ def _check_trigger_range(
     lower = avg_price - tick_size
     upper = avg_price + tick_size
     if position_direction == "LONG":
-        invalid = (
-            kind == "STOP_LOSS" and trigger_price > lower
-        ) or (kind == "TAKE_PROFIT" and trigger_price < upper)
+        invalid = (kind == "STOP_LOSS" and trigger_price > lower) or (kind == "TAKE_PROFIT" and trigger_price < upper)
     else:
-        invalid = (
-            kind == "STOP_LOSS" and trigger_price < upper
-        ) or (kind == "TAKE_PROFIT" and trigger_price > lower)
+        invalid = (kind == "STOP_LOSS" and trigger_price < upper) or (kind == "TAKE_PROFIT" and trigger_price > lower)
     if invalid:
         relation = "≤ 均价−1tick" if kind == "STOP_LOSS" else "≥ 均价+1tick"
         if position_direction == "SHORT":

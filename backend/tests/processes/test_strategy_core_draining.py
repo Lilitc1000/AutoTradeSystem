@@ -45,9 +45,7 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     return db
 
 
-async def _seed_owner(
-    db: Database, *, username: str = "drain-user", status: str = "active"
-) -> int:
+async def _seed_owner(db: Database, *, username: str = "drain-user", status: str = "active") -> int:
     async with db.session() as session:
         user = WebUser(
             username=username,
@@ -61,9 +59,7 @@ async def _seed_owner(
         return int(user.id)
 
 
-async def _seed_account(
-    db: Database, account_id: int, *, owner_id: int, environment: str = "LIVE"
-) -> None:
+async def _seed_account(db: Database, account_id: int, *, owner_id: int, environment: str = "LIVE") -> None:
     async with db.session() as session:
         session.add(
             TradeAccount(
@@ -179,32 +175,20 @@ async def test_permission_revoke_stops_draining_instance(services: Database) -> 
         account_id=101,
         status=DRAINING_STATUS,
     )
-    await _seed_close_pending(
-        services, instance_id="si-draining", owner_id=owner_id, account_id=101
-    )
+    await _seed_close_pending(services, instance_id="si-draining", owner_id=owner_id, account_id=101)
 
     revoked = await strategy_service.list_permission_revoked_owners()
     assert [item["owner_id"] for item in revoked] == [owner_id]
 
-    stopped = await strategy_service.stop_instances_by_owner(
-        owner_id, reason="用户已禁用", last_error="用户已禁用"
-    )
+    stopped = await strategy_service.stop_instances_by_owner(owner_id, reason="用户已禁用", last_error="用户已禁用")
     assert stopped == ["si-draining"]
 
     async with services.session() as session:
         instance = (
-            await session.execute(
-                select(StrategyInstance).where(
-                    StrategyInstance.instance_id == "si-draining"
-                )
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == "si-draining"))
         ).scalar_one()
         intent = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.instance_id == "si-draining"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.instance_id == "si-draining"))
         ).scalar_one()
     assert instance.status == "STOPPED"
     assert intent.status == "CANCELLED"
@@ -258,37 +242,21 @@ async def test_ensure_runtime_account_keeps_retained_and_stops_offline(
     async def fake_snapshot(_self: Any, **_kwargs: Any) -> _Snapshot:
         return state["snapshot"]
 
-    monkeypatch.setattr(
-        account_binding_module.AccountRuntimeRegistry, "snapshot", fake_snapshot
-    )
+    monkeypatch.setattr(account_binding_module.AccountRuntimeRegistry, "snapshot", fake_snapshot)
 
     # 101 已非 active，但 retained（有减仓/保护敞口）→ 继续。
-    assert (
-        await account_binding_module.ensure_runtime_account(
-            instance_id="si-draining", runtime_account_id=101
-        )
-        == 101
-    )
+    assert await account_binding_module.ensure_runtime_account(instance_id="si-draining", runtime_account_id=101) == 101
 
     # 101 不再 retained → 停止。
     state["snapshot"] = _Snapshot({202})
     with pytest.raises(account_binding_module.AccountBindingChanged, match="已不在线"):
-        await account_binding_module.ensure_runtime_account(
-            instance_id="si-draining", runtime_account_id=101
-        )
+        await account_binding_module.ensure_runtime_account(instance_id="si-draining", runtime_account_id=101)
 
     # 判定不可用 → 保守继续（不误停保护中的实例）。
     state["snapshot"] = _Snapshot(set(), available=False)
-    assert (
-        await account_binding_module.ensure_runtime_account(
-            instance_id="si-draining", runtime_account_id=101
-        )
-        == 101
-    )
+    assert await account_binding_module.ensure_runtime_account(instance_id="si-draining", runtime_account_id=101) == 101
 
 
 async def test_ensure_runtime_account_missing_binding_fails_closed() -> None:
     with pytest.raises(account_binding_module.AccountBindingChanged):
-        await account_binding_module.ensure_runtime_account(
-            instance_id="si-legacy", runtime_account_id=None
-        )
+        await account_binding_module.ensure_runtime_account(instance_id="si-legacy", runtime_account_id=None)

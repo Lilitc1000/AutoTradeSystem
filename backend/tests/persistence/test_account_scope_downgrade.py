@@ -109,9 +109,7 @@ INSERT INTO settlements (
 """
 
 
-def _alembic(
-    *args: str, url: str, extra_env: Mapping[str, str] | None = None
-) -> None:
+def _alembic(*args: str, url: str, extra_env: Mapping[str, str] | None = None) -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
         cwd=BACKEND_DIR,
@@ -121,14 +119,11 @@ def _alembic(
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
-def _alembic_failure(
-    *args: str, url: str, extra_env: Mapping[str, str] | None = None
-) -> str:
+def _alembic_failure(*args: str, url: str, extra_env: Mapping[str, str] | None = None) -> str:
     """执行预期失败的 alembic 命令，返回输出（stderr+stdout）供断言。"""
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
@@ -152,9 +147,7 @@ def _alembic_env(url: str, extra_env: Mapping[str, str] | None) -> dict[str, str
     return env
 
 
-async def _execute(
-    url: str, statements: tuple[tuple[str, dict[str, Any]], ...]
-) -> None:
+async def _execute(url: str, statements: tuple[tuple[str, dict[str, Any]], ...]) -> None:
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
@@ -164,9 +157,7 @@ async def _execute(
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -181,8 +172,7 @@ async def _cleanup(url: str) -> None:
         url,
         (
             (
-                "DELETE FROM trades WHERE order_pk IN ("
-                "SELECT id FROM orders WHERE order_id LIKE :prefix)",
+                "DELETE FROM trades WHERE order_pk IN (SELECT id FROM orders WHERE order_id LIKE :prefix)",
                 {"prefix": _TEST_PREFIX},
             ),
             ("DELETE FROM daily_pnl WHERE instance_id LIKE :prefix", {"prefix": _TEST_PREFIX}),
@@ -366,9 +356,7 @@ async def test_wave2_downgrade_blocks_when_scope_rows_exist(alembic_env: str) ->
     detail = audit.detail
     assert detail["total_count"] == 3
     assert detail["auth"] == {"allow_env": False, "backup_confirmed_env": False}
-    assert {
-        (row["table"], row["column"], row["count"]) for row in detail["tables"]
-    } == {
+    assert {(row["table"], row["column"], row["count"]) for row in detail["tables"]} == {
         ("trades", "account_id", 1),
         ("daily_pnl", "account_id", 1),
         ("settlements", "account_id", 1),
@@ -479,9 +467,7 @@ async def test_ownership_downgrade_blocks_and_warns_owner_backfill(
 
     audit = await _latest_audit(url, _BLOCKED_ACTION)
     assert audit.detail["total_count"] == 2
-    assert {
-        (row["table"], row["column"], row["count"]) for row in audit.detail["tables"]
-    } == {
+    assert {(row["table"], row["column"], row["count"]) for row in audit.detail["tables"]} == {
         ("orders", "account_id", 1),
         ("trade_accounts", "owner_id", 1),
     }

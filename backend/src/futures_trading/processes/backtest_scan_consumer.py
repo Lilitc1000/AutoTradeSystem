@@ -95,9 +95,7 @@ class BacktestScanConsumer:
                 continue
             try:
                 if await self._backtest_queue_pending(client):
-                    await asyncio.sleep(
-                        max(0.0, float(settings.backtest_scan_yield_interval_seconds))
-                    )
+                    await asyncio.sleep(max(0.0, float(settings.backtest_scan_yield_interval_seconds)))
                     continue
                 item = await client.brpop(jobs, timeout=BRPOP_TIMEOUT_SECONDS)
             except RedisTimeoutError:
@@ -134,9 +132,7 @@ class BacktestScanConsumer:
         except Exception as exc:  # noqa: BLE001 - 回填失败由请求 TTL 兜底
             self._logger.error("扫描请求 %s 回填队列失败: %s", request_id, exc)
 
-    async def process_request(
-        self, request_id: str, *, redis: Any | None = None
-    ) -> None:
+    async def process_request(self, request_id: str, *, redis: Any | None = None) -> None:
         """处理单个扫描请求；测试可注入 fake redis / runner。"""
         client = redis if redis is not None else self._redis_provider()
         if client is None:
@@ -149,13 +145,9 @@ class BacktestScanConsumer:
             self._logger.warning("扫描请求 %s 已过期或缺失，跳过", request_id)
             return
         try:
-            request = decode_request(
-                raw, max_bytes=int(settings.backtest_scan_max_request_bytes)
-            )
+            request = decode_request(raw, max_bytes=int(settings.backtest_scan_max_request_bytes))
         except BacktestScanProtocolError as exc:
-            await self._write_error(
-                client, prefix, request_id, 503, "SCAN_PROTOCOL_INVALID", str(exc)
-            )
+            await self._write_error(client, prefix, request_id, 503, "SCAN_PROTOCOL_INVALID", str(exc))
             await self._delete_quietly(client, req_key)
             return
         if request.request_id != request_id:
@@ -189,15 +181,11 @@ class BacktestScanConsumer:
                 runner,
                 request.raw,
                 request.cost_snapshot,
-                exec_timeout_seconds=max(
-                    0.1, float(settings.backtest_scan_exec_timeout_seconds)
-                ),
+                exec_timeout_seconds=max(0.1, float(settings.backtest_scan_exec_timeout_seconds)),
                 cancel_event=self._cancel,
             )
         except ScanExecutionTimeout as exc:
-            await self._write_error(
-                client, prefix, request_id, 504, "SCAN_EXEC_TIMEOUT", str(exc)
-            )
+            await self._write_error(client, prefix, request_id, 504, "SCAN_EXEC_TIMEOUT", str(exc))
         except ScanExecutionCancelled as exc:
             await self._write_error(
                 client,
@@ -239,9 +227,7 @@ class BacktestScanConsumer:
         else:
             await self._write_result(client, prefix, request_id, result)
             duration_ms = int((monotonic() - started) * 1000)
-            self._logger.info(
-                "扫描请求 %s 完成 duration_ms=%s", request_id, duration_ms
-            )
+            self._logger.info("扫描请求 %s 完成 duration_ms=%s", request_id, duration_ms)
         finally:
             await self._delete_quietly(client, req_key)
 
@@ -261,9 +247,7 @@ class BacktestScanConsumer:
         except Exception as exc:  # noqa: BLE001 - 扫描任务异常不阻塞 worker 退出
             self._logger.warning("扫描消费任务异常退出: %s", exc)
 
-    async def _write_result(
-        self, client: Any, prefix: str, request_id: str, result: dict[str, Any]
-    ) -> None:
+    async def _write_result(self, client: Any, prefix: str, request_id: str, result: dict[str, Any]) -> None:
         response = ScanJobResponse(
             request_id=request_id,
             ok=True,
@@ -296,9 +280,7 @@ class BacktestScanConsumer:
         )
         await self._set_response(client, prefix, request_id, response)
 
-    async def _set_response(
-        self, client: Any, prefix: str, request_id: str, response: ScanJobResponse
-    ) -> None:
+    async def _set_response(self, client: Any, prefix: str, request_id: str, response: ScanJobResponse) -> None:
         # 写响应失败由 API 等待超时兜底，不杀进程；但必须留日志便于排障。
         try:
             await client.set(

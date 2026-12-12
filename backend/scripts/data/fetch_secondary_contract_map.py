@@ -130,11 +130,7 @@ def _rank(bar: DailyBar) -> tuple[float, float, str]:
 def select_secondary(bars: Iterable[DailyBar], main: str) -> str | None:
     """单日选次主力：排除主力，volume > 0，volume 优先、OI 次之、代码兜底。"""
     main_key = contract_key(main)
-    eligible = [
-        bar
-        for bar in bars
-        if bar.volume > 0 and contract_key(bar.contract) != main_key
-    ]
+    eligible = [bar for bar in bars if bar.volume > 0 and contract_key(bar.contract) != main_key]
     if not eligible:
         return None
     eligible.sort(key=_rank)
@@ -164,13 +160,9 @@ def build_secondary_map(
     return result
 
 
-def merge_maps(
-    old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]
-) -> dict[str, dict[str, str]]:
+def merge_maps(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
     """旧映射为底、新结果覆盖同一日期；新结果缺失的品种/日期全部保留。"""
-    merged: dict[str, dict[str, str]] = {
-        symbol: dict(rows) for symbol, rows in old.items()
-    }
+    merged: dict[str, dict[str, str]] = {symbol: dict(rows) for symbol, rows in old.items()}
     for symbol, rows in new.items():
         merged.setdefault(symbol, {}).update(rows)
     return merged
@@ -186,9 +178,7 @@ def latest_date(mapping: dict[str, dict[str, str]]) -> str | None:
     return max(latest.values()) if latest else None
 
 
-def coverage_error(
-    old: dict[str, dict[str, str]], merged: dict[str, dict[str, str]]
-) -> str | None:
+def coverage_error(old: dict[str, dict[str, str]], merged: dict[str, dict[str, str]]) -> str | None:
     """覆盖倒退检查：品种不能丢、旧文件每个日期都必须仍在。返回原因或 None。"""
     for symbol, rows in old.items():
         if symbol not in merged:
@@ -297,10 +287,7 @@ def update_mapping(
     symbols = len(merged)
     newest = latest_date(merged)
     if dry_run:
-        print(
-            f"[dry-run] 待写入 {path}：品种={symbols} 最新={newest} "
-            f"本次成功={len(fetched)} 失败={len(failed)}"
-        )
+        print(f"[dry-run] 待写入 {path}：品种={symbols} 最新={newest} 本次成功={len(fetched)} 失败={len(failed)}")
         return 0
 
     backup = _backup(path, backup_dir, now)
@@ -319,10 +306,7 @@ def update_mapping(
         "dry_run": False,
     }
     _write_audit(backup_dir, record)
-    print(
-        f"已写入 {path}：品种={symbols} 最新={newest} sha256={digest} "
-        f"备份={backup if backup else '无（首次生成）'}"
-    )
+    print(f"已写入 {path}：品种={symbols} 最新={newest} sha256={digest} 备份={backup if backup else '无（首次生成）'}")
     if failed:
         print(f"[部分失败] {len(failed)} 个品种本次未更新，已保留旧映射：{','.join(failed)}")
     return 0
@@ -340,9 +324,7 @@ def _fetch_bars(api: Any, symbol: str, days: int) -> dict[str, list[DailyBar]]:
     except KeyError as exc:
         raise ValueError(f"未注册品种 {symbol}") from exc
     exchange = instrument.exchange.value
-    contracts = api.query_quotes(
-        ins_class="FUTURE", exchange_id=exchange, product_id=symbol
-    )
+    contracts = api.query_quotes(ins_class="FUTURE", exchange_id=exchange, product_id=symbol)
     out: dict[str, list[DailyBar]] = {}
     for raw in contracts:
         contract = _normalize(raw)
@@ -350,9 +332,7 @@ def _fetch_bars(api: Any, symbol: str, days: int) -> dict[str, list[DailyBar]]:
             continue
         tq_symbol = str(raw) if "." in str(raw) else f"{exchange}.{contract}"
         try:
-            frame = api.get_kline_serial(
-                tq_symbol, DAILY_SECONDS, data_length=days
-            )
+            frame = api.get_kline_serial(tq_symbol, DAILY_SECONDS, data_length=days)
         except Exception as exc:  # noqa: BLE001 - 单合约失败继续
             print(f"[跳过] {symbol}.{contract}: {str(exc)[:80]}")
             continue
@@ -363,12 +343,8 @@ def _fetch_bars(api: Any, symbol: str, days: int) -> dict[str, list[DailyBar]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="按日线成交量推断次主力合约（增量合并，安全写回）"
-    )
-    parser.add_argument(
-        "--symbols", default=DEFAULT_SYMBOLS, help=f"逗号分隔；默认 {DEFAULT_SYMBOLS}"
-    )
+    parser = argparse.ArgumentParser(description="按日线成交量推断次主力合约（增量合并，安全写回）")
+    parser.add_argument("--symbols", default=DEFAULT_SYMBOLS, help=f"逗号分隔；默认 {DEFAULT_SYMBOLS}")
     parser.add_argument("--days", type=int, default=800, help="每个合约日线回溯条数")
     parser.add_argument("--main-map", default=str(DEFAULT_MAIN_MAP))
     parser.add_argument("--out", default=str(DEFAULT_OUT))
@@ -420,10 +396,7 @@ def main() -> int:
             mapping = build_secondary_map(main_rows, bars_by_contract)
             if mapping:
                 fetched[symbol] = mapping
-                print(
-                    f"[{index}/{len(symbols)}] {symbol}: {len(mapping)} 交易日"
-                    f" / {len(bars_by_contract)} 合约"
-                )
+                print(f"[{index}/{len(symbols)}] {symbol}: {len(mapping)} 交易日 / {len(bars_by_contract)} 合约")
             else:
                 print(f"[跳过] {symbol}: 无可推断交易日")
                 failed.append(symbol)

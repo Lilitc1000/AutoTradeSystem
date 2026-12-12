@@ -42,14 +42,8 @@ class TestEnumMapping:
 
     def test_status_5_after_cancel_request_is_cancelled(self) -> None:
         """已发撤单请求后 SimNow 撤单终态 5 → CANCELLED；3 仍是过渡。"""
-        assert (
-            mapping.ctp_to_order_status("5", "3", pending_cancel=True)
-            is OrderStatus.CANCELLED
-        )
-        assert (
-            mapping.ctp_to_order_status("3", "3", pending_cancel=True)
-            is OrderStatus.SUBMITTED
-        )
+        assert mapping.ctp_to_order_status("5", "3", pending_cancel=True) is OrderStatus.CANCELLED
+        assert mapping.ctp_to_order_status("3", "3", pending_cancel=True) is OrderStatus.SUBMITTED
         # 未发撤单的实时回报：3/5 保持过渡态语义（SUBMITTED），不能臆测撤单
         assert mapping.ctp_to_order_status("5", "3") is OrderStatus.SUBMITTED
 
@@ -58,22 +52,10 @@ class TestEnumMapping:
 
         3/3 仍是已接受挂单；5/5 等非明确组合保守保持 SUBMITTED。
         """
-        assert (
-            mapping.ctp_to_order_status("5", "3", authoritative=True)
-            is OrderStatus.CANCELLED
-        )
-        assert (
-            mapping.ctp_to_order_status("3", "3", authoritative=True)
-            is OrderStatus.SUBMITTED
-        )
-        assert (
-            mapping.ctp_to_order_status("3", "5", authoritative=True)
-            is OrderStatus.SUBMITTED
-        )
-        assert (
-            mapping.ctp_to_order_status("5", "5", authoritative=True)
-            is OrderStatus.SUBMITTED
-        )
+        assert mapping.ctp_to_order_status("5", "3", authoritative=True) is OrderStatus.CANCELLED
+        assert mapping.ctp_to_order_status("3", "3", authoritative=True) is OrderStatus.SUBMITTED
+        assert mapping.ctp_to_order_status("3", "5", authoritative=True) is OrderStatus.SUBMITTED
+        assert mapping.ctp_to_order_status("5", "5", authoritative=True) is OrderStatus.SUBMITTED
 
 
 class TestRejectReasonMapping:
@@ -81,16 +63,12 @@ class TestRejectReasonMapping:
 
     def test_status_msg_preferred(self) -> None:
         assert (
-            mapping.reject_reason_from_ctp(
-                {"StatusMsg": "持仓不足", "OrderStatus": "2", "OrderSubmitStatus": "4"}
-            )
+            mapping.reject_reason_from_ctp({"StatusMsg": "持仓不足", "OrderStatus": "2", "OrderSubmitStatus": "4"})
             == "持仓不足"
         )
 
     def test_empty_status_msg_uses_status_codes(self) -> None:
-        reason = mapping.reject_reason_from_ctp(
-            {"StatusMsg": "", "OrderStatus": "2", "OrderSubmitStatus": "4"}
-        )
+        reason = mapping.reject_reason_from_ctp({"StatusMsg": "", "OrderStatus": "2", "OrderSubmitStatus": "4"})
         assert reason.startswith(mapping.REJECT_REASON_FALLBACK_PREFIX)
         assert "OrderStatus=2" in reason
         assert "OrderSubmitStatus=4" in reason
@@ -225,9 +203,7 @@ class TestReportMapping:
     def test_worker_trade_fields_exclude_commission(self) -> None:
         """CThostFtdcTradeField 没有 Commission，裁剪列表不得包含它。"""
         assert "Commission" not in worker._TRADE_FIELDS
-        snapshot = worker._snapshot(
-            SimpleNamespace(Commission=12.3), worker._TRADE_FIELDS
-        )
+        snapshot = worker._snapshot(SimpleNamespace(Commission=12.3), worker._TRADE_FIELDS)
         assert "Commission" not in snapshot
 
     def test_worker_position_fields_include_position_profit(self) -> None:

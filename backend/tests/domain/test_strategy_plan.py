@@ -183,10 +183,7 @@ def test_custom_code_entrypoints_must_match_rule_ids() -> None:
 
 
 def test_plan_schema_file_is_strict_contract_document() -> None:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "src/futures_trading/trading/domain/strategy_plan/schema_v1.json"
-    )
+    path = Path(__file__).resolve().parents[2] / "src/futures_trading/trading/domain/strategy_plan/schema_v1.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == {

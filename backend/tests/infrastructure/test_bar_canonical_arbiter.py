@@ -128,9 +128,7 @@ class TestCanonicalPriority:
         """CTP 已 canonical，TQ final 迟到：不回改、不双发，只记迟到事件。"""
         arbiter, events = _arbiter()
         assert arbiter.on_ctp_bar(_payload(source="ctp", account_id=3), now=CLOSE_AT)
-        out = arbiter.on_tq_final(
-            _payload(source="tq", close="3599"), now=DEADLINE + timedelta(seconds=1)
-        )
+        out = arbiter.on_tq_final(_payload(source="tq", close="3599"), now=DEADLINE + timedelta(seconds=1))
         assert out == []
         assert events[0][0] == BAR_LATE_SOURCE_DROPPED
         assert events[0][1]["kept_source"] == "ctp"
@@ -142,9 +140,7 @@ class TestCanonicalPriority:
         arbiter, events = _arbiter()
         arbiter.on_tq_final(_payload(source="tq"), now=CLOSE_AT)
         assert [item.source for item in arbiter.flush_due(now=DEADLINE)] == ["tq"]
-        out = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=9), now=DEADLINE + timedelta(seconds=2)
-        )
+        out = arbiter.on_ctp_bar(_payload(source="ctp", account_id=9), now=DEADLINE + timedelta(seconds=2))
         assert out == []
         assert any(channel == BAR_LATE_SOURCE_DROPPED for channel, _ in events)
 
@@ -153,12 +149,7 @@ class TestCanonicalPriority:
         arbiter, events = _arbiter()
         assert arbiter.on_ctp_bar(_payload(source="ctp", account_id=1), now=CLOSE_AT)
         before = len(events)
-        assert (
-            arbiter.on_ctp_bar(
-                _payload(source="ctp", account_id=1), now=CLOSE_AT + timedelta(seconds=1)
-            )
-            == []
-        )
+        assert arbiter.on_ctp_bar(_payload(source="ctp", account_id=1), now=CLOSE_AT + timedelta(seconds=1)) == []
         assert len(events) == before
 
 
@@ -177,9 +168,7 @@ class TestNonFinal:
     def test_partial_ctp_does_not_block_tq_fallback(self) -> None:
         """CTP 只有 partial 时，TQ final 仍按宽限回退（partial 不算候选）。"""
         arbiter, _events = _arbiter()
-        arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=1, partial=True, final=False), now=CLOSE_AT
-        )
+        arbiter.on_ctp_bar(_payload(source="ctp", account_id=1, partial=True, final=False), now=CLOSE_AT)
         arbiter.on_tq_final(_payload(source="tq"), now=CLOSE_AT)
         out = arbiter.flush_due(now=DEADLINE)
         assert [item.source for item in out] == ["tq"]
@@ -189,34 +178,26 @@ class TestEligibility:
     def test_non_referenced_contract_is_rejected(self) -> None:
         """非主力/非引用合约 → canonical_eligible=false 拒绝并记事件。"""
         arbiter, events = _arbiter(eligible=lambda _symbol, _contract, _account: False)
-        out = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=1, contract="rb2601"), now=CLOSE_AT
-        )
+        out = arbiter.on_ctp_bar(_payload(source="ctp", account_id=1, contract="rb2601"), now=CLOSE_AT)
         assert out == []
         assert events[-1][0] == BAR_CANONICAL_REJECTED
         assert events[-1][1]["reason"] == "contract_not_referenced"
 
     def test_payload_canonical_eligible_false_is_rejected(self) -> None:
         arbiter, events = _arbiter()
-        out = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=1, canonical_eligible=False), now=CLOSE_AT
-        )
+        out = arbiter.on_ctp_bar(_payload(source="ctp", account_id=1, canonical_eligible=False), now=CLOSE_AT)
         assert out == []
         assert events[-1][1]["reason"] == "canonical_eligible_false"
 
     def test_missing_canonical_eligible_is_rejected(self) -> None:
         """缺字段不再按旧行为放行（fail-closed，防旧版/伪造 payload）。"""
         arbiter, events = _arbiter()
-        out = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=1, canonical_eligible=None), now=CLOSE_AT
-        )
+        out = arbiter.on_ctp_bar(_payload(source="ctp", account_id=1, canonical_eligible=None), now=CLOSE_AT)
         assert out == []
         assert events[-1][1]["reason"] == "canonical_eligible_invalid"
 
     @pytest.mark.parametrize(("environment", "simulated"), [("SIM", True), ("UNKNOWN", False), (None, False)])
-    def test_non_live_ctp_is_rejected(
-        self, environment: str | None, simulated: bool
-    ) -> None:
+    def test_non_live_ctp_is_rejected(self, environment: str | None, simulated: bool) -> None:
         """SIM/UNKNOWN/缺失环境一律不能成为生产 canonical。"""
         arbiter, events = _arbiter()
         out = arbiter.on_ctp_bar(
@@ -280,9 +261,7 @@ class TestEligibility:
             _payload(source="ctp", account_id=331, simulated=True, canonical_eligible=False),
             now=CLOSE_AT,
         )
-        live = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=318, environment="LIVE"), now=CLOSE_AT
-        )
+        live = arbiter.on_ctp_bar(_payload(source="ctp", account_id=318, environment="LIVE"), now=CLOSE_AT)
         assert sim == []
         assert [item.account_id for item in live] == [318]
         assert any(channel == BAR_CANONICAL_REJECTED for channel, _ in events)
@@ -331,9 +310,7 @@ class TestEligibility:
 class TestPayload:
     def test_canonical_bar_keeps_source_contract_and_final(self) -> None:
         arbiter, _events = _arbiter()
-        out = arbiter.on_ctp_bar(
-            _payload(source="ctp", account_id=5, contract="rb2701"), now=CLOSE_AT
-        )
+        out = arbiter.on_ctp_bar(_payload(source="ctp", account_id=5, contract="rb2701"), now=CLOSE_AT)
         bar = out[0].bar
         assert isinstance(bar, Bar)
         assert bar.contract == "rb2701"
@@ -350,9 +327,7 @@ class TestPayload:
 class TestTimezone:
     """CTP-B：统一 naive 北京时间；带偏移 ts fail-closed 且只发一次事件。"""
 
-    @pytest.mark.parametrize(
-        "ts", ["2026-11-10T09:01:00+08:00", "2026-11-10T01:01:00Z"]
-    )
+    @pytest.mark.parametrize("ts", ["2026-11-10T09:01:00+08:00", "2026-11-10T01:01:00Z"])
     def test_tz_aware_tq_is_rejected_once(self, ts: str) -> None:
         arbiter, events = _arbiter()
         out = arbiter.on_tq_final(_payload(source="tq", ts=ts), now=CLOSE_AT)
@@ -394,9 +369,7 @@ class TestTimezone:
         (60, "2026-11-10T10:00:00", datetime(2026, 11, 10, 11, 0)),
     ],
 )
-def test_grace_starts_from_real_session_close(
-    interval_minutes: int, ts: str, close_at: datetime
-) -> None:
+def test_grace_starts_from_real_session_close(interval_minutes: int, ts: str, close_at: datetime) -> None:
     """宽限从桶的真实收盘起算（含小节休息），不是 ts+周期。"""
     arbiter, _events = _arbiter()
     payload = _payload(source="tq", ts=ts, interval_minutes=interval_minutes)
@@ -406,9 +379,7 @@ def test_grace_starts_from_real_session_close(
     assert [item.source for item in out] == ["tq"]
 
 
-def test_sim_output_is_empty_so_canonical_never_reaches_parquet(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sim_output_is_empty_so_canonical_never_reaches_parquet(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """SIM 候选被拒 → 仲裁无 canonical 输出 → tq_stream 不排队/不落盘。"""
     from futures_trading.trading.infrastructure.market_data import parquet_store
 
@@ -427,9 +398,7 @@ def test_sim_output_is_empty_so_canonical_never_reaches_parquet(
     )
     assert sim_items == []
     for item in sim_items:  # 与 tq_stream._emit_canonical 的落盘条件一致
-        parquet_store.append_bars(
-            [item.bar], item.bar.symbol, item.interval, source=item.source
-        )
+        parquet_store.append_bars([item.bar], item.bar.symbol, item.interval, source=item.source)
     assert not list(tmp_path.rglob("*.parquet"))
 
     live_items = arbiter.on_ctp_bar(
@@ -438,8 +407,6 @@ def test_sim_output_is_empty_so_canonical_never_reaches_parquet(
     )
     assert [item.source for item in live_items] == ["ctp"]
     for item in live_items:
-        parquet_store.append_bars(
-            [item.bar], item.bar.symbol, item.interval, source=item.source
-        )
+        parquet_store.append_bars([item.bar], item.bar.symbol, item.interval, source=item.source)
     written = tmp_path / "bars" / "1m" / "rb.parquet"
     assert written.exists()

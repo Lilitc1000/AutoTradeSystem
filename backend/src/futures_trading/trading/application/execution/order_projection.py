@@ -164,9 +164,7 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
         "limit_price": _dec(record["limit_price"]) if record.get("limit_price") not in (None, "") else None,
         "status": status,
         "filled_quantity": filled,
-        "avg_fill_price": (
-            _dec(record["avg_fill_price"]) if record.get("avg_fill_price") not in (None, "") else None
-        ),
+        "avg_fill_price": (_dec(record["avg_fill_price"]) if record.get("avg_fill_price") not in (None, "") else None),
         "reject_reason": (str(record["reject_reason"]) if record.get("reject_reason") else None),
         "order_ref": (str(record["order_ref"]) if record.get("order_ref") else None),
         "front_id": _int_or_none(record.get("front_id")),
@@ -176,16 +174,10 @@ def _order_values(record: dict[str, Any]) -> dict[str, Any]:
             _dec(record["stop_loss_price"]) if record.get("stop_loss_price") not in (None, "") else None
         ),
         "take_profit_price": (
-            _dec(record["take_profit_price"])
-            if record.get("take_profit_price") not in (None, "")
-            else None
+            _dec(record["take_profit_price"]) if record.get("take_profit_price") not in (None, "") else None
         ),
-        "trailing_mode": (
-            str(record["trailing_mode"]) if record.get("trailing_mode") not in (None, "") else None
-        ),
-        "trail_distance": (
-            _dec(record["trail_distance"]) if record.get("trail_distance") not in (None, "") else None
-        ),
+        "trailing_mode": (str(record["trailing_mode"]) if record.get("trailing_mode") not in (None, "") else None),
+        "trail_distance": (_dec(record["trail_distance"]) if record.get("trail_distance") not in (None, "") else None),
         # 柜台时间原样落库；缺失保持 NULL，不做任何时区/日期推断。
         "broker_insert_time": _broker_time(record.get("broker_insert_time"), max_length=64),
         "broker_trading_day": _broker_time(record.get("broker_trading_day"), max_length=8),
@@ -285,9 +277,7 @@ async def insert_trade_if_new(
         trade_date=trade_date,
         ts=ts,
     )
-    stmt = stmt.on_conflict_do_nothing(
-        index_elements=[Trade.account_id, Trade.trade_id]
-    )
+    stmt = stmt.on_conflict_do_nothing(index_elements=[Trade.account_id, Trade.trade_id])
     stmt = stmt.returning(Trade.id)
     inserted = (await session.execute(stmt)).scalar_one_or_none()
     return inserted is not None
@@ -319,9 +309,7 @@ async def _record_overfill(session: AsyncSession, order: Order, total: Decimal) 
     await session.flush()
 
 
-async def refresh_order_fill(
-    session: AsyncSession, order_pk: int, status: str | None = None
-) -> Decimal:
+async def refresh_order_fill(session: AsyncSession, order_pk: int, status: str | None = None) -> Decimal:
     """按 trades 聚合重算订单成交量/均价，返回累计量。
 
     本函数**不修改** ``orders.quantity``（委托量）。成交累计超过
@@ -338,9 +326,7 @@ async def refresh_order_fill(
     ).one()
     total = Decimal(str(total))
     avg = (Decimal(str(notional)) / total) if total > 0 else None
-    order = (
-        await session.execute(select(Order).where(Order.id == order_pk))
-    ).scalar_one_or_none()
+    order = (await session.execute(select(Order).where(Order.id == order_pk))).scalar_one_or_none()
     if order is None:
         return total
     quantity = Decimal(str(order.quantity))
@@ -396,16 +382,10 @@ def command_reservation_record(command: OrderCommand) -> dict[str, Any]:
         "status": "PENDING",
         # F-82：占位标记——对账据此跳过“尚未下发柜台、无 OrderRef”的内部行。
         "reject_reason": RESERVATION_REASON,
-        "stop_loss_price": (
-            str(command.stop_loss_price) if command.stop_loss_price is not None else None
-        ),
-        "take_profit_price": (
-            str(command.take_profit_price) if command.take_profit_price is not None else None
-        ),
+        "stop_loss_price": (str(command.stop_loss_price) if command.stop_loss_price is not None else None),
+        "take_profit_price": (str(command.take_profit_price) if command.take_profit_price is not None else None),
         "trailing_mode": command.trailing_mode,
-        "trail_distance": (
-            str(command.trail_distance) if command.trail_distance is not None else None
-        ),
+        "trail_distance": (str(command.trail_distance) if command.trail_distance is not None else None),
     }
 
 

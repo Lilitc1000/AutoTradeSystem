@@ -41,8 +41,25 @@ class TestEligibilityMapping:
 
     def test_gate_100k_symbols(self) -> None:
         for symbol in (
-            "I", "P", "A", "B", "M", "Y", "TA", "OI", "RM", "PK", "PX", "PR",
-            "PF", "NI", "NR", "LU", "BC", "EC", "LC",
+            "I",
+            "P",
+            "A",
+            "B",
+            "M",
+            "Y",
+            "TA",
+            "OI",
+            "RM",
+            "PK",
+            "PX",
+            "PR",
+            "PF",
+            "NI",
+            "NR",
+            "LU",
+            "BC",
+            "EC",
+            "LC",
         ):
             assert classify_exchange_eligibility(symbol) is EligibilityGroup.GATE_100K
 
@@ -58,21 +75,12 @@ class TestEligibilityMapping:
     def test_unregistered_symbol_is_unknown(self) -> None:
         assert classify_exchange_eligibility("zz") is EligibilityGroup.UNKNOWN
         assert classify_exchange_eligibility("") is EligibilityGroup.UNKNOWN
-        assert (
-            classify_exchange_eligibility("rb", registered=frozenset())
-            is EligibilityGroup.UNKNOWN
-        )
+        assert classify_exchange_eligibility("rb", registered=frozenset()) is EligibilityGroup.UNKNOWN
 
     def test_gate_mapping_does_not_require_registration(self) -> None:
         """BC/EC 等映射内品种即使当前注册表没有，也必须按映射分组。"""
-        assert (
-            classify_exchange_eligibility("BC", registered=frozenset())
-            is EligibilityGroup.GATE_100K
-        )
-        assert (
-            classify_exchange_eligibility("EC", registered=frozenset())
-            is EligibilityGroup.GATE_100K
-        )
+        assert classify_exchange_eligibility("BC", registered=frozenset()) is EligibilityGroup.GATE_100K
+        assert classify_exchange_eligibility("EC", registered=frozenset()) is EligibilityGroup.GATE_100K
 
     def test_metadata_carries_source_url_and_dates(self) -> None:
         meta = eligibility_metadata()
@@ -93,10 +101,7 @@ class TestRetailRanking:
     @staticmethod
     def _retail_fixture() -> list[LiquidityEntry]:
         # 45 个散户品种，分数 1..45，最高分为 rank 44。
-        entries = [
-            _entry(f"R{index:02d}", EligibilityGroup.NO_GATE, Decimal(index + 1))
-            for index in range(45)
-        ]
+        entries = [_entry(f"R{index:02d}", EligibilityGroup.NO_GATE, Decimal(index + 1)) for index in range(45)]
         # 10/50 万门槛组给更高分，验证不参与排名。
         entries.append(_entry("G500", EligibilityGroup.GATE_500K, Decimal("999")))
         entries.append(_entry("G100", EligibilityGroup.GATE_100K, Decimal("998")))
@@ -178,9 +183,7 @@ class TestRetailRanking:
         assert result["OK"].default_selected is True
 
     def test_unknown_group_is_not_default_and_has_no_ranking(self) -> None:
-        result = assess_liquidity(
-            [_entry("ZZ", EligibilityGroup.UNKNOWN, Decimal("999"))]
-        )
+        result = assess_liquidity([_entry("ZZ", EligibilityGroup.UNKNOWN, Decimal("999"))])
         item = result["ZZ"]
         assert item.public_group == "UNKNOWN"
         assert item.group_label == "数据不足"

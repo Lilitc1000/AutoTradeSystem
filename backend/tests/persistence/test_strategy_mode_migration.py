@@ -65,8 +65,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -149,9 +148,7 @@ async def test_upgrade_normalizes_mixed_case_shadow_and_paused(
         {"prefix": f"{INSTANCE_PREFIX}%"},
     )
     actual = {row.instance_id: row.mode for row in rows}
-    assert actual == {
-        instance_id: expected for instance_id, _mode, expected in MODE_CASES
-    }
+    assert actual == {instance_id: expected for instance_id, _mode, expected in MODE_CASES}
     # 计数验收：迁移后不再有 SHADOW/PAUSED（任意大小写）残留。
     leftover = await _fetch_all(
         url,

@@ -73,9 +73,7 @@ def _record_rejections(
     ) -> None:
         calls.append((instance_id, code, message))
 
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor, "_reject_live_instance", fake_reject
-    )
+    monkeypatch.setattr(strategy_core.StrategySupervisor, "_reject_live_instance", fake_reject)
     return calls
 
 
@@ -85,17 +83,18 @@ async def test_legacy_is_rejected_without_old_runtime(
     rejections = _record_rejections(monkeypatch)
 
     async def fake_payload(
-        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+        _instance_id: str,
+        *,
+        account_id: int | None = None,
     ) -> dict[str, object]:
+        del account_id
         return _payload(runtime_kind="LEGACY")
 
     async def forbidden_live(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("LEGACY 不得进入新 live 运行时")
 
     monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live
-    )
+    monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", forbidden_live)
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert rejections
     assert rejections[-1][1] == "LEGACY_STRATEGY_RETIRED"
@@ -159,9 +158,7 @@ async def test_live_gate_passes_to_same_runtime(
 
     monkeypatch.setattr(strategy_core, "load_live_instance", fake_load)
     monkeypatch.setattr(strategy_core, "evaluate_live_gate", fake_gate)
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor, "_run_live_loop", fake_loop
-    )
+    monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_loop", fake_loop)
     await strategy_core.StrategySupervisor()._run_live_instance(
         "si-live-core", _payload(runtime_kind="IR", environment="LIVE")
     )
@@ -190,14 +187,15 @@ async def test_payload_environment_mismatch_is_rejected(
 
 
 @pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
-async def test_ir_and_code_route_to_live_runtime(
-    monkeypatch: pytest.MonkeyPatch, runtime_kind: str
-) -> None:
+async def test_ir_and_code_route_to_live_runtime(monkeypatch: pytest.MonkeyPatch, runtime_kind: str) -> None:
     routed: list[str] = []
 
     async def fake_payload(
-        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+        _instance_id: str,
+        *,
+        account_id: int | None = None,
     ) -> dict[str, object]:
+        del account_id
         return _payload(runtime_kind=runtime_kind)
 
     async def fake_live(
@@ -208,9 +206,7 @@ async def test_ir_and_code_route_to_live_runtime(
         routed.append(f"{instance_id}:{payload['runtime_kind']}")
 
     monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
-    monkeypatch.setattr(
-        strategy_core.StrategySupervisor, "_run_live_instance", fake_live
-    )
+    monkeypatch.setattr(strategy_core.StrategySupervisor, "_run_live_instance", fake_live)
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert routed == [f"si-live-core:{runtime_kind}"]
 
@@ -221,8 +217,11 @@ async def test_live_instance_without_binding_is_rejected(
     rejections = _record_rejections(monkeypatch)
 
     async def fake_payload(
-        _instance_id: str, *, account_id: int | None = None  # noqa: ARG001
+        _instance_id: str,
+        *,
+        account_id: int | None = None,
     ) -> dict[str, object]:
+        del account_id
         return _payload(runtime_kind="IR", account_id=None)
 
     monkeypatch.setattr(strategy_core, "load_runtime_payload", fake_payload)
@@ -239,9 +238,7 @@ class _FakeBus:
     def __init__(self, payloads: list[dict[str, object]]) -> None:
         self._payloads = payloads
 
-    async def subscribe(
-        self, *_channels: str
-    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+    async def subscribe(self, *_channels: str) -> AsyncIterator[tuple[str, dict[str, object]]]:
         for payload in self._payloads:
             yield "md.bar.rb", payload
 
@@ -406,9 +403,7 @@ class _FakeDatabase:
 def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     """放行发单前 ownership 预检（本文件不连 DB）。"""
 
-    async def fake_reserve(
-        _session: object, _reservations: object
-    ) -> set[str]:
+    async def fake_reserve(_session: object, _reservations: object) -> set[str]:
         return set()
 
     monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
@@ -422,9 +417,7 @@ class _OrderBus:
     def __init__(self, messages: list[tuple[str, dict[str, object]]]) -> None:
         self._messages = messages
 
-    async def subscribe(
-        self, *_channels: str
-    ) -> AsyncIterator[tuple[str, dict[str, object]]]:
+    async def subscribe(self, *_channels: str) -> AsyncIterator[tuple[str, dict[str, object]]]:
         for channel, payload in self._messages:
             yield channel, payload
 
@@ -443,14 +436,24 @@ class _FakeRuntime:
         self.late_fills: list[LateFill] = []
 
     def attach_order(
-        self, intent_key: str, order_id: str, *, ts: datetime  # noqa: ARG002
+        self,
+        intent_key: str,
+        order_id: str,
+        *,
+        ts: datetime,
     ) -> None:
+        del ts
         self.attached.append((intent_key, order_id))
         self.order_map[order_id] = intent_key
 
     def cancel_execution(
-        self, intent_key: str, reason: str, *, ts: datetime  # noqa: ARG002
+        self,
+        intent_key: str,
+        reason: str,
+        *,
+        ts: datetime,
     ) -> None:
+        del ts
         self.cancelled.append((intent_key, reason))
 
     def order_intent_key(self, order_id: str) -> str | None:
@@ -480,18 +483,32 @@ class _FakeRuntime:
         self.terminals.append((intent_key, status, order_id or ""))
 
     def apply_execution_fill(
-        self, intent_key: str, *, quantity: Decimal, ts: datetime, complete: bool = True  # noqa: ARG002
+        self,
+        intent_key: str,
+        *,
+        quantity: Decimal,
+        ts: datetime,
+        complete: bool = True,
     ) -> None:
+        del ts, complete
         self.order_fills.append((intent_key, "", str(quantity)))
 
     def apply_execution_reject(
-        self, intent_key: str, *, reason: str, ts: datetime  # noqa: ARG002
+        self,
+        intent_key: str,
+        *,
+        reason: str,
+        ts: datetime,
     ) -> None:
+        del ts
         self.rejects.append((intent_key, reason))
 
     def expire_order_acks(
-        self, now: datetime, timeout_seconds: float  # noqa: ARG002
+        self,
+        now: datetime,
+        timeout_seconds: float,
     ) -> tuple[object, ...]:
+        del now, timeout_seconds
         return ()
 
     def drain_late_fills(self) -> list[LateFill]:
@@ -570,11 +587,12 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", spy_flush)
     await supervisor._publish_live_intents(
-        runtime, _live(), (_close_intent(),), Decimal("3500")  # type: ignore[arg-type]
+        runtime,
+        _live(),
+        (_close_intent(),),
+        Decimal("3500"),  # type: ignore[arg-type]
     )
-    assert runtime.cancelled == [
-        ("key-close-1", "CLOSE_POSITION_SNAPSHOT_MISSING")
-    ]
+    assert runtime.cancelled == [("key-close-1", "CLOSE_POSITION_SNAPSHOT_MISSING")]
     # 快照缺失时没有任何腿交给 outbox（计划为空，不 direct publish）。
     assert plans and plans[-1] is not None
     assert plans[-1].legs == ()
@@ -596,9 +614,7 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
     ) -> None:
         plans.append(outbox)
 
-    async def fake_audit(
-        action: str, actor: str, detail: dict[str, object]
-    ) -> None:
+    async def fake_audit(action: str, actor: str, detail: dict[str, object]) -> None:
         audited.append((action, actor, detail))
 
     monkeypatch.setattr(strategy_live_flush, "record_audit", fake_audit)
@@ -673,9 +689,7 @@ async def test_trade_fill_backfills_registered_order(
         runtime, _live(), bus
     )
     assert runtime.order_fills == [("key-open-1", "si-live-loop-order-1", "0.4")]
-    assert runtime.terminals == [
-        ("key-open-1", "FILLED", "si-live-loop-order-1")
-    ]
+    assert runtime.terminals == [("key-open-1", "FILLED", "si-live-loop-order-1")]
 
 
 def _owned_ir_runtime() -> object:
@@ -715,9 +729,7 @@ def _owned_ir_runtime() -> object:
         )
         for index in range(30)
     ]
-    runtime = create_live_runtime(
-        spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-    )
+    runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
     runtime.register_bar(signal)  # type: ignore[attr-defined]
     runtime.on_signal_bar(signal, "s1")  # type: ignore[attr-defined]
     intent = runtime.pending_intents[0]  # type: ignore[attr-defined]
@@ -857,9 +869,7 @@ async def test_external_close_fill_ignores_other_account(
     async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
         audited.append((action, detail))
 
-    async def fake_risk(
-        rule: str, severity: str, instance_id: str | None, detail: dict[str, object]
-    ) -> None:
+    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
         risked.append((rule, severity, instance_id or "", detail))
 
     supervisor = strategy_core.StrategySupervisor()
@@ -911,9 +921,7 @@ async def test_external_close_without_account_fails_closed(
     async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
         audited.append((action, detail))
 
-    async def fake_risk(
-        rule: str, severity: str, instance_id: str | None, detail: dict[str, object]
-    ) -> None:
+    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
         risked.append((rule, severity, instance_id or "", detail))
 
     supervisor = strategy_core.StrategySupervisor()
@@ -1119,9 +1127,7 @@ async def test_cancel_status_without_instance_id_matches_by_order_id() -> None:
         datetime(2026, 1, 5, 9, 20),
     )
     assert changed is True
-    assert runtime.terminals == [
-        ("key-open-1", "CANCELLED", "si-live-loop-order-1")
-    ]
+    assert runtime.terminals == [("key-open-1", "CANCELLED", "si-live-loop-order-1")]
 
 
 async def test_status_without_order_id_does_not_accumulate() -> None:
@@ -1217,9 +1223,7 @@ async def test_late_fill_writes_audit_and_risk_once(
     async def fake_audit(action: str, _actor: str, detail: dict[str, object]) -> None:
         audited.append((action, detail))
 
-    async def fake_risk(
-        rule: str, severity: str, instance_id: str | None, detail: dict[str, object]
-    ) -> None:
+    async def fake_risk(rule: str, severity: str, instance_id: str | None, detail: dict[str, object]) -> None:
         risked.append((rule, severity, instance_id or "", detail))
 
     async def fake_flush(*_args: object, **_kwargs: object) -> None:
@@ -1334,17 +1338,13 @@ async def test_flush_is_serialized_per_instance(
     monkeypatch.setattr(strategy_live_flush, "persist_intents", slow_persist)
     monkeypatch.setattr(strategy_live_flush, "persist_symbol_states", slow_persist)
     monkeypatch.setattr(strategy_live_flush, "persist_ownership", slow_persist)
-    monkeypatch.setattr(
-        strategy_live_flush, "persist_runtime_progress", slow_persist
-    )
+    monkeypatch.setattr(strategy_live_flush, "persist_runtime_progress", slow_persist)
 
     async def no_cancel(*_args: object, **_kwargs: object) -> int:
         return 0
 
     # flush 内会收敛已终态 intent 的 outbox；本用例只需验证锁串行。
-    monkeypatch.setattr(
-        strategy_live_flush, "cancel_outbox_for_terminal_intents", no_cancel
-    )
+    monkeypatch.setattr(strategy_live_flush, "cancel_outbox_for_terminal_intents", no_cancel)
     monkeypatch.setattr(strategy_live_flush, "heartbeat", fake_heartbeat)
     supervisor = strategy_core.StrategySupervisor()
     await asyncio.gather(
@@ -1421,9 +1421,7 @@ async def test_private_access_stops_instance_without_restart(
         execution_timeframe="1m",
         capital_slice=Decimal("100000"),
     )
-    await strategy_core.StrategySupervisor()._stop_private_access(
-        live, "SDK_PRIVATE_ACCESS: ctx._runtime", owner_id=1
-    )
+    await strategy_core.StrategySupervisor()._stop_private_access(live, "SDK_PRIVATE_ACCESS: ctx._runtime", owner_id=1)
     assert calls["status"] == ("STOPPED", "SDK_PRIVATE_ACCESS: ctx._runtime")
     assert calls["audit"][0] == "strategy.sdk_private_access"
     assert calls["risk"][0] == "SDK_PRIVATE_ACCESS"
@@ -1512,9 +1510,7 @@ async def test_code_worker_returns_actions_without_publish_channel(
 ) -> None:
     """CODE worker 只回传 actions；协议里没有报单通道，发布权在父进程。"""
     _FakeCodeSandbox.instances.clear()
-    monkeypatch.setattr(
-        strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox
-    )
+    monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox)
     spec = _code_spec("si-code-worker")
     runtime = create_live_runtime(spec, bars={})
     await runtime.start_code_sandbox()
@@ -1546,9 +1542,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
 ) -> None:
     """父进程在落库后交出 outbox 计划：worker 请求期间无发布通道。"""
     _FakeCodeSandbox.instances.clear()
-    monkeypatch.setattr(
-        strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox
-    )
+    monkeypatch.setattr(strategy_live_code_sandbox, "SandboxProcess", _FakeCodeSandbox)
     base = datetime(2026, 1, 5, 9, 0)
     signal = Bar(
         symbol="rb",
@@ -1623,9 +1617,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     assert sandbox.requests, "CODE 信号必须在 worker 内执行"
     # 父亲只在落库事务里交出 outbox 计划，worker 侧始终无发布通道。
     assert not hasattr(sandbox, "publish_order_command")
-    plans_with_legs = [
-        plan for plan in flushed_plans if plan is not None and plan.legs
-    ]
+    plans_with_legs = [plan for plan in flushed_plans if plan is not None and plan.legs]
     assert len(plans_with_legs) == 1
     payload = plans_with_legs[0].legs[0].payload
     assert payload["signal_id"]
@@ -1751,10 +1743,7 @@ async def test_sim_execution_does_not_touch_live_gates(
     monkeypatch.setattr(strategy_core, "live_quote_unavailable_reason", forbidden)
     monkeypatch.setattr(strategy_core, "live_trade_session_blocked", forbidden)
     supervisor = strategy_core.StrategySupervisor()
-    assert (
-        await supervisor._apply_live_execution_gate(runtime, _live(), _exec_bar())
-        is False
-    )
+    assert await supervisor._apply_live_execution_gate(runtime, _live(), _exec_bar()) is False
     assert runtime.calls == []
 
 
@@ -1869,9 +1858,7 @@ async def test_sim_recovery_checks_ownership_against_broker(
         return ["ag/ag2702/LONG: ownership=1 broker=2"]
 
     monkeypatch.setattr(strategy_core, "database", _FakeDatabase())
-    monkeypatch.setattr(
-        strategy_core, "evaluate_ownership_consistency", fake_consistency
-    )
+    monkeypatch.setattr(strategy_core, "evaluate_ownership_consistency", fake_consistency)
 
     diffs = await strategy_core.StrategySupervisor()._recovery_ownership_diffs(_live())
 
@@ -1985,10 +1972,7 @@ def _r235_plan(rule_ids: tuple[str, ...] = ("s1",)) -> dict[str, object]:
     }
     plan = dict(_live_plan())
     plan["source"] = "custom_code"
-    plan["rules"] = [
-        {**template, "id": rule_id, "name": rule_id, "summary": f"规则 {rule_id}"}
-        for rule_id in rule_ids
-    ]
+    plan["rules"] = [{**template, "id": rule_id, "name": rule_id, "summary": f"规则 {rule_id}"} for rule_id in rule_ids]
     return plan
 
 
@@ -2168,9 +2152,7 @@ class B(Strategy):
         )
 """
 
-    async def test_private_access_never_reaches_bus(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_private_access_never_reaches_bus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # load_live_spec 在保存路径就会拒绝私有属性；这里模拟已入库旧代码
         # 被篡改后进入运行时（与 application 层用例同一手法）。
         spec = replace(
@@ -2188,17 +2170,13 @@ class B(Strategy):
             # 即使 supervisor 继续消费，父进程 replay 加载同一源码也会被静态
             # 门禁拒绝；落库 intent 与 outbox 报单均必须为零。
             with pytest.raises(SdkPrivateAccessError):
-                await _r235_consume(
-                    monkeypatch, runtime, _r235_live(spec), bus, persisted
-                )
+                await _r235_consume(monkeypatch, runtime, _r235_live(spec), bus, persisted)
             assert persisted == []
             assert runtime.intents == ()
         finally:
             await runtime.stop_code_sandbox()
 
-    async def test_negative_lots_bypass_never_reaches_bus(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_negative_lots_bypass_never_reaches_bus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = _r235_spec(
             "si-r235-lots",
             self.NEGATIVE_LOTS_CODE,
@@ -2208,9 +2186,7 @@ class B(Strategy):
         bus = _FakeBus(
             [
                 bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
-                bar_to_payload(
-                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
-                ),
+                bar_to_payload(_r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")),
             ]
         )
         persisted: list[dict[str, object]] = []
@@ -2219,19 +2195,13 @@ class B(Strategy):
             # 父进程复核 lots 后拒绝：无 intent 落库、无 outbox 报单。
             assert runtime.intents == ()
             assert persisted == []
-            rejected = [
-                event
-                for event in runtime.events
-                if event.event_type == "INTENT_REJECTED"
-            ]
+            rejected = [event for event in runtime.events if event.event_type == "INTENT_REJECTED"]
             assert rejected
             assert rejected[-1].payload.get("error_code") == "LOTS_INVALID"
         finally:
             await runtime.stop_code_sandbox()
 
-    async def test_direct_open_cannot_steal_ownership_on_bus(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_direct_open_cannot_steal_ownership_on_bus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = _r235_spec(
             "si-r235-steal",
             self.STEAL_OPEN_CODE,
@@ -2243,9 +2213,7 @@ class B(Strategy):
         first_bus = _FakeBus(
             [
                 bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
-                bar_to_payload(
-                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
-                ),
+                bar_to_payload(_r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")),
             ]
         )
         first_persisted: list[dict[str, object]] = []
@@ -2266,12 +2234,8 @@ class B(Strategy):
 
             second_bus = _FakeBus(
                 [
-                    bar_to_payload(
-                        _r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")
-                    ),
-                    bar_to_payload(
-                        _r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")
-                    ),
+                    bar_to_payload(_r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")),
+                    bar_to_payload(_r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")),
                 ]
             )
             second_persisted: list[dict[str, object]] = []
@@ -2289,8 +2253,7 @@ class B(Strategy):
             blocked = [
                 event
                 for event in runtime.events
-                if event.event_type == "POSITION_HELD_BLOCKED"
-                and event.rule_id == "s2"
+                if event.event_type == "POSITION_HELD_BLOCKED" and event.rule_id == "s2"
             ]
             assert blocked
             assert blocked[-1].payload.get("owner_rule") == "s1"
@@ -2298,9 +2261,7 @@ class B(Strategy):
         finally:
             await runtime.stop_code_sandbox()
 
-    async def test_direct_close_cannot_touch_other_rule_on_bus(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_direct_close_cannot_touch_other_rule_on_bus(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = _r235_spec(
             "si-r235-close",
             self.TOUCH_OTHER_CLOSE_CODE,
@@ -2312,9 +2273,7 @@ class B(Strategy):
         first_bus = _FakeBus(
             [
                 bar_to_payload(_r235_bar(15, _R235_BASE, "3500")),
-                bar_to_payload(
-                    _r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")
-                ),
+                bar_to_payload(_r235_bar(1, _R235_BASE + timedelta(minutes=16), "3502")),
             ]
         )
         first_persisted: list[dict[str, object]] = []
@@ -2329,25 +2288,15 @@ class B(Strategy):
                 first_orders,
             )
             assert len(first_orders) == 1
-            opens = [
-                intent
-                for intent in runtime.intents
-                if intent.action == "OPEN" and intent.status == "EXECUTING"
-            ]
+            opens = [intent for intent in runtime.intents if intent.action == "OPEN" and intent.status == "EXECUTING"]
             assert len(opens) == 1
-            runtime.apply_fill(
-                opens[0].intent_key, ts=_R235_BASE + timedelta(minutes=16)
-            )
+            runtime.apply_fill(opens[0].intent_key, ts=_R235_BASE + timedelta(minutes=16))
             assert runtime.ownership_view["rb"].rule_id == "s1"
 
             second_bus = _FakeBus(
                 [
-                    bar_to_payload(
-                        _r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")
-                    ),
-                    bar_to_payload(
-                        _r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")
-                    ),
+                    bar_to_payload(_r235_bar(15, _R235_BASE + timedelta(minutes=15), "3510")),
+                    bar_to_payload(_r235_bar(1, _R235_BASE + timedelta(minutes=31), "3512")),
                 ]
             )
             second_persisted: list[dict[str, object]] = []
@@ -2367,9 +2316,7 @@ class B(Strategy):
             assert [item for item in second_persisted if item["rule_id"] == "s2"] == []
             assert runtime.ownership_view["rb"].rule_id == "s1"
             rejected = [
-                event
-                for event in runtime.events
-                if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
+                event for event in runtime.events if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
             ]
             assert rejected
             assert rejected[-1].payload.get("error_code") == "NO_POSITION"

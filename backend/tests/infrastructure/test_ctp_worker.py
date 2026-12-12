@@ -129,9 +129,7 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "openctp_ctp.thosttraderapi", module)
 
 
-def _config(
-    tmp_path: Any, *, app_id: str = "probe-app", auth_code: str = "0" * 16
-) -> SimpleNamespace:
+def _config(tmp_path: Any, *, app_id: str = "probe-app", auth_code: str = "0" * 16) -> SimpleNamespace:
     return SimpleNamespace(
         broker_id="9999",
         user_id="probe-user",
@@ -345,9 +343,8 @@ def test_on_rsp_error_without_error_id_does_not_emit_or_raise(monkeypatch: pytes
 
 # ---- F-114：认证/登录失败后必须重建（不能只 return 僵死） ----
 
-def test_empty_app_id_and_auth_code_still_authenticate(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+
+def test_empty_app_id_and_auth_code_still_authenticate(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """账号关闭认证时 AppID/AuthCode 为空：仍发 ReqAuthenticate 并原样带空值。"""
     _install_worker_doubles(
         monkeypatch,
@@ -383,9 +380,7 @@ def test_auth_failure_reports_error_and_exits_worker(
 ) -> None:
     """认证失败 7：上报 AUTH_ERROR 并主动退出（lifetime=None，不靠存活期到点）。"""
     with caplog.at_level(logging.ERROR, logger=W.logger.name):
-        q, thread = _start_worker(
-            monkeypatch, tmp_path, auth_rsp=_FakeRspInfo(7, "CTP:认证失败"), lifetime=None
-        )
+        q, thread = _start_worker(monkeypatch, tmp_path, auth_rsp=_FakeRspInfo(7, "CTP:认证失败"), lifetime=None)
         thread.join(timeout=5)
 
     assert not thread.is_alive(), "认证失败后 worker 必须主动退出以供父进程重建"
@@ -408,13 +403,9 @@ def test_auth_failure_reports_error_and_exits_worker(
     assert "error_id=7" in caplog.text
 
 
-def test_login_failure_reports_error_and_exits_worker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_login_failure_reports_error_and_exits_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """认证通过但登录失败 8：同样主动退出（lifetime=None），不能静默 return。"""
-    q, thread = _start_worker(
-        monkeypatch, tmp_path, login_rsp=_FakeRspInfo(8, "CTP:登录失败"), lifetime=None
-    )
+    q, thread = _start_worker(monkeypatch, tmp_path, login_rsp=_FakeRspInfo(8, "CTP:登录失败"), lifetime=None)
     thread.join(timeout=5)
 
     assert not thread.is_alive()
@@ -428,9 +419,7 @@ def test_login_failure_reports_error_and_exits_worker(
     assert any(call[0] == "Release" for call in api.calls)
 
 
-def test_ready_timeout_triggers_worker_rebuild(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_ready_timeout_triggers_worker_rebuild(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """认证请求无响应（4097 后无回调）：watchdog 主动退出（lifetime=None）。"""
     monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.1)
     q, thread = _start_worker(monkeypatch, tmp_path, silent_auth=True, lifetime=None)
@@ -446,9 +435,7 @@ def test_ready_timeout_triggers_worker_rebuild(
     assert any(call[0] == "Release" for call in api.calls)
 
 
-def test_disconnect_without_reconnect_triggers_timeout_rebuild(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_disconnect_without_reconnect_triggers_timeout_rebuild(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """READY 后 4097 断线且 CTP 不再回调：watchdog 重新计时并主动退出。"""
     monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.2)
 
@@ -467,9 +454,7 @@ def test_disconnect_without_reconnect_triggers_timeout_rebuild(
     assert errors[0]["source"] == "ready_timeout"
 
 
-def test_ready_session_survives_beyond_timeout_window(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_ready_session_survives_beyond_timeout_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """已 READY 的会话不得被 watchdog 误杀（保持超过超时周期仍存活）。"""
     monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.2)
     q, thread = _start_worker(monkeypatch, tmp_path, lifetime=1.2)
@@ -482,9 +467,7 @@ def test_ready_session_survives_beyond_timeout_window(
     assert not thread.is_alive()  # lifetime 到点正常退出
 
 
-def test_late_ready_after_abort_is_not_emitted(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_late_ready_after_abort_is_not_emitted(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """abort 之后迟到的结算单确认不得再发 READY（避免 AUTH_ERROR 后假就绪）。"""
     monkeypatch.setattr(W, "_TD_READY_TIMEOUT", 0.1)
     q, thread = _start_worker(monkeypatch, tmp_path, silent_confirm=True, lifetime=None)
@@ -503,9 +486,8 @@ def test_late_ready_after_abort_is_not_emitted(
 
 # ---- F-115：CTP 字段按 UTF-8 字节限长，worker/CtpConfig 启动前 fail-fast ----
 
-def test_worker_rejects_overlong_config_before_ctp_init(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+
+def test_worker_rejects_overlong_config_before_ctp_init(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """配置超长必须在 import CTP/构造字段前失败，不能是 SWIG setter 的裸 TypeError。"""
     _install_fake_trader(monkeypatch)
     _FakeTraderApi.instances.clear()
@@ -521,9 +503,7 @@ def test_worker_rejects_overlong_config_before_ctp_init(
     assert _drain(q) == []
 
 
-def test_worker_counts_utf8_bytes_for_multibyte_user_id(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_worker_counts_utf8_bytes_for_multibyte_user_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """5 个汉字 = 15 字节；按字符数（5）会漏判。"""
     _install_fake_trader(monkeypatch)
     _FakeTraderApi.instances.clear()
@@ -554,9 +534,7 @@ def test_ctp_config_rejects_overlong_field_on_td_path() -> None:
         A.CtpConfig(broker_id="1" * 11).validate("td")
 
 
-def test_ctp_md_worker_start_ignores_unused_overlong_auth_code(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_ctp_md_worker_start_ignores_unused_overlong_auth_code(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """md_gateway 路径不因账号里无关的 auth_code 超长被误杀。"""
     import multiprocessing
     import queue as _queue
@@ -609,9 +587,7 @@ class _FakeQueueCtx:
         return queue.Queue()
 
 
-async def test_trade_supervisor_stops_on_invalid_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+async def test_trade_supervisor_stops_on_invalid_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """配置非法不是临时故障：supervisor 只尝试一次重建就停止，不无限循环。"""
     import multiprocessing
 

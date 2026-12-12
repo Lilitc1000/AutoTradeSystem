@@ -118,9 +118,7 @@ class AccountIn(BaseModel):
 
 class ActivateIn(BaseModel):
     # B-016：默认拒绝切换（有活动实例时 409）；显式 true 才“停实例→切 active”。
-    stop_instances: bool = Field(
-        default=False, description="有活动策略实例时是否先停止并取消待执行信号"
-    )
+    stop_instances: bool = Field(default=False, description="有活动策略实例时是否先停止并取消待执行信号")
 
 
 class EnvironmentCorrectIn(BaseModel):
@@ -174,9 +172,7 @@ def _not_found(exc: KeyError) -> HTTPException:
 
 def _scope_denied(exc: AccountWriteScopeError) -> HTTPException:
     """写 scope 拒绝 → 403（detail 带稳定错误码，前端/脚本可判定）。"""
-    return HTTPException(
-        status_code=403, detail={"code": exc.code, "message": str(exc)}
-    )
+    return HTTPException(status_code=403, detail={"code": exc.code, "message": str(exc)})
 
 
 async def _write_denied_audit(
@@ -476,9 +472,7 @@ async def delete_account(
 async def switch_preflight(account_id: int, user: CurrentUser) -> dict[str, Any]:
     """只读切换预检：活动实例数 + 旧账号持仓/挂单数（D-16-5=A）。"""
     try:
-        return await _service.switch_preflight(
-            account_id, owner_id=user.id, is_admin=_is_admin(user)
-        )
+        return await _service.switch_preflight(account_id, owner_id=user.id, is_admin=_is_admin(user))
     except KeyError as exc:
         raise _not_found(exc) from exc
 
@@ -596,9 +590,7 @@ async def test_account(
         request=request,
     )
     try:
-        result: dict[str, Any] = await _service.test_connection(
-            account_id, scope=write_scope
-        )
+        result: dict[str, Any] = await _service.test_connection(account_id, scope=write_scope)
         return result
     except KeyError as exc:
         await _write_denied_audit(

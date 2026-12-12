@@ -34,17 +34,11 @@ def sanitized_validation_details(exc: RequestValidationError) -> list[dict[str, 
     return details
 
 
-async def validation_exception_handler(
-    _request: Request, exc: Exception
-) -> JSONResponse:
+async def validation_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
     """422 统一响应：只含字段位置/说明/类型，不回显请求体。
 
     签名用 ``Exception`` 以匹配 Starlette ``add_exception_handler`` 的类型
     约定；该 handler 只在 ``RequestValidationError`` 上注册。
     """
-    details = (
-        sanitized_validation_details(exc)
-        if isinstance(exc, RequestValidationError)
-        else []
-    )
+    details = sanitized_validation_details(exc) if isinstance(exc, RequestValidationError) else []
     return JSONResponse(status_code=422, content={"detail": details})

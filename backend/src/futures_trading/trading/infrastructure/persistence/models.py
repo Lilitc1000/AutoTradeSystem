@@ -112,9 +112,7 @@ class InstrumentCostProfile(Base):
     margin_exchange_rate: Mapped[Decimal] = mapped_column(RATIO, nullable=False)
     margin_broker_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
     margin_holiday_rate: Mapped[Decimal | None] = mapped_column(RATIO, nullable=True)
-    margin_holiday_multiplier: Mapped[Decimal] = mapped_column(
-        RATIO, nullable=False, server_default="1"
-    )
+    margin_holiday_multiplier: Mapped[Decimal] = mapped_column(RATIO, nullable=False, server_default="1")
     slippage_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="NONE")
     slippage_value: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default="0")
     source: Mapped[str] = mapped_column(
@@ -123,14 +121,10 @@ class InstrumentCostProfile(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (
-        UniqueConstraint(
-            "symbol", "effective_from", name="uq_instrument_cost_profiles_symbol_effective_from"
-        ),
+        UniqueConstraint("symbol", "effective_from", name="uq_instrument_cost_profiles_symbol_effective_from"),
         CheckConstraint(
             "commission_mode IN ('PER_LOT','BY_NOTIONAL','PER_LOT_PLUS_NOTIONAL')",
             name="commission_mode",
@@ -165,9 +159,7 @@ class InstrumentCostProfile(Base):
             "slippage_value >= 0 AND (slippage_mode <> 'NONE' OR slippage_value = 0)",
             name="slippage_value",
         ),
-        CheckConstraint(
-            "broker_per_lot_fee >= 0", name="broker_per_lot_fee"
-        ),
+        CheckConstraint("broker_per_lot_fee >= 0", name="broker_per_lot_fee"),
         CheckConstraint(
             "open_per_lot >= 0 AND open_rate >= 0 AND close_per_lot >= 0 AND close_rate >= 0 "
             "AND (close_today_per_lot IS NULL OR close_today_per_lot >= 0) "
@@ -232,9 +224,7 @@ class StrategyVersion(Base):
     __tablename__ = "strategy_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    strategy_pk: Mapped[int] = mapped_column(
-        ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False
-    )
+    strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     params: Mapped[dict] = mapped_column(JSONB, nullable=False)
     code: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -281,9 +271,7 @@ class StrategyInstance(Base):
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True
     )
-    strategy_pk: Mapped[int] = mapped_column(
-        ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False
-    )
+    strategy_pk: Mapped[int] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False)
     strategy_version_pk: Mapped[int | None] = mapped_column(
         ForeignKey("strategy_versions.id", ondelete="CASCADE"), nullable=True
     )
@@ -386,9 +374,7 @@ class StrategySymbolState(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "instance_id", "symbol", "rule_id", name="uq_strategy_symbol_states_instance_symbol_rule"
-        ),
+        UniqueConstraint("instance_id", "symbol", "rule_id", name="uq_strategy_symbol_states_instance_symbol_rule"),
         CheckConstraint(
             "error_state IN ('NORMAL', 'DATA_GAP', 'ERROR', 'PAUSED')",
             name="ck_strategy_symbol_states_error_state",
@@ -422,9 +408,7 @@ class StrategyPositionOwnership(Base):
     rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
     opened_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     remaining_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False)
-    reserved_qty: Mapped[Decimal] = mapped_column(
-        QTY, nullable=False, default=Decimal("0")
-    )
+    reserved_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
     # 换月（INV-ROLL-10/11）：移仓期间标记计划；平旧成交只累加
     # ``closed_for_roll_qty``、不递减 ``remaining_qty``，避免既有 FLAT 释放逻辑误判。
     rolling_plan_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
@@ -552,21 +536,14 @@ class StrategyOrderIntent(Base):
     )
 
     __table_args__ = (
-        CheckConstraint(
-            "action IN ('OPEN', 'CLOSE', 'CANCEL')", name="ck_strategy_intents_action"
-        ),
+        CheckConstraint("action IN ('OPEN', 'CLOSE', 'CANCEL')", name="ck_strategy_intents_action"),
         CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_intents_direction"),
+        CheckConstraint("quantity_mode IN ('RISK', 'FIXED', 'ALL')", name="ck_strategy_intents_quantity_mode"),
         CheckConstraint(
-            "quantity_mode IN ('RISK', 'FIXED', 'ALL')", name="ck_strategy_intents_quantity_mode"
-        ),
-        CheckConstraint(
-            "status IN ('PENDING', 'EXECUTING', 'EXECUTED', 'CANCELLED', 'REJECTED', "
-            "'SUPERSEDED', 'UNKNOWN')",
+            "status IN ('PENDING', 'EXECUTING', 'EXECUTED', 'CANCELLED', 'REJECTED', 'SUPERSEDED', 'UNKNOWN')",
             name="ck_strategy_intents_status",
         ),
-        CheckConstraint(
-            "requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"
-        ),
+        CheckConstraint("requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"),
         CheckConstraint(
             "bar_source IS NULL OR bar_source IN ('ctp', 'tq', 'tq_fallback')",
             name="ck_strategy_intents_bar_source",
@@ -678,9 +655,7 @@ class OrderAmendIntent(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     order_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    account_id: Mapped[int | None] = mapped_column(
-        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
-    )
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True)
     actor: Mapped[str] = mapped_column(String(64), nullable=False)
     new_signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
@@ -819,9 +794,7 @@ class Settlement(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False)  # simnow / broker / ...
     diff_summary: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     # NULL = source_missing（旧行无原始持仓）；新导入写 [] 或明细列表。
-    settlement_positions: Mapped[list[dict[str, object]] | None] = mapped_column(
-        JSONB, nullable=True
-    )
+    settlement_positions: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB, nullable=True)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (
@@ -853,33 +826,25 @@ class SettlementDocument(Base):
     __tablename__ = "settlement_documents"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    settlement_id: Mapped[int] = mapped_column(
-        ForeignKey("settlements.id", ondelete="CASCADE"), nullable=False
-    )
+    settlement_id: Mapped[int] = mapped_column(ForeignKey("settlements.id", ondelete="CASCADE"), nullable=False)
     raw_format: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ctp_text | csv
     raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     raw_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sections: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    sections_version: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=1, server_default=text("1")
-    )
+    sections_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default=text("1"))
     parse_status: Mapped[str] = mapped_column(String(16), nullable=False)
     parse_warnings: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     parsed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "settlement_id", name="uq_settlement_documents_settlement_id"
-        ),
+        UniqueConstraint("settlement_id", name="uq_settlement_documents_settlement_id"),
         # Base 命名约定 ``ck_%(table_name)s_%(constraint_name)s`` 生成
         # ``ck_settlement_documents_status``，与迁移显式名一致。
         CheckConstraint(
@@ -932,9 +897,7 @@ class SettlementFetchJob(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     # 账号删除即级联删除作业：结算单不再有归属账号，绝不写 account_id=NULL 新行。
-    account_id: Mapped[int] = mapped_column(
-        ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False
-    )
+    account_id: Mapped[int] = mapped_column(ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False)
     # 归属交易日（CST 自然日）；与结算单内日期/柜台 TradingDay 做等值校验。
     trading_day: Mapped[date] = mapped_column(Date, nullable=False)
     # 入队时的账号 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
@@ -942,30 +905,18 @@ class SettlementFetchJob(Base):
     ctp_session_profile: Mapped[str] = mapped_column(
         String(16), nullable=False, default="STANDARD", server_default="STANDARD"
     )
-    source: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="ctp", server_default="ctp"
-    )
-    status: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="PENDING", server_default="PENDING"
-    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="ctp", server_default="ctp")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", server_default="PENDING")
     # 登录补拉=10，定时/启动=0；越小越先 claim（ORDER BY priority DESC）。
-    priority: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=0, server_default=text("0")
-    )
-    attempts: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=0, server_default=text("0")
-    )
-    max_attempts: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=6, server_default=text("6")
-    )
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    max_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=6, server_default=text("6"))
     next_attempt_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
     )
     window_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     trigger: Mapped[str] = mapped_column(
         "trigger",
         String(16),
@@ -998,12 +949,8 @@ class SettlementFetchJob(Base):
             "source",
             name="uq_settlement_fetch_jobs",
         ),
-        CheckConstraint(
-            f"status IN ({_sql_in(SETTLEMENT_FETCH_STATUSES)})", name="status"
-        ),
-        CheckConstraint(
-            f"trigger IN ({_sql_in(SETTLEMENT_FETCH_TRIGGERS)})", name="trigger"
-        ),
+        CheckConstraint(f"status IN ({_sql_in(SETTLEMENT_FETCH_STATUSES)})", name="status"),
+        CheckConstraint(f"trigger IN ({_sql_in(SETTLEMENT_FETCH_TRIGGERS)})", name="trigger"),
         # 登录补拉 priority=10 优先；窗口内按入队错峰的 next_attempt_at 依次 claim。
         Index(
             "ix_settlement_fetch_jobs_due",
@@ -1051,9 +998,7 @@ class BacktestTrade(Base):
     __tablename__ = "backtest_trades"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    run_pk: Mapped[int] = mapped_column(
-        ForeignKey("backtest_runs.id", ondelete="CASCADE"), nullable=False
-    )
+    run_pk: Mapped[int] = mapped_column(ForeignKey("backtest_runs.id", ondelete="CASCADE"), nullable=False)
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     contract: Mapped[str] = mapped_column(String(32), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -1084,9 +1029,7 @@ class ProtectiveOrder(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     protective_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    owner_id: Mapped[int] = mapped_column(ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True)
     account_id: Mapped[int] = mapped_column(
         ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -1111,9 +1054,7 @@ class ProtectiveOrder(Base):
     # CTP-D（设计 §8.3）：触发成功时记录所用行情来源与触发报价时间；
     # 仅触发成功写，未触发/历史行保持 NULL。tq_fallback 只允许 reduce-only。
     trigger_quote_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    trigger_quote_ts: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    trigger_quote_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -1189,9 +1130,7 @@ class RollPlan(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     plan_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
-    owner_id: Mapped[int] = mapped_column(
-        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    owner_id: Mapped[int] = mapped_column(ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, index=True)
     account_id: Mapped[int] = mapped_column(
         ForeignKey("trade_accounts.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -1215,19 +1154,13 @@ class RollPlan(Base):
     event_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 16:30 判定时目标执行 bar 可能尚未可知，允许为空；执行器补齐。
-    target_exec_bar_ts: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    detected_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
-    )
+    target_exec_bar_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
@@ -1265,9 +1198,7 @@ class RollPlan(Base):
             "old_contract",
             "new_contract",
             unique=True,
-            postgresql_where=text(
-                "status NOT IN ('COMPLETED', 'MANUAL_REQUIRED', 'CANCELLED')"
-            ),
+            postgresql_where=text("status NOT IN ('COMPLETED', 'MANUAL_REQUIRED', 'CANCELLED')"),
         ),
         Index(
             "ix_roll_plans_owner_status_detected",
@@ -1288,9 +1219,7 @@ class RollLeg(Base):
     __tablename__ = "roll_legs"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    plan_id: Mapped[int] = mapped_column(
-        ForeignKey("roll_plans.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    plan_id: Mapped[int] = mapped_column(ForeignKey("roll_plans.id", ondelete="CASCADE"), nullable=False, index=True)
     leg_group: Mapped[str] = mapped_column(String(16), nullable=False)
     leg_type: Mapped[str] = mapped_column(String(24), nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -1305,25 +1234,19 @@ class RollLeg(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "plan_id", "leg_group", "leg_type", "contract", "seq", name="uq_roll_legs_identity"
-        ),
+        UniqueConstraint("plan_id", "leg_group", "leg_type", "contract", "seq", name="uq_roll_legs_identity"),
         CheckConstraint(f"leg_group IN ({_sql_in(ROLL_LEG_GROUPS)})", name="leg_group"),
         CheckConstraint(f"leg_type IN ({_sql_in(ROLL_LEG_TYPES)})", name="leg_type"),
         CheckConstraint(f"status IN ({_sql_in(ROLL_LEG_STATUSES)})", name="leg_status"),
         CheckConstraint("direction IN ('LONG', 'SHORT')", name="leg_direction"),
         CheckConstraint("quantity > 0", name="leg_quantity"),
-        CheckConstraint(
-            "filled_qty >= 0 AND filled_qty <= quantity", name="leg_filled"
-        ),
+        CheckConstraint("filled_qty >= 0 AND filled_qty <= quantity", name="leg_filled"),
         CheckConstraint("seq >= 0", name="leg_seq"),
         CheckConstraint("attempts >= 0", name="leg_attempts"),
     )
@@ -1396,9 +1319,7 @@ class ManualCloseTask(Base):
     position_direction: Mapped[str] = mapped_column(String(8), nullable=False)
     # 用户原始 offset：UNPLANNED 任务首次实时查询后必须按显式桶
     # 规划，不能靠 legs/audit 反推。旧行默认 CLOSE。
-    requested_offset: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="CLOSE", server_default="CLOSE"
-    )
+    requested_offset: Mapped[str] = mapped_column(String(16), nullable=False, default="CLOSE", server_default="CLOSE")
     requested_quantity: Mapped[Decimal] = mapped_column(MC_QTY, nullable=False)
     price_type: Mapped[str] = mapped_column(String(8), nullable=False)
     limit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
@@ -1415,9 +1336,7 @@ class ManualCloseTask(Base):
     result_remaining_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    broker_snapshot_checked_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    broker_snapshot_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -1593,24 +1512,16 @@ class OrderOutbox(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     outbox_id: Mapped[str] = mapped_column(String(36), nullable=False)
     # ORDER（默认，历史行沿用）/ CANCEL；CHECK 保证 CANCEL 必有 target。
-    command_type: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="ORDER", server_default="ORDER"
-    )
+    command_type: Mapped[str] = mapped_column(String(16), nullable=False, default="ORDER", server_default="ORDER")
     target_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 预留：客户端请求幂等键（此处只建列/唯一索引，不暴露 API 字段）。
     client_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    leg_no: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=0, server_default=text("0")
-    )
-    leg_count: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=1, server_default=text("1")
-    )
+    leg_no: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    leg_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default=text("1"))
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     # producer 必须写非空；账号删除后 SET NULL，行保留为 DEAD/人工处理。
-    account_id: Mapped[int | None] = mapped_column(
-        ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True
-    )
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("trade_accounts.id", ondelete="SET NULL"), nullable=True)
     instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
     signal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -1621,26 +1532,16 @@ class OrderOutbox(Base):
     offset: Mapped[str] = mapped_column(String(16), nullable=False)
     quantity: Mapped[Decimal] = mapped_column(QTY, nullable=False)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    payload_version: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=1, server_default=text("1")
-    )
-    status: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="PENDING", server_default="PENDING"
-    )
-    attempt_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0")
-    )
+    payload_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1, server_default=text("1"))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", server_default="PENDING")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     next_attempt_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, server_default=text("now()")
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    last_published_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_ack_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1707,9 +1608,7 @@ class OrderOutbox(Base):
             "uq_order_outbox_cancel_active",
             "target_order_id",
             unique=True,
-            postgresql_where=text(
-                "command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"
-            ),
+            postgresql_where=text("command_type = 'CANCEL' AND status IN ('PENDING','CLAIMED','PUBLISHED')"),
         ),
         Index(
             "ix_order_outbox_target_order",
@@ -1778,9 +1677,7 @@ class TradeAccount(Base):
     broker_id: Mapped[str] = mapped_column(String(16), nullable=False, default="9999")
     # B-014：显式账号环境（LIVE/SIM/UNKNOWN）。默认 UNKNOWN → 出口按 LIVE
     # fail-closed；只有用户显式选择 SIM 才放行无 live_enabled 的手动单。
-    environment: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
-    )
+    environment: Mapped[str] = mapped_column(String(8), nullable=False, default="UNKNOWN", server_default="UNKNOWN")
     # 账号级 CTP 服务窗口 profile（STANDARD / SIMNOW_7X24 / DAY_ONLY）。
     # 由 md_gateway 与 trade_gateway 共用（窗口外不建连/不重连）；不参与交易
     # 环境/权限判定；默认 STANDARD。
@@ -1794,9 +1691,7 @@ class TradeAccount(Base):
     # 账号级认证开关：true（默认，SimNow 等）时 AppID/AuthCode 必填；
     # false（NSight 等不看穿式认证柜台）时允许为空。开关只决定录入校验，
     # 连接仍走 ReqAuthenticate 并发送实际值（空值即空串），不按 BrokerID 猜测。
-    auth_required: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=True, server_default=text("true")
-    )
+    auth_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     md_front: Mapped[str] = mapped_column(String(128), nullable=False)
     trade_front: Mapped[str] = mapped_column(String(128), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -1839,9 +1734,7 @@ class WebUser(Base):
     live_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # R-22：默认策略副本 seed 审计标记（只增不改；删除副本不清空）。
-    default_strategy_seeded_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    default_strategy_seeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -1852,9 +1745,7 @@ class UserQuota(Base):
     __tablename__ = "user_quotas"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, unique=True
-    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("web_users.id", ondelete="CASCADE"), nullable=False, unique=True)
     max_strategies: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     max_versions_per_strategy: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
     max_instances: Mapped[int] = mapped_column(Integer, nullable=False, default=5)

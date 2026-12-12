@@ -310,15 +310,11 @@ async def test_pending_subscribe_is_resent_after_resend_window() -> None:
     await manager.request_subscribe(ACCOUNT, [CONTRACT], reason="POSITION", now=NOW)
     assert len(publisher.calls) == 1
 
-    early = await manager.request_subscribe(
-        ACCOUNT, [CONTRACT], reason="POSITION", now=NOW + timedelta(seconds=29)
-    )
+    early = await manager.request_subscribe(ACCOUNT, [CONTRACT], reason="POSITION", now=NOW + timedelta(seconds=29))
     assert early == ()
     assert len(publisher.calls) == 1
 
-    resent = await manager.request_subscribe(
-        ACCOUNT, [CONTRACT], reason="POSITION", now=NOW + timedelta(seconds=30)
-    )
+    resent = await manager.request_subscribe(ACCOUNT, [CONTRACT], reason="POSITION", now=NOW + timedelta(seconds=30))
     assert resent == (CONTRACT,)
     assert len(publisher.calls) == 2
     status = await manager.state(ACCOUNT, CONTRACT)
@@ -334,9 +330,7 @@ async def test_pending_unsubscribe_is_resent_after_resend_window() -> None:
     await manager.request_subscribe(ACCOUNT, [CONTRACT], reason="POSITION", now=NOW)
     await manager.on_tick(ACCOUNT, CONTRACT, now=NOW)
 
-    first = await manager.request_unsubscribe(
-        ACCOUNT, [CONTRACT], reason="REFERENCE_ZERO", now=NOW
-    )
+    first = await manager.request_unsubscribe(ACCOUNT, [CONTRACT], reason="REFERENCE_ZERO", now=NOW)
     assert first == (CONTRACT,)
     unwaiting_calls = len(publisher.calls)
 
@@ -409,9 +403,7 @@ async def test_collector_combines_sources_and_fails_closed() -> None:
 
 async def test_apply_snapshot_merges_all_persistent_sources() -> None:
     """一轮采集按四来源写入注册表，来源摘要可区分。"""
-    registry = CtpSubscriptionRegistry(
-        InMemorySubscriptionStore(), grace_seconds=300, now=lambda: NOW
-    )
+    registry = CtpSubscriptionRegistry(InMemorySubscriptionStore(), grace_seconds=300, now=lambda: NOW)
     snapshot = PersistentDemandSnapshot(
         account_id=ACCOUNT,
         position=frozenset({CONTRACT}),
@@ -514,9 +506,7 @@ def test_default_main_contract_prefers_tq_snapshot(
     发 REFERENCE_ZERO 退订。解析必须与 REST/trade_gateway 的
     ``main_contract_service.resolve`` 同口径（TQ 快照优先，配置兜底）。
     """
-    monkeypatch.setattr(
-        sm, "_tq_snapshot_main_contract", lambda symbol: "ag2702" if symbol == "ag" else ""
-    )
+    monkeypatch.setattr(sm, "_tq_snapshot_main_contract", lambda symbol: "ag2702" if symbol == "ag" else "")
     monkeypatch.setattr(sm, "_configured_main_contract", lambda _symbol: "ag2612")
 
     assert sm._default_main_contract("ag") == "ag2702"

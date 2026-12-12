@@ -64,8 +64,7 @@ def validate_e2e_username(username: str) -> None:
     """E2E 账号必须以 e2e_ 开头；防止误重置/删除真实用户。"""
     if not username.startswith(E2E_USERNAME_PREFIX):
         raise SeedGuardError(
-            f"E2E_USERNAME 必须以 {E2E_USERNAME_PREFIX} 开头（当前：{username}），"
-            "拒绝覆盖/删除真实账号"
+            f"E2E_USERNAME 必须以 {E2E_USERNAME_PREFIX} 开头（当前：{username}），拒绝覆盖/删除真实账号"
         )
 
 
@@ -119,8 +118,7 @@ def validate_database_allowed(database_url: str, allow_db: str | None) -> str:
     if allowed and allowed == db_name:
         return db_name
     raise SeedGuardError(
-        f"拒绝在非测试库 {db_name} 上运行 E2E 播种；"
-        "仅允许库名含 _test/e2e 的测试库，或显式设置 E2E_ALLOW_DB=<库名>"
+        f"拒绝在非测试库 {db_name} 上运行 E2E 播种；仅允许库名含 _test/e2e 的测试库，或显式设置 E2E_ALLOW_DB=<库名>"
     )
 
 
@@ -139,9 +137,7 @@ async def main() -> None:
             if user is None:
                 print(f"E2E user not found: {username}")
                 return
-            runs = (
-                await session.execute(select(BacktestRun).where(BacktestRun.owner_id == user.id))
-            ).scalars().all()
+            runs = (await session.execute(select(BacktestRun).where(BacktestRun.owner_id == user.id))).scalars().all()
             for run in runs:
                 await session.execute(sql_delete(BacktestTrade).where(BacktestTrade.run_pk == run.id))
                 await session.delete(run)

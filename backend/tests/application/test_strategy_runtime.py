@@ -264,7 +264,6 @@ class TestFinalDecisionDedup:
         assert WATERMARK_STATE_KEY not in runtime.state
 
 
-
 # ---- 新 P1：策略侧 trade.fill 按 trade_id 幂等 ----
 
 
@@ -373,9 +372,7 @@ def test_duplicate_live_close_fill_does_not_double_daily_pnl() -> None:
 
 
 @pytest.mark.asyncio
-async def test_load_runtime_payload_filters_positions_by_account(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_load_runtime_payload_filters_positions_by_account(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """恢复载荷带 account_id 时只返回该账号的持仓。"""
     async with db.session() as session:
         strategy = models.Strategy(
@@ -443,20 +440,12 @@ async def test_load_runtime_payload_filters_positions_by_account(
                 )
             )
     patch_strategy_service_db(monkeypatch, db)
-    payload_a = await strategy_service.load_runtime_payload(
-        "si-restore", account_id=101
-    )
+    payload_a = await strategy_service.load_runtime_payload("si-restore", account_id=101)
     assert payload_a is not None
-    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_a["positions"]] == [
-        ("rb2701", Decimal("2"))
-    ]
-    payload_b = await strategy_service.load_runtime_payload(
-        "si-restore", account_id=102
-    )
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_a["positions"]] == [("rb2701", Decimal("2"))]
+    payload_b = await strategy_service.load_runtime_payload("si-restore", account_id=102)
     assert payload_b is not None
-    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [
-        ("rb2701", Decimal("5"))
-    ]
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [("rb2701", Decimal("5"))]
 
 
 class TestProvisionalFinal:
@@ -484,6 +473,4 @@ class TestProvisionalFinal:
         bar = replace(_bar(), final=True, provisional=True)
         runtime.on_bar(bar)
         runtime.on_bar(bar)
-        assert [item["rule"] for item in runtime.drain_observations()] == [
-            RISK_BAR_PROVISIONAL_FINAL
-        ]
+        assert [item["rule"] for item in runtime.drain_observations()] == [RISK_BAR_PROVISIONAL_FINAL]

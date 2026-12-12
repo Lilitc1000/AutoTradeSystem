@@ -39,9 +39,7 @@ DEFAULT_EVALUATION_LIMIT = 2
 DEFAULT_BARS_PER_SERIES = 24
 MINIMAL_BARS_PER_SERIES = 1
 # 上界：2 品种 ×（2 评估 + 1 执行）× 24 根；dry-run 编排用它做有界检查。
-MAX_SAMPLE_BARS = (
-    DEFAULT_SYMBOL_LIMIT * (DEFAULT_EVALUATION_LIMIT + 1) * DEFAULT_BARS_PER_SERIES
-)
+MAX_SAMPLE_BARS = DEFAULT_SYMBOL_LIMIT * (DEFAULT_EVALUATION_LIMIT + 1) * DEFAULT_BARS_PER_SERIES
 
 
 class DryRunSampleError(Exception):
@@ -88,12 +86,8 @@ def build_dry_run_sample(
     if not symbols:
         raise DryRunSampleError("PLAN universe 为空，无法构造 dry-run 样例")
     try:
-        evaluation = _runtime_list(
-            spec.runtime_config, "evaluation_timeframes", "evaluation"
-        )
-        execution = _runtime_text(
-            spec.runtime_config, "execution_timeframe", "execution"
-        )
+        evaluation = _runtime_list(spec.runtime_config, "evaluation_timeframes", "evaluation")
+        execution = _runtime_text(spec.runtime_config, "execution_timeframe", "execution")
     except Exception as exc:
         raise DryRunSampleError(f"无法从 runtime_config 解析周期：{exc}") from exc
 
@@ -103,9 +97,7 @@ def build_dry_run_sample(
         bar_count_per_series = MINIMAL_BARS_PER_SERIES
     else:
         chosen_symbols = symbols[:DEFAULT_SYMBOL_LIMIT]
-        chosen_timeframes = _dedupe(
-            (*evaluation[:DEFAULT_EVALUATION_LIMIT], execution)
-        )
+        chosen_timeframes = _dedupe((*evaluation[:DEFAULT_EVALUATION_LIMIT], execution))
         bar_count_per_series = DEFAULT_BARS_PER_SERIES
 
     contracts: list[str] = []
@@ -114,9 +106,7 @@ def build_dry_run_sample(
         try:
             get_instrument(symbol)
         except KeyError as exc:
-            raise DryRunSampleError(
-                f"品种 {symbol!r} 缺少合约元数据，无法构造样例"
-            ) from exc
+            raise DryRunSampleError(f"品种 {symbol!r} 缺少合约元数据，无法构造样例") from exc
         contracts.append(f"{symbol}2601")
         bases[symbol] = _base_price(symbol)
 
@@ -126,9 +116,7 @@ def build_dry_run_sample(
             try:
                 minutes = timeframe_minutes(timeframe)
             except Exception as exc:
-                raise DryRunSampleError(
-                    f"样例周期 {timeframe!r} 不可用：{exc}"
-                ) from exc
+                raise DryRunSampleError(f"样例周期 {timeframe!r} 不可用：{exc}") from exc
             bars[(symbol, timeframe)] = tuple(
                 _make_bar(
                     symbol=symbol,

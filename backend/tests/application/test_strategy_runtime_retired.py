@@ -54,14 +54,10 @@ async def runtime_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     return db
 
 
-async def _seed(
-    db: Database, *, kind: str, plan: dict[str, object] | None
-) -> tuple[str, int]:
+async def _seed(db: Database, *, kind: str, plan: dict[str, object] | None) -> tuple[str, int]:
     """返回 ``(owner_id, strategy_pk)``。"""
     async with db.session() as session:
-        user = models.WebUser(
-            username="b8a-runtime", password_hash=hash_password("password8"), role="user"
-        )
+        user = models.WebUser(username="b8a-runtime", password_hash=hash_password("password8"), role="user")
         session.add(user)
         await session.flush()
         strategy = models.Strategy(
@@ -109,21 +105,21 @@ async def test_create_instance_rejects_legacy_or_incomplete_version(
     assert exc.value.code == "LEGACY_STRATEGY_RETIRED"
     async with runtime_db.session() as session:
         instances = (
-            await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.strategy_pk == strategy_pk
+            (
+                await session.execute(
+                    select(models.StrategyInstance).where(models.StrategyInstance.strategy_pk == strategy_pk)
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert instances == []
 
     # CODE 但缺 PLAN 快照同样不可运行，防止“标记 CODE 即放行”绕过。
     async with runtime_db.session() as session:
         version = (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy_pk
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy_pk)
             )
         ).scalar_one()
         version.kind = "CODE"
@@ -153,9 +149,7 @@ async def test_create_instance_freezes_runtime_kind_and_snapshots(
     async with runtime_db.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance["instance_id"]
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance["instance_id"])
             )
         ).scalar_one()
     assert row.runtime_kind == "CODE"
@@ -173,9 +167,7 @@ async def test_start_instance_rejects_legacy_runtime(
     async with runtime_db.session() as session:
         version = (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy_pk
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy_pk)
             )
         ).scalar_one()
         session.add(
@@ -205,18 +197,14 @@ async def test_start_instance_rejects_legacy_runtime(
     async with runtime_db.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == "si-b8a-legacy"
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == "si-b8a-legacy")
             )
         ).scalar_one()
         rejected = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "strategy.start_rejected"
-                )
-            )
-        ).scalars().all()
+            (await session.execute(select(models.AuditLog).where(models.AuditLog.action == "strategy.start_rejected")))
+            .scalars()
+            .all()
+        )
     assert row.status == "STOPPED"
     assert row.account_id is None
     assert row.bound_at is None
@@ -231,9 +219,7 @@ async def test_start_instance_rejects_runtime_kind_mismatch(
     async with runtime_db.session() as session:
         version = (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy_pk
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy_pk)
             )
         ).scalar_one()
         version.ir = {"schema_version": 1}

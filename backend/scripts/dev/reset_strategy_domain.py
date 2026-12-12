@@ -110,9 +110,7 @@ async def _table_counts(session: AsyncSession) -> dict[str, int]:
     """按稳定顺序统计策略域 10 张表的行数。"""
     counts: dict[str, int] = {}
     for model in STRATEGY_DOMAIN_TABLES:
-        value = (
-            await session.execute(select(func.count()).select_from(model))
-        ).scalar_one()
+        value = (await session.execute(select(func.count()).select_from(model))).scalar_one()
         counts[model.__tablename__] = int(value)
     return counts
 
@@ -120,11 +118,7 @@ async def _table_counts(session: AsyncSession) -> dict[str, int]:
 async def _active_usernames(session: AsyncSession) -> tuple[str, ...]:
     """active web_users 的用户名（仅用户名，不含任何凭证）。"""
     rows = (
-        await session.execute(
-            select(WebUser.username)
-            .where(WebUser.status == "active")
-            .order_by(WebUser.id)
-        )
+        await session.execute(select(WebUser.username).where(WebUser.status == "active").order_by(WebUser.id))
     ).scalars()
     return tuple(str(name) for name in rows)
 
@@ -153,9 +147,7 @@ async def _active_strategy_protective_count(session: AsyncSession) -> int:
             .select_from(ProtectiveOrder)
             .where(
                 ProtectiveOrder.status.in_(PROTECTIVE_ACTIVE_STATUSES),
-                ProtectiveOrder.instance_id.in_(
-                    select(StrategyInstance.instance_id)
-                ),
+                ProtectiveOrder.instance_id.in_(select(StrategyInstance.instance_id)),
             )
         )
     ).scalar_one()
@@ -166,9 +158,7 @@ async def _pending_backtest_count(session: AsyncSession) -> int:
     """PENDING/RUNNING 回测任务数（worker 完成时仍需写回 run 行）。"""
     value = (
         await session.execute(
-            select(func.count())
-            .select_from(BacktestRun)
-            .where(BacktestRun.status.in_(ACTIVE_BACKTEST_STATUSES))
+            select(func.count()).select_from(BacktestRun).where(BacktestRun.status.in_(ACTIVE_BACKTEST_STATUSES))
         )
     ).scalar_one()
     return int(value)
@@ -180,11 +170,7 @@ async def _pending_signals_archive_affected(session: AsyncSession) -> int:
     ``strategy_pending_signals_archive`` 是只读归档（无 ORM 模型），不被
     本脚本删除；这里只统计会受影响的 ``strategy_version_pk`` 非空行数。
     """
-    exists = (
-        await session.execute(
-            text("SELECT to_regclass('public.strategy_pending_signals_archive')")
-        )
-    ).scalar()
+    exists = (await session.execute(text("SELECT to_regclass('public.strategy_pending_signals_archive')"))).scalar()
     if exists is None:
         return 0
     value = (
@@ -228,15 +214,9 @@ async def reset_strategy_domain(
             archive_rows_affected = await _pending_signals_archive_affected(session)
             print(f"策略域重置 {'apply' if apply else 'dry-run'}")
             print(f"  策略域表计数（前）：{_format_counts(counts_before)}")
-            print(
-                f"  active 用户（将重新 seed）：{len(active_usernames)} 个 "
-                f"{list(active_usernames)}"
-            )
+            print(f"  active 用户（将重新 seed）：{len(active_usernames)} 个 {list(active_usernames)}")
             print(f"  在线策略实例：{running_instances}")
-            print(
-                "  绑定待删实例的活动保护单"
-                f"（{'/'.join(PROTECTIVE_ACTIVE_STATUSES)}）：{active_protectives}"
-            )
+            print(f"  绑定待删实例的活动保护单（{'/'.join(PROTECTIVE_ACTIVE_STATUSES)}）：{active_protectives}")
             print(f"  PENDING/RUNNING 回测任务：{pending_backtests}")
             print(
                 "  strategy_pending_signals_archive 将被 ON DELETE SET NULL"
@@ -260,8 +240,7 @@ async def reset_strategy_domain(
 
             if running_instances and not force:
                 raise ResetRefused(
-                    f"存在 {running_instances} 个在线策略实例；请先停止策略，"
-                    "或显式 --force 承担删除运行中实例的风险"
+                    f"存在 {running_instances} 个在线策略实例；请先停止策略，或显式 --force 承担删除运行中实例的风险"
                 )
             if pending_backtests and not force:
                 raise ResetRefused(
@@ -282,17 +261,9 @@ async def reset_strategy_domain(
 
             # 全部用户重置标记；只对 active 用户 seed。inactive 用户后续激活/
             # 登录时由既有 seed 路径按“未 seed”处理。
-            await session.execute(
-                update(WebUser).values(default_strategy_seeded_at=None)
-            )
+            await session.execute(update(WebUser).values(default_strategy_seeded_at=None))
             active_users = list(
-                (
-                    await session.execute(
-                        select(WebUser)
-                        .where(WebUser.status == "active")
-                        .order_by(WebUser.id)
-                    )
-                )
+                (await session.execute(select(WebUser).where(WebUser.status == "active").order_by(WebUser.id)))
                 .scalars()
                 .all()
             )
@@ -301,10 +272,7 @@ async def reset_strategy_domain(
             for user in active_users:
                 seeded = await seed_default_strategy(session, user, actor_name=ACTOR)
                 if seeded is None:
-                    raise RuntimeError(
-                        "seed_default_strategy 未创建默认策略"
-                        f"（user={user.username!r}），apply 已回滚"
-                    )
+                    raise RuntimeError(f"seed_default_strategy 未创建默认策略（user={user.username!r}），apply 已回滚")
                 seeded_ids.append(str(seeded["strategy_id"]))
 
             session.add(
@@ -325,9 +293,7 @@ async def reset_strategy_domain(
             counts_after = await _table_counts(session)
 
             print(f"  已删除：{_format_counts(deleted)}")
-            for username, strategy_id in zip(
-                active_usernames, seeded_ids, strict=True
-            ):
+            for username, strategy_id in zip(active_usernames, seeded_ids, strict=True):
                 print(f"  seed：{username} -> {strategy_id}")
             print(f"  策略域表计数（后）：{_format_counts(counts_after)}")
             print(f"  audit_log(action={AUDIT_ACTION}) 已写入")
@@ -350,9 +316,7 @@ async def reset_strategy_domain(
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="清空策略域历史并按当前默认模板重新 seed active 用户"
-    )
+    parser = argparse.ArgumentParser(description="清空策略域历史并按当前默认模板重新 seed active 用户")
     parser.add_argument(
         "--apply",
         action="store_true",

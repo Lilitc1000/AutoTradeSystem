@@ -101,15 +101,9 @@ async def monitor_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
 
 async def _seed_users(db: Database) -> None:
     async with db.session() as session:
-        owner = models.WebUser(
-            username="b8d-owner", password_hash=hash_password("password8"), role="user"
-        )
-        other = models.WebUser(
-            username="b8d-other", password_hash=hash_password("password8"), role="user"
-        )
-        admin = models.WebUser(
-            username="b8d-admin", password_hash=hash_password("password8"), role="admin"
-        )
+        owner = models.WebUser(username="b8d-owner", password_hash=hash_password("password8"), role="user")
+        other = models.WebUser(username="b8d-other", password_hash=hash_password("password8"), role="user")
+        admin = models.WebUser(username="b8d-admin", password_hash=hash_password("password8"), role="admin")
         session.add_all([owner, other, admin])
         await session.flush()
         OWNER.id, OTHER.id, ADMIN.id = int(owner.id), int(other.id), int(admin.id)
@@ -401,9 +395,7 @@ async def test_state_api_returns_multi_symbol_phases_and_positions(
 async def test_state_api_filters_single_symbol(monitor_db: Database) -> None:
     await _seed_monitor(monitor_db)
 
-    state = await strategies.instance_state(
-        STRATEGY_ID, INSTANCE_ID, OWNER, symbol="i"
-    )
+    state = await strategies.instance_state(STRATEGY_ID, INSTANCE_ID, OWNER, symbol="i")
 
     assert list(state["symbols"]) == ["i"]
     # IR 规则 trend 只声明 rb；i 上只应出现 breakout（规则级 symbols 生效）。
@@ -441,16 +433,12 @@ async def test_state_api_exposes_bar_source_observability_fields(
     assert rb["last_bar_source"] is None
     assert rb["bar_blocked_reason"] is None
     # last_bar_ts 可复用已持久化的 last_bars；没有 last_bars 时为 null。
-    assert rb["last_bar_ts"] == (
-        max(rb["last_bars"].values()) if rb["last_bars"] else None
-    )
+    assert rb["last_bar_ts"] == (max(rb["last_bars"].values()) if rb["last_bars"] else None)
     for rule_id in ("trend", "breakout"):
         entry = rb["rules"][rule_id]
         assert entry["last_bar_source"] is None
         assert entry["bar_blocked_reason"] is None
-        assert entry["last_bar_ts"] == (
-            max(entry["last_bars"].values()) if entry["last_bars"] else None
-        )
+        assert entry["last_bar_ts"] == (max(entry["last_bars"].values()) if entry["last_bars"] else None)
     assert rb["declared"]["trend.last_bar_source"] is False
     # bar_blocked_reason=None 是“无阻断”的明确状态，不属于未声明字段。
     assert "trend.bar_blocked_reason" not in rb["declared"]
@@ -459,24 +447,18 @@ async def test_state_api_exposes_bar_source_observability_fields(
 async def test_events_api_filters_and_paginates(monitor_db: Database) -> None:
     await _seed_monitor(monitor_db)
 
-    first = await strategies.instance_events(
-        INSTANCE_ID, OWNER, event_type="PHASE_CHANGED", limit=1
-    )
+    first = await strategies.instance_events(INSTANCE_ID, OWNER, event_type="PHASE_CHANGED", limit=1)
     assert [item["seq"] for item in first["items"]] == [1]
     assert first["has_more"] is True
     assert first["next_seq"] == 1
     assert first["items"][0]["ts"].endswith("+08:00")
 
-    second = await strategies.instance_events(
-        INSTANCE_ID, OWNER, event_type="PHASE_CHANGED", limit=1, since_seq=1
-    )
+    second = await strategies.instance_events(INSTANCE_ID, OWNER, event_type="PHASE_CHANGED", limit=1, since_seq=1)
     assert [item["seq"] for item in second["items"]] == [2]
     assert second["items"][0]["symbol"] == "i"
     assert second["has_more"] is True
 
-    rb_only = await strategies.instance_events(
-        INSTANCE_ID, OWNER, symbol="rb", limit=10
-    )
+    rb_only = await strategies.instance_events(INSTANCE_ID, OWNER, symbol="rb", limit=10)
     assert [item["seq"] for item in rb_only["items"]] == [1, 3, 5]
     assert rb_only["has_more"] is False
 
@@ -551,9 +533,7 @@ async def test_state_uses_runtime_config_universe_for_empty_instance(
     async with monitor_db.session() as session:
         instance = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == EMPTY_INSTANCE_ID
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == EMPTY_INSTANCE_ID)
             )
         ).scalar_one()
         instance.runtime_config = RUNTIME_CONFIG

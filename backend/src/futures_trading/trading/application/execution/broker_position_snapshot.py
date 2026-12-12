@@ -46,6 +46,7 @@ def _position_avg_price(row: dict[str, Any]) -> Decimal | None:
             return value
     return None
 
+
 # 柜台持仓快照新鲜度阈值。trade_gateway 每 60s 对账写一次，
 # Redis TTL 180s；超过 180s 的快照不得用于平仓决策。
 BROKER_SNAPSHOT_MAX_AGE_SECONDS = 180.0
@@ -76,35 +77,26 @@ async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapsho
 
     client = redis.from_url(settings.redis_url, decode_responses=True)
     try:
-        raw = await client.get(
-            f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}"
-        )
+        raw = await client.get(f"{settings.redis_key_prefix}:trade:broker_positions:{account_id}")
         if not raw:
-            return BrokerPositionSnapshot(
-                [], SNAPSHOT_MISSING, detail="没有柜台持仓快照（同步尚未完成或已过期）"
-            )
+            return BrokerPositionSnapshot([], SNAPSHOT_MISSING, detail="没有柜台持仓快照（同步尚未完成或已过期）")
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError):
-            return BrokerPositionSnapshot(
-                [], SNAPSHOT_UNRELIABLE, detail="柜台持仓快照损坏"
-            )
+            return BrokerPositionSnapshot([], SNAPSHOT_UNRELIABLE, detail="柜台持仓快照损坏")
         if not isinstance(payload, dict) or payload.get("ok") is not True:
             return BrokerPositionSnapshot(
                 [],
                 SNAPSHOT_UNRELIABLE,
                 detail=(
-                    "柜台对账未通过或快照不完整"
-                    f"（ok={payload.get('ok') if isinstance(payload, dict) else 'invalid'}）"
+                    f"柜台对账未通过或快照不完整（ok={payload.get('ok') if isinstance(payload, dict) else 'invalid'}）"
                 ),
             )
         checked_raw = payload.get("checked_at")
         try:
             checked_at = datetime.fromisoformat(str(checked_raw))
         except (TypeError, ValueError):
-            return BrokerPositionSnapshot(
-                [], SNAPSHOT_UNRELIABLE, detail="快照缺少有效 checked_at"
-            )
+            return BrokerPositionSnapshot([], SNAPSHOT_UNRELIABLE, detail="快照缺少有效 checked_at")
         if checked_at.tzinfo is None:
             checked_at = checked_at.replace(tzinfo=UTC)
         age = (datetime.now(UTC) - checked_at).total_seconds()
@@ -125,9 +117,7 @@ async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapsho
         # 快照 ok=true 只代表写入当时；若最近一次对账失败/停止，
         # trade_gateway 不会再刷新快照。必须同时确认账号级对账状态当前可用，
         # 否则旧快照会在 180s 内继续放行平仓（fail-open 窗口）。
-        reconcile_raw = await client.get(
-            f"{settings.redis_key_prefix}:trade:reconcile:{account_id}"
-        )
+        reconcile_raw = await client.get(f"{settings.redis_key_prefix}:trade:reconcile:{account_id}")
         if not reconcile_raw:
             return BrokerPositionSnapshot(
                 [],
@@ -174,9 +164,7 @@ async def read_broker_positions(account_id: int | None) -> BrokerPositionSnapsho
             )
         return BrokerPositionSnapshot(out, SNAPSHOT_OK, checked_at=checked_at)
     except Exception as exc:  # noqa: BLE001 - Redis 异常同样 fail-closed
-        return BrokerPositionSnapshot(
-            [], SNAPSHOT_MISSING, detail=f"柜台持仓快照读取失败: {exc}"
-        )
+        return BrokerPositionSnapshot([], SNAPSHOT_MISSING, detail=f"柜台持仓快照读取失败: {exc}")
     finally:
         await client.aclose()
 

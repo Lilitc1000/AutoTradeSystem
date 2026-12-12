@@ -79,9 +79,7 @@ class BacktestWorker(ProcessBase):
         # F-15：RUNNING 重排后还可能有 PG PENDING 但队列消息丢失的孤儿任务
         # （BRPOP 后崩溃/Redis 重启），启动时一并接管；队列里已有的不重复入队。
         queued = {str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)}
-        orphaned = await recover_pending_not_queued(
-            queued=queued, skip=set(requeue)
-        )
+        orphaned = await recover_pending_not_queued(queued=queued, skip=set(requeue))
         requeue.extend(orphaned)
         for run_id in requeue:
             await enqueue(run_id)
@@ -89,9 +87,7 @@ class BacktestWorker(ProcessBase):
             self.logger.warning("发现 %d 个中断任务，已自动重排", len(requeue))
         self.logger.info("回测 worker 就绪，等待 %s", QUEUE_KEY)
 
-        scan_task = asyncio.create_task(
-            self._scan_consumer.run(), name="backtest-scan"
-        )
+        scan_task = asyncio.create_task(self._scan_consumer.run(), name="backtest-scan")
         try:
             next_sweep = monotonic() + ORPHAN_SWEEP_INTERVAL_SECONDS
             while not self.stopped:
@@ -139,9 +135,7 @@ class BacktestWorker(ProcessBase):
                 # worker 用同一 CostModel 反序列化（禁止沙箱内自造默认值）。
                 sandbox_raw = dict(raw)
                 sandbox_raw["cost_snapshot"] = cost_model_to_snapshot(cost_model)
-                report = await asyncio.to_thread(
-                    run_sandboxed_strategy_job, run_id, sandbox_raw
-                )
+                report = await asyncio.to_thread(run_sandboxed_strategy_job, run_id, sandbox_raw)
             else:
                 report = await asyncio.to_thread(run_job, run_id, raw, cost_model=cost_model)
             status = await finish_run(run_id, report)
@@ -161,9 +155,7 @@ class BacktestWorker(ProcessBase):
         else:
             self.logger.info("回测 %s 完成，状态 %s", run_id, status)
 
-    async def sweep_orphan_pending(
-        self, *, now: datetime | None = None
-    ) -> list[str]:
+    async def sweep_orphan_pending(self, *, now: datetime | None = None) -> list[str]:
         """F-15 运行期巡检：接管 PG PENDING 但队列中无消息的孤儿任务。
 
         与正常入队/取消/多 worker 的互斥：
@@ -182,9 +174,7 @@ class BacktestWorker(ProcessBase):
         if not acquired:
             return []
         try:
-            queued = {
-                str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)
-            }
+            queued = {str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)}
             requeue = await recover_pending_not_queued(
                 queued=queued,
                 now=now or datetime.now(UTC),
@@ -192,16 +182,12 @@ class BacktestWorker(ProcessBase):
             )
             if not requeue:
                 return []
-            current = {
-                str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)
-            }
+            current = {str(item) for item in await self._redis.lrange(QUEUE_KEY, 0, -1)}
             pending = [run_id for run_id in requeue if run_id not in current]
             for run_id in pending:
                 await enqueue(run_id)
             if pending:
-                self.logger.warning(
-                    "巡检发现 %d 个孤儿回测任务，已重新入队", len(pending)
-                )
+                self.logger.warning("巡检发现 %d 个孤儿回测任务，已重新入队", len(pending))
             return pending
         finally:
             try:

@@ -53,9 +53,7 @@ pytestmark = pytest.mark.asyncio
 # ------------------------------------------------------------------ helpers
 
 
-async def _seed_user(
-    db: Database, username: str, *, role: str = "user"
-) -> models.WebUser:
+async def _seed_user(db: Database, username: str, *, role: str = "user") -> models.WebUser:
     async with db.session() as session:
         user = models.WebUser(username=username, password_hash="x", role=role)
         session.add(user)
@@ -128,21 +126,13 @@ async def _seed_order(
 async def _audits(db: Database, action: str) -> list[models.AuditLog]:
     async with db.session() as session:
         return list(
-            (
-                await session.execute(
-                    select(models.AuditLog).where(models.AuditLog.action == action)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(models.AuditLog).where(models.AuditLog.action == action))).scalars().all()
         )
 
 
 async def _outbox_rows(db: Database) -> list[models.OrderOutbox]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(models.OrderOutbox))).scalars().all()
-        )
+        return list((await session.execute(select(models.OrderOutbox))).scalars().all())
 
 
 class _FakeConsumeBus:
@@ -165,6 +155,8 @@ def _wire_api(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(trading_shared, "database", db)
     monkeypatch.setattr(account_service_module, "database", db)
     patch_strategy_service_db(monkeypatch, db)
+
+
 class _FakeCancelExecutor:
     def __init__(self, *, error: Exception | None = None) -> None:
         self.cancelled: list[str] = []
@@ -231,17 +223,13 @@ async def _status_payloads(bus: _FakeConsumeBus) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ API
 
 
-async def test_cancel_enqueues_outbox_and_writes_request_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_enqueues_outbox_and_writes_request_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-owner")
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id)
     _wire_api(monkeypatch, db)
 
-    result = await orders_module.cancel_order(
-        "o-1", user, orders_module.CancelOrderIn(reason="risk off")
-    )
+    result = await orders_module.cancel_order("o-1", user, orders_module.CancelOrderIn(reason="risk off"))
 
     assert result["accepted"] is True
     assert result["queued"] is True
@@ -276,9 +264,7 @@ async def test_cancel_route_returns_202() -> None:
     assert "202" in responses
 
 
-async def test_cancel_defaults_to_active_account(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_defaults_to_active_account(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-active")
     first = await _seed_account(db, owner_id=user.id, name="a1", active=False)
     second = await _seed_account(db, owner_id=user.id, name="a2", active=True)
@@ -298,9 +284,7 @@ async def test_cancel_defaults_to_active_account(
     assert len(await _outbox_rows(db)) == 1
 
 
-async def test_cancel_explicit_account_must_match_order(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_explicit_account_must_match_order(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-explicit")
     first = await _seed_account(db, owner_id=user.id, name="e1")
     second = await _seed_account(db, owner_id=user.id, name="e2", active=False)
@@ -308,16 +292,12 @@ async def test_cancel_explicit_account_must_match_order(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await orders_module.cancel_order(
-            "o-explicit", user, orders_module.CancelOrderIn(account_id=second)
-        )
+        await orders_module.cancel_order("o-explicit", user, orders_module.CancelOrderIn(account_id=second))
     assert exc.value.status_code == 404
     assert await _outbox_rows(db) == []
 
 
-async def test_cancel_rejects_other_users_account_as_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_rejects_other_users_account_as_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     owner = await _seed_user(db, "cancel-victim")
     attacker = await _seed_user(db, "cancel-attacker")
     victim_account = await _seed_account(db, owner_id=owner.id, name="victim")
@@ -325,9 +305,7 @@ async def test_cancel_rejects_other_users_account_as_404(
     _wire_api(monkeypatch, db)
 
     with pytest.raises(HTTPException) as exc:
-        await orders_module.cancel_order(
-            "o-victim", attacker, orders_module.CancelOrderIn(account_id=victim_account)
-        )
+        await orders_module.cancel_order("o-victim", attacker, orders_module.CancelOrderIn(account_id=victim_account))
     assert exc.value.status_code == 404
     with pytest.raises(HTTPException) as exc:
         await orders_module.cancel_order("o-victim", attacker, None)
@@ -335,9 +313,7 @@ async def test_cancel_rejects_other_users_account_as_404(
     assert await _outbox_rows(db) == []
 
 
-async def test_cancel_terminal_order_is_409_and_idempotent(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_terminal_order_is_409_and_idempotent(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-terminal")
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id, status="CANCELLED")
@@ -354,9 +330,7 @@ async def test_cancel_terminal_order_is_409_and_idempotent(
     assert audits[0].detail["before_status"] == "CANCELLED"
 
 
-async def test_cancel_filled_or_rejected_is_409(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_filled_or_rejected_is_409(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-filled")
     account_id = await _seed_account(db, owner_id=user.id)
     await _seed_order(db, account_id=account_id, order_id="o-filled", status="FILLED")
@@ -371,9 +345,7 @@ async def test_cancel_filled_or_rejected_is_409(
     assert await _outbox_rows(db) == []
 
 
-async def test_cancel_outbox_unavailable_409_still_writes_audit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_outbox_unavailable_409_still_writes_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """预检后并发窗口内订单已不可撤（enqueue_cancel 抛错）：409 仍要留审计。"""
     user = await _seed_user(db, "cancel-race")
     account_id = await _seed_account(db, owner_id=user.id)
@@ -381,9 +353,7 @@ async def test_cancel_outbox_unavailable_409_still_writes_audit(
     _wire_api(monkeypatch, db)
 
     async def _unavailable(*_args: Any, **_kwargs: Any) -> tuple[Any, bool]:
-        raise orders_module.CancelTargetUnavailableError(
-            "订单已终态 CANCELLED，无法撤单"
-        )
+        raise orders_module.CancelTargetUnavailableError("订单已终态 CANCELLED，无法撤单")
 
     monkeypatch.setattr(orders_module, "enqueue_cancel", _unavailable)
 
@@ -398,9 +368,7 @@ async def test_cancel_outbox_unavailable_409_still_writes_audit(
     assert audits[0].detail["before_status"] == "SUBMITTED"
 
 
-async def test_cancel_missing_order_is_404(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_missing_order_is_404(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-missing")
     await _seed_account(db, owner_id=user.id)
     _wire_api(monkeypatch, db)
@@ -411,9 +379,7 @@ async def test_cancel_missing_order_is_404(
     assert await _outbox_rows(db) == []
 
 
-async def test_cancel_without_active_account_is_409(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_without_active_account_is_409(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     user = await _seed_user(db, "cancel-no-active")
     account_id = await _seed_account(db, owner_id=user.id, active=False)
     await _seed_order(db, account_id=account_id)
@@ -426,9 +392,7 @@ async def test_cancel_without_active_account_is_409(
     assert await _outbox_rows(db) == []
 
 
-async def test_cancel_admin_defaults_to_order_account(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancel_admin_defaults_to_order_account(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     owner = await _seed_user(db, "cancel-admin-target")
     admin = await _seed_user(db, "cancel-admin", role="admin")
     account_id = await _seed_account(db, owner_id=owner.id, name="admin-target")
@@ -445,9 +409,7 @@ async def test_cancel_admin_defaults_to_order_account(
 # ------------------------------------------------------------------ trade_gateway
 
 
-async def test_account_router_cancel_routes_to_account(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_account_router_cancel_routes_to_account(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-route")
     await _seed_order(db, account_id=account_id, order_id="o-route")
@@ -555,14 +517,10 @@ async def test_account_router_cancel_unknown_order_is_fail_closed(
     assert session.executor.cancelled == []
 
 
-async def test_account_router_cancel_terminal_order_is_explicit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_account_router_cancel_terminal_order_is_explicit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-terminal")
-    await _seed_order(
-        db, account_id=account_id, order_id="o-terminal", status="CANCELLED"
-    )
+    await _seed_order(db, account_id=account_id, order_id="o-terminal", status="CANCELLED")
     session = _FakeCancelSession(account_id)
     router = _router({account_id: session})
 
@@ -579,9 +537,7 @@ async def test_account_router_cancel_missing_order_ref_fails_closed(
     """三件套缺失必须 fail-closed（不得用 order_id 尾号兜底）。"""
     _patch_gateway_db(monkeypatch, db)
     account_id = await _seed_account(db, owner_id=None, name="gateway-no-ref")
-    await _seed_order(
-        db, account_id=account_id, order_id="o-no-ref", order_ref=None
-    )
+    await _seed_order(db, account_id=account_id, order_id="o-no-ref", order_ref=None)
     session = _FakeCancelSession(
         account_id,
         error=RuntimeError("订单 o-no-ref 缺少 OrderRef，无法撤单（需先从 DB 恢复映射）"),
@@ -648,11 +604,7 @@ async def test_cancel_end_to_end_projects_cancelled_and_reconciles_clean(
     assert session.executor.cancelled == ["o-e2e"]
     # 撤单请求下发后仍是活动状态（终态依赖柜台回报/对账，不臆测 CANCELLED）。
     async with db.session() as db_session:
-        row = (
-            await db_session.execute(
-                select(models.Order).where(models.Order.order_id == "o-e2e")
-            )
-        ).scalars().one()
+        row = (await db_session.execute(select(models.Order).where(models.Order.order_id == "o-e2e"))).scalars().one()
         assert row.status == "SUBMITTED"
 
     # 模拟 CTP OnRtnOrder 撤单终态回报 → 订单投影单写点落库。
@@ -675,11 +627,7 @@ async def test_cancel_end_to_end_projects_cancelled_and_reconciles_clean(
         }
     )
     async with db.session() as db_session:
-        row = (
-            await db_session.execute(
-                select(models.Order).where(models.Order.order_id == "o-e2e")
-            )
-        ).scalars().one()
+        row = (await db_session.execute(select(models.Order).where(models.Order.order_id == "o-e2e"))).scalars().one()
         assert row.status == "CANCELLED"
         assert row.filled_quantity == Decimal("0")
         assert row.order_ref == "501"
@@ -743,15 +691,9 @@ async def test_cancelled_snapshot_marks_order_and_audits_once(
         ]
     }
     async with db.session() as session:
-        assert await apply_cancelled_orders_from_snapshot(
-            session, snapshot, account_id=account_id
-        ) == ["o-snapshot"]
+        assert await apply_cancelled_orders_from_snapshot(session, snapshot, account_id=account_id) == ["o-snapshot"]
     async with db.session() as session:
-        row = (
-            await session.execute(
-                select(models.Order).where(models.Order.order_id == "o-snapshot")
-            )
-        ).scalars().one()
+        row = (await session.execute(select(models.Order).where(models.Order.order_id == "o-snapshot"))).scalars().one()
         assert row.status == "CANCELLED"
     audits = await _audits(db, "order.cancelled_from_broker_snapshot")
     assert len(audits) == 1
@@ -759,7 +701,5 @@ async def test_cancelled_snapshot_marks_order_and_audits_once(
     assert audits[0].detail["broker_status"] == "5"
     # 重复应用：终态幂等，不重复写审计。
     async with db.session() as session:
-        assert await apply_cancelled_orders_from_snapshot(
-            session, snapshot, account_id=account_id
-        ) == []
+        assert await apply_cancelled_orders_from_snapshot(session, snapshot, account_id=account_id) == []
     assert len(await _audits(db, "order.cancelled_from_broker_snapshot")) == 1

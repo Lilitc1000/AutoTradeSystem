@@ -82,17 +82,11 @@ def _parse_price(value: str | None, field_name: str) -> Decimal | None:
     try:
         parsed = Decimal(value.strip())
     except ArithmeticError as exc:
-        raise ProtectiveError(
-            422, "OCO_PRICE_INVALID", f"{field_name} 格式非法", field=field_name
-        ) from exc
+        raise ProtectiveError(422, "OCO_PRICE_INVALID", f"{field_name} 格式非法", field=field_name) from exc
     if not parsed.is_finite():
-        raise ProtectiveError(
-            422, "OCO_PRICE_INVALID", f"{field_name} 格式非法", field=field_name
-        )
+        raise ProtectiveError(422, "OCO_PRICE_INVALID", f"{field_name} 格式非法", field=field_name)
     if parsed <= 0:
-        raise ProtectiveError(
-            422, "OCO_PRICE_INVALID", f"{field_name} 必须为正", field=field_name
-        )
+        raise ProtectiveError(422, "OCO_PRICE_INVALID", f"{field_name} 必须为正", field=field_name)
     return parsed
 
 
@@ -136,11 +130,7 @@ async def list_all(
             status=status,
             kind=kind,
             oco_group=oco_group,
-            owner_filter=(
-                scope["owner_id"]
-                if scope["scope"] in ("self", "owner")
-                else None
-            ),
+            owner_filter=(scope["owner_id"] if scope["scope"] in ("self", "owner") else None),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -178,9 +168,7 @@ async def create(payload: ProtectiveCreate, user: CurrentUser) -> dict[str, Any]
 
 
 @router.patch("/oco/{oco_group}")
-async def patch_oco(
-    oco_group: str, payload: OcoPatch, user: CurrentUser
-) -> dict[str, Any]:
+async def patch_oco(oco_group: str, payload: OcoPatch, user: CurrentUser) -> dict[str, Any]:
     """OCO 组改价：同一事务更新全部 ARMED 腿，任一失败整体回滚。"""
     try:
         # 策略维护（instance_id 非空）的腿在 service 层锁定为只读；
@@ -200,9 +188,7 @@ async def patch_oco(
 
 
 @router.patch("/{protective_id}")
-async def patch(
-    protective_id: int, payload: ProtectivePatch, user: CurrentUser
-) -> dict[str, Any]:
+async def patch(protective_id: int, payload: ProtectivePatch, user: CurrentUser) -> dict[str, Any]:
     try:
         # 策略维护（instance_id 非空）的保护单一律 409 PROTECTIVE_STRATEGY_MANAGED；
         # 人工 API 不提供任何内部放行开关。

@@ -127,9 +127,7 @@ class TestRollMeta:
             ROLL_REASON_NO_EVENT_DATA,
         )
 
-        empty_range = build_roll_meta(
-            source_present=True, has_symbols=True, event_count=0
-        )
+        empty_range = build_roll_meta(source_present=True, has_symbols=True, event_count=0)
         assert (empty_range.applicable, empty_range.status, empty_range.reason) == (
             True,
             ROLL_STATUS_APPLIED,

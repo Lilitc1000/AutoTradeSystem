@@ -60,6 +60,7 @@ def _user_scope(user: WebUser) -> WriteScope:
     """普通用户 self 写作用域：只能写本人账号。"""
     return WriteScope(mode="self", actor_id=int(user.id), actor_role=str(user.role))
 
+
 SIGNAL_TS = datetime(2026, 1, 5, 14, 45)
 
 
@@ -85,9 +86,7 @@ async def services(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(
         account_runtime_module,
         "DefaultRetainedProbe",
-        lambda: DefaultRetainedProbe(
-            database=db, broker_reader=no_broker_positions
-        ),
+        lambda: DefaultRetainedProbe(database=db, broker_reader=no_broker_positions),
     )
     return db
 
@@ -128,9 +127,7 @@ def _install_broker_snapshots(
 
     prefix = settings.redis_key_prefix
     data = {
-        f"{prefix}:trade:broker_positions:{account_id}": raw
-        for account_id, raw in snapshots.items()
-        if raw is not None
+        f"{prefix}:trade:broker_positions:{account_id}": raw for account_id, raw in snapshots.items() if raw is not None
     }
     fake = _BrokenRedis(data) if broken else _FakeRedis(data)
     monkeypatch.setattr(redis_async, "from_url", lambda *_a, **_k: fake)
@@ -149,9 +146,7 @@ def _broker_payload(*positions: dict[str, str]) -> str:
     )
 
 
-async def _seed_user(
-    db: Database, *, username: str = "switch-user", live_enabled: bool = True
-) -> WebUser:
+async def _seed_user(db: Database, *, username: str = "switch-user", live_enabled: bool = True) -> WebUser:
     async with db.session() as session:
         user = WebUser(
             username=username,
@@ -266,9 +261,7 @@ async def _seed_pending(
         )
 
 
-async def _seed_protective(
-    db: Database, *, account_id: int, owner_id: int
-) -> None:
+async def _seed_protective(db: Database, *, account_id: int, owner_id: int) -> None:
     async with db.session() as session:
         session.add(
             ProtectiveOrder(
@@ -331,17 +324,11 @@ async def _seed_order(
 async def _get_instance(db: Database, instance_id: str = "si-switch") -> StrategyInstance:
     async with db.session() as session:
         return (
-            await session.execute(
-                select(StrategyInstance).where(
-                    StrategyInstance.instance_id == instance_id
-                )
-            )
+            await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == instance_id))
         ).scalar_one()
 
 
-async def _pending(
-    db: Database, instance_id: str = "si-switch"
-) -> list[StrategyOrderIntent]:
+async def _pending(db: Database, instance_id: str = "si-switch") -> list[StrategyOrderIntent]:
     async with db.session() as session:
         return list(
             (
@@ -359,13 +346,17 @@ async def _pending(
 async def _active_id(db: Database, owner_id: int) -> int | None:
     async with db.session() as session:
         value = (
-            await session.execute(
-                select(TradeAccount.id).where(
-                    TradeAccount.owner_id == owner_id,
-                    TradeAccount.is_active.is_(True),
+            (
+                await session.execute(
+                    select(TradeAccount.id).where(
+                        TradeAccount.owner_id == owner_id,
+                        TradeAccount.is_active.is_(True),
+                    )
                 )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
         return int(value) if value is not None else None
 
 
@@ -395,9 +386,7 @@ class TestControlledSwitch:
         assert (await _get_instance(services)).status == "RUNNING"
         assert [row.status for row in await _pending(services)] == ["PENDING"]
 
-    async def test_stop_instances_drains_cancels_open_and_switches(
-        self, services: Database
-    ) -> None:
+    async def test_stop_instances_drains_cancels_open_and_switches(self, services: Database) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
@@ -432,9 +421,7 @@ class TestControlledSwitch:
             symbol="hc",
         )
 
-        result = await _make_service().activate(
-            102, scope=_user_scope(user), stop_instances=True, actor="tester"
-        )
+        result = await _make_service().activate(102, scope=_user_scope(user), stop_instances=True, actor="tester")
         assert result["changed"] is True
         assert result["draining_instance_ids"] == ["si-switch"]
         # 旧账号仍有 CLOSE PENDING → 交易会话必须 retained（不被 300s 关闭）。
@@ -455,11 +442,11 @@ class TestControlledSwitch:
             actions = list(
                 (
                     await session.execute(
-                        select(AuditLog.action).where(
-                            AuditLog.action.in_(["account.switch", "strategy.draining"])
-                        )
+                        select(AuditLog.action).where(AuditLog.action.in_(["account.switch", "strategy.draining"]))
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
         assert actions.count("account.switch") == 1
         assert actions.count("strategy.draining") == 1
@@ -467,11 +454,7 @@ class TestControlledSwitch:
         # 保护单不因切换取消：旧账号 retained 会话继续负责触发/减仓。
         async with services.session() as session:
             protective_status = (
-                await session.execute(
-                    select(ProtectiveOrder.status).where(
-                        ProtectiveOrder.account_id == 101
-                    )
-                )
+                await session.execute(select(ProtectiveOrder.status).where(ProtectiveOrder.account_id == 101))
             ).scalar_one()
         assert protective_status == "ARMED"
 
@@ -485,18 +468,14 @@ class TestControlledSwitch:
             environment="SIM",
             status="RUNNING",
         )
-        result = await _make_service().activate(
-            101, scope=_user_scope(user), stop_instances=True, actor="tester"
-        )
+        result = await _make_service().activate(101, scope=_user_scope(user), stop_instances=True, actor="tester")
         assert result["changed"] is False
         assert result["draining_instance_ids"] == []
         assert (await _get_instance(services)).status == "RUNNING"
 
 
 class TestStopCancelsPending:
-    async def test_stop_instance_cancels_pending_and_executing(
-        self, services: Database
-    ) -> None:
+    async def test_stop_instance_cancels_pending_and_executing(self, services: Database) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
         await _seed_instance(
@@ -524,9 +503,7 @@ class TestStopCancelsPending:
             contract="rb2605",
             symbol="hc",
         )
-        await strategy_service.stop_instance(
-            "si-switch", actor_id=user.id, actor_name=user.username, is_admin=False
-        )
+        await strategy_service.stop_instance("si-switch", actor_id=user.id, actor_name=user.username, is_admin=False)
         assert (await _get_instance(services)).status == "STOPPED"
         assert [row.status for row in await _pending(services)] == [
             "CANCELLED",
@@ -535,9 +512,7 @@ class TestStopCancelsPending:
 
 
 class TestRouterContract:
-    async def test_activate_returns_409_when_instances_running(
-        self, services: Database
-    ) -> None:
+    async def test_activate_returns_409_when_instances_running(self, services: Database) -> None:
         from types import SimpleNamespace
 
         from fastapi import HTTPException
@@ -554,9 +529,7 @@ class TestRouterContract:
             environment="SIM",
             status="RUNNING",
         )
-        current = SimpleNamespace(
-            id=user.id, role="user", username=user.username, live_enabled=True
-        )
+        current = SimpleNamespace(id=user.id, role="user", username=user.username, live_enabled=True)
         with pytest.raises(HTTPException) as exc_info:
             await accounts.activate_account(102, current, None)
         assert exc_info.value.status_code == 409
@@ -570,9 +543,7 @@ class TestSwitchPreflight:
         """默认无柜台快照，避免单测读到开发环境 Redis 中的运行态数据。"""
         _install_broker_snapshots(monkeypatch, {})
 
-    async def test_counts_instances_orders_and_positions_read_only(
-        self, services: Database
-    ) -> None:
+    async def test_counts_instances_orders_and_positions_read_only(self, services: Database) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
@@ -594,14 +565,10 @@ class TestSwitchPreflight:
         await _seed_order(services, account_id=101, suffix="live-order", status="SUBMITTED")
         await _seed_order(services, account_id=102, suffix="other", status="SUBMITTED")
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_account_id"] == 101
         assert result["target_account_id"] == 102
-        assert result["active_instances"] == [
-            {"instance_id": "si-switch", "status": "RUNNING"}
-        ]
+        assert result["active_instances"] == [{"instance_id": "si-switch", "status": "RUNNING"}]
         assert result["current_positions_count"] == 1
         assert result["current_orders_count"] == 1
         # 无柜台快照：回退本地投影，但必须显式标注不可用（不能伪装成权威口径）。
@@ -650,24 +617,18 @@ class TestSwitchPreflight:
             },
         )
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_positions_count"] == 2
         assert result["positions_available"] is True
 
-    async def test_falls_back_to_local_projection_when_snapshot_missing(
-        self, services: Database
-    ) -> None:
+    async def test_falls_back_to_local_projection_when_snapshot_missing(self, services: Database) -> None:
         """柜台无快照时回退本地投影计数，但 positions_available 必须为 False。"""
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         await _seed_order(services, account_id=101, suffix="local-pos", status="FILLED")
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_positions_count"] == 1
         assert result["positions_available"] is False
 
@@ -680,9 +641,7 @@ class TestSwitchPreflight:
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         _install_broker_snapshots(monkeypatch, {101: "{not-json"})
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_positions_count"] == 0
         assert result["positions_available"] is False
 
@@ -708,9 +667,7 @@ class TestSwitchPreflight:
             },
         )
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_positions_count"] == 1
         assert result["positions_available"] is False
 
@@ -723,31 +680,23 @@ class TestSwitchPreflight:
         await _seed_account(services, 102, owner_id=user.id, environment="SIM", is_active=False)
         _install_broker_snapshots(monkeypatch, {}, broken=True)
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["current_account_id"] == 101
         assert result["target_account_id"] == 102
         assert result["current_positions_count"] == 0
         assert result["positions_available"] is False
 
-    async def test_no_active_account_skips_old_account_counts(
-        self, services: Database
-    ) -> None:
+    async def test_no_active_account_skips_old_account_counts(self, services: Database) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=False)
-        result = await _make_service().switch_preflight(
-            101, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(101, owner_id=user.id, is_admin=False)
         assert result["current_account_id"] is None
         assert result["current_positions_count"] == 0
         assert result["current_orders_count"] == 0
 
 
 class TestDeleteAccount:
-    async def test_delete_active_stops_instance_and_cancels_pending(
-        self, services: Database
-    ) -> None:
+    async def test_delete_active_stops_instance_and_cancels_pending(self, services: Database) -> None:
         user = await _seed_user(services)
         await _seed_account(services, 101, owner_id=user.id, environment="SIM", is_active=True)
         await _seed_instance(
@@ -790,17 +739,15 @@ class TestDeleteAccount:
                 (
                     await session.execute(
                         select(AuditLog).where(
-                            AuditLog.action.in_(
-                                ["strategy.stop", "strategy.instance.account_cleared"]
-                            )
+                            AuditLog.action.in_(["strategy.stop", "strategy.instance.account_cleared"])
                         )
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
         stops = [row for row in audits if row.action == "strategy.stop"]
-        cleared = [
-            row for row in audits if row.action == "strategy.instance.account_cleared"
-        ]
+        cleared = [row for row in audits if row.action == "strategy.instance.account_cleared"]
         assert len(stops) == 1  # 只停 ACTIVE，不重复处理已停止实例
         assert len(cleared) == 1
         assert sorted(cleared[0].detail["instance_ids"]) == [
@@ -835,13 +782,9 @@ class TestSwitchCapacityGuard:
             async def snapshot(self, **_kwargs):
                 return snapshot
 
-        monkeypatch.setattr(
-            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
-        )
+        monkeypatch.setattr(account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry())
         with pytest.raises(AccountCapacityError, match="超过上限"):
-            await _make_service().activate(
-                102, scope=_user_scope(user), stop_instances=True
-            )
+            await _make_service().activate(102, scope=_user_scope(user), stop_instances=True)
         # 事务回滚：active 与实例状态都不变。
         assert await _active_id(services, user.id) == 101
         assert (await _get_instance(services)).status == "RUNNING"
@@ -858,16 +801,12 @@ class TestSwitchCapacityGuard:
             async def snapshot(self, **_kwargs):
                 return snapshot
 
-        monkeypatch.setattr(
-            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
-        )
+        monkeypatch.setattr(account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry())
         with pytest.raises(AccountRuntimeUnavailableError):
             await _make_service().activate(102, scope=_user_scope(user))
         assert await _active_id(services, user.id) == 101
 
-    async def test_router_maps_capacity_and_unknown_to_409_422(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_router_maps_capacity_and_unknown_to_409_422(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
 
         from fastapi import HTTPException
@@ -908,12 +847,8 @@ class TestPreflightRuntimeUnavailable:
             async def snapshot(self, **_kwargs):
                 return snapshot
 
-        monkeypatch.setattr(
-            account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry()
-        )
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        monkeypatch.setattr(account_service_module, "AccountRuntimeRegistry", lambda: _FakeRegistry())
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
         assert result["blocked_reason"] == "UNKNOWN"
         assert result["capacity_ok"] is False
         assert result["projected_md_sessions"] is None
@@ -948,9 +883,7 @@ class TestPreflightSnapshotGuard:
             },
         )
 
-        result = await _make_service().switch_preflight(
-            102, owner_id=user.id, is_admin=False
-        )
+        result = await _make_service().switch_preflight(102, owner_id=user.id, is_admin=False)
 
         assert result["positions_available"] is False
         assert result["current_positions_count"] == 0

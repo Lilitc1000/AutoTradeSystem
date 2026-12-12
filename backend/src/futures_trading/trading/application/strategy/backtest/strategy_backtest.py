@@ -52,9 +52,7 @@ class MultiPeriodRuntime(Protocol):
 
     def on_execution_bar(self, bar: Bar) -> None: ...
 
-    def on_signal_bar(
-        self, bar: Bar, *, raw_bar: Bar | None = None
-    ) -> list[SignalOutcome]: ...
+    def on_signal_bar(self, bar: Bar, *, raw_bar: Bar | None = None) -> list[SignalOutcome]: ...
 
 
 @dataclass(frozen=True)
@@ -117,20 +115,12 @@ class MultiPeriodBacktestEngine:
         # 打标签，但不互相转换价格。
         self.signal_bars_raw: dict[tuple[str, int], list[Bar]] = {}
         for (symbol, minutes), bars in signal_bars.items():
-            adjusted = (
-                roll_book.adjust_bars(bars, mode=roll_adjust)
-                if roll_book
-                else list(bars)
-            )
+            adjusted = roll_book.adjust_bars(bars, mode=roll_adjust) if roll_book else list(bars)
             self.signal_bars[(symbol, minutes)] = (
-                contract_map.apply_to_bars(adjusted, symbol)
-                if contract_map
-                else adjusted
+                contract_map.apply_to_bars(adjusted, symbol) if contract_map else adjusted
             )
             self.signal_bars_raw[(symbol, minutes)] = (
-                contract_map.apply_to_bars(bars, symbol)
-                if contract_map
-                else list(bars)
+                contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars)
             )
         self.execution_bars = {
             symbol: (contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars))
@@ -142,14 +132,10 @@ class MultiPeriodBacktestEngine:
         for symbol, bars in self.execution_bars.items():
             for bar in bars:
                 if bar.adj:
-                    raise ValidationError(
-                        f"{symbol} 执行序列混入后复权 bar（INV-ADJ-1）：{bar.ts}"
-                    )
+                    raise ValidationError(f"{symbol} 执行序列混入后复权 bar（INV-ADJ-1）：{bar.ts}")
         # A2c：执行周期在装配阶段注入 runtime；signal<execution 时由
         # BuiltinSignalRuntime 走 pending 分支，快执行不受影响。
-        self.execution_interval_minutes = _execution_interval_minutes(
-            self.execution_bars
-        )
+        self.execution_interval_minutes = _execution_interval_minutes(self.execution_bars)
         setter = getattr(self.runtime, "set_execution_interval", None)
         if callable(setter) and self.execution_interval_minutes is not None:
             setter(self.execution_interval_minutes)
@@ -186,10 +172,7 @@ class MultiPeriodBacktestEngine:
         paused: dict[str, int] = {}
         process_rolls = getattr(self.runtime, "process_rolls", None)
         on_event_complete = getattr(self.runtime, "on_event_complete", None)
-        roll_symbols = sorted(
-            {symbol for symbol, _minutes in self.signal_bars}
-            | set(self.execution_bars)
-        )
+        roll_symbols = sorted({symbol for symbol, _minutes in self.signal_bars} | set(self.execution_bars))
         roll_events = (
             sorted(
                 [
@@ -218,9 +201,7 @@ class MultiPeriodBacktestEngine:
             elif event_day != current_trading_day:
                 self.runtime.roll_to_new_trading_day()
                 current_trading_day = event_day
-            exec_bars_now = {
-                bar.symbol: bar for order, kind, bar in events[ts] if kind == "exec"
-            }
+            exec_bars_now = {bar.symbol: bar for order, kind, bar in events[ts] if kind == "exec"}
             # 先执行已到期的换月（事件 ts 可能落在两根 bar 之间），
             # 再撮合执行 bar，最后触发信号。
             if process_rolls is not None:
@@ -228,9 +209,7 @@ class MultiPeriodBacktestEngine:
                 # 价格锚/调度），只处理当前时间戳有执行 bar 的品种。
                 result.roll_events.extend(process_rolls(ts, exec_bars_now))
             else:
-                while roll_index < len(roll_events) and roll_scheduler.is_due(
-                    roll_events[roll_index].ts, ts
-                ):
+                while roll_index < len(roll_events) and roll_scheduler.is_due(roll_events[roll_index].ts, ts):
                     event = roll_events[roll_index]
                     broker = self.runtime.broker
                     trades_before = len(broker.trade_log) if broker is not None else 0
@@ -255,9 +234,7 @@ class MultiPeriodBacktestEngine:
                     # 不能把“事件存在”当成“已换月”（空仓跳过必须可区分）。
                     # B-6：CLOSE_ONLY 分支——平旧腿是真实成交（平仓手数照记），
                     # 未完成完整换月不计入 roll_executed_count；裁决快照随行落盘。
-                    row_status = roll_status_from_handled(
-                        handled, roll_result.close_only
-                    )
+                    row_status = roll_status_from_handled(handled, roll_result.close_only)
                     result.roll_events.append(
                         {
                             "symbol": event.symbol,
@@ -285,21 +262,13 @@ class MultiPeriodBacktestEngine:
                     if paused.get(symbol, 0) > 0:
                         paused[symbol] -= 1
                     else:
-                        raw_signal_bar = raw_signal_bars.get(
-                            (symbol, bar.interval_minutes, ts)
-                        )
-                        result.outcomes.extend(
-                            self.runtime.on_signal_bar(
-                                bar, raw_bar=raw_signal_bar
-                            )
-                        )
+                        raw_signal_bar = raw_signal_bars.get((symbol, bar.interval_minutes, ts))
+                        result.outcomes.extend(self.runtime.on_signal_bar(bar, raw_bar=raw_signal_bar))
                 processed += 1
             if on_event_complete is not None:
                 on_event_complete(ts)
             result.equity_curve.append((ts, Decimal(self.runtime.equity)))
-            result.bars_processed += (
-                len(exec_bars_now) if process_rolls is not None else len(events[ts])
-            )
+            result.bars_processed += len(exec_bars_now) if process_rolls is not None else len(events[ts])
 
             if self.progress_callback is not None:
                 pct = min(100, processed * 100 // total)
@@ -328,9 +297,7 @@ class MultiPeriodBacktestEngine:
             result.pending_audit = [dict(row) for row in audit_rows]
         pending_stats = getattr(self.runtime, "pending_stats", None)
         if isinstance(pending_stats, Mapping):
-            result.pending_stats = {
-                str(key): int(value) for key, value in pending_stats.items()
-            }
+            result.pending_stats = {str(key): int(value) for key, value in pending_stats.items()}
         return result
 
 
@@ -361,13 +328,9 @@ def build_strategy_report(
     signal_stats: dict[str, int] = {}
     for outcome in result.outcomes:
         signal_stats[outcome.status] = signal_stats.get(outcome.status, 0) + 1
-    roll_executed_count = sum(
-        1 for row in result.roll_events if str(row.get("status")) == "EXECUTED"
-    )
+    roll_executed_count = sum(1 for row in result.roll_events if str(row.get("status")) == "EXECUTED")
     # B-6：只平旧（CLOSE_ONLY）不计入 roll_executed_count，单列计数。
-    roll_close_only_count = sum(
-        1 for row in result.roll_events if str(row.get("status")) == "CLOSE_ONLY"
-    )
+    roll_close_only_count = sum(1 for row in result.roll_events if str(row.get("status")) == "CLOSE_ONLY")
     # 报告逐事件补 ``status``（与内置 runner 同口径：EXECUTED /
     # SKIPPED_NO_POSITION / SKIPPED_NO_BAR）。config.roll_events 是输入事件
     # （含区间内未触发/空仓），result.roll_events 才是运行期实际结果；按
@@ -420,10 +383,7 @@ def build_strategy_report(
             "code_hash": config.code_hash,
             "params": dict(config.params),
             "universe": sorted({symbol for symbol, _ in config.subscriptions}),
-            "subscriptions": [
-                {"symbol": symbol, "interval": interval}
-                for symbol, interval in config.subscriptions
-            ],
+            "subscriptions": [{"symbol": symbol, "interval": interval} for symbol, interval in config.subscriptions],
             "signal_intervals": list(config.signal_intervals),
             "execution_interval": config.execution_interval,
             # R-11.12：CODE 周期来自任务真实值；无值才显式不适用。
@@ -464,9 +424,7 @@ def build_strategy_report(
             "avg_loss_vs_budget_pct": str(round(metrics.avg_loss_vs_budget_pct, 2)),
             "years": str(round(metrics.years, 3)),
         },
-        equity_curve=[
-            {"ts": ts.isoformat(), "equity": str(equity)} for ts, equity in result.equity_curve
-        ],
+        equity_curve=[{"ts": ts.isoformat(), "equity": str(equity)} for ts, equity in result.equity_curve],
         trades=[{k: _json_safe(v) for k, v in trade.items()} for trade in result.trades],
         signal_stats=signal_stats,
     )

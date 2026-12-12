@@ -372,9 +372,7 @@ class RollPolicy:
 
         close_legs: tuple[CloseLegPlan, ...] = ()
         if planned > ZERO:
-            split = _split_close_buckets(
-                planned, today, yesterday, shfe_like=inp.is_shfe_like
-            )
+            split = _split_close_buckets(planned, today, yesterday, shfe_like=inp.is_shfe_like)
             if split is None:
                 block(REASON_BUCKET_MISMATCH)
                 hard_blocked = True

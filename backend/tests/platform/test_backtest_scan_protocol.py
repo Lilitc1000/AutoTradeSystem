@@ -45,9 +45,7 @@ def test_request_roundtrip_preserves_raw_and_cost_snapshot() -> None:
 
 
 def test_request_payload_only_carries_raw_and_cost_snapshot() -> None:
-    payload = ScanJobRequest(
-        request_id="r1", raw=_RAW, cost_snapshot=_COST
-    ).to_payload()
+    payload = ScanJobRequest(request_id="r1", raw=_RAW, cost_snapshot=_COST).to_payload()
     assert set(payload) == {"schema_version", "request_id", "raw", "cost_snapshot"}
     dumped = json.dumps(payload)
     for secret_key in ("DATABASE_URL", "REDIS_URL", "CTP_", "PASSWORD", "AUTH_CODE"):
@@ -55,9 +53,7 @@ def test_request_payload_only_carries_raw_and_cost_snapshot() -> None:
 
 
 def test_request_rejects_schema_version_mismatch() -> None:
-    payload = ScanJobRequest(
-        request_id="r1", raw=_RAW, cost_snapshot=_COST
-    ).to_payload()
+    payload = ScanJobRequest(request_id="r1", raw=_RAW, cost_snapshot=_COST).to_payload()
     payload["schema_version"] = SCHEMA_VERSION + 1
     with pytest.raises(BacktestScanProtocolError, match="schema_version"):
         ScanJobRequest.from_payload(payload)
@@ -85,9 +81,7 @@ def test_encode_request_rejects_oversize() -> None:
 
 
 def test_response_roundtrip_result() -> None:
-    response = ScanJobResponse(
-        request_id="r1", ok=True, result={"candidate_count": 1}
-    )
+    response = ScanJobResponse(request_id="r1", ok=True, result={"candidate_count": 1})
     assert decode_response(encode_response(response)) == response
 
 

@@ -83,9 +83,7 @@ class BarAccumulator:
                 # 磁盘已有同 ts 一律保留原行/来源，发跳过事件供审计。
                 skipped: list[str] = []
 
-                def _collect_skipped(
-                    stamps: list[datetime], _target: list[str] = skipped
-                ) -> None:
+                def _collect_skipped(stamps: list[datetime], _target: list[str] = skipped) -> None:
                     _target.extend(stamp.isoformat() for stamp in stamps)
 
                 appended = append_bars(

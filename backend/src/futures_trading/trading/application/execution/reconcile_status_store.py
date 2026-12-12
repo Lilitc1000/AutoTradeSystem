@@ -75,9 +75,7 @@ def reset_reconcile_status_state() -> None:
     _RECONCILE_LAST.clear()
 
 
-async def store_reconcile_payload(
-    account_id: int | None, payload: dict[str, Any] | None
-) -> bool:
+async def store_reconcile_payload(account_id: int | None, payload: dict[str, Any] | None) -> bool:
     """写/删对账键；返回是否成功（失败由调用方记 pending，不抛出）。
 
     Redis 故障不得拖垮对账循环：门控在内存 ``session.reconciled``，读取方
@@ -95,9 +93,7 @@ async def store_reconcile_payload(
         else:
             stored = dict(payload)
             stored["account_id"] = int(account_id)
-            await client.set(
-                reconcile_key(account_id), json.dumps(stored, ensure_ascii=False), ex=120
-            )
+            await client.set(reconcile_key(account_id), json.dumps(stored, ensure_ascii=False), ex=120)
             await client.set(
                 reconcile_block_key(account_id),
                 "0" if payload.get("ok") else "1",
@@ -121,14 +117,10 @@ async def flush_pending_reconcile_status() -> None:
     for account_id, payload in list(_RECONCILE_PENDING.items()):
         if await store_reconcile_payload(account_id, payload):
             _RECONCILE_PENDING.pop(account_id, None)
-            logger.info(
-                "对账状态 Redis 已恢复，补写 pending（account_id=%s）", account_id
-            )
+            logger.info("对账状态 Redis 已恢复，补写 pending（account_id=%s）", account_id)
 
 
-async def remember_reconcile_status(
-    account_id: int | None, payload: dict[str, Any] | None
-) -> None:
+async def remember_reconcile_status(account_id: int | None, payload: dict[str, Any] | None) -> None:
     """落 Redis 并维护 dirty：写失败记 pending，写成功顺带补写其它 pending。"""
     key = _status_key(account_id)
     if payload is not None:
@@ -140,9 +132,7 @@ async def remember_reconcile_status(
         _RECONCILE_PENDING[key] = payload
 
 
-async def rewrite_reconcile_schedule(
-    account_id: int | None, *, retry_delay_seconds: float | None
-) -> None:
+async def rewrite_reconcile_schedule(account_id: int | None, *, retry_delay_seconds: float | None) -> None:
     """调度真正变化时纠正 ``next_retry_at``（保留其余 payload 字段）。
 
     ``retry_delay_seconds=None`` 表示“立即重跑/无下次重试”，写 None。
@@ -153,14 +143,10 @@ async def rewrite_reconcile_schedule(
     if payload is None or meta is None:
         return
     next_retry_at = (
-        None
-        if retry_delay_seconds is None
-        else datetime.now(UTC) + timedelta(seconds=float(retry_delay_seconds))
+        None if retry_delay_seconds is None else datetime.now(UTC) + timedelta(seconds=float(retry_delay_seconds))
     )
     meta.next_retry_at = next_retry_at.isoformat() if next_retry_at is not None else None
-    await remember_reconcile_status(
-        account_id, {**payload, "next_retry_at": meta.next_retry_at}
-    )
+    await remember_reconcile_status(account_id, {**payload, "next_retry_at": meta.next_retry_at})
 
 
 async def write_reconcile_status(
@@ -193,9 +179,7 @@ async def write_reconcile_status(
             checked_at=checked_at,
             error=error or "unknown",
             error_class=(
-                coerce_failure_class(error_class)
-                if error_class is not None
-                else classify_reconcile_error(error)
+                coerce_failure_class(error_class) if error_class is not None else classify_reconcile_error(error)
             ),
             meta=_RECONCILE_TRACKER.record(
                 ok=False,
@@ -274,10 +258,7 @@ async def write_preflight_status(
             retry_delay_seconds=retry_delay_seconds,
         ),
     )
-    payload["failures"] = [
-        {"error_class": str(cls), "message": message}
-        for cls, message in result.failures
-    ]
+    payload["failures"] = [{"error_class": str(cls), "message": message} for cls, message in result.failures]
     await remember_reconcile_status(None, payload)
 
 

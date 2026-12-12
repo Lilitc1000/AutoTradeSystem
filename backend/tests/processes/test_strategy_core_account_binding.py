@@ -63,20 +63,14 @@ def _patch_side_effects(
 
 class TestResolveRuntimeAccount:
     async def test_uses_persisted_binding(self) -> None:
-        account_id = await resolve_runtime_account(
-            instance_id="si-sim", bound_account_id=7
-        )
+        account_id = await resolve_runtime_account(instance_id="si-sim", bound_account_id=7)
         assert account_id == 7
 
     async def test_missing_binding_refuses(self) -> None:
         with pytest.raises(NoActiveAccountError, match="缺少启动绑定"):
-            await resolve_runtime_account(
-                instance_id="si-live", bound_account_id=None
-            )
+            await resolve_runtime_account(instance_id="si-live", bound_account_id=None)
 
-    async def test_run_instance_stops_without_binding(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_run_instance_stops_without_binding(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """IR/CODE 无启动绑定账号时走 live fail-closed，不启旧沙箱。"""
         status_calls, audit_calls, risk_calls, log_calls = _patch_side_effects(monkeypatch)
 
@@ -103,9 +97,7 @@ class TestResolveRuntimeAccount:
         assert risk_calls[-1][0] == "NO_ACTIVE_ACCOUNT"
         assert any("缺少启动绑定" in message for _iid, message, _level in log_calls)
 
-    async def test_run_instance_rejects_legacy_without_old_sandbox(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_run_instance_rejects_legacy_without_old_sandbox(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """LEGACY/NULL 只读；不得调用旧 sandbox/live runtime。"""
         status_calls, audit_calls, risk_calls, _log_calls = _patch_side_effects(monkeypatch)
 
@@ -168,9 +160,7 @@ class TestResolveRuntimeAccount:
         assert routed == [f"si-live-core:{runtime_kind}"]
 
 
-async def test_load_runtime_payload_does_not_merge_accounts(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_load_runtime_payload_does_not_merge_accounts(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """P0：同一实例 A/B 持仓按 account_id 分离，不合并。"""
     patch_strategy_service_db(monkeypatch, db)
     async with db.session() as session:
@@ -240,21 +230,13 @@ async def test_load_runtime_payload_does_not_merge_accounts(
                 )
             )
 
-    payload_a = await strategy_service.load_runtime_payload(
-        "si-acct-bind", account_id=101
-    )
-    payload_b = await strategy_service.load_runtime_payload(
-        "si-acct-bind", account_id=102
-    )
+    payload_a = await strategy_service.load_runtime_payload("si-acct-bind", account_id=101)
+    payload_b = await strategy_service.load_runtime_payload("si-acct-bind", account_id=102)
     assert payload_a is not None and payload_b is not None
     assert payload_a["runtime_account_id"] == 101
     assert payload_b["runtime_account_id"] == 102
-    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_a["positions"]] == [
-        ("rb2701", Decimal("2"))
-    ]
-    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [
-        ("rb2701", Decimal("5"))
-    ]
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_a["positions"]] == [("rb2701", Decimal("2"))]
+    assert [(p["contract"], Decimal(p["quantity"])) for p in payload_b["positions"]] == [("rb2701", Decimal("5"))]
 
 
 class TestPermissionInspection:
@@ -299,9 +281,7 @@ class TestPermissionInspection:
                 )
             )
 
-    async def test_supervisor_stops_revoked_instances(
-        self, db, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_supervisor_stops_revoked_instances(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(strategy_instance_batch, "database", db)
         async with db.session() as session:
             disabled = WebUser(
@@ -388,21 +368,20 @@ class TestPermissionInspection:
         async with db.session() as session:
             rows = {
                 row.instance_id: row
-                for row in (
-                    await session.execute(
-                        select(models.StrategyInstance).order_by(models.StrategyInstance.id)
-                    )
-                ).scalars().all()
+                for row in (await session.execute(select(models.StrategyInstance).order_by(models.StrategyInstance.id)))
+                .scalars()
+                .all()
             }
             risk_count = len(
                 (
                     await session.execute(
                         select(models.RiskEvent).where(
-                            models.RiskEvent.rule
-                            == strategy_service.PERMISSION_REVOKED_RULE
+                            models.RiskEvent.rule == strategy_service.PERMISSION_REVOKED_RULE
                         )
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
         assert rows["si-disabled"].status == "STOPPED"
         assert rows["si-disabled"].last_error == strategy_service.PERMISSION_USER_DISABLED
@@ -420,17 +399,16 @@ class TestPermissionInspection:
                 (
                     await session.execute(
                         select(models.RiskEvent).where(
-                            models.RiskEvent.rule
-                            == strategy_service.PERMISSION_REVOKED_RULE
+                            models.RiskEvent.rule == strategy_service.PERMISSION_REVOKED_RULE
                         )
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
         assert risk_count_again == risk_count
 
-    async def test_supervisor_isolates_owner_stop_failures(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_supervisor_isolates_owner_stop_failures(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """F-87：单个 owner 停止失败不得阻断同轮其他 owner。"""
         calls: list[int | None] = []
 
@@ -441,19 +419,17 @@ class TestPermissionInspection:
             ]
 
         async def fake_stop(
-            owner_id: int | None, **kwargs: object  # noqa: ARG001 - 对齐真实签名
+            owner_id: int | None,
+            **kwargs: object,
         ) -> list[str]:
+            del kwargs
             calls.append(owner_id)
             if owner_id == 1:
                 raise RuntimeError("boom")
             return ["si-ok"]
 
-        monkeypatch.setattr(
-            strategy_core, "list_permission_revoked_owners", fake_list
-        )
-        monkeypatch.setattr(
-            strategy_core, "stop_instances_by_owner", fake_stop
-        )
+        monkeypatch.setattr(strategy_core, "list_permission_revoked_owners", fake_list)
+        monkeypatch.setattr(strategy_core, "stop_instances_by_owner", fake_stop)
 
         await strategy_core.StrategySupervisor()._enforce_active_permissions()
 

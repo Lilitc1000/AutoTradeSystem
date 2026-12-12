@@ -397,9 +397,7 @@ def _same(left: float, right: float) -> bool:
     return math.isfinite(left) and math.isfinite(right) and abs(left - right) <= FLOAT_TOL
 
 
-def score_minutes(
-    contract: str, l7_bars: Sequence[L7Minute], tq_by_ts: Mapping[datetime, TqMinute]
-) -> MinuteScore:
+def score_minutes(contract: str, l7_bars: Sequence[L7Minute], tq_by_ts: Mapping[datetime, TqMinute]) -> MinuteScore:
     """单合约单日 1m 精确匹配：ts 存在且 close/volume/close_oi 相等。
 
     open/high/low 只累计到 strict_matched，不参与判定（见模块 docstring）。
@@ -418,11 +416,7 @@ def score_minutes(
             matched += 1
             if not oi_known:
                 oi_missing += 1
-            if (
-                _same(bar.open, candidate.open)
-                and _same(bar.high, candidate.high)
-                and _same(bar.low, candidate.low)
-            ):
+            if _same(bar.open, candidate.open) and _same(bar.high, candidate.high) and _same(bar.low, candidate.low):
                 strict += 1
     return MinuteScore(
         contract=contract,
@@ -439,24 +433,18 @@ def choose_from_minute_scores(
 ) -> ContractChoice:
     """按 1m 匹配比例选唯一领先合约；同比例/低于阈值均不判定。"""
     qualified = [
-        score
-        for score in scores.values()
-        if score.total > 0 and score.matched >= min_bars and score.ratio >= min_ratio
+        score for score in scores.values() if score.total > 0 and score.matched >= min_bars and score.ratio >= min_ratio
     ]
     if not qualified:
         return ContractChoice(None, "none", "no_qualified_minute_match")
     qualified.sort(key=lambda score: (-score.ratio, -score.matched, contract_key(score.contract)))
     first = qualified[0]
     if len(qualified) > 1 and abs(qualified[1].ratio - first.ratio) <= RATIO_TOL:
-        return ContractChoice(
-            None, "ambiguous", f"tie:{first.contract}/{qualified[1].contract}"
-        )
+        return ContractChoice(None, "ambiguous", f"tie:{first.contract}/{qualified[1].contract}")
     return ContractChoice(first.contract, "exact", "")
 
 
-def score_daily(
-    contract: str, reference: L7Reference, bar: TqDaily | None
-) -> DailyScore | None:
+def score_daily(contract: str, reference: L7Reference, bar: TqDaily | None) -> DailyScore | None:
     """单个合约日线相对误差；无该日数据返回 None。
 
     L7 参考 OI 缺失时只比 close（`oi_missing=True`），不允许用 0 冒充。
@@ -494,23 +482,16 @@ def choose_from_daily_scores(scores: Mapping[str, DailyScore]) -> ContractChoice
         score
         for score in scores.values()
         if (
-            score.oi_missing
-            and score.close_rel <= FLOAT_TOL  # OI 缺失时只接受 close 完全相等
+            score.oi_missing and score.close_rel <= FLOAT_TOL  # OI 缺失时只接受 close 完全相等
         )
-        or (
-            not score.oi_missing
-            and score.close_rel <= DAILY_CLOSE_REL
-            and score.oi_rel <= DAILY_OI_REL
-        )
+        or (not score.oi_missing and score.close_rel <= DAILY_CLOSE_REL and score.oi_rel <= DAILY_OI_REL)
     ]
     if not qualified:
         return ContractChoice(None, "none", "no_daily_within_threshold")
     qualified.sort(key=lambda score: (score.distance, contract_key(score.contract)))
     first = qualified[0]
     if len(qualified) > 1 and abs(qualified[1].distance - first.distance) <= RATIO_TOL:
-        return ContractChoice(
-            None, "ambiguous", f"tie:{first.contract}/{qualified[1].contract}"
-        )
+        return ContractChoice(None, "ambiguous", f"tie:{first.contract}/{qualified[1].contract}")
     return ContractChoice(first.contract, "medium", "daily_nearest")
 
 
@@ -525,18 +506,11 @@ def resolve_day(
     min_bars: int = MIN_BARS,
 ) -> DayResult:
     """单个 bar 日：1m 精确匹配优先，失败后日线近似，仍不唯一则 unknown。"""
-    minute_scores = {
-        contract: score_minutes(contract, l7_bars, index)
-        for contract, index in minute_index.items()
-    }
+    minute_scores = {contract: score_minutes(contract, l7_bars, index) for contract, index in minute_index.items()}
     # 只保留有 ts 交集或数值匹配的候选，避免输出几十个全 0 合约
     visible = tuple(
         sorted(
-            (
-                score
-                for score in minute_scores.values()
-                if score.present > 0 or score.matched > 0
-            ),
+            (score for score in minute_scores.values() if score.present > 0 or score.matched > 0),
             key=lambda score: (-score.ratio, -score.matched, contract_key(score.contract)),
         )
     )
@@ -630,21 +604,15 @@ def resolve_day(
     )
 
 
-def l7_reference_for(
-    day: date, l7_bars: Sequence[L7Minute], l7_daily: Mapping[date, L7Daily]
-) -> L7Reference | None:
+def l7_reference_for(day: date, l7_bars: Sequence[L7Minute], l7_daily: Mapping[date, L7Daily]) -> L7Reference | None:
     """某日 L7 的收盘/持仓参考值：日线优先，缺失时用该日末根 1m。"""
     bar = l7_daily.get(day)
     if bar is not None:
-        return L7Reference(
-            bar.close, _to_float(bar.open_interest), "l7_day", math.isfinite(bar.open_interest)
-        )
+        return L7Reference(bar.close, _to_float(bar.open_interest), "l7_day", math.isfinite(bar.open_interest))
     last = max(l7_bars, key=lambda item: item.ts, default=None)
     if last is None:
         return None
-    return L7Reference(
-        last.close, _to_float(last.open_interest), "l7_last_1m", math.isfinite(last.open_interest)
-    )
+    return L7Reference(last.close, _to_float(last.open_interest), "l7_last_1m", math.isfinite(last.open_interest))
 
 
 # ---------------------------------------------------------------------------
@@ -658,8 +626,7 @@ def merge_results(
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """旧结果为底、新结果覆盖同一品种同日；旧品种/旧日期原样保留。"""
     merged: dict[str, dict[str, dict[str, Any]]] = {
-        symbol: {day: dict(entry) for day, entry in days.items()}
-        for symbol, days in existing.items()
+        symbol: {day: dict(entry) for day, entry in days.items()} for symbol, days in existing.items()
     }
     for symbol, days in new.items():
         target = merged.setdefault(symbol, {})
@@ -716,9 +683,7 @@ def fetch_tq_data(
     instrument = get_instrument(symbol)
     exchange = instrument.exchange.value
     try:
-        quotes = api.query_quotes(
-            ins_class="FUTURE", exchange_id=exchange, product_id=symbol
-        )
+        quotes = api.query_quotes(ins_class="FUTURE", exchange_id=exchange, product_id=symbol)
     except Exception as exc:
         raise ValueError(f"query_quotes 失败：{str(exc)[:120]}") from exc
 
@@ -818,19 +783,13 @@ def _load_existing(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
             continue
         if not isinstance(days, dict):
             raise ValueError(f"品种 {symbol} 的日期映射不是对象")
-        out[str(symbol)] = {
-            str(day): dict(entry) for day, entry in days.items() if isinstance(entry, dict)
-        }
+        out[str(symbol)] = {str(day): dict(entry) for day, entry in days.items() if isinstance(entry, dict)}
     return out
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="用 L7 1m 与 TQ 具体合约精确匹配，识别 L7 每日真实底层合约"
-    )
-    parser.add_argument(
-        "--symbols", default=DEFAULT_SYMBOLS, help=f"逗号分隔；默认 {DEFAULT_SYMBOLS}"
-    )
+    parser = argparse.ArgumentParser(description="用 L7 1m 与 TQ 具体合约精确匹配，识别 L7 每日真实底层合约")
+    parser.add_argument("--symbols", default=DEFAULT_SYMBOLS, help=f"逗号分隔；默认 {DEFAULT_SYMBOLS}")
     parser.add_argument("--days", type=int, default=MAX_MINUTE_BARS, help="TQ 1m 回溯根数（上限 8000）")
     parser.add_argument("--daily-days", type=int, default=MAX_DAILY_BARS, help="TQ 日线回溯根数（上限 800）")
     parser.add_argument("--l7-root", default=str(DEFAULT_L7_ROOT), help="L7 根目录（默认 data/bars_l7）")

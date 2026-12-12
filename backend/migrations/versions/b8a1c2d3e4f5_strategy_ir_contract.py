@@ -70,8 +70,7 @@ def _raise_if_active_instances() -> None:
     if count:
         b8_revision = "b8a1c2d3e4f5"
         raise RuntimeError(
-            f"无法执行 {b8_revision}：仍有 {count} 个活动策略实例（{ids}）；"
-            "切换为硬停运，请先停止所有实例再升级"
+            f"无法执行 {b8_revision}：仍有 {count} 个活动策略实例（{ids}）；切换为硬停运，请先停止所有实例再升级"
         )
 
 
@@ -91,9 +90,7 @@ def _add_index_prefix(table: str, prefix: str) -> None:
     ).scalars()
     for name in list(rows):
         new_name = f"{prefix}_{name}"[:63]
-        bind.execute(
-            sa.text(f"ALTER INDEX {_quote_ident(name)} RENAME TO {_quote_ident(new_name)}")
-        )
+        bind.execute(sa.text(f"ALTER INDEX {_quote_ident(name)} RENAME TO {_quote_ident(new_name)}"))
 
 
 def _remove_index_prefix(table: str, prefix: str) -> None:
@@ -108,27 +105,17 @@ def _remove_index_prefix(table: str, prefix: str) -> None:
     ).scalars()
     for name in list(rows):
         new_name = name.removeprefix(f"{prefix}_")
-        bind.execute(
-            sa.text(f"ALTER INDEX {_quote_ident(name)} RENAME TO {_quote_ident(new_name)}")
-        )
+        bind.execute(sa.text(f"ALTER INDEX {_quote_ident(name)} RENAME TO {_quote_ident(new_name)}"))
 
 
 def _rename_pending_to_archive() -> None:
     bind = op.get_bind()
     exists = bind.execute(sa.text("SELECT to_regclass('public.strategy_pending_signals')")).scalar()
-    archive = bind.execute(
-        sa.text("SELECT to_regclass('public.strategy_pending_signals_archive')")
-    ).scalar()
+    archive = bind.execute(sa.text("SELECT to_regclass('public.strategy_pending_signals_archive')")).scalar()
     if archive is not None:
-        raise RuntimeError(
-            "无法执行 b8a1c2d3e4f5：归档表 strategy_pending_signals_archive 已存在，"
-            "拒绝覆盖/重复归档"
-        )
+        raise RuntimeError("无法执行 b8a1c2d3e4f5：归档表 strategy_pending_signals_archive 已存在，拒绝覆盖/重复归档")
     if exists is None:
-        raise RuntimeError(
-            "无法执行 b8a1c2d3e4f5：旧待处理表 strategy_pending_signals 不存在，"
-            "迁移链状态异常"
-        )
+        raise RuntimeError("无法执行 b8a1c2d3e4f5：旧待处理表 strategy_pending_signals 不存在，迁移链状态异常")
     # 只重命名，不复制、不删除；索引名统一加 archive_ 前缀，释放旧名。
     op.rename_table(_OLD_PENDING, _ARCHIVE_PENDING)
     _add_index_prefix(_ARCHIVE_PENDING, "archive")
@@ -141,18 +128,12 @@ def _table_row_count(table: str) -> int:
 
 def _rename_archive_to_pending() -> None:
     bind = op.get_bind()
-    archive = bind.execute(
-        sa.text("SELECT to_regclass('public.strategy_pending_signals_archive')")
-    ).scalar()
+    archive = bind.execute(sa.text("SELECT to_regclass('public.strategy_pending_signals_archive')")).scalar()
     if archive is None:
-        raise RuntimeError(
-            "无法回滚 b8a1c2d3e4f5：归档表 strategy_pending_signals_archive 不存在"
-        )
+        raise RuntimeError("无法回滚 b8a1c2d3e4f5：归档表 strategy_pending_signals_archive 不存在")
     # 测试库/异常环境可能因 create_all 残留同名旧表或 stale 表。降级不得静默
     # 覆盖/删除任何非空表：stale 非空或旧表名被非空表占用时整体 fail-closed。
-    stale_exists = bind.execute(
-        sa.text("SELECT to_regclass('public.strategy_pending_signals_stale')")
-    ).scalar()
+    stale_exists = bind.execute(sa.text("SELECT to_regclass('public.strategy_pending_signals_stale')")).scalar()
     if stale_exists is not None:
         stale_count = _table_row_count("strategy_pending_signals_stale")
         if stale_count:
@@ -190,9 +171,7 @@ def upgrade() -> None:
     op.add_column("strategy_versions", sa.Column("ir", postgresql.JSONB(astext_type=sa.Text()), nullable=True))
     op.add_column("strategy_versions", sa.Column("ir_schema_version", sa.Integer(), nullable=True))
     op.add_column("strategy_versions", sa.Column("compiled_hash", sa.String(length=64), nullable=True))
-    op.add_column(
-        "strategy_versions", sa.Column("preset_ref", postgresql.JSONB(astext_type=sa.Text()), nullable=True)
-    )
+    op.add_column("strategy_versions", sa.Column("preset_ref", postgresql.JSONB(astext_type=sa.Text()), nullable=True))
     # CODE 入口映射（rule_id → 类名）必须持久化：详情/版本与新版复用都读此列，
     # 禁止前端按源码类声明顺序猜测。LEGACY/IR 为 null。
     op.add_column(
@@ -260,17 +239,13 @@ def upgrade() -> None:
         sa.Column("last_event_seq", sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "instance_id", "symbol", "rule_id", name="uq_strategy_symbol_states_instance_symbol_rule"
-        ),
+        sa.UniqueConstraint("instance_id", "symbol", "rule_id", name="uq_strategy_symbol_states_instance_symbol_rule"),
         sa.CheckConstraint(
             "error_state IN ('NORMAL', 'DATA_GAP', 'ERROR', 'PAUSED')",
             name="ck_strategy_symbol_states_error_state",
         ),
     )
-    op.create_index(
-        "ix_strategy_symbol_states_instance_gap", "strategy_symbol_states", ["instance_id", "data_gap"]
-    )
+    op.create_index("ix_strategy_symbol_states_instance_gap", "strategy_symbol_states", ["instance_id", "data_gap"])
     op.create_index(
         "ix_strategy_symbol_states_instance_updated", "strategy_symbol_states", ["instance_id", "updated_at"]
     )
@@ -307,9 +282,7 @@ def upgrade() -> None:
         unique=True,
         postgresql_where=sa.text("released_at IS NULL"),
     )
-    op.create_index(
-        "ix_strategy_ownership_instance_symbol", "strategy_position_ownership", ["instance_id", "symbol"]
-    )
+    op.create_index("ix_strategy_ownership_instance_symbol", "strategy_position_ownership", ["instance_id", "symbol"])
 
     # ---- 状态事件（append-only）
     op.create_table(
@@ -380,17 +353,12 @@ def upgrade() -> None:
         sa.UniqueConstraint("intent_key", name="uq_strategy_order_intents_intent_key"),
         sa.CheckConstraint("action IN ('OPEN', 'CLOSE', 'CANCEL')", name="ck_strategy_intents_action"),
         sa.CheckConstraint("direction IN ('LONG', 'SHORT')", name="ck_strategy_intents_direction"),
+        sa.CheckConstraint("quantity_mode IN ('RISK', 'FIXED', 'ALL')", name="ck_strategy_intents_quantity_mode"),
         sa.CheckConstraint(
-            "quantity_mode IN ('RISK', 'FIXED', 'ALL')", name="ck_strategy_intents_quantity_mode"
-        ),
-        sa.CheckConstraint(
-            "status IN ('PENDING', 'EXECUTING', 'EXECUTED', 'CANCELLED', 'REJECTED', "
-            "'SUPERSEDED', 'UNKNOWN')",
+            "status IN ('PENDING', 'EXECUTING', 'EXECUTED', 'CANCELLED', 'REJECTED', 'SUPERSEDED', 'UNKNOWN')",
             name="ck_strategy_intents_status",
         ),
-        sa.CheckConstraint(
-            "requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"
-        ),
+        sa.CheckConstraint("requested_lots IS NULL OR requested_lots > 0", name="ck_strategy_intents_requested_lots"),
     )
     op.create_index(
         "uq_strategy_intent_active",
@@ -399,9 +367,7 @@ def upgrade() -> None:
         unique=True,
         postgresql_where=sa.text("status IN ('PENDING', 'EXECUTING', 'UNKNOWN')"),
     )
-    op.create_index(
-        "ix_strategy_intents_instance_status", "strategy_order_intents", ["instance_id", "status"]
-    )
+    op.create_index("ix_strategy_intents_instance_status", "strategy_order_intents", ["instance_id", "status"])
     op.create_index(
         "ix_strategy_intents_pending_open_ts",
         "strategy_order_intents",
@@ -420,19 +386,13 @@ def downgrade() -> None:
     for table in _NEW_TABLES:
         count = bind.execute(sa.text(f'SELECT count(*) FROM "{table}"')).scalar_one()
         if count:
-            raise RuntimeError(
-                f"无法回滚 b8a1c2d3e4f5：{table} 仍有 {count} 行运行态数据，"
-                "请先导出/确认并清理后再降级"
-            )
+            raise RuntimeError(f"无法回滚 b8a1c2d3e4f5：{table} 仍有 {count} 行运行态数据，请先导出/确认并清理后再降级")
 
     # 2) 归档表非空拒绝降级（归档只读，不能恢复成旧活动 pending 表）。
-    archive_count = bind.execute(
-        sa.text('SELECT count(*) FROM "strategy_pending_signals_archive"')
-    ).scalar_one()
+    archive_count = bind.execute(sa.text('SELECT count(*) FROM "strategy_pending_signals_archive"')).scalar_one()
     if archive_count:
         raise RuntimeError(
-            f"无法回滚 b8a1c2d3e4f5：旧 pending 归档仍有 {archive_count} 行，"
-            "请先导出/确认并清理后再降级"
+            f"无法回滚 b8a1c2d3e4f5：旧 pending 归档仍有 {archive_count} 行，请先导出/确认并清理后再降级"
         )
 
     # 3) 新契约版本（PLAN/IR/hash 快照）拒绝降级：删除后无法重新推断。
@@ -451,10 +411,7 @@ def downgrade() -> None:
         )
     ).scalar_one()
     if contract_rows:
-        raise RuntimeError(
-            f"无法回滚 b8a1c2d3e4f5：存在 {contract_rows} 个 PLAN/IR 契约版本，"
-            "降级会丢失不可重建的快照"
-        )
+        raise RuntimeError(f"无法回滚 b8a1c2d3e4f5：存在 {contract_rows} 个 PLAN/IR 契约版本，降级会丢失不可重建的快照")
 
     # 4) 实例快照/事件水位/runtime 快照有值拒绝降级。
     instance_rows = bind.execute(
@@ -473,8 +430,7 @@ def downgrade() -> None:
     ).scalar_one()
     if instance_rows:
         raise RuntimeError(
-            f"无法回滚 b8a1c2d3e4f5：存在 {instance_rows} 个实例带 PLAN/IR 快照或事件水位，"
-            "降级会丢失运行态"
+            f"无法回滚 b8a1c2d3e4f5：存在 {instance_rows} 个实例带 PLAN/IR 快照或事件水位，降级会丢失运行态"
         )
 
     # 5) 恢复旧表名（归档为空），再删除新表/列。

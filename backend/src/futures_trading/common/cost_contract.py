@@ -224,10 +224,7 @@ def _snapshot_value(value: object) -> object:
 
 def profile_to_payload(profile: CostProfile) -> dict[str, object]:
     """``CostProfile`` → 纯 JSON 快照（bwrap/报告/哈希共用，不含回调）。"""
-    return {
-        name: _snapshot_value(getattr(profile, name))
-        for name in _PROFILE_SNAPSHOT_FIELDS
-    }
+    return {name: _snapshot_value(getattr(profile, name)) for name in _PROFILE_SNAPSHOT_FIELDS}
 
 
 def _required_decimal(payload: Mapping[str, object], key: str) -> Decimal:
@@ -248,9 +245,7 @@ def profile_from_payload(payload: Mapping[str, object]) -> CostProfile:
             symbol=str(payload["symbol"]),
             effective_from=date.fromisoformat(str(payload["effective_from"])),
             exchange=str(payload["exchange"]),
-            commission_mode=_coerce_enum(
-                str(payload["commission_mode"]), CommissionMode, "commission_mode"
-            ),
+            commission_mode=_coerce_enum(str(payload["commission_mode"]), CommissionMode, "commission_mode"),
             open_per_lot=_required_decimal(payload, "open_per_lot"),
             open_rate=_required_decimal(payload, "open_rate"),
             close_per_lot=_required_decimal(payload, "close_per_lot"),
@@ -266,9 +261,7 @@ def profile_from_payload(payload: Mapping[str, object]) -> CostProfile:
             margin_broker_rate=_optional_decimal(payload, "margin_broker_rate"),
             margin_holiday_rate=_optional_decimal(payload, "margin_holiday_rate"),
             margin_holiday_multiplier=_required_decimal(payload, "margin_holiday_multiplier"),
-            slippage_mode=_coerce_enum(
-                str(payload["slippage_mode"]), SlippageMode, "slippage_mode"
-            ),
+            slippage_mode=_coerce_enum(str(payload["slippage_mode"]), SlippageMode, "slippage_mode"),
             slippage_value=_required_decimal(payload, "slippage_value"),
             source=_coerce_enum(str(payload["source"]), CostSource, "source"),
             version=int(str(payload["version"])),

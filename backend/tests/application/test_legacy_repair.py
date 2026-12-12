@@ -93,9 +93,7 @@ async def _seed_order(
         return int(order.id)
 
 
-async def _seed_trade(
-    db: Database, *, order_pk: int, trade_id: str, quantity: str = "1"
-) -> int:
+async def _seed_trade(db: Database, *, order_pk: int, trade_id: str, quantity: str = "1") -> int:
     async with db.session() as session:
         trade = models.Trade(
             order_pk=order_pk,
@@ -279,12 +277,10 @@ async def test_repair_finalizes_previously_marked_duplicate(db: Database) -> Non
     )
     async with db.session() as session:
         external = (
-            await session.execute(
-                select(models.Order).where(
-                    models.Order.order_id == "ctp:1:-334493262:780751196"
-                )
-            )
-        ).scalars().one()
+            (await session.execute(select(models.Order).where(models.Order.order_id == "ctp:1:-334493262:780751196")))
+            .scalars()
+            .one()
+        )
         external.reject_reason = "legacy_duplicate"
 
     async with db.session() as session:
@@ -295,9 +291,7 @@ async def test_repair_finalizes_previously_marked_duplicate(db: Database) -> Non
     assert stats["linked"] == 1
 
     async with db.session() as session:
-        manual = (
-            await session.execute(select(models.Order).where(models.Order.id == manual_pk))
-        ).scalars().one()
+        manual = (await session.execute(select(models.Order).where(models.Order.id == manual_pk))).scalars().one()
     assert manual.status == "FILLED"
     assert manual.limit_price == Decimal("3011")
     assert manual.reject_reason is None

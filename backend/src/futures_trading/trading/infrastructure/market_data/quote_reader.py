@@ -314,9 +314,7 @@ class _ParsedQuote:
         return self.reason is None
 
 
-def _failure(
-    source: str, reason: QuoteUnavailableReason, payload: Mapping[str, Any] | None
-) -> _ParsedQuote:
+def _failure(source: str, reason: QuoteUnavailableReason, payload: Mapping[str, Any] | None) -> _ParsedQuote:
     return _ParsedQuote(source=source, payload=payload, reason=reason)
 
 
@@ -331,9 +329,7 @@ def _parse_candidate(
     source = candidate.source
     payload = candidate.payload
     if payload is None:
-        return _failure(
-            source, candidate.missing_reason or QuoteUnavailableReason.INVALID_PAYLOAD, None
-        )
+        return _failure(source, candidate.missing_reason or QuoteUnavailableReason.INVALID_PAYLOAD, None)
     if not isinstance(payload, Mapping):
         return _failure(source, QuoteUnavailableReason.INVALID_PAYLOAD, None)
     seen_source = str(payload.get("source") or "")
@@ -390,9 +386,7 @@ def _parse_candidate(
     )
 
 
-def _allowed_sources(
-    *, environment: str, purpose: QuotePurpose, account_id: int | None
-) -> tuple[str, ...]:
+def _allowed_sources(*, environment: str, purpose: QuotePurpose, account_id: int | None) -> tuple[str, ...]:
     """按环境/用途给出允许的候选源（顺序即失败原因优先级）。"""
     env = ENVIRONMENT_SIM if environment == ENVIRONMENT_SIM else ENVIRONMENT_LIVE
     if purpose is QuotePurpose.RESEARCH:
@@ -409,9 +403,7 @@ def _age_seconds(parsed: _ParsedQuote, now: datetime) -> float:
     return (now - parsed.ts).total_seconds()
 
 
-def _last_closed_segment(
-    symbol: str, now: datetime
-) -> tuple[datetime, datetime] | None:
+def _last_closed_segment(symbol: str, now: datetime) -> tuple[datetime, datetime] | None:
     """返回 now 之前最近一个已结束的精确 session 段；盘中/未知品种返回 None。
 
     - ``now`` 落在任一段内 → 盘中，不能判 closed（盘中无新 tick 必须走 stale）；
@@ -432,9 +424,7 @@ def _last_closed_segment(
     return max(closed, key=lambda segment: segment[1])
 
 
-def _in_closed_segment(
-    parsed: _ParsedQuote, segment: tuple[datetime, datetime] | None
-) -> bool:
+def _in_closed_segment(parsed: _ParsedQuote, segment: tuple[datetime, datetime] | None) -> bool:
     """快照时间是否属于最近一个已结束 session（含收尾秒）。"""
     if segment is None or parsed.ts is None:
         return False
@@ -463,11 +453,7 @@ def _quality_for(
     limit = max_age_seconds if max_age_seconds is not None else DEFAULT_EXECUTION_MAX_AGE_SECONDS
     if age > limit:
         return None
-    return (
-        QuoteQuality.SIM_EXECUTABLE
-        if environment == ENVIRONMENT_SIM
-        else QuoteQuality.EXECUTABLE
-    )
+    return QuoteQuality.SIM_EXECUTABLE if environment == ENVIRONMENT_SIM else QuoteQuality.EXECUTABLE
 
 
 def _build_snapshot(
@@ -555,9 +541,7 @@ def select_quote(
             reason=QuoteUnavailableReason.NO_ACTIVE_ACCOUNT,
         )
 
-    allowed = _allowed_sources(
-        environment=env, purpose=purpose, account_id=account_id
-    )
+    allowed = _allowed_sources(environment=env, purpose=purpose, account_id=account_id)
     parsed: dict[str, _ParsedQuote] = {}
     for candidate in candidates:
         if candidate.source not in allowed or candidate.source in parsed:
@@ -573,16 +557,12 @@ def select_quote(
     for source in allowed:
         if source not in parsed:
             default_reason = (
-                QuoteUnavailableReason.CTP_NO_TICK
-                if source == SOURCE_CTP
-                else QuoteUnavailableReason.TQ_NO_SNAPSHOT
+                QuoteUnavailableReason.CTP_NO_TICK if source == SOURCE_CTP else QuoteUnavailableReason.TQ_NO_SNAPSHOT
             )
             parsed[source] = _failure(source, default_reason, None)
 
     # 收盘判定只在非研究用途生效：研究快照的语义始终是 research_only。
-    closed_segment = (
-        None if purpose is QuotePurpose.RESEARCH else _last_closed_segment(symbol, now)
-    )
+    closed_segment = None if purpose is QuotePurpose.RESEARCH else _last_closed_segment(symbol, now)
     usable: dict[str, tuple[_ParsedQuote, QuoteQuality]] = {}
     for source, item in parsed.items():
         if not item.valid:
@@ -606,11 +586,7 @@ def select_quote(
             # 避免把“过期”误报成 INVALID_PAYLOAD。
             parsed[source] = replace(
                 item,
-                reason=(
-                    QuoteUnavailableReason.CTP_STALE
-                    if source == SOURCE_CTP
-                    else QuoteUnavailableReason.TQ_STALE
-                ),
+                reason=(QuoteUnavailableReason.CTP_STALE if source == SOURCE_CTP else QuoteUnavailableReason.TQ_STALE),
             )
 
     # 盘中/交易时效内的候选优先；只有全部来源都是收盘快照时才展示 closed。
@@ -629,9 +605,7 @@ def select_quote(
         ):
             tq = live.get(SOURCE_TQ)
             ctp = live.get(SOURCE_CTP)
-            if tq is not None and (
-                ctp is None or _age_seconds(tq[0], now) <= lag_seconds
-            ):
+            if tq is not None and (ctp is None or _age_seconds(tq[0], now) <= lag_seconds):
                 picked = tq
             elif ctp is not None:
                 picked = ctp
@@ -747,11 +721,7 @@ class QuoteSnapshotReader:
     ) -> Any | None:
         """异步读原始快照：优先注入的 client，其次复用 MessageBus 的读取方法。"""
         if self._async_client is not None:
-            key = (
-                self.tq_key(symbol)
-                if source == SOURCE_TQ
-                else self.ctp_key(account_id or 0, contract or "")
-            )
+            key = self.tq_key(symbol) if source == SOURCE_TQ else self.ctp_key(account_id or 0, contract or "")
             return await self._async_client.get(key)
         if self._bus is None:
             from ..messaging.bus import MessageBus  # noqa: PLC0415 - 避免循环依赖
@@ -766,20 +736,14 @@ class QuoteSnapshotReader:
         getter = getattr(self._bus, "get_quote_snapshot", None)
         if callable(getter):
             return await getter(symbol)
-        key = (
-            self.tq_key(symbol)
-            if source == SOURCE_TQ
-            else self.ctp_key(account_id or 0, contract or "")
-        )
+        key = self.tq_key(symbol) if source == SOURCE_TQ else self.ctp_key(account_id or 0, contract or "")
         return await self._bus.client.get(key)
 
     def _get_sync(self, key: str) -> str | None:
         if self._sync_client is None:
             import redis as redis_sync  # noqa: PLC0415 - 仅同步路径按需加载
 
-            self._sync_client = redis_sync.Redis.from_url(
-                settings.redis_url, decode_responses=True, socket_timeout=0.5
-            )
+            self._sync_client = redis_sync.Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=0.5)
         return cast("str | None", self._sync_client.get(key))
 
     # ---- capability（可选注入，不改变默认读取路径）----
@@ -792,9 +756,7 @@ class QuoteSnapshotReader:
         state = str(payload.get("state") or "").strip() or None
         return capability, state
 
-    def _read_capability_sync(
-        self, account_id: int, contract: str
-    ) -> tuple[str | None, str | None]:
+    def _read_capability_sync(self, account_id: int, contract: str) -> tuple[str | None, str | None]:
         if self._capability_client is None:
             return None, None
         try:
@@ -804,9 +766,7 @@ class QuoteSnapshotReader:
             return None, None
         return self._capability_document(raw)
 
-    async def _read_capability_async(
-        self, account_id: int, contract: str
-    ) -> tuple[str | None, str | None]:
+    async def _read_capability_async(self, account_id: int, contract: str) -> tuple[str | None, str | None]:
         if self._capability_client is None:
             return None, None
         try:
@@ -885,12 +845,8 @@ class QuoteSnapshotReader:
             elif capability in ("unknown", "pending") or capability == "verified":
                 reason = QuoteUnavailableReason.CTP_SESSION_NOT_READY
             else:
-                reason = _CAPABILITY_REASONS.get(
-                    capability, QuoteUnavailableReason.CTP_SESSION_NOT_READY
-                )
-            return QuoteSnapshotReader._without_quote(
-                snapshot, reason=reason, capability=capability
-            )
+                reason = _CAPABILITY_REASONS.get(capability, QuoteUnavailableReason.CTP_SESSION_NOT_READY)
+            return QuoteSnapshotReader._without_quote(snapshot, reason=reason, capability=capability)
         if snapshot.available:
             return replace(snapshot, capability=capability)
         snapshot_reason: QuoteUnavailableReason | None = snapshot.reason
@@ -928,11 +884,7 @@ class QuoteSnapshotReader:
 
     @staticmethod
     def _valid_account(account_id: int | None) -> bool:
-        return (
-            isinstance(account_id, int)
-            and not isinstance(account_id, bool)
-            and account_id > 0
-        )
+        return isinstance(account_id, int) and not isinstance(account_id, bool) and account_id > 0
 
     def _plan(
         self,
@@ -943,9 +895,7 @@ class QuoteSnapshotReader:
         contract: str | None,
     ) -> tuple[str, tuple[str, ...], str | None, bool]:
         env = ENVIRONMENT_SIM if environment == ENVIRONMENT_SIM else ENVIRONMENT_LIVE
-        sources = _allowed_sources(
-            environment=env, purpose=purpose, account_id=account_id
-        )
+        sources = _allowed_sources(environment=env, purpose=purpose, account_id=account_id)
         resolved = normalize_contract(contract) or None
         return env, sources, resolved, self._valid_account(account_id)
 
@@ -1008,10 +958,7 @@ class QuoteSnapshotReader:
             return None
         if str(payload.get("source") or "") != SOURCE_TQ:
             return None
-        return (
-            normalize_contract(payload.get("contract") or payload.get("underlying_symbol"))
-            or None
-        )
+        return normalize_contract(payload.get("contract") or payload.get("underlying_symbol")) or None
 
     def read_md_health_sync(self, account_id: int) -> Mapping[str, Any] | None:
         """读取 CTP MD 账号级健康键（CTP-D 保护单状态机）。
@@ -1073,22 +1020,14 @@ class QuoteSnapshotReader:
             redis_failed = True
             raw = None
         snapshot = self._finalize(
-            [
-                QuoteCandidate(
-                    SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK
-                )
-            ],
+            [QuoteCandidate(SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK)],
             environment=ENVIRONMENT_LIVE,
             purpose=QuotePurpose.EXECUTION,
             symbol=symbol,
             contract=resolved,
             account_id=account_id,
             now=current,
-            max_age_seconds=(
-                max_age_seconds
-                if max_age_seconds is not None
-                else DEFAULT_EXECUTION_MAX_AGE_SECONDS
-            ),
+            max_age_seconds=(max_age_seconds if max_age_seconds is not None else DEFAULT_EXECUTION_MAX_AGE_SECONDS),
             redis_failed=redis_failed,
         )
         capability, state = self._read_capability_sync(account_id, resolved)
@@ -1257,11 +1196,7 @@ class QuoteSnapshotReader:
                 logger.warning("读取 CTP 行情快照失败 key=%s: %s", key, exc)
                 redis_failed = True
                 raw = None
-            candidates.append(
-                QuoteCandidate(
-                    SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK
-                )
-            )
+            candidates.append(QuoteCandidate(SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK))
         snapshot = self._finalize(
             candidates,
             environment=env,
@@ -1344,11 +1279,7 @@ class QuoteSnapshotReader:
                 logger.warning("读取 CTP 行情快照失败 key=%s: %s", key, exc)
                 redis_failed = True
                 raw = None
-            candidates.append(
-                QuoteCandidate(
-                    SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK
-                )
-            )
+            candidates.append(QuoteCandidate(SOURCE_CTP, self._load(raw), QuoteUnavailableReason.CTP_NO_TICK))
         snapshot = self._finalize(
             candidates,
             environment=env,

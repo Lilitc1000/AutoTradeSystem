@@ -35,9 +35,7 @@ class LiveRollAdjuster:
         self.symbol = symbol
         self.mode = mode
         # events 按事件 ts 升序；trading_day_of 对 ts 单调非减， timelines 有序。
-        self._timelines: list[tuple[date, RollEvent]] = [
-            (trading_day_of(event.ts), event) for event in events
-        ]
+        self._timelines: list[tuple[date, RollEvent]] = [(trading_day_of(event.ts), event) for event in events]
         self._applied = 0
 
     def mark_seeded(self, newest_trading_day: date | None) -> None:
@@ -45,13 +43,9 @@ class LiveRollAdjuster:
         if newest_trading_day is None:
             self._applied = 0
             return
-        self._applied = sum(
-            1 for td, _ in self._timelines if td <= newest_trading_day
-        )
+        self._applied = sum(1 for td, _ in self._timelines if td <= newest_trading_day)
 
-    def on_bar_trading_day(
-        self, bar_trading_day: date
-    ) -> list[tuple[RollEvent, dict[str, Decimal]]]:
+    def on_bar_trading_day(self, bar_trading_day: date) -> list[tuple[RollEvent, dict[str, Decimal]]]:
         """按 bar 交易日推进事件游标，返回本根 bar 注册前需平移窗口的事件。
 
         返回 ``(event, kwargs)``：difference 模式 ``kwargs={"offset": gap}``，
@@ -59,17 +53,10 @@ class LiveRollAdjuster:
         ``runtime.shift_symbol_history`` 直接展开调用。
         """
         pending: list[tuple[RollEvent, dict[str, Decimal]]] = []
-        while (
-            self._applied < len(self._timelines)
-            and self._timelines[self._applied][0] <= bar_trading_day
-        ):
+        while self._applied < len(self._timelines) and self._timelines[self._applied][0] <= bar_trading_day:
             event = self._timelines[self._applied][1]
             if self.mode == "ratio":
-                factor = (
-                    event.new_price / event.old_price
-                    if event.old_price != 0
-                    else Decimal("1")
-                )
+                factor = event.new_price / event.old_price if event.old_price != 0 else Decimal("1")
                 pending.append((event, {"factor": factor}))
             else:
                 pending.append((event, {"offset": event.gap}))

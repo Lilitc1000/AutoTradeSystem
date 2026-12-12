@@ -17,6 +17,7 @@ from futures_trading.common.instrument import Instrument
 
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
+from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
 from ..backtest.ir_backtest import IrBacktestEngine, IrBacktestResult
 from .strategy_ir_runtime import IrEvent, IrIntent, IrRuntime, _bar_close_ts, _RuleState
@@ -66,20 +67,14 @@ class IrLiveRuntime(
         instruments: Mapping[str, Instrument] | None = None,
     ) -> None:
         if spec.ir is None:
-            raise StrategyContractViolation(
-                "IR_INVALID", "IR 运行时缺少 IR 快照", instance_id=spec.instance_id
-            )
+            raise StrategyContractViolation("IR_INVALID", "IR 运行时缺少 IR 快照", instance_id=spec.instance_id)
         symbols = _plan_symbols(spec.plan)
         resolved = (
-            dict(instruments)
-            if instruments is not None
-            else {symbol: get_instrument(symbol) for symbol in symbols}
+            dict(instruments) if instruments is not None else {symbol: get_instrument(symbol) for symbol in symbols}
         )
         # C5：历史/执行索引必须与入口 bar 同一时序口径（本地 naive），否则
         # restore/advance 时 aware 与 naive 比较直接 TypeError。
-        normalized_bars = {
-            key: [_local_bar(bar) for bar in value] for key, value in bars.items()
-        }
+        normalized_bars = {key: [_local_bar(bar) for bar in value] for key, value in bars.items()}
         super().__init__(
             instance_id=spec.instance_id,
             ir=spec.ir,
@@ -132,6 +127,10 @@ class IrLiveRuntime(
         self._bar_blocked: dict[str, str] = {}
         self._bar_blocked_detail: dict[str, str | None] = {}
 
+    # ---- 受控配置 ----
+    def set_cost_model(self, cost_model: CostModel | None) -> None:
+        """注入成本模型（dry-run/回测受控写入；live 路径不要求成本模型）。"""
+        self._cost_model = cost_model
 
     # ---- 只读观测 ----
     @property
@@ -162,9 +161,7 @@ class IrLiveRuntime(
 
     @property
     def pending_intents(self) -> tuple[LiveIntent, ...]:
-        return tuple(
-            record for record in self._intent_records.values() if record.status == "PENDING"
-        )
+        return tuple(record for record in self._intent_records.values() if record.status == "PENDING")
 
     def drain_events(self) -> list[IrEvent]:
         """返回自上次 drain 后新增的事件（持久化/时间线投影用）。"""
@@ -215,9 +212,7 @@ class IrLiveRuntime(
             return
         super().on_execution_bar(bar)
 
-    def seed_history(
-        self, bars: Mapping[tuple[str, str], Sequence[Bar]]
-    ) -> None:
+    def seed_history(self, bars: Mapping[tuple[str, str], Sequence[Bar]]) -> None:
         """预热历史闭合 bar（只建指标/执行索引，不产生信号或 intent）。
 
         - 历史 bar 只用于指标窗口与执行窗口索引；不评估条件，避免启动时
@@ -245,11 +240,7 @@ class IrLiveRuntime(
             if not isinstance(evaluate_on, list):
                 continue
             symbols_value = rule.get("symbols")
-            symbols = (
-                [str(item) for item in symbols_value]
-                if isinstance(symbols_value, list)
-                else self._symbols
-            )
+            symbols = [str(item) for item in symbols_value] if isinstance(symbols_value, list) else self._symbols
             for symbol in symbols:
                 for tf in [str(item) for item in evaluate_on]:
                     bar_ts = last_bar_ts.get((symbol, tf))
@@ -259,14 +250,10 @@ class IrLiveRuntime(
                     previous = self._decided.get(key)
                     if previous is None or bar_ts > previous:
                         self._decided[key] = bar_ts
-                    state = self._states.get(
-                        self._state_key(symbol, rule_id)
-                    ) or self._new_state(rule, symbol, rule_id)
+                    state = self._states.get(self._state_key(symbol, rule_id)) or self._new_state(rule, symbol, rule_id)
                     state.last_bars[tf] = bar_ts
                     state.last_evaluated_by_tf[tf] = bar_ts
-        if last_close is not None and (
-            self._watermark is None or last_close > self._watermark
-        ):
+        if last_close is not None and (self._watermark is None or last_close > self._watermark):
             self._watermark = last_close
 
     def advance_to(self, event_ts: datetime) -> None:
@@ -334,11 +321,7 @@ class IrLiveRuntime(
         # CTP-C：LIVE 活动 OPEN 必须能标注 bar 来源（CTP/TQ 回退）。选源器
         # 未登记即拒绝创建，绝不把 NULL bar_source 落库（设计 §7.2）。
         # CLOSE/保护性减仓不受此门禁影响。
-        if (
-            action == "OPEN"
-            and self.live_mode
-            and self._bar_sources.get((symbol, tf, bar.ts)) is None
-        ):
+        if action == "OPEN" and self.live_mode and self._bar_sources.get((symbol, tf, bar.ts)) is None:
             self._emit(
                 "INTENT_REJECTED",
                 ts=event_ts,
@@ -420,19 +403,13 @@ class IrLiveRuntime(
                         "reason_code": blocked,
                         "detail": self._live_block_detail
                         if self._live_block_reason is not None
-                        else self._quote_blocked_detail.get(
-                            (symbol, str(bar.contract or ""))
-                        ),
+                        else self._quote_blocked_detail.get((symbol, str(bar.contract or ""))),
                     },
                     reason="行情/交易链路不可用，只允许减仓/保护，禁止新开仓",
                 )
                 return True
             if self._recovering or self._draining:
-                error_code = (
-                    "RECOVERY_OPEN_BLOCKED"
-                    if self._recovering
-                    else "DRAINING_OPEN_BLOCKED"
-                )
+                error_code = "RECOVERY_OPEN_BLOCKED" if self._recovering else "DRAINING_OPEN_BLOCKED"
                 reason_text = (
                     "恢复模式只允许保护性平仓，禁止新开仓"
                     if self._recovering
@@ -529,15 +506,9 @@ class IrLiveRuntime(
             order_ids=self._order_ids_text(intent.intent_key),
         )
         self._intent_records[record.intent_key] = record
-        self._intent_revisions[record.intent_key] = (
-            self._intent_revisions.get(record.intent_key, 0) + 1
-        )
-
-
-
+        self._intent_revisions[record.intent_key] = self._intent_revisions.get(record.intent_key, 0) + 1
 
     # ---- replay ----
     def replay(self, **kwargs: Any) -> IrBacktestResult:
         """用回测事件引擎回放已加载的 bars（sandbox 撮合）。"""
         return IrBacktestEngine(self, self._bars).run(**kwargs)
-

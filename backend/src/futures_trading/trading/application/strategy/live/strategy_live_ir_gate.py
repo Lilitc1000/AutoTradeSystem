@@ -42,9 +42,7 @@ class _IrGateBase:
 
 
 # 保持与原 facade 同名 logger，日志路由/格式不因拆分变化。
-logger = logging.getLogger(
-    "futures_trading.trading.application.strategy.live.strategy_live_runtime"
-)
+logger = logging.getLogger("futures_trading.trading.application.strategy.live.strategy_live_runtime")
 
 
 class IrGateMixin(_IrGateBase):
@@ -106,9 +104,7 @@ class IrGateMixin(_IrGateBase):
         key = str(symbol)
         value = reason or None
         previous = self._bar_blocked.get(key)
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is None:
             if previous is None:
                 return False
@@ -164,9 +160,7 @@ class IrGateMixin(_IrGateBase):
         key = (str(symbol), str(contract))
         value = reason or None
         previous = self._quote_blocked.get(key)
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is None:
             if previous is None:
                 return False
@@ -263,9 +257,7 @@ class IrGateMixin(_IrGateBase):
         previous = self._live_block_reason
         self._live_block_reason = value
         self._live_block_detail = detail
-        event_ts = (
-            _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
-        )
+        event_ts = _local_naive(ts) if ts is not None else (self._watermark or datetime.now())
         if value is not None:
             self._cancel_pending_opens(
                 value,
@@ -347,9 +339,7 @@ class IrGateMixin(_IrGateBase):
             if not bool(rule.get("enabled", True)):
                 continue
             evaluate_on = rule.get("evaluate_on")
-            if isinstance(evaluate_on, list) and timeframe in [
-                str(item) for item in evaluate_on
-            ]:
+            if isinstance(evaluate_on, list) and timeframe in [str(item) for item in evaluate_on]:
                 out.append(rule_id)
         return tuple(out)
 

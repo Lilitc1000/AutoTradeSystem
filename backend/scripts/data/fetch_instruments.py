@@ -133,6 +133,7 @@ def _canonical(symbol: str, exchange: str) -> str:
         return hit
     return symbol.upper() if exchange in _UPPER_EXCHANGES else symbol.lower()
 
+
 # 内置表缺失时的保守默认（标 estimated——保证金偏保守，避免低估风险）
 _DEFAULT_MULTIPLIER = "10"
 _DEFAULT_TICK = "1"
@@ -190,16 +191,8 @@ def main() -> int:
             "source": source,
         }
 
-    out_path = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "futures_trading"
-        / "common"
-        / "instrument_catalog.json"
-    )
-    out_path.write_text(
-        json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    out_path = Path(__file__).resolve().parents[1] / "src" / "futures_trading" / "common" / "instrument_catalog.json"
+    out_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     known = sum(1 for v in catalog.values() if v["source"] == "manual")
     print(f"[catalog] 品种 {len(catalog)} 个（精确元数据 {known} / 估算 {len(catalog) - known}）-> {out_path}")
     for symbol in sorted(catalog)[:8]:

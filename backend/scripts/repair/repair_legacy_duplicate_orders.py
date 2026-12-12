@@ -34,9 +34,7 @@ from futures_trading.trading.infrastructure.persistence.database import database
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="修复 P0-4 历史重复订单行（只标记/合并，不删除账本）"
-    )
+    parser = argparse.ArgumentParser(description="修复 P0-4 历史重复订单行（只标记/合并，不删除账本）")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--dry-run",
@@ -62,9 +60,7 @@ async def _run(args: argparse.Namespace) -> int:
     apply = bool(args.apply)
     try:
         async with database.session() as session:
-            candidates = await find_legacy_duplicates(
-                session, account_id=args.account_id
-            )
+            candidates = await find_legacy_duplicates(session, account_id=args.account_id)
             payload: dict[str, object] = {
                 "mode": "apply" if apply else "dry-run",
                 "account_id": args.account_id,

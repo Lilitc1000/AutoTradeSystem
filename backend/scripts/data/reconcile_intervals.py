@@ -164,11 +164,7 @@ def _normalize_ts(frame: pd.DataFrame) -> pd.DataFrame:
     """ts 统一到整分钟、升序、同 ts 保留后到值（离线只读）。"""
     work = frame.copy()
     work["ts"] = pd.to_datetime(work["ts"]).dt.floor("min")
-    return (
-        work.sort_values("ts")
-        .drop_duplicates(subset=["ts"], keep="last")
-        .reset_index(drop=True)
-    )
+    return work.sort_values("ts").drop_duplicates(subset=["ts"], keep="last").reset_index(drop=True)
 
 
 def _row_from_values(ts: datetime, values: dict[str, Any]) -> dict[str, Any]:
@@ -311,9 +307,7 @@ def derive_buckets(
         final_at = bucket_final_at(symbol, start, minutes)
         if final_at is None:  # 上面已过滤，仅为类型收敛
             continue
-        if _is_current(
-            start, final_at, cutoff, include_current_day=include_current_day
-        ):
+        if _is_current(start, final_at, cutoff, include_current_day=include_current_day):
             counts["current_day"] += 1
             continue
         aggregated = aggregate_bucket(rows, minutes, final=True)
@@ -413,11 +407,7 @@ def _diff_columns(
     if oi_compare:
         left_oi = primary.get("open_interest")
         right_oi = secondary.get("open_interest")
-        if (
-            left_oi is not None
-            and right_oi is not None
-            and abs(float(left_oi) - float(right_oi)) > tolerance
-        ):
+        if left_oi is not None and right_oi is not None and abs(float(left_oi) - float(right_oi)) > tolerance:
             columns.append("open_interest")
     return columns
 
@@ -664,9 +654,7 @@ def close_tq_api() -> None:
 def _tq_frame_to_df(klines: Any, minutes: int) -> pd.DataFrame:
     """TQ kline DataFrame → 本地列结构（去 forming、UTC 纳秒 → 北京 naive）。"""
     if klines is None or len(klines) <= 1:
-        return pd.DataFrame(
-            columns=["ts", *PRICE_COLUMNS, "volume", "open_interest", "contract"]
-        )
+        return pd.DataFrame(columns=["ts", *PRICE_COLUMNS, "volume", "open_interest", "contract"])
     raw = klines.iloc[:-1]  # 最后一根是 forming，不参与 final 对账
     values = raw["datetime"]
     if getattr(values.dtype, "kind", "") == "f":
@@ -816,10 +804,7 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
 
     tdx_info = _source_info(tdx_frame)
     tq_info = _source_info(tq_frame)
-    oi_timestamps = {
-        pd.Timestamp(ts).to_pydatetime()
-        for ts in tq_frame["ts"].tolist()
-    }
+    oi_timestamps = {pd.Timestamp(ts).to_pydatetime() for ts in tq_frame["ts"].tolist()}
 
     bars_tdx = _frame_to_bars(tdx_frame, symbol)
     bars_tq = _frame_to_bars(tq_frame, symbol)
@@ -878,9 +863,7 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
             }
             if tdx_info["start"]:
                 # 1m 首根可能落在桶中间（CFFEX 09:30 属 09:00 桶），下界必须回退到桶起点
-                lower = bucket_start(
-                    pd.Timestamp(tdx_info["start"]).to_pydatetime(), minutes
-                )
+                lower = bucket_start(pd.Timestamp(tdx_info["start"]).to_pydatetime(), minutes)
                 tdx_secondary = {ts: row for ts, row in tdx_secondary.items() if ts >= lower}
             dropped_counts, dropped_examples = _zone_for_dropped(tdx_rows.dropped, "tdx")
             tdx_counts.update(dropped_counts)
@@ -902,9 +885,7 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
                 example_limit=args.examples,
                 drop=set(args.drop),
             )
-            _merge_derive_counts(
-                tdx_result, tdx_counts, tdx_examples, example_limit=args.examples
-            )
+            _merge_derive_counts(tdx_result, tdx_counts, tdx_examples, example_limit=args.examples)
 
         # --- TQ 本地区 ---------------------------------------------------
         tq_counts: Counter = Counter()
@@ -926,13 +907,9 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
             tq_facts = {}
         tq_secondary: dict[datetime, dict[str, Any]] = {}
         if tdx_rows is not None and tq_info["rows"]:
-            tq_secondary = {
-                ts: row for ts, row in tdx_rows.rows.items() if row["source"] == "tq"
-            }
+            tq_secondary = {ts: row for ts, row in tdx_rows.rows.items() if row["source"] == "tq"}
             if tq_info["start"]:
-                lower = bucket_start(
-                    pd.Timestamp(tq_info["start"]).to_pydatetime(), minutes
-                )
+                lower = bucket_start(pd.Timestamp(tq_info["start"]).to_pydatetime(), minutes)
                 tq_secondary = {ts: row for ts, row in tq_secondary.items() if ts >= lower}
             if tq_info["end"]:
                 upper = pd.Timestamp(tq_info["end"]).to_pydatetime()
@@ -957,9 +934,7 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
                 example_limit=args.examples,
                 drop=set(args.drop),
             )
-            _merge_derive_counts(
-                tq_result, tq_counts, tq_examples, example_limit=args.examples
-            )
+            _merge_derive_counts(tq_result, tq_counts, tq_examples, example_limit=args.examples)
 
         report["zones"].setdefault("tdx_history", {})[interval] = tdx_result
         report["zones"].setdefault("tq_local", {})[interval] = tq_result
@@ -968,9 +943,7 @@ def analyze_symbol(symbol: str, args: argparse.Namespace) -> dict[str, Any] | No
         if args.compare_tq:
             report["zones"].setdefault("tq_online", {})[interval] = online[interval]
         else:
-            report["zones"].setdefault("tq_online", {})[interval] = _empty_result(
-                "SKIP", "未指定 --compare-tq"
-            )
+            report["zones"].setdefault("tq_online", {})[interval] = _empty_result("SKIP", "未指定 --compare-tq")
 
         # --- 重叠区（TQ 优先，只统计 source_difference）-------------------
         overlap_result = _overlap_result(
@@ -1012,11 +985,7 @@ def _overlap_result(
     tq_rows = _valid_rows(tq_big, symbol, minutes)
     tdx_start = bucket_start(pd.Timestamp(tdx_info["start"]).to_pydatetime(), minutes)
     tdx_end = pd.Timestamp(tdx_info["end"]).to_pydatetime()
-    local_rows = {
-        ts: row
-        for ts, row in tdx_rows.rows.items()
-        if row["source"] == "tdx" and tdx_start <= ts <= tdx_end
-    }
+    local_rows = {ts: row for ts, row in tdx_rows.rows.items() if row["source"] == "tdx" and tdx_start <= ts <= tdx_end}
     if not local_rows or not tq_rows:
         return _empty_result("SKIP", "重叠区为空（TQ 序列 200 根未覆盖 TDX 历史段）")
     lower = max(min(local_rows), min(tq_rows))
@@ -1036,10 +1005,7 @@ def _overlap_result(
         example_limit=args.examples,
         drop=set(args.drop),
     )
-    result["note"] = (
-        f"重叠区 {_iso(lower)}..{_iso(upper)}；TQ 为 reference，"
-        "差异只归 source_difference，不判聚合失败"
-    )
+    result["note"] = f"重叠区 {_iso(lower)}..{_iso(upper)}；TQ 为 reference，差异只归 source_difference，不判聚合失败"
     return result
 
 
@@ -1185,11 +1151,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             for interval, result in intervals.items():
                 if result["status"] == "PASS":
                     continue
-                counts = {
-                    category: value
-                    for category, value in result.get("categories", {}).items()
-                    if value
-                }
+                counts = {category: value for category, value in result.get("categories", {}).items() if value}
                 example = ""
                 for category in CATEGORIES:
                     items = result.get("examples", {}).get(category) or []
@@ -1222,15 +1184,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             "`current_day` 并排除，避免把 forming 桶当缺失。",
             "- 缺 1m、换月 ±1 根、零成交：默认单列（WARN），不判 FAIL；`--drop` 可把这些"
             "类别从状态判定（WARN）中过滤，计数仍保留。",
-            "- 重叠区：TQ 与 TDX 都覆盖的区间以 TQ 为 reference，差异只归 "
-            "`source_difference`，不判聚合失败。",
+            "- 重叠区：TQ 与 TDX 都覆盖的区间以 TQ 为 reference，差异只归 `source_difference`，不判聚合失败。",
             "",
             "## 限制",
             "",
             "- TQ 单序列上限 200 根：TQ 在线 1m 约覆盖最近一个交易日，重叠区主要靠 60m "
             "大周期覆盖 TDX 历史段；5m/15m 序列窗口短，重叠区常为 SKIP。",
-            "- TQ 不可得（凭证缺失/登录失败/限流）时 TQ 在线区与重叠区标 BLOCKED，"
-            "不判代码失败。",
+            "- TQ 不可得（凭证缺失/登录失败/限流）时 TQ 在线区与重叠区标 BLOCKED，不判代码失败。",
             "- 来源判定依赖 1m `open_interest` 是否为空（TDX 格式无持仓量字段）。",
             "- 本报告只含行情统计，不含任何 TQ/CTP 凭据。",
             "",
@@ -1246,9 +1206,7 @@ def write_reports(report: dict[str, Any], args: argparse.Namespace) -> tuple[Pat
     suffix = f"-{args.tag}" if args.tag else ""
     json_path = output_dir / f"reconcile-{stamp}{suffix}.json"
     md_path = output_dir / f"reconcile-{stamp}{suffix}.md"
-    json_path.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(render_markdown(report), encoding="utf-8")
     return json_path, md_path
 
@@ -1259,13 +1217,9 @@ def write_reports(report: dict[str, Any], args: argparse.Namespace) -> tuple[Pat
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="1m 派生 5m/15m/60m 三段式离线对账（只读，不写生产数据）"
-    )
+    parser = argparse.ArgumentParser(description="1m 派生 5m/15m/60m 三段式离线对账（只读，不写生产数据）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全部注册品种）")
-    parser.add_argument(
-        "--intervals", default="5m,15m,60m", help="对账周期（仅支持 5m,15m,60m）"
-    )
+    parser.add_argument("--intervals", default="5m,15m,60m", help="对账周期（仅支持 5m,15m,60m）")
     parser.add_argument("--days", type=int, default=30, help="回看天数（0=该品种 1m 全历史）")
     parser.add_argument("--start", default="", help="开始时间 ISO（覆盖 --days）")
     parser.add_argument("--end", default="", help="结束时间 ISO（默认当前时间）")

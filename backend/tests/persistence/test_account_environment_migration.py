@@ -47,8 +47,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -154,9 +153,7 @@ async def test_upgrade_adds_environment_and_backfills_known_sim_accounts(
         WHERE conrelid = 'trade_accounts'::regclass AND contype = 'c'
         """,
     )
-    environment_checks = [
-        row for row in constraints if "environment" in row.definition
-    ]
+    environment_checks = [row for row in constraints if "environment" in row.definition]
     assert len(environment_checks) == 1
     assert "LIVE" in environment_checks[0].definition
     assert "SIM" in environment_checks[0].definition

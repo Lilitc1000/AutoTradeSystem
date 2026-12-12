@@ -134,14 +134,8 @@ def _repair_table(
     source_values = _column_values(table, "source", None)
     contract_values = _column_values(table, "contract", None)
     series_index = table.schema.get_field_index("series")
-    series_values = (
-        _column_values(table, "series", None)
-        if series_index >= 0
-        else [None] * table.num_rows
-    )
-    new_values: list[str | None] = [
-        None if _blank_label(value) else str(value) for value in series_values
-    ]
+    series_values = _column_values(table, "series", None) if series_index >= 0 else [None] * table.num_rows
+    new_values: list[str | None] = [None if _blank_label(value) else str(value) for value in series_values]
     filled = blocked_legacy = blocked_no_contract = 0
 
     for row, moment in enumerate(ts_values):
@@ -162,10 +156,7 @@ def _repair_table(
             stats["blocked_legacy"] += 1
             blocked_legacy += 1
             continue
-        label = (
-            "" if _blank_label(contract_value)
-            else normalize_contract_label(contract_value)
-        )
+        label = "" if _blank_label(contract_value) else normalize_contract_label(contract_value)
         if not label:
             # 来源已知但无 contract：无法证明价格序列，跳过（不写连续码）。
             stats["blocked_no_contract"] += 1
@@ -175,9 +166,7 @@ def _repair_table(
         stats["filled"] += 1
         filled += 1
         if len(samples) < SAMPLE_LIMIT:
-            samples.append(
-                [str(moment), str(source_value), label, day_key]
-            )
+            samples.append([str(moment), str(source_value), label, day_key])
 
     if filled == 0:
         return table, 0, blocked_legacy, blocked_no_contract, day_stats, samples
@@ -219,9 +208,7 @@ def _scan_file(
     except (OSError, pa.ArrowException) as exc:
         print(f"[跳过] 无法读取 {path}: {exc}", flush=True)
         return None
-    repaired, filled, blocked_legacy, blocked_no_contract, day_stats, samples = (
-        _repair_table(table, start, end)
-    )
+    repaired, filled, blocked_legacy, blocked_no_contract, day_stats, samples = _repair_table(table, start, end)
     return (
         table.num_rows,
         filled,
@@ -269,9 +256,7 @@ def _format_blocked(details: list[dict[str, Any]], limit: int = 8) -> str:
     for item in details:
         key = (str(item["symbol"]), str(item["day"]))
         grouped[key] = grouped.get(key, 0) + int(item["rows"])
-    labels = [
-        f"{symbol}@{day}({rows}行)" for (symbol, day), rows in sorted(grouped.items())
-    ]
+    labels = [f"{symbol}@{day}({rows}行)" for (symbol, day), rows in sorted(grouped.items())]
     if len(labels) > limit:
         return "，".join(labels[:limit]) + f" 等 {len(labels)} 项"
     return "，".join(labels)
@@ -285,9 +270,7 @@ def _apply_file(
     end: date,
 ) -> dict[str, Any] | None:
     table = pq.read_table(path)
-    repaired, filled, blocked_legacy, blocked_no_contract, day_stats, samples = (
-        _repair_table(table, start, end)
-    )
+    repaired, filled, blocked_legacy, blocked_no_contract, day_stats, samples = _repair_table(table, start, end)
     if filled == 0:
         return None
     relpath = path.relative_to(data_root)
@@ -314,9 +297,7 @@ def _apply_file(
 
 
 def main(argv: list[str] | None = None, today: date | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="按来源证据补 K 线 series（只补空值；默认 dry-run）"
-    )
+    parser = argparse.ArgumentParser(description="按来源证据补 K 线 series（只补空值；默认 dry-run）")
     add_window_args(
         parser,
         default_days=DEFAULT_DAYS,
@@ -345,13 +326,9 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     start, end = resolve_window(args, parser, today, default_days=DEFAULT_DAYS)
     intervals = resolve_intervals(args, DEFAULT_INTERVALS)
     data_root = Path(args.data_root)
-    explicit_symbols = {
-        item.strip() for item in args.symbols.split(",") if item.strip()
-    }
+    explicit_symbols = {item.strip() for item in args.symbols.split(",") if item.strip()}
     symbols = set(explicit_symbols) if explicit_symbols else set(known_symbols())
-    skipped_no_source = sorted(
-        symbol for symbol in symbols if symbol.upper() in NO_SOURCE_SYMBOLS
-    )
+    skipped_no_source = sorted(symbol for symbol in symbols if symbol.upper() in NO_SOURCE_SYMBOLS)
     symbols -= set(skipped_no_source)
     if not symbols:
         print(
@@ -418,9 +395,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
             _print_day_stats(path.stem, day_stats)
 
     blocked = _blocked_details(report_files)
-    blocked_rows = (
-        totals["blocked_legacy_rows"] + totals["blocked_no_contract_rows"]
-    )
+    blocked_rows = totals["blocked_legacy_rows"] + totals["blocked_no_contract_rows"]
     print(
         f"[汇总] files={totals['files']} changed_files={totals['changed_files']} "
         f"filled_rows={totals['filled_rows']} blocked_rows={blocked_rows} "
@@ -467,8 +442,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
             )
         else:
             print(
-                "[dry-run] 未写入任何文件；确认影响面后加 --apply"
-                "（写前自动备份 + manifest）",
+                "[dry-run] 未写入任何文件；确认影响面后加 --apply（写前自动备份 + manifest）",
                 flush=True,
             )
         return 0
@@ -477,11 +451,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         print("[完成] 没有可补的空 series，未创建备份", flush=True)
         return 0
 
-    backup_root = (
-        Path(args.backup_root)
-        if args.backup_root
-        else data_root / DEFAULT_BACKUP_SUBDIR
-    )
+    backup_root = Path(args.backup_root) if args.backup_root else data_root / DEFAULT_BACKUP_SUBDIR
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     backup_dir = backup_root / timestamp
     backup_dir.mkdir(parents=True, exist_ok=False)
@@ -521,9 +491,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         except OSError as exc:
             apply_error = exc
             break
-    totals["mismatch_after"] = sum(
-        int(entry.get("mismatch_after", 0)) for entry in manifest_entries
-    )
+    totals["mismatch_after"] = sum(int(entry.get("mismatch_after", 0)) for entry in manifest_entries)
     try:
         _flush_manifest()
     except OSError as exc:

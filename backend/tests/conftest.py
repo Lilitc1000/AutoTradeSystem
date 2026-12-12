@@ -99,9 +99,7 @@ def _backtest_scan_dispatch_fake(monkeypatch: pytest.MonkeyPatch) -> None:
                 "failures": [],
             }
 
-    monkeypatch.setattr(
-        scan_dispatch, "default_scan_client", lambda: _FakeScanClient()
-    )
+    monkeypatch.setattr(scan_dispatch, "default_scan_client", lambda: _FakeScanClient())
 
 
 @pytest.fixture(autouse=True)
@@ -150,9 +148,7 @@ def _test_holiday_dates() -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def _trading_calendar_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[Path]:
+def _trading_calendar_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """把所有测试的交易日历重定向到临时缓存，禁止测试触网。
 
     交易日历模块有进程内缓存，测试前后必须 reset，避免路径/内容跨用例串味。
@@ -236,9 +232,7 @@ def _delete_all_sql() -> list[str]:
     """
     global _DELETE_ALL_SQL
     if _DELETE_ALL_SQL is None:
-        _DELETE_ALL_SQL = [
-            f'DELETE FROM "{table.name}"' for table in reversed(Base.metadata.sorted_tables)
-        ]
+        _DELETE_ALL_SQL = [f'DELETE FROM "{table.name}"' for table in reversed(Base.metadata.sorted_tables)]
     return _DELETE_ALL_SQL
 
 
@@ -253,9 +247,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
     for name in ("ATS_TEST_DATABASE_URL", "DATABASE_URL"):
         value = os.getenv(name)
         if value and not _is_safe_test_db(value):
-            raise pytest.UsageError(
-                f"{name} 指向非测试库；拒绝运行（必须先设置 *_test 库 URL）"
-            )
+            raise pytest.UsageError(f"{name} 指向非测试库；拒绝运行（必须先设置 *_test 库 URL）")
     url = os.getenv("ATS_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
     if not url:
         return
@@ -275,9 +267,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
             # 降级为警告：这只是提速项，不是正确性前提。
             try:
                 async with database.engine.begin() as conn:
-                    await conn.exec_driver_sql(
-                        f'ALTER DATABASE "{dbname}" SET synchronous_commit = off'
-                    )
+                    await conn.exec_driver_sql(f'ALTER DATABASE "{dbname}" SET synchronous_commit = off')
             except Exception as exc:  # noqa: BLE001 - 测试库关闭 synchronous_commit 失败仅告警，测试继续
                 print(
                     f"[conftest] 测试库 synchronous_commit=off 设置失败，继续以默认值运行："

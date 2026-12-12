@@ -121,27 +121,19 @@ def _parse_dry_run_risk(
     params = params or {}
     raw = params.get("risk")
     if raw is None:
-        return _DryRunRiskConfig(
-            DEFAULT_MAX_SYMBOL_MARGIN_PCT, DEFAULT_MAX_TOTAL_MARGIN_PCT
-        )
+        return _DryRunRiskConfig(DEFAULT_MAX_SYMBOL_MARGIN_PCT, DEFAULT_MAX_TOTAL_MARGIN_PCT)
     if not isinstance(raw, Mapping):
         raise _DryRunRiskConfigError("params.risk 必须是对象")
     unknown = set(raw) - set(DRY_RUN_RISK_KEYS)
     if unknown:
-        raise _DryRunRiskConfigError(
-            f"params.risk 含未知键: {', '.join(sorted(str(key) for key in unknown))}"
-        )
+        raise _DryRunRiskConfigError(f"params.risk 含未知键: {', '.join(sorted(str(key) for key in unknown))}")
     return _DryRunRiskConfig(
         _parse_dry_run_risk_limit(
-            raw.get(DRY_RUN_RISK_KEYS[0])
-            if DRY_RUN_RISK_KEYS[0] in raw
-            else DEFAULT_MAX_SYMBOL_MARGIN_PCT,
+            raw.get(DRY_RUN_RISK_KEYS[0]) if DRY_RUN_RISK_KEYS[0] in raw else DEFAULT_MAX_SYMBOL_MARGIN_PCT,
             key=DRY_RUN_RISK_KEYS[0],
         ),
         _parse_dry_run_risk_limit(
-            raw.get(DRY_RUN_RISK_KEYS[1])
-            if DRY_RUN_RISK_KEYS[1] in raw
-            else DEFAULT_MAX_TOTAL_MARGIN_PCT,
+            raw.get(DRY_RUN_RISK_KEYS[1]) if DRY_RUN_RISK_KEYS[1] in raw else DEFAULT_MAX_TOTAL_MARGIN_PCT,
             key=DRY_RUN_RISK_KEYS[1],
         ),
     )
@@ -506,9 +498,7 @@ class _DryRunRunner:
             self.risk = _parse_dry_run_risk(self.spec.params)
         except _InputTooLarge as exc:
             self.top_code = STRATEGY_DRY_RUN_TOO_LARGE
-            self._add_error(
-                LAYER_STATIC, STRATEGY_DRY_RUN_TOO_LARGE, str(exc), layer_failed=True
-            )
+            self._add_error(LAYER_STATIC, STRATEGY_DRY_RUN_TOO_LARGE, str(exc), layer_failed=True)
             self._set_layer(LAYER_STATIC, False, started, {"warnings": []})
             return False
         except StrategyContractViolation as exc:
@@ -544,9 +534,7 @@ class _DryRunRunner:
             return False
         except Exception as exc:  # noqa: BLE001 - 静态层任何异常都 fail-closed
             self.top_code = STRATEGY_DRY_RUN_FAILED
-            self._add_error(
-                LAYER_STATIC, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True
-            )
+            self._add_error(LAYER_STATIC, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True)
             self._set_layer(LAYER_STATIC, False, started, {"warnings": []})
             return False
         self._set_layer(LAYER_STATIC, True, started, {"warnings": []})
@@ -556,9 +544,7 @@ class _DryRunRunner:
         self.current_layer = LAYER_SIMULATION
         assert self.spec is not None
         try:
-            self.sample = build_dry_run_sample(
-                self.spec, profile=self.sample_profile
-            )
+            self.sample = build_dry_run_sample(self.spec, profile=self.sample_profile)
         except DryRunSampleError as exc:
             self.top_code = DRY_RUN_SAMPLE_UNAVAILABLE
             self._add_error(
@@ -573,8 +559,7 @@ class _DryRunRunner:
             self._add_error(
                 LAYER_SIMULATION,
                 STRATEGY_DRY_RUN_TOO_LARGE,
-                f"样例 bar 数 {self.sample.bar_count} 超过上限 "
-                f"{self.limits.max_sample_bars}",
+                f"样例 bar 数 {self.sample.bar_count} 超过上限 {self.limits.max_sample_bars}",
                 layer_failed=True,
             )
             return False
@@ -600,14 +585,12 @@ class _DryRunRunner:
             return False
         except Exception as exc:  # noqa: BLE001 - 运行时装配失败 fail-closed
             self.top_code = STRATEGY_DRY_RUN_FAILED
-            self._add_error(
-                LAYER_SIMULATION, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True
-            )
+            self._add_error(LAYER_SIMULATION, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True)
             return False
         self.runtime = runtime
         if isinstance(runtime, IrLiveRuntime):
             try:
-                runtime._cost_model = _dry_run_cost_model(self.sample)  # noqa: SLF001 - dry-run 注入成本模型
+                runtime.set_cost_model(_dry_run_cost_model(self.sample))
             except KeyError as exc:
                 self.top_code = DRY_RUN_SAMPLE_UNAVAILABLE
                 self._add_error(
@@ -619,7 +602,7 @@ class _DryRunRunner:
                 return False
         else:
             # 单事件超时（D3/§5.5）：示例级 5s；超时由父类终止 worker。
-            runtime._sandbox_timeout = self.limits.event_seconds  # noqa: SLF001 - dry-run 事件超时
+            runtime.set_sandbox_timeout(self.limits.event_seconds)
         return True
 
     def _ir_sandbox_layer(self) -> None:
@@ -718,16 +701,12 @@ class _DryRunRunner:
                 str(exc),
                 layer_failed=True,
             )
-            self._set_layer(
-                LAYER_SIMULATION, False, started, self._simulation_details()
-            )
+            self._set_layer(LAYER_SIMULATION, False, started, self._simulation_details())
             return False
         ok = not self._layer_has_errors(LAYER_SIMULATION)
         if not ok:
             self.top_code = self.top_code or STRATEGY_DRY_RUN_FAILED
-        self._set_layer(
-            LAYER_SIMULATION, ok, started, self._simulation_details()
-        )
+        self._set_layer(LAYER_SIMULATION, ok, started, self._simulation_details())
         return ok
 
     async def _drive_code(self) -> None:
@@ -736,18 +715,12 @@ class _DryRunRunner:
         assert isinstance(runtime, CodeLiveRuntime)
         assert self.spec is not None and self.sample is not None
         if not runtime.sandbox_active:
-            raise SandboxUnavailable(
-                "CODE dry-run 未启动 bwrap，禁止父进程回放用户代码"
-            )
+            raise SandboxUnavailable("CODE dry-run 未启动 bwrap，禁止父进程回放用户代码")
         events = _build_code_events(
             self.sample.bars,
             _plan_symbols(self.spec.plan),
-            _runtime_list(
-                self.spec.runtime_config, "evaluation_timeframes", "evaluation"
-            ),
-            _runtime_text(
-                self.spec.runtime_config, "execution_timeframe", "execution"
-            ),
+            _runtime_list(self.spec.runtime_config, "evaluation_timeframes", "evaluation"),
+            _runtime_text(self.spec.runtime_config, "execution_timeframe", "execution"),
             tuple(self.spec.code_entrypoints),
         )
         for event in events:
@@ -798,9 +771,7 @@ class _DryRunRunner:
         if self.risk is None:
             return None
         try:
-            instrument = get_instrument(
-                str(intent.symbol), str(intent.contract) or None
-            )
+            instrument = get_instrument(str(intent.symbol), str(intent.contract) or None)
         except KeyError:
             return f"品种 {intent.symbol!r} 缺少合约乘数元数据，无法估算保证金"
         price = Decimal(bar.open)
@@ -830,15 +801,11 @@ class _DryRunRunner:
         if self.risk is None:
             return
         try:
-            instrument = get_instrument(
-                str(intent.symbol), str(intent.contract) or None
-            )
+            instrument = get_instrument(str(intent.symbol), str(intent.contract) or None)
         except KeyError:
             return
         try:
-            margin = Decimal(instrument.margin_per_lot(Price(Decimal(bar.open)))) * Decimal(
-                intent.quantity
-            )
+            margin = Decimal(instrument.margin_per_lot(Price(Decimal(bar.open)))) * Decimal(intent.quantity)
         except Exception:  # noqa: BLE001 - 样例近似失败不阻断后续成交
             return
         symbol = str(intent.symbol)
@@ -871,9 +838,7 @@ class _DryRunRunner:
             payload = getattr(event, "payload", {}) or {}
             symbol = getattr(event, "symbol", None)
             rule_id = getattr(event, "rule_id", None)
-            bar_ts = getattr(event, "bar_close_ts", None) or getattr(
-                event, "ts", None
-            )
+            bar_ts = getattr(event, "bar_close_ts", None) or getattr(event, "ts", None)
             if severity == "ERROR":
                 self._add_error(
                     layer,
@@ -899,14 +864,11 @@ class _DryRunRunner:
                 continue
             if event_type == "POSITION_HELD_BLOCKED":
                 owner = payload.get("owner_rule")
-                if owner is not None and rule_id is not None and str(owner) != str(
-                    rule_id
-                ):
+                if owner is not None and rule_id is not None and str(owner) != str(rule_id):
                     self._add_error(
                         layer,
                         "OWNERSHIP_CONFLICT",
-                        f"品种 {symbol} 已有规则 {owner} 的持仓归属，当前规则 "
-                        f"{rule_id} 不能开仓",
+                        f"品种 {symbol} 已有规则 {owner} 的持仓归属，当前规则 {rule_id} 不能开仓",
                         symbol=symbol,
                         rule_id=rule_id,
                         bar_ts=bar_ts,
@@ -953,9 +915,7 @@ class _DryRunRunner:
             return
         if isinstance(exc, SandboxError):
             timeout = "超时" in str(exc)
-            code = (
-                STRATEGY_DRY_RUN_TIMEOUT if timeout else STRATEGY_DRY_RUN_UNAVAILABLE
-            )
+            code = STRATEGY_DRY_RUN_TIMEOUT if timeout else STRATEGY_DRY_RUN_UNAVAILABLE
             self.top_code = self.top_code or code
             self._add_error(layer, code, str(exc), layer_failed=True)
             return
@@ -979,9 +939,7 @@ class _DryRunRunner:
             )
             return
         self.top_code = self.top_code or STRATEGY_DRY_RUN_FAILED
-        self._add_error(
-            layer, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True
-        )
+        self._add_error(layer, DRY_RUN_INTERNAL_ERROR, str(exc), layer_failed=True)
 
     def _add_error(
         self,
@@ -996,10 +954,7 @@ class _DryRunRunner:
         layer_failed: bool = False,
     ) -> None:
         if any(
-            item.layer == layer
-            and item.code == code
-            and item.symbol == symbol
-            and item.rule_id == rule_id
+            item.layer == layer and item.code == code and item.symbol == symbol and item.rule_id == rule_id
             for item in self.errors
         ):
             return
@@ -1043,9 +998,7 @@ class _DryRunRunner:
         started: float,
         details: Mapping[str, object],
     ) -> None:
-        self.layers[name] = DryRunLayer(
-            ok=ok, duration_ms=_elapsed_ms(started), details=dict(details)
-        )
+        self.layers[name] = DryRunLayer(ok=ok, duration_ms=_elapsed_ms(started), details=dict(details))
 
     def _fail_static_input(self, code: str, message: str) -> None:
         started = time.monotonic()
@@ -1058,9 +1011,7 @@ class _DryRunRunner:
             return
         source = self.source_code
         if isinstance(source, str) and len(source.encode("utf-8")) > self.limits.max_source_bytes:
-            raise _InputTooLarge(
-                f"策略源码超过 {self.limits.max_source_bytes} 字节上限"
-            )
+            raise _InputTooLarge(f"策略源码超过 {self.limits.max_source_bytes} 字节上限")
         for name, value in (
             ("plan", self.plan),
             ("ir", self.ir),
@@ -1071,15 +1022,11 @@ class _DryRunRunner:
             if value is None:
                 continue
             if _json_size(value) > self.limits.max_json_bytes:
-                raise _InputTooLarge(
-                    f"{name} 超过 {self.limits.max_json_bytes} 字节上限"
-                )
+                raise _InputTooLarge(f"{name} 超过 {self.limits.max_json_bytes} 字节上限")
 
     def _check_spec_size(self, spec: LiveRuntimeSpec) -> None:
         if spec.code is not None and len(spec.code.encode("utf-8")) > self.limits.max_source_bytes:
-            raise _InputTooLarge(
-                f"策略源码超过 {self.limits.max_source_bytes} 字节上限"
-            )
+            raise _InputTooLarge(f"策略源码超过 {self.limits.max_source_bytes} 字节上限")
         for name, value in (
             ("plan", spec.plan),
             ("ir", spec.ir),
@@ -1090,9 +1037,7 @@ class _DryRunRunner:
             if value is None:
                 continue
             if _json_size(value) > self.limits.max_json_bytes:
-                raise _InputTooLarge(
-                    f"{name} 超过 {self.limits.max_json_bytes} 字节上限"
-                )
+                raise _InputTooLarge(f"{name} 超过 {self.limits.max_json_bytes} 字节上限")
 
     def _load_spec(self) -> LiveRuntimeSpec:
         if self.instance is not None or self.version is not None:
@@ -1101,9 +1046,7 @@ class _DryRunRunner:
                     DRY_RUN_INPUT_CONFLICT,
                     "instance 与 version 必须同时提供",
                 )
-            return load_live_spec_from_snapshot(
-                instance=self.instance, version=self.version
-            )
+            return load_live_spec_from_snapshot(instance=self.instance, version=self.version)
         return load_live_spec(
             instance_id=self.instance_id or "dry-run",
             kind=self.kind,
@@ -1153,11 +1096,7 @@ class _DryRunRunner:
         code = self.top_code
         if not ok and code is None:
             code = self._derive_failure_code()
-        message = (
-            "dry-run 通过"
-            if ok
-            else (self.errors[0].message if self.errors else "dry-run 失败")
-        )
+        message = "dry-run 通过" if ok else (self.errors[0].message if self.errors else "dry-run 失败")
         return DryRunResult(
             ok=ok,
             verdict="PASS" if ok else "FAIL",
@@ -1255,9 +1194,7 @@ async def run_dry_run(
         version=version,
     )
     try:
-        return await asyncio.wait_for(
-            runner.execute(), timeout=resolved_limits.total_seconds
-        )
+        return await asyncio.wait_for(runner.execute(), timeout=resolved_limits.total_seconds)
     except TimeoutError:
         await runner.cleanup()
         return runner.timeout_result()

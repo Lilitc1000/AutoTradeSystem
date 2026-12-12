@@ -54,12 +54,8 @@ def upgrade() -> None:
         sa.Column("lease_owner", sa.String(length=64), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("version", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
-        sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("cancelled_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["account_id"], ["trade_accounts.id"], ondelete="SET NULL"),
@@ -76,9 +72,7 @@ def upgrade() -> None:
             name="filled",
         ),
     )
-    op.create_index(
-        "ix_manual_close_tasks_account_id", "manual_close_tasks", ["account_id"], unique=False
-    )
+    op.create_index("ix_manual_close_tasks_account_id", "manual_close_tasks", ["account_id"], unique=False)
     op.create_index(
         "uq_manual_close_tasks_active",
         "manual_close_tasks",
@@ -114,12 +108,8 @@ def upgrade() -> None:
         sa.Column("last_error_code", sa.String(length=64), nullable=True),
         sa.Column("last_error", sa.Text(), nullable=True),
         sa.Column("next_retry_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
-        sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.ForeignKeyConstraint(["task_id"], ["manual_close_tasks.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("task_id", "leg_no", name="uq_manual_close_legs_task_leg"),
@@ -148,9 +138,7 @@ def upgrade() -> None:
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("submitted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
         sa.ForeignKeyConstraint(["task_id"], ["manual_close_tasks.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["leg_id"], ["manual_close_legs.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
@@ -163,12 +151,8 @@ def upgrade() -> None:
             name="filled",
         ),
     )
-    op.create_index(
-        "ix_manual_close_attempts_task_id", "manual_close_attempts", ["task_id"], unique=False
-    )
-    op.create_index(
-        "ix_manual_close_attempts_leg_id", "manual_close_attempts", ["leg_id"], unique=False
-    )
+    op.create_index("ix_manual_close_attempts_task_id", "manual_close_attempts", ["task_id"], unique=False)
+    op.create_index("ix_manual_close_attempts_leg_id", "manual_close_attempts", ["leg_id"], unique=False)
 
 
 def downgrade() -> None:

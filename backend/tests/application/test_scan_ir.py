@@ -169,17 +169,13 @@ class _FakeEngine:
         if cancel_check is not None:
             cancel_check()
         params = self.runtime.ir.get("params") or {}
-        if self.fail_on is not None and all(
-            params.get(key) == value for key, value in self.fail_on.items()
-        ):
+        if self.fail_on is not None and all(params.get(key) == value for key, value in self.fail_on.items()):
             raise RuntimeError("candidate boom")
         return SimpleNamespace(equity_curve=[], trades=[])
 
 
 def _fake_inputs() -> IrBacktestInputs:
-    return IrBacktestInputs(
-        bars={}, instruments={}, roll_book=RollBook({}), contract_map=None
-    )
+    return IrBacktestInputs(bars={}, instruments={}, roll_book=RollBook({}), contract_map=None)
 
 
 def _execute_fake(
@@ -194,9 +190,7 @@ def _execute_fake(
     monkeypatch.setattr(scan_ir, "IrRuntime", _FakeRuntime)
     monkeypatch.setattr(scan_ir, "IrBacktestEngine", _FakeEngine)
     plan = normalize_ir_scan(raw)
-    result = execute_ir_scan(
-        plan, _fake_inputs(), legacy_cost_model(), **kwargs
-    )
+    result = execute_ir_scan(plan, _fake_inputs(), legacy_cost_model(), **kwargs)
     return result, list(_FakeRuntime.instances)
 
 
@@ -238,9 +232,7 @@ class TestIrScanPreflight:
         }
         normalized = normalize_ir_scan(_raw(plan, ir))
         assert normalized.signal_intervals == ("3m", "15m")
-        assert {
-            candidate.signal_interval for candidate in normalized.candidates
-        } == {"3m"}
+        assert {candidate.signal_interval for candidate in normalized.candidates} == {"3m"}
 
     def test_candidate_params_are_cartesian_product(self) -> None:
         schema = {
@@ -269,9 +261,7 @@ class TestIrScanPreflight:
             {"mode": {"type": "enum", "label": "模式", "default": "a", "options": ["a", "b"]}},
         ],
     )
-    def test_int_only_rejects_non_int_grid(
-        self, non_int_field: dict[str, Any]
-    ) -> None:
+    def test_int_only_rejects_non_int_grid(self, non_int_field: dict[str, Any]) -> None:
         name = next(iter(non_int_field))
         schema = {**INT_SCHEMA, **non_int_field}
         params = {"lookback": 10, name: non_int_field[name]["default"]}
@@ -309,9 +299,7 @@ class TestIrScanPreflight:
             ("execution_interval", ""),
         ],
     )
-    def test_missing_plan_request_fields_are_rejected(
-        self, field: str, value: Any
-    ) -> None:
+    def test_missing_plan_request_fields_are_rejected(self, field: str, value: Any) -> None:
         """IR 请求必须显式携带 PLAN 三项；缺失/空不得静默采用 PLAN。"""
         raw = _raw(_ir_scan_plan(), _ir_payload())
         raw[field] = value
@@ -354,16 +342,12 @@ class TestIrScanPreflight:
             ("execution_interval", {"execution_interval": "15m"}),
         ],
     )
-    def test_plan_request_mismatch_is_rejected(
-        self, field: str, overrides: dict[str, Any]
-    ) -> None:
+    def test_plan_request_mismatch_is_rejected(self, field: str, overrides: dict[str, Any]) -> None:
         exc = _error(_raw(_ir_scan_plan(), _ir_payload(), **overrides), "SCAN_PLAN_MISMATCH")
         assert exc.context["field"] == field
 
     def test_shadowed_grid_param_is_rejected(self) -> None:
-        exc = _error(
-            _raw(_ir_scan_plan(), _ir_payload(rule_params={"lookback": 8})), "SCAN_PARAM_SHADOWED"
-        )
+        exc = _error(_raw(_ir_scan_plan(), _ir_payload(rule_params={"lookback": 8})), "SCAN_PARAM_SHADOWED")
         assert exc.context["param"] == "lookback"
         assert exc.context["rule_ids"] == ["demo"]
 
@@ -377,10 +361,7 @@ class TestIrScanPreflight:
         _error(raw, "SCAN_PLAN_MISMATCH")
 
     def test_grid_limits_are_kept(self) -> None:
-        schema = {
-            name: {"type": "int", "label": name, "default": 1, "min": 1}
-            for name in ("a", "b", "c")
-        }
+        schema = {name: {"type": "int", "label": name, "default": 1, "min": 1} for name in ("a", "b", "c")}
         params = {name: 1 for name in schema}
         _error(
             _raw(
@@ -420,9 +401,7 @@ class TestIrScanPreflight:
 
 
 class TestIrScanExecution:
-    def test_success_response_matches_code_schema(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_success_response_matches_code_schema(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result, runtimes = _execute_fake(monkeypatch, _raw(_ir_scan_plan(), _ir_payload()))
         assert result["strategy_id"] == "stg-ir"
         assert result["strategy_version"] == 3
@@ -447,9 +426,7 @@ class TestIrScanExecution:
             strategy_name="code",
             code_hash="h" * 64,
         )
-        code_response = build_scan_response(
-            code_plan, ScanExecution(results=[], failures=[])
-        )
+        code_response = build_scan_response(code_plan, ScanExecution(results=[], failures=[]))
         assert set(result) == set(code_response)
         metrics = SimpleNamespace(
             total_return_pct=Decimal("0"),
@@ -466,9 +443,7 @@ class TestIrScanExecution:
         )
         assert set(result["results"][0]) == row_keys
 
-    def test_partial_failure_is_isolated(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_partial_failure_is_isolated(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result, _runtimes = _execute_fake(
             monkeypatch,
             _raw(_ir_scan_plan(), _ir_payload(), grid={"lookback": [5, 7, 10]}),
@@ -479,9 +454,7 @@ class TestIrScanExecution:
         assert result["failures"][0]["code"] == "CANDIDATE_FAILED"
         assert result["failures"][0]["params"]["lookback"] == "7"
 
-    def test_all_candidates_failed_is_422(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_all_candidates_failed_is_422(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(scan_ir, "IrRuntime", _FakeRuntime)
         monkeypatch.setattr(scan_ir, "IrBacktestEngine", _FakeEngine)
         _FakeEngine.fail_on = {}
@@ -498,31 +471,23 @@ class TestIrScanExecution:
         assert exc.value.code == "SCAN_ALL_CANDIDATES_FAILED"
         assert len(exc.value.context["failures"]) == 2
 
-    def test_cancel_event_aborts_before_candidate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_cancel_event_aborts_before_candidate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(scan_ir, "IrRuntime", _FakeRuntime)
         monkeypatch.setattr(scan_ir, "IrBacktestEngine", _FakeEngine)
         event = threading.Event()
         event.set()
         plan = normalize_ir_scan(_raw(_ir_scan_plan(), _ir_payload()))
         with pytest.raises(ScanExecutionCancelled):
-            execute_ir_scan(
-                plan, _fake_inputs(), legacy_cost_model(), cancel_event=event
-            )
+            execute_ir_scan(plan, _fake_inputs(), legacy_cost_model(), cancel_event=event)
 
-    def test_exec_timeout_aborts_before_candidate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_exec_timeout_aborts_before_candidate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(scan_ir, "IrRuntime", _FakeRuntime)
         monkeypatch.setattr(scan_ir, "IrBacktestEngine", _FakeEngine)
         clock = iter([0.0, 10.0])
         monkeypatch.setattr(scan_ir, "monotonic", lambda: next(clock))
         plan = normalize_ir_scan(_raw(_ir_scan_plan(), _ir_payload()))
         with pytest.raises(ScanExecutionTimeout):
-            execute_ir_scan(
-                plan, _fake_inputs(), legacy_cost_model(), exec_timeout_seconds=0.1
-            )
+            execute_ir_scan(plan, _fake_inputs(), legacy_cost_model(), exec_timeout_seconds=0.1)
 
     def test_real_engine_runs_candidates(self) -> None:
         """真实 IrBacktestEngine 冒烟：候选只读复用行情，指标行可解析。"""

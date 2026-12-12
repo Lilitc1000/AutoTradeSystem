@@ -39,8 +39,7 @@ def _secret() -> str:
     if _ephemeral_secret is None:
         _ephemeral_secret = secrets.token_hex(32)
         logger.warning(
-            "JWT_SECRET_KEY 未配置——使用进程内随机密钥（重启后所有会话失效）。"
-            "生产环境请在 .env 配置固定密钥。"
+            "JWT_SECRET_KEY 未配置——使用进程内随机密钥（重启后所有会话失效）。生产环境请在 .env 配置固定密钥。"
         )
     return _ephemeral_secret
 
@@ -58,9 +57,7 @@ def verify_password(password: str, hashed: str) -> bool:
         algorithm, iterations, salt_hex, hash_hex = hashed.split("$")
         if algorithm != "pbkdf2_sha256":
             return False
-        digest = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
-        )
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations))
     except (AttributeError, TypeError, ValueError):
         return False
     return hmac.compare_digest(digest.hex(), hash_hex)

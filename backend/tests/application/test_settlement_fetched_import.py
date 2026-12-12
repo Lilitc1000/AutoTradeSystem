@@ -93,18 +93,14 @@ async def test_parse_fetched_settlement_invalid_base64_is_decode_failed() -> Non
 @pytest.mark.asyncio
 async def test_parse_fetched_settlement_empty_is_empty() -> None:
     with pytest.raises(FetchedSettlementError) as exc:
-        await parse_fetched_settlement(
-            base64.b64encode(b" \r\n\t").decode("ascii"), "2026-11-03"
-        )
+        await parse_fetched_settlement(base64.b64encode(b" \r\n\t").decode("ascii"), "2026-11-03")
     assert exc.value.code == "EMPTY"
 
 
 @pytest.mark.asyncio
 async def test_parse_fetched_settlement_bad_gbk_is_decode_failed() -> None:
     with pytest.raises(FetchedSettlementError) as exc:
-        await parse_fetched_settlement(
-            base64.b64encode(b"\xff\xfe").decode("ascii"), "2026-11-03"
-        )
+        await parse_fetched_settlement(base64.b64encode(b"\xff\xfe").decode("ascii"), "2026-11-03")
     assert exc.value.code == "DECODE_FAILED"
 
 
@@ -112,9 +108,7 @@ async def test_parse_fetched_settlement_bad_gbk_is_decode_failed() -> None:
 async def test_parse_fetched_settlement_byte_limit_is_too_large() -> None:
     raw = b"a" * (2 * 1024 * 1024 + 1)
     with pytest.raises(FetchedSettlementError) as exc:
-        await parse_fetched_settlement(
-            base64.b64encode(raw).decode("ascii"), "2026-11-03"
-        )
+        await parse_fetched_settlement(base64.b64encode(raw).decode("ascii"), "2026-11-03")
     assert exc.value.code == "TOO_LARGE"
 
 
@@ -122,9 +116,7 @@ async def test_parse_fetched_settlement_byte_limit_is_too_large() -> None:
 async def test_parse_fetched_settlement_line_limit_is_too_large() -> None:
     raw = b"a\n" * 20001
     with pytest.raises(FetchedSettlementError) as exc:
-        await parse_fetched_settlement(
-            base64.b64encode(raw).decode("ascii"), "2026-11-03"
-        )
+        await parse_fetched_settlement(base64.b64encode(raw).decode("ascii"), "2026-11-03")
     assert exc.value.code == "TOO_LARGE"
 
 
@@ -162,9 +154,7 @@ async def test_parse_fetched_settlement_no_funds_no_positions_is_parse_failed() 
 
 
 @pytest.mark.asyncio
-async def test_import_fetched_settlement_writes_both_tables(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_fetched_settlement_writes_both_tables(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """source='ctp'、raw_format='ctp_text'、结算行/document 同事务。"""
     await _seed_account(db, 9001)
     monkeypatch.setattr(settlement_module, "database", db)
@@ -181,15 +171,11 @@ async def test_import_fetched_settlement_writes_both_tables(
 
     async with db.session() as session:
         settlement = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.account_id == 9001)
-            )
+            await session.execute(select(models.Settlement).where(models.Settlement.account_id == 9001))
         ).scalar_one()
         document = (
             await session.execute(
-                select(models.SettlementDocument).where(
-                    models.SettlementDocument.settlement_id == settlement.id
-                )
+                select(models.SettlementDocument).where(models.SettlementDocument.settlement_id == settlement.id)
             )
         ).scalar_one()
     assert settlement.source == "ctp"
@@ -202,9 +188,7 @@ async def test_import_fetched_settlement_writes_both_tables(
 
 
 @pytest.mark.asyncio
-async def test_import_fetched_settlement_document_failure_rolls_back(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_fetched_settlement_document_failure_rolls_back(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """document 写失败 → 结算行一并回滚，两表零新行。"""
     await _seed_account(db, 9002)
     monkeypatch.setattr(settlement_module, "database", db)
@@ -221,12 +205,8 @@ async def test_import_fetched_settlement_document_failure_rolls_back(
         )
 
     async with db.session() as session:
-        assert (
-            await session.execute(select(models.Settlement))
-        ).scalars().all() == []
-        assert (
-            await session.execute(select(models.SettlementDocument))
-        ).scalars().all() == []
+        assert (await session.execute(select(models.Settlement))).scalars().all() == []
+        assert (await session.execute(select(models.SettlementDocument))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -257,21 +237,17 @@ async def test_import_fetched_settlement_already_present_skips_parse_and_write(
 
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.Settlement).where(models.Settlement.account_id == 9003)
-            )
-        ).scalars().all()
-        documents = (
-            await session.execute(select(models.SettlementDocument))
-        ).scalars().all()
+            (await session.execute(select(models.Settlement).where(models.Settlement.account_id == 9003)))
+            .scalars()
+            .all()
+        )
+        documents = (await session.execute(select(models.SettlementDocument))).scalars().all()
     assert len(rows) == 1 and rows[0].source == "simnow"
     assert documents == []
 
 
 @pytest.mark.asyncio
-async def test_import_fetched_settlement_second_run_is_already_present(
-    db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_fetched_settlement_second_run_is_already_present(db, monkeypatch: pytest.MonkeyPatch) -> None:
     """重复拉取幂等：第二次 already_present，两表仍各一行。"""
     await _seed_account(db, 9004)
     monkeypatch.setattr(settlement_module, "database", db)
@@ -288,12 +264,8 @@ async def test_import_fetched_settlement_second_run_is_already_present(
     assert first["imported"] is True
     assert second["already_present"] is True
     async with db.session() as session:
-        settlements = (
-            await session.execute(select(models.Settlement))
-        ).scalars().all()
-        documents = (
-            await session.execute(select(models.SettlementDocument))
-        ).scalars().all()
+        settlements = (await session.execute(select(models.Settlement))).scalars().all()
+        documents = (await session.execute(select(models.SettlementDocument))).scalars().all()
     assert len(settlements) == 1
     assert len(documents) == 1
 

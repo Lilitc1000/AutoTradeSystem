@@ -37,11 +37,7 @@ def test_iter_messages_times_out_without_output() -> None:
     proc = _sleeping_proc()
     try:
         with pytest.raises(ScanExecutionTimeout):
-            list(
-                iter_sandbox_messages(
-                    proc, deadline=monotonic() + 0.2, cancel_event=None
-                )
-            )
+            list(iter_sandbox_messages(proc, deadline=monotonic() + 0.2, cancel_event=None))
     finally:
         _finish(proc)
 
@@ -62,15 +58,13 @@ def test_iter_messages_reads_jsonl_until_eof() -> None:
         [
             sys.executable,
             "-c",
-            "import sys; sys.stdout.write('{\"type\": \"scan_result\"}\\n'); sys.stdout.flush()",
+            'import sys; sys.stdout.write(\'{"type": "scan_result"}\\n\'); sys.stdout.flush()',
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
     try:
-        messages = list(
-            iter_sandbox_messages(proc, deadline=None, cancel_event=None)
-        )
+        messages = list(iter_sandbox_messages(proc, deadline=None, cancel_event=None))
     finally:
         _finish(proc)
     assert messages == [{"type": "scan_result"}]

@@ -33,9 +33,7 @@ ACCOUNT_ID = 71001
 _HOLIDAYS = frozenset(date(2026, 10, day) for day in range(1, 8))
 
 
-def _install_fixed_calendar(
-    monkeypatch: pytest.MonkeyPatch, holidays: frozenset[date] = _HOLIDAYS
-) -> None:
+def _install_fixed_calendar(monkeypatch: pytest.MonkeyPatch, holidays: frozenset[date] = _HOLIDAYS) -> None:
     """把权益模块的交易日历替换为固定节假日集合，不读本地缓存/不触网。"""
 
     def _is_trading_day(day: date | datetime, **_kwargs: object) -> bool:
@@ -58,9 +56,7 @@ def _fixed_trading_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fixed_calendar(monkeypatch)
 
 
-def _trade(
-    *, ts: str, direction: str, offset: str, quantity: str, price: str
-) -> dict[str, object]:
+def _trade(*, ts: str, direction: str, offset: str, quantity: str, price: str) -> dict[str, object]:
     return {
         "contract": "rb2701",
         "direction": direction,
@@ -115,9 +111,7 @@ def test_trading_day_falls_back_to_2100_when_calendar_unavailable(
     monkeypatch.setattr(equity_module, "is_trading_day", _unavailable)
     with caplog.at_level(logging.WARNING, logger=equity_module.__name__):
         # 周五 21:30 → 回退旧口径的周六（不阻断调用方，由 test 断言降级行为）。
-        assert _trading_day(
-            datetime(2026, 11, 6, 13, 30, tzinfo=UTC)
-        ) == date(2026, 11, 7)
+        assert _trading_day(datetime(2026, 11, 6, 13, 30, tzinfo=UTC)) == date(2026, 11, 7)
     assert "交易日历不可用" in caplog.text
 
 
@@ -211,9 +205,7 @@ def test_equity_metrics_total_pnl_survives_non_positive_start() -> None:
 
 
 def test_equity_metrics_insufficient_points_returns_null() -> None:
-    one_point = _equity_metrics(
-        EquitySeries(days=(date(2026, 11, 2),), equities=(Decimal("100000"),))
-    )
+    one_point = _equity_metrics(EquitySeries(days=(date(2026, 11, 2),), equities=(Decimal("100000"),)))
     assert all(one_point[name] is None for name in METRIC_FIELDS)
     assert one_point["total_pnl"] is None
 
@@ -374,24 +366,18 @@ async def test_build_equity_curve_trade_range_follows_trading_day(
     monkeypatch.setattr(equity_module, "database", db)
 
     # 11-03 交易日：11-02 21:30 的夜盘开仓必须计入，才能与 11-03 日盘平仓配对。
-    first = await build_equity_curve(
-        ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3)
-    )
+    first = await build_equity_curve(ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3))
     assert first["metrics"]["trade_count"] == 1
     assert Decimal(first["metrics"]["expectancy"]) == Decimal("100.000000")
 
     # 11-03 21:30 的成交属于 11-04 交易日，不落进 [11-03, 11-03]；
     # 11-04 区间同样包含前一夜盘开仓。
-    second = await build_equity_curve(
-        ACCOUNT_ID, start=date(2026, 11, 4), end=date(2026, 11, 4)
-    )
+    second = await build_equity_curve(ACCOUNT_ID, start=date(2026, 11, 4), end=date(2026, 11, 4))
     assert second["metrics"]["trade_count"] == 1
     assert Decimal(second["metrics"]["expectancy"]) == Decimal("100.000000")
 
     # 跨区间：11-03 / 11-04 两个交易日各 1 笔平仓，不串区间。
-    both = await build_equity_curve(
-        ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 4)
-    )
+    both = await build_equity_curve(ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 4))
     assert both["metrics"]["trade_count"] == 2
     assert Decimal(both["metrics"]["expectancy"]) == Decimal("100.000000")
 
@@ -410,9 +396,7 @@ async def test_build_equity_curve_degrades_when_calendar_unavailable(
 
     monkeypatch.setattr(equity_module, "is_trading_day", _unavailable)
     with caplog.at_level(logging.WARNING, logger=equity_module.__name__):
-        result = await build_equity_curve(
-            ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3)
-        )
+        result = await build_equity_curve(ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3))
     assert result["metrics"]["trade_count"] == 1
     assert "交易日历不可用" in caplog.text
 
@@ -447,15 +431,11 @@ async def test_build_equity_curve_uses_settlements_without_interpolation(
     assert result["metrics"]["profit_factor"] is None
 
 
-async def test_build_equity_curve_date_filter_and_empty_range(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_build_equity_curve_date_filter_and_empty_range(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed(db)
     monkeypatch.setattr(equity_module, "database", db)
 
-    filtered = await build_equity_curve(
-        ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3)
-    )
+    filtered = await build_equity_curve(ACCOUNT_ID, start=date(2026, 11, 3), end=date(2026, 11, 3))
     assert [point["date"] for point in filtered["points"]] == ["2026-11-03"]
     assert filtered["missing"]["insufficient_points"] is True
     assert filtered["metrics"]["total_return"] is None
@@ -463,9 +443,7 @@ async def test_build_equity_curve_date_filter_and_empty_range(
     # 交易级也按范围过滤：11-03 只有平仓成交（无开仓），FIFO 无可配对 → null。
     assert filtered["metrics"]["trade_count"] is None
 
-    empty = await build_equity_curve(
-        ACCOUNT_ID, start=date(2026, 12, 1), end=date(2026, 12, 2)
-    )
+    empty = await build_equity_curve(ACCOUNT_ID, start=date(2026, 12, 1), end=date(2026, 12, 2))
     assert empty["points"] == []
     assert empty["missing"]["insufficient_points"] is True
     assert all(empty["metrics"][name] is None for name in METRIC_FIELDS)

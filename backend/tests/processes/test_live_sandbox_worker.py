@@ -197,9 +197,7 @@ class S(Strategy):
         assert ok["error"] is None
         assert len(ok["actions"]) == 1
 
-    def test_private_access_marks_fatal(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_private_access_marks_fatal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         code = """
 from futures_trading.strategy_sdk import Strategy
 
@@ -209,9 +207,7 @@ class S(Strategy):
 """
         # 静态校验本应拒绝；这里绕过以验证运行时第二道防线。
         monkeypatch.setattr(worker_module, "validate_strategy_code", lambda *a, **k: None)
-        monkeypatch.setattr(
-            "futures_trading.strategy_sdk.validate_strategy_code", lambda *a, **k: None
-        )
+        monkeypatch.setattr("futures_trading.strategy_sdk.validate_strategy_code", lambda *a, **k: None)
         worker = LiveCodeWorker(_init(code))
         result = worker.handle_bar(_message())
         assert result["private_access"] is True
@@ -220,13 +216,11 @@ class S(Strategy):
     @pytest.mark.parametrize(
         "body",
         [
-            "f = getattr\n        f(ctx, \"_runtime\")",
-            "object.__getattribute__(ctx, \"_runtime\")",
+            'f = getattr\n        f(ctx, "_runtime")',
+            'object.__getattribute__(ctx, "_runtime")',
         ],
     )
-    def test_alias_and_object_paths_are_fatal_at_runtime(
-        self, monkeypatch: pytest.MonkeyPatch, body: str
-    ) -> None:
+    def test_alias_and_object_paths_are_fatal_at_runtime(self, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
         """即使静态校验被绕过，别名/object 路径也拿不到 runtime 并终止实例。"""
         code = (
             "from futures_trading.strategy_sdk import Strategy\n"
@@ -236,9 +230,7 @@ class S(Strategy):
             f"        {body}\n"
         )
         monkeypatch.setattr(worker_module, "validate_strategy_code", lambda *a, **k: None)
-        monkeypatch.setattr(
-            "futures_trading.strategy_sdk.validate_strategy_code", lambda *a, **k: None
-        )
+        monkeypatch.setattr("futures_trading.strategy_sdk.validate_strategy_code", lambda *a, **k: None)
         worker = LiveCodeWorker(_init(code))
         result = worker.handle_bar(_message())
         assert result["private_access"] is True
@@ -266,9 +258,7 @@ class S(Strategy):
 
 class TestSandboxBoundary:
     def test_command_unshares_network_and_clears_env(self) -> None:
-        argv = build_sandbox_command(
-            worker_module="futures_trading.processes.live_sandbox_worker"
-        )
+        argv = build_sandbox_command(worker_module="futures_trading.processes.live_sandbox_worker")
         assert "--unshare-net" in argv and "--clearenv" in argv
         assert "--cap-drop" in argv and "ALL" in argv
         assert "--uid" in argv and "1000" in argv
@@ -315,15 +305,11 @@ class TestSandboxBoundary:
         )
 
     @pytest.mark.asyncio
-    async def test_bwrap_unavailable_fails_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_bwrap_unavailable_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def unavailable(**_kwargs: Any) -> list[str]:
             raise SandboxUnavailable("bwrap 不存在")
 
-        monkeypatch.setattr(
-            "futures_trading.platform.sandbox.build_sandbox_command", unavailable
-        )
+        monkeypatch.setattr("futures_trading.platform.sandbox.build_sandbox_command", unavailable)
         sandbox = SandboxProcess(
             instance_id="si-no-bwrap",
             worker_module="futures_trading.processes.live_sandbox_worker",

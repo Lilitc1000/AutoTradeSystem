@@ -94,18 +94,12 @@ def _row(
 
 
 @pytest.fixture
-async def obs_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, dict[str, int]]:
+async def obs_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, dict[str, int]]:
     """绑定测试库，建 2 个 owner + 3 个账号（含无主账号）。"""
     monkeypatch.setattr(obs, "database", db)
     async with db.session() as session:
-        user_a = WebUser(
-            username=f"obs-a-{uuid.uuid4().hex[:8]}", password_hash="x", role="user"
-        )
-        user_b = WebUser(
-            username=f"obs-b-{uuid.uuid4().hex[:8]}", password_hash="x", role="user"
-        )
+        user_a = WebUser(username=f"obs-a-{uuid.uuid4().hex[:8]}", password_hash="x", role="user")
+        user_b = WebUser(username=f"obs-b-{uuid.uuid4().hex[:8]}", password_hash="x", role="user")
         session.add_all([user_a, user_b])
         await session.flush()
         accounts = {
@@ -168,11 +162,7 @@ async def _sql_status_counts(db: Database) -> dict[str, int]:
     """独立 SQL 对照（验证 summary 不是自证）。"""
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(OrderOutbox.status, func.count(OrderOutbox.id)).group_by(
-                    OrderOutbox.status
-                )
-            )
+            await session.execute(select(OrderOutbox.status, func.count(OrderOutbox.id)).group_by(OrderOutbox.status))
         ).all()
     return {str(status): int(count) for status, count in rows}
 
@@ -265,9 +255,7 @@ class TestSummary:
         assert by_account[ids["b"]]["total"] == 2
         assert by_account[ids["orphan"]]["total"] == 1
 
-    async def test_empty_table_returns_zero_and_null_age(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_empty_table_returns_zero_and_null_age(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         data = await obs.summary(now=NOW)
         assert data["total"] == 0
         assert data["dead_count"] == 0
@@ -277,9 +265,7 @@ class TestSummary:
         assert data["by_account"] == []
         assert all(item["total"] == 0 for item in data["by_source"])
 
-    async def test_account_scope_narrows_counts(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_account_scope_narrows_counts(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         db, ids = obs_db
         await _insert(
             db,
@@ -294,9 +280,7 @@ class TestSummary:
 
 
 class TestList:
-    async def test_filters_and_limit_newest_first(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_filters_and_limit_newest_first(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         db, ids = obs_db
         await _insert(
             db,
@@ -355,17 +339,13 @@ class TestList:
             "ob-oldest",
         ]
 
-    async def test_invalid_limit_rejected(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_invalid_limit_rejected(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         with pytest.raises(ValueError, match="limit"):
             await obs.list_entries(limit=0)
         with pytest.raises(ValueError, match="limit"):
             await obs.list_entries(limit=obs.MAX_LIST_LIMIT + 1)
 
-    async def test_list_never_returns_payload(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_list_never_returns_payload(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         db, ids = obs_db
         await _insert(db, _row(account_id=ids["a"], status="PENDING"))
         items = (await obs.list_entries(limit=10))["items"]
@@ -423,9 +403,7 @@ class TestDetail:
         assert SECRET_FRONT not in rendered
         assert SECRET_AUTH not in rendered
 
-    async def test_admin_can_see_last_error(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_admin_can_see_last_error(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         db, ids = obs_db
         await _insert(
             db,
@@ -440,9 +418,7 @@ class TestDetail:
         assert entry is not None
         assert entry["last_error"] == "REDIS_UNAVAILABLE"
 
-    async def test_account_scope_hides_other_and_orphan_rows(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_account_scope_hides_other_and_orphan_rows(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         db, ids = obs_db
         await _insert(
             db,
@@ -458,9 +434,7 @@ class TestDetail:
         assert await obs.get_entry("ob-b") is not None
         assert await obs.get_entry("ob-orphan") is not None
 
-    async def test_missing_row_returns_none(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_missing_row_returns_none(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         assert await obs.get_entry("ob-not-exist") is None
 
 
@@ -482,9 +456,7 @@ class TestHealthSummary:
         assert "by_source" not in data
         assert "by_account" not in data
 
-    async def test_query_failure_returns_unknown_not_raise(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_query_failure_returns_unknown_not_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _BrokenDatabase:
             def session(self) -> Any:
                 raise RuntimeError("db down: SELECT secret FROM order_outbox")
@@ -493,9 +465,7 @@ class TestHealthSummary:
         data = await obs.health_summary()
         assert data == {"status": "unknown"}
 
-    async def test_timeout_returns_unknown(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_timeout_returns_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from contextlib import asynccontextmanager
 
         class _SlowDatabase:
@@ -510,9 +480,7 @@ class TestHealthSummary:
 
 
 class TestAccountIdsForOwner:
-    async def test_returns_only_owned_accounts(
-        self, obs_db: tuple[Database, dict[str, int]]
-    ) -> None:
+    async def test_returns_only_owned_accounts(self, obs_db: tuple[Database, dict[str, int]]) -> None:
         _, ids = obs_db
         assert await obs.account_ids_for_owner(ids["user_a"]) == [ids["a"]]
         assert await obs.account_ids_for_owner(ids["user_b"]) == [ids["b"]]
@@ -523,7 +491,5 @@ def test_fmt_decimal_reuses_order_outbox_normalization() -> None:
     from futures_trading.trading.application.execution import order_outbox
 
     assert obs._fmt_decimal(Decimal("3500.00")) == "3500"
-    assert obs._fmt_decimal(Decimal("3500.00")) == order_outbox.normalize_decimal(
-        Decimal("3500.0")
-    )
+    assert obs._fmt_decimal(Decimal("3500.00")) == order_outbox.normalize_decimal(Decimal("3500.0"))
     assert obs._fmt_decimal(None) is None

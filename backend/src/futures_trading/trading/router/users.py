@@ -108,9 +108,7 @@ async def reset(user_id: int, payload: PasswordReset, _admin: AdminUser) -> dict
 @router.put("/{user_id}/quota")
 async def put_quota(user_id: int, payload: QuotaPatch, _admin: AdminUser) -> dict[str, Any]:
     try:
-        quota = await update_quota(
-            user_id, payload.model_dump(exclude_unset=True), actor_name=_admin.username
-        )
+        quota = await update_quota(user_id, payload.model_dump(exclude_unset=True), actor_name=_admin.username)
     except KeyError as exc:
         raise _not_found(exc) from exc
     return {"quota": quota}
@@ -119,9 +117,7 @@ async def put_quota(user_id: int, payload: QuotaPatch, _admin: AdminUser) -> dic
 @router.delete("/{user_id}")
 async def remove(user_id: int, admin: AdminUser) -> dict[str, Any]:
     try:
-        stopped_instances = await delete_user(
-            user_id, actor_id=admin.id, actor_name=admin.username
-        )
+        stopped_instances = await delete_user(user_id, actor_id=admin.id, actor_name=admin.username)
     except KeyError as exc:
         raise _not_found(exc) from exc
     except ValidationError as exc:

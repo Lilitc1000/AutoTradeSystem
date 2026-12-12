@@ -133,11 +133,7 @@ def _rule(
         "timeframes": timeframes,
         "evaluate_on": evaluate_on or timeframes,
         "conditions": conditions or _condition(tf=timeframes[0]),
-        "actions": (
-            actions
-            if actions is not None
-            else [{"type": "OPEN", "direction": "LONG", "lots": 1}]
-        ),
+        "actions": (actions if actions is not None else [{"type": "OPEN", "direction": "LONG", "lots": 1}]),
         "execution": {"mode": "next_open"},
         "cooldown": {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
         "params": {},
@@ -195,8 +191,7 @@ def _spec(
 
 def _exec_bars(symbol: str = "rb", minutes: int = 1, count: int = 30) -> list[Bar]:
     return [
-        _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index))
-        for index in range(count)
+        _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index)) for index in range(count)
     ]
 
 
@@ -340,7 +335,7 @@ class TestLoadingGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+            '        ctx.open(bar.symbol, "LONG", lots=1)\n'
         )
         with pytest.raises(StrategyContractViolation) as caught:
             _spec(
@@ -357,7 +352,7 @@ class TestLoadingGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+            '        ctx.open(bar.symbol, "LONG", lots=1)\n'
         )
         spec = _spec(
             plan=_plan(source="custom_code"),
@@ -379,9 +374,7 @@ class TestLoadingGate:
 class TestBarGate:
     def test_provisional_partial_and_non_final_bars_are_rejected(self) -> None:
         runtime = create_live_runtime(_spec(ir=_ir()))
-        assert runtime.register_bar(
-            _bar("rb", 15, BASE, "3500", provisional=True)
-        ) is False
+        assert runtime.register_bar(_bar("rb", 15, BASE, "3500", provisional=True)) is False
         assert runtime.register_bar(_bar("rb", 15, BASE, "3500", partial=True)) is False
         assert runtime.register_bar(_bar("rb", 15, BASE, "3500", final=False)) is False
         assert runtime.register_bar(_bar("rb", 15, BASE, "3500", final=None)) is False
@@ -398,7 +391,7 @@ class TestBarGate:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+            '        ctx.open(bar.symbol, "LONG", lots=1)\n'
         )
         spec = _spec(
             plan=_plan(source="custom_code"),
@@ -416,9 +409,7 @@ class TestIrReplay:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=20)
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         result = replay_ir(runtime)
         assert len(result.trades) == 1
         assert result.trades[0]["ts"] == BASE + timedelta(minutes=16)
@@ -444,14 +435,9 @@ class TestIrReplay:
 
     def test_15m_signal_to_3m_execution(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
-        execution = [
-            _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-            for index in range(10)
-        ]
+        execution = [_bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(10)]
         spec = _spec(plan=_plan(execution="3m"), ir=_ir(execution="3m"))
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "3m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "3m"): execution})
         replay_ir(runtime)
         assert runtime.trades[0]["ts"] == BASE + timedelta(minutes=18)
 
@@ -471,14 +457,9 @@ class TestIrReplay:
 
     def test_lookahead_checks_pass(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
-        execution = [
-            _bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index))
-            for index in range(10)
-        ]
+        execution = [_bar("rb", 3, BASE + timedelta(minutes=3 * index), str(3500 + index)) for index in range(10)]
         spec = _spec(plan=_plan(execution="3m"), ir=_ir(execution="3m"))
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "3m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "3m"): execution})
         result = replay_ir(runtime)
         assert result.lookahead_checks > 0
         assert result.lookahead_violations == []
@@ -501,11 +482,7 @@ class TestIrReplay:
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         runtime.on_signal_bar(signal, "s1")
-        created = [
-            event
-            for event in runtime.events
-            if event.event_type == "ACTION_INTENT_CREATED"
-        ]
+        created = [event for event in runtime.events if event.event_type == "ACTION_INTENT_CREATED"]
         assert len(created) == 1
         assert len(runtime.intents) == 1
 
@@ -540,15 +517,9 @@ class TestIrReplay:
         ]
         execution = _exec_bars(count=50)
         spec = _spec(ir=_ir(rules=[rule]))
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): signals, ("rb", "1m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): signals, ("rb", "1m"): execution})
         replay_ir(runtime)
-        released = [
-            event
-            for event in runtime.events
-            if event.event_type == "OWNERSHIP_RELEASED"
-        ]
+        released = [event for event in runtime.events if event.event_type == "OWNERSHIP_RELEASED"]
         assert released
         assert released[-1].payload["release_reason"] == "FLAT"
         assert runtime.ownership_view == {}
@@ -588,13 +559,9 @@ class TestIrReplay:
         """provisional 执行 bar 不得撮合；intent 按执行窗口缺失取消。"""
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=20)
-        execution[16] = _bar(
-            "rb", 1, BASE + timedelta(minutes=16), "3600", provisional=True
-        )
+        execution[16] = _bar("rb", 1, BASE + timedelta(minutes=16), "3600", provisional=True)
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         result = replay_ir(runtime)
         assert result.trades == []
         assert result.execution_checks == 0
@@ -604,9 +571,7 @@ class TestIrReplay:
     def test_partial_and_non_final_bars_do_not_decide_on_direct_drive(self) -> None:
         """外部驱动直接调 on_signal_bar/on_execution_bar 也 fail-closed。"""
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "1m"): _exec_bars(count=5)}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars(count=5)})
         partial = _bar("rb", 15, BASE, "3500", partial=True)
         runtime.on_signal_bar(partial, "s1")
         non_final = _bar("rb", 15, BASE, "3500", final=None)
@@ -658,9 +623,7 @@ class TestRecoveryBoundary:
         next_cu = _bar("cu", 15, BASE + timedelta(minutes=15), "70100")
         restored.register_bar(next_cu)
         restored.on_signal_bar(next_cu, "s1")
-        rejected = [
-            event for event in restored.events if event.event_type == "INTENT_REJECTED"
-        ]
+        rejected = [event for event in restored.events if event.event_type == "INTENT_REJECTED"]
         assert rejected
         assert rejected[-1].payload["error_code"] == "RECOVERY_OPEN_BLOCKED"
         restored.complete_recovery()
@@ -673,14 +636,10 @@ class TestRecoveryBoundary:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=10)
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         replay_ir(runtime)
         snapshot = runtime.export_snapshot()
-        restored = create_live_runtime(
-            spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        restored = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         restored.restore_snapshot(snapshot)
         late = _bar("rb", 1, BASE - timedelta(hours=1), "3000")
         assert restored.register_bar(late) is False
@@ -694,7 +653,7 @@ class TestCodeReplay:
         "class S(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
         "        if ctx.position(bar.symbol) is None:\n"
-        "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+        '            ctx.open(bar.symbol, "LONG", lots=1)\n'
         "        else:\n"
         "            ctx.close(bar.symbol)\n"
     )
@@ -732,14 +691,8 @@ class TestCodeReplay:
         # 若窗口被算成 9:02 则 9:01 不会 hand）。
         assert opens[0].cancel_reason == "EXECUTION_WINDOW_MISSED"
         # 旧 PENDING 存活期间的新信号只能阻断，不得 SUPERSEDE。
-        assert not any(
-            event.event_type == "INTENT_SUPERSEDED" for event in result.events
-        )
-        blocked = [
-            event
-            for event in result.events
-            if event.event_type == "POSITION_HELD_BLOCKED"
-        ]
+        assert not any(event.event_type == "INTENT_SUPERSEDED" for event in result.events)
+        blocked = [event for event in result.events if event.event_type == "POSITION_HELD_BLOCKED"]
         assert blocked
         assert blocked[0].payload["owner_status"] == "PENDING"
 
@@ -762,14 +715,8 @@ class TestCodeReplay:
         assert runtime.intents[0].status == "PENDING"
         assert runtime.intents[0].intent_key == pending.intent_key
         assert runtime.intents[0].execution_open_ts == BASE + timedelta(minutes=1)
-        assert not any(
-            event.event_type == "INTENT_SUPERSEDED" for event in runtime.events
-        )
-        blocked = [
-            event
-            for event in runtime.events
-            if event.event_type == "POSITION_HELD_BLOCKED"
-        ]
+        assert not any(event.event_type == "INTENT_SUPERSEDED" for event in runtime.events)
+        blocked = [event for event in runtime.events if event.event_type == "POSITION_HELD_BLOCKED"]
         assert blocked
         assert blocked[-1].payload["owner_status"] == "PENDING"
         assert blocked[-1].payload["owner_intent_key"] == pending.intent_key
@@ -777,9 +724,7 @@ class TestCodeReplay:
     def test_code_signal_creates_intent_and_dedups(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=30)
-        runtime = self._runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = self._runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         runtime.on_signal_bar(signal, "s1")
@@ -794,24 +739,19 @@ class TestCodeReplay:
         from dataclasses import replace
 
         signal = replace(_bar("rb", 15, BASE, "3500"), contract="")
-        runtime = self._runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)}
-        )
+        runtime = self._runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)})
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.intents == ()
         assert any(
-            event.event_type == "INTENT_REJECTED"
-            and event.payload.get("error_code") == "CONTRACT_MISSING"
+            event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "CONTRACT_MISSING"
             for event in runtime.events
         )
 
     def test_code_intent_window_expires_without_executor(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=30)
-        runtime = self._runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = self._runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         intent = runtime.pending_intents[0]
@@ -825,9 +765,7 @@ class TestCodeReplay:
         first_signal = _bar("rb", 15, BASE, "3500")
         second_signal = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
         execution = _exec_bars(count=60)
-        runtime = self._runtime(
-            bars={("rb", "15m"): [first_signal, second_signal], ("rb", "1m"): execution}
-        )
+        runtime = self._runtime(bars={("rb", "15m"): [first_signal, second_signal], ("rb", "1m"): execution})
         runtime.register_bar(first_signal)
         runtime.on_signal_bar(first_signal, "s1")
         open_intent = runtime.pending_intents[0]
@@ -879,9 +817,7 @@ class TestCodeReplay:
     def test_code_replay_is_deterministic(self) -> None:
         signal = _bar("rb", 15, BASE, "3500")
         execution = _exec_bars(count=30)
-        runtime = self._runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-        )
+        runtime = self._runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
         result = runtime.replay()
         assert result.runtime_kind == "CODE"
         assert result.bars_processed > 0
@@ -893,16 +829,14 @@ class TestCodeReplay:
         "\n"
         "class S1(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+        '        ctx.open(bar.symbol, "LONG", lots=1)\n'
         "\n"
         "class S2(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
-        "        ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+        '        ctx.open(bar.symbol, "LONG", lots=1)\n'
     )
 
-    def _multi_rule_runtime(
-        self, *, bars: dict[tuple[str, str], list[Bar]]
-    ) -> CodeLiveRuntime:
+    def _multi_rule_runtime(self, *, bars: dict[tuple[str, str], list[Bar]]) -> CodeLiveRuntime:
         spec = _spec(
             plan=_plan(rule_ids=["s1", "s2"], source="custom_code"),
             kind="CODE",
@@ -916,19 +850,13 @@ class TestCodeReplay:
     def test_two_rules_same_symbol_keep_only_one_active_open(self) -> None:
         """跨 rule 同 symbol：第二个 rule 的 OPEN 被 blocked，不产生第二笔 intent。"""
         signal = _bar("rb", 15, BASE, "3500")
-        runtime = self._multi_rule_runtime(
-            bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)}
-        )
+        runtime = self._multi_rule_runtime(bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)})
         result = runtime.replay()
         opens = [intent for intent in result.intents if intent.action == "OPEN"]
         assert len(opens) == 1
         assert opens[0].rule_id == "s1"
         assert {intent.rule_id for intent in result.intents} == {"s1"}
-        blocked = [
-            event
-            for event in result.events
-            if event.event_type == "POSITION_HELD_BLOCKED"
-        ]
+        blocked = [event for event in result.events if event.event_type == "POSITION_HELD_BLOCKED"]
         assert len(blocked) == 1
         assert blocked[0].rule_id == "s2"
         assert blocked[0].payload["owner_rule"] == "s1"
@@ -958,16 +886,10 @@ class TestCodeReplay:
 
         runtime.register_bar(third)
         runtime.on_signal_bar(third, "s1")
-        closes = [
-            intent for intent in runtime.intents if intent.action == "CLOSE"
-        ]
+        closes = [intent for intent in runtime.intents if intent.action == "CLOSE"]
         assert len(closes) == 1
         assert closes[0].intent_key == close_intent.intent_key
-        blocked = [
-            event
-            for event in runtime.events
-            if event.event_type == "CLOSE_IN_FLIGHT"
-        ]
+        blocked = [event for event in runtime.events if event.event_type == "CLOSE_IN_FLIGHT"]
         assert blocked
         assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
 
@@ -978,16 +900,14 @@ CODE_OPEN_SOURCE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        if ctx.position(bar.symbol) is None:\n"
-    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '            ctx.open(bar.symbol, "LONG", lots=1)\n'
 )
 
 
 def _ir_owned_runtime() -> IrLiveRuntime:
     """IR runtime：开 1 手建立 ownership（不依赖回放撮合）。"""
     signal = _bar("rb", 15, BASE, "3500")
-    spec = _spec(
-        ir=_ir(rules=[_rule(actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}])])
-    )
+    spec = _spec(ir=_ir(rules=[_rule(actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}])]))
     runtime = create_live_runtime(
         spec,
         bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)},
@@ -1054,11 +974,7 @@ class TestExternalCloseFill:
         assert changed is True
         assert runtime.ownership_view == {}
         assert len(runtime.released_ownership) == 1
-        released = [
-            event
-            for event in runtime.events[events_before:]
-            if event.event_type == "OWNERSHIP_RELEASED"
-        ]
+        released = [event for event in runtime.events[events_before:] if event.event_type == "OWNERSHIP_RELEASED"]
         assert len(released) == 1
         assert released[0].payload["release_reason"] == "FLAT"
         assert released[0].payload["external"] is True
@@ -1108,11 +1024,7 @@ class TestExternalCloseFill:
             trade_id="trade-2",
         )
         assert runtime.ownership_view == {}
-        released = [
-            event
-            for event in runtime.events[events_before:]
-            if event.event_type == "OWNERSHIP_RELEASED"
-        ]
+        released = [event for event in runtime.events[events_before:] if event.event_type == "OWNERSHIP_RELEASED"]
         assert len(released) == 1
         assert released[0].payload["quantity"] == "0.6"
         assert released[0].payload["remaining_before"] == "0.6"
@@ -1171,10 +1083,7 @@ class TestExternalCloseFill:
             "rb", Decimal("1"), ts=BASE + timedelta(minutes=6), order_id="manual-4"
         )
         assert changed is False
-        assert not any(
-            event.event_type == "OWNERSHIP_RELEASED"
-            for event in runtime.events[events_before:]
-        )
+        assert not any(event.event_type == "OWNERSHIP_RELEASED" for event in runtime.events[events_before:])
         assert runtime.ownership_view == {}
 
 
@@ -1187,7 +1096,7 @@ class TestCodeOpenLotsAndProtection:
         "class S(Strategy):\n"
         "    def on_bar(self, ctx, bar):\n"
         "        if ctx.position(bar.symbol) is None:\n"
-        "            ctx.open(bar.symbol, \"LONG\", stop_loss=3400, take_profit=3600, reason=\"risk\")\n"
+        '            ctx.open(bar.symbol, "LONG", stop_loss=3400, take_profit=3600, reason="risk")\n'
     )
 
     def _runtime(self, code: str) -> CodeLiveRuntime:
@@ -1220,11 +1129,7 @@ class TestCodeOpenLotsAndProtection:
         assert intent.requested_lots is None
         assert intent.stop_loss_price == Decimal("3400")
         assert intent.take_profit_price == Decimal("3600")
-        created = [
-            event
-            for event in runtime.events
-            if event.event_type == "ACTION_INTENT_CREATED"
-        ]
+        created = [event for event in runtime.events if event.event_type == "ACTION_INTENT_CREATED"]
         assert created[0].payload["stop_loss_price"] == "3400"
         assert created[0].payload["take_profit_price"] == "3600"
 
@@ -1234,7 +1139,7 @@ class TestCodeOpenLotsAndProtection:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.open(bar.symbol, \"LONG\", lots=3, stop_loss=3400, take_profit=3600)\n"
+            '        ctx.open(bar.symbol, "LONG", lots=3, stop_loss=3400, take_profit=3600)\n'
         )
         runtime = self._runtime(code)
         signal = _bar("rb", 15, BASE, "3500")
@@ -1253,8 +1158,8 @@ class TestCodeOpenLotsAndProtection:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        stop = ctx.params.get(\"stop\")\n"
-            "        ctx.open(bar.symbol, \"LONG\", stop_loss=stop)\n"
+            '        stop = ctx.params.get("stop")\n'
+            '        ctx.open(bar.symbol, "LONG", stop_loss=stop)\n'
         )
         runtime = self._runtime(code)
         signal = _bar("rb", 15, BASE, "3500")
@@ -1264,8 +1169,7 @@ class TestCodeOpenLotsAndProtection:
         rejected = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("error_code") == "LOTS_RISK_UNSUPPORTED"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "LOTS_RISK_UNSUPPORTED"
         ]
         assert rejected
 
@@ -1310,7 +1214,7 @@ class TestCodeOpenLotsAndProtection:
             "\n"
             "class S(Strategy):\n"
             "    def on_bar(self, ctx, bar):\n"
-            "        ctx.open(bar.symbol, \"LONG\", lots=1, stop_loss=3600)\n"
+            '        ctx.open(bar.symbol, "LONG", lots=1, stop_loss=3600)\n'
         )
         runtime = self._runtime(code)
         signal = _bar("rb", 15, BASE, "3500")
@@ -1320,8 +1224,7 @@ class TestCodeOpenLotsAndProtection:
         rejected = [
             event
             for event in runtime.events
-            if event.event_type == "INTENT_REJECTED"
-            and event.payload.get("error_code") == "PROTECTION_INVALID"
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "PROTECTION_INVALID"
         ]
         assert rejected
 
@@ -1366,18 +1269,14 @@ def _code_runtime() -> CodeLiveRuntime:
         source_code=TestCodeReplay.CODE,
         entrypoints={"s1": "S"},
     )
-    runtime = create_live_runtime(
-        spec, bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)}
-    )
+    runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)})
     assert isinstance(runtime, CodeLiveRuntime)
     return runtime
 
 
 class TestCodeSandboxRuntime:
     @pytest.mark.asyncio
-    async def test_start_payload_has_no_parent_exec_and_roundtrip(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_start_payload_has_no_parent_exec_and_roundtrip(self, monkeypatch: pytest.MonkeyPatch) -> None:
         created: list[_FakeSandbox] = []
 
         def factory(**kwargs: Any) -> _FakeSandbox:
@@ -1434,9 +1333,7 @@ class TestCodeSandboxRuntime:
         assert runtime.sandbox_active is False
 
     @pytest.mark.asyncio
-    async def test_timeout_terminates_worker_and_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_timeout_terminates_worker_and_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         sandboxes: list[_FakeSandbox] = []
 
         def factory(**kwargs: Any) -> _FakeSandbox:
@@ -1456,9 +1353,7 @@ class TestCodeSandboxRuntime:
         assert runtime.sandbox_active is False
 
     @pytest.mark.asyncio
-    async def test_private_access_result_is_fatal(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_private_access_result_is_fatal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def factory(**_kwargs: Any) -> _FakeSandbox:
             sandbox = _FakeSandbox()
             sandbox.responses = [
@@ -1481,9 +1376,7 @@ class TestCodeSandboxRuntime:
             await runtime.evaluate_signal_bar(signal, "s1")
 
     @pytest.mark.asyncio
-    async def test_user_error_only_affects_symbol_rule(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_user_error_only_affects_symbol_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def factory(**_kwargs: Any) -> _FakeSandbox:
             sandbox = _FakeSandbox()
             sandbox.responses = [
@@ -1506,8 +1399,7 @@ class TestCodeSandboxRuntime:
         assert runtime.intents == ()
         assert runtime._states[("rb", "s1")]["error_state"] == "ERROR"
         assert any(
-            event.event_type == "STATE_INVALID"
-            and event.payload.get("error") == "RuntimeError"
+            event.event_type == "STATE_INVALID" and event.payload.get("error") == "RuntimeError"
             for event in runtime.events
         )
 
@@ -1544,9 +1436,7 @@ class TestCodeSandboxRuntime:
             source_code=TestCodeReplay.CODE,
             entrypoints={"s1": "S"},
         )
-        runtime = create_live_runtime(
-            spec, bars={("rb", "1m"): _exec_bars(count=5)}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars(count=5)})
         assert isinstance(runtime, CodeLiveRuntime)
         try:
             await runtime.start_code_sandbox()
@@ -1569,9 +1459,7 @@ class TestCodeSandboxRuntime:
             await runtime.evaluate_signal_bar(second, "s1")
             assert len(runtime.intents) == 1
             assert runtime.intents[0].status == "EXECUTING"
-            assert not any(
-                event.event_type == "INTENT_SUPERSEDED" for event in runtime.events
-            )
+            assert not any(event.event_type == "INTENT_SUPERSEDED" for event in runtime.events)
         finally:
             await runtime.stop_code_sandbox()
 
@@ -1581,9 +1469,7 @@ class TestB8C4LiveBlockAndDraining:
 
     def _pending_open(self) -> Any:
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "1m"): _exec_bars(count=20)}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars(count=20)})
         signal = _bar("rb", 15, BASE, "3500")
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
@@ -1600,20 +1486,14 @@ class TestB8C4LiveBlockAndDraining:
         assert current.cancel_reason == "DRAINING"
         assert any(event.event_type == "INTENT_CANCELLED" for event in runtime.events)
         # 重复设置不得重复取消/写事件。
-        before = len(
-            [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
-        )
+        before = len([event for event in runtime.events if event.event_type == "INTENT_CANCELLED"])
         runtime.set_draining(True)
-        after = len(
-            [event for event in runtime.events if event.event_type == "INTENT_CANCELLED"]
-        )
+        after = len([event for event in runtime.events if event.event_type == "INTENT_CANCELLED"])
         assert before == after
 
     def test_live_block_cancels_open_and_recovers(self) -> None:
         runtime, intent = self._pending_open()
-        assert runtime.set_live_blocked(
-            "QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable"
-        )
+        assert runtime.set_live_blocked("QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable")
         assert runtime.live_block_reason == "QUOTE_UNAVAILABLE"
         current = {item.intent_key: item for item in runtime.intents}[intent.intent_key]
         assert current.status == "CANCELLED"
@@ -1623,22 +1503,16 @@ class TestB8C4LiveBlockAndDraining:
         assert runtime.set_live_blocked("QUOTE_UNAVAILABLE") is False
         assert runtime.set_live_blocked(None)
         assert runtime.live_block_reason is None
-        assert any(
-            event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events
-        )
+        assert any(event.event_type == "DATA_GAP_RECOVERED" for event in runtime.events)
 
     def test_blocked_signal_does_not_create_open_intent(self) -> None:
-        runtime = create_live_runtime(
-            _spec(ir=_ir()), bars={("rb", "1m"): _exec_bars(count=20)}
-        )
+        runtime = create_live_runtime(_spec(ir=_ir()), bars={("rb", "1m"): _exec_bars(count=20)})
         runtime.set_live_blocked("DATA_GAP", detail="交易会话不可用")
         signal = _bar("rb", 15, BASE + timedelta(minutes=15), "3500")
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         assert [item for item in runtime.intents if item.action == "OPEN"] == []
-        rejected = [
-            event for event in runtime.events if event.event_type == "INTENT_REJECTED"
-        ]
+        rejected = [event for event in runtime.events if event.event_type == "INTENT_REJECTED"]
         assert rejected
         assert rejected[-1].payload.get("error_code") == "LIVE_FEED_UNAVAILABLE"
 
@@ -1700,12 +1574,8 @@ class TestB8C4QuoteBlockIsolation:
         runtime = self._two_symbol_runtime()
         opens = {item.symbol: item for item in runtime.intents if item.action == "OPEN"}
         assert set(opens) == {"rb", "cu"}
-        assert runtime.set_quote_blocked(
-            "rb", "rb2510", "QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable"
-        )
-        current = {
-            item.symbol: item for item in runtime.intents if item.action == "OPEN"
-        }
+        assert runtime.set_quote_blocked("rb", "rb2510", "QUOTE_UNAVAILABLE", detail="rb/rb2510: unavailable")
+        current = {item.symbol: item for item in runtime.intents if item.action == "OPEN"}
         assert current["rb"].status == "CANCELLED"
         assert current["rb"].cancel_reason == "QUOTE_UNAVAILABLE"
         # cu 的未执行开仓不受影响。
@@ -1714,9 +1584,7 @@ class TestB8C4QuoteBlockIsolation:
         assert runtime.quote_blocked_reason("cu", "cu2510") is None
         assert runtime.live_block_reason == "QUOTE_UNAVAILABLE"
         assert any(
-            event.event_type == "DATA_GAP"
-            and event.payload.get("scope") == "quote"
-            and event.symbol == "rb"
+            event.event_type == "DATA_GAP" and event.payload.get("scope") == "quote" and event.symbol == "rb"
             for event in runtime.events
         )
         # 恢复只清除该合约；重复/恢复幂等。
@@ -1724,23 +1592,18 @@ class TestB8C4QuoteBlockIsolation:
         assert runtime.set_quote_blocked("rb", "rb2510", None) is False
         assert runtime.quote_blocked_reason("rb", "rb2510") is None
         assert any(
-            event.event_type == "DATA_GAP_RECOVERED"
-            and event.payload.get("scope") == "quote"
+            event.event_type == "DATA_GAP_RECOVERED" and event.payload.get("scope") == "quote"
             for event in runtime.events
         )
 
     def test_quote_block_does_not_cancel_other_contract_on_same_symbol(self) -> None:
         spec = _spec(ir=_ir())
-        runtime = create_live_runtime(
-            spec, bars={("rb", "1m"): _exec_bars("rb", count=20)}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars("rb", count=20)})
         signal = _bar("rb", 15, BASE, "3500", contract="rb2510")
         runtime.register_bar(signal)
         runtime.on_signal_bar(signal, "s1")
         assert runtime.set_quote_blocked("rb", "rb2601", "QUOTE_UNAVAILABLE")
-        open_intent = next(
-            item for item in runtime.intents if item.action == "OPEN"
-        )
+        open_intent = next(item for item in runtime.intents if item.action == "OPEN")
         # 阻断的是另一个合约（换月后的合约），当前 intent 不取消。
         assert open_intent.status == "PENDING"
 
@@ -1772,9 +1635,7 @@ class TestB8CRollOwnership:
                         {
                             "to": "LONG",
                             "when": _condition(tf="1m", cmp="GT", value="3000"),
-                            "actions": [
-                                {"type": "OPEN", "direction": "LONG", "lots": 1}
-                            ],
+                            "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                         }
                     ]
                 },
@@ -1797,9 +1658,7 @@ class TestB8CRollOwnership:
             state_machine=machine,
         )
 
-    def _drive(
-        self, runtime: Any, bars: list[Bar], rule_ids: tuple[str, ...]
-    ) -> None:
+    def _drive(self, runtime: Any, bars: list[Bar], rule_ids: tuple[str, ...]) -> None:
         for item in bars:
             runtime.register_bar(item)
             for intent in runtime.execution_window(item):
@@ -1832,11 +1691,7 @@ class TestB8CRollOwnership:
         # 换月信号 bar 是新合约，但平仓必须回到 ownership 所在旧合约。
         assert closes[0].contract == roll.old_contract
         assert {item.contract for item in runtime.intents} == {roll.old_contract}
-        released = [
-            event
-            for event in runtime.events
-            if event.event_type == "OWNERSHIP_RELEASED"
-        ]
+        released = [event for event in runtime.events if event.event_type == "OWNERSHIP_RELEASED"]
         assert released and released[-1].payload["contract"] == roll.old_contract
         assert runtime.ownership_view == {}
 
@@ -1935,9 +1790,7 @@ class S(Strategy):
             source_code=code,
             entrypoints=entrypoints or {"s1": "S"},
         )
-        runtime = create_live_runtime(
-            spec, bars={("rb", "1m"): _exec_bars(count=40)}
-        )
+        runtime = create_live_runtime(spec, bars={("rb", "1m"): _exec_bars(count=40)})
         assert isinstance(runtime, CodeLiveRuntime)
         try:
             await runtime.start_code_sandbox()
@@ -1989,11 +1842,7 @@ class S(Strategy):
             # 父进程复核 lots：拒绝且不创建任何 intent（因此无订单可发布）。
             assert runtime.intents == ()
             assert runtime.pending_intents == ()
-            rejected = [
-                event
-                for event in runtime.events
-                if event.event_type == "INTENT_REJECTED"
-            ]
+            rejected = [event for event in runtime.events if event.event_type == "INTENT_REJECTED"]
             assert rejected
             assert rejected[-1].payload.get("error_code") == "LOTS_INVALID"
         finally:
@@ -2016,8 +1865,7 @@ class S(Strategy):
             blocked = [
                 event
                 for event in runtime.events
-                if event.event_type == "POSITION_HELD_BLOCKED"
-                and event.rule_id == "s2"
+                if event.event_type == "POSITION_HELD_BLOCKED" and event.rule_id == "s2"
             ]
             assert blocked
             assert blocked[-1].payload.get("owner_rule") == "s1"
@@ -2046,9 +1894,7 @@ class S(Strategy):
             assert runtime.ownership_view["rb"].rule_id == "s1"
             assert runtime.pending_intents == ()
             rejected = [
-                event
-                for event in runtime.events
-                if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
+                event for event in runtime.events if event.event_type == "INTENT_REJECTED" and event.rule_id == "s2"
             ]
             assert rejected
             assert rejected[-1].payload.get("error_code") == "NO_POSITION"
@@ -2146,18 +1992,14 @@ class TestLiveRollSeriesShift:
         runtime = create_live_runtime(spec, bars={("rb", "1m"): seed})
         runtime.seed_history({("rb", "1m"): seed})
 
-        pending = self._adjuster().on_bar_trading_day(
-            trading_day_of(live_bars[0].ts)
-        )
+        pending = self._adjuster().on_bar_trading_day(trading_day_of(live_bars[0].ts))
         assert pending == [(self._event(), {"offset": self.GAP})]
         shifted = runtime.shift_symbol_history("rb", **pending[0][1])
         assert shifted == len(seed)
         for bar in live_bars:
             assert runtime.register_bar(bar)
 
-        expected = RollBook({"rb": [self._event()]}).adjust_bars(
-            raw, mode="difference"
-        )
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw, mode="difference")
         stored = runtime._closed[("rb", "1m")]
         assert len(stored) == len(expected)
         for got, want in zip(stored, expected, strict=False):
@@ -2193,15 +2035,11 @@ class TestLiveRollSeriesShift:
         key = ("rb", "1m", "atr", params_key)
         runtime._indicator_states[key] = {}
 
-        pending = self._adjuster().on_bar_trading_day(
-            trading_day_of(live_bars[0].ts)
-        )
+        pending = self._adjuster().on_bar_trading_day(trading_day_of(live_bars[0].ts))
         runtime.shift_symbol_history("rb", **pending[0][1])
 
         # 增量状态重放 == 对 adj 期望序列（seed 段）的全新演进；prev 语义连续
-        expected = RollBook({"rb": [self._event()]}).adjust_bars(
-            raw, mode="difference"
-        )
+        expected = RollBook({"rb": [self._event()]}).adjust_bars(raw, mode="difference")
         state = runtime._indicator_states[key]
         fresh_state: dict[str, object] = {}
         window: list[Bar] = []
@@ -2218,9 +2056,7 @@ class TestLiveRollSeriesShift:
         for bar in live_bars:
             assert runtime.register_bar(bar)
         stored = runtime._closed[("rb", 1)]
-        assert [(bar.ts, bar.close, bar.adj) for bar in stored] == [
-            (bar.ts, bar.close, bar.adj) for bar in expected
-        ]
+        assert [(bar.ts, bar.close, bar.adj) for bar in stored] == [(bar.ts, bar.close, bar.adj) for bar in expected]
 
     def test_adjuster_seed_absorbs_past_events(self) -> None:
         """mark_seeded 之后的过事件不再触发；未来事件延迟到其交易日首根。"""
@@ -2232,27 +2068,19 @@ class TestLiveRollSeriesShift:
             old_price=Decimal("3200"),
             new_price=Decimal("3220"),
         )
-        adjuster = LiveRollAdjuster(
-            "rb", [self._event(), second], mode="difference"
-        )
+        adjuster = LiveRollAdjuster("rb", [self._event(), second], mode="difference")
         adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 8, 9, 0)))
-        assert adjuster.on_bar_trading_day(
-            trading_day_of(datetime(2026, 1, 9, 9, 0))
-        ) == []
-        assert adjuster.on_bar_trading_day(
-            trading_day_of(datetime(2026, 3, 5, 21, 0))
-        ) == [(second, {"offset": Decimal("20")})]
-        assert adjuster.on_bar_trading_day(
-            trading_day_of(datetime(2026, 3, 6, 9, 0))
-        ) == []
+        assert adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 1, 9, 9, 0))) == []
+        assert adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 3, 5, 21, 0))) == [
+            (second, {"offset": Decimal("20")})
+        ]
+        assert adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 3, 6, 9, 0))) == []
 
     def test_adjuster_ratio_mode_factor(self) -> None:
         adjuster = LiveRollAdjuster("rb", [self._event()], mode="ratio")
         adjuster.mark_seeded(None)
         pending = adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 1, 6, 21, 0)))
-        assert pending == [
-            (self._event(), {"factor": Decimal("3168") / Decimal("3120")})
-        ]
+        assert pending == [(self._event(), {"factor": Decimal("3168") / Decimal("3120")})]
 
     def test_ir_shift_ratio_default_matches_adjust_bars(self) -> None:
         """ratio 默认（2026-11-27）：seed 段按 ratio 精确复权 + 换月首根
@@ -2314,7 +2142,5 @@ class TestLiveRollSeriesShift:
         assert events[0].symbol == "TA"
         adjuster = LiveRollAdjuster("ta", events, mode="difference")
         adjuster.mark_seeded(trading_day_of(datetime(2026, 1, 6, 9, 1)))
-        pending = adjuster.on_bar_trading_day(
-            trading_day_of(datetime(2026, 1, 7, 9, 0))
-        )
+        pending = adjuster.on_bar_trading_day(trading_day_of(datetime(2026, 1, 7, 9, 0)))
         assert pending == [(event, {"offset": self.GAP})]

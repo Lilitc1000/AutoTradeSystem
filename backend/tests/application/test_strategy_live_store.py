@@ -59,12 +59,8 @@ BASE = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 
 def test_to_local_naive_converts_cst_boundary_without_plus_eight() -> None:
     """DB aware → 本地 naive：UTC 16:00 才跨 CST 自然日，naive 原样不 +8。"""
-    assert to_local_naive(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(
-        2026, 11, 3, 23, 59, 59
-    )
-    assert to_local_naive(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(
-        2026, 11, 4, 0, 0
-    )
+    assert to_local_naive(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == datetime(2026, 11, 3, 23, 59, 59)
+    assert to_local_naive(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == datetime(2026, 11, 4, 0, 0)
     assert to_local_naive(datetime(2026, 11, 3, 21, 0)) == datetime(2026, 11, 3, 21, 0)
 
 
@@ -140,10 +136,7 @@ def _ir() -> dict[str, object]:
 
 def _runtime() -> IrLiveRuntime:
     signal = _bar("rb", 15, BASE, "3500")
-    execution = [
-        _bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index))
-        for index in range(1, 21)
-    ]
+    execution = [_bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(1, 21)]
     spec = load_live_spec(
         instance_id="si-live-store",
         kind="IR",
@@ -151,9 +144,7 @@ def _runtime() -> IrLiveRuntime:
         ir=_ir(),
         initial_capital=Decimal("1000000"),
     )
-    runtime = create_live_runtime(
-        spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution}
-    )
+    runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): execution})
     assert isinstance(runtime, IrLiveRuntime)
     runtime.register_bar(signal)
     runtime.on_signal_bar(signal, "s1")
@@ -177,9 +168,7 @@ async def test_persist_intents_is_idempotent_and_keeps_terminal(db: Database) ->
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == pending[0].intent_key
-                )
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == pending[0].intent_key)
             )
         ).scalar_one()
         assert row.instance_id == "si-live-store"
@@ -215,9 +204,7 @@ async def test_persist_intents_is_idempotent_and_keeps_terminal(db: Database) ->
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == cancelled[0].intent_key
-                )
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == cancelled[0].intent_key)
             )
         ).scalar_one()
         assert row.status == "CANCELLED"
@@ -241,11 +228,7 @@ async def test_persist_intents_keeps_code_protection_prices(db: Database) -> Non
         }
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == "key-protect"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-protect"))
         ).scalar_one()
         assert Decimal(str(row.stop_loss_price)) == Decimal("3400")
         assert Decimal(str(row.take_profit_price)) == Decimal("3600")
@@ -270,9 +253,7 @@ async def test_terminal_intent_is_not_overwritten_by_active_snapshot(db: Databas
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == pending[0].intent_key
-                )
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == pending[0].intent_key)
             )
         ).scalar_one()
         assert row.status == "CANCELLED"
@@ -283,9 +264,7 @@ async def test_persist_events_is_idempotent_and_json_safe(db: Database) -> None:
     events = runtime.drain_events()
     assert events
     async with db.session() as session:
-        inserted = await persist_events(
-            session, instance_id="si-live-store", events=events
-        )
+        inserted = await persist_events(session, instance_id="si-live-store", events=events)
     assert inserted == len(events)
 
     async with db.session() as session:
@@ -306,9 +285,7 @@ async def test_persist_events_is_idempotent_and_json_safe(db: Database) -> None:
         json.dumps([row.payload for row in rows])
 
     async with db.session() as session:
-        repeated = await persist_events(
-            session, instance_id="si-live-store", events=events
-        )
+        repeated = await persist_events(session, instance_id="si-live-store", events=events)
     assert repeated == 0
 
 
@@ -369,31 +346,17 @@ async def test_active_open_conflict_is_skipped_with_audit_and_risk(
         rows = list(
             (
                 await session.execute(
-                    select(StrategyOrderIntent).where(
-                        StrategyOrderIntent.instance_id == "si-live-unique"
-                    )
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.instance_id == "si-live-unique")
                 )
             )
             .scalars()
             .all()
         )
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(AuditLog.action == AUDIT_INTENT_CONFLICT)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == AUDIT_INTENT_CONFLICT))).scalars().all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(RiskEvent.rule == RISK_INTENT_CONFLICT)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == RISK_INTENT_CONFLICT))).scalars().all()
         )
     assert [row.rule_id for row in rows] == ["s1"]
     assert len(audits) == 1
@@ -402,28 +365,20 @@ async def test_active_open_conflict_is_skipped_with_audit_and_risk(
     assert risks[0].instance_id == "si-live-unique"
 
 
-async def test_active_open_race_conflict_rolls_back_savepoint(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_active_open_race_conflict_rolls_back_savepoint(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """预检与插入之间被并发抢占：savepoint 捕获 IntegrityError 后跳过，
     不把异常抛给 supervisor，且证据仍随外层事务提交。
     """
     from futures_trading.trading.application.strategy.live import strategy_live_store as strategy_live_store
 
-    first = _pending_intent(
-        rule_id="s1", intent_key="race-s1", instance_id="si-live-race"
-    )
-    second = _pending_intent(
-        rule_id="s2", intent_key="race-s2", instance_id="si-live-race"
-    )
+    first = _pending_intent(rule_id="s1", intent_key="race-s1", instance_id="si-live-race")
+    second = _pending_intent(rule_id="s2", intent_key="race-s2", instance_id="si-live-race")
 
     async def no_conflict(*_args: object, **_kwargs: object) -> None:
         # 模拟并发会话在预检后、插入前占用活动键（预检查不到）。
         return None
 
-    monkeypatch.setattr(
-        strategy_live_store, "_active_intent_conflict", no_conflict
-    )
+    monkeypatch.setattr(strategy_live_store, "_active_intent_conflict", no_conflict)
     async with db.session() as session:
         assert await persist_intents(session, [first]) == {
             "inserted": 1,
@@ -443,22 +398,14 @@ async def test_active_open_race_conflict_rolls_back_savepoint(
         rows = list(
             (
                 await session.execute(
-                    select(StrategyOrderIntent).where(
-                        StrategyOrderIntent.instance_id == "si-live-race"
-                    )
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.instance_id == "si-live-race")
                 )
             )
             .scalars()
             .all()
         )
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(AuditLog.action == AUDIT_INTENT_CONFLICT)
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == AUDIT_INTENT_CONFLICT))).scalars().all()
         )
     assert [row.intent_key for row in rows] == ["race-s1"]
     assert any(row.detail["intent_key"] == "race-s2" for row in audits)
@@ -491,9 +438,7 @@ async def test_active_close_conflict_is_skipped_without_crash(db: Database) -> N
         rows = list(
             (
                 await session.execute(
-                    select(StrategyOrderIntent).where(
-                        StrategyOrderIntent.instance_id == "si-live-close-unique"
-                    )
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.instance_id == "si-live-close-unique")
                 )
             )
             .scalars()
@@ -508,9 +453,7 @@ async def test_non_active_integrity_error_is_not_swallowed(db: Database) -> None
 
     from sqlalchemy.exc import IntegrityError
 
-    first = _pending_intent(
-        rule_id="s1", intent_key="dup-id-s1", instance_id="si-live-other-unique"
-    )
+    first = _pending_intent(rule_id="s1", intent_key="dup-id-s1", instance_id="si-live-other-unique")
     second = replace(
         first,
         rule_id="s2",
@@ -532,9 +475,7 @@ async def test_non_active_integrity_error_is_not_swallowed(db: Database) -> None
         rows = list(
             (
                 await session.execute(
-                    select(StrategyOrderIntent).where(
-                        StrategyOrderIntent.instance_id == "si-live-other-unique"
-                    )
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.instance_id == "si-live-other-unique")
                 )
             )
             .scalars()
@@ -617,22 +558,16 @@ async def test_load_runtime_snapshot_restores_state_ownership_and_seq(
     runtime = _runtime()
     events = runtime.drain_events()
     async with db.session() as session:
-        await persist_symbol_states(
-            session, instance_id="si-live-snapshot", states=[state]
-        )
+        await persist_symbol_states(session, instance_id="si-live-snapshot", states=[state])
         await persist_ownership(
             session,
             instance_id="si-live-snapshot",
             account_id=7,
             active=[_ownership_view()],
         )
-        await persist_events(
-            session, instance_id="si-live-snapshot", events=events, account_id=7
-        )
+        await persist_events(session, instance_id="si-live-snapshot", events=events, account_id=7)
     async with db.session() as session:
-        snapshot = await load_runtime_snapshot(
-            session, instance_id="si-live-snapshot", kind="IR"
-        )
+        snapshot = await load_runtime_snapshot(session, instance_id="si-live-snapshot", kind="IR")
     assert snapshot.instance_id == "si-live-snapshot"
     assert snapshot.last_event_seq >= events[-1].seq
     assert snapshot.watermark == max(event.ts for event in events)
@@ -678,30 +613,26 @@ async def _seed_instance(db: Database, instance_id: str, *, last_event_seq: int 
 
 async def test_symbol_state_version_prevents_stale_overwrite(db: Database) -> None:
     """旧 version 的 symbol_state 快照不得回退新状态。"""
-    latest = SymbolStateSnapshot(
-        symbol="rb", rule_id="s1", machine_state="LONG", user_state={"phase": "LONG"}
-    )
-    stale = SymbolStateSnapshot(
-        symbol="rb", rule_id="s1", machine_state="FLAT", user_state={"phase": "FLAT"}
-    )
+    latest = SymbolStateSnapshot(symbol="rb", rule_id="s1", machine_state="LONG", user_state={"phase": "LONG"})
+    stale = SymbolStateSnapshot(symbol="rb", rule_id="s1", machine_state="FLAT", user_state={"phase": "FLAT"})
     async with db.session() as session:
-        assert await persist_symbol_states(
-            session, instance_id="si-live-ver", states=[latest], version=5
-        ) == {"inserted": 1, "updated": 0, "skipped": 0}
-        assert await persist_symbol_states(
-            session, instance_id="si-live-ver", states=[stale], version=3
-        ) == {"inserted": 0, "updated": 0, "skipped": 1}
+        assert await persist_symbol_states(session, instance_id="si-live-ver", states=[latest], version=5) == {
+            "inserted": 1,
+            "updated": 0,
+            "skipped": 0,
+        }
+        assert await persist_symbol_states(session, instance_id="si-live-ver", states=[stale], version=3) == {
+            "inserted": 0,
+            "updated": 0,
+            "skipped": 1,
+        }
     from futures_trading.trading.infrastructure.persistence.models import (
         StrategySymbolState,
     )
 
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategySymbolState).where(
-                    StrategySymbolState.instance_id == "si-live-ver"
-                )
-            )
+            await session.execute(select(StrategySymbolState).where(StrategySymbolState.instance_id == "si-live-ver"))
         ).scalar_one()
     assert row.machine_state == "LONG"
     assert row.last_event_seq == 5
@@ -730,9 +661,7 @@ async def test_ownership_version_skips_stale_snapshot(db: Database) -> None:
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.instance_id == "si-live-own-ver"
-                )
+                select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-live-own-ver")
             )
         ).scalar_one()
     assert row.remaining_qty == Decimal("0.5")
@@ -777,9 +706,7 @@ async def test_released_ownership_is_not_resurrected_by_stale_snapshot(
         rows = list(
             (
                 await session.execute(
-                    select(StrategyPositionOwnership).where(
-                        StrategyPositionOwnership.instance_id == "si-live-own-flat"
-                    )
+                    select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-live-own-flat")
                 )
             )
             .scalars()
@@ -801,7 +728,7 @@ CODE_SMOKE = (
     "class S(Strategy):\n"
     "    def on_bar(self, ctx, bar):\n"
     "        if ctx.position(bar.symbol) is None:\n"
-    "            ctx.open(bar.symbol, \"LONG\", lots=1)\n"
+    '            ctx.open(bar.symbol, "LONG", lots=1)\n'
 )
 
 
@@ -812,25 +739,18 @@ def _smoke_payload() -> tuple[Bar, dict[tuple[str, str], list[Bar]]]:
     覆盖到 09:30，运行时会按 LATE_BAR_DROPPED 正确拒绝，冒烟就测不到首根。
     """
     signal = _bar("rb", 15, SMOKE_BASE + timedelta(minutes=15), "3500")
-    execution = [
-        _bar("rb", 1, SMOKE_BASE + timedelta(minutes=index), str(3500 + index))
-        for index in range(1, 15)
-    ]
+    execution = [_bar("rb", 1, SMOKE_BASE + timedelta(minutes=index), str(3500 + index)) for index in range(1, 15)]
     return signal, {("rb", "1m"): execution}
 
 
-async def _flush_live_smoke(
-    db: Database, runtime: IrLiveRuntime | CodeLiveRuntime, instance_id: str
-) -> None:
+async def _flush_live_smoke(db: Database, runtime: IrLiveRuntime | CodeLiveRuntime, instance_id: str) -> None:
     """按 ``strategy_core._flush_live`` 的真实顺序落库（真实 PG）。"""
     events = runtime.drain_events()
     intents = runtime.drain_intents()
     snapshot = runtime.export_snapshot()
     async with db.session() as session:
         if events:
-            await persist_events(
-                session, instance_id=instance_id, events=events, account_id=7
-            )
+            await persist_events(session, instance_id=instance_id, events=events, account_id=7)
         if intents:
             await persist_intents(session, intents)
         if snapshot.states:
@@ -859,9 +779,7 @@ async def _instance_last_bar_ts(db: Database, instance_id: str) -> datetime | No
     async with db.session() as session:
         return (
             await session.execute(
-                select(StrategyInstance.last_bar_ts).where(
-                    StrategyInstance.instance_id == instance_id
-                )
+                select(StrategyInstance.last_bar_ts).where(StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one_or_none()
 
@@ -883,9 +801,7 @@ async def test_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     runtime.enable_live()
     runtime.seed_history(history)
     async with db.session() as session:
-        empty = await load_runtime_snapshot(
-            session, instance_id=instance_id, kind="IR", account_id=7
-        )
+        empty = await load_runtime_snapshot(session, instance_id=instance_id, kind="IR", account_id=7)
     assert empty.watermark is None
     runtime.restore_snapshot(empty)
     runtime.complete_recovery()
@@ -904,9 +820,7 @@ async def test_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     restarted.enable_live()
     restarted.seed_history(history)
     async with db.session() as session:
-        snapshot = await load_runtime_snapshot(
-            session, instance_id=instance_id, kind="IR", account_id=7
-        )
+        snapshot = await load_runtime_snapshot(session, instance_id=instance_id, kind="IR", account_id=7)
     assert snapshot.watermark == close_ts
     restarted.restore_snapshot(snapshot)  # C5 崩溃点 1
     await _flush_live_smoke(db, restarted, instance_id)  # C5 崩溃点 2
@@ -917,9 +831,7 @@ async def test_ir_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     next_signal = _bar("rb", 15, signal.ts + timedelta(minutes=15), "3600")
     restarted.advance_to(next_signal.ts + timedelta(minutes=15))
     assert restarted.register_bar(next_signal) is True
-    assert not any(
-        event.event_type == "LATE_BAR_DROPPED" for event in restarted.events
-    )
+    assert not any(event.event_type == "LATE_BAR_DROPPED" for event in restarted.events)
 
 
 async def test_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
@@ -942,9 +854,7 @@ async def test_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     runtime.enable_live()
     runtime.seed_history(history)
     async with db.session() as session:
-        empty = await load_runtime_snapshot(
-            session, instance_id=instance_id, kind="CODE", account_id=7
-        )
+        empty = await load_runtime_snapshot(session, instance_id=instance_id, kind="CODE", account_id=7)
     assert empty.watermark is None
     runtime.restore_snapshot(empty)
     runtime.complete_recovery()
@@ -961,9 +871,7 @@ async def test_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     restarted.enable_live()
     restarted.seed_history(history)
     async with db.session() as session:
-        snapshot = await load_runtime_snapshot(
-            session, instance_id=instance_id, kind="CODE", account_id=7
-        )
+        snapshot = await load_runtime_snapshot(session, instance_id=instance_id, kind="CODE", account_id=7)
     assert snapshot.watermark == close_ts
     restarted.restore_snapshot(snapshot)
     await _flush_live_smoke(db, restarted, instance_id)
@@ -973,9 +881,7 @@ async def test_code_first_bar_flush_and_restart_roundtrip(db: Database) -> None:
     next_signal = _bar("rb", 15, signal.ts + timedelta(minutes=15), "3600")
     restarted.advance_to(next_signal.ts + timedelta(minutes=15))
     assert restarted.register_bar(next_signal) is True
-    assert not any(
-        event.event_type == "LATE_BAR_DROPPED" for event in restarted.events
-    )
+    assert not any(event.event_type == "LATE_BAR_DROPPED" for event in restarted.events)
 
 
 # ---------------------------------------------------------------- C5 P0 ownership 占位
@@ -1035,9 +941,7 @@ async def test_reserve_open_ownership_allows_only_one_instance(db: Database) -> 
     assert await _reserve(db, "key-code", "si-code") == {"key-code"}
 
     async with db.session() as session:
-        rows = list(
-            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
-        )
+        rows = list((await session.execute(select(StrategyPositionOwnership))).scalars().all())
     assert len(rows) == 1
     assert rows[0].instance_id == "si-ir"
     assert Decimal(rows[0].remaining_qty) == Decimal("0")
@@ -1046,26 +950,10 @@ async def test_reserve_open_ownership_allows_only_one_instance(db: Database) -> 
     # 阻断必须留证据：audit + risk 各一条（后到实例可定位）。
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == AUDIT_OWNERSHIP_CONFLICT
-                    )
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(AuditLog).where(AuditLog.action == AUDIT_OWNERSHIP_CONFLICT))).scalars().all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(
-                        RiskEvent.rule == RISK_OWNERSHIP_CONFLICT
-                    )
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == RISK_OWNERSHIP_CONFLICT))).scalars().all()
         )
     assert len(audits) == 1
     assert len(risks) == 1
@@ -1079,13 +967,9 @@ async def test_reserve_open_ownership_is_atomic_under_concurrency(
 
     async def reserve(key: str, instance_id: str) -> set[str]:
         async with db.session() as session:
-            return await reserve_open_ownership(
-                session, [_reservation(key, instance_id=instance_id)]
-            )
+            return await reserve_open_ownership(session, [_reservation(key, instance_id=instance_id)])
 
-    results = await asyncio.gather(
-        reserve("key-a", "si-a"), reserve("key-b", "si-b")
-    )
+    results = await asyncio.gather(reserve("key-a", "si-a"), reserve("key-b", "si-b"))
     blocked = [item for item in results if item]
     assert len(blocked) == 1
     assert blocked[0] in ({"key-a"}, {"key-b"})
@@ -1093,9 +977,7 @@ async def test_reserve_open_ownership_is_atomic_under_concurrency(
         active = list(
             (
                 await session.execute(
-                    select(StrategyPositionOwnership).where(
-                        StrategyPositionOwnership.released_at.is_(None)
-                    )
+                    select(StrategyPositionOwnership).where(StrategyPositionOwnership.released_at.is_(None))
                 )
             )
             .scalars()
@@ -1110,9 +992,7 @@ async def test_reservation_same_instance_is_idempotent(db: Database) -> None:
     assert await _reserve(db, "key-ir", "si-ir") == set()
     assert await _reserve(db, "key-ir", "si-ir") == set()
     async with db.session() as session:
-        rows = list(
-            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
-        )
+        rows = list((await session.execute(select(StrategyPositionOwnership))).scalars().all())
     assert len(rows) == 1
     assert Decimal(rows[0].reserved_qty) == Decimal("1")
 
@@ -1122,9 +1002,7 @@ async def test_reservation_without_account_is_blocked(db: Database) -> None:
     blocked = await _reserve(db, "key-no-account", "si-x", account_id=None)
     assert blocked == {"key-no-account"}
     async with db.session() as session:
-        rows = list(
-            (await session.execute(select(StrategyPositionOwnership))).scalars().all()
-        )
+        rows = list((await session.execute(select(StrategyPositionOwnership))).scalars().all())
     assert rows == []
 
 
@@ -1134,9 +1012,7 @@ async def test_reserved_ownership_kept_until_open_intent_terminal(
     """成交前 flush（runtime 尚无 ownership）不得释放占位；intent 终态后释放。"""
     await _reserve(db, "key-open", "si-reserve")
     intent = replace(
-        _pending_intent(
-            rule_id="s1", intent_key="key-open", instance_id="si-reserve"
-        ),
+        _pending_intent(rule_id="s1", intent_key="key-open", instance_id="si-reserve"),
         symbol="ag",
         contract="ag2702",
         status="EXECUTING",
@@ -1144,16 +1020,12 @@ async def test_reserved_ownership_kept_until_open_intent_terminal(
     async with db.session() as session:
         await persist_intents(session, [intent])
         # runtime 还没有成交归属（active=[]）：占位必须保留。
-        kept = await persist_ownership(
-            session, instance_id="si-reserve", account_id=7, active=[]
-        )
+        kept = await persist_ownership(session, instance_id="si-reserve", account_id=7, active=[])
     assert kept["released"] == 0
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.instance_id == "si-reserve"
-                )
+                select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-reserve")
             )
         ).scalar_one()
         assert row.released_at is None
@@ -1171,16 +1043,12 @@ async def test_reserved_ownership_kept_until_open_intent_terminal(
                 )
             ],
         )
-        released = await persist_ownership(
-            session, instance_id="si-reserve", account_id=7, active=[]
-        )
+        released = await persist_ownership(session, instance_id="si-reserve", account_id=7, active=[])
     assert released["released"] == 1
     async with db.session() as session:
         row = (
             await session.execute(
-                select(StrategyPositionOwnership).where(
-                    StrategyPositionOwnership.instance_id == "si-reserve"
-                )
+                select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-reserve")
             )
         ).scalar_one()
     assert row.released_at is not None
@@ -1209,9 +1077,7 @@ async def test_fill_clears_reservation_and_records_position(db: Database) -> Non
         rows = list(
             (
                 await session.execute(
-                    select(StrategyPositionOwnership).where(
-                        StrategyPositionOwnership.instance_id == "si-fill"
-                    )
+                    select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-fill")
                 )
             )
             .scalars()
@@ -1239,24 +1105,14 @@ async def test_persist_ownership_conflict_is_contained(db: Database) -> None:
         rows = list(
             (
                 await session.execute(
-                    select(StrategyPositionOwnership).where(
-                        StrategyPositionOwnership.instance_id == "si-code"
-                    )
+                    select(StrategyPositionOwnership).where(StrategyPositionOwnership.instance_id == "si-code")
                 )
             )
             .scalars()
             .all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(
-                        RiskEvent.rule == RISK_OWNERSHIP_CONFLICT
-                    )
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == RISK_OWNERSHIP_CONFLICT))).scalars().all()
         )
     assert rows == []
     assert len(risks) == 1
@@ -1266,9 +1122,7 @@ async def test_runtime_snapshot_skips_unfilled_reservation(db: Database) -> None
     """重启恢复不得把占位当成已有持仓（否则永久阻止开仓）。"""
     await _reserve(db, "key-open", "si-snapshot")
     async with db.session() as session:
-        snapshot = await load_runtime_snapshot(
-            session, instance_id="si-snapshot", kind="IR", account_id=7
-        )
+        snapshot = await load_runtime_snapshot(session, instance_id="si-snapshot", kind="IR", account_id=7)
     assert snapshot.ownership == ()
 
 
@@ -1286,11 +1140,7 @@ async def test_bar_source_is_persisted_and_value_bounded(db: Database) -> None:
 
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == "key-bar-source"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-bar-source"))
         ).scalar_one()
         assert row.bar_source == "tq_fallback"
 
@@ -1310,11 +1160,7 @@ async def test_bar_source_is_persisted_and_value_bounded(db: Database) -> None:
         await persist_intents(session, [intent])
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == "key-bar-source"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-bar-source"))
         ).scalar_one()
         assert row.bar_source == "tq_fallback"
 
@@ -1323,11 +1169,7 @@ async def test_bar_source_is_persisted_and_value_bounded(db: Database) -> None:
         await persist_intents(session, [replace(intent, bar_source="ctp")])
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(StrategyOrderIntent).where(
-                    StrategyOrderIntent.intent_key == "key-bar-source"
-                )
-            )
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-bar-source"))
         ).scalar_one()
         assert row.bar_source == "tq_fallback"
 

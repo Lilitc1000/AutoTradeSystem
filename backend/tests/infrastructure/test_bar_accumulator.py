@@ -32,9 +32,7 @@ class FakeBus:
         self.closed = True
 
 
-def _bar_payload(
-    *, final: object, interval: int = 1, close: str = "3500", provisional: bool = False
-) -> dict[str, Any]:
+def _bar_payload(*, final: object, interval: int = 1, close: str = "3500", provisional: bool = False) -> dict[str, Any]:
     return {
         "symbol": "rb",
         "contract": "rb2701",
@@ -140,9 +138,7 @@ async def test_canonical_source_is_persisted_and_skip_existing(
 
     monkeypatch.setenv("ATS_PERSIST_BARS", "1")
     monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
-    bus = _PublishBus(
-        [("md.bar.rb", {**_bar_payload(final=True), "source": "ctp"})]
-    )
+    bus = _PublishBus([("md.bar.rb", {**_bar_payload(final=True), "source": "ctp"})])
 
     await BarAccumulator(bus=bus, symbols=["rb"]).run()
 
@@ -167,7 +163,5 @@ async def test_missing_source_does_not_write_legacy(
     monkeypatch.setenv("ATS_PERSIST_BARS", "1")
     monkeypatch.setattr(bar_accumulator, "append_bars", fake_append)
 
-    await BarAccumulator(
-        bus=FakeBus([("md.bar.rb", _bar_payload(final=True))]), symbols=["rb"]
-    ).run()
+    await BarAccumulator(bus=FakeBus([("md.bar.rb", _bar_payload(final=True))]), symbols=["rb"]).run()
     assert received[0]["source"] is None

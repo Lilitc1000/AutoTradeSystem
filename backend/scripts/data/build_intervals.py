@@ -64,9 +64,7 @@ logger = logging.getLogger(__name__)
 
 # 所有分钟周期均从 1m 直接聚合生成（与实时 tq_stream 共用 AGG_INTERVALS）；
 # day 由 backfill 的真实日线提供，不在本脚本生成（避免盘中聚合覆盖历史日线）。
-TARGETS_1M = {
-    name: minutes for name, minutes in AGG_INTERVALS.items() if name != "day"
-}
+TARGETS_1M = {name: minutes for name, minutes in AGG_INTERVALS.items() if name != "day"}
 # 会话探测基准日：2026-11-09 是周一。`bucket_final_at` 只依赖桶起点的
 # weekday 与时刻（session 表静态），因此可把每个 (weekday, 时:分) 归一到
 # 该基准日，避免对每个历史桶重复计算（每品种至多 7×288 种组合）。
@@ -83,7 +81,7 @@ def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     # 首根 1m 落在 09:00 桶中间，左标签仍为 09:00（与 reconcile_intervals.py
     # 桶起点回退同口径）。1m 数据已统一为
     # START 戳且干净，休盘 [10:15,10:30) 无 bar 自动丢弃，幽灵 bar 不会复现
-    #（历史上出现过的 10:30 幽灵是 END/START 混存所致，非左标签本身的问题）
+    # （历史上出现过的 10:30 幽灵是 END/START 混存所致，非左标签本身的问题）
     agg = (
         d.resample(f"{minutes}min", label="left", closed="left")
         .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
@@ -93,20 +91,14 @@ def _resample(df: pd.DataFrame, minutes: int) -> pd.DataFrame:
     return agg
 
 
-def _session_trading_mask(
-    bucket_ts: pd.Series, symbol: str, minutes: int
-) -> pd.Series:
+def _session_trading_mask(bucket_ts: pd.Series, symbol: str, minutes: int) -> pd.Series:
     """桶起点是否落在真实交易段内（session 边界，与实时聚合同口径）。
 
     与 `bucket_start` 自然左对齐配合：`bucket_final_at` 返回 None 表示该桶
     没有任何交易段（午休、收盘后、无夜盘时段），必须整桶丢弃，不能像纯
     resample 那样把非交易时段的脏 1m 混进桶里。
     """
-    key = (
-        bucket_ts.dt.day_of_week * 1440
-        + bucket_ts.dt.hour * 60
-        + bucket_ts.dt.minute
-    )
+    key = bucket_ts.dt.day_of_week * 1440 + bucket_ts.dt.hour * 60 + bucket_ts.dt.minute
     trading: dict[int, bool] = {}
     for value in key.dropna().unique():
         weekday, minute_of_day = divmod(int(value), 1440)
@@ -120,9 +112,7 @@ def _empty_agg(columns: tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype="float64") for column in columns})
 
 
-def _with_bar_identity(
-    frame: pd.DataFrame, symbol: str, minutes: int
-) -> pd.DataFrame:
+def _with_bar_identity(frame: pd.DataFrame, symbol: str, minutes: int) -> pd.DataFrame:
     """给聚合结果补 ``symbol`` / ``interval_minutes`` 两列。
 
     ``save_bars`` 对缺列只补 None（通用容错），但派生文件的新行必须自带
@@ -142,13 +132,9 @@ def _with_bar_identity(
 def _normalized_sources(frame: pd.DataFrame) -> pd.Series:
     """1m 行的受控来源（CTP-B）：缺列/NaN/未知值按 legacy。"""
     if "source" not in frame.columns:
-        return pd.Series(
-            [BAR_SOURCE_LEGACY] * len(frame), index=frame.index, dtype="object"
-        )
+        return pd.Series([BAR_SOURCE_LEGACY] * len(frame), index=frame.index, dtype="object")
     values = frame["source"].astype("string").fillna(BAR_SOURCE_LEGACY).str.lower()
-    return values.map(
-        lambda value: value if value in BAR_SOURCES else BAR_SOURCE_LEGACY
-    )
+    return values.map(lambda value: value if value in BAR_SOURCES else BAR_SOURCE_LEGACY)
 
 
 def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataFrame:
@@ -204,12 +190,7 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
     if "contract" in d.columns:
         labels = d["contract"].astype("string").fillna("")
         candidates = d["contract"].where(labels.str.len() > 0)
-        agg["contract"] = (
-            candidates.groupby(d["_bucket"], sort=True)
-            .last()
-            .reindex(base.index)
-            .to_numpy()
-        )
+        agg["contract"] = candidates.groupby(d["_bucket"], sort=True).last().reindex(base.index).to_numpy()
     # series 是实际价格来源序列：从桶内最后一根 1m 原样继承（不取非空值，
     # 末根没有 series 时该桶即为空）；1m 文件没有 series 列时不生成该列。
     if "series" in d.columns:
@@ -241,14 +222,10 @@ def _aggregate_session(df1: pd.DataFrame, symbol: str, minutes: int) -> pd.DataF
             int(mixed.sum()),
         )
         agg = agg[~mixed]
-    return _with_bar_identity(
-        agg.reset_index().rename(columns={"_bucket": "ts"}), symbol, minutes
-    )
+    return _with_bar_identity(agg.reset_index().rename(columns={"_bucket": "ts"}), symbol, minutes)
 
 
-def _attach_source_columns(
-    df1: pd.DataFrame, agg: pd.DataFrame, minutes: int, symbol: str
-) -> pd.DataFrame:
+def _attach_source_columns(df1: pd.DataFrame, agg: pd.DataFrame, minutes: int, symbol: str) -> pd.DataFrame:
     """把 1m 源行的 contract/open_interest/series（区间末值）挂到聚合结果上。
 
     F-104：只在 1m 聚合实际覆盖的 ts 上赋值。历史行（1m 未覆盖的 ts）的
@@ -265,12 +242,7 @@ def _attach_source_columns(
         # 不做 ffill：换月边界某桶全 NaN 时向前填充会用旧合约/旧 OI 冒充
         # 当前桶；NaN 留给 combine_first 用同 ts 历史值补齐，无历史值则保持
         # NaN 由 _check_no_nan_overwrite / 数据校验暴露。
-        values = (
-            work[column]
-            .resample(f"{minutes}min", label="left", closed="left")
-            .last()
-            .reindex(agg["ts"])
-        )
+        values = work[column].resample(f"{minutes}min", label="left", closed="left").last().reindex(agg["ts"])
         agg[column] = values.to_numpy()
     # CTP-B：已知来源按 ctp > tq > tdx 传播；legacy 只与未知合并，不参与
     # mixed 判定。只有同桶同时出现 ctp 与 tq 才整桶剔除（留 gap），不得生成
@@ -300,9 +272,7 @@ def _attach_source_columns(
     return agg
 
 
-def _check_no_nan_overwrite(
-    before: pd.DataFrame, after: pd.DataFrame, columns: tuple[str, ...]
-) -> None:
+def _check_no_nan_overwrite(before: pd.DataFrame, after: pd.DataFrame, columns: tuple[str, ...]) -> None:
     """合并自检：before 中非空的列值不得在 after 中变成 NaN。
 
     F-104：1m 聚合只能覆盖它实际覆盖的 ts；若历史行的 contract/OI/series 被清空，
@@ -336,9 +306,7 @@ def _aggregate_intervals(df1: pd.DataFrame, symbol: str) -> dict[str, pd.DataFra
         if session_aware:
             result[interval] = _aggregate_session(df1, symbol, minutes)
         else:
-            result[interval] = _attach_source_columns(
-                df1, _resample(df1, minutes), minutes, symbol
-            )
+            result[interval] = _attach_source_columns(df1, _resample(df1, minutes), minutes, symbol)
         # fallback 路径同样必须带身份列；已知品种在 _aggregate_session 内已设置，
         # 这里统一兜底一次，保证所有新写行 symbol/interval_minutes 非空。
         result[interval] = _with_bar_identity(result[interval], symbol, minutes)
@@ -364,14 +332,8 @@ def _incomplete_last_bucket(
     bucket = pd.Timestamp(last_ts).floor(f"{minutes}min")
     bucket_end = bucket + pd.Timedelta(minutes=minutes)
     one_ts = pd.to_datetime(df1["ts"]).dropna()
-    actual = {
-        stamp.to_pydatetime()
-        for stamp in one_ts
-        if bucket <= stamp < bucket_end
-    }
-    expected = expected_minutes(
-        symbol, bucket.to_pydatetime(), bucket_end.to_pydatetime()
-    )
+    actual = {stamp.to_pydatetime() for stamp in one_ts if bucket <= stamp < bucket_end}
+    expected = expected_minutes(symbol, bucket.to_pydatetime(), bucket_end.to_pydatetime())
     missing = sorted(expected - actual)
     return (bucket, missing) if missing else None
 
@@ -394,14 +356,10 @@ def _coerce_replace_start(
     try:
         return pd.Timestamp(datetime.fromisoformat(str(value).strip()))
     except ValueError as exc:
-        raise ValueError(
-            f"--replace-start 非法（应为 YYYY-MM-DD 或 ISO datetime）：{value!r}"
-        ) from exc
+        raise ValueError(f"--replace-start 非法（应为 YYYY-MM-DD 或 ISO datetime）：{value!r}") from exc
 
 
-def _merge_existing(
-    existing: pd.DataFrame, agg_indexed: pd.DataFrame, replace_start: pd.Timestamp
-) -> pd.DataFrame:
+def _merge_existing(existing: pd.DataFrame, agg_indexed: pd.DataFrame, replace_start: pd.Timestamp) -> pd.DataFrame:
     """按 replace-start 合并：仅允许覆盖 ``ts >= replace_start`` 的既有行。
 
     分两段处理，避免整文件覆盖删除健康历史：
@@ -421,9 +379,7 @@ def _merge_existing(
         # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复旧行
         # source，保证 replace_start 之前的历史行不被写成 tq/ctp。
         merged_older.loc[older.index, "source"] = older["source"].to_numpy()
-        _check_no_nan_overwrite(
-            older, merged_older, ("contract", "open_interest", "series")
-        )
+        _check_no_nan_overwrite(older, merged_older, ("contract", "open_interest", "series"))
 
     # 新段：agg 优先覆盖同 ts；agg 没有的 ts 用 existing 原样保留（不删除）。
     merged_newer = agg_newer.combine_first(newer)
@@ -458,8 +414,7 @@ def build_symbol(
         if incomplete is not None:
             bucket, missing = incomplete
             logger.warning(
-                "incomplete_bucket %s %s %s 缺 %d 根 1m（首个 %s）："
-                "不写/不覆盖最后桶，保留既有行",
+                "incomplete_bucket %s %s %s 缺 %d 根 1m（首个 %s）：不写/不覆盖最后桶，保留既有行",
                 symbol,
                 interval,
                 bucket.isoformat(),
@@ -487,17 +442,11 @@ def build_symbol(
         if existing is not None and not existing.empty:
             existing = existing.copy()
             existing["ts"] = pd.to_datetime(existing["ts"])
-            existing = (
-                existing.sort_values("ts")
-                .drop_duplicates(subset=["ts"], keep="last")
-                .set_index("ts")
-            )
+            existing = existing.sort_values("ts").drop_duplicates(subset=["ts"], keep="last").set_index("ts")
             # CTP-B：旧行 source 只按自身列判定（缺列/NaN/未知 → legacy），
             # 绝不能用 1m 聚合的 source 去填充既有行（旧行保持 legacy，不重写）。
             if "source" in existing.columns:
-                existing["source"] = [
-                    normalize_bar_source(value) for value in existing["source"]
-                ]
+                existing["source"] = [normalize_bar_source(value) for value in existing["source"]]
             else:
                 existing["source"] = BAR_SOURCE_LEGACY
             existing_source = existing["source"].copy()
@@ -511,15 +460,11 @@ def build_symbol(
                 # combine_first 会用 agg 的 source 填充既有行上的 NaN；显式恢复
                 # 既有行 source，保证旧行不被写成 tq/ctp。
                 merged.loc[existing.index, "source"] = existing_source.to_numpy()
-                _check_no_nan_overwrite(
-                    existing, merged, ("contract", "open_interest", "series")
-                )
+                _check_no_nan_overwrite(existing, merged, ("contract", "open_interest", "series"))
             else:
                 merged = _merge_existing(existing, agg_indexed, start)
                 # replace-start 新段允许覆盖，但旧段仍必须通过 NaN 守卫。
-                _check_no_nan_overwrite(
-                    existing, merged, ("contract", "open_interest", "series")
-                )
+                _check_no_nan_overwrite(existing, merged, ("contract", "open_interest", "series"))
             logger.info(
                 "%s %s：%s保留既有 %d 行，补充空白 %d 行",
                 symbol,
@@ -544,17 +489,12 @@ def build_symbol(
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [build_intervals] %(message)s")
-    parser = argparse.ArgumentParser(
-        description="从 1m 直接生成全部分钟周期 K 线（3m/5m/15m/30m/60m/4h）"
-    )
+    parser = argparse.ArgumentParser(description="从 1m 直接生成全部分钟周期 K 线（3m/5m/15m/30m/60m/4h）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种（默认全品种）")
     parser.add_argument(
         "--replace",
         action="store_true",
-        help=(
-            "整文件按 1m 聚合替换（默认保留既有官方分钟 K，只补空白 ts）；"
-            "仅用于离线数据修复/重建，禁止纳入实时链路"
-        ),
+        help=("整文件按 1m 聚合替换（默认保留既有官方分钟 K，只补空白 ts）；仅用于离线数据修复/重建，禁止纳入实时链路"),
     )
     parser.add_argument(
         "--replace-start",

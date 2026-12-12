@@ -45,9 +45,7 @@ class MainContractMap:
         for symbol, rows in mapping.items():
             parsed: dict[date, str] = {}
             for day_text, contract in rows.items():
-                if not _CONTRACT_RE.match(str(contract)) or not is_contract_of(
-                    str(symbol), str(contract)
-                ):
+                if not _CONTRACT_RE.match(str(contract)) or not is_contract_of(str(symbol), str(contract)):
                     continue
                 try:
                     day = date.fromisoformat(str(day_text)[:10])

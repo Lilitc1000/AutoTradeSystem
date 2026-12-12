@@ -44,9 +44,7 @@ async def _default_fill_account(db: Database) -> None:
 
 
 @pytest_asyncio.fixture
-async def writer(
-    db: Database, _default_fill_account: None, monkeypatch: pytest.MonkeyPatch
-) -> FillWriter:
+async def writer(db: Database, _default_fill_account: None, monkeypatch: pytest.MonkeyPatch) -> FillWriter:
     """FillWriter + fixture DB 注入（与 test_trading_router 同款模式）。"""
     monkeypatch.setattr(fill_writer_module, "database", db)
     return FillWriter()
@@ -154,10 +152,7 @@ class TestFillWriter:
         """ctp 来源手续费原值落库，且不产生手续费告警。"""
         await _seed_submit_projection(db, quantity="2")
         with caplog.at_level("WARNING", logger=fill_writer_module.__name__):
-            assert (
-                await writer.persist(_fill(commission="12.5", commission_source="ctp"))
-                is True
-            )
+            assert await writer.persist(_fill(commission="12.5", commission_source="ctp")) is True
         async with db.session() as session:
             trade = (await session.execute(select(models.Trade))).scalars().one()
         assert trade.commission == Decimal("12.5")
@@ -177,9 +172,7 @@ class TestFillWriter:
         assert trade.commission == Decimal("0")
         messages = [record.getMessage() for record in caplog.records]
         assert any(
-            "手续费缺失" in message
-            and "order_id=ord-1" in message
-            and "trade_id=t-1" in message
+            "手续费缺失" in message and "order_id=ord-1" in message and "trade_id=t-1" in message
             for message in messages
         )
 
@@ -189,20 +182,12 @@ class TestFillWriter:
         """柜台明确返回 0 也要可观测，不能当成正常的非零手续费。"""
         await _seed_submit_projection(db, quantity="2")
         with caplog.at_level("WARNING", logger=fill_writer_module.__name__):
-            assert (
-                await writer.persist(
-                    _fill(commission="0", commission_source="ctp_zero")
-                )
-                is True
-            )
+            assert await writer.persist(_fill(commission="0", commission_source="ctp_zero")) is True
         async with db.session() as session:
             trade = (await session.execute(select(models.Trade))).scalars().one()
         assert trade.commission == Decimal("0")
         messages = [record.getMessage() for record in caplog.records]
-        assert any(
-            "手续费为 0" in message and "来源=ctp_zero" in message
-            for message in messages
-        )
+        assert any("手续费为 0" in message and "来源=ctp_zero" in message for message in messages)
 
     async def test_missing_submit_projection_marks_quantity_unknown(
         self, writer: FillWriter, db: Database, caplog: pytest.LogCaptureFixture
@@ -244,24 +229,22 @@ class TestFillWriter:
         assert order.account_id == account_id
         assert trade.account_id == account_id  # Trade 也落账号归属
 
-    async def test_per_fill_quantity_and_cumulative_order_total(
-        self, writer: FillWriter, db: Database
-    ) -> None:
+    async def test_per_fill_quantity_and_cumulative_order_total(self, writer: FillWriter, db: Database) -> None:
         """M1/P0：提交投影 quantity=3 + 两笔成交 1/2 → trades 1/2，订单 3/3。"""
         await _seed_submit_projection(db, quantity="3")
         await writer.persist(
-            _fill(quantity="1", filled_quantity="1", avg_fill_price="3066", price="3066",
-                  trade_id="t-1", status="PARTIAL")
+            _fill(
+                quantity="1", filled_quantity="1", avg_fill_price="3066", price="3066", trade_id="t-1", status="PARTIAL"
+            )
         )
         await writer.persist(
-            _fill(quantity="2", filled_quantity="3", avg_fill_price="3068", price="3068",
-                  trade_id="t-2", status="FILLED")
+            _fill(
+                quantity="2", filled_quantity="3", avg_fill_price="3068", price="3068", trade_id="t-2", status="FILLED"
+            )
         )
         async with db.session() as session:
             order = (await session.execute(select(models.Order))).scalars().one()
-            trades = (
-                (await session.execute(select(models.Trade).order_by(models.Trade.id))).scalars().all()
-            )
+            trades = (await session.execute(select(models.Trade).order_by(models.Trade.id))).scalars().all()
             total = (await session.execute(select(func.sum(models.Trade.quantity)))).scalar_one()
         assert [trade.quantity for trade in trades] == [Decimal("1"), Decimal("2")]
         assert order.filled_quantity == Decimal("3")
@@ -269,9 +252,7 @@ class TestFillWriter:
         assert order.quantity == Decimal("3")  # 来自提交投影，不被成交累计撑大
         assert order.avg_fill_price == Decimal("3067.33333333")
 
-    async def test_duplicate_trade_id_is_idempotent(
-        self, writer: FillWriter, db: Database
-    ) -> None:
+    async def test_duplicate_trade_id_is_idempotent(self, writer: FillWriter, db: Database) -> None:
         """M16：同一 trade_id 投递 3 次只落 1 行，订单成交量不变。"""
         payload = _fill(quantity="2", filled_quantity="2", trade_id="dup-1")
         assert await writer.persist(payload) is True
@@ -279,9 +260,7 @@ class TestFillWriter:
         assert await writer.persist({**payload, "ts": "14:05:32"}) is False
         async with db.session() as session:
             order = (await session.execute(select(models.Order))).scalars().one()
-            count = (
-                await session.execute(select(func.count()).select_from(models.Trade))
-            ).scalar_one()
+            count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
             total = (await session.execute(select(func.sum(models.Trade.quantity)))).scalar_one()
         assert count == 1
         assert order.filled_quantity == Decimal("2")
@@ -311,9 +290,7 @@ class TestFillWriter:
                     session_id=2,
                 )
             )
-        await writer.persist(
-            _fill(quantity="1", filled_quantity="1", trade_id="t-dw-1", status="PARTIAL")
-        )
+        await writer.persist(_fill(quantity="1", filled_quantity="1", trade_id="t-dw-1", status="PARTIAL"))
         await writer.persist(_fill(quantity="2", filled_quantity="3", trade_id="t-dw-2"))
         async with db.session() as session:
             order = (await session.execute(select(models.Order))).scalars().one()
@@ -350,9 +327,14 @@ async def test_bracket_failure_rolls_back_fill(
         await session.flush()
         account = models.TradeAccount(
             owner_id=owner.id,
-            name="bracket-fail-account", broker_id="9999", user_id="bracket-fail-user",
-            encrypted_password="x", app_id="", encrypted_auth_code="",
-            md_front="tcp://a", trade_front="tcp://a",
+            name="bracket-fail-account",
+            broker_id="9999",
+            user_id="bracket-fail-user",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
         )
         session.add(account)
         await session.flush()
@@ -363,19 +345,11 @@ async def test_bracket_failure_rolls_back_fill(
 
     monkeypatch.setattr(fill_writer_module, "upsert_bracket_from_fill", boom)
     with pytest.raises(RuntimeError, match="bracket insert failed"):
-        await writer.persist(
-            _fill(account_id=account_id, stop_loss_price="2950", trade_id="p1-10-t1")
-        )
+        await writer.persist(_fill(account_id=account_id, stop_loss_price="2950", trade_id="p1-10-t1"))
     async with db.session() as session:
-        order_count = (
-            await session.execute(select(func.count()).select_from(models.Order))
-        ).scalar_one()
-        trade_count = (
-            await session.execute(select(func.count()).select_from(models.Trade))
-        ).scalar_one()
-        bracket_count = (
-            await session.execute(select(func.count()).select_from(models.ProtectiveOrder))
-        ).scalar_one()
+        order_count = (await session.execute(select(func.count()).select_from(models.Order))).scalar_one()
+        trade_count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
+        bracket_count = (await session.execute(select(func.count()).select_from(models.ProtectiveOrder))).scalar_one()
     assert (order_count, trade_count, bracket_count) == (0, 0, 0)
 
 
@@ -389,9 +363,14 @@ async def test_fill_with_stop_loss_creates_oco_bracket(
         await session.flush()
         account = models.TradeAccount(
             owner_id=owner.id,
-            name="bracket-account", broker_id="9999", user_id="bracket-user",
-            encrypted_password="x", app_id="", encrypted_auth_code="",
-            md_front="tcp://a", trade_front="tcp://a",
+            name="bracket-account",
+            broker_id="9999",
+            user_id="bracket-user",
+            encrypted_password="x",
+            app_id="",
+            encrypted_auth_code="",
+            md_front="tcp://a",
+            trade_front="tcp://a",
         )
         session.add(account)
         await session.flush()
@@ -405,10 +384,14 @@ async def test_fill_with_stop_loss_creates_oco_bracket(
     )
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(models.ProtectiveOrder).where(models.ProtectiveOrder.account_id == account_id)
+            (
+                await session.execute(
+                    select(models.ProtectiveOrder).where(models.ProtectiveOrder.account_id == account_id)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert {row.kind for row in rows} == {"STOP_LOSS", "TAKE_PROFIT"}
     assert {row.oco_group for row in rows} == {"ord-1"}
     assert {row.parent_order_id for row in rows} == {"ord-1"}
@@ -432,9 +415,7 @@ async def test_parse_fill_ts_uses_trade_date_across_midnight() -> None:
     assert ts.utcoffset() is not None and ts.utcoffset().total_seconds() == 0
 
 
-async def test_persist_saves_trade_date_and_uses_it_for_ts(
-    writer: FillWriter, db: Database
-) -> None:
+async def test_persist_saves_trade_date_and_uses_it_for_ts(writer: FillWriter, db: Database) -> None:
     await writer.persist(_fill(trade_date="20261103", ts="00:30:00"))
     async with db.session() as session:
         trade = (await session.execute(select(models.Trade))).scalars().one()
@@ -444,9 +425,7 @@ async def test_persist_saves_trade_date_and_uses_it_for_ts(
     assert (local.hour, local.minute) == (0, 30)
 
 
-async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
-    writer: FillWriter, db: Database
-) -> None:
+async def test_fill_writes_broker_trading_day_without_clearing_insert_time(writer: FillWriter, db: Database) -> None:
     """成交回报补订单柜台交易日，但不覆盖已有报单时间。"""
     await _seed_submit_projection(db)
     async with db.session() as session:
@@ -462,35 +441,19 @@ async def test_fill_writes_broker_trading_day_without_clearing_insert_time(
 class TestTradeIdempotencyAcrossAccounts:
     """跨账号同 trade_id 隔离；缺 account_id 一律 fail-closed。"""
 
-    async def test_missing_account_id_is_rejected_fail_closed(
-        self, writer: FillWriter, db: Database
-    ) -> None:
+    async def test_missing_account_id_is_rejected_fail_closed(self, writer: FillWriter, db: Database) -> None:
         assert await writer.persist(_fill(account_id=None, trade_id="missing-acct-1")) is False
         async with db.session() as session:
             trades = (await session.execute(select(models.Trade))).scalars().all()
         assert trades == []
 
-    async def test_same_trade_id_across_accounts_kept(
-        self, writer: FillWriter, db: Database
-    ) -> None:
+    async def test_same_trade_id_across_accounts_kept(self, writer: FillWriter, db: Database) -> None:
         account_a = await _seed_trade_account(db, user_id="idt-a")
         account_b = await _seed_trade_account(db, user_id="idt-b")
-        assert (
-            await writer.persist(
-                _fill(order_id="idt-o-a", account_id=account_a, trade_id="same-trade-id")
-            )
-            is True
-        )
-        assert (
-            await writer.persist(
-                _fill(order_id="idt-o-b", account_id=account_b, trade_id="same-trade-id")
-            )
-            is True
-        )
+        assert await writer.persist(_fill(order_id="idt-o-a", account_id=account_a, trade_id="same-trade-id")) is True
+        assert await writer.persist(_fill(order_id="idt-o-b", account_id=account_b, trade_id="same-trade-id")) is True
         async with db.session() as session:
-            rows = (
-                await session.execute(select(models.Trade).order_by(models.Trade.id))
-            ).scalars().all()
+            rows = (await session.execute(select(models.Trade).order_by(models.Trade.id))).scalars().all()
         assert [(row.account_id, row.trade_id) for row in rows] == [
             (account_a, "same-trade-id"),
             (account_b, "same-trade-id"),
@@ -505,12 +468,8 @@ class TestTradeIdempotencyAcrossAccounts:
         monkeypatch.setattr(fill_writer_module, "insert_trade_if_new", boom)
         assert await writer.persist(_fill(trade_id="integrity-1")) is False
         async with db.session() as session:
-            trade_count = (
-                await session.execute(select(func.count()).select_from(models.Trade))
-            ).scalar_one()
-            order_count = (
-                await session.execute(select(func.count()).select_from(models.Order))
-            ).scalar_one()
+            trade_count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
+            order_count = (await session.execute(select(func.count()).select_from(models.Order))).scalar_one()
         assert (trade_count, order_count) == (0, 0)  # 失败事务整体回滚
 
 
@@ -539,20 +498,22 @@ class TestFillAccountMismatch:
             )
         async with db.session() as session:
             order = (
-                await session.execute(
-                    select(models.Order).where(models.Order.order_id == "ord-mismatch")
-                )
-            ).scalars().one()
-            trade_count = (
-                await session.execute(select(func.count()).select_from(models.Trade))
-            ).scalar_one()
+                (await session.execute(select(models.Order).where(models.Order.order_id == "ord-mismatch")))
+                .scalars()
+                .one()
+            )
+            trade_count = (await session.execute(select(func.count()).select_from(models.Trade))).scalar_one()
             events = (
-                await session.execute(
-                    select(models.RiskEvent).where(
-                        models.RiskEvent.rule == fill_writer_module.FILL_ACCOUNT_MISMATCH_RULE
+                (
+                    await session.execute(
+                        select(models.RiskEvent).where(
+                            models.RiskEvent.rule == fill_writer_module.FILL_ACCOUNT_MISMATCH_RULE
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         assert trade_count == 0  # 不写跨账号成交行
         assert order.account_id == account_a
         assert order.filled_quantity == Decimal("0")

@@ -103,12 +103,8 @@ def downgrade() -> None:
         """
     )
     op.drop_column("strategy_instances", "bound_at")
-    op.drop_constraint(
-        "ck_strategy_instances_exec_env", "strategy_instances", type_="check"
-    )
+    op.drop_constraint("ck_strategy_instances_exec_env", "strategy_instances", type_="check")
     op.drop_column("strategy_instances", "execution_environment")
     op.drop_index("ix_strategy_instances_account_id", table_name="strategy_instances")
-    op.drop_constraint(
-        "fk_strategy_instances_account_id", "strategy_instances", type_="foreignkey"
-    )
+    op.drop_constraint("fk_strategy_instances_account_id", "strategy_instances", type_="foreignkey")
     op.drop_column("strategy_instances", "account_id")

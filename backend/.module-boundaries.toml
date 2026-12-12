@@ -158,6 +158,7 @@ files = [
   "trading/application/strategy/instance/query.py",
   "trading/application/strategy/instance/service.py",
   "trading/application/strategy/intent.py",
+  "trading/application/strategy/live/strategy_indicator_cache.py",
   "trading/application/strategy/live/strategy_ir_runtime.py",
   "trading/application/strategy/live/strategy_ir_validate.py",
   "trading/application/strategy/live/strategy_live_account_binding.py",

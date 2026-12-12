@@ -37,17 +37,11 @@ def _tq(ts: datetime, close: float, volume: float, oi: float) -> script.TqMinute
 
 def _l7_series(count: int = 3) -> list[script.L7Minute]:
     start = datetime(2026, 11, 20, 9, 0)
-    return [
-        _l7(start.replace(minute=index), 3500.0 + index, 100.0 + index, 60000.0 + index)
-        for index in range(count)
-    ]
+    return [_l7(start.replace(minute=index), 3500.0 + index, 100.0 + index, 60000.0 + index) for index in range(count)]
 
 
 def _minute_index(bars: list[script.L7Minute], *, close_shift: float = 0.0, oi_shift: float = 0.0) -> dict:
-    return {
-        bar.ts: _tq(bar.ts, bar.close + close_shift, bar.volume, bar.open_interest + oi_shift)
-        for bar in bars
-    }
+    return {bar.ts: _tq(bar.ts, bar.close + close_shift, bar.volume, bar.open_interest + oi_shift) for bar in bars}
 
 
 # ---------------------------------------------------------------------------

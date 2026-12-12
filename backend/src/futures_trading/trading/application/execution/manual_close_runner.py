@@ -195,9 +195,7 @@ def _position_direction(payload: dict[str, Any]) -> str:
     return "SHORT" if raw in {"3", "SHORT", "SELL", "S"} else "LONG"
 
 
-def _sum_realtime_position(
-    rows: list[Any], contract: str, position_direction: str
-) -> RealtimePosition:
+def _sum_realtime_position(rows: list[Any], contract: str, position_direction: str) -> RealtimePosition:
     today = ZERO
     yesterday = ZERO
     total = ZERO
@@ -301,10 +299,7 @@ class ManualCloseRunner:
             legs,
             TASK_MANUAL_REQUIRED,
             code=ERR_DEADLINE,
-            error=(
-                f"超过总时限 {settings.manual_close_deadline_minutes} 分钟，"
-                "已停止自动重试"
-            ),
+            error=(f"超过总时限 {settings.manual_close_deadline_minutes} 分钟，已停止自动重试"),
             now=now,
             position=position,
             risk_rule=RISK_TIMEOUT,
@@ -421,10 +416,7 @@ class ManualCloseRunner:
                 legs,
                 TASK_MANUAL_REQUIRED,
                 code=ERR_DEADLINE,
-                error=(
-                    f"超过总时限 {settings.manual_close_deadline_minutes} 分钟，"
-                    "已停止自动重试"
-                ),
+                error=(f"超过总时限 {settings.manual_close_deadline_minutes} 分钟，已停止自动重试"),
                 now=now,
                 position=position,
                 risk_rule=RISK_TIMEOUT,
@@ -504,9 +496,7 @@ class ManualCloseRunner:
                 legs = await self._load_legs(task.id)
                 await self._maybe_complete(task, legs, position=position, now=now)
             elif outcome != "SUPERSEDED":
-                await self._handle_outcome(
-                    task, legs, leg, outcome, position=position, now=now
-                )
+                await self._handle_outcome(task, legs, leg, outcome, position=position, now=now)
             return
 
         # 2) 裁剪本次计划量（不改桶：显式桶不足只裁剪，不擅自换桶）。
@@ -548,11 +538,7 @@ class ManualCloseRunner:
 
     async def _load(self, task_pk: int) -> tuple[ManualCloseTask, list[ManualCloseLeg]]:
         async with database.session() as session:
-            task = (
-                await session.execute(
-                    select(ManualCloseTask).where(ManualCloseTask.id == task_pk)
-                )
-            ).scalar_one()
+            task = (await session.execute(select(ManualCloseTask).where(ManualCloseTask.id == task_pk))).scalar_one()
             legs = await self._load_legs_with(session, task_pk)
         return task, legs
 
@@ -565,9 +551,7 @@ class ManualCloseRunner:
         return list(
             (
                 await session.execute(
-                    select(ManualCloseLeg)
-                    .where(ManualCloseLeg.task_id == task_pk)
-                    .order_by(ManualCloseLeg.leg_no)
+                    select(ManualCloseLeg).where(ManualCloseLeg.task_id == task_pk).order_by(ManualCloseLeg.leg_no)
                 )
             ).scalars()
         )
@@ -582,9 +566,7 @@ class ManualCloseRunner:
     async def _account_active(self, account_id: int) -> bool:
         async with database.session() as session:
             active = (
-                await session.execute(
-                    select(TradeAccount.is_active).where(TradeAccount.id == account_id)
-                )
+                await session.execute(select(TradeAccount.is_active).where(TradeAccount.id == account_id))
             ).scalar_one_or_none()
         return bool(active)
 
@@ -607,9 +589,7 @@ class ManualCloseRunner:
             return None, ERR_SESSION_NOT_READY, "交易会话未就绪，等待重连"
         return session, "", ""
 
-    async def _query_position(
-        self, session: Any, contract: str, position_direction: str
-    ) -> RealtimePosition | None:
+    async def _query_position(self, session: Any, contract: str, position_direction: str) -> RealtimePosition | None:
         """实时柜台持仓查询（失败返回 None，禁止回退 Redis/本地 trades）。"""
         try:
             rows = await asyncio.to_thread(session.gateway.position_snapshot)
@@ -701,9 +681,7 @@ class ManualCloseRunner:
             ).scalars()
             return [str(order_id) for order_id in rows]
 
-    async def _refresh_fills(
-        self, task: ManualCloseTask, legs: list[ManualCloseLeg], now: datetime
-    ) -> bool:
+    async def _refresh_fills(self, task: ManualCloseTask, legs: list[ManualCloseLeg], now: datetime) -> bool:
         """按订单投影汇总各 leg 累计成交（含迟到成交）；不超计划。"""
         if not legs:
             return False
@@ -723,13 +701,8 @@ class ManualCloseRunner:
                 signal_id = leg_signal_id(task.task_id, leg.leg_no)
                 filled = min(by_signal.get(signal_id, ZERO), leg.planned_quantity)
                 previous = leg.status
-                target = "FILLED" if filled >= leg.planned_quantity else (
-                    "PARTIAL" if filled > ZERO else leg.status
-                )
-                status_change = (
-                    previous not in ("FILLED", "CANCELLED", "MANUAL_REQUIRED")
-                    and target != previous
-                )
+                target = "FILLED" if filled >= leg.planned_quantity else ("PARTIAL" if filled > ZERO else leg.status)
+                status_change = previous not in ("FILLED", "CANCELLED", "MANUAL_REQUIRED") and target != previous
                 if filled != leg.filled_quantity or status_change:
                     # task/legs 来自已关闭的读取 session（detached）：直接
                     # 修改对象不会被本 session flush，必须显式 UPDATE。
@@ -739,11 +712,7 @@ class ManualCloseRunner:
                     }
                     if status_change:
                         values["status"] = target
-                    await session.execute(
-                        update(ManualCloseLeg)
-                        .where(ManualCloseLeg.id == leg.id)
-                        .values(**values)
-                    )
+                    await session.execute(update(ManualCloseLeg).where(ManualCloseLeg.id == leg.id).values(**values))
                     leg.filled_quantity = filled
                     leg.updated_at = now
                     changed = True
@@ -800,9 +769,7 @@ class ManualCloseRunner:
             return False
         inflight = await self._inflight_ids(task, legs)
         pending = [leg for leg in legs if leg.status not in ("FILLED", "CANCELLED")]
-        planned_done = (
-            task.total_planned > ZERO and task.total_filled >= task.total_planned
-        )
+        planned_done = task.total_planned > ZERO and task.total_filled >= task.total_planned
         broker_empty = position is not None and position.total <= ZERO and not inflight
         if pending and not planned_done and not broker_empty:
             return False
@@ -824,9 +791,7 @@ class ManualCloseRunner:
         )
         return True
 
-    def _build_plans(
-        self, task: ManualCloseTask, position: RealtimePosition
-    ) -> list[tuple[Offset, Decimal]]:
+    def _build_plans(self, task: ManualCloseTask, position: RealtimePosition) -> list[tuple[Offset, Decimal]]:
         requested = Decimal(task.requested_quantity)
         # 注册表异常直接上抛给 run_once → WAIT；绝不按非 SHFE 单腿盲拆。
         instrument = get_instrument(task.symbol)
@@ -855,9 +820,7 @@ class ManualCloseRunner:
             plans.append((Offset(offset), quantity))
         return plans
 
-    async def _plan(
-        self, task: ManualCloseTask, position: RealtimePosition, now: datetime
-    ) -> list[ManualCloseLeg]:
+    async def _plan(self, task: ManualCloseTask, position: RealtimePosition, now: datetime) -> list[ManualCloseLeg]:
         plans = self._build_plans(task, position)
         if not plans:
             if position.total <= ZERO:
@@ -987,11 +950,7 @@ class ManualCloseRunner:
                 if not getattr(result, "rowcount", 0):
                     return None
                 new_total = (
-                    await session.execute(
-                        select(ManualCloseTask.total_planned).where(
-                            ManualCloseTask.id == task.id
-                        )
-                    )
+                    await session.execute(select(ManualCloseTask.total_planned).where(ManualCloseTask.id == task.id))
                 ).scalar_one()
                 new_planned_total = Decimal(new_total) - (Decimal(leg.planned_quantity) - new_planned)
                 if new_planned_total < Decimal(task.total_filled):
@@ -1048,9 +1007,7 @@ class ManualCloseRunner:
         ``created_at`` 使用容差覆盖事务/时钟边界；同时排除同一 leg 其他
         attempt 的主订单键，避免快速重试时把上一 attempt 的成交重复计入。
         """
-        created_after = attempt.created_at - timedelta(
-            seconds=ATTEMPT_ORDER_TIME_TOLERANCE_SECONDS
-        )
+        created_after = attempt.created_at - timedelta(seconds=ATTEMPT_ORDER_TIME_TOLERANCE_SECONDS)
         async with database.session() as session:
             orders = await self._orders_for_signals(
                 session,
@@ -1089,9 +1046,7 @@ class ManualCloseRunner:
             rows = (
                 await session.execute(
                     select(AuditLog.detail["order_id"].astext, AuditLog.action).where(
-                        AuditLog.action.in_(
-                            (CANCEL_AUDIT_REQUEST, CANCEL_AUDIT_EXECUTOR)
-                        ),
+                        AuditLog.action.in_((CANCEL_AUDIT_REQUEST, CANCEL_AUDIT_EXECUTOR)),
                         AuditLog.detail["order_id"].astext.in_(order_ids),
                     )
                 )
@@ -1099,14 +1054,9 @@ class ManualCloseRunner:
         actions_by_order: dict[str, set[str]] = {order_id: set() for order_id in order_ids}
         for order_id, action in rows:
             actions_by_order.setdefault(str(order_id), set()).add(str(action))
-        if any(
-            CANCEL_AUDIT_REQUEST in actions for actions in actions_by_order.values()
-        ):
+        if any(CANCEL_AUDIT_REQUEST in actions for actions in actions_by_order.values()):
             return CANCEL_SOURCE_SYSTEM
-        if any(
-            CANCEL_AUDIT_EXECUTOR not in actions
-            for actions in actions_by_order.values()
-        ):
+        if any(CANCEL_AUDIT_EXECUTOR not in actions for actions in actions_by_order.values()):
             return CANCEL_SOURCE_EXTERNAL
         return CANCEL_SOURCE_EXECUTOR
 
@@ -1125,9 +1075,7 @@ class ManualCloseRunner:
         既写 RETRY_WAIT 又判完成。
         """
         orders = await self._attempt_orders(attempt)
-        unresolved = [
-            order for order in orders if str(order.status) not in FINAL_ORDER_STATUSES
-        ]
+        unresolved = [order for order in orders if str(order.status) not in FINAL_ORDER_STATUSES]
         if unresolved:
             async with database.session() as session:
                 await session.execute(
@@ -1144,11 +1092,7 @@ class ManualCloseRunner:
 
         filled = sum((Decimal(order.filled_quantity) for order in orders), ZERO)
         filled = min(filled, Decimal(attempt.requested_quantity))
-        cancelled_orders = [
-            order
-            for order in orders
-            if str(order.status) == OrderStatus.CANCELLED.value
-        ]
+        cancelled_orders = [order for order in orders if str(order.status) == OrderStatus.CANCELLED.value]
         # INV-F10-24：部分成交后被撤销同样可能是用户/外部接管。只要存在
         # 撤单且未全部成交，就必须查撤单来源；只有执行器自身追价撤单
         # （EXECUTOR_CHASE）才允许为剩余量创建下一 attempt。
@@ -1234,10 +1178,7 @@ class ManualCloseRunner:
                 legs,
                 kind="RETRYABLE",
                 code=ERR_ORDER_REJECTED,
-                error=(
-                    f"部分成交 {_fmt(leg.filled_quantity)}/{_fmt(leg.planned_quantity)} 手，"
-                    "剩余等待下一 attempt"
-                ),
+                error=(f"部分成交 {_fmt(leg.filled_quantity)}/{_fmt(leg.planned_quantity)} 手，剩余等待下一 attempt"),
                 now=now,
                 risk_rule=RISK_PARTIAL,
                 severity=RiskSeverity.MEDIUM,
@@ -1259,9 +1200,7 @@ class ManualCloseRunner:
         async with database.session() as session:
             attempt_row = (
                 await session.execute(
-                    select(ManualCloseAttempt)
-                    .where(ManualCloseAttempt.id == attempt.id)
-                    .with_for_update()
+                    select(ManualCloseAttempt).where(ManualCloseAttempt.id == attempt.id).with_for_update()
                 )
             ).scalar_one()
             attempt_row.status = status
@@ -1327,9 +1266,7 @@ class ManualCloseRunner:
             offset=offset,
             quantity=Quantity(lots),
             price_type=price_type,
-            limit_price=(
-                Price(task.limit_price) if task.limit_price is not None else None
-            ),
+            limit_price=(Price(task.limit_price) if task.limit_price is not None else None),
             signal_id=signal_id,
             account_id=task.account_id,
             round_id=f"a{attempt_no}",
@@ -1409,9 +1346,7 @@ class ManualCloseRunner:
                 )
         except SQLAlchemyError:
             # 未决唯一约束冲突/DB 不可用：不得先下柜台，等下一轮解析。
-            self._logger.exception(
-                "人工平仓 attempt 落库失败 task_id=%s leg=%s", task.task_id, leg.leg_no
-            )
+            self._logger.exception("人工平仓 attempt 落库失败 task_id=%s leg=%s", task.task_id, leg.leg_no)
             await self._defer(
                 task,
                 [leg],
@@ -1460,8 +1395,10 @@ class ManualCloseRunner:
             return
         if not reserved:
             order = await self._order_by_key(command.idempotency_key)
-            if order is not None and order.status == OrderStatus.PENDING.value and (
-                order.order_ref is None and order.reject_reason == RESERVATION_REASON
+            if (
+                order is not None
+                and order.status == OrderStatus.PENDING.value
+                and (order.order_ref is None and order.reject_reason == RESERVATION_REASON)
             ):
                 # 上次占位后未提交柜台（崩溃窗口）：置 REJECTED 后由下一
                 # attempt 用新键报价，不重复使用已占位键。
@@ -1498,9 +1435,7 @@ class ManualCloseRunner:
                 legs = await self._load_legs(task.id)
                 await self._maybe_complete(task, legs, position=None, now=now)
             elif outcome != "SUPERSEDED":
-                await self._handle_outcome(
-                    task, [leg], leg, outcome, position=None, now=now
-                )
+                await self._handle_outcome(task, [leg], leg, outcome, position=None, now=now)
             return
 
         gateway_session, code, reason = await self._session_for(task)
@@ -1575,8 +1510,7 @@ class ManualCloseRunner:
 
         if execute_error is not None or not await self._wait_ledger(
             command.signal_id or "",
-            created_after=attempt.created_at
-            - timedelta(seconds=ATTEMPT_ORDER_TIME_TOLERANCE_SECONDS),
+            created_after=attempt.created_at - timedelta(seconds=ATTEMPT_ORDER_TIME_TOLERANCE_SECONDS),
             minimum=filled,
         ):
             # 结果未知/投影未追平：保持未决，不新报、不计失败次数。
@@ -1599,9 +1533,7 @@ class ManualCloseRunner:
                 kind="UNKNOWN",
                 code=ERR_ORDER_UNKNOWN,
                 error=(
-                    f"执行结果未知: {execute_error}"
-                    if execute_error is not None
-                    else "订单/成交投影未追平执行结果"
+                    f"执行结果未知: {execute_error}" if execute_error is not None else "订单/成交投影未追平执行结果"
                 ),
                 now=now,
             )
@@ -1609,9 +1541,7 @@ class ManualCloseRunner:
 
         # 以订单投影为准解析本次 attempt（不信任执行器自报成交量）；同时
         # 查一次实时柜台持仓，供终态 result_remaining 使用（WF10-15）。
-        position = await self._query_position(
-            gateway_session, task.contract, task.position_direction
-        )
+        position = await self._query_position(gateway_session, task.contract, task.position_direction)
         outcome = await self._resolve_attempt(
             task,
             leg,
@@ -1619,36 +1549,24 @@ class ManualCloseRunner:
             position=position,
             now=now,
         )
-        if (
-            outcome in ("FILLED", "PARTIAL")
-            and self._on_filled is not None
-            and task.account_id is not None
-        ):
+        if outcome in ("FILLED", "PARTIAL") and self._on_filled is not None and task.account_id is not None:
             try:
                 await self._on_filled(int(task.account_id))
             except Exception:
-                self._logger.exception(
-                    "人工平仓成交后即时快照失败 account_id=%s", task.account_id
-                )
+                self._logger.exception("人工平仓成交后即时快照失败 account_id=%s", task.account_id)
         if outcome == "FILLED":
             legs = await self._load_legs(task.id)
             await self._maybe_complete(task, legs, position=position, now=now)
         elif outcome != "SUPERSEDED":
-            await self._handle_outcome(
-                task, [leg], leg, outcome, position=position, now=now
-            )
+            await self._handle_outcome(task, [leg], leg, outcome, position=position, now=now)
 
     async def _order_by_key(self, idempotency_key: str) -> Order | None:
         async with database.session() as session:
             return (
-                await session.execute(
-                    select(Order).where(Order.idempotency_key == idempotency_key)
-                )
+                await session.execute(select(Order).where(Order.idempotency_key == idempotency_key))
             ).scalar_one_or_none()
 
-    async def _wait_ledger(
-        self, signal_id: str, *, created_after: datetime, minimum: Decimal
-    ) -> bool:
+    async def _wait_ledger(self, signal_id: str, *, created_after: datetime, minimum: Decimal) -> bool:
         """等待订单投影覆盖执行器成交量（最多 LEDGER_WAIT_SECONDS）。"""
         if minimum <= ZERO:
             return True
@@ -1670,9 +1588,7 @@ class ManualCloseRunner:
 
     # ---------------------------------------------------------------- 重叠/让路
 
-    async def _overlap(
-        self, task: ManualCloseTask, legs: list[ManualCloseLeg], now: datetime
-    ) -> bool:
+    async def _overlap(self, task: ManualCloseTask, legs: list[ManualCloseLeg], now: datetime) -> bool:
         """保护单执行中/其他减仓委托在途时让路（避免并发超平）。
 
         只把 TRIGGERED/EXECUTING 保护单视为“正在减仓”；ARMED 仅是待命，
@@ -1681,17 +1597,21 @@ class ManualCloseRunner:
         own_signals = {leg_signal_id(task.task_id, leg.leg_no) for leg in legs}
         async with database.session() as session:
             protective = (
-                await session.execute(
-                    select(ProtectiveOrder.protective_id)
-                    .where(
-                        ProtectiveOrder.account_id == task.account_id,
-                        ProtectiveOrder.contract == task.contract,
-                        ProtectiveOrder.position_direction == task.position_direction,
-                        ProtectiveOrder.status.in_(("TRIGGERED", "EXECUTING")),
+                (
+                    await session.execute(
+                        select(ProtectiveOrder.protective_id)
+                        .where(
+                            ProtectiveOrder.account_id == task.account_id,
+                            ProtectiveOrder.contract == task.contract,
+                            ProtectiveOrder.position_direction == task.position_direction,
+                            ProtectiveOrder.status.in_(("TRIGGERED", "EXECUTING")),
+                        )
+                        .limit(1)
                     )
-                    .limit(1)
                 )
-            ).scalars().first()
+                .scalars()
+                .first()
+            )
             conditions = [
                 Order.account_id == task.account_id,
                 Order.contract == task.contract,
@@ -1721,11 +1641,7 @@ class ManualCloseRunner:
                         Order.signal_id.not_in(own_signals),
                     )
                 )
-            inflight = list(
-                (
-                    await session.execute(select(Order.order_id).where(*conditions))
-                ).scalars()
-            )
+            inflight = list((await session.execute(select(Order.order_id).where(*conditions))).scalars())
         if protective is None and not inflight:
             return False
         key = (task.id, ERR_OVERLAP)
@@ -1746,15 +1662,9 @@ class ManualCloseRunner:
 
     # ---------------------------------------------------------------- 延迟/终态
 
-    async def _defer_by_pk(
-        self, task_pk: int, *, kind: str, code: str, error: str, now: datetime
-    ) -> None:
+    async def _defer_by_pk(self, task_pk: int, *, kind: str, code: str, error: str, now: datetime) -> None:
         async with database.session() as session:
-            task = (
-                await session.execute(
-                    select(ManualCloseTask).where(ManualCloseTask.id == task_pk)
-                )
-            ).scalar_one()
+            task = (await session.execute(select(ManualCloseTask).where(ManualCloseTask.id == task_pk))).scalar_one()
             legs = await self._load_legs_with(session, task_pk)
         await self._defer(task, legs, kind=kind, code=code, error=error, now=now)
 
@@ -1801,10 +1711,7 @@ class ManualCloseRunner:
                     legs,
                     TASK_MANUAL_REQUIRED,
                     code=ERR_RETRY_EXHAUSTED,
-                    error=(
-                        f"真实失败达到 {settings.manual_close_max_retryable_failures} 次，"
-                        f"最后一次: {error}"
-                    ),
+                    error=(f"真实失败达到 {settings.manual_close_max_retryable_failures} 次，最后一次: {error}"),
                     now=now,
                     position=None,
                     risk_rule=RISK_MANUAL_REQUIRED,
@@ -1863,9 +1770,7 @@ class ManualCloseRunner:
                 if leg_to_retry:
                     values["status"] = "RETRY_WAIT"
                 await session.execute(
-                    update(ManualCloseLeg)
-                    .where(ManualCloseLeg.id == current_leg.id)
-                    .values(**values)
+                    update(ManualCloseLeg).where(ManualCloseLeg.id == current_leg.id).values(**values)
                 )
             await session.flush()
         task.status = TASK_RETRY_WAIT
@@ -1964,9 +1869,7 @@ class ManualCloseRunner:
         if status == TASK_COMPLETED and position is None:
             position = await self._safe_position(task)
             if position is None:
-                raise CompletionRequiresRealtimePosition(
-                    f"任务完成缺少实时柜台持仓 task_id={task.task_id}"
-                )
+                raise CompletionRequiresRealtimePosition(f"任务完成缺少实时柜台持仓 task_id={task.task_id}")
         if position is not None:
             remaining = position.total
             source = RESULT_SOURCE_BROKER
@@ -2005,11 +1908,7 @@ class ManualCloseRunner:
             )
             if not getattr(result, "rowcount", 0):
                 return
-            if (
-                status == TASK_COMPLETED
-                and position is not None
-                and position.total <= ZERO
-            ):
+            if status == TASK_COMPLETED and position is not None and position.total <= ZERO:
                 # F-10 P1：持仓归零与保护单撤销同一事务（INV-P1-2）。异常上抛
                 # 由 run_once 转 WAIT，任务保持 RUNNING 下轮重试，不出现
                 # “COMPLETED + ARMED 残留”。
@@ -2042,16 +1941,10 @@ class ManualCloseRunner:
                         updated_at=now,
                     )
                 )
-            if (
-                status == TASK_COMPLETED
-                and position is not None
-                and position.total <= ZERO
-            ):
+            if status == TASK_COMPLETED and position is not None and position.total <= ZERO:
                 # 与任务终态同一事务：任务 COMPLETED 与 ownership 释放/审计
                 # 要么一起提交，要么一起回滚（异常上抛由 run_once 转 WAIT）。
-                ownership_details = await self._release_ownership_in_session(
-                    session, task, now
-                )
+                ownership_details = await self._release_ownership_in_session(session, task, now)
                 for detail in ownership_details:
                     session.add(
                         AuditLog(
@@ -2073,11 +1966,7 @@ class ManualCloseRunner:
             task.completed_at = now
 
         pending_open_orders: list[str] = []
-        if (
-            status == TASK_COMPLETED
-            and position is not None
-            and position.total <= ZERO
-        ):
+        if status == TASK_COMPLETED and position is not None and position.total <= ZERO:
             # Q2：同 scope 未成交 OPEN 挂单此处只读探测，不处置。
             pending_open_orders = await self._pending_open_order_ids(task)
 
@@ -2100,17 +1989,11 @@ class ManualCloseRunner:
             "inflight_order_ids": inflight[:20],
             "auto_cancel_orders": False,
             "protective_auto_cancel_count": len(protective_cancel_details),
-            "protective_auto_cancel_ids": [
-                item["protective_id"] for item in protective_cancel_details
-            ][:20],
+            "protective_auto_cancel_ids": [item["protective_id"] for item in protective_cancel_details][:20],
             "protective_auto_cancel_skipped": protective_cancel_skipped,
             "pending_open_orders": pending_open_orders,
         }
-        action = (
-            "manual_close.task.completed"
-            if status == TASK_COMPLETED
-            else "manual_close.task.manual_required"
-        )
+        action = "manual_close.task.completed" if status == TASK_COMPLETED else "manual_close.task.manual_required"
         await self._audit(action, detail)
         await self._audit("manual_close.task.result", detail)
         if pending_open_orders:
@@ -2199,8 +2082,7 @@ class ManualCloseRunner:
             )
         if details:
             self._logger.info(
-                "人工平仓完成释放 ownership task_id=%s account_id=%s symbol=%s "
-                "contract=%s direction=%s rows=%s",
+                "人工平仓完成释放 ownership task_id=%s account_id=%s symbol=%s contract=%s direction=%s rows=%s",
                 task.task_id,
                 task.account_id,
                 task.symbol,
@@ -2278,8 +2160,7 @@ class ManualCloseRunner:
                 )
         if details:
             self._logger.info(
-                "人工平仓完成撤销保护单 task_id=%s account_id=%s contract=%s "
-                "direction=%s cancelled=%s skipped=%s",
+                "人工平仓完成撤销保护单 task_id=%s account_id=%s contract=%s direction=%s cancelled=%s skipped=%s",
                 task.task_id,
                 task.account_id,
                 task.contract,
@@ -2293,11 +2174,7 @@ class ManualCloseRunner:
         """只读探测同 scope 的未成交开仓委托（Q2：此处不处置，仅留痕）。"""
         if task.account_id is None:
             return []
-        open_direction = (
-            Direction.LONG.value
-            if task.position_direction == "LONG"
-            else Direction.SHORT.value
-        )
+        open_direction = Direction.LONG.value if task.position_direction == "LONG" else Direction.SHORT.value
         try:
             async with database.session() as session:
                 rows = (
@@ -2322,9 +2199,7 @@ class ManualCloseRunner:
                 ).scalars()
                 return [str(order_id) for order_id in rows]
         except SQLAlchemyError as exc:
-            self._logger.warning(
-                "人工平仓探测未成交开仓委托失败 task_id=%s: %s", task.task_id, exc
-            )
+            self._logger.warning("人工平仓探测未成交开仓委托失败 task_id=%s: %s", task.task_id, exc)
             return []
 
     def _throttled(self, key: tuple[int, str], now: datetime) -> bool:
@@ -2343,9 +2218,7 @@ class ManualCloseRunner:
         except SQLAlchemyError as exc:
             self._logger.error("人工平仓审计写入失败 action=%s: %s", action, exc)
 
-    async def _persist_risk(
-        self, rule: str, detail: dict[str, Any], *, severity: RiskSeverity
-    ) -> None:
+    async def _persist_risk(self, rule: str, detail: dict[str, Any], *, severity: RiskSeverity) -> None:
         try:
             async with database.session() as session:
                 session.add(

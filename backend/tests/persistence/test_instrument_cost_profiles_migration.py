@@ -233,9 +233,7 @@ async def test_seed_rows_are_baselines_or_marked_approximate(migration_url: str)
     assert len(rows) == _TOTAL_COUNT
     confirmed = {row.symbol for row in rows if row.source == "EXCHANGE_DEFAULT"}
     assert confirmed == _CONFIRMED_SYMBOLS
-    assert {row.symbol for row in rows if row.source == "MANUAL"} == (
-        set(known_symbols()) - _CONFIRMED_SYMBOLS
-    )
+    assert {row.symbol for row in rows if row.source == "MANUAL"} == (set(known_symbols()) - _CONFIRMED_SYMBOLS)
     for row in rows:
         assert row.effective_from == date(2020, 1, 1), row.symbol
         assert row.version == 1, row.symbol
@@ -255,9 +253,7 @@ async def test_seed_rows_are_baselines_or_marked_approximate(migration_url: str)
             assert "registry/catalog" in row.note, row.symbol
 
     # 未 seed 品种：表内无行（首次使用由 service 返回 COST_PROFILE_NOT_FOUND）。
-    missing = await _fetch_all(
-        url, f"SELECT count(*) FROM {_TABLE} WHERE symbol = :symbol", {"symbol": "zz"}
-    )
+    missing = await _fetch_all(url, f"SELECT count(*) FROM {_TABLE} WHERE symbol = :symbol", {"symbol": "zz"})
     assert missing[0][0] == 0
 
 
@@ -274,9 +270,7 @@ async def test_seed_key_symbols_rates_margin_and_contract_exceptions(
     )
     by_symbol = {row.symbol: row for row in rows}
     assert set(by_symbol) == set(known_symbols())
-    assert {symbol for symbol in by_symbol if by_symbol[symbol].source == "EXCHANGE_DEFAULT"} == (
-        _CONFIRMED_SYMBOLS
-    )
+    assert {symbol for symbol in by_symbol if by_symbol[symbol].source == "EXCHANGE_DEFAULT"} == (_CONFIRMED_SYMBOLS)
 
     module = _load_migration_module()
 
@@ -347,8 +341,7 @@ async def test_seed_margins_match_registry(migration_url: str) -> None:
     assert missing == []
     catalog_lower = await _fetch_all(
         url,
-        f"SELECT symbol, source FROM {_TABLE} WHERE symbol IN ('lc', 'si', 'ps', 'sc') "
-        "ORDER BY symbol",
+        f"SELECT symbol, source FROM {_TABLE} WHERE symbol IN ('lc', 'si', 'ps', 'sc') ORDER BY symbol",
     )
     assert [(row.symbol, row.source) for row in catalog_lower] == [
         ("lc", "MANUAL"),

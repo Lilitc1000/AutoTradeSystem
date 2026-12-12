@@ -56,9 +56,7 @@ class FakeBus:
     async def save_quote_snapshot(self, symbol: str, payload: dict[str, Any]) -> None:
         self.tq_snapshots.append((symbol, payload))
 
-    async def save_ctp_quote_snapshot(
-        self, account_id: int, contract: str, payload: dict[str, Any]
-    ) -> None:
+    async def save_ctp_quote_snapshot(self, account_id: int, contract: str, payload: dict[str, Any]) -> None:
         self.ctp_snapshots.append((account_id, contract, payload))
 
 
@@ -104,9 +102,7 @@ def _bus_with_fake_redis() -> tuple[MessageBus, FakeRedis]:
     return bus, fake
 
 
-def _account_item(
-    *, account_id: Any = 331, owner_id: int | None = 1, password: str = "pw-secret"
-) -> AccountCredential:
+def _account_item(*, account_id: Any = 331, owner_id: int | None = 1, password: str = "pw-secret") -> AccountCredential:
     return AccountCredential(
         account_id=account_id,
         owner_id=owner_id,
@@ -322,12 +318,7 @@ def test_ctp_market_data_ready_requires_live_worker() -> None:
 
 
 async def test_from_active_account_without_active_account_is_fail_closed() -> None:
-    assert (
-        await A.CtpConfig.from_active_account(
-            credentials=_FakeCredentialPort([])
-        )
-        is None
-    )
+    assert await A.CtpConfig.from_active_account(credentials=_FakeCredentialPort([])) is None
 
 
 async def test_from_active_account_db_failure_is_fail_closed_without_leaking_credentials(
@@ -335,10 +326,7 @@ async def test_from_active_account_db_failure_is_fail_closed_without_leaking_cre
 ) -> None:
     caplog.set_level(logging.DEBUG)
 
-    assert (
-        await A.CtpConfig.from_active_account(credentials=_BoomCredentialPort())
-        is None
-    )
+    assert await A.CtpConfig.from_active_account(credentials=_BoomCredentialPort()) is None
     assert "pw-secret" not in caplog.text
     assert "RuntimeError" in caplog.text
 
@@ -348,9 +336,7 @@ async def test_from_active_account_carries_account_id_without_logging_credential
 ) -> None:
     caplog.set_level(logging.DEBUG)
 
-    config = await A.CtpConfig.from_active_account(
-        credentials=_FakeCredentialPort([_account_item()])
-    )
+    config = await A.CtpConfig.from_active_account(credentials=_FakeCredentialPort([_account_item()]))
 
     assert config is not None
     assert config.account_id == 331
@@ -365,9 +351,7 @@ async def test_from_active_account_rejects_invalid_account_id(
 ) -> None:
     assert (
         await A.CtpConfig.from_active_account(
-            credentials=_FakeCredentialPort(
-                [_account_item(account_id=raw_account_id)]
-            )
+            credentials=_FakeCredentialPort([_account_item(account_id=raw_account_id)])
         )
         is None
     )
@@ -509,9 +493,7 @@ async def test_resume_without_ready_does_not_notify_session_up(
     async def _noop() -> None:
         return None
 
-    monkeypatch.setattr(
-        md, "_start_worker", lambda: setattr(md, "_worker", _FakeProcess())
-    )
+    monkeypatch.setattr(md, "_start_worker", lambda: setattr(md, "_worker", _FakeProcess()))
     monkeypatch.setattr(md, "_drain_until_ready", lambda _timeout: False)
     monkeypatch.setattr(md, "_consume", _noop)
     monkeypatch.setattr(md, "_supervise", _noop)

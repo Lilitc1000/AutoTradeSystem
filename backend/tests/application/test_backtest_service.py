@@ -98,18 +98,14 @@ class TestJobSpec:
 
     @pytest.mark.parametrize("value", ["difference", "ratio", "none"])
     def test_roll_adjust_accepts_three_modes_and_roundtrips(self, value: str) -> None:
-        spec = BacktestJobSpec.from_dict(
-            {"symbols": ["rb"], "interval": "day", "roll_adjust": value}
-        )
+        spec = BacktestJobSpec.from_dict({"symbols": ["rb"], "interval": "day", "roll_adjust": value})
         assert spec.roll_adjust == value
         again = BacktestJobSpec.from_dict(spec.to_dict())
         assert again.roll_adjust == value
 
     def test_invalid_roll_adjust_rejected(self) -> None:
         with pytest.raises(ValidationError, match="roll_adjust"):
-            BacktestJobSpec.from_dict(
-                {"symbols": ["rb"], "interval": "day", "roll_adjust": "backward"}
-            )
+            BacktestJobSpec.from_dict({"symbols": ["rb"], "interval": "day", "roll_adjust": "backward"})
 
 
 def _extend_calendar_to_2024(cache: Path) -> None:
@@ -159,9 +155,7 @@ class TestDateRange:
         with pytest.raises(ValidationError, match="起始日期不能晚于结束日期"):
             spec.validate()
 
-    def test_no_dates_keeps_all_bars(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_dates_keeps_all_bars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
         monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
         spec = BacktestJobSpec.from_dict({"symbols": ["rb"]})
@@ -194,9 +188,7 @@ class TestDateRange:
         _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
         monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
-        spec = BacktestJobSpec.from_dict(
-            {"symbols": ["rb"], "start_date": "2026-01-08"}
-        )
+        spec = BacktestJobSpec.from_dict({"symbols": ["rb"], "start_date": "2026-01-08"})
         loaded = backtest_service._load_range_bars("rb", "day", spec)
         assert [bar.ts.date() for bar in loaded] == [
             date(2026, 1, 8),
@@ -233,14 +225,14 @@ class TestDateRange:
 class TestStrategyJobRollRange:
     """区间回测只执行/统计区间内换月，无区间保持全历史。"""
 
-    CODE = '''
+    CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
 class Demo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
             ctx.open("rb", "LONG", lots=1, reason="entry")
-'''
+"""
     BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
 
     def _bars(self, interval_minutes: int, count: int) -> list[Bar]:
@@ -286,30 +278,22 @@ class Demo(Strategy):
         end: str | None = None,
         roll_adjust: str = "ratio",
     ) -> tuple[BacktestReport, list[RollEvent]]:
-        (tmp_path / "roll_events.json").write_text(
-            json.dumps(self._roll_payload()), encoding="utf-8"
-        )
+        (tmp_path / "roll_events.json").write_text(json.dumps(self._roll_payload()), encoding="utf-8")
         bars_by_interval = {"15m": self._bars(15, 4), "1m": self._bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(
-            backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval]
-        )
+        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval])
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         seen: list[RollEvent] = []
         self.adjust_modes: list[str] = []
         original_adjust = RollBook.adjust_bars
 
-        def spy_adjust(
-            book: RollBook, bars: list[Bar], *, mode: str = "ratio"
-        ) -> list[Bar]:
+        def spy_adjust(book: RollBook, bars: list[Bar], *, mode: str = "ratio") -> list[Bar]:
             self.adjust_modes.append(mode)
             return original_adjust(book, bars, mode=mode)
 
         monkeypatch.setattr(RollBook, "adjust_bars", spy_adjust)
 
-        def spy_roll_position(
-            _self: StrategyRuntime, event: RollEvent
-        ) -> RollPositionResult:
+        def spy_roll_position(_self: StrategyRuntime, event: RollEvent) -> RollPositionResult:
             # B-6：roll_position 返回结果对象；spy 只观测调用时点，返回
             # handled=0（空仓跳过语义）即可，不进入任何成交分支。
             seen.append(event)
@@ -337,12 +321,8 @@ class Demo(Strategy):
         )
         return report, seen
 
-    def test_short_range_skips_rolls_outside_range(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        report, seen = self._run(
-            tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06"
-        )
+    def test_short_range_skips_rolls_outside_range(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        report, seen = self._run(tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06")
         in_range = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
         # 区间前换月不得在首根 bar 被批量执行
         assert [(event.ts, event.symbol) for event in seen] == [(in_range, "rb")]
@@ -362,9 +342,7 @@ class Demo(Strategy):
         payload = self._roll_payload()
         payload["RB"] = payload.pop("rb")
         monkeypatch.setattr(self, "_roll_payload", lambda: payload)
-        report, seen = self._run(
-            tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06"
-        )
+        report, seen = self._run(tmp_path, monkeypatch, start="2026-01-05", end="2026-01-06")
 
         in_range = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
         # 进入 job 的换月事件 symbol 必须是回测实际 symbol（rb），不是 RB key。
@@ -373,9 +351,7 @@ class Demo(Strategy):
         assert report.config["roll_status"] == "APPLIED"
         assert [row["symbol"] for row in report.config["roll_events"]] == ["rb"]
 
-    def test_no_range_keeps_full_roll_history(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_range_keeps_full_roll_history(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         report, seen = self._run(tmp_path, monkeypatch)
         assert report.config["roll_count"] == 3
         assert len(report.config["roll_events"]) == 3
@@ -389,23 +365,17 @@ class Demo(Strategy):
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """B-5：CODE 作业不再硬编码 ratio；引擎调整口径与报告同步。"""
-        report, _seen = self._run(
-            tmp_path, monkeypatch, roll_adjust="difference"
-        )
+        report, _seen = self._run(tmp_path, monkeypatch, roll_adjust="difference")
         assert report.config["roll_adjust"] == "difference"
         # 只要引擎仍硬编码 ratio，这里会捕获到 ratio → 用例失败。
         assert self.adjust_modes == ["difference"]
 
-    def test_code_cost_report_sums_roll_order_fills(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_code_cost_report_sums_roll_order_fills(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """CODE 报告 roll_cost 按换月 order_id 从 trade_log 汇总（不重复计合计）。"""
         payload = self._roll_payload()
         # 首根 15m 信号下一根 bar 才建仓，换月挪到 09:40 确保已有持仓。
         payload["rb"][1]["ts"] = "2026-01-05T09:40:00+00:00"
-        (tmp_path / "roll_events.json").write_text(
-            json.dumps(payload), encoding="utf-8"
-        )
+        (tmp_path / "roll_events.json").write_text(json.dumps(payload), encoding="utf-8")
 
         def bars(interval: int, count: int) -> list[Bar]:
             return [
@@ -425,9 +395,7 @@ class Demo(Strategy):
 
         bars_by_interval = {"15m": bars(15, 4), "1m": bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(
-            backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval]
-        )
+        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval])
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         spec = BacktestJobSpec.from_dict(
             {
@@ -449,9 +417,7 @@ class Demo(Strategy):
         assert isinstance(cost, dict)
         # roll_cost 只含换月两腿（ROLL-C-/ROLL-O-），commission_total 是全部成交。
         roll_trades = [
-            trade
-            for trade in report.trades
-            if str(trade.get("order_id", "")).startswith(("ROLL-C-", "ROLL-O-"))
+            trade for trade in report.trades if str(trade.get("order_id", "")).startswith(("ROLL-C-", "ROLL-O-"))
         ]
         assert roll_trades and {str(t.get("order_id", ""))[:6] for t in roll_trades} == {
             "ROLL-C",
@@ -470,10 +436,7 @@ class Demo(Strategy):
 class TestEquityStore:
     def test_roundtrip(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(backtest_store, "BACKTEST_ROOT", tmp_path)
-        points = [
-            (START + timedelta(days=i), Decimal(str(1000 + i)))
-            for i in range(3)
-        ]
+        points = [(START + timedelta(days=i), Decimal(str(1000 + i))) for i in range(3)]
         path = backtest_store.save_equity_curve("bt-test", points)
         assert path is not None and path.exists()
         loaded = backtest_store.load_equity_curve("bt-test", max_points=100)
@@ -610,9 +573,7 @@ class TestRecoverOrphanPending:
                 )
             )
 
-    async def test_recovers_only_stale_unquoted_pending(
-        self, db, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_recovers_only_stale_unquoted_pending(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
         from futures_trading.trading.application.strategy.backtest import backtest_service as service
 
         monkeypatch.setattr(service, "database", db)
@@ -623,9 +584,7 @@ class TestRecoverOrphanPending:
         await self._seed(db, "fresh", created_at=now)
         await self._seed(db, "cancelled", created_at=old, cancel_requested=True)
 
-        requeue = await service.recover_pending_not_queued(
-            queued={"queued"}, now=now
-        )
+        requeue = await service.recover_pending_not_queued(queued={"queued"}, now=now)
         assert requeue == ["orphan"]
 
         from sqlalchemy import select
@@ -633,10 +592,7 @@ class TestRecoverOrphanPending:
         from futures_trading.trading.infrastructure.persistence.models import BacktestRun
 
         async with db.session() as session:
-            rows = {
-                row.run_id: row
-                for row in (await session.execute(select(BacktestRun))).scalars().all()
-            }
+            rows = {row.run_id: row for row in (await session.execute(select(BacktestRun))).scalars().all()}
         assert rows["orphan"].status == "PENDING"
         assert rows["orphan"].retry_count == 1
         assert "未入队" in (rows["orphan"].error or "")
@@ -644,9 +600,7 @@ class TestRecoverOrphanPending:
         assert rows["fresh"].retry_count == 0
         assert rows["cancelled"].status == "CANCELLED"
 
-    async def test_retry_limit_marks_failed(
-        self, db, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_retry_limit_marks_failed(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
         from futures_trading.trading.application.strategy.backtest import backtest_service as service
 
         monkeypatch.setattr(service, "database", db)
@@ -664,11 +618,7 @@ class TestRecoverOrphanPending:
         from futures_trading.trading.infrastructure.persistence.models import BacktestRun
 
         async with db.session() as session:
-            row = (
-                await session.execute(
-                    select(BacktestRun).where(BacktestRun.run_id == "exhausted")
-                )
-            ).scalar_one()
+            row = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == "exhausted"))).scalar_one()
         assert row.status == "FAILED"
 
 
@@ -694,9 +644,7 @@ class TestBacktestTradeCostPersistence:
                 )
             )
 
-    async def test_trades_without_cost_detail_stay_null(
-        self, db, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_trades_without_cost_detail_stay_null(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
         """旧报告/测试夹具无字段：DB 保持 NULL，不用 0 冒充。"""
         from sqlalchemy import select
 

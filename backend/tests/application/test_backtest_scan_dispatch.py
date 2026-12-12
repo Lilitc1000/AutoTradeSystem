@@ -39,10 +39,7 @@ class _FakeClient:
 
 async def test_submit_scan_returns_result() -> None:
     result = {"candidate_count": 1, "results": [{"candidate_index": 0}]}
-    assert (
-        await scan_dispatch.submit_scan(_RAW, _COST, client=_FakeClient(result=result))
-        == result
-    )
+    assert await scan_dispatch.submit_scan(_RAW, _COST, client=_FakeClient(result=result)) == result
 
 
 @pytest.mark.parametrize(
@@ -55,9 +52,7 @@ async def test_submit_scan_returns_result() -> None:
         (ScanUnavailable("未启动"), 503, "SCAN_UNAVAILABLE"),
     ],
 )
-async def test_transport_errors_map_to_explicit_status(
-    error: Exception, status: int, code: str
-) -> None:
+async def test_transport_errors_map_to_explicit_status(error: Exception, status: int, code: str) -> None:
     with pytest.raises(ScanRequestError) as exc:
         await scan_dispatch.submit_scan(_RAW, _COST, client=_FakeClient(error=error))
     assert exc.value.status_code == status
@@ -88,9 +83,7 @@ async def test_exec_timeout_from_worker_maps_to_504() -> None:
 
 async def test_unexpected_error_is_fail_closed_503() -> None:
     with pytest.raises(ScanRequestError) as exc:
-        await scan_dispatch.submit_scan(
-            _RAW, _COST, client=_FakeClient(error=RuntimeError("boom"))
-        )
+        await scan_dispatch.submit_scan(_RAW, _COST, client=_FakeClient(error=RuntimeError("boom")))
     assert exc.value.status_code == 503
     assert exc.value.code == "SCAN_UNAVAILABLE"
 
@@ -105,8 +98,6 @@ async def test_default_client_factory_is_used(monkeypatch: pytest.MonkeyPatch) -
         return {"ok": True}
 
     monkeypatch.setattr(_FakeClient, "submit", _submit)
-    monkeypatch.setattr(
-        scan_dispatch, "default_scan_client", lambda: _FakeClient()
-    )
+    monkeypatch.setattr(scan_dispatch, "default_scan_client", lambda: _FakeClient())
     assert await scan_dispatch.submit_scan(_RAW, _COST) == {"ok": True}
     assert captured["raw"] == _RAW

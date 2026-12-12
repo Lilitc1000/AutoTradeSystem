@@ -69,9 +69,7 @@ class FakeBus:
 
 
 class FakeExecutor:
-    def __init__(
-        self, *, raise_error: bool = False, submitted: bool = False
-    ) -> None:
+    def __init__(self, *, raise_error: bool = False, submitted: bool = False) -> None:
         self._raise = raise_error
         self._submitted = submitted
         self.calls: list[OrderCommand] = []
@@ -96,9 +94,7 @@ class FakeExecutor:
 
 
 @pytest.fixture
-async def outbox_gateway_db(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Database, int]:
+async def outbox_gateway_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> tuple[Database, int]:
     monkeypatch.setattr(tg, "database", db)
     monkeypatch.setattr(order_projection_module, "database", db)
     monkeypatch.setattr(outbox, "database", db)
@@ -148,9 +144,7 @@ def _command(
     )
 
 
-async def _enqueue(
-    command: OrderCommand, *, expires_in: int = 60, source: str = "MANUAL"
-) -> OrderOutbox:
+async def _enqueue(command: OrderCommand, *, expires_in: int = 60, source: str = "MANUAL") -> OrderOutbox:
     now = datetime.now(UTC)
     return await outbox.enqueue(
         outbox_id=str(uuid.uuid4()),
@@ -170,9 +164,7 @@ async def _enqueue(
     )
 
 
-async def _mark_published(
-    db: Database, outbox_id: str, *, published_at: datetime | None = None
-) -> None:
+async def _mark_published(db: Database, outbox_id: str, *, published_at: datetime | None = None) -> None:
     async with db.session() as session:
         await session.execute(
             update(OrderOutbox)
@@ -187,18 +179,12 @@ async def _mark_published(
 
 async def _load(db: Database, outbox_id: str) -> OrderOutbox:
     async with db.session() as session:
-        return (
-            await session.execute(
-                select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id)
-            )
-        ).scalar_one()
+        return (await session.execute(select(OrderOutbox).where(OrderOutbox.outbox_id == outbox_id))).scalar_one()
 
 
 async def _order_count(db: Database) -> int:
     async with db.session() as session:
-        return int(
-            (await session.execute(select(func.count(Order.id)))).scalar_one()
-        )
+        return int((await session.execute(select(func.count(Order.id)))).scalar_one())
 
 
 def _logger() -> logging.Logger:
@@ -228,9 +214,7 @@ async def test_message_without_outbox_id_is_dropped(
     assert statuses == []
     assert await _order_count(db) == 0
     async with db.session() as session:
-        assert int(
-            (await session.execute(select(func.count(OrderOutbox.id)))).scalar_one()
-        ) == 0
+        assert int((await session.execute(select(func.count(OrderOutbox.id)))).scalar_one()) == 0
 
 
 async def test_outbox_message_executes_once_and_acks(
@@ -672,9 +656,7 @@ async def test_execute_outlasting_ack_timeout_is_not_requeued_or_dead(
     db, account_id = outbox_gateway_db
     command = _command(account_id)
     row = await _enqueue(command)
-    await _mark_published(
-        db, row.outbox_id, published_at=datetime.now(UTC) - timedelta(seconds=31)
-    )
+    await _mark_published(db, row.outbox_id, published_at=datetime.now(UTC) - timedelta(seconds=31))
     started = asyncio.Event()
     release = asyncio.Event()
     executor = BlockingExecutor(started, release)
@@ -693,9 +675,7 @@ async def test_execute_outlasting_ack_timeout_is_not_requeued_or_dead(
         # execute 期间订单已有占位行；此时 ack 已超时。
         async with db.session() as session:
             order = (
-                await session.execute(
-                    select(Order).where(Order.idempotency_key == command.idempotency_key)
-                )
+                await session.execute(select(Order).where(Order.idempotency_key == command.idempotency_key))
             ).scalar_one()
         assert order.status == "PENDING"
         assert order.reject_reason == order_projection_module.RESERVATION_REASON
@@ -821,34 +801,18 @@ async def test_strategy_outbox_inactive_intent_rejects_without_execution(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "INTENT_NOT_ACTIVE"
-    statuses = [
-        item
-        for channel, item in bus.published
-        if channel == STATUS_CHANNEL
-    ]
+    statuses = [item for channel, item in bus.published if channel == STATUS_CHANNEL]
     assert len(statuses) == 1
     assert statuses[0]["result_code"] == "INTENT_NOT_ACTIVE"
     assert statuses[0]["outbox_status"] == "REJECTED"
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(
-                        AuditLog.action == "trade.outbox_intent_not_active"
-                    )
-                )
-            )
+            (await session.execute(select(AuditLog).where(AuditLog.action == "trade.outbox_intent_not_active")))
             .scalars()
             .all()
         )
         risks = list(
-            (
-                await session.execute(
-                    select(RiskEvent).where(RiskEvent.rule == "INTENT_NOT_ACTIVE")
-                )
-            )
-            .scalars()
-            .all()
+            (await session.execute(select(RiskEvent).where(RiskEvent.rule == "INTENT_NOT_ACTIVE"))).scalars().all()
         )
     assert len(audits) == 1
     assert audits[0].detail["outbox_id"] == row.outbox_id
@@ -947,9 +911,7 @@ async def test_strategy_outbox_intent_instance_mismatch_rejects(
     db, account_id = outbox_gateway_db
     command = _command(account_id, instance_id="si-gw-owner")
     row = await _enqueue(command, source="STRATEGY")
-    await _add_strategy_intent(
-        command, status="EXECUTING", instance_id="si-gw-other"
-    )
+    await _add_strategy_intent(command, status="EXECUTING", instance_id="si-gw-other")
     await _mark_published(db, row.outbox_id)
     bus = FakeBus([("trade.order", dict(row.payload))])
     executor = FakeExecutor()

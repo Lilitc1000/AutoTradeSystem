@@ -63,9 +63,7 @@ def compute_indicator(
             trs.pop(0)
         previous = state.get("atr")
         if previous is not None:
-            value = (
-                Decimal(str(previous)) * Decimal(period - 1) + true_range
-            ) / Decimal(period)
+            value = (Decimal(str(previous)) * Decimal(period - 1) + true_range) / Decimal(period)
         elif len(trs) == period:
             value = sum((Decimal(item) for item in trs), ZERO) / Decimal(period)
         else:
@@ -95,12 +93,8 @@ def compute_indicator(
             avg_gain = sum((Decimal(item) for item in gains), ZERO) / Decimal(period)
             avg_loss = sum((Decimal(item) for item in losses), ZERO) / Decimal(period)
         else:
-            avg_gain = (
-                Decimal(str(avg_gain)) * Decimal(period - 1) + gain
-            ) / Decimal(period)
-            avg_loss = (
-                Decimal(str(avg_loss)) * Decimal(period - 1) + loss
-            ) / Decimal(period)
+            avg_gain = (Decimal(str(avg_gain)) * Decimal(period - 1) + gain) / Decimal(period)
+            avg_loss = (Decimal(str(avg_loss)) * Decimal(period - 1) + loss) / Decimal(period)
         state["avg_gain"] = avg_gain
         state["avg_loss"] = avg_loss
         if Decimal(str(avg_loss)) == ZERO:
@@ -156,9 +150,7 @@ def _as_int(value: object, default: int = 0) -> int:
         return default
 
 
-def _update_ema(
-    state: dict[str, object], key: str, close: Decimal, period: int
-) -> Decimal:
+def _update_ema(state: dict[str, object], key: str, close: Decimal, period: int) -> Decimal:
     previous = state.get(key)
     if previous is None:
         value = close

@@ -79,9 +79,7 @@ AUTH_CODE = os.getenv("SIMNOW_AUTH_CODE", "0000000000000000")
 CONTRACT = sys.argv[1] if len(sys.argv) > 1 else "rb2701"
 PRICE = sys.argv[2] if len(sys.argv) > 2 else "2950"
 # flow 目录：Linux 用相对路径（容器 cwd 本地层）；Windows 用系统临时目录
-FLOW_DIR = (
-    "./flow_td_probe/" if platform.system() == "Linux" else os.path.join(tempfile.gettempdir(), "flow_td_probe")
-)
+FLOW_DIR = "./flow_td_probe/" if platform.system() == "Linux" else os.path.join(tempfile.gettempdir(), "flow_td_probe")
 
 
 def main() -> int:

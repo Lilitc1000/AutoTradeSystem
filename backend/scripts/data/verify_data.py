@@ -272,10 +272,7 @@ def _check_ohlc(rep: Report, sym: str, iv: str, df: pd.DataFrame, *, layer: str 
             date=_first_date(df),
         )
         return
-    cols = {
-        name: pd.to_numeric(df[name], errors="coerce")
-        for name in ("open", "high", "low", "close", "volume")
-    }
+    cols = {name: pd.to_numeric(df[name], errors="coerce") for name in ("open", "high", "low", "close", "volume")}
     # high/low 整列为 null：无法判断逻辑，单独报（也不参与后续比较）
     null_hl = [name for name in ("high", "low") if bool(cols[name].isna().all())]
     if null_hl:
@@ -347,11 +344,7 @@ def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int, *
         return
     diffs = ins["ts"].diff().dropna().dt.total_seconds() / 60
     # 排除已知休市边界：午休 11:30→13:30（120 分钟）、日盘→夜盘 15:00→21:00（360 分钟）
-    abnormal = diffs[
-        (diffs > expect * 1.5)
-        & (diffs < 200)
-        & (~diffs.round(0).isin(SETTLEMENT_BREAKS))
-    ]
+    abnormal = diffs[(diffs > expect * 1.5) & (diffs < 200) & (~diffs.round(0).isin(SETTLEMENT_BREAKS))]
     if len(abnormal) / max(len(diffs), 1) > 0.2:
         gap_mask = pd.Series(False, index=d.index)
         gap_mask.loc[abnormal.index] = True
@@ -490,9 +483,7 @@ def verify_symbol(
                 # 次主连 1m 与其他层同步，L7 day 滞后不能判主层数据失败。
                 # NO_SOURCE 品种长期停更（ExHq/tqsdk 均无源），day 覆盖不应计入维护
                 # 失败；但仅跳过本条覆盖检查，future/坏文件/OHLC 等真实问题照常上报。
-                if symbol.upper() not in NO_SOURCE and not bool(
-                    (ts.dt.normalize() == pd.Timestamp(today)).any()
-                ):
+                if symbol.upper() not in NO_SOURCE and not bool((ts.dt.normalize() == pd.Timestamp(today)).any()):
                     rep.add(
                         f"{_label(layer, iv, symbol)}: 目标日 {today} 无日线 bar（未覆盖）",
                         layer=layer,
@@ -502,11 +493,7 @@ def verify_symbol(
                         date=today,
                     )
             else:
-                day_mask = (
-                    (ts.dt.normalize() == pd.Timestamp(today))
-                    & (ts.dt.hour >= 8)
-                    & (ts.dt.hour < 21)
-                )
+                day_mask = (ts.dt.normalize() == pd.Timestamp(today)) & (ts.dt.hour >= 8) & (ts.dt.hour < 21)
                 t = df.loc[day_mask]
                 if len(t) > 0:
                     last = t["ts"].max()
@@ -541,8 +528,7 @@ def verify_symbol(
                         if mismatch / len(merged) > 0.05:
                             bad_ts = merged.loc[diff_close > 1e-6, "ts"]
                             rep.add(
-                                f"{_label(layer, iv, symbol)}: 5m 聚合与存储不一致 "
-                                f"{mismatch}/{len(merged)}",
+                                f"{_label(layer, iv, symbol)}: 5m 聚合与存储不一致 {mismatch}/{len(merged)}",
                                 layer=layer,
                                 symbol=symbol,
                                 interval=iv,
@@ -551,9 +537,7 @@ def verify_symbol(
                             )
 
 
-def verify_future_symbol(
-    symbol: str, rep: Report, today: str, layer: str = LAYER_BARS
-) -> None:
+def verify_future_symbol(symbol: str, rep: Report, today: str, layer: str = LAYER_BARS) -> None:
     """只做未来日期检查（maintenance 补缺后门禁，不触发 OHLC/覆盖等噪音）。
 
     主层与 L7 两层都扫；L7 缺失文件/目录直接跳过，不报“无数据”。
@@ -571,9 +555,7 @@ def _parse_as_of(value: str) -> datetime:
     try:
         moment = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"无效的 --as-of（需 ISO 本地时间，如 2026-11-09T16:30）: {value}"
-        ) from exc
+        raise argparse.ArgumentTypeError(f"无效的 --as-of（需 ISO 本地时间，如 2026-11-09T16:30）: {value}") from exc
     if moment.tzinfo is not None:
         raise argparse.ArgumentTypeError("--as-of 不允许带时区（容器本地时间即北京时间）")
     return moment
@@ -623,9 +605,7 @@ def _validate_entry(raw: object, index: int) -> tuple[ExceptionEntry | None, lis
     if values["interval"] not in INTERVAL_MIN:
         errors.append(f"{prefix}.interval: 必须是 {','.join(INTERVAL_MIN)} 之一")
     if values["kind"] not in KINDS:
-        errors.append(
-            f"{prefix}.kind: 未知问题类别 {values['kind']}（可选 {','.join(sorted(KINDS))}）"
-        )
+        errors.append(f"{prefix}.kind: 未知问题类别 {values['kind']}（可选 {','.join(sorted(KINDS))}）")
     if values["source"] not in SOURCES:
         errors.append(f"{prefix}.source: 必须是 {','.join(sorted(SOURCES))} 之一")
     match = values.get("match", "")
@@ -722,9 +702,7 @@ def _entry_expired(entry: ExceptionEntry, today: date) -> bool:
     return expires is not None and expires < today
 
 
-def classify_issues(
-    records: list[Issue], entries: list[ExceptionEntry], today: date | None = None
-) -> ExceptionVerdict:
+def classify_issues(records: list[Issue], entries: list[ExceptionEntry], today: date | None = None) -> ExceptionVerdict:
     """按例外配置分类问题；过期条目不再豁免（命中即计入未豁免并标注）。"""
     current = today or datetime.now().date()
     new_issues: list[tuple[Issue, list[ExceptionEntry]]] = []
@@ -795,10 +773,7 @@ def main() -> int:
     mode = "未来日期" if args.future_only else "数据质量"
     print(f"=== {mode}校验（{today}）===")
     if not args.future_only:
-        print(
-            "ℹ️ NO_SOURCE 品种跳过 day 覆盖检查（无数据源、长期停更）："
-            f"{','.join(sorted(NO_SOURCE))}"
-        )
+        print(f"ℹ️ NO_SOURCE 品种跳过 day 覆盖检查（无数据源、长期停更）：{','.join(sorted(NO_SOURCE))}")
     # 盘中/未来日期不做今日覆盖检查：输出 info（不计 issue），避免把实时积累误报为缺失
     if not args.future_only and not _today_coverage_due(today, as_of):
         print(

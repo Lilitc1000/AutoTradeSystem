@@ -78,13 +78,7 @@ async def _seed_accounts(
 async def _rows(db) -> list[models.SettlementFetchJob]:
     async with db.session() as db_session:
         return list(
-            (
-                await db_session.execute(
-                    select(models.SettlementFetchJob).order_by(
-                        models.SettlementFetchJob.id
-                    )
-                )
-            )
+            (await db_session.execute(select(models.SettlementFetchJob).order_by(models.SettlementFetchJob.id)))
             .scalars()
             .all()
         )
@@ -132,10 +126,7 @@ def test_normalize_and_format_trading_day() -> None:
     assert jobs.normalize_trading_day("20261103") == DAY
     assert jobs.format_ctp_trading_day("2026-11-03") == "20261103"
     # UTC 16:00 已是 CST 00:00，不得按 UTC 日期截成 11-02。
-    assert (
-        jobs.format_ctp_trading_day(datetime(2026, 11, 2, 16, 0, tzinfo=UTC))
-        == "20261103"
-    )
+    assert jobs.format_ctp_trading_day(datetime(2026, 11, 2, 16, 0, tzinfo=UTC)) == "20261103"
     with pytest.raises(ValueError, match="trading_day"):
         jobs.normalize_trading_day("not-a-date")
 
@@ -155,11 +146,7 @@ def test_plan_enqueue_staggers_30_accounts_within_window() -> None:
     # STANDARD 账号级主窗口 20:55–23:00，错峰在前 60 分钟 + jitter。
     assert min(starts) >= datetime(2026, 11, 3, 20, 55, tzinfo=CST)
     assert max(starts) <= datetime(2026, 11, 3, 21, 57, tzinfo=CST)
-    assert all(
-        plan.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
-        for plan in plans
-        if plan is not None
-    )
+    assert all(plan.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST) for plan in plans if plan is not None)
     # 稳定 hash 错峰：30 个账号不应挤在同一秒。
     assert len(set(starts)) >= 20
 
@@ -292,17 +279,13 @@ async def test_retry_day_only_window_crosses_holiday(queue_db) -> None:
         now=datetime(2026, 9, 29, 18, 30, tzinfo=CST),
     )
     async with queue_db.session() as db_session:
-        row = (
-            await db_session.execute(select(models.SettlementFetchJob))
-        ).scalars().one()
+        row = (await db_session.execute(select(models.SettlementFetchJob))).scalars().one()
         row.status = jobs.STATUS_EXHAUSTED
         job_id = int(row.id)
 
     # 9-30 18:30：9-30 的 DAY_ONLY 窗口已过，plan 无窗口，必须走日历找
     # 国庆后首个交易日 10-08 09:00–09:30。
-    result = await jobs.retry_exhausted(
-        job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST)
-    )
+    result = await jobs.retry_exhausted(job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST))
     assert result.ok is True
     row = (await _rows(queue_db))[0]
     assert row.next_attempt_at == datetime(2026, 10, 8, 9, 0, tzinfo=CST)
@@ -323,9 +306,7 @@ async def test_retry_day_only_calendar_unavailable_fail_closed(
         now=datetime(2026, 9, 29, 18, 30, tzinfo=CST),
     )
     async with queue_db.session() as db_session:
-        row = (
-            await db_session.execute(select(models.SettlementFetchJob))
-        ).scalars().one()
+        row = (await db_session.execute(select(models.SettlementFetchJob))).scalars().one()
         row.status = jobs.STATUS_EXHAUSTED
         job_id = int(row.id)
 
@@ -334,9 +315,7 @@ async def test_retry_day_only_calendar_unavailable_fail_closed(
 
     monkeypatch.setattr(jobs, "is_trading_day", _calendar_down)
     with pytest.raises(TradingCalendarError):
-        await jobs.retry_exhausted(
-            job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST)
-        )
+        await jobs.retry_exhausted(job_id, now=datetime(2026, 9, 30, 18, 30, tzinfo=CST))
     # 失败不改写作业状态（调用方按失败退出）。
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_EXHAUSTED
@@ -461,9 +440,7 @@ async def test_enqueue_many_includes_inactive_account(queue_db) -> None:
 
 async def test_enqueue_many_inactive_simnow_still_skipped(queue_db) -> None:
     """inactive 不跳过，但 SIMNOW_7X24 无论 active 与否都不建 job。"""
-    await _seed_accounts(
-        queue_db, [1], is_active=False, profiles={1: "SIMNOW_7X24"}
-    )
+    await _seed_accounts(queue_db, [1], is_active=False, profiles={1: "SIMNOW_7X24"})
     result = await jobs.enqueue_many(
         [1],
         DAY,
@@ -523,11 +500,14 @@ async def test_claim_day_only_at_0900_and_not_after_0930(queue_db) -> None:
     )
     assert len(claimed) == 1
     assert claimed[0].window_deadline == datetime(2026, 11, 4, 9, 30, tzinfo=CST)
-    assert await jobs.claim(
-        lease_owner="w2",
-        limit=1,
-        now=datetime(2026, 11, 4, 9, 30, tzinfo=CST),
-    ) == []
+    assert (
+        await jobs.claim(
+            lease_owner="w2",
+            limit=1,
+            now=datetime(2026, 11, 4, 9, 30, tzinfo=CST),
+        )
+        == []
+    )
 
 
 # ---------------------------------------------------------------- profile 切换窗口
@@ -561,9 +541,7 @@ async def test_profile_switch_standard_to_day_only_rewrites_pending_window(
     await _set_pending_attempts(queue_db, first.id, 3)
 
     await _set_account_profile(queue_db, 1, "DAY_ONLY")
-    written = await jobs.enqueue(
-        1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START
-    )
+    written = await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
     assert written is True
     row = (await _rows(queue_db))[0]
     assert row.ctp_session_profile == "DAY_ONLY"
@@ -588,9 +566,7 @@ async def test_profile_switch_day_only_to_standard_rewrites_pending_window(
     await _set_pending_attempts(queue_db, first.id, 2)
 
     await _set_account_profile(queue_db, 1, "STANDARD")
-    assert await jobs.enqueue(
-        1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START
-    ) is True
+    assert await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START) is True
     row = (await _rows(queue_db))[0]
     assert row.ctp_session_profile == "STANDARD"
     assert row.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
@@ -694,14 +670,12 @@ async def test_concurrent_claim_single_job_only_one_executes(queue_db) -> None:
 async def test_claim_outside_window_returns_empty(queue_db) -> None:
     await _seed_accounts(queue_db, [1])
     await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_START)
-    assert await jobs.claim(
-        lease_owner="w", limit=1, now=datetime(2026, 11, 3, 18, 0, tzinfo=CST)
-    ) == []
+    assert await jobs.claim(lease_owner="w", limit=1, now=datetime(2026, 11, 3, 18, 0, tzinfo=CST)) == []
 
 
 async def test_expired_lease_returns_pending_without_extra_attempt(queue_db) -> None:
     await _seed_accounts(queue_db, [1])
-    job = await _claim_one( owner="worker-1")
+    job = await _claim_one(owner="worker-1")
     assert job.attempts == 1
     expired_now = WINDOW_NOW + timedelta(seconds=200)
     assert await jobs.release_expired_leases(now=expired_now) == 1
@@ -722,12 +696,15 @@ async def test_terminal_job_not_claimed_or_revived(queue_db) -> None:
     await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_NOW)
     rows = await _rows(queue_db)
     assert len(rows) == 1 and rows[0].status == jobs.STATUS_SUCCESS
-    assert await jobs.fail(
-        job.id,
-        lease_owner="other",
-        error_code=jobs.ERROR_NETWORK,
-        now=WINDOW_NOW,
-    ) is None
+    assert (
+        await jobs.fail(
+            job.id,
+            lease_owner="other",
+            error_code=jobs.ERROR_NETWORK,
+            now=WINDOW_NOW,
+        )
+        is None
+    )
 
 
 async def test_claim_empty_like_past_max_attempts_before_deadline(queue_db) -> None:
@@ -792,9 +769,7 @@ async def test_fail_empty_retries_in_window_then_becomes_empty(queue_db) -> None
     rows = await _rows(queue_db)
     assert rows[0].last_error_code == jobs.ERROR_EMPTY
     # 窗口关闭扫描：EMPTY 滞留 → EMPTY（不是 EXHAUSTED）。
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_EMPTY
@@ -826,9 +801,7 @@ async def test_fail_no_new_settlement_retries_past_max_until_window_close(
 
     # 主窗口（11-03 23:00）过窗：STANDARD NO_NEW 不直接 EMPTY，扩展到
     # 下一交易日 11-04 08:55–09:20，保留错误码/attempts。
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_PENDING
@@ -841,9 +814,7 @@ async def test_fail_no_new_settlement_retries_past_max_until_window_close(
     assert rows[0].attempts == int(rows[0].max_attempts) + 3
 
     # 下一交易日补拉窗口也结束仍无新单 → EMPTY（保留 NO_NEW_SETTLEMENT）。
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_EMPTY
@@ -868,9 +839,7 @@ async def test_fail_no_new_after_deadline_stays_pending_for_scan(queue_db) -> No
     assert row.window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
     assert row.last_error_code == jobs.ERROR_NO_NEW_SETTLEMENT
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 3, 23, 0, 2, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 3, 23, 0, 2, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_PENDING
@@ -883,9 +852,7 @@ async def test_fail_day_only_no_new_after_deadline_then_scan_empty(queue_db) -> 
     """DAY_ONLY 过窗 fail(NO_NEW) 先 PENDING，随后由扫描落 EMPTY（不跨日扩展）。"""
     await _seed_accounts(queue_db, [1], profiles={1: "DAY_ONLY"})
     await jobs.enqueue(1, DAY, trigger=jobs.TRIGGER_SCHEDULE, now=WINDOW_START)
-    claimed = await jobs.claim(
-        lease_owner="w", limit=1, now=datetime(2026, 11, 4, 9, 29, tzinfo=CST)
-    )
+    claimed = await jobs.claim(lease_owner="w", limit=1, now=datetime(2026, 11, 4, 9, 29, tzinfo=CST))
     assert len(claimed) == 1
     status = await jobs.fail(
         claimed[0].id,
@@ -895,9 +862,7 @@ async def test_fail_day_only_no_new_after_deadline_then_scan_empty(queue_db) -> 
     )
     assert status == jobs.STATUS_PENDING
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 4, 9, 30, 2, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 4, 9, 30, 2, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_EMPTY
@@ -925,9 +890,7 @@ async def test_close_standard_no_new_extends_to_next_trading_day_not_weekend(
         window_deadline=datetime(2026, 11, 6, 23, 0, tzinfo=CST),
     )
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_PENDING
@@ -940,9 +903,7 @@ async def test_close_standard_no_new_extends_to_next_trading_day_not_weekend(
     assert row.attempts == 2
 
     # 下周一补拉窗口结束仍 NO_NEW → EMPTY。
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 9, 9, 20, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 9, 9, 20, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_EMPTY
@@ -968,9 +929,7 @@ async def test_close_plain_empty_not_extended_on_primary_window(queue_db) -> Non
         window_deadline=datetime(2026, 11, 6, 23, 0, tzinfo=CST),
     )
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_EMPTY
@@ -990,9 +949,7 @@ async def test_close_day_only_no_new_ends_without_extension(queue_db) -> None:
         window_deadline=datetime(2026, 11, 4, 9, 30, tzinfo=CST),
     )
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 4, 9, 30, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 4, 9, 30, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_EMPTY
@@ -1025,9 +982,7 @@ async def test_close_standard_no_new_calendar_unavailable_preserves_pending(
         raise TradingCalendarError("calendar down")
 
     monkeypatch.setattr(jobs, "next_trading_day", _calendar_down)
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 6, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     row = (await _rows(queue_db))[0]
     assert row.status == jobs.STATUS_PENDING
@@ -1067,9 +1022,7 @@ async def test_fail_empty_history_to_network_resets_attempts_and_retries(
     rows = await _rows(queue_db)
     assert rows[0].attempts == 1
     assert rows[0].last_error_code == jobs.ERROR_NETWORK
-    again = await jobs.claim(
-        lease_owner="worker-3", limit=1, now=rows[0].next_attempt_at
-    )
+    again = await jobs.claim(lease_owner="worker-3", limit=1, now=rows[0].next_attempt_at)
     assert len(again) == 1
     assert again[0].id == job.id
 
@@ -1173,9 +1126,7 @@ async def test_fail_network_exhausts_on_window_close(queue_db) -> None:
         )
         == jobs.STATUS_PENDING
     )
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 1}
     rows = await _rows(queue_db)
     assert rows[0].status == jobs.STATUS_EXHAUSTED
@@ -1194,9 +1145,7 @@ async def test_single_retry_decode_failed_then_exhausted(queue_db) -> None:
         )
         == jobs.STATUS_PENDING
     )
-    second = await jobs.claim(
-        lease_owner="worker-1", limit=1, now=WINDOW_NOW + timedelta(seconds=61)
-    )
+    second = await jobs.claim(lease_owner="worker-1", limit=1, now=WINDOW_NOW + timedelta(seconds=61))
     assert len(second) == 1 and second[0].attempts == 2
     assert (
         await jobs.fail(
@@ -1212,9 +1161,7 @@ async def test_single_retry_decode_failed_then_exhausted(queue_db) -> None:
 async def test_too_large_is_exhausted_and_cancel_codes_are_cancelled(queue_db) -> None:
     await _seed_accounts(queue_db, [1, 2])
     for account_id in (1, 2):
-        await jobs.enqueue(
-            account_id, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_START
-        )
+        await jobs.enqueue(account_id, DAY, trigger=jobs.TRIGGER_LOGIN, now=WINDOW_START)
     claimed = await jobs.claim(lease_owner="w", limit=2, now=WINDOW_NOW)
     by_account = {job.account_id: job for job in claimed}
     assert (
@@ -1242,13 +1189,16 @@ async def test_too_large_is_exhausted_and_cancel_codes_are_cancelled(queue_db) -
 
 async def test_fail_code_not_overwriting_other_lease(queue_db) -> None:
     await _seed_accounts(queue_db, [1])
-    job = await _claim_one( owner="worker-1")
-    assert await jobs.fail(
-        job.id,
-        lease_owner="attacker",
-        error_code=jobs.ERROR_NETWORK,
-        now=WINDOW_NOW,
-    ) is None
+    job = await _claim_one(owner="worker-1")
+    assert (
+        await jobs.fail(
+            job.id,
+            lease_owner="attacker",
+            error_code=jobs.ERROR_NETWORK,
+            now=WINDOW_NOW,
+        )
+        is None
+    )
 
 
 async def test_summarize_counts_without_raw_or_credentials(queue_db) -> None:
@@ -1340,12 +1290,8 @@ def test_job_table_has_no_raw_or_credential_columns() -> None:
 
 async def test_login_backfill_only_owner_and_idempotent(queue_db) -> None:
     async with queue_db.session() as db_session:
-        owner = models.WebUser(
-            username="owner-a", password_hash=hash_password("pw123456")
-        )
-        other = models.WebUser(
-            username="owner-b", password_hash=hash_password("pw123456")
-        )
+        owner = models.WebUser(username="owner-a", password_hash=hash_password("pw123456"))
+        other = models.WebUser(username="owner-b", password_hash=hash_password("pw123456"))
         db_session.add_all([owner, other])
         await db_session.flush()
         owner_id, other_id = int(owner.id), int(other.id)

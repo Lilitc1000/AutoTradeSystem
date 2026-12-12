@@ -42,9 +42,7 @@ def _read(tmp_path: Path) -> pd.DataFrame:
     return pd.read_parquet(tmp_path / "bars" / "5m" / "rb.parquet")
 
 
-def test_skip_existing_keeps_official_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_skip_existing_keeps_official_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """磁盘已有 ts 保留原值，只追加新 ts。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     official = _bar("2026-11-10T09:00:00", 3500)
@@ -64,25 +62,16 @@ def test_skip_existing_keeps_official_rows(
     assert rows["close"].tolist() == [3500.0, 3505.0]
 
 
-def test_skip_existing_all_duplicates_is_noop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_skip_existing_all_duplicates_is_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     bar = _bar("2026-11-10T09:00:00", 3500)
     parquet_store.append_bars([bar], "rb", "5m")
 
-    assert (
-        parquet_store.append_bars(
-            [_bar("2026-11-10T09:00:00", 9999)], "rb", "5m", skip_existing=True
-        )
-        == 0
-    )
+    assert parquet_store.append_bars([_bar("2026-11-10T09:00:00", 9999)], "rb", "5m", skip_existing=True) == 0
     assert _read(tmp_path)["close"].tolist() == [3500.0]
 
 
-def test_last_wins_within_same_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_last_wins_within_same_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """TQ 定稿覆盖 tick 末根：同一批同 ts 仍取后值。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     parquet_store.append_bars(
@@ -94,9 +83,7 @@ def test_last_wins_within_same_batch(
     assert _read(tmp_path)["close"].tolist() == [3501.0]
 
 
-def test_load_bars_range_filters_window(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_bars_range_filters_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """区间读取只返回 [start, end) 的 bar（启动 day seed 不得整份反序列化）。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     parquet_store.append_bars(
@@ -121,12 +108,7 @@ def test_load_bars_range_filters_window(
         "2026-11-10T09:05:00",
     ]
     # 文件缺失按无历史返回 None，不抛异常
-    assert (
-        parquet_store.load_bars_range(
-            "ag", "5m", datetime(2026, 11, 10), datetime(2026, 11, 11)
-        )
-        is None
-    )
+    assert parquet_store.load_bars_range("ag", "5m", datetime(2026, 11, 10), datetime(2026, 11, 11)) is None
 
 
 class TestBarSource:
@@ -134,21 +116,13 @@ class TestBarSource:
 
     def test_new_rows_carry_source(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="ctp"
-        )
-        parquet_store.append_bars(
-            [_bar("2026-11-10T09:05:00", 3505)], "rb", "5m", source="tq"
-        )
+        parquet_store.append_bars([_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="ctp")
+        parquet_store.append_bars([_bar("2026-11-10T09:05:00", 3505)], "rb", "5m", source="tq")
         assert _read(tmp_path)["source"].tolist() == ["ctp", "tq"]
 
-    def test_skip_existing_keeps_original_source(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_skip_existing_keeps_original_source(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
-        parquet_store.append_bars(
-            [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="tdx"
-        )
+        parquet_store.append_bars([_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="tdx")
         skipped: list[datetime] = []
         added = parquet_store.append_bars(
             [_bar("2026-11-10T09:00:00", 9999)],
@@ -205,14 +179,10 @@ class TestBarSource:
         assert rows["source"].iloc[1] == "ctp"
         assert rows["close"].tolist() == [3505.0, 3510.0]
 
-    def test_invalid_source_is_rejected(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_invalid_source_is_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         with pytest.raises(ValueError, match="source"):
-            parquet_store.append_bars(
-                [_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="mixed"
-            )
+            parquet_store.append_bars([_bar("2026-11-10T09:00:00", 3500)], "rb", "5m", source="mixed")
         assert not (tmp_path / "bars" / "5m" / "rb.parquet").exists()
 
     def test_normalize_source_falls_back_to_legacy(self) -> None:
@@ -222,9 +192,7 @@ class TestBarSource:
         assert parquet_store.normalize_bar_source("mixed") == "legacy"
 
 
-def test_save_bars_rejects_invalid_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_save_bars_rejects_invalid_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """build/修复脚本写入口同样受控：不允许落任意 source 值。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     frame = parquet_store.bars_to_df([_bar("2026-11-10T09:00:00", 3500)], source="ctp")
@@ -247,9 +215,7 @@ def test_append_bars_writes_lowercase_contract_without_mutating_domain_bar(
     assert bar.contract == "RB2701"
 
 
-def test_save_bars_normalizes_contract_but_keeps_null(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_save_bars_normalizes_contract_but_keeps_null(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     frame = pd.DataFrame(
         {
@@ -311,9 +277,7 @@ class TestBarSeries:
         assert rows["open"].tolist() == [3500.0]
         assert rows["source"].tolist() == ["tq"]
 
-    def test_append_bars_keeps_series_across_writes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_append_bars_keeps_series_across_writes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """append/save 不丢 series：第二次追加后第一次的 series 仍在。"""
         monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
         parquet_store.append_bars([_bar("2026-11-10 09:00:00", 3500)], "rb", "5m")
@@ -399,9 +363,7 @@ class TestPayloadToBar:
         assert bar.open_interest == Decimal("0")
 
 
-def test_concurrent_appends_keep_all_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_concurrent_appends_keep_all_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """per-file flock：并发读-改-写不得丢行（末根补拉 + tq_stream）。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     barrier = threading.Barrier(4)
@@ -409,12 +371,8 @@ def test_concurrent_appends_keep_all_rows(
     def writer(worker: int) -> None:
         barrier.wait()
         for index in range(40):
-            ts = datetime(2026, 11, 10, 9, 0) + timedelta(
-                minutes=worker * 40 + index
-            )
-            parquet_store.append_bars(
-                [_bar(ts.isoformat(), 3500 + index)], "rb", "5m"
-            )
+            ts = datetime(2026, 11, 10, 9, 0) + timedelta(minutes=worker * 40 + index)
+            parquet_store.append_bars([_bar(ts.isoformat(), 3500 + index)], "rb", "5m")
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(writer, range(4)))
@@ -424,23 +382,15 @@ def test_concurrent_appends_keep_all_rows(
     assert rows["ts"].is_unique
 
 
-def test_bar_source_at_reads_only_target_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_bar_source_at_reads_only_target_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     target = datetime(2026, 11, 10, 9, 0)
-    parquet_store.append_bars(
-        [_bar(target.isoformat(), 3500)], "rb", "5m", source="tick"
-    )
+    parquet_store.append_bars([_bar(target.isoformat(), 3500)], "rb", "5m", source="tick")
     assert parquet_store.bar_source_at("rb", "5m", target) == "tick"
-    assert parquet_store.bar_source_at(
-        "rb", "5m", target + timedelta(minutes=5)
-    ) is None
+    assert parquet_store.bar_source_at("rb", "5m", target + timedelta(minutes=5)) is None
 
 
-def test_nested_file_lock_fails_fast(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_nested_file_lock_fails_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """flock 对同进程不同 fd 仍互斥：同一线程重入直接报错，避免自死锁。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     path = tmp_path / "bars" / "5m" / "rb.parquet"

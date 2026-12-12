@@ -61,9 +61,7 @@ def _label_rows() -> list[dict[str, object]]:
 
 def _write_mapping(root: Path, mapping: dict[str, dict[str, str]]) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "main_contract_history.json").write_text(
-        json.dumps(mapping), encoding="utf-8"
-    )
+    (root / "main_contract_history.json").write_text(json.dumps(mapping), encoding="utf-8")
 
 
 def _root(tmp_path: Path) -> Path:
@@ -77,15 +75,11 @@ def _root(tmp_path: Path) -> Path:
     return root
 
 
-def test_dry_run_reports_without_writing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_dry_run_reports_without_writing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _root(tmp_path)
     before = (root / "bars/1m/rb.parquet").read_bytes()
 
-    code = script.main(
-        ["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb"]
-    )
+    code = script.main(["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb"])
 
     assert code == 0
     assert (root / "bars/1m/rb.parquet").read_bytes() == before
@@ -146,9 +140,7 @@ def test_apply_is_idempotent(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert "changed_rows=0" in output
 
 
-def test_missing_mapping_is_blocked_and_apply_fails_closed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_missing_mapping_is_blocked_and_apply_fails_closed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """映射缺失的 blocked 行不计 mismatch，但 apply 必须非零退出并列出 symbol/day。"""
     root = _root(tmp_path)
     _write_mapping(root, {"rb": {"2026-12-07": "RB2701"}})  # 缺 12-08
@@ -231,9 +223,7 @@ def test_apply_manifest_rollback_restores_bytes(tmp_path: Path) -> None:
     assert (root / "bars/1m/rb.parquet").read_bytes() == original
 
 
-def test_days_window_defaults_to_recent_days(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_days_window_defaults_to_recent_days(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """不显式给窗口时，默认最近 7 天（--days 默认）；today 可注入以稳定测试。"""
     root = _root(tmp_path)
 
@@ -262,9 +252,7 @@ def test_days_and_explicit_window_are_mutually_exclusive(tmp_path: Path) -> None
         )
 
 
-def test_default_symbols_skip_no_mapping_without_failing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_default_symbols_skip_no_mapping_without_failing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """默认全部 known_symbols：映射缺失的品种跳过，不当作错误。"""
     root = _root(tmp_path)
 
@@ -278,18 +266,14 @@ def test_default_symbols_skip_no_mapping_without_failing(
     assert after["contract"].tolist() == ["rb2701", "rb2701", "rb2705", "rb2705"]
 
 
-def test_no_source_symbol_is_skipped(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_no_source_symbol_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """显式传入 NO_SOURCE 品种也应跳过，不读/不改它的文件。"""
     root = tmp_path / "data"
     _write_mapping(root, {"JR": {"2026-12-07": "JR2701"}})
     path = _write_label_bars(root, "1m", _label_rows(), symbol="JR")
     before = path.read_bytes()
 
-    code = script.main(
-        ["--data-root", str(root), "--symbols", "JR", "--apply"], today=TODAY
-    )
+    code = script.main(["--data-root", str(root), "--symbols", "JR", "--apply"], today=TODAY)
 
     assert code == 0
     output = capsys.readouterr().out
@@ -308,21 +292,15 @@ def test_apply_reports_mismatch_after_when_write_does_not_converge(
     original = (root / "bars/1m/rb.parquet").read_bytes()
     monkeypatch.setattr(script, "_atomic_write_table", lambda *_a, **_k: None)
 
-    code = script.main(
-        ["--data-root", str(root), "--symbols", "rb", "--apply"], today=TODAY
-    )
+    code = script.main(["--data-root", str(root), "--symbols", "rb", "--apply"], today=TODAY)
 
     assert code == 3
     assert "mismatch_after=" in capsys.readouterr().out
     assert (root / "bars/1m/rb.parquet").read_bytes() == original
 
 
-def test_unknown_symbol_mapping_fails_closed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_unknown_symbol_mapping_fails_closed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _root(tmp_path)
-    code = script.main(
-        ["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb,hc"]
-    )
+    code = script.main(["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb,hc"])
     assert code == 2
     assert "映射文件无这些品种" in capsys.readouterr().out

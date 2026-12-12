@@ -59,8 +59,7 @@ async def _clear_state_events(url: str) -> None:
 async def _severity_of(url: str, seq: int) -> Any:
     return await _scalar(
         url,
-        "SELECT severity FROM strategy_state_events "
-        "WHERE instance_id = :instance_id AND seq = :seq",
+        "SELECT severity FROM strategy_state_events WHERE instance_id = :instance_id AND seq = :seq",
         {"instance_id": INSTANCE_ID, "seq": seq},
     )
 
@@ -93,12 +92,14 @@ async def test_upgrade_converts_legacy_severity_to_critical(
     with pytest.raises(IntegrityError):
         await _insert_event(url, 2, "P0")
     await _insert_event(url, 2, "CRITICAL")
-    assert await _scalar(
-        url,
-        "SELECT count(*) FROM strategy_state_events "
-        "WHERE instance_id = :instance_id AND severity = 'CRITICAL'",
-        {"instance_id": INSTANCE_ID},
-    ) == 2
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM strategy_state_events WHERE instance_id = :instance_id AND severity = 'CRITICAL'",
+            {"instance_id": INSTANCE_ID},
+        )
+        == 2
+    )
 
 
 async def test_downgrade_maps_critical_back_to_legacy_severity(
@@ -118,9 +119,11 @@ async def test_downgrade_maps_critical_back_to_legacy_severity(
 
     # 再次升级可重建新约束，历史旧值全量转 CRITICAL。
     _alembic("upgrade", NEW_REVISION, url=url)
-    assert await _scalar(
-        url,
-        "SELECT count(*) FROM strategy_state_events "
-        "WHERE instance_id = :instance_id AND severity = 'CRITICAL'",
-        {"instance_id": INSTANCE_ID},
-    ) == 2
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM strategy_state_events WHERE instance_id = :instance_id AND severity = 'CRITICAL'",
+            {"instance_id": INSTANCE_ID},
+        )
+        == 2
+    )

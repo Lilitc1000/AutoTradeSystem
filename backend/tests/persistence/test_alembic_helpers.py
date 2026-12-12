@@ -21,10 +21,10 @@ from tests.persistence.alembic_helpers import (
 _HEAD_RE = re.compile(r"^[0-9a-f]{12}$")
 
 
-
 # 本模块验证 CLI 输出文本与跨进程隔离语义，保持 alembic 子进程执行
 # （进程内化会改变语义，见 tests/persistence/conftest.py）
 ALEMBIC_SUBPROCESS_ONLY = True
+
 
 def _cli_heads() -> tuple[str, ...]:
     """通过 ``python -m alembic heads`` 取 head，作为独立真相源。"""

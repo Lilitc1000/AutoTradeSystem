@@ -135,9 +135,7 @@ def test_symbols_must_match_plan_universe(covered: None) -> None:
     assert excinfo.value.code == "IR_INVALID"
 
 
-def test_run_ir_job_builds_report(
-    covered: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_ir_job_builds_report(covered: None, monkeypatch: pytest.MonkeyPatch) -> None:
     del covered
 
     def _bar(symbol: str, minutes: int, ts: datetime, price: str) -> Bar:
@@ -156,15 +154,10 @@ def test_run_ir_job_builds_report(
 
     bars = {
         ("rb", "15m"): [_bar("rb", 15, BASE, "3500")],
-        ("rb", "1m"): [
-            _bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index))
-            for index in range(30)
-        ],
+        ("rb", "1m"): [_bar("rb", 1, BASE + timedelta(minutes=index), str(3500 + index)) for index in range(30)],
     }
 
-    def _fake_load(
-        symbol: str, interval: str, spec: BacktestJobSpec, *, data_label: str = "历史数据"
-    ) -> list[Bar]:
+    def _fake_load(symbol: str, interval: str, spec: BacktestJobSpec, *, data_label: str = "历史数据") -> list[Bar]:
         del spec, data_label
         return list(bars[(symbol, interval)])
 
@@ -192,9 +185,7 @@ def test_run_ir_job_builds_report(
     assert report.metrics["trade_count"] == 1
 
 
-def test_run_ir_job_marks_none_request_applicable(
-    covered: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_ir_job_marks_none_request_applicable(covered: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """B-5：请求 none 与 IR 实际口径一致，报告标记适用且无 unsupported 原因。"""
     del covered
 

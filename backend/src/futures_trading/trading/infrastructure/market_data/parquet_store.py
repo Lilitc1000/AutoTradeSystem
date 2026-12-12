@@ -105,9 +105,7 @@ def _file_lock(path: Path) -> Iterator[None]:
     identity = str(lock_path.resolve())
     held = _held_lock_paths()
     if identity in held:
-        raise RuntimeError(
-            f"重复获取同一文件锁（嵌套调用会自死锁）：{lock_path}"
-        )
+        raise RuntimeError(f"重复获取同一文件锁（嵌套调用会自死锁）：{lock_path}")
     try:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
     except PermissionError:
@@ -162,9 +160,7 @@ def _normalize_label_column(values: pd.Series) -> pd.Series:
     ``Bar.contract`` 在领域层仍可保留 registry 形式（如 CZCE ``TA505``）；
     Parquet 只保存身份键形式的小写标签。旧文件缺列补出的 None 不伪造值。
     """
-    return values.map(
-        lambda value: normalize_contract_label(value) if isinstance(value, str) else value
-    )
+    return values.map(lambda value: normalize_contract_label(value) if isinstance(value, str) else value)
 
 
 def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
@@ -186,10 +182,9 @@ def save_bars(df: pd.DataFrame, symbol: str, interval: str) -> Path:
     out["contract"] = _normalize_label_column(out["contract"])
     out["series"] = _normalize_label_column(out["series"])
     # CTP-B：source 值受控（ctp|tq|tdx|legacy），拒绝外部脚本写任意来源
-    invalid = {
-        str(value).strip().lower()
-        for value in out["source"].dropna().unique()
-    } - BAR_SOURCES - {BAR_SOURCE_LEGACY}
+    invalid = (
+        {str(value).strip().lower() for value in out["source"].dropna().unique()} - BAR_SOURCES - {BAR_SOURCE_LEGACY}
+    )
     if invalid:
         raise ValueError(f"非法 bar source={sorted(invalid)}，只允许 {sorted(BAR_SOURCES)}")
     # 与 append_bars 共用 per-file flock：任何写完整个文件的调用都不能与
@@ -212,9 +207,7 @@ def load_bars_df(symbol: str, interval: str) -> pd.DataFrame | None:
     return pd.read_parquet(path)
 
 
-def load_bars_range(
-    symbol: str, interval: str, start: datetime, end: datetime
-) -> pd.DataFrame | None:
+def load_bars_range(symbol: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame | None:
     """读取 [start, end) 内的 bar（下推 row group 过滤，不整份反序列化 1m）。
 
     启动 seed / 当日聚合只需要最近一个交易日的 1m；1m 主历史可达数百万行，
@@ -231,9 +224,7 @@ def load_bars_range(
             filters=[("ts", ">=", start), ("ts", "<", end)],
         )
     except Exception as exc:  # noqa: BLE001 - 读失败按无历史，不影响启动
-        logger.warning(
-            "parquet 区间读取失败 %s %s: %s", symbol, interval, str(exc)[:120]
-        )
+        logger.warning("parquet 区间读取失败 %s %s: %s", symbol, interval, str(exc)[:120])
         return None
     return frame
 
@@ -329,9 +320,7 @@ def _dec(value: object) -> Decimal:
     return Decimal(str(value))
 
 
-def load_bars(
-    symbol: str, interval: str, *, include_provisional: bool = False
-) -> list[Bar] | None:
+def load_bars(symbol: str, interval: str, *, include_provisional: bool = False) -> list[Bar] | None:
     """便捷入口：直接读成 domain Bar 列表。
 
     默认剔除 ``source=tick`` 的 provisional 末根：策略、回测、扫描与启动
@@ -520,10 +509,7 @@ def append_bars(
     overwrite = set(overwrite_sources)
     invalid_overwrite = overwrite - BAR_SOURCES
     if invalid_overwrite:
-        raise ValueError(
-            f"非法 overwrite_sources={sorted(invalid_overwrite)}，"
-            f"只允许 {sorted(BAR_SOURCES)}"
-        )
+        raise ValueError(f"非法 overwrite_sources={sorted(invalid_overwrite)}，只允许 {sorted(BAR_SOURCES)}")
     try:
         fresh = bars_to_df(new_bars, source=source)
         path = _path(symbol, interval)
@@ -553,22 +539,13 @@ def append_bars(
                                 ).to_numpy(),
                             }
                         )
-                        source_by_ts = (
-                            existing_frame.drop_duplicates("ts", keep="last")
-                            .set_index("ts")["_source"]
-                        )
-                        overwritten = duplicates.to_numpy() & fresh_ts.map(
-                            source_by_ts
-                        ).isin(overwrite).to_numpy()
+                        source_by_ts = existing_frame.drop_duplicates("ts", keep="last").set_index("ts")["_source"]
+                        overwritten = duplicates.to_numpy() & fresh_ts.map(source_by_ts).isin(overwrite).to_numpy()
                     skipped = duplicates.to_numpy() & ~overwritten
                     if skipped.any() and on_skipped is not None:
-                        on_skipped(
-                            [stamp.to_pydatetime() for stamp in fresh_ts[skipped]]
-                        )
+                        on_skipped([stamp.to_pydatetime() for stamp in fresh_ts[skipped]])
                     if overwritten.any() and on_overwrote is not None:
-                        on_overwrote(
-                            [stamp.to_pydatetime() for stamp in fresh_ts[overwritten]]
-                        )
+                        on_overwrote([stamp.to_pydatetime() for stamp in fresh_ts[overwritten]])
                     fresh = fresh[~skipped]
                     if fresh.empty:
                         return 0
@@ -577,9 +554,7 @@ def append_bars(
                 path.parent.mkdir(parents=True, exist_ok=True)
                 combined = fresh
             before = len(combined)
-            combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values(
-                "ts"
-            )
+            combined = combined.drop_duplicates(subset=["ts"], keep="last").sort_values("ts")
             added = len(combined) - (before - len(fresh))
             # 原子写（与 save_bars 同款）：tq_stream 写入中途进程被杀会留下截断的
             # parquet（2026-10-30 hc 1m "magic bytes not found" 实证），build_intervals

@@ -62,11 +62,7 @@ async def seeded_db(auth_db: Database) -> Database:
 
 async def _audits(db: Database) -> list[models.AuditLog]:
     async with db.session() as session:
-        return list(
-            (await session.execute(select(models.AuditLog).order_by(models.AuditLog.id)))
-            .scalars()
-            .all()
-        )
+        return list((await session.execute(select(models.AuditLog).order_by(models.AuditLog.id))).scalars().all())
 
 
 def _assert_no_secret(detail: dict[str, Any], *secrets: str) -> None:
@@ -76,7 +72,6 @@ def _assert_no_secret(detail: dict[str, Any], *secrets: str) -> None:
     text = str(detail).lower()
     for secret in secrets:
         assert secret.lower() not in text
-
 
 
 def _request_with_cookie(token: str | None) -> Request:
@@ -114,16 +109,12 @@ class TestBootstrap:
         assert "HttpOnly" in set_cookie
         assert "SameSite=strict" in set_cookie
         async with auth_db.session() as session:
-            user = (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "boss")
-                )
-            ).scalar_one()
+            user = (await session.execute(select(models.WebUser).where(models.WebUser.username == "boss"))).scalar_one()
             copies = (
-                await session.execute(
-                    select(models.Strategy).where(models.Strategy.owner_id == user.id)
-                )
-            ).scalars().all()
+                (await session.execute(select(models.Strategy).where(models.Strategy.owner_id == user.id)))
+                .scalars()
+                .all()
+            )
         assert user.default_strategy_seeded_at is not None
         assert len(copies) == 1
         assert copies[0].source_template_key == "DEFAULT_TREND_ATR"
@@ -150,9 +141,7 @@ class TestBootstrap:
         with pytest.raises(ValidationError):
             auth_module.BootstrapIn(username="boss", password="short", password_confirm="short")
         async with auth_db.session() as session:
-            count = (
-                await session.execute(select(func.count()).select_from(models.WebUser))
-            ).scalar_one()
+            count = (await session.execute(select(func.count()).select_from(models.WebUser))).scalar_one()
         assert count == 0
 
     async def test_concurrent_bootstrap_creates_single_admin(self, auth_db: Database) -> None:
@@ -162,9 +151,7 @@ class TestBootstrap:
         async def _attempt(username: str) -> dict[str, Any] | HTTPException:
             try:
                 return await auth_module.bootstrap(
-                    auth_module.BootstrapIn(
-                        username=username, password=password, password_confirm=password
-                    ),
+                    auth_module.BootstrapIn(username=username, password=password, password_confirm=password),
                     Response(),
                 )
             except HTTPException as exc:
@@ -177,9 +164,7 @@ class TestBootstrap:
         assert len(rejected) == 1
         assert rejected[0].status_code == 409
         async with auth_db.session() as session:
-            count = (
-                await session.execute(select(func.count()).select_from(models.WebUser))
-            ).scalar_one()
+            count = (await session.execute(select(func.count()).select_from(models.WebUser))).scalar_one()
         assert count == 1
 
     async def test_bootstrap_is_audited_without_password(self, auth_db: Database) -> None:
@@ -215,9 +200,7 @@ class TestLogin:
         """登录 200 立即返回；补拉只对本人、后台执行、不 spawn 进程。"""
         async with seeded_db.session() as session:
             user = (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "admin")
-                )
+                await session.execute(select(models.WebUser).where(models.WebUser.username == "admin"))
             ).scalar_one()
             user_id = int(user.id)
 
@@ -269,9 +252,7 @@ class TestLogin:
         assert "登录补拉入队失败" in caplog.text
         assert "db down" in caplog.text
 
-    async def test_failed_login_does_not_schedule_backfill(
-        self, seeded_db: Database
-    ) -> None:
+    async def test_failed_login_does_not_schedule_backfill(self, seeded_db: Database) -> None:
         with pytest.raises(HTTPException):
             await auth_module.login(
                 auth_module.CredentialsIn(username="admin", password="nope"),
@@ -303,9 +284,7 @@ class TestLogin:
     async def test_login_rejects_disabled_user(self, seeded_db: Database) -> None:
         async with seeded_db.session() as session:
             user = (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "admin")
-                )
+                await session.execute(select(models.WebUser).where(models.WebUser.username == "admin"))
             ).scalar_one()
             user.status = "disabled"
         with pytest.raises(HTTPException, match="禁用") as exc_info:
@@ -322,9 +301,7 @@ class TestLogin:
         """未初始化时登录一律 401（前端应先走 /setup）。"""
         response = Response()
         with pytest.raises(HTTPException) as exc_info:
-            await auth_module.login(
-                auth_module.CredentialsIn(username="admin", password=SEEDED_PASSWORD), response
-            )
+            await auth_module.login(auth_module.CredentialsIn(username="admin", password=SEEDED_PASSWORD), response)
         assert exc_info.value.status_code == 401
 
 
@@ -359,9 +336,7 @@ class TestCurrentUser:
         """改密/重置密码递增 token_version 后，旧 JWT 必须失效。"""
         async with seeded_db.session() as session:
             user = (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "admin")
-                )
+                await session.execute(select(models.WebUser).where(models.WebUser.username == "admin"))
             ).scalar_one()
             user.token_version = 1
         token = create_access_token("admin", "admin", token_version=0)
@@ -373,9 +348,7 @@ class TestCurrentUser:
         """禁用后旧 JWT 仍有效也不能继续访问（每次请求从 DB 校验状态）。"""
         async with seeded_db.session() as session:
             user = (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "admin")
-                )
+                await session.execute(select(models.WebUser).where(models.WebUser.username == "admin"))
             ).scalar_one()
             user.status = "disabled"
         token = create_access_token("admin", "admin")
@@ -418,20 +391,14 @@ class TestChangePassword:
     async def _user(self, db: Database) -> models.WebUser:
         async with db.session() as session:
             return (
-                await session.execute(
-                    select(models.WebUser).where(models.WebUser.username == "admin")
-                )
+                await session.execute(select(models.WebUser).where(models.WebUser.username == "admin"))
             ).scalar_one()
 
-    async def test_change_password_is_audited_and_bumps_token_version(
-        self, seeded_db: Database
-    ) -> None:
+    async def test_change_password_is_audited_and_bumps_token_version(self, seeded_db: Database) -> None:
         user = await self._user(seeded_db)
         new_password = "newpassword8"
         result = await auth_module.change_password(
-            auth_module.PasswordChangeIn(
-                old_password=SEEDED_PASSWORD, new_password=new_password
-            ),
+            auth_module.PasswordChangeIn(old_password=SEEDED_PASSWORD, new_password=new_password),
             user,
             Response(),
         )
@@ -449,9 +416,7 @@ class TestChangePassword:
         user = await self._user(seeded_db)
         with pytest.raises(HTTPException, match="当前密码不正确") as exc_info:
             await auth_module.change_password(
-                auth_module.PasswordChangeIn(
-                    old_password="wrong-old", new_password="newpassword8"
-                ),
+                auth_module.PasswordChangeIn(old_password="wrong-old", new_password="newpassword8"),
                 user,
                 Response(),
             )

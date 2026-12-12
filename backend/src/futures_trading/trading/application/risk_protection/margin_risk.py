@@ -210,12 +210,8 @@ def parse_risk_config(params: Mapping[str, Any] | None) -> RiskConfig:
         )
     defaults_applied = any(key not in raw for key in RISK_KEYS)
     return RiskConfig(
-        max_symbol_margin_pct=_parse_or_default(
-            raw, RISK_KEYS[0], DEFAULT_MAX_SYMBOL_MARGIN_PCT
-        ),
-        max_total_margin_pct=_parse_or_default(
-            raw, RISK_KEYS[1], DEFAULT_MAX_TOTAL_MARGIN_PCT
-        ),
+        max_symbol_margin_pct=_parse_or_default(raw, RISK_KEYS[0], DEFAULT_MAX_SYMBOL_MARGIN_PCT),
+        max_total_margin_pct=_parse_or_default(raw, RISK_KEYS[1], DEFAULT_MAX_TOTAL_MARGIN_PCT),
         source="version",
         defaults_applied=defaults_applied,
     )
@@ -227,21 +223,15 @@ def _parse_or_default(raw: Mapping[str, Any], key: str, default: Decimal) -> Dec
     return _parse_limit(raw.get(key), key=key)
 
 
-def freeze_risk_limits(
-    config: RiskConfig, *, version: int | None, now: datetime | None = None
-) -> dict[str, Any]:
+def freeze_risk_limits(config: RiskConfig, *, version: int | None, now: datetime | None = None) -> dict[str, Any]:
     """实例启动时写入 ``strategy_instances.risk_limits`` 的快照（§8.2.2）。"""
     frozen_at = (now or now_cst()).isoformat()
     return {
         "max_symbol_margin_pct": (
-            _plain(config.max_symbol_margin_pct)
-            if config.max_symbol_margin_pct is not None
-            else None
+            _plain(config.max_symbol_margin_pct) if config.max_symbol_margin_pct is not None else None
         ),
         "max_total_margin_pct": (
-            _plain(config.max_total_margin_pct)
-            if config.max_total_margin_pct is not None
-            else None
+            _plain(config.max_total_margin_pct) if config.max_total_margin_pct is not None else None
         ),
         "source_version": version,
         "defaults_applied": config.defaults_applied,
@@ -259,14 +249,10 @@ def describe_risk(params: Mapping[str, Any] | None) -> tuple[dict[str, str | Non
     return (
         {
             "max_symbol_margin_pct": (
-                _plain(config.max_symbol_margin_pct)
-                if config.max_symbol_margin_pct is not None
-                else None
+                _plain(config.max_symbol_margin_pct) if config.max_symbol_margin_pct is not None else None
             ),
             "max_total_margin_pct": (
-                _plain(config.max_total_margin_pct)
-                if config.max_total_margin_pct is not None
-                else None
+                _plain(config.max_total_margin_pct) if config.max_total_margin_pct is not None else None
             ),
         },
         config.source,
@@ -323,9 +309,7 @@ def _trade_date(now: datetime) -> date:
         raise RiskDataUnavailable(f"交易日历不可用，无法确定交易日：{exc}") from exc
 
 
-async def _load_cost_model(
-    session: AsyncSession, symbols: set[str], trade_date: date
-) -> CostModel:
+async def _load_cost_model(session: AsyncSession, symbols: set[str], trade_date: date) -> CostModel:
     """加载 ``symbols`` 在 ``trade_date`` 的当日 profile（缺任一即 fail-closed）。
 
     版本解析由 settlement 的 ``CostProfileReadPort`` 实现（U-13）：本模块
@@ -335,9 +319,7 @@ async def _load_cost_model(
     if not symbols:
         raise RiskDataUnavailable("委托品种缺失")
     try:
-        snapshots = await get_cost_profile_read_port().effective_profiles(
-            session, symbols, trade_date
-        )
+        snapshots = await get_cost_profile_read_port().effective_profiles(session, symbols, trade_date)
     except CostProfileUnavailable as exc:
         raise RiskDataUnavailable(exc.message) from exc
     profiles = [snapshot.profile for snapshot in snapshots]
@@ -363,9 +345,7 @@ def _margin(
 ) -> Decimal:
     """保证金估算唯一出口 ``CostModel.margin_required``（不在此复算费率）。"""
     try:
-        value = model.margin_required(
-            price, quantity, multiplier, trade_date, symbol=symbol
-        )
+        value = model.margin_required(price, quantity, multiplier, trade_date, symbol=symbol)
     except DomainError as exc:
         raise RiskDataUnavailable(f"品种 {symbol} 保证金估算失败：{exc}") from exc
     if not value.is_finite() or value <= ZERO:
@@ -424,14 +404,15 @@ def _order_price(
         if order.limit_price is None:
             raise RiskDataUnavailable(f"在途订单 {order.order_id} 缺少限价")
         return (
-            _positive_finite(
-                order.limit_price, field=f"在途订单 {order.order_id} 限价"
-            ),
+            _positive_finite(order.limit_price, field=f"在途订单 {order.order_id} 限价"),
             "limit_price",
         )
     last = _quote_last(
-        quote_payload(symbol, contract), symbol=symbol, contract=contract,
-        main_contract=main_contract, now=now,
+        quote_payload(symbol, contract),
+        symbol=symbol,
+        contract=contract,
+        main_contract=main_contract,
+        now=now,
     )
     return last, "quote"
 
@@ -479,14 +460,10 @@ def _detail(
         "total_ratio": _quantize(total_after / denominator),
         "limits": {
             "max_symbol_margin_pct": (
-                _plain(limits.max_symbol_margin_pct)
-                if limits.max_symbol_margin_pct is not None
-                else None
+                _plain(limits.max_symbol_margin_pct) if limits.max_symbol_margin_pct is not None else None
             ),
             "max_total_margin_pct": (
-                _plain(limits.max_total_margin_pct)
-                if limits.max_total_margin_pct is not None
-                else None
+                _plain(limits.max_total_margin_pct) if limits.max_total_margin_pct is not None else None
             ),
         },
         "source_version": limits.source_version,
@@ -514,11 +491,7 @@ async def evaluate_open_margin(
         return None
 
     instance = (
-        await session.execute(
-            select(StrategyInstance).where(
-                StrategyInstance.instance_id == command.instance_id
-            )
-        )
+        await session.execute(select(StrategyInstance).where(StrategyInstance.instance_id == command.instance_id))
     ).scalar_one_or_none()
     if instance is None or instance.owner_id is None:
         raise RiskDataUnavailable("策略实例不存在或缺少归属")
@@ -543,9 +516,7 @@ async def evaluate_open_margin(
     for position in projection_positions:
         if position.instance_id != command.instance_id:
             continue
-        quantity = _non_negative_finite(
-            position.quantity, field=f"持仓 {position.contract} 数量"
-        )
+        quantity = _non_negative_finite(position.quantity, field=f"持仓 {position.contract} 数量")
         if quantity == ZERO:
             continue
         positions.append(position)
@@ -569,22 +540,14 @@ async def evaluate_open_margin(
         items.append(
             (
                 position_symbol,
-                _positive_finite(
-                    position.avg_price, field=f"持仓 {position.contract} 均价"
-                ),
-                _positive_finite(
-                    position.quantity, field=f"持仓 {position.contract} 数量"
-                ),
+                _positive_finite(position.avg_price, field=f"持仓 {position.contract} 均价"),
+                _positive_finite(position.quantity, field=f"持仓 {position.contract} 数量"),
             )
         )
 
     for order in open_orders:
-        total_quantity = _positive_finite(
-            order.quantity, field=f"在途订单 {order.order_id} 数量"
-        )
-        filled_quantity = _non_negative_finite(
-            order.filled_quantity, field=f"在途订单 {order.order_id} 已成交量"
-        )
+        total_quantity = _positive_finite(order.quantity, field=f"在途订单 {order.order_id} 数量")
+        filled_quantity = _non_negative_finite(order.filled_quantity, field=f"在途订单 {order.order_id} 已成交量")
         remaining = total_quantity - filled_quantity
         if not remaining.is_finite():
             raise RiskDataUnavailable(f"在途订单 {order.order_id} 剩余量非法")
@@ -617,9 +580,7 @@ async def evaluate_open_margin(
         price_source = "quote"
     quantity = _positive_finite(command.quantity, field="本次委托数量")
     multiplier = _instrument_multiplier(symbol)
-    model = await _load_cost_model(
-        session, {symbol, *(item[0] for item in items)}, trade_date
-    )
+    model = await _load_cost_model(session, {symbol, *(item[0] for item in items)}, trade_date)
 
     symbol_before = ZERO
     total_before = ZERO
@@ -670,10 +631,7 @@ async def evaluate_open_margin(
         result="DENIED",
     )
     # INV-R10-7：严格大于才拒绝；等于上限通过；全程未量化比较。
-    if (
-        limits.max_symbol_margin_pct is not None
-        and symbol_after / denominator > limits.max_symbol_margin_pct
-    ):
+    if limits.max_symbol_margin_pct is not None and symbol_after / denominator > limits.max_symbol_margin_pct:
         ratio = symbol_after / denominator
         return MarginDenial(
             SYMBOL_MARGIN_LIMIT_RULE,
@@ -681,15 +639,11 @@ async def evaluate_open_margin(
             f"超过上限 {_plain(limits.max_symbol_margin_pct)}，已拒绝报单。",
             detail,
         )
-    if (
-        limits.max_total_margin_pct is not None
-        and total_after / denominator > limits.max_total_margin_pct
-    ):
+    if limits.max_total_margin_pct is not None and total_after / denominator > limits.max_total_margin_pct:
         ratio = total_after / denominator
         return MarginDenial(
             TOTAL_MARGIN_LIMIT_RULE,
-            f"本单使策略总保证金占比达到 {_plain(ratio)}，"
-            f"超过上限 {_plain(limits.max_total_margin_pct)}，已拒绝报单。",
+            f"本单使策略总保证金占比达到 {_plain(ratio)}，超过上限 {_plain(limits.max_total_margin_pct)}，已拒绝报单。",
             detail,
         )
     return None
@@ -769,14 +723,10 @@ async def _estimate_account_margin_with_data(
     ``has_data=False`` 时表示本地投影为空（可能是外部终端仓），调用方不得
     据此判定 100% 偏差告警（P1 噪音）。
     """
-    projection_positions = await get_position_read_port().account_positions(
-        session, account_id
-    )
+    projection_positions = await get_position_read_port().account_positions(session, account_id)
     items: list[tuple[str, Decimal, Decimal]] = []
     for position in projection_positions:
-        quantity = _non_negative_finite(
-            position.quantity, field=f"持仓 {position.contract} 数量"
-        )
+        quantity = _non_negative_finite(position.quantity, field=f"持仓 {position.contract} 数量")
         if quantity == ZERO:
             continue
         if position.avg_price is None:
@@ -784,9 +734,7 @@ async def _estimate_account_margin_with_data(
         items.append(
             (
                 (position.symbol or _symbol_of(position.contract)).strip(),
-                _positive_finite(
-                    position.avg_price, field=f"持仓 {position.contract} 均价"
-                ),
+                _positive_finite(position.avg_price, field=f"持仓 {position.contract} 均价"),
                 quantity,
             )
         )
@@ -803,9 +751,7 @@ async def _estimate_account_margin_with_data(
         ).scalars()
     )
     for order in open_orders:
-        remaining = _positive_finite(
-            order.quantity, field=f"在途订单 {order.order_id} 数量"
-        ) - _non_negative_finite(
+        remaining = _positive_finite(order.quantity, field=f"在途订单 {order.order_id} 数量") - _non_negative_finite(
             order.filled_quantity, field=f"在途订单 {order.order_id} 已成交量"
         )
         if not remaining.is_finite():
@@ -899,9 +845,7 @@ async def evaluate_funds_precheck(
             "local_margin": _quantize(local_margin),
             "broker_curr_margin": _quantize(broker_curr),
             "conservative_margin": _quantize(conservative_margin),
-            "broker_available": (
-                _quantize(broker_available) if broker_available is not None else None
-            ),
+            "broker_available": (_quantize(broker_available) if broker_available is not None else None),
             "conservative_available": _quantize(conservative_available),
             "drift_ratio": _quantize(drift_ratio),
             "threshold": _plain(MARGIN_DRIFT_THRESHOLD),
@@ -920,14 +864,11 @@ async def evaluate_funds_precheck(
     )
 
 
-def data_unavailable_denial(
-    command: OrderCommand, reason: str
-) -> MarginDenial:
+def data_unavailable_denial(command: OrderCommand, reason: str) -> MarginDenial:
     """把输入不可用转成出口拒绝（文案模板见 §8.2.6）。"""
     return MarginDenial(
         MARGIN_DATA_UNAVAILABLE_RULE,
-        f"保证金风控数据不可用（{reason}），已拒绝报单；"
-        "请等待行情/账户同步恢复后重试。",
+        f"保证金风控数据不可用（{reason}），已拒绝报单；请等待行情/账户同步恢复后重试。",
         {
             "instance_id": command.instance_id,
             "account_id": command.account_id,

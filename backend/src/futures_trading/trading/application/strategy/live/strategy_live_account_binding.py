@@ -36,9 +36,7 @@ class AccountBindingChanged(RuntimeError):
         )
 
 
-async def resolve_runtime_account(
-    *, instance_id: str, bound_account_id: int | None
-) -> int:
+async def resolve_runtime_account(*, instance_id: str, bound_account_id: int | None) -> int:
     """启动时读取实例持久绑定账号（B-016：不再重新解析 owner 当前 active）。
 
     绑定由 ``start_instance`` 事务写入；supervisor 只读取该绑定。为 NULL
@@ -46,15 +44,12 @@ async def resolve_runtime_account(
     """
     if bound_account_id is None:
         raise NoActiveAccountError(
-            f"策略实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动；"
-            "请先停止后在网页重新启动以绑定当前激活账号"
+            f"策略实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动；请先停止后在网页重新启动以绑定当前激活账号"
         )
     return int(bound_account_id)
 
 
-async def ensure_runtime_account(
-    *, instance_id: str, runtime_account_id: int | None
-) -> int:
+async def ensure_runtime_account(*, instance_id: str, runtime_account_id: int | None) -> int:
     """运行期校验绑定账号仍在线（active ∪ retained）；离线抛 AccountBindingChanged。
 
     W-MA-D：账号切换不再等于“立刻停实例”。旧实例转 DRAINING 后，只要绑定账号

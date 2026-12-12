@@ -160,9 +160,7 @@ async def import_settlement_ctp(payload: SettlementCtpIn, user: CurrentUser) -> 
     try:
         parsed = parse_ctp_settlement(payload.text)
     except SettlementTooLargeError as exc:
-        raise _api_error(
-            422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
-        ) from exc
+        raise _api_error(422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id) from exc
     except (ValidationError, ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"CTP 结算单解析失败：{exc}") from exc
     if parsed["equity"] is None and not parsed["positions"]:
@@ -197,13 +195,9 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="仅管理员可导入结算单")
     try:
-        groups = parse_settlement_csv(
-            payload.text, default_date=payload.date, default_source=payload.source
-        )
+        groups = parse_settlement_csv(payload.text, default_date=payload.date, default_source=payload.source)
     except SettlementTooLargeError as exc:
-        raise _api_error(
-            422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id
-        ) from exc
+        raise _api_error(422, "SETTLEMENT_TOO_LARGE", str(exc), account_id=payload.account_id) from exc
     except (ValidationError, ValueError, ArithmeticError) as exc:
         raise HTTPException(status_code=422, detail=f"结算 CSV 解析失败：{exc}") from exc
     if not groups:
@@ -240,9 +234,7 @@ async def import_settlement_csv(payload: SettlementCsvIn, user: CurrentUser) -> 
 
 
 @router.post("/settlements/import-auto")
-async def import_settlement_auto_api(
-    payload: SettlementAutoIn, user: CurrentUser
-) -> dict[str, object]:
+async def import_settlement_auto_api(payload: SettlementAutoIn, user: CurrentUser) -> dict[str, object]:
     """自动识别 CTP/CSV 并导入结算单（仅管理员）。
 
     复用现有 CTP/CSV 解析与 ``import_settlement``（幂等覆盖、持仓对账、

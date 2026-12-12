@@ -29,9 +29,7 @@ _CONTRACT = "rb2701"
 
 
 def _at(hour: int, minute: int = 0, second: int = 0) -> datetime:
-    return datetime.fromisoformat(
-        f"2026-11-10T{hour:02d}:{minute:02d}:{second:02d}"
-    )
+    return datetime.fromisoformat(f"2026-11-10T{hour:02d}:{minute:02d}:{second:02d}")
 
 
 def _tick(ts: datetime, price: float = 3500, volume: int = 100) -> Tick:
@@ -100,9 +98,7 @@ def _pipeline(
         publish=publish,
         redis_client=redis,
         prefix="autotrade",
-        subscribed_provider=(
-            (lambda: subscribed) if subscribed is not None else None
-        ),
+        subscribed_provider=((lambda: subscribed) if subscribed is not None else None),
         epoch_provider=lambda: 1,
         now=lambda: _NOW,
         environment=environment,
@@ -120,12 +116,8 @@ class TestCtpBarPipeline:
         pipeline.mark_session("up", now=_NOW)
 
         pipeline.feed_tick(_tick(_at(9, 0, 0)), _CONTRACT, now=_NOW)
-        pipeline.feed_tick(
-            _tick(_at(9, 0, 30), price=3505, volume=120), _CONTRACT, now=_NOW
-        )
-        events = pipeline.feed_tick(
-            _tick(_at(9, 1, 0), price=3502, volume=130), _CONTRACT, now=_NOW
-        )
+        pipeline.feed_tick(_tick(_at(9, 0, 30), price=3505, volume=120), _CONTRACT, now=_NOW)
+        events = pipeline.feed_tick(_tick(_at(9, 1, 0), price=3502, volume=130), _CONTRACT, now=_NOW)
 
         assert events, "跨分钟应发布 1m final"
         channels = {channel for channel, _ in events}
@@ -134,9 +126,7 @@ class TestCtpBarPipeline:
         final_payload = next(
             payload
             for channel, payload in events
-            if channel == "md.bar.ctp.rb"
-            and payload["interval_minutes"] == 1
-            and payload["final"] is True
+            if channel == "md.bar.ctp.rb" and payload["interval_minutes"] == 1 and payload["final"] is True
         )
         for key in (
             "symbol",
@@ -227,12 +217,8 @@ class TestCtpBarPipeline:
         for pipeline in (first, second):
             pipeline.mark_session("up", now=_NOW)
             await pipeline.on_tick(_CONTRACT, _tick(_at(9, 0, 0)))
-            await pipeline.on_tick(
-                _CONTRACT, _tick(_at(9, 0, 30), price=3501, volume=110)
-            )
-            await pipeline.on_tick(
-                _CONTRACT, _tick(_at(9, 1, 0), price=3502, volume=120)
-            )
+            await pipeline.on_tick(_CONTRACT, _tick(_at(9, 0, 30), price=3501, volume=110))
+            await pipeline.on_tick(_CONTRACT, _tick(_at(9, 1, 0), price=3502, volume=120))
 
         accounts = {payload["account_id"] for _, payload in publish.calls}
         assert accounts == {331, 332}
@@ -255,9 +241,7 @@ class TestCtpBarPipeline:
         assert timed_out["md_ready"] is False
         assert timed_out["reason"] == "first_tick_timeout"
 
-        pipeline.feed_tick(
-            _tick(_at(10, 0, 7)), _CONTRACT, now=_at(10, 0, 7)
-        )
+        pipeline.feed_tick(_tick(_at(10, 0, 7)), _CONTRACT, now=_at(10, 0, 7))
         healthy = pipeline.health_payload(now=_at(10, 0, 7))
         assert healthy["md_ready"] is True
         assert healthy["reason"] == "ok"
@@ -327,9 +311,7 @@ class TestCtpBarPipeline:
         pipeline.mark_session("up", now=_NOW)
         assert pipeline.health_payload(now=_NOW)["reason"] == "waiting_first_tick"
         assert pipeline.health_payload(now=_NOW)["last_tick_ts"] is None
-        events = pipeline.feed_tick(
-            _tick(_at(9, 1, 0)), _CONTRACT, now=_NOW
-        )
+        events = pipeline.feed_tick(_tick(_at(9, 1, 0)), _CONTRACT, now=_NOW)
         assert not [
             payload
             for _, payload in events
@@ -372,11 +354,7 @@ class TestCtpBarPipeline:
                 )
             )
 
-        three_min = [
-            payload
-            for _, payload in events
-            if payload["interval_minutes"] == 3 and payload["final"] is True
-        ]
+        three_min = [payload for _, payload in events if payload["interval_minutes"] == 3 and payload["final"] is True]
         by_contract = {payload["contract"]: payload for payload in three_min}
         assert set(by_contract) == {"rb2601", "rb2701"}
         rb2601 = by_contract["rb2601"]
@@ -452,12 +430,8 @@ async def test_build_coordinator_wires_bar_pipeline_and_session_reset() -> None:
 
     pipeline.mark_session("up", now=_NOW)
     await md.observer(_CONTRACT, _tick(_at(9, 0, 0)))
-    bar_calls = [
-        payload for channel, payload in md.bus.calls if channel.startswith("md.bar")
-    ]
-    assert {
-        channel for channel, _ in md.bus.calls if channel.startswith("md.bar")
-    } == {"md.bar.ctp.rb"}
+    bar_calls = [payload for channel, payload in md.bus.calls if channel.startswith("md.bar")]
+    assert {channel for channel, _ in md.bus.calls if channel.startswith("md.bar")} == {"md.bar.ctp.rb"}
     assert bar_calls[-1]["environment"] == "LIVE"
     assert bar_calls[-1]["ctp_profile"] == "STANDARD"
     assert bar_calls[-1]["simulated"] is False
@@ -467,7 +441,4 @@ async def test_build_coordinator_wires_bar_pipeline_and_session_reset() -> None:
     await md.listeners["session"]("down")
     assert pipeline.pending_buckets() == []
     assert pipeline.health_payload(now=_NOW)["reason"] == "session_down"
-    assert (
-        json.loads(md.bus.client.strings["autotrade:md:ctp:health:331"])["reason"]
-        == "session_down"
-    )
+    assert json.loads(md.bus.client.strings["autotrade:md:ctp:health:331"])["reason"] == "session_down"

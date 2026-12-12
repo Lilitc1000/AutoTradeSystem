@@ -50,6 +50,8 @@ _TF_BY_MINUTES: dict[int, str] = {minutes: tf for tf, minutes in TIMEFRAME_MINUT
 # R-23.4：外部平仓成交去重账本容量。进程内有界；重启后由对账收敛，
 # 不把去重水位写进运行态快照（避免恢复后误跳过历史成交）。
 EXTERNAL_CLOSE_APPLIED_LIMIT = 1024
+
+
 class _ExternalCloseLedger:
     """外部/手工平仓成交去重（进程内有界）。
 
@@ -92,6 +94,8 @@ class _ExternalCloseLedger:
     def _trim(self, store: dict[str, Any]) -> None:
         while len(store) > self._limit:
             store.pop(next(iter(store)))
+
+
 @dataclass(frozen=True)
 class LiveRuntimeSpec:
     """一次 replay/sandbox 运行所需的不可变快照。
@@ -117,6 +121,8 @@ class LiveRuntimeSpec:
     account_id: int | None = None
     initial_capital: Decimal = Decimal("1000000")
     risk_per_trade_pct: Decimal = Decimal("0.01")
+
+
 @dataclass(frozen=True)
 class OwnershipView:
     """ownership 只读投影（对外不暴露可写对象）。"""
@@ -213,6 +219,8 @@ TERMINAL_INTENT_STATUSES: tuple[str, ...] = (
     "REJECTED",
     "SUPERSEDED",
 )
+
+
 @dataclass(frozen=True)
 class LateFill:
     """intent 终态后按 order_id 回填的迟到成交（审计/风险证据）。
@@ -263,9 +271,7 @@ class _OrderLegs:
         return True
 
     def total(self) -> Decimal:
-        return sum(
-            (self.filled.get(order, ZERO) for order in self.orders), ZERO
-        )
+        return sum((self.filled.get(order, ZERO) for order in self.orders), ZERO)
 
     def mark_terminal(self, order_id: str, status: str) -> None:
         """记录单腿终态；已有终态不覆盖（先到先得，重复回执幂等）。"""
@@ -273,14 +279,10 @@ class _OrderLegs:
             self.terminal[order_id] = status
 
     def all_terminal(self) -> bool:
-        return bool(self.orders) and all(
-            order in self.terminal for order in self.orders
-        )
+        return bool(self.orders) and all(order in self.terminal for order in self.orders)
 
     def all_rejected(self) -> bool:
-        return self.all_terminal() and all(
-            self.terminal[order] == "REJECTED" for order in self.orders
-        )
+        return self.all_terminal() and all(self.terminal[order] == "REJECTED" for order in self.orders)
 
 
 @dataclass(frozen=True)
@@ -315,6 +317,8 @@ class SymbolStateSnapshot:
     last_bar_source: str | None = None
     last_bar_ts: datetime | None = None
     bar_blocked_reason: str | None = None
+
+
 @dataclass(frozen=True)
 class LiveRuntimeSnapshot:
     """重启恢复边界：只含状态/ownership/水位，不含 PENDING intent 与指标缓存。"""

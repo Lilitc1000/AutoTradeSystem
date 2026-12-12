@@ -79,14 +79,10 @@ class LiveIntentFillsMixin(_IntentFillsBase):
             late=late,
             price_source=price_source,
         )
-        self._filled_qty[intent_key] = (
-            max(previous + applied, cumulative) if late else previous + delta
-        )
+        self._filled_qty[intent_key] = max(previous + applied, cumulative) if late else previous + delta
         if applied > 0:
             if not late:
-                intent = self._set_status(
-                    intent, "EXECUTED" if terminal else "EXECUTING"
-                )
+                intent = self._set_status(intent, "EXECUTED" if terminal else "EXECUTING")
             self._emit(
                 "INTENT_EXECUTED",
                 ts=ts,
@@ -103,11 +99,7 @@ class LiveIntentFillsMixin(_IntentFillsBase):
                     "late_fill": late,
                     "order_id": order_id,
                 },
-                reason=(
-                    "intent 终态后的迟到成交已回填 ownership，需对账确认"
-                    if late
-                    else intent.reason
-                ),
+                reason=("intent 终态后的迟到成交已回填 ownership，需对账确认" if late else intent.reason),
                 intent=intent,
             )
         if late:

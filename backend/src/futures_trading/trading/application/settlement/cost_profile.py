@@ -158,9 +158,7 @@ def _version_dict(row: InstrumentCostProfile) -> dict[str, Any]:
     return data
 
 
-def _profile_from_payload(
-    symbol: str, payload: Mapping[str, Any], version: int
-) -> CostProfile:
+def _profile_from_payload(symbol: str, payload: Mapping[str, Any], version: int) -> CostProfile:
     """入参 → domain 契约；缺字段/非法值一律 422 ``COST_PROFILE_INCOMPLETE``。"""
     values = {name: payload[name] for name in _PROFILE_FIELDS if name in payload}
     values["symbol"] = symbol
@@ -168,18 +166,11 @@ def _profile_from_payload(
     try:
         profile = CostProfile(**values)
     except DomainError as exc:
-        raise CostProfileError(
-            422, COST_PROFILE_INCOMPLETE, f"成本配置非法：{exc}", symbol=symbol
-        ) from exc
+        raise CostProfileError(422, COST_PROFILE_INCOMPLETE, f"成本配置非法：{exc}", symbol=symbol) from exc
     except TypeError as exc:
-        raise CostProfileError(
-            422, COST_PROFILE_INCOMPLETE, f"成本配置缺少必填字段：{exc}", symbol=symbol
-        ) from exc
+        raise CostProfileError(422, COST_PROFILE_INCOMPLETE, f"成本配置缺少必填字段：{exc}", symbol=symbol) from exc
     # 设计 §8：券商保证金不得低于交易所标准（DB CHECK 兜底，写库前先给稳定 422）。
-    if (
-        profile.margin_broker_rate is not None
-        and profile.margin_broker_rate < profile.margin_exchange_rate
-    ):
+    if profile.margin_broker_rate is not None and profile.margin_broker_rate < profile.margin_exchange_rate:
         raise CostProfileError(
             422,
             COST_PROFILE_INCOMPLETE,
@@ -202,9 +193,7 @@ def _check_as_of(as_of: date) -> date:
     return as_of
 
 
-async def _latest_row(
-    session: AsyncSession, symbol: str, *, as_of: date | None = None
-) -> InstrumentCostProfile | None:
+async def _latest_row(session: AsyncSession, symbol: str, *, as_of: date | None = None) -> InstrumentCostProfile | None:
     stmt = select(InstrumentCostProfile).where(InstrumentCostProfile.symbol == symbol)
     if as_of is not None:
         stmt = stmt.where(InstrumentCostProfile.effective_from <= as_of)
@@ -245,9 +234,7 @@ async def list_versions(symbol: str) -> list[dict[str, Any]]:
     return [_version_dict(row) for row in rows]
 
 
-async def create_version(
-    symbol: str, payload: Mapping[str, Any], actor: str
-) -> dict[str, Any]:
+async def create_version(symbol: str, payload: Mapping[str, Any], actor: str) -> dict[str, Any]:
     """新增版本；``effective_from`` 必须晚于该品种最新版本，重复/乱序 409。
 
     事务内取 per-symbol advisory lock，串行化“查最新 + 插入”；唯一约束兜底并发。
@@ -256,9 +243,7 @@ async def create_version(
     cleaned = _check_symbol(symbol)
     effective_from = payload.get("effective_from")
     if not isinstance(effective_from, date) or isinstance(effective_from, datetime):
-        raise CostProfileError(
-            422, COST_PROFILE_INCOMPLETE, "effective_from 必须为日期", symbol=cleaned
-        )
+        raise CostProfileError(422, COST_PROFILE_INCOMPLETE, "effective_from 必须为日期", symbol=cleaned)
 
     async with database.session() as session:
         await session.execute(
@@ -328,9 +313,7 @@ async def create_version(
     return result
 
 
-async def build_backtest_cost_model(
-    symbols: list[str], as_of: date, *, start: date | None = None
-) -> CostModel:
+async def build_backtest_cost_model(symbols: list[str], as_of: date, *, start: date | None = None) -> CostModel:
     """回测用 CostModel：加载每个品种 ``effective_from <= as_of`` 的**全部版本**。
 
     与 ``build_cost_model``（只取当日版本）不同，回测区间跨版本时必须让
@@ -377,9 +360,7 @@ async def build_backtest_cost_model(
         # 不注入会让“profile 配了 holiday rate”在首次 margin_required 时 fail-closed。
         return CostModel(profiles, holiday_margin_day=is_holiday_margin_day)
     except DomainError as exc:
-        raise CostProfileError(
-            422, COST_PROFILE_INCOMPLETE, f"回测成本配置无法构造 CostModel：{exc}"
-        ) from exc
+        raise CostProfileError(422, COST_PROFILE_INCOMPLETE, f"回测成本配置无法构造 CostModel：{exc}") from exc
 
 
 async def build_cost_model(symbols: list[str], as_of: date) -> CostModel:
@@ -397,6 +378,4 @@ async def build_cost_model(symbols: list[str], as_of: date) -> CostModel:
     try:
         return CostModel(profiles, holiday_margin_day=is_holiday_margin_day)
     except DomainError as exc:
-        raise CostProfileError(
-            422, COST_PROFILE_INCOMPLETE, f"成本配置无法构造 CostModel：{exc}"
-        ) from exc
+        raise CostProfileError(422, COST_PROFILE_INCOMPLETE, f"成本配置无法构造 CostModel：{exc}") from exc

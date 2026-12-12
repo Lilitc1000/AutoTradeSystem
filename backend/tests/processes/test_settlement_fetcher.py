@@ -187,21 +187,13 @@ async def _job_row(db, job_id: int) -> models.SettlementFetchJob | None:
 
 async def _settlements(db) -> list[models.Settlement]:
     async with db.session() as db_session:
-        return list(
-            (await db_session.execute(select(models.Settlement))).scalars().all()
-        )
+        return list((await db_session.execute(select(models.Settlement))).scalars().all())
 
 
 async def _jobs(db) -> list[models.SettlementFetchJob]:
     async with db.session() as db_session:
         return list(
-            (
-                await db_session.execute(
-                    select(models.SettlementFetchJob).order_by(
-                        models.SettlementFetchJob.id
-                    )
-                )
-            )
+            (await db_session.execute(select(models.SettlementFetchJob).order_by(models.SettlementFetchJob.id)))
             .scalars()
             .all()
         )
@@ -247,38 +239,18 @@ def _no_session() -> fetcher_module.ChannelResult:
 
 
 def test_is_trading_session_boundaries() -> None:
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 8, 54, tzinfo=CST)
-    ) is False
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 8, 55, tzinfo=CST)
-    ) is True
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 4, tzinfo=CST)
-    ) is True
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 5, tzinfo=CST)
-    ) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 8, 54, tzinfo=CST)) is False
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 8, 55, tzinfo=CST)) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 4, tzinfo=CST)) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 5, tzinfo=CST)) is True
     # 中金所国债期货 15:15 收盘：15:05–15:20 仍属交易时段（仅用于 D 日志标记）。
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 14, tzinfo=CST)
-    ) is True
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 15, tzinfo=CST)
-    ) is True
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 19, tzinfo=CST)
-    ) is True
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 15, 20, tzinfo=CST)
-    ) is False
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 3, 20, 55, tzinfo=CST)
-    ) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 14, tzinfo=CST)) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 15, tzinfo=CST)) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 19, tzinfo=CST)) is True
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 15, 20, tzinfo=CST)) is False
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 3, 20, 55, tzinfo=CST)) is True
     # 周六日盘不是交易时段（无夜盘）。
-    assert fetcher_module.is_trading_session(
-        datetime(2026, 11, 7, 10, 0, tzinfo=CST)
-    ) is False
+    assert fetcher_module.is_trading_session(datetime(2026, 11, 7, 10, 0, tzinfo=CST)) is False
 
 
 def test_can_use_direct_allows_non_retained_in_trading_session() -> None:
@@ -286,10 +258,7 @@ def test_can_use_direct_allows_non_retained_in_trading_session() -> None:
     assert fetcher_module.can_use_direct(_snapshot(), 1, EVENING) is True
     # active/retained 一定有网关会话；NO_SESSION 属异常，不降级。
     assert fetcher_module.can_use_direct(_snapshot(active=(1,)), 1, EVENING) is False
-    assert (
-        fetcher_module.can_use_direct(_snapshot(retained=(2,), known=(1, 2)), 2, EVENING)
-        is False
-    )
+    assert fetcher_module.can_use_direct(_snapshot(retained=(2,), known=(1, 2)), 2, EVENING) is False
     # 非 active/retained 在交易时段：允许 D（inactive 结算由服务端拉取）。
     assert fetcher_module.can_use_direct(_snapshot(), 1, TRADING_TIME) is True
     # 运行态判定失败 fail-closed：不建任何会话。
@@ -318,28 +287,18 @@ async def test_session_gate_enforces_interval() -> None:
 
 def test_gateway_payload_semantics() -> None:
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
-    ok = fetcher._gateway_payload(
-        {"ok": True, "raw_b64": RAW, "packets": 2, "broker_trading_day": "20261103"}
-    )
+    ok = fetcher._gateway_payload({"ok": True, "raw_b64": RAW, "packets": 2, "broker_trading_day": "20261103"})
     assert ok.ok and ok.raw_b64 == RAW and ok.packets == 2
-    empty = fetcher._gateway_payload(
-        {"ok": False, "error_code": "EMPTY"}
-    )
+    empty = fetcher._gateway_payload({"ok": False, "error_code": "EMPTY"})
     assert empty.ok is False and empty.error_code == jobs.ERROR_EMPTY
     missing_raw = fetcher._gateway_payload({"ok": True, "raw_b64": ""})
     assert missing_raw.error_code == jobs.ERROR_NETWORK
-    no_session = fetcher._gateway_payload(
-        {"ok": False, "error_code": "NO_SESSION"}
-    )
+    no_session = fetcher._gateway_payload({"ok": False, "error_code": "NO_SESSION"})
     assert no_session.error_code == fetcher_module.GATEWAY_NO_SESSION
     # 会话存在但未就绪（drain/重连中）不是 NO_SESSION：不得授权直连。
-    not_ready = fetcher._gateway_payload(
-        {"ok": False, "error_code": "SESSION_NOT_READY"}
-    )
+    not_ready = fetcher._gateway_payload({"ok": False, "error_code": "SESSION_NOT_READY"})
     assert not_ready.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
-    unavailable = fetcher._gateway_payload(
-        {"ok": False, "error_code": "TIMEOUT"}
-    )
+    unavailable = fetcher._gateway_payload({"ok": False, "error_code": "TIMEOUT"})
     assert unavailable.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
 
@@ -355,9 +314,7 @@ async def test_gateway_query_success_reads_result_and_deletes_key() -> None:
         }
     )
     redis = FakeRedis(heartbeat=True, result=result)
-    fetcher = _build_fetcher(
-        FakeRegistry(_snapshot(active=(1,))), redis=redis, bus=bus
-    )
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(active=(1,))), redis=redis, bus=bus)
     payload = await fetcher._gateway_query(_job())
     assert payload.ok and payload.raw_b64 == RAW and payload.packets == 2
     assert payload.provider == fetcher_module.CHANNEL_GATEWAY
@@ -405,9 +362,7 @@ async def test_startup_backfill_skips_non_trading_day(fetcher_db) -> None:
     fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: saturday)
     await fetcher._startup_backfill(saturday)
     async with fetcher_db.session() as db_session:
-        rows = list(
-            (await db_session.execute(select(models.SettlementFetchJob))).scalars().all()
-        )
+        rows = list((await db_session.execute(select(models.SettlementFetchJob))).scalars().all())
     # 只为周五目标日提前建周一补拉 job，不为周六本身建 job。
     assert [row.trading_day for row in rows] == [date(2026, 11, 6)]
     assert rows[0].window_deadline == datetime(2026, 11, 9, 9, 20, tzinfo=CST)
@@ -417,17 +372,13 @@ async def test_startup_backfill_skips_simnow_and_includes_inactive(
     fetcher_db, caplog: pytest.LogCaptureFixture
 ) -> None:
     await _seed_account(fetcher_db, 1, is_active=True)
-    await _seed_account(
-        fetcher_db, 2, is_active=True, ctp_session_profile="SIMNOW_7X24"
-    )
+    await _seed_account(fetcher_db, 2, is_active=True, ctp_session_profile="SIMNOW_7X24")
     await _seed_account(fetcher_db, 3)  # inactive STANDARD：也要建 job
     fetcher = _build_fetcher(FakeRegistry(_snapshot(known=(1, 2, 3))))
     caplog.set_level("INFO")
     await fetcher._startup_backfill(WINDOW_START)
     async with fetcher_db.session() as db_session:
-        rows = list(
-            (await db_session.execute(select(models.SettlementFetchJob))).scalars().all()
-        )
+        rows = list((await db_session.execute(select(models.SettlementFetchJob))).scalars().all())
     assert rows and {row.account_id for row in rows} == {1, 3}
     messages = [record.message for record in caplog.records]
     assert any("skipped_unsupported=" in message for message in messages)
@@ -447,14 +398,10 @@ async def test_startup_backfill_fail_closed_when_calendar_unavailable(
     await fetcher._startup_backfill(WINDOW_START)
     assert await _settlements(fetcher_db) == []
     async with fetcher_db.session() as db_session:
-        assert (
-            await db_session.execute(select(models.SettlementFetchJob))
-        ).scalars().all() == []
+        assert (await db_session.execute(select(models.SettlementFetchJob))).scalars().all() == []
 
 
-async def test_startup_backfill_survives_enqueue_calendar_error(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_startup_backfill_survives_enqueue_calendar_error(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """启动补拉期间 plan 的日历异常不得冒泡；跳过且不写 job。"""
     await _seed_account(fetcher_db)
 
@@ -465,9 +412,7 @@ async def test_startup_backfill_survives_enqueue_calendar_error(
     fetcher = _build_fetcher(FakeRegistry(_snapshot()), clock=lambda: WINDOW_START)
     await fetcher._startup_backfill(WINDOW_START)
     async with fetcher_db.session() as db_session:
-        assert (
-            await db_session.execute(select(models.SettlementFetchJob))
-        ).scalars().all() == []
+        assert (await db_session.execute(select(models.SettlementFetchJob))).scalars().all() == []
 
 
 async def test_startup_backfill_continues_when_enqueue_raises(
@@ -499,9 +444,7 @@ def _local(day: int, hour: int, minute: int) -> datetime:
     return datetime(2026, 11, day, hour, minute, tzinfo=CST)
 
 
-async def test_daily_enqueue_once_per_local_day(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_daily_enqueue_once_per_local_day(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """同一本地自然日只查/写一次（启动补拉之外的每日调度）。"""
     await _seed_account(fetcher_db, 1, is_active=True)
     calls: list[datetime] = []
@@ -522,9 +465,7 @@ async def test_daily_enqueue_once_per_local_day(
     assert fetcher._last_daily_enqueue_day == date(2026, 11, 3)
 
 
-async def test_daily_enqueue_runs_again_on_next_local_day(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_daily_enqueue_runs_again_on_next_local_day(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     await _seed_account(fetcher_db, 1, is_active=True)
     calls: list[datetime] = []
     original = jobs.enqueue_many
@@ -553,9 +494,7 @@ async def test_daily_enqueue_non_trading_day_marks_checked_without_job(
     """非交易日不入队但标记当天已检查，避免每轮重复查询/刷日志。"""
     await _seed_account(fetcher_db, 1, is_active=True)
     trading = {"ok": False}
-    monkeypatch.setattr(
-        fetcher_module, "is_trading_day", lambda _day: trading["ok"]
-    )
+    monkeypatch.setattr(fetcher_module, "is_trading_day", lambda _day: trading["ok"])
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
 
     await fetcher._enqueue_daily(_local(3, 8, 19))
@@ -592,9 +531,7 @@ async def test_daily_enqueue_day_only_at_0819_creates_next_day_window(
     fetcher_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """DAY_ONLY 08:19 启动：必须创建次日 09:00–09:30 job（不依赖 18:30 主窗）。"""
-    await _seed_account(
-        fetcher_db, 1, is_active=True, ctp_session_profile="DAY_ONLY"
-    )
+    await _seed_account(fetcher_db, 1, is_active=True, ctp_session_profile="DAY_ONLY")
     monkeypatch.setattr(fetcher_module, "is_trading_day", lambda _day: True)
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
     now = _local(3, 8, 19)
@@ -611,9 +548,7 @@ async def test_daily_enqueue_day_only_at_0819_creates_next_day_window(
     assert row.next_attempt_at <= row.window_deadline
 
 
-async def test_daily_enqueue_runs_outside_global_window(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_daily_enqueue_runs_outside_global_window(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """窗口外（12:00）也要入队；不能因不在 18:30–23:00 就跳过。"""
     await _seed_account(fetcher_db, 1, is_active=True)
     monkeypatch.setattr(fetcher_module, "is_trading_day", lambda _day: True)
@@ -627,9 +562,7 @@ async def test_daily_enqueue_runs_outside_global_window(
     assert rows[0].window_deadline == datetime(2026, 11, 3, 23, 0, tzinfo=CST)
 
 
-async def test_run_enqueues_daily_before_window_check(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_run_enqueues_daily_before_window_check(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """主循环顺序：窗口维护 → 每日入队 → 判断 in_any_window。"""
     await _seed_account(fetcher_db, 1, is_active=True)
     monkeypatch.setattr(fetcher_module, "is_trading_day", lambda _day: True)
@@ -643,10 +576,7 @@ async def test_run_enqueues_daily_before_window_check(
         return 0
 
     def _in_window(_now: datetime) -> bool:
-        observed["daily_done"] = (
-            fetcher._last_daily_enqueue_day
-            == date(2026, 11, 3)
-        )
+        observed["daily_done"] = fetcher._last_daily_enqueue_day == date(2026, 11, 3)
         return False
 
     async def _sleep_until_window(_now: datetime) -> None:
@@ -674,13 +604,9 @@ async def test_retained_account_uses_gateway_only(fetcher_db) -> None:
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         called.append("gateway")
-        return fetcher_module.ChannelResult.failure(
-            jobs.ERROR_GATEWAY_UNAVAILABLE, "marker", provider="gateway"
-        )
+        return fetcher_module.ChannelResult.failure(jobs.ERROR_GATEWAY_UNAVAILABLE, "marker", provider="gateway")
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         called.append("direct")
         raise AssertionError("active 账号不得直连")
 
@@ -704,17 +630,13 @@ async def test_trading_session_allows_direct_for_inactive(fetcher_db) -> None:
         called.append("gateway")
         return _no_session()
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         called.append("direct")
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="direct")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
-    result = await fetcher._fetch(
-        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
     assert called == ["gateway", "direct"]
 
@@ -763,14 +685,9 @@ async def test_inactive_standard_direct_in_exact_window(
     monkeypatch.setattr(fetcher, "_load_ctp_config", _load_config)
     monkeypatch.setattr(fetcher, "_run_direct_worker", _run_worker)
     caplog.set_level("INFO")
-    result = await fetcher._direct_query(
-        job, profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._direct_query(job, profile=CtpSessionProfile.STANDARD)
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
-    assert any(
-        "inactive direct settlement during trading" in record.message
-        for record in caplog.records
-    )
+    assert any("inactive direct settlement during trading" in record.message for record in caplog.records)
 
 
 async def test_no_session_before_trade_window_defers_to_next_open(fetcher_db) -> None:
@@ -781,16 +698,12 @@ async def test_no_session_before_trade_window_defers_to_next_open(fetcher_db) ->
     """
     await _seed_account(fetcher_db, is_active=True)
     job = await _enqueue_and_claim()
-    fetcher = _build_fetcher(
-        FakeRegistry(_snapshot(active=(1,))), clock=lambda: WINDOW_START
-    )
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(active=(1,))), clock=lambda: WINDOW_START)
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         return _no_session()
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("窗口未开启的 active 账号不得直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
@@ -800,9 +713,7 @@ async def test_no_session_before_trade_window_defers_to_next_open(fetcher_db) ->
     assert row is not None
     assert row.status == jobs.STATUS_PENDING
     assert row.last_error_code == jobs.ERROR_DEFERRED
-    assert row.next_attempt_at.astimezone(CST) == datetime(
-        2026, 11, 3, 20, 55, tzinfo=CST
-    )
+    assert row.next_attempt_at.astimezone(CST) == datetime(2026, 11, 3, 20, 55, tzinfo=CST)
     # 本次失败只消耗 1 次 attempt，不会在窗口开启前被推到 max 并 EXHAUSTED。
     assert row.attempts == 1
     assert await _settlements(fetcher_db) == []
@@ -830,9 +741,7 @@ async def test_out_of_window_direct_defers_without_starting_worker(fetcher_db) -
     assert row is not None
     assert row.status == jobs.STATUS_PENDING
     assert row.last_error_code == jobs.ERROR_DEFERRED
-    assert row.next_attempt_at.astimezone(CST) == datetime(
-        2026, 11, 3, 20, 55, tzinfo=CST
-    )
+    assert row.next_attempt_at.astimezone(CST) == datetime(2026, 11, 3, 20, 55, tzinfo=CST)
 
 
 async def test_direct_rechecks_runtime_and_switches_to_gateway(fetcher_db) -> None:
@@ -840,9 +749,7 @@ async def test_direct_rechecks_runtime_and_switches_to_gateway(fetcher_db) -> No
     job = await _enqueue_and_claim()
     # 第一次（_process）非 retained → G NO_SESSION；起 D 前二次复核发现
     # 账号刚被激活 → 回 PENDING 等下一次 G，绝不起 D 会话。
-    fetcher = _build_fetcher(
-        FakeRegistry(_snapshot(), _snapshot(active=(1,)))
-    )
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(), _snapshot(active=(1,))))
     called: list[str] = []
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
@@ -889,14 +796,8 @@ async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
     """
     await _seed_account(fetcher_db, is_active=True)
     job = await _enqueue_and_claim()
-    fetcher = _build_fetcher(
-        FakeRegistry(_snapshot(active=(1,))), clock=lambda: CLAIM_NOW
-    )
-    old_text = (
-        "日期 Date：20261102\n"
-        "资金状况 Account Summary\n"
-        "客户权益 Client Equity：             1000000.00\n"
-    )
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(active=(1,))), clock=lambda: CLAIM_NOW)
+    old_text = "日期 Date：20261102\n资金状况 Account Summary\n客户权益 Client Equity：             1000000.00\n"
     raw_b64 = base64.b64encode(old_text.encode("gbk")).decode("ascii")
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
@@ -917,17 +818,13 @@ async def test_gateway_previous_day_is_no_new_then_window_close_is_empty(
     assert "结算单作业分类失败" not in caplog.text
     assert await _settlements(fetcher_db) == []
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 3, 23, 0, 1, tzinfo=CST))
     assert result == {"empty": 0, "exhausted": 0}
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_PENDING
     assert row.window_deadline == datetime(2026, 11, 4, 9, 20, tzinfo=CST)
 
-    result = await jobs.close_stale_windows(
-        now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST)
-    )
+    result = await jobs.close_stale_windows(now=datetime(2026, 11, 4, 9, 20, 1, tzinfo=CST))
     assert result == {"empty": 1, "exhausted": 0}
     row = await _job_row(fetcher_db, job.id)
     assert row is not None and row.status == jobs.STATUS_EMPTY
@@ -1039,9 +936,7 @@ async def test_account_changed_before_import_cancels(fetcher_db) -> None:
     assert await _settlements(fetcher_db) == []
 
 
-async def test_import_validation_error_is_parse_failed_not_network(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_validation_error_is_parse_failed_not_network(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """导入阶段未知结算方向等 ValidationError → PARSE_FAILED，不再落 NETWORK。
 
     PARSE_FAILED 属队列“最多重试 1 次”语义：首次失败回 PENDING 并记录该码，
@@ -1053,9 +948,7 @@ async def test_import_validation_error_is_parse_failed_not_network(
     job = await _enqueue_and_claim()
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
 
-    async def _fetch(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _fetch(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="gateway")
 
     async def _boom(**_kwargs: Any) -> Any:
@@ -1091,9 +984,7 @@ async def test_preflight_rejects_missing_encryption_key(
         await fetcher._preflight()
 
 
-async def test_direct_session_interval_between_accounts(
-    fetcher_db, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_direct_session_interval_between_accounts(fetcher_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """进程内两次 D 会话建立间隔 ≥ settlement_fetch_session_interval。"""
     await _seed_account(fetcher_db, 1)
     await _seed_account(fetcher_db, 2)
@@ -1127,12 +1018,8 @@ async def test_direct_session_interval_between_accounts(
 
     monkeypatch.setattr(fetcher, "_load_ctp_config", _load_config)
     monkeypatch.setattr(fetcher, "_run_direct_worker", _run_worker)
-    first = await fetcher._direct_query(
-        _job(account_id=1), profile=CtpSessionProfile.SIMNOW_7X24
-    )
-    second = await fetcher._direct_query(
-        _job(account_id=2), profile=CtpSessionProfile.SIMNOW_7X24
-    )
+    first = await fetcher._direct_query(_job(account_id=1), profile=CtpSessionProfile.SIMNOW_7X24)
+    second = await fetcher._direct_query(_job(account_id=2), profile=CtpSessionProfile.SIMNOW_7X24)
     assert first.ok and second.ok
     assert sleeps == [20.0]
 
@@ -1177,9 +1064,7 @@ async def test_gateway_success_on_non_retained_never_falls_back_to_direct(
         bus=FakeBus(),
     )
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("G 已成功时不得直连")
 
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
@@ -1203,17 +1088,13 @@ async def test_direct_only_after_explicit_gateway_no_session(fetcher_db) -> None
         called.append("gateway")
         return _no_session()
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         called.append("direct")
         return fetcher_module.ChannelResult(ok=True, raw_b64=RAW, provider="direct")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
-    result = await fetcher._fetch(
-        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.ok and result.provider == fetcher_module.CHANNEL_DIRECT
     assert called == ["gateway", "direct"]
 
@@ -1225,20 +1106,14 @@ async def test_gateway_unavailable_never_falls_back_to_direct(fetcher_db) -> Non
     fetcher = _build_fetcher(FakeRegistry(_snapshot()))
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
-        return fetcher_module.ChannelResult.failure(
-            jobs.ERROR_GATEWAY_UNAVAILABLE, "gateway down", provider="gateway"
-        )
+        return fetcher_module.ChannelResult.failure(jobs.ERROR_GATEWAY_UNAVAILABLE, "gateway down", provider="gateway")
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("网关不可用时不得降级直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
-    result = await fetcher._fetch(
-        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
 
@@ -1250,20 +1125,14 @@ async def test_session_not_ready_never_falls_back_to_direct(fetcher_db) -> None:
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         # 与网关真实返回同路径：SESSION_NOT_READY 经 _gateway_payload 归类。
-        return fetcher._gateway_payload(
-            {"ok": False, "error_code": "SESSION_NOT_READY"}
-        )
+        return fetcher._gateway_payload({"ok": False, "error_code": "SESSION_NOT_READY"})
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("会话未就绪时不得降级直连（会与 drain 会话互踢）")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
-    result = await fetcher._fetch(
-        job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._fetch(job, snapshot=_snapshot(), profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
     assert result.provider == fetcher_module.CHANNEL_GATEWAY
 
@@ -1277,16 +1146,12 @@ async def test_retained_no_session_never_falls_back_to_direct(fetcher_db) -> Non
     """
     await _seed_account(fetcher_db, is_active=True)
     job = await _enqueue_and_claim()
-    fetcher = _build_fetcher(
-        FakeRegistry(_snapshot(active=(1,))), clock=lambda: TRADING_TIME
-    )
+    fetcher = _build_fetcher(FakeRegistry(_snapshot(active=(1,))), clock=lambda: TRADING_TIME)
 
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         return _no_session()
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("retained 账号不得直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
@@ -1317,18 +1182,14 @@ async def test_direct_rechecks_service_window_after_session_gate(fetcher_db) -> 
         clock=lambda: state["now"],
         sleep=sleep,
     )
-    fetcher._session_gate = fetcher_module.SessionGate(
-        20, clock=lambda: gate_state["now"]
-    )
+    fetcher._session_gate = fetcher_module.SessionGate(20, clock=lambda: gate_state["now"])
     fetcher._session_gate.mark()
 
     def _run_worker(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise AssertionError("跨出服务窗口后不得建 D 会话")
 
     fetcher._run_direct_worker = _run_worker  # type: ignore[method-assign]
-    result = await fetcher._direct_query(
-        job, profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._direct_query(job, profile=CtpSessionProfile.STANDARD)
     assert sleeps == [20.0]
     assert state["now"] >= datetime(2026, 11, 3, 15, 20, tzinfo=CST)
     assert result.error_code == jobs.ERROR_DEFERRED
@@ -1344,16 +1205,12 @@ async def test_active_account_never_uses_direct_in_trading_session() -> None:
     async def _gateway_query(_job: jobs.FetchJob) -> fetcher_module.ChannelResult:
         return _no_session()
 
-    async def _direct_query(
-        _job: jobs.FetchJob, **_kwargs: Any
-    ) -> fetcher_module.ChannelResult:
+    async def _direct_query(_job: jobs.FetchJob, **_kwargs: Any) -> fetcher_module.ChannelResult:
         raise AssertionError("active 账号不得直连")
 
     fetcher._gateway_query = _gateway_query  # type: ignore[method-assign]
     fetcher._direct_query = _direct_query  # type: ignore[method-assign]
-    result = await fetcher._fetch(
-        job, snapshot=snapshot, profile=CtpSessionProfile.STANDARD
-    )
+    result = await fetcher._fetch(job, snapshot=snapshot, profile=CtpSessionProfile.STANDARD)
     assert result.error_code == jobs.ERROR_GATEWAY_UNAVAILABLE
 
 
@@ -1404,8 +1261,14 @@ class _LeaseRedis:
         self.data: dict[str, str] = {}
 
     async def set(
-        self, key: str, value: str, *, nx: bool = False, ex: int | None = None  # noqa: ARG002
+        self,
+        key: str,
+        value: str,
+        *,
+        nx: bool = False,
+        ex: int | None = None,
     ) -> bool:
+        del ex
         if nx and key in self.data:
             return False
         self.data[key] = value

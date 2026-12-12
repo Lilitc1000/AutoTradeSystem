@@ -148,9 +148,7 @@ class ValidationRequest:
     def from_payload(cls, payload: dict[str, Any]) -> ValidationRequest:
         version = payload.get("schema_version")
         if version != SCHEMA_VERSION:
-            raise ValidationProtocolError(
-                f"协议 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）"
-            )
+            raise ValidationProtocolError(f"协议 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）")
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValidationProtocolError("request_id 缺失或非法")
@@ -162,17 +160,14 @@ class ValidationRequest:
             raise ValidationProtocolError("instance_id 缺失或非法")
         sample_profile = payload.get("sample_profile", "default")
         if sample_profile not in SAMPLE_PROFILES:
-            raise ValidationProtocolError(
-                f"sample_profile 非法（只允许 {', '.join(SAMPLE_PROFILES)}）"
-            )
+            raise ValidationProtocolError(f"sample_profile 非法（只允许 {', '.join(SAMPLE_PROFILES)}）")
         source_code = payload.get("source_code")
         if source_code is not None and not isinstance(source_code, str):
             raise ValidationProtocolError("source_code 必须是字符串或 null")
         entrypoints = payload.get("code_entrypoints")
         if entrypoints is not None:
             if not isinstance(entrypoints, dict) or not all(
-                isinstance(key, str) and isinstance(value, str)
-                for key, value in entrypoints.items()
+                isinstance(key, str) and isinstance(value, str) for key, value in entrypoints.items()
             ):
                 raise ValidationProtocolError("code_entrypoints 必须是字符串映射")
             entrypoints = {str(key): str(value) for key, value in entrypoints.items()}
@@ -185,9 +180,7 @@ class ValidationRequest:
                 raise ValidationProtocolError(f"{name} 必须是字符串或 null")
         initial_capital = payload.get("initial_capital", "1000000")
         risk_per_trade_pct = payload.get("risk_per_trade_pct", "0.01")
-        if not isinstance(initial_capital, str) or not isinstance(
-            risk_per_trade_pct, str
-        ):
+        if not isinstance(initial_capital, str) or not isinstance(risk_per_trade_pct, str):
             raise ValidationProtocolError("资金/风险参数必须序列化为字符串")
         return cls(
             request_id=request_id,
@@ -234,9 +227,7 @@ class ValidationResponse:
     def from_payload(cls, payload: dict[str, Any]) -> ValidationResponse:
         version = payload.get("schema_version")
         if version != SCHEMA_VERSION:
-            raise ValidationProtocolError(
-                f"响应 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）"
-            )
+            raise ValidationProtocolError(f"响应 schema_version 不匹配（期望 {SCHEMA_VERSION}，实际 {version!r}）")
         request_id = payload.get("request_id")
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValidationProtocolError("响应 request_id 缺失或非法")
@@ -262,24 +253,18 @@ class ValidationResponse:
         )
 
 
-def encode_request(
-    request: ValidationRequest, *, max_bytes: int = MAX_REQUEST_BYTES
-) -> str:
+def encode_request(request: ValidationRequest, *, max_bytes: int = MAX_REQUEST_BYTES) -> str:
     raw = _json_dumps(request.to_payload())
     _ensure_size(raw, max_bytes, "dry-run 请求")
     return raw
 
 
-def decode_request(
-    raw: str | bytes, *, max_bytes: int = MAX_REQUEST_BYTES
-) -> ValidationRequest:
+def decode_request(raw: str | bytes, *, max_bytes: int = MAX_REQUEST_BYTES) -> ValidationRequest:
     _ensure_size(raw, max_bytes, "dry-run 请求")
     return ValidationRequest.from_payload(_as_mapping(raw))
 
 
-def encode_response(
-    response: ValidationResponse, *, max_bytes: int = MAX_RESPONSE_BYTES
-) -> str:
+def encode_response(response: ValidationResponse, *, max_bytes: int = MAX_RESPONSE_BYTES) -> str:
     raw = _json_dumps(response.to_payload())
     _ensure_size(raw, max_bytes, "dry-run 响应")
     return raw

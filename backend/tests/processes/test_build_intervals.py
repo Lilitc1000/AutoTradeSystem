@@ -75,9 +75,7 @@ def _capture_build(
 class TestBuildIntervalsMerge:
     """默认合并保留既有官方分钟 K，只补空白 ts；--replace 才覆盖。"""
 
-    def test_default_merge_keeps_existing_and_only_fills_blank_ts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_default_merge_keeps_existing_and_only_fills_blank_ts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # 1m 覆盖 2026-10-22 09:00-09:09（换月后 rb2701）
         df1 = _bars(
             [
@@ -137,9 +135,7 @@ class TestBuildIntervalsMerge:
         assert out["open_interest"].notna().all()
         assert out["contract"].notna().all()
 
-    def test_incomplete_1m_bucket_does_not_overwrite_existing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_incomplete_1m_bucket_does_not_overwrite_existing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """缺口 1m 聚合出的失真桶不得覆盖已有官方分钟 K。"""
         # 5m 09:00 桶缺 09:04：聚合 open/high/low/close 已失真
         df1 = _bars(
@@ -174,9 +170,7 @@ class TestBuildIntervalsMerge:
         assert kept["contract"] == "rb2610"
         assert kept["open_interest"] == 500.0
 
-    def test_incomplete_last_bucket_guard_applies_to_replace_start(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_incomplete_last_bucket_guard_applies_to_replace_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """replace-start 不得用缺 09:04 的半成品桶覆盖 10-22 既有官方行。"""
         df1 = _bars(
             [
@@ -198,9 +192,7 @@ class TestBuildIntervalsMerge:
                 ("2026-10-22 09:05", 3495.0, "rb2610", 500.0),
             ]
         )
-        saved, _written = _capture_build(
-            monkeypatch, df1, existing, replace_start="2026-10-22"
-        )
+        saved, _written = _capture_build(monkeypatch, df1, existing, replace_start="2026-10-22")
 
         out = saved["5m"].set_index("ts")
         assert out.loc[pd.Timestamp("2026-10-21 09:00"), "close"] == 3390.0
@@ -229,8 +221,7 @@ class TestBuildIntervalsMerge:
         )
         df1["source"] = "tq"
         # 既有 5m 文件没有 source 列（CTP-B 前的旧文件）
-        existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0),
-                          ("2026-10-21 09:00", 3400.0, "rb2610", 500.0)])
+        existing = _bars([("2026-10-22 09:00", 3490.0, "rb2610", 500.0), ("2026-10-21 09:00", 3400.0, "rb2610", 500.0)])
         saved: dict[str, pd.DataFrame] = {}
 
         def fake_load(_symbol: str, interval: str) -> pd.DataFrame | None:
@@ -255,9 +246,7 @@ class TestBuildIntervalsMerge:
         # 1m 聚合新补的 09:05 桶带真实来源 tq
         assert out.loc[pd.Timestamp("2026-10-22 09:05"), "source"] == "tq"
 
-    def test_replace_overwrites_existing_official_rows(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_replace_overwrites_existing_official_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """--replace 才允许 1m 聚合覆盖既有行（整文件重建）。"""
         df1 = _bars(
             [
@@ -300,9 +289,7 @@ class TestBuildIntervalsMerge:
         # 整文件替换：1m 未覆盖的既有行不保留
         assert pd.Timestamp("2026-10-22 09:05") not in out.index
 
-    def test_replace_start_only_covers_rows_on_or_after_start(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_replace_start_only_covers_rows_on_or_after_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """replace-start：旧行原样保留，start 后同 ts 被覆盖，缺失 ts 不删除。"""
         df1 = _bars(
             [
@@ -359,9 +346,7 @@ class TestBuildIntervalsMerge:
         assert kept["contract"] == "rb2610"
         assert kept["open_interest"] == 500.0
 
-    def test_replace_and_replace_start_are_mutually_exclusive(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_replace_and_replace_start_are_mutually_exclusive(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "scripts.data.build_intervals.load_bars_df",
             lambda _symbol, _interval: _bars([("2026-10-22 09:00", 3500.0, "rb2701", 1.0)]),
@@ -404,9 +389,7 @@ class TestBuildIntervalsMerge:
         assert out.loc[pd.Timestamp("2026-10-20 09:00"), "open_interest"] == 500.0
         assert out.loc[pd.Timestamp("2026-10-22 09:00"), "open_interest"] == 500.0
 
-    def test_swap_boundary_nan_stays_nan_without_history(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_swap_boundary_nan_stays_nan_without_history(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """无历史值时不 ffill，NaN 保持并交给数据校验暴露（最后桶须完整）。"""
         df1 = _bars(
             [
@@ -476,9 +459,7 @@ def _minute_range(start: str, end: str) -> list[datetime]:
     return rows
 
 
-def _live_bars(
-    symbol: str, timestamps: list[datetime], contract: str | None = None
-) -> list[Bar]:
+def _live_bars(symbol: str, timestamps: list[datetime], contract: str | None = None) -> list[Bar]:
     """构造 1m final 序列（与 build 输入同一份 OHLCV）。"""
     label = contract or f"{symbol}2701"
     return [
@@ -566,9 +547,7 @@ class TestSessionAggregationMatchesLive:
         _assert_matches_live(build, live)
         assert list(live) == [datetime(2026, 11, 10, 10, 0)]
         # 10:15 小节休息不是 60m 桶结束：10:00–10:14 + 10:30–10:59 共 45 根
-        assert Decimal(str(build.loc[pd.Timestamp("2026-11-10 10:00"), "volume"])) == Decimal(
-            "450"
-        )
+        assert Decimal(str(build.loc[pd.Timestamp("2026-11-10 10:00"), "volume"])) == Decimal("450")
 
     def test_night_session_and_early_morning_close_match_live(self) -> None:
         timestamps = _minute_range("2026-11-10 21:00", "2026-11-11 02:30")
@@ -576,10 +555,7 @@ class TestSessionAggregationMatchesLive:
         frame = _bars_frame(bars)
         for minutes in (3, 5, 15, 30, 60, 240):
             _assert_matches_live(_aggregate_session(frame, "ag", minutes), _live_aggregate(bars, "ag", minutes))
-        index_60 = {
-            ts.to_pydatetime()
-            for ts in _aggregate_session(frame, "ag", 60)["ts"]
-        }
+        index_60 = {ts.to_pydatetime() for ts in _aggregate_session(frame, "ag", 60)["ts"]}
         assert datetime(2026, 11, 11, 2, 0) in index_60  # 02:00 桶到 02:30 收盘
         assert datetime(2026, 11, 11, 3, 0) not in index_60
 
@@ -626,9 +602,7 @@ class TestSessionAggregationMatchesLive:
     def test_floor_matches_bucket_start(self, ts: str, minutes: int) -> None:
         """向量化 floor 必须与实时 bucket_start 完全同义（分桶起点一致性）。"""
         moment = datetime.fromisoformat(ts)
-        assert pd.Timestamp(moment).floor(f"{minutes}min").to_pydatetime() == bucket_start(
-            moment, minutes
-        )
+        assert pd.Timestamp(moment).floor(f"{minutes}min").to_pydatetime() == bucket_start(moment, minutes)
 
     def test_contract_uses_last_non_empty_like_live(self) -> None:
         """桶内末根 contract 为空时取最后一个非空值（实时 aggregate_bucket 语义）。"""
@@ -681,9 +655,7 @@ class TestSeriesInheritance:
         aggregated = _aggregate_session(_bars_frame(_live_bars("rb", timestamps)), "rb", 5)
         assert "series" not in aggregated.columns
 
-    def test_build_symbol_fills_series_for_new_rows(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_build_symbol_fills_series_for_new_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """重建派生周期：新补行带 1m 末根 series，旧行缺 series 时留空。"""
         df1 = _bars(
             [

@@ -90,9 +90,7 @@ async def test_strategy_version_chain(db: Database) -> None:
         # relationship 必须 eager load：async session 下 lazy load 会抛 MissingGreenlet；
         # 集合用 selectinload（joinedload 一对多会要求 .unique()）
         result = await session.execute(
-            select(Strategy)
-            .options(selectinload(Strategy.versions))
-            .where(Strategy.strategy_id == "trend_atr_v1")
+            select(Strategy).options(selectinload(Strategy.versions)).where(Strategy.strategy_id == "trend_atr_v1")
         )
         loaded = result.scalar_one()
         assert [v.version for v in loaded.versions] == [1, 2]
@@ -200,16 +198,16 @@ async def test_settlement_positions_nullable_roundtrip(db: Database) -> None:
         )
     async with db.session() as session:
         rows = (
-            await session.execute(
-                select(Settlement)
-                .where(
-                    Settlement.source.in_(
-                        ["roundtrip-with-positions", "roundtrip-source-missing"]
-                    )
+            (
+                await session.execute(
+                    select(Settlement)
+                    .where(Settlement.source.in_(["roundtrip-with-positions", "roundtrip-source-missing"]))
+                    .order_by(Settlement.source)
                 )
-                .order_by(Settlement.source)
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert rows[0].settlement_positions is None
     assert rows[1].settlement_positions == [
         {

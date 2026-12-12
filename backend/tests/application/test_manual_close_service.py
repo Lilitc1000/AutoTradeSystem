@@ -34,9 +34,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
 pytestmark = pytest.mark.db
 
 
-def _position(
-    *, contract: str = "rb2701", today: str = "1", yesterday: str = "2"
-) -> DerivedPosition:
+def _position(*, contract: str = "rb2701", today: str = "1", yesterday: str = "2") -> DerivedPosition:
     return DerivedPosition(
         instance_id="broker",
         contract=contract,
@@ -143,11 +141,7 @@ async def _count(db: Database, model: Any) -> int:
 
 async def _task_rows(db: Database) -> list[ManualCloseTask]:
     async with db.session() as session:
-        return list(
-            (
-                await session.execute(select(ManualCloseTask).order_by(ManualCloseTask.id))
-            ).scalars()
-        )
+        return list((await session.execute(select(ManualCloseTask).order_by(ManualCloseTask.id))).scalars())
 
 
 async def test_create_planned_task_persists_legs_audit_and_no_order(
@@ -157,9 +151,7 @@ async def test_create_planned_task_persists_legs_audit_and_no_order(
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position(today="1", yesterday="2")))
 
-    result = await service.create_close_task(
-        owner_id=owner.id, actor=owner.username, request=_request(quantity=3)
-    )
+    result = await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request(quantity=3))
 
     assert result["accepted"] is True
     assert result["status"] == "PENDING"
@@ -183,9 +175,7 @@ async def test_create_planned_task_persists_legs_audit_and_no_order(
 
     async with db.session() as session:
         audit = (
-            await session.execute(
-                select(AuditLog).where(AuditLog.action == "manual_close.task.create")
-            )
+            await session.execute(select(AuditLog).where(AuditLog.action == "manual_close.task.create"))
         ).scalar_one()
     assert audit.actor == owner.username
     assert audit.detail["task_id"] == task.task_id
@@ -196,9 +186,7 @@ async def test_create_planned_task_persists_legs_audit_and_no_order(
     ]
 
 
-async def test_client_request_id_is_idempotent(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_client_request_id_is_idempotent(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position()))
@@ -219,16 +207,12 @@ async def test_client_request_id_is_idempotent(
     assert await _count(db, ManualCloseLeg) == 2
 
 
-async def test_second_request_with_active_task_is_rejected(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_second_request_with_active_task_is_rejected(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position()))
 
-    await service.create_close_task(
-        owner_id=owner.id, actor=owner.username, request=_request(quantity=1)
-    )
+    await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request(quantity=1))
     with pytest.raises(service.ManualCloseError) as excinfo:
         await service.create_close_task(
             owner_id=owner.id,
@@ -268,12 +252,8 @@ async def test_inflight_close_order_blocks_but_open_order_does_not(
         )
 
     # 开仓在途委托不阻断平仓。
-    created = await service.create_close_task(
-        owner_id=owner.id, actor=owner.username, request=_request(quantity=1)
-    )
-    await service.cancel_close_task(
-        created["task_id"], actor=owner.username, owner_id=owner.id
-    )
+    created = await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request(quantity=1))
+    await service.cancel_close_task(created["task_id"], actor=owner.username, owner_id=owner.id)
 
     async with db.session() as session:
         session.add(
@@ -315,9 +295,7 @@ async def test_snapshot_unavailable_still_creates_pending_unplanned(
         _snapshot(state=SNAPSHOT_MISSING, detail="没有柜台持仓快照"),
     )
 
-    result = await service.create_close_task(
-        owner_id=owner.id, actor=owner.username, request=_request()
-    )
+    result = await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request())
 
     assert result["status"] == "PENDING"
     assert result["plan_state"] == "UNPLANNED"
@@ -328,25 +306,19 @@ async def test_snapshot_unavailable_still_creates_pending_unplanned(
     assert tasks[0].last_error == "没有柜台持仓快照"
     async with db.session() as session:
         audit = (
-            await session.execute(
-                select(AuditLog).where(AuditLog.action == "manual_close.task.create")
-            )
+            await session.execute(select(AuditLog).where(AuditLog.action == "manual_close.task.create"))
         ).scalar_one()
     assert audit.detail["wait_reason"] == "没有柜台持仓快照"
     assert audit.detail["position_source"] == "unavailable"
 
 
-async def test_insufficient_quantity_rejects_without_task(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_insufficient_quantity_rejects_without_task(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position(today="1", yesterday="1")))
 
     with pytest.raises(service.ManualCloseError) as excinfo:
-        await service.create_close_task(
-            owner_id=owner.id, actor=owner.username, request=_request(quantity=5)
-        )
+        await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request(quantity=5))
     assert excinfo.value.status_code == 400
     assert excinfo.value.code == service.ERR_INSUFFICIENT
     assert excinfo.value.context["remaining"] == "2"
@@ -362,9 +334,7 @@ async def test_zero_closeable_quantity_returns_not_available(
     _use_snapshot(monkeypatch, _snapshot())
 
     with pytest.raises(service.ManualCloseError) as excinfo:
-        await service.create_close_task(
-            owner_id=owner.id, actor=owner.username, request=_request()
-        )
+        await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request())
     assert excinfo.value.status_code == 409
     assert excinfo.value.code == service.ERR_NOT_AVAILABLE
     assert await _count(db, ManualCloseTask) == 0
@@ -383,9 +353,7 @@ async def test_explicit_bucket_only_creates_matching_single_leg(
         request=_request(offset="CLOSE_TODAY", quantity=1),
     )
     assert result["legs"] == [{"offset": "CLOSE_TODAY", "planned_quantity": "1"}]
-    await service.cancel_close_task(
-        result["task_id"], actor=owner.username, owner_id=owner.id
-    )
+    await service.cancel_close_task(result["task_id"], actor=owner.username, owner_id=owner.id)
 
     with pytest.raises(service.ManualCloseError) as excinfo:
         await service.create_close_task(
@@ -397,16 +365,12 @@ async def test_explicit_bucket_only_creates_matching_single_leg(
     assert excinfo.value.context["remaining"] == "1"
 
 
-async def test_query_hides_other_users_task(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_query_hides_other_users_task(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     owner_a, owner_b, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position()))
 
-    created = await service.create_close_task(
-        owner_id=owner_a.id, actor=owner_a.username, request=_request(quantity=1)
-    )
+    created = await service.create_close_task(owner_id=owner_a.id, actor=owner_a.username, request=_request(quantity=1))
     task = await service.get_close_task(created["task_id"], owner_id=owner_a.id)
     assert task["task_id"] == created["task_id"]
     assert task["result"] is None
@@ -428,20 +392,14 @@ async def test_cancel_is_idempotent_and_audited_without_order_cancel(
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position()))
 
-    created = await service.create_close_task(
-        owner_id=owner.id, actor=owner.username, request=_request(quantity=1)
-    )
-    first = await service.cancel_close_task(
-        created["task_id"], actor=owner.username, owner_id=owner.id
-    )
+    created = await service.create_close_task(owner_id=owner.id, actor=owner.username, request=_request(quantity=1))
+    first = await service.cancel_close_task(created["task_id"], actor=owner.username, owner_id=owner.id)
     assert first == {
         "task_id": created["task_id"],
         "status": "CANCELLED",
         "cancelled": True,
     }
-    second = await service.cancel_close_task(
-        created["task_id"], actor=owner.username, owner_id=owner.id
-    )
+    second = await service.cancel_close_task(created["task_id"], actor=owner.username, owner_id=owner.id)
     assert second["status"] == "CANCELLED"
     assert second["cancelled"] is False
 
@@ -450,11 +408,7 @@ async def test_cancel_is_idempotent_and_audited_without_order_cancel(
     assert tasks[0].cancelled_at is not None
     async with db.session() as session:
         audits = list(
-            (
-                await session.execute(
-                    select(AuditLog).where(AuditLog.action == "manual_close.task.cancelled")
-                )
-            ).scalars()
+            (await session.execute(select(AuditLog).where(AuditLog.action == "manual_close.task.cancelled"))).scalars()
         )
         legs = list((await session.execute(select(ManualCloseLeg))).scalars())
     assert len(audits) == 1
@@ -463,25 +417,19 @@ async def test_cancel_is_idempotent_and_audited_without_order_cancel(
     assert await _count(db, Order) == 0
 
 
-async def test_create_requires_active_account(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_create_requires_active_account(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     _owner_a, owner_b, _account_a, _account_b = await _seed_users(db, with_active_b=False)
     _use_snapshot(monkeypatch, _snapshot(_position()))
 
     with pytest.raises(service.ManualCloseError) as excinfo:
-        await service.create_close_task(
-            owner_id=owner_b.id, actor=owner_b.username, request=_request()
-        )
+        await service.create_close_task(owner_id=owner_b.id, actor=owner_b.username, request=_request())
     assert excinfo.value.status_code == 409
     assert excinfo.value.code == service.ERR_NO_ACTIVE_ACCOUNT
     assert await _count(db, ManualCloseTask) == 0
 
 
-async def test_unknown_contract_is_rejected(
-    close_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_unknown_contract_is_rejected(close_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     db = close_db
     owner, _other, _account_a, _account_b = await _seed_users(db)
     _use_snapshot(monkeypatch, _snapshot(_position()))

@@ -131,9 +131,7 @@ async def _instance_event_seq(db: Database) -> int:
     async with db.session() as session:
         instance = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == INSTANCE_ID
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == INSTANCE_ID)
             )
         ).scalar_one()
         return int(instance.last_event_seq)
@@ -177,12 +175,8 @@ async def test_set_phase_again_increments_seq_and_records_previous(
     state_db: Database,
 ) -> None:
     await _seed_instance(state_db)
-    await strategy_service.set_symbol_phase(
-        INSTANCE_ID, "rb", "watching", rule_id="trend"
-    )
-    event = await strategy_service.set_symbol_phase(
-        INSTANCE_ID, "rb", "holding", rule_id="trend"
-    )
+    await strategy_service.set_symbol_phase(INSTANCE_ID, "rb", "watching", rule_id="trend")
+    event = await strategy_service.set_symbol_phase(INSTANCE_ID, "rb", "holding", rule_id="trend")
 
     assert event["seq"] == 2
     assert event["payload"]["from"] == "watching"
@@ -193,16 +187,12 @@ async def test_set_phase_again_increments_seq_and_records_previous(
 async def test_set_reason_updates_state_without_event(state_db: Database) -> None:
     await _seed_instance(state_db)
 
-    result = await strategy_service.set_symbol_reason(
-        INSTANCE_ID, "i", "等待放量", rule_id="trend"
-    )
+    result = await strategy_service.set_symbol_reason(INSTANCE_ID, "i", "等待放量", rule_id="trend")
 
     assert result["reason"] == "等待放量"
     assert result["updated_at"].endswith("+08:00")
     async with state_db.session() as session:
-        count = (
-            await session.execute(select(func.count()).select_from(models.StrategyStateEvent))
-        ).scalar_one()
+        count = (await session.execute(select(func.count()).select_from(models.StrategyStateEvent))).scalar_one()
         state = (
             await session.execute(
                 select(models.StrategySymbolState).where(
@@ -247,12 +237,12 @@ async def test_append_state_event_rejects_bad_severity_and_payload(
     await _seed_instance(state_db)
     for bad_severity in ("FATAL", "P0"):
         with pytest.raises(ValidationError, match="severity"):
-            await strategy_service.append_state_event(
-                INSTANCE_ID, "RISK_REJECTED", severity=bad_severity
-            )
+            await strategy_service.append_state_event(INSTANCE_ID, "RISK_REJECTED", severity=bad_severity)
     with pytest.raises(ValidationError, match="payload"):
         await strategy_service.append_state_event(
-            INSTANCE_ID, "RISK_REJECTED", payload=["not", "object"]  # type: ignore[arg-type]
+            INSTANCE_ID,
+            "RISK_REJECTED",
+            payload=["not", "object"],  # type: ignore[arg-type]
         )
 
 
@@ -260,9 +250,7 @@ async def test_append_state_event_accepts_critical_severity(
     state_db: Database,
 ) -> None:
     await _seed_instance(state_db)
-    event = await strategy_service.append_state_event(
-        INSTANCE_ID, "RISK_REJECTED", severity="critical"
-    )
+    event = await strategy_service.append_state_event(INSTANCE_ID, "RISK_REJECTED", severity="critical")
     assert event["severity"] == "CRITICAL"
 
 
@@ -270,7 +258,5 @@ async def test_append_state_event_unknown_instance_fails_closed(state_db: Databa
     with pytest.raises(ValidationError, match="不存在"):
         await strategy_service.append_state_event("si-missing", "PHASE_CHANGED")
     async with state_db.session() as session:
-        count = (
-            await session.execute(select(func.count()).select_from(models.StrategyStateEvent))
-        ).scalar_one()
+        count = (await session.execute(select(func.count()).select_from(models.StrategyStateEvent))).scalar_one()
     assert count == 0

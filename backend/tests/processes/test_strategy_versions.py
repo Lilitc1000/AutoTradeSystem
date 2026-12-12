@@ -143,20 +143,14 @@ async def _create_strategy(
         is_admin=False,
         actor_name=user.username,
     )
-    await _mark_code(
-        strategy_catalog.database, str(result["strategy_id"]), 1
-    )
+    await _mark_code(strategy_catalog.database, str(result["strategy_id"]), 1)
     return result
 
 
 async def _strategy_pk(db: Database, strategy_id: str) -> int:
     async with db.session() as session:
         row = (
-            await session.execute(
-                select(models.Strategy).where(
-                    models.Strategy.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).scalar_one()
         return int(row.id)
 
@@ -165,20 +159,14 @@ async def _instance_row(db: Database, instance_id: str) -> models.StrategyInstan
     async with db.session() as session:
         return (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one()
 
 
 async def _audit_count(db: Database, action: str) -> int:
     async with db.session() as session:
-        rows = (
-            await session.execute(
-                select(models.AuditLog).where(models.AuditLog.action == action)
-            )
-        ).scalars().all()
+        rows = (await session.execute(select(models.AuditLog).where(models.AuditLog.action == action))).scalars().all()
         return len(list(rows))
 
 
@@ -231,15 +219,11 @@ async def _insert_backtest(
         )
 
 
-async def _set_instance_status(
-    db: Database, instance_id: str, status: str
-) -> None:
+async def _set_instance_status(db: Database, instance_id: str, status: str) -> None:
     async with db.session() as session:
         instance = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one()
         instance.status = status
@@ -260,9 +244,7 @@ async def test_list_scope_rules_and_instance_summary(services: Database) -> None
     admin_view = _user_view(admin)
 
     mine = await strategies.list_all(alice_view)
-    assert [row["strategy_id"] for row in mine["strategies"]] == [
-        a_strategy["strategy_id"]
-    ]
+    assert [row["strategy_id"] for row in mine["strategies"]] == [a_strategy["strategy_id"]]
     assert mine["strategies"][0]["current_version"] == 1
     assert mine["strategies"][0]["updated_at"]
     assert mine["strategies"][0]["owner_id"] == int(alice.id)
@@ -280,24 +262,16 @@ async def test_list_scope_rules_and_instance_summary(services: Database) -> None
 
     all_rows = await strategies.list_all(admin_view, scope="all")
     assert len(all_rows["strategies"]) == 3
-    alice_row = next(
-        row
-        for row in all_rows["strategies"]
-        if row["strategy_id"] == a_strategy["strategy_id"]
-    )
+    alice_row = next(row for row in all_rows["strategies"] if row["strategy_id"] == a_strategy["strategy_id"])
     assert alice_row["owner_id"] == int(alice.id)
     assert alice_row["owner_username"] == "alice"
 
-    admin_detail = await strategies.detail(
-        str(a_strategy["strategy_id"]), admin_view
-    )
+    admin_detail = await strategies.detail(str(a_strategy["strategy_id"]), admin_view)
     assert admin_detail["owner_id"] == int(alice.id)
     assert admin_detail["owner_username"] == "alice"
 
     by_owner = await strategies.list_all(admin_view, owner_id=int(alice.id))
-    assert [row["strategy_id"] for row in by_owner["strategies"]] == [
-        a_strategy["strategy_id"]
-    ]
+    assert [row["strategy_id"] for row in by_owner["strategies"]] == [a_strategy["strategy_id"]]
 
     with pytest.raises(HTTPException) as exc:
         await strategies.list_all(admin_view, owner_id=99999)
@@ -311,9 +285,7 @@ async def test_list_scope_rules_and_instance_summary(services: Database) -> None
         is_admin=False,
     )
     await _set_instance_status(services, instance["instance_id"], "RUNNING")
-    summary = (await strategies.list_all(alice_view))["strategies"][0][
-        "instance_summary"
-    ]
+    summary = (await strategies.list_all(alice_view))["strategies"][0]["instance_summary"]
     assert summary == {
         "total": 1,
         "running": 1,
@@ -368,9 +340,7 @@ async def test_detail_exposes_effective_risk_and_editable(
     await _set_instance_status(services, instance["instance_id"], "RUNNING")
     detail = await strategies.detail(strategy_id, _user_view(user))
     assert detail["risk_editable"] is False
-    assert (await strategy_service.list_instances(owner_id=int(user.id)))[0][
-        "risk_limits"
-    ] is None
+    assert (await strategy_service.list_instances(owner_id=int(user.id)))[0]["risk_limits"] is None
 
 
 async def test_add_version_without_plan_is_422(services: Database) -> None:
@@ -428,9 +398,7 @@ async def test_risk_schema_reserved_and_audited(services: Database) -> None:
     )
     assert result["owner_id"] == int(user.id)
     assert result["owner_username"] == "risk-schema"
-    assert result["params_schema"]["risk"] == strategy_service.RISK_PARAMS_SCHEMA[
-        "risk"
-    ]
+    assert result["params_schema"]["risk"] == strategy_service.RISK_PARAMS_SCHEMA["risk"]
     assert await _audit_count(services, "strategy.risk_schema_reserved") == 1
 
 
@@ -529,19 +497,12 @@ async def test_delete_version_reference_protection(services: Database) -> None:
     async with services.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id
-                    == instance["instance_id"]
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance["instance_id"])
             )
         ).scalar_one()
         await session.delete(row)
         run = (
-            await session.execute(
-                select(models.BacktestRun).where(
-                    models.BacktestRun.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.BacktestRun).where(models.BacktestRun.strategy_id == strategy_id))
         ).scalar_one()
         await session.delete(run)
     await strategies.remove_version(strategy_id, 2, _user_view(user))
@@ -551,9 +512,7 @@ async def test_delete_version_reference_protection(services: Database) -> None:
     # 最后一个版本
     other = await _create_strategy(user, params={})
     with pytest.raises(HTTPException) as exc:
-        await strategies.remove_version(
-            str(other["strategy_id"]), 1, _user_view(user)
-        )
+        await strategies.remove_version(str(other["strategy_id"]), 1, _user_view(user))
     assert exc.value.status_code == 409
     assert exc.value.detail["code"] == "LAST_VERSION"
 
@@ -578,10 +537,7 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     async with services.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id
-                    == instance["instance_id"]
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance["instance_id"])
             )
         ).scalar_one()
         await session.delete(row)
@@ -595,40 +551,24 @@ async def test_delete_strategy_reference_protection(services: Database) -> None:
     # 报告里的 strategy_name 快照仍保留。
     async with services.session() as session:
         run = (
-            await session.execute(
-                select(models.BacktestRun).where(
-                    models.BacktestRun.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.BacktestRun).where(models.BacktestRun.strategy_id == strategy_id))
         ).scalar_one()
         run.status = "SUCCEEDED"
         run.report = {"strategy_name": "stg-del-strategy", "summary": {}}
         await session.flush()
-    assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {
-        "ok": True
-    }
+    assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {"ok": True}
     async with services.session() as session:
         kept_run = (
-            await session.execute(
-                select(models.BacktestRun).where(
-                    models.BacktestRun.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.BacktestRun).where(models.BacktestRun.strategy_id == strategy_id))
         ).scalar_one()
         assert kept_run.report["strategy_name"] == "stg-del-strategy"
     async with services.session() as session:
         assert (
-            await session.execute(
-                select(models.Strategy).where(
-                    models.Strategy.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.Strategy).where(models.Strategy.strategy_id == strategy_id))
         ).first() is None
         assert (
             await session.execute(
-                select(models.StrategyVersion).where(
-                    models.StrategyVersion.strategy_pk == strategy_pk
-                )
+                select(models.StrategyVersion).where(models.StrategyVersion.strategy_pk == strategy_pk)
             )
         ).first() is None
 
@@ -657,12 +597,8 @@ async def test_delete_instance_running_protection_and_logs_cleanup(
     async with services.session() as session:
         session.add_all(
             [
-                models.StrategyLog(
-                    instance_id=instance_id, level="INFO", message="log-1"
-                ),
-                models.StrategyLog(
-                    instance_id=instance_id, level="INFO", message="log-2"
-                ),
+                models.StrategyLog(instance_id=instance_id, level="INFO", message="log-1"),
+                models.StrategyLog(instance_id=instance_id, level="INFO", message="log-2"),
             ]
         )
 
@@ -679,44 +615,30 @@ async def test_delete_instance_running_protection_and_logs_cleanup(
     async with services.session() as session:
         assert (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one_or_none() is not None
         assert (
             await session.execute(
-                select(func.count(models.StrategyLog.id)).where(
-                    models.StrategyLog.instance_id == instance_id
-                )
+                select(func.count(models.StrategyLog.id)).where(models.StrategyLog.instance_id == instance_id)
             )
         ).scalar_one() == 2
 
     await _set_instance_status(services, instance_id, "STOPPED")
-    assert await strategies.remove_instance(instance_id, _user_view(owner)) == {
-        "ok": True
-    }
+    assert await strategies.remove_instance(instance_id, _user_view(owner)) == {"ok": True}
     async with services.session() as session:
         assert (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one_or_none() is None
         assert (
             await session.execute(
-                select(func.count(models.StrategyLog.id)).where(
-                    models.StrategyLog.instance_id == instance_id
-                )
+                select(func.count(models.StrategyLog.id)).where(models.StrategyLog.instance_id == instance_id)
             )
         ).scalar_one() == 0
         audit = (
-            await session.execute(
-                select(models.AuditLog).where(
-                    models.AuditLog.action == "strategy.instance.delete"
-                )
-            )
+            await session.execute(select(models.AuditLog).where(models.AuditLog.action == "strategy.instance.delete"))
         ).scalar_one()
         assert audit.detail["instance_id"] == instance_id
         assert audit.detail["deleted_logs"] == 2
@@ -834,9 +756,7 @@ async def test_start_freezes_default_and_version_limits(
     async with services.session() as session:
         stored = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance["instance_id"]
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance["instance_id"])
             )
         ).scalar_one()
         stored.risk_limits = {"max_symbol_margin_pct": "sentinel"}
@@ -846,9 +766,7 @@ async def test_start_freezes_default_and_version_limits(
         actor_name=user.username,
         is_admin=True,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits == {"max_symbol_margin_pct": "sentinel"}
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits == {"max_symbol_margin_pct": "sentinel"}
 
     # 停止后再次启动：按绑定版本重新冻结（同值）。
     await strategy_service.stop_instance(
@@ -863,9 +781,7 @@ async def test_start_freezes_default_and_version_limits(
         actor_name=user.username,
         is_admin=True,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.25"
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.25"
 
 
 async def test_old_version_without_risk_uses_defaults(services: Database) -> None:
@@ -939,9 +855,7 @@ async def _set_instance_snapshot(
     async with db.session() as session:
         row = (
             await session.execute(
-                select(models.StrategyInstance).where(
-                    models.StrategyInstance.instance_id == instance_id
-                )
+                select(models.StrategyInstance).where(models.StrategyInstance.instance_id == instance_id)
             )
         ).scalar_one()
         if status is not None:
@@ -1003,17 +917,13 @@ async def test_recovery_running_keeps_existing_risk_limits(
         risk_limits=sentinel,
     )
     await strategy_service.set_instance_status(instance["instance_id"], "RUNNING")
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits == sentinel
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits == sentinel
 
 
 async def test_recovery_uses_bound_version_risk(services: Database) -> None:
     """恢复冻结读取绑定版本 params.risk（而非默认）。"""
     user = await _seed_user(services, "recover-version")
-    strategy = await _create_strategy(
-        user, params={"risk": {"max_symbol_margin_pct": "0.25"}}
-    )
+    strategy = await _create_strategy(user, params={"risk": {"max_symbol_margin_pct": "0.25"}})
     instance = await strategy_service.create_instance(
         str(strategy["strategy_id"]),
         version=1,
@@ -1080,9 +990,7 @@ async def test_version_change_does_not_affect_running_or_restart(
         actor_name=user.username,
         is_admin=True,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.3"
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.3"
 
     # 新增更低版本 0.20：运行实例不受影响。
     await strategy_service.add_version(
@@ -1093,9 +1001,7 @@ async def test_version_change_does_not_affect_running_or_restart(
         is_admin=False,
         actor_name=user.username,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.3"
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.3"
 
     # 新增更高版本 0.40：运行实例仍不受影响。
     await strategy_service.add_version(
@@ -1106,9 +1012,7 @@ async def test_version_change_does_not_affect_running_or_restart(
         is_admin=False,
         actor_name=user.username,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.3"
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.3"
 
     # 停止/重启沿用实例绑定版本 1（0.30）。
     await strategy_service.stop_instance(
@@ -1123,9 +1027,7 @@ async def test_version_change_does_not_affect_running_or_restart(
         actor_name=user.username,
         is_admin=True,
     )
-    assert (
-        await _instance_row(services, instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.3"
+    assert (await _instance_row(services, instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.3"
 
     # 新实例使用当前版本 3（0.40）。
     await _mark_code(services, strategy_id, 3)
@@ -1141,16 +1043,12 @@ async def test_version_change_does_not_affect_running_or_restart(
         actor_name=user.username,
         is_admin=True,
     )
-    assert (
-        await _instance_row(services, new_instance["instance_id"])
-    ).risk_limits["max_symbol_margin_pct"] == "0.4"
+    assert (await _instance_row(services, new_instance["instance_id"])).risk_limits["max_symbol_margin_pct"] == "0.4"
 
 
 # ---------------------------------------------------------------- 资金切片有限性
 @pytest.mark.parametrize("capital", ["NaN", "Infinity", "0", "-1"])
-async def test_create_instance_rejects_non_finite_capital_slice(
-    services: Database, capital: str
-) -> None:
+async def test_create_instance_rejects_non_finite_capital_slice(services: Database, capital: str) -> None:
     user = await _seed_user(services, f"capital-{capital}")
     strategy = await _create_strategy(user)
     with pytest.raises(ValidationError, match="资金切片"):
@@ -1194,9 +1092,7 @@ async def test_owner_fields_null_for_legacy_strategy(services: Database) -> None
             )
         )
     rows = await strategies.list_all(_user_view(admin), scope="all")
-    legacy = next(
-        row for row in rows["strategies"] if row["strategy_id"] == "stg-legacy"
-    )
+    legacy = next(row for row in rows["strategies"] if row["strategy_id"] == "stg-legacy")
     assert legacy["owner_id"] is None
     assert legacy["owner_username"] is None
 
@@ -1205,9 +1101,7 @@ async def test_owner_fields_null_for_legacy_strategy(services: Database) -> None
     assert detail["owner_username"] is None
 
 
-async def test_owner_username_null_when_lookup_misses(
-    services: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_owner_username_null_when_lookup_misses(services: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """用户查不到（或已被清理）时 owner_id 保留、username 为 null，不崩。"""
     user = await _seed_user(services, "owner-miss")
     strategy = await _create_strategy(user)
@@ -1248,9 +1142,7 @@ async def _owner_strategy_count(db: Database, owner_id: int) -> int:
         return int(
             (
                 await session.execute(
-                    select(func.count(models.Strategy.id)).where(
-                        models.Strategy.owner_id == owner_id
-                    )
+                    select(func.count(models.Strategy.id)).where(models.Strategy.owner_id == owner_id)
                 )
             ).scalar_one()
         )
@@ -1262,9 +1154,7 @@ async def _version_count(db: Database, strategy_id: str) -> int:
         return int(
             (
                 await session.execute(
-                    select(func.count(models.StrategyVersion.id)).where(
-                        models.StrategyVersion.strategy_pk == pk
-                    )
+                    select(func.count(models.StrategyVersion.id)).where(models.StrategyVersion.strategy_pk == pk)
                 )
             ).scalar_one()
         )
@@ -1356,9 +1246,7 @@ async def test_add_version_api_private_access_422(services: Database) -> None:
 
 
 @pytest.mark.parametrize("status", ["SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED"])
-async def test_delete_strategy_ignores_finished_backtests(
-    services: Database, status: str
-) -> None:
+async def test_delete_strategy_ignores_finished_backtests(services: Database, status: str) -> None:
     """R-22：仅 PENDING/RUNNING 阻塞；历史终态回测保留且不阻塞删除。"""
     user = await _seed_user(services, f"del-finished-{status.lower()}")
     strategy = await _create_strategy(user)
@@ -1366,25 +1254,15 @@ async def test_delete_strategy_ignores_finished_backtests(
     await _insert_backtest(services, strategy_id=strategy_id, param_version=1)
     async with services.session() as session:
         run = (
-            await session.execute(
-                select(models.BacktestRun).where(
-                    models.BacktestRun.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.BacktestRun).where(models.BacktestRun.strategy_id == strategy_id))
         ).scalar_one()
         run.status = status
         run.report = {"strategy_name": "finished-snapshot"}
         await session.flush()
-    assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {
-        "ok": True
-    }
+    assert await strategies.remove_strategy(strategy_id, _user_view(user)) == {"ok": True}
     async with services.session() as session:
         kept = (
-            await session.execute(
-                select(models.BacktestRun).where(
-                    models.BacktestRun.strategy_id == strategy_id
-                )
-            )
+            await session.execute(select(models.BacktestRun).where(models.BacktestRun.strategy_id == strategy_id))
         ).scalar_one()
         assert kept.status == status
         assert kept.report["strategy_name"] == "finished-snapshot"

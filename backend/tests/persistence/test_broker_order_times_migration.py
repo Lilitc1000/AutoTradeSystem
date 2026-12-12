@@ -51,8 +51,7 @@ def _alembic(*args: str, url: str) -> None:
         check=False,
     )
     assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n"
-        f"{proc.stderr}\n{proc.stdout}"
+        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
     )
 
 
@@ -66,9 +65,7 @@ async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
         await engine.dispose()
 
 
-async def _fetch_all(
-    url: str, sql: str, params: dict[str, Any] | None = None
-) -> list[Any]:
+async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -135,8 +132,7 @@ async def test_existing_order_rows_keep_null_broker_times(alembic_env: str) -> N
     )
     rows = await _fetch_all(
         url,
-        "SELECT broker_insert_time, broker_trading_day, status, quantity "
-        "FROM orders WHERE order_id = :order_id",
+        "SELECT broker_insert_time, broker_trading_day, status, quantity FROM orders WHERE order_id = :order_id",
         {"order_id": TEST_ORDER_ID},
     )
     assert len(rows) == 1

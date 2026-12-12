@@ -63,9 +63,7 @@ def _contract_key(contract: str) -> str:
     return value.split(".")[-1] if "." in value else value
 
 
-def _quote_last_for_position(
-    payload: dict[str, Any] | None, contract: str
-) -> Decimal | None:
+def _quote_last_for_position(payload: dict[str, Any] | None, contract: str) -> Decimal | None:
     """展示行情快照最新价；合约不可确认或过期即不可用（INV-R10-16 同口径）。"""
     if not payload:
         return None
@@ -208,9 +206,7 @@ async def _broker_position_snapshot(
                         quote=await _quote(account_id, symbol, contract),
                         contract=contract,
                     )
-                    float_pnl_source = (
-                        FLOAT_PNL_SOURCE_DERIVED if float_pnl is not None else None
-                    )
+                    float_pnl_source = FLOAT_PNL_SOURCE_DERIVED if float_pnl is not None else None
                 out.append(
                     {
                         "id": 0,
@@ -304,15 +300,9 @@ async def list_positions(
     target_ids = scope["account_ids"]
     trades = await _load_trade_dicts(target_ids)
     if instance_id:
-        local = [
-            _position_to_dict(p)
-            for p in project_trades(trades).positions
-            if p.instance_id == instance_id
-        ]
+        local = [_position_to_dict(p) for p in project_trades(trades).positions if p.instance_id == instance_id]
     else:
-        local = [
-            _position_to_dict(p) for p in project_account_trades(trades).positions
-        ]
+        local = [_position_to_dict(p) for p in project_account_trades(trades).positions]
     broker: list[dict[str, Any]] = []
     checked_at: str | None = None
     broker_ok = False
@@ -321,9 +311,7 @@ async def list_positions(
     if instance_id is None:
         if target_ids is None:
             async with _session() as session:
-                snapshot_ids = list(
-                    (await session.execute(select(TradeAccount.id))).scalars().all()
-                )
+                snapshot_ids = list((await session.execute(select(TradeAccount.id))).scalars().all())
         else:
             snapshot_ids = target_ids
         (

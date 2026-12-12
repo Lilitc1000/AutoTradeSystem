@@ -37,9 +37,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint("multiplier > 0", name="ck_instruments_multiplier"),
         sa.CheckConstraint("tick_size > 0", name="ck_instruments_tick_size"),
-        sa.CheckConstraint(
-            "margin_rate > 0 AND margin_rate <= 1", name="ck_instruments_margin_rate"
-        ),
+        sa.CheckConstraint("margin_rate > 0 AND margin_rate <= 1", name="ck_instruments_margin_rate"),
         sa.PrimaryKeyConstraint("id", name="pk_instruments"),
         sa.UniqueConstraint("symbol", "contract", name="uq_instruments_symbol_contract"),
     )
@@ -64,9 +62,7 @@ def upgrade() -> None:
         sa.Column("backtest_ref", sa.String(length=64), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint("version >= 1", name="ck_strategy_versions_version"),
-        sa.ForeignKeyConstraint(
-            ["strategy_pk"], ["strategies.id"], name="fk_strategy_versions_strategy_pk_strategies"
-        ),
+        sa.ForeignKeyConstraint(["strategy_pk"], ["strategies.id"], name="fk_strategy_versions_strategy_pk_strategies"),
         sa.PrimaryKeyConstraint("id", name="pk_strategy_versions"),
         sa.UniqueConstraint("strategy_pk", "version", name="uq_strategy_versions_strategy_version"),
     )
@@ -129,9 +125,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint("quantity > 0", name="ck_orders_quantity"),
-        sa.CheckConstraint(
-            "filled_quantity >= 0 AND filled_quantity <= quantity", name="ck_orders_filled"
-        ),
+        sa.CheckConstraint("filled_quantity >= 0 AND filled_quantity <= quantity", name="ck_orders_filled"),
         sa.PrimaryKeyConstraint("id", name="pk_orders"),
         sa.UniqueConstraint("order_id", name="uq_orders_order_id"),
         sa.UniqueConstraint("idempotency_key", name="uq_orders_idempotency_key"),
@@ -229,9 +223,7 @@ def upgrade() -> None:
         sa.Column("commission", sa.Numeric(precision=20, scale=8), nullable=False, server_default="0"),
         sa.Column("pnl", sa.Numeric(precision=20, scale=8), nullable=True),
         sa.Column("ts", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["run_pk"], ["backtest_runs.id"], name="fk_backtest_trades_run_pk_backtest_runs"
-        ),
+        sa.ForeignKeyConstraint(["run_pk"], ["backtest_runs.id"], name="fk_backtest_trades_run_pk_backtest_runs"),
         sa.PrimaryKeyConstraint("id", name="pk_backtest_trades"),
     )
     op.create_index("ix_backtest_trades_run_ts", "backtest_trades", ["run_pk", "ts"], unique=False)

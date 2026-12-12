@@ -62,9 +62,7 @@ def _constraint_exists(bind: Connection) -> bool:
 def upgrade() -> None:
     bind = op.get_bind()
     if not _column_exists(bind, _SOURCE_COLUMN):
-        op.add_column(
-            _TABLE, sa.Column(_SOURCE_COLUMN, sa.String(length=16), nullable=True)
-        )
+        op.add_column(_TABLE, sa.Column(_SOURCE_COLUMN, sa.String(length=16), nullable=True))
     if not _column_exists(bind, _TS_COLUMN):
         op.add_column(
             _TABLE,
@@ -74,8 +72,7 @@ def upgrade() -> None:
         op.create_check_constraint(
             _CONSTRAINT,
             _TABLE,
-            "trigger_quote_source IS NULL OR "
-            "trigger_quote_source IN ('ctp', 'tq_fallback')",
+            "trigger_quote_source IS NULL OR trigger_quote_source IN ('ctp', 'tq_fallback')",
         )
 
 
@@ -85,11 +82,7 @@ def downgrade() -> None:
         if _constraint_exists(bind):
             op.drop_constraint(_CONSTRAINT, _TABLE, type_="check")
         return
-    rows = bind.execute(
-        sa.text(
-            f"SELECT count(*) FROM {_TABLE} WHERE {_SOURCE_COLUMN} IS NOT NULL"
-        )
-    ).scalar_one()
+    rows = bind.execute(sa.text(f"SELECT count(*) FROM {_TABLE} WHERE {_SOURCE_COLUMN} IS NOT NULL")).scalar_one()
     if int(rows or 0) > 0:
         raise RuntimeError(
             "c2d3e4f5a6b7 downgrade 拒绝：protective_orders 存在带触发行情来源的行 "
