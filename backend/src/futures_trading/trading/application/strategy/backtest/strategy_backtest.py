@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from futures_trading.common.order_contract import PriceType
 
@@ -213,7 +213,9 @@ class MultiPeriodBacktestEngine:
                     event = roll_events[roll_index]
                     broker = self.runtime.broker
                     trades_before = len(broker.trade_log) if broker is not None else 0
-                    roll_result = self.runtime.roll_position(event)  # type: ignore[attr-defined]  # self.runtime 为多态策略运行时，roll_position 不在静态协议上
+                    # roll_position 只在内置 runtime 分支（process_rolls 为空）使用；
+                    # 它不在共享 MultiPeriodRuntime 协议上，按运行时能力 cast 后调用。
+                    roll_result = cast("Any", self.runtime).roll_position(event)
                     handled = roll_result.handled
                     # ``qty`` 与内置引擎同口径 = **手数**（不是仓位桶数）。
                     # roll_position 返回的是处理过的持仓桶数，报告需要实际平掉的

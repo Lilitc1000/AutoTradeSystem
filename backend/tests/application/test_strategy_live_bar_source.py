@@ -19,6 +19,12 @@ from futures_trading.trading.application.strategy.live.strategy_live_bar_source 
     LiveBarSelector,
     PendingGrace,
 )
+from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
+    CodeLiveRuntime,
+    IrLiveRuntime,
+)
+from tests.support.strategy_plans import live_ir as _ir
+from tests.support.strategy_plans import live_plan as _plan
 
 BASE = datetime(2026, 1, 5, 9, 0)
 
@@ -280,60 +286,6 @@ class TestBarGate:
         )
 
 
-def _plan() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "name": "s1",
-                "summary": "规则 s1",
-                "execution": {"timeframe": "1m", "mode": "next_open"},
-            }
-        ],
-    }
-
-
-def _ir() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "enabled": True,
-                "timeframes": ["15m"],
-                "evaluate_on": ["15m"],
-                "conditions": {
-                    "op": "CMP",
-                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
-                    "cmp": "GT",
-                    "right": {"kind": "CONST", "value": "0"},
-                },
-                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
-                "execution": {"mode": "next_open"},
-                "cooldown": {
-                    "after_open_bars": 0,
-                    "after_close_bars": 0,
-                    "scope": "entry",
-                },
-                "params": {},
-            }
-        ],
-        "position_policy": {
-            "ownership": "open_rule",
-            "reverse": False,
-            "stack": False,
-            "adopt_external": False,
-            "max_open_per_symbol": 1,
-        },
-    }
-
-
 def test_ir_intent_carries_bar_source() -> None:
     """CTP-C：选源器登记的来源随 IR intent 投影到 LiveIntent。"""
     from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
@@ -444,10 +396,10 @@ def _live_runtime(*, kind: str, instance_id: str):
     return create_live_runtime(spec, bars={})
 
 
-def _bar_source_missing_events(runtime: object) -> list[object]:
+def _bar_source_missing_events(runtime: IrLiveRuntime | CodeLiveRuntime) -> list[object]:
     return [
         event
-        for event in runtime.events  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
+        for event in runtime.events
         if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "BAR_SOURCE_MISSING"
     ]
 

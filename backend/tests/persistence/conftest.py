@@ -181,9 +181,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     这类用例验证的是 CLI 输出文本 / 跨进程隔离（fail-closed 降级），
     进程内执行会改变它们的语义，必须留在子进程。
     """
-    _STATE["bypass"] = bool(
-        getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False)  # type: ignore[attr-defined]  # pytest 模块对象动态属性 ALEMBIC_SUBPROCESS_ONLY，静态类型未声明该成员
-    )
+    _STATE["bypass"] = bool(getattr(item.module, "ALEMBIC_SUBPROCESS_ONLY", False))
 
 
 @pytest.fixture(scope="session", autouse=True)

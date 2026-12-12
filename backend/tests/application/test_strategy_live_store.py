@@ -51,6 +51,8 @@ from futures_trading.trading.infrastructure.persistence.models import (
     StrategyPositionOwnership,
     StrategyStateEvent,
 )
+from tests.support.strategy_plans import live_ir as _ir
+from tests.support.strategy_plans import live_plan as _plan
 
 pytestmark = pytest.mark.db
 
@@ -78,60 +80,6 @@ def _bar(symbol: str, minutes: int, ts: datetime, price: str) -> Bar:
         contract=f"{symbol}2510",
         final=True,
     )
-
-
-def _plan() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "name": "s1",
-                "summary": "规则 s1",
-                "execution": {"timeframe": "1m", "mode": "next_open"},
-            }
-        ],
-    }
-
-
-def _ir() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "enabled": True,
-                "timeframes": ["15m"],
-                "evaluate_on": ["15m"],
-                "conditions": {
-                    "op": "CMP",
-                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
-                    "cmp": "GT",
-                    "right": {"kind": "CONST", "value": "0"},
-                },
-                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
-                "execution": {"mode": "next_open"},
-                "cooldown": {
-                    "after_open_bars": 0,
-                    "after_close_bars": 0,
-                    "scope": "entry",
-                },
-                "params": {},
-            }
-        ],
-        "position_policy": {
-            "ownership": "open_rule",
-            "reverse": False,
-            "stack": False,
-            "adopt_external": False,
-            "max_open_per_symbol": 1,
-        },
-    }
 
 
 def _runtime() -> IrLiveRuntime:

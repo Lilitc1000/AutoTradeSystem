@@ -140,5 +140,47 @@ class MetricsExternalBaselineTest(unittest.TestCase):
         )
 
 
+class FrontendBareFetchTest(unittest.TestCase):
+    """裸 fetch 指标只计调用表达式，不把 xxxPrefetch 函数名当命中。"""
+
+    def test_counts_real_fetch_but_not_prefetch_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "frontend" / "src"
+            src.mkdir(parents=True)
+            (src / "calls.ts").write_text(
+                "await fetch('/api/preferences');\n"
+                "await window.fetch('/api/preferences');\n",
+                encoding="utf-8",
+            )
+            (src / "prefetch.ts").write_text(
+                "resetSymbolViewPrefetch();\n_scheduleDetailPrefetch();\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(root), "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "-c",
+                    "user.email=selftest@example.com",
+                    "-c",
+                    "user.name=selftest",
+                    "commit",
+                    "-m",
+                    "init",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            with mock.patch.object(metrics, "REPO_ROOT", root):
+                counts = metrics.scan(staged=False, scope="frontend")
+
+        # fetch( 与 window.fetch( 各计 1 行；Prefetch/resetSymbolViewPrefetch 不计。
+        self.assertEqual(counts["frontend_bare_fetch"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

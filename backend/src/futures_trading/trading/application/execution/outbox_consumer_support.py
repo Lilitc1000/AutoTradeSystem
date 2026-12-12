@@ -17,7 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.risk_severity import RiskSeverity
@@ -29,8 +29,29 @@ from ...infrastructure.messaging.bus import MessageBus
 from ...infrastructure.persistence.database import database
 from ...infrastructure.persistence.models import AuditLog, RiskEvent, StrategyLog
 from ..risk_protection import MARGIN_RISK_AUDIT_ACTION, MarginDenial
+from .executor import ExecutionResult
 
 logger = logging.getLogger(__name__)
+
+
+class OrderExecutorLike(Protocol):
+    """outbox 执行器协议：只声明消费所需的 ``execute``，避免 application 依赖 processes。"""
+
+    async def execute(self, command: OrderCommand) -> ExecutionResult: ...
+
+
+class CancelRouterLike(Protocol):
+    """outbox 撤单路由协议：与 ``_AccountRouter.cancel`` 结构一致（processes 在装配层注入）。"""
+
+    async def cancel(
+        self,
+        order_id: str,
+        account_id: int | None,
+        *,
+        actor: str = "",
+        reason: str | None = None,
+    ) -> dict[str, Any]: ...
+
 
 ORDER_CHANNEL = "trade.order"
 CANCEL_CHANNEL = "trade.order.cancel"
@@ -132,12 +153,12 @@ async def publish_status(bus: Any, payload: dict[str, Any]) -> None:
     await bus.publish(f"{STATUS_CHANNEL}.acct.{scoped_account_id}", payload)
 
 
-async def safe_publish_status(bus: Any, payload: dict[str, Any], logger: object) -> None:
+async def safe_publish_status(bus: Any, payload: dict[str, Any], logger: logging.Logger) -> None:
     """状态回执失败不得影响 outbox/orders（前端由查询接口补偿）。"""
     try:
         await publish_status(bus, payload)
     except Exception as exc:  # noqa: BLE001 - 回执失败不得拖垮出口
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+        logger.warning(
             "outbox 状态回执发布失败 outbox_id=%s: %s",
             payload.get("outbox_id"),
             exc,
@@ -148,14 +169,14 @@ async def write_outbox_state(
     outbox_id: str,
     writer: Callable[..., Awaitable[bool]],
     *,
-    logger: object,
+    logger: logging.Logger,
     **kwargs: Any,
 ) -> bool:
     """条件更新 outbox 状态；写失败只告警（ack 失败不能回滚已执行订单）。"""
     try:
         return bool(await writer(outbox_id, **kwargs))
     except Exception as exc:  # noqa: BLE001 - 状态写失败由重发幂等收敛
-        logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+        logger.error(
             "outbox 状态写回失败 outbox_id=%s writer=%s result_code=%s: %s",
             outbox_id,
             getattr(writer, "__name__", writer),
@@ -169,7 +190,7 @@ async def deny_order_by_permission(
     bus: MessageBus,
     command: OrderCommand,
     denial: OrderPermissionDenial,
-    logger: object,
+    logger: logging.Logger,
 ) -> None:
     """权限拒绝：不下柜台，写 P0 风险事件/审计并回 ERROR 回执（INV-87-3/5/14）。"""
     detail = dict(denial.detail)
@@ -196,9 +217,7 @@ async def deny_order_by_permission(
                 )
             )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
-            "权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
-        )
+        logger.warning("权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc)
     # 回执失败只影响通知，不得让权限拒绝分支抛出并拖垮消费循环。
     await safe_publish_status(
         bus,
@@ -219,7 +238,7 @@ async def deny_order_by_margin(
     bus: MessageBus,
     command: OrderCommand,
     denial: MarginDenial,
-    logger: object,
+    logger: logging.Logger,
 ) -> None:
     """R-10 拒绝：不投递 CTP、不占幂等键；写风险事件/审计/策略日志并回 ERROR。
 
@@ -258,9 +277,7 @@ async def deny_order_by_margin(
                     )
                 )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
-            "R-10 拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
-        )
+        logger.warning("R-10 拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc)
     try:
         await publish_status(
             bus,
@@ -279,16 +296,14 @@ async def deny_order_by_margin(
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
-            "R-10 拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
-        )
+        logger.warning("R-10 拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc)
 
 
 async def deny_order_by_quote(
     bus: MessageBus,
     command: OrderCommand,
     denial: ExecutionQuoteDenial,
-    logger: object,
+    logger: logging.Logger,
 ) -> None:
     """执行行情门拒绝：不下柜台、不占幂等键；写 risk_events/audit_log 并回 ERROR。"""
     detail = dict(denial.detail)
@@ -323,9 +338,7 @@ async def deny_order_by_quote(
                     )
                 )
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
-            "执行行情拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc
-        )
+        logger.warning("执行行情拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc)
     try:
         await publish_status(
             bus,
@@ -344,6 +357,4 @@ async def deny_order_by_quote(
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
-            "执行行情拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc
-        )
+        logger.warning("执行行情拒绝状态发布失败 instance_id=%s: %s", command.instance_id, exc)

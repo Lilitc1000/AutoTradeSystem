@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from sqlalchemy import select, update
@@ -201,14 +202,14 @@ class TestReducedAndManual:
 class TestStrategyGate:
     async def test_runtime_rejects_open_and_close_while_rolling(self) -> None:
         for runtime_class in (IrLiveRuntime, CodeLiveRuntime):
-            runtime = object.__new__(runtime_class)
-            runtime._rolling_symbols = frozenset()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime._rolling_symbols，静态类型未声明
-            runtime.set_rolling_symbols({"rb"})  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.set_rolling_symbols，静态类型未声明
+            runtime = cast(IrLiveRuntime | CodeLiveRuntime, object.__new__(runtime_class))
+            runtime._rolling_symbols = frozenset()
+            runtime.set_rolling_symbols({"rb"})
             intent = SimpleNamespace(symbol="rb")
             bar = SimpleNamespace(volume=Decimal("1"), open=Decimal("3000"))
             assert runtime._execution_blocked_reason(intent, bar) == ROLL_IN_PROGRESS
-            runtime.set_rolling_symbols(set())  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.set_rolling_symbols，静态类型未声明
-            assert runtime._rolling_symbols == frozenset()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime._rolling_symbols，静态类型未声明
+            runtime.set_rolling_symbols(set())
+            assert runtime._rolling_symbols == frozenset()
 
     async def test_store_lists_rolling_symbols(self, roll_db: Database) -> None:
         _, account_id = await support.seed_account(roll_db, username=f"roll-{PLAN}")

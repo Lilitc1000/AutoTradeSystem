@@ -12,6 +12,7 @@ Redis/DB 事务边界保持进程内实现逐字一致。外部运行时（execu
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -41,6 +42,7 @@ from .outbox_consume_status import (
 from .outbox_consumer_support import (
     QUOTE_UNAVAILABLE,
     ExecutionQuoteDenial,
+    OrderExecutorLike,
     OrderPermissionDenial,
     deny_order_by_margin,
     deny_order_by_permission,
@@ -60,7 +62,7 @@ OUTBOX_INTENT_NOT_ACTIVE = "INTENT_NOT_ACTIVE"
 AUDIT_OUTBOX_INTENT_NOT_ACTIVE = "trade.outbox_intent_not_active"
 
 
-async def record_intent_not_active(row: OrderOutbox, command: OrderCommand, logger: object) -> None:
+async def record_intent_not_active(row: OrderOutbox, command: OrderCommand, logger: logging.Logger) -> None:
     """intent 非活动拒绝证据（audit + P1 risk）；失败不得阻断拒绝落终态。"""
     detail = {
         "outbox_id": row.outbox_id,
@@ -89,7 +91,7 @@ async def record_intent_not_active(row: OrderOutbox, command: OrderCommand, logg
                 )
             )
     except Exception as exc:  # noqa: BLE001 - 证据失败不阻断 outbox 终止
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+        logger.warning(
             "策略 outbox intent 非活动证据写入失败 outbox_id=%s: %s",
             row.outbox_id,
             exc,
@@ -100,9 +102,9 @@ async def consume_outbox_order(
     *,
     row: OrderOutbox,
     command: OrderCommand,
-    executor: object,
+    executor: OrderExecutorLike,
     bus: MessageBus,
-    logger: object,
+    logger: logging.Logger,
     allowed: Callable[[], bool] | None,
     prepare: Callable[[str, int | None], Awaitable[None]] | None,
     reserve: Callable[[OrderCommand], Awaitable[bool]] | None,
@@ -124,7 +126,7 @@ async def consume_outbox_order(
     - 执行成功/已交柜台异常 → ACKED；未交柜台异常 → REJECTED。
     """
     if row.status in OUTBOX_TERMINAL_STATUSES:
-        logger.info(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 info
+        logger.info(
             "outbox 终态行重复投递，仅回执 outbox_id=%s status=%s result_code=%s",
             row.outbox_id,
             row.status,
@@ -135,7 +137,7 @@ async def consume_outbox_order(
 
     # INV-O7/O14：payload.account_id 必须等于行 account_id；不一致绝不执行。
     if row.account_id is None or command.account_id is None or int(row.account_id) != int(command.account_id):
-        logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+        logger.error(
             "P0 outbox 账号不一致，拒绝执行 outbox_id=%s row_account=%s payload_account=%s",
             row.outbox_id,
             row.account_id,
@@ -163,7 +165,7 @@ async def consume_outbox_order(
 
     # INV-O6：过期判定只用 DB 行权威 aware datetime，禁止比较 payload 字符串。
     if row.expires_at <= datetime.now(UTC):
-        logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+        logger.error(
             "P0 outbox 指令已过期，拒绝执行 outbox_id=%s expires_at=%s",
             row.outbox_id,
             row.expires_at.isoformat(),
@@ -196,7 +198,7 @@ async def consume_outbox_order(
         if intent_state == "unknown":
             return
         if intent_state != "active":
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "拒绝 outbox 报单: INTENT_NOT_ACTIVE outbox_id=%s signal_id=%s instance_id=%s",
                 row.outbox_id,
                 row.signal_id,
@@ -225,7 +227,7 @@ async def consume_outbox_order(
 
     # F-09 决策 B：对账未通过只阻断新开仓；outbox 下属出口暂态（不写终态）。
     if allowed is not None and not is_reduce_only(command) and not allowed():
-        logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+        logger.warning(
             "outbox 指令暂缓：本地与柜台对账未通过，保持 PUBLISHED 等重发 outbox_id=%s contract=%s",
             row.outbox_id,
             command.contract,
@@ -237,7 +239,7 @@ async def consume_outbox_order(
         try:
             ready_check(command)
         except Exception as exc:  # noqa: BLE001 - 出口未就绪属暂态，禁止写终态
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "outbox 出口未就绪，保持 PUBLISHED 等重发 outbox_id=%s account_id=%s: %s",
                 row.outbox_id,
                 command.account_id,
@@ -249,7 +251,7 @@ async def consume_outbox_order(
         try:
             denied = await permission_check(command)
         except Exception as exc:  # noqa: BLE001 - DB 不可用属暂态，禁止写终态
-            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+            logger.error(
                 "outbox 权限校验异常（暂态，保持 PUBLISHED）outbox_id=%s: %s",
                 row.outbox_id,
                 exc,
@@ -257,13 +259,13 @@ async def consume_outbox_order(
             return
         if denied is not None:
             if denied.reason_code in _OUTBOX_TRANSIENT_PERMISSION_CODES:
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+                logger.error(
                     "outbox 权限校验暂态失败（保持 PUBLISHED）outbox_id=%s reason=%s",
                     row.outbox_id,
                     denied.reason_code,
                 )
                 return
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "拒绝 outbox 报单: 权限已撤销 outbox_id=%s account_id=%s reason=%s",
                 row.outbox_id,
                 command.account_id,
@@ -272,9 +274,7 @@ async def consume_outbox_order(
             try:
                 await deny_order_by_permission(bus, command, denied, logger)
             except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
-                    "outbox 权限拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc
-                )
+                logger.error("outbox 权限拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc)
             await write_outbox_state(
                 row.outbox_id,
                 mark_outbox_reject,
@@ -288,7 +288,7 @@ async def consume_outbox_order(
         try:
             quote_denied = await quote_check(command)
         except Exception as exc:  # noqa: BLE001 - 行情门异常按现有 fail-closed 拒绝
-            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+            logger.error(
                 "outbox 执行行情门异常，按 QUOTE_UNAVAILABLE 拒绝 outbox_id=%s: %s",
                 row.outbox_id,
                 exc,
@@ -307,7 +307,7 @@ async def consume_outbox_order(
         if quote_denied is not None:
             # 首批口径：行情不可用仍按现有 fail-closed 终态 REJECTED，
             # 不做 expires_at 窗口内的延迟重试（禁止“晚到执行”）。
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "拒绝 outbox 报单: QUOTE_UNAVAILABLE outbox_id=%s contract=%s reason=%s",
                 row.outbox_id,
                 command.contract,
@@ -316,9 +316,7 @@ async def consume_outbox_order(
             try:
                 await deny_order_by_quote(bus, command, quote_denied, logger)
             except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
-                    "outbox 行情拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc
-                )
+                logger.error("outbox 行情拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc)
             await write_outbox_state(
                 row.outbox_id,
                 mark_outbox_reject,
@@ -332,12 +330,10 @@ async def consume_outbox_order(
         try:
             margin_denied = await margin_check(command)
         except Exception as exc:  # noqa: BLE001 - R-10 守卫异常按现有 fail-closed 拒绝
-            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
-                "outbox R-10 守卫异常，拒绝报单 outbox_id=%s: %s", row.outbox_id, exc
-            )
+            logger.error("outbox R-10 守卫异常，拒绝报单 outbox_id=%s: %s", row.outbox_id, exc)
             margin_denied = data_unavailable_denial(command, f"风控评估异常: {exc}")
         if margin_denied is not None:
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "拒绝 outbox 报单: R-10 %s outbox_id=%s account_id=%s",
                 margin_denied.error_code,
                 row.outbox_id,
@@ -346,9 +342,7 @@ async def consume_outbox_order(
             try:
                 await deny_order_by_margin(bus, command, margin_denied, logger)
             except Exception as exc:  # noqa: BLE001 - 拒绝回执不得退出消费循环
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
-                    "outbox R-10 拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc
-                )
+                logger.error("outbox R-10 拒绝回执异常 outbox_id=%s: %s", row.outbox_id, exc)
             await write_outbox_state(
                 row.outbox_id,
                 mark_outbox_reject,
@@ -362,7 +356,7 @@ async def consume_outbox_order(
         try:
             claimed = await reserve(command)
         except Exception as exc:  # noqa: BLE001 - DB 不可用属基础设施暂态，保持 PUBLISHED
-            logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+            logger.error(
                 "outbox 幂等占位失败（暂态，保持 PUBLISHED）outbox_id=%s: %s",
                 row.outbox_id,
                 exc,
@@ -372,14 +366,14 @@ async def consume_outbox_order(
             try:
                 outcome = await _outbox_order_state(command)
             except Exception as exc:  # noqa: BLE001 - 查询失败按暂态处理，禁止贸然写终态
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+                logger.error(
                     "outbox 重复投递订单状态查询失败（暂态）outbox_id=%s: %s",
                     row.outbox_id,
                     exc,
                 )
                 return
             if outcome == "submitted":
-                logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+                logger.warning(
                     "outbox 重复投递已抑制（订单已下发/终态）outbox_id=%s key=%s",
                     row.outbox_id,
                     command.idempotency_key,
@@ -403,7 +397,7 @@ async def consume_outbox_order(
                 )
                 return
             if outcome == "orphan":
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+                logger.error(
                     "P0 outbox 占位孤儿（占位成功未下发），转 DEAD 人工处理 outbox_id=%s order_id=%s",
                     row.outbox_id,
                     row.order_id,
@@ -418,7 +412,7 @@ async def consume_outbox_order(
                 return
             # unknown：没有“占位未下发”的硬证据（行不可见/状态未定）。
             # 保持 PUBLISHED 由 dispatcher 超时/年龄上限收敛，不凭猜测写终态。
-            logger.warning(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 warning
+            logger.warning(
                 "outbox 重复投递但订单状态未定（保持 PUBLISHED 等重发）outbox_id=%s key=%s",
                 row.outbox_id,
                 command.idempotency_key,
@@ -428,16 +422,16 @@ async def consume_outbox_order(
     try:
         if prepare is not None:
             await prepare(command.symbol, command.account_id)
-        result = await executor.execute(command)  # type: ignore[attr-defined]  # executor 以 object 注入，运行时方法 execute 不在静态类型上
+        result = await executor.execute(command)
     except Exception as exc:
-        logger.exception("outbox 指令执行异常 outbox_id=%s: %s", row.outbox_id, exc)  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 exception
+        logger.exception("outbox 指令执行异常 outbox_id=%s: %s", row.outbox_id, exc)
         probe = getattr(executor, "has_submitted", None)
         submitted = bool(probe(command)) if callable(probe) else False
         if reserve is not None and reject is not None:
             try:
                 await reject(command, str(exc), submitted)
             except Exception as reject_exc:  # noqa: BLE001 - 终态失败不得拖垮出口
-                logger.error(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 error
+                logger.error(
                     "outbox 占位行终态写入异常 outbox_id=%s: %s",
                     row.outbox_id,
                     reject_exc,
@@ -487,7 +481,7 @@ async def consume_outbox_order(
         },
         logger,
     )
-    logger.info(  # type: ignore[attr-defined]  # logger 以 object 形参传入，mypy 静态看不到日志方法 info
+    logger.info(
         "outbox 指令完成 outbox_id=%s filled=%s/%s avg=%s attempts=%s",
         row.outbox_id,
         result.filled,

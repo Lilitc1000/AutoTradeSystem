@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.risk_severity import RiskSeverity
@@ -1686,7 +1687,7 @@ class TestQuantitySync:
         session = _FakeSession()
         now = datetime.now(UTC)
         result = await service.sync_armed_protective_quantities(
-            session,  # type: ignore[arg-type]  # 测试 fake session 与真实 Session 类型不符
+            cast(AsyncSession, session),
             account_id=ca,
             scope_totals={("rb2701", "LONG"): Decimal("1")},
             source=service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,
@@ -1973,7 +1974,7 @@ class TestQuantitySync:
         now = datetime.now(UTC)
         async with holding.session() as session:
             await service.sync_armed_protective_quantities(
-                _RecordingSession(session),  # type: ignore[arg-type]  # 测试会话包装器与真实 Session 类型不符
+                cast(AsyncSession, _RecordingSession(session)),
                 account_id=ca,
                 scope_totals={("rb2701", "LONG"): Decimal("1")},
                 source=service.AUTO_CANCEL_SOURCE_FILL_SNAPSHOT,

@@ -158,8 +158,9 @@ def test_tracker_explicit_next_retry_at_wins_over_delay() -> None:
     )
     assert meta.next_retry_at == (now + timedelta(seconds=7)).isoformat()
     assert tracker.set_next_retry_at(3, now + timedelta(seconds=9)) is not None
-    assert tracker.get(3) is not None
-    assert tracker.get(3).next_retry_at == (now + timedelta(seconds=9)).isoformat()  # type: ignore[union-attr]  # tracker.get 可能返回 None，测试断言已存在项的字段
+    entry = tracker.get(3)
+    assert entry is not None
+    assert entry.next_retry_at == (now + timedelta(seconds=9)).isoformat()
 
 
 def test_build_payload_keeps_legacy_fields_and_adds_new_ones() -> None:

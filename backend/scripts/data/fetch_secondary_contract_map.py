@@ -35,8 +35,6 @@ volume 推断。
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import math
 import os
 import sys
@@ -49,10 +47,20 @@ from typing import Any, cast
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from futures_trading.common.contract_key import contract_key
 from futures_trading.common.instrument_registry import get_instrument
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
+from scripts.data import contract_map_io as _contract_map_io
+
+# 保留脚本原有模块级名字（测试按这些名字调用）；脚本内部同样走共享实现。
+_atomic_write_json = _contract_map_io.atomic_write_json
+latest_date = _contract_map_io.latest_date
+_load_mapping = _contract_map_io.load_mapping
+merge_maps = _contract_map_io.merge_maps
+_normalize = _contract_map_io.normalize_contract
+safe_update_mapping = _contract_map_io.safe_update_mapping
 
 DEFAULT_MAIN_MAP = DATA_ROOT / "main_contract_history.json"
 DEFAULT_OUT = DATA_ROOT / "secondary_contract_history.json"
@@ -160,24 +168,6 @@ def build_secondary_map(
     return result
 
 
-def merge_maps(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    """旧映射为底、新结果覆盖同一日期；新结果缺失的品种/日期全部保留。"""
-    merged: dict[str, dict[str, str]] = {symbol: dict(rows) for symbol, rows in old.items()}
-    for symbol, rows in new.items():
-        merged.setdefault(symbol, {}).update(rows)
-    return merged
-
-
-def _latest_by_symbol(mapping: dict[str, dict[str, str]]) -> dict[str, str]:
-    return {symbol: max(rows) for symbol, rows in mapping.items() if rows}
-
-
-def latest_date(mapping: dict[str, dict[str, str]]) -> str | None:
-    """全部品种中的最新映射日期（ISO 字符串，可直接比较）。"""
-    latest = _latest_by_symbol(mapping)
-    return max(latest.values()) if latest else None
-
-
 def coverage_error(old: dict[str, dict[str, str]], merged: dict[str, dict[str, str]]) -> str | None:
     """覆盖倒退检查：品种不能丢、旧文件每个日期都必须仍在。返回原因或 None。"""
     for symbol, rows in old.items():
@@ -195,70 +185,6 @@ def coverage_error(old: dict[str, dict[str, str]], merged: dict[str, dict[str, s
     return None
 
 
-def _load_mapping(path: Path) -> dict[str, dict[str, str]]:
-    """读取现有映射；不存在返回空，损坏/结构异常抛 ValueError（fail-closed）。
-
-    旧文件损坏时绝不能当空映射合并——那会把新结果当全量覆盖写，丢掉其他品种
-    既有历史。调用方必须保留旧文件并失败退出。
-    """
-    if not path.exists():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ValueError(f"读取失败：{exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"JSON 损坏：{exc}") from exc
-    if not isinstance(raw, dict):
-        raise ValueError("顶层不是 {symbol: {date: contract}} 对象")
-    out: dict[str, dict[str, str]] = {}
-    for symbol, rows in raw.items():
-        if not isinstance(rows, dict):
-            raise ValueError(f"品种 {symbol} 的映射不是对象")
-        day_map: dict[str, str] = {}
-        for day, contract in rows.items():
-            if not isinstance(contract, str) or not contract:
-                raise ValueError(f"品种 {symbol} 日期 {day} 的合约不是非空字符串")
-            day_map[str(day)] = contract
-        out[str(symbol)] = day_map
-    return out
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _backup(path: Path, backup_dir: Path, now: datetime | None = None) -> Path | None:
-    """写前备份旧映射（不存在则跳过）；返回备份路径。"""
-    if not path.exists():
-        return None
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
-    target = backup_dir / f"{path.stem}.{stamp}{path.suffix}"
-    target.write_bytes(path.read_bytes())
-    return target
-
-
-def _atomic_write_json(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _write_audit(backup_dir: Path, record: dict[str, object]) -> None:
-    """写最近一次运行审计；审计失败不影响主文件（只告警）。"""
-    try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(backup_dir / AUDIT_NAME, record)
-    except OSError as exc:
-        print(f"[警告] 审计写入失败：{exc}")
-
-
 def update_mapping(
     path: Path,
     fetched: dict[str, dict[str, str]],
@@ -269,52 +195,17 @@ def update_mapping(
     now: datetime | None = None,
 ) -> int:
     """合并新结果并安全替换映射；失败/无数据时保留旧文件，返回进程退出码。"""
-    failed = failed or []
-    try:
-        old = _load_mapping(path)
-    except ValueError as exc:
-        print(f"[拒绝替换] 现有映射损坏（{exc}），保留旧文件不变", file=sys.stderr)
-        return 1
-    if not fetched:
-        print("[保留] 没有拿到任何新映射，旧文件不变", file=sys.stderr)
-        return 1
-    merged = merge_maps(old, fetched)
-    reason = coverage_error(old, merged)
-    if reason is not None:
-        print(f"[拒绝替换] 覆盖倒退：{reason}（旧文件不变）", file=sys.stderr)
-        return 1
-
-    symbols = len(merged)
-    newest = latest_date(merged)
-    if dry_run:
-        print(f"[dry-run] 待写入 {path}：品种={symbols} 最新={newest} 本次成功={len(fetched)} 失败={len(failed)}")
-        return 0
-
-    backup = _backup(path, backup_dir, now)
-    _atomic_write_json(path, merged)
-    digest = _sha256(path)
-    record: dict[str, object] = {
-        "generated_at": (now or datetime.now()).isoformat(timespec="seconds"),
-        "status": "partial" if failed else "ok",
-        "path": str(path),
-        "symbols": symbols,
-        "latest": newest,
-        "sha256": digest,
-        "backup": str(backup) if backup else "",
-        "fetched_symbols": len(fetched),
-        "failed_symbols": failed,
-        "dry_run": False,
-    }
-    _write_audit(backup_dir, record)
-    print(f"已写入 {path}：品种={symbols} 最新={newest} sha256={digest} 备份={backup if backup else '无（首次生成）'}")
-    if failed:
-        print(f"[部分失败] {len(failed)} 个品种本次未更新，已保留旧映射：{','.join(failed)}")
-    return 0
-
-
-def _normalize(contract: object) -> str:
-    text = str(contract or "")
-    return text.split(".")[-1] if "." in text else text
+    return safe_update_mapping(
+        path,
+        fetched,
+        merge=merge_maps,
+        coverage_error=coverage_error,
+        audit_name=AUDIT_NAME,
+        failed=failed,
+        backup_dir=backup_dir,
+        dry_run=dry_run,
+        now=now,
+    )
 
 
 def _fetch_bars(api: Any, symbol: str, days: int) -> dict[str, list[DailyBar]]:

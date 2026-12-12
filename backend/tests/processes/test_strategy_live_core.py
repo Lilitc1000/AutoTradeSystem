@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
@@ -37,6 +38,8 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     load_live_spec,
 )
 from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
+from tests.support.strategy_plans import live_ir as _live_ir
+from tests.support.strategy_plans import live_plan as _live_plan
 
 pytestmark = pytest.mark.asyncio
 
@@ -243,60 +246,6 @@ class _FakeBus:
             yield "md.bar.rb", payload
 
 
-def _live_plan() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "name": "s1",
-                "summary": "规则 s1",
-                "execution": {"timeframe": "1m", "mode": "next_open"},
-            }
-        ],
-    }
-
-
-def _live_ir() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "enabled": True,
-                "timeframes": ["15m"],
-                "evaluate_on": ["15m"],
-                "conditions": {
-                    "op": "CMP",
-                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
-                    "cmp": "GT",
-                    "right": {"kind": "CONST", "value": "0"},
-                },
-                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
-                "execution": {"mode": "next_open"},
-                "cooldown": {
-                    "after_open_bars": 0,
-                    "after_close_bars": 0,
-                    "scope": "entry",
-                },
-                "params": {},
-            }
-        ],
-        "position_policy": {
-            "ownership": "open_rule",
-            "reverse": False,
-            "stack": False,
-            "adopt_external": False,
-            "max_open_per_symbol": 1,
-        },
-    }
-
-
 async def test_live_bar_loop_persists_before_publish(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -371,7 +320,7 @@ async def test_live_bar_loop_persists_before_publish(
     _allow_ownership(monkeypatch)
     runtime = create_live_runtime(spec, bars={})
     runtime.enable_live()
-    await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+    await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
 
     # 执行 bar 只交出 outbox 计划（由 dispatcher 投递），父进程不直发。
     assert outbox_plans and outbox_plans[-1] is not None
@@ -690,7 +639,7 @@ async def test_trade_fill_backfills_registered_order(
     assert runtime.terminals == [("key-open-1", "FILLED", "si-live-loop-order-1")]
 
 
-def _owned_ir_runtime() -> object:
+def _owned_ir_runtime() -> strategy_live_runtime.IrLiveRuntime:
     """IR live runtime：登记并成交一笔 OPEN，建立 1 手 ownership。"""
     base = datetime(2026, 1, 5, 9, 0)
     signal = Bar(
@@ -739,7 +688,7 @@ def _owned_ir_runtime() -> object:
         ts=base + timedelta(minutes=1),
     )
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
-    return runtime
+    return cast(strategy_live_runtime.IrLiveRuntime, runtime)
 
 
 async def test_external_close_fill_releases_ownership_for_unknown_order(
@@ -774,13 +723,9 @@ async def test_external_close_fill_releases_ownership_for_unknown_order(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view == {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert len(runtime.released_ownership) == 1  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
-    released = [
-        event
-        for event in runtime.events  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
-        if event.event_type == "OWNERSHIP_RELEASED"
-    ]
+    assert runtime.ownership_view == {}
+    assert len(runtime.released_ownership) == 1
+    released = [event for event in runtime.events if event.event_type == "OWNERSHIP_RELEASED"]
     assert released and released[-1].payload["release_reason"] == "FLAT"
     assert released[-1].payload["external"] is True
     assert released[-1].payload["order_id"] == "manual-close-1"
@@ -818,12 +763,9 @@ async def test_external_open_fill_does_not_acquire_ownership(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert runtime.released_ownership == ()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
-    assert not any(
-        event.event_type == "OWNERSHIP_RELEASED"
-        for event in runtime.events  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
-    )
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+    assert runtime.released_ownership == ()
+    assert not any(event.event_type == "OWNERSHIP_RELEASED" for event in runtime.events)
     assert flushes == []
 
 
@@ -869,8 +811,8 @@ async def test_external_close_fill_ignores_other_account(
     monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
     monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert runtime.released_ownership == ()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+    assert runtime.released_ownership == ()
     assert flushes == []
     assert audited and audited[0][0] == "strategy.external_close_rejected"
     assert audited[0][1]["reason"] == "ACCOUNT_MISMATCH"
@@ -919,8 +861,8 @@ async def test_external_close_without_account_fails_closed(
     monkeypatch.setattr(strategy_core, "record_audit", fake_audit)
     monkeypatch.setattr(strategy_core, "record_risk_event", fake_risk)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert runtime.released_ownership == ()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+    assert runtime.released_ownership == ()
     assert flushes == []
     assert audited and audited[0][0] == "strategy.external_close_rejected"
     assert audited[0][1]["reason"] == "ACCOUNT_MISSING"
@@ -958,8 +900,8 @@ async def test_external_close_without_symbol_derives_from_contract(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view == {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert len(runtime.released_ownership) == 1  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
+    assert runtime.ownership_view == {}
+    assert len(runtime.released_ownership) == 1
 
 
 async def test_external_close_duplicate_fill_is_not_applied_twice(
@@ -989,7 +931,7 @@ async def test_external_close_duplicate_fill_is_not_applied_twice(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
     assert flushes == ["flush"]
 
 
@@ -1042,13 +984,9 @@ async def test_external_close_cumulative_fill_only_applies_delta(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view == {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    assert len(runtime.released_ownership) == 1  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.released_ownership，静态类型未声明
-    released = [
-        event
-        for event in runtime.events  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
-        if event.event_type == "OWNERSHIP_RELEASED"
-    ]
+    assert runtime.ownership_view == {}
+    assert len(runtime.released_ownership) == 1
+    released = [event for event in runtime.events if event.event_type == "OWNERSHIP_RELEASED"]
     assert released[-1].payload["quantity"] == "0.6"
     assert released[-1].payload["remaining_before"] == "0.6"
     assert flushes == ["flush", "flush"]
@@ -1079,7 +1017,7 @@ async def test_external_partial_close_emits_reduced_event(
             )
         ]
     )
-    events_before = len(runtime.events)  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
+    events_before = len(runtime.events)
 
     async def fake_flush(_runtime: object, _live_instance: LiveInstance) -> None:
         return None
@@ -1087,8 +1025,8 @@ async def test_external_partial_close_emits_reduced_event(
     supervisor = strategy_core.StrategySupervisor()
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     await supervisor._consume_live_order_status(runtime, _live(), bus)
-    assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.ownership_view，静态类型未声明
-    events = runtime.events[events_before:]  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.events，静态类型未声明
+    assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
+    events = runtime.events[events_before:]
     reduced = [event for event in events if event.event_type == "OWNERSHIP_REDUCED"]
     assert len(reduced) == 1
     assert reduced[0].payload["remaining_after"] == "0.6"
@@ -1324,8 +1262,8 @@ async def test_flush_is_serialized_per_instance(
     monkeypatch.setattr(strategy_live_flush, "heartbeat", fake_heartbeat)
     supervisor = strategy_core.StrategySupervisor()
     await asyncio.gather(
-        supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._flush_live 签名类型不符
-        supervisor._flush_live(_Runtime(), _live()),  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._flush_live 签名类型不符
+        supervisor._flush_live(cast(strategy_core.LiveRuntime, _Runtime()), _live()),
+        supervisor._flush_live(cast(strategy_core.LiveRuntime, _Runtime()), _live()),
     )
     assert max_active == 1
 
@@ -1586,7 +1524,7 @@ async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     await runtime.start_code_sandbox()
     sandbox = _FakeCodeSandbox.instances[-1]
     try:
-        await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+        await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
     finally:
         await runtime.stop_code_sandbox()
 
@@ -1842,7 +1780,7 @@ async def test_sim_recovery_checks_ownership_against_broker(
     assert diffs == ["ag/ag2702/LONG: ownership=1 broker=2"]
 
 
-def _recovering_runtime() -> object:
+def _recovering_runtime() -> strategy_live_runtime.IrLiveRuntime:
     from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         LiveRuntimeSnapshot,
     )
@@ -1861,7 +1799,7 @@ def _recovering_runtime() -> object:
         )
     )
     assert runtime.recovering is True
-    return runtime
+    return cast(strategy_live_runtime.IrLiveRuntime, runtime)
 
 
 async def test_recovery_diff_keeps_reduce_only(
@@ -1888,9 +1826,9 @@ async def test_recovery_diff_keeps_reduce_only(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     runtime = _recovering_runtime()
 
-    await supervisor._retry_live_recovery(runtime, _live())  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._retry_live_recovery 签名类型不符
+    await supervisor._retry_live_recovery(runtime, _live())
 
-    assert runtime.recovering is True  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.recovering，静态类型未声明
+    assert runtime.recovering is True
 
 
 async def test_recovery_completes_only_when_consistent(
@@ -1927,9 +1865,9 @@ async def test_recovery_completes_only_when_consistent(
     monkeypatch.setattr(supervisor, "_flush_live", fake_flush)
     runtime = _recovering_runtime()
 
-    await supervisor._retry_live_recovery(runtime, _live())  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._retry_live_recovery 签名类型不符
+    await supervisor._retry_live_recovery(runtime, _live())
 
-    assert runtime.recovering is False  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.recovering，静态类型未声明
+    assert runtime.recovering is False
     assert audits == ["strategy.recovery_completed"]
 
 
@@ -2016,12 +1954,12 @@ async def _r235_consume(
     supervisor = strategy_core.StrategySupervisor()
 
     async def fake_flush(
-        raw_runtime: object,
+        raw_runtime: strategy_core.LiveRuntime,
         _live: LiveInstance,
         *,
         outbox: LiveOutboxPlan | None = None,
     ) -> set[str]:
-        drained = raw_runtime.drain_intents()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 raw_runtime.drain_intents，静态类型未声明
+        drained = raw_runtime.drain_intents()
         persisted.extend(
             {
                 "action": intent.action,
@@ -2045,7 +1983,7 @@ async def _r235_consume(
     monkeypatch.setattr(strategy_core, "heartbeat", fake_heartbeat)
     _allow_ownership(monkeypatch)
     runtime.enable_live()
-    await supervisor._consume_live_bars(runtime, live, bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+    await supervisor._consume_live_bars(runtime, live, cast(strategy_core.MessageBus, bus))
 
 
 async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLiveRuntime:

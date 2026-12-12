@@ -1,20 +1,20 @@
 {
-  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
-  "commit_date": "2026-12-12T14:51:23+08:00",
+  "commit": "a34db564c7710ce2f143eed6a7241a33655bbb5d",
+  "commit_date": "2026-12-12T16:16:33+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-NOQA-REASON/WQ-TYPE-A/WQ-LINT2 后收紧存量基线",
+  "reason": "WQ-DUP2 继续抽公共 helper",
   "scopes": {
     "backend": {
-      "clones": 175,
-      "duplicated_lines": 4046,
-      "lines": 241076,
-      "percentage": 1.678309,
-      "sources": 561
+      "clones": 126,
+      "duplicated_lines": 2696,
+      "lines": 240254,
+      "percentage": 1.122146,
+      "sources": 563
     },
     "frontend": {
       "clones": 76,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -36,12 +36,23 @@ from futures_trading.trading.infrastructure.persistence.models import (
     RollPlan,
 )
 from tests.support import roll as support
+from tests.support.patching import replace_attr
 from tests.support.protective import patch_protective_database
 
 pytestmark = pytest.mark.asyncio
 
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 11, 20, 9, 31, tzinfo=LOCAL_TZ)
+
+
+def _sessions_view(sessions: object) -> dict[int, gateway_module.GatewaySession]:
+    """把 SessionStub 映射适配成网关签名（运行期仍是 stub）。"""
+    return cast(dict[int, gateway_module.GatewaySession], sessions)
+
+
+def _router_view(router: object) -> Any:
+    """把 RouterStub 适配成网关签名（运行期仍是 stub）。"""
+    return cast(Any, router)
 
 
 class SessionStub:
@@ -128,7 +139,7 @@ async def gw_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
 def gateway() -> TradeGateway:
     instance = TradeGateway(["rb"])
     instance.logger = __import__("logging").getLogger("test-roll-gateway")
-    instance._bus = BusStub()  # type: ignore[assignment]  # 测试动态赋值 instance._bus 替换实现，实例属性静态类型不一致
+    replace_attr(instance, "_bus", BusStub())
     return instance
 
 
@@ -161,7 +172,7 @@ class TestAccountGates:
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id, retained=True, active=False)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.commands == []
         assert await _status(gw_db, "roll-gw0000000001") == "WAITING_EXEC_BAR"
@@ -177,7 +188,7 @@ class TestAccountGates:
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.commands == []
         plan = await _plan(gw_db, "roll-gw0000000002")
@@ -189,7 +200,7 @@ class TestAccountGates:
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id, resync_complete=False)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.commands == []
         assert await _status(gw_db, "roll-gw0000000003") == "WAITING_EXEC_BAR"
@@ -199,7 +210,7 @@ class TestAccountGates:
         router = RouterStub()
         sessions = {account_id: SessionStub(account_id, reconciled=False)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.commands
         assert all(command.offset.value != "OPEN" for command in router.commands)
@@ -238,7 +249,7 @@ class TestRiskGates:
         router = RouterStub()
 
         sessions = {account_id: SessionStub(account_id)}
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.calls == 0
         assert await _status(gw_db, "roll-gw0000000010") == "CLOSE_FILLED"
@@ -259,7 +270,7 @@ class TestRiskGates:
         router = RouterStub()
 
         sessions = {account_id: SessionStub(account_id)}
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert router.calls == 0
         assert await _status(gw_db, "roll-gw0000000011") == "CLOSE_FILLED"
@@ -271,8 +282,8 @@ class TestRiskGates:
         router = RouterStub(error=RuntimeError("socket timeout"), submitted=True)
         sessions = {account_id: SessionStub(account_id)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         # 占位行保留 PENDING；第二轮按订单投影识别在途，不换 key 重下。
         assert router.calls == 1
@@ -306,14 +317,16 @@ class TestPriceRangeAssembly:
             captured.append((symbol, contract, account_id))
             return _quote(account_id=account_id or 0, contract=contract or "rb2705")
 
-        gateway._read_quote = _read  # type: ignore[method-assign]  # 测试 monkeypatch 替换 gateway._read_quote 方法，mypy 不接受方法重绑定
+        replace_attr(gateway, "_read_quote", _read)
         assert gateway._roll_price_validator(7, "rb", "rb2705", Decimal("3100")) is True
         assert gateway._roll_price_validator(7, "rb", "rb2705", Decimal("5000")) is False
         assert captured == [("rb", "rb2705", 7), ("rb", "rb2705", 7)]
 
     async def test_validator_returns_none_when_quote_missing(self, gateway: TradeGateway) -> None:
-        gateway._read_quote = lambda *_args: _quote(  # type: ignore[method-assign]  # 测试 monkeypatch 替换 gateway._read_quote 方法，mypy 不接受方法重绑定
-            account_id=7, quality=QuoteQuality.UNAVAILABLE, pre_settlement=None
+        replace_attr(
+            gateway,
+            "_read_quote",
+            lambda *_args: _quote(account_id=7, quality=QuoteQuality.UNAVAILABLE, pre_settlement=None),
         )
         assert gateway._roll_price_validator(7, "rb", "rb2705", Decimal("3100")) is None
 
@@ -337,12 +350,14 @@ class TestPriceRangeAssembly:
             protectives=[old],
             target=datetime.now(LOCAL_TZ) - timedelta(minutes=1),
         )
-        gateway._read_quote = lambda _symbol, contract, account_id: _quote(  # type: ignore[assignment]  # 测试动态赋值 gateway._read_quote 替换实现，实例属性静态类型不一致
-            account_id=account_id or 0, contract=contract or "rb2705"
+        replace_attr(
+            gateway,
+            "_read_quote",
+            lambda _symbol, contract, account_id: _quote(account_id=account_id or 0, contract=contract or "rb2705"),
         )
 
         sessions = {account_id: SessionStub(account_id)}
-        await gateway._roll_once(sessions, RouterStub())  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(RouterStub()))
 
         assert await _status(gw_db, "roll-gw0000000013") == "COMPLETED"
         async with gw_db.session() as session:
@@ -384,7 +399,7 @@ class TestAssemblyAndIsolation:
             )
         }
 
-        await gateway._roll_once(sessions, RouterStub())  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(RouterStub()))
 
         accounts = captured["deps"].accounts
         state = accounts[account_id]
@@ -401,7 +416,7 @@ class TestAssemblyAndIsolation:
         router = RouterStub()
         sessions = {account_a: SessionStub(account_a)}
 
-        await gateway._roll_once(sessions, router)  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_once 签名类型不符
+        await gateway._roll_once(_sessions_view(sessions), _router_view(router))
 
         assert all(command.account_id == account_a for command in router.commands)
         assert await _status(gw_db, "roll-gw0000000006") == "COMPLETED"
@@ -409,4 +424,4 @@ class TestAssemblyAndIsolation:
 
     async def test_roll_loop_returns_immediately_when_stopping(self, gateway: TradeGateway) -> None:
         gateway._stopping = True
-        await gateway._roll_loop({}, RouterStub())  # type: ignore[arg-type]  # 测试 router/sessions stub 与 gateway._roll_loop 签名类型不符
+        await gateway._roll_loop(_sessions_view({}), _router_view(RouterStub()))

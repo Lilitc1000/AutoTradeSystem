@@ -50,6 +50,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.patching import replace_attr
 from tests.support.protective import patch_protective_database
 
 # 本文件含同步 reader 用例；asyncio_mode=auto 自动接管 async 用例，
@@ -292,7 +293,7 @@ def _session(
 def _gateway(reader: _Reader, account_id: int) -> TradeGateway:
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "LIVE"
-    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "_quote_reader", reader)
     return gateway
 
 
@@ -559,7 +560,7 @@ async def test_unknown_environment_does_not_mark_tq_fallback(db: Database, monke
     executor = _Executor(db)
     session = _session(owner_id, account_id, executor)
     gateway = TradeGateway([], dry_run=True)
-    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "_quote_reader", reader)
     # 故意不写 _account_environments：模拟 _sync_sessions 尚未填充。
     try:
         await gateway._check_protectives({account_id: session})
@@ -624,7 +625,7 @@ async def test_account_isolation_for_health_and_trigger(db: Database, monkeypatc
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_a] = "LIVE"
     gateway._account_environments[account_b] = "LIVE"
-    gateway._quote_reader = reader  # type: ignore[assignment]  # 测试动态赋值 gateway._quote_reader 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "_quote_reader", reader)
     try:
         await gateway._check_protectives(sessions)
     finally:

@@ -25,6 +25,7 @@ import pytest
 
 from futures_trading.trading.infrastructure.ctp import adapters as A
 from futures_trading.trading.infrastructure.ctp import worker as W
+from tests.support.patching import replace_attr
 
 _TEXT = (
     "日期 Date：20261103\n"
@@ -140,12 +141,12 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
         "CThostFtdcSettlementInfoConfirmField",
     ):
         setattr(module, name, _FakeField)
-    module.CThostFtdcTraderApi = _FakeTraderApi  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 module.CThostFtdcTraderApi，静态类型未声明
-    module.CThostFtdcTraderSpi = _FakeField  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 module.CThostFtdcTraderSpi，静态类型未声明
+    replace_attr(module, "CThostFtdcTraderApi", _FakeTraderApi)
+    replace_attr(module, "CThostFtdcTraderSpi", _FakeField)
 
     package = types.ModuleType("openctp_ctp")
     package.__path__ = []
-    package.thosttraderapi = module  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 package.thosttraderapi，静态类型未声明
+    replace_attr(package, "thosttraderapi", module)
     monkeypatch.setitem(sys.modules, "openctp_ctp", package)
     monkeypatch.setitem(sys.modules, "openctp_ctp.thosttraderapi", module)
 

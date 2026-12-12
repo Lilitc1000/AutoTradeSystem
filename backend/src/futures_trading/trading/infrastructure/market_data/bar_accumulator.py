@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import cast
 
 from ....common.settings import persist_bars_enabled
 from ..messaging.bus import MessageBus
@@ -51,7 +52,7 @@ class BarAccumulator:
             async for channel, payload in self._bus.subscribe(*channels):
                 interval = payload.get("interval_minutes")
                 try:
-                    interval_minutes = int(interval)  # type: ignore[arg-type]  # 运行时值为 object 或 str，int() 入参静态不接受
+                    interval_minutes = int(cast("int | float | str", interval))
                 except (TypeError, ValueError):
                     continue
                 if interval_minutes != 1:

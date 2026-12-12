@@ -23,7 +23,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Any, SupportsFloat, cast
 
 import empyrical
 import numpy as np
@@ -78,7 +78,7 @@ class EquitySeries:
 def _ratio(value: object) -> Decimal | None:
     """empyrical/numpy 数值 → Decimal；nan/inf/异常视为不可用。"""
     try:
-        number = float(value)  # type: ignore[arg-type]  # value 为 object（Decimal 或 NaN），float() 入参静态不接受
+        number = float(cast(SupportsFloat, value))
     except (TypeError, ValueError):
         return None
     if not np.isfinite(number):

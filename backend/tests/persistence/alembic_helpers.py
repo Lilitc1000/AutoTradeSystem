@@ -10,22 +10,34 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
-def run_alembic(*args: str, url: str) -> None:
-    """在指定测试库执行 alembic 命令；失败时带完整输出断言。
+def alembic_proc(
+    *args: str,
+    url: str,
+    check: bool = True,
+    extra_env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """在指定测试库执行 alembic 命令，返回进程结果。
 
     ``tests/persistence/conftest.py`` 会把子进程调用重定向为进程内执行；
     这里保持标准 ``subprocess.run`` 调用形态，不感知具体执行方式。
+    ``check=True`` 时失败即带完整输出断言（迁移用例的通用形态）。
     """
     env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
         cwd=BACKEND_DIR,
@@ -34,9 +46,59 @@ def run_alembic(*args: str, url: str) -> None:
         text=True,
         check=False,
     )
-    assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
-    )
+    if check:
+        assert proc.returncode == 0, (
+            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
+        )
+    return proc
+
+
+def run_alembic(*args: str, url: str) -> None:
+    """执行 alembic 命令并在失败时断言（不返回进程结果）。"""
+    alembic_proc(*args, url=url, check=True)
+
+
+def alembic_result(*args: str, url: str) -> subprocess.CompletedProcess[str]:
+    """执行 alembic 命令并返回结果，不因非 0 退出码断言（调用方自行判断）。"""
+    return alembic_proc(*args, url=url, check=False)
+
+
+def run_alembic_failure(*args: str, url: str) -> str:
+    """执行预期失败的 alembic 命令，返回输出（stderr+stdout）供断言。"""
+    proc = alembic_proc(*args, url=url, check=False)
+    assert proc.returncode != 0, f"alembic {' '.join(args)} 本应失败但成功：{proc.stdout}"
+    return f"{proc.stderr}\n{proc.stdout}"
+
+
+async def execute_sql(url: str, sql: str, params: dict[str, Any] | None = None) -> None:
+    """在测试库执行单条写语句（自动提交）。"""
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text(sql), params or {})
+    finally:
+        await engine.dispose()
+
+
+async def execute_statements(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
+    """在测试库同一事务内依次执行多条写语句。"""
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            for sql, params in statements:
+                await conn.execute(text(sql), params)
+    finally:
+        await engine.dispose()
+
+
+async def fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    """在测试库执行只读查询并返回全部行。"""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return list((await conn.execute(text(sql), params or {})).all())
+    finally:
+        await engine.dispose()
 
 
 @lru_cache(maxsize=1)

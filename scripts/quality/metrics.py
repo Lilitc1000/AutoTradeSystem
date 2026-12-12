@@ -35,7 +35,9 @@ DEFINITIONS: dict[str, str] = {
     "backend_tests_type_ignore": "backend/tests 中含 `type: ignore` 的行数",
     "backend_scripts_noqa": "backend/scripts 中含 noqa 的行数（grep 口径，含注释/字符串）",
     "backend_migrations_noqa": "backend/migrations 中含 noqa 的行数（grep 口径，含注释/字符串）",
-    "frontend_bare_fetch": "frontend/src 中裸 fetch( 的行数（排除 api/client.ts）",
+    "frontend_bare_fetch": (
+        "frontend/src 中裸 fetch( 调用的行数（排除 api/client.ts 与 xxxPrefetch 函数名）"
+    ),
     "frontend_dup_req": "frontend/src/api 中重复定义 async function req 的文件数",
 }
 
@@ -102,8 +104,10 @@ def scan(staged: bool, scope: str) -> dict[str, int]:
             "noqa", ["backend/migrations"], staged=staged, files_only=False
         )
     if scope in ("frontend", "all"):
+        # 只匹配调用表达式 `fetch(`：标识符边界排除 Prefetch/resetSymbolViewPrefetch
+        # 这类同后缀函数名，同时 `window.fetch(`/`globalThis.fetch(` 仍计入。
         counts["frontend_bare_fetch"] = _git_grep(
-            "fetch[[:space:]]*\\(",
+            "(^|[^[:alnum:]_])fetch[[:space:]]*\\(",
             ["frontend/src"],
             staged=staged,
             files_only=False,

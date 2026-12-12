@@ -12,6 +12,7 @@ import pytest
 
 from futures_trading.common.settings import settings
 from futures_trading.processes.base import HEARTBEAT_TTL_SECONDS, ProcessBase
+from tests.support.patching import replace_attr
 
 
 class FakeRedis:
@@ -38,7 +39,7 @@ class _StubProcess(ProcessBase):
         await self._stop.wait()
 
     async def start(self) -> None:  # 跳过真实 redis 与信号注册
-        self._redis = self.fake  # type: ignore[assignment]  # 测试动态赋值 self._redis 替换实现，实例属性静态类型不一致
+        replace_attr(self, "_redis", self.fake)
         await asyncio.gather(self._run(), self._heartbeat_loop())
         await self._cleanup()
 

@@ -742,13 +742,13 @@ class _DryRunRunner:
         bar: Any,
     ) -> None:
         """execution bar 以 ``open`` 全量成交；OPEN 先过样例级保证金检查。"""
+        runtime = self.runtime
+        assert runtime is not None  # 调用方在 runtime 就绪后才进入回放，缺失即编程错误
         for intent in intents:
             if intent.action == "OPEN":
                 reason = self._risk_rejection(intent, bar)
                 if reason is not None:
-                    self.runtime.apply_execution_reject(  # type: ignore[union-attr]  # self.runtime 可能为 None，运行时分支调用前未收窄类型
-                        intent.intent_key, reason="RISK_DENIED", ts=bar.ts
-                    )
+                    runtime.apply_execution_reject(intent.intent_key, reason="RISK_DENIED", ts=bar.ts)
                     self._add_error(
                         self.current_layer,
                         "RISK_DENIED",
@@ -759,7 +759,7 @@ class _DryRunRunner:
                         layer_failed=True,
                     )
                     continue
-            self.runtime.apply_execution_fill(  # type: ignore[union-attr]  # self.runtime 可能为 None，运行时分支调用前未收窄类型
+            runtime.apply_execution_fill(
                 intent.intent_key,
                 quantity=Decimal(intent.quantity),
                 ts=bar.ts,

@@ -19,6 +19,7 @@ from futures_trading.common.types import Price, Quantity
 from futures_trading.trading.application.execution import ExecutionConfig, ExecutionService
 from futures_trading.trading.application.execution import executor as execution_module
 from futures_trading.trading.domain.model.order import Order
+from tests.support.patching import replace_attr
 
 NOW = datetime(2026, 1, 2, 9, 0, tzinfo=UTC)
 
@@ -565,7 +566,7 @@ class TestCancelConfirmation:
             calls += 1
             return Decimal("0") if calls == 1 else Decimal("11")
 
-        service._round_filled = fake_round_filled  # type: ignore[method-assign]  # 测试 monkeypatch 替换 service._round_filled 方法，mypy 不接受方法重绑定
+        replace_attr(service, "_round_filled", fake_round_filled)
         await service.execute(_command("10", price_type=PriceType.MARKET))
         assert seen
         assert Decimal(seen[0]["filled"]) == Decimal("11")

@@ -32,6 +32,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
+from typing import cast
 
 from futures_trading.common.cost_contract import CloseBucket, CostSource
 from futures_trading.common.instrument import SHFE_LIKE_EXCHANGES, Instrument
@@ -1586,7 +1587,7 @@ class IrRuntime:
         state.last_evaluated_by_tf[tf] = bar.ts
         rule_params = self._rule_params.get(rule_id, {})
         result = self.evaluate_condition(
-            rule["conditions"],  # type: ignore[arg-type]  # rule 为 dict[str, object]，conditions 值非静态 list 类型
+            cast("Mapping[str, object]", rule["conditions"]),
             symbol,
             close_ts,
             rule_params=rule_params,

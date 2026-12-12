@@ -24,6 +24,7 @@ from futures_trading.trading.infrastructure.persistence.models import (
     TradeAccount,
     WebUser,
 )
+from tests.support.patching import replace_attr
 from tests.support.protective import patch_protective_database
 from tests.support.replay import TickEvent, TickReplay
 
@@ -228,7 +229,7 @@ async def test_missing_quote_warns_and_is_throttled(db: Database, monkeypatch: p
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
-    gateway.logger = recorder  # type: ignore[assignment]  # 测试动态赋值 gateway.logger 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "logger", recorder)
     executor = session.executor
     monkeypatch.setattr(gateway, "_quote_payload", lambda _symbol, _contract=None, _account_id=None: None)
     try:
@@ -341,7 +342,7 @@ async def test_stale_quote_defers_without_trigger(db: Database, monkeypatch: pyt
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
-    gateway.logger = recorder  # type: ignore[assignment]  # 测试动态赋值 gateway.logger 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "logger", recorder)
     executor = session.executor
     stale_ts = (datetime.now() - timedelta(seconds=200)).isoformat()
     monkeypatch.setattr(
@@ -403,7 +404,7 @@ async def test_tick_replay_stale_frame_defers_then_fresh_frame_triggers(
     gateway = TradeGateway([], dry_run=True)
     gateway._account_environments[account_id] = "SIM"  # CTP-D 旧用例保持 SIM 行情原路径
     recorder = _RecordingLogger()
-    gateway.logger = recorder  # type: ignore[assignment]  # 测试动态赋值 gateway.logger 替换实现，实例属性静态类型不一致
+    replace_attr(gateway, "logger", recorder)
     executor = session.executor
     replay = TickReplay(
         [

@@ -13,10 +13,22 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime
+from typing import Protocol, cast
 
 from ....common.logging import setup_logging
 from ..market_data.parquet_store import load_bars_df
 from ..messaging.bus import MessageBus
+
+
+class _BarRow(Protocol):
+    """Parquet 行情行的列名视图（pandas Series 的动态属性访问）。"""
+
+    ts: object
+    open: object
+    high: object
+    low: object
+    close: object
+    volume: object
 
 
 def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str, object]:
@@ -24,15 +36,16 @@ def bar_to_payload(row: object, symbol: str, interval_minutes: int) -> dict[str,
 
     回放的是历史 bar，OHLCV 已定稿，显式 ``final=true``（F-82）。
     """
+    row = cast(_BarRow, row)
     return {
         "symbol": symbol,
         "interval_minutes": interval_minutes,
-        "ts": str(row.ts),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 ts，mypy 无法静态推断列属性
-        "open": str(row.open),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 open，mypy 无法静态推断列属性
-        "high": str(row.high),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 high，mypy 无法静态推断列属性
-        "low": str(row.low),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 low，mypy 无法静态推断列属性
-        "close": str(row.close),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 close，mypy 无法静态推断列属性
-        "volume": str(row.volume),  # type: ignore[attr-defined]  # Parquet 行情行按列名访问 volume，mypy 无法静态推断列属性
+        "ts": str(row.ts),
+        "open": str(row.open),
+        "high": str(row.high),
+        "low": str(row.low),
+        "close": str(row.close),
+        "volume": str(row.volume),
         "final": True,
     }
 

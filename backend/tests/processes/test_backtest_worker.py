@@ -16,6 +16,7 @@ from futures_trading.processes import backtest_worker
 from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import BacktestRun
+from tests.support.patching import replace_attr
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,7 +87,7 @@ def _worker(
 ) -> backtest_worker.BacktestWorker:
     monkeypatch.setattr(backtest_service, "database", db)
     worker = backtest_worker.BacktestWorker()
-    worker._redis = redis  # type: ignore[assignment]  # 测试动态赋值 worker._redis 替换实现，实例属性静态类型不一致
+    replace_attr(worker, "_redis", redis)
     return worker
 
 

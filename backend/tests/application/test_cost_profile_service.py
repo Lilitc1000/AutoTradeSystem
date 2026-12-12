@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import text
@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from futures_trading.trading.application.settlement import cost_profile as service
 from futures_trading.trading.infrastructure.persistence.database import Database
+from futures_trading.trading.infrastructure.persistence.models import InstrumentCostProfile
 
 pytestmark = pytest.mark.asyncio
 
@@ -145,7 +146,7 @@ async def test_bad_rows_fail_closed_on_read() -> None:
         note=None,
     )
     # 合法行可转换
-    assert service.row_to_profile(base).version == 1  # type: ignore[arg-type]  # 测试构造的假行情行与 Row 类型不符
+    assert service.row_to_profile(cast(InstrumentCostProfile, base)).version == 1
 
     for broken in (
         SimpleNamespace(**{**vars(base), "margin_exchange_rate": Decimal("0")}),
@@ -156,7 +157,7 @@ async def test_bad_rows_fail_closed_on_read() -> None:
         SimpleNamespace(**{**vars(base), "open_per_lot": Decimal("-1")}),
     ):
         with pytest.raises(service.CostProfileError) as err:
-            service.row_to_profile(broken)  # type: ignore[arg-type]  # 测试构造的假行情行与 Row 类型不符
+            service.row_to_profile(cast(InstrumentCostProfile, broken))
         assert err.value.status_code == 422
         assert err.value.code == service.COST_PROFILE_INCOMPLETE
 

@@ -10,19 +10,23 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import (
+    alembic_proc as _alembic,
+)
+from tests.persistence.alembic_helpers import (
+    execute_statements as _execute,
+)
+from tests.persistence.alembic_helpers import (
+    fetch_all as _fetch_all,
+)
 
 pytestmark = pytest.mark.db
 
@@ -30,42 +34,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 PREVIOUS_REVISION = "b8a1c2d3e4f5"
 NEW_REVISION = "b8b2c3d4e5f6"
 STRATEGY_ID = "b8a1-fix-migration"
-
-
-def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
-    proc = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
-        cwd=BACKEND_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if check:
-        assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
-        )
-    return proc
-
-
-async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
-    engine = create_async_engine(url)
-    try:
-        async with engine.begin() as conn:
-            for sql, params in statements:
-                await conn.execute(text(sql), params)
-    finally:
-        await engine.dispose()
-
-
-async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            return list((await conn.execute(text(sql), params or {})).all())
-    finally:
-        await engine.dispose()
 
 
 async def _column(url: str) -> Any | None:

@@ -19,7 +19,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
@@ -45,6 +45,7 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     LiveIntent,
     LiveRuntimeSnapshot,
 )
+from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
 from futures_trading.trading.application.strategy.live.strategy_live_store import (
     OWNERSHIP_CONFLICT_REASON,
     persist_intents,
@@ -234,8 +235,8 @@ async def seeded_db(
     return db, account_id, instance_id, audited
 
 
-def _live(instance_id: str, account_id: int) -> SimpleNamespace:
-    return SimpleNamespace(instance_id=instance_id, account_id=account_id)
+def _live(instance_id: str, account_id: int) -> LiveInstance:
+    return cast(LiveInstance, SimpleNamespace(instance_id=instance_id, account_id=account_id))
 
 
 async def _outbox_rows(db: Database) -> list[OrderOutbox]:
@@ -269,8 +270,8 @@ async def _run_publish(
     runtime = _DbRuntime(instance_id, [intent])
     supervisor = strategy_core.StrategySupervisor()
     await supervisor._publish_live_intents(
-        runtime,  # type: ignore[arg-type]  # 测试 fake runtime 与 supervisor._publish_live_intents 签名类型不符
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._publish_live_intents 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
         (intent,),
         Decimal("3500"),
     )
@@ -392,8 +393,8 @@ async def test_pre_skipped_intent_writes_no_outbox_and_is_cancelled(
     supervisor = strategy_core.StrategySupervisor()
 
     await supervisor._publish_live_intents(
-        runtime,  # type: ignore[arg-type]  # 测试 fake runtime 与 supervisor._publish_live_intents 签名类型不符
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._publish_live_intents 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
         (intent,),
         Decimal("3500"),
         skipped={intent.intent_key},
@@ -557,8 +558,8 @@ async def test_outbox_enqueue_failure_rolls_back_everything(
 
     with pytest.raises(RuntimeError, match="outbox insert failed"):
         await supervisor._publish_live_intents(
-            runtime,  # type: ignore[arg-type]  # 测试 fake runtime 与 supervisor._publish_live_intents 签名类型不符
-            _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._publish_live_intents 上下文类型不符
+            cast(strategy_core.LiveRuntime, runtime),
+            _live(instance_id, account_id),
             (intent,),
             Decimal("3500"),
         )
@@ -586,8 +587,8 @@ async def test_non_positive_strategy_ttl_rejects_before_enqueue(
 
     with pytest.raises(ValueError, match="OUTBOX_STRATEGY_TTL_SECONDS"):
         await supervisor._publish_live_intents(
-            runtime,  # type: ignore[arg-type]  # 测试 fake runtime 与 supervisor._publish_live_intents 签名类型不符
-            _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._publish_live_intents 上下文类型不符
+            cast(strategy_core.LiveRuntime, runtime),
+            _live(instance_id, account_id),
             (intent,),
             Decimal("3500"),
         )
@@ -662,8 +663,8 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime,
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._converge_live_outbox_terminal 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
     )
 
     assert len(converged) == 1
@@ -677,8 +678,8 @@ async def test_terminal_outbox_converges_intent_and_releases_ownership(
     _assert_near_utc_now(intents[0].updated_at)
 
     await supervisor._flush_live(
-        runtime,
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._flush_live 签名类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
     )
     ownership = await _ownership_rows(db)
     assert len(ownership) == 1
@@ -733,8 +734,8 @@ async def test_terminal_outbox_does_not_override_intent_with_order_row(
 
     supervisor = strategy_core.StrategySupervisor()
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime,
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._converge_live_outbox_terminal 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
     )
 
     assert converged == []
@@ -820,8 +821,8 @@ async def test_terminal_outbox_does_not_override_intent_with_order_ids(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent])
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime,
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._converge_live_outbox_terminal 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
     )
 
     assert converged == []
@@ -926,8 +927,8 @@ async def test_terminal_outbox_converges_only_intent_without_order_in_batch(
     supervisor = strategy_core.StrategySupervisor()
     runtime = _DbRuntime(instance_id, [intent_with_order, intent_without_order])
     converged = await supervisor._converge_live_outbox_terminal(
-        runtime,
-        _live(instance_id, account_id),  # type: ignore[arg-type]  # 测试 _live fake 与 supervisor._converge_live_outbox_terminal 上下文类型不符
+        cast(strategy_core.LiveRuntime, runtime),
+        _live(instance_id, account_id),
     )
 
     # 只收敛无订单的 intent；有订单的交给订单投影，runtime 也不取消。

@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -1278,7 +1278,7 @@ class _CaptureBus:
 async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
     """旧账号停用后到达的 trade.fill 必须保留原 account_id。"""
     parent = _CaptureBus()
-    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
+    scoped = _ScopedBus(cast(tg_module.MessageBus, parent), 7)
     await scoped.publish("trade.fill", {"order_id": "old-order"})
     await scoped.publish("trade.order.status", {"status": "FILLED"})
     assert parent.published[0][1]["account_id"] == 7
@@ -1288,7 +1288,7 @@ async def test_scoped_bus_keeps_delayed_fill_account_id() -> None:
 async def test_scoped_bus_dual_writes_account_scoped_fill() -> None:
     """F-11：trade.fill 全局频道保留给内部消费者，同时双写账号作用域频道。"""
     parent = _CaptureBus()
-    scoped = _ScopedBus(parent, 7)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
+    scoped = _ScopedBus(cast(tg_module.MessageBus, parent), 7)
     await scoped.publish("trade.fill", {"order_id": "o-1", "status": "FILLED"})
     assert [channel for channel, _ in parent.published] == [
         "trade.fill",
@@ -1342,11 +1342,11 @@ async def test_deactivated_session_is_drained_before_stop(
 
     monkeypatch.setattr(gateway, "_active_configs", no_configs)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(tg_module.MessageBus, object()))
         assert 7 in sessions  # drain 窗口内保留旧会话
         assert fake_gateway.stopped is False
         session.deactivated_at = asyncio.get_running_loop().time() - INACTIVE_DRAIN_SECONDS - 1
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(tg_module.MessageBus, object()))
         assert 7 not in sessions
         assert fake_gateway.stopped is True
     finally:
@@ -4318,7 +4318,7 @@ async def test_draining_account_delayed_fill_persists_to_old_account(
         await gateway._sync_sessions(sessions, {}, lambda _c: None, object())
         assert a_id in sessions  # drain 窗口内旧会话未断开
         parent = _CaptureBus()
-        scoped = _ScopedBus(parent, a_id)  # type: ignore[arg-type]  # 测试 _ScopedBus 与总线协议类型不符
+        scoped = _ScopedBus(cast(tg_module.MessageBus, parent), a_id)
         await scoped.publish(
             "trade.fill",
             {

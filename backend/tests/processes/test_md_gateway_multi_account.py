@@ -24,6 +24,7 @@ from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
 from futures_trading.trading.infrastructure.ctp.subscription_manager import (
     SUBSCRIBE_CHANNEL,
 )
+from tests.support.patching import replace_attr
 
 
 class _LogRecorder:
@@ -120,7 +121,7 @@ def _supervisor(
             )
         ),
     )
-    supervisor._test_created = created  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 supervisor._test_created，静态类型未声明
+    replace_attr(supervisor, "_test_created", created)
     return supervisor
 
 

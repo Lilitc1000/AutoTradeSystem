@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
@@ -35,6 +36,8 @@ from futures_trading.trading.application.strategy.live.strategy_live_runtime imp
     load_live_spec,
 )
 from futures_trading.trading.application.strategy.live.strategy_live_service import LiveInstance
+from tests.support.strategy_plans import live_ir as _live_ir
+from tests.support.strategy_plans import live_plan as _live_plan
 
 pytestmark = pytest.mark.asyncio
 
@@ -97,60 +100,6 @@ class _FakeSessionContext:
 class _FakeDatabase:
     def session(self) -> _FakeSessionContext:
         return _FakeSessionContext()
-
-
-def _live_plan() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "name": "s1",
-                "summary": "规则 s1",
-                "execution": {"timeframe": "1m", "mode": "next_open"},
-            }
-        ],
-    }
-
-
-def _live_ir() -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "universe": {"mode": "symbols", "symbols": ["rb"]},
-        "timeframes": {"execution": "1m", "evaluation": ["15m"]},
-        "rules": [
-            {
-                "id": "s1",
-                "enabled": True,
-                "timeframes": ["15m"],
-                "evaluate_on": ["15m"],
-                "conditions": {
-                    "op": "CMP",
-                    "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
-                    "cmp": "GT",
-                    "right": {"kind": "CONST", "value": "0"},
-                },
-                "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
-                "execution": {"mode": "next_open"},
-                "cooldown": {
-                    "after_open_bars": 0,
-                    "after_close_bars": 0,
-                    "scope": "entry",
-                },
-                "params": {},
-            }
-        ],
-        "position_policy": {
-            "ownership": "open_rule",
-            "reverse": False,
-            "stack": False,
-            "adopt_external": False,
-            "max_open_per_symbol": 1,
-        },
-    }
 
 
 def _live(*, environment: str = "LIVE", account_id: int = 7) -> LiveInstance:
@@ -236,12 +185,8 @@ def _prepare(
     return supervisor, flushes, orders
 
 
-def _open_intent(runtime: object) -> object:
-    opens = [
-        intent
-        for intent in runtime.intents  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 runtime.intents，静态类型未声明
-        if intent.action == "OPEN"
-    ]
+def _open_intent(runtime: strategy_core.LiveRuntime) -> object:
+    opens = [intent for intent in runtime.intents if intent.action == "OPEN"]
     assert len(opens) == 1
     return opens[0]
 
@@ -264,7 +209,7 @@ async def test_live_ctp_bar_wins_and_tq_is_not_used(monkeypatch: pytest.MonkeyPa
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
 
     assert set(bus.subscribed) == {"md.bar.ctp.rb", "md.bar.tq.rb"}
     assert len(orders) == 1
@@ -298,7 +243,7 @@ async def test_live_falls_back_to_tq_and_drops_late_ctp(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
 
     assert len(orders) == 1
     # TQ 回退只决定时点；报单价必须取本账号 CTP 报价（不是 TQ 执行 bar open）。
@@ -335,7 +280,7 @@ async def test_sim_consumes_only_tq_channels(monkeypatch: pytest.MonkeyPatch) ->
     await supervisor._consume_live_bars(
         runtime,
         _live(environment="SIM"),
-        bus,  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+        cast(strategy_core.MessageBus, bus),
     )
 
     assert set(bus.subscribed) == {"md.bar.tq.rb"}
@@ -459,7 +404,7 @@ async def test_tq_fallback_without_ctp_quote_is_fail_closed(
     runtime = create_live_runtime(_live().spec, bars={})
     runtime.enable_live()
 
-    await supervisor._consume_live_bars(runtime, _live(), bus)  # type: ignore[arg-type]  # 测试 fake runtime/live 与 supervisor._consume_live_bars 签名类型不符
+    await supervisor._consume_live_bars(runtime, _live(), cast(strategy_core.MessageBus, bus))
 
     assert orders == []
     intent = _open_intent(runtime)

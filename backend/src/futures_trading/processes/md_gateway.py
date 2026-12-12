@@ -33,7 +33,7 @@ import os
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from futures_trading.common.risk_severity import RiskSeverity
 
@@ -253,7 +253,7 @@ class _SubscriptionCoordinator:
 
     async def handle_message(self, channel: str, payload: dict[str, object]) -> None:
         try:
-            account_id = int(payload.get("account_id") or 0)  # type: ignore[call-overload]  # payload.get 返回 object，int() 重载不接受 object|None
+            account_id = int(cast("int | float | str", payload.get("account_id") or 0))
         except (TypeError, ValueError):
             return
         raw_contracts = payload.get("contracts")

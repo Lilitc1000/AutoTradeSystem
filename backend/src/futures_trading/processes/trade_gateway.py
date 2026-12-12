@@ -1231,7 +1231,7 @@ class TradeGateway(ProcessBase):
         day_key = now.date().isoformat()
         if not force and self._settlement_day == day_key:
             return {"ok": True, "reason": "already_snapshotted", "date": day_key}
-        snapshot = await gateway.reconciliation_snapshot()  # type: ignore[attr-defined]  # gateway 以 object 注入，运行时方法 reconciliation_snapshot 不在静态类型上
+        snapshot = await cast("Any", gateway).reconciliation_snapshot()
         positions = [
             SettlementPosition(
                 contract=row.contract,
@@ -1241,7 +1241,7 @@ class TradeGateway(ProcessBase):
             for row in (broker_position(item) for item in snapshot["positions"])
             if row.quantity > 0
         ]
-        equity = await asyncio.to_thread(gateway.balance_snapshot)  # type: ignore[attr-defined]  # gateway 以 object 注入，运行时方法 balance_snapshot 不在静态类型上
+        equity = await asyncio.to_thread(cast("Any", gateway).balance_snapshot)
         result = await import_settlement(
             date=datetime(now.year, now.month, now.day, tzinfo=CST),
             source=f"ctp:{account_id}"[:32],
@@ -3033,7 +3033,7 @@ class TradeGateway(ProcessBase):
                 continue
             raw = payload.get("account_id")
             try:
-                account_id = int(raw)  # type: ignore[arg-type]  # 运行时值为 object 或 str，int() 入参静态不接受
+                account_id = int(cast("int | float | str", raw))
             except (TypeError, ValueError):
                 continue
             self._schedule_fill_snapshot(account_id, sessions)

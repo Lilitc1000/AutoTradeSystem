@@ -7,9 +7,6 @@ NULL）；有触发来源证据时 downgrade fail-closed（F-108 审计证据不
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +18,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import (
+    alembic_proc as _alembic,
+)
+from tests.persistence.alembic_helpers import (
+    execute_statements as _execute,
+)
 
 pytestmark = pytest.mark.db
 
@@ -29,33 +32,6 @@ PREVIOUS_REVISION = "a1b2c3d4e5f7"
 NEW_REVISION = "c2d3e4f5a6b7"
 USERNAME = "ctp-d-migration-owner"
 PROTECTIVE_ID = "po-ctp-d-migration"
-
-
-def _alembic(*args: str, url: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"}
-    proc = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
-        cwd=BACKEND_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if check:
-        assert proc.returncode == 0, (
-            f"alembic {' '.join(args)} 失败（exit={proc.returncode}）:\n{proc.stderr}\n{proc.stdout}"
-        )
-    return proc
-
-
-async def _execute(url: str, *statements: tuple[str, dict[str, Any]]) -> None:
-    engine = create_async_engine(url)
-    try:
-        async with engine.begin() as conn:
-            for sql, params in statements:
-                await conn.execute(text(sql), params)
-    finally:
-        await engine.dispose()
 
 
 async def _scalar(url: str, sql: str, params: dict[str, Any] | None = None) -> Any:

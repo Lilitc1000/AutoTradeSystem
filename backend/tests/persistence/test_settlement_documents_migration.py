@@ -14,9 +14,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +25,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import resolve_test_db_url
+from tests.persistence.alembic_helpers import (
+    alembic_result as _alembic,
+)
 from tests.persistence.alembic_helpers import current_head
+from tests.persistence.alembic_helpers import (
+    execute_sql as _execute,
+)
+from tests.persistence.alembic_helpers import (
+    fetch_all as _fetch_all,
+)
+from tests.persistence.alembic_helpers import (
+    run_alembic as _alembic_ok,
+)
 
 pytestmark = pytest.mark.db
 
@@ -64,42 +73,6 @@ INSERT INTO settlement_documents (
 """
 
 _SECTIONS_JSON = '{"version": 1, "funds": {"status": "absent", "reason": null, "items": null}}'
-
-
-def _alembic(*args: str, url: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
-        cwd=BACKEND_DIR,
-        env={**os.environ, "DATABASE_URL": url, "PYTHONPATH": "src"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _alembic_ok(*args: str, url: str) -> None:
-    proc = _alembic(*args, url=url)
-    assert proc.returncode == 0, (
-        f"alembic {' '.join(args)} 失败（exit={proc.returncode}）：\n{proc.stderr}\n{proc.stdout}"
-    )
-
-
-async def _execute(url: str, sql: str, params: dict[str, Any] | None = None) -> None:
-    engine = create_async_engine(url)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text(sql), params or {})
-    finally:
-        await engine.dispose()
-
-
-async def _fetch_all(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn:
-            return list((await conn.execute(text(sql), params or {})).all())
-    finally:
-        await engine.dispose()
 
 
 async def _insert_settlement(url: str, source: str) -> int:

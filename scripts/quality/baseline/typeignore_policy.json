@@ -1,13 +1,13 @@
 {
-  "commit": "948e51f4cb21d5c4b46888a2b63b2d2733a0884c",
-  "commit_date": "2026-12-12T14:51:23+08:00",
-  "reason": "WQ-TYPE-B 为 280 条 type: ignore 补具体原因，unreasoned 归零",
+  "commit": "a34db564c7710ce2f143eed6a7241a33655bbb5d",
+  "commit_date": "2026-12-12T16:16:33+08:00",
+  "reason": "WQ-TYPE-D 消除 backend/tests 195→22 条 type: ignore（保留故意非法输入/kwargs 构造）",
   "total": {
     ".devcontainer": 0,
     "backend/migrations": 0,
     "backend/scripts": 3,
-    "backend/src": 80,
-    "backend/tests": 195,
+    "backend/src": 0,
+    "backend/tests": 22,
     "scripts/quality": 2
   },
   "unreasoned": {

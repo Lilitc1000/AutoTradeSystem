@@ -292,69 +292,75 @@ def _install_fake_mp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(A.multiprocessing, "get_context", lambda _name: _FakeCtx())
 
 
-def _fake_worker(  # noqa: PLR0913 - 对齐真 worker 签名
-    q: Any,
-    cmd_q: Any,
-    config: Any,
-    contracts: list[str],
-    lifetime: float | None = None,
-    mode: str = "md",
-    query_q: Any = None,
-) -> None:
+class _FakeWorker:
     """Fake CTP worker：塞预设回报 + 记录父进程下发的指令。
 
     query_q：查询响应独立队列；与真实 worker 一样，查询响应
     只写这里，实时回报只写 q。
     """
-    _fake_worker.calls.append((list(contracts), lifetime, mode, query_q is not None))  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls.append，静态类型未声明
-    for item in _fake_worker.queue_put:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
-        q.put(item)
-    if _fake_worker.exit_immediately:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
-        return  # 模拟崩溃
-    import queue as _q
-    import time as _time
 
-    deadline = _time.time() + 30
-    while _time.time() < deadline:
-        if cmd_q is None:
-            _time.sleep(0.05)  # md 模式无指令队列
-            continue
-        try:
-            cmd = cmd_q.get_nowait()
-        except _q.Empty:
-            _time.sleep(0.02)
-            continue
-        _fake_worker.commands.append(cmd)  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands.append，静态类型未声明
-        # 按需触发预设回报（submit → 委托/成交回报）
-        for item in _fake_worker.reply_on_cmd:  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], float | None, str, bool]] = []
+        self.queue_put: list[dict[str, Any]] = []
+        self.commands: list[Any] = []
+        self.reply_on_cmd: list[dict[str, Any]] = []
+        self.query_reply_on_cmd: dict[str, list[dict[str, Any]]] = {}
+        self.exit_immediately = False
+
+    def __call__(  # noqa: PLR0913 - 对齐真 worker 签名
+        self,
+        q: Any,
+        cmd_q: Any,
+        config: Any,
+        contracts: list[str],
+        lifetime: float | None = None,
+        mode: str = "md",
+        query_q: Any = None,
+    ) -> None:
+        self.calls.append((list(contracts), lifetime, mode, query_q is not None))
+        for item in self.queue_put:
             q.put(item)
-        # 查询响应：与真实 worker 一致只走 query_q，并回填 request_id
-        # （真实 worker 从 values["request_id"] 取，见 worker._handle_cmd）
-        replies = _fake_worker.query_reply_on_cmd.get(cmd.get("action"))  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd.get，静态类型未声明
-        if replies:
-            values = cmd.get("values") or {}
-            request_id = values.get("request_id") or cmd.get("request_id")
-            target = query_q if query_q is not None else q
-            for item in replies:
-                target.put({**item, "request_id": request_id})
+        if self.exit_immediately:
+            return  # 模拟崩溃
+        import queue as _q
+        import time as _time
+
+        deadline = _time.time() + 30
+        while _time.time() < deadline:
+            if cmd_q is None:
+                _time.sleep(0.05)  # md 模式无指令队列
+                continue
+            try:
+                cmd = cmd_q.get_nowait()
+            except _q.Empty:
+                _time.sleep(0.02)
+                continue
+            self.commands.append(cmd)
+            # 按需触发预设回报（submit → 委托/成交回报）
+            for item in self.reply_on_cmd:
+                q.put(item)
+            # 查询响应：与真实 worker 一致只走 query_q，并回填 request_id
+            # （真实 worker 从 values["request_id"] 取，见 worker._handle_cmd）
+            replies = self.query_reply_on_cmd.get(cmd.get("action"))
+            if replies:
+                values = cmd.get("values") or {}
+                request_id = values.get("request_id") or cmd.get("request_id")
+                target = query_q if query_q is not None else q
+                for item in replies:
+                    target.put({**item, "request_id": request_id})
 
 
-_fake_worker.calls = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls，静态类型未声明
-_fake_worker.queue_put = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
-_fake_worker.commands = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands，静态类型未声明
-_fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
-_fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd，静态类型未声明
-_fake_worker.exit_immediately = False  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
+_fake_worker = _FakeWorker()
 
 
 def _reset_fake_worker(queue_put: list[dict[str, Any]]) -> None:
     """重置 Fake worker 状态（每个用例前调用）。"""
-    _fake_worker.calls.clear()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.calls.clear，静态类型未声明
-    _fake_worker.commands.clear()  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.commands.clear，静态类型未声明
-    _fake_worker.reply_on_cmd = []  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.reply_on_cmd，静态类型未声明
-    _fake_worker.query_reply_on_cmd = {}  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.query_reply_on_cmd，静态类型未声明
-    _fake_worker.queue_put = queue_put  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.queue_put，静态类型未声明
-    _fake_worker.exit_immediately = False  # type: ignore[attr-defined]  # 测试 fake/stub 动态属性 _fake_worker.exit_immediately，静态类型未声明
+    _fake_worker.calls.clear()
+    _fake_worker.commands.clear()
+    _fake_worker.reply_on_cmd = []
+    _fake_worker.query_reply_on_cmd = {}
+    _fake_worker.queue_put = queue_put
+    _fake_worker.exit_immediately = False
 
 
 def _depth_dict(symbol: str, time_str: str, last: str) -> dict[str, Any]:

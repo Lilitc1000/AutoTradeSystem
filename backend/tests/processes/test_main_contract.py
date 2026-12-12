@@ -8,6 +8,7 @@ import pytest
 
 from futures_trading.common.instrument_registry import known_symbols
 from futures_trading.trading.application.market_data import main_contracts as mcs
+from tests.support.patching import replace_attr
 
 
 class _NoQuoteReader:
@@ -25,7 +26,7 @@ def isolated_config(tmp_path, monkeypatch) -> None:
     mcs._loaded = False
     mcs._live_cache.clear()
     mcs._live_error_until = 0.0
-    mcs._live_reader = _NoQuoteReader()  # type: ignore[assignment]  # 测试动态赋值 mcs._live_reader 替换实现，实例属性静态类型不一致
+    replace_attr(mcs, "_live_reader", _NoQuoteReader())
 
 
 class TestMainContractResolve:

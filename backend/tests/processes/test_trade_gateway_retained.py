@@ -13,7 +13,7 @@ import asyncio
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -30,6 +30,7 @@ from futures_trading.processes.trade_gateway import (
 from futures_trading.trading.infrastructure.ctp.ctp_session_profile import (
     trade_connection_allowed as _trade_connection_allowed,
 )
+from futures_trading.trading.infrastructure.messaging.bus import MessageBus
 
 pytestmark = pytest.mark.asyncio
 
@@ -128,7 +129,7 @@ async def test_active_b_and_retained_a_keeps_a_session(
 
     monkeypatch.setattr(gateway, "_active_configs", runtime_configs)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(MessageBus, object()))
         assert 202 in sessions
         assert session_a.active is False
         assert session_a.retained is True
@@ -157,7 +158,7 @@ async def test_retained_account_drains_after_exposure_clears(
 
     monkeypatch.setattr(gateway, "_active_configs", only_active_b)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(MessageBus, object()))
         # 敞口清零：开始 300s 延迟回报窗口，但本轮不 stop。
         assert 202 in sessions
         assert session_a.retained is False
@@ -166,7 +167,7 @@ async def test_retained_account_drains_after_exposure_clears(
         assert session_a.gateway.stopped is False
 
         session_a.deactivated_at = asyncio.get_running_loop().time() - INACTIVE_DRAIN_SECONDS - 1
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(MessageBus, object()))
         assert 202 not in sessions
         assert session_a.gateway.stopped is True
     finally:
@@ -236,7 +237,7 @@ async def test_runtime_config_failure_keeps_existing_session(
 
     monkeypatch.setattr(gateway, "_active_configs", broken)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(MessageBus, object()))
         assert 202 in sessions
         assert session.gateway.stopped is False
         assert session.active is True
@@ -273,7 +274,7 @@ async def _run_hard_close(
     monkeypatch.setattr(gateway, "_audit_account_runtime", fake_audit)
     monkeypatch.setattr(gateway, "_cancel_account_pending", fake_cancel)
     try:
-        await gateway._sync_sessions(sessions, {}, lambda _c: None, object())  # type: ignore[arg-type]  # 测试用 object() 占位传给 gateway._sync_sessions，真实签名要求具体类型
+        await gateway._sync_sessions(sessions, {}, lambda _c: None, cast(MessageBus, object()))
         return risks, audits, cancelled, session.gateway.stopped
     finally:
         gateway._quote_redis.close()

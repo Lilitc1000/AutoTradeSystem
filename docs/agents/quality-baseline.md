@@ -1227,6 +1227,308 @@ ignore、不 commit。基线 `948e51f`（工作区含 WQ-TYPE-A 等未提交改�
 - **剩余风险**：原因文案需随代码演进维护（成因消失后应删 ignore，而不是只改文案）；
   tests 仍不在项目 mypy 门禁内，tests 侧 ignore 的“仍 active”依赖后续 TYPE-C 复核。
 
+### 3.28 WQ-FS file_size 基线陈旧路径修正与大文件债登记（2026-12-12）
+
+范围：域重构（G-08）后 `baseline/file_size.json` 仍保留 4 条指向旧 `application/*.py` 的预警
+条目，`file_size.py baseline --update` 因“新路径不在旧基线中且行数 ≥ fail 800”REFUSE；本批
+只修正基线路径/行数并登记大文件债，不拆分业务文件、不改阈值、不改业务代码。基线 `a34db56`。
+
+- **根因**：`file_size` 基线以仓库相对路径为 key。域重构移动文件后，`check` 路径用
+  `git diff -M` 识别 rename，但 `baseline` 重建时按当前路径生成条目，不会把旧 key 视为
+  rename，于是新路径命中 `_validate_not_worse` 的“新增 warn 文件 ≥ fail 800”拒绝。旧路径
+  文件已不存在，`check` 对陈旧 warn 条目无感（warn 不参与拦截），只有 `baseline --update`
+  会暴露。
+- **修正方式**：先把 4 条旧 key 手工迁移为当前路径（工具无 baseline rename/迁移能力，本批
+  不改脚本），值取当前实际行数；再执行
+  `python3 scripts/quality/file_size.py baseline --scope backend --update --reason "WQ-FS 修正域重构后路径"`
+  受控重算。**未改阈值**：`CATEGORIES`、`FROZEN_LIMIT=3000`、`WARN_FLOOR` 均未动。
+
+迁移条目（旧 → 当前，均为 `warn`，1500–2999 区间）：
+
+| 旧路径（行数） | 当前路径（行数） |
+|---|---|
+| `trading/application/manual_close_runner.py`（2357） | `trading/application/execution/manual_close_runner.py`（2234） |
+| `trading/application/roll_executor.py`（2201） | `trading/application/roll/executor.py`（2047） |
+| `trading/application/strategy_ir_runtime.py`（2886） | `trading/application/strategy/live/strategy_ir_runtime.py`（2742） |
+| `trading/application/strategy_runtime.py`（2188） | `trading/application/strategy/live/strategy_runtime.py`（2267） |
+
+- 4 个文件都 <3000，正确语义是 `warn`（预警清单），**不是 `frozen`**；既不能当成正常小
+  文件，也不能强行写入 frozen（工具拒绝新增冻结文件）。
+- `strategy_runtime.py` 基线 2188 → 2267（+79）是路径迁移后的真实当前行数，不是阈值放宽；
+  其余 3 条迁移后行数下降。4 条均在预警区间，不阻塞提交。
+- **附带收缩（同批 `--update` 重算结果，非放宽）**：
+  - `application/account_service.py`（1675）已迁入 `account/service.py`（1488 < 1500），
+    退出预警清单；
+  - `tests/support/backtest_equivalence_baseline.py`（1701）文件已不存在，条目退出；
+  - frozen 收缩：`processes/trade_gateway.py` 4486→4201、
+    `tests/processes/test_trade_gateway.py` 6969→6524。
+- **大文件当前状态与允许增长**（backend_src 规则：被改文件净增 ≤ +100；当前 <3000 的文件
+  改动后不得 ≥3000；仅 ≥3000 才进 frozen 且净增 ≤0）：
+
+| 当前路径 | 行数 | 可增空间（不跨 2999） | 单次改动上限 |
+|---|---:|---:|---:|
+| `.../strategy/live/strategy_ir_runtime.py` | 2742 | 257 | +100 净增 |
+| `.../strategy/live/strategy_runtime.py` | 2267 | 732 | +100 净增 |
+| `.../execution/manual_close_runner.py` | 2234 | 765 | +100 净增 |
+| `.../roll/executor.py` | 2047 | 952 | +100 净增 |
+
+- **后续拆分建议（独立批次，本批不执行）**：
+  1. `strategy_ir_runtime.py`（2742）+ `strategy_runtime.py`（2267）：按“IR 解释执行 / CODE
+     沙箱协作 / 信号与持仓投影 / 换月与保护单”拆出 `strategy/live/` 子模块；两文件共用的
+     周期、ATR、持仓投影口径先抽到包内 helper，避免双份实现。
+  2. `manual_close_runner.py`（2234）：按“手动平仓计划生成 / 执行与重试 / 对账与审计”拆分，
+     保持幂等键、`OPPOSITE_POSITION` 等 fail-closed 行为不变。
+  3. `roll/executor.py`（2047）：按“换月判定 / 移仓下单 / 腿成本与事件记录”拆分；与回测侧
+     roll 只共享 `common` 契约，不复制换月规则。
+  4. 目标：单文件 <1500 退出预警清单；每批行为不变、R1 全绿，先出拆分计划再动代码。
+- **命令与结果**：
+  - `python3 scripts/quality/file_size.py baseline --scope backend --update --reason "WQ-FS 修正域重构后路径"`
+    → **0**（frozen=2，warn=26）；
+  - `python3 scripts/quality/file_size.py baseline --scope backend` → **0**（幂等）；
+  - `python3 scripts/quality/file_size.py check --scope backend` → **0**；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（file-size/metrics/noqa/
+    typeignore/test-helpers/naming/duplication/domain-registry/module-boundaries/
+    import-linter/vulture 全绿）。
+- **剩余风险**：`file_size` 仍无 baseline key 的 rename/迁移能力，后续再移动大文件会复现
+  “新路径被当新增 warn”的 REFUSE；根治需工具支持显式“旧 key → 新 key”映射（独立工具批次）。
+  4 个大文件仍 >2000，规则上每次只能 +100，持续演进会反复触发拆分压力。
+
+---
+
+### 3.29 WQ-FETCH 前端裸 fetch 收口与指标误报口径（2026-12-12）
+
+范围：`frontend/src/lib/indicatorParams.ts` 的 2 处真实裸 `fetch(` 改走统一封装；
+`frontend_bare_fetch` 指标正则排除 `xxxPrefetch(` 函数名误报并收紧基线。
+只改前端/质量脚本/文档，不改后端，不 commit。基线 `a34db56`。
+
+- **修复点**：
+  - 新增 `frontend/src/api/preferences.ts`：`preferencesApi.getAll()`（GET `/api/preferences`）
+    与 `preferencesApi.set(key, value)`（PUT `/api/preferences/{key}`，body `{ value }`），
+    统一 `createApiRequester("/api", { displayBase: "/api" })`，不新增依赖、不写 `any`。
+  - `indicatorParams.ts`：`loadParamsRemote` / `saveParamsRemote` 改调 `preferencesApi`，
+    删除裸 `fetch`。请求方法/路径/body 与原有保持一致；cookie 会话、默认 15s 超时、
+    `Content-Type` 由 `apiFetch` 统一处理。非 2xx 由 `apiRequest` 抛 `Error`，仍被原有
+    `try/catch` 吞掉（加载返回 `null`、保存静默），调用方
+    （`components/KLineChart.vue:498,980`）行为不变。
+  - `scripts/quality/metrics.py`：`frontend_bare_fetch` 匹配从 `fetch[[:space:]]*\(`
+    改为 `(^|[^[:alnum:]_])fetch[[:space:]]*\(`，只匹配调用表达式的标识符边界：
+    `_scheduleDetailPrefetch()` / `resetSymbolViewPrefetch()` 不再计入；
+    `window.fetch(` / `globalThis.fetch(` 仍计入，`api/client.ts` 继续排除。指标定义文案同步。
+
+- **指标前后（`frontend_bare_fetch`）**：
+
+  | 口径 | 修复前 | 修复后 |
+  |---|---:|---:|
+  | 旧正则（`fetch(` 子串，含 Prefetch 误报） | 7 | 5 |
+  | 新正则（调用表达式，排除 `xxxPrefetch(`） | — | 0 |
+  | baseline 值 | 7 | 0（`metrics.py baseline --scope frontend --update` 收紧） |
+
+  旧口径 7 处 = 2 处真实裸 `fetch`（`indicatorParams.ts`）+ 5 处函数名误报
+  （`MarketView.vue` 的 `_scheduleDetailPrefetch` 4 处、`route_prefetch.ts` 的
+  `resetSymbolViewPrefetch` 1 处）；修复后新口径为 0。
+
+- **命令与结果**：
+  - `cd frontend && npm run lint` → **0**（`--max-warnings=0`）
+  - `cd frontend && npx vue-tsc -b` → **0**
+  - `cd frontend && npx vitest run tests/kline_chart_focus.spec.ts tests/kline_chart_interaction.spec.ts tests/kline_chart_realtime.spec.ts tests/kline_chart_window.spec.ts tests/market_store.spec.ts tests/market_view.spec.ts tests/market_symbol_keepalive.spec.ts`
+    → **7 files / 136 tests 通过**
+  - `bash scripts/quality/ratchet.sh frontend` → **0**
+  - `python3 scripts/quality/tests/test_metrics.py` → **5 tests OK**
+    （新增用例：`fetch(`/`window.fetch(` 计入、`xxxPrefetch()` 不计入）
+  - `backend/.venv/bin/ruff check scripts/quality/metrics.py scripts/quality/tests/test_metrics.py`
+    → **0**
+  - `git grep -n -E '(^|[^[:alnum:]_])fetch[[:space:]]*\(' -- frontend/src`
+    → 仅 `frontend/src/api/client.ts:110`（统一入口本身）
+
+- **遗留风险**：`loadParamsRemote` 现在受 15s 默认超时约束（原裸 `fetch` 无客户端超时），
+  超时按失败返回 `null`，属统一封装的预期收紧；`metrics.py` 口径只影响 `frontend` scope，
+  后端指标与 `ruff_external` 不变。`metrics.py` 的 `ruff format --check` 在 HEAD 上即不通过
+  （存量格式债，见 §3.23/WQ-FMT），本批只改匹配口径与注释，不做无关全文件重排。
+
+---
+
+### 3.30 WQ-TYPE-C 消除 backend/src type: ignore（2026-12-12）
+
+范围：逐条消除 `backend/src` 的 **80 条** `# type: ignore`，只改 `src`/基线/文档，
+不改业务状态机/契约、不改 `tests`/`scripts` 的 ignore（下一批）、不 commit。
+基线 `a34db56`（工作区含 WQ-FS/WQ-FETCH 未提交改动）。
+
+- **结果**：`backend/src` 的 type ignore `80 → 0`（`unreasoned=0`）。本批无保留项；
+  `tests`（195）、`scripts`（3）、`scripts/quality`（2）不动。按 code 计：
+  `attr-defined 70 / arg-type 5 / index 2 / union-attr 2 / call-overload 1` 全部清零。
+- **消除方式（按成因，不靠统一 `cast` 蒙混）**：
+  - **注入对象类型化（60 条）**：outbox 消费链的 `logger: object` 改为真实
+    `logging.Logger`（58 条：`outbox_order_execution` 25 / `order_outbox_consumer` 15 /
+    `outbox_cancel_execution` 11 / `outbox_consumer_support` 7）；`executor`/`router`
+    参数改为 `outbox_consumer_support` 中的结构 Protocol（`OrderExecutorLike` /
+    `CancelRouterLike`，2 条），`consume_orders`/`consume_cancels` 以 `| None` 保留 dry-run
+    传 `None` 的调用，入口在 `dry_run` 分支之后 `assert ... is not None` 收窄。
+  - **协议对象（1 条）**：`reconcile_status_store.write_reconcile_status` 的
+    `report: object` 改为 `ReconcileReportLike` Protocol（只含 `to_dict`），
+    `ReconciliationReport` 结构匹配，不引入循环依赖。
+  - **Parquet/动态行（6 条）**：`replay_market_data.bar_to_payload` 用 `_BarRow`
+    Protocol（列名属性视图）+ 入口 `cast`，不再逐列 ignore。
+  - **动态数值入参（5 条）**：`bar_accumulator` 的 `int(interval)`、`md_gateway` 的
+    `int(payload.get(...))`、`trade_gateway` 的 `int(raw)`、`equity_curve` 的
+    `float(value)`、`metrics` 的 `Decimal(t["pnl"])` 统一改为精确 `cast`
+    （`int | float | str` / `SupportsFloat` / `Decimal | int | str | float`），运行时为零开销。
+  - **PLAN/规则 dict 收窄（3 条）**：`ir_backtest` 的 `ir["universe"]["symbols"]`
+    用 `cast("dict[str, object]")` + `cast("list[object]")`；`strategy_ir_runtime`
+    的 `rule["conditions"]` cast 成 `Mapping[str, object]`，与 `evaluate_condition` 签名对齐。
+  - **多态运行时（3 条）**：`strategy_backtest.roll_position` 以
+    `cast("Any", self.runtime)` 表达“仅内置 runtime 分支使用的能力”；
+    `strategy_dry_run._fill_execution` 用局部 `runtime` + `assert ... is not None`
+    收窄 Optional（调用方仅在 runtime 就绪后回放，语义不变）。
+  - **进程网关（2 条）**：`trade_gateway._settlement_once` 的
+    `gateway.reconciliation_snapshot/balance_snapshot` 用 `cast("Any", gateway)`，
+    仅去掉 ignore、不扩大文件行数（`trade_gateway.py` 保持基线 4201 行，file_size 净增 0）。
+- **前后统计（tokenize 口径）**：
+
+  | scope | 前 total | 后 total | 后 unreasoned |
+  |---|---:|---:|---:|
+  | backend/src | 80 | **0** | 0 |
+  | backend/tests | 195 | 195 | 0 |
+  | backend/scripts | 3 | 3 | 0 |
+  | backend/migrations | 0 | 0 | 0 |
+  | .devcontainer | 0 | 0 | 0 |
+  | scripts/quality | 2 | 2 | 0 |
+  | **合计** | **280** | **200** | **0** |
+
+- **baseline**：`typeignore_policy.py baseline --update --reason "WQ-TYPE-C ..."`
+  受控收紧（src total 80→0，unreasoned 六范围全 0）；`metrics.py baseline --scope all
+  --update` 将 `backend_src_type_ignore` 80→0，其余 7 项不变。两者再次运行均幂等 `0`。
+- **命令与结果**：
+  - 容器内 `python3 -m mypy src` → **0**（281 files）；
+  - `python3 -m ruff check backend/src backend/tests backend/scripts backend/migrations --no-cache` → **0**（RUF100 全绿）；
+  - `python3 scripts/quality/typeignore_policy.py check` → **0**；
+    `baseline` → **0**（幂等）；`report` → src total=0 / unreasoned=0；
+  - `python3 scripts/quality/metrics.py check --scope backend` → **0**（src 0 < 基线 80）；
+    `baseline --scope all` → **0**（幂等）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（file-size/metrics/noqa/
+    typeignore/test-helpers/naming/duplication/domain-registry/module-boundaries/import-linter/vulture 全绿）；
+  - 定向 pytest（容器内，`DATABASE_URL=$ATS_TEST_DATABASE_URL`）：
+    outbox/reconcile/equity/metrics/bar_accumulator/reconcile_intervals **98 passed**；
+    strategy backtest/dry_run/ir_backtest/ir_runtime/runtime **111 passed**；
+    md_gateway+outbox **52 passed**；`test_trade_gateway` **157 passed**；
+    outbox dispatch/observability+settlement_fetch+retained **60 passed**。
+- **剩余风险**：`cast("Any", ...)`（`strategy_backtest`/`trade_gateway`）是“运行时能力”
+  的显式断言，若未来协议变更不会由 mypy 报警，需靠对应定向测试兜底；
+  `consume_orders/consume_cancels` 的 `assert ... is not None` 在 dry-run 之后执行，
+  非 dry-run 传 `None` 会从原来的 `AttributeError` 变为 `AssertionError`（均属编程错误）；
+  `outbox_cancel_execution` 在 `router.cancel` 前 `assert row.target_order_id is not None`，
+  能到该点必已由 `load_cancel_target` 命中目标行，异常数据下由原来的运行时传参错误变为
+  `AssertionError`。`tests` 的 195 条与 `scripts`/`quality` 的 5 条留待后续批次。
+
+### 3.31 WQ-TYPE-D 消除 backend/tests type: ignore（2026-12-12）
+
+范围：逐条消除 `backend/tests` 的 **195 条** `# type: ignore`，只改 tests/基线/文档，
+不改生产代码、不改测试断言与覆盖场景，不 commit。基线 `a34db56`（工作区含
+WQ-FS/WQ-FETCH/WQ-TYPE-C 未提交改动）。
+
+- **结果**：tests `195 → 22`（降 88.7%，`unreasoned=0`）；其余 scope 不变
+  （src 0、scripts 3、migrations 0、.devcontainer 0、scripts/quality 2）。
+- **保留的 22 条（均带具体原因，不再消除）**：
+  - **故意非法输入 13 条**：`test_strategy_sdk_v2` 6（frozen 数据类赋值/只读映射写键/
+    故意非法 `stop_loss`）、`test_cost_model` 4（float 价格或数量、故意多余关键字）、
+    `test_beijing_time` 1、`test_strategy_state_service` 1、`test_strategy` 1（只读 params 写入）。
+  - **部分字段 kwargs 构造 dataclass 9 条**：`test_cost_model` 2、`test_order` /
+    `test_position_sizer` / `test_risk_engine` 各 1、`test_roll_policy` 2、
+    `test_strategy` 1、`test_bus_order_port` 1；`dict[str, Any]` 无法向 mypy 证明必填字段，
+    保留以明示“测试用部分 kwargs 构造”的约定。
+- **主要消除模式（173 条）**：
+  - **统一替身注入 helper**：新增 `tests/support/patching.py::replace_attr`（属性名是变量，
+    不触发 ruff setattr 常量规则），替换 `obj.method = fake` 的 `method-assign`/`assignment`
+    抑制；覆盖 settlement fetcher、backtest scan Redis、md_gateway coordinator、logger、
+    CTP module 属性等。
+  - **fake 类型在边界一次 `cast`**：settlement fetcher 的 `FakeRegistry/FakeBus` →
+    `AccountRuntimeRegistry/MessageBus`；`_ScopedBus`、`_sync_sessions` 占位；
+    fake session → `AsyncSession`；cost profile 假行 → `InstrumentCostProfile`；
+    live gate `_Reader` → `QuoteSnapshotReader`；roll sessions/router → 网关签名。
+  - **真实类型收窄**：`test_strategy_live_core` 的 `_owned_ir_runtime` /
+    `_recovering_runtime` 由 `object` 改为 `IrLiveRuntime`（`ownership_view`/`events`/
+    `recovering` 全部可见）；`_bar_source_missing_events` / `_open_intent` 改用
+    `LiveRuntime` 联合类型；outbox 的 `_DbRuntime` 在 helper 边界 cast 为 `LiveRuntime`；
+    CTP fake worker 从函数属性改为 `_FakeWorker` 可调用类（18 条 `attr-defined` 全消）。
+  - **显式空值收窄**：`test_reconcile_status` 用 `entry = tracker.get(...); assert entry is not None`。
+  - **多余抑制清理**：persistence conftest 的 `getattr` 行删除无意义 ignore。
+- **前后统计（tokenize 口径）**：
+
+  | scope | 前 total | 后 total | 后 unreasoned |
+  |---|---:|---:|---:|
+  | backend/src | 0 | 0 | 0 |
+  | backend/tests | 195 | **22** | 0 |
+  | backend/scripts | 3 | 3 | 0 |
+  | backend/migrations | 0 | 0 | 0 |
+  | .devcontainer | 0 | 0 | 0 |
+  | scripts/quality | 2 | 2 | 0 |
+  | **合计** | **200** | **27** | **0** |
+
+- **baseline**：`typeignore_policy.py baseline --update --reason "WQ-TYPE-D ..."`（tests
+  195→22）；`metrics.py baseline --scope backend --update`（`backend_tests_type_ignore`
+  195→22）。两者再次运行均幂等 `0`。
+- **命令与结果**：
+  - `python3 scripts/quality/typeignore_policy.py check` → **0**；`baseline` → **0**；
+    `report` → tests total=22 / unreasoned=0；
+  - `python3 scripts/quality/metrics.py check --scope backend` → **0**；`baseline` → **0**；
+  - `cd backend && .venv/bin/ruff check tests src scripts migrations` → **0**（RUF100 全绿）；
+  - `python3 -m compileall -q backend/tests` → **0**；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（file-size/metrics/noqa/
+    typeignore/test-helpers/naming/duplication/domain-registry/module-boundaries/import-linter
+    全绿）；
+  - 容器内定向 pytest（6 个重点文件：strategy_live_core/settlement_fetcher/
+    trade_gateway_roll/ctp_adapters/strategy_live_outbox/trade_gateway_protective_fallback）
+    → **188 passed**；全部 30 个改动测试文件 → **719 passed**；重跑 `test_trade_gateway` →
+    **157 passed**。
+- **剩余风险**：`cast` 只表达“测试替身与真实签名在运行期一致”，若被测签名变化，这些测试
+  不会由 mypy 报警（tests 仍不在 mypy 门禁内）；保留的 9 条 kwargs 构造依赖测试数据自洽，
+  新增必填字段时由运行时 `TypeError` 兜底。生产代码与测试行为未变。
+
+### 3.32 WQ-DUP2 继续抽公共 helper（2026-12-12）
+
+范围：在 §3.21 WQ-DUP 之后继续降低 backend 重复块。只改数据脚本、测试 helper、基线
+与文档，不改业务行为、不删除测试、不去断言/覆盖，不启用/禁用 lint，不 commit。
+基线 `a34db56`（工作区含 WQ-FS/WQ-FETCH/WQ-TYPE-C/WQ-TYPE-D 未提交改动）。
+
+- **处理块**（按重复来源归并；原报告块号见 `jscpd-report.json`）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `scripts/data/fetch_contract_map.py` ↔ `fetch_secondary_contract_map.py`（70L + 15L，`_load_mapping`/`merge_maps`/`latest_*`/`_sha256`/`_backup`/`_atomic_write_json`/`_write_audit`/`update_mapping`） | 新增 `scripts/data/contract_map_io.py` 承载共享实现；两脚本改为导入并保留原模块级名字。`update_mapping` 以 `merge`/`coverage_error`/`audit_name` 注入差异，覆盖检查语义不变 |
+  | `tests/persistence/*` 迁移测试（40–59L，`_alembic`/`_alembic_ok`/`_alembic_failure`/`_execute`/`_fetch_all`） | 扩展 `tests/persistence/alembic_helpers.py`：`alembic_proc`/`alembic_result`/`run_alembic`/`run_alembic_failure`/`execute_sql`/`execute_statements`/`fetch_all`；24 个迁移测试（含 `test_cost_profile_seed_script.py`）删除本地副本并按原调用签名绑定别名（单条/多语句、断言/返回进程两类语义各自保留） |
+  | `tests/application/test_strategy_live_bar_source.py` ↔ `test_strategy_live_store.py`、`tests/processes/test_strategy_live_core.py` ↔ `test_strategy_live_ctp_bars.py`（58L + 52L + 35L/27L/25L） | 新增 `tests/support/strategy_plans.py::live_plan()/live_ir()`；4 个测试文件删除本地 `_plan`/`_ir`/`_live_plan`/`_live_ir`，以别名导入，调用点不变 |
+
+  抽取后任务给定的 5 组重点重复全部消失；jscpd 精确同区间消失 **60 块**，同时有块边界
+  移动生成少量新块，clones 净降 **49**。未处理的 `test_build_intervals`/`test_trade_gateway`
+  内部重复留给后续批次，本批不扩大范围。
+
+- **基线变化**（只更新 backend，frontend 未改）：clones **175→126**、
+  duplicated_lines **4038→2696**、percentage **1.6746%→1.1221%**、sources **561→563**
+  （新增两个 helper 模块）、总行数 241076→240254。基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope backend --reason "WQ-DUP2 继续抽公共 helper"`
+  生成，未手工编辑；`.jscpd.json` 的 minTokens/minLines 与 ignore 未改。
+- **覆盖保持**：只删除重复的 helper 定义并由共享实现替换，未删除测试文件/用例/断言；
+  mig 车道用例数与改动前一致（109），strategy 4 文件 90 用例全过，fetch 脚本 33 用例全过。
+- **数据脚本等价说明**：
+  - 搬移的函数体逐行一致；`load_mapping` 顶层结构错误文案统一为
+    `{symbol: {date: contract}}`（原 `fetch_contract_map.py` 为双花括号，属错误提示措辞，
+    不影响控制流/退出码）。
+  - `safe_update_mapping` 的合并/覆盖检查/备份/原子写/审计顺序与原 `update_mapping` 相同；
+    两脚本的 `coverage_error`（main 只看最新日期，secondary 校验每日覆盖）与 `AUDIT_NAME`
+    仍由各自模块注入。
+  - 测试对 `script.merge_maps` 的 monkeypatch 仍生效：脚本 `update_mapping` wrapper 在调用时
+    解析模块全局 `merge_maps`。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → **0**（126/2696/1.1221%）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（file-size/metrics/noqa/
+    typeignore/test-helpers/naming/duplication/domain-registry/module-boundaries/import-linter
+    全绿；`_plan`/`_live_plan`/`_live_ir` 出现可收紧 INFO，本批不扩大范围）；
+  - `backend/.venv/bin/ruff check backend/src backend/tests backend/scripts backend/migrations` → **0**；
+  - `bash scripts/agent/test.sh mig` → **109 passed**（最终 592.70s；首次 610.28s）；
+  - `bash scripts/agent/test.sh pytest` 定向：4 个 strategy 文件 → **90 passed**；
+    `test_trade_gateway.py` → **157 passed**；两个 fetch 脚本测试 → **33 passed**。
+- **非目标**：不改 `backend/src` 业务代码；不新增 noqa（两脚本仅保留既有 BLE001，E402 由
+  `sys.path.insert` 字面量形式豁免）；不改 jscpd 配置；不跑 T2 全量。
+
 ---
 
 ## 4. 不变量（逐条可检验）

@@ -23,6 +23,7 @@ from futures_trading.trading.infrastructure.messaging.bus import (
     QUOTE_SNAPSHOT_TTL_SECONDS,
     MessageBus,
 )
+from tests.support.patching import replace_attr
 
 # ---------------------------------------------------------------- 测试替身
 
@@ -98,7 +99,7 @@ def _depth_dict(contract: str = "rb2701", last: str = "3450") -> dict[str, Any]:
 def _bus_with_fake_redis() -> tuple[MessageBus, FakeRedis]:
     bus = MessageBus(prefix="autotrade")
     fake = FakeRedis()
-    bus._client = fake  # type: ignore[assignment]  # 测试动态赋值 bus._client 替换实现，实例属性静态类型不一致
+    replace_attr(bus, "_client", fake)
     return bus, fake
 
 

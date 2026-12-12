@@ -17,7 +17,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import redis.asyncio as redis_async
 
@@ -34,6 +34,13 @@ from .reconcile_status import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class ReconcileReportLike(Protocol):
+    """对账报告协议：只依赖 ``to_dict``，避免存储层绑定具体报告类型。"""
+
+    def to_dict(self) -> dict[str, Any]: ...
+
 
 RECONCILE_KEY = f"{settings.redis_key_prefix}:trade:reconcile"
 RECONCILE_BLOCK_KEY = f"{settings.redis_key_prefix}:trade:reconcile:block"
@@ -150,7 +157,7 @@ async def rewrite_reconcile_schedule(account_id: int | None, *, retry_delay_seco
 
 
 async def write_reconcile_status(
-    report: object | None,
+    report: ReconcileReportLike | None,
     error: str | None = None,
     *,
     account_id: int | None = None,
@@ -190,7 +197,7 @@ async def write_reconcile_status(
             backfill_stats=backfill_stats,
         )
     else:
-        raw = report.to_dict()  # type: ignore[attr-defined]  # report 为协议对象，运行时方法 to_dict 不在静态类型上
+        raw = report.to_dict()
         checked_at = report_checked_at(raw.get("checked_at"), now)
         ok = bool(raw.get("ok"))
         payload = build_reconcile_payload(

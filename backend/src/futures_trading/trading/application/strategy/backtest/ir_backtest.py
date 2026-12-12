@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 from .....common.market_data_dto import Bar
 from ....domain.strategy_contract import sha256_hex, timeframe_minutes
@@ -338,6 +339,10 @@ def build_ir_report(
         for rule in (ir_rules if isinstance(ir_rules, list) else [])
         if isinstance(rule, dict)
     }
+    # IR schema 保证 universe/symbols 存在；沿用 timeframes 的收窄方式，
+    # 用 cast 让 mypy 看到 dict/list 结构，不改变运行时取值与缺失时的 KeyError。
+    universe = cast("dict[str, object]", ir["universe"])
+    universe_symbols = cast("list[object]", universe["symbols"])
     config_payload: dict[str, object] = {
         "strategy_type": "USER",
         "kind": "IR",
@@ -348,12 +353,8 @@ def build_ir_report(
         "ir_schema_version": ir.get("schema_version"),
         "compiled_hash": sha256_hex(ir),
         "engine_version": IR_ENGINE_VERSION,
-        "universe": [str(symbol) for symbol in ir["universe"]["symbols"]],  # type: ignore[index]  # PLAN dict 的 universe.symbols 键，mypy 推断为不可索引
-        "subscriptions": [
-            {"symbol": str(symbol), "interval": tf}
-            for symbol in ir["universe"]["symbols"]  # type: ignore[index]  # PLAN dict 的 universe.symbols 键，mypy 推断为不可索引
-            for tf in evaluation
-        ],
+        "universe": [str(symbol) for symbol in universe_symbols],
+        "subscriptions": [{"symbol": str(symbol), "interval": tf} for symbol in universe_symbols for tf in evaluation],
         "signal_intervals": evaluation,
         "execution_interval": execution,
         # R-11.12：IR 周期来自真实 IR 快照；无值才显式不适用。
