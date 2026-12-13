@@ -645,6 +645,17 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 判断顺序：代码类型（生产 > 测试 > 迁移）→ 重复行数 → 近期 churn → 重构风险。
 - 新增重复块必须被 `duplication.py check` 拦截；降低后由 `baseline --update` 收紧。
 
+### Ruff external 规则
+
+`PLC / PLR / PLW / S102` 当前有意保持 `external`，不是漏处理：
+
+- `PLC0415`：函数内 import 多为循环依赖/启动开销设计
+- `PLR0913`：长参数签名多为协议/编排接口
+- `PLW0603`：进程级单例/缓存
+- `S102`：受控 CODE 沙箱 `exec`
+
+启用需独立设计 + T2，并同步移除 external、清理冗余 noqa；不得为降数字批量加无原因 noqa。
+
 ## 重复劳动预警
 
 > 2026-11-07 轻量整理：可检验规则已固化到正文「编码约定/巡检清单/视觉规范」；本表只保留尚未固化的案例，已固化条目保留作历史证据，不再作为唯一依据。
