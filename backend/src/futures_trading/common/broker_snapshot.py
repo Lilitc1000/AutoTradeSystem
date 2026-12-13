@@ -23,6 +23,11 @@ from typing import Any
 
 from .settings import settings
 
+# 柜台资金快照（只读展示，不参与交易/平仓门禁）：trade_gateway 每次对账成功
+# 额外写一份长 TTL 的“最近账户资金”，供非交易时段/柜台断线时展示最后已知值。
+BROKER_ACCOUNT_SNAPSHOT_KEY = f"{settings.redis_key_prefix}:trade:account_snapshot"
+BROKER_ACCOUNT_SNAPSHOT_TTL_SECONDS = 14 * 24 * 60 * 60
+
 BROKER_SNAPSHOT_CORRUPT = "corrupt_snapshot"
 BROKER_SNAPSHOT_REDIS_UNAVAILABLE = "redis_unavailable"
 # 与 broker_position_snapshot 的可用性口径一致：trade_gateway 每 60s 刷新，

@@ -70,8 +70,8 @@ describe("TradeDetailModal 时间展示", () => {
     expect(text).toContain("成交时间");
     expect(text).toContain("柜台时间");
     expect(text).toContain("本地接收时间");
-    // +00:00 不得被换算成本地 17:01
-    expect(text).toContain("2026-11-10 09:01:20");
+    // 成交 ts 是 UTC aware：CST 下必须显示 17:01，而不是 09:01。
+    expect(text).toContain("2026-11-10 17:01:20");
     expect(text).toContain("20261110 09:30:00");
     expect(text).toContain("2026-11-10 09:01:25");
     expect(detailApi.detail).toHaveBeenCalledWith(101);

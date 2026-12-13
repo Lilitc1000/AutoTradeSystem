@@ -13,10 +13,11 @@ import type { AccountSummary, Position } from "../api/types";
 
 export type SummaryField = "equity" | "realized" | "unrealized" | "margin_used" | "available";
 
-export type FieldSourceKind = "broker" | "daily_pnl" | "derived" | "estimate" | "unknown";
+export type FieldSourceKind = "broker" | "settlement" | "daily_pnl" | "derived" | "estimate" | "unknown";
 
 const SOURCE_LABELS: Record<FieldSourceKind, string> = {
   broker: "柜台",
+  settlement: "结算单",
   daily_pnl: "日切",
   derived: "推导",
   estimate: "估算",
@@ -27,6 +28,7 @@ const SOURCE_LABELS: Record<FieldSourceKind, string> = {
 export function normalizeFieldSource(raw: string | null | undefined): FieldSourceKind {
   const value = (raw ?? "").trim().toUpperCase();
   if (value === "BROKER") return "broker";
+  if (value === "SETTLEMENT") return "settlement";
   if (value === "DAILY_PNL") return "daily_pnl";
   if (value === "DERIVED") return "derived";
   if (value === "ESTIMATE") return "estimate";

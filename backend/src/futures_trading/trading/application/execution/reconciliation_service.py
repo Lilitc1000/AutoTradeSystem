@@ -25,6 +25,10 @@ from typing import Any, Protocol
 import redis.asyncio as redis_async
 from sqlalchemy import select
 
+from ....common.broker_snapshot import (
+    BROKER_ACCOUNT_SNAPSHOT_KEY,
+    BROKER_ACCOUNT_SNAPSHOT_TTL_SECONDS,
+)
 from ....common.settings import settings
 from ...infrastructure.ctp.mapping import ctp_to_order_status
 from ...infrastructure.persistence.database import Database
@@ -198,11 +202,20 @@ async def write_broker_positions(
             "positions": positions,
             "account": account or {},
         }
+        checked_at = payload["checked_at"]
         await client.set(
             f"{BROKER_POSITIONS_KEY}:{account_id}",
             json.dumps(payload, ensure_ascii=False, default=str),
             ex=BROKER_POSITIONS_TTL_SECONDS,
         )
+        # 长 TTL 的最后已知资金快照：只给展示层用，绝不用于平仓/锁仓判断。
+        # 只保留有资金字段的快照；空 account（查询失败）不得覆盖上一份有效值。
+        if account and any(account.get(key) is not None for key in ("Balance", "Available", "CurrMargin")):
+            await client.set(
+                f"{BROKER_ACCOUNT_SNAPSHOT_KEY}:{account_id}",
+                json.dumps({"account": account, "checked_at": checked_at}, ensure_ascii=False, default=str),
+                ex=BROKER_ACCOUNT_SNAPSHOT_TTL_SECONDS,
+            )
     finally:
         await client.aclose()
 

@@ -175,7 +175,7 @@
 - **PostgreSQL**：`orders`、`trades`、`daily_pnl`、`settlements`、`protective_orders`、`audit_log`、`risk_events`，以及 F-10 的 `manual_close_tasks`、`manual_close_legs`、`manual_close_attempts`。`positions` 表只是可重建快照，API 持仓从柜台快照/`trades` 投影，不读该表。
 - **PostgreSQL outbox**：`order_outbox` 是交易指令投递权威（见上节）；生产者不得直接发布 `trade.order`/`trade.order.cancel`。
 - **Redis Pub/Sub**：仅作为 outbox dispatcher 的传输通道：`trade.order`（下单指令）、`trade.order.cancel`（撤单请求）、`trade.order.status`（执行/撤单结果）、`trade.fill`（成交回报）、`trade.account`（账号变更）；F-10/roll/保护单例外不走交易指令总线。
-- **Redis 快照键**：`{prefix}:trade:broker_positions:<account_id>`（TTL 180s）、`{prefix}:trade:reconcile:<account_id>`（TTL 120s）、`{prefix}:trade:reconcile:block:<account_id>`（TTL 120s）、`{prefix}:md:last:<symbol>`（TQ-only，TTL 14 天）、`{prefix}:md:ctp:last:<account_id>:<contract>`（账号级 CTP，TTL 14 天）。本项目 `prefix=autotrade`。应用读行情统一经 `QuoteSnapshotReader`，不直读 key；**行情 TTL 只管保留时长，实时性由 reader 按 age 判定**。
+- **Redis 快照键**：`{prefix}:trade:account_snapshot:<account_id>`（TTL 14 天，**只读展示最后已知资金**，不参与平仓/锁仓门禁）、`{prefix}:trade:broker_positions:<account_id>`（TTL 180s）、`{prefix}:trade:reconcile:<account_id>`（TTL 120s）、`{prefix}:trade:reconcile:block:<account_id>`（TTL 120s）、`{prefix}:md:last:<symbol>`（TQ-only，TTL 14 天）、`{prefix}:md:ctp:last:<account_id>:<contract>`（账号级 CTP，TTL 14 天）。本项目 `prefix=autotrade`。应用读行情统一经 `QuoteSnapshotReader`，不直读 key；**行情 TTL 只管保留时长，实时性由 reader 按 age 判定**。
 - **CTP 柜台**：订单/成交/持仓三家查询（`ReqQryOrder`、`ReqQryTrade`、`ReqQryInvestorPosition`）、资金查询（`ReqQryTradingAccount`）、实时 `OnRtnOrder`/`OnRtnTrade`。
 - **Parquet**：日线收盘用于 `DailyPnl` 的浮动盈亏估算（`backend/data/bars/`）。
 

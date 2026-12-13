@@ -568,6 +568,49 @@ describe("工作台资金来源标识（F-97）", () => {
     wrapper.unmount();
   });
 
+  it("无柜台资金快照：用最后结算单展示历史资金，并明确标注非实时", async () => {
+    summaryPayload = summary({
+      equity: "997850.57",
+      available: "997850.57",
+      margin_used: "0",
+      source: "SETTLEMENT",
+      funds_available: true,
+      funds_as_of: "2026-11-24",
+      funds_checked_at: "2026-11-26T01:03:15+00:00",
+      field_sources: { equity: "SETTLEMENT", available: "SETTLEMENT", margin_used: "SETTLEMENT" },
+    });
+    const wrapper = await mountTradingDesk();
+
+    expect(wrapper.get('[data-testid="summary-source"]').text()).toContain("最后结算单");
+    expect(wrapper.get('[data-testid="summary-source"]').text()).toContain("历史结算单，非实时资金");
+    expect(wrapper.get('[data-testid="funds-as-of"]').text()).toContain("2026-11-24");
+    expect(wrapper.get('[data-testid="summary-equity"]').text()).toBe("997,850.57");
+    expect(wrapper.get('[data-testid="summary-equity-source"]').text()).toBe("（结算单）");
+    expect(wrapper.find('[data-testid="funds-unavailable"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("无柜台资金快照：本地日切不冒充账户总权益", async () => {
+    summaryPayload = summary({
+      equity: "200000",
+      available: "200000",
+      source: "LOCAL",
+      funds_available: false,
+      funds_unavailable_reason: "NO_BROKER_SNAPSHOT",
+      daily_pnl_available: true,
+      field_sources: { equity: "DAILY_PNL", realized: "DAILY_PNL", unrealized: "DAILY_PNL", margin_used: "ESTIMATE" },
+    });
+    const wrapper = await mountTradingDesk();
+
+    expect(wrapper.get('[data-testid="funds-unavailable"]').text()).toContain("柜台资金不可用");
+    expect(wrapper.get('[data-testid="summary-equity"]').text()).toBe("--");
+    expect(wrapper.get('[data-testid="summary-available"]').text()).toBe("--");
+    expect(wrapper.get('[data-testid="summary-margin"]').text()).toBe("--");
+    expect(wrapper.get('[data-testid="summary-risk"]').text()).toBe("--");
+    expect(wrapper.find('[data-testid="summary-equity-source"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("刷新成功后显示本地「更新于 HH:mm:ss」", async () => {
     const wrapper = await mountTradingDesk();
     expect(wrapper.get('[data-testid="summary-updated-at"]').text()).toMatch(/更新于 \d{2}:\d{2}:\d{2}/);

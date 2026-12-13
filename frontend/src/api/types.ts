@@ -12,7 +12,7 @@ export interface Position {
   avg_price: string | null;
   updated_at: string | null;
   account_id?: number | null;
-  source?: "LOCAL" | "BROKER";
+  source?: "LOCAL" | "BROKER" | "SETTLEMENT";
   /** F-10：后端权威浮盈浮亏（BROKER=逐持仓柜台字段；DERIVED=后端均价+行情；null=不可得）。 */
   float_pnl?: string | null;
   float_pnl_source?: "BROKER" | "DERIVED" | null;
@@ -72,7 +72,7 @@ export interface Trade {
 }
 
 /** F-97：后端逐字段来源码（BROKER 柜台 / DAILY_PNL 本地日切 / DERIVED 推导 / ESTIMATE 估算）。 */
-export type AccountFieldSource = "BROKER" | "DAILY_PNL" | "DERIVED" | "ESTIMATE";
+export type AccountFieldSource = "BROKER" | "SETTLEMENT" | "DAILY_PNL" | "DERIVED" | "ESTIMATE";
 
 export type AccountSummaryField =
   | "equity"
@@ -97,7 +97,7 @@ export interface AccountSummary {
   field_sources?: Partial<Record<AccountSummaryField, AccountFieldSource>>;
   /** F-97：来源为 ESTIMATE 的字段名列表（field_sources 的派生视图）。 */
   estimated_fields?: AccountSummaryField[];
-  source?: "LOCAL" | "BROKER";
+  source?: "LOCAL" | "BROKER" | "SETTLEMENT";
   broker_checked_at?: string | null;
   account_id?: number | null;
   /** 默认 self；owner_id 为显式 owner 视图。 */
@@ -107,6 +107,13 @@ export interface AccountSummary {
   aggregate?: boolean;
   pnl_scope?: "account" | "owned" | "aggregate";
   daily_pnl_available?: boolean;
+  /** 账户资金是否可用：仅柜台 Balance（客户权益）为 true；本地日切/估算不得冒充账户权益。 */
+  funds_available?: boolean;
+  /** 最后结算单日期（仅 SETTLEMENT 来源）。 */
+  funds_as_of?: string | null;
+  /** 资金快照/结算单写入时间（用于来源时间展示）。 */
+  funds_checked_at?: string | null;
+  funds_unavailable_reason?: "NO_BROKER_SNAPSHOT" | "BROKER_BALANCE_MISSING" | null;
   pnl_instances?: number;
   pnl_account_id?: number | null;
 }

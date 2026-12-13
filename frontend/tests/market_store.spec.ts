@@ -1320,8 +1320,10 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
 
   it("跨交易日重新激活：旧交易日 tickSeries 被丢弃，bars 保留", () => {
     const market = useMarketStore();
-    const { base } = currentTradingDay("rb");
-    const staleTs = base - 2 * 86_400_000; // 两个自然日前，必在当前交易日窗口外
+    const { start } = currentTradingDay("rb");
+    // 用交易日窗口起点回退，避免周日 21:00 后切换到下周一交易日时
+    // base-2 天落进周五夜盘~周一的长窗口内，导致时间敏感失败。
+    const staleTs = start - 2 * 86_400_000;
     market.tickSeries = { rb: [{ ts: staleTs, price: 3032, avg: null }] };
     market.bars = { "rb@1m": [] };
 

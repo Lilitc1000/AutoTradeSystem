@@ -62,12 +62,20 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 const summary = computed(() => account.summary);
 const updatedAtLabel = computed(() => snapshotTimeLabel(account.lastUpdatedAt));
 
+/** 只有柜台 Balance（客户权益）才视为账户资金可用；本地日切只包含策略切片，
+ *  不能冒充账户总权益。旧后端无 funds_available 时回退 source==="BROKER"。 */
+const fundsAvailable = computed(() => {
+  const value = summary.value;
+  if (!value) return false;
+  return value.funds_available ?? value.source === "BROKER";
+});
+
 function money(value: string | null | undefined): string {
-  return hasAccount.value ? fmt(value) : "--";
+  return hasAccount.value && fundsAvailable.value ? fmt(value) : "--";
 }
 
 function riskText(): string {
-  if (!hasAccount.value || !summary.value) return "--";
+  if (!hasAccount.value || !fundsAvailable.value || !summary.value) return "--";
   const ratio = summary.value.risk_ratio;
   if (ratio === undefined || ratio === null || ratio === "") return "--";
   return `${(Number(ratio) * 100).toFixed(1)}%`;
@@ -139,48 +147,59 @@ watch(scopeKey, () => resetDrawer());
       <span class="source-caption">资金来源</span>
       <SourceBadge
         :source="summary.source"
-        :checked-at="summary.broker_checked_at"
+        :checked-at="summary.funds_checked_at ?? summary.broker_checked_at"
         broker-label="柜台资金快照"
-        local-label="本地估算"
+        settlement-label="最后结算单"
+        :local-label="fundsAvailable ? '本地估算' : '资金不可用'"
         :failed="dataFailed"
       />
+      <span v-if="summary.funds_as_of" class="source-caption num" data-testid="funds-as-of">最后结算 {{ summary.funds_as_of }}</span>
       <span v-if="summary.daily_pnl_available === false" class="source-caption">日切快照不可用</span>
       <span v-if="account.lastUpdatedAt" class="source-caption num update-time" data-testid="summary-updated-at">
         更新于 {{ updatedAtLabel }}
       </span>
     </div>
+    <n-alert
+      v-if="hasAccount && summary && !fundsAvailable"
+      type="warning"
+      :bordered="false"
+      class="desk-alert"
+      data-testid="funds-unavailable"
+    >
+      柜台资金不可用，权益/可用资金/保证金暂不展示
+    </n-alert>
 
     <n-spin :show="firstLoad && hasAccount">
       <div class="metrics">
         <div class="metric">
           <div class="metric-label">
-            总权益<span v-if="hasAccount && summary" class="metric-source" data-testid="summary-equity-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "equity", summary.equity)) }}）</span>
+            总权益<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-equity-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "equity", summary.equity)) }}）</span>
           </div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.equity) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-equity">{{ money(summary?.equity) }}</div>
         </div>
         <div class="metric">
           <div class="metric-label">可用资金</div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.available) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-available">{{ money(summary?.available) }}</div>
         </div>
         <div class="metric">
           <div class="metric-label">
-            保证金占用<span v-if="hasAccount && summary" class="metric-source" data-testid="summary-margin-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "margin_used", summary.margin_used)) }}）</span>
+            保证金占用<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-margin-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "margin_used", summary.margin_used)) }}）</span>
           </div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount }">{{ money(summary?.margin_used) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-margin">{{ money(summary?.margin_used) }}</div>
         </div>
         <div class="metric">
           <div class="metric-label">风险度</div>
-          <div class="metric-value num" :class="hasAccount && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''">{{ riskText() }}</div>
+          <div class="metric-value num" :class="fundsAvailable && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''" data-testid="summary-risk">{{ riskText() }}</div>
         </div>
         <div class="metric">
           <div class="metric-label">
-            浮动盈亏<span v-if="hasAccount && summary" class="metric-source" data-testid="summary-unrealized-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "unrealized", summary.unrealized)) }}）</span>
+            浮动盈亏<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-unrealized-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "unrealized", summary.unrealized)) }}）</span>
           </div>
-          <div class="metric-value num" :class="hasAccount ? changeClass(summary?.unrealized ? Number(summary.unrealized) : null) : ''">{{ money(summary?.unrealized) }}</div>
+          <div class="metric-value num" :class="fundsAvailable && summary?.unrealized ? changeClass(Number(summary.unrealized)) : ''" data-testid="summary-unrealized">{{ money(summary?.unrealized) }}</div>
         </div>
         <div class="metric">
           <div class="metric-label">当日已实现</div>
-          <div class="metric-value num" :class="hasAccount ? changeClass(summary?.realized ? Number(summary.realized) : null) : ''">{{ money(summary?.realized) }}</div>
+          <div class="metric-value num" :class="fundsAvailable && summary?.realized ? changeClass(Number(summary.realized)) : ''" data-testid="summary-realized">{{ money(summary?.realized) }}</div>
         </div>
       </div>
     </n-spin>

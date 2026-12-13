@@ -433,6 +433,8 @@ class TestAccountSummaryBalance:
         assert result["available"] == "80000"
         assert result["equity"] != result["available"]
         assert result["source"] == "BROKER"
+        assert result["funds_available"] is True
+        assert result["funds_unavailable_reason"] is None
         assert result["risk_ratio"] == "0.1"
         # F-97：五项均有柜台字段时逐字段标 BROKER。
         assert result["field_sources"] == {
@@ -488,6 +490,7 @@ class TestAccountSummaryBalance:
         assert result["field_sources"]["realized"] == "DAILY_PNL"
         assert result["field_sources"]["unrealized"] == "DAILY_PNL"
         assert result["field_sources"]["available"] == "BROKER"
+        assert result["funds_available"] is True
         assert "margin_used" in result["estimated_fields"]
 
     async def test_missing_available_is_derived_not_zero(

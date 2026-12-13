@@ -1,4 +1,4 @@
-/** 时间展示纯函数：柜台时间原样、缺失“未知”、不换算。 */
+/** 时间展示纯函数：柜台原样、成交 UTC 转本地、缺失“未知”。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -18,10 +18,11 @@ describe("时间展示", () => {
     expect(brokerOrderTime(null, null)).toBe(UNKNOWN_TIME_TEXT);
   });
 
-  it("柜台成交时间去 T/时区后缀后原样展示，不换算时钟", () => {
-    const raw = "2026-11-10T09:01:20+00:00";
-    // 若做时区换算，Asia/Shanghai 会变成 17:01；这里必须仍是 09:01。
-    expect(brokerTradeTime(raw)).toBe("2026-11-10 09:01:20");
+  it("带时区成交时间按浏览器本地时区展示；naive bar/时间原样", () => {
+    // DB 订单/成交 ts 是 UTC aware；CST 下 09:01Z 必须显示为 17:01。
+    expect(brokerTradeTime("2026-11-10T09:01:20+00:00")).toBe("2026-11-10 17:01:20");
+    expect(brokerTradeTime("2026-11-10T09:01:20+08:00")).toBe("2026-11-10 09:01:20");
+    // K 线 bar ts 是 naive 本地墙钟，不能再次换算。
     expect(brokerTradeTime("2026-11-10T09:01")).toBe("2026-11-10 09:01");
     expect(brokerTradeTime("09:01:20")).toBe("09:01:20");
     expect(brokerTradeTime(null)).toBe(UNKNOWN_TIME_TEXT);

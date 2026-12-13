@@ -530,6 +530,8 @@ class TestAccountSummaryAggregation:
         assert result["pnl_account_id"] == 501
         assert result["pnl_scope"] == "account"
         assert result["daily_pnl_available"] is True
+        assert result["funds_available"] is False
+        assert result["funds_unavailable_reason"] == "NO_BROKER_SNAPSHOT"
         assert result["aggregate"] is False
 
     async def test_balance_missing_does_not_fall_back_to_available(
@@ -547,7 +549,39 @@ class TestAccountSummaryAggregation:
         assert result["equity"] == "120000"  # 本地日切聚合，不是 Available
         assert result["equity_source"] == "LOCAL"
         assert result["source"] == "BROKER"
+        assert result["funds_available"] is False
+        assert result["funds_unavailable_reason"] == "BROKER_BALANCE_MISSING"
         assert result["estimated"] is False  # 有可用本地日切，不是盲目估算
+
+    async def test_settlement_fallback_is_explicit_not_local_estimate(
+        self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await self._seed(trading_db)
+        async with trading_db.session() as session:
+            session.add(
+                models.Settlement(
+                    account_id=501,
+                    date=datetime(2026, 11, 24, 16, 0, tzinfo=UTC),
+                    source="ctp",
+                    diff_summary={
+                        "equity": "997850.57",
+                        "cash": {"balance": "997850.57", "available": "997850.57", "margin": "0"},
+                    },
+                )
+            )
+        monkeypatch.setattr(trading_shared, "database", trading_db)
+
+        async def _no_broker_account(_account_id: int):
+            return None, None
+
+        monkeypatch.setattr(account_summary_module, "_broker_account_snapshot", _no_broker_account)
+        result = await account_summary_module.account_summary(_admin(), account_id=501)
+        assert result["equity"] == "997850.57"
+        assert result["available"] == "997850.57"
+        assert result["source"] == "SETTLEMENT"
+        assert result["funds_available"] is True
+        assert result["funds_as_of"] == "2026-11-24"
+        assert result["field_sources"]["equity"] == "SETTLEMENT"
 
     async def test_balance_present_marks_broker_equity_source(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -565,6 +599,7 @@ class TestAccountSummaryAggregation:
         result = await account_summary_module.account_summary(_admin(), account_id=501)
         assert result["equity"] == "130000"
         assert result["equity_source"] == "BROKER"
+        assert result["funds_available"] is True
         assert result["available"] == "900000"
 
 
