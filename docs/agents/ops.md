@@ -326,6 +326,36 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
   curl -s http://127.0.0.1:8000/healthz | grep -o '"md_gateway":[a-z]*'
   ```
 
+## GitHub Actions 与云端凭据（2026-12-13）
+
+- CI 模板：`.github/workflows/ci.yml`，只跑 backend/frontend lint、mypy、pytest、Vitest；
+  **不放任何部署凭据**。
+- 部署必须独立 workflow，并绑定 GitHub `environment: production`（required reviewers +
+  branch/tag 限制）；禁止在 `pull_request` / `pull_request_target` 中注入生产 secrets。
+- 服务器地址/用户名放 GitHub **Variables**（如 `DEPLOY_HOST`/`DEPLOY_USER`）；
+  SSH 私钥、`known_hosts` 放 **Environment Secrets**；不要在 workflow 写 IP/密码。
+- 优先云厂商 OIDC（`permissions: id-token: write`），不使用长期 AccessKey；
+  VPS + SSH 仅用专用部署用户、SSH key、固定 known_hosts，不用密码/root。
+- 运行时 `.env` 只在服务器（0600）或云 Secret Manager；CI 不把 `.env` 当 artifact，
+  不 `cat`/`echo` 密码，不把密码写入镜像/仓库。
+- 镜像推 GHCR，服务器按 digest 拉取；迁移/重启由部署 workflow 调服务器固定脚本，
+  不把 DB/Redis/CTP 密码传给 CI。
+
+## 新机器初始化 / 本地文件
+
+| 文件/目录 | 是否入库 | 新机器怎么恢复 |
+|---|---|---|
+| `.devcontainer/.env` | 否（gitignore） | `cp .devcontainer/.env.example .devcontainer/.env`，再 `python3 scripts/dev/ensure_env.py --env dev`；CTP/TQ/admin 凭据由用户填 |
+| `.devcontainer/.env.bak.*` | 否 | 本机备份，不迁移；需要时从旧机安全拷贝 |
+| `backend/data/` | 否（gitignore） | 行情/备份/验收数据不随仓库走；从 `backend/data/backups` 或验收证据恢复，空环境按管道重新生成 |
+| `backend/data/trading_calendar.json` | 否 | 首次运行自动拉取/缓存；不可用时 fail-closed |
+| `backend/data/main_contract_history.json`、`roll_events*` | 否 | 由维护/换月脚本生成，按管道重建 |
+| `.venv/`、`frontend/node_modules/`、各 cache | 否 | `pip install -e "backend[dev]"` / `cd frontend && npm ci` 重建 |
+| `.opencode/` | 否 | AI 工具本地薄壳，不影响项目运行；换工具按角色卡重建 |
+| `.devcontainer/logs/`、`backend/flow*` | 否 | 运行时产物，不迁移 |
+
+> 原则：**代码/模板入库，密钥/数据/运行时产物不入库**；新机器只靠 README/角色卡 + 示例文件即可重建。
+
 ## 凭据地图（只记位置与通道，密码一律不写进任何文件，含本文件）
 
 | 凭据 | 密码存放位置 | agent 使用通道 |
