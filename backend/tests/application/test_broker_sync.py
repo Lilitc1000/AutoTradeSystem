@@ -34,7 +34,6 @@ from tests.support.protective import patch_protective_database
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_order_snapshot_backfills_missing_front_session_without_duplicate_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -63,6 +62,7 @@ async def test_order_snapshot_backfills_missing_front_session_without_duplicate_
     assert orders[0].session_id == 2
     assert orders[0].quantity == Decimal("2")
 
+
 async def test_order_snapshot_with_other_session_does_not_merge_local_order(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -88,6 +88,7 @@ async def test_order_snapshot_with_other_session_does_not_merge_local_order(
     assert {order.order_id for order in orders} == {"local-old", "ctp:1:2:101"}
     local = next(order for order in orders if order.order_id == "local-old")
     assert (local.front_id, local.session_id) == (9, 10)
+
 
 async def test_order_snapshot_quantity_uses_volume_total_original(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -117,6 +118,7 @@ async def test_order_snapshot_quantity_uses_volume_total_original(
         )
     assert order.quantity == Decimal("3")
     assert order.filled_quantity == Decimal("1")
+
 
 async def test_ambiguous_unbound_order_ref_with_full_three_tuple_creates_external_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -163,6 +165,7 @@ async def test_ambiguous_unbound_order_ref_with_full_three_tuple_creates_externa
         for order in orders
         if order.order_id in {"local-a", "local-b"}
     )
+
 
 async def test_existing_fill_is_not_written_as_order_filled_quantity(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -213,6 +216,7 @@ async def test_existing_fill_is_not_written_as_order_filled_quantity(
     assert orders[0].filled_quantity == Decimal("1")  # 不被 Volume 当累计量
     assert orders[0].status == "PARTIAL"
 
+
 async def test_missing_order_snapshot_creates_marked_placeholder(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交快照无订单快照时创建占位订单，标记委托量未知且不冒充 FILLED。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
@@ -242,6 +246,7 @@ async def test_missing_order_snapshot_creates_marked_placeholder(db: Database, m
     assert len(trades) == 1
     assert trades[0].quantity == Decimal("2")
 
+
 async def test_order_snapshot_persists_broker_times_verbatim(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """快照的 InsertTime/TradingDay 原样落 orders，不拼日期/不转时区。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
@@ -263,6 +268,7 @@ async def test_order_snapshot_persists_broker_times_verbatim(db: Database, monke
     assert order.broker_insert_time == "09:01:02"
     assert order.broker_trading_day == "20261114"
 
+
 async def test_trade_placeholder_order_keeps_broker_trading_day(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交兜底订单无 InsertTime，但必须原样保留柜台 TradeDate。"""
     monkeypatch.setattr(broker_sync_module, "database", db)
@@ -281,6 +287,7 @@ async def test_trade_placeholder_order_keeps_broker_trading_day(db: Database, mo
     assert order.order_id == "ctp:trade:901"
     assert order.broker_insert_time is None
     assert order.broker_trading_day == "20261113"
+
 
 async def test_trade_snapshot_missing_commission_counts_and_warns(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -307,6 +314,7 @@ async def test_trade_snapshot_missing_commission_counts_and_warns(
         "成交补拉缺少手续费" in record.getMessage() and "TR-1" in record.getMessage() for record in caplog.records
     )
 
+
 async def test_trade_snapshot_zero_commission_counts_and_warns(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -331,6 +339,7 @@ async def test_trade_snapshot_zero_commission_counts_and_warns(
     assert any(
         "成交补拉手续费为 0" in record.getMessage() and "TR-1" in record.getMessage() for record in caplog.records
     )
+
 
 async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -392,6 +401,7 @@ async def test_broker_snapshot_rebuilds_protective_orders_idempotently(
     assert len(rows) == 2
     assert {row.protective_id for row in rows} == ids
 
+
 async def test_broker_snapshot_without_protective_params_creates_no_bracket(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,6 +428,7 @@ async def test_broker_snapshot_without_protective_params_creates_no_bracket(
     async with db.session() as session:
         count = (await session.execute(select(func.count()).select_from(models.ProtectiveOrder))).scalar_one()
     assert count == 0
+
 
 async def test_ambiguous_trade_order_ref_is_skipped_not_merged(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """成交 OrderRef 对应多个本地订单时不猜测归属（跨会话误合并防护）。"""

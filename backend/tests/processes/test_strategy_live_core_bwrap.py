@@ -32,7 +32,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="环境无 bwrap")
 class TestRealBwrapZeroTradeOrderBus:
     """R-23.5 T3：真实 bwrap 下的恶意 CODE 不得产生 trade.order / intent。

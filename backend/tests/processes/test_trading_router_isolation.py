@@ -32,7 +32,6 @@ from ._trading_router_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 class TestAccountIsolation:
     async def _seed(self, db: Database) -> None:
         async with db.session() as session:
@@ -364,6 +363,7 @@ class TestAccountIsolation:
         assert aggregated["ok"] is False
         assert aggregated["status"] in {"unknown", "error"}
 
+
 class TestAccountScopeDefaults:
     """列表默认只返回当前用户自有账号，显式筛选才扩到他人/全量。"""
 
@@ -482,6 +482,7 @@ class TestAccountScopeDefaults:
             await orders_module.list_orders(user_a, status=None, instance_id=None, aggregate=True, limit=100)
         assert exc.value.status_code == 403
 
+
 class TestAccountSummaryAggregation:
     """account_id 明确时按账号下全部实例聚合，禁止单行冒充。"""
 
@@ -565,6 +566,7 @@ class TestAccountSummaryAggregation:
         assert result["equity"] == "130000"
         assert result["equity_source"] == "BROKER"
         assert result["available"] == "900000"
+
 
 class TestTradeAccountAttribution:
     """订单 A + 成交 B 的不一致历史行不得同时出现在 A/B。"""

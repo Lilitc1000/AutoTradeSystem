@@ -283,6 +283,7 @@ class TestCodeReplay:
         assert blocked
         assert blocked[-1].payload["owner_intent_key"] == close_intent.intent_key
 
+
 class TestCodeOpenLotsAndProtection:
     """C3 review P0：CODE ``ctx.open`` 的 lots/stop/take 必须全链路透传。"""
 
@@ -423,6 +424,7 @@ class TestCodeOpenLotsAndProtection:
             if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "PROTECTION_INVALID"
         ]
         assert rejected
+
 
 class TestCodeSandboxRuntime:
     @pytest.mark.asyncio

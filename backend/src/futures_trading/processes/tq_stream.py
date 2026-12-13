@@ -61,7 +61,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 import time
 from collections.abc import Callable
@@ -75,6 +74,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.settings import persist_bars_enabled
+from futures_trading.common.tq_credentials import load_tq_credentials
 from futures_trading.processes.bar_persist import (
     append_canonical_bars,
     persist_tick_bar,
@@ -355,33 +355,7 @@ def _detect_startup_gap(symbol: str, latest: datetime | None, first: datetime) -
 
 def _load_credentials() -> tuple[str, str]:
     """凭据加载：环境变量明文 → .env 明文 → .env 密文（TQ_*_ENC，Fernet 解密）。"""
-    user = os.getenv("TQ_USER", "")
-    pwd = os.getenv("TQ_PASS", "")
-    if user and pwd:
-        return user, pwd
-    env_file = Path(__file__).resolve().parents[4] / ".devcontainer" / ".env"
-    if not env_file.exists():
-        return "", ""
-    user_plain = pass_plain = user_enc = pass_enc = ""
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("TQ_USER="):
-            user_plain = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("TQ_PASS="):
-            pass_plain = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("TQ_USER_ENC="):
-            user_enc = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("TQ_PASS_ENC="):
-            pass_enc = line.split("=", 1)[1].strip().strip('"')
-    if user_plain and pass_plain:
-        return user_plain, pass_plain
-    if user_enc and pass_enc:
-        try:
-            from futures_trading.common.crypto import decrypt
-
-            return decrypt(user_enc), decrypt(pass_enc)
-        except Exception:  # noqa: BLE001 - 凭证解密失败（密钥轮换等）按未配置回退空
-            return "", ""
-    return "", ""
+    return load_tq_credentials(Path(__file__).resolve().parents[4] / ".devcontainer" / ".env")
 
 
 def _settings() -> Settings:

@@ -67,7 +67,6 @@ POSITION_ROWS = [
 ]
 
 
-
 async def test_fill_completes_and_triggers_snapshot_callback(
     runner_db: Database,
 ) -> None:
@@ -107,6 +106,7 @@ async def test_fill_completes_and_triggers_snapshot_callback(
         )
         == 1
     )
+
 
 async def test_retryable_failure_budget_is_five_then_manual_required(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -149,6 +149,7 @@ async def test_retryable_failure_budget_is_five_then_manual_required(
         >= 1
     )
 
+
 async def test_pure_wait_does_not_consume_failures_but_deadline_does(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -173,6 +174,7 @@ async def test_pure_wait_does_not_consume_failures_but_deadline_does(
     assert task.retryable_failure_count == 0
     assert task.wait_round_count > 0
     assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
+
 
 async def test_partial_fill_retries_remaining_with_new_attempt(
     runner_db: Database,
@@ -211,6 +213,7 @@ async def test_partial_fill_retries_remaining_with_new_attempt(
     # 第二次只报剩余 1 手，不重报已成交部分。
     assert Decimal(executor.calls[1].quantity) == Decimal("1")
 
+
 async def test_partial_fill_user_cancel_supersedes_without_retry(
     runner_db: Database,
 ) -> None:
@@ -245,6 +248,7 @@ async def test_partial_fill_user_cancel_supersedes_without_retry(
     assert len(executor.calls) == 1
     assert await _count(db, Order) == 1
 
+
 async def test_partial_fill_external_cancel_without_audit_supersedes(
     runner_db: Database,
 ) -> None:
@@ -275,6 +279,7 @@ async def test_partial_fill_external_cancel_without_audit_supersedes(
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
     assert await _count(db, Order) == 1
+
 
 async def test_unresolved_attempt_same_key_is_not_resubmitted(
     runner_db: Database,
@@ -316,6 +321,7 @@ async def test_unresolved_attempt_same_key_is_not_resubmitted(
     assert executor.calls == []
     assert await _count(db, Order) == 1
 
+
 async def test_expired_lease_recovers_without_new_order(
     runner_db: Database,
 ) -> None:
@@ -354,6 +360,7 @@ async def test_expired_lease_recovers_without_new_order(
     assert executor.calls == []
     assert await _count(db, AuditLog, AuditLog.action == "manual_close.task.recovered") == 1
 
+
 async def test_live_lease_is_not_stolen(runner_db: Database) -> None:
     db = runner_db
     account_id = await _seed_account(db)
@@ -373,6 +380,7 @@ async def test_live_lease_is_not_stolen(runner_db: Database) -> None:
     task = await _load_task(db, task_pk)
     assert task.lease_owner == "live-gateway"
     assert executor.calls == []
+
 
 async def test_external_cancel_supersedes_without_retry(runner_db: Database) -> None:
     """用户撤单审计 → 视为外部接管：转人工、不重报、不自动撤单。"""
@@ -399,6 +407,7 @@ async def test_external_cancel_supersedes_without_retry(runner_db: Database) -> 
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
     assert await _count(db, Order) == 1
+
 
 async def test_executor_self_cancel_retries_with_new_attempt(
     runner_db: Database,
@@ -445,6 +454,7 @@ async def test_executor_self_cancel_retries_with_new_attempt(
     assert attempts[0].idempotency_key != attempts[1].idempotency_key
     assert Decimal(task.total_filled) == Decimal("2")
 
+
 async def test_external_terminal_cancel_without_audit_supersedes_without_retry(
     runner_db: Database,
 ) -> None:
@@ -471,6 +481,7 @@ async def test_external_terminal_cancel_without_audit_supersedes_without_retry(
     assert await runner.run_once() == 0
     assert len(executor.calls) == 1
     assert await _count(db, Order) == 1
+
 
 async def test_overlap_treats_null_signal_order_as_other_reduction(
     runner_db: Database,

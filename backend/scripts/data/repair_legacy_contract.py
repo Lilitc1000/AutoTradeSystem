@@ -343,6 +343,18 @@ def _apply_file(
     }
 
 
+def _apply_one(
+    path: Path,
+    data_root: Path,
+    backup_dir: Path,
+    target: object,
+) -> tuple[dict[str, Any] | None, Exception | None]:
+    try:
+        return _apply_file(path, data_root, backup_dir, cast(dict[int, str], target)), None
+    except Exception as exc:  # noqa: BLE001 - 已改文件必须先落 manifest
+        return None, exc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="回填 1m contract（TQ day 证据；默认 dry-run）")
     parser.add_argument("--start", required=False, help="起始交易日 YYYY-MM-DD")
@@ -449,62 +461,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     backup_root = Path(args.backup_root) if args.backup_root else data_root / DEFAULT_BACKUP_SUBDIR
-    timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    backup_dir = backup_root / timestamp
-    backup_dir.mkdir(parents=True, exist_ok=False)
-    manifest_path = backup_dir / MANIFEST_NAME
-    entries: list[dict[str, Any]] = []
+    from scripts.repair.apply_manifest import apply_with_manifest
 
-    def _persist_manifest() -> None:
-        """落 manifest（逐文件刷新；中途失败也能回滚已改文件）。"""
-        _write_json(
-            manifest_path,
-            {
-                "generated_at": datetime.now().isoformat(),
-                "data_root": str(data_root),
-                "entries": entries,
-                "report": report,
-            },
-        )
-
-    failure: Exception | None = None
-    for path, targets in file_targets.items():
-        try:
-            entry = _apply_file(path, data_root, backup_dir, targets)
-        except Exception as exc:  # noqa: BLE001 - 已改文件必须先落 manifest
-            failure = exc
-            break
-        if entry is not None:
-            entries.append(entry)
-            print(
-                f"[apply] {entry['relpath']} 更新 {entry['changed_rows']} 行 "
-                f"(sha {entry['sha256_before'][:12]}→{entry['sha256_after'][:12]})",
-                flush=True,
-            )
-            try:
-                _persist_manifest()
-            except OSError as exc:
-                failure = exc
-                break
-    try:
-        _persist_manifest()
-    except OSError as exc:
-        print(f"[错误] manifest 写入失败，回滚不可用: {exc}", flush=True)
-        return 2
-    report["manifest"] = str(manifest_path)
-    if args.report_json:
-        _write_json(Path(args.report_json), report)
-    if failure is not None:
-        print(
-            f"[错误] apply 中途失败（已处理 {len(entries)} 个文件，manifest 已保留，可用 --rollback 恢复）：{failure}",
-            flush=True,
-        )
-        return 2
-    print(
-        f"[完成] 写入 {len(entries)} 个文件；manifest={manifest_path}",
-        flush=True,
+    return apply_with_manifest(
+        file_targets.items(),
+        data_root=data_root,
+        backup_root=backup_root,
+        manifest_name=MANIFEST_NAME,
+        report=report,
+        report_json=Path(args.report_json) if args.report_json else None,
+        apply_file=_apply_one,
+        write_json=_write_json,
+        resolve_data_root=False,
     )
-    return 0
 
 
 if __name__ == "__main__":

@@ -54,7 +54,6 @@ POSITION_ROWS = [
 ]
 
 
-
 class FakeClock:
     """可手动推进的时钟（runner 的 claim/deadline 统一使用同一来源）。"""
 
@@ -66,6 +65,7 @@ class FakeClock:
 
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+
 
 class FakeGateway:
     def __init__(
@@ -86,6 +86,7 @@ class FakeGateway:
 
     def account_snapshot(self) -> dict[str, Any]:
         return {"Balance": "100000"}
+
 
 class FakeExecutor:
     """最小执行器：按行为写订单投影，并记录是否被调用/撤单。"""
@@ -212,6 +213,7 @@ class FakeExecutor:
         self.cancel_calls.append(args)
         raise AssertionError("人工平仓执行器不得自动撤单")
 
+
 class FakeSession:
     def __init__(
         self,
@@ -226,12 +228,14 @@ class FakeSession:
         self.reconciled = reconciled
         self.resync_complete = True
 
+
 @pytest.fixture
 async def runner_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     """runner 与出口占位共用同一个测试库；不触碰真实 Redis/CTP。"""
     monkeypatch.setattr(runner_module, "database", db)
     monkeypatch.setattr(order_projection_module, "database", db)
     return db
+
 
 async def _seed_account(db: Database) -> int:
     async with db.session() as session:
@@ -252,9 +256,11 @@ async def _seed_account(db: Database) -> int:
         await session.flush()
         return int(account.id)
 
+
 async def _load_task(db: Database, task_pk: int) -> ManualCloseTask:
     async with db.session() as session:
         return (await session.execute(select(ManualCloseTask).where(ManualCloseTask.id == task_pk))).scalar_one()
+
 
 async def _load_legs(db: Database, task_pk: int) -> list[ManualCloseLeg]:
     async with db.session() as session:
@@ -265,6 +271,7 @@ async def _load_legs(db: Database, task_pk: int) -> list[ManualCloseLeg]:
                 )
             ).scalars()
         )
+
 
 async def _load_attempts(db: Database, task_pk: int) -> list[ManualCloseAttempt]:
     async with db.session() as session:
@@ -278,12 +285,14 @@ async def _load_attempts(db: Database, task_pk: int) -> list[ManualCloseAttempt]
             ).scalars()
         )
 
+
 async def _count(db: Database, model: Any, *where: Any) -> int:
     async with db.session() as session:
         stmt = select(func.count()).select_from(model)
         for condition in where:
             stmt = stmt.where(condition)
         return int((await session.execute(stmt)).scalar_one())
+
 
 async def _make_task(
     db: Database,
@@ -339,6 +348,7 @@ async def _make_task(
             await session.flush()
             leg_ids.append(int(leg.id))
         return int(task.id), task.task_id, leg_ids
+
 
 async def _seed_attempt(
     db: Database,
@@ -414,11 +424,13 @@ async def _seed_attempt(
         await session.flush()
     return attempt_pk, command.idempotency_key
 
+
 async def _load_ownership(db: Database, pk: int) -> StrategyPositionOwnership:
     async with db.session() as session:
         return (
             await session.execute(select(StrategyPositionOwnership).where(StrategyPositionOwnership.id == pk))
         ).scalar_one()
+
 
 async def _release_audits(db: Database) -> list[dict[str, Any]]:
     async with db.session() as session:
@@ -426,6 +438,7 @@ async def _release_audits(db: Database) -> list[dict[str, Any]]:
             await session.execute(select(AuditLog).where(AuditLog.action == runner_module.AUDIT_OWNERSHIP_RELEASED))
         ).scalars()
         return [dict(row.detail) for row in rows]
+
 
 async def _seed_ownership(
     db: Database,
@@ -460,6 +473,7 @@ async def _seed_ownership(
         await session.flush()
         return int(row.id)
 
+
 def _runner(
     sessions: dict[int, Any],
     clock: FakeClock,
@@ -474,6 +488,7 @@ def _runner(
         on_filled=on_filled,
     )
 
+
 async def _seed_owner(db: Database) -> int:
     """保护单/换月计划需要非空 owner_id（web_users FK）。"""
     async with db.session() as session:
@@ -486,8 +501,10 @@ async def _seed_owner(db: Database) -> int:
         await session.flush()
         return int(user.id)
 
+
 def _symbol_of(contract: str) -> str:
     return "".join(ch for ch in contract if not ch.isdigit())
+
 
 async def _seed_protective(
     db: Database,
@@ -529,11 +546,13 @@ async def _seed_protective(
         await session.flush()
         return str(row.protective_id)
 
+
 async def _load_protective(db: Database, protective_id: str) -> ProtectiveOrder:
     async with db.session() as session:
         return (
             await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
         ).scalar_one()
+
 
 async def _auto_cancel_audits(db: Database) -> list[dict[str, Any]]:
     async with db.session() as session:
@@ -546,6 +565,7 @@ async def _auto_cancel_audits(db: Database) -> list[dict[str, Any]]:
         ).scalars()
         return [dict(row.detail) for row in rows]
 
+
 async def _completed_audit_detail(db: Database, task_id: str) -> dict[str, Any]:
     async with db.session() as session:
         rows = (
@@ -555,6 +575,7 @@ async def _completed_audit_detail(db: Database, task_id: str) -> dict[str, Any]:
             if row.detail.get("task_id") == task_id:
                 return dict(row.detail)
     raise AssertionError(f"未找到任务完成审计 task_id={task_id}")
+
 
 async def _seed_roll_plan(
     db: Database,
@@ -585,6 +606,7 @@ async def _seed_roll_plan(
         )
         await session.flush()
     return plan_id
+
 
 async def _seed_open_order(
     db: Database,

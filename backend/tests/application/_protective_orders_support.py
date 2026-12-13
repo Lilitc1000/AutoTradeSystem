@@ -37,11 +37,13 @@ async def protective_db(db: Database, monkeypatch: pytest.MonkeyPatch) -> Databa
     patch_protective_database(monkeypatch, db)
     return db
 
+
 def _broker_rows() -> list[dict[str, Any]]:
     return [
         {"InstrumentID": "rb2701", "PosiDirection": "2", "Position": "1"},
         {"InstrumentID": "hc2701", "PosiDirection": "3", "Position": "1"},
     ]
+
 
 @pytest.fixture
 async def holding(protective_db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
@@ -52,6 +54,7 @@ async def holding(protective_db: Database, monkeypatch: pytest.MonkeyPatch) -> D
 
     monkeypatch.setattr(protective_query, "_broker_position_snapshot", _snapshot)
     return protective_db
+
 
 async def _seed(db: Database) -> tuple[int, int, int, int]:
     async with db.session() as session:
@@ -86,6 +89,7 @@ async def _seed(db: Database) -> tuple[int, int, int, int]:
         await _seed_fill(session, ca.id, "rb2701", "LONG", "3100")
         await _seed_fill(session, ca.id, "hc2701", "SHORT", "3150")
         return a.id, b.id, ca.id, cb.id
+
 
 async def _seed_fill(
     session: Any,
@@ -131,6 +135,7 @@ async def _seed_fill(
     await session.flush()
     return order.order_id
 
+
 async def _legacy_trailing_row(db: Database, owner_id: int, account_id: int) -> int:
     """直接插入旧 trailing 行（历史数据可读可撤，不迁移）。"""
     async with db.session() as session:
@@ -152,6 +157,7 @@ async def _legacy_trailing_row(db: Database, owner_id: int, account_id: int) -> 
         session.add(row)
         await session.flush()
         return int(row.id)
+
 
 async def _strategy_row(
     db: Database,
@@ -190,6 +196,7 @@ async def _strategy_row(
         session.add(row)
         await session.flush()
         return int(row.id)
+
 
 async def _seed_quantity_protective(
     db: Database,
@@ -236,11 +243,13 @@ async def _seed_quantity_protective(
         await session.flush()
     return protective_id
 
+
 async def _quantity_row(db: Database, protective_id: str) -> ProtectiveOrder:
     async with db.session() as session:
         return (
             await session.execute(select(ProtectiveOrder).where(ProtectiveOrder.protective_id == protective_id))
         ).scalar_one()
+
 
 async def _quantity_audits(db: Database) -> list[dict[str, Any]]:
     async with db.session() as session:
@@ -250,6 +259,7 @@ async def _quantity_audits(db: Database) -> list[dict[str, Any]]:
             )
         ).scalars()
         return [dict(row.detail) for row in rows]
+
 
 async def _sync_quantities(
     db: Database,
@@ -268,6 +278,7 @@ async def _sync_quantities(
             snapshot_at=now,
             **kwargs,
         )
+
 
 async def _create_list_row(
     *,
@@ -291,6 +302,7 @@ async def _create_list_row(
         owner_id=owner_id,
         oco_group=oco_group,
     )
+
 
 async def _seed_filter_rows(
     holding: Database,

@@ -16,9 +16,9 @@ from tests.support.trades import seed_filled_order
 pytestmark = pytest.mark.asyncio
 
 
-
 def _admin() -> models.WebUser:
     return models.WebUser(id=1, username="admin", password_hash="x", role="admin")
+
 
 async def _seed_account(db: Database, account_id: int, *, owner_id: int | None = None) -> None:
     """落一个交易账号（P2：admin 显式 account_id 也会校验账号存在）。"""
@@ -47,6 +47,7 @@ async def _seed_account(db: Database, account_id: int, *, owner_id: int | None =
         )
         await session.flush()
 
+
 async def _clear_trade_ledger(db: Database) -> None:
     """清空 orders/trades（部分用例需要脱离 fixture 的默认种子数据）。"""
     from sqlalchemy import text
@@ -54,6 +55,7 @@ async def _clear_trade_ledger(db: Database) -> None:
     async with db.engine.begin() as conn:
         await conn.execute(text("DELETE FROM trades"))
         await conn.execute(text("DELETE FROM orders"))
+
 
 async def _seed_filled_trade(
     db: Database,
@@ -86,6 +88,7 @@ async def _seed_filled_trade(
             price=price,
         )
         await session.commit()
+
 
 @pytest.fixture
 async def trading_db():

@@ -1852,6 +1852,114 @@ API 调用、DOM 结构、`data-testid`、scoped 样式作用域与交互行为�
   `cost_profiles_screenshots`、`market_bar_source_screenshots`）未在本批容器 lane 实跑，
   由批次门禁补跑；本批只搬移 fixture 默认值与路由骨架，用例/断言/视口未改。
 
+### 3.41 重复块价值筛选（2026-12-13）
+
+- **不是清零指标**：`clones`/`duplicated_lines` 是 ratchet 存量债；基线只减不增，不要求为 0。
+- **优先级**：生产代码 > 普通测试 > 迁移测试 > 纯 fixture/样式；当前重复主要集中在测试与样板。
+- **建议阈值**：生产代码 >=30 行且近期有改动先做；<20 行或长期稳定不做；测试仅在 setup/断言可读性受损时抽 helper。
+- **风险红线**：不得为降 clone 改状态机/事务/事件顺序、删除/弱化断言，或使用 ignore/exclude。
+- **判断顺序**：代码类型 → 重复行数 → 近期 churn → 重构风险/收益。
+- **执行入口**：`duplication.py check` 拦截新增；下降后 `baseline --update` 收紧；具体批次见 WQ-DUP/LF 系列。
+- **agent 必读**：backend/frontend 角色卡已新增同口径；reviewer 按该口径分级，不把“仍有重复”本身当问题。
+
+### 3.42 WQ-DUP6-BE 生产代码重复块收口（2026-12-13）
+
+范围：在 §3.41 价值筛选口径下，只处理 `backend/src` 与 `backend/scripts` 中
+有运行逻辑的生产重复块。不改业务行为/状态机/异常/日志顺序，不删除测试或断言，
+不新增 noqa/type ignore，不 commit。基线 HEAD `e280e77`（工作区含重复块准则
+文档未提交改动）。
+
+- **处理块**（按重复来源归并；原块号见 `jscpd-report.json`）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `strategy_live_intent_fills.py` ↔ `strategy_live_ir_fills.py`（`apply_external_close_fill`，29L） | 新增 `strategy_live_external_close.py::ExternalCloseFillsMixin`，两 mixin 继承并实现 `_external_close_binding`/`_external_close_ownership`/`_drop_external_close_ownership` 钩子；IR 的 `released_at/release_reason` 由共享逻辑按 `IrOwnership` 类型写回，事件顺序/载荷不变 |
+  | `strategy_live_code_gate.py` ↔ `strategy_live_ir_gate.py`（`set_bar_source_blocked`/`set_quote_blocked`/`set_live_blocked`/`set_draining` 等，29L+24L+23L） | 新增 `strategy_live_gate_common.py::LiveGateCommonMixin`；取消 PENDING OPEN 通过 `_cancel_pending_open_scope` 钩子分流（CODE=LiveIntentBook，IR=`_cancel_pending_opens` 并保留 INFO 日志），状态与事件分支逐字保留 |
+  | `execution/executor.py` 同步/异步追价汇总（26L） | 新增同文件 `_summarize_rounds()`：成交量/均价/结束日志/`ExecutionResult` 共用；同步路径仍返回 `round_orders[-1]` 并保留 `assert`，异步路径直接返回结果 |
+  | `repair_bar_metadata.py` ↔ `repair_legacy_contract.py`（apply + manifest 流程，31L） | 新增 `scripts/repair/apply_manifest.py::apply_with_manifest()`：备份目录、逐文件 manifest 刷新、失败保留 manifest、report 写入顺序共用；`_apply_one` 保留各脚本 `_apply_file` 与 `noqa: BLE001`，`data_root` 是否 resolve、`_write_json` 实现由调用方注入 |
+  | `fetch_contract_map.py` ↔ `fetch_secondary_contract_map.py`（`update_mapping`，29L） | `contract_map_io.update_mapping()` 承载完整入口；脚本以 `partial` 绑定 `AUDIT_NAME`/默认备份目录，`merge`/`coverage_error` 用 lambda 延迟解析模块全局，保证既有 monkeypatch 测试仍生效 |
+  | `fetch_tq.py` ↔ `tq_stream.py`（凭据加载，30L） | 新增 `common/tq_credentials.py::load_tq_credentials(env_file)`；两处仅保留传各自 `.env` 路径的一行 wrapper，解密失败回退空的行为不变（用 `contextlib.suppress` 避免新增 noqa） |
+
+  新文件已在 `backend/.module-boundaries.toml` 的 `domains.strategy` 显式登记；
+  `strategy_live_external_close.py`、`strategy_live_gate_common.py`、`apply_manifest.py`、
+  `tq_credentials.py` 均 <600 行。
+
+- **基线变化**（只更新 backend；frontend 维持 §3.40 的 46/880 不变）：
+  clones **94→86**、duplicated_lines **1904→1677**、percentage **0.7792%→0.6868%**、
+  sources **688→692**（新增 4 个 helper 模块）、总行数 244360→244167。基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope backend --reason "WQ-DUP6-BE 生产代码共享 helper 收口"`
+  生成；`.jscpd.json` 的 minTokens/minLines 与 ignore 未改，未新增/放宽排除项。
+- **覆盖保持**：只搬移重复实现并抽钩子，未删除测试、用例或断言；门禁新增文件均按
+  原包内约定命名。受影响 pytest 四组合计 **384 passed**：
+  - execution/strategy live 门禁与成交 **150 passed**（`test_execution.py`、
+    `test_strategy_live_runtime*.py`、`test_strategy_live_bar_source.py`、
+    `test_strategy_live_execution.py`、`test_strategy_core_draining.py`、
+    `test_strategy_live_core*.py`）；
+  - 合约映射/修复脚本 **46 passed**（`test_fetch_contract_map.py`、
+    `test_fetch_secondary_contract_map.py`、`test_fetch_tq.py`、
+    `test_repair_bar_metadata.py`、`test_repair_legacy_contract.py`）；
+  - `tq_stream` 四文件 **132 passed**；
+  - roll/gate **56 passed**（`test_roll_execution.py`、`test_roll_executor.py`、
+    `test_strategy_live_gate.py`）。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope backend` → **0**（86/1677/0.6868%）；
+  - `bash scripts/quality/ratchet.sh backend --base HEAD` → **0**（file-size/metrics/noqa/
+    typeignore/test-helpers/naming/duplication/domain-registry/module-boundaries/import-linter
+    全绿；duplication 仅收紧 INFO）；
+  - `backend/.venv/bin/ruff check src tests scripts migrations` → **0**；
+  - `backend/.venv/bin/mypy src` → **0**（360 source files）。
+- **剩余风险**：
+  - `contract_map_io.update_mapping` 的 `partial + lambda` 依赖调用期解析模块全局，换取
+    monkeypatch 兼容；若后续把脚本函数改名，需同步 lambda 内引用。
+  - repair 共享流程通过 `_apply_one` 保留各脚本 broad-except 与 manifest 语义；本地 import
+    `apply_with_manifest` 仅为避免新增 E402，不改变运行期行为。
+  - 未处理剩余生产块：`platform/backtest_scan_protocol` ↔ `validation_protocol`（24L）、
+    `strategy_live_intent_orders.py` 内部（24L）、`router/settlement_imports.py` 内部（24L）、
+    `router/strategies.py` 内部（20L）、`refresh_roll_data.py` ↔ `maintenance.py`（21L），
+    留后续批次。
+
+### 3.43 WQ-DUP6-FE 生产代码重复块收口（2026-12-13）
+
+范围：在 §3.41 价值筛选口径下，只处理 `frontend/src` 生产代码中 >=20 行、等价且低风险的重复块。
+不改业务行为/API 契约/路由/props/emits/DOM/testid/样式语义；不动 `tests`/`e2e`/fixture；
+不新增 any/eslint-disable/依赖。基线 HEAD `e280e77`（工作区含 WQ-DUP6-BE 与重复块准则文档未提交改动）。
+
+- **处理块**（按重复来源归并；原块号见 jscpd 报告）：
+
+  | 重复来源 | 处理 |
+  |---|---|
+  | `api/trades.ts` ↔ `api/types.ts`（`TradeListItem` 与 `Trade` 同构，26L） | 删除重复接口，`TradeListItem` 改为 `export type TradeListItem = Trade`；列表响应/详情/调用方类型不变 |
+  | `components/BacktestTimeline.vue` ↔ `features/strategy/components/InstanceStatePanel.vue`（timeline CSS，23L×2） | 新增共享展示组件 `components/StateEventTimeline.vue`（根 `.timeline` 与 item/marker/body/top/event-* 样式）；`interactive` 控制回测点击定位与 hover，`metaMode` 区分回测执行链/实盘品种维度；`eventTimeText` 下沉 `lib/instance_monitor.ts` 两处复用 |
+  | `features/trading-desk/components/AllOrdersTab.vue` ↔ `OpenOrdersTab.vue`（loader/bind/ensureLoaded 22L、基础列 17L+11L） | 新增 `features/trading-desk/composables/useOrderTabList.ts`（scope/分页/loader/bind/ensureLoaded/applyFilter）与 `lib/order_table.ts`（基础列/详情列）；合约 testid、REJECTED 标签色、详情 testid 前缀由参数保留 |
+
+  新文件 `StateEventTimeline.vue`、`useOrderTabList.ts`、`order_table.ts` 均 <500 行（file_size warn
+  阈值），位于既有共享层/feature 内，未改 feature 边界地图。
+
+- **基线变化**：clones **46→40**、duplicated_lines **880→761**（≤800）、percentage
+  **0.7702%→0.6676%**、sources **623→629**（新增 3 个共享模块）、总行数 114251→113995。
+  `src` 单跑 **12→6 clones / 205→86 行**。基线由
+  `python3 scripts/quality/duplication.py baseline --update --scope frontend --reason "WQ-DUP6-FE 生产代码共享类型/组件/列定义收口"`
+  生成；backend 维持 86/1677 不变；`.jscpd.json` 配置/ignore 未改。
+- **覆盖保持**：只搬移类型/展示/列定义与查询样板，未删除测试或断言；DOM 结构、`data-testid`
+  （`monitor-*`、`all-orders-*`、`open-orders-*`、`order-detail-*`）、props/emits、状态标签配色、
+  时间线事件时间文案不变。相关 Vitest **43 passed**（`backtest_timeline`、`instance_monitor`、
+  `instance_monitor_events`、`trade_detail_modal`、`trading_desk`、`trading_desk_open_orders`、
+  `api_owner_params`）。
+- **命令与结果**：
+  - `python3 scripts/quality/duplication.py check --scope frontend` → **0**（40/761/0.6676%）；
+  - `bash scripts/quality/ratchet.sh frontend` → **0**（file-size/metrics/test-helpers/naming/
+    duplication/frontend-boundaries/suppression-policy 全绿）；
+  - `cd frontend && npm run lint` → **0 errors / 0 warnings**；
+  - `cd frontend && npx vue-tsc -b` → **0**。
+- **剩余风险 / 非目标**：
+  - 未处理 src 剩余 6 块（`api/strategies.ts` 内部 18L、`useBacktestList`↔`StrategiesView` 17L、
+    `ScanModal`↔`BacktestCreateModal` 16L、`useBacktestEquityChart`↔`SettlementEquityTab` 16L、
+    `StrategiesView`↔`detail_display` 11L、`LoginView`↔`SetupView` 11L），留后续批次；
+  - `StateEventTimeline` 的 `.event-name` 统一 `color: var(--text-primary)`，与 body 默认色一致，
+    回测视觉无变化；
+  - 受影响 E2E（`open_orders`、`order_confirm`、`trade_detail`、`backtest*`、`strategy*`）未在本批
+    实跑，由批次门禁补跑；本批未改交互/DOM/testid。
+
 ---
 
 ## 4. 不变量（逐条可检验）

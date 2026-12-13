@@ -133,10 +133,7 @@ async def has_check_constraint(url: str, *, table: str, column: str) -> bool:
 
 async def table_exists(url: str, table: str) -> bool:
     """判断测试库 ``public`` schema 下是否存在指定表。"""
-    return (
-        await fetch_scalar(url, "SELECT to_regclass(:name)", {"name": f"public.{table}"})
-        is not None
-    )
+    return await fetch_scalar(url, "SELECT to_regclass(:name)", {"name": f"public.{table}"}) is not None
 
 
 async def column_exists(url: str, table: str, column: str) -> bool:
@@ -144,8 +141,7 @@ async def column_exists(url: str, table: str, column: str) -> bool:
     return bool(
         await fetch_scalar(
             url,
-            "SELECT 1 FROM information_schema.columns "
-            "WHERE table_name = :table AND column_name = :column",
+            "SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :column",
             {"table": table, "column": column},
         )
     )

@@ -23,7 +23,6 @@ from futures_trading.trading.router import market as market_module
 _FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
 
 
-
 class _FrozenDatetime(datetime):
     """datetime 替身：now() 恒为 _FIXED_QUOTE_NOW，其余行为与 datetime 一致。"""
 
@@ -31,6 +30,7 @@ class _FrozenDatetime(datetime):
     def now(cls, tz: Any = None) -> datetime:
         del tz  # 保持 datetime.now 的签名，固定返回盘中时间
         return _FIXED_QUOTE_NOW
+
 
 def _min1_df(symbol: str = "rb") -> pd.DataFrame:
     return pd.DataFrame(
@@ -49,6 +49,7 @@ def _min1_df(symbol: str = "rb") -> pd.DataFrame:
             for ts, o, h, low, c, v in BARS
         ]
     )
+
 
 def _day_df(symbol: str = "rb") -> pd.DataFrame:
     rows = []
@@ -70,6 +71,7 @@ def _day_df(symbol: str = "rb") -> pd.DataFrame:
         )
     return pd.DataFrame(rows)
 
+
 @pytest.fixture
 def fake_store(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """parquet_store 的 load/save 重定向到 tmp_path。"""
@@ -79,6 +81,7 @@ def fake_store(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(market_module, "load_bars_df", parquet_store.load_bars_df)
     monkeypatch.setattr(market_module, "load_bars_range", parquet_store.load_bars_range)
     monkeypatch.setattr(market_module, "list_symbols", parquet_store.list_symbols)
+
 
 def _liquidity_day_df(
     symbol: str = "rb", close: float = 3000.0, volume: float = 1000.0, days: int = 20
@@ -97,6 +100,7 @@ def _liquidity_day_df(
             "open_interest": [5000.0] * days,
         }
     )
+
 
 def _5m_df():
     """6 根 5m bar（09:30~09:55）。"""
@@ -126,6 +130,7 @@ def _5m_df():
         }
     )
 
+
 def _intraday_df(
     rows: list[tuple[str, float]],
     *,
@@ -150,12 +155,14 @@ def _intraday_df(
         ]
     )
 
+
 @pytest.fixture
 def monday_now(monkeypatch: pytest.MonkeyPatch) -> pd.Timestamp:
     """固定列表页“现在”为 2026-11-16（周一）盘中，便于断言交易日归属。"""
     now = pd.Timestamp("2026-11-16 10:00:00")
     monkeypatch.setattr(market_module, "_now", lambda: now)
     return now
+
 
 class _ManualViewRedis:
     """want hash 与控制消息的最小 Redis 替身。"""
@@ -191,6 +198,7 @@ class _ManualViewRedis:
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         self.published.append((channel, payload))
 
+
 class _ManualViewBus:
     def __init__(self, redis: _ManualViewRedis) -> None:
         self.client = redis
@@ -202,6 +210,7 @@ class _ManualViewBus:
     async def close(self) -> None:
         return None
 
+
 class _ManualViewSession:
     def __init__(self, accounts: dict[int, models.TradeAccount]) -> None:
         self._accounts = accounts
@@ -210,6 +219,7 @@ class _ManualViewSession:
         assert model is models.TradeAccount
         return self._accounts.get(int(pk))
 
+
 class _ManualViewDatabase:
     def __init__(self, accounts: dict[int, models.TradeAccount]) -> None:
         self._accounts = accounts
@@ -217,6 +227,7 @@ class _ManualViewDatabase:
     @asynccontextmanager
     async def session(self) -> AsyncIterator[_ManualViewSession]:
         yield _ManualViewSession(self._accounts)
+
 
 class _ManualViewAccounts:
     """AccountService 替身：只提供 active account 查询。"""
@@ -230,6 +241,7 @@ class _ManualViewAccounts:
         if owner_id is not None and int(self._active.owner_id or 0) != int(owner_id):
             return None
         return self._active
+
 
 def _manual_view_account_row(account_id: int, owner_id: int) -> models.TradeAccount:
     return models.TradeAccount(
@@ -245,6 +257,7 @@ def _manual_view_account_row(account_id: int, owner_id: int) -> models.TradeAcco
         md_front="tcp://md",
         trade_front="tcp://td",
     )
+
 
 @pytest.fixture
 def manual_view_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
@@ -263,8 +276,10 @@ def manual_view_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     return SimpleNamespace(redis=redis, bus=bus, accounts=accounts)
 
+
 def _manual_view_user(*, user_id: int = 1, role: str = "user") -> SimpleNamespace:
     return SimpleNamespace(id=user_id, role=role, username=f"u{user_id}")
+
 
 BARS = [
     # 09:30-09:34 五分钟序列（分钟）

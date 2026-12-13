@@ -17,19 +17,21 @@ from futures_trading.trading.infrastructure.ctp import worker as W
 # ---- Fake CTP 模块 ----
 
 
-
 class FakeField:
     """CTP 字段对象替身（setattr 任意属性）。"""
+
 
 class FakeRspInfo:
     def __init__(self, error_id: int = 0, msg: str = "") -> None:
         self.ErrorID = error_id
         self.ErrorMsg = msg
 
+
 class FakeLoginResp:
     TradingDay = "20260101"
     FrontID = 1
     SessionID = 1
+
 
 class FakeBus:
     def __init__(self) -> None:
@@ -54,6 +56,7 @@ class FakeBus:
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         if channel == "trade.fill":
             self.fills.append(payload)
+
 
 class FakeMdApi:
     instances: list[FakeMdApi] = []
@@ -91,8 +94,10 @@ class FakeMdApi:
     def Release(self) -> None:
         self.calls.append(("Release", None))
 
+
 class FakeMdSpi:
     """spi 基类替身（适配器内部继承它）。"""
+
 
 class FakeTdApi:
     instances: list[FakeTdApi] = []
@@ -161,13 +166,16 @@ class FakeTdApi:
     def Release(self) -> None:
         self.calls.append(("Release", None))
 
+
 class FakeTdSpi:
     pass
+
 
 class FakeMdModule:
     CThostFtdcMdApi = FakeMdApi
     CThostFtdcMdSpi = FakeMdSpi
     CThostFtdcReqUserLoginField = FakeField
+
 
 class FakeTdModule:
     CThostFtdcTraderApi = FakeTdApi
@@ -181,11 +189,13 @@ class FakeTdModule:
     CThostFtdcQryInvestorPositionField = FakeField
     CThostFtdcQryOrderField = FakeField
 
+
 @pytest.fixture(autouse=True)
 def _fake_ctp(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeMdApi.instances.clear()
     FakeTdApi.instances.clear()
     monkeypatch.setattr(A, "_load_ctp", lambda: (FakeMdModule, FakeTdModule))
+
 
 def _instrument(symbol: str = "rb") -> Instrument:
     return Instrument(
@@ -197,6 +207,7 @@ def _instrument(symbol: str = "rb") -> Instrument:
         tick_size=Decimal("1"),
         margin_rate=Decimal("0.1"),
     )
+
 
 def _command() -> OrderCommand:
     return OrderCommand(
@@ -210,6 +221,7 @@ def _command() -> OrderCommand:
         limit_price=Price(Decimal("3456.5")),
         signal_id="s1",
     )
+
 
 class _FakeProcess:
     """用线程模拟 multiprocessing.Process（测试内不起真子进程）。"""
@@ -244,6 +256,7 @@ class _FakeProcess:
     def join(self, timeout: float | None = None) -> None:
         return
 
+
 class _FakeCtx:
     def Queue(self) -> Any:
         import queue as _queue
@@ -253,8 +266,10 @@ class _FakeCtx:
     def Process(self, **kwargs: Any) -> _FakeProcess:
         return _FakeProcess(**kwargs)
 
+
 def _install_fake_mp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(A.multiprocessing, "get_context", lambda _name: _FakeCtx())
+
 
 class _FakeWorker:
     """Fake CTP worker：塞预设回报 + 记录父进程下发的指令。
@@ -313,6 +328,7 @@ class _FakeWorker:
                 for item in replies:
                     target.put({**item, "request_id": request_id})
 
+
 def _reset_fake_worker(queue_put: list[dict[str, Any]]) -> None:
     """重置 Fake worker 状态（每个用例前调用）。"""
     _fake_worker.calls.clear()
@@ -321,6 +337,7 @@ def _reset_fake_worker(queue_put: list[dict[str, Any]]) -> None:
     _fake_worker.query_reply_on_cmd = {}
     _fake_worker.queue_put = queue_put
     _fake_worker.exit_immediately = False
+
 
 def _depth_dict(symbol: str, time_str: str, last: str) -> dict[str, Any]:
     """worker 上报的 tick 字典（等价于 _field_to_dict(行情字段)）。"""
@@ -335,6 +352,7 @@ def _depth_dict(symbol: str, time_str: str, last: str) -> dict[str, Any]:
         "AskPrice1": last,
     }
 
+
 def _depth(symbol: str, time_str: str, last: str) -> Any:
     field = FakeField()
     field.InstrumentID = symbol
@@ -346,6 +364,7 @@ def _depth(symbol: str, time_str: str, last: str) -> Any:
     field.BidPrice1 = last
     field.AskPrice1 = last
     return field
+
 
 async def _start_trade_gateway(
     monkeypatch: pytest.MonkeyPatch,
@@ -360,11 +379,13 @@ async def _start_trade_gateway(
     order = gateway.submit(_command())
     return gateway, records, order, gateway._order_refs[order.order_id]
 
+
 # ---- F-114：认证/登录失败后的会话自愈 ----
 class _AliveWorker:
     exitcode = 0
 
     def is_alive(self) -> bool:
         return True
+
 
 _fake_worker = _FakeWorker()

@@ -16,9 +16,9 @@ from futures_trading.trading.infrastructure.persistence.database import Database
 pytestmark = pytest.mark.asyncio
 
 
-
 def _trade_date() -> str:
     return datetime.now(UTC).strftime("%Y%m%d")
+
 
 def _insert_time_fields() -> dict[str, str]:
     """当前北京时间的 InsertTime/TradingDay（用于业务键回填的时间校验）。"""
@@ -27,6 +27,7 @@ def _insert_time_fields() -> dict[str, str]:
         "InsertTime": now.strftime("%H:%M:%S"),
         "TradingDay": now.strftime("%Y%m%d"),
     }
+
 
 async def _seed_account(db: Database) -> int:
     async with db.session() as session:
@@ -51,6 +52,7 @@ async def _seed_account(db: Database) -> int:
         session.add(account)
         await session.flush()
         return int(account.id)
+
 
 async def _seed_order(
     db: Database,
@@ -96,6 +98,7 @@ async def _seed_order(
         await session.flush()
         return int(order.id)
 
+
 def _order_snapshot(**overrides: Any) -> dict[str, str]:
     payload = {
         "OrderRef": "101",
@@ -114,6 +117,7 @@ def _order_snapshot(**overrides: Any) -> dict[str, str]:
     payload.update(overrides)
     return payload
 
+
 def _trade_snapshot(**overrides: Any) -> dict[str, str]:
     payload = {
         "OrderRef": "101",
@@ -128,6 +132,7 @@ def _trade_snapshot(**overrides: Any) -> dict[str, str]:
     }
     payload.update(overrides)
     return payload
+
 
 async def _seed_existing_protective(
     db: Database,

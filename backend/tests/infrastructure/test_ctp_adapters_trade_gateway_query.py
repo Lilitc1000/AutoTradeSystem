@@ -37,7 +37,6 @@ from ._ctp_adapters_support import (
 # ---- Fake CTP 模块 ----
 
 
-
 class TestCtpTradeGateway:
     async def test_execution_rounds_have_distinct_ids_and_aggregate_fills(
         self, monkeypatch: pytest.MonkeyPatch
@@ -167,6 +166,7 @@ class TestCtpTradeGateway:
         assert result.completed is True
         assert result.attempts == 2
         assert first.filled_quantity + second.filled_quantity == Decimal("3")
+
     async def test_late_trade_after_cancel_publishes_and_persists(
         self, db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -284,6 +284,7 @@ class TestCtpTradeGateway:
         assert [row.quantity for row in trade_rows] == [Decimal("1"), Decimal("1")]
         assert order_row.filled_quantity == Decimal("2")
         assert order_row.status == "FILLED"
+
     async def test_order_insert_error_marks_rejected_projection(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -317,6 +318,7 @@ class TestCtpTradeGateway:
             assert "source=OnRspOrderInsert" in "\n".join(record.getMessage() for record in caplog.records)
         finally:
             await gw.stop()
+
     async def test_action_error_26_does_not_pollute_reject_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """ErrorID=26（已全成交/已撤销，不能再撤）不写 reject_reason。
 
@@ -349,6 +351,7 @@ class TestCtpTradeGateway:
             assert records[-1]["reject_reason"] is None
         finally:
             await gw.stop()
+
     async def test_action_error_real_cancel_failure_records_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """对照：真正的撤单失败错误仍写 reject_reason（保证告警不丢）。"""
         gw, records, order, ref = await _start_trade_gateway(monkeypatch)
@@ -376,6 +379,7 @@ class TestCtpTradeGateway:
             assert "撤单被拒绝" in str(records[-1]["reject_reason"])
         finally:
             await gw.stop()
+
     @pytest.mark.parametrize("source", ["OnRspOrderAction", "OnErrRtnOrderAction"])
     async def test_action_error_logs_callback_source(
         self,
@@ -415,6 +419,7 @@ class TestCtpTradeGateway:
             assert "撤单被拒绝" in str(records[-1]["reject_reason"])
         finally:
             await gw.stop()
+
     async def test_cancel_request_then_status_5_marks_cancelled_without_regression(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

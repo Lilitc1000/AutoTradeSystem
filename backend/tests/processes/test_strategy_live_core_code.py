@@ -35,7 +35,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_code_worker_returns_actions_without_publish_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -66,6 +65,7 @@ async def test_code_worker_returns_actions_without_publish_channel(
     assert set(sandbox.requests[0]) == {"type", "rule_id", "symbol", "bar", "context"}
     assert not hasattr(sandbox, "publish_order_command")
     assert len(runtime.intents) == 1
+
 
 async def test_code_sandbox_parent_enqueues_trade_order_after_flush(
     monkeypatch: pytest.MonkeyPatch,

@@ -63,7 +63,6 @@ POSITION_ROWS = [
 ]
 
 
-
 async def test_completed_flat_cancels_same_scope_armed_protectives_with_oco_sibling(
     runner_db: Database,
 ) -> None:
@@ -90,6 +89,7 @@ async def test_completed_flat_cancels_same_scope_armed_protectives_with_oco_sibl
     assert set(detail["protective_auto_cancel_ids"]) == {main_id, sibling_id}
     assert detail["protective_auto_cancel_skipped"] == []
     assert detail["auto_cancel_orders"] is False
+
 
 async def test_completed_flat_leaves_triggered_protective_untouched(
     runner_db: Database,
@@ -118,6 +118,7 @@ async def test_completed_flat_leaves_triggered_protective_untouched(
     assert (await _load_protective(db, triggered_id)).status == "TRIGGERED"
     assert await _auto_cancel_audits(db) == []
 
+
 async def test_completed_flat_does_not_touch_other_scope_protective_orders(
     runner_db: Database,
 ) -> None:
@@ -144,6 +145,7 @@ async def test_completed_flat_does_not_touch_other_scope_protective_orders(
     assert detail["protective_auto_cancel_ids"] == []
     assert detail["auto_cancel_orders"] is False
 
+
 async def test_completed_flat_without_armed_writes_no_auto_cancel_audit(
     runner_db: Database,
 ) -> None:
@@ -164,6 +166,7 @@ async def test_completed_flat_without_armed_writes_no_auto_cancel_audit(
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 0
     assert detail["protective_auto_cancel_ids"] == []
+
 
 async def test_repeated_completion_does_not_cancel_protectives_again(
     runner_db: Database,
@@ -198,6 +201,7 @@ async def test_repeated_completion_does_not_cancel_protectives_again(
 
     assert (await _load_protective(db, protective_id)).status == "CANCELLED"
     assert len(await _auto_cancel_audits(db)) == 1
+
 
 async def test_auto_cancel_audit_detail_contains_scope_and_task_fields(
     runner_db: Database,
@@ -241,6 +245,7 @@ async def test_auto_cancel_audit_detail_contains_scope_and_task_fields(
         }
     ]
 
+
 async def test_completed_flat_skips_scope_with_active_roll_plan(
     runner_db: Database,
 ) -> None:
@@ -262,6 +267,7 @@ async def test_completed_flat_skips_scope_with_active_roll_plan(
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 0
     assert detail["protective_auto_cancel_skipped"] == [{"reason": "ROLL_IN_PROGRESS", "roll_plan_id": plan_id}]
+
 
 async def test_completed_flat_skips_roll_linked_row_when_plan_terminal(
     runner_db: Database,
@@ -286,6 +292,7 @@ async def test_completed_flat_skips_roll_linked_row_when_plan_terminal(
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_skipped"] == [{"protective_id": linked_id, "reason": "ROLL_ROW"}]
 
+
 async def test_completed_flat_records_pending_open_orders_without_auto_cancel(
     runner_db: Database,
 ) -> None:
@@ -307,6 +314,7 @@ async def test_completed_flat_records_pending_open_orders_without_auto_cancel(
         stored = (await session.execute(select(Order).where(Order.order_id == open_order_id))).scalar_one()
     assert stored.status == "SUBMITTED"
     assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_PENDING_OPEN) == 1
+
 
 async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -340,6 +348,7 @@ async def test_auto_cancel_failure_rolls_back_completion_and_keeps_task_active(
     assert await _release_audits(db) == []
     assert await _auto_cancel_audits(db) == []
     assert await _count(db, AuditLog, AuditLog.action == "manual_close.task.completed") == 0
+
 
 async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -381,6 +390,7 @@ async def test_deadline_escalates_manual_required_when_completion_keeps_failing(
     assert await _auto_cancel_audits(db) == []
     assert await _count(db, RiskEvent, RiskEvent.rule == runner_module.RISK_TIMEOUT) == 1
 
+
 async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
     runner_db: Database,
 ) -> None:
@@ -402,6 +412,7 @@ async def test_auto_cancel_ignores_roll_plan_with_opposite_direction(
     detail = await _completed_audit_detail(db, task_id)
     assert detail["protective_auto_cancel_count"] == 1
     assert detail["protective_auto_cancel_skipped"] == []
+
 
 async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -448,6 +459,7 @@ async def test_completion_uses_shared_flat_sweep_helper_with_task_scope(
     assert detail["protective_auto_cancel_count"] == 1
     assert detail["protective_auto_cancel_ids"] == [task_scope_id]
     assert detail["protective_auto_cancel_skipped"] == []
+
 
 async def test_partial_close_then_snapshot_callback_shrinks_protective(
     runner_db: Database, monkeypatch: pytest.MonkeyPatch

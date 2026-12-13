@@ -31,7 +31,6 @@ from ._market_router_support import (
 _FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
 
 
-
 class TestCtpManualView:
     async def test_symbol_resolves_main_contract_and_publishes_subscribe(
         self, manual_view_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
@@ -146,6 +145,7 @@ class TestCtpManualView:
             await market_module.request_ctp_manual_view(market_module.ManualViewIn(symbol="cu"), _manual_view_user())
 
         assert exc.value.status_code == 503
+
 
 class TestRollEvents:
     """B-5：换月事件查询（只读，RollBook + validated 文件，大小写兜底）。"""

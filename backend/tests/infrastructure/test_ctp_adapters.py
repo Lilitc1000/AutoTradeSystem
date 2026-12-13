@@ -32,7 +32,6 @@ from ._ctp_adapters_support import (
 # ---- Fake CTP 模块 ----
 
 
-
 class TestCtpMarketData:
     async def test_unsubscribe_result_error_id_zero_is_success(self) -> None:
         """C5 回归：退订回执 error_id=0（CTP:No Error）必须判成功。
@@ -189,6 +188,7 @@ class TestCtpMarketData:
         assert await md.resume() is True
         assert _fake_worker.calls[-1][0] == ["rb", "cu2601"]
         await md.stop()
+
 
 class TestCtpAccount:
     async def test_account_balance_requires_balance_not_available(self, monkeypatch: pytest.MonkeyPatch) -> None:

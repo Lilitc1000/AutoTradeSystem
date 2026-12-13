@@ -116,6 +116,7 @@ class TestB8C4LiveBlockAndDraining:
         assert cancelled[0].cancel_reason == "DRAINING"
         assert book.cancel_pending_opens("DRAINING", BASE) == []
 
+
 class TestB8C4QuoteBlockIsolation:
     """P0：行情不可用按 (symbol, contract) 隔离，不波及其它品种。"""
 
@@ -173,6 +174,7 @@ class TestB8C4QuoteBlockIsolation:
         open_intent = next(item for item in runtime.intents if item.action == "OPEN")
         # 阻断的是另一个合约（换月后的合约），当前 intent 不取消。
         assert open_intent.status == "PENDING"
+
 
 class TestB8CRollOwnership:
     """R-23.4：换月后普通 CLOSE 不得串到新主力合约，ownership 正常释放。

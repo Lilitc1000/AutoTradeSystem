@@ -31,7 +31,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_late_fill_writes_audit_and_risk_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -88,6 +87,7 @@ async def test_late_fill_writes_audit_and_risk_once(
     assert len(audited) == 1
     assert len(risked) == 1
 
+
 async def test_flush_lock_is_not_removed_by_stale_task() -> None:
     """C2：旧 task 结束时不得按实例 id 删掉新 task 的 flush 锁。"""
     import asyncio
@@ -105,6 +105,7 @@ async def test_flush_lock_is_not_removed_by_stale_task() -> None:
     assert supervisor._live_flush_locks["si-live-loop"] is new_lock
     supervisor._drop_flush_lock("si-live-loop", owned=True, lock=old_lock)
     assert supervisor._live_flush_locks["si-live-loop"] is new_lock
+
 
 async def test_flush_is_serialized_per_instance(
     monkeypatch: pytest.MonkeyPatch,
@@ -178,6 +179,7 @@ async def test_flush_is_serialized_per_instance(
         supervisor._flush_live(cast(LiveRuntime, _Runtime()), _live()),
     )
     assert max_active == 1
+
 
 async def test_private_access_stops_instance_without_restart(
     monkeypatch: pytest.MonkeyPatch,

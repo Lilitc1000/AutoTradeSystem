@@ -21,7 +21,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_live_execution_gate_blocks_on_quote_then_recovers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -57,6 +56,7 @@ async def test_live_execution_gate_blocks_on_quote_then_recovers(
     assert runtime.calls[-1][0] is None
     assert audits[-1][0] == "strategy.live_feed_recovered"
 
+
 async def test_live_execution_gate_blocks_on_trade_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -80,6 +80,7 @@ async def test_live_execution_gate_blocks_on_trade_session(
     assert await supervisor._apply_live_execution_gate(runtime, live, _exec_bar())
     assert runtime.calls[-1][0] == core_gate.BLOCK_TRADE_SESSION_UNAVAILABLE
 
+
 async def test_sim_execution_does_not_touch_live_gates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -93,6 +94,7 @@ async def test_sim_execution_does_not_touch_live_gates(
     supervisor = strategy_core.StrategySupervisor()
     assert await supervisor._apply_live_execution_gate(runtime, _live(), _exec_bar()) is False
     assert runtime.calls == []
+
 
 async def test_trade_session_gate_precedes_quote(
     monkeypatch: pytest.MonkeyPatch,
@@ -121,6 +123,7 @@ async def test_trade_session_gate_precedes_quote(
     assert runtime.calls[-1][0] == core_gate.BLOCK_TRADE_SESSION_UNAVAILABLE
     assert quote_called == []
     assert runtime.quote_calls == []
+
 
 async def test_quote_gate_is_per_symbol_contract(
     monkeypatch: pytest.MonkeyPatch,

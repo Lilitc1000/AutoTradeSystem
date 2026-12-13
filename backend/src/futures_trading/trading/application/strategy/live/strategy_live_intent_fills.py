@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from .....common.types import ZERO
+from .strategy_live_external_close import ExternalCloseFillsMixin
 from .strategy_live_runtime_types import (
     TERMINAL_INTENT_STATUSES,
     LateFill,
@@ -35,7 +36,7 @@ class _IntentFillsBase:
     execution_timeframe: str
 
 
-class LiveIntentFillsMixin(_IntentFillsBase):
+class LiveIntentFillsMixin(ExternalCloseFillsMixin, _IntentFillsBase):
     def apply_fill(
         self,
         intent_key: str,
@@ -239,101 +240,11 @@ class LiveIntentFillsMixin(_IntentFillsBase):
             )
         return close_qty
 
-    def apply_external_close_fill(
-        self,
-        symbol: str,
-        quantity: Decimal,
-        *,
-        ts: datetime,
-        order_id: str,
-        filled_quantity: Decimal | None = None,
-        trade_id: str | None = None,
-        account_id: int | None = None,
-    ) -> bool:
-        """外部/手工平仓成交（未知 order_id）按 symbol 减少归属。
+    def _external_close_binding(self) -> tuple[int | None, str]:
+        return self.account_id, self.execution_timeframe
 
-        与 ``apply_fill`` 的区别：不依赖 intent/order 映射，只按 symbol 的
-        活动归属扣减，供手动单/保护单等未登记 order_id 的平仓成交使用。
-        去重口径与 IR 一致：``filled_quantity``（订单累计量）+ ``order_id``
-        只应用增量，缺失时按 ``trade_id``/``order_id`` 去重；部分平仓写
-        ``OWNERSHIP_REDUCED``，平到 0 以 ``FLAT`` 释放。``account_id`` 与
-        实例绑定不一致/缺失（绑定存在时）一律拒绝（调用方写审计/风险）。
-        """
-        if self.account_id is not None:
-            if account_id is None:
-                return False
-            try:
-                if int(account_id) != int(self.account_id):
-                    return False
-            except (TypeError, ValueError):
-                return False
-        ownership = self._ownership.get(str(symbol))
-        qty = Decimal(quantity)
-        if ownership is None or qty <= ZERO:
-            return False
-        delta = self._external_close.next_delta(
-            order_id=order_id,
-            quantity=qty,
-            filled_quantity=filled_quantity,
-            trade_id=trade_id,
-        )
-        if delta <= ZERO:
-            return False
-        previous = ownership.remaining_qty
-        applied = min(delta, previous)
-        if applied <= ZERO:
-            return False
-        ownership.remaining_qty = previous - applied
-        if ownership.remaining_qty > ZERO:
-            self._emit(
-                "OWNERSHIP_REDUCED",
-                ts=ts,
-                bar_close_ts=ts,
-                symbol=str(symbol),
-                rule_id=ownership.rule_id,
-                timeframe=self.execution_timeframe,
-                payload={
-                    "contract": ownership.contract,
-                    "external": True,
-                    "order_id": order_id,
-                    "trade_id": trade_id,
-                    "quantity": str(applied),
-                    "remaining_before": str(previous),
-                    "remaining_after": str(ownership.remaining_qty),
-                },
-                reason="外部/手工平仓成交，减少归属",
-            )
-            return True
-        ownership.remaining_qty = ZERO
-        self._released_ownership.append(
-            OwnershipView(
-                symbol=ownership.symbol,
-                contract=ownership.contract,
-                rule_id=ownership.rule_id,
-                direction=ownership.direction,
-                opened_qty=ownership.opened_qty,
-                remaining_qty=ZERO,
-                acquired_at=ownership.acquired_at,
-            )
-        )
-        self._ownership.pop(str(symbol), None)
-        self._emit(
-            "OWNERSHIP_RELEASED",
-            ts=ts,
-            bar_close_ts=ts,
-            symbol=str(symbol),
-            rule_id=ownership.rule_id,
-            timeframe=self.execution_timeframe,
-            payload={
-                "release_reason": "FLAT",
-                "contract": ownership.contract,
-                "external": True,
-                "order_id": order_id,
-                "trade_id": trade_id,
-                "quantity": str(applied),
-                "remaining_before": str(previous),
-                "remaining_after": str(ZERO),
-            },
-            reason="外部/手工平仓成交平到 0，释放归属",
-        )
-        return True
+    def _external_close_ownership(self, key: str) -> _OwnershipState | None:
+        return self._ownership.get(key)
+
+    def _drop_external_close_ownership(self, key: str) -> None:
+        self._ownership.pop(key, None)

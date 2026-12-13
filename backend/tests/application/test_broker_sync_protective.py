@@ -27,7 +27,6 @@ from tests.support.protective import patch_protective_database
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,6 +127,7 @@ async def test_resync_keeps_rearmed_remaining_quantity_after_partial_close(
         )
     assert row.quantity == Decimal("6")
 
+
 async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,6 +175,7 @@ async def test_resync_expands_protective_when_closed_zero_and_parent_fills_grew(
         )
     assert row.status == "ARMED"
     assert row.quantity == Decimal("10")  # closed == 0 → 父单累计成交量
+
 
 async def test_resync_preserves_quantity_and_marks_untrusted_on_trade_skip(
     db: Database, monkeypatch: pytest.MonkeyPatch

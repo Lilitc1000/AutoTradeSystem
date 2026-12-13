@@ -55,7 +55,6 @@ POSITION_ROWS = [
 ]
 
 
-
 @pytest.mark.parametrize(
     ("status", "lease_owner"),
     [
@@ -100,6 +99,7 @@ async def test_cancelled_or_stolen_task_does_not_create_attempt(
     assert stored_legs[0].status == "PLANNED"
     assert stored_legs[0].current_attempt_no == 0
 
+
 async def test_completed_flat_releases_ownership_and_audits(
     runner_db: Database,
 ) -> None:
@@ -141,6 +141,7 @@ async def test_completed_flat_releases_ownership_and_audits(
         }
     ]
 
+
 async def test_completed_with_broker_position_still_open_does_not_release(
     runner_db: Database,
 ) -> None:
@@ -165,6 +166,7 @@ async def test_completed_with_broker_position_still_open_does_not_release(
     assert row.release_reason is None
     assert Decimal(row.remaining_qty) == Decimal("2")
     assert await _release_audits(db) == []
+
 
 async def test_completed_does_not_release_other_contract(
     runner_db: Database,
@@ -197,6 +199,7 @@ async def test_completed_does_not_release_other_contract(
     assert Decimal(row.remaining_qty) == Decimal("2")
     assert await _release_audits(db) == []
 
+
 async def test_completed_does_not_release_other_direction(
     runner_db: Database,
 ) -> None:
@@ -227,6 +230,7 @@ async def test_completed_does_not_release_other_direction(
     assert row.release_reason is None
     assert Decimal(row.remaining_qty) == Decimal("2")
     assert await _release_audits(db) == []
+
 
 async def test_completed_does_not_release_rolling_ownership(
     runner_db: Database,
@@ -260,6 +264,7 @@ async def test_completed_does_not_release_rolling_ownership(
     assert Decimal(row.remaining_qty) == Decimal("2")
     assert await _release_audits(db) == []
 
+
 async def test_completed_skips_reserved_placeholder(
     runner_db: Database,
 ) -> None:
@@ -292,6 +297,7 @@ async def test_completed_skips_reserved_placeholder(
     assert Decimal(row.reserved_qty) == Decimal("2")
     assert await _release_audits(db) == []
 
+
 async def test_completed_without_active_ownership_is_noop(
     runner_db: Database,
 ) -> None:
@@ -309,6 +315,7 @@ async def test_completed_without_active_ownership_is_noop(
     assert task.status == "COMPLETED"
     assert await _count(db, StrategyPositionOwnership) == 0
     assert await _release_audits(db) == []
+
 
 async def test_release_scoped_to_task_account_and_symbol(
     runner_db: Database,
@@ -360,6 +367,7 @@ async def test_release_scoped_to_task_account_and_symbol(
     assert audits[0]["account_id"] == account_a
     assert audits[0]["symbol"] == "rb"
 
+
 async def test_repeated_completion_does_not_release_or_audit_again(
     runner_db: Database,
 ) -> None:
@@ -395,6 +403,7 @@ async def test_repeated_completion_does_not_release_or_audit_again(
     row = await _load_ownership(db, ownership_pk)
     assert row.released_at is not None
     assert len(await _release_audits(db)) == 1
+
 
 async def test_late_fill_completion_confirms_realtime_flat_before_release(
     runner_db: Database,
@@ -435,6 +444,7 @@ async def test_late_fill_completion_confirms_realtime_flat_before_release(
     assert row.released_at is not None
     assert row.release_reason == "FLAT"
     assert len(await _release_audits(db)) == 1
+
 
 async def test_completion_without_realtime_position_raises_and_keeps_running(
     runner_db: Database,

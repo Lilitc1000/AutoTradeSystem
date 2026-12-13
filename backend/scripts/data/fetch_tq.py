@@ -35,7 +35,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 import sys
 import time
@@ -47,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import pandas as pd
 
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
+from futures_trading.common.tq_credentials import load_tq_credentials
 from futures_trading.trading.infrastructure.market_data.parquet_store import load_bars_df, save_bars
 
 # 周期 → (秒数, interval 目录名)
@@ -84,47 +84,7 @@ MAX_BARS = 10000  # TQSDK 每序列上限
 
 def _load_env() -> tuple[str, str]:
     """账号密码：环境变量 → .devcontainer/.env 明文 → .env 密文（TQ_*_ENC）。"""
-
-    user = os.getenv("TQ_USER", "")
-
-    pwd = os.getenv("TQ_PASS", "")
-
-    if user and pwd:
-        return user, pwd
-
-    env_file = Path(__file__).resolve().parents[3] / ".devcontainer" / ".env"
-
-    if not env_file.exists():
-        return "", ""
-
-    user_plain = pass_plain = user_enc = pass_enc = ""
-
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("TQ_USER="):
-            user_plain = line.split("=", 1)[1].strip().strip('"')
-
-        elif line.startswith("TQ_PASS="):
-            pass_plain = line.split("=", 1)[1].strip().strip('"')
-
-        elif line.startswith("TQ_USER_ENC="):
-            user_enc = line.split("=", 1)[1].strip().strip('"')
-
-        elif line.startswith("TQ_PASS_ENC="):
-            pass_enc = line.split("=", 1)[1].strip().strip('"')
-
-    if user_plain and pass_plain:
-        return user_plain, pass_plain
-
-    if user_enc and pass_enc:
-        try:
-            from futures_trading.common.crypto import decrypt
-
-            return decrypt(user_enc), decrypt(pass_enc)
-
-        except Exception:  # noqa: BLE001 - 凭证解密失败按未配置返回空，脚本提示缺凭据
-            return "", ""
-
-    return "", ""
+    return load_tq_credentials(Path(__file__).resolve().parents[3] / ".devcontainer" / ".env")
 
 
 def _continuous_symbol(symbol: str) -> str:

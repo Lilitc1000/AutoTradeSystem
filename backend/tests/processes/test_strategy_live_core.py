@@ -51,7 +51,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_legacy_is_rejected_without_old_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -73,6 +72,7 @@ async def test_legacy_is_rejected_without_old_runtime(
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert rejections
     assert rejections[-1][1] == "LEGACY_STRATEGY_RETIRED"
+
 
 async def test_live_environment_without_capability_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
@@ -100,6 +100,7 @@ async def test_live_environment_without_capability_is_fail_closed(
     assert rejections
     assert rejections[-1][1] == core_lifecycle.LIVE_DISABLED_CODE
     assert "tick 能力门禁" in rejections[-1][2]
+
 
 async def test_live_gate_passes_to_same_runtime(
     monkeypatch: pytest.MonkeyPatch,
@@ -137,6 +138,7 @@ async def test_live_gate_passes_to_same_runtime(
     )
     assert routed == [("LIVE", True)]
 
+
 async def test_payload_environment_mismatch_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -156,6 +158,7 @@ async def test_payload_environment_mismatch_is_rejected(
     )
     assert rejections
     assert rejections[-1][1] == "EXECUTION_ENV_MISMATCH"
+
 
 @pytest.mark.parametrize("runtime_kind", ["IR", "CODE"])
 async def test_ir_and_code_route_to_live_runtime(monkeypatch: pytest.MonkeyPatch, runtime_kind: str) -> None:
@@ -181,6 +184,7 @@ async def test_ir_and_code_route_to_live_runtime(monkeypatch: pytest.MonkeyPatch
     await strategy_core.StrategySupervisor()._run_instance("si-live-core")
     assert routed == [f"si-live-core:{runtime_kind}"]
 
+
 async def test_live_instance_without_binding_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -200,6 +204,7 @@ async def test_live_instance_without_binding_is_rejected(
     )
     assert rejections
     assert rejections[-1][1] == "NO_ACTIVE_ACCOUNT"
+
 
 async def test_live_bar_loop_persists_before_publish(
     monkeypatch: pytest.MonkeyPatch,
@@ -288,6 +293,7 @@ async def test_live_bar_loop_persists_before_publish(
     # 信号 bar 一次 flush，执行 bar 在交出 outbox 前再 flush。
     assert len(calls) >= 2
 
+
 async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -322,6 +328,7 @@ async def test_shfe_close_snapshot_missing_fails_closed_without_order(
     # 快照缺失时没有任何腿交给 outbox（计划为空，不 direct publish）。
     assert plans and plans[-1] is not None
     assert plans[-1].legs == ()
+
 
 async def test_skipped_intent_is_cancelled_without_order_or_attach(
     monkeypatch: pytest.MonkeyPatch,
@@ -374,6 +381,7 @@ async def test_skipped_intent_is_cancelled_without_order_or_attach(
             },
         )
     ]
+
 
 async def test_trade_fill_backfills_registered_order(
     monkeypatch: pytest.MonkeyPatch,

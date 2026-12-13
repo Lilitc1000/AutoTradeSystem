@@ -52,6 +52,7 @@ def _bar(
         partial=partial,
     )
 
+
 def _plan(
     symbols: list[str] | None = None,
     *,
@@ -79,6 +80,7 @@ def _plan(
         ],
     }
 
+
 def _condition(
     *,
     tf: str = "15m",
@@ -92,6 +94,7 @@ def _condition(
         "cmp": cmp,
         "right": {"kind": "CONST", "value": value},
     }
+
 
 def _rule(
     rule_id: str = "s1",
@@ -120,6 +123,7 @@ def _rule(
         rule["state_machine"] = state_machine
     return rule
 
+
 def _ir(
     *,
     symbols: list[str] | None = None,
@@ -143,6 +147,7 @@ def _ir(
         },
     }
 
+
 def _spec(
     *,
     plan: dict[str, Any] | None = None,
@@ -164,10 +169,12 @@ def _spec(
         risk_per_trade_pct=Decimal("0.01"),
     )
 
+
 def _exec_bars(symbol: str = "rb", minutes: int = 1, count: int = 30) -> list[Bar]:
     return [
         _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index)) for index in range(count)
     ]
+
 
 @pytest.fixture(autouse=True)
 def _inject_ir_cost_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,6 +194,7 @@ def _inject_ir_cost_model(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(IrLiveRuntime, "__init__", _init)
+
 
 def _ir_owned_runtime() -> IrLiveRuntime:
     """IR runtime：开 1 手建立 ownership（不依赖回放撮合）。"""
@@ -210,6 +218,7 @@ def _ir_owned_runtime() -> IrLiveRuntime:
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     return runtime
 
+
 def _code_owned_runtime() -> CodeLiveRuntime:
     """CODE runtime：开 1 手建立 ownership（同 IR 口径）。"""
     runtime = _code_runtime_for_external_close()
@@ -227,6 +236,7 @@ def _code_owned_runtime() -> CodeLiveRuntime:
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     return runtime
 
+
 def _code_runtime_for_external_close() -> CodeLiveRuntime:
     spec = _spec(
         plan=_plan(source="custom_code"),
@@ -238,8 +248,10 @@ def _code_runtime_for_external_close() -> CodeLiveRuntime:
     assert isinstance(runtime, CodeLiveRuntime)
     return runtime
 
+
 def _owned_runtime(kind: str) -> IrLiveRuntime | CodeLiveRuntime:
     return _ir_owned_runtime() if kind == "ir" else _code_owned_runtime()
+
 
 class _FakeSandbox:
     """替身 worker：记录父进程请求，按预置响应回传（不启动 bwrap）。"""
@@ -272,6 +284,7 @@ class _FakeSandbox:
     async def close(self) -> None:
         self.stopped = True
 
+
 def _code_runtime() -> CodeLiveRuntime:
     signal = _bar("rb", 15, BASE, "3500")
     spec = _spec(
@@ -283,6 +296,7 @@ def _code_runtime() -> CodeLiveRuntime:
     runtime = create_live_runtime(spec, bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)})
     assert isinstance(runtime, CodeLiveRuntime)
     return runtime
+
 
 CODE_OPEN_SOURCE = (
     "from futures_trading.strategy_sdk import Strategy\n"

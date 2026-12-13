@@ -263,6 +263,7 @@ class S(Strategy):
         finally:
             await runtime.stop_code_sandbox()
 
+
 class TestLiveRollSeriesShift:
     """路 A Q3③：实盘指标窗口后复权——seed 精确复权 + 换月日首根增量平移。
 

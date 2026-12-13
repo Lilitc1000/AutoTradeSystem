@@ -22,7 +22,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -58,27 +58,14 @@ def coverage_error(old: dict[str, dict[str, str]], merged: dict[str, dict[str, s
     return None
 
 
-def update_mapping(
-    path: Path,
-    fetched: dict[str, dict[str, str]],
-    *,
-    failed: list[str] | None = None,
-    backup_dir: Path = DEFAULT_BACKUP_DIR,
-    dry_run: bool = False,
-    now: datetime | None = None,
-) -> int:
-    """合并新结果并安全替换映射；失败/无数据时保留旧文件，返回进程退出码。"""
-    return safe_update_mapping(
-        path,
-        fetched,
-        merge=merge_maps,
-        coverage_error=coverage_error,
-        audit_name=AUDIT_NAME,
-        failed=failed,
-        backup_dir=backup_dir,
-        dry_run=dry_run,
-        now=now,
-    )
+update_mapping = partial(
+    _contract_map_io.update_mapping,
+    # 用 lambda 延迟解析模块全局，测试 monkeypatch merge_maps/coverage_error 仍生效。
+    merge=lambda old, new: merge_maps(old, new),
+    coverage_error=lambda old, merged: coverage_error(old, merged),
+    audit_name=AUDIT_NAME,
+    default_backup_dir=DEFAULT_BACKUP_DIR,
+)
 
 
 def main() -> int:

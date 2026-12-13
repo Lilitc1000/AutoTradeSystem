@@ -41,7 +41,6 @@ from ._market_router_support import (
 _FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
 
 
-
 class TestBars:
     async def test_day_bars_from_parquet(self, fake_store: None, tmp_path) -> None:
         parquet_store.save_bars(_day_df(), "rb", "day")
@@ -93,6 +92,7 @@ class TestBars:
 
         with pytest.raises(HTTPException, match="未知品种"):
             await market_module.get_bars(symbol="zz", interval="day", limit=10)
+
 
 class TestFormingDayBar:
     """REST 形成中日 K：交易日归属与 day_window 同源，禁止 21 点/周末近似。"""
@@ -290,6 +290,7 @@ class TestFormingDayBar:
         assert last["ts"].startswith("2026-11-16T00:00")
         assert last["close"] == 3520.0  # 官方 day 行，不是 1m forming 的 3515
         assert last["final"] is True
+
 
 class TestInstruments:
     @pytest.fixture(autouse=True)

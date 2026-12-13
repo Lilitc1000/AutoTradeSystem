@@ -24,7 +24,6 @@ from ._trading_router_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 class TestSettlementAggregateScope:
     """R-17.3：本人 aggregate 总视图；admin 全量仍显式；不泄露他人。"""
 
@@ -169,6 +168,7 @@ class TestSettlementAggregateScope:
 
         result = await settlements_module.list_settlements(_admin(), owner_id=9102, limit=50)
         assert [row["source"] for row in result["settlements"]] == ["ctp:912"]
+
 
 class TestSettlementListFilters:
     """结算列表：日期过滤、分页、正式单优先（同账号同日隐藏自动快照）。"""
@@ -372,6 +372,7 @@ class TestSettlementListFilters:
         assert result["total"] == 5
         assert {row["account_id"] for row in result["settlements"]} == {920, 921}
         assert "ctp:922" not in {row["source"] for row in result["settlements"]}
+
 
 class TestSettlementImportContract:
     """新导入强制 account_id；历史 NULL 结算行不再读取/展示。"""

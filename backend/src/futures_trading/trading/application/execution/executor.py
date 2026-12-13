@@ -345,6 +345,48 @@ class ExecutionService:
         _order, result = self._execute_sync(command)
         return result
 
+    def _summarize_rounds(
+        self,
+        command: OrderCommand,
+        round_orders: list[Order],
+        requested: Decimal,
+        attempts: int,
+        execution_id: str,
+    ) -> ExecutionResult:
+        """汇总多轮追单的成交量/均价并记录结束日志（同步/异步共用）。"""
+        filled_total = self._round_filled(round_orders)
+        if filled_total > requested:
+            self._report_overfill(command, requested, filled_total)
+        remaining = max(requested - filled_total, ZERO)
+        notional = Decimal("0")
+        for order in round_orders:
+            current = self.orders.query(order.order_id) or order
+            filled = Decimal(current.filled_quantity)
+            if filled > ZERO and current.avg_fill_price is not None:
+                notional += filled * Decimal(current.avg_fill_price)
+        avg = notional / filled_total if filled_total > ZERO else None
+        logger.info(
+            "追价结束 execution_id=%s contract=%s requested=%s filled=%s "
+            "remaining=%s attempts=%d completed=%s avg_price=%s",
+            execution_id,
+            command.contract,
+            requested,
+            filled_total,
+            remaining,
+            attempts,
+            remaining <= ZERO,
+            avg,
+        )
+        return ExecutionResult(
+            requested=Quantity(requested),
+            filled=Quantity(filled_total),
+            remaining=Quantity(remaining),
+            attempts=attempts,
+            avg_price=Price(avg) if avg is not None else None,
+            completed=remaining <= ZERO,
+            rejected=self._round_rejected(round_orders),
+        )
+
     def _execute_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
         # LIMIT + 用户限价是明确的挂单意图，原价提交一次，绝不追价。
         if self._is_resting_limit(command):
@@ -423,38 +465,7 @@ class ExecutionService:
             if not self._cancel_and_wait_sync(order, execution_id=execution_id, attempt=attempt):
                 break
 
-        filled_total = self._round_filled(round_orders)
-        if filled_total > requested:
-            self._report_overfill(command, requested, filled_total)
-        remaining = max(requested - filled_total, ZERO)
-        notional = Decimal("0")
-        for order in round_orders:
-            current = self.orders.query(order.order_id) or order
-            filled = Decimal(current.filled_quantity)
-            if filled > ZERO and current.avg_fill_price is not None:
-                notional += filled * Decimal(current.avg_fill_price)
-        avg = notional / filled_total if filled_total > ZERO else None
-        logger.info(
-            "追价结束 execution_id=%s contract=%s requested=%s filled=%s "
-            "remaining=%s attempts=%d completed=%s avg_price=%s",
-            execution_id,
-            command.contract,
-            requested,
-            filled_total,
-            remaining,
-            attempts,
-            remaining <= ZERO,
-            avg,
-        )
-        result = ExecutionResult(
-            requested=Quantity(requested),
-            filled=Quantity(filled_total),
-            remaining=Quantity(remaining),
-            attempts=attempts,
-            avg_price=Price(avg) if avg is not None else None,
-            completed=remaining <= ZERO,
-            rejected=self._round_rejected(round_orders),
-        )
+        result = self._summarize_rounds(command, round_orders, requested, attempts, execution_id)
         assert round_orders, "至少应提交一轮订单"
         return round_orders[-1], result
 
@@ -550,38 +561,7 @@ class ExecutionService:
             if not await self._cancel_and_wait(order, execution_id=execution_id, attempt=attempt):
                 break
 
-        filled_total = self._round_filled(round_orders)
-        if filled_total > requested:
-            self._report_overfill(command, requested, filled_total)
-        remaining = max(requested - filled_total, ZERO)
-        notional = Decimal("0")
-        for order in round_orders:
-            current = self.orders.query(order.order_id) or order
-            filled = Decimal(current.filled_quantity)
-            if filled > ZERO and current.avg_fill_price is not None:
-                notional += filled * Decimal(current.avg_fill_price)
-        avg = notional / filled_total if filled_total > ZERO else None
-        logger.info(
-            "追价结束 execution_id=%s contract=%s requested=%s filled=%s "
-            "remaining=%s attempts=%d completed=%s avg_price=%s",
-            execution_id,
-            command.contract,
-            requested,
-            filled_total,
-            remaining,
-            attempts,
-            remaining <= ZERO,
-            avg,
-        )
-        return ExecutionResult(
-            requested=Quantity(requested),
-            filled=Quantity(filled_total),
-            remaining=Quantity(remaining),
-            attempts=attempts,
-            avg_price=Price(avg) if avg is not None else None,
-            completed=remaining <= ZERO,
-            rejected=self._round_rejected(round_orders),
-        )
+        return self._summarize_rounds(command, round_orders, requested, attempts, execution_id)
 
     async def _submit_once(self, command: OrderCommand) -> ExecutionResult:
         """无行情回落：原样提交一次并等待成交。"""

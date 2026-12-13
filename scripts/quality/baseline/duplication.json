@@ -1,27 +1,27 @@
 {
-  "commit": "dafb28debbbd3a8f34a8251b19b57b25086a7af1",
-  "commit_date": "2026-12-13T04:23:20+08:00",
+  "commit": "e280e77b11b45d26a1cc42402488894ad24cec10",
+  "commit_date": "2026-12-13T04:44:41+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-DUP5 后端测试 helper 收口",
+  "reason": "WQ-DUP6-BE/FE 生产重复收口；ruff format 后 cloned_lines 因格式化 +5 的受控基线",
   "scopes": {
     "backend": {
-      "clones": 94,
-      "duplicated_lines": 1904,
-      "lines": 244360,
-      "percentage": 0.779178,
-      "sources": 688
+      "clones": 86,
+      "duplicated_lines": 1682,
+      "lines": 244431,
+      "percentage": 0.688129,
+      "sources": 692
     },
     "frontend": {
-      "clones": 46,
-      "duplicated_lines": 880,
-      "lines": 114251,
-      "percentage": 0.770234,
-      "sources": 623
+      "clones": 40,
+      "duplicated_lines": 761,
+      "lines": 113995,
+      "percentage": 0.667573,
+      "sources": 629
     }
   },
   "version": 1

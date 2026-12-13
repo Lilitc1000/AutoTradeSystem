@@ -28,7 +28,6 @@ from ._trading_router_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 class TestOpenOrderFilter:
     """open=true 只返回活动未满量订单；open+status → 422。"""
 
@@ -135,6 +134,7 @@ class TestOpenOrderFilter:
         with pytest.raises(HTTPException) as exc:
             await orders_module.list_orders(user_a, status=None, open=True, instance_id=None, account_id=312, limit=100)
         assert exc.value.status_code == 404
+
 
 class TestTradeDetail:
     """单笔成交详情（DB 主键定位，owner/admin 鉴权）。"""
@@ -336,6 +336,7 @@ class TestTradeDetail:
         assert detail["account_id"] == 312
         assert detail["order_id"] == "d-other"
 
+
 class TestBrokerSnapshotCorruption:
     """F-08：快照 JSON 损坏不得伪装成 BROKER 空持仓。"""
 
@@ -373,6 +374,7 @@ class TestBrokerSnapshotCorruption:
         # 展示本地投影，绝不返回 BROKER 空持仓
         assert result["positions"] == result["local_positions"]
         assert result["positions"]
+
 
 class TestPositionFloatPnl:
     """§7.5：浮盈浮亏后端权威（柜台 PositionProfit 优先，缺失 DERIVED/null）。"""

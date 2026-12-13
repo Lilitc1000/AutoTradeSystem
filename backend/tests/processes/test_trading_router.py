@@ -39,7 +39,6 @@ from ._trading_router_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_business_date_uses_cst_without_plus_eight() -> None:
     """DB 时间戳取 CST 自然日：naive 按项目本地时间解释，aware 按实际时区。"""
     # naive 按 CST 解释：不做 +8，11-02 16:00 仍是 11-02。
@@ -50,11 +49,13 @@ async def test_business_date_uses_cst_without_plus_eight() -> None:
     assert settlements_module._business_date(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == date(2026, 11, 3)
     assert settlements_module._business_date(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == date(2026, 11, 4)
 
+
 async def test_settlement_csv_day_uses_cst_display_without_plus_eight() -> None:
     """CSV 文件名按 CST 展示：naive 按历史 UTC 解释，aware 按实际时区，不手算 +8。"""
     assert settlements_module._settlement_csv_day(datetime(2026, 11, 2, 16, 0)) == "20261103"
     assert settlements_module._settlement_csv_day(datetime(2026, 11, 3, 15, 59, 59, tzinfo=UTC)) == "20261103"
     assert settlements_module._settlement_csv_day(datetime(2026, 11, 3, 16, 0, tzinfo=UTC)) == "20261104"
+
 
 class TestTradingRouter:
     async def test_list_positions(self, trading_db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -404,6 +405,7 @@ class TestTradingRouter:
         instance_view = await positions_module.list_positions(_admin(), instance_id="i1", aggregate=True)
         assert [(p["instance_id"], p["quantity"]) for p in instance_view["positions"]] == [("i1", "1")]
 
+
 class TestAccountSummaryBalance:
     async def test_equity_uses_balance_not_available(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -511,6 +513,7 @@ class TestAccountSummaryBalance:
         assert result["available"] == "90000"
         assert result["field_sources"]["available"] == "DERIVED"
         assert result["estimated_fields"] == []
+
 
 class TestStreamRouter:
     async def test_rejects_unknown_channel(self) -> None:

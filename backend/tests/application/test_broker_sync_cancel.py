@@ -22,7 +22,6 @@ from tests.application._broker_sync_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:
     """只有 5/3 视为撤单终态；3/3、5/5 不得进入撤单修复集合。"""
     snapshot = {
@@ -34,6 +33,7 @@ async def test_cancelled_snapshot_keys_require_5_and_submit_3() -> None:
         ]
     }
     assert cancelled_snapshot_keys(snapshot) == {(1, 2, "1")}
+
 
 async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -98,6 +98,7 @@ async def test_cancelled_snapshot_marks_active_order_and_writes_audit_once(
         ).scalar_one()
     assert audit_count == 1
 
+
 async def test_cancelled_snapshot_does_not_touch_normal_submitted_or_unmatched(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,6 +142,7 @@ async def test_cancelled_snapshot_does_not_touch_normal_submitted_or_unmatched(
         )
     assert order.status == "SUBMITTED"
 
+
 async def test_external_cancelled_order_snapshot_is_created_cancelled(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,6 +176,7 @@ async def test_external_cancelled_order_snapshot_is_created_cancelled(
         )
     assert order.status == "CANCELLED"
 
+
 async def test_external_submitted_order_snapshot_is_created_submitted(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,6 +209,7 @@ async def test_external_submitted_order_snapshot_is_created_submitted(
             .one()
         )
     assert order.status == "SUBMITTED"
+
 
 async def test_resync_snapshot_cancellation_writes_audit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     """重启同步（apply_broker_snapshot）把活动单置 CANCELLED 必须审计。"""
@@ -257,6 +261,7 @@ async def test_resync_snapshot_cancellation_writes_audit(db: Database, monkeypat
     assert len(audits) == 1
     assert audits[0].detail["path"] == "resync_snapshot"
     assert audits[0].detail["before_status"] == "SUBMITTED"
+
 
 async def test_snapshot_reject_without_status_msg_keeps_readable_reason(
     db: Database, monkeypatch: pytest.MonkeyPatch

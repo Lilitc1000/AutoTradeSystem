@@ -26,7 +26,6 @@ from tests.application._broker_sync_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_order_snapshot_links_unbound_manual_order_without_duplicate_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -69,6 +68,7 @@ async def test_order_snapshot_links_unbound_manual_order_without_duplicate_row(
     assert row.session_id == -334493262  # SessionID 可以是负数
     assert row.status == "FILLED"
 
+
 async def test_full_three_tuple_snapshot_creates_external_row_when_business_key_ambiguous(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -102,6 +102,7 @@ async def test_full_three_tuple_snapshot_creates_external_row_when_business_key_
     created = next(row for row in rows if row.order_id == "ctp:1:2:101")
     assert (created.order_ref, created.front_id, created.session_id) == ("101", 1, 2)
     assert all(row.order_ref is None for row in rows if row.order_id.startswith("manual-"))
+
 
 async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_ok(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -224,17 +225,20 @@ async def test_full_three_tuple_snapshot_links_trade_and_first_start_reconciles_
         == ()
     )
 
+
 async def test_ctp_insert_time_is_parsed_as_beijing_time() -> None:
     """时间关联：CTP InsertTime 是北京时间，需转 UTC 再与 created_at 比较。"""
     parsed = broker_sync_module._ctp_insert_time({"InsertTime": "16:29:32", "TradingDay": "20261104"})
     assert parsed is not None
     assert parsed.isoformat() == "2026-11-04T08:29:32+00:00"
 
+
 async def test_external_key_parser_supports_negative_session_id() -> None:
     from futures_trading.trading.application.execution.legacy_repair import parse_external_key
 
     assert parse_external_key("ctp:1:-334493262:780751196") == (1, -334493262, "780751196")
     assert parse_external_key("ctp:trade:388") is None
+
 
 async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -294,6 +298,7 @@ async def test_broker_snapshot_updates_manual_row_not_legacy_duplicate(
     assert manual.filled_quantity == Decimal("2")
     assert legacy.reject_reason == LEGACY_DUPLICATE_REASON
 
+
 async def test_historical_filled_order_is_not_linked_by_business_key(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -348,6 +353,7 @@ async def test_historical_filled_order_is_not_linked_by_business_key(
     assert historical.front_id is None
     assert historical.session_id is None
     assert historical.status == "FILLED"
+
 
 async def test_historical_filled_order_does_not_block_external_order_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
@@ -407,6 +413,7 @@ async def test_historical_filled_order_does_not_block_external_order_row(
         557270514,
     )
 
+
 async def test_active_order_with_matching_time_is_linked_by_business_key(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +462,7 @@ async def test_active_order_with_matching_time_is_linked_by_business_key(
     assert row.front_id == 1
     assert row.session_id == 557270514
 
+
 async def test_business_key_link_without_snapshot_time_is_skipped(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -497,6 +505,7 @@ async def test_business_key_link_without_snapshot_time_is_skipped(
         rows = (await session.execute(select(models.Order))).scalars().all()
     assert len(rows) == 1
     assert rows[0].order_ref is None
+
 
 async def test_terminal_order_with_ref_is_not_backfilled_without_three_tuple(
     db: Database, monkeypatch: pytest.MonkeyPatch

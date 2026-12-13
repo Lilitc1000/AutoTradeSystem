@@ -318,6 +318,15 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 
 - 修复交付必须带定向回归/E2E 或截图证据；关闭账本更新前不宣告完成。
 
+## 重复块处理准则（2026-12-13）
+
+- jscpd 的 `clones`/`duplicated_lines` 是冻结债，不是必须清零的 lint 错误；基线只减不增。
+- **优先**：`frontend/src` 生产组件/API/类型中 >=30 行、近期有改动、影响交互/数据口径的重复。
+- **低优先**：`frontend/tests` 的 mock/fixture/setup、截图/soak 骨架、稳定 CSS；先抽 helper，不按行数硬拆。
+- **不做**：为了降 clone 改变 DOM/testid/交互/类型契约，或引入 `any`/`eslint-disable`；不得 ignore/exclude。
+- 判断顺序：生产 vs tests → 重复行数 → 近期 churn → 重构风险。
+- 新增重复块必须被 `duplication.py check` 拦截；降低后由 `baseline --update` 收紧。
+
 ## 重复劳动预警
 
 > 2026-11-07 轻量整理：可检验规则已固化到正文「编码约定/巡检清单/视觉规范」；本表只保留尚未固化的案例，已固化条目保留作历史证据，不再作为唯一依据。

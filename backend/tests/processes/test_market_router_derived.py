@@ -33,7 +33,6 @@ from ._market_router_support import (
 _FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
 
 
-
 class TestResample:
     def test_resample_ohlcv_aggregation(self) -> None:
         resampled = parquet_store.resample_bars(_min1_df(), 5)
@@ -79,6 +78,7 @@ class TestResample:
         added = parquet_store.append_bars([_bar("2026-10-21T01:31:00", 3010)], "rb", "min1")
         assert added == 1
         assert len(parquet_store.load_bars_df("rb", "min1")) == 2
+
 
 class TestPrevSettlement:
     """F-92：昨结算 VWAP 必须按交易日窗口（含前一自然日夜盘）。"""
@@ -156,6 +156,7 @@ class TestPrevSettlement:
 
         assert market_module._prev_settlement("rb", "2026-10-23") is None
         assert calls["n"] == 2
+
 
 class TestLiquidityScore:
     """R-21：20 日成交额均值只作散户组评分，不再用来推导门槛六档。"""

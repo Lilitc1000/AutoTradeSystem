@@ -88,7 +88,6 @@ async def _consume_fills(
     return flushes, audited, risked
 
 
-
 async def test_external_close_fill_releases_ownership_for_unknown_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -129,6 +128,7 @@ async def test_external_close_fill_releases_ownership_for_unknown_order(
     assert released[-1].payload["order_id"] == "manual-close-1"
     assert flushes == ["flush"]
 
+
 async def test_external_open_fill_does_not_acquire_ownership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -165,6 +165,7 @@ async def test_external_open_fill_does_not_acquire_ownership(
     assert not any(event.event_type == "OWNERSHIP_RELEASED" for event in runtime.events)
     assert flushes == []
 
+
 async def test_external_close_fill_ignores_other_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -183,6 +184,7 @@ async def test_external_close_fill_ignores_other_account(
     assert risked and risked[0][0] == "EXTERNAL_CLOSE_ACCOUNT_MISMATCH"
     assert risked[0][1] == RiskSeverity.HIGH
 
+
 async def test_external_close_without_account_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -200,6 +202,7 @@ async def test_external_close_without_account_fails_closed(
     assert audited[0][1]["reason"] == "ACCOUNT_MISSING"
     assert audited[0][1]["actual_account_id"] is None
     assert risked and risked[0][0] == "EXTERNAL_CLOSE_ACCOUNT_MISSING"
+
 
 async def test_external_close_without_symbol_derives_from_contract(
     monkeypatch: pytest.MonkeyPatch,
@@ -234,6 +237,7 @@ async def test_external_close_without_symbol_derives_from_contract(
     assert runtime.ownership_view == {}
     assert len(runtime.released_ownership) == 1
 
+
 async def test_external_close_duplicate_fill_is_not_applied_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -263,6 +267,7 @@ async def test_external_close_duplicate_fill_is_not_applied_twice(
     await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("0.6")
     assert flushes == ["flush"]
+
 
 async def test_external_close_cumulative_fill_only_applies_delta(
     monkeypatch: pytest.MonkeyPatch,
@@ -320,6 +325,7 @@ async def test_external_close_cumulative_fill_only_applies_delta(
     assert released[-1].payload["remaining_before"] == "0.6"
     assert flushes == ["flush", "flush"]
 
+
 async def test_external_partial_close_emits_reduced_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -360,6 +366,7 @@ async def test_external_partial_close_emits_reduced_event(
     assert reduced[0].payload["remaining_after"] == "0.6"
     assert not any(event.event_type == "OWNERSHIP_RELEASED" for event in events)
 
+
 async def test_cancel_status_without_instance_id_matches_by_order_id() -> None:
     """撤单回执不带 instance_id/signal_id，仍能按 order_id 收敛 intent。"""
     runtime = _FakeRuntime()
@@ -373,6 +380,7 @@ async def test_cancel_status_without_instance_id_matches_by_order_id() -> None:
     )
     assert changed is True
     assert runtime.terminals == [("key-open-1", "CANCELLED", "si-live-loop-order-1")]
+
 
 async def test_status_without_order_id_does_not_accumulate() -> None:
     """C2：无 order_id 的 FILLED/PARTIAL 不得按 intent 回填成交。"""
@@ -394,6 +402,7 @@ async def test_status_without_order_id_does_not_accumulate() -> None:
     assert changed is True
     assert runtime.order_fills == []
     assert runtime.terminals == [("key-close-1", "PARTIAL", "")]
+
 
 async def test_error_with_order_id_marks_only_leg_terminal() -> None:
     """C2-P0：ERROR 带 order_id 只标记该腿，不直接终结整个 intent。"""
@@ -417,6 +426,7 @@ async def test_error_with_order_id_marks_only_leg_terminal() -> None:
     assert runtime.rejects == []
     assert runtime.terminals == [("key-close-1", "REJECTED", "si-live-loop-leg-1")]
     assert runtime.order_fills == []
+
 
 async def test_error_without_order_id_is_not_intent_reject() -> None:
     """C2-P0：无 order_id 的 ERROR 不累计、不终结；只交给 runtime 标 UNKNOWN。"""

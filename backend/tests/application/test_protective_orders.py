@@ -75,6 +75,7 @@ class TestProtectiveOrders:
         assert take["trigger_when"] == "GTE"
         assert stop["status"] == "ARMED"
         assert take["oco_group"] == "oco-1"
+
     async def test_create_rejects_trailing_as_deprecated(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         with pytest.raises(service.ProtectiveError) as exc:
@@ -92,6 +93,7 @@ class TestProtectiveOrders:
             )
         assert exc.value.status_code == 422
         assert exc.value.code == "TRAILING_DEPRECATED"
+
     async def test_create_requires_position(self, holding: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
 
@@ -112,6 +114,7 @@ class TestProtectiveOrders:
             )
         assert exc.value.status_code == 409
         assert exc.value.code == "NO_POSITION"
+
     async def test_create_fails_closed_when_snapshot_unavailable(
         self, holding: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -134,6 +137,7 @@ class TestProtectiveOrders:
             )
         assert exc.value.status_code == 404
         assert exc.value.code == "POSITION_UNAVAILABLE"
+
     async def test_create_rejects_unaligned_tick(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         with pytest.raises(service.ProtectiveError) as exc:
@@ -149,6 +153,7 @@ class TestProtectiveOrders:
             )
         assert exc.value.status_code == 422
         assert exc.value.code == "PRICE_NOT_ALIGNED_TICK"
+
     async def test_create_rejects_trigger_out_of_range(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         # 多头止损必须 ≤ 均价−1tick（3099），3100 越界。
@@ -177,6 +182,7 @@ class TestProtectiveOrders:
                 owner_id=aid,
             )
         assert exc.value.code == "TRIGGER_PRICE_OUT_OF_RANGE"
+
     async def test_create_accepts_boundary_prices(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         stop = await service.create_protective_order(
@@ -201,6 +207,7 @@ class TestProtectiveOrders:
             owner_id=aid,
         )
         assert short_take["trigger_price"] == "3149"
+
     async def test_local_avg_price_merges_all_instances_higher(self, holding: Database) -> None:
         """多实例同合约同方向：合并均价 (3100+3200)/2=3150，而非首个实例 3100。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -239,6 +246,7 @@ class TestProtectiveOrders:
                 owner_id=aid,
             )
         assert exc.value.code == "TRIGGER_PRICE_OUT_OF_RANGE"
+
     async def test_local_avg_price_merges_all_instances_lower(self, holding: Database) -> None:
         """多实例同合约同方向：合并均价 (3150+3050)/2=3100，而非首个实例 3150。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -276,6 +284,7 @@ class TestProtectiveOrders:
                 owner_id=aid,
             )
         assert exc.value.code == "TRIGGER_PRICE_OUT_OF_RANGE"
+
     async def test_local_avg_price_uses_coalesce_owner_for_mismatched_trade(self, holding: Database) -> None:
         """账号过滤用 coalesce(Trade.account_id, Order.account_id)：成交账号优先。"""
         _aid, _bid, ca, cb = await _seed(holding)
@@ -311,6 +320,7 @@ class TestProtectiveOrders:
             await session.flush()
             assert await service._local_avg_price(session, ca, "ru2701", "LONG") is None
             assert await service._local_avg_price(session, cb, "ru2701", "LONG") == Decimal("3200")
+
     async def test_create_derives_symbol_from_contract(self, holding: Database) -> None:
         """symbol 不得由客户端决定：不一致 422，空值从 contract 推导。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -337,6 +347,7 @@ class TestProtectiveOrders:
         )
         assert created["symbol"] == "rb"
         assert created["contract"] == "rb2701"
+
     async def test_trailing_stop_only_moves_favorably(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         row_id = await _legacy_trailing_row(holding, aid, ca)
@@ -350,6 +361,7 @@ class TestProtectiveOrders:
         third = await service.advance_trailing_stop(row_id, last_price=Decimal("3030"), tick_size=Decimal("1"))
         assert third is not None
         assert Decimal(third["trigger_price"]) == Decimal("3020")
+
     async def test_owner_isolated_and_admin_list(self, holding: Database) -> None:
         aid, bid, ca, cb = await _seed(holding)
         await service.create_protective_order(
@@ -377,6 +389,7 @@ class TestProtectiveOrders:
                 quantity=1,
                 owner_id=aid,
             )
+
     async def test_list_exposes_latest_critical_risk_per_protective(self, holding: Database) -> None:
         """CTP-E：列表只读展示每张保护单最近一条 P0（非 P0 忽略）。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -423,6 +436,7 @@ class TestProtectiveOrders:
         assert item["last_risk_at"] is not None
         # 只读展示不影响状态机。
         assert item["status"] == "ARMED"
+
     async def test_list_without_critical_risk_returns_null(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         await service.create_protective_order(
@@ -440,6 +454,7 @@ class TestProtectiveOrders:
         assert item["last_risk_severity"] is None
         assert item["last_risk_detail"] is None
         assert item["last_risk_at"] is None
+
     async def test_critical_risk_is_account_isolated(self, holding: Database) -> None:
         """CTP-E：A/B 各自保护单只展示本账号事件；错配 account 的事件忽略。"""
         aid, bid, ca, cb = await _seed(holding)

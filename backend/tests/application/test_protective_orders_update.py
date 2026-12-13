@@ -64,6 +64,7 @@ class TestProtectiveOrders:
             db_row = await session.get(ProtectiveOrder, row["id"])
             assert db_row is not None and db_row.status == "CANCELLED"
             assert db_row.trigger_price == Decimal("3010")
+
     async def test_update_failure_keeps_old_price(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         row = await service.create_protective_order(
@@ -83,6 +84,7 @@ class TestProtectiveOrders:
             db_row = await session.get(ProtectiveOrder, row["id"])
             assert db_row is not None
             assert db_row.trigger_price == Decimal("3000")
+
     async def test_update_rejects_trailing_request(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         row = await service.create_protective_order(
@@ -104,6 +106,7 @@ class TestProtectiveOrders:
                 trail_distance=10,
             )
         assert exc.value.code == "TRAILING_DEPRECATED"
+
     async def test_strategy_managed_row_rejects_manual_update(self, holding: Database) -> None:
         """C08：策略维护单（instance_id 非空）人工改价 409，且无副作用/审计。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -122,6 +125,7 @@ class TestProtectiveOrders:
             assert db_row.trigger_price == Decimal("3000")
             actions = (await session.execute(select(AuditLog.action))).scalars().all()
         assert "protective.update" not in actions
+
     async def test_strategy_update_own_armed_leg_succeeds_and_audits(self, holding: Database) -> None:
         """R-08：策略可更新本实例 ARMED 单腿，审计带 source=strategy/before/after。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -151,6 +155,7 @@ class TestProtectiveOrders:
             assert audit.detail["changed"] is True
             risks = (await session.execute(select(RiskEvent))).scalars().all()
         assert risks == []
+
     async def test_strategy_update_same_value_is_idempotent_with_changed_false(self, holding: Database) -> None:
         """Q5：同值更新成功、changed=false、写审计但不写 RiskEvent。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -177,6 +182,7 @@ class TestProtectiveOrders:
             assert audit.detail["changed"] is False
             risks = (await session.execute(select(RiskEvent))).scalars().all()
         assert risks == []
+
     async def test_strategy_update_other_instance_or_account_is_404(self, holding: Database) -> None:
         """INV-B4-02：他人/非自身实例按 0 张处理，不泄露存在性。"""
         aid, _bid, ca, cb = await _seed(holding)
@@ -206,6 +212,7 @@ class TestProtectiveOrders:
             assert row is not None and row.trigger_price == Decimal("3000")
             actions = (await session.execute(select(AuditLog.action))).scalars().all()
         assert "protective.update" not in actions
+
     async def test_strategy_update_ambiguous_is_409_and_keeps_both(self, holding: Database) -> None:
         """INV-B4-04：同实例同品种同 kind 多张不自动选，整体拒绝。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -232,6 +239,7 @@ class TestProtectiveOrders:
             assert rows == {first: Decimal("3000"), second: Decimal("2990")}
             actions = (await session.execute(select(AuditLog.action))).scalars().all()
         assert "protective.update" not in actions
+
     async def test_strategy_update_ignores_historical_terminal_rows(self, holding: Database) -> None:
         """P0：同键 1 张 ARMED + N 张历史终态时仍可唯一更新 ARMED 行。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -283,6 +291,7 @@ class TestProtectiveOrders:
             assert filled_row is not None
             assert filled_row.status == "FILLED"
             assert filled_row.trigger_price == Decimal("2800")
+
     async def test_strategy_update_history_only_rows_is_not_armed_with_status(self, holding: Database) -> None:
         """P0：同键只剩历史终态时按 NOT_ARMED 拒绝并回传本实例状态。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -306,6 +315,7 @@ class TestProtectiveOrders:
         assert exc.value.status_code == 409
         assert exc.value.code == "PROTECTIVE_NOT_ARMED"
         assert exc.value.context["statuses"] == ["CANCELLED", "FILLED"]
+
     async def test_strategy_update_rejects_non_armed_and_trailing(self, holding: Database) -> None:
         """INV-B4-03：非 ARMED / 旧 trailing 一律 409，DB 不变。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -348,6 +358,7 @@ class TestProtectiveOrders:
         async with holding.session() as session:
             row = await session.get(ProtectiveOrder, trailing)
             assert row is not None and row.trigger_price == Decimal("3200")
+
     async def test_strategy_quantity_update_is_bounded_by_parent_remaining(self, holding: Database) -> None:
         """INV-B4-05：数量必须 ≤ 父单剩余；无父单时只允许价格更新。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -391,6 +402,7 @@ class TestProtectiveOrders:
         async with holding.session() as session:
             row = await session.get(ProtectiveOrder, row_id)
             assert row is not None and row.quantity == Decimal("2")
+
     async def test_strategy_quantity_without_parent_is_rejected_but_price_succeeds(self, holding: Database) -> None:
         """无法可信计算剩余量时拒绝数量更新；单独价格更新仍合法。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -416,6 +428,7 @@ class TestProtectiveOrders:
         )
         assert updated["trigger_price"] == "2990"
         assert updated["changed"] is True
+
     async def test_strategy_rejection_risk_event_is_throttled(self, holding: Database) -> None:
         """Q6：同 (instance, reason, symbol, kind) 60s 内只写一条 RiskEvent。"""
         _aid, _bid, ca, _cb = await _seed(holding)
@@ -441,6 +454,7 @@ class TestProtectiveOrders:
         await service.record_strategy_protective_update_rejection(**other)
         async with holding.session() as session:
             assert len((await session.execute(select(RiskEvent))).scalars().all()) == 2
+
     async def test_strategy_single_leg_update_does_not_touch_oco_sibling(self, holding: Database) -> None:
         """Q4/INV-B4-08：策略只改目标腿，兄弟腿与 oco_group 保持不变。"""
         aid, _bid, ca, _cb = await _seed(holding)
@@ -481,6 +495,7 @@ class TestProtectiveOrders:
             actions = (await session.execute(select(AuditLog.action))).scalars().all()
         assert actions.count("protective.update") == 1
         assert "protective.oco.update" not in actions
+
     async def test_legacy_trailing_row_is_readonly(self, holding: Database) -> None:
         aid, _bid, ca, _cb = await _seed(holding)
         row_id = await _legacy_trailing_row(holding, aid, ca)

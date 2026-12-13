@@ -169,3 +169,33 @@ def safe_update_mapping(
     if failed:
         print(f"[部分失败] {len(failed)} 个品种本次未更新，已保留旧映射：{','.join(failed)}")
     return 0
+
+
+def update_mapping(
+    path: Path,
+    fetched: MappingTable,
+    *,
+    merge: Callable[[MappingTable, MappingTable], MappingTable],
+    coverage_error: Callable[[MappingTable, MappingTable], str | None],
+    audit_name: str,
+    default_backup_dir: Path,
+    failed: list[str] | None = None,
+    backup_dir: Path | None = None,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> int:
+    """脚本共用入口：未显式指定备份目录时使用各脚本的默认值。
+
+    合并/覆盖检查/审计仍由调用方注入，行为与原脚本 ``update_mapping`` 等价。
+    """
+    return safe_update_mapping(
+        path,
+        fetched,
+        merge=merge,
+        coverage_error=coverage_error,
+        audit_name=audit_name,
+        failed=failed,
+        backup_dir=backup_dir or default_backup_dir,
+        dry_run=dry_run,
+        now=now,
+    )

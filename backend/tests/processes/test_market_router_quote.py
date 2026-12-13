@@ -35,7 +35,6 @@ from ._market_router_support import (
 _FIXED_QUOTE_NOW = datetime(2026, 11, 16, 10, 0)
 
 
-
 class TestQuote:
     async def test_quote_fallback_to_day_bars(self, fake_store: None, tmp_path, monkeypatch) -> None:
         parquet_store.save_bars(_day_df(), "rb", "day")
@@ -254,6 +253,7 @@ class TestQuote:
 
         single = await market_module.get_quote(user=None, symbol="CJ")
         assert single == batch["quotes"]["CJ"]
+
 
 class TestQuoteSourceSelection:
     """LIVE 只读 CTP、不回落 TQ；SIM 读 TQ（整体选源，不拼接字段）。"""

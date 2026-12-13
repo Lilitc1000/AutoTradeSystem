@@ -28,7 +28,6 @@ from ._ctp_adapters_support import (
 # ---- Fake CTP 模块 ----
 
 
-
 # ---- 查询独立通道 ----
 class TestQueryChannelIsolation:
     async def test_position_query_survives_realtime_consumer(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,6 +233,7 @@ class TestQueryChannelIsolation:
         assert "TradingDay=20261111" in text
         await gw.stop()
 
+
 # ---- 重启同步：会话代数 ----
 class TestSessionEpoch:
     async def test_ready_after_restart_bumps_epoch_and_notifies(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,6 +256,7 @@ class TestSessionEpoch:
         with pytest.raises(RuntimeError, match="未就绪"):
             gw.submit(_command())
         await gw.stop()
+
 
 class TestAuthFailureRecovery:
     async def test_auth_error_fail_closes_bumps_epoch_and_recovers_on_ready(
@@ -333,6 +334,7 @@ class TestAuthFailureRecovery:
             with contextlib.suppress(asyncio.CancelledError):
                 await supervisor
 
+
 # ---- P1：worker 重启队列残留 ----
 class TestWorkerRestartQueues:
     async def test_restart_rebuilds_channels_and_discards_stale_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,6 +402,7 @@ class TestWorkerRestartQueues:
         assert not thread.is_alive()
         assert len(errors) == 1
         assert isinstance(errors[0], TimeoutError)
+
 
 def test_order_snapshot_fields_include_insert_time_and_trading_day() -> None:
     """订单快照必须带 InsertTime/TradingDay，否则业务键时间校验恒真。"""

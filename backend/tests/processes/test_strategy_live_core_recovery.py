@@ -19,7 +19,6 @@ from ._strategy_live_core_support import (
 pytestmark = pytest.mark.asyncio
 
 
-
 async def test_sim_recovery_checks_ownership_against_broker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -43,6 +42,7 @@ async def test_sim_recovery_checks_ownership_against_broker(
 
     assert calls == [("si-live-loop", 7)]
     assert diffs == ["ag/ag2702/LONG: ownership=1 broker=2"]
+
 
 async def test_recovery_diff_keeps_reduce_only(
     monkeypatch: pytest.MonkeyPatch,
@@ -71,6 +71,7 @@ async def test_recovery_diff_keeps_reduce_only(
     await supervisor._retry_live_recovery(runtime, _live())
 
     assert runtime.recovering is True
+
 
 async def test_recovery_completes_only_when_consistent(
     monkeypatch: pytest.MonkeyPatch,

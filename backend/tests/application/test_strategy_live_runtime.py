@@ -198,6 +198,7 @@ class TestLoadingGate:
             )
         assert caught.value.code == "CODE_INVALID"
 
+
 class TestBarGate:
     def test_provisional_partial_and_non_final_bars_are_rejected(self) -> None:
         runtime = create_live_runtime(_spec(ir=_ir()))
@@ -229,6 +230,7 @@ class TestBarGate:
         runtime = create_live_runtime(spec, bars={})
         assert runtime.register_bar(_bar("rb", 15, BASE, "3500", partial=True)) is False
         assert runtime.rejected_bar_counts[BAR_REJECT_PARTIAL] == 1
+
 
 class TestIrReplay:
     def test_single_period_single_symbol_replay(self) -> None:
@@ -409,6 +411,7 @@ class TestIrReplay:
         runtime.on_execution_bar(partial_exec)
         assert runtime.rejected_bar_counts[BAR_REJECT_PARTIAL] == 2
         assert runtime.trades == []
+
 
 class TestRecoveryBoundary:
     def test_snapshot_restores_state_and_ownership_but_not_pending(self) -> None:

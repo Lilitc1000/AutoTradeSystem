@@ -39,7 +39,6 @@ from tests.support.strategy_plans import live_plan as _live_plan
 pytestmark = pytest.mark.asyncio
 
 
-
 def _payload(
     *,
     runtime_kind: str | None,
@@ -56,6 +55,7 @@ def _payload(
         "status": status,
         "subscriptions": [{"symbol": "rb", "interval": "1m"}],
     }
+
 
 def _record_rejections(
     monkeypatch: pytest.MonkeyPatch,
@@ -74,6 +74,7 @@ def _record_rejections(
     monkeypatch.setattr(strategy_core.StrategySupervisor, "_reject_live_instance", fake_reject)
     return calls
 
+
 class _FakeBus:
     """只提供 bar/trade 订阅；硬切后父进程不再持有报单发布通道。"""
 
@@ -84,6 +85,7 @@ class _FakeBus:
         for payload in self._payloads:
             yield "md.bar.rb", payload
 
+
 class _FakeSessionContext:
     """replace ``database.session()``：本文件不连 DB。"""
 
@@ -93,9 +95,11 @@ class _FakeSessionContext:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
+
 class _FakeDatabase:
     def session(self) -> _FakeSessionContext:
         return _FakeSessionContext()
+
 
 def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     """放行发单前 ownership 预检（本文件不连 DB）。"""
@@ -109,6 +113,7 @@ def _allow_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(strategy_live_flush, "database", _FakeDatabase())
     monkeypatch.setattr(strategy_live_flush, "reserve_open_ownership", fake_reserve)
 
+
 class _OrderBus:
     """按给定 (channel, payload) 序列产出的总线（只订阅，无报单发布通道）。"""
 
@@ -118,6 +123,7 @@ class _OrderBus:
     async def subscribe(self, *_channels: str) -> AsyncIterator[tuple[str, dict[str, object]]]:
         for channel, payload in self._messages:
             yield channel, payload
+
 
 class _FakeRuntime:
     """记录 attach/cancel/回填调用，避免依赖真实策略信号。"""
@@ -213,6 +219,7 @@ class _FakeRuntime:
         self.late_fills.clear()
         return items
 
+
 def _close_intent() -> LiveIntent:
     return LiveIntent(
         intent_id="intent-close-1",
@@ -235,6 +242,7 @@ def _close_intent() -> LiveIntent:
         status="EXECUTING",
     )
 
+
 def _live() -> LiveInstance:
     spec = load_live_spec(
         instance_id="si-live-loop",
@@ -255,6 +263,7 @@ def _live() -> LiveInstance:
         execution_timeframe="1m",
         capital_slice=Decimal("1000000"),
     )
+
 
 def _owned_ir_runtime() -> strategy_live_runtime.IrLiveRuntime:
     """IR live runtime：登记并成交一笔 OPEN，建立 1 手 ownership。"""
@@ -307,10 +316,12 @@ def _owned_ir_runtime() -> strategy_live_runtime.IrLiveRuntime:
     assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
     return cast(strategy_live_runtime.IrLiveRuntime, runtime)
 
+
 def _live_code_plan() -> dict[str, object]:
     plan = dict(_live_plan())
     plan["source"] = "custom_code"
     return plan
+
 
 class _FakeCodeSandbox:
     """伪 bwrap worker：只回传 actions；不持有 bus/Redis，无法发布 trade.order。"""
@@ -359,6 +370,7 @@ class _FakeCodeSandbox:
     async def close(self) -> None:
         self.stopped = True
 
+
 def _code_spec(instance_id: str) -> LiveRuntimeSpec:
     return load_live_spec(
         instance_id=instance_id,
@@ -368,6 +380,7 @@ def _code_spec(instance_id: str) -> LiveRuntimeSpec:
         code_entrypoints={"s1": "S"},
         initial_capital=Decimal("1000000"),
     )
+
 
 class _GateRuntime:
     def __init__(self) -> None:
@@ -397,6 +410,7 @@ class _GateRuntime:
         self.calls.append((reason, detail))
         return True
 
+
 def _exec_bar() -> Bar:
     return Bar(
         symbol="rb",
@@ -410,6 +424,7 @@ def _exec_bar() -> Bar:
         contract="rb2510",
         final=True,
     )
+
 
 def _open_intent() -> LiveIntent:
     return LiveIntent(
@@ -433,6 +448,7 @@ def _open_intent() -> LiveIntent:
         status="EXECUTING",
     )
 
+
 def _recovering_runtime() -> strategy_live_runtime.IrLiveRuntime:
     from futures_trading.trading.application.strategy.live.strategy_live_runtime import (
         LiveRuntimeSnapshot,
@@ -454,6 +470,7 @@ def _recovering_runtime() -> strategy_live_runtime.IrLiveRuntime:
     assert runtime.recovering is True
     return cast(strategy_live_runtime.IrLiveRuntime, runtime)
 
+
 def _r235_plan(rule_ids: tuple[str, ...] = ("s1",)) -> dict[str, object]:
     """CODE 安全注入用例的 PLAN：规则 id 与 code entrypoints 一一对应。"""
     template = {
@@ -466,6 +483,7 @@ def _r235_plan(rule_ids: tuple[str, ...] = ("s1",)) -> dict[str, object]:
     plan["source"] = "custom_code"
     plan["rules"] = [{**template, "id": rule_id, "name": rule_id, "summary": f"规则 {rule_id}"} for rule_id in rule_ids]
     return plan
+
 
 def _r235_spec(
     instance_id: str,
@@ -483,6 +501,7 @@ def _r235_spec(
         initial_capital=Decimal("1000000"),
     )
 
+
 def _r235_live(spec: LiveRuntimeSpec) -> LiveInstance:
     return LiveInstance(
         instance_id=spec.instance_id,
@@ -496,6 +515,7 @@ def _r235_live(spec: LiveRuntimeSpec) -> LiveInstance:
         execution_timeframe="1m",
         capital_slice=Decimal("1000000"),
     )
+
 
 def _r235_bar(minutes: int, ts: datetime, price: str) -> Bar:
     value = Decimal(price)
@@ -511,6 +531,7 @@ def _r235_bar(minutes: int, ts: datetime, price: str) -> Bar:
         contract="rb2510",
         final=True,
     )
+
 
 async def _r235_consume(
     monkeypatch: pytest.MonkeyPatch,
@@ -559,6 +580,7 @@ async def _r235_consume(
     runtime.enable_live()
     await supervisor._consume_live_bars(runtime, live, cast(MessageBus, bus))
 
+
 async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLiveRuntime:
     runtime = create_live_runtime(spec, bars={})
     assert isinstance(runtime, strategy_live_runtime.CodeLiveRuntime)
@@ -568,6 +590,7 @@ async def _r235_started(spec: LiveRuntimeSpec) -> strategy_live_runtime.CodeLive
         pytest.skip(f"环境不支持 bwrap 沙箱：{exc}")
     assert runtime.sandbox_active is True
     return runtime
+
 
 _CODE_SOURCE = """
 from futures_trading.strategy_sdk import Strategy
