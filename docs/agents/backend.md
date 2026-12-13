@@ -351,7 +351,12 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （收盘 +30 分钟或下一收盘首枪前）停止；15:00 窗口让位 15:15 CFFEX 收盘。无状态、不写
   Redis pending/退避/deadline；进程重启后从下一个收盘时点重新调度（不追当前窗口）。16:30 全量
   维护内的 `finalize` 作为兜底保留。不覆盖已有 `tq/ctp/tdx`，零成交量接受，`contract` 必须来自
-  `MainContractMap` 的具体月份合约（KQ.m/L8/888 拒绝）。
+  `MainContractMap` 的具体月份合约（KQ.m/L8/888 拒绝）。**调度前必须做交易日判定**
+  （`close_retry_anchor`/`is_close_retry_trading_day`，与 finalize 的 session anchor 同口径）：
+  `11:30/15:00/15:15/23:00` 要求当天 `is_trading_day`；`01:00/02:30` 的 anchor 是前一自然日
+  （周五夜盘 → 周六 02:30 有效；周日/节后凌晨无夜盘跳过）。非交易日或日历不可用时记
+  `close_retry=SKIP（...）` 并 `continue`，**不 sleep 到窗口、不建 TQ、不执行补拉**（2026-12-12/13
+  周末日志曾出现 `close_retry=OK` 空跑，修复即此门禁）。
 - lifecycle 清理的是 `data/bars/min1`（保留 7 天），**不清理 `1m` 主历史**；`lifecycle.py` 模块 docstring
   与 argparse 描述已同步为“min1 聚合层短期保留、1m 主历史不清理”，以 `--interval min1` 的实际调用为准（K-05/F-21）
 - tq_stream 启动配置：默认 **全部注册品种（当前 86）× 只订阅 1m**（`TQ_SYMBOLS` 可覆盖；`--intervals` 只接受 1m）。

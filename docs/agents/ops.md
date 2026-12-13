@@ -174,7 +174,11 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    → **末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶缺失即 FAIL，跳过 lifecycle/verify）→
    lifecycle → verify_data --cross，
    日志无超时；lifecycle 实参 `--interval min1 --days 7 --apply`。交易日历无缓存且刷新失败时
-   fail-closed 跳过当天维护（日志 ERROR），不会静默按周末逻辑运行
+   fail-closed 跳过当天维护（日志 ERROR），不会静默按周末逻辑运行。
+   **收盘短窗口补拉同样受交易日门禁**：11:30/15:00/15:15/23:00 要求当天是交易日，
+   01:00/02:30 要求前一自然日是交易日（周五夜盘 → 周六 02:30 有效，周日 02:30 无夜盘）；
+   非交易日/日历不可用日志为 `close_retry=SKIP（...）`，不会建 TQ 或执行 `finalize_last_bar.py`。
+   看到周末仍有 `close_retry=OK` 即说明 maintenance 未更新到含该门禁的代码。
 5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 4 个进程心跳**
    （md_gateway / strategy_core / trade_gateway / backtest_worker）；**tq_stream / maintenance /
    api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验

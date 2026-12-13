@@ -361,6 +361,129 @@ class TestCloseRetryWindow:
         assert [call.strftime("%H:%M:%S") for call in calls] == expected
 
 
+class TestCloseRetryTradingDayGate:
+    """收盘短窗口交易日门禁：非交易日不启动 finalize（周五夜盘 02:30 例外）。
+
+    判定必须与 ``finalize_last_bar`` 的 session anchor 同口径：01:00/02:30
+    属前一自然日夜盘，其余窗口属当天；日历不可用 fail-closed 跳过。
+    """
+
+    FRIDAY = date(2026, 12, 11)
+    SATURDAY = date(2026, 12, 12)
+    SUNDAY = date(2026, 12, 13)
+
+    @staticmethod
+    def _calendar(*trading_days: date) -> Callable[[date], bool]:
+        trading = set(trading_days)
+        return lambda day: day in trading
+
+    def test_anchor_day_mapping(self) -> None:
+        assert maintenance.close_retry_anchor(datetime(2026, 12, 11, 23, 0)) == self.FRIDAY
+        assert maintenance.close_retry_anchor(datetime(2026, 12, 12, 2, 30)) == self.FRIDAY
+        assert maintenance.close_retry_anchor(datetime(2026, 12, 12, 11, 30)) == self.SATURDAY
+
+    @pytest.mark.parametrize(
+        ("close_at", "expected"),
+        [
+            # 周五 23:00：当天交易日 → 有效
+            (datetime(2026, 12, 11, 23, 0), True),
+            # 周六 11:30：当天非交易日 → 跳过
+            (datetime(2026, 12, 12, 11, 30), False),
+            # 周六 02:30：anchor=周五（交易日）→ 周五夜盘有效
+            (datetime(2026, 12, 12, 2, 30), True),
+            # 周日 02:30：anchor=周六（非交易日）→ 无夜盘跳过
+            (datetime(2026, 12, 13, 2, 30), False),
+            # 周日 23:00：当天非交易日 → 跳过
+            (datetime(2026, 12, 13, 23, 0), False),
+        ],
+    )
+    def test_anchor_matrix(self, close_at: datetime, expected: bool) -> None:
+        checker = self._calendar(self.FRIDAY)
+        assert maintenance.is_close_retry_trading_day(close_at, checker=checker) is expected
+        assert maintenance._close_retry_applicable(close_at, checker=checker) is expected
+
+    def test_calendar_unavailable_skips(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def boom(_day: date) -> bool:
+            raise TradingCalendarError("no calendar")
+
+        with pytest.raises(TradingCalendarError):
+            maintenance.is_close_retry_trading_day(datetime(2026, 12, 11, 23, 0), checker=boom)
+
+        with caplog.at_level(logging.ERROR, logger="maintenance"):
+            assert maintenance._close_retry_applicable(datetime(2026, 12, 11, 23, 0), checker=boom) is False
+
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "close_retry=SKIP" in text
+        assert "交易日历不可用" in text
+
+    def test_logs_skip_with_anchor_on_non_trading_day(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            assert not maintenance._close_retry_applicable(
+                datetime(2026, 12, 12, 11, 30), checker=self._calendar(self.FRIDAY)
+            )
+
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "close_retry=SKIP" in text
+        assert "anchor=2026-12-12" in text
+
+
+class _StubDateTime(datetime):
+    """固定 now() 便于驱动 main 调度循环，不等待真实时间。"""
+
+    @classmethod
+    def now(cls, _tz: Any = None) -> _StubDateTime:
+        return cls(2026, 12, 12, 11, 29, 0)
+
+
+class TestCloseRetryScheduling:
+    """main() 调度：sleep 到收盘 +30s 后先判交易日，非交易日跳过补拉窗口。"""
+
+    def _drive_one_close_round(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        trading_day: bool,
+    ) -> list[datetime]:
+        close_at = datetime(2026, 12, 12, 11, 30)  # 周六
+        monkeypatch.delenv(maintenance.RUN_AT_ENV, raising=False)
+        monkeypatch.setattr(maintenance, "_next_close_time", lambda _now: close_at)
+        monkeypatch.setattr(maintenance, "_seconds_until_next_run", lambda _run_at, _now=None: 10**9)
+        monkeypatch.setattr(maintenance, "datetime", _StubDateTime)
+        monkeypatch.setattr(maintenance, "is_trading_day", lambda _day: trading_day)
+        calls: list[datetime] = []
+        monkeypatch.setattr(maintenance, "run_close_retry_window", lambda *_a, **_k: calls.append(close_at))
+
+        sleeps: list[float] = []
+
+        def sleeper(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 2:  # 跳过/补拉后进入下一轮 sleep：借机退出常驻循环
+                raise SystemExit
+
+        monkeypatch.setattr(maintenance.time, "sleep", sleeper)
+
+        with pytest.raises(SystemExit):
+            maintenance.main()
+        assert len(sleeps) == 2
+        return calls
+
+    def test_non_trading_day_skips_window(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="maintenance"):
+            calls = self._drive_one_close_round(monkeypatch, trading_day=False)
+
+        assert calls == []
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "close_retry=SKIP" in text
+
+    def test_trading_day_runs_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self._drive_one_close_round(monkeypatch, trading_day=True)
+        assert calls == [datetime(2026, 12, 12, 11, 30)]
+
+
 class TestRollMapStatusPropagation:
     """复审一般项 1：maintenance 必须透传 refresh 内部真实状态，不能只看退出码。"""
 

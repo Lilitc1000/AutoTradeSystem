@@ -39,6 +39,12 @@
 `+2/5/10/20/30` 分钟重试，成功或无目标即停；窗口（收盘 +30 分钟或下一收盘时点）结束
 停止。无状态、不写 Redis pending；进程重启后从下一收盘时点重排。16:30 内 finalize 兜底。
 
+**收盘窗口交易日判定**（与 `finalize_last_bar` 的 session anchor 同口径）：11:30/15:00/
+15:15/23:00 的 session 属于当天，要求当天是交易日；01:00/02:30 是前一日 21:00 夜盘的
+延续，anchor 为前一自然日（周五夜盘 → 周六 02:30 有效，周日 02:30 无夜盘跳过）。非交易日
+或日历不可用时调度层记 `close_retry=SKIP（...）` 并 `continue`，**不 sleep 到窗口内、不建
+TQ、不执行补拉**（避免周末/节假日空转与无目标的 TQ 连接）。
+
 换月映射自动刷新（F-94，云上自动化）：映射刷新**前置于 build/contract_labels/
 consistency**——在 backfill 与 future 门禁通过后立即调用
 `scripts/data/refresh_roll_data.py`，保证后续 contract 标签用当天新映射修复：
@@ -118,6 +124,8 @@ RUN_AT_ENV = "ATS_MAINTENANCE_RUN_AT"
 FINALIZE_COMMAND = ["python3", "scripts/data/finalize_last_bar.py"]
 # 收盘后短窗口重试：11:30/15:00/15:15/23:00/01:00/02:30；+30s 首枪，失败按 2/5/10/20/30 分钟重试。
 CLOSE_RETRY_TIMES: tuple[tuple[int, int], ...] = ((11, 30), (15, 0), (15, 15), (23, 0), (1, 0), (2, 30))
+# 跨零点夜盘的收盘窗口：01:00/02:30 的 session anchor 是前一自然日（周五夜盘 → 周六 02:30）。
+OVERNIGHT_CLOSE_TIMES: frozenset[tuple[int, int]] = frozenset({(1, 0), (2, 30)})
 CLOSE_RETRY_OFFSETS = tuple(timedelta(seconds=s) for s in (30, 120, 300, 600, 1200, 1800))
 _RUN_AT_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 FETCH_INTERVALS = "1m,3m,5m,day"  # 细周期优先（限流砍后段时 1m/3m 已拿到最新）
@@ -316,6 +324,62 @@ def _run(cmd: list[str]) -> bool:
     except Exception as exc:  # noqa: BLE001 - 单条维护命令失败只返回 False，调度继续后续步骤
         logger.error("异常: %s", exc)
         return False
+
+
+def close_retry_anchor(close_at: datetime) -> date:
+    """收盘窗口的 session anchor 日：01:00/02:30 属前一日夜盘，其余属当天。
+
+    `finalize_last_bar` 按 anchor 交易日生成 session 末根目标（夜盘跨午夜时
+    anchor 仍是夜盘开始的自然日）。调度层必须用同一口径判定，否则会把周日
+    02:30（无夜盘）当有效窗口，或误跳过周六 02:30（周五夜盘延续）。
+    """
+    if (close_at.hour, close_at.minute) in OVERNIGHT_CLOSE_TIMES:
+        return close_at.date() - timedelta(days=1)
+    return close_at.date()
+
+
+def is_close_retry_trading_day(
+    close_at: datetime,
+    *,
+    checker: Callable[[date], bool] | None = None,
+) -> bool:
+    """收盘短窗口是否有有效 session 末根目标（按 anchor 交易日判定）。
+
+    - 11:30/15:00/15:15/23:00：anchor = 当天，当天是交易日才有目标；
+    - 01:00/02:30：anchor = 前一日，周五夜盘延续到周六 02:30 仍有效，
+      周日/节后凌晨无夜盘则跳过。
+    非交易时段没有任何 session 收盘，调度层不应启动 `finalize_last_bar`
+    （避免非交易日空转与无目标的 TQ 连接）。日历不可用抛
+    `TradingCalendarError`，由调用方 fail-closed 跳过，不猜交易日。
+    """
+    check = checker or is_trading_day
+    return check(close_retry_anchor(close_at))
+
+
+def _close_retry_applicable(
+    close_at: datetime,
+    *,
+    checker: Callable[[date], bool] | None = None,
+) -> bool:
+    """调度层收盘窗口交易日门禁：不适用时记 `close_retry=SKIP` 并返回 False。
+
+    日历不可用按 fail-closed 跳过（不猜交易日）；非交易日无 session 末根，
+    不调用 `run_close_retry_window`（不 sleep 到窗口内、不建 TQ、不落补拉动作）。
+    """
+    tag = f"{close_at.hour:02d}:{close_at.minute:02d}"
+    try:
+        applicable = is_close_retry_trading_day(close_at, checker=checker)
+    except TradingCalendarError as exc:
+        logger.error("close_retry=SKIP（%s 收盘：交易日历不可用，fail-closed 不猜）：%s", tag, exc)
+        return False
+    if not applicable:
+        logger.info(
+            "close_retry=SKIP（%s 收盘 anchor=%s 非交易日，无 session 末根目标）",
+            tag,
+            close_retry_anchor(close_at).isoformat(),
+        )
+        return False
+    return True
 
 
 def run_close_retry_window(
@@ -979,6 +1043,11 @@ def main() -> int:
             CLOSE_RETRY_OFFSETS[0].seconds,
         )
         time.sleep(close_wait)
+        # 收盘窗口交易日门禁：非交易日/日历不可用时直接跳过本轮（不 sleep
+        # 到窗口内、不建 TQ、不执行补拉），与 finalize_last_bar 的 session
+        # anchor 同口径；周五夜盘延续的周六 02:30 按前一日交易日放行。
+        if not _close_retry_applicable(close_at):
+            continue
         try:
             run_close_retry_window(close_at, stop_before=stop_before)
         except Exception as exc:  # noqa: BLE001 - 收盘补拉单轮失败不得退出常驻调度循环
