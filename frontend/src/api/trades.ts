@@ -11,6 +11,7 @@
  */
 
 import { createApiRequester, queryString } from "./request";
+import type { Trade } from "./types";
 
 /** 成交域 request：保留完整 path 与 detail 原文，交 errorText 解析。 */
 const req = createApiRequester("/api/trading/trades", {
@@ -18,30 +19,10 @@ const req = createApiRequester("/api/trading/trades", {
   limit: 300,
 });
 
-export interface TradeListItem {
-  id: number;
-  order_pk: number;
-  quantity: string;
-  price: string;
-  commission: string;
-  ts: string;
-  account_id?: number | null;
-  order_id?: string | null;
-  instance_id?: string | null;
-  symbol?: string | null;
-  contract?: string | null;
-  direction?: "LONG" | "SHORT" | null;
-  offset?: string | null;
-  pnl?: string | null;
-  trade_id?: string | null;
-  trade_date?: string | null;
-  /** 柜台报单时间/交易日原样（所属订单）；缺失为 null/undefined。 */
-  broker_insert_time?: string | null;
-  broker_trading_day?: string | null;
-  /** 本地接收时间；旧响应可能缺失。 */
-  local_received_at?: string | null;
-  created_at?: string | null;
-}
+/** 成交列表项：字段与领域 `Trade` 完全同构（见 api/types.ts，后端 Decimal 以 str 传输）。
+ *  保留独立导出名，供工作台成交列表/K 线成交标记表达「列表项」语义。
+ */
+export type TradeListItem = Trade;
 
 export interface TradeListResponse {
   trades: TradeListItem[];

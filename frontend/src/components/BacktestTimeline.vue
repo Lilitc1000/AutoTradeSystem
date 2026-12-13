@@ -10,7 +10,7 @@
  *  - 点击条目 emit 给父页面定位 K 线（父页面切图表并加载该品种）。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import { NAlert, NButton, NEmpty, NSelect, NSpace, NSpin, NTag } from "naive-ui";
+import { NAlert, NButton, NEmpty, NSelect, NSpace, NSpin } from "naive-ui";
 import {
   backtestApi,
   type BacktestReport,
@@ -18,17 +18,8 @@ import {
 } from "../api/backtest";
 import type { StrategyStateEvent } from "../api/strategies";
 import { errorText } from "../lib/errors";
-import {
-  categoryTagType,
-  eventCategory,
-  eventLabel,
-  eventSummary,
-  eventTimes,
-  eventTypeOptions,
-  machineStateLabel,
-  shortTime,
-  sortEventsOldest,
-} from "../lib/instance_monitor";
+import { eventTypeOptions, sortEventsOldest } from "../lib/instance_monitor";
+import StateEventTimeline from "./StateEventTimeline.vue";
 
 const props = defineProps<{
   runId: string;
@@ -145,19 +136,6 @@ function onLocate(event: StrategyStateEvent) {
   if (event.symbol) emit("locate", event);
 }
 
-function eventTimeText(event: StrategyStateEvent): string {
-  const times = eventTimes(event);
-  const category = eventCategory(event.event_type);
-  if (category === "信号" || category === "阶段") {
-    return times.signal ? `信号 bar 闭合 ${shortTime(times.signal)}` : `事件 ${shortTime(times.event)}`;
-  }
-  const parts: string[] = [];
-  if (times.signal) parts.push(`信号 bar ${shortTime(times.signal)}`);
-  if (times.execution) parts.push(`执行开盘 ${shortTime(times.execution)}`);
-  parts.push(`事件 ${shortTime(times.event)}`);
-  return parts.join(" · ");
-}
-
 watch(
   () => props.runId,
   () => {
@@ -233,42 +211,12 @@ onMounted(() => {
           <span class="symbol-name num">{{ group.symbol }}</span>
           <span class="hint num">{{ group.events.length }} 条（当前页）</span>
         </div>
-        <div class="timeline">
-          <div
-            v-for="event in group.events"
-            :key="event.seq"
-            class="timeline-item"
-            role="button"
-            tabindex="0"
-            :title="event.symbol ? '在 K 线中定位该事件' : undefined"
-            @click="onLocate(event)"
-            @keydown.enter="onLocate(event)"
-          >
-            <div class="timeline-marker" />
-            <div class="timeline-body">
-              <div class="timeline-top">
-                <n-tag size="tiny" :bordered="false" :type="categoryTagType(eventCategory(event.event_type))">
-                  {{ eventCategory(event.event_type) }}
-                </n-tag>
-                <span class="event-name">{{ eventLabel(event.event_type) }}</span>
-                <span class="event-time num">{{ eventTimeText(event) }}</span>
-              </div>
-              <div class="event-summary">{{ eventSummary(event) }}</div>
-              <div class="event-meta num">
-                <span>#{{ event.seq }}</span>
-                <span v-if="event.rule_id">规则 {{ event.rule_id }}</span>
-                <span v-if="event.timeframe">周期 {{ event.timeframe }}</span>
-                <span v-if="event.machine_state">状态机 {{ machineStateLabel(event.machine_state) }}</span>
-                <span v-if="event.phase">阶段 {{ event.phase }}</span>
-                <span v-if="event.intent_id">意图 {{ event.intent_id }}</span>
-                <span v-if="event.intent_status">意图状态 {{ event.intent_status }}</span>
-                <span v-if="typeof event.payload.cancel_reason === 'string'">
-                  取消 {{ event.payload.cancel_reason }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <StateEventTimeline
+          :events="group.events"
+          interactive
+          meta-mode="backtest"
+          @locate="onLocate"
+        />
       </div>
 
       <div v-if="hasMore" class="load-more">
@@ -333,65 +281,6 @@ onMounted(() => {
 .symbol-name {
   font-size: 13px;
   font-weight: 600;
-}
-.timeline {
-  display: flex;
-  flex-direction: column;
-}
-.timeline-item {
-  display: flex;
-  gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  cursor: pointer;
-}
-.timeline-item:last-child {
-  border-bottom: none;
-}
-.timeline-item:hover {
-  background: var(--bg-hover);
-}
-.timeline-marker {
-  width: 6px;
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-.timeline-body {
-  min-width: 0;
-  flex: 1;
-}
-.timeline-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.event-name {
-  font-size: 12px;
-  font-weight: 600;
-}
-.event-time {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.event-summary {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  word-break: break-word;
-}
-.event-meta {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--text-tertiary);
 }
 .load-more {
   display: flex;

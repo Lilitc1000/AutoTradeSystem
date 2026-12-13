@@ -377,6 +377,20 @@ export function eventTimes(event: StrategyStateEvent): EventTimes {
   };
 }
 
+/** 事件时间文案：信号/阶段看信号 bar 闭合；其余分列信号 bar / 执行开盘 / 事件回报。 */
+export function eventTimeText(event: StrategyStateEvent): string {
+  const times = eventTimes(event);
+  const category = eventCategory(event.event_type);
+  if (category === "信号" || category === "阶段") {
+    return times.signal ? `信号 bar 闭合 ${shortTime(times.signal)}` : `事件 ${shortTime(times.event)}`;
+  }
+  const parts: string[] = [];
+  if (times.signal) parts.push(`信号 bar ${shortTime(times.signal)}`);
+  if (times.execution) parts.push(`执行开盘 ${shortTime(times.execution)}`);
+  parts.push(`事件 ${shortTime(times.event)}`);
+  return parts.join(" · ");
+}
+
 export function sortEventsNewest(events: StrategyStateEvent[]): StrategyStateEvent[] {
   return [...events].sort((a, b) => {
     if (a.seq !== b.seq) return b.seq - a.seq;

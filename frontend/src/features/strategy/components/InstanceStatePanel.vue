@@ -32,11 +32,6 @@ import {
 import { errorText } from "../../../lib/errors";
 import {
   buildMonitorRows,
-  categoryTagType,
-  eventCategory,
-  eventLabel,
-  eventSummary,
-  eventTimes,
   eventTypeOptions,
   barSourceAlertText,
   barSourceLabel,
@@ -52,6 +47,7 @@ import {
 } from "../../../lib/instance_monitor";
 import { strategyInstanceStatusLabel } from "../../../lib/status_text";
 import { isActiveInstanceStatus } from "../../../lib/strategy_display";
+import StateEventTimeline from "../../../components/StateEventTimeline.vue";
 
 const props = defineProps<{
   strategyId: string;
@@ -406,24 +402,6 @@ const timelineDisabledReason = computed(() => {
   }
   return null;
 });
-
-function isEventSignal(event: StrategyStateEvent): boolean {
-  const category = eventCategory(event.event_type);
-  return category === "信号" || category === "阶段";
-}
-
-function eventTimeText(event: StrategyStateEvent): string {
-  const times = eventTimes(event);
-  if (isEventSignal(event)) {
-    return times.signal ? `信号 bar 闭合 ${shortTime(times.signal)}` : `事件 ${shortTime(times.event)}`;
-  }
-  // 信号 bar / 执行开盘 / 事件回报三者分开，成交价在摘要里单独展示。
-  const parts: string[] = [];
-  if (times.signal) parts.push(`信号 bar ${shortTime(times.signal)}`);
-  if (times.execution) parts.push(`执行开盘 ${shortTime(times.execution)}`);
-  parts.push(`事件 ${shortTime(times.event)}`);
-  return parts.join(" · ");
-}
 </script>
 
 <template>
@@ -705,28 +683,7 @@ function eventTimeText(event: StrategyStateEvent): string {
 
         <n-spin :show="eventsLoading">
           <n-empty v-if="events.length === 0 && !eventsLoading" description="暂无状态事件" />
-          <div v-else class="timeline">
-            <div v-for="event in events" :key="event.seq" class="timeline-item">
-              <div class="timeline-marker" />
-              <div class="timeline-body">
-                <div class="timeline-top">
-                  <n-tag size="tiny" :bordered="false" :type="categoryTagType(eventCategory(event.event_type))">
-                    {{ eventCategory(event.event_type) }}
-                  </n-tag>
-                  <span class="event-name">{{ eventLabel(event.event_type) }}</span>
-                  <span class="event-time num">{{ eventTimeText(event) }}</span>
-                </div>
-                <div class="event-summary">{{ eventSummary(event) }}</div>
-                <div class="event-meta num">
-                  <span>#{{ event.seq }}</span>
-                  <span v-if="event.symbol">品种 {{ event.symbol }}</span>
-                  <span v-if="event.rule_id">规则 {{ event.rule_id }}</span>
-                  <span v-if="event.phase">阶段 {{ event.phase }}</span>
-                  <span v-if="event.intent_id">意图 {{ event.intent_id }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
+          <StateEventTimeline v-else :events="events" />
         </n-spin>
       </n-drawer-content>
     </n-drawer>
@@ -919,59 +876,6 @@ function eventTimeText(event: StrategyStateEvent): string {
 }
 .event-filter {
   width: 180px;
-}
-.timeline {
-  display: flex;
-  flex-direction: column;
-}
-.timeline-item {
-  display: flex;
-  gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-.timeline-marker {
-  width: 6px;
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-.timeline-body {
-  min-width: 0;
-  flex: 1;
-}
-.timeline-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.event-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.event-time {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.event-summary {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  word-break: break-word;
-}
-.event-meta {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--text-tertiary);
 }
 .num {
   font-variant-numeric: tabular-nums;

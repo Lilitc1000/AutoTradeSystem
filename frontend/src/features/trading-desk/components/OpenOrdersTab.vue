@@ -17,7 +17,6 @@ import {
   NPagination,
   NSpace,
   NSpin,
-  NTag,
   useMessage,
 } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
@@ -27,9 +26,10 @@ import { amendErrorText, errorText, parseError } from "../../../lib/errors";
 import { fmt } from "../../../lib/format";
 import { buildAmendPayload } from "../../../lib/order";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
-import { brokerOrderTime, localReceiveTime } from "../../../lib/time_display";
-import { usePagedList, PAGE_SIZES } from "../../../shared/composables/usePagedList";
+import { PAGE_SIZES } from "../../../shared/composables/usePagedList";
 import OrderDetailModal from "./OrderDetailModal.vue";
+import { useOrderTabList } from "../composables/useOrderTabList";
+import { buildOrderBaseColumns, buildOrderDetailColumn } from "../lib/order_table";
 
 const props = defineProps<{
   accountId: number | null;
@@ -40,39 +40,17 @@ const props = defineProps<{
 }>();
 
 const message = useMessage();
-const list = usePagedList<Order>();
-const pageSizes = [...PAGE_SIZES];
 const contractFilter = ref("");
-const hasScope = computed(() => props.accountId !== null || props.ownerId !== null);
-const scopeKey = computed(() =>
-  props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none",
-);
-
-async function loader(page: number, limit: number) {
-  const resp = await ordersApi.query({
-    accountId: props.ownerId !== null ? null : props.accountId,
-    ownerId: props.ownerId,
+const { list, hasScope, scopeKey, bind, ensureLoaded, applyFilter } = useOrderTabList({
+  accountId: () => props.accountId,
+  ownerId: () => props.ownerId,
+  active: () => props.active,
+  filters: () => ({
     open: true,
     contract: contractFilter.value.trim() || null,
-    page,
-    limit,
-  });
-  return { rows: resp.orders, total: resp.total ?? resp.orders.length };
-}
-
-function bind(): void {
-  list.bind(loader, scopeKey.value);
-}
-
-function ensureLoaded(): void {
-  if (!props.active) return;
-  bind();
-  if (!hasScope.value) {
-    list.reset();
-    return;
-  }
-  if (!list.loaded.value) void list.load();
-}
+  }),
+});
+const pageSizes = [...PAGE_SIZES];
 
 watch(
   () => props.active,
@@ -88,10 +66,6 @@ watch(
     void list.load({ silent: true });
   },
 );
-
-function applyFilter(): void {
-  void list.reload();
-}
 
 // ---- 撤单 / 改价 ---------------------------------------------------------
 const cancellingId = ref<string | null>(null);
@@ -157,11 +131,6 @@ function _canAmend(order: Order): boolean {
     (order.status === "PENDING" || order.status === "SUBMITTED") &&
     order.price_type === "LIMIT"
   );
-}
-
-function _priceText(row: Order): string {
-  if (row.price_type === "LIMIT") return fmt(row.limit_price);
-  return row.price_type === "MARKET" ? "市价" : row.price_type;
 }
 
 function _statusType(status: string): "info" | "warning" | "success" | "default" {
@@ -332,49 +301,8 @@ onUnmounted(() => {
 });
 
 const columns = computed<DataTableColumns<Order>>(() => {
-  const base: DataTableColumns<Order> = [
-    { title: "合约", key: "contract", render: (row) => h("span", { class: "num" }, row.contract) },
-    {
-      title: "方向",
-      key: "direction",
-      render: (row) =>
-        h(
-          NTag,
-          { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false },
-          () => orderDirectionLabel(row.direction),
-        ),
-    },
-    { title: "开平", key: "offset", render: (row) => h("span", { class: "text-secondary" }, orderOffsetLabel(row.offset)) },
-    { title: "价格", key: "price", render: (row) => h("span", { class: "num" }, _priceText(row)) },
-    { title: "数量", key: "quantity", render: (row) => h("span", { class: "num" }, fmt(row.quantity, 0)) },
-    { title: "已成交", key: "filled_quantity", render: (row) => h("span", { class: "num text-secondary" }, fmt(row.filled_quantity, 0)) },
-    {
-      title: "状态",
-      key: "status",
-      render: (row) =>
-        h(NTag, { type: _statusType(row.status), size: "small", bordered: false }, () => orderStatusLabel(row.status)),
-    },
-    { title: "柜台时间", key: "broker_insert_time", render: (row) => h("span", { class: "num text-tertiary" }, brokerOrderTime(row.broker_insert_time, row.broker_trading_day)) },
-    { title: "本地接收时间", key: "created_at", render: (row) => h("span", { class: "num text-tertiary" }, localReceiveTime(row.local_received_at ?? row.created_at)) },
-  ];
-  const detailColumn: DataTableColumns<Order>[number] = {
-    title: "",
-    key: "detail",
-    width: 64,
-    align: "right",
-    render: (row) =>
-      h(
-        NButton,
-        {
-          size: "tiny",
-          quaternary: true,
-          "data-testid": `order-detail-${row.order_id}`,
-          title: "订单详情",
-          onClick: () => openDetail(row),
-        },
-        () => "详情",
-      ),
-  };
+  const base = buildOrderBaseColumns({ statusType: _statusType });
+  const detailColumn = buildOrderDetailColumn("order-detail-", openDetail);
   if (props.readOnly) return [...base, detailColumn];
   return [
     ...base,
