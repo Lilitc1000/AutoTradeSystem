@@ -82,7 +82,7 @@
 - **旧路由兼容现状**：`/trading` → `/dashboard`（旧交易监控并入总览），`/manual` → `/market`（手动下单并入品种详情页）；全站仍没有 `/orders`、`/trades` 独立列表页（`router.ts:9、16`；`docs/agents/ui.md`、`docs/agents/frontend.md` 重复劳动预警）。本轮不重复判 ❌。
 - **404（F-42，已 CLOSED）**：路由末尾 `/:pathMatch(.*)*` 渲染 `NotFoundView`（“页面不存在” + 当前路径 + “返回总览”）；已登录未知路径不再空白，未登录仍回 `/login`（`router.ts:27-28`；`NotFoundView.vue`）。
 - **侧栏高亮疑似失效（F-41，DEFERRED）**：`NAV` 第一项 `to="/"`，而 `/` 是 redirect 记录；`RouterLink` 的 active 判定基于 matched record，进入 `/dashboard` 后“总览”预计不高亮；`/market/:symbol` 与 `/market` 是独立记录，详情页“行情中心”预计也不高亮（`App.vue:27-28、84`；`router.ts:5、10-11`）。本期后置，未修。
-- **全局紧凑模式/侧栏折叠不存在（F-46，DEFERRED）**：只有详情页 `OrderPanel` 的 `compact` 形态；侧栏固定 208px、无折叠入口，≤760 仅隐藏用户名；`baseline-plan.md §5.0.2` 已将“紧凑模式”标为 DEFERRED，布局事实以 `docs/agents/ui.md`「全局布局规范（U-15）」为准。不得写成既有能力。
+- **全局紧凑模式/侧栏折叠不存在（F-46，DEFERRED）**：只有详情页 `OrderPanel` 的 `compact` 形态；侧栏固定 208px、无折叠入口，≤760 仅隐藏用户名；历史 `baseline-plan.md §5.0.2`（已删除，见 git）已将“紧凑模式”标为 DEFERRED，布局事实以 `docs/agents/ui.md`「全局布局规范（U-15）」为准。不得写成既有能力。
 - **亮色主题图表色（F-43，已 CLOSED）**：K 线/分时坐标轴、网格、提示框、文字已改读主题 CSS 变量并随 `data-theme` 重绘（W12-A S-02 PASS）。
 - **分时平盘颜色（F-44，已 CLOSED）**：分时线改用 `trendTone`，平盘为 `flat` 灰，与 `changeClass(0)` 一致（W12-A UI 返工）。
 - **首屏无全局 loading/骨架**：`index.html` 只有空 `#app`，App 没有全局 spinner；`ready=false` 时守卫放行，首屏可能短暂显示空外壳再跳转（`index.html:9`；`App.vue:74-108`；`router.ts:34`）。待用户裁决。

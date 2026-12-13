@@ -106,7 +106,7 @@ baseline 记录 `ruff_external`；未缩减 external 时仍严格只减不增。
 
 脚本 `noqa_policy.py`，基线 `baseline/noqa_policy.json`；覆盖 `backend/src`、
 `backend/tests`、`backend/scripts`、`backend/migrations`、`.devcontainer`、
-`scripts/quality`。设计见 `docs/agents/wave-noqa-cleanup.md §7`。
+`scripts/quality`。设计见 `docs/agents/quality-baseline.md` §3.16；历史 WQ 设计页已按生命周期删除（见 git 历史）。
 
 - **口径**：Python `tokenize` 提取真实 `COMMENT` 中的 `# noqa`，README/字符串里的
   `noqa` 不计（`scripts/quality` 真实 noqa = 0）。

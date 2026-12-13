@@ -4,7 +4,7 @@
 > 历史版本只存在于 git 提交历史，不另立活文档、不保留旧版候选口径。
 > **唯一真相**：需求状态只以本文件为准；实际行为以代码/运行/测试为准；
 > `page-actions.md`、`test-coverage.md` 是**证据输入**，不定义需求状态；
-> `baseline-findings.md` 是**历史账本**，不回写本矩阵；`docs/features/*.md` 只描述现状；
+> git 历史/backend/data/acceptance 是**历史账本**，不回写本矩阵；`docs/features/*.md` 只描述现状；
 > `backlog.md` 只放待办/阻塞，不承担需求完成状态。
 > **判定以代码与可复核证据为准**（AGENTS #8）；旧文档 DONE 不作为状态来源。
 > **本次冻结只改文档**：未改代码/DB/容器，未 commit。
@@ -932,7 +932,7 @@
 - 本文件是**需求状态的唯一活矩阵**：§0 统计、§6/§7/§7.1 子项、§9 缺口为准；`product.md`/`backlog.md`
   中的进度摘要与本文冲突时，以本文为准（主 agent 同步）。
 - **实际行为**只以代码、运行结果、测试证据为准；`page-actions.md` / `test-coverage.md`
-  是证据输入，不定义需求状态；`baseline-findings.md` 是历史验收记录，**不回写**本矩阵；
+  是证据输入，不定义需求状态；git 历史/backend/data/acceptance 是历史验收记录，**不回写**本矩阵；
   `docs/features/*.md` 只描述现状，不标需求 DONE/PARTIAL。
 - **冻结状态**：`v2 FROZEN 2026-11-14`；此后只做 delta（新 ID/新版本），不重写全量矩阵，
   不恢复旧版候选口径。

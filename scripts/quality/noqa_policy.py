@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """noqa 策略门禁：用 tokenize 精确统计真实 `# noqa`，并阻止新增无原因抑制。
 
-设计基线：docs/agents/wave-noqa-cleanup.md §7、docs/agents/quality-baseline.md §3.2。
+设计基线：docs/agents/quality-baseline.md §3.2/§3.16；历史 WQ 设计页已按生命周期删除（见 git 历史）。
 
 口径：
 - 只统计 Python `COMMENT` token 中的 `# noqa` 指令；README/字符串里的 `noqa`

@@ -96,8 +96,8 @@
 - **新发现处理**：修复/评审中发现新问题标 `NEXT-BATCH`，不扩展本批；只有 P0（资金/数据/安全）可中断本批，由主控决定。
 - **闭环门禁**：每条 F 必须有根因、复现、修复 commit、定向回归测试/证据、复核结论；缺一不得关闭。
 - **关闭状态**：OPEN / REPRODUCED / FIXING / FIXED_PENDING_VERIFY / CLOSED / EXEMPT / BLOCKED / ACCEPTED；EXEMPT/BLOCKED/ACCEPTED 必须写原因、负责人、复核/到期条件。
-- **发现查重与分流**：新增事项前先查 `baseline-findings.md`、`backlog.md`、角色卡预警；同一根因合并，不重复编号。行为缺陷→F；工程治理→G；测试基建→G/T；设计取舍→设计页。一个事项只保留一个 canonical 位置，其余只链接不复述。
-- **关闭账本**：`baseline-findings.md` 的「关闭账本」由 product 维护；CLOSED 必须有 commit + 回归证据 + reviewer 复核。
+- **发现查重与分流**：新增事项前先查 git 历史/backend/data/acceptance、`backlog.md`、角色卡预警；同一根因合并，不重复编号。行为缺陷→F；工程治理→G；测试基建→G/T；设计取舍→设计页。一个事项只保留一个 canonical 位置，其余只链接不复述。
+- **关闭证据**：CLOSED 必须有 commit + 回归证据 + reviewer 复核；历史证据查 git 历史/`backend/data/acceptance`，不维护独立关闭账本。
 
 ## 5. 测试分层与预算
 
@@ -158,7 +158,7 @@
 - **baseline**：`baseline-id`、`commit`、`frozen` 日期、当前 active 验收项。
 - **active 项**：每条含状态（PASS/FAIL/BLOCKED/EXEMPT/SUPERSEDED）、证据路径、owner。
 - **单一真相源**：当前发布期需求状态只在 `docs/features/requirements/current.md` 维护；
-  稳定入口 `docs/features/requirements/README.md`；`baseline-findings.md` 降级为历史账本，
+  稳定入口 `docs/features/requirements/README.md`；git 历史/backend/data/acceptance 降级为历史账本，
   backlog 只放未完成/阻塞；product.md 只放阶段与优先级；不要多处重复 DONE。
 - **需求原子化**：场景/批次 DONE 不能代表子需求 DONE；矩阵按叶子需求判定。
   DONE 必须有代码入口、测试、真实页面路径、截图/E2E；E2E-MOCK 最高只能

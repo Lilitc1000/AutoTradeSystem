@@ -3,10 +3,10 @@
 > 用途：记录已验收批次之外的补测、外部阻塞、P2 优化；不写进度流水账（进度在 product.md）。
 > **唯一真相**：需求状态以 `docs/features/requirements/current.md` 为准；实际行为以
 > 代码/运行/测试为准；`page-actions.md`、`test-coverage.md`、`inventory.md`
-> 只作证据；`baseline-findings.md` 是历史验收记录，**不回写**。本表只记录待办、阻塞与批次归属，
+> 只作证据；git 历史/backend/data/acceptance 是历史验收记录，**不回写**。本表只记录待办、阻塞与批次归属，
 > **不承担需求完成状态**；本表中的 DONE 仅表示该待办项已领取/处理，不代表需求已验证。
 > **状态口径（待办项，不替代需求状态）**：
-> - `DONE`：有证据/已签收 → **移出本表**，历史/证据在 `baseline-findings.md §0` 与 git。
+> - `DONE`：有证据/已签收 → **移出本表**，历史/证据在 git 历史/`backend/data/acceptance`。
 > - `OPEN`：当前真实待办，必须写 owner + 触发/下一步。
 > - `PARTIAL`：代码/门禁已过，真实链路/清场待定；写清剩余条件与 owner。
 > - `BLOCKED`：外部条件（时段/样例/环境）不可得；写触发条件，**不判代码失败**。
@@ -60,7 +60,7 @@
 - **验收输出**：逐项 PASS/FAIL/BLOCKED + 证据路径；外部时段不可得记 BLOCKED，不判代码失败；P0 跳过需用户书面同意。
 - **非目标**：不替代 W-MA-F 功能验收（B-017 必须先过）；不做真实券商双账号（B-017 真实券商段另列）；不做新功能开发/性能调优；不把旧 soak 结果当证据。
 
-> 已移出本表（DONE，证据见 `baseline-findings.md §0`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
+> 已移出本表（DONE，证据见 `git 历史/backend/data/acceptance`）：B-001（真实撤单 PASS）、B-010（F-88/F-89 真实行情 PASS）、B-011（F-87 运行态 PASS）、B-014（账号环境/手动单 PASS）、B-015（SHADOW 移除/BACKTEST PASS）、B-016（绑定/受控切换 PASS）、F-10（人工平仓异步真实 CTP PASS，证据 `20261112/f10-real-ctp/`）。
 
 ### 1.2 B8 批次（Strategy IR / 多周期多运行时，已实现，证据收口中）
 
@@ -395,7 +395,7 @@
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
 > 记录格式：现象用用户原话级描述（不需要术语），"翻译"列由 agent 补（违反的体验原则 + 正确范式）。
-> 同类摩擦重复出现 → 提炼为 UX 规范条款（见 baseline-plan.md §5.0.3 知识生命周期）。
+> 同类摩擦重复出现 → 提炼为 UX 规范条款（见 `docs/agents/ui.md` / `workflow.md` 的规范提炼流程）。
 > **2026-11-22 UI-IU 离线补证**：`frontend/tests/e2e/ui_acceptance_offline.spec.ts`（隔离 lane 真实浏览器 + 真实后端、无业务接口 mock）首轮 **5 passed** + U-09 修复后定向 **1 passed**；证据 `backend/data/acceptance/20261122/ui-iu/`（`README.md`/`run.log`/截图）。**U-09/U-12/U-13/U-14 已在矩阵升 VD**；**U-01/U-07/U-15 仍 IU**（真实环境项 / 待 product 复核）。
 > **2026-11-22 UI-IU 二次补证**：`20261122/ui-iu2/` 真实浏览器 + 真实后端 **5 passed**（仅交易类（下单/平仓）与 start 请求截获防真实成交）；**P2-02、F-23、F-24 升 VD**，P2-17/P2-18 关闭。
 > **2026-11-22 U-15 布局 + 剩余 F 类补证**：`20261122/u15-layout/`（540/760 × 有数据 K 线/分时/空态，6 张截图）**6 passed → U-15 升 VD，P-08 540px 留白无复现路径 → `SUPERSEDED`**（≤760 侧栏固定属 F-46/F-51 DEFERRED）；`20261122/f-iu/`（pytest 157/38/34、Vitest 127/12、真实浏览器 F-70/F-97）**F-08/F-11/F-31/F-32/F-44/F-63/F-70/F-97/F-102/F-107/F-109/F-113 升 VD，F-77 → SUPERSEDED**（被 R-17.5 取代）。
@@ -466,7 +466,7 @@
 > **2026-11-18 B8-F 收口**：B8-A～E 已实现并提交；B8-F-01/02/03 PASS、F-04 BLOCKED（LIVE 未启用）；**2026-11-18 夜盘/T3 回写后 matrix R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，F-04 决策项仍 BLOCKED）**，父项 `PARTIAL`。
 > 标记：🎨 = 需 ui 设计稿；🏛 = 需 architect 设计页；⚙ = 后端/前端局部修复，无需设计稿。
 > 统一验收门禁：前端 `npx vue-tsc -b` + `bash scripts/test/run_e2e.sh`；后端对应 pytest；交易/行情类需真实或仿真证据，环境不可得记 BLOCKED。
-> **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `baseline-findings.md §0` 与 git。
+> **本表只保留未完成项**；已 DONE 条目（F-01/F-78/F-81/F-82/F-87/F-88/F-89/F-90～F-96/F-104～F-106/F-108）已移出，证据见 `git 历史/backend/data/acceptance` 与 git。
 
 ### 批次 A：P0/P1 止血（未完成项）
 
@@ -487,7 +487,7 @@
 ### 批次 A1：已闭环（2026-11-08）
 
 > A1 结果：F-01/F-104/F-82 CLOSED；F-88/F-89 后续由 B-010 真实行情 PASS；F-87/F-78 后续由 B-011/B-012 运行态 PASS。
-> 不再在此维护状态，统一见 `baseline-findings.md §0`。新发现进 §7。
+> 不再在此维护状态，统一见 `git 历史/backend/data/acceptance`。新发现进 §7。
 
 ### 批次 B：体验 / 身份 / 错误（依赖 ui 设计稿）
 
@@ -530,7 +530,7 @@
 | R-08 | 移除移动止损 | 删除保护单与策略的移动止损入口/参数，改为用户（或策略代码）更新止损价 | 非目标：不保留旧移动止损 UI；依赖：后端 `TRAILING_MODES` 处理与旧数据兼容 | 界面无移动止损入口；可更新止损价生效；旧数据不报错；E2E | P2 | DONE：W12-B 已提交 `7210f1d`（C07 `TRAILING_DEPRECATED`）；PATCH 读回 PASS |
 
 > 覆盖核对：R-01～R-19 均已在批次中归属；**R-05 SUPERSEDED**（由 R-08 取代）。
-> **2026-11-08 新决策**：B-015/B-016 已完成并验收（见 `baseline-findings.md §0`）；需求语义见 `inventory.md §8.6`，此处不重复。
+> **2026-11-08 新决策**：B-015/B-016 已完成并验收（见 `git 历史/backend/data/acceptance`）；需求语义见 `inventory.md §8.6`，此处不重复。
 > 批次 A 已覆盖 2026-11-07 §5.1 两轮扫描新增 P0/P1；其中 F-87～F-96、F-104～F-108 已闭环并移出，未完成项见本章批次 A 表。
 > 未纳入本批的 P1：**F-11 已 PASS（W12-A）**；**F-80 行情分源与执行隔离** DONE(owner=backend；已提交 `4dfdb60`，reviewer/UI PASS；F-18 13:30 PASS；B-013 16:00 PASS；永久口径 `inventory.md §8.8/§8.9`)；E-04 已由 F-114 修复并随 B-013 窗口复验闭环。P2 项见 §2。
 
@@ -572,7 +572,7 @@
 | DEF-W12-03 | R-10 真实柜台保证金率接入（当前用 `get_instrument` 估算率） | **DEFERRED**：裁决逻辑已固化，只换数据源；审计/UI 必须标注“估算保证金率”。缺口见 `current.md §8.1` R-10「保证金率为注册表估算」 | backend | 柜台保证金率/结算单可得时替换数据源（与 `T3-COST` 一并核对），不改 R-10 不变量 |
 | DEF-W12-04 | 全局 401 统一处理 + 登录错误可手动关闭（原 S-12 后置） | **DEFERRED**：S-12 提交类 5s 自动消失、阻断类可关闭已做；全局 401 后置，未做 | frontend | 触发=鉴权会话体系改造；当前行为见 `docs/agents/ui.md` V16 与 `frontend.md` 已知现状 |
 | DEF-W12-05 | 场景明确后置项（非本轮判据）：S-01 开平配对聚合视图/动态历史分页；S-04 整行默认数量/新价格类型；S-05 条件单/算法单；S-07 开平一对一配对/按品种聚合；S-08 多文件与依赖管理；S-09 指标编辑器/自选品种保存（扫描取消/进度见 §1.4 T3-UI-IU 的 U-07）；S-10 结算记录详情；S-11 `display_name`（账号列表行化见 §2 P2-17）；S-12 全局错误中心 | **DEFERRED（非目标）**：多数已由后续 R-11/R-17/R-23 批次或新需求承接，不属原 12 场景通过判据 | product | 需要时按新需求/新 ID 立项，不复活旧文档 |
-| DEF-W12-06 | 原 §9 遗留：真实柜台撤单/改单/成交未验；`strategy_core`/`trade_gateway` 旧进程部署窗口重启 | **已闭环（历史）**：B-001 真实撤单 PASS；C05 改单探针 202/旧单 CANCELLED；B-002/B-006 真实成交 PASS；旧进程重启已过窗口 | test/ops | 无需再排期；证据见 `baseline-findings.md §0` 与 git |
+| DEF-W12-06 | 原 §9 遗留：真实柜台撤单/改单/成交未验；`strategy_core`/`trade_gateway` 旧进程部署窗口重启 | **已闭环（历史）**：B-001 真实撤单 PASS；C05 改单探针 202/旧单 CANCELLED；B-002/B-006 真实成交 PASS；旧进程重启已过窗口 | test/ops | 无需再排期；证据见 `git 历史/backend/data/acceptance` 与 git |
 | DEF-W12-07 | C2 UI P2 D1/D2/D3（STOPPED toast/说明、USER 类型英文）、admin 跨 owner 切换入口、账号删除确认 | **已闭环**：U-12/U-13/U-14 真实 E2E 升 VD（`20261122/ui-iu/`）；P2-01 admin 显式 owner 只读 DONE；账号删除确认 B1 DONE | frontend/product | 无需再排期；账号列表行化另见 §2 P2-17 |
 
 > 外部条件项不在此重复：B-007 EXEMPT（仅文本）、B-008（云 VM）、B-018（柜台结算单内容）见 §1；B-005 综合 soak 见 §1.1；F-100/F-103 云部署安全见 §4.1；换月/成本/CTP 真实 T3 见 §1.4。
@@ -588,7 +588,7 @@
 | F-116 | R-26 review：保护单类型筛选仅作用于当前页（后端列表不支持 `kind`） | P2 | R-26 尾项 | **CLOSED（DONE/PASS(SIM)，2026-12-02）**：`GET /api/protective-orders` 新增 `kind`，列表/total/统计下推 SQL 服务端过滤；前端删除“类型筛选作用于当前页”文案。证据：保护单定向 **50 passed**、`r0f` **3912 passed** |
 | F-117 | R-26 review：OCO 组腿跨页时当前页组不完整，组改价可能只更新半组 | P2 | R-26 尾项 | **CLOSED（DONE/PASS(SIM)，2026-12-02）**：列表支持 `oco_group`，点击 OCO 入口按组读取完整腿、跨页组可改价；非恰好 2 条 ARMED/止损止盈非各一/含策略或旧 trailing/存在不可编辑腿时 fail-closed、不提交半组；`PATCH /oco/{group}` 未变。证据：定向 E2E **25 passed**（drawer 4 + protective/workflow 21） |
 
-> 已 DONE 并移出：F-113（交易时段单测 PASS）、F-115（UserID 长度功能/部署 PASS）；证据见 `baseline-findings.md §0`。
+> 已 DONE 并移出：F-113（交易时段单测 PASS）、F-115（UserID 长度功能/部署 PASS）；证据见 `git 历史/backend/data/acceptance`。
 
 ## 7A. 需求矩阵覆盖闭环缺口（2026-11-14 delta，账本 `requirements/current.md §13`）
 

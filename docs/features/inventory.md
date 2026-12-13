@@ -80,7 +80,7 @@
 
 ## 二、技术基线索引（开发/测试用，用户不用逐条看）
 
-> 本表是 2026-11-06 生成时的时点快照；最新 F 处置以 §七增量与 `baseline-findings.md §0` 为准。
+> 本表是 2026-11-06 生成时的时点快照；最新 F 处置以 §七增量与 `git 历史/backend/data/acceptance` 为准。
 
 | 序 | 页面/组 | 文件 | 条目 | 整体推导 | 待判定 | 备注 |
 |---:|---|---|---:|---:|---:|---|
@@ -113,7 +113,7 @@
 - 331 残留 rb/IF/sc 三仓且 trade_diff fail-closed；09:20 清 rb、09:35 清 IF、21:05 清 sc；清场前 B-002/B-006/B-012 不关闭。
 - 保护单真实 API 冒烟两次因 SimNow 不撮合 BLOCKED；不能用假账号替代。
 - B-001/B-010/B-011/B-014/B-015/B-016 已 DONE 并移出 backlog；B-003 EXEMPT；B-005 DEFERRED；B-007 EXEMPT（仅文本）；B-008 BLOCKED；B-013 DONE（16:00 窗口恢复 PASS）；B-004 SUPERSEDED。
-- F-81（backfill 路径）、F-87/F-78/F-114（代码/链路）、F-88/F-89（真实行情）均已 PASS 或仅剩窗口边界；active 状态以 `baseline-findings.md §0` 为准。
+- F-81（backfill 路径）、F-87/F-78/F-114（代码/链路）、F-88/F-89（真实行情）均已 PASS 或仅剩窗口边界；active 状态以 `git 历史/backend/data/acceptance` 为准。
 - soak B-005 未执行（DEFERRED，触发=W-MA-F SimNow+NSight 通过 + 代码冻结；范围 `backlog.md §1.1`，不跑旧 soak）；`/setup` 当前环境条件不可得；E-06/E-07 为 P2 运维项（OPEN，非当前阻塞）。
 
 ## 四、本轮动态验收记录## 四、本轮动态验收记录（开发证据）
@@ -246,11 +246,11 @@
 - 剩余重点：70 条待场景确认（dashboard/market/backtest 各 8-9 条）、21 条交易写操作待稳定窗口复验；3 条 ⚠️ 已拆分，不再是 256 条未知。
 - 处置表尚未闭环：系统三份判定列仍以 ⬜ 为主，需 test 在 findings 定稿后回写；页面判定列与 findings 有 2 处时点冲突（system-data-strategy#10、system-trading#30），以“当前复核时点”为准并标注。
 - §5.1 续扫新增 P0/P1：F-87（权限撤销不落运行态）、F-88～F-94（数据管道）、F-95（最后管理员并发）、F-96（ensure_env 丢凭据）、F-97～F-99（前端数据权威/账号切换竞态）、F-100（SSH 弱口令/privileged）。
-- **历史增量（已被 §0 取代）**：F-01/F-104/F-82 CLOSED；F-87/F-78/F-114、F-88/F-89 后续均 PASS（F-114 仅窗口边界 BLOCKED）。F 状态一律以 `baseline-findings.md §0` 为准。
+- **历史增量（已被 §0 取代）**：F-01/F-104/F-82 CLOSED；F-87/F-78/F-114、F-88/F-89 后续均 PASS（F-114 仅窗口边界 BLOCKED）。F 状态一律以 `git 历史/backend/data/acceptance` 为准。
 
 ## 八、已确认需求语义与验收指针（2026-11-08）
 
-> 单一真相：F 状态看 `baseline-findings.md §0`；本节只把「产品要什么」固化为可执行验收，不重复实现细节。
+> 单一真相：F 状态看 `git 历史/backend/data/acceptance`；本节只把「产品要什么」固化为可执行验收，不重复实现细节。
 > F-82/F-87/F-78 的原 A1 设计已实现并关闭；历史设计页已移除，规则以 §8.1/§8.2 与角色卡为准。
 > 场景复验时按本节验收，不以「代码已提交」代替复验。
 
@@ -377,7 +377,7 @@
 
 - 需求已冻结；实现依赖 architect 决定：实例与账号绑定的持久化模型（`mode` 列去留/历史实例兼容）、账号环境识别规则、切换与停止的事务顺序、旧账号持仓/挂单提示的数据来源。
 - 任务拆分：`backlog.md` B-014（提交账号环境字段/识别规则 + environment 不可变与无绑定纠正，见 §8.3.1）、B-015（移除 SHADOW / BACKTEST 改名 / 删除影子引擎）、B-016（绑定 active 账号 / 受控切换 / PENDING 中文化 / 无账号创建与启动语义 / 绑定实例的环境保护）。
-- **实现状态（2026-11-11）**：**已实现并验收（DONE）**。B-015（SHADOW 移除 / 内部 BACKTEST，`ce1d9eb`）与 B-016（实例绑定 active 账号 / 受控切换 / PENDING 中文化 / 环境不可变）均 PASS，证据见 `baseline-findings.md §0`。
+- **实现状态（2026-11-11）**：**已实现并验收（DONE）**。B-015（SHADOW 移除 / 内部 BACKTEST，`ce1d9eb`）与 B-016（实例绑定 active 账号 / 受控切换 / PENDING 中文化 / 环境不可变）均 PASS，证据见 `git 历史/backend/data/acceptance`。
 
 **待确认**
 

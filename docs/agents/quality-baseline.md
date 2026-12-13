@@ -4,7 +4,8 @@
 > 设计基线：`5066580`（dev，2026-12-06）；盘点日期：2026-12-06。
 > 真相源优先级遵 `AGENTS.md #8`：代码与运行行为 > 测试 > 本文。本文数字是**快照**，不是长期断言；
 > 复核命令见 §12。设计页格式遵循 `docs/agents/architect.md`。
-> 本文件是 backlog `G-01` 的设计页；`G-01` 的唯一账本仍在 `docs/backlog.md`，本文不代替状态更新。
+> 本文件是长期质量治理基线，不是一次性设计页；`G-01` 的唯一账本仍在 `docs/backlog.md`。
+> 历史设计页已按项目生命周期删除（见 git 历史），本文只保留仍需执行的永久规则与基线。
 
 ---
 
@@ -617,7 +618,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 
 ### 3.16 WQ-A noqa 门禁与口径落地状态（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-A，验收 WQ-01～06/13）。
+设计页已按生命周期删除（见 git 历史）（WQ-A，验收 WQ-01～06/13）。
 
 - **门禁脚本**：`scripts/quality/noqa_policy.py`（仅标准库）。口径用 Python `tokenize`
   提取真实 `COMMENT` 中的 `# noqa`，README/字符串里的 `noqa` 不计；覆盖
@@ -666,7 +667,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 
 ### 3.17 WQ-B1 SLF001 收口与启用（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-B1，验收 WQ-07～10/14）。
+设计页已按生命周期删除（见 git 历史）（WQ-B1，验收 WQ-07～10/14）。
 
 - **配置**：`select` 增加 `SLF001`，`external` 移除 `SLF`（余 `BLE/ANN/PLC/PLR/PLW/S102`）；
   per-file-ignores 新增 `"tests/**" = ["SLF001"]`（测试白盒验证私有状态），保留
@@ -730,7 +731,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 
 ### 3.18 WQ-B2 ANN 族收口与启用（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-B2，验收 WQ-07～10/14）。
+设计页已按生命周期删除（见 git 历史）（WQ-B2，验收 WQ-07～10/14）。
 
 - **启用前实测**（`--ignore-noqa --select ANN001,ANN002,ANN003,ANN202`，仅这四个码）：
   潜在触发共 **486**，全部在测试与脚本侧——tests+scripts 为 ANN001 **361**、
@@ -786,7 +787,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
 
 ### 3.19 WQ-C/D BLE001 原因化与启用（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md`（WQ-C1～C4 + WQ-D，验收 WQ-07/08/11/14/15）。
+设计页已按生命周期删除（见 git 历史）（WQ-C1～C4 + WQ-D，验收 WQ-07/08/11/14/15）。
 本批按一个逻辑批次执行，默认只改注释；**没有任何 `except Exception` 收窄、删除或改变
 fail-closed/消费循环/对账/重试语义**。
 
@@ -857,7 +858,7 @@ fail-closed/消费循环/对账/重试语义**。
 
 ### 3.21 WQ-DUP 测试重复块收口（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md` §14（WQ-DUP）。承接 §3.17 的受控
+设计页已按生命周期删除（见 git 历史） §14（WQ-DUP）。承接 §3.17 的受控
 re-baseline：WQ-B1 删除行尾 noqa 后，jscpd 判重条件（minTokens=100 / minLines=10）
 暴露出原本被注释差异掩盖的测试 setup 重复，本批把重复数收回到 WQ-B1 之前的水平以下。
 
@@ -896,7 +897,7 @@ re-baseline：WQ-B1 删除行尾 noqa 后，jscpd 判重条件（minTokens=100 /
 
 ### 3.22 WQ-SLF src SLF001 收口（2026-12-12）
 
-设计页：`docs/agents/wave-noqa-cleanup.md` §14（WQ-SLF）。承接 WQ-B1 的“先行为零
+设计页已按生命周期删除（见 git 历史） §14（WQ-SLF）。承接 WQ-B1 的“先行为零
 风险”，本批把 `backend/src` 的 28 条 `SLF001` 全部改为公开/受控窄接口，**未保留
 任何 `SLF001` noqa**；未加 `src/**` per-file-ignore，未改 lint 规则，未改状态机/交易行为。
 
