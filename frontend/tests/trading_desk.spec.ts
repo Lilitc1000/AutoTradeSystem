@@ -423,7 +423,7 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
     setAvailableIntervals([...DEFAULT_INTERVALS]);
   });
 
-  it("11 月历史成交不在尾部 2000 根时，按 before 拉目标附近 bars 并正常定位", async () => {
+  it("11 月历史成交不在尾部 2000 根时，按 around 拉目标附近 bars 并正常定位", async () => {
     const target: TradeListItem = {
       ...trade,
       id: 301,
@@ -443,13 +443,13 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
         const url = String(input);
         requests.push(url);
         if (url.includes("/api/market/bars")) {
-          // 不带 before 只返回 12 月尾部；带 before=11-11 才返回 11-10 目标页。
+          // 不带 around 只返回 12 月尾部；带 around 才返回 11-10 目标页。
           return jsonResponse({
-            bars: url.includes("before=2026-11-11T09%3A00%3A10") ? bars : [
+            bars: url.includes("around=") ? bars : [
               { ts: "2026-12-01T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 1000, open_interest: 1000 },
             ],
             source: "e2e",
-            has_more: url.includes("before=") === false,
+            has_more: url.includes("around=") === false,
           });
         }
         if (url.includes("/api/trading/trades")) return jsonResponse({ trades: [target], total: 501 });
@@ -466,7 +466,7 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(requests.some((url) => url.includes("before=2026-11-11T09%3A00%3A10"))).toBe(true);
+    expect(requests.some((url) => url.includes("around="))).toBe(true);
     expect(document.body.querySelector('[data-testid="kline-drawer-range-hint"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="drawer-trade-row-301"]')).not.toBeNull();
     wrapper.unmount();

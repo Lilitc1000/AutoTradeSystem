@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   barWindow,
   focusBarWindow,
+  focusAround,
   KLINE_WINDOW_BARS,
   KLINE_WINDOW_HISTORY_MAX,
   KLINE_WINDOW_HISTORY_PAGE,
@@ -26,6 +27,13 @@ function bars(count: number): BarRow[] {
     open_interest: null,
   }));
 }
+
+describe("focusAround", () => {
+  it("保持本地 naive 时间，非法值回退 null", () => {
+    expect(focusAround("2026-11-25T14:45:54")).toBe("2026-11-25T14:45:54");
+    expect(focusAround("bad-time")).toBeNull();
+  });
+});
 
 describe("barWindow / tailBarWindow", () => {
   it("尾部窗口只取最新 N 根，并保留源索引起点", () => {

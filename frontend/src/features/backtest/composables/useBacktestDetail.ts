@@ -17,6 +17,7 @@ import { marketApi, type BarRow } from "../../../api/market";
 import type { StrategyStateEvent, StrategyKind, StrategyPlan, StrategyVersion } from "../../../api/strategies";
 import { strategiesApi } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
+import { focusAround } from "../../../lib/kline_window";
 import { alignTradeTsToBar, locateTradeBar } from "../../../lib/trade_markers";
 import { buildTradeMarkers } from "../lib/markers";
 import { reportCost, rollSourceLabel } from "../lib/cost_display";
@@ -341,17 +342,12 @@ export function useBacktestDetail(options: {
   }
 
   /** 成交/时间线定位时按目标时间取附近历史页；不能只取尾部 5000 根，
-   *  否则 11 月成交会被误判为“早于当前 K 线范围”。 */
-  function _focusPageBefore(): string | null {
+   *  否则 11 月成交会被误判为“早于当前 K 线范围”。`around` 由后端按 bar 序号
+   *  居中，保证大周期也能看到成交之后的 K 线。 */
+  function _focusPageAround(): string | null {
     const focus = tradeFocus.value;
     if (!focus || focus.symbol !== activeChartSymbol.value) return null;
-    const parsed = Date.parse(focus.ts);
-    if (!Number.isFinite(parsed)) return null;
-    const d = new Date(parsed + 24 * 60 * 60 * 1000);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-      d.getHours(),
-    )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return focusAround(focus.ts);
   }
 
   async function loadChart() {
@@ -365,7 +361,8 @@ export function useBacktestDetail(options: {
         symbol,
         chartInterval.value,
         5000,
-        _focusPageBefore() ?? undefined,
+        undefined,
+        _focusPageAround() ?? undefined,
       );
       if (seq !== _chartSeq) return;
       bars.value = resp.bars;

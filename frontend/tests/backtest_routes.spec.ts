@@ -109,7 +109,7 @@ function installFetch(trade: BacktestTrade) {
         return Promise.resolve(jsonResponse({ run_id: RUN.run_id, points: [] }));
       }
       if (url.includes("/api/market/bars")) {
-        const bars = url.includes("before=2026-10-02T09%3A00%3A00") ? EARLY_BARS : BARS;
+        const bars = trade.ts.startsWith("2026-10") ? EARLY_BARS : BARS;
         return Promise.resolve(jsonResponse({ symbol: "rb", interval: "day", bars, source: "test" }));
       }
       if (url.includes("/api/backtest/runs/")) return Promise.resolve(jsonResponse(RUN));

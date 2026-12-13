@@ -10,7 +10,7 @@
  */
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { NAlert, NButton, NModal, NSpin } from "naive-ui";
+import { NAlert, NButton, NModal } from "naive-ui";
 import { tradesApi, type TradeDetail } from "../api/trades";
 import { errorText } from "../lib/errors";
 import { changeClass, fmt } from "../lib/format";
@@ -98,6 +98,9 @@ watch(
       loading.value = false;
     }
   },
+  // 组件可能在 show/tradeId 已经为真之后才挂载（如位于懒挂载的抽屉内容里）；
+  // 只靠变化监听会停在空态，必须在初次挂载时也补一次加载。
+  { immediate: true },
 );
 </script>
 
@@ -110,8 +113,8 @@ watch(
     data-testid="trade-detail-modal"
     @update:show="(value: boolean) => emit('update:show', value)"
   >
-    <div v-if="loading" class="detail-loading" data-testid="trade-detail-loading">
-      <n-spin size="small" />
+    <div v-if="loading" class="detail-loading" data-testid="trade-detail-loading" aria-busy="true">
+      <span class="detail-spinner" aria-hidden="true" />
       <span class="text-tertiary">成交详情加载中…</span>
     </div>
     <n-alert v-else-if="error" type="error" data-testid="trade-detail-error">
@@ -204,6 +207,19 @@ watch(
   gap: 8px;
   min-height: 120px;
   font-size: 13px;
+}
+/* 不用 NSpin 的 SVG SMIL：在部分 Chrome/GPU/弹窗焦点状态下会看起来停住。
+   普通 CSS transform 动画由合成器驱动，且不依赖抽屉/Modal 的焦点陷阱。 */
+.detail-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: detail-spin 2s linear infinite;
+}
+@keyframes detail-spin {
+  to { transform: rotate(360deg); }
 }
 .detail-error-row {
   display: flex;

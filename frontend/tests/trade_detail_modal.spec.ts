@@ -90,4 +90,16 @@ describe("TradeDetailModal 时间展示", () => {
     expect(text).toContain("未知");
     wrapper.unmount();
   });
+
+  it("挂载时 show/tradeId 已为真也立即加载（懒挂载抽屉场景）", async () => {
+    detailApi.detail.mockResolvedValue(BASE);
+    const wrapper = mount(TradeDetailModal, {
+      attachTo: document.body,
+      props: { show: true, tradeId: BASE.id },
+    });
+    await flushPromises();
+    expect(detailApi.detail).toHaveBeenCalledWith(BASE.id);
+    expect(document.body.textContent ?? "").toContain("rb2701");
+    wrapper.unmount();
+  });
 });

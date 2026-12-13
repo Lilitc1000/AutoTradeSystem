@@ -6,6 +6,9 @@
  *  - 同 `(contract, bar_ts)` 多成交聚合成一个标记（`buildTradeMarkers` 可选聚合，
  *    仅抽屉启用；SymbolView/回测维持逐笔标记）；
  *  - 点聚合标记 → 该 bar 成交列表，目标成交高亮并滚动可见；点列表项打开成交详情；
+ *    详情打开期间暂停 KLineChart 的几何/hover rAF，避免图表继续重绘抢占主线程；
+ *    抽屉关闭自身 focus trap，由 TradeDetailModal 的 NModal 管理焦点，避免两层焦点陷阱互相抢占；
+ *    不要在 detailOpen 上动态切 trap-focus——那会重建抽屉内容并让详情弹窗空白；
  *  - 保护线只读（editable=false），不提供拖线；
  *  - 成交数据按 symbol+contract 拉取（limit 500），达到上限明确提示，不伪装完整。
  *  - 周期与品种详情页共享（`useKlineInterval`）：打开/切成交只读取当前共享周期，
@@ -30,6 +33,7 @@ import KLineChart from "../../../components/KLineChart.vue";
 import TradeDetailModal from "../../../components/TradeDetailModal.vue";
 import { errorText } from "../../../lib/errors";
 import { intervalLabel } from "../../../lib/intervals";
+import { focusAround } from "../../../lib/kline_window";
 import { fmt } from "../../../lib/format";
 import type { ProtectiveLine } from "../../../lib/protective";
 import { orderOffsetLabel } from "../../../lib/status_text";
@@ -72,16 +76,10 @@ const error = ref<string | null>(null);
 const tradesTruncated = ref(false);
 const focusTs = ref<string | null>(null);
 const outOfRangeHint = ref<string | null>(null);
-/** 抽屉只加载目标成交附近的历史：before=成交时间次日，保证目标 bar 在返回页内；
- *  不能只取尾部 2000 根，否则 11 月成交会被判成“早于当前数据范围”。 */
-function _barPageBefore(trade: TradeListItem): string | null {
-  const parsed = Date.parse(trade.ts);
-  if (!Number.isFinite(parsed)) return null;
-  const d = new Date(parsed + 24 * 60 * 60 * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
-    d.getMinutes(),
-  )}:${pad(d.getSeconds())}`;
+/** 抽屉加载目标成交附近的一页；由后端 `around` 按 bar 序号居中，
+ *  不依赖周期时间偏移，日线/4h 也能看到成交后的 K 线。 */
+function _barPageAround(trade: TradeListItem): string | null {
+  return focusAround(trade.ts);
 }
 const selectedBarTrades = ref<TradeListItem[]>([]);
 const selectedBarTs = ref<string | null>(null);
@@ -177,7 +175,8 @@ async function loadAll(): Promise<void> {
         symbol.value,
         interval.value,
         KLINE_DRAWER_BARS,
-        _barPageBefore(trade) ?? undefined,
+        undefined,
+        _barPageAround(trade) ?? undefined,
       ),
       tradesApi.list({ ...scope, contract: contract.value, limit: TRADE_LIMIT }),
       protectiveOrdersApi.list({ ...scope, status: "ARMED", limit: 500 }),
@@ -214,7 +213,8 @@ async function loadBarsOnly(): Promise<void> {
       symbol.value,
       interval.value,
       KLINE_DRAWER_BARS,
-      _barPageBefore(trade) ?? undefined,
+      undefined,
+      _barPageAround(trade) ?? undefined,
     );
     if (seq !== _seq) return;
     bars.value = resp.bars;
@@ -325,10 +325,15 @@ watch(interval, () => {
     placement="right"
     :width="'min(1240px, 92vw)'"
     :mask-closable="true"
+    :trap-focus="false"
     data-testid="kline-drawer"
     @update:show="(value: boolean) => emit('update:show', value)"
   >
-    <n-drawer-content :title="`K 线定位 · ${contract || symbol || '成交'}`" closable>
+    <n-drawer-content
+      :title="`K 线定位 · ${contract || symbol || '成交'}`"
+      closable
+      @keydown.esc="close"
+    >
       <div v-if="trade" class="drawer-head">
         <n-tag size="small" :bordered="false">{{ trade.contract ?? "未知合约" }}</n-tag>
         <span class="num text-secondary">成交 {{ brokerTradeTime(trade.ts) }}</span>
@@ -377,6 +382,7 @@ watch(interval, () => {
               :focus-ts="focusTs"
               :markers="markers"
               :protective-lines="protectiveLines"
+              :paused="detailOpen"
               @marker-click="openMarker"
             />
           </n-spin>
@@ -411,9 +417,11 @@ watch(interval, () => {
         </aside>
       </div>
 
-      <TradeDetailModal v-model:show="detailOpen" :trade-id="detailTradeId" />
     </n-drawer-content>
   </n-drawer>
+  <!-- 放在抽屉 DOM 外：Modal 自己 teleport + focus trap；不要再嵌在 DrawerContent 里，
+       避免抽屉 transform/焦点管理影响弹窗首帧与加载动画。 -->
+  <TradeDetailModal v-model:show="detailOpen" :trade-id="detailTradeId" />
 </template>
 
 <style scoped>

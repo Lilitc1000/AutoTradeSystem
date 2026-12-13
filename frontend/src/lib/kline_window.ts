@@ -33,6 +33,23 @@ export const KLINE_WINDOW_HISTORY_PAGE = 2000;
 /** focus 定位时窗口首根在 focus 之前预留的根数（看上下文/成交所在 bar）。 */
 const FOCUS_LEAD_BARS = 200;
 
+
+/** 成交/K 线定位的时间：转成后端 bars 契约要求的本地 naive 时间。
+ *
+ *  API 的 `around` 会按 bar 序号把目标居中，不能再用“成交次日”这种时间偏移：
+ *  周期越大，2000 根覆盖的时间越长，目标会被压到页尾，成交后 K 线几乎不可见；
+ *  午休/隔夜/周末也会放大误差。返回 null 时调用方回退到无锚点请求。
+ */
+export function focusAround(focusTs: string): string | null {
+  const parsed = Date.parse(focusTs);
+  if (!Number.isFinite(parsed)) return null;
+  const date = new Date(parsed);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 export interface BarWindow {
   /** 窗口首根在源数组中的索引。 */
   start: number;

@@ -238,8 +238,10 @@ export const marketApi = {
    *
    *  `before`（严格小于，naive 本地时间）用于向更早历史分页：后端返回时间正序的
    *  最后一页；`has_more` 表示该页之前仍有更早 bar。不传 before 时保持原 tail 语义，
-   *  老调用方（首屏/回测）不受影响。 */
-  bars: (symbol: string, interval: string, limit = 300, before?: string) =>
+   *  老调用方（首屏/回测）不受影响。
+   *  `around`（naive 本地时间）用于成交定位：后端按 bar 序号返回目标附近居中一页，
+   *  不能与 `before` 同时传。 */
+  bars: (symbol: string, interval: string, limit = 300, before?: string, around?: string) =>
     req<{
       symbol: string;
       interval: string;
@@ -247,7 +249,7 @@ export const marketApi = {
       source: string;
       hint?: string;
       has_more?: boolean;
-    }>("GET", `/bars${queryString({ symbol, interval, limit, before })}`),
+    }>("GET", `/bars${queryString({ symbol, interval, limit, before, around })}`),
   quote: (symbol: string) =>
     req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
   /** 登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */

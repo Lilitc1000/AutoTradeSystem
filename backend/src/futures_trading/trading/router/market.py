@@ -610,31 +610,47 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
     )
 
 
-def _page_bars(df: Any, limit: int, before: datetime | None) -> tuple[Any, bool]:
-    """按 ``before`` 截取时间正序的最后 ``limit`` 根，并判断是否还有更早数据。
+def _page_bars(
+    df: Any,
+    limit: int,
+    before: datetime | None,
+    around: datetime | None = None,
+) -> tuple[Any, bool]:
+    """截取时间正序的 ``limit`` 根；``before`` 尾部页 / ``around`` 居中页。
 
-    分页契约：``before`` 是开区间上界（严格 ``ts < before``），naive 本地时间；
-    不传时保持原有 tail 语义。``has_more`` 表示过滤后总行数大于本页，即当前
-    返回页之前仍有更早的 bar（前端据此决定是否继续向左加载）。禁止按自然日/
-    时区猜测边界——``before`` 直接与 bar 的 ts 比较。
+    ``before`` 是开区间上界（严格 ``ts < before``），不传时保持原有 tail 语义。
+    ``around`` 用于成交定位：按 bar 序号把目标附近一页居中返回，避免用“时间偏移”
+    猜未来窗口时被午休/隔夜/周末/不同周期放大，导致成交后 K 线几乎不可见。
+    ``has_more`` 仍表示当前页之前是否还有更早 bar；``around`` 时前端不依赖它做
+    向左分页，只作为通用响应字段。
     """
     ordered = df.sort_values("ts", kind="stable")
     if before is not None:
         ordered = ordered[pd.to_datetime(ordered["ts"]) < pd.Timestamp(before)]
+    if around is not None:
+        if len(ordered) == 0:
+            return ordered, False
+        ts = pd.to_datetime(ordered["ts"])
+        index = int(ts.searchsorted(pd.Timestamp(around), side="left"))
+        half = max(0, limit // 2)
+        start = max(0, index - half)
+        end = min(len(ordered), start + limit)
+        start = max(0, end - limit)
+        return ordered.iloc[start:end], start > 0
     has_more = len(ordered) > limit
     return ordered.tail(limit), has_more
 
 
-def _reject_timezone_aware_before(before: datetime | None) -> None:
-    """``before`` 必须与项目口径一致：naive 本地时间；带时区直接 422。
+def _reject_timezone_aware(value: datetime | None, field: str) -> None:
+    """分页时间参数必须与项目口径一致：naive 本地时间；带时区直接 422。
 
     不做 offset 转换——容器 TZ=Asia/Shanghai，bar ts 是 naive 本地时间，带
     时区的值会导致边界与 K 线口径不一致（与全项目“禁止自行 ±8”一致）。
     """
-    if before is not None and before.tzinfo is not None:
+    if value is not None and value.tzinfo is not None:
         raise HTTPException(
             status_code=422,
-            detail="before 必须是本地 naive 时间（不得带时区）",
+            detail=f"{field} 必须是本地 naive 时间（不得带时区）",
         )
 
 
@@ -645,6 +661,7 @@ async def get_bars(
     limit: int = Query(default=300, ge=10, le=30000),
     # 可选 query 参数：默认 None 便于直接调用（不经 FastAPI 依赖解析）。
     before: datetime | None = None,
+    around: datetime | None = None,
 ) -> dict[str, Any]:
     """K 线数据（时间正序，最多 limit 根）。
 
@@ -653,10 +670,14 @@ async def get_bars(
     避免仿真价与真实价基准不一致造成的价格断崖（详见分钟分支注释）。
 
     ``before`` 可选：严格早于该时间，返回时间正序的最后 ``limit`` 根；不传时
-    保持原有“取最新 limit 根”的 tail 行为。响应 ``has_more`` 表示当前页之前
-    是否还有更早数据（向后兼容：仅新增字段，原字段不变）。
+    保持原有“取最新 limit 根”的 tail 行为。``around`` 可选：按 bar 序号返回
+    目标附近居中一页，供成交/K 线定位使用；与 ``before`` 互斥。
+    响应 ``has_more`` 表示当前页之前是否还有更早数据（向后兼容：仅新增字段）。
     """
-    _reject_timezone_aware_before(before)
+    _reject_timezone_aware(before, "before")
+    _reject_timezone_aware(around, "around")
+    if before is not None and around is not None:
+        raise HTTPException(status_code=422, detail="before 与 around 不能同时使用")
     try:
         get_instrument(symbol)  # 注册表校验（未知品种 400）
     except KeyError as exc:
@@ -679,7 +700,7 @@ async def get_bars(
         forming = _forming_day_bar(symbol, df)
         if forming is not None:
             ordered = pd.concat([ordered, forming], ignore_index=True)
-        tail, has_more = _page_bars(ordered, limit, before)
+        tail, has_more = _page_bars(ordered, limit, before, around)
         return {
             "symbol": symbol,
             "interval": interval,
@@ -695,7 +716,7 @@ async def get_bars(
     # 3m 重采样边界错位出 6 分钟间隔（实测）。
     direct = load_bars_df(symbol, interval)
     if direct is not None and not direct.empty:
-        tail, has_more = _page_bars(direct, limit, before)
+        tail, has_more = _page_bars(direct, limit, before, around)
         return {
             "symbol": symbol,
             "interval": interval,
@@ -716,7 +737,7 @@ async def get_bars(
     # 先对全量 5m 重采样再分页：分桶边界与不分页时完全一致，不能先按 before
     # 截断原始 5m（否则边界桶会被截断、内容与正常页不同）。
     df = resample_bars(hist5, minutes) if minutes != 5 else hist5
-    tail, has_more = _page_bars(df, limit, before)
+    tail, has_more = _page_bars(df, limit, before, around)
     return {
         "symbol": symbol,
         "interval": interval,

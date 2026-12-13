@@ -363,6 +363,8 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 | 以为行情列表还要 5s 轮询为主 / 给 86 品种各订阅 `md.tick` | 列表只订阅 `md.quotes.batch` 单频道（250ms 合并、内容去重）；5s REST 只是兜底，LIVE 下才是唯一来源（batch 是 TQ 源被拒） | 2026-11-18 |
 | 详情页 K 线卡顿就去换图表库/加虚拟滚动 | 先做窗口化：初始 1000、滚到最左再分页，全历史留 store；末根走 `subscribeBar`，只有切周期/换品种/REST 重载才 `resetData`；store 按 key 原地写 | 2026-11-18 |
 | 用户向左拉历史到 2000 根/12 月初就停，或首屏一次拉全历史 | 详情页必须传 `loadOlder` → `market.loadOlderBars` 按 `before` 分页直到 `has_more=false`；首屏仍只拉 20k；store 前置历史时只平移窗口索引，不 `resetData` 跳尾；无 loadOlder（回测）才沿用本地 2000 上限 | 2026-12-13 |
+| K 线定位只按“成交次日”拉 `before`，或只取尾部页 | 大周期会把目标压到页尾，成交后的 K 线几乎不可见；改用 `/api/market/bars?around=<本地 naive 成交时间>`，后端按 bar 序号居中返回，前端再用 `focusTs` 定位 | 2026-12-13 |
+| 在 `NDrawer` 内嵌 `NModal` 时动态改 `NDrawer` 的 `trap-focus` 解决焦点冲突 | `trap-focus` 变化会重建抽屉内容，内部 `TradeDetailModal` 以 `show=true` 重新挂载；若加载 watch 非 immediate 就停在空白弹窗（只有标题/关闭，无请求）。不要用动态 `trap-focus`；详情加载 watch 加 `immediate: true` 兜底。工作台 K 线抽屉固定 `trap-focus=false`，详情 Modal 移到抽屉 DOM 外，由 NModal 单独管理焦点，并在 `NDrawerContent` 手动 `@keydown.esc` 保留 Esc 关闭；详情 loading 用普通 CSS spinner，不用 NSpin 的 SVG SMIL（部分 Chrome/GPU 下动画会看起来停住） | 2026-12-13 |
 | 修 SSE 前依赖 tick/成交实时链路 | F-78 已修：后端把物理频道映射为逻辑名，前端订阅不带 `autotrade:` 前缀；不要再按旧前缀问题排查。SSE 仍不可作权限边界（不按 owner/account 过滤），必须 REST 兜底 | 2026-11-06（2026-11-18 更新） |
 | 图表/回测异步加载不加请求序号 | 已出现旧响应覆盖新选择（barsHint/回测详情，F-84/F-85）；新逻辑用 epoch 或 `AbortController` | 2026-11-06 |
 | 详情页 bar 合并只保留一个 final 槽位 | 一轮 flush 前可能连续定稿多根；final 必须按 ts 去重存列表，flush 先应用全部 final（升序）再 latest；预算超限只回填未应用帧 | 2026-11-19 |
