@@ -610,18 +610,53 @@ def _forming_day_bar(symbol: str, day_df: Any) -> Any:
     )
 
 
+def _page_bars(df: Any, limit: int, before: datetime | None) -> tuple[Any, bool]:
+    """按 ``before`` 截取时间正序的最后 ``limit`` 根，并判断是否还有更早数据。
+
+    分页契约：``before`` 是开区间上界（严格 ``ts < before``），naive 本地时间；
+    不传时保持原有 tail 语义。``has_more`` 表示过滤后总行数大于本页，即当前
+    返回页之前仍有更早的 bar（前端据此决定是否继续向左加载）。禁止按自然日/
+    时区猜测边界——``before`` 直接与 bar 的 ts 比较。
+    """
+    ordered = df.sort_values("ts", kind="stable")
+    if before is not None:
+        ordered = ordered[pd.to_datetime(ordered["ts"]) < pd.Timestamp(before)]
+    has_more = len(ordered) > limit
+    return ordered.tail(limit), has_more
+
+
+def _reject_timezone_aware_before(before: datetime | None) -> None:
+    """``before`` 必须与项目口径一致：naive 本地时间；带时区直接 422。
+
+    不做 offset 转换——容器 TZ=Asia/Shanghai，bar ts 是 naive 本地时间，带
+    时区的值会导致边界与 K 线口径不一致（与全项目“禁止自行 ±8”一致）。
+    """
+    if before is not None and before.tzinfo is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="before 必须是本地 naive 时间（不得带时区）",
+        )
+
+
 @router.get("/bars")
 async def get_bars(
     symbol: str,
     interval: str = Query(default="day", pattern="^(1m|3m|5m|15m|30m|60m|4h|day)$"),
     limit: int = Query(default=300, ge=10, le=30000),
+    # 可选 query 参数：默认 None 便于直接调用（不经 FastAPI 依赖解析）。
+    before: datetime | None = None,
 ) -> dict[str, Any]:
     """K 线数据（时间正序，最多 limit 根）。
 
     day：日线 Parquet。分钟周期（1m/3m/5m/15m/30m/60m/4h）：统一从 5m 长历史
     （fetch_history --deep 导入的新浪真实数据）重采样——不合并 SimNow 实时，
     避免仿真价与真实价基准不一致造成的价格断崖（详见分钟分支注释）。
+
+    ``before`` 可选：严格早于该时间，返回时间正序的最后 ``limit`` 根；不传时
+    保持原有“取最新 limit 根”的 tail 行为。响应 ``has_more`` 表示当前页之前
+    是否还有更早数据（向后兼容：仅新增字段，原字段不变）。
     """
+    _reject_timezone_aware_before(before)
     try:
         get_instrument(symbol)  # 注册表校验（未知品种 400）
     except KeyError as exc:
@@ -630,14 +665,28 @@ async def get_bars(
     if interval == "day":
         df = load_bars_df(symbol, "day")
         if df is None:
-            return {"symbol": symbol, "interval": interval, "bars": [], "source": "none"}
-        tail = df.sort_values("ts").tail(limit)
+            return {
+                "symbol": symbol,
+                "interval": interval,
+                "bars": [],
+                "source": "none",
+                "has_more": False,
+            }
+        ordered = df
         # 实时形成中日 K：day 层由每日 16:30 backfill 落盘，盘中永远缺"当前
-        # 交易日"——从 1m 按交易日聚合追加（夜盘期间日线画次一交易日，对齐快期）
+        # 交易日"——从 1m 按交易日聚合追加（夜盘期间日线画次一交易日，对齐快期）。
+        # 先合并再按 before 分页，保证 forming 行也遵守同一开区间契约。
         forming = _forming_day_bar(symbol, df)
         if forming is not None:
-            tail = pd.concat([tail, forming], ignore_index=True).sort_values("ts").tail(limit)
-        return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet"}
+            ordered = pd.concat([ordered, forming], ignore_index=True)
+        tail, has_more = _page_bars(ordered, limit, before)
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "bars": _rows(tail),
+            "source": "parquet",
+            "has_more": has_more,
+        }
 
     minutes = INTERVAL_MINUTES[interval]
     # 分钟周期数据源：优先对应周期 parquet（TQSDK 真主力连续 + tq_stream 盘中
@@ -646,12 +695,13 @@ async def get_bars(
     # 3m 重采样边界错位出 6 分钟间隔（实测）。
     direct = load_bars_df(symbol, interval)
     if direct is not None and not direct.empty:
-        tail = direct.sort_values("ts").tail(limit)
+        tail, has_more = _page_bars(direct, limit, before)
         return {
             "symbol": symbol,
             "interval": interval,
             "bars": _rows(tail),
             "source": f"parquet-{interval}",
+            "has_more": has_more,
         }
     hist5 = load_bars_df(symbol, "5m")
     if hist5 is None or hist5.empty:
@@ -660,11 +710,20 @@ async def get_bars(
             "interval": interval,
             "bars": [],
             "source": "none",
+            "has_more": False,
             "hint": "分钟数据由 scripts/data/fetch_tq.py 导入（每日 16:30 定时增量）；该品种/周期暂无数据",
         }
+    # 先对全量 5m 重采样再分页：分桶边界与不分页时完全一致，不能先按 before
+    # 截断原始 5m（否则边界桶会被截断、内容与正常页不同）。
     df = resample_bars(hist5, minutes) if minutes != 5 else hist5
-    tail = df.sort_values("ts").tail(limit)
-    return {"symbol": symbol, "interval": interval, "bars": _rows(tail), "source": "parquet-5m-fallback"}
+    tail, has_more = _page_bars(df, limit, before)
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "bars": _rows(tail),
+        "source": "parquet-5m-fallback",
+        "has_more": has_more,
+    }
 
 
 def _rows(df: Any) -> list[dict[str, Any]]:

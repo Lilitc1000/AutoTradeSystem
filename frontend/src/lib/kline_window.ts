@@ -1,12 +1,15 @@
 /** K 线图表窗口（性能约束）：图表只持有可视窗口，不装载全历史。
  *
- *  背景：详情页 store 单 key 最多 20k 根，旧实现把全部 bars 映射成 KLineData
- *  交给 klinecharts，并在每次 SSE 时全量重算指标/标记，hover/缩放/切周期被拖慢。
+ *  背景：详情页 store 单 key 可持有完整历史（1m 约 177k 根），旧实现把全部 bars
+ *  映射成 KLineData 交给 klinecharts，并在每次 SSE 时全量重算指标/标记，hover/
+ *  缩放/切周期被拖慢。
  *
  *  规则：
  *  - 初始装载尾部 `KLINE_WINDOW_BARS` 根；
- *  - 用户滚到最左时 klinecharts 通过 `getBars({type:"forward"})` 再取一页，
- *    最多扩到 `KLINE_WINDOW_MAX` 根（防止一路加载回全历史）；
+ *  - 用户滚到最左时 klinecharts 通过 `getBars({type:"forward"})` 再取一页；
+ *  - 详情页有 `loadOlder`（store 向后端分页）时，窗口最多扩到
+ *    `KLINE_WINDOW_HISTORY_MAX`（覆盖全历史），且只有 store 返回 has_more=false 才停；
+ *  - 无 `loadOlder`（回测/抽屉）沿用本地 `KLINE_WINDOW_MAX` 封顶，保持原行为；
  *  - 全历史仍留在 market store，早于窗口的成交标记不画（与旧行为一致：
  *    早于第一根 bar 的成交不吸附到图内）。
  *  - 回测/成交定位（focusTs）把窗口起点前移到目标之前，并留少量上下文；
@@ -16,12 +19,17 @@
 import type { BarRow } from "../api/market";
 import { barIndexAtOrBefore } from "./bar_lookup";
 
-/** 初始窗口根数：覆盖常见缩放范围，又远低于 20k 全历史。 */
+/** 初始窗口根数：覆盖常见缩放范围，又远低于 store 的全历史。 */
 export const KLINE_WINDOW_BARS = 1000;
-/** 向前分页一页的根数：滚动到最左时追加。 */
+/** 向前分页一页的根数：无外部分页源（回测/抽屉）时本地切片用。 */
 export const KLINE_WINDOW_PAGE = 500;
-/** 图表最多持有根数：超过后不再声明「还有更早数据」。 */
+/** 无外部分页源时图表最多持有根数：超过后不再声明「还有更早数据」。 */
 export const KLINE_WINDOW_MAX = 2000;
+/** 有外部分页源（详情页 `loadOlder`）时窗口允许的最大根数：覆盖 1m 全历史
+ *  （rb 约 177k），仅作失控保护；正常停止条件是后端 `has_more=false`。 */
+export const KLINE_WINDOW_HISTORY_MAX = 300_000;
+/** 外部分页一页的根数：与 `market.loadOlderBars` 默认 limit 对齐。 */
+export const KLINE_WINDOW_HISTORY_PAGE = 2000;
 /** focus 定位时窗口首根在 focus 之前预留的根数（看上下文/成交所在 bar）。 */
 const FOCUS_LEAD_BARS = 200;
 

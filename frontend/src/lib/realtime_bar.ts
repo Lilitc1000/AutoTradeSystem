@@ -20,9 +20,12 @@
 
 import type { BarRow, BarSource } from "../api/market";
 
-/** 单个 key（`${symbol}@${interval}`）的 K 线内存上限。
- *  REST 与 SSE 都遵守；页面长期停留时 1m 序列会持续追加，必须封顶。 */
+/** 单个 key 的 K 线默认页/尾部窗口大小：首屏 `loadBars` 只拉这么多。
+ *  不是内存上限——用户滚到更早历史后 store 可继续向前追加（见 HARD_CAP）。 */
 export const BARS_PER_KEY_CAP = 20_000;
+/** 单个 key 的 K 线内存硬上限：详情页允许加载完整历史（1m 约 177k），
+ *  300k 只作失控保护；SSE 末根追加与向前分页都不得把已加载历史裁掉。 */
+export const BARS_PER_KEY_HARD_CAP = 300_000;
 /** 每 key 保留的已定稿 ts 数量：只需覆盖迟到 forming 的窗口，不必登记全部历史。 */
 export const BAR_FINALIZED_CAP = 256;
 /** 同一 store 内 bars key 数量上限（多品种 × 多周期）；超出淘汰最久未访问的 key。 */
@@ -351,6 +354,66 @@ export function finalizedAfterRest(
     if (restFinal.get(ts) === true || previous.has(ts)) result.add(ts);
   }
   return result;
+}
+
+/**
+ * 把更早一页前置到现有序列（REST `before` 分页）：按 ts 升序、去重。
+ *
+ * - 只接受严格早于现有首根的页——后端 `before` 是开区间，重叠行保守丢弃；
+ * - 同 ts 保留现有对象（SSE 已更新的末根/行不得被旧 REST 覆盖）；
+ * - 返回新数组，调用方按 key 就地写（不得整体替换 bars.value）。
+ */
+export function prependOlderBars(
+  existing: readonly BarRow[] | undefined,
+  older: readonly BarRow[],
+): BarRow[] {
+  if (!existing || existing.length === 0) return [...older];
+  if (older.length === 0) return [...existing];
+  const firstMs = _tsMs(existing[0].ts);
+  const page = older.filter((bar) => _tsMs(bar.ts) < firstMs);
+  if (page.length === 0) return [...existing];
+  page.sort((left, right) => _tsMs(left.ts) - _tsMs(right.ts));
+  const deduped: BarRow[] = [];
+  let previousMs = Number.NEGATIVE_INFINITY;
+  for (const bar of page) {
+    const ms = _tsMs(bar.ts);
+    if (ms === previousMs) continue;
+    deduped.push(bar);
+    previousMs = ms;
+  }
+  return deduped.concat(existing as BarRow[]);
+}
+
+/**
+ * REST 尾部重载不得丢弃已向前加载的更早历史。
+ *
+ * `mergeBarsAfterRest` 只保证「尾部不落后 SSE」，当 `existing` 比 REST 页更长时
+ * 会直接返回 REST 页。这里把 existing 中严格早于 REST 页首根的部分拼回去；
+ * existing 没有更早历史时等价于 `[...tail]`。
+ */
+export function mergeLoadedHistory(
+  existing: readonly BarRow[] | undefined,
+  tail: readonly BarRow[],
+): BarRow[] {
+  if (!existing || existing.length === 0) return [...tail];
+  if (tail.length === 0) return [...existing];
+  const tailHeadMs = _tsMs(tail[0].ts);
+  // existing 按 ts 升序：二分找第一个 >= tail 首根的索引。
+  let low = 0;
+  let high = existing.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (_tsMs(existing[mid].ts) < tailHeadMs) low = mid + 1;
+    else high = mid;
+  }
+  if (low === 0) return [...tail];
+  return existing.slice(0, low).concat(tail);
+}
+
+/** 内存硬上限：只保留最新的一段（向前分页/末根追加都不会主动触发）。 */
+export function capBarsHistory(bars: BarRow[]): BarRow[] {
+  if (bars.length <= BARS_PER_KEY_HARD_CAP) return bars;
+  return bars.slice(bars.length - BARS_PER_KEY_HARD_CAP);
 }
 
 /** 已定稿集合封顶：只保留最近插入的一窗口，避免长期实时运行无限增长。 */

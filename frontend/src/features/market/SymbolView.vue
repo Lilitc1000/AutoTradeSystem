@@ -32,6 +32,7 @@ const {
   chartMode,
   barsHint,
   chartPaused,
+  loadOlderBars,
   quote,
   instrument,
   bars,
@@ -256,6 +257,7 @@ const {
             :protective-lines="protectiveLines"
             :protective-revision="protectiveRevision"
             :paused="chartPaused"
+            :load-older="loadOlderBars"
             @marker-click="openTradeDetail"
             @protective-drag="onProtectiveDrag"
           />

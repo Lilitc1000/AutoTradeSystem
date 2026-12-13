@@ -423,6 +423,55 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
     setAvailableIntervals([...DEFAULT_INTERVALS]);
   });
 
+  it("11 月历史成交不在尾部 2000 根时，按 before 拉目标附近 bars 并正常定位", async () => {
+    const target: TradeListItem = {
+      ...trade,
+      id: 301,
+      order_pk: 31,
+      price: "2860",
+      ts: "2026-11-10T09:00:10",
+      contract: "rb2601",
+    };
+    const bars = [
+      { ts: "2026-11-10T08:59:00", open: 2850, high: 2865, low: 2848, close: 2860, volume: 1000, open_interest: 1000 },
+      { ts: "2026-11-10T09:00:00", open: 2860, high: 2870, low: 2855, close: 2864, volume: 1200, open_interest: 1000 },
+    ];
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requests.push(url);
+        if (url.includes("/api/market/bars")) {
+          // 不带 before 只返回 12 月尾部；带 before=11-11 才返回 11-10 目标页。
+          return jsonResponse({
+            bars: url.includes("before=2026-11-11T09%3A00%3A10") ? bars : [
+              { ts: "2026-12-01T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 1000, open_interest: 1000 },
+            ],
+            source: "e2e",
+            has_more: url.includes("before=") === false,
+          });
+        }
+        if (url.includes("/api/trading/trades")) return jsonResponse({ trades: [target], total: 501 });
+        if (url.includes("/api/protective-orders")) return jsonResponse({ protective_orders: [], total: 0 });
+        return jsonResponse({});
+      }),
+    );
+
+    const wrapper = mount(KLineDrawer, {
+      props: { show: true, trade: target, accountId: 101, ownerId: null },
+      global: { stubs: { KLineChart: true, TradeDetailModal: true } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await flushPromises();
+
+    expect(requests.some((url) => url.includes("before=2026-11-11T09%3A00%3A10"))).toBe(true);
+    expect(document.body.querySelector('[data-testid="kline-drawer-range-hint"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="drawer-trade-row-301"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
   it("定位目标 bar 后自动展开成交列表并高亮目标（不依赖点标记）", async () => {
     const target: TradeListItem = {
       ...trade,

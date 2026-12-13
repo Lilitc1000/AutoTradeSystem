@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 
 import pandas as pd
@@ -92,6 +92,118 @@ class TestBars:
 
         with pytest.raises(HTTPException, match="未知品种"):
             await market_module.get_bars(symbol="zz", interval="day", limit=10)
+
+
+class TestBarsPagination:
+    """``before`` 向更早历史分页 + ``has_more``（day / 直接分钟 / 5m 重采样三路径）。"""
+
+    async def test_without_before_keeps_tail_and_reports_has_more(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """不传 before：保持原有 tail 行为，仅新增 has_more。"""
+        parquet_store.save_bars(_liquidity_day_df(days=20), "rb", "day")
+
+        result = await market_module.get_bars(symbol="rb", interval="day", limit=10)
+
+        assert result["source"] == "parquet"
+        assert len(result["bars"]) == 10
+        # 仍是“最新 10 根”，时间正序
+        assert result["bars"][0]["ts"].startswith("2026-09-11")
+        assert result["bars"][-1]["ts"].startswith("2026-09-20")
+        assert result["has_more"] is True  # 更早还有 10 根
+
+    async def test_day_before_pages_to_older_bars(self, fake_store: None, tmp_path) -> None:
+        """day 路径：严格早于 before 的最后 limit 根，has_more 正确。"""
+        parquet_store.save_bars(_liquidity_day_df(days=20), "rb", "day")
+
+        first_page = await market_module.get_bars(
+            symbol="rb", interval="day", limit=10, before=pd.Timestamp("2026-09-11T00:00:00")
+        )
+        assert first_page["source"] == "parquet"
+        assert [bar["ts"][:10] for bar in first_page["bars"]] == [
+            f"2026-09-{day:02d}" for day in range(1, 11)
+        ]
+        assert first_page["has_more"] is False
+
+        older_page = await market_module.get_bars(
+            symbol="rb", interval="day", limit=10, before=pd.Timestamp("2026-09-16T00:00:00")
+        )
+        assert [bar["ts"][:10] for bar in older_page["bars"]] == [
+            f"2026-09-{day:02d}" for day in range(6, 16)
+        ]
+        assert older_page["has_more"] is True
+
+        empty_page = await market_module.get_bars(
+            symbol="rb", interval="day", limit=10, before=pd.Timestamp("2026-09-01T00:00:00")
+        )
+        assert empty_page["bars"] == []
+        assert empty_page["has_more"] is False
+
+    async def test_direct_minute_before_pages_to_older_bars(self, fake_store: None, tmp_path) -> None:
+        """直接分钟 parquet：before 分页不改变字段契约。"""
+        rows = [
+            (stamp.strftime("%Y-%m-%d %H:%M:%S"), 3000.0 + index)
+            for index, stamp in enumerate(pd.date_range("2026-10-20 09:30", periods=15, freq="1min"))
+        ]
+        parquet_store.save_bars(_intraday_df(rows), "rb", "1m")
+
+        latest = await market_module.get_bars(symbol="rb", interval="1m", limit=10)
+        assert latest["source"] == "parquet-1m"
+        assert len(latest["bars"]) == 10
+        assert latest["bars"][0]["ts"].startswith("2026-10-20T09:35")
+        assert latest["bars"][-1]["ts"].startswith("2026-10-20T09:44")
+        assert latest["has_more"] is True
+
+        older = await market_module.get_bars(
+            symbol="rb", interval="1m", limit=10, before=pd.Timestamp("2026-10-20T09:40:00")
+        )
+        assert [bar["ts"] for bar in older["bars"]] == [
+            (pd.Timestamp("2026-10-20 09:30") + pd.Timedelta(minutes=offset)).isoformat()
+            for offset in range(10)
+        ]
+        assert older["has_more"] is False
+
+    async def test_5m_fallback_resample_before_pages_consistently(
+        self, fake_store: None, tmp_path
+    ) -> None:
+        """5m fallback：先全量重采样再分页，边界桶与最新页一致。"""
+        rows = [
+            (stamp.strftime("%Y-%m-%d %H:%M:%S"), 3000.0 + index)
+            for index, stamp in enumerate(pd.date_range("2026-10-20 09:30", periods=60, freq="5min"))
+        ]
+        parquet_store.save_bars(_intraday_df(rows, interval_minutes=5), "rb", "5m")
+
+        latest = await market_module.get_bars(symbol="rb", interval="15m", limit=10)
+        assert latest["source"] == "parquet-5m-fallback"
+        assert len(latest["bars"]) == 10
+        assert latest["bars"][0]["ts"].startswith("2026-10-20T12:00")
+        assert latest["bars"][-1]["ts"].startswith("2026-10-20T14:15")
+        assert latest["has_more"] is True
+
+        older = await market_module.get_bars(
+            symbol="rb", interval="15m", limit=10, before=pd.Timestamp("2026-10-20T12:00:00")
+        )
+        assert [bar["ts"] for bar in older["bars"]] == [
+            (pd.Timestamp("2026-10-20 09:30") + pd.Timedelta(minutes=15 * offset)).isoformat()
+            for offset in range(10)
+        ]
+        assert older["has_more"] is False
+
+    async def test_before_with_timezone_is_rejected(self, fake_store: None, tmp_path) -> None:
+        """before 必须 naive 本地时间；带时区拒绝 422，不做隐式转换。"""
+        from fastapi import HTTPException
+
+        parquet_store.save_bars(_day_df(), "rb", "day")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await market_module.get_bars(
+                symbol="rb",
+                interval="day",
+                limit=10,
+                before=datetime(2026, 10, 3, tzinfo=UTC),
+            )
+        assert exc_info.value.status_code == 422
+        assert "naive" in str(exc_info.value.detail)
 
 
 class TestFormingDayBar:

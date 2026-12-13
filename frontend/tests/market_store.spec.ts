@@ -1866,3 +1866,188 @@ describe("market store 详情页兜底轮询节奏", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("market store 历史 K 线分页（before/has_more）", () => {
+  const earlyPage = () => [
+    barRow("2026-11-13T09:28:00", 2998),
+    barRow("2026-11-13T09:29:00", 2999),
+    // 与现有首根重叠：开区间契约下不应出现，保守过滤且不得覆盖现有行。
+    barRow("2026-11-13T09:30:00", 9999),
+  ];
+
+  it("loadOlderBars 前置更早页、过滤重叠、记录 has_more；耗尽后不再请求", async () => {
+    const market = useMarketStore();
+    market.bars = {
+      "rb@1m": [barRow("2026-11-13T09:30:00", 3000), barRow("2026-11-13T09:31:00", 3001)],
+    };
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return response({
+        symbol: "rb",
+        interval: "1m",
+        source: "tq",
+        bars: earlyPage(),
+        has_more: false,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await market.loadOlderBars("rb", "1m", "2026-11-13T09:30:00", 2000);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("before=2026-11-13T09%3A30%3A00");
+    expect(result?.bars.map((row) => row.ts)).toEqual([
+      "2026-11-13T09:28:00",
+      "2026-11-13T09:29:00",
+    ]);
+    expect(result?.has_more).toBe(false);
+    const stored = market.bars["rb@1m"];
+    expect(stored.map((row) => row.ts)).toEqual([
+      "2026-11-13T09:28:00",
+      "2026-11-13T09:29:00",
+      "2026-11-13T09:30:00",
+      "2026-11-13T09:31:00",
+    ]);
+    // 重叠行保留 store 现有对象（SSE 已更新值），不被旧 REST 覆盖。
+    expect(stored[2].close).toBe(3000);
+
+    // has_more=false：再次滚动不再发请求。
+    const again = await market.loadOlderBars("rb", "1m", "2026-11-13T09:28:00", 2000);
+    expect(again?.bars).toEqual([]);
+    expect(again?.has_more).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("同 key 并发只发一次请求，第二个调用返回 null", async () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    let resolveBars!: (value: Response) => void;
+    const fetchMock = vi.fn(
+      () => new Promise<Response>((resolve) => (resolveBars = resolve)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = market.loadOlderBars("rb", "1m", "2026-11-13T09:30:00", 2000);
+    const second = market.loadOlderBars("rb", "1m", "2026-11-13T09:30:00", 2000);
+    expect(await second).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveBars(
+      response({
+        symbol: "rb",
+        interval: "1m",
+        source: "tq",
+        bars: [barRow("2026-11-13T09:29:00", 2999)],
+        has_more: true,
+      }),
+    );
+    await expect(first).resolves.toMatchObject({ has_more: true });
+    expect(market.bars["rb@1m"]).toHaveLength(2);
+  });
+
+  it("releaseSymbol 后在途旧响应不得写回", async () => {
+    const market = useMarketStore();
+    market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
+    let resolveBars!: (value: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (resolveBars = resolve))),
+    );
+
+    const pending = market.loadOlderBars("rb", "1m", "2026-11-13T09:30:00", 2000);
+    market.releaseSymbol("rb");
+    resolveBars(
+      response({
+        symbol: "rb",
+        interval: "1m",
+        source: "tq",
+        bars: [barRow("2026-11-13T09:29:00", 2999)],
+        has_more: true,
+      }),
+    );
+
+    expect(await pending).toBeNull();
+    expect(market.bars["rb@1m"]).toBeUndefined();
+  });
+
+  it("loadBars 尾部重载保留已向前加载的更早历史", async () => {
+    const market = useMarketStore();
+    market.bars = {
+      "rb@1m": [
+        barRow("2026-11-13T09:20:00", 2990),
+        barRow("2026-11-13T09:25:00", 2995),
+        barRow("2026-11-13T09:30:00", 3000),
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        response({
+          symbol: "rb",
+          interval: "1m",
+          source: "tq",
+          bars: [barRow("2026-11-13T09:30:00", 3000), barRow("2026-11-13T09:31:00", 3001)],
+          has_more: true,
+        }),
+      ),
+    );
+
+    await market.loadBars("rb", "1m");
+
+    expect(market.bars["rb@1m"].map((row) => row.ts)).toEqual([
+      "2026-11-13T09:20:00",
+      "2026-11-13T09:25:00",
+      "2026-11-13T09:30:00",
+      "2026-11-13T09:31:00",
+    ]);
+  });
+});
+
+describe("market store 历史分页循环（多页直到最早）", () => {
+  it("按 before 连续向前加载到最早：有序、无重复、has_more 最终 false", async () => {
+    const market = useMarketStore();
+    const all = Array.from({ length: 8 }, (_, index) =>
+      barRow(`2026-11-13T09:${String(25 + index).padStart(2, "0")}:00`, 3000 + index),
+    );
+    // 首屏只加载尾部 2 根（模拟 loadBars 的 20k 尾部窗口）。
+    market.bars = { "rb@1m": all.slice(-2) };
+    const pageSize = 2;
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const encoded = url.split("before=")[1] ?? "";
+      const before = decodeURIComponent(encoded);
+      const older = all.filter((row) => Date.parse(row.ts) < Date.parse(before));
+      const page = older.slice(-pageSize);
+      return response({
+        symbol: "rb",
+        interval: "1m",
+        source: "tq",
+        bars: page,
+        has_more: older.length > pageSize,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    for (let round = 0; round < 5; round += 1) {
+      const first = market.bars["rb@1m"][0].ts;
+      const result = await market.loadOlderBars("rb", "1m", first, pageSize);
+      if (!result || result.has_more === false) break;
+    }
+
+    expect(calls).toHaveLength(3);
+    expect(market.bars["rb@1m"].map((row) => row.ts)).toEqual(all.map((row) => row.ts));
+    expect(new Set(market.bars["rb@1m"].map((row) => row.ts)).size).toBe(all.length);
+    // 已到最早：再次调用直接用缓存的 has_more=false，不再发请求。
+    const exhausted = await market.loadOlderBars(
+      "rb",
+      "1m",
+      market.bars["rb@1m"][0].ts,
+      pageSize,
+    );
+    expect(exhausted?.has_more).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});

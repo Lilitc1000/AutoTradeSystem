@@ -84,6 +84,10 @@ const BARS = [
   { ts: "2026-11-13T10:00:00", open: 2990, high: 3010, low: 2980, close: 3000, volume: 12, open_interest: 1 },
   { ts: "2026-11-13T11:00:00", open: 3000, high: 3020, low: 2990, close: 3010, volume: 8, open_interest: 1 },
 ];
+const EARLY_BARS = [
+  { ts: "2026-10-01T09:00:00", open: 2800, high: 2820, low: 2790, close: 2810, volume: 10, open_interest: 1 },
+  { ts: "2026-10-01T10:00:00", open: 2810, high: 2830, low: 2805, close: 2825, volume: 12, open_interest: 1 },
+];
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -105,7 +109,8 @@ function installFetch(trade: BacktestTrade) {
         return Promise.resolve(jsonResponse({ run_id: RUN.run_id, points: [] }));
       }
       if (url.includes("/api/market/bars")) {
-        return Promise.resolve(jsonResponse({ symbol: "rb", interval: "day", bars: BARS, source: "test" }));
+        const bars = url.includes("before=2026-10-02T09%3A00%3A00") ? EARLY_BARS : BARS;
+        return Promise.resolve(jsonResponse({ symbol: "rb", interval: "day", bars, source: "test" }));
       }
       if (url.includes("/api/backtest/runs/")) return Promise.resolve(jsonResponse(RUN));
       if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
@@ -226,7 +231,7 @@ describe("成交行点击定位 K 线", () => {
     expect(wrapper.find('[data-testid="backtest-trade-range-note"]').exists()).toBe(false);
   });
 
-  it("成交早于 K 线范围：定位最近首根并提示，不伪造图内标记", async () => {
+  it("11 月前成交按 before 加载附近 bars，正常定位并画买卖点", async () => {
     const early: BacktestTrade = { ...TRADE, ts: "2026-10-01T09:00:00" };
     const { wrapper } = await mountAt("/backtest/run-1", early);
 
@@ -235,9 +240,8 @@ describe("成交行点击定位 K 线", () => {
     await flushPromises();
 
     const chart = wrapper.getComponent({ name: "KLineChartStub" });
-    expect(chart.props("focusTs")).toBe("2026-11-13T09:00:00");
-    // 范围外成交不画标记（沿用 alignTradeTsToBar 的约束）
-    expect(chart.props("markers")).toHaveLength(0);
-    expect(wrapper.get('[data-testid="backtest-trade-range-note"]').text()).toContain("早于当前 K 线范围");
+    expect(chart.props("focusTs")).toBe("2026-10-01T09:00:00");
+    expect(chart.props("markers")).toHaveLength(1);
+    expect(wrapper.find('[data-testid="backtest-trade-range-note"]').exists()).toBe(false);
   });
 });

@@ -156,6 +156,16 @@ function forwardPage(): { data: unknown[]; more: unknown } {
   return { data, more };
 }
 
+/** 外部分页是异步 callback：等待 loader 调 callback 后再断言。 */
+function forwardPageAsync(): Promise<{ data: unknown[]; more: unknown }> {
+  return new Promise((resolve) => {
+    chartState.loader?.getBars({
+      type: "forward",
+      callback: (next, flag) => resolve({ data: next, more: flag ?? null }),
+    });
+  });
+}
+
 beforeEach(() => {
   chartState.dataList = [];
   chartState.loader = null;
@@ -322,5 +332,95 @@ describe("KLineChart 窗口装载（20k 历史）", () => {
     // 悬停根 = 窗口第 10 根，而不是全历史第 10 根
     const hovered = BARS[BARS.length - KLINE_WINDOW_BARS + 10];
     expect(wrapper.text()).toContain(String(hovered.close));
+  });
+});
+
+describe("KLineChart 历史分页（loadOlder）", () => {
+  it("本地耗尽后调用 loadOlder 前插更早页，has_more=false 才停止", async () => {
+    const tail = makeBars(KLINE_WINDOW_BARS);
+    const early = makeBars(KLINE_WINDOW_PAGE * 4, -KLINE_WINDOW_PAGE * 4);
+    const loadOlder = vi.fn(async () => ({ bars: early, hasMore: true }));
+    const wrapper = mountKLineChart({ bars: tail, loadOlder });
+    await flushPromises();
+
+    expect(dataset(wrapper, "window-start")).toBe("0");
+    // 有外部分页时，即使本地已到首根也允许 forward
+    expect(chartState.initMore).toEqual({ forward: true, backward: false });
+    chartMock.resetData.mockClear();
+
+    const first = await forwardPageAsync();
+    await flushPromises();
+    expect(loadOlder).toHaveBeenCalledWith(tail[0].ts);
+    expect(first.data).toHaveLength(early.length);
+    expect(first.more).toEqual({ forward: true, backward: false });
+    expect(chartMock.resetData).not.toHaveBeenCalled();
+    expect(dataset(wrapper, "window-bars")).toBe(String(KLINE_WINDOW_BARS + early.length));
+    expect(dataset(wrapper, "window-start")).toBe("0");
+
+    // 第二次以窗口首根（已前插页的第一根）作为 before，返回空页后停止。
+    loadOlder.mockResolvedValueOnce({ bars: [], hasMore: false });
+    const second = await forwardPageAsync();
+    await flushPromises();
+    expect(loadOlder).toHaveBeenLastCalledWith(early[0].ts);
+    expect(second.data).toHaveLength(0);
+    expect(second.more).toEqual({ forward: false, backward: false });
+    expect(dataset(wrapper, "window-bars")).toBe(String(KLINE_WINDOW_BARS + early.length));
+  });
+
+  it("本地 20k 耗尽后仍声明 forward=true，继续触发外部 before 分页", async () => {
+    const loadOlder = vi.fn(async () => ({ bars: [] as BarRow[], hasMore: false }));
+    const wrapper = mountKLineChart({ bars: BARS, loadOlder });
+    await flushPromises();
+
+    // 初始窗口 1000；每次本地页 2000，连续消耗到初始 20k 的首根（第 10 页后 start=0）。
+    let last = paged("forward");
+    for (let index = 0; index < 9; index += 1) last = paged("forward");
+    expect(last.more).toEqual({ forward: true, backward: false });
+    expect(dataset(wrapper, "window-start")).toBe("0");
+
+    // 仍声明 forward=true，下一次滚动应真正调用外部 before 分页。
+    const external = await forwardPageAsync();
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+    expect(external.more).toEqual({ forward: false, backward: false });
+  });
+
+  it("store 前置历史后只平移窗口索引，不 reset/跳回尾部", async () => {
+    const wrapper = mountWindowChart();
+    await flushPromises();
+    const initialStart = Number(dataset(wrapper, "window-start"));
+    chartMock.resetData.mockClear();
+
+    const early = makeBars(2000, -2000);
+    await wrapper.setProps({ bars: [...early, ...BARS] });
+    await flushPromises();
+
+    expect(chartMock.resetData).not.toHaveBeenCalled();
+    // 窗口内容/规模不变，索引整体后移；用户滚动位置保持
+    expect(dataset(wrapper, "window-bars")).toBe(String(KLINE_WINDOW_BARS));
+    expect(dataset(wrapper, "window-start")).toBe(String(initialStart + early.length));
+  });
+
+  it("loadOlder 与 store props 更新同批到达：只前插一次，不重复", async () => {
+    const tail = makeBars(KLINE_WINDOW_BARS);
+    const early = makeBars(2000, -2000);
+    let wrapper: ReturnType<typeof mountKLineChart> | null = null;
+    const loadOlder = vi.fn(async () => {
+      // 模拟 store：先写 bars（props 头部新增），再返回本页。
+      await wrapper?.setProps({ bars: [...early, ...tail] });
+      return { bars: early, hasMore: true };
+    });
+    wrapper = mountKLineChart({ bars: tail, loadOlder });
+    await flushPromises();
+    const chart = wrapper;
+    chartMock.resetData.mockClear();
+
+    const first = await forwardPageAsync();
+    await flushPromises();
+
+    expect(chartMock.resetData).not.toHaveBeenCalled();
+    expect(first.data).toHaveLength(early.length);
+    expect(first.more).toEqual({ forward: true, backward: false });
+    expect(dataset(chart, "window-bars")).toBe(String(KLINE_WINDOW_BARS + early.length));
+    expect(dataset(chart, "window-start")).toBe("0");
   });
 });

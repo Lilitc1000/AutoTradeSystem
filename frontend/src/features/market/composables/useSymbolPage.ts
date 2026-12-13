@@ -26,6 +26,7 @@ import { useOwnerScopeStore } from "../../../stores/ownerScope";
 import { useTradeAccountsStore } from "../../../stores/tradeAccounts";
 import { marketApi, type BarRow } from "../../../api/market";
 import { intervalLabel, normalizeIntervals } from "../../../lib/intervals";
+import { KLINE_WINDOW_HISTORY_PAGE } from "../../../lib/kline_window";
 import { useKlineInterval } from "../../../shared/composables/useKlineInterval";
 import { errorText } from "../../../lib/errors";
 import { changeClass, fmt, fmtPct } from "../../../lib/format";
@@ -286,6 +287,27 @@ export function useSymbolPage() {
     }
   }
 
+  /** 详情页 K 线向前分页：按当前品种/周期向 store 拉一页更早历史。
+   *  切品种/周期/离开页面后旧响应返回空页（store 内部也会按 key 序号丢弃）；
+   *  图表据此 prepend，不直接改窗口（窗口索引由 KLineChart 统一维护）。 */
+  async function loadOlderBars(
+    beforeTs: string,
+  ): Promise<{ bars: BarRow[]; hasMore: boolean }> {
+    const target = symbol.value;
+    const current = interval.value;
+    const result = await market.loadOlderBars(
+      target,
+      current,
+      beforeTs,
+      KLINE_WINDOW_HISTORY_PAGE,
+    );
+    if (!_isLive() || symbol.value !== target || interval.value !== current) {
+      return { bars: [], hasMore: false };
+    }
+    if (result === null) return { bars: [], hasMore: false };
+    return { bars: result.bars, hasMore: result.has_more === true };
+  }
+
   /** 激活（首次挂载后 / 从列表返回）：恢复实时订阅、MANUAL_VIEW 续租与缺失数据。 */
   function _activate() {
     if (_disposed || _active) return;
@@ -459,6 +481,7 @@ export function useSymbolPage() {
     chartMode,
     barsHint,
     chartPaused,
+    loadOlderBars,
     quote,
     instrument,
     bars,

@@ -33,10 +33,13 @@ import {
   barIntervalKey,
   barTsMs,
   BARS_PER_KEY_CAP,
+  capBarsHistory,
   capFinalized,
   finalizedAfterRest,
   MAX_BAR_KEYS,
   mergeBarsAfterRest,
+  mergeLoadedHistory,
+  prependOlderBars,
   type RealtimeBarPayload,
 } from "../lib/realtime_bar";
 import { describeBarEvent, type BarEventNotice } from "../lib/bar_source";
@@ -105,6 +108,11 @@ export const useMarketStore = defineStore("market", () => {
   const _barFinalized = new Map<string, Set<string>>();
   /** 每个 key 的 loadBars 请求序号：后到的旧响应一律丢弃，不得覆盖新结果。 */
   const _barRequestSeq = new Map<string, number>();
+  /** 每个 key 是否还有更早历史（后端 `has_more`）；缺失/未知按 false（不无限空请求）。 */
+  const _barHasMore = new Map<string, boolean>();
+  /** 每个 key 的 loadOlderBars 请求序号 + 在途保护：同 key 不并发重复拉同一页。 */
+  const _barOlderSeq = new Map<string, number>();
+  const _barOlderInFlight = new Set<string>();
   /** 每个 key 最近一次 SSE 已应用 bar 的 ts（时间水位）：旧 REST 据此合并。 */
   const _barLiveTs = new Map<string, string>();
   /** bars key 访问顺序（LRU 淘汰用），防止多品种多周期无限累积。 */
@@ -331,6 +339,10 @@ export const useMarketStore = defineStore("market", () => {
   function _dropBarKey(key: string) {
     _barFinalized.delete(key);
     _barRequestSeq.delete(key);
+    _barHasMore.delete(key);
+    // 递增/删除在途序号：迟到响应看到序号不一致即丢弃，不得再写已释放的 key。
+    _barOlderSeq.delete(key);
+    _barOlderInFlight.delete(key);
     _barLiveTs.delete(key);
     _barTouched.delete(key);
     // 按 key 删除：整体替换 ref 会让所有读取 bars 的 computed 失效重算。
@@ -373,6 +385,15 @@ export const useMarketStore = defineStore("market", () => {
     for (const key of [..._barRequestSeq.keys()]) {
       if (key.startsWith(prefix)) _barRequestSeq.delete(key);
     }
+    for (const key of [..._barHasMore.keys()]) {
+      if (key.startsWith(prefix)) _barHasMore.delete(key);
+    }
+    for (const key of [..._barOlderSeq.keys()]) {
+      if (key.startsWith(prefix)) _barOlderSeq.delete(key);
+    }
+    for (const key of [..._barOlderInFlight]) {
+      if (key.startsWith(prefix)) _barOlderInFlight.delete(key);
+    }
     for (const key of [..._barTouched.keys()]) {
       if (key.startsWith(prefix)) _barTouched.delete(key);
     }
@@ -387,17 +408,20 @@ export const useMarketStore = defineStore("market", () => {
       const result = await marketApi.bars(symbol, interval, limit);
       // 同 key 已有更新请求返回：旧响应直接丢弃，不得覆盖新结果。
       if (_barRequestSeq.get(key) !== seq) return null;
-      // 即使调用方传入更大的 limit，store 也只保留固定窗口（K 线图不需要无限历史）。
+      // 首屏只拉尾部窗口；调用方传更大 limit 时同样按默认页截断。
       const restBars =
         result.bars.length > BARS_PER_KEY_CAP
           ? result.bars.slice(result.bars.length - BARS_PER_KEY_CAP)
           : result.bars;
-      const merged = mergeBarsAfterRest(
+      const existing = bars.value[key];
+      const tail = mergeBarsAfterRest(
         restBars,
-        bars.value[key],
+        existing,
         _barFinalized.get(key),
         _barLiveTs.get(key) ?? null,
       );
+      // REST 尾部重载不得丢弃用户已向前加载的更早历史（只拼接严格更早的行）。
+      const merged = capBarsHistory(mergeLoadedHistory(existing, tail));
       // REST 历史默认已落盘（final）：登记末窗口 ts，后续同 ts forming 不得覆盖。
       // 例外：后端 day forming 行显式 final=false，不能登记（否则 SSE 同日
       // forming 会被误判为覆盖 final，导致日 K 盘中停在旧值）。
@@ -405,6 +429,7 @@ export const useMarketStore = defineStore("market", () => {
         key,
         finalizedAfterRest(merged, restBars, _barFinalized.get(key)),
       );
+      _barHasMore.set(key, result.has_more === true);
       // 按 key 就地写：其他周期/品种的 bars 更新不会让本图 computed 失效。
       bars.value[key] = merged;
       _touchBarKey(key);
@@ -414,6 +439,55 @@ export const useMarketStore = defineStore("market", () => {
       if (_barRequestSeq.get(key) !== seq) return null;
       error.value = e instanceof Error ? e.message : String(e);
       return null;
+    }
+  }
+
+  /**
+   * 向更早历史分页（`GET /bars?before=`）：把一页前置到该 key。
+   *
+   * - `beforeTs` 必须严格早于当前首根（页面传首根 ts）；后端开区间分页；
+   * - 同 key 在途保护：并发/重复滚动只允许一个请求，后到的直接返回 null；
+   * - 序号 + key 存在性双重校验：切品种/释放/更新请求返回后，旧响应一律丢弃；
+   * - 只前置、不动现有元素对象：SSE 已更新的末根/最新行不得被旧 REST 覆盖；
+   * - 返回本次实际前置的页（时间升序），供图表窗口 prepend。
+   */
+  async function loadOlderBars(
+    symbol: string,
+    interval: string,
+    beforeTs: string,
+    limit = BARS_PER_KEY_CAP,
+  ) {
+    const key = `${symbol}@${interval}`;
+    // 后端已明确没有更早历史：不再发空请求（重试走 loadBars/重新进入）。
+    if ((_barHasMore.get(key) ?? true) === false) {
+      return { symbol, interval, bars: [] as BarRow[], source: "cached", has_more: false };
+    }
+    if (_barOlderInFlight.has(key)) return null;
+    const seq = (_barOlderSeq.get(key) ?? 0) + 1;
+    _barOlderSeq.set(key, seq);
+    _barOlderInFlight.add(key);
+    try {
+      const result = await marketApi.bars(symbol, interval, limit, beforeTs);
+      // 请求期间被释放/切品种/新请求覆盖：旧响应不得写回。
+      if (_barOlderSeq.get(key) !== seq || !(key in bars.value)) return null;
+      const existing = bars.value[key];
+      const older = prependOlderBars(existing, result.bars);
+      // prependOlderBars 返回的是完整序列；只有发生前置时才需要写。
+      if (older.length > existing.length) {
+        bars.value[key] = capBarsHistory(older);
+        _touchBarKey(key);
+      }
+      _barHasMore.set(key, result.has_more === true);
+      // 本次实际新增的页 = 合并后比 existing 多出的头部，供图表窗口 prepend。
+      const added = older.length > existing.length ? older.slice(0, older.length - existing.length) : [];
+      return { ...result, bars: added, has_more: result.has_more === true };
+    } catch (e) {
+      if (_barOlderSeq.get(key) !== seq) return null;
+      error.value = e instanceof Error ? e.message : String(e);
+      return null;
+    } finally {
+      // 只有仍是最新请求才清在途标记（新请求可能已接手，不应被旧 finally 清掉）。
+      if (_barOlderSeq.get(key) === seq) _barOlderInFlight.delete(key);
     }
   }
 
@@ -514,10 +588,9 @@ export const useMarketStore = defineStore("market", () => {
     const update = applyRealtimeBar(bars.value[key], payload, finalized);
     if (!update) return;
     _barFinalized.set(key, capFinalized(update.finalized));
-    const nextBars =
-      update.bars.length > BARS_PER_KEY_CAP * 1.1
-        ? update.bars.slice(update.bars.length - BARS_PER_KEY_CAP)
-        : update.bars;
+    // 只按内存硬上限裁剪：详情页可能已向前加载完整历史（1m 约 177k），
+    // 不能因为末根追加把它裁回 20k 默认页。
+    const nextBars = capBarsHistory(update.bars);
     _markBarLiveTs(key, update.bars[update.bars.length - 1]?.ts);
     bars.value[key] = nextBars;
     _touchBarKey(key);
@@ -633,6 +706,7 @@ export const useMarketStore = defineStore("market", () => {
     error,
     loadInstruments,
     loadBars,
+    loadOlderBars,
     loadQuotes,
     refreshQuote,
     releaseSymbol,

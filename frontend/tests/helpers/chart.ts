@@ -18,6 +18,7 @@ export interface KLineChartTestProps {
   protectiveLines?: ProtectiveLine[];
   focusTs?: number | string | null;
   initialOverlay?: ("MA" | "EMA" | "BOLL")[];
+  loadOlder?: (beforeTs: string) => Promise<{ bars: BarRow[]; hasMore: boolean }>;
 }
 
 export function mountKLineChart(props: KLineChartTestProps = {}) {

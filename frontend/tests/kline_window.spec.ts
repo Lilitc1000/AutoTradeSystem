@@ -5,6 +5,8 @@ import {
   barWindow,
   focusBarWindow,
   KLINE_WINDOW_BARS,
+  KLINE_WINDOW_HISTORY_MAX,
+  KLINE_WINDOW_HISTORY_PAGE,
   KLINE_WINDOW_MAX,
   KLINE_WINDOW_PAGE,
   olderBarWindow,
@@ -97,11 +99,14 @@ describe("olderBarWindow（滚动分页）", () => {
     expect(olderBarWindow(source, 0, KLINE_WINDOW_PAGE)).toMatchObject({ start: 0, end: 0, bars: [] });
   });
 
-  it("常量满足「图表只持有约 1000–2000 根」的性能约束", () => {
+  it("常量满足「本地窗口 1000–2000、外部分页覆盖全历史」的约束", () => {
     expect(KLINE_WINDOW_BARS).toBe(1000);
     expect(KLINE_WINDOW_PAGE).toBe(500);
     expect(KLINE_WINDOW_MAX).toBe(2000);
     expect(KLINE_WINDOW_PAGE).toBeLessThan(KLINE_WINDOW_BARS);
     expect(KLINE_WINDOW_MAX).toBeGreaterThanOrEqual(KLINE_WINDOW_BARS);
+    // 有 loadOlder 时窗口可覆盖 1m 全历史（约 177k），页大小与 store 默认对齐。
+    expect(KLINE_WINDOW_HISTORY_MAX).toBeGreaterThan(177_000);
+    expect(KLINE_WINDOW_HISTORY_PAGE).toBe(2000);
   });
 });

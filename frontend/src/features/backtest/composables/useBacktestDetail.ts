@@ -329,10 +329,29 @@ export function useBacktestDetail(options: {
     chartSymbol.value = event.symbol;
     tradeFocus.value = { symbol: event.symbol, ts };
     detailTab.value = "chart";
-    if (symbolChanged || intervalChanged || bars.value.length === 0) {
+    if (
+      symbolChanged ||
+      intervalChanged ||
+      bars.value.length === 0 ||
+      alignTradeTsToBar(bars.value, ts) === null
+    ) {
       bars.value = [];
       await loadChart();
     }
+  }
+
+  /** 成交/时间线定位时按目标时间取附近历史页；不能只取尾部 5000 根，
+   *  否则 11 月成交会被误判为“早于当前 K 线范围”。 */
+  function _focusPageBefore(): string | null {
+    const focus = tradeFocus.value;
+    if (!focus || focus.symbol !== activeChartSymbol.value) return null;
+    const parsed = Date.parse(focus.ts);
+    if (!Number.isFinite(parsed)) return null;
+    const d = new Date(parsed + 24 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+      d.getHours(),
+    )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
   async function loadChart() {
@@ -342,7 +361,12 @@ export function useBacktestDetail(options: {
     chartLoading.value = true;
     chartError.value = null;
     try {
-      const resp = await marketApi.bars(symbol, chartInterval.value, 5000);
+      const resp = await marketApi.bars(
+        symbol,
+        chartInterval.value,
+        5000,
+        _focusPageBefore() ?? undefined,
+      );
       if (seq !== _chartSeq) return;
       bars.value = resp.bars;
     } catch (e) {
@@ -372,8 +396,12 @@ export function useBacktestDetail(options: {
     tradeFocus.value = { symbol: trade.symbol, ts: trade.ts };
     chartSymbol.value = trade.symbol;
     detailTab.value = "chart";
-    if (symbolChanged || bars.value.length === 0) {
-      // 旧品种 bars 不能继续显示在新品种标题下；清空后由 spinner 占位。
+    if (
+      symbolChanged ||
+      bars.value.length === 0 ||
+      alignTradeTsToBar(bars.value, trade.ts) === null
+    ) {
+      // 旧品种 bars 不能继续显示在新品种标题下；目标不在当前范围时按 before 重载附近页。
       bars.value = [];
       await loadChart();
     }

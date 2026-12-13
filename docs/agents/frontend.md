@@ -262,14 +262,24 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    - REST 同 ts 为 partial 而 SSE 同 ts 已完整时，以 SSE 为准（`bars` 重载不能把正确日 K 回退成 partial 值）；
    - 日线末根 partial 时详情页显示「日线数据不完整」warning tag（`data-testid="bar-partial-hint"`），完整 day final/官方日线到达后消失。
    **13:30 日盘补验 PENDING**：真实盘中验证 partial→完整 final 转换、close 跳动但不污染 OHLCV、tag 消失。
-9. **K 线窗口化与高频渲染（2026-11-18，已提交 `4a530e5`）**：详情页 `KLineChart.vue` 只持有可视窗口——
-   初始 `KLINE_WINDOW_BARS=1500`，滚到最左按 `KLINE_WINDOW_PAGE=750` 前插，`KLINE_WINDOW_MAX=3000` 封顶；
-   全历史留在 `stores/market.ts`（单 key 最多 20k）。窗口计算/二分定位在 `lib/kline_window.ts`、`lib/bar_lookup.ts`。
+9. **K 线窗口化与历史分页（2026-12-13 更新）**：详情页 `KLineChart.vue` 只持有可视窗口——
+   初始 `KLINE_WINDOW_BARS=1000`；本地切片页 `KLINE_WINDOW_PAGE=500`；无外部分页源（回测/抽屉）时
+   `KLINE_WINDOW_MAX=2000` 封顶；详情页传 `loadOlder` 时本地耗尽后按 `KLINE_WINDOW_HISTORY_PAGE=2000`
+   向 store 继续拉更早历史，直到后端 `has_more=false`，窗口安全上限 `KLINE_WINDOW_HISTORY_MAX=300_000`
+   （覆盖 1m 全历史）。窗口计算/二分定位在 `lib/kline_window.ts`、`lib/bar_lookup.ts`。
+   - **分页契约**：`GET /api/market/bars` 的 `before` 是**严格小于**的上界（naive 本地时间，后端拒绝带时区），
+     响应 `has_more` 表示该页之前仍有更早 bar；`market.loadOlderBars(symbol, interval, beforeTs, limit=2000)`
+     负责调用、去重前置、维护每 key `hasMore`，同 key 在途保护 + 序号丢弃旧响应；`releaseSymbol` 清理
+     `hasMore`/在途。`loadBars` 首屏仍只拉尾部 `BARS_PER_KEY_CAP=20_000`，不得首屏拉全历史。
+   - **store 内存**：向前分页可超过 20k（硬上限 `BARS_PER_KEY_HARD_CAP=300_000`，只防失控）；
+     `loadBars` 尾部重载必须保留已加载的更早历史（`mergeLoadedHistory`），SSE 末根追加不得把历史裁回 20k。
+   - **窗口不跳尾**：store 前置历史导致 `props.bars` 头部新增（`prev` 成为 `next` 后缀）时，只平移
+     `_winStart/_winEnd`，不得 `resetData` 跳回尾部；forward 页若已前插到图表则 `headInWindow` 保持索引 0。
    - **末根增量**：forming/final 只走 `subscribeBar`（同 ts 替换/更大 ts 追加），不 `resetData`，保留缩放/滚动；
      只有切周期、换品种、REST 重载、focus 越界才重置窗口。
    - **其他周期不失效**：store 的 `bars.value[key]` 必须按 key 原地写（不要 `bars.value = {...}`），
      否则其他周期的 `md.bar` 会让当前图的 computed 全部重算。
-   - 指标/成交标记/持仓线只算窗口内；成交标记对齐用二分、`SymbolView` 只传最近 3000 根；
+   - 指标/成交标记/持仓线只算窗口内；成交标记对齐用二分、`SymbolView` 只传最近 `KLINE_WINDOW_MAX` 根；
      标记按 `markerSignature` 内容去重，避免每秒新数组重绘 overlay。
    - 列表页：卡片模型/sparkline 引用缓存 + `v-memo`，首屏骨架屏，**已有数据时刷新不得遮罩列表**
      （`n-spin` 会给内容加 `pointer-events:none`，已移除）；批帧预算（250ms / 24 品种 / 1s 走势）见 §7.5。
@@ -351,7 +361,8 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 | 把登录/下单失败改成 `message` 自动消失，或继续回显 API 原文 | 现有登录/下单/改密是持久 `n-alert`；项目无统一错误映射（F-34）。文案须面向用户，API 原文只作调试 | 2026-11-06 |
 | 用 `is_active` 表示「当前用户正在使用」 | 前端直渲后端字段，admin 会混显多 owner 的 active（F-69）；需 owner 视角字段，不要自行加前端推断 | 2026-11-06 |
 | 以为行情列表还要 5s 轮询为主 / 给 86 品种各订阅 `md.tick` | 列表只订阅 `md.quotes.batch` 单频道（250ms 合并、内容去重）；5s REST 只是兜底，LIVE 下才是唯一来源（batch 是 TQ 源被拒） | 2026-11-18 |
-| 详情页 K 线卡顿就去换图表库/加虚拟滚动 | 先做窗口化：尾部 1500、分页 750、上限 3000，全历史留 store；末根走 `subscribeBar`，只有切周期/换品种/REST 重载才 `resetData`；store 按 key 原地写 | 2026-11-18 |
+| 详情页 K 线卡顿就去换图表库/加虚拟滚动 | 先做窗口化：初始 1000、滚到最左再分页，全历史留 store；末根走 `subscribeBar`，只有切周期/换品种/REST 重载才 `resetData`；store 按 key 原地写 | 2026-11-18 |
+| 用户向左拉历史到 2000 根/12 月初就停，或首屏一次拉全历史 | 详情页必须传 `loadOlder` → `market.loadOlderBars` 按 `before` 分页直到 `has_more=false`；首屏仍只拉 20k；store 前置历史时只平移窗口索引，不 `resetData` 跳尾；无 loadOlder（回测）才沿用本地 2000 上限 | 2026-12-13 |
 | 修 SSE 前依赖 tick/成交实时链路 | F-78 已修：后端把物理频道映射为逻辑名，前端订阅不带 `autotrade:` 前缀；不要再按旧前缀问题排查。SSE 仍不可作权限边界（不按 owner/account 过滤），必须 REST 兜底 | 2026-11-06（2026-11-18 更新） |
 | 图表/回测异步加载不加请求序号 | 已出现旧响应覆盖新选择（barsHint/回测详情，F-84/F-85）；新逻辑用 epoch 或 `AbortController` | 2026-11-06 |
 | 详情页 bar 合并只保留一个 final 槽位 | 一轮 flush 前可能连续定稿多根；final 必须按 ts 去重存列表，flush 先应用全部 final（升序）再 latest；预算超限只回填未应用帧 | 2026-11-19 |

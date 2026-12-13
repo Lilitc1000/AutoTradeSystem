@@ -234,12 +234,20 @@ export const marketApi = {
     ),
   intervals: () => req<{ intervals: MarketInterval[] }>("GET", "/intervals"),
   /** 响应顶层 `source` 是数据层来源（parquet-* / none），**不是**单根 bar 的
-   *  `BarRow.source`；页面不得把顶层 source 映射成 CTP/TQ 徽标。 */
-  bars: (symbol: string, interval: string, limit = 300) =>
-    req<{ symbol: string; interval: string; bars: BarRow[]; source: string; hint?: string }>(
-      "GET",
-      `/bars${queryString({ symbol, interval, limit })}`,
-    ),
+   *  `BarRow.source`；页面不得把顶层 source 映射成 CTP/TQ 徽标。
+   *
+   *  `before`（严格小于，naive 本地时间）用于向更早历史分页：后端返回时间正序的
+   *  最后一页；`has_more` 表示该页之前仍有更早 bar。不传 before 时保持原 tail 语义，
+   *  老调用方（首屏/回测）不受影响。 */
+  bars: (symbol: string, interval: string, limit = 300, before?: string) =>
+    req<{
+      symbol: string;
+      interval: string;
+      bars: BarRow[];
+      source: string;
+      hint?: string;
+      has_more?: boolean;
+    }>("GET", `/bars${queryString({ symbol, interval, limit, before })}`),
   quote: (symbol: string) =>
     req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
   /** 登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */

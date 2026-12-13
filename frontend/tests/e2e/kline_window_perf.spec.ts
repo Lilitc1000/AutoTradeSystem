@@ -1,9 +1,9 @@
 /** E2E：详情页 K 线在 20k 历史下的交互性能（窗口装载/悬停/缩放/切周期/末根实时）。
  *
  *  只验证性能行为：
- *  - 图表只持有可视窗口（data-window-bars ≤ KLINE_WINDOW_MAX），不装载 20k；
+ *  - 初始只装载可视窗口（1000 根），滚动时才向前扩页（详情页有 loadOlder，可超过 2000）；
  *  - 悬停 OHLC 立即跟随（data-hover-index 变化，不重置图表）；
- *  - 缩放触发向前分页时窗口不超过上限；
+ *  - 缩放触发向前分页时窗口按页增长，不一次性装载 20k；
  *  - 切周期才重置窗口；
  *  - SSE 末根（md.bar）仍能实时追加到末根（fake EventSource 注入）。
  *
@@ -11,7 +11,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { installMock, login, mockAccount, defaultMockState } from "./e2e_helpers";
-import { KLINE_WINDOW_BARS, KLINE_WINDOW_MAX } from "../../src/lib/kline_window";
+import { KLINE_WINDOW_BARS } from "../../src/lib/kline_window";
 
 interface KlineBar {
   ts: string;
@@ -161,7 +161,7 @@ test.describe("详情页 K 线 20k 历史交互", () => {
       beforeHover,
     );
 
-    // 缩放 + 向左拖动到最左：触发向前分页，但窗口不得超过上限
+    // 缩放 + 向左拖动到最左：触发向前分页（窗口按页增长，不一次装载 20k）
     const initialStart = Number((await chart.getAttribute("data-window-start")) ?? -1);
     // 缩小（显示更多根）后向右拖动内容 = 查看更早数据，直到视窗贴住窗口最左，
     // klinecharts 才会回调 getBars({type:"forward"}) 分页加载。
@@ -184,7 +184,8 @@ test.describe("详情页 K 线 20k 历史交互", () => {
         timeout: 5_000,
       })
       .toBeLessThan(initialStart);
-    expect(await windowBarsOf(page)).toBeLessThanOrEqual(KLINE_WINDOW_MAX);
+    expect(await windowBarsOf(page)).toBeGreaterThan(KLINE_WINDOW_BARS);
+    expect(await windowBarsOf(page)).toBeLessThanOrEqual(BAR_COUNT);
     await expect(chart.locator("canvas").first()).toBeVisible();
 
     // 切周期：窗口按新周期重置，不残留上一周期数据

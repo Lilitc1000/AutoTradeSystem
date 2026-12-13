@@ -12,10 +12,11 @@
  *  symbol/period 须先于 loader 设置（否则 loader 不触发）。
  *
  *  性能约束（2026-11 详情页卡顿修复）：
- *  - 图表只持有可视窗口（lib/kline_window，初始 1000 根，滚动分页最多 2000），
- *    不把 20k 全历史映射成 KLineData；全历史仍在 market store；
+ *  - 图表只持有可视窗口（lib/kline_window，初始 1000 根，滚到最左再分页）；
+ *    不把全历史一次性映射成 KLineData；全历史仍在 market store；
+ *  - 详情页传 `loadOlder`：本地耗尽后按 `before` 向 store 拉更早页，直到 `has_more=false`；
  *  - forming/final 只更新末根（subscribeBar 增量），只有切周期/换品种/REST 重载
- *    才 resetData；
+ *    才 resetData；store 前置历史时只平移窗口索引，不跳回尾部；
  *  - 顶部指标值/成交标记只算窗口内（其余周期的 md.bar 不会触发本图重算）。
  *
  *  交互降载与展示层拆分：
@@ -39,9 +40,12 @@ import { markerSignature, type ChartMarker } from "../lib/trade_markers";
 import {
   focusBarWindow,
   KLINE_WINDOW_BARS,
+  KLINE_WINDOW_HISTORY_MAX,
+  KLINE_WINDOW_HISTORY_PAGE,
   KLINE_WINDOW_MAX,
   KLINE_WINDOW_PAGE,
   olderBarWindow,
+  type BarWindow,
 } from "../lib/kline_window";
 import type { ProtectiveDragPayload, ProtectiveLine } from "../lib/protective";
 import { useThemeStore } from "../stores/theme";
@@ -78,6 +82,9 @@ const props = defineProps<{
   paused?: boolean;
   /** 初始主图指标；默认 MA（行情详情沿用）。回测页传 []，避免未解释的黄线（R-18）。 */
   initialOverlay?: Overlay[];
+  /** 更早历史分页（详情页传入）：本地窗口耗尽且继续向左滚动时调用。
+   *  `beforeTs` 是窗口首根 ts；不传 = 回测/抽屉本地分页（2000 根封顶）。 */
+  loadOlder?: (beforeTs: string) => Promise<{ bars: BarRow[]; hasMore: boolean }>;
 }>();
 
 const emit = defineEmits<{
@@ -90,6 +97,10 @@ const emit = defineEmits<{
 const OVERLAYS = ["MA", "EMA", "BOLL"] as const;
 const STACKS = ["MACD", "KDJ", "RSI"] as const;
 type Overlay = (typeof OVERLAYS)[number];
+
+/** 向前分页结果：交给 klinecharts `getBars` 回调的数据与 more.forward。 */
+type OlderPageResult = { bars: KLineData[]; hasMore: boolean };
+const EMPTY_PAGE: OlderPageResult = { bars: [], hasMore: false };
 
 /** 主图指标：多选叠加（空数组 = 不叠加任何均线）。 */
 const overlay = ref<Overlay[]>(props.initialOverlay ?? ["MA"]);
@@ -118,6 +129,9 @@ let _markerSignature = "";
 let _realtimeBar: ((data: KLineData) => void) | null = null;
 let _resizeObserver: ResizeObserver | null = null;
 let _visibleRangeHandler: (() => void) | null = null;
+/** 外部分页在途保护（防连续 forward 重复拉页）；卸载后不得再回调 klinecharts。 */
+let _olderInFlight = false;
+let _disposed = false;
 
 const overlayOptions = OVERLAYS.map((o) => ({ label: o, value: o }));
 const stackOptions = [{ label: "无", value: "" }, ...STACKS.map((s) => ({ label: s, value: s }))];
@@ -200,24 +214,11 @@ function _windowContains(ts: number | null): boolean {
   return Number.isFinite(first) && Number.isFinite(last) && ts >= first && ts <= last;
 }
 
-/** 向前分页：klinecharts 滚动到最左时回调 getBars({type:"forward"})。
- *  返回更早一页并按同一顺序前插 windowBars/dataRef（库内部也会 data.concat(dataList)）。 */
-function _prependOlderWindow(): { bars: KLineData[]; hasMore: boolean } {
-  if (_allBars !== props.bars) _allBars = props.bars;
-  // 达到上限后不再扩页（klinecharts 只看 more.forward，这里再兜一层程序化调用）
-  if (_winStart <= 0 || windowBars.value.length >= KLINE_WINDOW_MAX) {
-    return { bars: [], hasMore: false };
-  }
-  const older = olderBarWindow(_allBars, _winStart, KLINE_WINDOW_PAGE);
-  if (older.bars.length === 0) return { bars: [], hasMore: false };
-  const klines = older.bars.map(toKlineData);
-  _winStart = older.start;
-  const nextWindow = older.bars.concat(windowBars.value);
-  // 达到上限后不再声明「还有更早」：否则 klinecharts 会一路加载回 20k 全历史。
-  const hasMore = _winStart > 0 && nextWindow.length < KLINE_WINDOW_MAX;
-  dataRef = klines.concat(dataRef);
-  windowBars.value = nextWindow;
-  _updateWindowDataset();
+/** 有外部分页时覆盖全历史（安全上限）；无 loadOlder（回测/抽屉）沿用 2000 根上限。 */
+const _windowMax = (): number =>
+  props.loadOlder ? KLINE_WINDOW_HISTORY_MAX : KLINE_WINDOW_MAX;
+
+function _afterWindowChange() {
   void nextTick(() => {
     if (interaction.deferForInteraction()) return;
     _applyMarkers();
@@ -225,14 +226,67 @@ function _prependOlderWindow(): { bars: KLineData[]; hasMore: boolean } {
     _applyProtectiveLines();
     interaction.scheduleGeometryUpdate();
   });
+}
+
+function _applyOlderWindow(older: BarWindow, externalHasMore?: boolean): OlderPageResult {
+  const klines = older.bars.map(toKlineData);
+  _winStart = older.start;
+  const nextWindow = older.bars.concat(windowBars.value);
+  dataRef = klines.concat(dataRef);
+  windowBars.value = nextWindow;
+  _updateWindowDataset();
+  _afterWindowChange();
+  // 本地页耗尽（_winStart=0）但仍有外部 loadOlder 时，必须继续声明 forward=true，
+  // 否则 klinecharts 会停在初始 store 尾部（例如 20k 窗口），永远不触发 before 分页。
+  const hasMore =
+    nextWindow.length < _windowMax() &&
+    (externalHasMore ?? (_winStart > 0 || props.loadOlder !== undefined));
   return { bars: klines, hasMore };
+}
+
+/** 本地耗尽后向后端拉一页：store 负责去重/前置，图表只等 props.bars 更新后取页。 */
+async function _loadOlderFromStore(): Promise<OlderPageResult> {
+  const loader = props.loadOlder;
+  const firstTs = windowBars.value[0]?.ts ?? _allBars[0]?.ts;
+  if (!loader || !firstTs || _olderInFlight) return EMPTY_PAGE;
+  const started = `${props.symbol}@${props.interval}`;
+  _olderInFlight = true;
+  try {
+    const page = await loader(firstTs);
+    // store 已同步写 bars：等 props.bars 到达子组件，再按最新数组取页。
+    await nextTick();
+    if (_disposed || `${props.symbol}@${props.interval}` !== started) return EMPTY_PAGE;
+    if (props.bars !== _allBars) _syncBars(props.bars);
+    if (_winStart > 0) {
+      const older = olderBarWindow(_allBars, _winStart, KLINE_WINDOW_HISTORY_PAGE);
+      if (older.bars.length > 0) return _applyOlderWindow(older, page.hasMore);
+    }
+    // props 尚未到达：用返回页直接前插，头部新增分支会平移索引（不重复/不回跳）。
+    return page.bars.length > 0
+      ? _applyOlderWindow({ start: 0, end: page.bars.length, bars: page.bars }, page.hasMore)
+      : EMPTY_PAGE;
+  } finally {
+    _olderInFlight = false;
+  }
+}
+
+/** 向前分页：本地还有更早 → 切片；本地耗尽且有 `loadOlder` → 异步向 store 拉一页。 */
+function _prependOlderWindow(): OlderPageResult | Promise<OlderPageResult> {
+  if (_allBars !== props.bars) _allBars = props.bars;
+  if (windowBars.value.length >= _windowMax()) return EMPTY_PAGE;
+  if (_winStart > 0) {
+    const pageSize = props.loadOlder ? KLINE_WINDOW_HISTORY_PAGE : KLINE_WINDOW_PAGE;
+    const older = olderBarWindow(_allBars, _winStart, pageSize);
+    if (older.bars.length > 0) return _applyOlderWindow(older);
+  }
+  return props.loadOlder ? _loadOlderFromStore() : EMPTY_PAGE;
 }
 
 /** 向后（更新）分页：仅 focus 窗口不贴尾时可用（回测定位后向右滚动）。
  *  详情页窗口始终贴尾，由 subscribeBar 维护，不会走这里。 */
 function _appendNewerWindow(): { bars: KLineData[]; hasMore: boolean } {
   if (_allBars !== props.bars) _allBars = props.bars;
-  if (_winEnd >= _allBars.length || windowBars.value.length >= KLINE_WINDOW_MAX) {
+  if (_winEnd >= _allBars.length || windowBars.value.length >= _windowMax()) {
     return { bars: [], hasMore: false };
   }
   const end = Math.min(_allBars.length, _winEnd + KLINE_WINDOW_PAGE);
@@ -243,16 +297,10 @@ function _appendNewerWindow(): { bars: KLineData[]; hasMore: boolean } {
   dataRef = dataRef.concat(klines);
   windowBars.value = windowBars.value.concat(newer);
   _updateWindowDataset();
-  void nextTick(() => {
-    if (interaction.deferForInteraction()) return;
-    _applyMarkers();
-    _applyPositions();
-    _applyProtectiveLines();
-    interaction.scheduleGeometryUpdate();
-  });
+  _afterWindowChange();
   return {
     bars: klines,
-    hasMore: _winEnd < _allBars.length && windowBars.value.length < KLINE_WINDOW_MAX,
+    hasMore: _winEnd < _allBars.length && windowBars.value.length < _windowMax(),
   };
 }
 
@@ -263,6 +311,25 @@ function _syncBars(next: BarRow[]) {
   if (next === prev) return;
   if (next.length === 0) {
     _reloadWindow();
+    return;
+  }
+  // store 向前分页（loadOlder）后：prev 整体成为 next 的后缀（头部新增）。
+  // 不得 _reloadWindow 跳回尾部：只平移窗口索引，保留用户滚动位置。
+  if (prev.length > 0 && next.length > prev.length && next[next.length - prev.length] === prev[0]) {
+    const added = next.length - prev.length;
+    // 窗口首根可能已由 forward 前插页成为新 head（索引保持 0），否则整体平移。
+    const headInWindow = windowBars.value.length > 0 && windowBars.value[0] === next[0];
+    _allBars = next;
+    _winStart = headInWindow ? 0 : _winStart + added;
+    _winEnd += added;
+    const nextTail = next[next.length - 1];
+    if (nextTail !== prev[prev.length - 1] && _winEnd === next.length && windowBars.value.length > 0) {
+      const updated = windowBars.value.slice();
+      updated[updated.length - 1] = nextTail;
+      windowBars.value = updated;
+      void _pushLastBar();
+    }
+    _updateWindowDataset();
     return;
   }
   const sameHead = prev.length > 0 && prev[0] === next[0];
@@ -283,7 +350,7 @@ function _syncBars(next: BarRow[]) {
       _reloadWindow();
       return;
     }
-    if (_winEnd - _winStart > KLINE_WINDOW_MAX) {
+    if (_winEnd - _winStart > _windowMax()) {
       // 长会话（1m 累积）超过上限：回收到尾部窗口，避免图表数据无限增长。
       // 低频事件（≈数千根之后一次），允许丢一次缩放位置。
       _reloadWindow();
@@ -484,6 +551,7 @@ function _focusWhenReady(ts: number | null) {
 }
 
 onMounted(async () => {
+  _disposed = false;
   // 服务端参数优先（per-user 跨设备同步）——拉取成功后重画指标
   const remote = await loadParamsRemote();
   if (remote) {
@@ -511,8 +579,19 @@ onMounted(async () => {
   c.setDataLoader({
     getBars: ({ type, callback }) => {
       if (type === "forward") {
-        // 用户滚到最左：返回更早一页；more.forward 决定是否还能继续加载
+        // 用户滚到最左：返回更早一页；有 loadOlder 时可能异步向后端拉页。
         const older = _prependOlderWindow();
+        if (older instanceof Promise) {
+          void older.then((result) => {
+            // 卸载/切品种后旧页不得再回调（klinecharts 实例已销毁）。
+            if (_disposed) return;
+            callback(result.bars, {
+              forward: result.hasMore,
+              backward: _winEnd < _allBars.length,
+            });
+          });
+          return;
+        }
         callback(older.bars, { forward: older.hasMore, backward: _winEnd < _allBars.length });
         return;
       }
@@ -526,7 +605,10 @@ onMounted(async () => {
       // 传副本：klinecharts 会直接持有回调数组作为内部 dataList。若共享同一引用，
       // 实时末根增量更新（push/替换 dataRef）会绕过库的滚动/指标记账。
       callback(dataRef.slice(), {
-        forward: _winStart > 0 && windowBars.value.length < KLINE_WINDOW_MAX,
+        // 有外部分页时本地到首根也允许 forward（下一轮再拉页）；回测保持原判断。
+        forward:
+          windowBars.value.length < _windowMax() &&
+          (_winStart > 0 || props.loadOlder !== undefined),
         backward: _winEnd < _allBars.length,
       });
     },
@@ -627,6 +709,8 @@ watch(
 watch(() => theme.mode, () => chart?.setStyles(chartStyles()));
 
 onBeforeUnmount(() => {
+  _disposed = true; // 异步历史页返回后不得再回调已销毁的图表
+  _olderInFlight = false;
   if (_focusRaf) cancelAnimationFrame(_focusRaf);
   _focusRaf = 0;
   interaction.disposeInteraction();

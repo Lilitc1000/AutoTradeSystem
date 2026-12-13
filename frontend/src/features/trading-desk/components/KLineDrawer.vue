@@ -70,14 +70,19 @@ const protectiveRows = ref<ProtectiveOrderView[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 const tradesTruncated = ref(false);
-/** 目标成交是否落在已加载的最近 TRADE_LIMIT 笔之外（仅提示，不伪造标记）。 */
-const targetTradeMissing = computed(() => {
-  const target = props.trade;
-  if (target === null || loading.value || !tradesTruncated.value) return false;
-  return !trades.value.some((row) => row.id === target.id);
-});
 const focusTs = ref<string | null>(null);
 const outOfRangeHint = ref<string | null>(null);
+/** 抽屉只加载目标成交附近的历史：before=成交时间次日，保证目标 bar 在返回页内；
+ *  不能只取尾部 2000 根，否则 11 月成交会被判成“早于当前数据范围”。 */
+function _barPageBefore(trade: TradeListItem): string | null {
+  const parsed = Date.parse(trade.ts);
+  if (!Number.isFinite(parsed)) return null;
+  const d = new Date(parsed + 24 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
+    d.getMinutes(),
+  )}:${pad(d.getSeconds())}`;
+}
 const selectedBarTrades = ref<TradeListItem[]>([]);
 const selectedBarTs = ref<string | null>(null);
 const highlightId = ref<number | null>(null);
@@ -100,11 +105,21 @@ const intervalOptions = computed(() =>
 const symbol = computed(() => props.trade?.symbol ?? "");
 const contract = computed(() => props.trade?.contract ?? "");
 
+/** 当前合约成交：目标成交可能不在“最近 500 笔”内，但它是用户正在定位的那一笔，
+ *  必须显式注入，否则标记/该 bar 明细会被误判为缺失。 */
+const contractTrades = computed<TradeListItem[]>(() => {
+  const rows = trades.value.filter((row) => row.contract === contract.value);
+  const target = props.trade;
+  if (target && target.contract === contract.value && !rows.some((row) => row.id === target.id)) {
+    return [target, ...rows];
+  }
+  return rows;
+});
+
 const markers = computed<ChartMarker[]>(() => {
   if (symbol.value === "") return [];
   // 只取目标成交所在合约：避免换月后不同合约同品种混标。
-  const rows = trades.value.filter((row) => row.contract === contract.value);
-  return buildTradeMarkers(bars.value, rows, symbol.value, { aggregate: true });
+  return buildTradeMarkers(bars.value, contractTrades.value, symbol.value, { aggregate: true });
 });
 
 const protectiveLines = computed<ProtectiveLine[]>(() =>
@@ -158,7 +173,12 @@ async function loadAll(): Promise<void> {
   try {
     const scope = _scope();
     const [barsResp, tradeResp, protectiveResp] = await Promise.all([
-      marketApi.bars(symbol.value, interval.value, KLINE_DRAWER_BARS),
+      marketApi.bars(
+        symbol.value,
+        interval.value,
+        KLINE_DRAWER_BARS,
+        _barPageBefore(trade) ?? undefined,
+      ),
       tradesApi.list({ ...scope, contract: contract.value, limit: TRADE_LIMIT }),
       protectiveOrdersApi.list({ ...scope, status: "ARMED", limit: 500 }),
     ]);
@@ -190,7 +210,12 @@ async function loadBarsOnly(): Promise<void> {
   loading.value = true;
   error.value = null;
   try {
-    const resp = await marketApi.bars(symbol.value, interval.value, KLINE_DRAWER_BARS);
+    const resp = await marketApi.bars(
+      symbol.value,
+      interval.value,
+      KLINE_DRAWER_BARS,
+      _barPageBefore(trade) ?? undefined,
+    );
     if (seq !== _seq) return;
     bars.value = resp.bars;
     _locate(trade);
@@ -228,13 +253,11 @@ function _locate(trade: TradeListItem): void {
   focusTs.value = target;
 
   // 定位目标 bar 后自动展开“该 K 线成交”列表，不只等用户点聚合标记。
-  // 目标成交不在已加载/被截断时不高亮、不伪造，页面保留 targetTradeMissing 提示。
+  // 目标成交即使不在最近 500 笔内也会显式注入 contractTrades，确保 marker/明细可定位。
   if (aligned !== null) {
     selectedBarTs.value = aligned;
-    selectedBarTrades.value = trades.value.filter(
-      (row) =>
-        row.contract === contract.value &&
-        alignTradeTsToBar(bars.value, row.ts) === aligned,
+    selectedBarTrades.value = contractTrades.value.filter(
+      (row) => alignTradeTsToBar(bars.value, row.ts) === aligned,
     );
     if (selectedBarTrades.value.some((row) => row.id === trade.id)) {
       highlightId.value = trade.id;
@@ -245,7 +268,7 @@ function _locate(trade: TradeListItem): void {
 
 function openMarker(marker: ChartMarker): void {
   const ids = marker.trade_pks ?? (typeof marker.trade_pk === "number" ? [marker.trade_pk] : []);
-  const legs = trades.value.filter((row) => ids.includes(row.id));
+  const legs = contractTrades.value.filter((row) => ids.includes(row.id));
   selectedBarTrades.value = legs;
   selectedBarTs.value = marker.ts;
   highlightId.value = props.trade?.id ?? null;
@@ -334,9 +357,6 @@ watch(interval, () => {
       </n-alert>
       <n-alert v-if="tradesTruncated" type="info" :bordered="false" class="drawer-alert" data-testid="kline-drawer-trade-limit">
         仅显示该合约最近 {{ TRADE_LIMIT }} 笔成交；更早成交未加载，不代表不存在。
-      </n-alert>
-      <n-alert v-if="targetTradeMissing" type="warning" :bordered="false" class="drawer-alert" data-testid="kline-drawer-target-missing">
-        目标成交不在已加载的最近 {{ TRADE_LIMIT }} 笔内；图中不会伪造该笔标记，仅显示已加载成交。
       </n-alert>
       <n-alert v-if="error" type="error" class="drawer-alert" data-testid="kline-drawer-error">
         <div class="alert-row">
