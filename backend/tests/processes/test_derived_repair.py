@@ -479,7 +479,7 @@ class TestRepairSymbolsIncomplete1m:
             ),
         )
 
-        assert outcome == dr.RepairOutcome(repaired=[], deferred=["rb"], failed=[])
+        assert outcome == dr.RepairOutcome(repaired=[], deferred=[], failed=[], incomplete=["rb"])
         assert calls == []
 
     def test_complete_last_1m_runs_build(self) -> None:
@@ -528,7 +528,8 @@ class TestRepairSymbolsIncomplete1m:
         )
 
         assert outcome.repaired == ["i"]
-        assert outcome.deferred == ["rb"]
+        assert outcome.incomplete == ["rb"]
+        assert outcome.deferred == []
         assert calls[0][calls[0].index("--symbols") + 1] == "i"
 
     def test_check_exception_is_deferred_not_rebuilt(self) -> None:
@@ -545,7 +546,7 @@ class TestRepairSymbolsIncomplete1m:
             completeness_checker=boom,
         )
 
-        assert outcome == dr.RepairOutcome(repaired=[], deferred=["rb"], failed=[])
+        assert outcome == dr.RepairOutcome(repaired=[], deferred=[], failed=[], incomplete=["rb"])
         assert calls == []
 
 

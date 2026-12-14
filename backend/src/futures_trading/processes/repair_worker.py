@@ -2,15 +2,18 @@
 
 tq_stream 遇到迟到 1m 落入已 final 的派生桶时只写
 ``{prefix}:md:derived_dirty:{symbol}``（JSON list），不重写已收盘桶。
-本进程独立轮询该标记，仅对**当前不在交易窗口**且拿到跨进程锁的品种
-调用共享服务 ``processes.derived_repair`` 重建派生周期；修复成功后对
-受影响日期做最后桶一致性检查，全部通过才按本轮 entry 快照
-compare-and-delete 清 dirty（保留期间 tq_stream 新写入），失败保留到下一轮重试。
+本进程独立轮询该标记：先对全部 dirty symbol 做只读的受影响桶一致性校验
+（含交易窗口内），一致则按 entry 快照 compare-and-delete 清 dirty、不 build；
+否则再对非交易窗口且拿到跨进程锁的品种调用共享服务
+``processes.derived_repair`` 重建派生周期，修复成功且最后桶检查通过才清
+dirty（保留期间 tq_stream 新写入），失败保留到下一轮重试。
 
 边界：
 - 不读 TQ/CTP、不连 DB、不写 1m，只重建派生周期（3m/5m/15m/30m/60m/4h）；
-- 1m/末桶未补齐时由共享服务 ``repair_symbols`` 前置检查直接 deferred：不 build、
-  不清 dirty，等 backfill/实时补写后自动恢复（同一品种缺口日志 30 分钟最多一条）；
+- 1m/末桶未补齐时由共享服务 ``repair_symbols`` 前置检查归入 ``incomplete``：
+  不 build、不清 dirty，等 backfill/实时补写后自动恢复（同一品种缺口日志
+  30 分钟最多一条）；
+- 日志正常只 DEBUG；真不一致/失败才 WARNING（见 ``repair_observability``）；
 - 交易中的品种、锁被 maintenance/其它 worker 占用的品种延后，避免与
   实时聚合/落盘竞争；maintenance 全量 build 持有全局构建锁时整轮延后，不 build；
 - 轮询间隔由 ``ATS_DERIVED_REPAIR_INTERVAL`` 覆盖（秒，默认 60）；
@@ -34,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from redis.exceptions import RedisError
 
 from futures_trading.common.instrument_registry import NO_SOURCE_SYMBOLS
+from futures_trading.processes.derived_bucket_consistency import entries_consistency_issues
 from futures_trading.processes.derived_consistency import consistency_report, entry_days
 from futures_trading.processes.derived_repair import (
     RepairOutcome,
@@ -42,6 +46,7 @@ from futures_trading.processes.derived_repair import (
     read_dirty_entries,
     repair_symbols,
 )
+from futures_trading.processes.repair_observability import log_clear_unconfirmed, log_round
 from futures_trading.trading.infrastructure.trading_sessions import (
     is_tradable,
     static_sessions,
@@ -94,6 +99,30 @@ def _defer_for_session(symbol: str, moment: datetime) -> bool:
         return True
 
 
+def _oldest_entry_age(
+    grouped: dict[str, list[dict[str, Any]]],
+    moment: datetime,
+) -> tuple[int | None, datetime | None]:
+    """返回 (最老 dirty 年龄秒数, 最老 created_at 时刻)；缺失/非法跳过，未来年龄按 0。"""
+    ages: list[int] = []
+    oldest: datetime | None = None
+    for entry in (entry for entries in grouped.values() for entry in entries):
+        try:
+            created = datetime.fromisoformat(str(entry.get("created_at") or ""))
+        except (TypeError, ValueError):
+            continue
+        ages.append(max(0, int((moment - created).total_seconds())))
+        oldest = created if oldest is None or created < oldest else oldest
+    return (max(ages) if ages else None, oldest)
+
+
+def _default_affected_checker(moment: datetime) -> Callable[[str, list[dict[str, Any]]], list[str]]:
+    def check(symbol: str, entries: list[dict[str, Any]]) -> list[str]:
+        return entries_consistency_issues(symbol, entries, now=moment)
+
+    return check
+
+
 def repair_cycle(
     *,
     entries_reader: Callable[[], list[dict[str, Any]]] | None = None,
@@ -101,17 +130,25 @@ def repair_cycle(
     repairer: Callable[[list[str]], RepairOutcome] | None = None,
     consistency_checker: Callable[[list[str], date], list[str]] | None = None,
     clearer: Callable[[Any, str, list[dict[str, Any]]], int | None] | None = None,
+    affected_checker: Callable[[str, list[dict[str, Any]]], list[str]] | None = None,
     now: datetime | None = None,
     redis_client: Any | None = None,
-) -> dict[str, int]:
+) -> dict[str, int | None]:
     """执行一轮修复并汇总计数（所有依赖可注入以便单测）。
 
-    返回 ``dirty/deferred/repaired/repair_failed/consistency_failed/cleared``
-    计数；没有 dirty 时也返回全零。交易窗口内、锁被其它进程占用、Redis
-    不可用或 1m/末桶未补齐都计入 ``deferred``；修复失败或一致性失败都不清
-    dirty。清 dirty 走 compare-and-delete，只删本轮读取到的 entry 快照，
-    保留期间新写入。默认修复器会把本轮 dirty entry 交给共享服务，以最早
-    late_ts 日期做 ``--replace-start``，不猜全量替换。
+    返回 ``symbols``（本轮读取的 dirty 品种数）、``entries``（dirty entry 数）、
+    ``already_consistent``（前置受影响桶校验通过并直接清掉的品种数）、
+    ``window_deferred``（交易窗口内延后）、``lock_deferred``（锁占用延后）、
+    ``incomplete``（1m/末桶未补齐）、``repaired``、``failed``、
+    ``consistency_failed``、``cleared`` 与 ``oldest_age``（最老 dirty
+    entry 的年龄秒数，``created_at`` 缺失/非法为 None，未来时间按 0）；没有
+    dirty 时也返回全零。
+
+    前置**受影响桶一致性校验**（只读）：一致则清 dirty、不 build；不一致保留
+    并继续原流程；校验异常 fail-closed（不清、不 build、CHECK_FAILED）。
+    分类互不混入；修复失败/一致性失败都不清 dirty。清 dirty 走
+    compare-and-delete，只删本轮 entry 快照、保留期间新写入；默认修复器以
+    最早 late_ts 日期做 ``--replace-start``，不猜全量替换。
 
     ``NO_SOURCE`` 品种没有行情源，本不该有 dirty（与 ``derived_consistency``
     白名单同口径）：残留 dirty 直接 compare-and-delete 清掉（不 build、不计
@@ -121,6 +158,7 @@ def repair_cycle(
     moment = now or datetime.now()
     in_window = window_checker or (lambda symbols: any(_defer_for_session(symbol, moment) for symbol in symbols))
     check_consistency = consistency_checker or _default_consistency_checker
+    check_affected = affected_checker or _default_affected_checker(moment)
     clear = clearer or (lambda client, symbol, entries: clear_dirty_entries(client, symbol, entries))
 
     entries = read()
@@ -134,15 +172,53 @@ def repair_cycle(
         if symbol.upper() not in NO_SOURCE_SYMBOLS:
             continue
         no_source_entries = grouped.pop(symbol)
+        # NO_SOURCE 不计入 snapshot；清理未确认也不能留在 grouped（会混入
+        # 后续校验/重建），保留在 Redis key 中由下一轮 read 重新读取重试。
         try:
             removed = clear(redis_client, symbol, no_source_entries)
         except (RedisError, OSError, ValueError, RuntimeError) as exc:
             logger.warning("清除 NO_SOURCE 品种脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
             continue
-        if removed is None:
-            logger.warning("清除 NO_SOURCE 品种脏标记失败 %s（保留待下次重试）", symbol)
+        if removed is None or removed <= 0:
+            log_clear_unconfirmed(symbol, removed, moment)
             continue
         cleared.append(symbol)
+
+    # 本轮快照：symbols/entries/oldest_age 用快照；NO_SOURCE 不计入。
+    snapshot = {symbol: list(items) for symbol, items in grouped.items()}
+
+    # 前置受影响桶校验（只读）：一致直接清 dirty，不 build、不窗口等待。
+    already_consistent: list[str] = []
+    check_failed: list[str] = []
+    check_failed_reasons: list[str] = []
+    affected_problems: dict[str, list[str]] = {}
+    for symbol in sorted(grouped):
+        symbol_entries = grouped[symbol]
+        try:
+            affected_issues = check_affected(symbol, symbol_entries)
+        except Exception as exc:  # noqa: BLE001 - 校验异常 fail-closed：不清、不 build
+            check_failed.append(symbol)
+            check_failed_reasons.append(f"{symbol}: {str(exc)[:160]}")
+            grouped.pop(symbol)
+            continue
+        if affected_issues:
+            affected_problems[symbol] = affected_issues
+            continue
+        try:
+            removed = clear(redis_client, symbol, symbol_entries)
+        except (RedisError, OSError, ValueError, RuntimeError) as exc:
+            logger.warning("清除已一致脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
+            grouped.pop(symbol)
+            continue
+        # 0/None 不能证明已清（key 已无/解析失败/快照不匹配都返回 0）：
+        # 不 pop、不计 already_consistent/cleared，保留 dirty 下一轮重试。
+        if removed is None or removed <= 0:
+            log_clear_unconfirmed(symbol, removed, moment)
+            continue
+        already_consistent.append(symbol)
+        cleared.append(symbol)
+        grouped.pop(symbol)
+
     if repairer is not None:
         repair = repairer
     else:
@@ -151,9 +227,15 @@ def repair_cycle(
             dirty = [entry for symbol in symbols for entry in grouped.get(symbol, [])]
             return repair_symbols(symbols, lock_client=redis_client, entries=dirty)
 
+    # 未定稿桶不能 build/清 dirty：归入 incomplete，定稿后下一轮自动恢复。
+    pending_unfinalized = {
+        symbol for symbol, reasons in affected_problems.items() if any("未定稿" in reason for reason in reasons)
+    }
     window_deferred: list[str] = []
     eligible: list[str] = []
     for symbol in sorted(grouped):
+        if symbol in pending_unfinalized:
+            continue
         try:
             trading = in_window([symbol])
         except Exception as exc:  # noqa: BLE001 - 窗口未知时保守延后
@@ -169,17 +251,26 @@ def repair_cycle(
         try:
             outcome = repair(eligible)
         except Exception as exc:  # noqa: BLE001 - 修复异常保留 dirty，下轮重试
-            logger.error("派生修复异常（保留脏标记）：%s", exc)
+            logger.error("history_materialization=FAILED 派生修复异常（保留脏标记）：%s", exc)
             outcome = RepairOutcome(repaired=[], deferred=[], failed=sorted(eligible))
 
     repaired_set = set(outcome.repaired).intersection(eligible)
     lock_deferred = sorted(set(outcome.deferred).intersection(eligible))
-    repair_failed = sorted(set(outcome.failed).intersection(eligible))
+    incomplete = sorted(set(pending_unfinalized) | set(outcome.incomplete).intersection(eligible))
+    failed_symbols = sorted(set(outcome.failed).intersection(eligible))
     # 防御：注入实现漏报的 eligible 品种按失败处理，不清 dirty。
-    unaccounted = set(eligible) - repaired_set - set(lock_deferred) - set(repair_failed)
-    repair_failed.extend(sorted(unaccounted))
+    unaccounted = set(eligible) - repaired_set - set(lock_deferred) - set(incomplete) - set(failed_symbols)
+    failed_symbols.extend(sorted(unaccounted))
+
+    if repaired_set:
+        logger.debug(
+            "history_materialization=REBUILT symbols=%s entries=%d",
+            ",".join(sorted(repaired_set)),
+            sum(len(grouped[symbol]) for symbol in repaired_set),
+        )
 
     consistency_failed: list[str] = []
+    consistency_reasons: list[str] = []
     for symbol in sorted(repaired_set):
         problems: list[str] = []
         for affected_day in entry_days(grouped[symbol]):
@@ -189,41 +280,48 @@ def repair_cycle(
                 problems.append(f"{symbol}: {affected_day} 一致性检查异常 {exc}")
         if problems:
             consistency_failed.append(symbol)
-            for problem in problems[:3]:
-                logger.warning("  %s", problem)
-            if len(problems) > 3:
-                logger.warning("  ...另有 %d 项未列出", len(problems) - 3)
+            consistency_reasons.extend(problems)
             continue
         try:
             removed = clear(redis_client, symbol, grouped[symbol])
         except (RedisError, OSError, ValueError, RuntimeError) as exc:
             logger.warning("清除派生脏标记异常 %s（保留待下次重试）：%s", symbol, exc)
             continue
-        if removed is None:
-            logger.warning("清除派生脏标记失败 %s（保留待下次重试）", symbol)
+        # 同前置校验：0/None 语义不可区分，保留 dirty 下一轮重试。
+        if removed is None or removed <= 0:
+            log_clear_unconfirmed(symbol, removed, moment)
             continue
         cleared.append(symbol)
 
-    deferred = sorted(set(window_deferred) | set(lock_deferred))
-    counts = {
-        "dirty": len(grouped),
-        "deferred": len(deferred),
+    oldest_age, oldest_created_at = _oldest_entry_age(snapshot, moment)
+    counts: dict[str, int | None] = {
+        "symbols": len(snapshot),
+        "entries": sum(len(items) for items in snapshot.values()),
+        "already_consistent": len(already_consistent),
+        "window_deferred": len(window_deferred),
+        "lock_deferred": len(lock_deferred),
+        "incomplete": len(incomplete),
         "repaired": len(repaired_set),
-        "repair_failed": len(repair_failed),
+        "failed": len(set(failed_symbols) | set(check_failed)),
         "consistency_failed": len(consistency_failed),
         "cleared": len(cleared),
+        "oldest_age": oldest_age,
     }
-    summary = (
-        "repair_worker round: dirty={dirty} deferred={deferred} repaired={repaired}"
-        " repair_failed={repair_failed} consistency_failed={consistency_failed}"
-        " cleared={cleared}"
-    ).format(**counts)
-    if counts["repair_failed"] or counts["consistency_failed"]:
-        logger.warning(summary)
-    elif counts["repaired"] or counts["cleared"] or counts["deferred"]:
-        logger.info(summary)
-    else:
-        logger.debug(summary)
+    # 只有窗口外真正需要重建才 NEEDS_REBUILD WARNING；其余只走 DEBUG。
+    rebuild_symbols = tuple(sorted(symbol for symbol in eligible if symbol in affected_problems))
+    log_round(
+        counts=counts,
+        moment=moment,
+        oldest_created_at=oldest_created_at,
+        rebuild_symbols=rebuild_symbols,
+        rebuild_entries=sum(len(grouped[symbol]) for symbol in rebuild_symbols),
+        rebuild_reasons=[reason for symbol in rebuild_symbols for reason in affected_problems[symbol]],
+        check_failed=check_failed,
+        check_failed_reasons=check_failed_reasons,
+        failed_symbols=failed_symbols,
+        consistency_failed=consistency_failed,
+        consistency_reasons=consistency_reasons,
+    )
     return counts
 
 

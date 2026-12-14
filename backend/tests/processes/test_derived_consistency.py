@@ -7,9 +7,13 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from futures_trading.processes import derived_consistency as dc
+from futures_trading.processes.derived_bucket_consistency import entries_consistency_issues
 
 from ._derived_consistency_frames import (
     TRADING_DAY,
+    bucket_derived_frame,
+    bucket_loaders,
+    bucket_one_minute_frame,
     derived_frame,
     loader_for,
     one_minute_frame,
@@ -444,3 +448,97 @@ class TestIncompleteLastMinute:
             )
             is None
         )
+
+
+class TestEntriesConsistencyIssues:
+    """repair_worker 前置校验：受影响桶（非最后桶）也要逐字段比较。"""
+
+    @staticmethod
+    def _issues(one: pd.DataFrame, derived: pd.DataFrame, *, now: datetime | None = None) -> list[str]:
+        loader, range_loader = bucket_loaders(one, derived)
+        return entries_consistency_issues(
+            "rb",
+            [{"symbol": "rb", "late_interval": "1m", "late_ts": "2026-11-06T10:14:00"}],
+            loader=loader,
+            range_loader=range_loader,
+            now=now or datetime(2026, 11, 6, 15, 30),
+        )
+
+    def test_non_last_bucket_mismatch_is_not_masked_by_last_bucket(self) -> None:
+        one = bucket_one_minute_frame()
+        derived = bucket_derived_frame(one)
+        mask = (derived["interval"] == "5m") & (derived["ts"] == pd.Timestamp("2026-11-06 10:10"))
+        derived.loc[mask, "close"] = derived.loc[mask, "close"] + 5.0
+        loader, _ = bucket_loaders(one, derived)
+
+        assert any("5m 桶 11-06 10:10 close 不一致" in issue for issue in self._issues(one, derived))
+        # 只查最后桶的旧检查会通过：新校验不能被它替代。
+        assert dc.consistency_issues(["rb"], TRADING_DAY, loader=loader) == []
+
+    def test_consistent_buckets_pass(self) -> None:
+        one = bucket_one_minute_frame()
+        derived = bucket_derived_frame(one)
+        assert set(derived["source"]) == {"tq"}  # 值相同且来源非 tick 才允许清 dirty
+        assert self._issues(one, derived) == []
+
+    def test_unfinalized_bucket_is_reported_not_cleared(self) -> None:
+        """未定稿桶（60m/4h）不能被当作一致而清 dirty。"""
+        one = bucket_one_minute_frame()
+        issues = self._issues(one, bucket_derived_frame(one), now=datetime(2026, 11, 6, 10, 30))
+        assert any("未定稿" in issue for issue in issues)
+        assert any("60m" in issue or "4h" in issue for issue in issues)
+
+    def test_missing_minute_is_reported(self) -> None:
+        one = bucket_one_minute_frame()
+        one = one[one["ts"] != pd.Timestamp("2026-11-06 10:14")]
+        assert any("10:14" in issue for issue in self._issues(one, bucket_derived_frame(one)))
+
+    def test_missing_derived_row_or_column_is_reported(self) -> None:
+        one = bucket_one_minute_frame()
+        derived = bucket_derived_frame(one)
+        missing_row = derived[~((derived["interval"] == "5m") & (derived["ts"] == pd.Timestamp("2026-11-06 10:10")))]
+        assert any("5m 桶 11-06 10:10 派生行缺失" in issue for issue in self._issues(one, missing_row))
+        assert any("派生行缺 open 列" in issue for issue in self._issues(one, derived.drop(columns=["open"])))
+
+    def test_values_equal_but_source_not_final_needs_rebuild(self) -> None:
+        one = bucket_one_minute_frame()
+        derived = bucket_derived_frame(one)
+        for mutated, expected in (
+            (derived.assign(source="tick"), "source=tick"),
+            (derived.drop(columns=["source"]), "缺 source 列"),
+        ):
+            assert any(expected in issue and "需重建" in issue for issue in self._issues(one, mutated))
+
+    def test_nan_1m_value_is_not_consistent(self) -> None:
+        one = bucket_one_minute_frame()
+        one.loc[one["ts"] == pd.Timestamp("2026-11-06 10:14"), "close"] = float("nan")
+        assert any("NaN" in issue for issue in self._issues(one, bucket_derived_frame(one)))
+
+    def test_uncheckable_targets_are_not_consistent(self) -> None:
+        for symbol, late_ts, moment in (
+            ("zz", "2026-11-06T10:14:00", datetime(2026, 11, 6, 15, 30)),
+            ("rb", "2026-11-07T10:14:00", datetime(2026, 11, 7, 15, 30)),
+        ):
+            entries = [{"symbol": symbol, "late_interval": "1m", "late_ts": late_ts}]
+            issues = entries_consistency_issues(
+                symbol, entries, loader=lambda *_a: None, range_loader=lambda *_a: None, now=moment
+            )
+            assert issues
+
+    def test_derived_loader_is_cached_per_symbol_interval(self) -> None:
+        one = bucket_one_minute_frame()
+        loader, range_loader = bucket_loaders(one, bucket_derived_frame(one))
+
+        def counting(symbol: str, interval: str) -> pd.DataFrame | None:
+            calls.append((symbol, interval))
+            return loader(symbol, interval)
+
+        calls: list[tuple[str, str]] = []
+        entries = [
+            {"symbol": "rb", "late_interval": "1m", "late_ts": ts}
+            for ts in ("2026-11-06T10:14:00", "2026-11-06T10:34:00")
+        ]
+        issues = entries_consistency_issues(
+            "rb", entries, loader=counting, range_loader=range_loader, now=datetime(2026, 11, 6, 15, 30)
+        )
+        assert issues == [] and len(calls) == len(set(calls))

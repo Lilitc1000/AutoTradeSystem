@@ -14,6 +14,7 @@ import pytest
 from futures_trading.common.settings import settings
 from futures_trading.processes import derived_consistency, derived_repair, repair_worker
 from futures_trading.processes.derived_repair import RepairOutcome
+from futures_trading.processes.repair_observability import reset_summary_throttle
 
 from ._redis_fakes import FakePipeline as _FakePipeline
 
@@ -53,11 +54,13 @@ def _outcome(
     repaired: list[str] | None = None,
     deferred: list[str] | None = None,
     failed: list[str] | None = None,
+    incomplete: list[str] | None = None,
 ) -> RepairOutcome:
     return RepairOutcome(
         repaired=repaired or [],
         deferred=deferred or [],
         failed=failed or [],
+        incomplete=incomplete or [],
     )
 
 
@@ -142,8 +145,18 @@ class _FakeRedis:
 class TestRepairCycle:
     @pytest.fixture(autouse=True)
     def _complete_last_1m(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """默认前置检查读生产 1m；本类用显式覆盖或统一放行，避免依赖磁盘状态。"""
+        """默认检查读生产数据；本类统一放行 build 前置，避免依赖磁盘状态。
+
+        受影响桶前置校验默认返回“不一致”，保持本类关心的 window/lock/build
+        流程；需要“已一致”的用例在测试内显式覆盖。
+        """
         monkeypatch.setattr(derived_repair, "incomplete_last_minute", lambda _s, _e: None)
+        monkeypatch.setattr(
+            repair_worker,
+            "entries_consistency_issues",
+            lambda _s, _e, **_kwargs: ["test: 受影响桶不一致"],
+        )
+        reset_summary_throttle()
 
     def test_symbol_in_trading_window_is_deferred(self) -> None:
         repaired: list[list[str]] = []
@@ -155,17 +168,24 @@ class TestRepairCycle:
             repairer=_repairer_recording(repaired),
             consistency_checker=lambda *_a: [],
             clearer=_clearer_recording(cleared),
+            now=datetime(2026, 11, 6, 15, 30),
         )
 
         assert repaired == []
         assert cleared == []
+        # created_at=2026-11-06T15:01:00，now=15:30 → 最老 dirty 29 分钟。
         assert counts == {
-            "dirty": 1,
-            "deferred": 1,
+            "symbols": 1,
+            "entries": 1,
+            "already_consistent": 0,
+            "window_deferred": 1,
+            "lock_deferred": 0,
+            "incomplete": 0,
             "repaired": 0,
-            "repair_failed": 0,
+            "failed": 0,
             "consistency_failed": 0,
             "cleared": 0,
+            "oldest_age": 29 * 60,
         }
 
     def test_closed_symbol_is_repaired_checked_and_cleared(self) -> None:
@@ -226,7 +246,7 @@ class TestRepairCycle:
         )
 
         assert cleared == []
-        assert counts["repair_failed"] == 1
+        assert counts["failed"] == 1
         assert counts["cleared"] == 0
 
     def test_lock_deferred_keeps_dirty_and_counts_as_deferred(self) -> None:
@@ -241,9 +261,11 @@ class TestRepairCycle:
         )
 
         assert cleared == []
-        assert counts["deferred"] == 1
+        assert counts["lock_deferred"] == 1
+        assert counts["window_deferred"] == 0
+        assert counts["incomplete"] == 0
         assert counts["repaired"] == 0
-        assert counts["repair_failed"] == 0
+        assert counts["failed"] == 0
 
     def test_consistency_failure_keeps_dirty(self) -> None:
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
@@ -327,7 +349,7 @@ class TestRepairCycle:
         )
 
         assert built == []
-        assert counts["deferred"] == 1
+        assert counts["lock_deferred"] == 1
         assert counts["repaired"] == 0
         assert client.values[lock_key] == "other-service-token"
 
@@ -350,7 +372,7 @@ class TestRepairCycle:
         )
 
         assert built == []
-        assert counts["deferred"] == 1
+        assert counts["lock_deferred"] == 1
         assert counts["repaired"] == 0
         assert client.values[lock_key] == "maintenance-token"
 
@@ -396,7 +418,7 @@ class TestRepairCycle:
         )
 
         assert built == []
-        assert counts["deferred"] == 1
+        assert counts["lock_deferred"] == 1
         assert counts["repaired"] == 0
 
     def test_missing_outcome_entries_are_treated_as_failed(self) -> None:
@@ -412,7 +434,7 @@ class TestRepairCycle:
         )
 
         assert cleared == []
-        assert counts["repair_failed"] == 1
+        assert counts["failed"] == 1
 
     def test_window_checker_exception_defers_conservatively(self) -> None:
         def boom(_symbols: list[str]) -> bool:
@@ -428,10 +450,12 @@ class TestRepairCycle:
         )
 
         assert repaired == []
-        assert counts["deferred"] == 1
+        assert counts["window_deferred"] == 1
+        assert counts["lock_deferred"] == 0
 
-    def test_round_summary_is_one_line(self, caplog: pytest.LogCaptureFixture) -> None:
-        with caplog.at_level(logging.INFO, logger="repair_worker"):
+    def test_rebuild_logs_only_debug(self, caplog: pytest.LogCaptureFixture) -> None:
+        """成功重建不输出 INFO/WARNING；REBUILT 只走 DEBUG。"""
+        with caplog.at_level(logging.DEBUG, logger="repair_worker"):
             repair_worker.repair_cycle(
                 entries_reader=lambda: [_entry("rb")],
                 window_checker=lambda _symbols: False,
@@ -440,10 +464,16 @@ class TestRepairCycle:
                 clearer=lambda _client, _symbol, _entries: 1,
             )
 
-        summaries = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("repair_worker round:")]
-        assert len(summaries) == 1
-        assert "dirty=1" in summaries[0]
-        assert "repaired=1" in summaries[0]
+        records = [record for record in caplog.records if record.name == "repair_worker"]
+        # 成功重建本身不输出 INFO；前置不一致的 NEEDS_REBUILD 是 WARNING，允许存在。
+        assert all(record.levelno != logging.INFO for record in records)
+        rebuilt = [
+            record.getMessage() for record in records if "history_materialization=REBUILT" in record.getMessage()
+        ]
+        assert len(rebuilt) == 1
+        assert "symbols=rb" in rebuilt[0]
+        assert not any("repair_worker round:" in record.getMessage() for record in records)
+        assert not any("dirty=" in record.getMessage() for record in records)
 
     def test_no_dirty_does_nothing(self) -> None:
         repaired: list[list[str]] = []
@@ -452,7 +482,47 @@ class TestRepairCycle:
             repairer=_repairer_recording(repaired),
         )
         assert repaired == []
-        assert counts["dirty"] == 0
+        assert counts["symbols"] == 0
+        assert counts["entries"] == 0
+        assert counts["oldest_age"] is None
+
+    def test_future_created_at_never_yields_negative_age(self) -> None:
+        """created_at 晚于 now（时钟偏差）时年龄按 0，不产生负数。"""
+        future = {**_entry("rb"), "created_at": "2026-11-06T16:05:00"}
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: [future],
+            window_checker=lambda _symbols: True,
+            now=datetime(2026, 11, 6, 16, 0),
+        )
+
+        assert counts["oldest_age"] == 0
+
+    @pytest.mark.parametrize("created_at", ["", "not-a-date"])
+    def test_invalid_created_at_yields_none(self, created_at: str) -> None:
+        """created_at 缺失/非法时 oldest_age 保持 None，不伪造年龄。"""
+        entry = {**_entry("rb"), "created_at": created_at}
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: [entry],
+            window_checker=lambda _symbols: True,
+            now=datetime(2026, 11, 6, 16, 0),
+        )
+
+        assert counts["oldest_age"] is None
+
+    def test_mixed_future_and_past_uses_positive_age(self) -> None:
+        """未来 entry 归零，但存在过去 entry 时仍取最老的正年龄。"""
+        old = {**_entry("rb"), "created_at": "2026-11-06T15:00:00"}
+        future = {**_entry("rb", late_ts="2026-11-06T15:50:00"), "created_at": "2026-11-06T16:30:00"}
+
+        counts = repair_worker.repair_cycle(
+            entries_reader=lambda: [old, future],
+            window_checker=lambda _symbols: True,
+            now=datetime(2026, 11, 6, 16, 0),
+        )
+
+        assert counts["oldest_age"] == 60 * 60
 
     def test_default_repair_uses_replace_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         client = _FakeRedis()
@@ -491,7 +561,7 @@ class TestRepairCycle:
         )
 
         assert built == []
-        assert counts["repair_failed"] == 1
+        assert counts["failed"] == 1
         assert counts["repaired"] == 0
 
     def test_default_checker_keeps_dirty_on_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -509,7 +579,7 @@ class TestRepairCycle:
         counts = repair_worker.repair_cycle(
             entries_reader=lambda: [_entry("rb")],
             window_checker=lambda _symbols: False,
-            repairer=_repairer_recording([]),
+            repairer=lambda symbols: _outcome(repaired=symbols),
             clearer=_clearer_recording(cleared),
         )
 
@@ -543,11 +613,12 @@ class TestRepairCycle:
 class TestExactSessionWindow:
     """修复窗口用 exact static_sessions + is_tradable，不用宽窗口。"""
 
-    def _run(self, symbol: str, moment: datetime) -> tuple[list[list[str]], dict[str, int]]:
+    def _run(self, symbol: str, moment: datetime) -> tuple[list[list[str]], dict[str, int | None]]:
         repaired: list[list[str]] = []
         counts = repair_worker.repair_cycle(
             entries_reader=lambda: [_entry(symbol)],
             now=moment,
+            affected_checker=lambda _symbol, _entries: ["test: 受影响桶不一致"],
             repairer=_repairer_recording(repaired),
             consistency_checker=lambda *_a: [],
             clearer=lambda _client, _symbol, _entries: 1,
@@ -557,17 +628,18 @@ class TestExactSessionWindow:
     def test_ap_2100_has_no_night_session_and_is_repairable(self) -> None:
         repaired, counts = self._run("ap", datetime(2026, 12, 10, 21, 0))
         assert repaired == [["ap"]]
-        assert counts["deferred"] == 0
+        assert counts["window_deferred"] == 0
+        assert counts["lock_deferred"] == 0
 
     def test_au_0200_still_in_night_session_is_deferred(self) -> None:
         repaired, counts = self._run("au", datetime(2026, 12, 11, 2, 0))
         assert repaired == []
-        assert counts["deferred"] == 1
+        assert counts["window_deferred"] == 1
 
     def test_unknown_symbol_is_deferred_conservatively(self) -> None:
         repaired, counts = self._run("zz", datetime(2026, 12, 10, 21, 0))
         assert repaired == []
-        assert counts["deferred"] == 1
+        assert counts["window_deferred"] == 1
 
 
 class TestComposeRepairWorker:

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from futures_trading.processes import derived_repair, repair_worker
+from futures_trading.processes.repair_observability import reset_summary_throttle
 
 from .test_repair_worker import (
     _clearer_recording,
@@ -17,8 +18,18 @@ from .test_repair_worker import (
 
 
 class TestRepairCycleIncomplete1m:
+    @pytest.fixture(autouse=True)
+    def _reset_summary(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 前置受影响桶校验统一返回“不一致”，保留本类关心的 build 前置门禁。
+        monkeypatch.setattr(
+            repair_worker,
+            "entries_consistency_issues",
+            lambda _symbol, _entries, **_kwargs: ["test: 受影响桶不一致"],
+        )
+        reset_summary_throttle()
+
     def test_incomplete_last_1m_defers_without_building(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """P1：1m 末根缺失时不得每轮重建派生周期，只 deferred 等补齐。"""
+        """P1：1m 末根缺失时不得每轮重建派生周期，只归入 incomplete 等补齐。"""
         built: list[list[str]] = []
         cleared: list[tuple[str, list[dict[str, Any]]]] = []
         monkeypatch.setattr(
@@ -42,7 +53,9 @@ class TestRepairCycleIncomplete1m:
 
         assert built == []
         assert cleared == []
-        assert counts["deferred"] == 1
+        assert counts["incomplete"] == 1
+        assert counts["window_deferred"] == 0
+        assert counts["lock_deferred"] == 0
         assert counts["repaired"] == 0
         assert counts["cleared"] == 0
 

@@ -32,7 +32,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -87,7 +87,7 @@ def _log_incomplete_deferred(symbol: str, reason: str, *, now: datetime | None =
     if previous is not None and moment - previous < timedelta(seconds=INCOMPLETE_LOG_INTERVAL_SECONDS):
         return False
     _INCOMPLETE_LOG_AT[symbol] = moment
-    logger.warning("derived_repair=DEFERRED reason=incomplete_1m symbol=%s：%s", symbol, reason)
+    logger.warning("derived_repair=INCOMPLETE reason=incomplete_1m symbol=%s：%s", symbol, reason)
     return True
 
 
@@ -97,12 +97,15 @@ class RepairOutcome:
 
     - ``repaired``：成功重建、可进入一致性检查/清脏的品种；
     - ``deferred``：本轮未尝试（锁被其它进程占用或 Redis 不可用），保留脏标记；
+    - ``incomplete``：1m/末桶未补齐，本轮不 build、不清脏，等补齐后自动恢复
+      （与 ``deferred`` 分开计数：前者是修复前置条件未满足，后者是互斥等待）；
     - ``failed``：拿到锁但重建子进程失败/异常，保留脏标记待下轮重试。
     """
 
     repaired: list[str]
     deferred: list[str]
     failed: list[str]
+    incomplete: list[str] = field(default_factory=list)
 
 
 def _redis_connection() -> Any:
@@ -463,7 +466,7 @@ def group_dirty_entries(
 
 def _run_command(cmd: list[str]) -> bool:
     """执行修复子进程（默认 runner；单测可注入替身）。"""
-    logger.info("执行: %s", " ".join(cmd))
+    logger.debug("执行: %s", " ".join(cmd))
     try:
         result = subprocess.run(
             cmd,
@@ -477,7 +480,7 @@ def _run_command(cmd: list[str]) -> bool:
         return False
     tail = (result.stdout or "").strip().splitlines()[-3:]
     for line in tail:
-        logger.info("  %s", line)
+        logger.debug("  %s", line)
     if result.returncode != 0:
         logger.error("修复失败(%d): %s", result.returncode, (result.stderr or "")[-300:])
         return False
@@ -499,6 +502,8 @@ def repair_symbols(
     - per-symbol 锁被其它进程占用 → 放入 ``deferred``，本轮不重建；
     - 拿到锁但没有有效 late_ts、无法推导修复下界 → 放入 ``failed``，保留
       脏标记（绝不猜全量 ``--replace``）；
+    - 拿到锁但 1m/末桶不完整 → 放入 ``incomplete``，本轮不 build、保留脏标记，
+      等补齐后自动恢复（不混入 ``deferred``）；
     - 拿到锁但子进程失败/异常 → 放入 ``failed``，保留脏标记；
     - 成功 → 放入 ``repaired``，调用方仍需一致性通过后按 entry 清标记。
 
@@ -516,7 +521,7 @@ def repair_symbols(
     ordered_set.update(str(symbol).strip() for symbol in (symbols or []) if str(symbol).strip())
     ordered = sorted(ordered_set)
     if not ordered:
-        logger.info("derived_repair=SKIP（无脏标记）")
+        logger.debug("derived_repair=SKIP（无脏标记）")
         return RepairOutcome(repaired=[], deferred=[], failed=[])
     connection = lock_client
     created = False
@@ -539,7 +544,7 @@ def repair_symbols(
         # 全局构建锁只取一次：全量 build 正在运行时，本轮所有品种一律延后。
         global_token = acquire_global_build_lock(connection, global_lock_wait_seconds)
         if global_token is None:
-            logger.info(
+            logger.debug(
                 "获取派生修复锁失败（全局构建锁被占用/不可用，fail-soft，本轮延后 %d 品种：%s）",
                 len(ordered),
                 ",".join(ordered),
@@ -561,7 +566,7 @@ def repair_symbols(
 
         targets = sorted(acquired)
         if not targets:
-            logger.info(
+            logger.debug(
                 "derived_repair=DEFERRED（%d 品种被占用/锁不可用：%s）",
                 len(deferred),
                 ",".join(sorted(deferred)),
@@ -601,18 +606,18 @@ def repair_symbols(
             else:
                 ready.append(symbol)
         if not ready:
-            logger.info(
-                "derived_repair=DEFERRED（%d 品种最后 1m 不完整，等补齐后修复：%s）",
+            logger.debug(
+                "derived_repair=INCOMPLETE（%d 品种最后 1m 不完整，等补齐后修复：%s）",
                 len(incomplete),
                 ",".join(incomplete),
             )
             return RepairOutcome(
                 repaired=[],
-                deferred=sorted(set(deferred) | set(incomplete)),
+                deferred=sorted(deferred),
                 failed=sorted(missing_days),
+                incomplete=sorted(incomplete),
             )
         repairable = ready
-        deferred.extend(incomplete)
         replace_start = min(start_days[symbol] for symbol in repairable)
         command = [
             "python3",
@@ -638,8 +643,9 @@ def repair_symbols(
                 repaired=[],
                 deferred=sorted(deferred),
                 failed=sorted(set(repairable) | set(missing_days)),
+                incomplete=sorted(incomplete),
             )
-        logger.info(
+        logger.debug(
             "derived_repair=OK（%d 品种：%s，replace-start=%s）——等待内容门禁通过后清标记",
             len(repairable),
             ",".join(repairable),
@@ -652,7 +658,7 @@ def repair_symbols(
                 ",".join(missing_days),
             )
         if deferred:
-            logger.info(
+            logger.debug(
                 "derived_repair=DEFERRED（%d 品种：%s）——锁被占用，下轮重试",
                 len(deferred),
                 ",".join(sorted(deferred)),
@@ -661,6 +667,7 @@ def repair_symbols(
             repaired=repairable,
             deferred=sorted(deferred),
             failed=sorted(missing_days),
+            incomplete=sorted(incomplete),
         )
     finally:
         for symbol, token in acquired.items():
@@ -815,7 +822,7 @@ def clear_dirty_entries(
                 else:
                     pipe.delete(key)
                 pipe.execute()
-                logger.info(
+                logger.debug(
                     "derived_dirty=cleared %s（移除 %d 条，保留 %d 条）",
                     clean_symbol,
                     removed,
