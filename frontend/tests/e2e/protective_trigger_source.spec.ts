@@ -104,10 +104,10 @@ test.describe("CTP-E 保护单触发来源", () => {
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("TQ 回退被拒");
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("警告");
 
-    // CRITICAL 原因说明（TD 不可用 / TQ 过期 / 无 CTP）
-    await expect(page.getByTestId("protective-source-hint")).toContainText("TD 不可用");
-    await expect(page.getByTestId("protective-source-hint")).toContainText("TQ 过期");
-    await expect(page.getByTestId("protective-source-hint")).toContainText("无 CTP");
+    // CRITICAL 原因说明（交易通道不可用 / 行情已过期 / 无柜台连接）
+    await expect(page.getByTestId("protective-source-hint")).toContainText("交易通道不可用");
+    await expect(page.getByTestId("protective-source-hint")).toContainText("行情已过期");
+    await expect(page.getByTestId("protective-source-hint")).toContainText("无柜台连接");
     await expect(page.getByTestId("protective-source-hint")).toContainText("来源未记录");
   });
 });

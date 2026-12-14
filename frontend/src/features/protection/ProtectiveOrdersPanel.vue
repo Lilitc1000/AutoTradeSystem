@@ -903,9 +903,13 @@ watch(scopeKey, () => {
           </tbody>
         </table>
       </div>
-      <div class="table-hint" data-testid="protective-source-hint">
+      <div
+        class="table-hint"
+        data-testid="protective-source-hint"
+        title="严重原因由风控事件记录，页面只展示已记录原因。"
+      >
         触发来源只展示已受理订单的触发快照；保护中固定「未触发」，已触发但来源缺失显示「来源未记录」。
-        严重原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已记录原因）。
+        严重原因：交易通道不可用 / 行情已过期 / 无柜台连接。
       </div>
 
       <div v-if="hasScope && list.total.value > 0" class="tab-pager">

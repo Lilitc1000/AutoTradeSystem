@@ -178,7 +178,7 @@ test.describe.serial("P2-02 下单/平仓显式 account_id（真实后端 + 截�
     await expect(page.getByTestId("order-close")).toBeEnabled({ timeout: 15_000 });
     await page.getByTestId("order-close").click();
     await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
-    await page.getByRole("button", { name: "确认提交" }).click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
     await expect.poll(() => payloads.length, { message: "平仓请求未发出" }).toBeGreaterThan(0);
     expect(payloads[0].account_id, "平仓显式 account_id").toBe(accountId);
     await shot(page, "P2-02-close-account-id");

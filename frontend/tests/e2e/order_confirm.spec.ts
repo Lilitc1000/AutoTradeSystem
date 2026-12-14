@@ -135,7 +135,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await expect(close).toHaveAttribute("title", /平空/);
     await close.click();
     await expect(modal).toContainText("平空 1 手 @ 3,000.00（对价）");
-    await page.getByRole("button", { name: "确认提交" }).click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
     await expect.poll(() => mock.state.lastCloseTaskBody).toMatchObject({
       direction: "LONG",
       offset: "CLOSE",
@@ -193,7 +193,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
 
     await page.getByTestId("order-close").click();
     await expect(page.getByTestId("order-confirm-modal")).toBeVisible();
-    await page.getByRole("button", { name: "确认提交" }).click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
 
     // F-10：HTTP 未返回，弹窗已关闭；页面不阻塞、无任务态文案
     await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 1000 });
@@ -217,7 +217,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     };
 
     await page.getByTestId("order-close").click();
-    await page.getByRole("button", { name: "确认提交" }).click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
 
     await expect(page.getByText("rb2701 平仓失败，剩余 0 手")).toBeVisible({ timeout: 5000 });
     await expect(page.getByTestId("order-confirm-modal")).toBeHidden({ timeout: 1000 });

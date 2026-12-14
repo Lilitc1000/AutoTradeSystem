@@ -127,7 +127,10 @@ function confirmModal(wrapper: VueWrapper) {
 }
 
 async function confirmDialog(): Promise<void> {
-  bodyButton("确认提交").click();
+  // 平仓确认主按钮为「确认平仓」，开仓仍为「确认提交」；按摘要里的动作选择。
+  const summary = document.body.querySelector('[data-testid="order-confirm-summary"]')?.textContent ?? "";
+  const isClose = summary.includes("平多") || summary.includes("平空");
+  bodyButton(isClose ? "确认平仓" : "确认提交").click();
   await flushPromises();
 }
 
@@ -200,7 +203,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     await wrapper.get('[data-testid="order-close"]').trigger("click");
     expect(confirmModal(wrapper).props("show")).toBe(true);
 
-    bodyButton("确认提交").click();
+    bodyButton("确认平仓").click();
     await flushPromises();
 
     // 未等后端返回就已关闭，且页面无任务态/可平量文案
@@ -248,7 +251,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     const wrapper = mountPanel([position("LONG", "2")]);
 
     await wrapper.get('[data-testid="order-close"]').trigger("click");
-    bodyButton("确认提交").click();
+    bodyButton("确认平仓").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(closeApi.create).toHaveBeenCalledTimes(1);
 
@@ -577,8 +580,8 @@ describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
     // 默认市价：选平多后确认摘要与 payload 均为市价
     await wrapper.get('[data-testid="order-close-direction-long"]').trigger("click");
     await wrapper.get('[data-testid="order-close"]').trigger("click");
-    expect(bodyText()).toContain("平多 1 手");
-    expect(bodyText()).toContain("市价（对手价追单）");
+    expect(bodyText()).toContain("rb2701 平多 1 手 · 市价（对手价追单）");
+    expect(bodyText()).not.toContain("（市价）");
     await confirmDialog();
     expect(closeApi.create).toHaveBeenLastCalledWith(
       expect.objectContaining({

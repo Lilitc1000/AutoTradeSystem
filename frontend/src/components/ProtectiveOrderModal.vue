@@ -377,7 +377,7 @@ async function submit() {
         </n-form-item>
       </template>
       <div class="form-hint">
-        触发价按 tick 对齐；多头止损需 ≤ 均价−1tick、止盈 ≥ 均价+1tick，空头反向。保护单只减仓。
+        触发价按最小变动价位对齐；多头止损需 ≤ 均价−1 个最小变动价位、止盈 ≥ 均价+1 个最小变动价位，空头反向。保护单只减仓。
       </div>
     </n-form>
 
@@ -388,6 +388,7 @@ async function submit() {
           type="primary"
           :loading="saving"
           :disabled="!canSubmit"
+          :title="hasPosition ? undefined : '当前账号没有可保护持仓，请先在行情页开仓'"
           data-testid="protective-submit"
           @click="submit"
         >

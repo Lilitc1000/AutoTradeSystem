@@ -41,3 +41,29 @@ describe("保护单弹窗宽度（U-15）", () => {
     expect(modal?.getAttribute("style")).toContain("var(--modal-viewport-cap)");
   });
 });
+
+describe("保护单弹窗无持仓阻断", () => {
+  it("无持仓时创建按钮禁用，并给出可恢复的用户提示", async () => {
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    mount(
+      {
+        components: { ProtectiveOrderModal, NMessageProvider },
+        template: `<n-message-provider>
+          <ProtectiveOrderModal :show="true" :account-id="1" :positions="[]" :instruments="[]" />
+        </n-message-provider>`,
+      },
+      { attachTo: document.body },
+    );
+    await settle();
+
+    expect(document.body.querySelector('[data-testid="protective-no-position"]')).not.toBeNull();
+    const submit = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="protective-submit"]',
+    );
+    expect(submit).not.toBeNull();
+    expect(submit?.disabled).toBe(true);
+    expect(submit?.getAttribute("title")).toBe(
+      "当前账号没有可保护持仓，请先在行情页开仓",
+    );
+  });
+});

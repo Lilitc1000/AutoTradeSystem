@@ -236,7 +236,7 @@ test.describe("可平量以后端为准", () => {
     };
     await closeButton.click();
     await expect(page.getByText("平多确认")).toBeVisible();
-    await page.getByRole("button", { name: "确认提交" }).click();
+    await page.getByRole("button", { name: "确认平仓" }).click();
 
     // F-10：失败只 toast（品种 + 剩余手数），弹窗已关闭，API 原文不上屏
     await expect(page.getByText("rb2701 平仓失败，剩余 0 手")).toBeVisible({ timeout: 5000 });

@@ -125,6 +125,11 @@ const pending = ref<{
 } | null>(null);
 /** 确认框内错误（V20：提交失败必须显示在弹窗内，不能只留在面板顶部）。 */
 const confirmError = ref<string | null>(null);
+/** 平仓确认主按钮用「确认平仓」，开仓仍是「确认提交」，避免动作含义不清。 */
+const confirmPositiveText = computed(() => {
+  const action = pending.value?.action;
+  return action === "CLOSE_LONG" || action === "CLOSE_SHORT" ? "确认平仓" : "确认提交";
+});
 /** F-109：确认时复核失败要保留弹窗与错误。NDialog 的 positive-click 会紧接着
  *  触发一次 update:show(false)→cancel；用该标志吞掉这一次“自动取消”，
  *  让用户看到提示并重新确认（真正点“取消”时仍会关闭）。 */
@@ -300,15 +305,15 @@ const closeHint = computed<string | null>(() => {
   return closeResolution.value.reason === "AMBIGUOUS" ? "请选择平仓方向" : "当前无可平持仓";
 });
 
-/** F-109：摘要必须由最终 payload 生成，而不是另读一份可变组件状态。 */
+/** F-109：摘要必须由最终 payload 生成，而不是另读一份可变组件状态。
+ *  市价只保留一个价格型描述，避免「市价（对手价追单）（市价）」重复。 */
 function _summary(action: OrderAction, payload: Omit<ManualOrderIn, "account_id">): string {
-  const price =
-    payload.price_type === "MARKET"
-      ? "市价（对手价追单）"
-      : payload.limit_price !== null
-        ? fmt(payload.limit_price)
-        : "--";
-  return `${payload.contract} ${ORDER_ACTION_LABELS[action]} ${payload.quantity} 手 @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
+  const head = `${payload.contract} ${ORDER_ACTION_LABELS[action]} ${payload.quantity} 手`;
+  if (payload.price_type === "MARKET") {
+    return `${head} · 市价（对手价追单）`;
+  }
+  const price = payload.limit_price !== null ? fmt(payload.limit_price) : "--";
+  return `${head} @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
 }
 
 /** 平仓按钮：方向未解析（无仓/双边未选）时直接返回；按钮 disabled 之外的兜底
@@ -776,7 +781,7 @@ function _adjust(delta: number) {
       :submitting="submitting"
       :error="confirmError"
       :destructive="pending?.action === 'CLOSE_LONG' || pending?.action === 'CLOSE_SHORT'"
-      positive-text="确认提交"
+      :positive-text="confirmPositiveText"
       @confirm="_confirm"
       @cancel="_cancelConfirm"
       @dismiss-error="confirmError = null"

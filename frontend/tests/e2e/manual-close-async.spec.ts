@@ -58,7 +58,7 @@ async function confirmClose(page: Page): Promise<void> {
   const modal = page.getByTestId("order-confirm-modal");
   await expect(modal).toBeVisible();
   await expect(modal).toContainText("平多");
-  await page.getByRole("button", { name: "确认提交" }).click();
+  await page.getByRole("button", { name: "确认平仓" }).click();
   await expect(modal).toBeHidden({ timeout: 1000 });
 }
 
