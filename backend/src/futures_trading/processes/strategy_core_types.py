@@ -17,6 +17,18 @@ from ..trading.application.strategy.live.strategy_live_runtime import CodeLiveRu
 logger = logging.getLogger("futures_trading.processes.strategy_core")
 
 LIVE_ACTIVE_STATUSES = {"STARTING", "RECOVERING", "RUNNING", DRAINING_STATUS}
+# 历史新鲜度门禁 WARNING 限频：原因不变时同一实例最多每 5 分钟一条；
+# 原因变化（symbol/timeframe/首个不一致）立即打印。
+HISTORY_STALE_LOG_INTERVAL_SECONDS = 300.0
+# 启动新鲜度门禁外层总超时：Redis 严格连接已有 3s socket 超时，这里再兜底
+# 防止 scan/Parquet 校验异常挂起；超时转 HistoryStaleError 走退避重试。
+HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS = 30.0
+
+
+class HistoryStaleError(RuntimeError):
+    """启动预热历史前发现该实例所需历史脏数据未修复一致（fail-closed）。"""
+
+
 # CTP-C：LIVE 策略消费的源频道（canonical ``md.bar.*`` 由 tq_stream 发布，
 # 策略侧必须保留 source 才能区分 CTP/TQ 回退）。
 CTP_SOURCE_CHANNEL_PREFIX = "md.bar.ctp"

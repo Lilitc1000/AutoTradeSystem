@@ -45,10 +45,15 @@ from ..trading.application.strategy.live.strategy_live_service import LiveInstan
 from ..trading.application.strategy.live.strategy_runtime import HISTORY_LIMIT
 from ..trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars
 from ..trading.infrastructure.messaging.bus import MessageBus
+from .derived_bucket_consistency import entries_consistency_issues
+from .derived_consistency import DERIVED_INTERVALS
+from .derived_repair import read_dirty_entries_strict
 from .strategy_core_helpers import live_bar_channels, offer_live_bar
 from .strategy_core_types import (
     AUDIT_BAR_LATE_SOURCE,
     CTP_SOURCE_CHANNEL_PREFIX,
+    HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS,
+    HistoryStaleError,
     LiveRuntime,
     logger,
 )
@@ -68,6 +73,77 @@ class _StrategyBarsBase:
 
 
 class StrategyBarsMixin(_StrategyBarsBase):
+    async def _assert_live_history_fresh(self, live: LiveInstance) -> None:
+        """启动预热前校验相关 dirty 是否已修复一致；未修复/无法确认 fail-closed。
+
+        只关心 ``live.symbols`` 与 ``evaluation_timeframes | {execution_timeframe}``：
+        ``late_interval=1m`` 只展开这些周期中的派生周期，派生 entry 只影响对应
+        周期，其它 symbol/interval 忽略（不关心的 4h 未定稿/不一致不得阻塞启动）。
+        Redis 读取与 Parquet 一致性校验都在线程中执行，避免阻塞事件循环；
+        无法确认无 dirty（Redis/超时/解析/校验异常）一律抛 ``HistoryStaleError``，
+        并由外层受 ``HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS`` 总超时兜底。
+        """
+        timeframes = set(live.evaluation_timeframes) | {live.execution_timeframe}
+        allowed_derived = {timeframe for timeframe in timeframes if timeframe in DERIVED_INTERVALS}
+        symbols = set(live.symbols)
+        scope_desc = (
+            f"symbols={','.join(sorted(symbols))} timeframes={','.join(sorted(timeframes))}"
+        )
+
+        def check() -> None:
+            try:
+                entries = read_dirty_entries_strict()
+            except Exception as exc:
+                raise HistoryStaleError(
+                    f"读取历史脏标记失败，无法确认历史新鲜度，拒绝启动预热（{scope_desc}）：{exc}"
+                ) from exc
+            relevant: dict[str, list[dict[str, Any]]] = {}
+            for entry in entries:
+                symbol = str(entry.get("symbol") or "").strip()
+                interval = str(entry.get("late_interval") or "").strip()
+                if symbol not in symbols:
+                    continue
+                if interval != "1m" and interval not in timeframes:
+                    continue
+                relevant.setdefault(symbol, []).append(entry)
+            for symbol in sorted(relevant):
+                symbol_entries = relevant[symbol]
+                affected: set[str] = set()
+                for entry in symbol_entries:
+                    interval = str(entry.get("late_interval") or "").strip()
+                    if interval == "1m":
+                        affected.update(allowed_derived)
+                    elif interval in DERIVED_INTERVALS:
+                        affected.add(interval)
+                scope = ",".join(sorted(affected)) or "无派生周期"
+                try:
+                    issues = entries_consistency_issues(
+                        symbol,
+                        symbol_entries,
+                        allowed_intervals=timeframes,
+                        now=datetime.now(),
+                    )
+                except Exception as exc:
+                    raise HistoryStaleError(
+                        f"历史派生一致性校验异常，拒绝启动预热（symbol={symbol} timeframe={scope}）：{exc}"
+                    ) from exc
+                if issues:
+                    raise HistoryStaleError(
+                        f"历史派生尚未修复一致，拒绝启动预热（symbol={symbol} timeframe={scope} "
+                        f"首个不一致：{issues[0]}）"
+                    )
+
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(check),
+                timeout=HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise HistoryStaleError(
+                f"校验历史脏标记超时（>{HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS:.1f}s），"
+                f"拒绝启动预热（{scope_desc}）"
+            ) from exc
+
     @staticmethod
     def _load_live_history(live: LiveInstance) -> dict[tuple[str, str], list[Bar]]:
         """加载实例品种/周期的历史闭合 bar（只预热指标，不产生信号）。"""

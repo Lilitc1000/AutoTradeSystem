@@ -6,6 +6,9 @@
   （1m entry → 3m/5m/15m/30m/60m/4h；派生周期 entry → 该周期桶），
   用 1m 按 ``aggregate_bucket``/``expected_minutes`` 口径重算并逐字段比较。
   10:14 这类非最后桶不会被“最后桶一致”掩盖。
+- 可选 ``allowed_intervals`` 供只关心部分周期的调用方（策略启动新鲜度门禁）
+  裁剪校验范围：1m entry 只展开允许的派生周期，其它派生 entry 只在自身
+  属于允许集合时校验；不传时保持全周期（repair_worker 默认行为不变）。
 
 边界：只读、不写 Redis、不 build。1m 缺根/派生行缺失/派生列缺失/数值
 不一致返回具体原因；未定稿桶返回原因而不是当作一致（调用方不得据此清 dirty）。
@@ -13,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -165,6 +168,7 @@ def entries_consistency_issues(
     loader: Callable[[str, str], pd.DataFrame | None] = load_bars_df,
     range_loader: Callable[[str, str, datetime, datetime], pd.DataFrame | None] = load_bars_range,
     now: datetime | None = None,
+    allowed_intervals: Collection[str] | None = None,
 ) -> list[str]:
     """校验 dirty entry 影响的**全部已定稿桶**，返回不一致原因（空 = 已一致）。
 
@@ -172,7 +176,12 @@ def entries_consistency_issues(
     ``consistency_report`` 替代（10:14 这类非最后桶会被漏掉）：
 
     - ``late_interval="1m"``：检查所有派生周期中包含 ``late_ts`` 的桶；
+      传入 ``allowed_intervals`` 时只检查其中属于派生周期的目标；
     - ``late_interval=派生周期``：只检查该周期包含 ``late_ts`` 的桶；
+      不在 ``allowed_intervals`` 内时忽略该 entry；
+    - ``allowed_intervals`` 裁剪后没有任何需校验派生桶时返回空列表（表示
+      调用方关心的周期未受影响）；未传时仍保留“无可校验 target” fail-closed；
+      ``allowed_intervals`` 必须是周期名集合，误传 ``str`` 直接抛 ``TypeError``；
     - 只比较 ``bucket_final_at <= now`` 的已定稿桶；未定稿桶返回原因而不是
       当作一致（调用方不得据此清 dirty，也不应为它 build）；
     - 1m 缺根/派生行缺失/派生列缺失/OHLCV 不一致均返回具体原因。
@@ -183,6 +192,10 @@ def entries_consistency_issues(
     未知品种/无 session 或本轮实际未校验任何 target 时返回“无法校验”原因，
     不能把空列表当一致（P0：bucket_final_at 全为 None 时曾被误清 dirty）。
     """
+    if isinstance(allowed_intervals, str):
+        # str 也是 Collection[str]，误传 "5m" 会被拆成 {'5', 'm'} 导致
+        # allowed 集合为空/失真并 fail-open，入口显式拒绝。
+        raise TypeError("allowed_intervals 必须是周期名集合（如 {'1m', '5m'}），不能传单个字符串")
     if symbol.upper() in NO_SOURCE_SYMBOLS:
         return []
     # 先确认品种有交易时段：未知品种的 bucket_final_at 全部返回 None，
@@ -192,6 +205,11 @@ def entries_consistency_issues(
     current = now or datetime.now()
     issues: list[str] = []
     targets: set[tuple[int, datetime]] = set()
+    allowed_set: set[str] | None = None
+    allowed_sizes: tuple[int, ...] | None = None
+    if allowed_intervals is not None:
+        allowed_set = {str(value or "").strip() for value in allowed_intervals}
+        allowed_sizes = tuple(minutes for minutes in DERIVED_MINUTE_SIZES if interval_name(minutes) in allowed_set)
     for entry in entries:
         moment = parse_late_moment(entry)
         interval = str(entry.get("late_interval") or "").strip()
@@ -199,8 +217,16 @@ def entries_consistency_issues(
             issues.append(f"{symbol}: dirty entry 缺少有效 late_ts（{entry.get('late_ts')!r}），无法校验受影响桶")
             continue
         if interval == "1m":
-            sizes = DERIVED_MINUTE_SIZES
+            if allowed_sizes is not None:
+                if not allowed_sizes:
+                    # 调用方只关心 1m 本身：1m 原始序列无派生桶可校验。
+                    continue
+                sizes = allowed_sizes
+            else:
+                sizes = DERIVED_MINUTE_SIZES
         elif interval in DERIVED_INTERVALS:
+            if allowed_set is not None and interval not in allowed_set:
+                continue
             sizes = (DERIVED_INTERVALS[interval],)
         else:
             issues.append(f"{symbol}: dirty entry late_interval={interval!r} 不支持受影响桶校验")
@@ -279,6 +305,10 @@ def entries_consistency_issues(
                 bucket_issues.append(source_issue)
         issues.extend(bucket_issues)
     if validated == 0 and not issues:
+        if allowed_intervals is not None and not targets:
+            # 全部 entry 都被 allowed_intervals 裁剪（或无允许派生目标），
+            # 属于调用方有意缩小范围：没有需要校验的桶，视为通过。
+            return []
         # 所有 target 都无交易时段（bucket_final_at=None）或 entries 为空：
         # 空 issues 会被调用方当“已一致”，必须显式返回无法校验原因。
         issues.append(f"{symbol}: 无可校验的受影响桶（实际校验 target=0），无法确认一致，保留待重试")

@@ -18,9 +18,14 @@
   跨进程锁；释放锁一律校验 token，避免误删他人锁；
 - 全局锁只在顶层获取一次，``repair_symbols`` 内部持全局锁时不再重复获取，
   避免嵌套死锁。
-Redis 不可用时读取/加锁/清理一律 fail-soft（只告警），不能阻断
-maintenance/worker 的核心流程；唯一例外是 maintenance 的全量构建——无法确认
-互斥时必须 fail-closed（由 ``run_full_build`` 返回 False）。
+Redis 不可用时读取/加锁/清理默认 fail-soft（只告警），不能阻断
+maintenance/worker 的核心流程。两个明确的 fail-closed 例外：
+1. maintenance 的全量构建——无法确认互斥时必须 fail-closed（由
+   ``run_full_build`` 返回 False）；
+2. 策略启动新鲜度门禁使用的 ``read_dirty_entries_strict``——Redis 异常/超时
+   或 dirty 值损坏（解析/格式异常、缺少或非法 ``late_interval``、entry
+   ``symbol`` 与 key 后缀不一致；历史残留 ``day`` 仍按约定告警跳过）直接抛错，
+   由调用方 fail-closed；同时该严格连接设置有限 socket connect/read 超时。
 """
 
 from __future__ import annotations
@@ -62,6 +67,8 @@ BUILD_INTERVALS_SCRIPT = "scripts/data/build_intervals.py"
 REPAIR_TIMEOUT_SECONDS = 3600
 # 锁 TTL 必须覆盖一次重建子进程的最长执行时间，避免重建过程中锁提前过期。
 REPAIR_LOCK_TTL_SECONDS = REPAIR_TIMEOUT_SECONDS + 60
+# 严格读（策略启动新鲜度门禁）Redis connect/read 超时：避免半开/挂起无限等待。
+STRICT_REDIS_TIMEOUT_SECONDS = 3.0
 # 全量构建锁 TTL 覆盖一次全量 build 的最坏耗时；进程崩溃后最多 4 小时自动过期，
 # 避免永久占锁。
 GLOBAL_BUILD_LOCK_TTL_SECONDS = 4 * 3600
@@ -108,13 +115,22 @@ class RepairOutcome:
     incomplete: list[str] = field(default_factory=list)
 
 
-def _redis_connection() -> Any:
-    """建立 decode_responses 的 Redis 连接（调用方负责 close）。"""
+def _redis_connection(*, strict: bool = False) -> Any:
+    """建立 decode_responses 的 Redis 连接（调用方负责 close）。
+
+    ``strict=True`` 供策略启动新鲜度门禁使用：设置有限 socket connect/read
+    超时，Redis 半开/挂起时抛超时而不是无限阻塞；其它 fail-soft 路径保持
+    默认连接参数。
+    """
     import redis
 
     from futures_trading.common.settings import settings
 
-    return redis.from_url(settings.redis_url, decode_responses=True)
+    kwargs: dict[str, Any] = {"decode_responses": True}
+    if strict:
+        kwargs["socket_connect_timeout"] = STRICT_REDIS_TIMEOUT_SECONDS
+        kwargs["socket_timeout"] = STRICT_REDIS_TIMEOUT_SECONDS
+    return redis.from_url(settings.redis_url, **kwargs)
 
 
 def _redis_key(name: str) -> str:
@@ -372,6 +388,79 @@ def _normalize_entry(raw: Mapping[str, Any], key_symbol: str) -> dict[str, Any] 
     return entry
 
 
+def _collect_dirty_entries(connection: Any, *, strict: bool) -> list[dict[str, Any]]:
+    """从 Redis 读取并规整全部 dirty entry；``strict`` 控制损坏值处理。
+
+    ``strict=False`` 保留 fail-soft 口径：单 key 解析/格式异常跳过并告警；
+    ``strict=True`` 对损坏值直接抛 ValueError（解析/格式异常、缺 symbol、
+    entry ``symbol`` 与 key 后缀不一致、缺失/空/未知 ``late_interval``；
+    历史残留 ``day`` 仍按约定告警跳过），供策略启动新鲜度门禁 fail-closed。
+    """
+    pattern = _redis_key(f"{DERIVED_DIRTY_KEY}:*")
+    entries: list[dict[str, Any]] = []
+    for key in connection.scan_iter(match=pattern):
+        symbol_key = _key_symbol(key)
+        raw = connection.get(key)
+        if raw is None:
+            continue
+        try:
+            payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        except (TypeError, ValueError) as exc:
+            if strict:
+                raise ValueError(f"派生脏标记解析失败（{symbol_key}）：{exc}") from exc
+            logger.warning("派生脏标记解析失败（跳过 %s）：%s", symbol_key, exc)
+            continue
+        if not isinstance(payload, list):
+            if strict:
+                raise ValueError(f"派生脏标记格式异常（{symbol_key}，期望 JSON list）")
+            logger.warning("派生脏标记格式异常（跳过 %s，期望 JSON list）", symbol_key)
+            continue
+        for item in payload:
+            if not isinstance(item, dict):
+                if strict:
+                    raise ValueError(f"派生脏标记条目格式异常（{symbol_key}，期望 JSON object）")
+                continue
+            raw_symbol = str(item.get("symbol") or "").strip()
+            if strict and raw_symbol and raw_symbol != symbol_key:
+                raise ValueError(
+                    f"派生脏标记条目 symbol 与 key 不一致（key={symbol_key} entry.symbol={raw_symbol}）"
+                )
+            entry = _normalize_entry(item, symbol_key)
+            if entry is None:
+                if strict:
+                    raise ValueError(f"派生脏标记条目缺少 symbol（{symbol_key}）")
+                continue
+            # 防御历史残留：day 不参与修复（day 由 backfill 提供），
+            # 只过滤不放回写，保留原 key 由 TTL 自然过期。``1m`` 是合法
+            # 触发周期（补写 1m 需要重建全部派生周期）。
+            late_interval = str(entry.get("late_interval") or "").strip()
+            if not late_interval:
+                if strict:
+                    raise ValueError(f"派生脏标记条目缺少 late_interval（{symbol_key}）")
+                entries.append(entry)
+                continue
+            if not is_dirty_trigger_interval(late_interval):
+                if strict and late_interval != "day":
+                    raise ValueError(
+                        f"派生脏标记条目 late_interval 非法（{symbol_key}）：{late_interval!r}"
+                    )
+                logger.warning(
+                    "跳过非派生周期脏标记 %s:%s（不触发修复，等待 TTL）",
+                    symbol_key,
+                    late_interval,
+                )
+                continue
+            entries.append(entry)
+    entries.sort(
+        key=lambda item: (
+            item["symbol"],
+            str(item.get("late_ts", "")),
+            str(item.get("late_interval", "")),
+        )
+    )
+    return entries
+
+
 def read_dirty_entries(client: Any | None = None) -> list[dict[str, Any]]:
     """读取全部 dirty entry（symbol/late_interval/late_ts/created_at）。
 
@@ -385,50 +474,31 @@ def read_dirty_entries(client: Any | None = None) -> list[dict[str, Any]]:
         if connection is None:
             connection = _redis_connection()
             created = True
-        pattern = _redis_key(f"{DERIVED_DIRTY_KEY}:*")
-        entries: list[dict[str, Any]] = []
-        for key in connection.scan_iter(match=pattern):
-            symbol_key = _key_symbol(key)
-            raw = connection.get(key)
-            if raw is None:
-                continue
-            try:
-                payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
-            except (TypeError, ValueError) as exc:
-                logger.warning("派生脏标记解析失败（跳过 %s）：%s", symbol_key, exc)
-                continue
-            if not isinstance(payload, list):
-                logger.warning("派生脏标记格式异常（跳过 %s，期望 JSON list）", symbol_key)
-                continue
-            for item in payload:
-                if not isinstance(item, dict):
-                    continue
-                entry = _normalize_entry(item, symbol_key)
-                if entry is None:
-                    continue
-                # 防御历史残留：day 不参与修复（day 由 backfill 提供），
-                # 只过滤不放回写，保留原 key 由 TTL 自然过期。``1m`` 是合法
-                # 触发周期（补写 1m 需要重建全部派生周期）。
-                late_interval = str(entry.get("late_interval") or "").strip()
-                if late_interval and not is_dirty_trigger_interval(late_interval):
-                    logger.warning(
-                        "跳过非派生周期脏标记 %s:%s（不触发修复，等待 TTL）",
-                        symbol_key,
-                        late_interval,
-                    )
-                    continue
-                entries.append(entry)
-        entries.sort(
-            key=lambda item: (
-                item["symbol"],
-                str(item.get("late_ts", "")),
-                str(item.get("late_interval", "")),
-            )
-        )
-        return entries
+        return _collect_dirty_entries(connection, strict=False)
     except Exception as exc:  # noqa: BLE001 - Redis 不可用不得影响核心维护
         logger.warning("读取派生脏标记失败（fail-soft，跳过自动重建）：%s", exc)
         return []
+    finally:
+        if created and connection is not None:
+            with contextlib.suppress(Exception):  # 关闭连接失败无需处理
+                connection.close()
+
+
+def read_dirty_entries_strict(client: Any | None = None) -> list[dict[str, Any]]:
+    """严格读取全部 dirty entry；Redis 不可用/超时/格式异常直接抛出。
+
+    与 ``read_dirty_entries`` 的差别只在错误处理：后者 fail-soft 返回已读条目
+    （空列表不能证明无 dirty），本函数供策略启动新鲜度门禁使用，无法确认
+    无脏数据时必须让调用方 fail-closed。自建连接带有限 socket connect/read
+    超时（``STRICT_REDIS_TIMEOUT_SECONDS``），由调用方捕获后按退避重试。
+    """
+    connection = client
+    created = False
+    try:
+        if connection is None:
+            connection = _redis_connection(strict=True)
+            created = True
+        return _collect_dirty_entries(connection, strict=True)
     finally:
         if created and connection is not None:
             with contextlib.suppress(Exception):  # 关闭连接失败无需处理

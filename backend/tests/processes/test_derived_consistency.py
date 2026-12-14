@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from futures_trading.processes import derived_consistency as dc
 from futures_trading.processes.derived_bucket_consistency import entries_consistency_issues
@@ -542,3 +543,22 @@ class TestEntriesConsistencyIssues:
             "rb", entries, loader=counting, range_loader=range_loader, now=datetime(2026, 11, 6, 15, 30)
         )
         assert issues == [] and len(calls) == len(set(calls))
+
+    def test_str_allowed_intervals_is_rejected(self) -> None:
+        """误传 str 会被拆成字符并 fail-open，入口必须显式 TypeError。"""
+        one = bucket_one_minute_frame()
+        loader, range_loader = bucket_loaders(one, bucket_derived_frame(one))
+        with pytest.raises(TypeError, match="allowed_intervals"):
+            entries_consistency_issues(
+                "rb",
+                [{"symbol": "rb", "late_interval": "1m", "late_ts": "2026-11-06T10:14:00"}],
+                loader=loader,
+                range_loader=range_loader,
+                now=datetime(2026, 11, 6, 15, 30),
+                allowed_intervals="5m",
+            )
+
+    def test_str_allowed_intervals_is_rejected_before_no_source_shortcut(self) -> None:
+        """入口检查在 NO_SOURCE 早退之前，避免误传被静默接受。"""
+        with pytest.raises(TypeError, match="allowed_intervals"):
+            entries_consistency_issues("jr", [], allowed_intervals="5m")

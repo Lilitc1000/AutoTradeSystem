@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
@@ -59,7 +60,12 @@ from ..trading.application.strategy.live.strategy_runtime_state import delete_ru
 from ..trading.domain.strategy_contract import StrategyContractViolation
 from ..trading.infrastructure.messaging.bus import MessageBus
 from ..trading.infrastructure.persistence.database import database
-from .strategy_core_types import LIVE_ACTIVE_STATUSES, LiveRuntime
+from .strategy_core_types import (
+    HISTORY_STALE_LOG_INTERVAL_SECONDS,
+    LIVE_ACTIVE_STATUSES,
+    HistoryStaleError,
+    LiveRuntime,
+)
 
 
 class _StrategyLifecycleBase:
@@ -68,8 +74,10 @@ class _StrategyLifecycleBase:
     _live_flush_locks: dict[str, asyncio.Lock]
     _live_status: dict[str, str]
     _live_retained_only: dict[str, bool]
+    _live_history_stale_log: dict[str, tuple[str, float]]
     _live_bar_selectors: dict[str, LiveBarSelector]
     _live_roll_adjusters: dict[str, dict[str, LiveRollAdjuster]]
+    _assert_live_history_fresh: Callable[[LiveInstance], Coroutine[Any, Any, None]]
     _load_live_history: Callable[[LiveInstance], dict[tuple[str, str], list[Bar]]]
     _prepare_live_roll_adjustment: Callable[[LiveInstance, dict[tuple[str, str], list[Bar]]], None]
     _recovery_ownership_diffs: Callable[[LiveInstance], Coroutine[Any, Any, list[str]]]
@@ -121,6 +129,7 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                         tasks.pop(instance_id, None)
                         failures.pop(instance_id, None)
                         retry_at.pop(instance_id, None)
+                        self._live_history_stale_log.pop(instance_id, None)
                 for instance_id in active_ids:
                     existing = tasks.get(instance_id)
                     if existing is not None:
@@ -187,20 +196,33 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
             await self._run_instance(instance_id)
             failures.pop(instance_id, None)
             retry_at.pop(instance_id, None)
+            self._live_history_stale_log.pop(instance_id, None)
         except AccountBindingChanged as exc:
             # P0：实例绑定账号已离线，实例已置 STOPPED 并写审计/风险事件；
             # 不进入 RECOVERING 重试，避免自动用新账号重启旧持仓策略。
             self.logger.error("策略实例 %s 因绑定账号离线已停止：%s", instance_id, exc)
             failures.pop(instance_id, None)
             retry_at.pop(instance_id, None)
+            self._live_history_stale_log.pop(instance_id, None)
             return
         except asyncio.CancelledError:
             raise
+        except HistoryStaleError as exc:
+            # 历史 dirty 未修复一致：保持 RECOVERING 并按现有退避重试；
+            # 不打印完整堆栈，也不清 dirty/伪装 RUNNING。
+            count = failures.get(instance_id, 0) + 1
+            failures[instance_id] = count
+            delay = min(30.0, 2.0 * (2 ** min(count, 4)))
+            retry_at[instance_id] = asyncio.get_running_loop().time() + delay
+            self._log_history_stale(instance_id, exc, delay)
+            with contextlib.suppress(Exception):
+                await set_instance_status(instance_id, "RECOVERING", str(exc))
         except Exception as exc:
             count = failures.get(instance_id, 0) + 1
             failures[instance_id] = count
             delay = min(30.0, 2.0 * (2 ** min(count, 4)))
             retry_at[instance_id] = asyncio.get_running_loop().time() + delay
+            self._live_history_stale_log.pop(instance_id, None)
             self.logger.exception("策略实例 %s 未处理异常: %s", instance_id, exc)
             with contextlib.suppress(Exception):
                 await set_instance_status(instance_id, "RECOVERING", str(exc))
@@ -211,6 +233,25 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                     {"instance_id": instance_id, "error": str(exc)},
                 )
             self.logger.warning("策略实例 %s 将在 %.1fs 后重试", instance_id, delay)
+
+    def _log_history_stale(self, instance_id: str, exc: HistoryStaleError, delay: float) -> None:
+        """历史新鲜度门禁 WARNING：同原因限频，原因变化立即输出。"""
+        message = str(exc)
+        now = time.monotonic()
+        previous = self._live_history_stale_log.get(instance_id)
+        if (
+            previous is not None
+            and previous[0] == message
+            and now - previous[1] < HISTORY_STALE_LOG_INTERVAL_SECONDS
+        ):
+            return
+        self._live_history_stale_log[instance_id] = (message, now)
+        self.logger.warning(
+            "策略实例 %s 启动被历史新鲜度门禁拦截（%.1fs 后重试）：%s",
+            instance_id,
+            delay,
+            message,
+        )
 
     async def _stop_private_access(
         self,
@@ -367,6 +408,9 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
         self._live_status[live.instance_id] = live.status
         self._live_retained_only[live.instance_id] = retained_only
         try:
+            # 启动预热磁盘派生历史前先做新鲜度门禁；未修复一致直接抛
+            # HistoryStaleError，不加载历史、不创建 runtime、不进入 RUNNING。
+            await self._assert_live_history_fresh(live)
             history = self._load_live_history(live)
             self._prepare_live_roll_adjustment(live, history)
             runtime = create_live_runtime(live.spec, bars=history)

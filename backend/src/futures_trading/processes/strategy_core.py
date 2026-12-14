@@ -53,6 +53,8 @@ class StrategySupervisor(
         # 绑定账号仅 retained（非 active）时只减仓；monitor 的 DB 状态是
         # RUNNING，不能被它覆盖成可开仓。
         self._live_retained_only: dict[str, bool] = {}
+        # 历史新鲜度门禁 WARNING 限频：instance_id -> (上次原因, monotonic 时刻)。
+        self._live_history_stale_log: dict[str, tuple[str, float]] = {}
         # CTP-C：每实例的 LIVE bar 选源器；monitor 用它判定无 bar 暂停。
         self._live_bar_selectors: dict[str, LiveBarSelector] = {}
         # 路 A（Q3③/Q4）：实盘指标窗口后复权。事件文件是唯一事实源，因子
