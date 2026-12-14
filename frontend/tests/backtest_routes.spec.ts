@@ -209,6 +209,13 @@ describe("回测列表 / 详情独立路由", () => {
     expect(summary.get('[data-testid="backtest-summary-rolls"]').text()).toContain("换月 不适用");
     // 压缩摘要不替换既有指标卡（E2E 对 .metric 数量有断言）。
     expect(detail.findAll(".metrics .metric")).toHaveLength(6);
+    // 最大回撤是风险幅度而非方向涨跌：摘要卡与指标卡都不得借用跌绿。
+    expect(summary.findAll(".summary-item")[1].get(".summary-value").classes()).not.toContain(
+      "text-down",
+    );
+    expect(detail.findAll(".metrics .metric")[1].get(".metric-value").classes()).not.toContain(
+      "text-down",
+    );
   });
 });
 

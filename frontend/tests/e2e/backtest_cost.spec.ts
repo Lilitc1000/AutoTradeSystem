@@ -11,7 +11,7 @@
  *  - 旧任务（无 config.cost）：显示“旧成本口径（未记录），不可横向比较”，不把缺字段当 0；
  *  - comparable=true、未知 slippage_mode 不回显英文、窄屏布局各一条用例。
  */
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import {
   costPayloadFixture as NEW_COST,
   costTradesFixture as NEW_TRADES,
@@ -25,6 +25,7 @@ const LEGACY_RUN = "bt-cost-legacy";
 const PARTIAL_RUN = "bt-cost-partial";
 const COMPARABLE_RUN = "bt-cost-comparable";
 const UNKNOWN_SLIPPAGE_RUN = "bt-cost-unknown-slippage";
+const ROLL_IN_RANGE_RUN = "bt-cost-roll-in-range";
 
 const LEGACY_TRADES: TradePayload[] = [
   {
@@ -72,6 +73,8 @@ interface MockRun {
   universe: string[];
   /** config.cost。 */
   configCost?: CostPayload | null;
+  /** 换月适用但区间内无事件：shortText 为 6 字「区间内无换月」。 */
+  rollInRange?: boolean;
   trades: TradePayload[];
 }
 
@@ -117,6 +120,14 @@ const RUNS: Record<string, MockRun> = {
     configCost: { ...NEW_COST, slippage_mode: "LEGACY_TEST", slippage_total: "0.00" },
     trades: NEW_TRADES.slice(0, 1),
   },
+  [ROLL_IN_RANGE_RUN]: {
+    run_id: ROLL_IN_RANGE_RUN,
+    status: "SUCCEEDED",
+    universe: ["rb", "cu"],
+    configCost: NEW_COST,
+    rollInRange: true,
+    trades: NEW_TRADES,
+  },
 };
 
 function summary(run: MockRun): Record<string, unknown> {
@@ -154,6 +165,11 @@ function report(run: MockRun): Record<string, unknown> {
     roll_events: [],
   };
   if (run.configCost) config.cost = run.configCost;
+  if (run.rollInRange) {
+    config.roll_applicable = true;
+    config.roll_status = "APPLIED";
+    config.roll_reason = "NO_EVENT_IN_RANGE";
+  }
   return {
     run_id: run.run_id,
     config,
@@ -209,8 +225,34 @@ async function installBacktestMock(page: Page): Promise<void> {
   });
 }
 
-/** 拦截 Blob 生成，读取导出的文件文本；不改页面导出实现。 */
-async function captureNextBlobText(
+/** 元素右缘距容器 border-box 右缘的像素差；任一不可见时返回负无穷以便断言失败。 */
+async function rightGap(inner: Locator, outer: Locator): Promise<number> {
+  const [innerBox, outerBox] = await Promise.all([inner.boundingBox(), outer.boundingBox()]);
+  if (!innerBox || !outerBox) return Number.NEGATIVE_INFINITY;
+  return outerBox.x + outerBox.width - (innerBox.x + innerBox.width);
+}
+
+/** 页面级水平溢出像素（>0 = 页面横滚）。 */
+async function pageHorizontalOverflow(page: Page): Promise<number> {
+  return page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+}
+
+/** 元素按行分组后的高度，用于校验同一 grid 行内卡片等高。 */
+async function rowHeights(locator: Locator): Promise<Map<number, number[]>> {
+  const boxes = await locator.evaluateAll((els) =>
+    els.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { top: Math.round(rect.top), height: Math.round(rect.height) };
+    }),
+  );
+  const rows = new Map<number, number[]>();
+  for (const { top, height } of boxes) rows.set(top, [...(rows.get(top) ?? []), height]);
+  return rows;
+}
+
+/** 拦截 Blob 生成，读取导出的文件文本；不改页面导出实现。 */async function captureNextBlobText(
   page: Page,
   marker = "slippage_cost",
 ): Promise<() => Promise<string>> {
@@ -388,5 +430,65 @@ test.describe("回测成本披露", () => {
     await expect(slippage).toContainText("口径未记录");
     await expect(slippage).toContainText("0 元");
     await expect(slippage).not.toContainText("LEGACY_TEST");
+  });
+
+  test("换月 6 字文案：1440/1100/760 文本态不越界、卡片等高、页面不横滚", async ({ page }) => {
+    await page.goto(`/backtest/${ROLL_IN_RANGE_RUN}`);
+    const value = page.getByTestId("backtest-metric-roll-value");
+    const card = page.getByTestId("backtest-metric-roll");
+    await expect(value).toHaveText("区间内无换月");
+    // 6 字也必须进入文本态（14px、可换行），不再用 24px nowrap 撑破卡片。
+    await expect(value).toHaveClass(/metric-value-text/);
+
+    for (const width of [1440, 1100, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      // 换月值右缘距卡片 border-box 右缘 ≥8px，0px 越界即失败。
+      await expect.poll(() => rightGap(value, card)).toBeGreaterThanOrEqual(8);
+      // 同一 grid 行内卡片等高（文本换行不得让单卡独立变高）。
+      for (const heights of (await rowHeights(page.locator(".metrics .metric"))).values()) {
+        expect(new Set(heights).size).toBe(1);
+      }
+      expect(await pageHorizontalOverflow(page)).toBeLessThanOrEqual(0);
+    }
+  });
+
+  test("交易明细：1440 九列全可见、末列完整；窄屏仅表格容器横滚", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/backtest/${NEW_RUN}`);
+    const table = page.getByTestId("backtest-trade-table");
+    const pnl = page.getByTestId("backtest-trade-pnl");
+    await expect(page.getByTestId("backtest-trade-row")).toHaveCount(3);
+    await expect(pnl).toHaveCount(3);
+
+    // 1440：表格容器本身不横滚，末列「盈亏」右缘在容器内。
+    const overflow1440 = await table.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow1440).toBeLessThanOrEqual(0);
+    await expect.poll(() => rightGap(pnl.first(), table)).toBeGreaterThanOrEqual(0);
+    expect(await pageHorizontalOverflow(page)).toBeLessThanOrEqual(0);
+    // 9 列内容不横向溢出自己的单元格（时间列放得下完整日期时间）。
+    const overflowingCells = await page
+      .getByTestId("backtest-trade-row")
+      .first()
+      .evaluate((row) =>
+        Array.from(row.children)
+          .map((el) => ({
+            text: (el.textContent ?? "").trim(),
+            overflow: el.scrollWidth - el.clientWidth,
+          }))
+          .filter((item) => item.overflow > 0),
+      );
+    expect(overflowingCells).toEqual([]);
+
+    // 760/900/1100：允许表格容器横滚，但页面不得横滚。
+    for (const width of [1100, 900, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await pageHorizontalOverflow(page)).toBeLessThanOrEqual(0);
+      const box = await table.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      expect(box.clientWidth).toBeGreaterThan(0);
+      expect(box.scrollWidth).toBeGreaterThanOrEqual(box.clientWidth);
+    }
   });
 });

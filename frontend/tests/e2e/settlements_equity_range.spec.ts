@@ -65,13 +65,19 @@ test.describe("结算 R-17.5 权益日期范围（真实后端）", () => {
     await pickerInputs.nth(0).click();
     const panel = page.locator(".n-date-panel").last();
     await expect(panel).toBeVisible();
+    // 全局 locale=zhCN：面板星期标题与确认按钮为中文（此前是 Su/Confirm）。
+    // daterange 是双月面板，每个面板各有一行星期标题。
+    const weekdays = panel.locator(".n-date-panel-weekdays").first();
+    await expect(weekdays).toContainText("一");
+    await expect(weekdays).not.toContainText("Su");
     const dayCells = panel.locator(".n-date-panel-date:not(.n-date-panel-date--excluded)");
     await dayCells.filter({ hasText: /^1$/ }).first().click();
     await dayCells.filter({ hasText: /^20$/ }).first().click();
+    // locale 只换组件内置文案，不改变日期输入值与请求参数格式。
     await expect(pickerInputs.nth(0)).toHaveValue(/\d{4}-\d{2}-\d{2}/);
     await expect(pickerInputs.nth(1)).toHaveValue(/\d{4}-\d{2}-\d{2}/);
-    // Naive daterange 默认带“确认”动作，点击后提交自定义区间
-    await page.getByRole("button", { name: "Confirm", exact: true }).last().click();
+    // Naive daterange 默认带确认动作，点击后提交自定义区间（中文「确认」）。
+    await page.getByRole("button", { name: "确认", exact: true }).last().click();
     expect((await customResp).ok()).toBeTruthy();
     const customUrl = requests[requests.length - 1];
     expect(customUrl).toMatch(/start=\d{4}-\d{2}-\d{2}/);

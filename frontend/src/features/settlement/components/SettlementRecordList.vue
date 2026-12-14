@@ -79,6 +79,8 @@ function onPageSizeChange(value: string | number): void {
         type="daterange"
         size="small"
         clearable
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
         data-testid="settlements-record-range"
         @update:value="onRangeChange"
       />

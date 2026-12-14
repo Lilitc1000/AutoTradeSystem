@@ -312,7 +312,7 @@ test.describe("回测多周期扫描", () => {
 
     // 慢执行：默认执行 day 慢于 15m，只提示、不阻断（不再要求 422/前端拦截）。
     const slowNotice = modal.getByTestId("backtest-scan-slow-execution-notice");
-    await expect(slowNotice).toContainText("等待下一根执行 bar");
+    await expect(slowNotice).toContainText("等待下一根执行周期 K 线");
     await expect(slowNotice).toContainText("重新确认");
     await expect(slowNotice).toContainText("不承诺立即成交");
     await expect(modal.getByTestId("backtest-scan-interval-error")).toHaveCount(0);

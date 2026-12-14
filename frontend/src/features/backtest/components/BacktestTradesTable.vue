@@ -62,7 +62,7 @@ function toggleFeeDetail(key: string): void {
       <n-button size="tiny" tertiary @click="emit('retry', page)">重试</n-button>
     </div>
   </n-alert>
-  <div v-if="items.length" class="trade-table">
+  <div v-if="items.length" class="trade-table" data-testid="backtest-trade-table">
     <div class="trade-row trade-head-row">
       <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>滑点</span><span>盈亏</span>
     </div>
@@ -108,7 +108,7 @@ function toggleFeeDetail(key: string): void {
           </template>
         </span>
         <span class="num" data-testid="backtest-trade-slippage">{{ costValue(trade.slippage_cost) }}</span>
-        <span class="num" :class="metricClass(trade.pnl)">{{ fmtNum(trade.pnl) }}</span>
+        <span class="num" :class="metricClass(trade.pnl)" data-testid="backtest-trade-pnl">{{ fmtNum(trade.pnl) }}</span>
       </div>
       <div
         v-if="trade.fee_detail && expandedFeeRows[tradeRowKey(trade, index)]"
@@ -142,7 +142,9 @@ function toggleFeeDetail(key: string): void {
 <style scoped>
 .trades-head { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0 6px; }
 .trade-table { border-top: 1px solid var(--border); overflow-x: auto; }
-.trade-row { display: grid; grid-template-columns: 1.2fr 1.3fr .6fr .8fr .6fr .9fr .9fr .9fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 920px; }
+/* 1440 详情卡内宽实测约 830px：840 仍有 10px 横向溢出，取 820 留余量，
+   使 9 列与末列「盈亏」完整可见；更窄视口由 .trade-table overflow-x 横滚，页面不横滚。 */
+.trade-row { display: grid; grid-template-columns: 1.4fr 1.1fr .5fr .7fr .5fr .8fr 1fr .85fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 820px; }
 .trade-head-row { color: var(--text-tertiary); font-size: 11px; }
 .trade-row-clickable { cursor: pointer; border-radius: 4px; }
 .trade-row-clickable:hover,
@@ -157,7 +159,7 @@ function toggleFeeDetail(key: string): void {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
   padding: 7px 12px; margin: -1px 0 6px; border-bottom: 1px solid var(--border);
   background: var(--bg-hover); border-radius: 0 0 6px 6px;
-  font-size: 11px; color: var(--text-secondary); min-width: 920px;
+  font-size: 11px; color: var(--text-secondary); min-width: 820px;
 }
 .fee-detail-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
 .fee-detail-label { color: var(--text-tertiary); }

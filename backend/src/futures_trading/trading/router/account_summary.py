@@ -17,6 +17,7 @@ import redis.asyncio as redis
 from fastapi import APIRouter
 from sqlalchemy import select
 
+from ...common.beijing_time import to_cst
 from ...common.broker_snapshot import BROKER_ACCOUNT_SNAPSHOT_KEY
 from ...common.instrument_registry import get_instrument, known_symbols
 from ...common.settings import settings
@@ -90,6 +91,16 @@ def _broker_decimal(account: dict[str, Any], *keys: str) -> Decimal | None:
         except (InvalidOperation, ValueError):
             continue
     return None
+
+
+def _settlement_date_cst(moment: datetime) -> str:
+    """结算单日期按 CST 自然日展示。
+
+    ``settlements.date`` 是 ``timestamptz``，以 CST 当日 00:00 落库（即 UTC
+    前一日 16:00）；直接 ``strftime`` 会取到 UTC 日期而差一天，统一走
+    ``to_cst`` 转 CST 后再取自然日（naive 输入按本地时间解释）。
+    """
+    return to_cst(moment).date().isoformat()
 
 
 def _settlement_funds(row: Settlement | None) -> tuple[Decimal, Decimal, Decimal] | None:
@@ -294,7 +305,7 @@ async def account_summary(
         field_sources["equity"] = "SETTLEMENT"
         field_sources["available"] = "SETTLEMENT"
         field_sources["margin_used"] = "SETTLEMENT"
-        funds_as_of = settlement_row.date.strftime("%Y-%m-%d") if settlement_row is not None else None
+        funds_as_of = _settlement_date_cst(settlement_row.date) if settlement_row is not None else None
         funds_checked_at = (
             settlement_row.imported_at.isoformat()
             if settlement_row is not None and isinstance(settlement_row.imported_at, datetime)

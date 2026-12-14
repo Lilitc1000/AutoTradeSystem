@@ -689,6 +689,10 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     expect(document.querySelector('[data-testid="backtest-scan-result-row"]')?.textContent).toContain(
       "day → day",
     );
+    // 最大回撤是风险幅度而非方向涨跌，结果行不得借用跌绿（text-down）。
+    expect(
+      document.querySelectorAll('[data-testid="backtest-scan-result-row"] .text-down'),
+    ).toHaveLength(0);
   });
 
   it("复权方式默认 ratio：展示当前值，提交载荷带 roll_adjust", async () => {

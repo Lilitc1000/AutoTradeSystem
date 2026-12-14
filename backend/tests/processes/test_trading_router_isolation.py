@@ -553,6 +553,16 @@ class TestAccountSummaryAggregation:
         assert result["funds_unavailable_reason"] == "BROKER_BALANCE_MISSING"
         assert result["estimated"] is False  # 有可用本地日切，不是盲目估算
 
+    async def test_funds_as_of_uses_cst_natural_day(self) -> None:
+        """结算日期展示按 CST 自然日：UTC 前一日 16:00 必须显示为 CST 次日。"""
+        # timestamptz 以 CST 当日 00:00 落库 → 对应 UTC 前一日 16:00。
+        assert account_summary_module._settlement_date_cst(datetime(2026, 1, 14, 16, 0, tzinfo=UTC)) == "2026-01-15"
+        # naive 输入按项目本地时间解释，不得自行 +8。
+        assert account_summary_module._settlement_date_cst(datetime(2026, 11, 24)) == "2026-11-24"
+        # 同一 CST 自然日内时刻变化不改变日期（CST 00:00 / 23:59）。
+        assert account_summary_module._settlement_date_cst(datetime(2026, 11, 23, 16, 0, tzinfo=UTC)) == "2026-11-24"
+        assert account_summary_module._settlement_date_cst(datetime(2026, 11, 24, 15, 59, tzinfo=UTC)) == "2026-11-24"
+
     async def test_settlement_fallback_is_explicit_not_local_estimate(
         self, trading_db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -561,7 +571,8 @@ class TestAccountSummaryAggregation:
             session.add(
                 models.Settlement(
                     account_id=501,
-                    date=datetime(2026, 11, 24, 16, 0, tzinfo=UTC),
+                    # CST 2026-01-15 00:00 = UTC 2026-01-14 16:00。
+                    date=datetime(2026, 1, 14, 16, 0, tzinfo=UTC),
                     source="ctp",
                     diff_summary={
                         "equity": "997850.57",
@@ -580,7 +591,7 @@ class TestAccountSummaryAggregation:
         assert result["available"] == "997850.57"
         assert result["source"] == "SETTLEMENT"
         assert result["funds_available"] is True
-        assert result["funds_as_of"] == "2026-11-24"
+        assert result["funds_as_of"] == "2026-01-15"
         assert result["field_sources"]["equity"] == "SETTLEMENT"
 
     async def test_balance_present_marks_broker_equity_source(

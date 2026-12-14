@@ -32,6 +32,14 @@ function reportMetric(key: string): string | number | null {
   const value = props.report?.metrics?.[key];
   return value === undefined ? null : value;
 }
+
+/** 换月指标卡：短文案 ≥6 字（如「区间内无换月」）按 24px 单行可容纳宽度判断会越界，
+ *  一律改文本态（14px、允许换行），数字型短文案才保留大号强调。 */
+const ROLL_TEXT_MIN_LENGTH = 6;
+
+function rollValueNeedsText(): boolean {
+  return props.selectedMeta.reportMeta.roll.shortText.length >= ROLL_TEXT_MIN_LENGTH;
+}
 </script>
 
 <template>
@@ -79,7 +87,7 @@ function reportMetric(key: string): string | number | null {
       </span>
       <span class="summary-item">
         <span class="summary-label">最大回撤</span>
-        <span class="summary-value num text-down">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</span>
+        <span class="summary-value num">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</span>
       </span>
       <span class="summary-item">
         <span class="summary-label">夏普</span>
@@ -142,15 +150,16 @@ function reportMetric(key: string): string | number | null {
 
   <div class="metrics">
     <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</div></div>
-    <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num text-down">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</div></div>
+    <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</div></div>
     <div class="metric"><div class="metric-label">夏普</div><div class="metric-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</div></div>
     <div class="metric"><div class="metric-label">胜率</div><div class="metric-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</div></div>
     <div class="metric"><div class="metric-label">交易</div><div class="metric-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</div></div>
-    <div class="metric">
+    <div class="metric" data-testid="backtest-metric-roll">
       <div class="metric-label">换月</div>
       <div
         class="metric-value num"
-        :class="{ 'metric-value-text': selectedMeta.reportMeta.roll.shortText.length > 6 }"
+        :class="{ 'metric-value-text': rollValueNeedsText() }"
+        data-testid="backtest-metric-roll-value"
       >
         {{ selectedMeta.reportMeta.roll.shortText }}
       </div>
@@ -182,7 +191,7 @@ function reportMetric(key: string): string | number | null {
 .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
 .metric-value { margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; }
-.metric-value-text { font-size: 14px; line-height: 1.5; white-space: normal; }
+.metric-value-text { font-size: 14px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

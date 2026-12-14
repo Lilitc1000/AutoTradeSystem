@@ -302,6 +302,8 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
           size="small"
           clearable
           :is-date-disabled="() => false"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
           style="width: 260px"
           data-testid="trades-date-range"
         />

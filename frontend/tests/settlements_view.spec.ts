@@ -466,6 +466,9 @@ describe("SettlementsView 记录筛选与分页", () => {
   it("日期范围传 YYYY-MM-DD 的 start_date/end_date；清空后不再传", async () => {
     const calls = installFetch(true, { total: 45 });
     const wrapper = await mountSettlementsView("admin");
+    // 日期范围占位必须是中文，不能透出 Naive 默认英文。
+    expect(rangePicker(wrapper).props("startPlaceholder")).toBe("开始日期");
+    expect(rangePicker(wrapper).props("endPlaceholder")).toBe("结束日期");
     const range: [number, number] = [
       new Date(2026, 10, 1).getTime(),
       new Date(2026, 10, 10).getTime(),

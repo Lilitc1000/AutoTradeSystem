@@ -26,7 +26,7 @@ import { protectiveOrdersApi, type ProtectiveCreatePayload, type ProtectiveKind 
 import type { InstrumentItem } from "../api/market";
 import type { Position } from "../api/types";
 import { errorText } from "../lib/errors";
-import { fmt } from "../lib/format";
+import { fmt, groupedInputText, parseGroupedInput } from "../lib/format";
 import {
   alignToTick,
   buildContractOptions,
@@ -333,6 +333,8 @@ async function submit() {
             :min="0"
             :step="tickSize || 1"
             :precision="pricePrecision"
+            :format="(value: number | null) => groupedInputText(value, pricePrecision)"
+            :parse="parseGroupedInput"
             style="width: 100%"
             placeholder="按最小变动价位填写"
             data-testid="protective-stop-price"
@@ -349,6 +351,8 @@ async function submit() {
             :min="0"
             :step="tickSize || 1"
             :precision="pricePrecision"
+            :format="(value: number | null) => groupedInputText(value, pricePrecision)"
+            :parse="parseGroupedInput"
             style="width: 100%"
             placeholder="按最小变动价位填写"
             data-testid="protective-take-price"
@@ -370,6 +374,8 @@ async function submit() {
             :min="0"
             :step="tickSize || 1"
             :precision="pricePrecision"
+            :format="(value: number | null) => groupedInputText(value, pricePrecision)"
+            :parse="parseGroupedInput"
             style="width: 100%"
             placeholder="按最小变动价位填写"
             data-testid="protective-price"

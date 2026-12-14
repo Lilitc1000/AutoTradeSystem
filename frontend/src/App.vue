@@ -5,6 +5,7 @@ import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-ui";
 import AccountSwitcher from "./components/AccountSwitcher.vue";
+import { APP_DATE_LOCALE, APP_LOCALE } from "./lib/naive_locale";
 import { useAccountStore } from "./stores/account";
 import { useAuthStore } from "./stores/auth";
 import { useOwnerScopeStore } from "./stores/ownerScope";
@@ -77,7 +78,7 @@ async function logout() {
 </script>
 
 <template>
-  <n-config-provider :theme="theme.naiveTheme()">
+  <n-config-provider :theme="theme.naiveTheme()" :locale="APP_LOCALE" :date-locale="APP_DATE_LOCALE">
     <n-message-provider>
       <div v-if="isAuthPage" class="auth-area">
         <router-view />

@@ -922,7 +922,7 @@ function onShow(value: boolean): void {
                 <span class="scan-period">{{ row.signal_interval }} → {{ row.execution_interval }}</span>
                 <span>{{ Object.entries(row.params).map(([k, v]) => `${k}=${v}`).join(" · ") }}</span>
                 <span :class="changeClass(Number(row.total_return_pct))">{{ fmt(row.total_return_pct) }}</span>
-                <span class="text-down">{{ fmt(row.max_drawdown_pct) }}</span>
+                <span>{{ fmt(row.max_drawdown_pct) }}</span>
                 <span>{{ fmt(row.sharpe, 3) }}</span>
                 <span>{{ row.round_trips }}</span>
               </div>

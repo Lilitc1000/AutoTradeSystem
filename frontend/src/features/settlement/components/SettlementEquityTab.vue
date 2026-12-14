@@ -255,6 +255,8 @@ onBeforeUnmount(() => {
             type="daterange"
             size="small"
             clearable
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
             style="width: 250px"
             @update:value="onCustomRangeChange"
           />
