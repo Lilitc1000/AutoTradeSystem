@@ -119,9 +119,9 @@ describe("逐笔费用构成", () => {
 
 describe("换月事件展示", () => {
   it("来源与成本列口径", () => {
-    expect(rollSourceLabel({ mapping_override: "x" })).toBe("mapping 例外");
-    expect(rollSourceLabel({ source: "tqsdk" })).toBe("tqsdk 边界价");
-    expect(rollSourceLabel({ source: "tdx" })).toBe("TDX");
+    expect(rollSourceLabel({ mapping_override: "x" })).toBe("数据映射例外");
+    expect(rollSourceLabel({ source: "tqsdk" })).toBe("天勤边界价");
+    expect(rollSourceLabel({ source: "tdx" })).toBe("通达信");
     expect(rollSourceType({ mapping_override: "x" })).toBe("warning");
     expect(rollSourceType({ source: "tqsdk" })).toBe("info");
     expect(rollSourceType({})).toBe("default");

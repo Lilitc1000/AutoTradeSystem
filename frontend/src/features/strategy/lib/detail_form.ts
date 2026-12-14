@@ -68,7 +68,7 @@ export function buildVersionPayload(
   if (!versionPlan) {
     return {
       ok: false,
-      message: "该版本缺少 STRATEGY_PLAN，不能保存新版本；请通过新建向导创建策略",
+      message: "该版本缺少执行计划，不能保存新版本；请通过新建向导创建策略",
       submitAttempted: false,
     };
   }
@@ -100,7 +100,7 @@ export function buildVersionPayload(
     if (!versionIr) {
       return {
         ok: false,
-        message: "该 IR 版本缺少 IR 本体，不能保存新版本；请通过新建向导创建策略",
+        message: "该规则策略版本缺少规则定义本体，不能保存新版本；请通过新建向导创建策略",
         submitAttempted: true,
       };
     }
@@ -130,7 +130,7 @@ export function buildVersionPayload(
       return {
         ok: false,
         message:
-          "该 CODE 版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建 CODE 版本",
+          "该代码策略版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建代码策略版本",
         submitAttempted: true,
         tab: "code",
       };

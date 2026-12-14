@@ -32,7 +32,7 @@ const emit = defineEmits<{
     />
   </n-form>
   <div class="params-foot">
-    <span>参数由版本 schema 驱动；保存新版本时随版本冻结。</span>
+    <span>参数由版本的参数定义驱动；保存新版本时随版本冻结。</span>
     <n-button v-if="kind !== 'IR'" size="tiny" tertiary @click="emit('open-code')">
       查看源码 / 参数定义
     </n-button>

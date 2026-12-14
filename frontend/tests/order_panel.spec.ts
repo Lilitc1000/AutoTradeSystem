@@ -867,7 +867,7 @@ describe("OrderPanel 实盘行情门", () => {
     expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeDefined();
     expect(wrapper.get('[data-testid="order-open-short"]').attributes("disabled")).toBeDefined();
     expect(wrapper.get('[data-testid="order-open-long"]').attributes("title")).toContain(
-      "实盘开仓/保护单/R-10 已阻断",
+      "实盘开仓/保护单已阻断（保证金风控）",
     );
     const alert = wrapper.get('[data-testid="order-quote-blocked"]');
     expect(alert.text()).toContain("CTP 无行情推送");

@@ -190,7 +190,7 @@ const reconcileCashVisible = computed(
               class="page-alert"
               data-testid="settlement-sections-raw-missing"
             >
-              原始结算单未留存（JSON 归一化导入），无法展示完整板块；以下为导入时归一化的结构化数据。
+              原始结算单未留存（结构化导入），无法展示完整板块；以下为导入时整理后的结构化数据。
             </n-alert>
             <n-alert
               v-if="detail.sections_status === 'snapshot_only'"
@@ -199,7 +199,7 @@ const reconcileCashVisible = computed(
               class="page-alert"
               data-testid="settlement-sections-snapshot"
             >
-              该记录来自自动快照，未保留原文；以下为导入时归一化的结构化数据。
+              该记录来自自动快照，未保留原文；以下为导入时整理后的结构化数据。
             </n-alert>
             <n-alert
               v-if="detail.sections_status === 'partial'"

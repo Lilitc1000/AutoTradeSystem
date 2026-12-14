@@ -157,7 +157,7 @@ test.describe("账号页：运行态与切换预检（W-MA-E 真实后端）", (
       await expect(blocked).toContainText(
         `预计需要 ${preflight.projected_md_sessions} 个账号行情会话`,
       );
-      await expect(blocked).toContainText("请先处理其他“保护中”账号");
+      await expect(blocked).toContainText("请先处理其他「保护中」账号");
       await expect(modal.getByTestId("account-switch-capacity")).toContainText("容量不足");
       await expect(modal.getByTestId("account-switch-confirm")).toHaveCount(0);
       await expect(modal.getByTestId("account-switch-stop-instances")).toHaveCount(0);

@@ -7,11 +7,21 @@ import {
   buildParamValues,
   normalizeParamOptions,
   normalizeParamType,
+  paramTypeLabel,
   validateParamValues,
   type ParamDefinitionDraft,
 } from "../src/lib/paramsSchema";
 
 describe("参数 schema 解析", () => {
+  it("参数类型显示中文标签；未知类型保留原值", () => {
+    expect(paramTypeLabel("int")).toBe("数字");
+    expect(paramTypeLabel("float")).toBe("数字");
+    expect(paramTypeLabel("bool")).toBe("布尔");
+    expect(paramTypeLabel("string")).toBe("文本");
+    expect(paramTypeLabel("enum")).toBe("枚举");
+    expect(paramTypeLabel("custom")).toBe("未知（custom）");
+  });
+
   it("对象描述：label/type/min/max/step/options/description", () => {
     const fields = buildParamFields({
       fast: { type: "int", default: 10, label: "快线", min: 2, max: 60, step: 1 },

@@ -476,7 +476,7 @@ describe("策略详情", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(text()).toContain("IR 规则");
+    expect(text()).toContain("规则策略");
     expect(text()).toContain("执行链路（只读）");
     expect(text()).toContain("15m 评估 → 1m 下一根开盘执行");
     expect(text()).toContain("收盘价 上穿 MA20");
@@ -487,6 +487,24 @@ describe("策略详情", () => {
     const ruleCard = document.querySelector<HTMLElement>('[data-testid="rule-card-main"]');
     expect(ruleCard).not.toBeNull();
     expect(ruleCard!.textContent).toContain("动作 开多（按风险）");
+    expect(ruleCard!.textContent).not.toContain("undefined");
+  });
+
+  it("规则卡空值显示占位：周期/动作不伪造", async () => {
+    const mainRule = DETAIL.rules![0];
+    currentDetail = {
+      ...DETAIL,
+      rules: [{ ...mainRule, timeframes: null, evaluate_on: null, actions: [] }],
+    };
+    mountDetail();
+    await flushPromises();
+    await flushPromises();
+
+    const ruleCard = document.querySelector<HTMLElement>('[data-testid="rule-card-main"]');
+    expect(ruleCard).not.toBeNull();
+    // 空值统一「—」；有值路径保持（上一用例断言「动作 开多（按风险）」）。
+    expect(ruleCard!.textContent).toMatch(/周期\s*—/);
+    expect(ruleCard!.textContent).toMatch(/动作\s*—/);
     expect(ruleCard!.textContent).not.toContain("undefined");
   });
 
@@ -503,7 +521,7 @@ describe("策略详情", () => {
     expect(text()).toContain("空仓");
     expect(text()).toContain("建仓");
     expect(text()).toContain("多 1 手 · i2601");
-    expect(text()).toContain("执行时点：1m 下一根开盘执行（next_open）");
+    expect(text()).toContain("执行时点：1m 下一根开盘执行");
   });
 
   it("新建实例：按 PLAN universe × 评估周期结构化预填，提交数组订阅", async () => {
@@ -773,7 +791,7 @@ describe("策略详情", () => {
     const panel = document.querySelector<HTMLElement>('[data-testid="run-check-panel"]');
     expect(panel?.textContent).toContain("检查通过");
     expect(panel?.textContent).toContain("静态检查");
-    expect(panel?.textContent).toContain("沙箱启动");
+    expect(panel?.textContent).toContain("隔离环境");
     expect(panel?.textContent).toContain("样例模拟");
     expect(panel?.textContent).toContain("样例：rb · 15m / 1m · 48 根");
     expect(panel?.textContent).toContain("开仓 多");
@@ -981,7 +999,7 @@ describe("策略详情", () => {
     expect(panel?.textContent).toContain("检查未通过");
     expect(panel?.textContent).toContain("请先修正以下问题");
     expect(panel?.textContent).toContain("未找到入口类 MainRule");
-    expect(panel?.textContent).toContain("入口类与 PLAN");
+    expect(panel?.textContent).toContain("入口类与执行计划");
     expect(
       document.querySelector('[data-testid="run-check-errors"]')?.classList.contains("n-alert"),
     ).toBe(true);

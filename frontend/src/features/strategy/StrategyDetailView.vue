@@ -253,7 +253,7 @@ const ruleCards = computed(() => detail.value?.rules ?? []);
 const executionText = computed(() => {
   const execution = detail.value?.plan?.timeframes?.execution;
   if (!execution) return "";
-  return `${execution} 下一根开盘执行（next_open）· 不设等待根数`;
+  return `${execution} 下一根开盘执行 · 不设等待根数`;
 });
 
 /**

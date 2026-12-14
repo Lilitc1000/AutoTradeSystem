@@ -78,11 +78,12 @@ function friendly(e: unknown): string {
   return errorText(e);
 }
 
+/** 列表时间统一 `YYYY-MM-DD HH:mm:ss`（最近登录精确到秒；创建时间同步）。 */
 function formatAt(value: string | null): string {
   if (!value) return "从未";
   const d = new Date(value);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 async function refresh() {
@@ -244,7 +245,7 @@ onMounted(refresh);
       <div class="hint">
         管理员可管理所有用户；普通用户只能看到自己的策略、实例与回测。禁用后旧会话立即失效。
         实盘授权控制绑定实盘账号的策略实例启动/手动报单；仿真账号不受影响（仍要求账号状态正常）。
-        不替代 M4-F-2 沙箱和 M4-F-3 账户隔离。
+        实盘授权不替代策略隔离与账号隔离机制。
       </div>
 
       <div class="table-wrap">

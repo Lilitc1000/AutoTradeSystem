@@ -194,7 +194,7 @@ test.describe("CTP-E UI 截图证据", () => {
       const rows = page.getByTestId("protective-row");
       await expect(rows).toHaveCount(3);
       await expect(rows.nth(0).getByTestId("protective-trigger-source")).toHaveText("未触发");
-      await expect(rows.nth(0).getByTestId("protective-risk-reason")).toContainText("CRITICAL");
+      await expect(rows.nth(0).getByTestId("protective-risk-reason")).toContainText("严重");
       await expect(rows.nth(1).getByTestId("protective-trigger-source")).toContainText("CTP");
       await expect(rows.nth(2).getByTestId("protective-trigger-source")).toContainText("TQ 回退");
       await expect(page.getByTestId("protective-source-hint")).toContainText("TD 不可用");

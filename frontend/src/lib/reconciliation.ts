@@ -21,7 +21,7 @@ const FAILURE_LABELS: Record<ReconcileFailureClass, string> = {
   NONE: "无故障",
   QUERY_UNAVAILABLE: "柜台查询不可用",
   LOCAL_DB: "本地数据库异常",
-  LOCAL_REDIS: "本地 Redis 异常",
+  LOCAL_REDIS: "本地状态存储异常",
   SCHEMA_MISMATCH: "数据库结构不一致",
   CONFIG_ERROR: "账号配置错误",
   BROKER_DIFF: "柜台与本地存在差异",
@@ -37,7 +37,7 @@ const FAILURE_HINTS: Record<ReconcileFailureClass, string | null> = {
   LOCAL_DB:
     "本地数据库查询/写入异常，系统会自动重试；请检查数据库服务，恢复前交易门控保持关闭。",
   LOCAL_REDIS:
-    "本地 Redis 读写异常，系统会自动重试；请检查 Redis 服务，恢复前交易门控保持关闭。",
+    "本地状态存储读写异常，系统会自动重试；恢复前交易门控保持关闭，请联系管理员检查服务。",
   SCHEMA_MISMATCH:
     "本地库关键表/列缺失，需要管理员完成数据库迁移后才能恢复对账。",
   CONFIG_ERROR:

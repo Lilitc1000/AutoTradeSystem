@@ -742,7 +742,7 @@ async def _manual_evaluation(
         raise RollError(
             409,
             ERROR_PRECHECK_BLOCKED,
-            "换月预检被阻断，需人工确认",
+            "换月预检被阻断，需人工处理",
             account_id=observation.account_id,
             symbol=observation.symbol,
             old_contract=observation.old_contract,

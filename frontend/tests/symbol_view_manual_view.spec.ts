@@ -237,7 +237,7 @@ describe("SymbolView MANUAL_VIEW 生命周期", () => {
 
     expect(manualCalls).toEqual([{ account_id: 1, symbol: "rb" }]);
     const badge = wrapper.get('[data-testid="manual-view-status"]');
-    expect(badge.text()).toBe("CTP 行情订阅中");
+    expect(badge.text()).toBe("CTP 已订阅");
     expect(badge.text()).not.toContain("实时");
 
     wrapper.unmount();
@@ -320,7 +320,7 @@ describe("SymbolView MANUAL_VIEW 生命周期", () => {
     const { wrapper } = await mountSymbol();
 
     expect(wrapper.get('[data-testid="manual-view-status"]').text()).toBe(
-      "CTP 行情订阅失败",
+      "CTP 订阅失败",
     );
     // 订阅失败不得写 account.error，也不得污染 K 线空态文案。
     expect(wrapper.find('[data-testid="account-error"]').exists()).toBe(false);

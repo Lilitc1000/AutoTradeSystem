@@ -51,6 +51,131 @@
 - **保护单口径（R-12，2026-12-01 收口）**：OCO 成组改价统一走表单 `PATCH /api/protective-orders/oco/{group}`；K 线拖线只改被拖的那条腿，**不新增 K 线成组拖线**（原“拖线只改单腿”缺口关闭）
 - **扫描多周期口径（R-11.9，2026-12-01 确认）**：扫描支持多信号周期 + 单执行周期，候选按线性顺序评估、**不并行持仓**；运行时仍保持同账号同品种单一 ownership
 
+## 用户可见文案规范（2026-12-13 立项，唯一文案 owner = product）
+
+> 适用范围：`frontend/src` 中所有会渲染给用户的字符串——页面标题/按钮/表头/表单标签/参数名/
+> 空态/状态/标签/alert/toast/错误/tooltip/确认框/说明。**不约束**代码标识符、注释、API 路径、
+> 内部错误码、日志、测试 fixture。
+> 唯一真相源：本小节 + 「内部词禁用/替换表」。`docs/agents/ui.md` 只引用、验收不另立写法；
+> 新增术语先入本表再使用。审计过程报告（`/tmp/ui-copy-audit.md`）只是工作输入，**不是长期
+> 真相源**；P0/P1 执行清单落在 `docs/backlog.md §2A`。
+
+### 职责边界（谁定、谁验收、谁实现、谁取证）
+
+| 角色 | 负责 | 不负责 |
+|---|---|---|
+| product（本文） | 术语表、内部词禁用/替换表、状态/动作/错误/空态/单位/日期/称谓/标点规则；P0/P1 裁决；新术语先入表后使用 | 不写代码、不改组件、不决定布局 |
+| ui | 按本规范做界面验收：主标题/主状态/主错误是否可理解、内部词是否只在诊断、状态是否与映射层一致、按钮是否说明下一步；截图走查判定 | 不另立一套写法、不发明术语含义 |
+| frontend | 实现 owner：文案/映射/常量；模板不直写内部词；跑 `vue-tsc`/ratchet/Vitest/E2E/截图 | 不自行裁决术语取舍、不以「技术更准确」保留内部词 |
+| test | 禁用词扫描、截图、E2E，提供证据；不替 ui 判定 | 不改文案、不替 product 定表 |
+
+判定标准：**用户是否需要懂实现细节才能操作**。需要 → 内部词必须替换，或降级到「诊断/详情」
+（折叠区/tooltip，默认不显示）。
+
+### 总原则
+
+1. **面向用户**：说明「发生了什么 / 我能做什么 / 下一步怎么办」，不解释系统实现。
+2. **中文优先**：除白名单术语外一律中文，不中英混写（「取消所有 PENDING 待执行信号」应写
+   「取消所有待执行信号」）。
+3. **一词一义**：同一概念全站同译名；同一状态跨页面同叫法。
+4. **技术细节降级**：`canonical`/`final`/`ts`/Redis/磁盘/幂等/仲裁等只允许出现在「数据说明」
+   折叠区或标题 tooltip，**不得出现在主标题/主状态/主错误**。
+5. **可执行**：错误必须给下一步；阻断类必须给恢复入口（跳转/重试/联系管理员）。
+6. **不新增无来源术语**：新词先入本表，禁止在模板里临时造词。
+
+### 必须保留的行业术语（白名单）
+
+- 交易/行情：CTP、SimNow、TTS、TQ、K 线、分时、持仓、挂单、委托、成交、保护单、止损、止盈、
+  OCO、保证金、结算单、换月、主力合约、开仓/平仓/平今/平昨、多/空、手、tick（仅「最小变动
+  价位 / 价格按 tick 对齐」语义）、限价/市价/对价、复权、夏普/最大回撤/胜率。
+- 指标：MA/EMA/MACD/BOLL/RSI/KDJ；单位 bps；导出动作 CSV/JSON。
+- 首次出现规则：`TQ` 首次写「天勤（TQ）」，其后可写 TQ；`TDX` **一律写「通达信」**，不写 TDX；
+  `OCO` 首次可写「OCO（二选一委托组）」；纯缩写标签（CTP/TQ/OCO）可直接用。
+- `tick` 在「逐笔/实时估算」语境**不得**写 tick，应写「逐笔 / 实时估算」（见替换表）。
+
+### 内部词禁用 / 替换表（只约束用户可见字符串，禁止机械全局替换代码标识符）
+
+| 内部词 / 实现词 | 面向用户建议词 | 备注 |
+|---|---|---|
+| bwrap / bwrap 沙箱 | 隔离运行环境 | 策略库入口不再提 bwrap |
+| sandbox / 沙箱 | 隔离运行环境 | 运行检查可写「静态检查 → 隔离环境 → 样例模拟」 |
+| Redis / PostgreSQL / 数据库（作为状态来源） | 删除该行，或写「实时状态 / 最近保存状态」 | 存储实现与用户无关；数据说明可写「本地保存」 |
+| canonical | 正式 / 正式行情 / 正式来源 | 仅数据说明区 |
+| final | 正式 / 已定稿 / 完整行情 | 「完整行情到达后消失」 |
+| tick（逐笔兜底语境） | 逐笔 / 实时估算 | 价格 tick 对齐仍属白名单 |
+| outbox / dispatch | 不展示；必须时写「投递中」 | 内部可靠投递机制 |
+| fail-closed | 未配置即阻断 / 无法确认时按最严格处理 / 将阻断 | 必须写清后果，不写英文 |
+| idempotent / 幂等 | 重复提交不会重复执行 | 面向用户说明行为而非属性 |
+| ownership | 持仓归属 | 表头可写「归属」 |
+| DRAINING | 退出中（保护执行） | |
+| PRECHECK | 预检 | |
+| next_open | 下一根开盘 | 删除英文括号 |
+| R-10 | 保证金风控 | 内部编号一律删 |
+| M4-F-2 / M4-F-3 | 策略隔离 / 账号隔离 | 需求编号一律删 |
+| PLAN / STRATEGY_PLAN | 执行计划（PLAN）首次，后续「执行计划」 | 版本卡一律中文 |
+| IR / CODE / LEGACY | 规则策略（IR）/ 代码策略（CODE）/ 历史策略 | 首次中文+括号，后续用中文 |
+| kind=CODE / kind=LEGACY | 代码策略 / 历史策略 | 内部 kind 不上屏 |
+| schema | 参数定义 | |
+| roll_adjust=none | 不复权 | |
+| retained | 已切出（保留在线） | |
+| reduce-only | 只减仓 | |
+| ARMED | 保护中 | |
+| severity CRITICAL/HIGH | 严重 / 警告 | |
+| manual_required | 需人工处理 | |
+| custom_code / form_generated | 自定义代码 / 表单生成 | |
+| checkpoint | 任务检查点 | |
+| L7/L8（换月语境） | 换月校验 | 不写 L7/L8 |
+
+### 策略类型 / 模型缩写规则
+
+- 首次出现：执行计划（PLAN）、规则策略（IR）、代码策略（CODE）；**后续一律用中文**
+  （执行计划 / 规则策略 / 代码策略）。
+- 版本卡、列表标签**一律中文**，不裸露 `kind`（CODE/IR/LEGACY/PLAN）。
+- 历史版本只写「历史策略（LEGACY）」一次，其后「历史策略」。
+- `PLAN` 元数据/规则统一写「执行计划」，`custom_code`/`form_generated` 写「自定义代码 / 表单生成」。
+
+### 状态 / 动作 / 错误 / 空态 / 单位 / 日期 / 称谓 / 标点
+
+- **状态**：全部走 `lib/status_text.ts` 或页面域映射；未映射的新枚举先用中文兜底
+  「未知（原值）」并回 product 补表。禁止英文枚举直接上屏（ARMED/ROLLING/LEGACY 等）。
+- **动作**：动词+对象（「保存新版本」「停止全部实例」）；破坏性操作二次确认含对象+数量/价格（V12）。
+- **错误**：中文主文案 + 下一步；不显示 API 路径/状态码/JSON/英文原文；英文 detail 走 `errors.ts`
+  兜底；阻断类用可关闭 `n-alert` + 恢复按钮。
+- **空态**：区分「无数据 / 未激活账号 / 加载失败」三类；禁止用 0 或空表冒充数据（V13/V26）。
+- **单位**：金额「元」，数量「手」，比率「%」；保证金率按比例 0–1 并在 placeholder 给示例
+  （`0.12 = 12%`）；金额带千分位 + 2 位小数，数量整数，价格按 tick 对齐。
+- **日期/时间**：日期 `YYYY-MM-DD`，时间 `HH:mm:ss`（容器本地时区，禁止自行换算）；区间注明
+  「含起止」；新鲜度用人类语言「超过 3 分钟」，不写 `180s`。
+- **称谓**：全站保持**无主语、祈使句**（现有风格），**不引入「您」**，不混用「您/你」。
+- **身份**：用户名直接显示 `username`；交易账号只显示 `accounts.name`；禁止用户 ID、资金账号、
+  前置地址；**业务 ID（strategy_id/instance_id/run_id）可上屏**（用户需定位），用户资金账号不可上屏。
+- **标点**：中文全角标点、全角括号「（）」；**短按钮/短标签/表头不加句号**，提示句/说明段落
+  **加句号**；同页统一；英文缩写大写，中英文之间留空格；禁止中英重复（「PENDING 待执行信号」→
+  「待执行信号」）。
+
+### 已裁决问题（2026-12-13 用户批准，纳入规范执行，不再作为待确认）
+
+1. `IR/CODE/LEGACY/PLAN`：首次「中文（缩写）」，后续中文；版本卡一律中文（见上「策略类型」节）。
+2. `TQ` 保留，首次「天勤（TQ）」；`TDX` 写「通达信」。
+3. 「沙箱」统一为「隔离运行环境」。
+4. 不引入「您」，保持无主语祈使句。
+5. 短提示无句号、段落有句号，作为硬规则。
+6. 本轮**不做 i18n**，只做中文；未来若要英文再评估抽 key。
+7. 错误映射**允许中文兜底**，但主文案必须可行动；原始信息（英文 detail/错误码/API 原文）
+   只进诊断/详情（tooltip/折叠区），不上主文案。
+8. 业务 ID（strategy_id/instance_id/run_id）可上屏；用户资金账号、用户 ID、前置地址不可上屏（V18）。
+
+### 更新机制
+
+- 新增用户可见术语/内部词 → 先入本表，再改代码；frontend 不得在模板直接写内部词。
+- 规范缺口（现有表覆盖不到的新概念）→ 回 product 补表，不由 frontend/ui 自行裁决。
+- 规范与代码冲突：以代码当前用户可见行为为准完成本轮任务，并在回报「经验教训」标注冲突点，
+  由主 agent 沉淀修正本表。
+- 禁用词扫描清单（供 test）：bwrap、sandbox/沙箱、Redis、PostgreSQL、canonical、final、
+  outbox、fail-closed、idempotent、ownership、DRAINING、PRECHECK、next_open、R-10、
+  M4-F-2/M4-F-3、kind=CODE、STRATEGY_PLAN、retained、reduce-only、ARMED、`bar` 裸词、
+  `[A-Z]-\d+`/`M4-F-\d+` 需求编号。
+
 ## 当前阶段（2026-12-10）
 
 - **2026-12-10 S10「IR 参数扫描」`VERIFIED_DONE`（owner=product/backend/frontend；用户明确要求升 VD）**：入口为回测任务详情页「参数扫描」；`POST /api/backtest/scan` 按版本 `kind` 分流，IR/CODE 最新 `runnable` 版本均可扫，LEGACY 仍 422。**IR 口径**：仅扫 `type=int` 参数网格（float/bool/string/enum 不扫；无 int 参数 422 `SCAN_NO_SCANNABLE_PARAMS`）；品种/信号/执行周期按 PLAN 冻结（请求不一致 422 `SCAN_PLAN_MISMATCH`）；网格被 `rule.params` 覆盖 422 `SCAN_PARAM_SHADOWED`；IR 在 `backtest_worker` 内直接执行 `IrBacktestEngine`，不走 bwrap，API 只投递、无 SYS_ADMIN；IR 不复权、前端不显示复权项；**候选 = 网格组合（不乘信号周期）**；响应 `strategy_id`/`strategy_version` 返回实际值；不占配额、不展示规则摘要；CODE 扫描回归不变。**证据（含真实浏览器 + 真实后端 IR E2E）**：后端定向 **115 passed**（含 `tests/application/test_scan_ir.py` 真实 `IrBacktestEngine` 候选执行）、前端单测 **48 passed**、真实 E2E `frontend/tests/e2e/backtest_ir_scan.spec.ts` **1 passed**（真实 IR 策略 `e2e-ir-detail` → 真实 IR 回测任务 → 页面扫描 → 真实 `/api/backtest/scan` 200；`15m → 3m`、`lookback=5`、308 笔、`partial=false`），另有既有回测相关 E2E **5 passed**；`r0f` **4372 passed**、前端 **110 files / 1149 tests**、质量四项全通过。证据 `backend/data/acceptance/20261210/s10/e2e-real/`（`e2e-run.log` + 3 张截图）。复跑 `bash scripts/test/run_e2e.sh tests/e2e/backtest_ir_scan.spec.ts`；seed `backend/scripts/seed/seed_e2e_strategy_ir.py`（新增 int 参数 `lookback`）。**S10 此前的唯一缺项（真实浏览器 + 真实后端 IR E2E）现已补齐。**需求页 `docs/features/ir-scan.md` 转当前基线；`requirements/current.md §0.4` 追加 2026-12-10 S10 delta（叶子 **R-11.9.1**，不改冻结版本号/统计口径）。G-15/G-16 已补录 `backlog.md §6`。

@@ -47,14 +47,14 @@ export function switchBlockedInfo(p: PreflightLike): SwitchBlockInfo | null {
     return {
       code: "MD_CAPACITY",
       title: "行情会话容量不足，已阻断切换",
-      hint: `${projected}超过服务端上限。请先处理其他“保护中”账号的持仓/保护单/未完成委托，待其敞口清零、系统释放会话后再切换；不要通过强行切换绕过。`,
+      hint: `${projected}超过服务端上限。请先处理其他「保护中」账号的持仓/保护单/未完成委托，待其敞口清零、系统释放会话后再切换；不要通过强行切换绕过。`,
     };
   }
   if (reason === "OWNER_DISABLED") {
     return {
       code: "OWNER_DISABLED",
       title: "账号所有者已被禁用，无法切换",
-      hint: "请先在“用户管理”页恢复该用户状态，再回到本页重试。",
+      hint: "请先在「用户管理」页恢复该用户状态，再回到本页重试。",
     };
   }
   if (reason) {
@@ -93,7 +93,7 @@ export function activateNotice(
   const retained = result.retained_previous_ids.length;
   const parts: string[] = [];
   if (draining > 0) {
-    parts.push(`${draining} 个策略实例已转入保护执行（DRAINING），请在新账号手动启动`);
+    parts.push(`${draining} 个策略实例已转入退出中（保护执行），请在新账号手动启动`);
   }
   if (retained > 0) {
     parts.push("旧账号仍有敞口，将继续在线保护");

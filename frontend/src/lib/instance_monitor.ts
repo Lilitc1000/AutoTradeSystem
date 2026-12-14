@@ -56,12 +56,21 @@ function _declared(symbolState: SymbolState, ruleId: string, field: string): boo
   return symbolState.declared?.[`${ruleId}.${field}`] !== false;
 }
 
+/** 内置状态机状态 → 中文；未知值不伪造含义，显示「未知（原值）」。 */
+const MACHINE_STATE_LABELS: Record<string, string> = {
+  FLAT: "空仓",
+  IDLE: "空闲",
+  ARMED: "待触发",
+  IN_POSITION: "持仓",
+};
+
 export function machineStateLabel(value: string | null): string {
   if (value === null || value === "") return "未声明";
-  if (value === "FLAT") return "空仓";
+  const label = MACHINE_STATE_LABELS[value];
+  if (label) return label;
   const stage = /^stage_(\d+)$/.exec(value);
   if (stage) return `阶段 ${stage[1]}`;
-  return value;
+  return `未知（${value}）`;
 }
 
 export function directionLabel(value: string | null | undefined): string {
@@ -131,7 +140,7 @@ export function barSourceTagType(
 export function barSourceAlertText(value: string | null | undefined): string | null {
   if (!value) return null;
   if (value === "BAR_SOURCE_UNAVAILABLE") {
-    return "bar 来源不可用：CTP/TQ 均无可用 final，已暂停该品种新开仓";
+    return "K 线来源不可用：CTP/TQ 均无可用正式行情，已暂停该品种新开仓";
   }
   return null;
 }
@@ -140,7 +149,7 @@ export function barSourceAlertText(value: string | null | undefined): string | n
 export function barBlockedReasonText(value: string | null | undefined): string | null {
   if (!value) return null;
   if (value === "BAR_SOURCE_UNAVAILABLE") {
-    return "bar 源暂停：CTP/TQ 均无可用 final，已阻断新开仓";
+    return "K 线来源暂停：CTP/TQ 均无可用正式行情，已阻断新开仓";
   }
   return value;
 }
@@ -150,9 +159,9 @@ export function shortTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 /** 状态 → 监控行；每品种每规则一行（多规则独立阶段/原因）。 */
@@ -235,23 +244,52 @@ export function monitorStats(rows: MonitorRow[], instanceActive = true): Monitor
   };
 }
 
+/** 内置阶段（英文枚举或中文）→ 统一中文；自定义阶段保留用户命名。 */
+const PHASE_LABELS: Record<string, string> = {
+  holding: "持仓",
+  HOLDING: "持仓",
+  entering: "建仓",
+  ENTERING: "建仓",
+  entry: "建仓",
+  ENTRY: "建仓",
+  opening: "建仓",
+  OPENING: "建仓",
+  exiting: "离场",
+  EXITING: "离场",
+  exit: "离场",
+  EXIT: "离场",
+  closing: "离场",
+  CLOSING: "离场",
+  watching: "观察",
+  WATCHING: "观察",
+  watch: "观察",
+  WATCH: "观察",
+  idle: "空闲",
+  IDLE: "空闲",
+  flat: "空仓",
+  FLAT: "空仓",
+};
+
 export function phaseTagText(row: MonitorRow): string {
   if (!row.phaseDeclared) return "未声明";
-  return row.phase?.trim() ? row.phase : "—";
+  const phase = row.phase?.trim();
+  if (!phase) return "—";
+  return PHASE_LABELS[phase] ?? phase;
 }
 
 export function phaseTagType(row: MonitorRow): "default" | "success" | "warning" | "error" | "info" {
   if (!row.phaseDeclared) return "default";
   if (row.dataGap || row.errorState !== "NORMAL") return "error";
-  if (row.phase === "离场") return "warning";
-  if (row.phase === "建仓") return "success";
+  const label = phaseTagText(row);
+  if (label === "离场") return "warning";
+  if (label === "建仓") return "success";
   return "info";
 }
 
 /* ---------------- 状态事件 ---------------- */
 
 export const EVENT_TYPE_LABEL: Record<string, string> = {
-  BAR_EVALUATED: "bar 评估",
+  BAR_EVALUATED: "K 线评估",
   CONDITION_TRUE: "条件成立",
   STATE_TRANSITION: "状态转移",
   PHASE_CHANGED: "阶段变更",
@@ -264,13 +302,13 @@ export const EVENT_TYPE_LABEL: Record<string, string> = {
   OWNERSHIP_ACQUIRED: "持仓归属",
   OWNERSHIP_RELEASED: "归属释放",
   ROLL_OWNERSHIP_MOVED: "换月归属",
-  PLAN_DRIFT: "PLAN 漂移",
+  PLAN_DRIFT: "执行计划漂移",
   POSITION_HELD_BLOCKED: "持仓阻止",
   EXTERNAL_POSITION_BLOCKED: "外部持仓阻止",
   DATA_GAP: "数据缺口",
   DATA_GAP_RECOVERED: "数据恢复",
-  LATE_BAR_DROPPED: "迟到 bar 丢弃",
-  BAR_FINAL_CONFLICT: "bar 冲突",
+  LATE_BAR_DROPPED: "迟到 K 线丢弃",
+  BAR_FINAL_CONFLICT: "K 线冲突",
   BAR_LATE_SOURCE_DROPPED: "迟到源丢弃",
   RECOVERY_STARTED: "恢复开始",
   RECOVERY_COMPLETED: "恢复完成",
@@ -335,7 +373,7 @@ export function eventSummary(event: StrategyStateEvent): string {
   }
   if (typeof payload.cancel_reason === "string") parts.push(`取消原因 ${payload.cancel_reason}`);
   if (typeof payload.bar_source === "string") {
-    parts.push(`bar 来源 ${barSourceLabel(payload.bar_source)}`);
+    parts.push(`K 线来源 ${barSourceLabel(payload.bar_source)}`);
   }
   if (typeof payload.reason_code === "string") {
     parts.push(barSourceAlertText(payload.reason_code) ?? `原因码 ${payload.reason_code}`);
@@ -382,10 +420,10 @@ export function eventTimeText(event: StrategyStateEvent): string {
   const times = eventTimes(event);
   const category = eventCategory(event.event_type);
   if (category === "信号" || category === "阶段") {
-    return times.signal ? `信号 bar 闭合 ${shortTime(times.signal)}` : `事件 ${shortTime(times.event)}`;
+    return times.signal ? `信号 K 线收盘 ${shortTime(times.signal)}` : `事件 ${shortTime(times.event)}`;
   }
   const parts: string[] = [];
-  if (times.signal) parts.push(`信号 bar ${shortTime(times.signal)}`);
+  if (times.signal) parts.push(`信号 K 线 ${shortTime(times.signal)}`);
   if (times.execution) parts.push(`执行开盘 ${shortTime(times.execution)}`);
   parts.push(`事件 ${shortTime(times.event)}`);
   return parts.join(" · ");

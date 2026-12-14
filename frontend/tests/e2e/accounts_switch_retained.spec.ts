@@ -92,7 +92,7 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
         "有 1 个策略实例正在运行",
       );
       await expect(modal.getByTestId("account-switch-active-instances")).toContainText(
-        "DRAINING",
+        "退出中（保护执行）",
       );
 
       await modal.getByTestId("account-switch-stop-instances").click();
@@ -103,11 +103,11 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
         .toBe(1);
       expect(activateRequests[0]).toEqual({ stop_instances: true });
 
-      // 成功 toast 必须同时说明 DRAINING 与旧账号继续保护。
-      const toast = page.locator(".n-message").filter({ hasText: "策略实例已转入保护执行" });
+      // 成功 toast 必须同时说明转入退出中（保护执行）与旧账号继续保护。
+      const toast = page.locator(".n-message").filter({ hasText: "策略实例已转入退出中" });
       await expect(toast).toBeVisible();
       await expect(toast).toContainText("已切换激活交易账号");
-      await expect(toast).toContainText("1 个策略实例已转入保护执行（DRAINING）");
+      await expect(toast).toContainText("1 个策略实例已转入退出中（保护执行）");
       await expect(toast).toContainText("旧账号仍有敞口，将继续在线保护");
       await expect(toast).not.toContainText("已停止 1 个实例");
 

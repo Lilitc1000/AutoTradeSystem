@@ -58,7 +58,7 @@ function binding(inst: StrategyInstance) {
         <RollPlanTag
           v-if="planOf(inst)"
           kind="ROLLING"
-          label="ROLLING"
+          label="换月中"
           :plan-id="planOf(inst)!.plan_id"
           test-id="instance-rolling-tag"
         />
@@ -92,7 +92,7 @@ function binding(inst: StrategyInstance) {
         <span>{{ subscriptionsText(inst) }}</span>
         <span class="num">资金 {{ inst.capital_slice }}</span>
         <span class="num">{{ frozenRiskText(inst) }}</span>
-        <span>最近 bar {{ fmtTime(inst.last_bar_ts) }}</span>
+        <span>最近 K 线 {{ fmtTime(inst.last_bar_ts) }}</span>
       </div>
       <div v-if="inst.last_error" class="instance-error">{{ humanizePendingText(inst.last_error) }}</div>
     </div>

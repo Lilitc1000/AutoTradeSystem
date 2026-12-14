@@ -63,6 +63,7 @@ import {
   type MarketCardModel,
 } from "../../lib/market_list_cache";
 import { CATEGORY_ORDER, categoryOf, type Category } from "../../lib/product_categories";
+import { errorText } from "../../lib/errors";
 import { prefetchSymbolViewWhenIdle } from "../../lib/route_prefetch";
 import {
   isQuietMarket,
@@ -249,6 +250,8 @@ const groups = computed<MarketGroup[]>(() => {
 
 /** U-10：结果计数随搜索联动（无搜索时展示全量）。 */
 const countText = computed(() => {
+  // 加载失败时品种数未知：错误态下的 0 通常是请求失败，不能显示「共 0 个品种」被误读为空数据。
+  if (market.error) return "品种数未知";
   const total = market.instruments.length;
   if (!keyword.value.trim()) return `共 ${total} 个品种`;
   return `匹配 ${filtered.value.length} / 共 ${total} 个品种`;
@@ -540,13 +543,13 @@ onUnmounted(() => {
     <div class="market-toolbar">
       <n-input v-model:value="keyword" placeholder="搜索品种代码或名称，如 rb / 螺纹钢" clearable style="max-width: 360px" />
       <span class="text-tertiary" style="font-size: 12px" data-testid="market-count">
-        {{ countText }} · 走势预览为当日分时；价格/涨幅取行情快照，已收盘显示最近行情，无行情显示 --
+        {{ countText }} · 走势预览为当日分时；价格/涨幅取行情快照，已收盘显示最近行情，无行情时显示「暂无」。
       </span>
     </div>
 
     <n-alert v-if="market.error" type="error" data-testid="market-error">
       <div class="market-error-row">
-        <span>品种列表加载失败：{{ market.error }}</span>
+        <span>品种列表加载失败：{{ errorText(market.error) }}</span>
         <n-button size="tiny" type="primary" tertiary data-testid="market-retry" @click="retryInstruments">
           重试
         </n-button>

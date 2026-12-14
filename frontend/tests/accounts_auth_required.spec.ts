@@ -3,7 +3,7 @@
  *  - 新建默认开启（SimNow 口径），关闭后清空 SimNow 预填值、允许空 AppID/AuthCode；
  *  - 编辑回显开关；NSight 式账号（false + 空值）保存不 422；
  *  - false→true 且库内无认证码时提示补填（后端也会 422）；
- *  - 卡片标签“认证必填/认证可选”，旧响应缺失按 true 兜底。
+ *  - 卡片标签「凭证要求：必填/可选」，旧响应缺失按 true 兜底。
  *
  *  Naive UI 依赖 ResizeObserver，jsdom 未实现，测试前补桩。
  */
@@ -117,8 +117,8 @@ describe("账号认证开关纯函数", () => {
     expect(normalizeAuthRequired(null)).toBe(true);
     expect(normalizeAuthRequired(true)).toBe(true);
     expect(normalizeAuthRequired(false)).toBe(false);
-    expect(authRequiredLabel(false)).toBe("认证可选");
-    expect(authRequiredLabel(undefined)).toBe("认证必填");
+    expect(authRequiredLabel(false)).toBe("凭证要求：可选");
+    expect(authRequiredLabel(undefined)).toBe("凭证要求：必填");
     expect(authRequiredTagType(false)).toBe("default");
     expect(authRequiredFormHint(false)).toContain("可为空");
   });
@@ -176,15 +176,15 @@ describe("AccountsView：认证开关（R-25）", () => {
     expect(calls.some((call) => call.method === "POST")).toBe(false);
   });
 
-  it("列表卡片展示认证必填/可选，旧响应缺字段按必填兜底", async () => {
+  it("列表卡片展示「凭证要求：必填/可选」，旧响应缺字段按必填兜底", async () => {
     accounts = [simAccount, nsightAccount];
     const wrapper = mountAccountsAuthRequiredView();
     await flushPromises();
 
     const tags = wrapper.findAll('[data-testid="account-auth-required-tag"]');
-    expect(tags[0].text()).toBe("认证必填");
+    expect(tags[0].text()).toBe("凭证要求：必填");
     expect(tags[0].attributes("data-auth-required")).toBe("true");
-    expect(tags[1].text()).toBe("认证可选");
+    expect(tags[1].text()).toBe("凭证要求：可选");
     expect(tags[1].attributes("data-auth-required")).toBe("false");
   });
 

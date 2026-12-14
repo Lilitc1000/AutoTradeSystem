@@ -380,7 +380,7 @@ function _confirm() {
   if (current.action === "CLOSE_LONG" || current.action === "CLOSE_SHORT") {
     if (!hasAccount.value) {
       // 账号在确认期间失效（切换/退出）→ 不关闭弹窗，提示留在弹窗内。
-      _rejectConfirm("未激活交易账号，无法平仓；请先在“交易账号”页激活账号");
+      _rejectConfirm("未激活交易账号，无法平仓；请先在「交易账号」页激活账号");
       return;
     }
     // F-109：确认期间可平量可能被持仓刷新降低。这里不静默改量、不静默关闭：
@@ -404,7 +404,7 @@ function _confirm() {
   }
   if (!hasAccount.value) {
     // 账号在确认期间失效（切换/退出）→ 不提交，错误留在弹窗内。
-    _rejectConfirm("未激活交易账号，无法下单；请先在“交易账号”页激活账号");
+    _rejectConfirm("未激活交易账号，无法下单；请先在「交易账号」页激活账号");
     return;
   }
   // F-107：按钮 disabled 不阻止确认框回车直调，提交前必须复核行情门。
@@ -427,7 +427,7 @@ function _confirm() {
 async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
   const accountId = submitAccountId.value;
   if (accountId === null) {
-    confirmError.value = "未激活交易账号，无法下单；请先在“交易账号”页激活账号";
+    confirmError.value = "未激活交易账号，无法下单；请先在「交易账号」页激活账号";
     return;
   }
   try {
@@ -463,7 +463,7 @@ async function _submitCloseAsync(
   const epoch = _closeEpoch;
   const accountId = submitAccountId.value;
   if (accountId === null) {
-    message.error("未激活交易账号，无法平仓；请先在“交易账号”页激活账号", {
+    message.error("未激活交易账号，无法平仓；请先在「交易账号」页激活账号", {
       duration: CLOSE_TOAST_DURATION_MS,
     });
     return;

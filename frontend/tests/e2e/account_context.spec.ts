@@ -193,14 +193,14 @@ test.describe("来源与新鲜度", () => {
 
     await page.goto("/dashboard");
     await expect(page.getByTestId("position-source")).toContainText("CTP 柜台快照");
-    await expect(page.getByTestId("position-source")).not.toContainText("可能陈旧");
+    await expect(page.getByTestId("position-source")).not.toContainText("可能已过期");
     await expect(page.getByTestId("summary-source")).toContainText("柜台资金快照");
-    await expect(page.getByTestId("summary-source")).not.toContainText("可能陈旧");
+    await expect(page.getByTestId("summary-source")).not.toContainText("可能已过期");
 
     mock.state.checkedAt = new Date(Date.now() - 181_000).toISOString();
     await page.getByRole("button", { name: "刷新", exact: true }).click();
-    await expect(page.getByTestId("position-source")).toContainText("可能陈旧");
-    await expect(page.getByTestId("summary-source")).toContainText("可能陈旧");
+    await expect(page.getByTestId("position-source")).toContainText("可能已过期");
+    await expect(page.getByTestId("summary-source")).toContainText("可能已过期");
 
     mock.state.source = "LOCAL";
     mock.state.checkedAt = null;

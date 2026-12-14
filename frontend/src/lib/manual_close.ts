@@ -59,7 +59,7 @@ export function closeErrorToast(error: unknown, contract: string): CloseToast {
         return { text: closeProcessingText(error.contract ?? contract), type: "warning" };
       case "CLOSE_NO_ACTIVE_ACCOUNT":
         return {
-          text: "未激活交易账号，无法平仓；请先在“交易账号”页激活",
+          text: "未激活交易账号，无法平仓；请先在「交易账号」页激活",
           type: "error",
         };
       case "CLOSE_NOT_AVAILABLE":

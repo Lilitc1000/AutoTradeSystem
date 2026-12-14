@@ -565,10 +565,10 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await openScan(wrapper);
 
     expect(document.querySelector('[data-testid="backtest-scan-modal"]')).not.toBeNull();
-    // 明确告知 IR 按 PLAN 固定品种/周期。
+    // 明确告知 IR 按执行计划固定品种/周期。
     expect(
       document.querySelector('[data-testid="backtest-scan-ir-plan-locked"]')?.textContent,
-    ).toContain("PLAN 固定品种与周期");
+    ).toContain("执行计划固定品种与周期");
     // IR 不适用复权：不渲染复权选择器，改为简短说明。
     expect(document.querySelector('[data-testid="backtest-scan-roll-adjust"]')).toBeNull();
     expect(
@@ -620,10 +620,10 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     // 后端按版本识别 kind，前端不新增 strategy_kind 协议字段。
     expect(body).not.toHaveProperty("strategy_kind");
     expect(document.querySelector('[data-testid="backtest-scan-summary"]')).not.toBeNull();
-    // IR 结果区说明：实际评估周期以 PLAN/顶层列表为准，行内展示最短周期。
+    // IR 结果区说明：实际评估周期以执行计划为准，行内展示最短周期。
     expect(
       document.querySelector('[data-testid="backtest-scan-ir-result-note"]')?.textContent,
-    ).toContain("实际评估周期以 PLAN");
+    ).toContain("实际评估周期以执行计划");
   });
 
   it("IR 的 PLAN 评估周期超过 4 个不阻断（CODE 仍限 4）", async () => {
@@ -743,7 +743,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     const notice = document.querySelector(
       '[data-testid="backtest-scan-slow-execution-notice"]',
     )?.textContent ?? "";
-    expect(notice).toContain("等待下一根执行 bar");
+    expect(notice).toContain("等待下一根执行周期 K 线");
     expect(notice).toContain("重新确认");
     expect(notice).toContain("不承诺立即成交");
     expect(document.querySelector('[data-testid="backtest-scan-interval-error"]')).toBeNull();
@@ -1176,7 +1176,7 @@ describe("扫描网格纯函数", () => {
     expect(isSlowExecution(["15m"], "")).toBe(false);
 
     const notice = slowExecutionNotice(["15m"], "day") ?? "";
-    expect(notice).toContain("等待下一根执行 bar");
+    expect(notice).toContain("等待下一根执行周期 K 线");
     expect(notice).toContain("重新确认");
     expect(notice).toContain("失效");
     expect(notice).toContain("不承诺立即成交");

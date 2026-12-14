@@ -2,7 +2,7 @@
 /** 策略详情左栏「历史版本」卡：列表、高亮、代码预览、切换/删除与运行中提示。 */
 import { NAlert, NButton, NCard, NEmpty, NTag } from "naive-ui";
 import type { StrategyVersion } from "../../../api/strategies";
-import { fmtTime } from "../lib/detail_display";
+import { fmtTime, kindLabel } from "../lib/detail_display";
 
 defineProps<{
   versions: StrategyVersion[];
@@ -37,7 +37,7 @@ const emit = defineEmits<{
             当前
           </n-tag>
           <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
-          <n-tag size="tiny" :bordered="false" type="default">{{ version.kind ?? "LEGACY" }}</n-tag>
+          <n-tag size="tiny" :bordered="false" type="default">{{ kindLabel(version.kind) }}</n-tag>
           <n-button
             size="tiny"
             text

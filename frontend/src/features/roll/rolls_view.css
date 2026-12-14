@@ -11,7 +11,7 @@
 .metric-label { font-size: 11px; color: var(--text-tertiary); }
 .metric-value { margin-top: 4px; font-size: 18px; font-weight: 600; }
 .metric-value.warn { color: var(--warn); }
-/* 状态语义与涨跌色分离：需人工用告警红，完成用中性色，不用 .up/.down。 */
+/* 状态语义与涨跌色分离：需人工处理用告警红，完成用中性色，不用 .up/.down。 */
 .metric-value.danger { color: var(--error); }
 .metric-value.done { color: var(--text-primary); }
 .list-card { min-height: 400px; }

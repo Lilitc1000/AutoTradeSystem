@@ -15,6 +15,7 @@ import {
   normalizeAuthRequired,
 } from "../../../lib/accountAuth";
 import {
+  brokerHintDetail,
   effectiveEnvironment,
   effectiveEnvironmentLabel,
   environmentLabel,
@@ -31,6 +32,7 @@ import {
   type AccountUsage,
 } from "../../../lib/accountUsage";
 import { ctpSessionProfileLabel } from "../../../lib/ctpSessionProfile";
+import { errorText } from "../../../lib/errors";
 
 const props = defineProps<{
   row: TradeAccountView;
@@ -64,7 +66,7 @@ function formatTestAt(value: string | null): string {
   if (!value) return "";
   const d = new Date(value);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /** 卡片实际执行的校验口径：后端字段优先，缺失时按 environment 本地兜底。 */
@@ -72,9 +74,9 @@ function effectiveLabel(row: TradeAccountView): string {
   return effectiveEnvironmentLabel(row.effective_environment ?? effectiveEnvironment(row.environment));
 }
 
-/** 未设置时额外标注 fail-closed，避免用户把“未设置”当作仿真。 */
+/** 未设置时额外标注按实盘从严校验，避免用户把“未设置”当作仿真。 */
 function effectiveText(row: TradeAccountView): string {
-  const suffix = normalizeEnvironment(row.environment) === "UNKNOWN" ? "（fail-closed）" : "";
+  const suffix = normalizeEnvironment(row.environment) === "UNKNOWN" ? "（未设置，按实盘从严校验）" : "";
   return `实际按${effectiveLabel(row)}校验${suffix}`;
 }
 </script>
@@ -98,7 +100,7 @@ function effectiveText(row: TradeAccountView): string {
         >
           {{ state.label }}
         </n-tag>
-        <!-- R-25：认证开关；旧响应缺失按 true（认证必填）展示。 -->
+        <!-- R-25：认证开关；旧响应缺失按 true（凭证要求：必填）展示。 -->
         <n-tag
           size="small"
           :type="authRequiredTagType(row.auth_required)"
@@ -146,7 +148,10 @@ function effectiveText(row: TradeAccountView): string {
         class="env-warning"
         data-testid="account-env-warning"
       >
-        {{ environmentWarningText(row.environment_warning) }}
+        <!-- 主文案不出现柜台标识/9999；原始细节只作 hover 诊断（title）。 -->
+        <span :title="brokerHintDetail(row.broker_id)">
+          {{ environmentWarningText(row.environment_warning) }}
+        </span>
       </n-alert>
     </div>
 
@@ -161,8 +166,8 @@ function effectiveText(row: TradeAccountView): string {
         <n-tag :type="row.last_test_ok ? 'success' : 'error'" size="small">
           {{ row.last_test_ok ? "上次测试通过" : "上次测试失败" }}
         </n-tag>
-        <span class="dim test-msg">
-          {{ row.last_test_msg || "—" }}
+        <span class="dim test-msg" :title="row.last_test_msg ?? undefined">
+          {{ row.last_test_msg ? errorText(row.last_test_msg) : "—" }}
           <span v-if="row.last_test_at"> · {{ formatTestAt(row.last_test_at) }}</span>
         </span>
       </template>
@@ -238,7 +243,7 @@ function effectiveText(row: TradeAccountView): string {
           <div>删除账号「{{ row.name }}」后将：</div>
           <ul>
             <li>停止该账号绑定的策略实例（运行中的实例将转入保护并停止）；</li>
-            <li>取消该账号下所有 PENDING 待执行信号；</li>
+            <li>取消该账号下所有待执行信号；</li>
             <li>清空该账号的历史归属（订单/成交/权益记录不再归属此账号）。</li>
           </ul>
           <div class="dim">此操作不可撤销，确认删除？</div>

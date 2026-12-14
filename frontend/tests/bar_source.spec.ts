@@ -58,14 +58,14 @@ describe("bar 来源徽标", () => {
       environment: "LIVE",
     });
     expect(tick.label).toBe("TQ");
-    expect(tick.note).toContain("tick 兜底");
+    expect(tick.note).toContain("实时逐笔估算");
   });
 
-  it("无 source 的 REST 历史行显示历史，不冒充 CTP/TQ", () => {
-    expect(barSourceDisplay(bar()).label).toBe("历史");
+  it("无 source 的 REST 历史行显示历史 K 线，不冒充 CTP/TQ", () => {
+    expect(barSourceDisplay(bar()).label).toBe("历史 K 线");
     expect(barSourceDisplay(bar()).key).toBe("history");
-    expect(barSourceDisplay(bar({ source: "tdx" })).note).toContain("TDX");
-    expect(barSourceDisplay(null).label).toBe("历史");
+    expect(barSourceDisplay(bar({ source: "tdx" })).note).toContain("通达信");
+    expect(barSourceDisplay(null).label).toBe("历史 K 线");
   });
 
   it("周期提示按周期扩展：day 沿用日线文案", () => {
@@ -92,7 +92,7 @@ describe("canonical 缺口/迟到事件提示", () => {
       action: "overwrite",
     });
     expect(conflict).toMatchObject({ kind: "conflict", symbol: "rb", interval: "1m" });
-    expect(conflict?.text).toContain("保留首个 canonical");
+    expect(conflict?.text).toContain("保留首个正式来源");
 
     const skipped = describeBarEvent({
       event: "BAR_PERSIST_SKIPPED_EXISTING",
@@ -102,7 +102,7 @@ describe("canonical 缺口/迟到事件提示", () => {
       ts: "2026-11-22T09:31:00",
     });
     expect(skipped).toMatchObject({ kind: "skipped", interval: "1m" });
-    expect(skipped?.text).toContain("不覆盖");
+    expect(skipped?.text).toContain("未覆盖");
   });
 
   it("缺 symbol/未知结构返回 null（不编造提示）", () => {

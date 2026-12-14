@@ -190,7 +190,7 @@ onMounted(() => {
     </n-alert>
 
     <div class="policy-hint">
-      信号在 trigger 周期闭合 bar 产生；订单在下一根执行周期开盘执行。没有多根等待窗口：下一根开盘未成交即取消，只展示取消原因。
+      信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。没有多根等待窗口：下一根开盘未成交即取消，只展示取消原因。
     </div>
 
     <n-spin :show="loading && items.length === 0">

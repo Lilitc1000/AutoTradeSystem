@@ -49,7 +49,7 @@ function toggleFeeDetail(key: string): void {
 
 <template>
   <div class="trades-head">
-    <span class="chart-note">点击成交行可在 K 线中定位该笔买卖点；手续费带 ▾ 可展开逐笔构成，无 ▾ 为旧任务/无逐笔明细</span>
+    <span class="chart-note">点击成交行可在 K 线中定位该笔买卖点；手续费带 ▾ 可展开逐笔构成，无 ▾ 为旧任务/无逐笔明细。</span>
     <span class="chart-note num" data-testid="backtest-trades-total">共 {{ total }} 笔</span>
   </div>
   <n-alert v-if="error" type="error" :bordered="false" class="page-alert">

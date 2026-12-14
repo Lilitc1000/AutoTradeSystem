@@ -50,7 +50,7 @@ export function irExecution(rule: IrRule | null): string {
   const execution = rule?.execution;
   if (!execution || typeof execution !== "object") return "—";
   const mode = String((execution as Record<string, unknown>).mode ?? "");
-  return mode === "next_open" ? "下一根开盘执行（next_open）" : mode || "—";
+  return mode === "next_open" ? "下一根开盘执行" : mode || "—";
 }
 
 export function irCooldown(rule: IrRule | null): string {
@@ -58,15 +58,22 @@ export function irCooldown(rule: IrRule | null): string {
 }
 
 /** 规则摘要只给动作类型；用完整 IR 回填 lots 等细节，与状态机表格文案一致。
- *  IR 缺失（CODE/LEGACY）时安全降级，仍不得把 undefined 渲染给用户。 */
-export function actionLabels(types: string[], rule: IrRule | null): string {
-  if (!types.length) return "—";
+ *  IR 缺失（CODE/LEGACY）或旧响应缺字段时安全降级为「—」，不得把 undefined 渲染给用户。 */
+export function actionLabels(types: string[] | null | undefined, rule: IrRule | null): string {
+  if (!types || !types.length) return "—";
   return irActionLabels(rule, types).join(" / ");
 }
 
+/** 执行时点枚举 → 中文（规则卡只展示用户能理解的时点）。 */
+export function executionModeLabel(mode: string | null | undefined): string {
+  if (!mode) return "—";
+  if (mode === "next_open") return "下一根开盘";
+  return mode;
+}
+
 export function kindLabel(kind: StrategyKind | null | undefined): string {
-  if (kind === "IR") return "IR 规则";
-  if (kind === "CODE") return "自定义代码";
+  if (kind === "IR") return "规则策略";
+  if (kind === "CODE") return "代码策略";
   return "历史策略";
 }
 
@@ -141,7 +148,7 @@ export function fmtTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }

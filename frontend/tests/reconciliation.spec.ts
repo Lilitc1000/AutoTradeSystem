@@ -65,7 +65,7 @@ describe("故障分类", () => {
     ).toBe("本地数据库异常");
     expect(
       reconcileFailureLabel(row({ status: "error", error_class: "LOCAL_REDIS" })),
-    ).toBe("本地 Redis 异常");
+    ).toBe("本地状态存储异常");
     expect(
       reconcileFailureLabel(row({ status: "degraded", error_class: "SCHEMA_MISMATCH" })),
     ).toBe("数据库结构不一致");

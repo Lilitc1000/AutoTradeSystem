@@ -9,6 +9,7 @@ import type {
 import { irStateTransitions } from "../../../lib/strategy_ir";
 import {
   actionLabels,
+  executionModeLabel,
   irActions,
   irConditions,
   irCooldown,
@@ -40,7 +41,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
       :bordered="false"
       data-testid="strategy-rules-empty"
     >
-      该版本未声明 STRATEGY_PLAN 规则（历史版本只读）。新版本必须同时提供 PLAN 与 IR/CODE。
+      该版本未声明执行计划规则（历史版本只读）。新版本必须同时提供执行计划与规则/代码。
     </n-alert>
 
     <div v-if="props.ruleChain.length" class="rule-chain">
@@ -59,7 +60,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
         <n-tag size="tiny" :bordered="false" :type="card.enabled ? 'success' : 'default'">
           {{ card.enabled ? "启用" : "停用" }}
         </n-tag>
-        <span class="rule-id num">{{ card.id }}</span>
+        <span class="rule-id num">规则 ID {{ card.id }}</span>
         <span class="rule-exec num">
           {{ card.evaluate_on?.join(" / ") || "—" }} 评估 →
           {{ card.execution.timeframe || "—" }} 下一根开盘
@@ -70,7 +71,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
         <span>周期 {{ card.timeframes?.join(" / ") || "—" }}</span>
         <span>动作 {{ actionLabels(card.actions, ruleOf(card.id)) }}</span>
         <span v-if="card.state_count !== null && card.state_count !== undefined">状态 {{ card.state_count }}</span>
-        <span>执行 {{ card.execution.mode }}</span>
+        <span>执行 {{ executionModeLabel(card.execution.mode) }}</span>
       </div>
 
       <template v-if="props.kind === 'IR' && ruleOf(card.id)">
@@ -120,16 +121,16 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
       <div v-else-if="props.kind === 'CODE'" class="rule-block">
         <div class="block-label">自定义代码</div>
         <div class="block-text">
-          阶段/原因由代码声明，本页不展示条件/状态机；未声明时监控页显示“未声明”，不伪造。
+          阶段/原因由代码声明，本页不展示条件/状态机；未声明时监控页显示「未声明」，不伪造。
         </div>
       </div>
     </div>
 
     <div v-if="props.detail?.plan" class="plan-meta num">
-      <span>PLAN v{{ props.detail.plan_schema_version ?? "—" }}</span>
-      <span>hash {{ props.detail.plan_hash?.slice(0, 12) ?? "—" }}</span>
+      <span>执行计划 v{{ props.detail.plan_schema_version ?? "—" }}</span>
+      <span>执行计划指纹 {{ props.detail.plan_hash?.slice(0, 12) ?? "—" }}</span>
       <span>{{ props.planSource }}</span>
-      <span v-if="props.detail.compiled_hash">compiled {{ props.detail.compiled_hash.slice(0, 12) }}</span>
+      <span v-if="props.detail.compiled_hash">规则指纹 {{ props.detail.compiled_hash.slice(0, 12) }}</span>
     </div>
   </div>
 </template>

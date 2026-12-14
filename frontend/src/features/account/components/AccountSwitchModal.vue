@@ -112,7 +112,7 @@ function onConfirm(stopInstances: boolean): void {
         :bordered="false"
         data-testid="account-switch-policy"
       >
-        切换只影响新订单默认账号：旧账号有敞口时继续在线保护；旧账号未执行的 OPEN 待执行信号会被取消，CLOSE 减仓信号与保护单保留。
+        切换只影响新订单默认账号：旧账号有敞口时继续在线保护；旧账号未执行的开仓待执行信号会被取消，平仓/减仓信号与保护单保留。
       </n-alert>
       <span
         v-if="capacityText"
@@ -129,7 +129,7 @@ function onConfirm(stopInstances: boolean): void {
         :bordered="false"
         data-testid="account-switch-active-instances"
       >
-        有 {{ activeCount }} 个策略实例正在运行。切换后旧实例将转入保护执行（DRAINING）：不再产生新开仓，未执行的 OPEN 待执行信号会被取消；CLOSE 减仓信号与保护单继续执行。之后需在新账号手动启动新实例。
+        有 {{ activeCount }} 个策略实例正在运行。切换后旧实例将转入退出中（保护执行）：不再产生新开仓，未执行的开仓待执行信号会被取消；平仓/减仓信号与保护单继续执行。之后需在新账号手动启动新实例。
       </n-alert>
       <n-alert
         v-if="positions > 0 || orders > 0 || protective > 0 || pending > 0"

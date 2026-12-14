@@ -535,7 +535,7 @@ onMounted(() => {
       data-testid="accounts-owner-unknown"
       style="margin-bottom: 12px"
     >
-      无法确认当前用户身份（/me 未返回 id），账号归属未知，暂不标记“使用中”。
+      无法确认当前用户身份，账号归属未知，暂不标记「使用中」。
       <n-button text type="primary" size="small" data-testid="accounts-owner-retry" @click="retryIdentity">
         重试
       </n-button>

@@ -12,7 +12,7 @@ import { resolveShotDir } from "./shot_dir";
 const STRATEGY_ID = "e2e-ir-detail";
 const SHOT_DIR = resolveShotDir(process.env.STRATEGY_IR_SHOT_DIR, "strategy-ir-detail");
 
-test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
+test("IR 规则页展示条件/状态机/下一根开盘", async ({ page }) => {
   await login(page);
 
   await page.goto(`/strategies/${STRATEGY_ID}`);
@@ -32,9 +32,9 @@ test("IR 规则页展示条件/状态机/next_open", async ({ page }) => {
   await expect(card).toContainText("开多（按风险）");
   await expect(card).not.toContainText("undefined");
   await expect(card).toContainText("状态 × 转移");
-  await expect(card).toContainText("next_open");
+  await expect(card).toContainText("下一根开盘执行");
   await expect(card).toContainText("冷却");
-  await expect(rules).toContainText("PLAN v1");
+  await expect(rules).toContainText("执行计划 v1");
   await page.screenshot({ path: `${SHOT_DIR}/browser-rules-page.png`, fullPage: true });
 });
 

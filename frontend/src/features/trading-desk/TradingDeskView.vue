@@ -112,7 +112,9 @@ watch(scopeKey, () => resetDrawer());
     </n-alert>
     <n-alert v-else-if="tradeAccount !== null" type="info" :bordered="false" class="desk-alert" style="--n-padding: 6px 12px">
       当前交易账号：{{ tradeAccount.name }}
-      <span v-if="tradeAccount.last_test_ok === false" class="text-down">（最近连接测试失败：{{ tradeAccount.last_test_msg ?? "未知原因" }}）</span>
+      <span v-if="tradeAccount.last_test_ok === false" class="text-down" :title="tradeAccount.last_test_msg ?? undefined">
+        （最近连接测试失败：{{ tradeAccount.last_test_msg ? errorText(tradeAccount.last_test_msg) : "未知原因" }}）
+      </span>
     </n-alert>
 
     <n-alert v-if="accountError && !accountsError" type="error" closable class="desk-alert" data-testid="account-error">

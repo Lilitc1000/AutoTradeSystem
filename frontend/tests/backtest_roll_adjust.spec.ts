@@ -170,7 +170,7 @@ describe("回测报告复权方式展示（B-5）", () => {
     const wrapper = await mountDetail();
 
     const meta = wrapper.get('[data-testid="backtest-meta-roll-adjust"]');
-    expect(meta.text()).toBe("复权 IR 用户策略暂未接入后复权");
+    expect(meta.text()).toBe("复权 规则策略暂未接入后复权");
     expect(meta.text()).not.toContain("比例复权");
   });
 

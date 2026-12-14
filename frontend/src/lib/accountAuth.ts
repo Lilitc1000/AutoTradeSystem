@@ -19,8 +19,9 @@ export function normalizeAuthRequired(value: unknown): boolean {
   return value !== false;
 }
 
+/** 卡片标签带「凭证要求：」前缀：避免与状态徽标（未激活/使用中）同形误读。 */
 export function authRequiredLabel(value: unknown): string {
-  return normalizeAuthRequired(value) ? "认证必填" : "认证可选";
+  return normalizeAuthRequired(value) ? "凭证要求：必填" : "凭证要求：可选";
 }
 
 /** 卡片标签配色：必填=info，可选=default（不引入额外风险色）。 */

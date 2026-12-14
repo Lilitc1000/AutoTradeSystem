@@ -38,7 +38,7 @@ describe("switchBlockedInfo", () => {
     expect(info?.code).toBe("MD_CAPACITY");
     expect(info?.title).toContain("容量不足");
     expect(info?.hint).toContain("预计需要 5 个账号行情会话");
-    expect(info?.hint).toContain("请先处理其他“保护中”账号");
+    expect(info?.hint).toContain("请先处理其他「保护中」账号");
   });
 
   it("OWNER_DISABLED 阻断并指引恢复用户状态", () => {
@@ -104,7 +104,7 @@ describe("activateNotice", () => {
         retained_previous_ids: [7],
       }),
     ).toBe(
-      "已切换激活交易账号；1 个策略实例已转入保护执行（DRAINING），请在新账号手动启动；旧账号仍有敞口，将继续在线保护",
+      "已切换激活交易账号；1 个策略实例已转入退出中（保护执行），请在新账号手动启动；旧账号仍有敞口，将继续在线保护",
     );
   });
 

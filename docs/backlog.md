@@ -392,6 +392,173 @@
 | P2-17 | 账号列表仍为卡片、未行化（原设计确认“列表行，不做单独卡片”） | 违反 S-11 设计基线与全局布局一致性（U-15）；仅展示层，不影响数据/交易正确性 | **DONE（2026-11-22）**：`AccountsView.vue` 已按列表行重排（名称/环境/服务窗口/测试结果/操作），Vitest/E2E 通过、`vue-tsc` 通过；`docs/features/accounts.md` 已知限制同步移除 |
 | P2-18 | S-01 改价/改量失败补偿文案未按错误码细化 | 后端已返回 `ORDER_NOT_AMENDABLE*`/`AMEND_*`/`CANCEL_NOT_CONFIRMED`/`REPLACE_FAILED` 等明确 code，前端目前多为通用提示；不阻塞功能，但用户下一步指引不足 | **DONE（2026-11-22）**：已按 `system-trading.md`「挂单 amend 与撤单失败语义」逐码给中文下一步提示（含 504 不重下、502 需手动重下），组件测试通过、`vue-tsc` 通过 |
 
+## 2A. UI 文案清理（2026-12-13 立项，owner=product/frontend/ui/test）
+
+> 规范唯一真相源：`docs/agents/product.md`「用户可见文案规范」（术语表/内部词替换表/裁决）。
+> 来源审计：`/tmp/ui-copy-audit.md`（**过程报告，不作长期真相源**；本表是执行清单）。
+> 批次顺序：批次 0（product 规范 + ui 验收清单，本轮完成）→ 批次 1（P0 单批，frontend）→
+> 批次 2（P1 分 3 批，frontend）→ 批次 3（P2 随改动顺带，不单独占批）。
+> 只改用户可见字符串/映射函数，不改逻辑、不改组件结构、不改业务代码。每批只审本批 diff。
+> 验收：P0 禁用词扫描 0 命中、`vue-tsc` 0、ratchet 通过、受影响 E2E 全绿、
+> `bash scripts/test/ui_audit.sh <任务名>` 截图经 ui 判定（无截图只能 PARTIAL）。
+>
+> **分级规则（2026-12-13 ui 复核后对齐，禁止同一禁用词跨页面同级不一致）**：
+> ① **禁用清单词 = P0**（`product.md`「更新机制」的禁用词扫描清单：bwrap、sandbox/沙箱、Redis、
+> PostgreSQL、canonical、final、outbox、fail-closed、idempotent、ownership、DRAINING、PRECHECK、
+> next_open、R-10、M4-F-2/M4-F-3、kind=CODE、STRATEGY_PLAN、retained、reduce-only、ARMED、`bar` 裸词、
+> 需求编号，以及主错误中的 API 原文/英文 detail）；
+> ② **替换表词 = P1**（如 schema、severity、custom_code/form_generated、L7/L8 等，非主错误位）；
+> ③ **风格/标点/单位/引号 = P2**。
+> **注**：审计报告 P0 原 34 条（P0-01～P0-34）+ ui 复核升级 16 条（P1-* 升 P0，保留原编号）
+> = 确定 P0 **50 条**；另有 P1-22 曾待 frontend 确认，本轮已确认并修复（条目不删、状态见下）。
+>
+> **执行结果（2026-12-14 final）**：**P0 50/50 DONE**、**P1 11/11 DONE**（主路径截图 PASS；整体 UI 仍 PARTIAL，见「截图证据」）；
+> **P1-22 已确认主错误可能含 API 原文，已按 P0 修复**；**P2-01～06 DONE、P2-11～17 DONE**；
+> P2-07～10 按保持项未改（理由见批次 3）；**P2-18～21 为待确认/观察（P2-18 结算指标颜色待产品定、
+> P2-19 账号切换核对入口、P2-20 backtest footer 遮挡待确认、P2-21 业务 ID 诊断观察）**。
+> **文案规范与清理工作已收口**，剩余仅验收截图覆盖与上列待确认项。
+
+### 批次 1 · P0（必须改：看不懂/内部实现泄露；frontend 一批完成）——**50/50 DONE（主路径截图 PASS；整体 UI 待补状态）**
+
+| # | 位置 | 当前 → 建议（简） | 状态 |
+|---|---|---|---|
+| P0-01 | `strategy/StrategiesView.vue:271` | bwrap 沙箱/DB/Redis → 「策略在隔离运行环境中执行，无法访问数据库、交易凭证或网络」 | DONE |
+| P0-02 | `strategy/components/InstanceStatePanel.vue:470` | 来源 Redis/数据库 → 删除该标签或「状态更新于 HH:mm:ss」 | DONE |
+| P0-03 | `cost/CostProfilesView.vue:419` | fail-closed → 未配置则阻断 | DONE |
+| P0-04 | `cost/CostProfilesView.vue:516` | fail-closed → 将被阻断 | DONE |
+| P0-05 | `cost/CostProfilesView.vue:327` | fail-closed → 回测/实盘将阻断 | DONE |
+| P0-06 | `cost/components/CostProfileCard.vue:75` | 未配置（fail-closed）→ 未配置（将阻断） | DONE |
+| P0-07 | `cost/components/CostProfileFormModal.vue:492,505,518,531` | fail-closed → 回测/实盘将阻断 | DONE |
+| P0-08 | `account/components/AccountFormCard.vue:251` | 实盘 fail-closed 校验 → 按实盘从严校验 | DONE |
+| P0-09 | `account/components/AccountRow.vue:77` | fail-closed → 按实盘从严校验 | DONE |
+| P0-10 | `users/UsersView.vue:247` | M4-F-2/M4-F-3 → 删或「策略隔离与账号隔离」 | DONE |
+| P0-11 | `lib/bar_source.ts:68` | final → 完整行情 | DONE |
+| P0-12 | `lib/bar_source.ts:77` | tick 兜底 → 实时逐笔估算（非正式 K 线） | DONE |
+| P0-13 | `lib/bar_source.ts:88,98,106` | canonical → 正式行情/正式来源 | DONE |
+| P0-14 | `lib/bar_source.ts:171` | 磁盘/ts/定稿 → 该 K 线已存在正式数据，未覆盖 | DONE |
+| P0-15 | `lib/bar_source.ts:181` | 同 ts/canonical → 同一 K 线多源，保留首个正式来源 | DONE |
+| P0-16 | `lib/quote.ts:289` | R-10 → 保证金风控 | DONE |
+| P0-17 | `account/AccountsView.vue:538` | `/me 未返回 id` → 删除 API 路径，写身份未知 | DONE |
+| P0-18 | `strategy/components/StrategyRulesTab.vue:73` | `execution.mode`→ 下一根开盘 | DONE |
+| P0-19 | `strategy/components/StrategyRulesTab.vue:35,43` | STRATEGY_PLAN/PLAN → 执行计划 | DONE |
+| P0-20 | `strategy/StrategyWizardView.vue:212` | kind=CODE → 代码策略 | DONE |
+| P0-21 | `strategy/StrategyWizardView.vue:441` | next_open/TTL → 下一根开盘；删 TTL | DONE |
+| P0-22 | `strategy/components/VersionListCard.vue:40` | `version.kind` → `strategyKindLabel()`（规则/代码/历史策略） | DONE |
+| P0-23 | `strategy/components/StrategyMonitorTab.vue:61` | ROLLING → 换月中 | DONE |
+| P0-24 | `backtest/components/BacktestDetailHeader.vue:67` | tqsdk/TDX L7/L8 → 天勤/通达信 | DONE |
+| P0-25 | `backtest/components/BacktestDetailHeader.vue:70,107` | vendor mapping → 数据映射 | DONE |
+| P0-26 | `lib/protective.ts:288,305` | reduce-only → 只减仓 | DONE |
+| P0-27 | `protection/ProtectiveOrdersPanel.vue:346` | ARMED → 保护中 | DONE |
+| P0-28 | `account/components/AccountRow.vue:241` | PENDING 待执行信号 → 待执行信号 | DONE |
+| P0-29 | `account/components/AccountSwitchModal.vue:132` | DRAINING → 退出中（保护执行） | DONE |
+| P0-30 | `lib/instance_monitor.ts:134,143` | bar/final → K 线/正式行情 | DONE |
+| P0-31 | `components/BacktestTimeline.vue:193` | trigger 周期闭合 bar → 触发周期 K 线收盘 | DONE |
+| P0-32 | `backtest/composables/useBacktestDetail.ts:69,70,82` | L7/L8 换月 → 换月校验 | DONE |
+| P0-33 | `backtest/ScanModal.vue:648` | roll_adjust=none → 固定不复权 | DONE |
+| P0-34 | `backtest/ScanModal.vue:625` | 执行 bar open → 执行周期 K 线开盘 | DONE |
+| P1-01（由 P1 升 P0） | `lib/instance_monitor.ts:254,272,273,385,388` | bar 评估/迟到 bar 丢弃/bar 冲突/信号 bar 闭合/最近 bar → K 线（`bar` 裸词属禁用清单） | DONE |
+| P1-02（由 P1 升 P0） | `strategy/components/InstanceStatePanel.vue:534,580,589,599,607,617` | 本次/最近 bar、bar 源暂停、后端未返回 bar_source → K 线/未返回 K 线来源 | DONE |
+| P1-03（由 P1 升 P0） | `trading-desk/components/KLineDrawer.vue:396` | 该 bar 的成交明细 → 该 K 线的成交明细 | DONE |
+| P1-04（由 P1 升 P0） | `roll/RollsView.vue:122` 及表头「目标执行 bar」 | 目标执行 bar → 目标执行周期 | DONE |
+| P1-05（由 P1 升 P0） | `roll/lib/roll_display.ts:19` | 等待执行 bar → 等待执行周期 | DONE |
+| P1-06（由 P1 升 P0） | `api/rolls.ts:288,329,327` | retained/错过目标执行 bar → 已切出（保留在线）/错过目标执行周期 | DONE |
+| P1-09（由 P1 升 P0） | `strategy/StrategyWizardView.vue:307,480,525` | STRATEGY_PLAN 规则/PLAN → 执行计划（`STRATEGY_PLAN` 属禁用清单） | DONE |
+| P1-10（由 P1 升 P0） | `strategy/StrategyWizardView.vue:480,525,397` | PLAN · custom_code/form_generated → 执行计划 · 自定义代码/表单生成 | DONE |
+| P1-15（由 P1 升 P0） | `strategy/lib/detail_display.ts:63` | 下一根开盘执行（next_open）→ 下一根开盘执行（删英文，`next_open` 属禁用清单） | DONE |
+| P1-19（由 P1 升 P0） | `account/components/AccountRow.vue`（`last_test_msg`） | 原样显示 `last_test_msg`（主错误含英文 API 原文）→ errorText 映射，原文放 title | DONE |
+| P1-20（由 P1 升 P0） | `trading-desk/TradingDeskView.vue:107` | 最近连接测试失败：`last_test_msg` 原文 → 中文摘要 + 原文 tooltip | DONE |
+| P1-21（由 P1 升 P0） | `market/MarketView.vue:549` | 品种列表加载失败：`{{ market.error }}`（API 原文）→ `errorText(market.error)` | DONE |
+| P1-25（由 P1 升 P0） | `roll/RollsView.vue:456` | `{{ risk.severity }}` 裸出 → `severityLabel()`（严重/警告） | DONE |
+| P1-26（由 P1 升 P0） | `protection/ProtectiveOrdersPanel.vue:818` | `{{ riskOf(row).severity }}` 裸出 → `severityLabel()` | DONE |
+| P1-28（由 P1 升 P0） | `strategy/components/StrategyRunCheckCard.vue:30` / `StrategyCodeTab.vue:25` | 分层检查（静态 → 沙箱 → 样例模拟）/隔离沙箱 → 静态检查 → 隔离环境 → 样例模拟（`沙箱` 属禁用清单） | DONE |
+| P1-29（由 P1 升 P0） | `backtest/ScanModal.vue:540` / `components/BacktestTimeline.vue:193` | trigger 周期 → 触发周期 | DONE |
+| P1-22（原 P0/P1 待确认） | `backtest/ScanModal.vue:519,847` 等直接 `{{ error }}` | 已确认主错误可能含 API 原文，已按 P0 修复（统一 `errorText` 包装） | DONE（按 P0 修复） |
+
+### 批次 2 · P1（应改：中英混杂/同义不同词/状态不统一；按页面分 3 批）——**11/11 DONE（主路径截图 PASS）**
+
+| 批次 | 范围 | 编号 | 状态 |
+|---|---|---|---|
+| 2a 策略系 | 向导/详情/版本/规则/监控/运行检查 | P1-07、P1-08、P1-11、P1-12、P1-16、P1-17、P1-18 | DONE |
+| 2b 回测系 | 副标题/详情头/时间线/扫描/创建 | P1-13、P1-14 | DONE |
+| 2c 换月+保护单+账号+成本+行情+工作台 | 剩余 | P1-23、P1-24 | DONE |
+
+> **P1 共 11 条，全部 DONE**（07、08、11、12、13、14、16、17、18、23、24）。已移出：P1-01/02/03/04/05/06/09/10/15/19/20/21/25/26/28/29 共 16 条升 P0（均 DONE）；
+> P1-22 已确认主错误可能含 API 原文、按 P0 修复；P1-27 与 P2-01 合并归 P2（`180s`→3 分钟，不重复）。
+> P1-16/P1-17 保持 P1（`machineStateLabel`/`phaseTagText` 用户自定义值可用「未知（原值）」），本轮已实现。
+> P1 细分见审计报告 §2 P1 表（`/tmp/ui-copy-audit.md`，过程凭证）；执行以 `product.md`
+> 替换表为准。P1 典型：`schema`→参数定义、`severity`→严重/警告、`custom_code/form_generated`→
+> 自定义代码/表单生成、`EXCHANGE_DEFAULT`→交易所基准值。
+
+### 批次 3 · P2（随改动顺带，不单独占批）——**P2-01～06 DONE；P2-07～10 保持；P2-11～17 DONE；P2-18～21 待确认/观察**
+
+- **P2-01～P2-06：DONE**（`180s`→3 分钟、`EXCHANGE_DEFAULT`→交易所基准值、`归一化 CSV`→标准 CSV、
+  标点/引号统一等，已随本批实现）。**P1-27 并入 P2-01**（`SourceBadge.vue:50`「快照超过 180s」→「超过 3 分钟」），不重复立条。
+- **P2-07～P2-10：保持，未改（有理由）**：P2-07「暗色/亮色」、P2-08「异常」与「数据缺口」、
+  P2-09「导出 JSON/CSV」均语义已区分且正确，非文案缺陷；P2-10「更新于 HH:mm:ss」重复是必要的新鲜度标识，保留。
+- **UI 债 P2-11～P2-17：DONE（2026-12-14 修复）**：
+
+| ID | 页面/位置 | 修复摘要 | 状态 |
+|---|---|---|---|
+| P2-11 | `/users` | 最近登录补秒（`HH:mm:ss`） | DONE |
+| P2-12 | `/market` | 说明文字去 ASCII `--`，改中文标点/破折号 | DONE |
+| P2-13 | `/cost` | 1440 统计条加分隔，避免误读 | DONE |
+| P2-14 | `/cost` 卡片 | 「历史 1」补「版本」；来源「手工录入（手工）」去重 | DONE |
+| P2-15 | 策略详情 | 执行计划摘要卡空值显示「—」占位 | DONE |
+| P2-16 | `/rolls` | 空态与页头「预检 / 创建计划」措辞统一 | DONE |
+| P2-17 | `/accounts` | BrokerID/9999 从主告警降级为诊断；「凭证必填」改独立标签，不与状态徽标同形 | DONE |
+
+- **额外 UI 复核文案修复（同批，均已实现）**：回测空态「回溯」、保护单「已落库」、换月子单提示、
+  胜率正号、结算指标说明、行情已收盘重复、行情错误数量、回测分组说明、策略向导逗号文本、
+  换月 `COST_UNKNOWN` 下一步。
+- **新增待确认/观察 4 条（P2-18～P2-21，不阻塞；不属已收口文案）**：
+
+| ID | 项 | 性质 | 状态 |
+|---|---|---|---|
+| P2-18 | 结算指标颜色语义（涨跌/业务状态如何配色） | 产品待定 | OPEN（待产品裁定） |
+| P2-19 | 账号切换无核对入口（切换前确认信息缺失） | UX，非文案 | OPEN |
+| P2-20 | backtest 新建弹窗末字段可能被 footer 遮挡 | **待确认**；若属实按布局 P1 处理，不混作文案 | OPEN（待确认） |
+| P2-21 | 策略/版本业务 ID 是否收进诊断/详情 | P2 观察 | OPEN（观察） |
+
+### 门禁（2026-12-14：已落地并通过）
+
+- `scripts/quality/ui_copy.py check --scope frontend` **已落地**：扫描 `.vue` `<template>` 文本/静态属性与
+  `.ts`/`.vue` `<script>` 中文串中的 P0 禁用词、需求编号与裸 `PLAN/IR/CODE` 等；排除
+  `frontend/tests`、`*.spec.ts`、`node_modules`、生成文件；命中 exit 1，未知 scope/路径错误 exit 2。
+- **结果（2026-12-14）＝ 0 命中**；已接入 `bash scripts/quality/ratchet.sh frontend` 并通过。
+  命令：`python3 scripts/quality/ui_copy.py check --scope frontend`。
+- 自测 `scripts/quality/tests/test_ui_copy.py` **8 passed**。
+- 质量门禁（最终）：全量 Vitest **111 files / 1164 tests passed**；`vue-tsc`/lint/`ratchet frontend` 通过。
+- 文案批次验收必须含 `bash scripts/test/ui_audit.sh copy-audit-p0` 截图，ui 逐张判定（见下「截图证据」）。
+
+> **ui 页面矩阵 / 截图要求**：P0 批必须覆盖 ui 复核报告列出的页面与状态（主标题/主状态/主错误/
+> 空态/阻断态），本表暂不复制页面矩阵；页面级矩阵与截图矩阵由 ui 维护并落到
+> `docs/agents/ui.md`「文案规范落地」，未写入前标「待 ui 补」。
+
+### 截图证据（2026-12-14 final）
+
+- 路径：`backend/data/acceptance/20261214/copy-audit-final/`（`README.md` + 39 张 PNG，gitignored）。
+- 方式：真实 Chromium，1440 + 760 主路径；在 `copy-audit-p0`（14 张）基础上追加
+  login/404/账号表单/亮色/换月需人工等场景。
+- 结论：**P0/P1/P2 主路径 PASS，无 P0/P1 FAIL**。
+- **整体 UI = PARTIAL**：以下状态未覆盖，**未覆盖状态不签 PASS**：
+  - 回测详情 / 扫描结果
+  - 保护单新建 / OCO
+  - 撤单 / 改价 / 平仓确认
+  - 结算详情真实数据
+  - 完整亮色
+- 说明：以上为验收覆盖缺口，不是已覆盖页面的缺陷。
+
+### 下一批（文案已收口，仅余验收覆盖 + 待确认）
+
+1. **补截图状态**：回测详情/扫描结果、保护单新建/OCO、撤单/改价/平仓确认、结算详情真实数据、
+   完整亮色（ui 执行 `bash scripts/test/ui_audit.sh <任务名>`，逐张判定；未覆盖不签 PASS）。
+2. **3 项待确认（不阻塞，非文案缺陷）**：
+   - P2-18 结算指标颜色语义（产品待定）；
+   - P2-19 账号切换核对入口（UX）；
+   - P2-20 backtest 新建弹窗 footer 遮挡（若属实按布局 P1，不混作文案）。
+3. P2-21 策略/版本业务 ID 诊断归位为 P2 观察项，不占下一批。<br>
+   **文案规范与清理工作至此收口**；后续仅补上列截图覆盖与 3 项待确认，不再新增文案条目。
+
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
 > 记录格式：现象用用户原话级描述（不需要术语），"翻译"列由 agent 补（违反的体验原则 + 正确范式）。

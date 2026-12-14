@@ -211,9 +211,9 @@ describe("新建策略向导", () => {
     await flushPromises();
 
     expect(byTestId("stage-chain")).not.toBeNull();
-    expect(bodyText()).toContain("信号在 trigger 周期闭合 bar 产生；订单在下一根执行周期开盘执行。");
-    expect(bodyText()).toContain("下一根开盘（next_open）");
-    expect(bodyText()).toContain("不设等待根数 / TTL");
+    expect(bodyText()).toContain("信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。");
+    expect(bodyText()).toContain("下一根开盘");
+    expect(bodyText()).toContain("不设等待根数。");
   });
 
   it("阶段名为空时阻断下一步，并在顶部汇总第 2 步问题", async () => {
@@ -292,8 +292,8 @@ describe("新建策略向导", () => {
 
     expect(byTestId("code-editor-stub")).not.toBeNull();
     expect(byTestId("custom-rule-id-0")).not.toBeNull();
-    expect(bodyText()).toContain("STRATEGY_PLAN 规则");
-    expect(bodyText()).toContain("参数定义（PARAM_SCHEMA）");
+    expect(bodyText()).toContain("执行计划规则");
+    expect(bodyText()).toContain("参数定义");
     expect(bodyText()).toContain("ctx.set_phase");
     const textareas = Array.from(document.querySelectorAll("textarea"));
     expect(textareas.every((item) => !item.value.includes('"schema_version"'))).toBe(true);

@@ -217,7 +217,7 @@ function actionHint(index: number): string {
           />
         </label>
         <label class="meta-field">
-          <span class="meta-label">冷却（执行周期 bar）</span>
+          <span class="meta-label">冷却（执行周期 K 线）</span>
           <n-input-number
             :value="stage.cooldown"
             size="small"

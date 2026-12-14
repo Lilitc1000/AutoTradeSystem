@@ -47,7 +47,7 @@ const label = computed(() =>
     <span v-if="failed" class="source-stale">刷新失败，展示的可能是上次数据</span>
     <span v-else-if="isSettlement" class="source-stale">历史结算单，非实时资金</span>
     <span v-else-if="stale" class="source-stale">
-      快照超过 {{ SNAPSHOT_STALE_MS / 1000 }}s 或时间缺失，可能陈旧
+      快照超过 {{ SNAPSHOT_STALE_MS / 60000 }} 分钟或时间缺失，可能已过期
     </span>
     <span v-else-if="!isBroker" class="source-stale">非柜台权威</span>
   </span>

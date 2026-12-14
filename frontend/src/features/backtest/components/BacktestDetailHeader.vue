@@ -64,10 +64,10 @@ function reportMetric(key: string): string | number | null {
     换月事件 {{ selectedMeta.rollVerified }} 个已验证，{{ selectedMeta.rollUnverified }} 个未验证；未验证事件可能影响换月附近盈亏。
   </n-alert>
   <n-alert v-if="selectedMeta.rollTqsdk > 0" type="info" :bordered="false" class="page-alert">
-    本报告有 {{ selectedMeta.rollTqsdk }} 个换月边界价格来自 tqsdk 合约级报价，不是 TDX L7/L8 原始价。
+    本报告有 {{ selectedMeta.rollTqsdk }} 个换月边界价格来自天勤合约级报价，不是通达信原始逐笔价。
   </n-alert>
   <n-alert v-if="selectedMeta.rollMappingExceptions > 0" type="warning" :bordered="false" class="page-alert">
-    其中 {{ selectedMeta.rollMappingExceptions }} 个是显式接受的 vendor mapping 例外，换月日期/合约口径需留意。
+    其中 {{ selectedMeta.rollMappingExceptions }} 个是显式接受的数据映射例外，换月日期/合约口径需留意。
   </n-alert>
 
   <!-- R-11.5（Q12=A）：一行主指标 + 次要信息 tooltip；原 6 指标卡保留。 -->
@@ -104,7 +104,7 @@ function reportMetric(key: string): string | number | null {
         </template>
         <div class="summary-tooltip">
           <div>已验证 {{ selectedMeta.rollVerified }} · 未验证 {{ selectedMeta.rollUnverified }}</div>
-          <div>tqsdk 边界价 {{ selectedMeta.rollTqsdk }} · mapping 例外 {{ selectedMeta.rollMappingExceptions }}</div>
+          <div>天勤边界价 {{ selectedMeta.rollTqsdk }} · 数据映射例外 {{ selectedMeta.rollMappingExceptions }}</div>
           <div>复权方式 {{ selectedMeta.rollAdjust }}</div>
           <div
             v-if="

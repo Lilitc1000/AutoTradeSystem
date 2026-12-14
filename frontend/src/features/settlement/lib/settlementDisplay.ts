@@ -34,7 +34,7 @@ export function isoDay(ts: number): string {
 }
 
 export function formatLabel(format: SettlementFormat): string {
-  return format === "ctp" ? "CTP 标准文本" : "归一化 CSV";
+  return format === "ctp" ? "CTP 标准文本" : "标准 CSV";
 }
 
 /** 内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */

@@ -13,6 +13,20 @@
 
 export type ParamFieldType = "int" | "float" | "bool" | "string" | "enum";
 
+const PARAM_TYPE_LABELS: Record<ParamFieldType, string> = {
+  int: "数字",
+  float: "数字",
+  bool: "布尔",
+  string: "文本",
+  enum: "枚举",
+};
+
+/** 参数类型 → 中文标签；未知类型不伪造含义，显示「未知（原值）」。 */
+export function paramTypeLabel(type: string | null | undefined): string {
+  if (!type) return "未知";
+  return PARAM_TYPE_LABELS[type as ParamFieldType] ?? `未知（${type}）`;
+}
+
 export interface ParamOption {
   label: string;
   /** 与 Naive UI Select 选项一致：只允许字符串/数字（布尔枚举转字符串）。 */

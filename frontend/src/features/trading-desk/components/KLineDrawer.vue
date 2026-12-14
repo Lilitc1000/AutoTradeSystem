@@ -393,7 +393,7 @@ watch(interval, () => {
             <span v-if="selectedBarTs" class="num text-tertiary">{{ brokerTradeTime(selectedBarTs) }}</span>
           </div>
           <p v-if="selectedBarTrades.length === 0" class="text-tertiary trade-col-empty" data-testid="kline-drawer-trade-empty">
-            点击图中成交标记查看该 bar 的成交明细。
+            点击图中成交标记查看该 K 线的成交明细。
           </p>
           <button
             v-for="row in selectedBarTrades"

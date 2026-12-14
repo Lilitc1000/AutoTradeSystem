@@ -160,9 +160,9 @@ export function rollCostCell(value: string | null | undefined): string {
 }
 
 export function rollSourceLabel(event: { source?: string; mapping_override?: string }): string {
-  if (event.mapping_override) return "mapping 例外";
-  if (event.source === "tqsdk") return "tqsdk 边界价";
-  return "TDX";
+  if (event.mapping_override) return "数据映射例外";
+  if (event.source === "tqsdk") return "天勤边界价";
+  return "通达信";
 }
 
 export function rollSourceType(

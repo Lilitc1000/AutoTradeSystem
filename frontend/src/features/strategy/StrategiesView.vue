@@ -152,9 +152,9 @@ function fmtTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function openDetail(item: StrategyBrief) {
@@ -268,7 +268,7 @@ function onAccountChanged() {
       </div>
     </n-alert>
     <n-alert type="info" :bordered="false" class="page-alert">
-      策略执行在每实例 bwrap 沙箱内运行（无 DB/Redis/CTP 凭证、无网络）；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘，绑定实盘账号还需管理员开通实盘权限。
+      策略在隔离运行环境中执行，无法访问数据库、交易凭证或网络，避免误操作与凭证泄露；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘，绑定实盘账号还需管理员开通实盘权限。
     </n-alert>
     <n-alert
       v-if="tradeAccounts.loaded && !hasActiveAccount"

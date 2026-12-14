@@ -145,7 +145,7 @@ describe("价格展示", () => {
 });
 
 describe("来源徽标", () => {
-  it("LIVE CTP → CTP 实盘；SIM TQ → TQ 仿真；研究 → TQ 研究", () => {
+  it("LIVE CTP → CTP 实盘；SIM TQ → TQ 仿真；研究 → 天勤研究", () => {
     // CTP 实盘主报价用 primary（蓝），不得与「行情不可用」的 error（红）同色。
     expect(quoteSourceBadge(quote(), NOW)).toEqual({ label: "CTP 实盘", type: "primary" });
     expect(
@@ -155,7 +155,7 @@ describe("来源徽标", () => {
       ),
     ).toEqual({ label: "TQ 仿真", type: "success" });
     expect(quoteSourceBadge(quote({ quality: "research_only" }), NOW)).toEqual({
-      label: "TQ 研究",
+      label: "天勤研究",
       type: "info",
     });
     expect(quoteSourceBadge(quote({ quality: "unavailable" }), NOW)).toEqual({
@@ -648,7 +648,7 @@ describe("SSE tick 不得升级已锁定的质量", () => {
     );
     expect(merged.quality).toBe("research_only");
     expect(quoteIsExecutable(merged, NOW)).toBe(false);
-    expect(quoteSourceBadge(merged, NOW).label).toBe("TQ 研究");
+    expect(quoteSourceBadge(merged, NOW).label).toBe("天勤研究");
   });
 
   it("跨源 tick 也不能把 unavailable 快照升级为可显示（整块切换保留锁定质量）", () => {

@@ -31,6 +31,7 @@ import {
 } from "../../../lib/accountAuth";
 import {
   type AccountEnvironment,
+  brokerHintDetail,
   brokerHintWarning,
   environmentLabel,
   environmentTagType,
@@ -248,7 +249,7 @@ function submit(): void {
               @update:value="onEnvironmentChange"
             />
             <span class="form-hint dim">
-              环境由账号所有者创建时显式选择，系统不按前置地址或 BrokerID 自动判断；未设置按实盘 fail-closed 校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
+              环境由账号所有者创建时显式选择，系统不按前置地址或柜台标识自动判断；未设置时按实盘从严校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
             </span>
             <n-alert
               v-if="formUnknownHint"
@@ -267,7 +268,9 @@ function submit(): void {
               class="env-form-alert"
               data-testid="account-env-form-warning"
             >
-              {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
+              <span :title="brokerHintDetail(form.broker_id)">
+                {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
+              </span>
             </n-alert>
           </div>
         </template>
@@ -281,7 +284,7 @@ function submit(): void {
               {{ environmentLabel(form.environment) }}
             </n-tag>
             <span class="dim" data-testid="account-env-readonly-hint">
-              环境创建后不可修改（避免绑定实例运行中 SIM→LIVE）；如需纠正请联系管理员。
+              环境创建后不可修改（避免绑定实例运行中从仿真切到实盘）；如需纠正请联系管理员。
             </span>
           </n-space>
         </template>

@@ -108,6 +108,10 @@ run_suppression_policy() {
   "$PYTHON" "$SCRIPT_DIR/suppression_policy.py" check "$@"
 }
 
+run_ui_copy() {
+  "$PYTHON" "$SCRIPT_DIR/ui_copy.py" check --scope frontend
+}
+
 run_frontend_boundaries_baseline() {
   local args=()
   if [ -n "$UPDATE" ]; then
@@ -191,6 +195,7 @@ run_frontend() {
   run_duplication frontend "${STAGED_ARGS[@]}" || status=1
   run_frontend_boundaries || status=1
   run_suppression_policy "${STAGED_ARGS[@]}" || status=1
+  run_ui_copy || status=1
   # 前端 ESLint/knip/madge 不在本入口：见 frontend/package.json 的 quality 脚本。
   return "$status"
 }

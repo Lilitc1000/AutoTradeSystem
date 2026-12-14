@@ -27,7 +27,7 @@ defineProps<{
     <div class="run-check-body" data-testid="run-check-panel">
       <div v-if="busy === 'check'" class="run-check-running" data-testid="run-check-running">
         <n-spin size="small" />
-        <span>正在执行分层检查（静态 → 沙箱 → 样例模拟）…</span>
+        <span>正在执行分层检查（静态检查 → 隔离环境 → 样例模拟）…</span>
       </div>
 
       <template v-else-if="report">

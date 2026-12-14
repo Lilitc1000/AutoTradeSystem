@@ -18,8 +18,8 @@ import {
   FEE_BUCKETS,
   marginText,
   modeText,
-  noteText,
   slippageText,
+  sourceNote,
   sourceText,
 } from "../lib/costFormat";
 
@@ -72,7 +72,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
             {{ modeText(current.commission_mode) }}
           </n-tag>
         </template>
-        <span v-else class="source-pill source-warn">未配置（fail-closed）</span>
+        <span v-else class="source-pill source-warn">未配置（将阻断）</span>
       </div>
       <n-space v-if="current" align="center" :size="8">
         <span class="dim num">生效 {{ current.effective_from }}</span>
@@ -82,7 +82,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
           data-testid="cost-history-toggle"
           @click="emit('toggle-history')"
         >
-          历史 {{ props.versions?.length }}
+          历史版本 {{ props.versions?.length }}
         </n-button>
         <n-button
           v-if="isAdmin"
@@ -111,7 +111,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
         class="cost-default-strip"
         data-testid="cost-ex-default"
       >
-        EXCHANGE_DEFAULT 基准：交易所标准 + 0.01 元/手、保证金交易所、滑点 0；
+        交易所基准：交易所标准 + 0.01 元/手、保证金交易所、滑点 0；
         请按交易所公告/结算单校准后再用于实盘。
       </div>
 
@@ -133,8 +133,13 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
         </div>
       </div>
 
-      <div class="cost-note" :title="current.note ?? ''">
-        <span class="label">说明</span>{{ noteText(current.note) }}
+      <div class="cost-note" data-testid="cost-note">
+        <span class="label">数据说明</span>
+        <span>{{ sourceNote(current.source) }}；按交易所公告/结算单校准。</span>
+        <details v-if="current.note" class="cost-note-detail">
+          <summary>查看原始说明</summary>
+          <p class="cost-note-raw">{{ current.note }}</p>
+        </details>
       </div>
 
       <div v-if="expanded" class="cost-history" data-testid="cost-history">
@@ -157,8 +162,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
               <td class="num">v{{ version.version }}</td>
               <td class="num">{{ version.effective_from }}</td>
               <td>
-                {{ sourceText(version.source) }}
-                <span class="dim">· {{ calibrationText(version.source) }}</span>
+                {{ sourceNote(version.source) }}
               </td>
               <td>{{ modeText(version.commission_mode) }}</td>
               <td
@@ -271,6 +275,20 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
   font-size: 12px;
   color: var(--text-secondary);
   line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.cost-note-detail {
+  margin-top: 4px;
+}
+.cost-note-detail summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+}
+.cost-note-raw {
+  margin: 6px 0 0;
+  color: var(--text-tertiary);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .cost-history {

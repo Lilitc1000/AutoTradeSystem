@@ -35,20 +35,20 @@ function onTab(value: string | number): void {
         <span v-if="props.selected?.version === props.currentVersion" class="editor-sub">当前版本</span>
         <span v-else class="editor-sub">历史版本（保存将创建新版本）</span>
       </div>
-      <span class="editor-meta num">{{ props.selected?.code_hash?.slice(0, 12) ?? "-" }}</span>
+      <span class="editor-meta num">版本指纹 {{ props.selected?.code_hash?.slice(0, 12) ?? "-" }}</span>
     </div>
 
     <n-alert v-if="props.legacy" type="warning" :bordered="false" class="editor-alert">
-      历史策略（LEGACY）只读：规则、参数与源码仅展示，不提供“用旧运行时试跑”入口。
+      历史策略只读：规则、参数与源码仅展示，不提供「用旧运行时试跑」入口。
     </n-alert>
     <n-alert v-else-if="props.running" type="info" :bordered="false" class="editor-alert">
       该策略存在运行中实例：代码、参数与风控只读；停止实例后可编辑并保存新版本。
     </n-alert>
     <n-alert v-else-if="props.kind === 'IR'" type="info" :bordered="false" class="editor-alert">
-      IR 规则/条件/状态机只读；可调整参数后保存新版本（PLAN/IR 随版本冻结）。
+      规则策略（IR）：规则/条件/状态机只读；可调整参数后保存新版本（执行计划随版本冻结）。
     </n-alert>
     <n-alert v-else-if="props.kind === 'CODE'" type="info" :bordered="false" class="editor-alert">
-      可编辑源码与参数并保存新版本；PLAN 元数据随版本冻结，源码入口类与 PLAN 规则按顺序一一对应。
+      可编辑源码与参数并保存新版本；执行计划元数据随版本冻结，源码入口类与执行计划规则按顺序一一对应。
     </n-alert>
     <n-alert v-else-if="!props.canModifyVersion" type="info" :bordered="false" class="editor-alert">
       该版本为只读快照。

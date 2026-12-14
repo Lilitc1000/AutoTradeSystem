@@ -525,14 +525,14 @@ export function useStrategyWizard() {
         );
         checkState.value = {
           ok: true,
-          text: `PLAN 校验通过（${result.plan_hash.slice(0, 12)}）`,
+          text: `执行计划校验通过（版本指纹 ${result.plan_hash.slice(0, 12)}）`,
           warnings: (result.warnings ?? []).map((item) => item.message ?? "").filter(Boolean),
         };
       } else if (!isTemplate.value) {
         const result = await strategiesApi.irValidate(built.value.plan, built.value.ir as unknown as Record<string, unknown>);
         checkState.value = {
           ok: true,
-          text: `PLAN + IR 校验通过（compiled ${result.compiled_hash.slice(0, 12)}）`,
+          text: `执行计划与规则校验通过（规则指纹 ${result.compiled_hash.slice(0, 12)}）`,
           warnings: (result.warnings ?? []).map((item) => item.message ?? "").filter(Boolean),
         };
       } else {

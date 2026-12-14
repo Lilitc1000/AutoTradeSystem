@@ -52,6 +52,7 @@ import {
   type InstrumentTreeNode,
 } from "../../lib/instrumentGroups";
 import { validateDateRange } from "../../lib/backtest_display";
+import { errorText } from "../../lib/errors";
 import { changeClass, fmt } from "../../lib/format";
 import type { RollAdjustMode } from "../../api/backtest";
 import type { StrategyKind } from "../../api/strategies";
@@ -516,7 +517,7 @@ function onShow(value: boolean): void {
     >
     <div data-testid="backtest-scan-config-view">
     <n-alert v-if="error" type="error" :bordered="false" class="page-alert" data-testid="backtest-scan-error">
-      <div>{{ error }}</div>
+      <div>{{ errorText(error) }}</div>
       <div v-if="errorCode" class="scan-error-next">
         下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。
       </div>
@@ -537,7 +538,7 @@ function onShow(value: boolean): void {
       class="page-alert"
       data-testid="backtest-scan-ir-plan-locked"
     >
-      IR 扫描按策略 PLAN 固定品种与周期，表单不可修改；参数网格仍来自最新版本 schema。
+      规则策略扫描按执行计划固定品种与周期，表单不可修改；参数网格仍来自最新版本的参数定义。
     </n-alert>
     <n-form label-placement="top" size="small">
       <n-form-item label="品种" required>
@@ -604,7 +605,7 @@ function onShow(value: boolean): void {
           </div>
           <div v-else class="field-hint">
             {{ isIr
-              ? "候选 = 参数网格组合；IR 无信号周期维度，周期按 PLAN 固定。"
+              ? "候选 = 参数网格组合；规则策略无信号周期维度，周期按执行计划固定。"
               : "候选 = 信号周期 × 参数网格；执行周期真实参与成交。" }}
           </div>
         </div>
@@ -621,8 +622,8 @@ function onShow(value: boolean): void {
           />
           <div class="field-hint">
             {{ isIr
-              ? "执行周期来自策略 PLAN，不可修改。"
-              : "执行周期可快于或慢于信号周期；慢执行由后端在下一根执行 bar open 前重确认后成交。" }}
+              ? "执行周期来自执行计划，不可修改。"
+              : "执行周期可快于或慢于信号周期；慢执行会在下一根执行周期 K 线开盘前重新确认后成交。" }}
           </div>
         </div>
       </n-form-item>
@@ -645,7 +646,7 @@ function onShow(value: boolean): void {
       <n-form-item v-else label="复权方式">
         <div class="field-block">
           <div class="field-hint" data-testid="backtest-scan-roll-adjust-ir-note">
-            IR 扫描不适用复权，内部固定不复权（roll_adjust=none）。
+            规则策略扫描不适用复权，固定为不复权。
           </div>
         </div>
       </n-form-item>
@@ -730,7 +731,7 @@ function onShow(value: boolean): void {
               />
             </div>
           </div>
-          <div class="field-hint">初值取自策略最新版本参数与 schema；缺失时用默认值。</div>
+          <div class="field-hint">初值取自策略最新版本参数与参数定义；缺失时用默认值。</div>
         </div>
       </n-form-item>
 
@@ -835,7 +836,7 @@ function onShow(value: boolean): void {
           class="field-hint scan-ir-result-note"
           data-testid="backtest-scan-ir-result-note"
         >
-          实际评估周期以 PLAN / 顶层 signal_intervals 为准；结果行展示最短评估周期。
+          实际评估周期以执行计划为准；结果行展示最短评估周期。
         </div>
         <n-alert
           v-if="error"
@@ -844,7 +845,7 @@ function onShow(value: boolean): void {
           class="page-alert scan-result-alert"
           data-testid="backtest-scan-error"
         >
-          <div>{{ error }}</div>
+          <div>{{ errorText(error) }}</div>
           <div class="scan-error-next">
             <template v-if="errorCode">
               下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。
@@ -959,7 +960,7 @@ function onShow(value: boolean): void {
             已取消等待；可返回配置修改，或直接重新扫描。
           </div>
           <div v-else class="scan-hint">
-            填写网格后点击“开始扫描”；参数组合较多时会同步计算，请等待返回。
+            填写网格后点击「开始扫描」；参数组合较多时会同步计算，请等待返回。
           </div>
         </n-spin>
       </div>

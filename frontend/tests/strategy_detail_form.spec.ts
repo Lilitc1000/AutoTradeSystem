@@ -99,7 +99,7 @@ describe("buildVersionPayload", () => {
     const noPlan = buildVersionPayload(formInput({ version: formVersion({ plan: null }), detail: formDetail({ plan: null }) }));
     expect(noPlan).toMatchObject({
       ok: false,
-      message: "该版本缺少 STRATEGY_PLAN，不能保存新版本；请通过新建向导创建策略",
+      message: "该版本缺少执行计划，不能保存新版本；请通过新建向导创建策略",
       submitAttempted: false,
     });
   });
@@ -132,7 +132,7 @@ describe("buildVersionPayload", () => {
     );
     expect(missingIr).toMatchObject({
       ok: false,
-      message: "该 IR 版本缺少 IR 本体，不能保存新版本；请通过新建向导创建策略",
+      message: "该规则策略版本缺少规则定义本体，不能保存新版本；请通过新建向导创建策略",
     });
 
     const readonly = buildVersionPayload(formInput({ riskEditable: false }));

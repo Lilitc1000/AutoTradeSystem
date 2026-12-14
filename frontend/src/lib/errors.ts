@@ -81,8 +81,8 @@ const CODE_HINTS: Record<string, string> = {
   // 挂单 amend/撤单（C05/C04，system-trading.md「挂单 amend 与撤单失败语义」）：
   // 504 绝不重下、502 旧单已撤需手动重下，下一步必须按 code 说清。
   ORDER_NOT_FOUND: "请刷新挂单列表；该单可能已成交、已撤销或不属于当前账号",
-  NO_ACTIVE_ACCOUNT: "请先在“交易账号”页激活账号后再操作",
-  ORDER_NOT_AMENDABLE: "仅 PENDING/SUBMITTED 的手动单可改；部分成交或已终态请撤单后手动重下",
+  NO_ACTIVE_ACCOUNT: "请先在「交易账号」页激活账号后再操作",
+  ORDER_NOT_AMENDABLE: "仅待报/已报的手动单可改；部分成交或已终态请撤单后手动重下",
   ORDER_NOT_AMENDABLE_STRATEGY: "策略单不能改价/改量，请撤单后由策略重新下单",
   ORDER_AMEND_IN_PROGRESS: "该挂单正在处理上一次改单，请勿重复提交，稍候刷新确认结果",
   AMEND_NO_CHANGE: "请修改限价或目标总数量后再提交",
@@ -101,7 +101,7 @@ const CODE_HINTS: Record<string, string> = {
   TRIGGER_PRICE_OUT_OF_RANGE: "请按持仓均价调整触发价：多头止损需低于均价、止盈需高于均价",
   TRAILING_DEPRECATED: "移动止损已下线，请改为手动更新止损价",
   TRAILING_LEGACY_READONLY: "该保护单使用已下线的移动止损，只能查看或撤销",
-  PROTECTIVE_NOT_ARMED: "仅“保护中”的保护单可修改，请刷新确认状态",
+  PROTECTIVE_NOT_ARMED: "仅「保护中」的保护单可修改，请刷新确认状态",
   OCO_NOT_EDITABLE: "OCO 组内已有触发或撤销的腿，请刷新后确认",
   OCO_NOT_FOUND: "OCO 组不存在或已被撤销，请刷新列表",
   OCO_NO_CHANGE: "请先修改价格再提交",
@@ -115,7 +115,7 @@ const CODE_HINTS: Record<string, string> = {
   ROLL_PLAN_EXISTS: "已存在进行中的同品种换月计划，请刷新列表查看",
   VALIDATION_ERROR: "请检查必填项与格式后重试",
   // 成本配置：未配置 fail-closed，不提示“使用默认值”。
-  COST_PROFILE_NOT_FOUND: "该品种尚未配置成本版本（回测/实盘会 fail-closed），请由管理员新增版本",
+  COST_PROFILE_NOT_FOUND: "该品种尚未配置成本版本（回测/实盘将阻断），请由管理员新增版本",
   COST_PROFILE_INCOMPLETE: "成本字段缺失或非法，请检查交易所保证金率、费率与生效日后重试",
   COST_PROFILE_OVERLAP: "新版本生效日必须晚于该品种最新版本，请调整生效日期",
   COST_PROFILE_FORBIDDEN: "仅管理员可新增成本版本，请联系管理员",
@@ -146,7 +146,7 @@ function _businessHint(message: string): string | null {
     return "请刷新持仓，按柜台可平数量调整后重试";
   }
   if (/未激活交易账号|未登录交易账号/.test(message)) {
-    return "请先在“交易账号”页激活账号";
+    return "请先在「交易账号」页激活账号";
   }
   if (/柜台同步中|快照不可用|对账未通过/.test(message)) {
     return "请稍候刷新持仓后重试";

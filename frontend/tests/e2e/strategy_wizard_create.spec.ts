@@ -70,8 +70,8 @@ test.describe("新建策略向导（真实后端）", () => {
 
     const id = await submitAndGetId(page);
     try {
-      await expect(page.getByTestId("strategy-kind")).toContainText("IR 规则");
-      await expect(page.getByText(/PLAN v1/)).toBeVisible();
+      await expect(page.getByTestId("strategy-kind")).toContainText("规则策略");
+      await expect(page.getByText(/执行计划 v1/)).toBeVisible();
       await expect(page.getByTestId("strategy-rules")).toBeVisible();
       // P-31：规则卡动作复用 IR 的 lots 映射，与状态机表格一致显示「按风险」。
       const ruleCard = page.getByTestId("rule-card-main");
@@ -97,8 +97,8 @@ test.describe("新建策略向导（真实后端）", () => {
 
     const id = await submitAndGetId(page, 1);
     try {
-      await expect(page.getByTestId("strategy-kind")).toContainText("自定义代码");
-      await expect(page.getByText(/PLAN v1/)).toBeVisible();
+      await expect(page.getByTestId("strategy-kind")).toContainText("代码策略");
+      await expect(page.getByText(/执行计划 v1/)).toBeVisible();
     } finally {
       await cleanup(page, id);
     }
@@ -118,8 +118,8 @@ test.describe("新建策略向导（真实后端）", () => {
 
     const id = await submitAndGetId(page);
     try {
-      await expect(page.getByTestId("strategy-kind")).toContainText("自定义代码");
-      await expect(page.getByText(/PLAN v1/)).toBeVisible();
+      await expect(page.getByTestId("strategy-kind")).toContainText("代码策略");
+      await expect(page.getByText(/执行计划 v1/)).toBeVisible();
       await expect(page.getByTestId("strategy-rules").getByText("表单生成")).toBeVisible();
     } finally {
       await cleanup(page, id);

@@ -467,7 +467,6 @@ const timelineDisabledReason = computed(() => {
             异常 <b class="num">{{ stats.abnormalSymbols }}</b>
           </span>
           <span class="stat">更新于 <b class="num">{{ shortTime(stats.updatedAt) }}</b></span>
-          <span v-if="state" class="stat stat-source">来源 {{ state.source === "redis" ? "Redis" : "数据库" }}</span>
         </div>
         <div class="execution-line">
           执行时点：{{ executionText || "未声明" }}
@@ -520,7 +519,7 @@ const timelineDisabledReason = computed(() => {
             <span>当前阶段</span>
             <span>状态机</span>
             <span>原因</span>
-            <span>本次 / 最近 bar</span>
+            <span>本次 / 最近 K 线</span>
             <span>持仓</span>
             <span>最后更新</span>
             <span class="actions-head">操作</span>
@@ -569,17 +568,17 @@ const timelineDisabledReason = computed(() => {
                 size="tiny"
                 :bordered="false"
                 :type="barSourceTagType(row.barSource)"
-                :title="row.lastBarText !== '—' ? `本次评估来源；最近 bar ${row.lastBarText}` : undefined"
+                :title="row.lastBarText !== '—' ? `本次评估来源；最近 K 线 ${row.lastBarText}` : undefined"
                 :data-testid="`monitor-bar-source-${row.symbol}-${row.ruleId}`"
               >
                 {{ barSourceLabel(row.barSource) }}
               </n-tag>
-              <span v-else class="undeclared" title="后端未返回 bar_source，不伪造来源">未声明</span>
+              <span v-else class="undeclared" title="未返回 K 线来源，不伪造来源">未声明</span>
               <span
                 class="bar-ts num"
                 :data-testid="`monitor-last-bar-${row.symbol}-${row.ruleId}`"
               >
-                最近 bar {{ row.lastBarTs ? shortTime(row.lastBarTs) : row.lastBarText }}
+                最近 K 线 {{ row.lastBarTs ? shortTime(row.lastBarTs) : row.lastBarText }}
                 <template v-if="row.lastBarSource">
                   · 来源
                   <n-tag
@@ -606,7 +605,7 @@ const timelineDisabledReason = computed(() => {
                 :title="barSourceAlertText(row.reason) ?? undefined"
                 :data-testid="`monitor-bar-paused-${row.symbol}-${row.ruleId}`"
               >
-                bar 源暂停
+                K 线来源暂停
               </span>
             </span>
             <span class="position-cell" :class="{ 'is-empty': !row.hasPosition }">{{ row.positionText }}</span>
@@ -650,7 +649,7 @@ const timelineDisabledReason = computed(() => {
             @update:value="(value: string) => { eventTypeFilter = value; void loadEvents(); }"
           />
           <span class="section-hint">
-            实时：最新在上；信号时间 = trigger bar 闭合，执行时间 = 下一根执行周期开盘，成交时间 = 柜台/事件回报。
+            实时：最新在上；信号时间 = 触发周期 K 线收盘，执行时间 = 下一根执行周期开盘，成交时间 = 柜台/事件回报。
           </span>
           <span v-if="eventsMatched > 0" class="section-hint num">
             <template v-if="eventsTruncated">
@@ -753,9 +752,6 @@ const timelineDisabledReason = computed(() => {
 }
 .stat-error b {
   color: var(--error, #e5484d);
-}
-.stat-source {
-  color: var(--text-tertiary);
 }
 .execution-line {
   font-size: 12px;

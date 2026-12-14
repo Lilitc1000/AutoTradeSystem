@@ -206,14 +206,14 @@ const {
                 </button>
               </div>
               <div v-else class="template-note">
-                {{ selectedTemplate?.description || "模板策略由服务端内置规则与 PLAN。" }}
+                {{ selectedTemplate?.description || "模板策略由服务端内置规则与执行计划。" }}
               </div>
               <n-alert v-if="isTemplate" type="info" :bordered="false" class="page-alert">
-                模板策略由服务端自动生成 STRATEGY_PLAN 与代码入口（kind=CODE），无需在此填写规则或 PLAN。
+                模板策略由系统自动生成执行计划与代码入口（代码策略），无需在此填写规则或执行计划。
               </n-alert>
             </template>
             <div v-else class="mode-hint">
-              自定义策略使用 CodeMirror 编辑代码，并必须填写 PLAN 元数据；不出现规则/条件/状态机表单，也没有 JSON 文本域。
+              自定义策略使用代码编辑器编辑代码，并必须填写执行计划元数据；不提供规则/条件/状态机表单。
             </div>
 
             <n-form-item label="策略名称" required :data-issue-field="'name'">
@@ -253,7 +253,7 @@ const {
                   {{ liquidityNotice }}
                 </n-alert>
                 <div class="field-hint">
-                  散户组高/中评级默认勾选；门槛组不默认。全部品种均可手动勾选，不支持逗号文本输入。
+                  默认勾选常用评级，可手动调整。
                 </div>
                 <div v-for="(message, index) in fieldMessages('universe')" :key="index" class="field-error">
                   {{ message }}
@@ -299,12 +299,12 @@ const {
               </label>
             </div>
             <n-alert type="info" :bordered="false" class="page-alert">
-              PLAN 是只读的执行元数据（规则 id / 名称 / 摘要 / 执行周期），不参与执行；规则 id 必须与代码入口一一对应。
+              执行计划是只读的执行元数据（规则 id / 名称 / 摘要 / 执行周期），不参与执行；规则 id 必须与代码入口一一对应。
             </n-alert>
 
             <div class="custom-rules">
               <div class="rules-head">
-                <span class="section-label">STRATEGY_PLAN 规则</span>
+                <span class="section-label">执行计划规则</span>
                 <n-button size="tiny" tertiary @click="addCustomRule">添加规则</n-button>
               </div>
               <div v-for="(rule, index) in customRules" :key="index" class="custom-rule-row">
@@ -351,7 +351,7 @@ const {
             </div>
 
             <div class="fixed-hint">
-              信号在评估周期闭合 bar 产生；订单在下一根执行周期开盘执行。
+              信号在评估周期 K 线收盘时产生；订单在下一根执行周期开盘执行。
             </div>
             <n-divider />
             <div class="section-label" data-issue-field="code">策略代码</div>
@@ -361,10 +361,10 @@ const {
             </div>
             <div class="field-hint code-hint">
               建议在关键节点调用 <code>ctx.set_phase("阶段名")</code> 与 <code>ctx.set_reason("原因")</code>；
-              未声明阶段时，监控页显示“未声明”，不展示时间线。交易动作只能走 SDK → OrderIntent → 风控。
+              未声明阶段时，监控页显示「未声明」，不展示时间线。策略动作统一进入风控校验。
             </div>
             <div class="condition-block" data-issue-field="params">
-              <div class="section-label">参数定义（PARAM_SCHEMA）</div>
+              <div class="section-label">参数定义</div>
               <param-schema-editor v-model="customDefinitions" />
               <div v-for="(message, index) in fieldMessages('params')" :key="index" class="field-error">
                 {{ message }}
@@ -404,7 +404,7 @@ const {
                 >{{ message }}</span>
               </label>
               <label class="rule-item" data-issue-field="trigger">
-                <span class="rule-label">trigger 周期（必填）</span>
+                <span class="rule-label">触发周期（必填）</span>
                 <n-select
                   v-model:value="trigger"
                   :options="triggerOptions"
@@ -433,12 +433,12 @@ const {
               </label>
             </div>
             <div class="fixed-hint">
-              信号在 trigger 周期闭合 bar 产生；订单在下一根执行周期开盘执行。
+              信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。
             </div>
 
             <div class="execution-banner">
               <span class="banner-dot" />
-              执行时点：{{ TIMEFRAME_LABEL[execution] }} 下一根开盘（next_open）；不设等待根数 / TTL。
+              执行时点：{{ TIMEFRAME_LABEL[execution] }} 下一根开盘；不设等待根数。
             </div>
 
             <stage-chain-editor
@@ -461,11 +461,11 @@ const {
             <div v-else class="chain-text">{{ chain.join(" → ") }}</div>
             <div v-if="!isTemplate" class="plan-preview num">
               <template v-if="creationMode === 'custom'">
-                PLAN · custom_code · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }}
+                执行计划 · 自定义代码 · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }}
                 → 执行 {{ customExecution }} · 规则 {{ customRules.length }} 条
               </template>
               <template v-else>
-                PLAN · form_generated · 品种 {{ universeText }} · 评估 {{ built.ruleTimeframes.join(" / ") }}
+                执行计划 · 表单生成 · 品种 {{ universeText }} · 评估 {{ built.ruleTimeframes.join(" / ") }}
                 → 执行 {{ execution }} · 规则 1 条
               </template>
             </div>
@@ -477,7 +477,7 @@ const {
             <div class="rule-item">
               <span class="rule-label">规则摘要</span>
               <span v-if="isTemplate">{{ selectedTemplate?.description || "模板内置" }}</span>
-              <span v-else-if="creationMode === 'custom'">{{ customRules.length }} 条 PLAN 规则</span>
+              <span v-else-if="creationMode === 'custom'">{{ customRules.length }} 条执行计划规则</span>
               <span v-else>
                 {{ ruleName }} · {{ stages.map((stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`).join(" → ") }}
               </span>
@@ -522,7 +522,7 @@ const {
             <div class="code-summary num">
               {{ customCode.split("\n").length }} 行 · 入口 {{ customRules.length }} 个 · 参数 {{ customFields.length }} 个
             </div>
-            <div class="section-label param-title">PLAN 元数据</div>
+            <div class="section-label param-title">执行计划元数据</div>
             <div v-for="rule in customRules" :key="rule.id" class="plan-row num">
               <span>{{ rule.id }}</span>
               <span>{{ rule.name }}</span>

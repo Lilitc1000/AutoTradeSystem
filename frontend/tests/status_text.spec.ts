@@ -10,6 +10,7 @@ import {
   orderOffsetLabel,
   orderStatusLabel,
   pendingSignalLabel,
+  severityLabel,
   strategyInstanceStatusLabel,
   strategyTypeLabel,
 } from "../src/lib/status_text";
@@ -47,7 +48,8 @@ describe("PENDING 用户文案", () => {
   });
 
   it("日志自由文本中的 PENDING token 统一替换", () => {
-    expect(humanizePendingText("PENDING 信号已取消")).toBe("待执行信号 信号已取消");
+    expect(humanizePendingText("PENDING 信号已取消")).toBe("待执行信号已取消");
+    expect(humanizePendingText("PENDING信号已取消")).toBe("待执行信号已取消");
     expect(humanizePendingText("no pending here")).toBe("no pending here");
     expect(humanizePendingText(null)).toBe("");
   });
@@ -70,5 +72,15 @@ describe("PENDING 用户文案", () => {
     expect(orderOffsetLabel("CLOSE")).toBe("平仓");
     expect(orderOffsetLabel("CLOSE_TODAY")).toBe("平今");
     expect(orderOffsetLabel("CLOSE_YESTERDAY")).toBe("平昨");
+  });
+
+  it("风险严重度不裸出英文枚举", () => {
+    expect(severityLabel("CRITICAL")).toBe("严重");
+    expect(severityLabel("HIGH")).toBe("警告");
+    expect(severityLabel("MEDIUM")).toBe("中等");
+    expect(severityLabel("LOW")).toBe("提示");
+    expect(severityLabel("INFO")).toBe("信息");
+    expect(severityLabel("OTHER")).toBe("未知（OTHER）");
+    expect(severityLabel(null)).toBe("—");
   });
 });

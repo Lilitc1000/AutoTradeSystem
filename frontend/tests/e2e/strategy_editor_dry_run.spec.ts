@@ -196,7 +196,7 @@ test.describe("策略运行检查（R-09）", () => {
     await expect(panel).toBeVisible();
     await expect(page.getByTestId("run-check-verdict")).toHaveText("检查通过");
     await expect(page.getByTestId("run-check-layer-static")).toContainText("静态检查");
-    await expect(page.getByTestId("run-check-layer-sandbox")).toContainText("沙箱启动");
+    await expect(page.getByTestId("run-check-layer-sandbox")).toContainText("隔离环境");
     await expect(page.getByTestId("run-check-layer-sandbox")).toContainText("通过");
     await expect(page.getByTestId("run-check-layer-simulation")).toContainText("样例模拟");
     await expect(page.getByTestId("run-check-sample")).toContainText("样例：rb · 15m / 1m · 48 根");
@@ -215,7 +215,7 @@ test.describe("策略运行检查（R-09）", () => {
     await shot(page, "05-strategy-dry-run-pass-1440");
   });
 
-  test("IR 运行检查：sandbox 层显示不适用，不得显示沙箱启动通过", async ({ page }) => {
+  test("IR 运行检查：sandbox 层显示不适用，不得显示隔离环境通过", async ({ page }) => {
     await gotoEditor(page);
     await installMocks(page, { detail: IR_DETAIL, dryRunBody: DRY_RUN_IR_PASS });
     await page.goto("/strategies/editor-strat");
@@ -224,8 +224,8 @@ test.describe("策略运行检查（R-09）", () => {
 
     await expect(page.getByTestId("run-check-verdict")).toHaveText("检查通过");
     const sandbox = page.getByTestId("run-check-layer-sandbox");
-    await expect(sandbox).toContainText("沙箱启动");
-    await expect(sandbox).toContainText("不适用（IR 内存回放）");
+    await expect(sandbox).toContainText("隔离环境");
+    await expect(sandbox).toContainText("不适用（规则策略本地检查）");
     await expect(sandbox).not.toContainText("通过");
     await expect(page.getByTestId("run-check-layer-static")).toContainText("通过");
   });
@@ -247,7 +247,7 @@ test.describe("策略运行检查（R-09）", () => {
     await expect(errors).toContainText("未找到入口类 MainRule");
     await expect(errors).not.toContainText("CODE_INVALID");
     // 可操作下一步：入口类与 PLAN 规则映射、修正后重查。
-    await expect(page.getByTestId("run-check-error-next")).toContainText("入口类与 PLAN");
+    await expect(page.getByTestId("run-check-error-next")).toContainText("入口类与执行计划");
     await expect(panel).toContainText("按上方错误修正策略");
     await expect(page.locator("body")).not.toContainText("API /api");
     // 无实例状态：保存为次要操作，不出现启动/停止主按钮。

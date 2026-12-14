@@ -85,12 +85,12 @@ describe("品种/周期摘要", () => {
         ],
       }),
     ];
-    expect(strategySummaryText(["rb"], instances)).toBe("2 品种 · 2 周期");
+    expect(strategySummaryText(["rb"], instances)).toBe("2 个品种 · 2 个周期");
   });
 
-  it("没有实例时标注未配置周期", () => {
-    expect(strategySummaryText(["rb", "hc"], [])).toBe("2 品种 · 未配置周期");
-    expect(strategySummaryText([], [])).toBe("未绑定品种 · 未配置周期");
+  it("没有实例时标注周期未配置", () => {
+    expect(strategySummaryText(["rb", "hc"], [])).toBe("2 个品种 · 周期未配置");
+    expect(strategySummaryText([], [])).toBe("未绑定品种 · 周期未配置");
   });
 
   it("按 strategy_pk 过滤实例", () => {

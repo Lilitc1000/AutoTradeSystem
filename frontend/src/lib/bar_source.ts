@@ -65,7 +65,7 @@ export function barSourceDisplay(
       label: "不完整",
       type: "warning",
       warn: true,
-      note: `${barPartialHint(interval)}：缺窗口首根，开高低/成交量可能失真；完整 final 到达后消失`,
+      note: `${barPartialHint(interval)}：缺窗口首根，开高低/成交量可能失真；完整行情到达后消失`,
     };
   }
   if (row?.provisional === true) {
@@ -74,7 +74,7 @@ export function barSourceDisplay(
       label: "TQ",
       type: "warning",
       warn: true,
-      note: "tick 兜底（非 TQ 定稿，仅供展示）",
+      note: "由实时逐笔估算（仅供展示，非正式 K 线）",
     };
   }
   const source = row?.source ?? null;
@@ -85,7 +85,7 @@ export function barSourceDisplay(
       label: "CTP",
       type: "primary",
       warn: false,
-      note: live ? "CTP 实时聚合（canonical）" : "CTP 源 bar（仿真账号仅展示）",
+      note: live ? "CTP 实时行情" : "CTP 行情（仿真账号仅展示）",
     };
   }
   if (source === "tq") {
@@ -95,7 +95,7 @@ export function barSourceDisplay(
         label: "TQ 回退",
         type: "warning",
         warn: true,
-        note: "CTP 未到，canonical 使用 TQ（实盘回退，不得当作 CTP 实时）",
+        note: "CTP 行情未到，实盘回退为 TQ 行情，不得当作 CTP 实时",
       };
     }
     return {
@@ -103,21 +103,21 @@ export function barSourceDisplay(
       label: "TQ",
       type: "info",
       warn: false,
-      note: "TQ 行情源（canonical）",
+      note: "TQ 行情",
     };
   }
   if (source === "tdx") {
     return {
       key: "history",
-      label: "历史",
+      label: "历史 K 线",
       type: "default",
       warn: false,
-      note: "TDX 离线补齐",
+      note: "通达信离线补齐",
     };
   }
   return {
     key: "history",
-    label: "历史",
+    label: "历史 K 线",
     type: "default",
     warn: false,
     note: source === null ? "历史 K 线（来源未标注，不冒充实时）" : "旧数据未标注来源",
@@ -168,7 +168,7 @@ export function describeBarEvent(payload: unknown): BarEventNotice | null {
       ts,
       interval,
       source,
-      text: "磁盘已有同 ts 定稿，保留原行与来源（不覆盖）",
+      text: "该 K 线已存在正式数据，本次未覆盖",
     };
   }
   if ("action" in data && data.action === "overwrite") {
@@ -178,7 +178,7 @@ export function describeBarEvent(payload: unknown): BarEventNotice | null {
       ts,
       interval,
       source,
-      text: "同 ts 行情源冲突：保留首个 canonical，迟到源已丢弃",
+      text: "同一 K 线收到多个行情源，保留首个正式来源，迟到数据已忽略",
     };
   }
   return null;

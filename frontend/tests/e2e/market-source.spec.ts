@@ -111,7 +111,9 @@ test.describe("行情来源与质量展示", () => {
     await expect(page.locator(".ob-row")).toHaveCount(0);
 
     await expect(page.getByTestId("order-quote-blocked")).toBeVisible();
-    await expect(page.getByTestId("order-quote-blocked")).toContainText("实盘开仓/保护单/R-10 已阻断");
+    await expect(page.getByTestId("order-quote-blocked")).toContainText(
+      "实盘开仓/保护单已阻断（保证金风控）",
+    );
     await expect(page.getByTestId("order-open-long")).toBeDisabled();
     await expect(page.getByTestId("order-open-short")).toBeDisabled();
     await expect(page.getByTestId("protective-entry")).toBeDisabled();

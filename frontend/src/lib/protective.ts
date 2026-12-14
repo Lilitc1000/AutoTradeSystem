@@ -283,9 +283,9 @@ export function triggerQuoteSourceType(
 /** CRITICAL/HIGH 风控原因码 → 中文（只映射保护单已知码；未知码不编造）。 */
 const PROTECTIVE_ALERT_TEXT: Record<string, string> = {
   PROTECTIVE_TD_UNAVAILABLE: "TD 不可用：保持保护中，无法报单",
-  PROTECTIVE_QUOTE_UNAVAILABLE: "无可用报价：无 CTP 且 TQ 过期/缺失",
-  PROTECTIVE_FALLBACK_REJECTED: "TQ 回退被拒：TQ 过期/合约不符/已收盘",
-  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（≤5s，reduce-only）",
+  PROTECTIVE_QUOTE_UNAVAILABLE: "无可用报价：无 CTP 报价且 TQ 行情过期或缺失",
+  PROTECTIVE_FALLBACK_REJECTED: "TQ 回退被拒：TQ 行情过期/合约不符/已收盘",
+  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（≤5 秒，只减仓）",
 };
 
 /** 从行 error/风控事件文本中匹配保护单原因码；未匹配返回 null（不猜测）。 */
@@ -300,9 +300,9 @@ export function protectiveAlertText(value: string | null | undefined): string | 
 /** CTP-E：最近一次保护单风控判定（只读 last_risk_*；无判定时为 null）。 */
 const PROTECTIVE_RISK_LABEL: Record<string, string> = {
   PROTECTIVE_TD_UNAVAILABLE: "TD 不可用",
-  PROTECTIVE_QUOTE_UNAVAILABLE: "无 CTP / TQ 过期",
+  PROTECTIVE_QUOTE_UNAVAILABLE: "无 CTP 报价且 TQ 行情过期",
   PROTECTIVE_FALLBACK_REJECTED: "TQ 回退被拒",
-  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（reduce-only）",
+  PROTECTIVE_QUOTE_FALLBACK: "TQ 回退（只减仓）",
 };
 
 export interface ProtectiveRiskInfo {

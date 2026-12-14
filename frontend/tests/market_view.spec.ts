@@ -234,6 +234,8 @@ describe("MarketView 列表状态", () => {
 
     expect(wrapper.get('[data-testid="market-error"]').text()).toContain("品种列表加载失败");
     expect(wrapper.find('[data-testid="market-no-match"]').exists()).toBe(false);
+    // 错误态的 0 往往是请求失败，不显示「共 0 个品种」误导为空数据。
+    expect(wrapper.get('[data-testid="market-count"]').text()).toContain("品种数未知");
 
     instrumentsHandler = async () => jsonResponse({ instruments: [] });
     await wrapper.get('[data-testid="market-retry"]').trigger("click");
@@ -241,6 +243,7 @@ describe("MarketView 列表状态", () => {
 
     expect(wrapper.find('[data-testid="market-error"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="market-empty"]').text()).toContain("暂无可交易品种");
+    expect(wrapper.get('[data-testid="market-count"]').text()).toContain("共 0 个品种");
   });
 
   it("无品种与搜索无结果使用不同文案", async () => {

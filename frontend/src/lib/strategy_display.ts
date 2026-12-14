@@ -45,7 +45,7 @@ export function runStateLabel(state: StrategyRunState): string {
   return "已停止";
 }
 
-/** 品种/周期摘要，如“5 品种 · 3 周期”；没有实例时标注未配置周期。 */
+/** 品种/周期摘要，如“5 个品种 · 3 个周期”；没有实例时标注周期未配置。 */
 export function strategySummaryText(
   universe: string[] | null | undefined,
   instances: StrategyInstance[] | null | undefined,
@@ -64,8 +64,8 @@ export function strategySummaryText(
       if (interval) periods.add(interval);
     }
   }
-  const symbolText = symbols.size ? `${symbols.size} 品种` : "未绑定品种";
-  const periodText = periods.size ? `${periods.size} 周期` : "未配置周期";
+  const symbolText = symbols.size ? `${symbols.size} 个品种` : "未绑定品种";
+  const periodText = periods.size ? `${periods.size} 个周期` : "周期未配置";
   return `${symbolText} · ${periodText}`;
 }
 

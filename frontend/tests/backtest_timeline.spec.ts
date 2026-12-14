@@ -88,7 +88,7 @@ describe("回测状态时间线", () => {
 
     expect(wrapper.text()).toContain("意图成交");
     expect(wrapper.text()).toContain("多 · 2 手");
-    expect(wrapper.text()).toContain("信号 bar 11-15 09:15:00 · 事件 11-15 09:16:00");
+    expect(wrapper.text()).toContain("信号 K 线 2026-11-15 09:15:00 · 事件 2026-11-15 09:16:00");
 
     await wrapper.find(".timeline-item").trigger("click");
     expect(wrapper.emitted("locate")?.[0]?.[0]).toMatchObject({

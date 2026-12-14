@@ -384,14 +384,14 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
     expect(tag.text()).not.toContain("CTP");
   });
 
-  it("CTP canonical 显示 CTP；REST 历史无 source 显示历史", async () => {
+  it("CTP canonical 显示 CTP；REST 历史无 source 显示历史 K 线", async () => {
     currentBars = [klineBar({ source: "ctp" })];
     const ctp = await mountSymbolView();
     expect(ctp.get('[data-testid="bar-source-tag"]').text()).toBe("CTP");
 
     currentBars = [klineBar()];
     const history = await mountSymbolView();
-    expect(history.get('[data-testid="bar-source-tag"]').text()).toBe("历史");
+    expect(history.get('[data-testid="bar-source-tag"]').text()).toBe("历史 K 线");
   });
 
   it("partial 提示按周期扩展（30m 不再固定写「日线」）", async () => {

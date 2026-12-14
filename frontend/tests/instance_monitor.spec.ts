@@ -20,9 +20,11 @@ import {
   machineStateLabel,
   monitorStats,
   phaseTagText,
+  phaseTagType,
   positionText,
   sortEventsNewest,
   sortEventsOldest,
+  type MonitorRow,
 } from "../src/lib/instance_monitor";
 
 const INSTANCE: StrategyInstance = {
@@ -162,11 +164,25 @@ describe("实例监控行", () => {
     expect(stats.rowCount).toBe(2);
   });
 
-  it("状态机中文映射：FLAT / stage_N / 自定义名", () => {
+  it("状态机中文映射：FLAT / stage_N / 内置状态 / 未知原值", () => {
     expect(machineStateLabel("FLAT")).toBe("空仓");
     expect(machineStateLabel("stage_2")).toBe("阶段 2");
-    expect(machineStateLabel("ARMED")).toBe("ARMED");
+    expect(machineStateLabel("IN_POSITION")).toBe("持仓");
+    expect(machineStateLabel("ARMED")).toBe("待触发");
+    expect(machineStateLabel("CUSTOM_STATE")).toBe("未知（CUSTOM_STATE）");
     expect(machineStateLabel(null)).toBe("未声明");
+  });
+
+  it("阶段映射：内置英文阶段转中文，自定义阶段保留用户命名", () => {
+    const row = (phase: string): MonitorRow =>
+      ({ phase, phaseDeclared: true, dataGap: false, errorState: "NORMAL" }) as MonitorRow;
+    expect(phaseTagText(row("holding"))).toBe("持仓");
+    expect(phaseTagText(row("ENTRY"))).toBe("建仓");
+    expect(phaseTagText(row("EXIT"))).toBe("离场");
+    expect(phaseTagText(row("观察"))).toBe("观察");
+    expect(phaseTagText(row("自定义阶段"))).toBe("自定义阶段");
+    expect(phaseTagType(row("exiting"))).toBe("warning");
+    expect(phaseTagType(row("entering"))).toBe("success");
   });
 });
 
@@ -272,13 +288,13 @@ describe("CTP-E bar 来源/暂停原因", () => {
       payload: { reason_code: "BAR_SOURCE_UNAVAILABLE", scope: "bar_source" },
       reason: "该品种无可用 final bar，停止新开仓",
     });
-    expect(eventSummary(gap)).toContain("bar 来源不可用");
+    expect(eventSummary(gap)).toContain("K 线来源不可用");
 
     const fallback = EVENT({
       event_type: "BAR_EVALUATED",
       payload: { bar_source: "tq_fallback" },
     });
-    expect(eventSummary(fallback)).toContain("bar 来源 TQ 回退");
+    expect(eventSummary(fallback)).toContain("K 线来源 TQ 回退");
   });
 
   it("接入 last_bar_source/last_bar_ts/bar_blocked_reason：规则级优先，旧响应缺失不伪造", () => {

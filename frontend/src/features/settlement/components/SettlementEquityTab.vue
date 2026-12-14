@@ -279,7 +279,7 @@ onBeforeUnmount(() => {
         <div class="chart-head">
           <span class="section-label">按日权益曲线</span>
           <span class="chart-note">
-            仅使用结算单中的客户权益 · 缺失日不插值 · 指标由后端计算
+            仅使用结算单中的客户权益 · 缺失日不插值 · 指标基于结算单计算
             <template v-if="curve?.range.start && curve?.range.end">
               · 曲线范围 {{ curve.range.start }} ~ {{ curve.range.end }}
             </template>
@@ -289,7 +289,7 @@ onBeforeUnmount(() => {
         <n-empty
           v-else
           class="chart-empty"
-          description="暂无按日权益数据（需要导入包含“客户权益”的结算单）"
+          description="暂无按日权益数据（需要导入包含「客户权益」的结算单）"
           data-testid="settlements-equity-empty"
         />
       </n-spin>

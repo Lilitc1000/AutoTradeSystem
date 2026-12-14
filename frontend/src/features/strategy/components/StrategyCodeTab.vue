@@ -2,6 +2,7 @@
 /** 策略详情「源码」tab：CodeMirror 源码编辑 + 版本冻结的 schema 只读列表。 */
 import { NEmpty } from "naive-ui";
 import type { ParamField } from "../../../lib/paramsSchema";
+import { paramTypeLabel } from "../../../lib/paramsSchema";
 import CodeEditor from "./CodeEditor.vue";
 
 const props = defineProps<{
@@ -22,7 +23,7 @@ function onCode(value: string): void {
 <template>
   <div class="code-head">
     <span class="section-label">单文件策略代码</span>
-    <span class="section-hint">运行检查在隔离沙箱执行样例模拟；保存/启动前强制通过</span>
+    <span class="section-hint">运行检查在隔离环境执行样例模拟；保存/启动前强制通过。</span>
   </div>
   <code-editor
     :model-value="props.code"
@@ -32,14 +33,14 @@ function onCode(value: string): void {
     @update:model-value="onCode"
   />
   <div class="schema-list">
-    <div class="schema-list-title">参数定义（随版本冻结，无 JSON 文本域）</div>
+    <div class="schema-list-title">参数定义（随版本冻结）</div>
     <n-empty v-if="props.paramFields.length === 0" description="该版本未声明参数" />
     <div v-for="field in props.paramFields" :key="field.key" class="schema-row">
       <span class="schema-label">{{ field.label }}</span>
-      <span class="schema-type num">{{ field.type }}</span>
+      <span class="schema-type num">{{ paramTypeLabel(field.type) }}</span>
       <span v-if="field.description" class="schema-desc">{{ field.description }}</span>
     </div>
-    <div class="section-hint">新增/修改参数定义请通过新建策略向导；当前版本编辑只保留已冻结 schema。</div>
+    <div class="section-hint">新增/修改参数定义请通过新建策略向导；当前版本编辑只保留已冻结的参数定义。</div>
   </div>
 </template>
 

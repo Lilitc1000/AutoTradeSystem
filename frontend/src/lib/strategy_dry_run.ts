@@ -72,7 +72,7 @@ const ERROR_TEXT: Record<string, ErrorText> = {
   },
   STRATEGY_DRY_RUN_TIMEOUT: {
     title: "运行检查超时",
-    hint: "沙箱或样例模拟超时，已终止本次检查；请检查策略是否存在死循环后重试。",
+    hint: "隔离环境或样例模拟超时，已终止本次检查；请检查策略是否存在死循环后重试。",
   },
   STRATEGY_NOT_FOUND: {
     title: "策略或版本不存在，或无权访问",
@@ -111,7 +111,7 @@ const STATUS_TEXT: Record<number, ErrorText> = {
 
 const LAYER_LABELS: Record<string, string> = {
   static: "静态检查",
-  sandbox: "沙箱启动",
+  sandbox: "隔离环境",
   simulation: "样例模拟",
 };
 
@@ -314,7 +314,7 @@ export function layerLabel(name: string): string {
  *  后端 reason 可能变化，这里按层名 + 语义归一，避免把实现细节直接抛给用户。 */
 function layerNotApplicableReason(layer: DryRunLayerView): string {
   if (layer.name === "sandbox" && /IR|内存|replay/i.test(layer.reason ?? "")) {
-    return "IR 内存回放";
+    return "规则策略本地检查";
   }
   return layer.reason ?? "该层不适用";
 }
@@ -332,11 +332,11 @@ export function dryRunErrorsNextStep(errors: DryRunErrorItem[]): string {
     return code.includes("ENTRY") || item.message.includes("入口类");
   });
   if (entrypointMissing) {
-    return "请核对源码入口类与 PLAN 规则 id 的映射（如规则 main 对应入口类 MainRule），修正后重新运行检查；未通过时保存与启动会被拒绝。";
+    return "请核对源码入口类与执行计划规则 ID 的映射（如规则 main 对应入口类 MainRule），修正后重新运行检查；未通过时保存与启动会被拒绝。";
   }
   const layers = new Set(errors.map((item) => item.layer));
   if (layers.has("static")) {
-    return "请修正源码、PLAN 或入口映射后重新运行检查；未通过时保存与启动会被拒绝。";
+    return "请修正源码、执行计划或入口映射后重新运行检查；未通过时保存与启动会被拒绝。";
   }
   if (layers.has("sandbox")) {
     return "请检查策略代码是否抛异常、超时或占用资源过多，修正后重新运行检查；未通过时保存与启动会被拒绝。";

@@ -198,7 +198,7 @@ function requestClose() {
             </template>
             <template v-else>
               <div class="drop-title">选择文件或拖拽到此处</div>
-              <div class="drop-hint">支持 CTP 标准文本 / 归一化 CSV；格式由后端自动识别</div>
+              <div class="drop-hint">支持 CTP 标准文本 / 标准 CSV；格式由后端自动识别</div>
             </template>
           </div>
         </div>

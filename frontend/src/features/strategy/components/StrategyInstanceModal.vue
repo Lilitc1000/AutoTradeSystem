@@ -59,7 +59,7 @@ const emit = defineEmits<{
           @update:value="(value: string | number | null) => emit('update:version', value)"
         />
       </n-form-item>
-      <n-form-item label="订阅（品种 + 周期，来自 PLAN）">
+      <n-form-item label="订阅（品种 + 周期，来自执行计划）">
         <div class="subscription-block">
           <div
             v-for="(row, index) in subscriptions"
@@ -100,7 +100,7 @@ const emit = defineEmits<{
               添加订阅
             </n-button>
             <span class="section-hint">
-              默认按 PLAN 品种 × 评估周期预填；不需要的组合可移除。
+              默认按执行计划中的品种与评估周期预填；不需要的组合可移除。
             </span>
           </div>
         </div>

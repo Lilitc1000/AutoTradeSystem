@@ -84,7 +84,7 @@ describe("运行检查展示映射", () => {
     const sandbox = report.layers.find((item) => item.name === "sandbox")!;
     expect(sandbox.applicable).toBe(false);
     expect(sandbox.reason).toContain("内存 replay");
-    expect(layerStateText(sandbox)).toBe("不适用（IR 内存回放）");
+    expect(layerStateText(sandbox)).toBe("不适用（规则策略本地检查）");
     expect(layerStateText(sandbox)).not.toContain("通过");
     // CODE 的正常 sandbox 仍显示通过。
     const codeSandbox = reportFromResponse(PASS_RESPONSE).layers.find(
@@ -209,7 +209,7 @@ describe("运行检查文案", () => {
       dryRunErrorsNextStep([
         { layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" },
       ]),
-    ).toContain("入口类与 PLAN");
+    ).toContain("入口类与执行计划");
     expect(
       dryRunErrorsNextStep([{ layer: "sandbox", code: "SANDBOX_ERROR", message: "执行超时" }]),
     ).toContain("抛异常、超时");

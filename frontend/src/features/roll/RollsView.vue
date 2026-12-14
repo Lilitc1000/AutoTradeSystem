@@ -30,6 +30,7 @@ import {
   NTag,
 } from "naive-ui";
 import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
+import { severityLabel } from "../../lib/status_text";
 import { useRollsPage } from "./composables/useRollsPage";
 
 const {
@@ -119,7 +120,7 @@ const {
         <div>
           <div class="page-title">换月</div>
           <div class="page-sub">
-            主力切换自动移仓 · 先平旧后开新 · 目标执行 bar · 仅生成计划，不追价
+            主力切换自动移仓 · 先平旧后开新 · 目标执行周期 · 仅生成计划，不追价
           </div>
         </div>
         <n-space>
@@ -132,7 +133,7 @@ const {
             type="primary"
             data-testid="rolls-open-create"
             :disabled="readOnly || activeId === null || Boolean(error)"
-            :title="readOnly ? '只读查看他人账号，不能创建' : activeId === null ? '未激活交易账号' : error ? '加载失败，请先重试' : '手工预检/创建换月计划'"
+            :title="readOnly ? '只读查看他人账号，不能创建' : activeId === null ? '未激活交易账号' : error ? '加载失败，请先重试' : '预检 / 创建计划'"
             @click="openCreate"
           >
             预检 / 创建计划
@@ -178,7 +179,7 @@ const {
           <div class="metric-value num warn">{{ showStats ? stats.running : "--" }}</div>
         </div>
         <div class="metric">
-          <div class="metric-label">需人工</div>
+          <div class="metric-label">需人工处理</div>
           <div class="metric-value num danger">{{ showStats ? stats.manual : "--" }}</div>
         </div>
         <div class="metric">
@@ -228,7 +229,7 @@ const {
                 <th>状态</th>
                 <th>触发源</th>
                 <th>检测时间</th>
-                <th>目标执行 bar</th>
+                <th>目标执行周期</th>
                 <th>失败原因</th>
                 <th class="actions">操作</th>
               </tr>
@@ -323,7 +324,7 @@ const {
           <n-empty description="暂无换月计划">
             <template #extra>
               <n-button size="small" data-testid="rolls-empty-create" @click="openCreate">
-                手工预检 / 创建计划
+                预检 / 创建计划
               </n-button>
             </template>
           </n-empty>
@@ -376,7 +377,7 @@ const {
                 <div class="num"><span class="label">计划 / 已平 / 已开</span>{{ fmt(detail.planned_qty, 0) }} / {{ fmt(detail.close_filled, 0) }} / {{ fmt(detail.open_filled, 0) }}</div>
                 <div class="num"><span class="label">事件时间</span>{{ formatTime(detail.event_ts) }}</div>
                 <div class="num"><span class="label">检测时间</span>{{ formatTime(detail.detected_at) }}</div>
-                <div class="num"><span class="label">目标执行 bar</span>{{ formatTime(detail.target_exec_bar_ts) }}</div>
+                <div class="num"><span class="label">目标执行周期</span>{{ formatTime(detail.target_exec_bar_ts) }}</div>
                 <div class="num"><span class="label">开始 / 结束</span>{{ formatTime(detail.started_at) }} / {{ formatTime(detail.finished_at) }}</div>
                 <div class="num"><span class="label">尝试次数</span>{{ detail.attempts }}</div>
               </div>
@@ -392,7 +393,7 @@ const {
               </n-alert>
 
               <div v-if="detail.reduced_qty && Number(detail.reduced_qty) > 0" class="section-hint" data-testid="rolls-reduced-hint">
-                超过策略单品种上限：旧仓全平，新仓按上限缩量（ROLL_REDUCED_BY_POSITION_LIMIT）。
+                超过策略单品种上限：旧仓全平，新仓按上限缩量。
               </div>
 
               <details class="secondary-group" data-testid="rolls-detail-secondary">
@@ -407,7 +408,7 @@ const {
               </details>
 
               <h3 class="section-title">腿</h3>
-              <div v-if="detailLegs.length === 0" class="section-hint">该计划没有生成腿（预检阻断转发人工）。</div>
+              <div v-if="detailLegs.length === 0" class="section-hint">该计划未生成子单，预检未通过已转人工。</div>
               <div v-else class="table-wrap">
                 <table class="rolls-table compact">
                   <thead>
@@ -453,7 +454,7 @@ const {
               <ul v-else class="event-list">
                 <li v-for="(risk, index) in detailRisks" :key="`risk-${index}`">
                   <n-tag size="tiny" :bordered="false" :type="risk.severity === 'CRITICAL' ? 'error' : risk.severity === 'HIGH' ? 'warning' : 'default'">
-                    {{ risk.severity }}
+                    {{ severityLabel(risk.severity) }}
                   </n-tag>
                   <span class="event-name">{{ riskRuleText(risk.rule) }}</span>
                   <span v-if="detailSummary(risk.detail)" class="event-detail">
@@ -566,7 +567,7 @@ const {
       <n-modal
         v-model:show="showCreate"
         preset="card"
-        title="手工预检 / 创建换月计划"
+        title="预检 / 创建计划"
         :closable="!formSubmitting"
         :mask-closable="!formSubmitting"
         :close-on-esc="!formSubmitting"
@@ -607,8 +608,8 @@ const {
           </n-form-item>
           <div class="form-hint">
             预检只读取持仓/事件并返回计划数量与阻断原因，无副作用。
-            真实创建<strong>只生成计划（WAITING_EXEC_BAR）</strong>，不在收盘后下单；
-            实际移仓由执行器在下一个目标执行 bar 完成。
+            真实创建<strong>只生成计划（等待执行周期）</strong>，不在收盘后下单；
+            实际移仓由执行器在下一个目标执行周期完成。
           </div>
           <n-alert v-if="formError" type="error" class="modal-alert" data-testid="rolls-form-error">
             {{ formError }}
@@ -638,7 +639,7 @@ const {
               预检通过
             </n-tag>
             <n-tag v-else-if="preview.manual_required" size="small" type="warning" :bordered="false">
-              需人工确认
+              需人工处理
             </n-tag>
             <n-tag v-else size="small" type="warning" :bordered="false">预检不可执行</n-tag>
             <span class="dim num">
@@ -701,7 +702,7 @@ const {
             <span class="dim num">{{ statusLabel(createResult.status) }}</span>
           </div>
           <div class="form-hint">
-            当前仅生成计划，未下单；执行器将在目标执行 bar 平旧、开新并迁移保护单。
+            当前仅生成计划，未下单；执行器将在目标执行周期平旧、开新并迁移保护单。
           </div>
           <ul v-if="createResult.reasons.length > 0" class="reason-list">
             <li v-for="reason in createResult.reasons" :key="reason">{{ reasonText(reason) }}</li>
@@ -721,7 +722,7 @@ const {
             <n-button
               type="primary"
               :disabled="dryRun || formSubmitting"
-              :title="dryRun ? '请先关闭“仅预检”再真实创建' : '二次确认后创建计划（不下单）'"
+              :title="dryRun ? '请先关闭「仅预检」再真实创建' : '二次确认后创建计划（不下单）'"
               data-testid="rolls-form-create"
               @click="requestCreate"
             >
@@ -734,7 +735,7 @@ const {
       <OrderConfirmModal
         v-model:show="showCreateConfirm"
         title="确认创建换月计划"
-        :summary="`${formAccountName} · ${formSymbol.trim()}：${formOld.trim()} → ${formNew.trim()}。仅生成计划（WAITING_EXEC_BAR），不在收盘后下单，执行由目标 bar 完成。`"
+        :summary="`${formAccountName} · ${formSymbol.trim()}：${formOld.trim()} → ${formNew.trim()}。仅生成计划（等待执行周期），不在收盘后下单，执行由目标执行周期完成。`"
         :submitting="formSubmitting"
         positive-text="确认创建"
         test-id="rolls-create-confirm"

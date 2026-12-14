@@ -29,10 +29,13 @@ export function backtestStatusLabel(status: string): string {
   return BACKTEST_STATUS_TEXT[status] ?? status;
 }
 
-/** 日志/错误等自由文本里的 PENDING 英文 token → 用户文案。 */
+/** 日志/错误等自由文本里的 PENDING 英文 token → 用户文案。
+ *  「PENDING 信号」整体替换，避免出现「待执行信号 信号」的中英/同词重复。 */
 export function humanizePendingText(text: string | null | undefined): string {
   if (!text) return "";
-  return text.replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
+  return text
+    .replace(/\bPENDING\s*信号/g, PENDING_SIGNAL_TEXT)
+    .replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
 }
 
 /** 策略实例状态（C15）：用户可见文案，禁止直接渲染 BACKEND 枚举。 */
@@ -91,4 +94,18 @@ const ORDER_OFFSET_TEXT: Record<string, string> = {
 
 export function orderOffsetLabel(offset: string): string {
   return ORDER_OFFSET_TEXT[offset] ?? offset;
+}
+
+/** 风险事件严重度（后端 RiskSeverity）：只做展示翻译，未知值用中文兜底。 */
+const SEVERITY_TEXT: Record<string, string> = {
+  CRITICAL: "严重",
+  HIGH: "警告",
+  MEDIUM: "中等",
+  LOW: "提示",
+  INFO: "信息",
+};
+
+export function severityLabel(value: string | null | undefined): string {
+  if (!value) return "—";
+  return SEVERITY_TEXT[value] ?? `未知（${value}）`;
 }

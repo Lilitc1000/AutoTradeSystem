@@ -66,8 +66,8 @@ export function useBacktestDetail(options: {
 
   /** 页头副标题跟随当前报告真实执行周期；列表页不预判具体周期，避免与摘要冲突。 */
   const pageSubtitle = computed(() => {
-    if (!detailMode.value) return "用户策略多周期回测 · 多周期执行 · L7/L8 换月";
-    return `用户策略多周期回测 · 执行 ${selectedMeta.value.reportMeta.timeframe.executionText} · L7/L8 换月`;
+    if (!detailMode.value) return "用户策略多周期回测 · 换月校验";
+    return `用户策略多周期回测 · 执行 ${selectedMeta.value.reportMeta.timeframe.executionText} · 换月校验`;
   });
 
   /** 权益空态区分“尚未完成”和“已完成但未保存曲线”，不能对已完成任务说完成后显示。 */
@@ -193,7 +193,7 @@ export function useBacktestDetail(options: {
     if (!focus || focus.symbol !== activeChartSymbol.value || bars.value.length === 0) return null;
     if (!Number.isFinite(Date.parse(focus.ts))) return null;
     if (alignTradeTsToBar(bars.value, focus.ts) !== null) return null;
-    return `所选成交时间 ${fmtTime(focus.ts)} 早于当前 K 线范围（最早 ${fmtTime(bars.value[0].ts)}），已定位到最近一根 bar；可切换更长周期查看。`;
+    return `所选成交时间 ${fmtTime(focus.ts)} 早于当前 K 线范围（最早 ${fmtTime(bars.value[0].ts)}），已定位到最近一根 K 线；可切换更长周期查看。`;
   });
 
   function clearDetail() {

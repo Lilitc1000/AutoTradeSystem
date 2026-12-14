@@ -497,9 +497,9 @@ test.describe("交易账号：环境（B-014）", () => {
     const userId = uniqueUserId();
 
     await page.getByTestId("account-create").click();
-    // 新建默认 UNKNOWN，并显式提示按实盘 fail-closed
+    // 新建默认 UNKNOWN，并显式提示按实盘从严校验
     await expect(page.getByTestId("account-environment")).toContainText("未设置");
-    await expect(page.getByTestId("account-env-form-unknown")).toContainText("fail-closed");
+    await expect(page.getByTestId("account-env-form-unknown")).toContainText("按实盘从严校验");
 
     // 创建时必须仍可选择 SIM/LIVE；这里选仿真验证请求与列表标签。
     await fillAccountForm(page, name, userId);
@@ -649,14 +649,18 @@ test.describe("交易账号：环境（B-014）", () => {
     await page.getByTestId("account-create").click();
     await fillAccountForm(page, name, userId, "8888");
     await selectEnvironment(page, "SIM");
-    // 表单内即时警告，但保存按钮仍可用
-    await expect(page.getByTestId("account-env-form-warning")).toContainText("9999");
+    // 表单内即时警告：主文案可读，柜台编码只作 hover 诊断，保存按钮仍可用
+    const formWarning = page.getByTestId("account-env-form-warning");
+    await expect(formWarning).toContainText("账号声明的仿真环境与当前柜台标识不一致");
+    await expect(formWarning.locator("span[title]")).toHaveAttribute("title", /9999/);
     await page.getByTestId("account-save").click();
 
     const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(card.getByTestId("account-env-tag")).toContainText("仿真");
-    await expect(card.getByTestId("account-env-warning")).toContainText("9999");
+    const envWarning = card.getByTestId("account-env-warning");
+    await expect(envWarning).toContainText("账号声明的仿真环境与当前柜台标识不一致");
+    await expect(envWarning.locator("span[title]")).toHaveAttribute("title", /9999/);
 
     const created = await waitForAccount(page, name);
     expect(created.environment).toBe("SIM");
@@ -815,7 +819,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
 
     const card = page.getByTestId("account-row").filter({ hasText: name });
     await expect(card).toBeVisible();
-    await expect(card.getByTestId("account-auth-required-tag")).toHaveText("认证可选");
+    await expect(card.getByTestId("account-auth-required-tag")).toHaveText("凭证要求：可选");
 
     const created = await waitForAccount(page, name);
     expect(created.auth_required).toBe(false);
@@ -884,7 +888,7 @@ test.describe("交易账号：认证开关（R-25）", () => {
     expect(missingAuthCodeBody.detail).toContain("认证码");
     expect(missingAuthCodeBody.detail).toContain("不能为空");
 
-    // 失败请求不得改变账号：仍是认证可选且 AppID 为空。
+    // 失败请求不得改变账号：仍是凭证可选且 AppID 为空。
     const unchanged = await waitForAccount(page, name);
     expect(unchanged.auth_required).toBe(false);
     expect(unchanged.app_id).toBe("");

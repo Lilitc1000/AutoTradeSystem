@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   BROKER_HINT_WARNING,
   UNKNOWN_ENVIRONMENT_HINT,
+  brokerHintDetail,
   brokerHintWarning,
   effectiveEnvironment,
   effectiveEnvironmentLabel,
@@ -68,6 +69,14 @@ describe("账号环境：警告", () => {
     expect(brokerHintWarning("LIVE", "8888")).toBeNull();
     expect(brokerHintWarning("UNKNOWN", "8888")).toBeNull();
     expect(brokerHintWarning(" sim ", "9999")).toBeNull();
+  });
+
+  it("主文案不含柜台编码；原始细节只在诊断文案", () => {
+    expect(BROKER_HINT_WARNING).not.toContain("9999");
+    expect(BROKER_HINT_WARNING).toContain("账号声明的仿真环境与当前柜台标识不一致");
+    expect(brokerHintDetail("8888")).toContain("8888");
+    expect(brokerHintDetail("8888")).toContain("9999");
+    expect(brokerHintDetail("")).toContain("未填写");
   });
 
   it("后端 warning 码翻译为中文，未知码不直出", () => {

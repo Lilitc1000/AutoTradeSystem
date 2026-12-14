@@ -77,7 +77,7 @@ describe("IR 展示", () => {
     expect(irConditions(DISPLAY_RULE as Record<string, unknown>)).toContain("大于");
     expect(irTimeframes(DISPLAY_RULE as Record<string, unknown>)).toBe("15m / 1m");
     expect(irEvaluateOn(DISPLAY_RULE as Record<string, unknown>)).toBe("15m");
-    expect(irExecution(DISPLAY_RULE as Record<string, unknown>)).toBe("下一根开盘执行（next_open）");
+    expect(irExecution(DISPLAY_RULE as Record<string, unknown>)).toBe("下一根开盘执行");
     expect(irCooldown(DISPLAY_RULE as Record<string, unknown>)).toContain("2");
     expect(actionLabels(["OPEN"], DISPLAY_RULE as Record<string, unknown>)).toContain("开多");
     expect(actionLabels([], null)).toBe("—");
@@ -94,8 +94,8 @@ describe("IR 展示", () => {
 
 describe("标签与摘要", () => {
   it("策略类型/实例状态/运行状态映射", () => {
-    expect(kindLabel("IR")).toBe("IR 规则");
-    expect(kindLabel("CODE")).toBe("自定义代码");
+    expect(kindLabel("IR")).toBe("规则策略");
+    expect(kindLabel("CODE")).toBe("代码策略");
     expect(kindLabel(undefined)).toBe("历史策略");
     expect(statusType("RUNNING")).toBe("success");
     expect(statusType("STARTING")).toBe("warning");
@@ -141,9 +141,9 @@ describe("归属与时间", () => {
     expect(ownerText(null, { selfId: 7, isAdmin: true })).toBe("");
   });
 
-  it("fmtTime 输出 MM-DD HH:mm:ss，缺失/非法原样兜底", () => {
+  it("fmtTime 输出 YYYY-MM-DD HH:mm:ss，缺失/非法原样兜底", () => {
     expect(fmtTime(null)).toBe("-");
     expect(fmtTime("not-a-date")).toBe("not-a-date");
-    expect(fmtTime("2026-11-15T09:05:07")).toBe("11-15 09:05:07");
+    expect(fmtTime("2026-11-15T09:05:07")).toBe("2026-11-15 09:05:07");
   });
 });

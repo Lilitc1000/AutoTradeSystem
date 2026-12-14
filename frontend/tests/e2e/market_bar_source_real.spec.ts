@@ -30,7 +30,7 @@ test.describe("CTP-E 真实 UI bar 来源 @ctp", () => {
         timeout: 45_000,
         intervals: [500, 1000, 2000],
       })
-      .not.toBe("历史");
+      .not.toBe("历史 K 线");
     const sourceText = ((await tag.textContent()) || "").trim();
     expect(sourceText.length).toBeGreaterThan(0);
 

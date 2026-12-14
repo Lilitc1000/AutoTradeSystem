@@ -80,7 +80,7 @@ export function rollAdjustLabel(value: unknown): string | null {
 
 /** 复权不适用原因码 → 用户文案；未知码回退通用说明（不直出后端 reason）。 */
 const ROLL_ADJUST_NOT_APPLICABLE_REASONS: Record<string, string> = {
-  IR_ROLL_ADJUST_UNSUPPORTED: "IR 用户策略暂未接入后复权",
+  IR_ROLL_ADJUST_UNSUPPORTED: "规则策略暂未接入后复权",
 };
 
 export function rollAdjustNotApplicableText(reason: unknown): string {
@@ -347,8 +347,8 @@ export function isSlowExecution(
 
 /** 慢执行提示文案：说明等待、重确认、失效丢弃与“不承诺立即成交”。 */
 export const SLOW_EXECUTION_NOTICE =
-  "执行周期慢于部分信号周期：这些信号不会立即成交，而是等待下一根执行 bar，" +
-  "并在该 bar 开盘（open）前用截至当时已收盘的信号数据重新确认；" +
+  "执行周期慢于部分信号周期：这些信号不会立即成交，而是等待下一根执行周期 K 线，" +
+  "并在该 K 线开盘前用截至当时已收盘的信号数据重新确认；" +
   "重确认失效的信号会被丢弃，不排队、不重试，也不承诺立即成交。";
 
 /** 慢执行提示；无需提示（执行周期不慢于任一信号周期）返回 null。 */

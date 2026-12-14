@@ -108,6 +108,21 @@ describe("用户管理页标题与危险操作（U-11）", () => {
     const adminDelete = rows[1].get('[data-testid="user-delete"]');
     expect(adminDelete.attributes("disabled")).toBeDefined();
   });
+  it("最近登录与创建时间统一显示到秒（YYYY-MM-DD HH:mm:ss）", async () => {
+    const withLogin = [
+      user({ id: 3, username: "bob", last_login_at: "2026-12-13T18:18:05" }),
+    ];
+    const wrapper = mountUsersView(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/users")) return jsonResponse({ users: withLogin });
+      return jsonResponse({});
+    });
+    await flushPromises();
+
+    const text = wrapper.get('[data-testid="user-row"]').text();
+    expect(text).toContain("2026-12-13 18:18:05");
+    expect(text).toContain("2026-11-01 09:00:00");
+  });
 });
 
 describe("用户弹窗宽度（U-15）", () => {

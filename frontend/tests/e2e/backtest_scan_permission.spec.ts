@@ -132,7 +132,7 @@ test.describe("F-28 参数扫描入口角色可见性", () => {
 
     // IR 固定 PLAN：明确提示，品种/信号周期/执行周期只读。
     await expect(page.getByTestId("backtest-scan-ir-plan-locked")).toContainText(
-      "PLAN 固定品种与周期",
+      "执行计划固定品种与周期",
     );
     await expect(page.getByTestId("backtest-scan-symbols-all")).toBeDisabled();
     await expect(page.getByTestId("backtest-scan-symbols-clear")).toBeDisabled();

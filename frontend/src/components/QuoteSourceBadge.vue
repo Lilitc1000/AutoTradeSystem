@@ -35,7 +35,7 @@ const qualityNote = computed<string | null>(() => {
     return quoteReasonText(props.quote.quote_unavailable_reason) ?? "无实时行情";
   }
   if (quality.value === "stale") return "快照已过期，非实时行情";
-  if (quality.value === "closed") return "已收盘，展示最近一次行情";
+  if (quality.value === "closed") return "展示最近一次行情";
   if (quality.value === "display_only") return "延迟展示，未达实时时效";
   if (quality.value === "research_only") return "研究数据，不可执行";
   return null;

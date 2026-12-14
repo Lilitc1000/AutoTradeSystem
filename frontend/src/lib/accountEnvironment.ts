@@ -18,9 +18,16 @@ export const BROKER_NOT_IN_SIM_HINTS = "BROKER_NOT_IN_SIM_HINTS";
 
 /** 未设置环境的 fail-closed 说明（产品口径）。 */
 export const UNKNOWN_ENVIRONMENT_HINT =
-  "未设置环境按实盘 fail-closed，不能手动下单/启动实盘策略";
+  "未设置环境按实盘从严校验，不能手动下单或启动实盘策略";
+/** 主界面只给用户可读结论；具体柜台标识/常见运营商编码放 tooltip 诊断。 */
 export const BROKER_HINT_WARNING =
-  "BrokerID 不在常见仿真运营商（9999）范围内，请确认该账号确为仿真柜台";
+  "账号声明的仿真环境与当前柜台标识不一致，请确认后再使用";
+
+/** 告警的原始细节（tooltip/诊断层，不直接作为主文案）。 */
+export function brokerHintDetail(brokerId: unknown): string {
+  const broker = String(brokerId ?? "").trim() || "未填写";
+  return `柜台标识：${broker}；常见仿真运营商：${SIM_BROKER_HINT_IDS.join(" / ")}`;
+}
 
 const LABELS: Record<AccountEnvironment, string> = {
   LIVE: "实盘",

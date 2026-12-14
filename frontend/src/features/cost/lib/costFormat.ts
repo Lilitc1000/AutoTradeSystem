@@ -1,8 +1,8 @@
 /** 成本版本展示格式化（页面与卡片组件共用）。
  *
  *  口径约束：
- *  - 费率口径可读：成交额比例显示“0.01%（成交额 · 万1）”，固定费显示“3 元/手”，
- *    缺桶显示“未配置（fail-closed）”，不得用 `—` 混淆“不适用”；
+ *  - 费率口径可读：成交额比例显示“0.01%（成交额 · 万分之 1）”，固定费显示“3 元/手”，
+ *    缺桶显示“未配置（将阻断）”，不得用 `—` 混淆“不适用”；
  *  - Decimal 字符串只做展示去尾零，不转数值回传；
  *  - 语义色令牌：基准=warn，已校准=success，规则=accent，手工=中性。
  */
@@ -17,7 +17,7 @@ export type FeeBucket = "open" | "close" | "close_today" | "close_yesterday";
 
 export interface FeeCell {
   text: string;
-  /** true = 该桶未配置（fail-closed），需要警示色。 */
+  /** true = 该桶未配置（将阻断），需要警示色。 */
   missing: boolean;
 }
 
@@ -35,15 +35,15 @@ export const MODE_OPTIONS: { label: string; value: CommissionMode }[] = [
 ];
 
 export const SOURCE_OPTIONS: { label: string; value: CostSource }[] = [
-  { label: "交易所基准（EXCHANGE_DEFAULT）", value: "EXCHANGE_DEFAULT" },
-  { label: "交易所规则（EXCHANGE_RULE）", value: "EXCHANGE_RULE" },
-  { label: "券商结算单（BROKER_SETTLEMENT）", value: "BROKER_SETTLEMENT" },
-  { label: "手工录入（MANUAL）", value: "MANUAL" },
+  { label: "交易所基准", value: "EXCHANGE_DEFAULT" },
+  { label: "交易所规则", value: "EXCHANGE_RULE" },
+  { label: "券商结算单", value: "BROKER_SETTLEMENT" },
+  { label: "手工录入", value: "MANUAL" },
 ];
 
 export const SLIPPAGE_OPTIONS: { label: string; value: SlippageMode }[] = [
   { label: "无（0）", value: "NONE" },
-  { label: "按跳（TICKS）", value: "TICKS" },
+  { label: "按跳（最小变动价位）", value: "TICKS" },
   { label: "按 bps", value: "BPS" },
 ];
 
@@ -101,6 +101,13 @@ export function calibrationText(source: CostSource): string {
   }
 }
 
+/** 来源 + 校准状态合并文案：同义后缀不重复（手工录入 / 手工、交易所规则 / 规则）。 */
+export function sourceNote(source: CostSource): string {
+  const label = sourceText(source);
+  const calibration = calibrationText(source);
+  return label.includes(calibration) ? label : `${label}（${calibration}）`;
+}
+
 /** 语义色令牌：基准=warn，已校准=success（不是跌绿），规则=accent，手工=中性。 */
 export function calibrationTone(source: CostSource): string {
   switch (source) {
@@ -122,17 +129,17 @@ export function trimDecimal(value: string): string {
 }
 
 export function fixedFeeText(value: string | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "未配置（fail-closed）";
+  if (value === null || value === undefined || value === "") return "未配置（将阻断）";
   return `${trimDecimal(String(value))} 元/手`;
 }
 
-/** 比例费率 → “0.01%（成交额 · 万1）”；不再裸展示 0.0001。 */
+/** 比例费率 → “0.01%（成交额 · 万分之 1）”；不再裸展示 0.0001。 */
 export function rateText(value: string): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return `${value}（成交额）`;
   const pct = Number((num * 100).toFixed(6));
   const wan = Number((num * 10000).toFixed(6));
-  return `${pct}%（成交额 · 万${trimDecimal(String(wan))}）`;
+  return `${pct}%（成交额 · 万分之 ${trimDecimal(String(wan))}）`;
 }
 
 export function ratePct(value: string | null): string {
@@ -155,20 +162,20 @@ export function bucketCell(profile: CostProfileVersionView, bucket: FeeBucket): 
   if (usePerLot && !useRate) {
     return hasPerLot
       ? { text: fixedFeeText(perLot), missing: false }
-      : { text: "未配置（fail-closed）", missing: true };
+      : { text: "未配置（将阻断）", missing: true };
   }
   if (!usePerLot) {
     return hasRate
       ? { text: rateText(rate as string), missing: false }
-      : { text: "未配置（fail-closed）", missing: true };
+      : { text: "未配置（将阻断）", missing: true };
   }
 
   const parts: string[] = [];
   if (hasPerLot) parts.push(fixedFeeText(perLot));
   if (hasRate) parts.push(rateText(rate as string));
-  if (parts.length === 0) return { text: "未配置（fail-closed）", missing: true };
+  if (parts.length === 0) return { text: "未配置（将阻断）", missing: true };
   if (!hasPerLot || !hasRate) {
-    parts.push("未配置（fail-closed）");
+    parts.push("未配置（将阻断）");
     return { text: parts.join(" + "), missing: true };
   }
   return { text: parts.join(" + "), missing: false };
@@ -190,9 +197,4 @@ export function slippageText(profile: CostProfileVersionView): string {
   if (profile.slippage_mode === "NONE") return "无（0）";
   const value = trimDecimal(String(profile.slippage_value ?? "0"));
   return profile.slippage_mode === "TICKS" ? `${value} 跳` : `${value} bps`;
-}
-
-export function noteText(note: string | null): string {
-  if (!note) return "无";
-  return note.length > 120 ? `${note.slice(0, 120)}…` : note;
 }

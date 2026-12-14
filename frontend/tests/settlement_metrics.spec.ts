@@ -31,10 +31,11 @@ describe("结算指标元数据", () => {
 });
 
 describe("指标格式化", () => {
-  it("比例类乘 100 并带正负号", () => {
+  it("比例类乘 100 并带正负号；胜率是比例不加正号", () => {
     expect(formatSettlementMetric("total_return", "0.1234")).toBe("+12.34%");
     expect(formatSettlementMetric("max_drawdown", "-0.05")).toBe("−5.00%");
-    expect(formatSettlementMetric("win_rate", "0.5")).toBe("+50.00%");
+    expect(formatSettlementMetric("win_rate", "0.5")).toBe("50.00%");
+    expect(formatSettlementMetric("win_rate", "0.25")).toBe("25.00%");
   });
 
   it("比率/金额/次数/天数", () => {

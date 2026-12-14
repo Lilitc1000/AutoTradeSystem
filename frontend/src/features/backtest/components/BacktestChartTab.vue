@@ -28,7 +28,7 @@ const emit = defineEmits<{
 <template>
   <div class="chart-head">
     <span class="chart-note">
-      买卖点按当前周期定位；买红、卖绿、平仓灰（平多/平空区分），文字白色
+      买卖点按当前周期定位；买红、卖绿、平仓灰（平多/平空区分），文字白色。
     </span>
     <n-space>
       <n-select

@@ -293,7 +293,7 @@ function validateForm(): boolean {
 
   if (form.slippage_mode === "NONE") {
     if (form.slippage_value.trim() !== "" && Number(form.slippage_value) !== 0) {
-      setFieldError("slippage_value", "滑点为“无”时数值必须为 0");
+      setFieldError("slippage_value", "滑点为「无」时数值必须为 0");
     }
   } else if (form.slippage_mode === "TICKS") {
     if (!/^\d+$/.test(form.slippage_value.trim()) || Number(form.slippage_value) <= 0) {
@@ -489,7 +489,7 @@ function requestClose() {
         <n-input
           v-if="form.commission_mode !== 'BY_NOTIONAL'"
           v-model:value="form.close_today_per_lot"
-          placeholder="留空 = 该桶未配置（fail-closed）"
+          placeholder="留空 = 该项未配置（回测/实盘将阻断）"
           data-testid="cost-close-today-per-lot"
         />
         <span v-else class="field-off">按成交额模式不使用</span>
@@ -502,7 +502,7 @@ function requestClose() {
         <n-input
           v-if="form.commission_mode !== 'PER_LOT'"
           v-model:value="form.close_today_rate"
-          placeholder="留空 = 该桶未配置（fail-closed）"
+          placeholder="留空 = 该项未配置（回测/实盘将阻断）"
           data-testid="cost-close-today-rate"
         />
         <span v-else class="field-off">按手模式不使用</span>
@@ -515,7 +515,7 @@ function requestClose() {
         <n-input
           v-if="form.commission_mode !== 'BY_NOTIONAL'"
           v-model:value="form.close_yesterday_per_lot"
-          placeholder="留空 = 该桶未配置（fail-closed）"
+          placeholder="留空 = 该项未配置（回测/实盘将阻断）"
           data-testid="cost-close-yesterday-per-lot"
         />
         <span v-else class="field-off">按成交额模式不使用</span>
@@ -528,7 +528,7 @@ function requestClose() {
         <n-input
           v-if="form.commission_mode !== 'PER_LOT'"
           v-model:value="form.close_yesterday_rate"
-          placeholder="留空 = 该桶未配置（fail-closed）"
+          placeholder="留空 = 该项未配置（回测/实盘将阻断）"
           data-testid="cost-close-yesterday-rate"
         />
         <span v-else class="field-off">按手模式不使用</span>

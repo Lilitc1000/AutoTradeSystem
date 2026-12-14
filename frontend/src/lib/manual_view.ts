@@ -149,13 +149,13 @@ export function manualViewBadge(
   switch (state) {
     case "pending":
       return {
-        label: "CTP 订阅请求中",
+        label: "CTP 订阅中",
         type: "info",
         note: "已登记 CTP 行情订阅需求，尚未收到确认；行情是否实时以来源徽标为准",
       };
     case "subscribed":
       return {
-        label: "CTP 行情订阅中",
+        label: "CTP 已订阅",
         type: "info",
         note: "已登记 CTP 行情订阅；价格/质量仍以行情来源徽标为准",
       };
@@ -173,7 +173,7 @@ export function manualViewBadge(
       };
     case "error":
       return {
-        label: "CTP 行情订阅失败",
+        label: "CTP 订阅失败",
         type: "warning",
         note: reason ?? "行情订阅是增强能力，不影响 K 线/报价；将按周期自动重试",
       };

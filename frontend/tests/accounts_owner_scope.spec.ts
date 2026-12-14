@@ -192,7 +192,7 @@ describe("普通用户 owner 作用域", () => {
 });
 
 describe("删除账号二次确认", () => {
-  it("先弹确认并说明停实例/取消 PENDING/清空历史归属，确认后才发 DELETE", async () => {
+  it("先弹确认并说明停实例/取消待执行信号/清空历史归属，确认后才发 DELETE", async () => {
     wrapper = await mountAdminView();
 
     await wrapper.get('[data-testid="account-delete"]').trigger("click");
@@ -203,7 +203,7 @@ describe("删除账号二次确认", () => {
     expect(confirm).not.toBeNull();
     const text = confirm?.textContent ?? "";
     expect(text).toContain("停止该账号绑定的策略实例");
-    expect(text).toContain("PENDING");
+    expect(text).toContain("待执行信号");
     expect(text).toContain("清空该账号的历史归属");
     // 未确认前不得发删除请求。
     expect(requests).not.toContain("/api/accounts/1");

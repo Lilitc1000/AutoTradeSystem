@@ -203,7 +203,7 @@ describe("切换预检：容量阻断", () => {
     const blocked = body("account-switch-blocked");
     expect(blocked?.textContent).toContain("行情会话容量不足");
     expect(blocked?.textContent).toContain("预计需要 5 个账号行情会话");
-    expect(blocked?.textContent).toContain("请先处理其他“保护中”账号");
+    expect(blocked?.textContent).toContain("请先处理其他「保护中」账号");
     expect(body("account-switch-capacity")?.textContent).toContain("容量不足");
     expect(body("account-switch-confirm")).toBeNull();
     expect(body("account-switch-stop-instances")).toBeNull();
@@ -236,8 +236,8 @@ describe("切换确认文案与 activate 载荷", () => {
     const modal = body("account-switch-modal");
     expect(modal?.textContent).toContain("新订单与新策略实例默认使用");
     expect(modal?.textContent).toContain("旧账号有敞口时继续在线保护");
-    expect(modal?.textContent).toContain("OPEN 待执行信号会被取消");
-    expect(modal?.textContent).toContain("CLOSE 减仓信号与保护单保留");
+    expect(modal?.textContent).toContain("开仓待执行信号会被取消");
+    expect(modal?.textContent).toContain("平仓/减仓信号与保护单保留");
     expect(body("account-switch-policy")).not.toBeNull();
     expect(body("account-switch-capacity")?.textContent).toContain(
       "3 个账号行情会话：容量充足",

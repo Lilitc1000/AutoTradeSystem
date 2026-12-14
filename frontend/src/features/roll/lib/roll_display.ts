@@ -16,7 +16,7 @@ export const STATUS_OPTIONS = [
   { label: "已检测", value: "DETECTED" },
   { label: "预检阻断", value: "PRECHECK_BLOCKED" },
   { label: "预检通过", value: "PRECHECK_OK" },
-  { label: "等待执行 bar", value: "WAITING_EXEC_BAR" },
+  { label: "等待执行周期", value: "WAITING_EXEC_BAR" },
   { label: "保护单撤销中", value: "PROTECTIVE_SUSPENDING" },
   { label: "平旧已提交", value: "CLOSE_SUBMITTED" },
   { label: "平旧部分成交", value: "CLOSE_PARTIAL" },
@@ -130,7 +130,7 @@ export function formatTime(value: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export function statusLabel(status: string): string {

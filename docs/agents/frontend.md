@@ -155,6 +155,10 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 5. 弹窗内写操作失败时，错误必须渲染在弹窗内；页面级 `n-alert` 会被遮罩挡住
    （F-30：`features/protection/ProtectiveOrdersPanel.vue:695-700`、`features/backtest/BacktestView.vue:603`、
    `features/users/UsersView.vue:215`）。
+6. 用户可见文案门禁：`python3 scripts/quality/ui_copy.py check --scope frontend`
+   （已接入 `bash scripts/quality/ratchet.sh frontend`）。扫描 `.vue` `<template>` 文本/静态属性与
+   `.ts`/`.vue` `<script>` 中文串中的 P0 禁用词及裸 `PLAN/IR/CODE`；口径见
+   `docs/agents/product.md`「用户可见文案规范」，命中即失败。
 
 ### 5. 测试规范
 

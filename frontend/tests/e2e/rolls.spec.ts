@@ -271,9 +271,11 @@ test.describe("换月计划页", () => {
     await page.goto("/rolls");
 
     await expect(page.locator("h1.page-title")).toHaveText("换月");
-    await expect(page.getByText("先平旧后开新 · 目标执行 bar")).toBeVisible();
+    await expect(page.getByText("先平旧后开新 · 目标执行周期")).toBeVisible();
     await expect(page.getByTestId("rolls-empty")).toBeVisible();
     await expect(page.getByText("暂无换月计划")).toBeVisible();
+    // 空态入口与页头按钮同一措辞。
+    await expect(page.getByTestId("rolls-empty-create")).toHaveText("预检 / 创建计划");
     await expect(page.getByRole("link", { name: "换月" })).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -300,12 +302,12 @@ test.describe("换月计划页", () => {
     await page.getByTestId("rolls-status-filter").locator(".n-base-selection").click();
     await page
       .locator(".n-base-select-option")
-      .filter({ hasText: "等待执行 bar" })
+      .filter({ hasText: "等待执行周期" })
       .first()
       .click();
     await expect(page.getByTestId("rolls-row")).toHaveCount(1);
     await expect(page.getByText("rb2701 → rb2705")).toHaveCount(1);
-    await expect(page.getByText("等待执行 bar").first()).toBeVisible();
+    await expect(page.getByText("等待执行周期").first()).toBeVisible();
     // 统计卡必须覆盖等待重试，且总数与列表口径一致。
     await expect(page.getByText("等待重试", { exact: true })).toBeVisible();
     await expect(page.getByText("共 1 条")).toBeVisible();
@@ -367,7 +369,7 @@ test.describe("换月计划页", () => {
     expect(state.actions).toEqual([]);
     await page.locator(".n-modal").getByRole("button", { name: "取消" }).last().click();
 
-    // 等待执行 bar 的计划：可取消，不可重试。
+    // 等待执行周期 的计划：可取消，不可重试。
     await page.locator(".n-drawer-header__close").click();
     await expect(page.getByTestId("rolls-detail-body")).toHaveCount(0);
     await page

@@ -24,7 +24,7 @@ const emit = defineEmits<{
     @update:show="(value: boolean) => emit('update:show', value)"
   >
     <div class="code-preview-meta num">
-      {{ fmtTime(version?.created_at) }} · {{ version?.code_hash?.slice(0, 12) ?? "-" }}
+      {{ fmtTime(version?.created_at) }} · 版本指纹 {{ version?.code_hash?.slice(0, 12) ?? "-" }}
     </div>
     <code-editor
       :model-value="version?.code ?? ''"

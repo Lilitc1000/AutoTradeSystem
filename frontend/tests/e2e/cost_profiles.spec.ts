@@ -165,10 +165,10 @@ test.describe("成本配置页：列表与新增（admin）", () => {
     await expect(rb).toContainText("v2");
     await expect(rb).toContainText("生效 2026-10-01");
     // 比例费率不再裸展示 0.0001。
-    await expect(rb).toContainText("开仓0.01%（成交额 · 万1）");
+    await expect(rb).toContainText("开仓0.01%（成交额 · 万分之 1）");
     await expect(rb).not.toContainText("0.0001");
-    // 缺桶明确 fail-closed，不用 “—” 冒充不适用。
-    await expect(rb).toContainText("平今未配置（fail-closed）");
+    // 缺桶明确会阻断，不用 “—” 冒充不适用。
+    await expect(rb).toContainText("平今未配置（将阻断）");
     await expect(rb).toContainText("保证金交易所 12%");
     await expect(rb).toContainText("滑点无（0）");
     await expect(rb.getByTestId("cost-ex-default")).toBeVisible();
@@ -208,7 +208,7 @@ test.describe("成本配置页：列表与新增（admin）", () => {
     await expect(page.getByTestId("cost-row")).toHaveCount(0);
     const missing = page.locator('[data-testid="cost-row-missing"][data-symbol="zz"]');
     await expect(missing).toBeVisible();
-    await expect(missing).toContainText("未配置（fail-closed）");
+    await expect(missing).toContainText("未配置（将阻断）");
     await expect(missing).toContainText("DCE");
 
     await missing.getByTestId("cost-add-missing").click();
@@ -404,7 +404,7 @@ test.describe("成本配置页：普通用户不可访问", () => {
 });
 
 test.describe("成本配置页：空态与错误态", () => {
-  test("无任何已配置品种时显示空态与 fail-closed 文案", async ({ page }) => {
+  test("无任何已配置品种时显示空态与阻断文案", async ({ page }) => {
     const state = defaultState();
     state.versionsBySymbol = { rb: [], cu: [], zz: [] };
     await login(page);
@@ -414,7 +414,7 @@ test.describe("成本配置页：空态与错误态", () => {
 
     await expect(page.getByTestId("cost-empty")).toBeVisible();
     await expect(page.getByTestId("cost-empty")).toContainText("还没有任何品种的成本配置");
-    await expect(page.getByTestId("cost-empty")).toContainText("fail-closed");
+    await expect(page.getByTestId("cost-empty")).toContainText("将阻断");
     await expect(page.getByTestId("cost-partial-warning")).toContainText("尚未配置成本版本");
     await expect(page.getByTestId("cost-row")).toHaveCount(0);
     await expect(page.getByTestId("cost-summary")).toContainText("未配置 4");

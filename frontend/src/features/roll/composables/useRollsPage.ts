@@ -211,7 +211,7 @@ export function useRollsPage() {
       case "resolve":
         return {
           title: "人工确认已线下处理",
-          hint: "仅 MANUAL_REQUIRED 计划可操作；原因必填，会写入审计。确认后计划保持需人工处理终态。",
+          hint: "仅需人工处理的计划可操作；原因必填，会写入审计。确认后计划保持需人工处理终态。",
           positive: "确认已处理",
         };
       case "cancel":

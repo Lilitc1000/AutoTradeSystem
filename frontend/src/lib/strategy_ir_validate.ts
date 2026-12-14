@@ -214,7 +214,7 @@ export function validateCustomDraft(input: CustomDraftInput, name: string): Draf
     }
   }
   if (input.rules.length === 0) {
-    issues.push({ step: 2, field: "rules", message: "自定义策略至少需要一条 PLAN 规则" });
+    issues.push({ step: 2, field: "rules", message: "自定义策略至少需要一条执行计划规则" });
   }
   const ids = new Set<string>();
   input.rules.forEach((rule, index) => {

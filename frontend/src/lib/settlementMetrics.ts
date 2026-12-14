@@ -149,7 +149,8 @@ export function formatSettlementMetric(
       minimumFractionDigits: meta.digits,
       maximumFractionDigits: meta.digits,
     });
-    const sign = pct > 0 ? "+" : pct < 0 ? "−" : "";
+    // 胜率是比例而非涨跌，不显示正号；其余收益/回撤指标保留正负号。
+    const sign = key === "win_rate" ? (pct < 0 ? "−" : "") : pct > 0 ? "+" : pct < 0 ? "−" : "";
     return `${sign}${text}%`;
   }
   if (meta.kind === "ratio") {

@@ -170,7 +170,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
             {{ liquidityNotice }}
           </n-alert>
           <div v-if="!instrumentsError" class="field-hint">
-            散户组高/中评级默认勾选；50 万/10 万门槛组不参与默认排名。分组标题可全选，全部品种均可手动勾选。
+            默认勾选常用评级；可手动选择全部品种。
           </div>
         </div>
       </n-form-item>
@@ -202,7 +202,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
           />
           <div class="field-hint">
             换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。
-            IR 用户策略暂未接入后复权，实际口径以报告为准。
+            规则策略暂未接入后复权，实际口径以报告为准。
           </div>
         </div>
       </n-form-item>
@@ -267,7 +267,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
         </div>
       </n-form-item>
 
-      <div class="section-label param-title">策略参数（按版本 schema）</div>
+      <div class="section-label param-title">策略参数（按版本参数定义）</div>
       <BacktestParamFields
         :fields="createFields"
         :values="form.paramValues"

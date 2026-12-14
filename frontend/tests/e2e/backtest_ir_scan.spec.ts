@@ -85,7 +85,7 @@ test("真实 IR 回测 + PLAN 锁定参数扫描", async ({ page }) => {
   await expect(scanModal.getByRole("heading", { name: "参数扫描", exact: true })).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-param-lookback")).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-ir-plan-locked")).toContainText(
-    "PLAN 固定品种与周期",
+    "执行计划固定品种与周期",
   );
 
   // IR 不适用复权：无复权控件，只有“不适用”说明。

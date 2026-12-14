@@ -196,6 +196,29 @@ python3 scripts/quality/tests/test_suppression_policy.py
 已接入 `bash scripts/quality/ratchet.sh frontend` 与 `.husky/pre-commit`
 （`frontend/(src|tests)` 的 ts/tsx/js/vue staged 文件存在时）。
 
+## 用户可见文案门禁（ui_copy）
+
+脚本 `ui_copy.py`；口径真相源 `docs/agents/product.md`「用户可见文案规范」，执行清单
+`docs/backlog.md §2A`。只扫描用户可见文本，不做代码/字段名的全局 grep：
+
+- `.vue`：`<template>` 文本节点 + 静态属性 `title/placeholder/aria-label/description/label`；
+  忽略 moustache（`{{ ... }}`）、指令/动态属性、标签/属性名、注释；`<script>` 块按 TS 中文串规则扫描。
+- `.ts`：含至少一个中文字符的字符串字面量；忽略注释、正则、纯英文技术串与 `${...}` 表达式。
+- 排除 `frontend/tests`、`frontend/src/**/*.spec.ts`、`node_modules` 与生成文件
+  （`*.gen.*`、`*.generated.*`、`*.d.ts`）。
+- P0 禁用词覆盖 product 清单（bwrap / sandbox / 沙箱、Redis / PostgreSQL、canonical / final、
+  outbox、fail-closed、idempotent、ownership、DRAINING、PRECHECK、next_open、R-10、
+  M4-F-\d+、STRATEGY_PLAN、kind=CODE / LEGACY、roll_adjust=none、reduce-only、retained、
+  ARMED、`bar` 裸词、`[A-Z]-\d+` 需求编号）；裸 `PLAN/IR/CODE` 只在用户可见文本中报告
+  （「执行计划（PLAN）」等首次写法允许）。
+- 退出码：0 无命中；1 有命中；2 未知 scope/路径/读取错误（fail-closed）。
+
+```bash
+python3 scripts/quality/ui_copy.py check --scope frontend
+python3 scripts/quality/tests/test_ui_copy.py
+bash scripts/quality/ratchet.sh frontend   # 已接入 run_ui_copy
+```
+
 ## 重复代码（jscpd，G-01-D 前端部分）
 
 配置：`frontend/.jscpd.json`；`minTokens=100`、`minLines=10`；扫描 `frontend/src` 与

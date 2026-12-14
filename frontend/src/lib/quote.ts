@@ -208,7 +208,7 @@ export interface QuoteBadgeInfo {
 
 const SOURCE_LABELS: Record<QuoteSource, { LIVE: string; SIM: string }> = {
   ctp: { LIVE: "CTP 实盘", SIM: "CTP 仿真" },
-  tq: { LIVE: "TQ 研究", SIM: "TQ 仿真" },
+  tq: { LIVE: "天勤研究", SIM: "TQ 仿真" },
 };
 
 /**
@@ -225,7 +225,7 @@ export function quoteSourceBadge(
   if (quality === "unavailable") return { label: "行情不可用", type: "error" };
   if (quality === "stale") return { label: "已过期", type: "warning" };
   if (quality === "closed") return { label: "已收盘", type: "default" };
-  if (quality === "research_only") return { label: "TQ 研究", type: "info" };
+  if (quality === "research_only") return { label: "天勤研究", type: "info" };
   const source = quote.source ?? null;
   const environment = quote.environment ?? null;
   if (source === null) return { label: "来源未知", type: "default" };
@@ -237,7 +237,7 @@ export function quoteSourceBadge(
   }
   // LIVE 下 TQ 只可能是研究参考（主报价不允许 TQ，INV-80-5）。
   if (environment === "SIM") return { label: labels.SIM, type: "success" };
-  return { label: "TQ 研究", type: "info" };
+  return { label: "天勤研究", type: "info" };
 }
 
 const REASON_TEXT: Record<QuoteUnavailableReason, string> = {
@@ -286,7 +286,7 @@ export function liveOpenBlockedReason(
       ? "已收盘，非交易时段"
       : quoteReasonText(quote?.quote_unavailable_reason) ??
         (quality === "display_only" ? "实盘行情仅可展示，未达可执行时效" : "实盘行情不可用");
-  return `${reason}；实盘开仓/保护单/R-10 已阻断，平仓需实时柜台校验`;
+  return `${reason}；实盘开仓/保护单已阻断（保证金风控），平仓需实时柜台校验`;
 }
 
 /** SSE tick 与现有快照的合并结果：是否采纳 tick（决定分时序列是否追加）。 */

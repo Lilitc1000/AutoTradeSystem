@@ -89,11 +89,11 @@ test.describe("CTP-E 保护单触发来源", () => {
     await expect(armed).not.toContainText("已触发");
     await expect(armed.getByTestId("protective-risk-reason")).toBeVisible();
     await expect(armed.getByTestId("protective-risk-reason")).toContainText("TD 不可用");
-    await expect(armed.getByTestId("protective-risk-reason")).toContainText("CRITICAL");
+    await expect(armed.getByTestId("protective-risk-reason")).toContainText("严重");
     await expect(armed.getByTestId("protective-risk-reason")).toContainText("TD 健康检查失败");
 
     await expect(rows.nth(1).getByTestId("protective-trigger-source")).toContainText("CTP");
-    await expect(rows.nth(1).getByTestId("protective-risk-reason")).toContainText("无 CTP / TQ 过期");
+    await expect(rows.nth(1).getByTestId("protective-risk-reason")).toContainText("无 CTP 报价且 TQ 行情过期");
     await expect(rows.nth(2).getByTestId("protective-trigger-source")).toContainText("TQ 回退");
 
     // 已触发但来源缺失：不得显示未触发
@@ -102,7 +102,7 @@ test.describe("CTP-E 保护单触发来源", () => {
     await expect(missing.getByTestId("protective-trigger-source")).not.toContainText("未触发");
 
     await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("TQ 回退被拒");
-    await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("HIGH");
+    await expect(rows.nth(4).getByTestId("protective-risk-reason")).toContainText("警告");
 
     // CRITICAL 原因说明（TD 不可用 / TQ 过期 / 无 CTP）
     await expect(page.getByTestId("protective-source-hint")).toContainText("TD 不可用");

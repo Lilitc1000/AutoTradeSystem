@@ -42,6 +42,7 @@ import { useOwnerScopeStore } from "../../stores/ownerScope";
 import { errorText } from "../../lib/errors";
 import { fmt } from "../../lib/format";
 import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../../lib/roll_marks";
+import { severityLabel } from "../../lib/status_text";
 import {
   alignToTick,
   canEditProtectivePrice,
@@ -352,7 +353,7 @@ function ocoRejectReason(rows: ProtectiveOrderView[], total: number | undefined)
   }
   const nonArmed = rows.find((row) => row.status !== "ARMED");
   if (nonArmed) {
-    return "OCO 组存在非保护中（ARMED）的保护腿";
+    return "OCO 组存在未处于保护中的保护腿";
   }
   const strategyLeg = rows.find((row) => row.instance_id);
   if (strategyLeg) {
@@ -815,7 +816,7 @@ watch(scopeKey, () => {
                 </div>
                 <div v-if="riskOf(row).label" class="risk-hint" :title="riskOf(row).detail ?? riskOf(row).rule ?? undefined" data-testid="protective-risk-reason">
                   <n-tag v-if="riskOf(row).severity" size="tiny" :bordered="false" :type="protectiveRiskType(riskOf(row).severity)">
-                    {{ riskOf(row).severity }}
+                    {{ severityLabel(riskOf(row).severity) }}
                   </n-tag>
                   <span class="risk-label">{{ riskOf(row).label }}</span>
                   <span v-if="riskOf(row).detail" class="risk-detail">{{ riskOf(row).detail }}</span>
@@ -903,8 +904,8 @@ watch(scopeKey, () => {
         </table>
       </div>
       <div class="table-hint" data-testid="protective-source-hint">
-        触发来源只展示已受理订单的触发快照；保护中（ARMED）固定「未触发」，已触发但来源缺失显示「来源未记录」。
-        CRITICAL 原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已落库原因）。
+        触发来源只展示已受理订单的触发快照；保护中固定「未触发」，已触发但来源缺失显示「来源未记录」。
+        严重原因：TD 不可用 / TQ 过期 / 无 CTP（由风控事件记录，页面只展示已记录原因）。
       </div>
 
       <div v-if="hasScope && list.total.value > 0" class="tab-pager">

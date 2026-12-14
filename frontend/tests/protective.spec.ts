@@ -265,7 +265,7 @@ describe("CTP-E 保护单触发来源", () => {
   it("CRITICAL 原因码映射 TD/TQ/无 CTP，未知码不编造", () => {
     expect(protectiveAlertText("PROTECTIVE_TD_UNAVAILABLE")).toContain("TD 不可用");
     expect(protectiveAlertText("PROTECTIVE_QUOTE_UNAVAILABLE")).toContain("无 CTP");
-    expect(protectiveAlertText("PROTECTIVE_FALLBACK_REJECTED")).toContain("TQ 过期");
+    expect(protectiveAlertText("PROTECTIVE_FALLBACK_REJECTED")).toContain("TQ 行情过期");
     expect(protectiveAlertText("PROTECTIVE_QUOTE_FALLBACK")).toContain("TQ 回退");
     expect(protectiveAlertText("SOMETHING_ELSE")).toBeNull();
     expect(protectiveAlertText(null)).toBeNull();

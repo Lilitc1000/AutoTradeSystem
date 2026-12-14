@@ -324,7 +324,7 @@ function updateMissingWarning() {
   const count = unconfigured.value.length;
   partialWarning.value =
     count > 0
-      ? `另有 ${count} 个品种尚未配置成本版本（fail-closed），管理员可补录。`
+      ? `另有 ${count} 个品种尚未配置成本版本（回测/实盘将阻断），管理员可补录。`
       : null;
 }
 
@@ -402,7 +402,7 @@ async function reloadSymbol(symbol: string) {
     updateCachedSymbol(symbol, res.versions);
     updateMissingWarning();
   } catch (e) {
-    partialWarning.value = `版本已保存，但刷新 ${symbol} 失败：${errorText(e)}；请点击“重试”。`;
+    partialWarning.value = `版本已保存，但刷新 ${symbol} 失败：${errorText(e)}；请点击「重试」。`;
   }
 }
 
@@ -416,7 +416,7 @@ onMounted(() => {
     <div class="page-head">
       <div>
         <div class="page-title">成本配置</div>
-        <div class="page-sub">品种级费率版本 · 回测与实盘同源 · 未配置 fail-closed</div>
+        <div class="page-sub">品种级费率版本 · 回测与实盘同源 · 未配置则阻断</div>
       </div>
       <n-space align="center">
         <span v-if="rows.length > 0" class="dim num">已配置 {{ rows.length }} 个品种</span>
@@ -471,7 +471,7 @@ onMounted(() => {
 
     <n-alert type="info" :bordered="false" class="page-alert" data-testid="cost-default-policy">
       默认口径：交易所标准 + 0.01 元/手（按成交额模式先算成交额再加 0.01 元/手）、
-      保证金按交易所标准（券商加收留空）、滑点 0。EXCHANGE_DEFAULT 是系统基准值，
+      保证金按交易所标准（券商加收留空）、滑点 0。交易所基准值仅作系统默认参考，
       仍需按交易所公告/结算单校准。
     </n-alert>
 
@@ -513,8 +513,8 @@ onMounted(() => {
     >
       <template #extra>
         <span class="empty-hint">
-          未配置品种在回测/实盘会 fail-closed，不会使用近似默认值；
-          {{ isAdmin ? "管理员可点击“新增版本”补录。" : "请联系管理员补录。" }}
+          未配置品种在回测/实盘中会被阻断，不会使用近似默认值；
+          {{ isAdmin ? "管理员可点击「新增版本」补录。" : "请联系管理员补录。" }}
         </span>
       </template>
     </n-empty>
@@ -614,7 +614,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 6px 12px;
   margin-bottom: 10px;
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -622,6 +622,16 @@ onMounted(() => {
   background: var(--bg-surface);
   font-size: 12px;
   color: var(--text-secondary);
+}
+/* 四项统计之间加竖线分隔，避免「0 基准未校准 21」被连读；760 下仍同一行可读。 */
+.summary-item + .summary-item::before {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin-right: 12px;
+  background: var(--border-strong);
+  vertical-align: middle;
 }
 .summary-item b {
   margin-left: 4px;
