@@ -536,9 +536,13 @@
 
 ### 截图证据（2026-12-14 final）
 
-- 路径：`backend/data/acceptance/20261214/copy-audit-final/`（`README.md` + 39 张 PNG，gitignored）。
-- 方式：真实 Chromium，1440 + 760 主路径；在 `copy-audit-p0`（14 张）基础上追加
+- **文案截图**：`backend/data/acceptance/20261214/copy-audit-final/`（`README.md` + 39 张 PNG，gitignored）。
+  方式：真实 Chromium，1440 + 760 主路径；在 `copy-audit-p0`（14 张）基础上追加
   login/404/账号表单/亮色/换月需人工等场景。
+- **开盘实测**：`backend/data/acceptance/20261214/open-market/`（`README.md` + 6 张 PNG，gitignored）——
+  2026-12-14 09:20 真实 Chrome 1440，中信期货仿真 1690 DAY_ONLY；`trade_gateway` 08:55 建连并对账通过；
+  `/market` 列表、`/market/rb`（TQ 仿真 / CTP 订阅中 / K 线 / 五档 / 下单面板）正常，**无 Console error**；
+  `/dashboard` 柜台资金 997,850.57、0 持仓；`/rolls` 空态正常；`/backtest` 正常。
 - 结论：**P0/P1/P2 主路径 PASS，无 P0/P1 FAIL**。
 - **整体 UI = PARTIAL**：以下状态未覆盖，**未覆盖状态不签 PASS**：
   - 回测详情 / 扫描结果
@@ -547,17 +551,19 @@
   - 结算详情真实数据
   - 完整亮色
 - 说明：以上为验收覆盖缺口，不是已覆盖页面的缺陷。
+- **设计事实（不判 UI 回归）**：SIM 下 `quote quality=display_only` 时开仓入口仍允许，属现有
+  `liveOpenBlockedReason` 设计（仅 LIVE 阻断）；如需更严安全策略，另立产品决策。
 
-### 下一批（文案已收口，仅余验收覆盖 + 待确认）
+### 下一批（文案已收口，仅余验收覆盖 + 4 项待确认）
 
 1. **补截图状态**：回测详情/扫描结果、保护单新建/OCO、撤单/改价/平仓确认、结算详情真实数据、
    完整亮色（ui 执行 `bash scripts/test/ui_audit.sh <任务名>`，逐张判定；未覆盖不签 PASS）。
-2. **3 项待确认（不阻塞，非文案缺陷）**：
+2. **4 项待确认（均不阻塞，非文案缺陷）**：
    - P2-18 结算指标颜色语义（产品待定）；
    - P2-19 账号切换核对入口（UX）；
-   - P2-20 backtest 新建弹窗 footer 遮挡（若属实按布局 P1，不混作文案）。
-3. P2-21 策略/版本业务 ID 诊断归位为 P2 观察项，不占下一批。<br>
-   **文案规范与清理工作至此收口**；后续仅补上列截图覆盖与 3 项待确认，不再新增文案条目。
+   - P2-20 backtest 新建弹窗 footer 遮挡（待确认；若属实按布局 P1，不混作文案）；
+   - P2-21 策略/版本业务 ID 诊断归位（P2 观察）。
+3. **文案规范与清理工作已收口，无阻塞项**；后续仅补上列截图覆盖与 4 项待确认，不再新增文案条目。
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 
