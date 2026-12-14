@@ -119,7 +119,14 @@ const reconcileCashVisible = computed(
             <div class="metric"><div class="metric-label">结算权益</div><div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div></div>
             <div class="metric"><div class="metric-label">本地持仓</div><div class="metric-value small num">{{ selected.diff_summary.local_position_count ?? "--" }}</div></div>
             <div class="metric"><div class="metric-label">结算持仓</div><div class="metric-value small num">{{ selected.diff_summary.settlement_position_count ?? "--" }}</div></div>
-            <div class="metric"><div class="metric-label">差异</div><div class="metric-value small num" :class="selectedDiff.length ? 'text-up' : 'text-flat'">{{ selectedDiff.length }}</div></div>
+            <div class="metric">
+              <div class="metric-label">差异</div>
+              <div class="metric-value small">
+                <n-tag size="small" :bordered="false" :type="selectedDiff.length ? 'warning' : 'success'" class="num">
+                  {{ selectedDiff.length }}
+                </n-tag>
+              </div>
+            </div>
           </div>
 
           <div v-if="reconcileCashVisible" data-testid="settlement-reconcile-cash">

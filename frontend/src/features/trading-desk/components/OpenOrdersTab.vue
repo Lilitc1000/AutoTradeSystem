@@ -23,10 +23,10 @@ import type { DataTableColumns } from "naive-ui";
 import { ordersApi, type AmendOrderIn } from "../../../api/orders";
 import type { Order } from "../../../api/types";
 import { amendErrorText, errorText, parseError } from "../../../lib/errors";
-import { fmt } from "../../../lib/format";
+import { fmt, groupedInputText, parseGroupedInput } from "../../../lib/format";
 import { buildAmendPayload } from "../../../lib/order";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
-import { PAGE_SIZES } from "../../../shared/composables/usePagedList";
+import { PAGE_SIZE_OPTIONS } from "../../../shared/composables/usePagedList";
 import OrderDetailModal from "./OrderDetailModal.vue";
 import { useOrderTabList } from "../composables/useOrderTabList";
 import { buildOrderBaseColumns, buildOrderDetailColumn } from "../lib/order_table";
@@ -50,7 +50,6 @@ const { list, hasScope, scopeKey, bind, ensureLoaded, applyFilter } = useOrderTa
     contract: contractFilter.value.trim() || null,
   }),
 });
-const pageSizes = [...PAGE_SIZES];
 
 watch(
   () => props.active,
@@ -91,6 +90,11 @@ const amendPrice = ref<number | null>(null);
 const amendQuantity = ref<number | null>(null);
 const amendError = ref<string | null>(null);
 const amendFilled = computed(() => Number(amendTarget.value?.filled_quantity ?? 0));
+/** 原单剩余量（原总量 − 已成交）：用户改目标总量时可对照，避免把总量改到剩余量以下。 */
+const amendRemain = computed(() => {
+  const total = Number(amendTarget.value?.quantity ?? 0);
+  return Math.max(0, (Number.isFinite(total) ? total : 0) - amendFilled.value);
+});
 const amendPayload = computed<AmendOrderIn | null>(() =>
   amendTarget.value === null
     ? null
@@ -410,7 +414,7 @@ const columns = computed<DataTableColumns<Order>>(() => {
       <n-pagination
         :page="list.page.value"
         :page-size="list.limit.value"
-        :page-sizes="pageSizes"
+        :page-sizes="PAGE_SIZE_OPTIONS"
         :item-count="list.total.value"
         show-size-picker
         size="small"
@@ -426,7 +430,7 @@ const columns = computed<DataTableColumns<Order>>(() => {
     <n-modal
       :show="confirmState !== null"
       preset="dialog"
-      type="warning"
+      :type="confirmState?.kind === 'cancel' ? 'warning' : 'info'"
       :title="confirmState?.kind === 'cancel' ? '确认撤单' : '确认改价/改量'"
       :content="confirmContent"
       :positive-text="confirmState?.kind === 'cancel' ? '确认撤单' : '确认改单'"
@@ -462,15 +466,26 @@ const columns = computed<DataTableColumns<Order>>(() => {
         </div>
         <div class="amend-field">
           <span class="amend-label">限价</span>
-          <n-input-number v-model:value="amendPrice" :min="0" :step="1" :show-button="false" :disabled="amending" data-testid="amend-price" />
+          <n-input-number
+            v-model:value="amendPrice"
+            :min="0"
+            :step="1"
+            :show-button="false"
+            :disabled="amending"
+            :format="(value: number | null) => groupedInputText(value)"
+            :parse="parseGroupedInput"
+            data-testid="amend-price"
+          />
+          <div class="amend-hint text-tertiary">价格按合约最小变动价位（tick）对齐，未对齐会被柜台拒绝。</div>
         </div>
         <div class="amend-field">
           <span class="amend-label">目标总数量</span>
           <n-input-number v-model:value="amendQuantity" :min="amendFilled + 1" :precision="0" :step="1" :show-button="false" :disabled="amending" data-testid="amend-quantity" />
         </div>
         <div class="amend-hint text-tertiary">
-          改单 = 撤销原单 + 用新参数重下剩余量；仅支持未成交的手工限价单，部分成交请先撤单。
+          目标总数量须大于已成交 {{ amendFilled }} 手（原单剩余 {{ amendRemain }} 手）；改单 = 撤销原单 + 按新价格、新总量重下剩余量。
         </div>
+        <div class="amend-hint text-tertiary">仅支持未成交的手工限价单，部分成交请先撤单。</div>
         <n-alert v-if="amendError" type="error" :bordered="false" data-testid="amend-error">
           <div class="alert-row">
             <span>{{ amendError }}</span>

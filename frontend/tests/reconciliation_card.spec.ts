@@ -63,10 +63,10 @@ describe("对账状态卡：正常与外部补账", () => {
       "已补录外部委托/成交",
     );
     expect(wrapper.get('[data-testid="reconciliation-last-success"]').text()).toBe(
-      "11-14 10:20:30",
+      "2026-11-14 10:20:30",
     );
     expect(wrapper.get('[data-testid="reconciliation-last-sync"]').text()).toBe(
-      "11-14 10:20:30",
+      "2026-11-14 10:20:30",
     );
     expect(wrapper.get('[data-testid="reconciliation-retry-count"]').text()).toBe("0");
     expect(wrapper.get('[data-testid="reconciliation-next-retry"]').text()).toBe("--");

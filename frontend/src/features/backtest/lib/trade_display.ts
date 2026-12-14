@@ -15,8 +15,9 @@ export function strategyLabel(item: BacktestRunSummary | null): string {
   return "内置趋势策略";
 }
 
+/** 完整日期时间（`YYYY-MM-DD HH:mm:ss`），缺失显示 `-`。 */
 export function fmtTime(value: string | null | undefined): string {
-  return value ? localReceiveTime(value) : "-";
+  return value ? localReceiveTime(value, { seconds: true }) : "-";
 }
 
 export function fmtNum(value: string | number | null | undefined, digits = 2): string {

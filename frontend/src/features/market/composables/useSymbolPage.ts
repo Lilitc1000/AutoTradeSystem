@@ -29,7 +29,7 @@ import { intervalLabel, normalizeIntervals } from "../../../lib/intervals";
 import { KLINE_WINDOW_HISTORY_PAGE } from "../../../lib/kline_window";
 import { useKlineInterval } from "../../../shared/composables/useKlineInterval";
 import { errorText } from "../../../lib/errors";
-import { changeClass, fmt, fmtPct } from "../../../lib/format";
+import { changeClass, fmt, fmtPct, formatDateTime } from "../../../lib/format";
 import { heldContractsOf, normalizeContract } from "../../../lib/order";
 import { buildIntraday } from "../../../lib/intraday";
 import {
@@ -119,16 +119,6 @@ export function useSymbolPage() {
   watch(symbol, () => {
     barEventOpen.value = true;
   });
-
-  /** 事件时间只做展示截断；非法值原样回显（不伪造时间）。 */
-  function shortEventTs(value: string): string {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-      date.getMinutes(),
-    )}:${pad(date.getSeconds())}`;
-  }
 
   /** 分时数据：历史 1m bars 填充到订阅前 + 实时 tick 接续。
    *  ⚠️ 不能只画订阅后的 tick——夜盘 21:00 到页面打开前左侧会整段空白。
@@ -488,7 +478,7 @@ export function useSymbolPage() {
     lastBar,
     barEventNotice,
     barEventOpen,
-    shortEventTs,
+    formatDateTime,
     intraday,
     quotePrice,
     quotePct,

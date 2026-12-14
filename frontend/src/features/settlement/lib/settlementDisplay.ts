@@ -13,11 +13,14 @@ import type {
   SettlementSections,
 } from "../../../api/settlements";
 
+/** 完整日期时间 `YYYY-MM-DD HH:mm:ss`（文案规范：日期带年份、时间带秒）。 */
 export function fmtTime(value: string): string {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+    d.getMinutes(),
+  )}:${p(d.getSeconds())}`;
 }
 
 export function fmtDate(value: string): string {

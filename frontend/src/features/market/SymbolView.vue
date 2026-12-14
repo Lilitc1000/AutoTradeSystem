@@ -39,7 +39,7 @@ const {
   lastBar,
   barEventNotice,
   barEventOpen,
-  shortEventTs,
+  formatDateTime,
   intraday,
   quotePrice,
   quotePct,
@@ -206,7 +206,7 @@ const {
           <span class="text-tertiary">
             （{{ barEventNotice.symbol }}
             <template v-if="barEventNotice.interval"> · {{ barEventNotice.interval }}</template>
-            <template v-if="barEventNotice.ts"> · {{ shortEventTs(barEventNotice.ts) }}</template>）
+            <template v-if="barEventNotice.ts"> · {{ formatDateTime(barEventNotice.ts) }}</template>）
           </span>
         </n-alert>
 

@@ -125,7 +125,7 @@ describe("ProtectiveOrderDetailModal 字段展示", () => {
     expect(text).toContain("止损");
     expect(text).toContain("最新价 ≤ 触发价");
     expect(text).toContain("2,900");
-    expect(text).toContain("旧数据 · 5 tick");
+    expect(text).toContain("已下线 · 5 tick");
     expect(text).toContain("oco-1");
     expect(text).toContain("parent-1");
     expect(text).toContain("策略 sma-1（manual）");

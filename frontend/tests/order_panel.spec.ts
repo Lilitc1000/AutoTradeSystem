@@ -580,7 +580,7 @@ describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
     // 默认市价：选平多后确认摘要与 payload 均为市价
     await wrapper.get('[data-testid="order-close-direction-long"]').trigger("click");
     await wrapper.get('[data-testid="order-close"]').trigger("click");
-    expect(bodyText()).toContain("rb2701 平多 1 手 · 市价（对手价追单）");
+    expect(bodyText()).toContain("rb2701 平多 1 手 · 市价（按对手价追单）");
     expect(bodyText()).not.toContain("（市价）");
     await confirmDialog();
     expect(closeApi.create).toHaveBeenLastCalledWith(

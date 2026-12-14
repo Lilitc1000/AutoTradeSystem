@@ -5,7 +5,9 @@
  *    卡片里会渲染到视口外）；480px 宽，1280×720 首屏完整可见；
  *  - 提交中禁止关闭/ESC/遮罩/重复点击；失败错误在弹窗内展示（V20），
  *    文案由调用方用 lib/errors 翻译（不得塞 API 原文）；
- *  - 只做展示与事件，不直接调 API：OrderPanel 与保护单等交易确认共用同一组件。
+ *  - 只做展示与事件，不直接调 API：OrderPanel 与保护单等交易确认共用同一组件；
+ *  - 图标语义统一（P2-UI-04）：撤单/平仓等破坏性操作显示警告图标，普通下单显示信息图标，
+ *    同类后果操作不再出现「撤单有图标、平仓无图标」的不一致。
  */
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";
@@ -90,6 +92,7 @@ function _positive() {
   <n-modal
     :show="show"
     preset="dialog"
+    :type="destructive ? 'warning' : 'info'"
     :title="title"
     :positive-text="positiveText"
     negative-text="取消"

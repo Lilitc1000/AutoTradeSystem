@@ -155,16 +155,16 @@ export function reconcileDiffCount(
   return detailed > 0 ? detailed : (row.diffs?.length ?? 0);
 }
 
-/** 时间展示：本地时区 MM-DD HH:mm:ss；缺失/非法统一 "--"。 */
+/** 时间展示：本地时区完整日期时间 `YYYY-MM-DD HH:mm:ss`；缺失/非法统一 "--"。 */
 export function reconcileTimeLabel(value: string | null | undefined): string {
   if (!value) return "--";
   const ts = new Date(value).getTime();
   if (!Number.isFinite(ts)) return "--";
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
-    d.getMinutes(),
-  )}:${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours(),
+  )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export interface ReconcileAccountRow {

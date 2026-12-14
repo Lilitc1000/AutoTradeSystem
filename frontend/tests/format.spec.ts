@@ -1,4 +1,4 @@
-/** 展示格式化单测：空值兜底、千分位、百分比、指标值、涨跌色。 */
+/** 展示格式化单测：空值兜底、千分位、百分比、指标值、涨跌色、输入框千分位、日期时间。 */
 
 import { describe, expect, it } from "vitest";
 import {
@@ -6,7 +6,10 @@ import {
   fmt,
   fmtFixed,
   fmtPct,
+  formatDateTime,
   formatGrouped,
+  groupedInputText,
+  parseGroupedInput,
   toFiniteNumber,
 } from "../src/lib/format";
 
@@ -60,5 +63,38 @@ describe("数字展示（红涨绿跌）", () => {
     expect(changeClass(0)).toBe("text-flat");
     expect(changeClass(null)).toBe("text-flat");
     expect(changeClass(undefined)).toBe("text-flat");
+  });
+});
+
+describe("数字输入框千分位（format/parse）", () => {
+  it("groupedInputText 展示千分位并限制小数位", () => {
+    expect(groupedInputText(3500)).toBe("3,500");
+    expect(groupedInputText(3500.5)).toBe("3,500.5");
+    expect(groupedInputText(3500.55, 1)).toBe("3,500.6");
+    expect(groupedInputText(null)).toBe("");
+    expect(groupedInputText(Number.NaN)).toBe("");
+  });
+
+  it("parseGroupedInput 去掉分组逗号后解析；空串/非法 → null", () => {
+    expect(parseGroupedInput("3,500.5")).toBe(3500.5);
+    expect(parseGroupedInput(" 1,234,567 ")).toBe(1234567);
+    expect(parseGroupedInput("")).toBeNull();
+    expect(parseGroupedInput("abc")).toBeNull();
+  });
+});
+
+describe("日期时间展示", () => {
+  it("formatDateTime 输出 YYYY-MM-DD HH:mm:ss", () => {
+    expect(formatDateTime("2026-11-15T09:05:07")).toBe("2026-11-15 09:05:07");
+    expect(formatDateTime("2026-11-15 09:05:07")).toBe("2026-11-15 09:05:07");
+    expect(formatDateTime("2026-01-02T03:04:05")).toBe("2026-01-02 03:04:05");
+  });
+
+  it("空值用占位（调用方可自定义），非法值原样回显", () => {
+    expect(formatDateTime(null)).toBe("-");
+    expect(formatDateTime(undefined)).toBe("-");
+    expect(formatDateTime("")).toBe("-");
+    expect(formatDateTime("", "")).toBe("");
+    expect(formatDateTime("not-a-date")).toBe("not-a-date");
   });
 });

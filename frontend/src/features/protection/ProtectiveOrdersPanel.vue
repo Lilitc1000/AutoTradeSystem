@@ -40,7 +40,7 @@ import { useActiveRollsStore } from "../../stores/activeRolls";
 import { useMarketStore } from "../../stores/market";
 import { useOwnerScopeStore } from "../../stores/ownerScope";
 import { errorText } from "../../lib/errors";
-import { fmt } from "../../lib/format";
+import { fmt, groupedInputText, parseGroupedInput } from "../../lib/format";
 import { isActiveRollStatus, rollMarkKind, type RollMarkKind } from "../../lib/roll_marks";
 import { severityLabel } from "../../lib/status_text";
 import {
@@ -57,7 +57,7 @@ import {
   triggerQuoteSourceType,
   validateTriggerPrice,
 } from "../../lib/protective";
-import { usePagedList, PAGE_SIZES } from "../../shared/composables/usePagedList";
+import { usePagedList, PAGE_SIZE_OPTIONS } from "../../shared/composables/usePagedList";
 
 const props = defineProps<{
   accountId: number | null;
@@ -74,7 +74,6 @@ const market = useMarketStore();
 const ownerScope = useOwnerScopeStore();
 
 const list = usePagedList<ProtectiveOrderView>();
-const pageSizes = [...PAGE_SIZES];
 const filterStatus = ref<ProtectiveStatus | null>(null);
 const filterKind = ref<ProtectiveKind | null>(null);
 const showCreate = ref(false);
@@ -235,12 +234,15 @@ function openDetail(row: ProtectiveOrderView): void {
 // ---- 展示辅助 -----------------------------------------------------------
 const error = ref<string | null>(null);
 
+/** 完整日期时间 `YYYY-MM-DD HH:mm:ss`（文案规范：日期带年份、时间带秒）。 */
 function formatTime(value: string | null): string {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+    d.getMinutes(),
+  )}:${p(d.getSeconds())}`;
 }
 
 function statusLabel(status: ProtectiveStatus): string {
@@ -275,10 +277,13 @@ function directionLabel(direction: string): string {
   return direction === "LONG" ? "多" : "空";
 }
 
+/** 移动止损已下线：新保护单一律「—」；历史行展示旧距离并标明「已下线」，不与正常值同形。 */
 function trailingLabel(row: ProtectiveOrderView): string {
   if (row.trailing_mode === "NONE") return "—";
-  if (row.trailing_mode === "PERCENT") return `旧数据 · ${fmtPrice(row.trail_distance)}%`;
-  return `旧数据 · ${fmtPrice(row.trail_distance)} tick`;
+  const distance = fmtPrice(row.trail_distance);
+  if (distance === "--") return "已下线 · 距离未知";
+  if (row.trailing_mode === "PERCENT") return `已下线 · ${distance}%`;
+  return `已下线 · ${distance} tick`;
 }
 
 function isLegacyTrailing(row: ProtectiveOrderView): boolean {
@@ -799,7 +804,7 @@ watch(scopeKey, () => {
               <th>类型</th>
               <th>触发条件</th>
               <th>数量</th>
-              <th>跟踪止损（旧数据）</th>
+              <th>移动止损</th>
               <th>来源</th>
               <th>创建时间</th>
               <th class="actions">操作</th>
@@ -915,8 +920,8 @@ watch(scopeKey, () => {
       <div v-if="hasScope && list.total.value > 0" class="tab-pager">
         <n-pagination
           :page="list.page.value"
-            :page-size="list.limit.value"
-          :page-sizes="pageSizes"
+          :page-size="list.limit.value"
+          :page-sizes="PAGE_SIZE_OPTIONS"
           :item-count="list.total.value"
           show-size-picker
           size="small"
@@ -956,8 +961,20 @@ watch(scopeKey, () => {
           </span>
         </n-form-item>
         <n-form-item label="新触发价" required :feedback="updateFieldError ?? undefined" :validation-status="updateFieldError ? 'error' : undefined">
-          <n-input-number v-model:value="updatePrice" :min="0" :step="updateTickSize || 1" :precision="updatePrecision" style="width: 100%" data-testid="protective-update-input" />
+          <n-input-number
+            v-model:value="updatePrice"
+            :min="0"
+            :step="updateTickSize || 1"
+            :precision="updatePrecision"
+            :format="(value: number | null) => groupedInputText(value, updatePrecision)"
+            :parse="parseGroupedInput"
+            style="width: 100%"
+            data-testid="protective-update-input"
+          />
         </n-form-item>
+        <div class="form-hint" data-testid="protective-update-tick-hint">
+          {{ updateTickSize > 0 ? `价格按最小变动价位 ${fmtPrice(updateTickSize)} 对齐，未对齐会自动取整。` : "价格按合约最小变动价位（tick）对齐，未对齐会自动取整。" }}
+        </div>
         <div class="form-hint">{{ updatePriceHint }}</div>
       </n-form>
       <template #footer>
@@ -978,16 +995,37 @@ watch(scopeKey, () => {
         </n-form-item>
         <n-form-item v-if="ocoStopLeg" label="止损价" required>
           <div class="oco-field">
-            <n-input-number v-model:value="ocoStop" :min="0" :step="ocoTickSize || 1" :precision="ocoPrecision" style="width: 100%" data-testid="protective-oco-stop" />
+            <n-input-number
+              v-model:value="ocoStop"
+              :min="0"
+              :step="ocoTickSize || 1"
+              :precision="ocoPrecision"
+              :format="(value: number | null) => groupedInputText(value, ocoPrecision)"
+              :parse="parseGroupedInput"
+              style="width: 100%"
+              data-testid="protective-oco-stop"
+            />
             <div class="form-hint oco-current" data-testid="protective-oco-stop-current">当前 {{ fmtPrice(ocoStopLeg.trigger_price, ocoTickSize) }}</div>
           </div>
         </n-form-item>
         <n-form-item v-if="ocoTakeLeg" label="止盈价" required>
           <div class="oco-field">
-            <n-input-number v-model:value="ocoTake" :min="0" :step="ocoTickSize || 1" :precision="ocoPrecision" style="width: 100%" data-testid="protective-oco-take" />
+            <n-input-number
+              v-model:value="ocoTake"
+              :min="0"
+              :step="ocoTickSize || 1"
+              :precision="ocoPrecision"
+              :format="(value: number | null) => groupedInputText(value, ocoPrecision)"
+              :parse="parseGroupedInput"
+              style="width: 100%"
+              data-testid="protective-oco-take"
+            />
             <div class="form-hint oco-current" data-testid="protective-oco-take-current">当前 {{ fmtPrice(ocoTakeLeg.trigger_price, ocoTickSize) }}</div>
           </div>
         </n-form-item>
+        <div class="form-hint" data-testid="protective-oco-tick-hint">
+          {{ ocoTickSize > 0 ? `价格按最小变动价位 ${fmtPrice(ocoTickSize)} 对齐` : "价格按合约最小变动价位（tick）对齐" }}；未对齐会被柜台拒绝。
+        </div>
         <n-alert v-if="ocoError" type="error" class="modal-alert" data-testid="protective-oco-error">{{ ocoError }}</n-alert>
       </n-form>
       <template #footer>

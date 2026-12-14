@@ -152,7 +152,7 @@ describe("重试与差异计数", () => {
 
 describe("时间与聚合明细", () => {
   it("本地时间格式化；缺失/非法为 --", () => {
-    expect(reconcileTimeLabel("2026-11-14T10:20:30")).toBe("11-14 10:20:30");
+    expect(reconcileTimeLabel("2026-11-14T10:20:30")).toBe("2026-11-14 10:20:30");
     expect(reconcileTimeLabel(null)).toBe("--");
     expect(reconcileTimeLabel("not-a-time")).toBe("--");
   });

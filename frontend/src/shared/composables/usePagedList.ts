@@ -10,6 +10,13 @@ import { computed, ref, type Ref } from "vue";
 
 export const PAGE_SIZES = [20, 50, 100] as const;
 
+/** 分页每页条数的中文选项（NSelect/NPagination size-picker 直接显示 label，避免英文「20 / page」）。 */
+export function pageSizeOptions(sizes: readonly number[]): { label: string; value: number }[] {
+  return sizes.map((size) => ({ label: `${size} 条/页`, value: size }));
+}
+
+export const PAGE_SIZE_OPTIONS = pageSizeOptions(PAGE_SIZES);
+
 export interface PagedResult<T> {
   rows: T[];
   total: number;

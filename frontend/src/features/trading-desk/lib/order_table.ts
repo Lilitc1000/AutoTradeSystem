@@ -10,7 +10,7 @@ import type { DataTableColumns } from "naive-ui";
 import type { Order } from "../../../api/types";
 import { fmt } from "../../../lib/format";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
-import { brokerOrderTime, localReceiveTime } from "../../../lib/time_display";
+import { UNKNOWN_TIME_TEXT, brokerOrderTime, localReceiveTime } from "../../../lib/time_display";
 
 export type OrderStatusTagType = "info" | "warning" | "success" | "error" | "default";
 
@@ -54,8 +54,20 @@ export function buildOrderBaseColumns(options: {
       render: (row) =>
         h(NTag, { type: options.statusType(row.status), size: "small", bordered: false }, () => orderStatusLabel(row.status)),
     },
-    { title: "柜台时间", key: "broker_insert_time", render: (row) => h("span", { class: "num text-tertiary" }, brokerOrderTime(row.broker_insert_time, row.broker_trading_day)) },
-    { title: "本地接收时间", key: "created_at", render: (row) => h("span", { class: "num text-tertiary" }, localReceiveTime(row.local_received_at ?? row.created_at)) },
+    {
+      title: "柜台时间",
+      key: "broker_insert_time",
+      render: (row) => {
+        const text = brokerOrderTime(row.broker_insert_time, row.broker_trading_day);
+        // 柜台未回报时显示「未知」而不是 0/--；hover 说明原因与替代口径，避免与本地接收时间混淆。
+        const attrs =
+          text === UNKNOWN_TIME_TEXT
+            ? { class: "num text-tertiary", title: "柜台未回报报单时间时为「未知」，请以本地接收时间为准" }
+            : { class: "num text-tertiary" };
+        return h("span", attrs, text);
+      },
+    },
+    { title: "本地接收时间", key: "created_at", render: (row) => h("span", { class: "num text-tertiary" }, localReceiveTime(row.local_received_at ?? row.created_at, { seconds: true })) },
   ];
 }
 

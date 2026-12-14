@@ -7,6 +7,7 @@
 import { ref } from "vue";
 import { NAlert, NButton, NEmpty, NPagination, NSpin } from "naive-ui";
 import type { BacktestTrade } from "../../../api/backtest";
+import { pageSizeOptions } from "../../../shared/composables/usePagedList";
 import { costValue, feeDetailRows } from "../lib/cost_display";
 import {
   fmtNum,
@@ -31,6 +32,9 @@ const emit = defineEmits<{
   "open-trade": [trade: BacktestTrade];
   retry: [page: number];
 }>();
+
+/** 每页条数中文选项：避免 Naive UI 默认的英文「100 / page」。 */
+const PAGE_SIZE_OPTIONS = pageSizeOptions([100, 200, 500]);
 
 /** 手续费明细展开状态；key 与成交行 v-for key 一致，避免分页后串行。 */
 const expandedFeeRows = ref<Record<string, boolean>>({});
@@ -127,7 +131,7 @@ function toggleFeeDetail(key: string): void {
       :page-size="pageSize"
       size="small"
       :item-count="total"
-      :page-sizes="[100, 200, 500]"
+      :page-sizes="PAGE_SIZE_OPTIONS"
       show-size-picker
       @update:page="emit('update:page', $event)"
       @update:page-size="emit('update:page-size', $event)"

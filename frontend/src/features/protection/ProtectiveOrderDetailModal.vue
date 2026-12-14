@@ -85,17 +85,18 @@ function quantityText(value: string | number | null | undefined): string {
   return fmt(value, 0);
 }
 
+/** 移动止损已下线：新保护单显示「无」；历史行显示旧距离（或距离未知），并标明已下线。 */
 function trailingText(row: ProtectiveOrderView): string {
   if (row.trailing_mode === "NONE") return "无";
   const distance = priceText(row.trail_distance);
   if (row.trailing_mode === "PERCENT") {
-    return row.trail_distance ? `旧数据 · ${distance}%` : "旧数据 · 距离未知";
+    return row.trail_distance ? `已下线 · ${distance}%` : "已下线 · 距离未知";
   }
   if (row.trailing_mode === "TICKS") {
-    return row.trail_distance ? `旧数据 · ${distance} tick` : "旧数据 · 距离未知";
+    return row.trail_distance ? `已下线 · ${distance} tick` : "已下线 · 距离未知";
   }
   if (row.trailing_mode === "ATR") {
-    return row.trail_distance ? `旧数据 · ATR ${distance}` : "旧数据 · 距离未知";
+    return row.trail_distance ? `已下线 · ATR ${distance}` : "已下线 · 距离未知";
   }
   return _text(row.trailing_mode);
 }
@@ -167,7 +168,7 @@ function formatDateTime(value: string | null | undefined): string {
         <n-descriptions-item label="数量">
           <span class="num" data-testid="protective-detail-quantity">{{ quantityText(order.quantity) }}</span>
         </n-descriptions-item>
-        <n-descriptions-item label="跟踪止损">
+        <n-descriptions-item label="移动止损">
           <span :class="{ 'text-tertiary': order.trailing_mode !== 'NONE' }" data-testid="protective-detail-trailing">
             {{ trailingText(order) }}
           </span>

@@ -414,9 +414,12 @@
 >
 > **执行结果（2026-12-14 final）**：**P0 50/50 DONE**、**P1 11/11 DONE**（主路径截图 PASS；整体 UI 仍 PARTIAL，见「截图证据」）；
 > **P1-22 已确认主错误可能含 API 原文，已按 P0 修复**；**P2-01～06 DONE、P2-11～17 DONE**；
-> P2-07～10 按保持项未改（理由见批次 3）；**P2-18～21 为待确认/观察（P2-18 结算指标颜色待产品定、
-> P2-19 账号切换核对入口、P2-20 backtest footer 遮挡待确认、P2-21 业务 ID 诊断观察）**。
-> **文案规范与清理工作已收口**，剩余仅验收截图覆盖与上列待确认项。
+> P2-07～10 按保持项未改（理由见批次 3）。
+> **P2-18～P2-21 已由 product 裁决（2026-12-14）**：P2-18 **ACCEPTED**（颜色语义由 ui.md V2/V3 覆盖，
+> 余 2 处按规范小修、交 frontend）、P2-19 **DEFERRED**（现有弹窗已提供核对信息，剩余属 UX 增强）、
+> P2-20 **OPEN**（仍待 frontend 实测遮挡）、P2-21 **ACCEPTED/CLOSED**（业务 ID 留在详情页可上屏，
+> 不进主列表、不收进诊断）。**P2-UI-01～08 为 2026-12-14 最新 UI 复核新增 8 项，均 OPEN、owner=frontend**。
+> **文案规范与清理工作已收口**，剩余为 frontend 8 项文案小修 + 验收截图覆盖 + P2-20 实测。
 
 ### 批次 1 · P0（必须改：看不懂/内部实现泄露；frontend 一批完成）——**50/50 DONE（主路径截图 PASS；整体 UI 待补状态）**
 
@@ -489,10 +492,11 @@
 > 替换表为准。P1 典型：`schema`→参数定义、`severity`→严重/警告、`custom_code/form_generated`→
 > 自定义代码/表单生成、`EXCHANGE_DEFAULT`→交易所基准值。
 
-### 批次 3 · P2（随改动顺带，不单独占批）——**P2-01～06 DONE；P2-07～10 保持；P2-11～17 DONE；P2-18～21 待确认/观察**
+### 批次 3 · P2（随改动顺带，不单独占批）——**P2-01～06 DONE；P2-07～10 保持；P2-11～17 DONE；P2-18～21 已裁决；P2-UI-01～08 OPEN**
 
 - **P2-01～P2-06：DONE**（`180s`→3 分钟、`EXCHANGE_DEFAULT`→交易所基准值、`归一化 CSV`→标准 CSV、
   标点/引号统一等，已随本批实现）。**P1-27 并入 P2-01**（`SourceBadge.vue:50`「快照超过 180s」→「超过 3 分钟」），不重复立条。
+  **其中 P2-04（时间/来源单位口径）与 P2-06（空态/占位文案）已于本批复核确认修复（DONE）**，不再单独跟踪。
 - **P2-07～P2-10：保持，未改（有理由）**：P2-07「暗色/亮色」、P2-08「异常」与「数据缺口」、
   P2-09「导出 JSON/CSV」均语义已区分且正确，非文案缺陷；P2-10「更新于 HH:mm:ss」重复是必要的新鲜度标识，保留。
 - **UI 债 P2-11～P2-17：DONE（2026-12-14 修复）**：
@@ -510,14 +514,30 @@
 - **额外 UI 复核文案修复（同批，均已实现）**：回测空态「回溯」、保护单「已落库」、换月子单提示、
   胜率正号、结算指标说明、行情已收盘重复、行情错误数量、回测分组说明、策略向导逗号文本、
   换月 `COST_UNKNOWN` 下一步。
-- **新增待确认/观察 4 条（P2-18～P2-21，不阻塞；不属已收口文案）**：
+- **P2-18～P2-21：product 裁决（2026-12-14，依据 `docs/agents/product.md` 文案规范 + `ui.md`
+  「视觉不变量」V2/V3 + 当前代码行为）**：
 
-| ID | 项 | 性质 | 状态 |
+| ID | 项 | 裁决 | 理由 / 后续动作 |
 |---|---|---|---|
-| P2-18 | 结算指标颜色语义（涨跌/业务状态如何配色） | 产品待定 | OPEN（待产品裁定） |
-| P2-19 | 账号切换无核对入口（切换前确认信息缺失） | UX，非文案 | OPEN |
-| P2-20 | backtest 新建弹窗末字段可能被 footer 遮挡 | **待确认**；若属实按布局 P1 处理，不混作文案 | OPEN（待确认） |
-| P2-21 | 策略/版本业务 ID 是否收进诊断/详情 | P2 观察 | OPEN（观察） |
+| P2-18 | 结算指标颜色语义 | **ACCEPTED** | 规范已覆盖、不属「产品待定」：涨跌类按 `ui.md` V2「涨红跌绿平灰、0/缺失灰」，业务状态按 V3「与涨跌色分离」（对账用 `n-tag` 语义色、不借用 `--up/--down`）。现状 `settlementMetrics.ts` 的 `total_pnl/total_return/annual_return/profit_factor/expectancy` 按正负着色符合 V2。**余 2 处按 V3 收口（文案/状态标签可达，交 frontend，不新开产品规则）**：① 最大回撤是风险幅度而非方向涨跌，负值不应泛用 `text-down`（跌绿），改中性色或明确「风险」语义；② `SettlementDetailPanel.vue:122` 差异数用 `text-up`（涨红）违反 V3，改为 `n-tag` 状态标签（差异=警告、通过=成功），**不得**继续复用涨跌色。若 ui 认为需新增独立「风险色」令牌 → 该项 **DEFERRED** 到主题规范，其余按 V2/V3 直接改 |
+| P2-19 | 账号切换核对入口 | **DEFERRED**（非文案，UX 增强） | 现有 `AccountSwitchModal.vue` 已提供核对：来源→目标账号名、切换政策、行情会话容量、运行实例数、旧账号持仓/挂单/保护单/待执行信号计数与不可用降级提示，**「切换前确认信息缺失」的原始事实已不成立**。剩余仅「目标账号环境（仿真/实盘）/服务窗口在确认框内显式展示」属 UX 增强，**不混入本轮 frontend 文案批次**。触发条件=用户反馈在 SIM/LIVE 账号间误切，或实盘多账号启用后产品要求二次核对；届时由 product 转 UX 需求单 |
+| P2-20 | backtest 新建弹窗末字段被 footer 遮挡 | **OPEN（待实测）** | 无真实浏览器几何证据前不判缺陷。触发=frontend 用 760/1440 真实 Chromium 打开新建弹窗滚动到底，比对末字段与 footer 几何（是否被覆盖/不可点）。**若属实按布局 P1 处理（ui 判 + frontend 修），不混作文案条** |
+| P2-21 | 策略/版本业务 ID 是否收进诊断 | **ACCEPTED/CLOSED**（保持详情页上屏） | `product.md` 已裁决「业务 ID（strategy_id/instance_id/run_id）**可上屏**（用户需定位）」。现状策略详情头 `StrategyDetailView.vue:333` 显示 `strategy_id`，符合规范；**结论：留在详情/头部与诊断信息中，主列表不展示、不收进折叠诊断**。无进一步动作 |
+
+- **新增 8 项文案/呈现问题（2026-12-14 UI 复核，编号 P2-UI-01～08，避免与 P2-18～21 混淆）**：
+  owner=frontend、状态 OPEN；只改用户可见字符串/格式/状态标签，不改业务逻辑。**P2-04/P2-06 已修（见上）**，
+  以下 8 项为它们之外的新发现。
+
+| ID | 页面/位置（代码事实） | 问题 | owner | 状态 |
+|---|---|---|---|---|
+| P2-UI-01 | 保护单 `ProtectiveOrdersPanel.vue:280-281,802,869`、`ProtectiveOrderDetailModal.vue:88-97` | 列名/值「跟踪止损（旧数据）」「旧数据 · N tick」「旧数据 · 距离未知」把内部兼容态当列名上屏，空值与正常值同形，用户不知是否为异常 | frontend | OPEN |
+| P2-UI-02 | `settlementDisplay.fmtTime`（结算记录「导入 HH:mm」）、`reconciliation.ts:158`（`MM-DD HH:mm:ss` 无年份）、策略列表 `fmtTime` | 时间格式不统一：部分缺秒、部分缺年份，违反 `product.md`「日期 `YYYY-MM-DD`、时间 `HH:mm:ss`」 | frontend | OPEN |
+| P2-UI-03 | `OpenOrdersTab.vue` 改价 `n-input-number`、OCO 改价输入 | 价格输入无千分位/无 `tick` 对齐提示，违反「金额千分位 + 价格按 tick 对齐」 | frontend | OPEN |
+| P2-UI-04 | `OrderConfirmModal.vue`（撤单/平仓确认） | 确认弹窗图标语义不一致（撤单/平仓同类破坏性操作图标不统一），易误读动作性质 | frontend | OPEN |
+| P2-UI-05 | `OpenOrdersTab.vue:468`「目标总数量」 | 仅有 `min=filled+1`，无范围提示（上限/剩余量/不得≤已成交），用户无法预判可改范围 | frontend | OPEN |
+| P2-UI-06 | `shared/composables/usePagedList.ts` + 各 Tab `n-pagination` | 分页显示英文「20 / page」（Naive 默认 slot 未中文化），违反中文优先 | frontend | OPEN |
+| P2-UI-07 | `time_display.ts` `brokerOrderTime` → 挂单「柜台时间」列 | 全缺时显示「未知」，与「本地接收时间」并列时无原因说明，用户不知是未回报还是字段缺失；「未知」本身不违反规范（禁 0/`--` 冒充），待 ui 判定是否需补 hover/说明；若判已合规则回 product 关条 | frontend | OPEN |
+| P2-UI-08 | `OrderPanel.vue:631`「市价（出口按对手价转换）」；同文件 `:313`「市价（对手价追单）」 | 同一含义两种写法；「出口」是实现词，按 `product.md` 总原则「技术细节降级（不上主界面）」收口，主界面统一为「市价（按对手价追单）」（短提示不加句号） | frontend | OPEN |
 
 ### 门禁（2026-12-14：已落地并通过）
 
@@ -536,34 +556,45 @@
 
 ### 截图证据（2026-12-14 final）
 
-- **文案截图**：`backend/data/acceptance/20261214/copy-audit-final/`（`README.md` + 39 张 PNG，gitignored）。
+- **文案截图**：`backend/data/acceptance/20261214/copy-audit-final/`（`README.md` + **50 张 PNG**，gitignored）。
   方式：真实 Chromium，1440 + 760 主路径；在 `copy-audit-p0`（14 张）基础上追加
-  login/404/账号表单/亮色/换月需人工等场景。
+  login/404/账号表单/亮色/换月需人工等场景。**数量与覆盖以该目录 `README.md` 最新追加段为准。**
+- **action 截图已覆盖（2026-12-14 09:35，1440，真实 Chromium + API route mock）**：
+  `open_orders_1440`、`order_amend_1440`、`order_cancel_confirm_1440`、`protective_list_1440`、
+  `protective_create_1440`、`protective_oco_1440`、`close_confirm_1440`。
+  说明：仅验证弹窗/动作展示，**未提交任何真实委托/撤单/保护单写请求**（route mock，不伪造业务数据）。
+  因此「保护单新建/OCO、撤单/改价/平仓确认 未覆盖」的旧表述**不再成立**（1440 已覆盖；760 仍未覆盖）。
 - **开盘实测**：`backend/data/acceptance/20261214/open-market/`（`README.md` + 6 张 PNG，gitignored）——
   2026-12-14 09:20 真实 Chrome 1440，中信期货仿真 1690 DAY_ONLY；`trade_gateway` 08:55 建连并对账通过；
   `/market` 列表、`/market/rb`（TQ 仿真 / CTP 订阅中 / K 线 / 五档 / 下单面板）正常，**无 Console error**；
   `/dashboard` 柜台资金 997,850.57、0 持仓；`/rolls` 空态正常；`/backtest` 正常。
-- 结论：**P0/P1/P2 主路径 PASS，无 P0/P1 FAIL**。
-- **整体 UI = PARTIAL**：以下状态未覆盖，**未覆盖状态不签 PASS**：
+- 结论：**P0/P1/P2 主路径 PASS，无 P0/P1 FAIL**；action 主路径（1440）已覆盖。
+- **整体 UI = PARTIAL**：以下状态仍**未覆盖**，**未覆盖状态不签 PASS**：
   - 回测详情 / 扫描结果
-  - 保护单新建 / OCO
-  - 撤单 / 改价 / 平仓确认
-  - 结算详情真实数据
-  - 完整亮色
+  - 结算详情真实数据（非 mock）
+  - 完整亮色（现仅 `dashboard_light_1440`，760 亮色缺）
+  - **760 action 矩阵**（7 个 action 仅 1440 覆盖，760 未覆盖）
+  - 登录首启后的首屏引导（login 1440/760 已覆盖，首启引导未覆盖）
 - 说明：以上为验收覆盖缺口，不是已覆盖页面的缺陷。
 - **设计事实（不判 UI 回归）**：SIM 下 `quote quality=display_only` 时开仓入口仍允许，属现有
   `liveOpenBlockedReason` 设计（仅 LIVE 阻断）；如需更严安全策略，另立产品决策。
 
-### 下一批（文案已收口，仅余验收覆盖 + 4 项待确认）
+### 下一批（文案已收口，可执行清单：frontend 8 项 + P2-20 实测 + ui 截图 + test 门禁 + 最终签收）
 
-1. **补截图状态**：回测详情/扫描结果、保护单新建/OCO、撤单/改价/平仓确认、结算详情真实数据、
-   完整亮色（ui 执行 `bash scripts/test/ui_audit.sh <任务名>`，逐张判定；未覆盖不签 PASS）。
-2. **4 项待确认（均不阻塞，非文案缺陷）**：
-   - P2-18 结算指标颜色语义（产品待定）；
-   - P2-19 账号切换核对入口（UX）；
-   - P2-20 backtest 新建弹窗 footer 遮挡（待确认；若属实按布局 P1，不混作文案）；
-   - P2-21 策略/版本业务 ID 诊断归位（P2 观察）。
-3. **文案规范与清理工作已收口，无阻塞项**；后续仅补上列截图覆盖与 4 项待确认，不再新增文案条目。
+1. **frontend（仅文案/格式/状态标签，8 项）**：P2-UI-01～08（见批次 3 表），产出后跑
+   `npx vue-tsc -b`、`bash scripts/quality/ratchet.sh frontend`、受影响 Vitest，并补 action/760 截图。
+   - 附带 P2-18 的 2 处按 V2/V3 小修（最大回撤去涨跌色、结算差异数改状态标签），**不新增视觉令牌**；
+     若需新令牌由 ui 定，转 DEFERRED。
+2. **frontend 实测（非文案，不并入 8 项）**：P2-20 backtest 新建弹窗 footer 遮挡，760/1440 真实 Chromium
+   滚动到底比对几何；属实按布局 P1 交 ui 判 + frontend 修。
+3. **ui（截图，不签代码）**：补回测详情/扫描结果、结算详情真实数据、760 亮色、**760 action 矩阵**、
+   首启引导；执行 `bash scripts/test/ui_audit.sh <任务名>` 逐张判定，未覆盖不签 PASS。
+4. **test（门禁）**：`python3 scripts/quality/ui_copy.py check --scope frontend` = 0 命中、
+   `bash scripts/quality/ratchet.sh frontend`、全量 Vitest、受影响 E2E、截图证据落盘。
+5. **最终 UI 签收**：ui 按「签收边界」只审本批 delta + 未覆盖项，P0/P1 清零后签收；
+   仍余 P2 记 UI 债，不阻塞。
+6. **不进入前端批次（登记在案）**：P2-19 账号切换核对（DEFERRED，UX）、P2-21 业务 ID（ACCEPTED/CLOSED）、
+   P2-18 视觉令牌部分（DEFERRED 条件见上）。**非文案 UX/产品项不混入 frontend 范围。**
 
 ## 3. UX 摩擦日志（走查/日常使用中的体验问题；提炼后进 ui.md「UX 设计规范」）
 

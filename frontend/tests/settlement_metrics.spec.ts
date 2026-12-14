@@ -56,12 +56,12 @@ describe("指标格式化", () => {
     expect(formatSettlementMetric("total_pnl", undefined)).toBe("--");
   });
 
-  it("颜色只作用于总盈亏/收益/回撤/盈亏比/期望值", () => {
+  it("颜色只作用于方向性盈亏/收益/盈亏比/期望值；最大回撤保持中性", () => {
     expect(settlementMetricClass("total_pnl", "100")).toBe("text-up");
     expect(settlementMetricClass("total_pnl", "-100")).toBe("text-down");
     expect(settlementMetricClass("total_pnl", "0")).toBe("");
     expect(settlementMetricClass("total_return", "0.1")).toBe("text-up");
-    expect(settlementMetricClass("max_drawdown", "-0.1")).toBe("text-down");
+    expect(settlementMetricClass("max_drawdown", "-0.1")).toBe("");
     expect(settlementMetricClass("expectancy", "0")).toBe("");
     expect(settlementMetricClass("sharpe", "2")).toBe("");
     expect(settlementMetricClass("trade_count", 3)).toBe("");

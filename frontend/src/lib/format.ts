@@ -5,6 +5,8 @@
  *  - `fmtPct`：百分比，正数带 `+`、固定两位、无千分位；
  *  - `fmtFixed`：固定小数、无千分位（指标值专用；大数不加分组）；
  *  - `formatGrouped`：千分位底层，供 `fmtPrice` 按 tick 精度复用；
+ *  - `groupedInputText` / `parseGroupedInput`：数字输入框的千分位展示与解析；
+ *  - `formatDateTime`：完整日期时间 `YYYY-MM-DD HH:mm:ss`（本地墙钟）；
  *  - `changeClass`：涨跌色（红涨绿跌；0/null 灰）。
  *
  *  ⚠️ `fmt` 与 `fmtFixed` 只差千分位：指标值（如 MACD/成交量）沿用 `fmtFixed`，
@@ -51,4 +53,33 @@ export function fmtFixed(value: number | null, digits = 2): string {
 export function changeClass(value: number | null | undefined): string {
   if (value === null || value === undefined || value === 0) return "text-flat";
   return value > 0 ? "text-up" : "text-down";
+}
+
+/** 数字输入框的千分位展示（NInputNumber `format`）：null/非法 → 空串，保留最多 `maxDigits` 位小数。 */
+export function groupedInputText(value: number | null, maxDigits = 6): string {
+  if (value === null || !Number.isFinite(value)) return "";
+  return value.toLocaleString("zh-CN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDigits,
+  });
+}
+
+/** 数字输入框的千分位解析（NInputNumber `parse`）：去除分组逗号后再解析，空串 → null。 */
+export function parseGroupedInput(text: string): number | null {
+  const cleaned = text.replace(/,/g, "").trim();
+  if (cleaned === "") return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** 完整日期时间 `YYYY-MM-DD HH:mm:ss`（浏览器本地墙钟，容器 TZ=Asia/Shanghai）。
+ *  空值返回 `emptyText`（默认 `-`）；非法值原样回显（不伪造时间）。 */
+export function formatDateTime(value: string | null | undefined, emptyText = "-"): string {
+  if (!value) return emptyText;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }

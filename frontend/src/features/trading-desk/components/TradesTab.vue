@@ -30,7 +30,7 @@ import { orderDirectionLabel, orderOffsetLabel } from "../../../lib/status_text"
 import { brokerTradeTime } from "../../../lib/time_display";
 import TradeDetailModal from "../../../components/TradeDetailModal.vue";
 import { isSameRange, todayLocalRange, tradeRangeIso } from "../../../lib/trade_range";
-import { usePagedList, PAGE_SIZES } from "../../../shared/composables/usePagedList";
+import { usePagedList, PAGE_SIZE_OPTIONS } from "../../../shared/composables/usePagedList";
 
 const props = defineProps<{
   accountId: number | null;
@@ -45,7 +45,6 @@ const emit = defineEmits<{
 }>();
 
 const list = usePagedList<TradeListItem>();
-const pageSizes = [...PAGE_SIZES];
 const contractFilter = ref("");
 const directionFilter = ref<string | null>(null);
 const offsetFilter = ref<string | null>(null);
@@ -373,7 +372,7 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
       <n-pagination
         :page="list.page.value"
         :page-size="list.limit.value"
-        :page-sizes="pageSizes"
+        :page-sizes="PAGE_SIZE_OPTIONS"
         :item-count="list.total.value"
         show-size-picker
         size="small"

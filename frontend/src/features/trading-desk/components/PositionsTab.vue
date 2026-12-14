@@ -22,7 +22,7 @@ import { POSITION_COLUMN_TITLES, positionPnlClass, positionPnlText } from "../..
 import type { RollMarkKind } from "../../../lib/roll_marks";
 import { useAccountStore } from "../../../stores/account";
 import { useActiveRollsStore } from "../../../stores/activeRolls";
-import { usePagedList, PAGE_SIZES } from "../../../shared/composables/usePagedList";
+import { usePagedList, PAGE_SIZE_OPTIONS } from "../../../shared/composables/usePagedList";
 
 const props = defineProps<{
   accountId: number | null;
@@ -36,7 +36,6 @@ const router = useRouter();
 const account = useAccountStore();
 const rolls = useActiveRollsStore();
 const list = usePagedList<Position>();
-const pageSizes = [...PAGE_SIZES];
 
 const scopeKey = computed(() =>
   props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none",
@@ -246,7 +245,7 @@ const columns = computed<DataTableColumns<Position>>(() => [
       <n-pagination
         :page="list.page.value"
         :page-size="list.limit.value"
-        :page-sizes="pageSizes"
+        :page-sizes="PAGE_SIZE_OPTIONS"
         :item-count="list.total.value"
         show-size-picker
         size="small"

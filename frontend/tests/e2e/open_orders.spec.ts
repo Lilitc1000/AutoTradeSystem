@@ -348,7 +348,7 @@ test.describe("S-01 改价/改量", () => {
     await page.getByTestId("order-amend-ORD-rb2701").click();
     const price = page.getByTestId("amend-price").locator("input");
     const qty = page.getByTestId("amend-quantity").locator("input");
-    await expect(price).toHaveValue("3000");
+    await expect(price).toHaveValue("3,000");
     await expect(qty).toHaveValue("2");
 
     await price.fill("3010");

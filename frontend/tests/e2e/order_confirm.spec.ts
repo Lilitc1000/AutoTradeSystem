@@ -118,7 +118,7 @@ test.describe("S-03/S-04 确认框与数量", () => {
     await expect(close).toHaveAttribute("title", /平多/);
     await close.click();
     const modal = page.getByTestId("order-confirm-modal");
-    await expect(modal).toContainText("市价（对手价追单）");
+    await expect(modal).toContainText("市价（按对手价追单）");
     await page.getByRole("button", { name: "取消" }).click();
     await expect(modal).toBeHidden();
 

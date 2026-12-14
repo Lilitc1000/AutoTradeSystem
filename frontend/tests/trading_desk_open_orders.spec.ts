@@ -112,6 +112,30 @@ describe("挂单 Tab 时间展示", () => {
     const text = wrapper.text();
     expect(text).toContain("未知");
     expect(text).toContain("2026-11-14 02:03");
+    // 柜台时间缺失时 hover 说明原因，避免与本地接收时间混淆。
+    expect(
+      wrapper
+        .find('[title="柜台未回报报单时间时为「未知」，请以本地接收时间为准"]')
+        .exists(),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("挂单 Tab 分页与改价提示", () => {
+  it("每页条数显示中文而不是英文「/ page」", async () => {
+    const wrapper = await mountTab(false);
+    expect(wrapper.text()).toContain("20 条/页");
+    wrapper.unmount();
+  });
+
+  it("改价弹窗说明目标总数量范围、剩余量与 tick 对齐", async () => {
+    const wrapper = await mountTab(false);
+    await wrapper.get('[data-testid="order-amend-o-1"]').trigger("click");
+    await flushPromises();
+    const body = document.body.textContent ?? "";
+    expect(body).toContain("目标总数量须大于已成交 0 手（原单剩余 1 手）");
+    expect(body).toContain("价格按合约最小变动价位（tick）对齐");
     wrapper.unmount();
   });
 });

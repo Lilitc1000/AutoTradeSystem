@@ -2,7 +2,7 @@
  *
  *  覆盖：
  *  - `/backtest` 只显示列表，点击任务 push `/backtest/:runId` 详情，返回列表；
- *  - 列表/详情/成交时间显示完整年份（YYYY-MM-DD HH:mm）；
+ *  - 列表/详情/成交时间显示完整日期时间（YYYY-MM-DD HH:mm:ss）；
  *  - 点击成交行切到 K 线 Tab，按成交 symbol 加载 bars，并把视窗定位到
  *    不晚于成交时间的那根 bar；
  *  - 成交早于 K 线范围时定位最近的首根并给出提示（不吸附标记冒充）。
@@ -164,7 +164,7 @@ describe("回测列表 / 详情独立路由", () => {
     expect(router.currentRoute.value.path).toBe("/backtest");
     expect(wrapper.find('[data-testid="backtest-detail-card"]').exists()).toBe(false);
     // 列表时间显示完整年份
-    expect(wrapper.get('[data-testid="backtest-run-row"]').text()).toContain("2026-11-13 02:00");
+    expect(wrapper.get('[data-testid="backtest-run-row"]').text()).toContain("2026-11-13 02:00:00");
 
     await wrapper.get('[data-testid="backtest-run-row"]').trigger("click");
     await flushPromises();
@@ -217,7 +217,7 @@ describe("成交行点击定位 K 线", () => {
     const { wrapper } = await mountAt("/backtest/run-1");
 
     const row = wrapper.get('[data-testid="backtest-trade-row"]');
-    expect(row.text()).toContain("2026-11-13 10:30");
+    expect(row.text()).toContain("2026-11-13 10:30:00");
 
     await row.trigger("click");
     await flushPromises();

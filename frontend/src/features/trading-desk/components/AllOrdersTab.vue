@@ -18,7 +18,7 @@ import {
 import type { DataTableColumns } from "naive-ui";
 import type { Order } from "../../../api/types";
 import { errorText } from "../../../lib/errors";
-import { PAGE_SIZES } from "../../../shared/composables/usePagedList";
+import { PAGE_SIZE_OPTIONS } from "../../../shared/composables/usePagedList";
 import OrderDetailModal from "./OrderDetailModal.vue";
 import { useOrderTabList } from "../composables/useOrderTabList";
 import { buildOrderBaseColumns, buildOrderDetailColumn } from "../lib/order_table";
@@ -49,7 +49,6 @@ const { list, hasScope, scopeKey, bind, ensureLoaded, applyFilter } = useOrderTa
     offset: offsetFilter.value,
   }),
 });
-const pageSizes = [...PAGE_SIZES];
 
 const statusOptions = [
   { label: "待报", value: "PENDING" },
@@ -178,7 +177,7 @@ const columns = computed<DataTableColumns<Order>>(() => [
       <n-pagination
         :page="list.page.value"
         :page-size="list.limit.value"
-        :page-sizes="pageSizes"
+        :page-sizes="PAGE_SIZE_OPTIONS"
         :item-count="list.total.value"
         show-size-picker
         size="small"

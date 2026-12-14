@@ -174,7 +174,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
               <td class="num">{{ marginText(version) }}</td>
               <td class="num">{{ slippageText(version) }}</td>
               <td>{{ version.created_by ?? "--" }}</td>
-              <td class="num">{{ localReceiveTime(version.created_at) }}</td>
+              <td class="num">{{ localReceiveTime(version.created_at, { seconds: true }) }}</td>
             </tr>
           </tbody>
         </table>

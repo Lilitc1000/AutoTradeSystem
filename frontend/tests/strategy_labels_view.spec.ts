@@ -207,6 +207,7 @@ describe("策略页用户文案（U-12/U-13/U-14）", () => {
     expect(wrapper.text()).toContain("测试策略");
     expect(wrapper.text()).toContain("用户策略");
     expect(wrapper.text()).toContain("已停止");
+    expect(wrapper.text()).toContain("2026-11-13 00:00:00");
     expect(wrapper.text()).not.toContain("USER");
     expect(wrapper.text()).not.toContain("STOPPED");
   });

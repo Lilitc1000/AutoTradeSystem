@@ -33,6 +33,7 @@ import { usersApi, type UserView } from "../../api/users";
 import { useAuthStore } from "../../stores/auth";
 import { useTradeAccountsStore } from "../../stores/tradeAccounts";
 import { errorText } from "../../lib/errors";
+import { formatDateTime } from "../../lib/format";
 import { strategyTypeLabel } from "../../lib/status_text";
 import {
   instancesOf,
@@ -145,16 +146,6 @@ function runTagType(state: StrategyRunState): "success" | "warning" | "default" 
   if (state === "running") return "success";
   if (state === "mixed") return "warning";
   return "default";
-}
-
-function fmtTime(value: string | null | undefined): string {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function openDetail(item: StrategyBrief) {
@@ -344,7 +335,7 @@ function onAccountChanged() {
               </n-tag>
               <span class="state-count num">{{ itemSummary(item).running }}/{{ itemSummary(item).total }}</span>
             </div>
-            <div class="strategy-updated num">{{ fmtTime(item.updated_at ?? item.created_at) }}</div>
+            <div class="strategy-updated num">{{ formatDateTime(item.updated_at ?? item.created_at) }}</div>
             <div class="strategy-actions" @click.stop>
               <template v-if="itemSummary(item).total === 0">
                 <n-button size="tiny" disabled title="该策略没有实例">无实例</n-button>

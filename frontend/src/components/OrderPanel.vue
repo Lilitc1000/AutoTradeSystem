@@ -306,11 +306,11 @@ const closeHint = computed<string | null>(() => {
 });
 
 /** F-109：摘要必须由最终 payload 生成，而不是另读一份可变组件状态。
- *  市价只保留一个价格型描述，避免「市价（对手价追单）（市价）」重复。 */
+ *  市价只保留一个价格型描述，避免「市价（按对手价追单）（市价）」重复。 */
 function _summary(action: OrderAction, payload: Omit<ManualOrderIn, "account_id">): string {
   const head = `${payload.contract} ${ORDER_ACTION_LABELS[action]} ${payload.quantity} 手`;
   if (payload.price_type === "MARKET") {
-    return `${head} · 市价（对手价追单）`;
+    return `${head} · 市价（按对手价追单）`;
   }
   const price = payload.limit_price !== null ? fmt(payload.limit_price) : "--";
   return `${head} @ ${price}（${PRICE_TYPE_LABELS[priceType.value]}）`;
@@ -628,7 +628,7 @@ function _adjust(delta: number) {
       style="width: 100%"
     />
     <div v-else class="op-price-display num">
-      {{ priceType === "MARKET" ? "市价（出口按对手价转换）" : displayPrice !== null ? fmt(displayPrice) : "--" }}
+      {{ priceType === "MARKET" ? "市价（按对手价追单）" : displayPrice !== null ? fmt(displayPrice) : "--" }}
     </div>
 
     <div class="op-label">止损价（可选）</div>

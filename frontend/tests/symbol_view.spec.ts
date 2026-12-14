@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { defineComponent } from "vue";
 import SymbolView from "../src/features/market/SymbolView.vue";
 import { useAuthStore } from "../src/stores/auth";
+import { useMarketStore } from "../src/stores/market";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import { useKlineInterval, KLINE_INTERVAL_STORAGE_KEY } from "../src/shared/composables/useKlineInterval";
 import { DEFAULT_INTERVALS } from "../src/lib/intervals";
@@ -403,6 +404,26 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
     const note = wrapper.get('[data-testid="bar-source-note"]');
     expect(note.text()).toContain("30 分钟数据不完整");
     expect(wrapper.findAll('[data-testid="bar-source-tag"]')).toHaveLength(1);
+  });
+});
+
+describe("K 线 canonical 事件提示", () => {
+  it("提示内事件时间统一 YYYY-MM-DD HH:mm:ss", async () => {
+    const wrapper = await mountSymbolView();
+    const market = useMarketStore();
+    market.barEvents.rb = {
+      kind: "conflict",
+      symbol: "rb",
+      ts: "2026-11-13T09:31:00",
+      interval: "1m",
+      source: "tq",
+      text: "K 线冲突：保留 CTP",
+    };
+    await flushPromises();
+
+    const hint = wrapper.get('[data-testid="bar-event-hint"]');
+    expect(hint.text()).toContain("K 线冲突：保留 CTP");
+    expect(hint.text()).toContain("2026-11-13 09:31:00");
   });
 });
 

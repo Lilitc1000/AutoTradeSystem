@@ -170,7 +170,7 @@ export function formatSettlementMetric(
   return number.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
 }
 
-/** 指标颜色：仅总盈亏/收益/回撤/盈亏比/期望值按正负；其余中性。 */
+/** 指标颜色：仅方向性盈亏/收益/盈亏比/期望值按正负；最大回撤是风险幅度、其余指标中性（V2/V3）。 */
 export function settlementMetricClass(
   key: SettlementMetricKey,
   value: string | number | null | undefined,
@@ -179,7 +179,7 @@ export function settlementMetricClass(
   const number = Number(value);
   if (!Number.isFinite(number) || number === 0) return "";
   if (
-    !["total_pnl", "total_return", "annual_return", "max_drawdown", "profit_factor", "expectancy"].includes(
+    !["total_pnl", "total_return", "annual_return", "profit_factor", "expectancy"].includes(
       key,
     )
   ) {
