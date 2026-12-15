@@ -63,7 +63,7 @@ bash scripts/quality/ratchet.sh backend
 2. 改 `backend/pyproject.toml` 后必须重建镜像（10 服务共用同一镜像），再验证 import
 3. 勿用 `save_bars` 覆盖既有 1m 数据（`data/` 无备份）
 4. Conventional Commits + husky：subject **不能以全大写开头**；少量大 commit（一个完整逻辑变更）；
-   scope 白名单：`frontend|backend|ctp|trading|auth|infra|chat|skill|incident-report|knowledge-base`；
+   scope 白名单：`frontend|backend|ctp|trading|auth|infra|chat|skill|incident-report`；
    标题/正文格式见 `docs/agents/workflow.md` §10（Why/What/Verification/Refs）
 5. K 线时间统一 tqsdk START 约定（细节见 docs/agents/backend.md）
 6. 前端改完必须 `npx vue-tsc -b`，并跑 `bash scripts/quality/ratchet.sh frontend`

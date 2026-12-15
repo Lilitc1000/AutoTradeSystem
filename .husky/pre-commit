@@ -27,6 +27,8 @@ frontend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^fronte
 frontend_suppression_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
 python_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$' || true)
 docs_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^(docs/|AGENTS\.md$)' || true)
+backend_naming_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^backend/(src|tests)/.*\.py$' || true)
+frontend_naming_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
 
 status=0
 
@@ -82,6 +84,26 @@ if [ -n "$frontend_suppression_files" ]; then
         python3 scripts/quality/suppression_policy.py check --staged || status=1
     else
         echo "[gate][error] 缺少 python3 或 scripts/quality/suppression_policy.py，前端抑制门禁 fail-closed" >&2
+        status=1
+    fi
+fi
+
+if [ -n "$backend_naming_files" ]; then
+    echo "[gate] 命名/兼容/临时/过期标记（naming_comments backend staged）"
+    if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/naming_comments.py ]; then
+        python3 scripts/quality/naming_comments.py check --scope backend --staged || status=1
+    else
+        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed" >&2
+        status=1
+    fi
+fi
+
+if [ -n "$frontend_naming_files" ]; then
+    echo "[gate] 命名/兼容/临时/过期标记（naming_comments frontend staged）"
+    if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/naming_comments.py ]; then
+        python3 scripts/quality/naming_comments.py check --scope frontend --staged || status=1
+    else
+        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed" >&2
         status=1
     fi
 fi

@@ -672,7 +672,7 @@ async def get_bars(
     ``before`` 可选：严格早于该时间，返回时间正序的最后 ``limit`` 根；不传时
     保持原有“取最新 limit 根”的 tail 行为。``around`` 可选：按 bar 序号返回
     目标附近居中一页，供成交/K 线定位使用；与 ``before`` 互斥。
-    响应 ``has_more`` 表示当前页之前是否还有更早数据（向后兼容：仅新增字段）。
+    响应 ``has_more`` 表示当前页之前是否还有更早数据（仅新增字段，不改变既有字段）。
     """
     _reject_timezone_aware(before, "before")
     _reject_timezone_aware(around, "around")

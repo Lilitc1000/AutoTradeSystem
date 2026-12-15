@@ -20,7 +20,7 @@
 1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
 2. 存量债没有冻结基线，新增代码可以继续加厚巨型文件与重复实现；
 3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `api/` 存在重复封装；
-4. vulture / import-linter / jscpd / knip / ESLint / madge 均未安装，`workflow.md` 写的“引入后纳入门禁”尚未落地。
+4. 质量工具已在 devDeps/镜像落地（vulture / import-linter / jscpd / knip / ESLint / madge）；当前门禁状态：后端 vulture 与 naming_comments、docs_check 在 ratchet/CI，前端 lint/madge 在 CI，knip 存量尚未清零暂未设为硬门禁。
 
 ---
 
@@ -292,10 +292,8 @@ scripts/quality/
 
 **接入点：**
 
-- `.husky/pre-commit`：在现有 ruff/mypy/vue-tsc 后调用 `scripts/quality/ratchet.sh check --staged`；
-  容器优先，宿主无工具时明确失败或按 §6 的渐进策略处理；
-- `.gitlab-ci.yml`：新增 `quality` stage（后端镜像跑 Python 工具；Node job 跑前端工具），
-  与现有 `lint`/`test` 并列；
+- `.husky/pre-commit`：ruff/mypy/vue-tsc + noqa/typeignore/suppression/docs（按 staged 路径触发）+ naming_comments（backend/frontend staged）；宿主无工具时明确失败或按 §6 的渐进策略处理；
+- `.github/workflows/ci.yml`：后端质量策略（noqa/typeignore/naming_comments/docs_check/vulture）+ 前端 lint/madge/type/test；完整 ratchet 仍为本地/后续 CI 扩展入口；
 - `scripts/README.md` 登记 `scripts/quality/`；
 - `backend/pyproject.toml` dev 组加 `vulture`、`import-linter`；
 - `frontend/package.json` 加 `lint`/`quality` scripts 与 devDeps；

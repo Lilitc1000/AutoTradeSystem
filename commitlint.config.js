@@ -22,7 +22,6 @@ module.exports = {
         "chat",
         "skill",
         "incident-report",
-        "knowledge-base",
         "auth",
         "infra",
       ],

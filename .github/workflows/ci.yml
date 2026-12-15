@@ -43,6 +43,9 @@ jobs:
         run: |
           python3 scripts/quality/noqa_policy.py check --scope all
           python3 scripts/quality/typeignore_policy.py check --scope all
+          python3 scripts/quality/naming_comments.py check --scope all
+          python3 scripts/quality/docs_check.py check
+          (cd backend && vulture src vulture_whitelist.py --min-confidence 80)
 
       - name: mypy
         run: mypy backend/src
@@ -70,6 +73,9 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Circular dependency check
+        run: npm run madge
 
       - name: Type check
         run: npx vue-tsc -b
