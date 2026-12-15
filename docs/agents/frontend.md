@@ -141,8 +141,9 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 6. 代码格式统一由 **Prettier** 负责（`frontend/.prettierrc`：`printWidth=160`、双引号、分号、
    `trailingComma=all`、LF；`eslint.config.js` 末尾接 `eslint-config-prettier/flat`）。
    提交前跑 `cd frontend && npm run format:check`；需要改写用 `npm run format`。
-   `.prettierignore` 排除生成文件、锁文件及 `BacktestDetailHeader.vue`（密集模板展开会超过
-   `file-size` +80 行预算，待基线调整/模板重构后移除该例外）。
+   `.prettierignore` 只排除生成文件、构建产物与锁文件，不为业务源码保留例外。
+   `npm audit --omit=dev` 生产依赖漏洞必须为 0；前端 devDependencies 剩余审计项登记在
+   `docs/backlog.md`（`P2-AUDIT-FE`），不得用 `npm audit fix --force` 盲升 major。
 
 ### 4. 错误处理与用户反馈
 

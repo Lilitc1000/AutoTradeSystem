@@ -81,6 +81,7 @@
 
 | ID | 项 | 状态 | owner | 触发 / 下一步 |
 |---|---|---|---|---|
+| P2-AUDIT-FE | 前端 devDependencies 剩余 npm audit（13 项：2 critical / 1 high / 10 moderate；需 vitest 5 / vue-tsc 3 / vite 7 等 major 升级） | DEFERRED（dev-only；生产依赖 audit=0） | frontend/test | 安全策略要求清零 dev audit 或升级测试工具链时同批升级并全量回归；不得 `--force` 盲升 |
 | P2-06 | 重启瞬态 `ok=false` 自动恢复 | 观察项 | backend/ops | 已自动恢复，暂不抑制；出现持续阻断时再处理 |
 | P2-14 | 迟到历史 `final` 不重绘 K 线非末根 | OPEN | frontend | 用户需要精确历史指标或出现误解时处理；不得每帧全量重载 |
 | P2-15 | 行情列表返回瞬间长任务 | OPEN | frontend | 用户对返回手感仍不满意时拆因 SSE 重连/组件挂载/缓存重建；不得改回全量重载 |

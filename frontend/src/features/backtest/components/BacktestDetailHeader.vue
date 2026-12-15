@@ -2,6 +2,7 @@
 /** 回测详情头：标题/状态/换月提示/摘要条/report-meta/6 指标卡。
  *
  *  成本折叠块由父视图经 `#cost` 插槽插入，保持原有 DOM 顺序；组件不接 store/API。
+ *  样式外置到 backtest_detail_header.css，避免密集 CSS 展开触发 file-size 净增预算。
  */
 
 import { NAlert, NButton, NTag, NTooltip } from "naive-ui";
@@ -83,29 +84,27 @@ function rollValueNeedsText(): boolean {
     <div class="summary-main">
       <span class="summary-item">
         <span class="summary-label">总收益</span>
-        <span class="summary-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</span>
+        <span class="summary-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric("total_return_pct")) }}%</span>
       </span>
       <span class="summary-item">
         <span class="summary-label">最大回撤</span>
-        <span class="summary-value num">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</span>
+        <span class="summary-value num">{{ fmtNum(reportMetric("max_drawdown_pct")) }}%</span>
       </span>
       <span class="summary-item">
         <span class="summary-label">夏普</span>
-        <span class="summary-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</span>
+        <span class="summary-value num">{{ fmtNum(reportMetric("sharpe"), 3) }}</span>
       </span>
       <span class="summary-item">
         <span class="summary-label">胜率</span>
-        <span class="summary-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</span>
+        <span class="summary-value num">{{ fmtNum(reportMetric("win_rate_pct")) }}%</span>
       </span>
       <span class="summary-item">
         <span class="summary-label">交易数</span>
-        <span class="summary-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</span>
+        <span class="summary-value num">{{ fmtNum(reportMetric("trade_count"), 0) }}</span>
       </span>
     </div>
     <div class="summary-extra">
-      <span class="summary-range num" data-testid="backtest-summary-range">
-        区间 {{ formatRunRange(run.start_date, run.end_date) }}
-      </span>
+      <span class="summary-range num" data-testid="backtest-summary-range"> 区间 {{ formatRunRange(run.start_date, run.end_date) }} </span>
       <n-tooltip trigger="hover" placement="top">
         <template #trigger>
           <span class="summary-secondary num" data-testid="backtest-summary-rolls">换月 {{ selectedMeta.reportMeta.roll.shortText }}</span>
@@ -114,12 +113,7 @@ function rollValueNeedsText(): boolean {
           <div>已验证 {{ selectedMeta.rollVerified }} · 未验证 {{ selectedMeta.rollUnverified }}</div>
           <div>天勤边界价 {{ selectedMeta.rollTqsdk }} · 数据映射例外 {{ selectedMeta.rollMappingExceptions }}</div>
           <div>复权方式 {{ selectedMeta.rollAdjust }}</div>
-          <div
-            v-if="
-              selectedMeta.rollAdjustRequested &&
-              selectedMeta.rollAdjustRequested !== selectedMeta.rollAdjustActual
-            "
-          >
+          <div v-if="selectedMeta.rollAdjustRequested && selectedMeta.rollAdjustRequested !== selectedMeta.rollAdjustActual">
             请求 {{ selectedMeta.rollAdjustRequested }} · 实际
             {{ selectedMeta.rollAdjustActual ?? "未记录" }}
           </div>
@@ -131,71 +125,43 @@ function rollValueNeedsText(): boolean {
 
   <!-- R-11.12：执行/信号/换月三态；历史缺失显示「不适用（历史任务未记录）」，不用 - 冒充。 -->
   <div class="report-meta num" data-testid="backtest-report-meta">
-    <span data-testid="backtest-meta-execution">
-      执行周期 {{ selectedMeta.reportMeta.timeframe.executionText }}
-    </span>
-    <span data-testid="backtest-meta-signals">
-      信号周期 {{ selectedMeta.reportMeta.timeframe.signalIntervalsText }}
-    </span>
-    <span data-testid="backtest-meta-rolls" :title="selectedMeta.reportMeta.roll.detailText">
-      换月 {{ selectedMeta.reportMeta.roll.shortText }}
-    </span>
-    <span data-testid="backtest-meta-roll-adjust" :title="selectedMeta.rollAdjust">
-      复权 {{ selectedMeta.rollAdjust }}
-    </span>
+    <span data-testid="backtest-meta-execution"> 执行周期 {{ selectedMeta.reportMeta.timeframe.executionText }} </span>
+    <span data-testid="backtest-meta-signals"> 信号周期 {{ selectedMeta.reportMeta.timeframe.signalIntervalsText }} </span>
+    <span data-testid="backtest-meta-rolls" :title="selectedMeta.reportMeta.roll.detailText"> 换月 {{ selectedMeta.reportMeta.roll.shortText }} </span>
+    <span data-testid="backtest-meta-roll-adjust" :title="selectedMeta.rollAdjust"> 复权 {{ selectedMeta.rollAdjust }} </span>
     <span class="report-meta-note">{{ selectedMeta.reportMeta.roll.detailText }}</span>
   </div>
 
   <slot name="cost" />
 
   <div class="metrics">
-    <div class="metric"><div class="metric-label">总收益</div><div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric('total_return_pct')) }}%</div></div>
-    <div class="metric"><div class="metric-label">最大回撤</div><div class="metric-value num">{{ fmtNum(reportMetric('max_drawdown_pct')) }}%</div></div>
-    <div class="metric"><div class="metric-label">夏普</div><div class="metric-value num">{{ fmtNum(reportMetric('sharpe'), 3) }}</div></div>
-    <div class="metric"><div class="metric-label">胜率</div><div class="metric-value num">{{ fmtNum(reportMetric('win_rate_pct')) }}%</div></div>
-    <div class="metric"><div class="metric-label">交易</div><div class="metric-value num">{{ fmtNum(reportMetric('trade_count'), 0) }}</div></div>
+    <div class="metric">
+      <div class="metric-label">总收益</div>
+      <div class="metric-value num" :class="metricClass(reportMetric('total_return_pct'))">{{ fmtNum(reportMetric("total_return_pct")) }}%</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">最大回撤</div>
+      <div class="metric-value num">{{ fmtNum(reportMetric("max_drawdown_pct")) }}%</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">夏普</div>
+      <div class="metric-value num">{{ fmtNum(reportMetric("sharpe"), 3) }}</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">胜率</div>
+      <div class="metric-value num">{{ fmtNum(reportMetric("win_rate_pct")) }}%</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">交易</div>
+      <div class="metric-value num">{{ fmtNum(reportMetric("trade_count"), 0) }}</div>
+    </div>
     <div class="metric" data-testid="backtest-metric-roll">
       <div class="metric-label">换月</div>
-      <div
-        class="metric-value num"
-        :class="{ 'metric-value-text': rollValueNeedsText() }"
-        data-testid="backtest-metric-roll-value"
-      >
+      <div class="metric-value num" :class="{ 'metric-value-text': rollValueNeedsText() }" data-testid="backtest-metric-roll-value">
         {{ selectedMeta.reportMeta.roll.shortText }}
       </div>
     </div>
   </div>
 </template>
 
-<style scoped>
-.detail-head { display: flex; align-items: center; flex-wrap: nowrap; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.detail-head-main { flex: 1 1 auto; min-width: 0; }
-.detail-title { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.strategy-meta { display: flex; align-items: center; min-width: 0; margin-top: 4px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
-.meta-run { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.meta-universe { flex: 0 4 auto; min-width: 0; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.meta-time { flex: 0 0 auto; }
-.meta-dot { flex: 0 0 auto; }
-.detail-actions { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; }
-.metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
-.summary-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
-.summary-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; min-width: 0; }
-.summary-item { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
-.summary-label { font-size: 11px; color: var(--text-tertiary); }
-.summary-value { font-size: 14px; font-weight: 600; }
-.summary-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; min-width: 0; }
-.summary-range { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
-.summary-secondary { font-size: 11px; color: var(--text-secondary); white-space: nowrap; cursor: default; }
-.report-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px; padding: 0 2px; font-size: 11px; color: var(--text-secondary); }
-.report-meta-note { color: var(--text-tertiary); }
-.metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
-.metric-label { font-size: 11px; color: var(--text-tertiary); }
-.metric-value { margin-top: 4px; font-size: 24px; font-weight: 600; white-space: nowrap; }
-.metric-value-text { font-size: 14px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 760px) {
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .summary-extra { margin-left: 0; }
-  .summary-value { font-size: 13px; }
-}
-</style>
+<style scoped src="./backtest_detail_header.css"></style>

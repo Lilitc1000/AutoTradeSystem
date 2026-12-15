@@ -12,7 +12,3 @@ src/shims-vue.d.ts
 
 # 锁文件由 npm 维护
 package-lock.json
-
-# 存量密集模板：Prettier 展开后净增 +132 行，超过 file-size 门禁（+80）
-# 预算且无法在不改 DOM/业务的情况下压缩；待 file-size 基线调整后再纳入格式化。
-src/features/backtest/components/BacktestDetailHeader.vue
