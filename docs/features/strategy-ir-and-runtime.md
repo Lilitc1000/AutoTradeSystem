@@ -1,30 +1,9 @@
-# STRATEGY_PLAN / Strategy IR v1 与多周期多品种运行时（B8 设计页）
+# STRATEGY_PLAN / Strategy IR v1 与多周期多品种运行时契约
 
-> **状态（2026-11-20）**：设计已按 B8-A～E 实现并提交（`3a38a4f`/`f3d446b`/`1254c62`/`62d5279`/`06f3055`/`06c7c50`/`d8f5f8c`/`6c8eb37`）；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED，LIVE 需用户书面决定；证据缺口见 `requirements/current.md §7.1.4`）**。**2026-11-20 R-23.4 补两个 T3 PASS**：手工平到 0 释放 ownership（`20261120/r234-limited`，`ce550b6` 基线）与外部持仓不接管（`20261120/r234-external`，恢复保护期 `RECOVERY_OPEN_BLOCKED` 阻断、实例零订单/零 ownership）；**换月 T1 探针发现 CLOSE 报单合约/价格/回填一致性问题，修复补丁仅在 `git stash@{0}`（未提交/未验收），账号隔离 BLOCKED**，故 R-23.4 仍 `PARTIAL`；**R-23.2 真实网络断线 BLOCKED**。本页保留为契约源，不是需求状态账本。
-> **范围**：R-23（多周期多规则）重写为 **STRATEGY_PLAN + Strategy IR v1 / CODE**，并覆盖 R-11.9（多周期扫描/报告映射）的承接部分。
-> **当前扫描口径**：参数扫描支持策略最新版本为 `IR` 或 `CODE` 且 `runnable`。CODE 扫描参数由该版本 `params_schema` 动态生成（仅 int 字段），候选 = 信号周期 × 网格；IR 扫描为 **int-only 参数网格**，候选 = 网格组合（不乘信号周期），品种/信号/执行周期以版本 PLAN 冻结（请求不一致 422 `SCAN_PLAN_MISMATCH`），网格被 `rule.params` 覆盖 422 `SCAN_PARAM_SHADOWED`；IR 在 `backtest_worker` 内直接执行 `IrBacktestEngine`、不走 bwrap、不复权（固定 `roll_adjust=none`，响应/页面无复权字段）。网格值为整数并按 schema `min`/`max` 校验，上限 ≤2 参数、单参数 ≤20、候选 ≤100。
-> **口径替代声明（2026-11-15 用户指令）**：本设计**替代** R-23 冻结口径中的「每条规则 = context → trigger 二段式」。
-> 新口径为「**规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却**」；原 context→trigger 的语义
-> 由「条件叶子显式 `tf` + `evaluate_on` 评估时点」表达，不再有固定的 context/trigger 两级结构。
-> 该替代改变的是**配置形态与运行时模型**，不改变 R-23 的实质验收语义（多周期、每周期独立指标、只用闭合 bar、
-> 持仓归属、默认不反手/不叠加/不接管外部、重启/手工平仓/多账号隔离、15m→3m 与 1h→15m 样例）。
-> **基线事实（以当前代码为准）**：
-> - `strategy_sdk.py`：`Strategy + Context`，回调 `on_bar`，`ctx.history/sma/atr/position/buy/sell/close/save_state`；
->   导入白名单 + AST 校验；`Context._runtime` 仍可被用户代码触达（B8-C 需收口）。
-> - `strategy_runtime.py`：单实例运行内核；`final` 水位去重、PENDING 挂起、gap 校验、恢复只允许保护性平仓；
->   `state` 是**实例级单一 dict**，未按 symbol/rule 隔离。当前策略仅以 `IR` / `CODE` 运行时执行。
-> - `strategy_versions` 的历史 `code` 只读留存；当前策略类型为 `IR` / `CODE`，默认策略是普通 `CODE` 用户策略。
-> - `strategy_backtest.py`：`MultiPeriodBacktestEngine` 已支持「多信号周期 + 独立执行周期」，所有信号周期共用
->   同一策略代码/state；同 `close_ts` 先执行 bar 成交、再信号回调；信号订单在下一根执行 bar 开盘成交。
-> - `backtest_service.py`：用户策略订阅 = `symbols × signal_intervals`；执行周期独立；报告 `config` 含
->   `signal_intervals/execution_interval`，无规则/时间线。
-> - 数据：`backend/data/bars/` 已有 `1m/3m/5m/15m/30m/60m/4h/day`；`build_intervals.py` 从 1m 聚合；
->   部分品种分钟历史存在源限制缺口（bb/wr/RS/fb 等，见 `backend.md`）。
-> - DB：`strategy_versions` 已有 `params/code/code_hash/params_schema`（code nullable）；`strategy_instances`
->   已有 `subscriptions/state/risk_limits/account_id/last_bar_ts`；`strategy_pending_signals` 的 PENDING 语义是
->   「final 后不可交易挂起」，与「下一根执行开盘」不是同一语义；migration head = `b7d2e3f4a5b6`。
-> - 需求状态以 `docs/features/requirements/current.md`（v2 FROZEN 2026-11-14）为准；**R-23.1/23.5/23.6/23.7/23.8 `VERIFIED_DONE`，R-23.2/23.3/23.4 `PARTIAL`（R-23.3 仅 LIVE 子段 BLOCKED）**；R-23.5 的 T3 证据为真实 bwrap + 生产 supervisor + 总线替身零 `trade.order`/零 intent（4 passed）。**2026-11-20**：R-23.4 手工平到 0/外部不接管 T3 PASS；换月问题（CLOSE 合约/价格/回填）修复在 `git stash@{0}` 未提交；账号隔离、R-23.2 真实网络断线 BLOCKED。
-> **本页不修改 `current.md`**；R-23 拆分建议见 §16，由 product 在 B8 派发前冻结 delta、验收后回写。
+> 需求状态以 `docs/features/requirements/current.md` 为准；待办/阻塞以 `docs/backlog.md` 为准。本文是领域契约，不记录历史验收/批次流水。
+> 范围：`STRATEGY_PLAN` + `Strategy IR v1` / `CODE` 的 schema、多周期多品种运行时、执行/归属/失败语义、数据模型与 API 契约。
+> 当前扫描口径：支持策略最新 `IR` 或 `CODE` 且 `runnable`；参数由版本 `params_schema` 生成（仅 int）；CODE 候选 = 信号周期 × 网格，IR 候选 = 网格组合（不乘信号周期），IR 品种/周期以 PLAN 冻结为准、不复权、不走 bwrap。
+> 口径说明：本契约采用「规则 = 多周期条件表达式树 + 命名状态机 + 动作 + 执行/冷却」，替代旧 `context→trigger` 二段式；历史验收与实现过程查 git 与 `backend/data/acceptance/`。
 
 ## 1. 背景与目标
 
@@ -180,7 +159,7 @@ IR 不把周期写成固定角色，而是：
 | INV-EX-02 | `execution.mode` 仅 `next_open`，**不设 TTL/等待根数**；intent 的 PENDING 生命周期只到紧邻下一根执行 bar 的开盘事件。开盘事件到达时：可交易且有行情 → 提交；执行 bar 未到/不可交易/无行情/行情异常 → 立即 `CANCELLED`，不得留到第二根、不得追价、不得静默顺延。 |
 | INV-EX-03 | 同品种同一时刻最多一个活动 `OPEN` intent（含 `PENDING/EXECUTING/UNKNOWN`）；`stack=false` 下同方向不叠加；`reverse=false` 下反向信号只允许产生 `CLOSE`，不得自动反开。 |
 | INV-EX-04 | intent 必须有确定性幂等键 `intent_key = hash(instance_id, rule_id, symbol, action, direction, signal_bar_close_ts)`；同键重复创建返回既有记录，不重复下单；DB 唯一约束兜底。 |
-| INV-EX-05 | 取消路径必须显式且落事件：反向新 intent（`SUPERSEDED`）、规则禁用（`CANCELLED`）、状态机退出（`CANCELLED`）、账号切换/DRAINING（OPEN `CANCELLED`，CLOSE 保留）、换月合约失效（`CANCELLED`）、账号不匹配（`REJECTED`）、数据缺口（`CANCELLED`）、执行开盘未到/不可交易/行情异常（`CANCELLED` + 原因码）、风控拒绝（`REJECTED`）。v1 不产生 `EXPIRED`。 |
+| INV-EX-05 | 取消路径必须显式且落事件：反向新 intent、规则禁用（`CANCELLED`）、状态机退出（`CANCELLED`）、账号切换/DRAINING（OPEN `CANCELLED`，CLOSE 保留）、换月合约失效（`CANCELLED`）、账号不匹配（`REJECTED`）、数据缺口（`CANCELLED`）、执行开盘未到/不可交易/行情异常（`CANCELLED` + 原因码）、风控拒绝（`REJECTED`）。v1 不产生 `EXPIRED`。 |
 | INV-EX-06 | 实盘执行必须经 `OrderIntent → 风控（R-10/保证金/对账/行情新鲜度/账号门控）→ OrderCommand`；任何风控拒绝写 `INTENT_REJECTED` + 原因码，不重试、不降级为市价。只减仓动作按 F-09 决策 B 放行。 |
 | INV-EX-07 | 回测成交价 = 下一根执行 bar 的 `open ± 滑点`，不得用信号 bar 的 close 成交；实盘以执行 bar 开盘后的首个可交易 tick/盘口为参考价，开盘窗口取不到则立即取消。回测/实盘报告均记录 `execution_price_source`。 |
 | INV-EX-08 | 订单提交结果未知（超时/无回报）时 intent 进入 `EXECUTING/UNKNOWN`，由订单状态机与对账收敛；禁止在未知状态重复下单；收敛后写终态事件。 |
@@ -1218,7 +1197,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 ### 11.2 UI 文案与交互约定
 
 - 「未声明」用于 null；「无」用于空集合（如无活动归属）；两者不混用。
-- 内部枚举（`ARMED/IN_POSITION/PENDING/SUPERSEDED`）显示中文映射；原始值只在调试/原始 JSON 视图出现。
+- 内部枚举显示中文映射；原始值只在调试/原始 JSON 视图出现。
 - 422 定位：字段红框 + 顶部摘要；不得只显示「保存失败」。
 - 保存前必须 validate（PLAN 与 IR/CODE 都校验）；validate 不通过禁止提交；expand 只读预览不影响已保存版本。
 - 常用策略：PLAN 由表单自动生成，界面只读展示，不提供第二套 PLAN 编辑器。
@@ -1314,260 +1293,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 7. 前端 IR/CODE 编辑 + PLAN 展示 + 状态面板 + 回测时间线 + LEGACY 只读（B8-D）。
 8. 旧实例停运/旧运行时删除/切换演练/全量验收（B8-E）。
 
-## 14. B8 批次划分（可独立验收、可独立开会话执行）
-
-> 每批硬约束流程沿用项目惯例：实现前 1 页设计 → 只改本批范围 → 受影响 pytest + R1（批次门禁）→
-> reviewer 只审本批 diff → 最多 2 轮修复。每批可独立验收、可独立开会话执行；矩阵即跨会话交接物。
-> 共同门禁：`ruff check`、`mypy`、受影响 pytest；R0 只在 B8-E 收口跑一次（R0 已覆盖 R1，禁止双跑）。
-
-### B8-A：PLAN/IR 契约、编译、迁移与 LEGACY 只读
-
-| 项 | 内容 |
-|---|---|
-| 范围 | STRATEGY_PLAN v1 JSON Schema/校验/plan_hash；IR v1 JSON Schema；条件树/状态机/参数/预设编译；validate/expand；PLAN↔IR/CODE 一致性；错误码；`strategy_versions`/`strategy_instances` 新列；四个新表与索引；旧版本回填 `LEGACY` 只读；数据覆盖检查纯函数；不切换运行时。 |
-| 依赖 | 无；可与 B8-B 的引擎骨架并行，但 B8-B 合并前需 A 的编译产物。 |
-| 必须守住 | INV-PLAN-01～08、INV-IR-01～13、INV-MIG-01/05/06/07/08、INV-OBS-05（响应 null 语义）。 |
-| 交付物 | PLAN/IR JSON Schema；PLAN 正反例（品种/周期/执行/重复 ID/入口不一致）；编译/预设/参数/错误路径 pytest；migration（含 LEGACY 回填、旧 pending 重命名）+ 迁移/降级测试；plan/validate 与 ir/validate API；LEGACY 只读回归；`IR_EVENT_EVAL` 配置说明。 |
-| 门禁 | 受影响 pytest + MIG；ruff/mypy。 |
-| 独立验收 | 只靠 API/DB/单测即可判定；不需要前端/运行时。 |
-
-### B8-B：IR 回测运行时、事件时钟、ownership 与时间线
-
-| 项 | 内容 |
-|---|---|
-| 范围 | `IrRuntime` 回测实现；事件时钟/排序；闭合 bar/as-of；per-symbol state（内存）；intent 单根执行窗口（回测）；ownership（回测）；lookahead 检查；`IrBacktestEngine`；timeline Parquet；报告含 PLAN/取消原因。 |
-| 依赖 | B8-A（schema/编译/模型）。 |
-| 必须守住 | INV-RT-01～12、INV-EX-01～05/07（回测部分）、INV-OWN-01～05（回测/模拟）、INV-OBS-03/06、INV-MIG-06、INV-PLAN-03/06。 |
-| 交付物 | 回测引擎与单测；15m→3m、1h→15m 样例；OR/NOT/三值逻辑夹具；执行开盘未到/不可交易→取消夹具；lookahead 失败夹具；timeline 读写/API；报告扩展；旧引擎不承接新策略的边界回归。 |
-| 门禁 | R1（交易/回测相关）+ 受影响 pytest；不要求前端。 |
-| 独立验收 | 回测 API + 报告 + timeline 可独立判定。 |
-
-### B8-C：IR 实盘运行时、当前 SDK、intent 与恢复
-
-| 项 | 内容 |
-|---|---|
-| 范围 | `strategy_core/strategy_worker` IR/CODE 接入；tick 执行时钟与 2026-11-16 能力门禁；`strategy_order_intents` 单根窗口；ownership 实盘；当前 SDK；私有属性防护；断线/迟到/恢复；账号切换/DRAINING；状态事件/Redis 当前态；风控出口。 |
-| 依赖 | B8-B（事件/评估/intent 语义）。 |
-| 必须守住 | INV-EX-01～09、INV-OWN-01～08、INV-SDK-01～07、INV-OBS-01～04/07、INV-MIG-02/03/04/08、INV-PLAN-03。 |
-| 交付物 | 实盘运行时；intent 单根窗口状态机；tick 压测 PASS/未 PASS 门禁证据；恢复/断线用例；SDK 安全用例；CODE PLAN↔entrypoint 校验；状态/事件写库；Redis 当前态；风控拒绝用例；supervisor 回归。 |
-| 门禁 | R1 + 受影响 pytest；真实 SIM 链路证据（无窗口则 BLOCKED 记录）。 |
-| 独立验收 | 实例启动/状态/事件/归属/恢复可通过 API + SIM 链路判定。 |
-
-### B8-D：可观测性 API、前端 IR 编辑器与回测时间线
-
-| 项 | 内容 |
-|---|---|
-| 范围 | state/events/ownership/timeline API；前端 IR 规则/条件树/状态机/动作/执行/冷却/参数；CODE 的 PLAN 元数据表单；常用策略自动 PLAN 只读展示；预设预览；实例状态面板；回测时间线；LEGACY 只读；未声明文案；vue-tsc/Vitest/E2E。 |
-| 依赖 | B8-A（契约）+ B8-B（回测 timeline）；B8-C（实盘状态）可与 D 并行，实盘面板验收需 C。 |
-| 必须守住 | INV-UI-01～09、INV-OBS-05/06/08、INV-IR-01/02/07/12、INV-PLAN-01/04/05/07/08（前端不绕过）。 |
-| 交付物 | API 契约测试；前端组件与页面（含 PLAN/CODE/LEGACY）；`npx vue-tsc -b`；Vitest；E2E（IR 创建、自定义代码 PLAN、PLAN 错误定位、回测 timeline、实例状态、LEGACY 只读）；截图/DOM 证据。 |
-| 门禁 | `bash scripts/agent/test.sh r2` + 指定 E2E；后端 API 定向。 |
-| 独立验收 | 真实浏览器 + 真实后端；不依赖 B8-E。 |
-
-### B8-E：旧路径退役、切换与全量验收
-
-> **代码退役现状（2026-11-18，未 commit）**：`strategy_core` 旧 sandbox 分支与
-> `processes/strategy_worker.py` 已删除；IR/CODE 之外（含 NULL）一律拒绝启动；
-> 旧 pending 仍只存在归档表且应用零写；`StrategyRuntime` 仅保留给 CODE 回测。
-> 停止旧实例/切换演练与全量验收仍受 D-B8-02 窗口约束，不因本节代码改动宣称 B8 完成。
-
-| 项 | 内容 |
-|---|---|
-| 范围 | 旧实例停运与 `LEGACY` 只读切换；旧 pending 归档/重命名；旧运行时与旧 pending 引用删除；历史回测只读；报告/事件版本兼容；性能/写放大评估；R-23/R-11.9 回写材料；迁移演练。 |
-| 依赖 | B8-B/C/D。 |
-| 必须守住 | INV-MIG-01～08、INV-OBS-03、INV-EX-02/05/06/09、INV-SDK-05、INV-PLAN-03/06；改造纪律（旧路径删除，不保留兼容层）。 |
-| 交付物 | 切换演练；LEGACY 启动拒绝/回测只读/报告可读证据；旧 pending 归档与旧表不存在证据；旧运行时引用零残留；迁移升级/降级演练；R0 + R1 + MIG + R2 + 全量 E2E；验收汇总；产品回写建议。 |
-| 门禁 | R0 一次 + R1 一次 + MIG + `vue-tsc` + Vitest + 指定 E2E；不重复跑全量。 |
-| 独立验收 | 全部批次合并后整体验收；输出 W-B8 证据索引。 |
-
-## 15. 验收标准矩阵（供 test 消费）
-
-> 鉴权按 `docs/agents/test.md` 的验收鉴权流程；凭据只引用 `.env` 变量，不写入证据。
-> 证据目录建议 `backend/data/acceptance/2026MMDD/b8a|b8b|b8c|b8d|b8e/`。
-> 命令统一走 `bash scripts/agent/test.sh ...`；E2E 走容器化脚本，不在前端容器装浏览器。
-> 编号 `W-B8-xx`；每条必须有判定与证据，不以「功能正常」代替。
-
-### 15.1 IR 契约与编译（B8-A）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-01 | `POST /api/strategies/ir/validate`：缺 `schema_version`、`schema_version=2` | 422 `IR_SCHEMA_VERSION_UNSUPPORTED`（缺失为 `IR_INVALID`）；`path` 指向顶层 | API JSON |
-| W-B8-02 | 合法 IR（§4.9 示例）validate | 200 `valid=true`；`normalized_ir` 稳定；`compiled_hash` 非空且两次一致 | API JSON + 两次 diff |
-| W-B8-03 | 非法引用：未知 rule 引用状态/参数/指标/周期；重复 rule.id | 422 对应码；`path` 精确定位；无 DB 写入 | API JSON + SQL |
-| W-B8-04 | 条件树超深/超节点/含非白名单 op/字符串表达式 | 422 `IR_CONDITION_LIMIT_EXCEEDED` / `IR_INVALID`；不截断 | pytest 参数化 |
-| W-B8-05 | 条件叶子缺 `tf`；`tf` 不在 timeframes；`evaluate_on` 不在 timeframes | 422 `IR_REFERENCE_UNKNOWN` / `IR_TIMEFRAME_UNSUPPORTED` | pytest |
-| W-B8-06 | 执行周期非法（`30m`/`60m`）或大于 `min(evaluate_on)` | 422 `IR_EXECUTION_TIMEFRAME_INVALID`；不写库 | pytest |
-| W-B8-07 | 参数解析顺序：顶层/规则/schema 默认三值 | 规则优先；越界/类型错/未知 key 422；未使用仅 warning | pytest |
-| W-B8-08 | `position_policy.reverse/stack/adopt_external=true` | 422 `IR_POLICY_UNSUPPORTED`；false 通过 | pytest |
-| W-B8-09 | `stages.trend_pullback` 两次编译 | `compiled_hash` 相同；展开 IR 含 conditions/state_machine/actions；`preset_ref` 正确 | pytest + JSON diff |
-| W-B8-10 | 未知 preset/版本、预设参数越界 | 422 `IR_PRESET_NOT_FOUND` / `IR_PARAM_INVALID`；不写库 | pytest |
-| W-B8-11 | 保存 IR 版本后再次修改同版本 | 只能新增版本；历史 IR/hash 不变；同版本篡改 409/422 | API + SQL |
-| W-B8-12 | `GET /api/strategies/{id}` 历史策略 | `kind=LEGACY`、`plan=null`、`ir=null`、`runnable=false`；前端可读；启动/重跑被拒；无 500 | API JSON + 前端截图 |
-| W-B8-13 | migration upgrade/downgrade（空库/有历史数据/有 RUNNING 实例） | 升级成功；历史行 `kind=LEGACY`；旧 pending 重命名为 archive 且旧名不存在；RUNNING 时整体拒绝；intent 无 TTL 列；状态/ownership/事件/归档有数据时 downgrade fail-closed；MIG 全绿 | `test.sh mig` + SQL |
-| W-B8-14 | 数据覆盖检查：缺某 symbol 的 3m | 422 `IR_DATA_COVERAGE_MISSING`，列出 symbol/timeframe；不静默换周期 | API JSON |
-
-### 15.2 运行时与无未来函数（B8-B）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-15 | 条件树 AND/OR/NOT 真值表（含嵌套） | 与三值逻辑定义一致；UNKNOWN 不触发；OR 任一 TRUE 触发 | pytest 参数化 |
-| W-B8-16 | 三值逻辑：指标不足 + AND/OR/NOT | AND 有 FALSE→FALSE；OR 有 TRUE→TRUE；NOT(UNKNOWN)=UNKNOWN | pytest |
-| W-B8-17 | 闭合 bar：forming 更新不触发；final 触发一次；重复 final 不二次决策 | 只决策一次；forming 不写信号；重复写 `BAR_FINAL_CONFLICT`（内容不同） | pytest |
-| W-B8-18 | 事件排序：同一 `close_ts` 执行成交先于信号评估；多周期按分钟升序 | 事件轨迹符合 `phase_rank`；回测/实盘共用排序函数（单测） | 单测输出 + timeline |
-| W-B8-19 | lookahead：3m 事件时 15m 未来 bar 已加载未闭合 | 条件只读 as-of 最近闭合 15m；未来 bar 不影响；`lookahead_check=PASS` | pytest + 报告 |
-| W-B8-20 | lookahead 注入违规（强制读未来） | 任务 `FAILED`；报告无成功指标；violations 列出事件/周期 | pytest + 任务状态 |
-| W-B8-21 | 多品种：rb 缺数据/指标不足，i 正常 | rb 进入 `DATA_GAP`/UNKNOWN；i 正常触发；全局循环不中断 | pytest + timeline |
-| W-B8-22 | 多品种持仓：rb/i 各自 ownership | 平 rb 不影响 i；ownership 行按 symbol 独立 | pytest + SQL |
-| W-B8-23 | 同品种多规则：A 持仓、B 信号 | B 不得新开（stack=false）；A 平到 0 后 B 可开；B 反向信号不反手 | pytest + 事件 |
-| W-B8-24 | ownership 生命周期：开仓→部分平→平 0 | `acquired_at/remaining_qty/released_at` 正确；释放事件一次 | pytest + SQL |
-| W-B8-25 | 手工平仓：平到 0 / 未到 0 | 到 0 释放 ownership；未到 0 保持且其他规则不得新开 | pytest + 事件 |
-| W-B8-26 | 外部持仓 + `adopt_external=false` | 拒绝开仓，`EXTERNAL_POSITION_BLOCKED`；ownership 不建立 | pytest |
-| W-B8-27 | 账号隔离：A 账号持仓/ownership，切 B | B 规则不读取/不平 A；A retained 保留；事件正确 | pytest + SQL |
-| W-B8-28 | 执行语义：信号 bar 收盘不成交；下一根执行 bar open 成交 | 成交价 = open ± 滑点；`trigger≠execution` 轨迹 | pytest + trades |
-| W-B8-29 | 单根执行窗口：下一根执行 bar 缺失/不可交易/无行情；再给第二根可交易 bar | 开盘事件即 `CANCELLED` + 原因码；第二根不得成交/复活；无 `EXPIRED`/TTL 字段；不追价 | pytest + timeline + DB |
-| W-B8-30 | 取消：反向新信号/规则禁用/状态退出/DRAINING | 旧 OPEN `SUPERSEDED/CANCELLED`；CLOSE 保留；事件齐全 | pytest |
-| W-B8-31 | 换月：旧合约 intent + ownership | 旧 intent 取消；ownership.contract 更新；`ROLL_OWNERSHIP_MOVED` | pytest + SQL |
-| W-B8-32 | 断线：md 中断/缺 bar 跨评估时点 | `DATA_GAP`；不评估/不开仓；恢复后从最近闭合 bar 对齐；不重复开仓 | pytest + timeline |
-| W-B8-33 | 重启恢复：状态/ownership/intent | 不重复开仓；恢复只允许保护性平仓；audit/事件；水位不重置 | pytest + audit |
-| W-B8-34 | 状态事件：seq 单调/跨重启不重置/append-only | 唯一键冲突不重复；事件字段完整；不可更新 | pytest + SQL |
-| W-B8-35 | Redis 丢失重建 | 状态 API 回源 DB；交易不受影响；`source=db` | pytest + API |
-| W-B8-36 | 回测 timeline：读写/分页/筛选/对齐 trades | 与事件 schema 一致；intent_id ↔ 成交；导出可用 | pytest + API + 文件 |
-
-### 15.3 实盘、SDK 与可观测性（B8-C）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-37 | 当前 SDK API 只读性：`position/orders/state` 返回 frozen | 修改抛错/无效；不改变运行时 | pytest |
-| W-B8-38 | SDK 私有访问：`ctx._runtime`、`getattr`、`__dict__` | 保存 422 `SDK_PRIVATE_ACCESS`；运行时命中终止实例 | pytest + 事件 |
-| W-B8-39 | SDK 禁止 import/网络/文件/子进程 | 保存拒绝；运行时沙箱无网络/无凭证；不产生副作用 | pytest + 沙箱证据 |
-| W-B8-40 | SDK 下单只经 OrderIntent | worker 不直接 publish `trade.order`；父进程落库后执行；风控拒绝 → REJECTED | 单测 + 日志/事件 |
-| W-B8-41 | 实盘风控：R-10/保证金/对账/行情 stale | 开仓拒绝；只减仓按 F-09-B 放行；不重试 | pytest + risk_events |
-| W-B8-42 | 状态 API：每 symbol/rule、未声明、source | null 字段 `declared=false`；前端显示「未声明」；无 0 填充 | API JSON + 页面 |
-| W-B8-43 | 事件 API：since_seq/过滤/分页 | 升序、无重复、has_more 正确；跨账号不可见 | API JSON |
-| W-B8-44 | 归属 API：活动/已释放 | 只返回活动；字段完整；已释放不在 items | API JSON + SQL |
-| W-B8-45 | 实例停止/删除 | Redis key 清理；事件保留/按策略清理；无残留心跳 | SQL + Redis 查询 |
-
-### 15.4 前端与端到端（B8-D）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-46 | 前端 IR 规则/条件树/状态机/动作/执行/冷却/参数；CODE 的 PLAN 表单 | 结构化控件；无画布；AND/OR/NOT 可嵌套；tf 仅来自 IR；CODE 不出现规则/条件表单；无 TTL 控件 | 真实浏览器 DOM + 截图 |
-| W-B8-47 | 前端保存非法 PLAN/IR（PLAN 缺规则/重复 ID/执行周期非法/规则与入口不一致/IR 缺 tf/true 保守开关） | 422 定位字段；弹窗保留；不写库 | 浏览器 + API |
-| W-B8-48 | 常用策略表单 → 自动 PLAN → expand 预览 → 保存 | PLAN `source=form_generated` 且与 IR 规则一一对应；预览只读；保存后版本 IR 为展开结果 + preset_ref；hash 一致 | 页面 + API |
-| W-B8-49 | 实例状态面板 | 按 symbol×rule；ownership/data_gap；未声明；PLAN 来源；内部枚举中文化 | 浏览器 DOM + 截图 |
-| W-B8-50 | 回测详情规则表/时间线 | PLAN/规则/周期/信号来源/取消原因；筛选/分页；与 API 一致 | 浏览器 + 截图 |
-| W-B8-51 | E2E：创建 IR 策略 → 回测 15m→3m → 查看 timeline | 任务 SUCCEEDED；报告含 PLAN/规则/取消原因；timeline 有状态/intent/成交；`lookahead_check=PASS` | `test.sh e2e tests/e2e/strategy_ir.spec.ts` |
-| W-B8-52 | E2E：创建 IR/CODE 实例（SIM）→ 启动 → 状态面板 | 实例进入 RUNNING；面板显示 runtime_kind/PLAN 来源/规则状态；门禁未 PASS 时仅允许合成 tick 受控验证、不得宣称实盘可用；停止后清理 | E2E + API + 门禁证据 |
-
-### 15.5 旧路径退役、切换与门禁（B8-E）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-53 | 历史策略：创建新版本/创建实例/启动/重跑回测 | 以 `LEGACY` 为基底或启动/重跑均 422 `LEGACY_STRATEGY_RETIRED`/`LEGACY_BACKTEST_READONLY`；历史报告可读；无旧运行时调用 | pytest + API + 日志 |
-| W-B8-54 | 旧策略只读与 IR/CODE 策略同账号并存 | 旧策略不运行、不写事件/intent；IR/CODE 正常；账号切换语义一致；无旧 pending 写入 | pytest + SQL |
-| W-B8-55 | 切换演练：停旧实例→备份→upgrade→启动新服务→LEGACY 读取→降级评估 | 停运后无 RUNNING；旧 pending 只存在 archive；旧表名/旧运行时引用不存在；历史回测只读；有数据时降级 fail-closed | MIG 输出 + SQL + grep 证据 |
-| W-B8-56 | 全量门禁 + 能力门禁 | 受影响 pytest + R1（批次）+ R0（收口一次）、MIG、`vue-tsc`、Vitest、指定 E2E 全绿；tick 压测 PASS 或实盘启动被拒证据齐全 | 命令输出/退出码 + 压测报告 |
-| W-B8-57 | 证据索引 | 每批证据目录/文件/命令/退出码齐全；BLOCKED/EXEMPT 有原因与负责人 | 验收汇总 |
-
-### 15.6 STRATEGY_PLAN、自定义代码与切换（B8-A/C/E）
-
-| 编号 | 操作路径 | 判定 | 证据 |
-|---|---|---|---|
-| W-B8-58 | `POST /api/strategies/plan/validate`：缺 PLAN、缺 `schema_version`、`schema_version=2` | 422 `PLAN_MISSING` / `PLAN_INVALID` / `PLAN_SCHEMA_VERSION_UNSUPPORTED`；`path` 指向顶层；不写库 | API JSON + SQL |
-| W-B8-59 | PLAN：universe 空/未注册品种；evaluation 空/不支持周期；execution=`30m` 或大于 min(evaluation) | 422 `PLAN_UNIVERSE_INVALID` / `PLAN_TIMEFRAME_INVALID`；逐项 path；不写库 | pytest 参数化 |
-| W-B8-60 | PLAN：rules 空/重复 id/name 或 summary 空；CODE entrypoints 缺 key/多 key | 422 `PLAN_INVALID` / `PLAN_DUPLICATE_RULE_ID` / `PLAN_RULE_MISMATCH`；不写库 | pytest |
-| W-B8-61 | PLAN 注入 `conditions/actions/state_machine/params`；运行注入 PLAN 条件/动作 | 保存 422（`additionalProperties=false`）；即使绕过保存，运行时也不读 PLAN、不产生信号 | pytest + 运行轨迹 |
-| W-B8-62 | 常用策略表单生成 PLAN；自定义代码创建页 | 表单生成 `source=form_generated` 且与 IR 规则一一对应；自定义代码只出现 PLAN 元数据 + 代码，不出现规则/条件/状态机表单 | 浏览器 DOM + 截图 + API |
-| W-B8-63 | 保存后修改 PLAN/IR；实例启动；运行评估；报告/监控读取 | 同版本不可改；只能新版本；`plan_hash` 不一致启动 422；运行只读 `runtime_config`、不解析 PLAN；报告/监控用 `plan_snapshot`；CODE 标 `plan_source=custom_code` | API + SQL + 报告 + 运行轨迹 |
-| W-B8-64 | tick 能力门禁：2026-11-16 压测（86 品种订阅/开盘延迟/可交易性/负载） | PASS → 可宣称实盘 `next_open` 可用；未 PASS/失败 → 实盘启动 422 `EXECUTION_CAPABILITY_UNAVAILABLE`，不得用 bar 收盘降级冒充；记录复裁结论 | 压测报告 + API JSON |
-
-## 16. R-23 拆分 delta 建议（本页不修改 `current.md`）
-
-> 本节只给 product 的更新建议；不改需求状态、不改冻结版本号。建议在 B8 派发前由 product 以
-> **v3 delta** 方式冻结；B8 验收后按证据逐项回写。旧 R-23 的实质验收语义全部保留，仅配置形态改为 IR。
-
-### 16.1 R-23 主条口径 delta
-
-| 项 | 原（v2 FROZEN 2026-11-14） | 建议 delta |
-|---|---|---|
-| 配置形态 | 每条规则 `context → trigger` 二段式 | **STRATEGY_PLAN + Strategy IR v1 / CODE**：常用策略规则 = 多周期条件树 + 命名状态机 + 动作 + 执行/冷却；自定义代码 = PLAN + 代码；context/trigger 由条件叶子 `tf` + `evaluate_on` 表达。 |
-| 自定义代码说明 | 仅代码/参数，无统一策略说明 | `CODE` 必填 `STRATEGY_PLAN`（universe/timeframes/rules name/summary/execution）；PLAN 不参与执行，只用于 UI/报告/监控。 |
-| 执行等待 | 同周期下一根 final / TTL | pending 只活到下一根执行周期开盘；未到/失效/行情异常立即取消；不设 1–3 根 TTL。 |
-| 兼容层 | 旧 pending 双表、旧运行时兼容 | 取消兼容层：无旧 pending 双表、无旧策略运行兼容；历史回测只读，旧实例停止，旧代码需迁移/重写。 |
-| 每周期独立指标/ATR | 保留 | 保留；指标操作数带 `tf` 与独立 params；缓存按 `(symbol,tf)` 隔离。 |
-| 只用闭合 bar | 保留 | 保留并加严：as-of、stale_gap、迟到丢弃、lookahead 检查。 |
-| 持仓归属 | 「同品种持仓归属开仓规则，平到 0 释放」 | 保留；新增 ownership 表与唯一约束；`CLOSE scope=rule`。 |
-| 默认保守开关 | `reverse=false/stack=false/adopt_external=false` | 保留；v1 只允许 false，true 422。 |
-| 回测/实盘同构 | 「共用同一配置与 domain 代码」 | 保留；同构限定为事件/评估/ownership/intent/风控/事件 schema；价格源差异显式记录。 |
-| 驳回/替代记录 | 无 | 记录「context→trigger 二段式」被本 IR 口径替代；旧表述标 SUPERSEDED，不删除历史。 |
-
-### 16.2 建议子项拆分（供 current.md §7.1.4 / §3 / §4 / §6 使用）
-
-| 建议 ID | 子项 | 对应本页 | 建议验收映射 |
-|---|---|---|---|
-| R-23.1 | PLAN + IR 契约与编译（PLAN schema、schema_version、rules、universe、conditions、stages、actions、execution、cooldown、params/schema） | §4、§3.1/§3.1.1 | W-B8-01～11、58～63 |
-| R-23.2 | 多周期多品种运行时（事件排序、闭合 bar、独立状态、去重、断线、无未来函数） | §5、§3.2 | W-B8-15～22、32～36 |
-| R-23.3 | 执行语义（trigger≠execution、next_open、单根执行窗口、取消矩阵） | §6、§3.3 | W-B8-28～31 |
-| R-23.4 | 持仓归属与保守策略（ownership、reverse/stack/adopt_external） | §5.4、§3.4 | W-B8-23～27 |
-| R-23.5 | 自定义代码 PLAN + 当前 SDK 与实盘风控（只读 API、OrderIntent、沙箱） | §7、§3.5 | W-B8-37～41、58～63 |
-| R-23.6 | 可观测性（状态事件、Redis 当前态、DB 历史、API、回测时间线、未声明） | §8、§3.6 | W-B8-34～36、42～45 |
-| R-23.7 | 数据模型/迁移/版本兼容/旧策略退役 | §9、§3.7 | W-B8-12～14、53～55 |
-| R-23.8 | 回测样例与验收（15m→3m、1h→15m、报告/时间线） | §15.2/§15.4 | W-B8-19～20、51～52 |
-| R-23.9 | 能力门禁与切换（tick 压测门禁、LEGACY 退役、旧 pending 归档） | §6.2、§9.2/§9.3 | W-B8-13、53～56、64 |
-
-> 建议 R-23 主状态在 B8 派发时保持 `MISSING`；B8-A/B 完成后按子项回写 `IMPLEMENTED_UNVERIFIED`/`PARTIAL`；
-> B8-E 全部证据齐全后才将主条升级 `VERIFIED_DONE`。不得用「单批回测通过」覆盖未完成的实盘/恢复/前端子项。
-
-### 16.3 关联需求/Q/D 的 delta 建议
-
-| 对象 | 当前 | 建议 |
-|---|---|---|
-| R-11.9 多周期（扫描/报告） | `PARTIAL`；扫描单信号周期 | 拆 `R-11.9.1` 扫描支持 IR 规则/多周期；`R-11.9.2` 报告映射（规则/周期/信号来源）；`R-11.9.3` 前端扫描表单多周期。由 B8-B/D 承接；扫描是否支持 IR 规则集需 product 确认（见 §18）。 |
-| Q18 多周期配置形态 | 多规则 context→trigger | 更新为「STRATEGY_PLAN + IR 规则 + 条件树 + 状态机；自定义代码用 PLAN + 代码；context/trigger 由条件 `tf`/`evaluate_on` 表达」。 |
-| P-28 | 多周期多规则与持仓归属缺失 | 按 R-23.1～R-23.9 拆分；B8-B 关闭回测部分、B8-C 关闭实盘/归属、B8-D 关闭前端、B8-E 关闭切换/退役。 |
-| D-04 R-23 数据模型 | OPEN | 本设计 §9 给出数据模型，建议 D-04 关闭（由 architect 输出）。 |
-| D-02 多周期数据覆盖 | OPEN | 不阻塞设计；B8-A 需 backend 提供「所需 (symbol,timeframe) 覆盖报告」；验收样例选覆盖完整品种，缺失明确 422。 |
-| SRC-1114-MTF | 冻结上下文原话（context→trigger） | 保留原话作为历史；新增 `SRC-1115-STRATIR` 记录用户 2026-11-15 指令「重写 B8 设计，替代旧 context→trigger 二段式」；旧 SRC 标口径 SUPERSEDED。 |
-| 冻结版本 | v2 FROZEN 2026-11-14 | 建议 product 开 v3 delta（只增 R-23 拆分、PLAN 口径、执行单根窗口、兼容层取消，不改其他冻结项）。 |
-
-### 16.4 current.md 建议更新位置（供 product 执行）
-
-- `§0.3` 需求计数：R-23 拆为 9 子项后重新计数，避免「场景 DONE ≠ 需求 DONE」。
-- `§0.4` 回写记录：新增 B8-A～E delta 行。
-- `§2` 需求总表：R-23 行改为子项索引；R-11.9 拆子项。
-- `§3` 旅程/操作矩阵：`BT-ACT-28/29/30/44`、`STRAT-ACT-12` 增加 IR 入口与状态面板步骤。
-- `§4/§5` 覆盖矩阵：新增 IR/运行时/ownership/断线/取消/OR/lookahead 组合。
-- `§6` 验收矩阵：R-23.1～R-23.9 行；R-11.9.1～3 行。
-- `§7.1.4`：替换为 PLAN+IR/CODE 口径 + 子项；保留旧口径 SUPERSEDED 说明。
-- `§8/§9/§10`：状态/证据/门禁同步。
-- `§11.3`：决策 Q18 更新；`§12` delta 追加 B8。
-- `README.md`：稳定索引中的 R-23 描述同步。
-
-## 17. 风险与冲突点（需主 agent/用户裁决）
-
-1. **口径替代与冻结版本冲突（最高优先级）**：用户已明确要求以「PLAN + IR / CODE」替代 context→trigger、取消 TTL 与兼容层，但 `current.md` 仍为 v2 FROZEN，R-23 验收条款按旧二段式表述。若不在 B8 派发前冻结 v3 delta，test/reviewer 会按旧条款判 IR 设计「不符合需求」。**建议**：product 先按 §16 冻结 delta，再派 B8-A。
-2. **实盘 `next_open` 的 tick 能力门禁（阻塞 B8-C 实盘宣称）**：现有 `strategy_core` 只消费 `md.bar`，PENDING 在下一根同周期 final 执行，无法在「执行 bar 开盘」发单。**2026-11-16 压测前不得宣称实盘 `next_open` 可用**；压测不 PASS 时实盘启动 fail-closed，不得退化为「bar 收盘后下单」，降级语义需用户重新裁决。
-3. **旧实例切换是硬停运**：取消兼容层意味着切换时所有旧实例停止、旧代码策略需迁移/重写。风险是用户策略中断、需人工重建实例。**缓解**：切换前冻结策略清单、备份 DB/代码、提供 `LEGACY` 只读与迁移指引；migration 遇 RUNNING 整体 fail-closed，不做“边跑边迁”。
-4. **PLAN 与代码行为漂移**：自定义代码的 PLAN 是用户声明，可能与实际代码不一致；PLAN 不参与执行，监控/报告只能展示声明骨架。**缓解**：PLAN 规则与 entrypoint 强校验、`plan_source=custom_code` 标注、执行事件优先、`PLAN_DRIFT` 告警；不得用 PLAN 验收交易行为。
-5. **回测/实盘价格源差异**：`bar.open` 与首个 tick 不可能逐笔一致；同构只能保证语义/事件/风控一致。验收不得要求回测成交价等于实盘；报告必须标注 `execution_price_source`。
-6. **跨品种原子性**：实盘多品种 bar 到达乱序，无法保证「同一时刻」跨品种原子。设计以单 symbol 事件水位 + 执行时账户快照风控替代；若产品要求跨品种净额/同刻裁决，属非目标（§19）。
-7. **事件落库写放大**：`BAR_EVALUATED` 默认不落库，可能与「可观测即默认」原则产生张力。设计以「动作/状态/风控全量落库 + 调试开关 + 回测 timeline」折中；若审计要求全量评估落库，需要单独的写放大评估与存储方案。
-8. **配额口径**：IR/CODE 订阅 = universe × timeframes，可能放大现有「订阅品种数」配额。建议配额仍按 symbol 去重（沿用现有口径），timeframes 不单独计费；需 product/后端确认，避免用户创建实例时被误拒。
-9. **数据覆盖（D-02）**：部分品种分钟历史有源限制缺口；IR 样例必须选覆盖完整品种（如 rb/i），并在验收证据中列出覆盖报告；不得静默用其他周期替代。
-10. **状态恢复与柜台对账**：ownership 与柜台不一致时只允许减仓；若长期不一致，需要人工处置流程（清仓/重置归属）。设计不自动清空/猜测，避免误释放。
-11. **预设语义固化**：`trend_pullback` 等预设的具体条件/参数会直接影响策略行为；预设必须版本化并冻结编译结果，避免「升级预设导致历史 IR 行为变化」。本设计已要求保存展开 IR，但预设实现仍需 reviewer 重点审。
-12. **前端复杂度与 UI 规格同步**：条件树 + 状态机 + 动作 + 执行表单信息量大，可能超出现有弹窗模式。建议 B8-D 在详情页内做分区/折叠，而不是单弹窗；是否改用独立编辑页需 UI 决策。UI 口径已由 `docs/features/strategies.md`《策略向导与详情 UI（B8-D）》收口（无 TTL、PLAN 展示、LEGACY 只读）。
-
-## 18. 待决策（只列真正阻塞实现派发的项）
-
-| # | 问题 | 选项 | 建议 | 阻塞范围 |
-|---|---|---|---|---|
-| D-B8-01 | 2026-11-16 tick 压测结果：tick 执行时钟能否支撑实盘 `next_open`（86 品种、开盘延迟、可交易性、负载）？ | A PASS，按本设计实盘；B 不 PASS，实盘停启并重新裁决降级语义 | **A 才能宣称实盘可用**；B 时不得用 bar 收盘/下一根 final 冒充，B8-C 实盘部分保持 BLOCKED | B8-C 实盘启动、W-B8-52/64、R-23.3 |
-| D-B8-02 | 旧实例硬停运与旧代码迁移窗口由谁确认、何时执行？ | A 用户确认窗口后 B8-E 统一停运；B 暂不切换，继续旧系统 | **A**：本设计已取消兼容层；无明确窗口则 B8-E 不执行，旧系统维持现状，但不得宣称 B8 完成 | B8-E 切换、W-B8-53～55 |
-
-> 已裁决、不再列入决策：自定义代码采用 `CODE` + 必填 PLAN（按「自定义代码不出现规则表单」收敛，原 `IR_PLUS_CODE` 不再保留；若产品坚持 IR+代码混合需另行裁决）；pending 无 TTL、单根执行窗口；取消旧 pending 双表与旧运行时兼容；常用策略自动生成 PLAN。非阻塞事项（扫描是否支持 IR 规则集、前端是否独立编辑页、事件全量评估落库审计）在对应批次内确认。
-
-## 19. 非目标（明确不做）
+## 14. 非目标（明确不做）
 
 1. **原始状态机画布/自由拖拽图编辑器**：v1 只做规则列表 + 条件树 + 状态×转移表格；不做可视化连线/节点画布。
 2. **跨品种净额/组合对冲**：不做跨品种 netting、配对/价差/篮子策略；ownership 仍按单品种，组合风控沿用现有账户级 R-10/保证金。
@@ -1585,7 +1311,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 14. **跨账号持仓合并/迁移**：账号切换沿用 W-MA retained，不迁移 ownership 到新账号。
 15. **实时推送大改**：v1 状态面板可用轮询；SSE/WebSocket 推送可作为后续优化，不是本设计前提。
 
-## 20. 命名与生命周期
+## 15. 命名与生命周期
 
 - 本设计页：`docs/features/strategy-ir-and-runtime.md`（用户指定路径）。
 - B8 执行交接物（建议）：`docs/agents/b8-execution.md`，按 `B8-A/B/C/D/E` 分节，只写每批范围/不变量/交付物/证据命令；本页作为契约源。
@@ -1656,7 +1382,3 @@ v1 预设清单（实现批可增，但必须有 version）：
 > 执行调度必须复制为 runtime_config，否则「不参与执行」会在 CODE 路径自我矛盾；⑤取消兼容层后，
 > 切换是硬停运+用户迁移，不是代码兼容问题。后续设计若只加字段不加运行时语义，会在
 > lookahead/归属/取消/切换四处返工。
-
-
-
-

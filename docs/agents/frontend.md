@@ -6,7 +6,7 @@
 ## 角色契约（工具无关）
 
 你是前端工程师。通用纪律与语言无关；语言、框架、领域规则全部来自本文件与 AGENTS.md。
-涉及页面设计的任务，按 `inventory.md §六` 的已批准设计基线和 ui 的验收清单实现；不要引用或猜测设计稿批次号。已有设计通过时仍需在批次门禁前交 ui 做实现级验收。
+涉及页面设计的任务，按 `docs/features/README.md` 索引的 feature 行为契约和 ui 的验收清单实现；不要引用或猜测设计稿批次号。已有设计通过时仍需在批次门禁前交 ui 做实现级验收。
 
 开工流程：读项目根 AGENTS.md → 读本文件全文 → 按需读路由/派发指定的其他文件
 （如 docs/agents/ui.md、test.md）。
@@ -257,7 +257,7 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    `pre_close/prev_close/日线`）；五档按 `depth.levels` 渲染实际档数、不用 TQ 补档；LIVE
    `quality!=executable` 时禁用开仓（后端仍强制校验）。`closed` 与 `unavailable/stale/research_only`
    一样是锁定质量：残留 executable tick 不得把它抬回实时，跨源 tick 整条拒绝。徽标用 `QuoteSourceBadge`
-   （`CTP 实盘`/`TQ 仿真`/`TQ 研究`/`已收盘`/`行情不可用`/`已过期`）。口径见 `inventory.md §8.8`。
+   （`CTP 实盘`/`TQ 仿真`/`TQ 研究`/`已收盘`/`行情不可用`/`已过期`）。口径见 `system-trading.md`。
    品种详情打开时前端每 30s 调 `POST /api/market/ctp/manual-view` 续租（后端 TTL 60s），离开/切品种/切账号停止续租。
 8. **day forming `partial` 合并（2026-11-17）**：后端 day 缺窗口首根时 SSE/REST 行带 `partial=true, final=false`，
    表示 `open/high/low/volume` 可能失真。前端 `lib/realtime_bar.ts` 规则：

@@ -164,7 +164,7 @@ backend/src/futures_trading/
   `autotrade:proc:<name>:hb`、`autotrade:backtest:{progress|cancel}:<run_id>`、
   `autotrade:strategy:runtime:<instance_id>[:symbol:<symbol>|:seq]`（策略运行态缓存，key/TTL 见
   「策略 SDK 与 CODE 沙箱」）。
-  行情分源口径见 `inventory.md §8.8/§8.9`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
+  行情分源口径见 `system-trading.md / accounts.md`；**两键禁止双写，应用读行情统一经 `QuoteSnapshotReader`，不得直读 key**。
 - TTL 用代码常量并注释依据：对账状态 120s、柜台持仓快照 180s、**行情快照 14 天**（`QUOTE_SNAPSHOT_TTL_SECONDS`；只约束 Redis 保留时长，实时性由 `QuoteSnapshotReader` 按 age 判定：执行 120s / 展示 600s）、进程心跳 15s、策略运行态/品种快照 90s（`RUNTIME_STATE_TTL_SECONDS`，seq 键无 TTL）；
   key 必须有 TTL 或明确清理，避免无限增长。
 - 业务常量/映射放模块顶部大写常量或 `backend/config/*.json`（如 `config/roll_mapping_overrides.json`），
@@ -374,7 +374,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `STANDARD` 工作日日盘 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY` 仅工作日 08:55–15:16（无夜盘）；
   `SIMNOW_7X24` 每天 16:00–次日 09:00；**三档窗口外 trade 均不启动/不重连并 INFO 下次开启**
   （`STANDARD` 亦受窗口约束，不再“交易常连”）；**不按账号名/前置/env 猜测**。CTP 动态订阅来源含持仓/策略/保护单/未完成委托/**MANUAL_VIEW**（手动查看默认 TTL 60s、前端 30s 续租；`POST /api/market/ctp/manual-view`）；**无固定 `rb2701` bootstrap**，`MD_CTP_BOOTSTRAP_CONTRACTS` 仅可选冷启动基线
-- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。**CTP 末根由本地 `CtpMinuteAggregator.flush_due` 在段末闭合**（无 TQ/CTP finalizer），断线/重启 `reset()` 丢弃未闭合桶、零 tick 不产 final，均为 gap；CTP 历史缺口由 TQ/ExHq backfill 回补，不作为 CTP 实时 final。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`inventory.md §8.8`；真实 T3 待办 `backlog.md §1.4.1`
+- **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。**CTP 末根由本地 `CtpMinuteAggregator.flush_due` 在段末闭合**（无 TQ/CTP finalizer），断线/重启 `reset()` 丢弃未闭合桶、零 tick 不产 final，均为 gap；CTP 历史缺口由 TQ/ExHq backfill 回补，不作为 CTP 实时 final。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`system-trading.md`；真实 T3 待办 `backlog.md §1.4.1`
 - 列表批量行情（2026-11-18，已提交 `75e73a1`）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
 ## CTP / 交易（踩坑定论）
@@ -679,7 +679,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 排查 parquet PermissionError | 已用临时文件 + os.replace 原子写根治 | — |
 | 问该用哪种 K 线时间标准 | tqsdk START，全链路一致 | — |
 | 查 SimNow 认证失败 63 | 先看 AuthCode 是否为 16 个 0 | — |
-| 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜窗口；窗口是 `trade_accounts.ctp_session_profile` 三档（`STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY`=工作日 08:55–15:16 无夜盘；`SIMNOW_7X24`=每天 16:00–次日 09:00；行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 同受窗口约束（**不再“交易常连”**）；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`inventory.md §8.9`） | 2026-11-26 |
+| 休市时 md_gateway/trade_gateway 4097 刷屏 | 不要按账号名/前置/env 猜窗口；窗口是 `trade_accounts.ctp_session_profile` 三档（`STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35；`DAY_ONLY`=工作日 08:55–15:16 无夜盘；`SIMNOW_7X24`=每天 16:00–次日 09:00；行情+交易同门控），窗口外 md 主动 pause、trade 不启动/不重连并 INFO 下次开启，窗口恢复后自动 resume；`STANDARD` 同受窗口约束（**不再“交易常连”**）；`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关（`accounts.md`） | 2026-11-26 |
 | 以为结算自动拉取对所有账号/时段都一样 | 结算窗口按账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20；`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D；retained-only 会自动入队但仍只走 G（`settlements.md`） | 2026-11-26 |
 | 想 TTS 账号直连当前镜像 | 当前镜像仍是官方 CTP .so，TTS 需独立 .so/镜像 | — |
 | TDX glob 前缀污染 | `47#T*` 会命中 TF/TL/TS，按品种精确过滤 | — |

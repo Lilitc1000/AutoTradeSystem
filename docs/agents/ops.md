@@ -104,8 +104,20 @@
 - migration：alembic；生产库升级后重启 api_dashboard
 - Windows 侧执行命令先 `export MSYS_NO_PATHCONV=1`，用 `ats.py exec`；`docker cp` 必须在 WSL 内执行
 - 滚动重建时 tq_stream 短暂断连自动重订阅、行情短暂中断属**正常现象**，勿误报
+- **主机 / WSL / 云实例重启后的项目栈恢复（2026-12-15 修订）**：适用于 Docker daemon、WSL、宿主机或云服务器重启；前提是 `.devcontainer/.env`、`backend/data` 与 PG/Redis 数据卷仍在，**不要删除项目 volumes**。恢复顺序：
+  1. 确认 Docker/Compose 可用后，在仓库根执行 `docker compose -f .devcontainer/docker-compose.devcontainer.yml up -d`；
+  2. **显式启动** `trade_gateway`（属 `profile: trade`，普通 `up -d` 不会启动）：
+     ```bash
+     docker compose -f .devcontainer/docker-compose.devcontainer.yml --profile trade up -d trade_gateway
+     ```
+     漏启会缺失 CTP 交易出口，结算 job 报 `GATEWAY_UNAVAILABLE`，窗口关闭后转 `EXHAUSTED`（2026-12-15 早间即此原因，不是 `settlement_fetcher` 故障）；
+  3. 核对项目栈：`docker compose ... ps` 检查 app/db/redis + 进程容器 + `trade_gateway`；`/healthz` 核对 db/redis 与 5 个进程心跳（md_gateway / strategy_core / trade_gateway / backtest_worker / settlement_fetcher）；`tq_stream` / maintenance / api_dashboard 无心跳，必须看容器状态与日志；
+  4. 观察启动链路：`tq_stream` 应完成 86/86 quote + 1m 订阅并恢复水位（启动 seed 的“迟到 1m/seed 已补写 final”日志属正常）；`md_gateway`/`trade_gateway` 受账号 `ctp_session_profile` 窗口门控，窗口外等待下次窗口属正常；`trade_gateway` 在窗口内重建 td 会话并对账；`strategy_core` 恢复 active 实例（历史未收敛会进入 `RECOVERING` 等待）；
+  5. 检查结算队列：`python3 scripts/agent/settlement_fetch.py --summary`。网关停运期间产生的 `EXHAUSTED` job 保留为记录，不手工改状态/伪造成功；下一窗口由已排期 job 处理（如无交易可不必补拉 12-14）；确认 `trade_gateway` 心跳恢复后再观察窗口；
+  6. 只有需要更新镜像时才用 `bash scripts/agent/rebuild_app.sh`（已内置显式启动 trade profile）；普通恢复不要为了重启而无故重建镜像；
+  7. Redis 重启会丢 pub/sub/缓存（dev 无 AOF），由服务重建；PG 队列/审计/账本持久化在 DB 卷中，不因容器重启丢失。若重启后服务持续 degraded，按监控巡检清单逐项排查并保留日志证据。
 - 常驻进程不重载模块：代码变更后必须重启对应容器并用「进程启动时间 vs 源码 mtime」验证。
-  已知 tq_stream 仍运行旧代码（E-07），排**维护窗口**重启（夜盘不重启，避免行情中断）
+  历史 E-07（tq_stream 未加载新代码）已于 2026-11-14 解除；2026-12-15 13:01 重启后进程启动时间晚于源码 mtime，当前已加载最新代码。夜盘不重启仍为避免行情中断。
 
 ## 备份与恢复（数据写操作门禁）
 
@@ -153,12 +165,12 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    `TQ_SYMBOLS` 可覆盖，`--intervals` 只接受 1m；3m/5m/15m/30m/60m/4h/day 由 1m 本地 session 聚合）；
    `md:last:{symbol}` 语义为 **TQ-only**，CTP 写 `md:ctp:last:{account_id}:{contract}`（账号+合约级），
    两键不得双写；**CTP 不发布 canonical `md.bar`**（2026-11-22 起发布源频道 `md.bar.ctp.{symbol}`，canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream）；快照 TTL 14 天，收盘后最后快照质量 `closed`
-   （可展示、`executable=false`），`stale` 只用于盘中异常。应用统一经 `QuoteSnapshotReader`（`inventory.md §8.8`）。md_gateway 行情连接窗口由
+   （可展示、`executable=false`），`stale` 只用于盘中异常。应用统一经 `QuoteSnapshotReader`（`system-trading.md`）。md_gateway 行情连接窗口由
     active 账号的 `trade_accounts.ctp_session_profile`（**CTP 服务窗口**，三档）决定：
    `STANDARD`=工作日 08:55–15:16 + 夜盘 20:55–次日 02:35，`DAY_ONLY`=工作日 08:55–15:16（无夜盘），
    `SIMNOW_7X24`=每天 16:00–次日 09:00；**不按账号名/前置/env 猜窗口**；
    窗口外主动 pause、恢复 resume 属正常。`CTP_MD_SESSION_GATE=0` 只是关闭行情门控的排障开关
-   （`inventory.md §8.9`）；318 已显式 `SIMNOW_7X24`、331 当前 inactive、1690 active=`DAY_ONLY`（2026-11-26 08:19 显式设置，08:55:06 td ready；不按账号名猜）。**无固定 `rb2701` bootstrap**（md_gateway 不传 `--symbols`）：
+   （`accounts.md`）；318 已显式 `SIMNOW_7X24`、331 当前 inactive、1690 active=`DAY_ONLY`（2026-11-26 08:19 显式设置，08:55:06 td ready；不按账号名猜）。**无固定 `rb2701` bootstrap**（md_gateway 不传 `--symbols`）：
    订阅集合由持仓/策略/保护单/未完成委托/**手动查看（MANUAL_VIEW，默认 TTL 60s、前端 30s 续租）**动态注入
 3. **交易链路**：CTP 会话在线（SimNow 7x24 前置只在 16:00–次日 09:00 服务，4097 多为此因）；
    **交易连接也受同一 `ctp_session_profile` 门控**：三档窗口外 trade worker 均不启动/不重连，
@@ -179,8 +191,8 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    01:00/02:30 要求前一自然日是交易日（周五夜盘 → 周六 02:30 有效，周日 02:30 无夜盘）；
    非交易日/日历不可用日志为 `close_retry=SKIP（...）`，不会建 TQ 或执行 `finalize_last_bar.py`。
    看到周末仍有 `close_retry=OK` 即说明 maintenance 未更新到含该门禁的代码。
-5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 4 个进程心跳**
-   （md_gateway / strategy_core / trade_gateway / backtest_worker）；**tq_stream / maintenance /
+5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 5 个进程心跳**
+   （md_gateway / strategy_core / trade_gateway / backtest_worker / settlement_fetcher）；**tq_stream / maintenance /
    api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验
 6. **存储**：磁盘占用（`backend/data/bars/`、`backend/data/backtest/`）；parquet 写入已用
    原子写根治 PermissionError；**lifecycle 只清 `backend/data/bars/min1`（保留 7 天），
@@ -306,8 +318,9 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
     只能靠外部巡检/脚本；启动阶段 `_run_ctp_multi` 首次查账号是 DB 查询，若 DB
     黑洞卡住进入 supervisor 主循环前也可能无心跳（超出本预案范围）。
   - 新代码需**维护窗口重启 md_gateway** 才生效；容器 Up 时间/进程启动时间早于
-    源码 mtime = 仍在跑旧代码（2026-12-06 实测：`md_gateway` 容器 Up 8 天，源码
-    `md_gateway.py` mtime 2026-12-06 18:33，仍是旧代码）。
+    源码 mtime = 仍在跑旧代码。**历史案例（2026-12-06）**：当时 `md_gateway` 容器
+    Up 8 天、早于源码 mtime，确认仍跑旧代码；**已于 2026-12-15 重启解除**（当前按
+    进程启动时间晚于源码 mtime 核验，不把旧代码作为当前状态）。
 - **巡检/自动恢复脚本**（默认 dry-run，仅 `--apply` 写操作；凭据只从
   `.devcontainer/.env` 读取并以环境变量传容器，不回显）：
   ```bash
@@ -378,15 +391,15 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 |---|---|---|
 | 看容器 Up 时间判断新代码已加载 | 必须对比进程启动时间与源码 mtime；脚本路径迁移/部署后必须重启引用它的进程容器，旧进程不会重载模块 | 2026-11-05 |
 | 靠 Redis AOF 补 pub/sub 丢单 | pub/sub 无回放语义，停机期间消息不补 | 2026-11-04 |
-| 停 Redis 后只等容器 restart 自愈 md_gateway | 根因（2026-12-02 实证）：`md_gateway._heartbeat()` 原实现无 try/except，Redis 断连的首个 `ConnectionError` 会杀死心跳 task，之后 healthz 永远 `md_gateway=false`，只能手工重启。已修（心跳失败续写 + 主循环停滞看门狗，见「Redis 停机维护后 md_gateway 恢复」）；**旧代码/事件循环整体阻塞时仍需** `docker restart md_gateway`，并检查 `autotrade:proc:md_gateway:hb` | 2026-12-06 |
+| 停 Redis 后只等容器 restart 自愈 md_gateway | 根因（2026-12-02 实证）：`md_gateway._heartbeat()` 原实现无 try/except，Redis 断连的首个 `ConnectionError` 会杀死心跳 task，之后 healthz 永远 `md_gateway=false`，只能手工重启。已修（心跳失败续写 + 主循环停滞看门狗，见「Redis 停机维护后 md_gateway 恢复」）；**事件循环整体阻塞时仍需** `docker restart md_gateway`，并检查 `autotrade:proc:md_gateway:hb` | 2026-12-06 |
 | 对账 fail-open 窗口放行报单 | 检查账号级 `autotrade:trade:reconcile:<account_id>` 的 `checked_at` 新鲜度（**TTL 120s**）与 `autotrade:trade:reconcile:block:<account_id>`；`broker_positions` 快照 TTL 180s 只是展示快照时限，不能单独作为放行依据 | 2026-11-06 |
 | 以为 lifecycle 会清理 1m 主历史 | 只清 `backend/data/bars/min1`（保留 7 天），`1m` 主历史不动；磁盘增长别等 lifecycle（K-05/F-21） | 2026-11-06 |
-| 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |
+| 以为 healthz 绿 = 全部进程正常 | 只覆盖 db/redis + md_gateway/strategy_core/trade_gateway/backtest_worker/settlement_fetcher（5 进程）；tq_stream/maintenance/api_dashboard 无心跳，须单独查容器与日志（K/F-47） | 2026-11-06 |
 | 以为 tq_stream 订阅多周期/只订阅部分品种 | 2026-11-16 起只订阅 **quote + 1m**（86 quote + 86 个 1m），3m/5m/15m/30m/60m/4h/day 全部本地 session 聚合；不再有 344 个多周期订阅（K-03） | 2026-11-17 |
 | 以为行情快照 TTL 600s、收盘算 stale | 快照 TTL 14 天；收盘后最后快照质量 `closed`（可展示、不可执行），`stale` 只用于盘中异常；实时性由 reader age 判定（执行 120s/展示 600s） | 2026-11-17 |
-| 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**（如 E-07 tq_stream 仍跑 11-02 代码），夜盘不重启 | 2026-11-06 |
+| 行情进程长期不重启、代码变更后默认已生效 | tq_stream 等常驻进程不重载模块；代码变更需**维护窗口重启**，夜盘不重启（历史 E-07 已于 2026-11-14 解除；2026-12-15 13:01 重启已验证进程启动时间晚于源码 mtime） | 2026-11-06 |
 | 手动合并/清理 318/331 账号历史行 | 架构决策：保留两行不合并不迁移，同一时间只手工激活一行 | 2026-11-05 |
-| 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile` 三档（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24`；318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`inventory.md §8.9`） | 2026-11-13 |
+| 休市时段 4097 当故障报 | 已加时段门控属正常；CTP 服务窗口来自 active 账号 `ctp_session_profile` 三档（`STANDARD`/`DAY_ONLY`/`SIMNOW_7X24`；318=`SIMNOW_7X24`，行情+交易同门控），不要按账号名/前置/env 猜；`CTP_MD_SESSION_GATE=0` 仅关闭行情门控排障，不等于放开交易门控（`accounts.md`） | 2026-11-13 |
 | 以为结算自动拉取对所有账号/时段都一样 | 结算窗口随账号 profile：`STANDARD` 主窗 20:55–23:00/次日补拉 08:55–09:20，`DAY_ONLY` 无主窗/次日工作日 09:00–09:30（周五顺延周一），`SIMNOW_7X24` **不拉结算单**（遗留 job `UNSUPPORTED_PROFILE`）；自动入队覆盖 active+inactive 的 STANDARD/DAY_ONLY；inactive 在精确窗口内走 D（`settlements.md`） | 2026-11-26 |
 | 给 validation 容器挂仓库根 `..:/workspace` | 只挂 `../backend:/workspace/backend`；仓库根会让 `Settings` 读到 `/workspace/.devcontainer/.env` 的业务密钥（JWT/加密密钥/Redis 默认密码），绕过 ACL。`environment` 无 `env_file` 仍不够——pydantic 直接读文件。改后验证容器内 `.env` 不存在且 `jwt_secret_key`/`settings_encryption_key`/`simnow_*` 为空 | 2026-12-03 |
 | 脱敏 `compose config` 只按 `PASSWORD=` 键名 | `DATABASE_URL`/`REDIS_URL` 的密码在 `://user:pass@` 内，必须用 URL 正则再次脱敏并校验 0 泄露；脱敏占位符用 `REDACTED`（YAML 中 `*` 是 alias）。若已进入会话/证据，按事故轮换 dev 凭据 | 2026-12-10 |

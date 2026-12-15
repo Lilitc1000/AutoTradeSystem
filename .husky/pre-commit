@@ -26,6 +26,7 @@ backend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^backend
 frontend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^frontend/src/.*\.\(ts\|vue\)$' || true)
 frontend_suppression_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
 python_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$' || true)
+docs_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^(docs/|AGENTS\.md$)' || true)
 
 status=0
 
@@ -81,6 +82,16 @@ if [ -n "$frontend_suppression_files" ]; then
         python3 scripts/quality/suppression_policy.py check --staged || status=1
     else
         echo "[gate][error] 缺少 python3 或 scripts/quality/suppression_policy.py，前端抑制门禁 fail-closed" >&2
+        status=1
+    fi
+fi
+
+if [ -n "$docs_files" ]; then
+    echo "[gate] 文档治理检查（docs_check，$(echo "$docs_files" | wc -l) 个文件）"
+    if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/docs_check.py ]; then
+        python3 scripts/quality/docs_check.py check || status=1
+    else
+        echo "[gate][error] 缺少 python3 或 scripts/quality/docs_check.py，文档门禁 fail-closed" >&2
         status=1
     fi
 fi

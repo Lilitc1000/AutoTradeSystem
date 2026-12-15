@@ -19,6 +19,10 @@ bash scripts/quality/ratchet.sh frontend
 (cd frontend && npm run duplication)
 # 等价于：npx jscpd src tests --config .jscpd.json
 
+# 文档治理门禁（结构/索引/引用/历史残留；随 backend/frontend/all 自动执行；husky pre-commit 仅在 staged 含 docs/ 或 AGENTS.md 时自动执行）
+python3 scripts/quality/docs_check.py check
+bash scripts/quality/ratchet.sh docs
+
 # 全量：backend + frontend
 bash scripts/quality/ratchet.sh all
 

@@ -121,6 +121,8 @@ bash scripts/quality/ratchet.sh backend
 ⑤ 可观测即默认——信号与风控拒绝全量落库。
 仓库目录细目见 `docs/agents/backend.md` / `docs/agents/frontend.md`。
 
+功能/领域行为契约入口：`docs/features/README.md`（按页面/领域索引；只写当前行为与契约，不写状态或历史）。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。
+
 ## 多 agent 工作流（本项目）
 
 主 agent（orchestrator）分析提示词并按角色派发。派发前先看
@@ -168,6 +170,7 @@ architect/backend。
 
 ## 知识文件维护规则
 
+- **文档治理**：文档分层、单一状态账本、关闭项同步与历史摘要清理以 `docs/agents/workflow.md §7` 为准；角色卡/领域文档只写永久规则与稳定契约，不写未标日期的当前状态或按日期历史流水。
 - 新坑/新约定 → 追加到对应角色文件的「重复劳动预警」表
 - 进度/里程碑 → 只更新 `docs/agents/product.md`；历史不入库，考古查 git 提交记录
 - **分层与工具解耦**：`docs/agents/*.md` 是**自足角色卡**（角色契约 + 项目知识 + 回报格式，

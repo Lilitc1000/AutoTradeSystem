@@ -1,23 +1,7 @@
 # 结算（/settlements）功能基线
 
-> **需求状态以 `docs/features/requirements/current.md`（`v2 FROZEN 2026-11-14`）为准**（相关条目：R-17 等）。
-> 2026-11-15 回写：**R-17.1（总盈亏）/R-17.2（两 Tab）已 VERIFIED_DONE**；**B6 后 R-17.3（本人多账号总视图）亦 VERIFIED_DONE**（普通用户总视图仅本人现存账号；已删除账号历史仅 admin 全量可见；真实 API 12/12 + 真实页面 + E2E）；
-> R-17.4/17.5/17.6 仍 IMPLEMENTED_UNVERIFIED（明细/权益曲线已有真实后端证据，文件导入与日期预设切换未验）。
-> 本文只描述当前行为与证据，不标需求 DONE/PARTIAL；历史验收记录见 git。
-
-> 当前代码事实（2026-11-15 B6 后）：页面已改为「权益 / 结算记录」两 Tab（B2 真实浏览器）；
-> 指标含 `total_pnl` 共 13 项；指标按交易日归日（B3.5，`c5d4fc5`）；
-> 「结算记录」Tab 支持「当前账号 / 全部账号」切换，本人总视图 `aggregate=true`（B6，`cbe27c5`）；
-> 文件导入仍只有 mock 证据。
-> **2026-11-19 回写（只补事实，不改需求状态）**：SimNow 7x24 前置 `ReqQrySettlementInfo` 在
-> 2026-11-11～2026-11-19 连续 9 天均返回 `ErrorID=0` 但 `Content` 为空（B-018 现状）；当时保留手动文件导入
-> 与 15:05 自动持仓快照（`source=ctp:<account_id>`，现已改为 15:30）。历史行 `settlements.id=396`（2026-11-11）
-> `settlement_positions=NULL`（`source_missing`）**保留不删除、不回填**；该日 CTP 探针无历史可查。
-> **2026-11-25 回写（只补事实，不改需求状态）**：结算第一批（快照 15:30、列表筛选/分页/快照隐藏）、
-> 第二批（`settlement_documents` 原文独立表、七板块、详情 API、单文件 CSV 导出）、第三批
-> （`settlement_fetch_jobs` 队列 + `settlement_fetcher` 进程 + G/D 双通道）**代码与离线测试已完成，
-> 真实 CTP 全窗口/断线/竞态未做，但 CITIC 真实结算单已导入、1690 DAY_ONLY G 通道已 SUCCESS；按用户 PASS(SIM) 口径收口。三批设计页中的永久口径已提炼到本文与 `backend.md`，设计页已归档删除。
-> 详见 `backlog.md B-018`、`requirements/current.md §0.4`（2026-11-25 delta）。
+> 需求状态见 `docs/features/requirements/current.md`；待办/阻塞见 `docs/backlog.md`。
+> 本文只描述当前行为契约（入口/规则/数据来源/边界/已知限制）；验收证据与历史查 `git` 与 `backend/data/acceptance/`。
 
 ## 功能描述
 
@@ -48,49 +32,17 @@
 - 侧栏“结算”入口仅管理员可见（`App.vue:24-37`），但 `/settlements` 路由本身没有管理员守卫（`router.ts`）。
 - 导入结果写入 `settlements`（有原文时同事务写 `settlement_documents`），不改变订单/成交/持仓投影；本页与 `/dashboard` 的权益展示无直接联动。CSV 导出只读不写。
 
-## 操作走查清单
-
-| # | 操作 | 预期 | 现状与证据 |
-|---|---|---|---|
-| 1 | 管理员登录后从侧栏进入 `/settlements`。 | 显示“结算”标题、副标题；顶部「权益 / 结算记录」两个 Tab；「权益」Tab 有日期范围、13 项指标与权益曲线；「结算记录」Tab 左侧记录列表、右侧详情，有记录时自动选中第一条。 | 2026-11-15 B2 真实浏览器：`tabs=["权益","结算记录"]`（`04/05` 截图）。 |
-| 2 | 当前无激活交易账号时打开页面。 | 「当前激活账号」视图显示“未激活交易账号，无法查看结算记录”和“前往交易账号页”按钮；“导入结算单”按钮禁用；**切到「全部账号」或显式选中本人具体账号后仍可正常查询**（不依赖 `activeId`）。 | B6：无激活账号时切「全部账号」可用（Vitest 断言）；真实页面 `ui/08-settlements-aggregate.png`、`ui/09-settlements-back-to-account.png`。 |
-| 3 | 当前账号没有任何结算记录。 | 列表区显示“当前账号还没有结算记录”；若已有激活账号，“导入结算单”按钮可点击（`SettlementsView.vue:202-204`）。 | 现状如左侧所述；无结算记录态未实测。 |
-| 4 | 模拟结算列表接口失败（断网/后端 500）。 | 列表清空、右侧详情清空，顶部出现可关闭的 error alert，文案为接口错误，旁边有“重试”按钮；点“重试”重新请求（`SettlementsView.vue:95-102`、`185-190`）。 | 现状如左侧所述；D-05 反馈待确认。 |
-| 5 | 交易账号列表加载失败。 | 顶部 error 显示“交易账号加载失败：…”，列表清空，不展示旧账号的结算记录；点“重试”重新加载账号与结算（`SettlementsView.vue:70-80`）。 | 现状如左侧所述；账号列表失败未实测。 |
-| 6 | 点击左侧任一条结算记录。 | 右侧经详情 API 加载该记录：日期/来源/导入时间/对账标签、四个对账指标、资金字段与持仓差异；正式单另显示**七板块结构化内容**（资金/出入金/成交/平仓/持仓汇总/持仓明细等，按板块状态展示）；旧行/快照/无原文显示对应降级提示，不显示空表冒充成功。 | 现状如左侧所述；详情 API + 板块展示已实现（S2 离线测试通过）。 |
-| 6a | 切换账号筛选 / 日期范围 / 每页大小。 | 列表按新条件重新请求，**回到第 1 页**；顶部显示过滤后总数，分页器可翻页；账号下拉含“当前激活账号 / 全部账号 / 本人具体账号”。 | 现状如左侧所述；前端 Vitest + S2 列表测试。 |
-| 6b | 点击记录详情中的“导出 CSV”。 | 下载单文件 CSV：UTF-8 BOM、17 列中文表头、固定板块顺序；无原文/PII；无可导出内容时提示失败（后端 422）。 | 现状如左侧所述；S2 离线测试（200/BOM/17 列）。 |
-| 7 | 查看一条对账通过的记录。 | 记录与详情均显示“通过 / 对账通过”标签；差异数为 0，显示灰色 `text-flat`；无差异行，显示“本地持仓与结算持仓一致”。 | 现状如左侧所述；F-33 差异 0 灰色已接。 |
-| 8 | 查看一条存在差异的记录。 | 记录与详情均显示“差异 / 存在差异”（error 标签）；差异数大于 0 用红色 `text-up`；逐条显示“持仓不一致 合约 方向 本地=… 结算=…”。 | 现状如左侧所述；F-33 存在差异红色已接。 |
-| 9 | 查看日终自动持仓快照记录（当日 15:30 后由 trade_gateway 写入）。 | 若同账号同日**无正式单**，列表出现 `source=ctp:<账号 id>` 的快照，来源列显示为对应账号名；账号已不存在时显示“CTP 柜台”。**同账号同日已有正式单时该快照行被隐藏（数据仍保留）**。 | 现状如左侧所述；列表隐藏逻辑已实现（S1/S2 测试）。 |
-| 10 | 点击“导入结算单”。 | 弹出“导入结算单”弹窗：交易账号固定显示当前激活账号名；文件选择/拖拽区（支持 CTP 标准文本 / 归一化 CSV，格式由后端自动识别）；来源下拉；CSV 日期输入框；底部“取消 / 导入”。 | 现状如左侧所述；文件导入 + 自动识别已接（R-03/R-17）。 |
-| 11 | 未选文件就点“导入”。 | “导入”按钮禁用；选择文件后按钮可用。日期框非法时提示“日期格式应为 YYYY-MM-DD”。 | 现状如左侧所述；前端校验已实现。 |
-| 12 | 结算单文件内容为空时点“导入”。 | 弹窗内 error“文件内容为空，请选择结算单文件”/“请选择结算单文件”，不发请求、不关闭弹窗。 | 现状如左侧所述；错误已移入弹窗内。 |
-| 13 | 选择合法 CTP 标准文本并导入。 | 成功 toast“已导入 N 组，识别格式：CTP 标准文本”；弹窗显示识别结果（日期/来源/对账通过或差异数/权益），列表刷新并选中最新一条。 | 现状如左侧所述；CTP 导入走查通过。 |
-| 14 | 导入无法识别的 CTP 文本。 | 后端 422；弹窗内 error（`importError`）显示可读原因，弹窗保持打开。 | 现状如左侧所述；F-30 错误在弹窗内。 |
-| 15 | 导入含中英文表头的 CSV（可含日期/来源/权益列）。 | 成功 toast“已导入 N 组，识别格式：CSV”；按 `date + source` 分组；行内日期/来源优先，缺日期时用表单日期，仍为空则按 Asia/Shanghai 当天；行内 `equity` 透传到详情。 | 现状如左侧所述；F-31/F-32 已复验。 |
-| 16 | 导入没有有效持仓行或日期格式非法的 CSV。 | 后端 422（“结算 CSV 没有有效持仓行”或解析失败）；弹窗内 error 显示，保持打开。 | 现状如左侧所述；F-30 错误在弹窗内。 |
-| 17 | 对同一账号、同一日期、同一来源重复导入。 | 覆盖原记录的 `diff_summary`、`imported_at` 与 `settlement_documents`（原文/板块），不新增记录行；toast 不提示“已覆盖”；不同来源同日可并存（正式单与 `ctp:<id>` 快照并存时快照在列表隐藏但数据保留）。 | 现状如左侧所述；S2 幂等测试通过。 |
-| 18 | 普通用户直接输入 `/settlements`（侧栏无“结算”入口）。 | 页面能打开并展示本人激活账号的结算记录；点“导入结算单”并提交后后端返回 403“仅管理员可导入结算单”，错误显示在页面顶部（`trading.py:696`、`App.vue:24-37`）。 | 现状如左侧所述；F-37 记录路由可达、提交后 403。 |
-| 19 | 导入或刷新请求挂起（慢网/后端无响应）。 | 导入按钮显示 loading；请求层统一 15s 超时/`AbortSignal`，超时显示友好中文错误（P2-03，`cb05621`）；页面级取消按钮仍属 U-07（`SettlementsView.vue:135-150`）。 | 现状如左侧所述；P2-03 超时已接。 |
-| 20 | 对比 CTP 导入与 CSV 导入记录的详情。 | 两者都展示结构化板块；CTP 正式单有完整七板块与资金项（balance/available/margin/commission 等），CSV/JSON 归一化通道仅资金与持仓板块、其余标 `absent`，无原文时标 `raw_missing`；缺失时显示 `--` 并标注。 | 现状如左侧所述；S2 板块/降级测试通过。 |
-| 21 | 管理员查看自动拉取观测。 | `GET /api/trading/settlements/fetch/summary` 返回计数/成功率 + fetcher 心跳；`/fetch/jobs` 分页返回作业状态；非管理员 403；响应不含原文/租约/凭证/PII。 | 现状如左侧所述；S3 观测/鉴权测试通过。 |
-
 ## 已知限制/例外
 
 - **B-003 手续费 EXEMPT**：CTP 文本中的“手续费/Commission”只作为结算单汇总字段展示，逐笔手续费不可得，不能用本页核对真实手续费；B-003 已登记。
 - **B-007 结算单 Excel/券商专有格式 BLOCKED(样例)**：页面只接受 CTP 标准文本与中英文 CSV，不支持 Excel/PDF/券商专有格式；拿到真实样例后再适配。B-007 已登记。
-- **自动拉取（B-018）现状 2026-11-26**：自动拉取正式结算单的**代码与离线测试已完成**（队列/双通道/窗口/观测），**CITIC 真实结算单已能拉取并导入**（`sections_status=parsed`，funds 8 项 + cash_flows 1 行，导出 CSV 200/BOM/17 列）。**SimNow 7x24 前置 `ReqQrySettlementInfo` 仍返回 `ErrorID=0` 无 `Content`**（空内容按 `EMPTY` 处理，非失败）；但 **SimNow STANDARD 331 已用直连探针确认有正式结算内容**（2026-11-25：packets=18/raw=8680，funds/trades/closes parsed，trades 8、closes 4，品种 m2701+rb2701，已导入 `settlements.id=876`，CSV 20 行/BOM/17 列）。**真实全窗口/断线/账号切换竞态未做**，但 CITIC 真实单、1690 DAY_ONLY G 通道、331 STANDARD 直连探针均已通过；按用户 PASS(SIM) 口径 **B-018 记 DONE(PASS(SIM))**，剩余为观察项而非功能缺口。详见 `backlog.md B-018`、`backlog.md §1.4`；331 证据 `backend/data/acceptance/20261126/settlement-331-multiproduct/`。
-- **2026-11-26 profile 结算窗口 + 每日入队（1690 DAY_ONLY 实测通过；全窗口/全通道 T3 未完成）**：结算拉取改为**按账号 `ctp_session_profile` 精确窗口**（全局信封 `18:30–23:00`/`08:00–09:30`）：`STANDARD` 主窗 `20:55–23:00`、次日补拉 `08:55–09:20`；`DAY_ONLY` 无主窗、次日工作日 `09:00–09:30`（周五顺延周一）；`SIMNOW_7X24` **不拉结算单**（各入口跳过，遗留 job claim 后 `CANCELLED(UNSUPPORTED_PROFILE)`）。自动入队覆盖所有有凭证的 `STANDARD`/`DAY_ONLY` 账号（active + inactive）；inactive 在精确窗口内由 D 直连，人工 retry inactive 允许。**2026-11-26 补齐代码**：fetcher 新增每本地交易日一次的定时入队（窗口外也执行，日历异常 fail-closed）；`settlement_fetch_jobs` 增加 `ctp_session_profile` 快照列（迁移 `d7e8f9a0b1c2`），profile 切换时旧 PENDING job 重写窗口并重置 attempts。证据：backend 定向 **85 passed**、MIG **101 passed**、R0f **3697 passed**、前端 `vue-tsc` exit 0 + Vitest 11 passed、reviewer 通过（严重 0）。**2026-11-26 开盘实测（1690 DAY_ONLY）**：08:19 部署并显式设 1690=`DAY_ONLY`；CTP td **08:55:06** 登录就绪、md **08:55:12** 登录就绪、08:55:17 对账通过；09:03:15 人工 retry 的 `job=3 / 2026-11-25` 经 G 通道 **SUCCESS**（9599B），导入 `settlements.id=875`（`source=ctp`、`parse_status=parsed`、Balance=997850.57、Commission=2649.43）；证据 `backend/data/acceptance/20261126/t3-settle-dayonly/`。**331 STANDARD（inactive）直连探针**：2026-11-25 正式结算有内容，导入 `settlements.id=876`（多品种 m2701+rb2701；trades 8/closes 4；CSV 20 行/BOM/17 列；证据 `backend/data/acceptance/20261126/settlement-331-multiproduct/`）。**未做**：331 真实 D/STANDARD 窗口实测、STANDARD 真实 G、断线/空内容/账号切换竞态、retained-only 真实 T3；331 11-26 job 已排到 21:12–23:00，待真实 D 验证。**账号现状**：331 inactive（有正式单能力，需激活后测 G/窗口）、318 `SIMNOW_7X24`（不拉结算单）、1690 active=`DAY_ONLY`（已实测）。
-- **真实账号不可得（PASS(SIM) 收口）**：S2/S3 已具备离线/隔离测试与 CITIC/1690 实据；真实全窗口、D 通道、断线/空内容、账号切换竞态保留为非阻塞观察项。设计页永久口径已提炼，原文件已归档删除。
-- **历史行 `id=396` 保留（2026-11-11）**：`settlements.id=396` 的 `settlement_positions=NULL`，按现有口径即 `source_missing`（当时未留存原始持仓明细，禁止回填伪造）；**保留不删除**。该日 CTP 探针无历史可查，不能用柜台重查补齐或据此删行。
 - **CSV 导入权益（F-31）**：`import-csv`/`import-auto` 已透传行内/表头 `equity`；缺失时显示 `--` 并标注。
 - **CSV 无日期回退（F-32）**：未带日期且表单未填时按 Asia/Shanghai 当天回退（`_cst_day_start`），不再用 UTC `now` 落前一天。
 - **CSV 方向别名（F-56）**：`_direction` 已识别 `LONG/多/买/BUY/B/0`；未知值仍兼容落到 `SHORT`（避免旧结算单整批失败）。
 - **导入失败错误在弹窗内**：`importError` 渲染于导入弹窗内（`data-testid=settlements-import-error`），不再被遮罩挡住。
 - **差异数颜色已按业务语义**：详情“差异”在对账通过（差异 0）时为灰色 `text-flat`，存在差异时为红色 `text-up`（F-33）。
 - **成功 toast 文案**：导入成功 toast 为“已导入 N 组，识别格式：CTP 标准文本/CSV”，不再拼接 ISO 日期原文。
-- **P2-01 admin 多 owner `activeId`（2026-11-15 已收口）**：账号写接口按 owner scope fail-closed（admin 无 scope 写他人 403、`?owner_id=` 只读、`scope=global` 显式允许）；前端查看他人 owner 时隐藏写入口。结算导入仍绑定 `activeId`；本人多账号汇总（R-17.3）已提供 aggregate 总视图，口径见“数据来源”。
+- **P2-01 admin 多 owner `activeId`**：账号写接口按 owner scope fail-closed（admin 无 scope 写他人 403、`?owner_id=` 只读、`scope=global` 显式允许）；前端查看他人 owner 时隐藏写入口。结算导入仍绑定 `activeId`；本人多账号汇总（R-17.3）已提供 aggregate 总视图，口径见“数据来源”。
 - **请求超时**：导入/刷新请求统一 15s 超时/`AbortSignal`，挂起会超时并显示友好中文错误（P2-03，`cb05621`）；页面级取消按钮仍属 U-07。
 - **P2-10 结算 NULL 唯一键**：历史 `account_id=NULL` 的结算行不参与按账号查询；普通用户 `aggregate=true` 也只按本人账号 id 过滤，不返回这些行。只有管理员显式 `aggregate=true` 的全量视图会返回 NULL 行（`account_name=null`，前端显示“已删除账号”）；不新增迁移。并发写 NULL 行的重复风险仅涉及历史/兼容数据。
 - **列表分页**：服务端 `page`/`limit`（上限 200）+ `total` + 稳定排序；前端默认 20、可选 20/50/100，筛选变化回第 1 页。

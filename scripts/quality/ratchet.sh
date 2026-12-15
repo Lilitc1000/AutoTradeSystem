@@ -39,6 +39,7 @@ usage() {
   bash scripts/quality/ratchet.sh frontend [--staged] [--base REF]
   bash scripts/quality/ratchet.sh all [--staged] [--base REF]
   bash scripts/quality/ratchet.sh check [--staged] [--base REF]
+  bash scripts/quality/ratchet.sh docs
   bash scripts/quality/ratchet.sh baseline [--update --reason 原因] [--scope backend|frontend|all]
   bash scripts/quality/ratchet.sh explain <指标名|文件路径|helper:名称|dup:范围>
 EOF
@@ -111,6 +112,12 @@ run_suppression_policy() {
 run_ui_copy() {
   "$PYTHON" "$SCRIPT_DIR/ui_copy.py" check --scope frontend
 }
+run_docs_check() {
+  "$PYTHON" "$SCRIPT_DIR/docs_check.py" check
+}
+run_docs_check() {
+  "$PYTHON" "$SCRIPT_DIR/docs_check.py" check
+}
 
 run_frontend_boundaries_baseline() {
   local args=()
@@ -182,6 +189,8 @@ run_backend() {
   run_domain_registry || status=1
   run_module_boundaries || status=1
   run_import_contract || status=1
+  run_docs_check || status=1
+  run_docs_check || status=1
   run_vulture || status=1
   return "$status"
 }
@@ -196,6 +205,7 @@ run_frontend() {
   run_frontend_boundaries || status=1
   run_suppression_policy "${STAGED_ARGS[@]}" || status=1
   run_ui_copy || status=1
+  run_docs_check || status=1
   # 前端 ESLint/knip/madge 不在本入口：见 frontend/package.json 的 quality 脚本。
   return "$status"
 }
@@ -338,6 +348,9 @@ case "$CMD" in
     ;;
   frontend)
     run_frontend
+    ;;
+  docs)
+    run_docs_check
     ;;
   all|check)
     status=0

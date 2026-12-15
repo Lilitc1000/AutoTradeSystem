@@ -2,7 +2,7 @@
 
 > 审计类型：前端只读审计。基线 commit `a7163a4`。审计对象：`frontend/src/App.vue`、`router.ts`、14 个 `views/*.vue`，以及这些页面实际使用的 15 个 `components/*.vue`。
 > 本文只回答「用户能做什么、触发什么、看到什么、边界是什么、代码在哪」，不评判需求是否合理，不改代码。
-> 与既有 `inventory.md` / `requirements/current.md` 冲突时，以本文引用的当前代码为准（AGENTS.md #8）。
+> 与既有 `docs/features/README.md` / `requirements/current.md` 冲突时，以本文引用的当前代码为准（AGENTS.md #8）。
 
 ## 0. 覆盖统计与读法
 
