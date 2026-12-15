@@ -453,8 +453,8 @@ class TestRepairCycle:
         assert counts["window_deferred"] == 1
         assert counts["lock_deferred"] == 0
 
-    def test_rebuild_logs_only_debug(self, caplog: pytest.LogCaptureFixture) -> None:
-        """成功重建不输出 INFO/WARNING；REBUILT 只走 DEBUG。"""
+    def test_rebuild_logs_info(self, caplog: pytest.LogCaptureFixture) -> None:
+        """真实重建成功输出 INFO；无进展/一致清标记仍不输出 INFO。"""
         with caplog.at_level(logging.DEBUG, logger="repair_worker"):
             repair_worker.repair_cycle(
                 entries_reader=lambda: [_entry("rb")],
@@ -465,15 +465,26 @@ class TestRepairCycle:
             )
 
         records = [record for record in caplog.records if record.name == "repair_worker"]
-        # 成功重建本身不输出 INFO；前置不一致的 NEEDS_REBUILD 是 WARNING，允许存在。
-        assert all(record.levelno != logging.INFO for record in records)
-        rebuilt = [
-            record.getMessage() for record in records if "history_materialization=REBUILT" in record.getMessage()
-        ]
+        rebuilt = [record for record in records if "history_materialization=REBUILT" in record.getMessage()]
         assert len(rebuilt) == 1
-        assert "symbols=rb" in rebuilt[0]
+        assert rebuilt[0].levelno == logging.INFO
+        assert "symbols=rb" in rebuilt[0].getMessage()
         assert not any("repair_worker round:" in record.getMessage() for record in records)
         assert not any("dirty=" in record.getMessage() for record in records)
+
+    def test_no_progress_is_silent_at_info(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.INFO, logger="repair_worker"):
+            repair_worker.repair_cycle(
+                entries_reader=lambda: [_entry("rb")],
+                window_checker=lambda _symbols: False,
+                repairer=lambda symbols: _outcome(deferred=symbols),
+                consistency_checker=lambda *_a: [],
+                clearer=lambda _client, _symbol, _entries: 1,
+            )
+
+        records = [record for record in caplog.records if record.name == "repair_worker"]
+        assert all(record.levelno != logging.INFO for record in records)
+        assert not any("history_materialization=REBUILT" in record.getMessage() for record in records)
 
     def test_no_dirty_does_nothing(self) -> None:
         repaired: list[list[str]] = []

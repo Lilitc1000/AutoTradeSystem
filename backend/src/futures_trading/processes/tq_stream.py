@@ -353,6 +353,22 @@ def _detect_startup_gap(symbol: str, latest: datetime | None, first: datetime) -
     }
 
 
+def _clear_tick_gap_on_tq_final(
+    state: TickFinalState | None,
+    symbol: str,
+    ts: datetime,
+    clear_data_gap: Callable[..., None],
+) -> bool:
+    """TQ final 到达同 ts：取走匹配的 tick 缺口标记并清 1m data_gap。
+
+    只清 ``symbol + ts`` 匹配的标记与 1m 缺口，不触碰无关 ts/品种或其他周期。
+    """
+    if state is None or not state.take_gap_marker(symbol, ts):
+        return False
+    clear_data_gap(symbol, "1m", reason="tq_final_arrived")
+    return True
+
+
 def _load_credentials() -> tuple[str, str]:
     """凭据加载：环境变量明文 → .env 明文 → .env 密文（TQ_*_ENC，Fernet 解密）。"""
     return load_tq_credentials(Path(__file__).resolve().parents[4] / ".devcontainer" / ".env")
@@ -1123,9 +1139,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         # TQ 200 根窗口已覆盖并补写到 gap_end，解除 1m 标记
                         _clear_data_gap(symbol, "1m", reason="tq_window_bridged")
                         gap_clearable.pop(symbol, None)
-                    if tick_final_state is not None and tick_final_state.take_insufficient(symbol, bar.ts):
-                        # tick 覆盖不足的暂行缺口已被 TQ final 补齐
-                        _clear_data_gap(symbol, "1m", reason="tq_final_arrived")
+                    # tick 缺口（覆盖不足/无成交/空 contract）已被 TQ final 补齐
+                    _clear_tick_gap_on_tq_final(tick_final_state, symbol, bar.ts, _clear_data_gap)
                     # TQ 定稿 final 交 canonical 仲裁：宽限内 CTP 优先，否则回退
                     # TQ；落盘由仲裁结果驱动（skip_existing，不覆盖已有 1m）。
                     _emit_canonical(arbiter.on_tq_final(payload, now=now_dt), pending_final)

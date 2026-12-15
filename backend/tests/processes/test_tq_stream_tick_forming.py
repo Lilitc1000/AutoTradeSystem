@@ -40,6 +40,7 @@ from futures_trading.processes.tq_persist import (
     _queue_persist_bars,
     _recent_session_end,
 )
+from futures_trading.processes.tq_stream import _clear_tick_gap_on_tq_final
 from futures_trading.processes.tq_watermark import (
     _load_watermarks,
     _watermark_from_parquet,
@@ -624,6 +625,59 @@ class TestTickInsufficientCoverage:
         # TQ final 到达同 ts：取走标记（调用方清 Redis + 发布 cleared）
         assert state.take_insufficient("rb", last.ts)
         assert not state.take_insufficient("rb", last.ts)
+
+    @pytest.mark.parametrize(
+        ("marker", "should_report"),
+        [
+            ("mark_no_trade", "should_report_no_trade"),
+            ("mark_missing_contract", "should_report_missing_contract"),
+            ("mark_insufficient", "should_report_insufficient"),
+        ],
+    )
+    def test_tq_final_clears_matching_tick_gap_and_data_gap(self, marker: str, should_report: str) -> None:
+        """no_trade/missing_contract/insufficient：TQ final 同 ts 清 1m data_gap。"""
+        state = TickFinalState()
+        last = _minute_bar(datetime(2026, 11, 10, 14, 59))
+        getattr(state, marker)(last)
+        cleared: list[tuple[str, str, str]] = []
+
+        def clear(symbol: str, interval: str, *, reason: str) -> None:
+            cleared.append((symbol, interval, reason))
+
+        assert _clear_tick_gap_on_tq_final(state, "rb", last.ts, clear) is True
+        assert cleared == [("rb", "1m", "tq_final_arrived")]
+        assert getattr(state, should_report)(last) is True
+        # 同 ts 重复到达不再重复清 data_gap
+        assert _clear_tick_gap_on_tq_final(state, "rb", last.ts, clear) is False
+        assert cleared == [("rb", "1m", "tq_final_arrived")]
+
+    def test_different_ts_or_symbol_does_not_clear_tick_gap(self) -> None:
+        state = TickFinalState()
+        last = _minute_bar(datetime(2026, 11, 10, 14, 59))
+        state.mark_no_trade(last)
+        cleared: list[tuple[str, str, str]] = []
+
+        def clear(symbol: str, interval: str, *, reason: str) -> None:
+            cleared.append((symbol, interval, reason))
+
+        assert _clear_tick_gap_on_tq_final(state, "rb", datetime(2026, 11, 10, 14, 58), clear) is False
+        assert _clear_tick_gap_on_tq_final(state, "hc", last.ts, clear) is False
+        assert cleared == []
+        assert not state.should_report_no_trade(last)
+        assert _clear_tick_gap_on_tq_final(state, "rb", last.ts, clear) is True
+
+    def test_take_gap_marker_keeps_unrelated_ts_marker(self) -> None:
+        state = TickFinalState()
+        first = _minute_bar(datetime(2026, 11, 10, 14, 59))
+        other = _minute_bar(datetime(2026, 11, 10, 14, 58))
+        state.mark_insufficient(first)
+        state.mark_missing_contract(other)
+        assert state.take_gap_marker("rb", first.ts) is True
+        # 匹配 ts 的标记已清除，无关 ts 的标记仍保留
+        assert state.should_report_insufficient(first) is True
+        assert state.should_report_missing_contract(other) is False
+        assert state.take_gap_marker("rb", other.ts) is True
+        assert state.should_report_missing_contract(other) is True
 
     def test_tick_final_payload_is_provisional_and_tq_is_not(self) -> None:
         tick_bar = replace(_minute_bar(datetime(2026, 11, 10, 14, 59)), final=True, provisional=True)

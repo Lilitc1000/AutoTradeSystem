@@ -170,6 +170,19 @@ class TickFinalState:
             return True
         return False
 
+    def take_gap_marker(self, symbol: str, ts: datetime) -> bool:
+        """TQ final 到达同 ts：取走覆盖不足/无成交/空 contract 中的匹配标记。
+
+        只清除与 ``symbol + ts`` 匹配的标记并返回 True（调用方据此清除
+        1m data_gap）；无关 ts/品种的标记保留，避免误清其他缺口。
+        """
+        found = False
+        for registry in (self._insufficient, self._no_trade, self._missing_contract):
+            if registry.get(symbol) == ts:
+                registry.pop(symbol, None)
+                found = True
+        return found
+
     def note_tq_final(self, bar: Bar) -> Bar | None:
         """登记 TQ final；若覆盖了值不同的 tick final，返回旧 tick bar。"""
         current = self._tq_last.get(bar.symbol)

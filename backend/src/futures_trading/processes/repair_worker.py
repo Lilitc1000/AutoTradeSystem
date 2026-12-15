@@ -263,7 +263,7 @@ def repair_cycle(
     failed_symbols.extend(sorted(unaccounted))
 
     if repaired_set:
-        logger.debug(
+        logger.info(
             "history_materialization=REBUILT symbols=%s entries=%d",
             ",".join(sorted(repaired_set)),
             sum(len(grouped[symbol]) for symbol in repaired_set),
