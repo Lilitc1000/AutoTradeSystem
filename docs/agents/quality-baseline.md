@@ -20,7 +20,7 @@
 1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
 2. 存量债没有冻结基线，新增代码可以继续加厚巨型文件与重复实现；
 3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `api/` 存在重复封装；
-4. 质量工具已在 devDeps/镜像落地（vulture / import-linter / jscpd / knip / ESLint / madge / Prettier）；当前门禁状态：后端 vulture 与 naming_comments、docs_check 在 ratchet/CI，前端 `npm run quality`（format:check/madge/knip/lint）在 CI；前端 knip 已清零、Prettier 已全量覆盖（含 `BacktestDetailHeader` 样式外置）；`npm audit --omit=dev` 生产依赖 0，剩余 dev-only major 升级风险见 `docs/backlog.md` `P2-AUDIT-FE`。
+4. 质量工具已在 devDeps/镜像落地（vulture / import-linter / jscpd / knip / ESLint / madge / Prettier）；当前门禁状态：后端 vulture 与 naming_comments、docs_check 在 ratchet/CI，前端 `npm run quality`（format:check/madge/knip/lint）在 CI；前端 knip 已清零、Prettier 已全量覆盖（含 `BacktestDetailHeader` 样式外置）；前端工具链已升级 Vite 8 / Vitest 5 / vue-tsc 3，`npm audit` 与 `npm audit --omit=dev` 均为 0（`js-beautify` 子依赖用 overrides 消除上游 audit）。
 
 ---
 

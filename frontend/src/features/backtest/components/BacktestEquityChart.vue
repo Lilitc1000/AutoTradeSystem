@@ -16,6 +16,8 @@ const props = defineProps<{
 }>();
 
 const { dom } = useBacktestEquityChart(toRef(props, "equity"));
+// vue-tsc 3 不把模板 ref="dom" 计为变量引用；显式读取保留绑定，避免 noUnusedLocals 误报。
+void dom;
 </script>
 
 <template>

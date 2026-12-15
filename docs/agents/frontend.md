@@ -142,8 +142,10 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    `trailingComma=all`、LF；`eslint.config.js` 末尾接 `eslint-config-prettier/flat`）。
    提交前跑 `cd frontend && npm run format:check`；需要改写用 `npm run format`。
    `.prettierignore` 只排除生成文件、构建产物与锁文件，不为业务源码保留例外。
-   `npm audit --omit=dev` 生产依赖漏洞必须为 0；前端 devDependencies 剩余审计项登记在
-   `docs/backlog.md`（`P2-AUDIT-FE`），不得用 `npm audit fix --force` 盲升 major。
+   `npm audit` 当前为 0（`npm audit --omit=dev` 也为 0）；工具链基线为 Node >=22.12、
+   Vite 8 / Vitest 5 / vue-tsc 3 / plugin-vue 6。`package.json` 的 `overrides` 将
+   `js-beautify` 的 `editorconfig`/`glob` 临时提到已修复版本，待上游放宽依赖后可移除；
+   不得用 `npm audit fix --force` 盲目升级。
 
 ### 4. 错误处理与用户反馈
 

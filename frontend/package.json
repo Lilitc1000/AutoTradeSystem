@@ -29,10 +29,17 @@
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
+  "overrides": {
+    "js-beautify": {
+      "editorconfig": "4.0.3",
+      "glob": "15.0.5"
+    }
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.64.1",
-    "@vitejs/plugin-vue": "^5.2.1",
+    "@types/node": "^22.20.8",
+    "@vitejs/plugin-vue": "^6.1.1",
     "@vue/test-utils": "^2.4.6",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.2.0",
@@ -45,9 +52,9 @@
     "prettier": "^3.10.3",
     "typescript": "~5.7.2",
     "typescript-eslint": "^8.74.0",
-    "vite": "^6.0.5",
-    "vitest": "^2.1.8",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.5.1",
-    "vue-tsc": "^2.2.0"
+    "vue-tsc": "^3.4.1"
   }
 }
