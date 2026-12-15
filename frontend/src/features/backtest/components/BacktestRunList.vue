@@ -81,16 +81,10 @@ const emit = defineEmits<{
           </span>
           <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ backtestStatusLabel(item.status) }}</n-tag>
         </div>
-        <div class="run-meta num">
-          {{ (item.universe || []).join(", ") || "-" }} · {{ item.progress }}%
-        </div>
-        <div class="run-meta num" data-testid="backtest-run-range">
-          区间 {{ formatRunRange(item.start_date, item.end_date) }}
-        </div>
+        <div class="run-meta num">{{ (item.universe || []).join(", ") || "-" }} · {{ item.progress }}%</div>
+        <div class="run-meta num" data-testid="backtest-run-range">区间 {{ formatRunRange(item.start_date, item.end_date) }}</div>
         <div class="run-foot">
-          <span class="run-meta num run-id-line" :title="item.run_id">
-            {{ fmtTime(item.created_at) }} · {{ item.run_id }}
-          </span>
+          <span class="run-meta num run-id-line" :title="item.run_id"> {{ fmtTime(item.created_at) }} · {{ item.run_id }} </span>
           <n-button
             v-if="item.status === 'PENDING' || item.status === 'RUNNING'"
             size="tiny"
@@ -108,13 +102,54 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
-.run-item { padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
-.run-item:hover { background: var(--bg-hover); }
-.run-item.active { background: var(--accent-soft); border-color: var(--accent); }
-.run-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-.run-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.run-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run-meta { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); }
-.run-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.run-id-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-item {
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  margin-bottom: 4px;
+}
+.run-item:hover {
+  background: var(--bg-hover);
+}
+.run-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.run-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.run-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.run-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.run-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.run-id-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>

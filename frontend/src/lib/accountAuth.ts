@@ -9,10 +9,8 @@
  *  纯函数不依赖 Vue/DOM，单测直接覆盖。
  */
 
-export const AUTH_REQUIRED_HINT =
-  "保持开启：AppID/AuthCode 必填（SimNow 等看穿式认证柜台）。";
-export const AUTH_OPTIONAL_HINT =
-  "关闭后 AppID/AuthCode 可为空（NSight 等非看穿式认证柜台）；CTP 仍会发起认证但下发空值。";
+const AUTH_REQUIRED_HINT = "保持开启：AppID/AuthCode 必填（SimNow 等看穿式认证柜台）。";
+const AUTH_OPTIONAL_HINT = "关闭后 AppID/AuthCode 可为空（NSight 等非看穿式认证柜台）；CTP 仍会发起认证但下发空值。";
 
 /** 缺失/脏值一律按 true（fail-safe：不因响应缺字段而放宽校验）。 */
 export function normalizeAuthRequired(value: unknown): boolean {

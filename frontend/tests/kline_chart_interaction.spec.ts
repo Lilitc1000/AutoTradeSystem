@@ -95,13 +95,7 @@ import type { BarRow } from "../src/api/market";
 import type { ProtectiveLine } from "../src/lib/protective";
 import type { ChartMarker } from "../src/lib/trade_markers";
 import { marketDiag, resetMarketDiag } from "../src/lib/market_diag";
-import { mountKLineChart } from "./helpers/chart";
-
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
+import { mountKLineChart, resetKlineMockState, ResizeObserverStub } from "./helpers/chart";
 
 /** 一次性 rAF 队列：测试手动 flush，验证「每帧最多一次」。 */
 const rafQueue = new Map<number, FrameRequestCallback>();
@@ -118,11 +112,17 @@ function makeBars(count: number, offset = 0): BarRow[] {
   return Array.from({ length: count }, (_, index) => {
     const ts = new Date(start + (index + offset) * 60_000);
     const pad = (n: number) => String(n).padStart(2, "0");
-    const text = `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}T${pad(ts.getHours())}:${pad(
-      ts.getMinutes(),
-    )}:${pad(ts.getSeconds())}`;
+    const text = `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}T${pad(ts.getHours())}:${pad(ts.getMinutes())}:${pad(ts.getSeconds())}`;
     const close = 3000 + (index % 50);
-    return { ts: text, open: close, high: close + 2, low: close - 2, close, volume: 10, open_interest: null };
+    return {
+      ts: text,
+      open: close,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 10,
+      open_interest: null,
+    };
   });
 }
 
@@ -146,7 +146,12 @@ const PROTECTIVE: ProtectiveLine = {
 };
 
 function mountInteractionChart(
-  props: Partial<{ bars: BarRow[]; interval: string; markers: ChartMarker[]; protectiveLines: ProtectiveLine[] }> = {},
+  props: Partial<{
+    bars: BarRow[];
+    interval: string;
+    markers: ChartMarker[];
+    protectiveLines: ProtectiveLine[];
+  }> = {},
 ) {
   return mountKLineChart({ bars: BARS, ...props });
 }
@@ -160,9 +165,7 @@ function dataset(wrapper: ReturnType<typeof mountInteractionChart>, key: string)
 }
 
 /** 挂载并把 onMounted 里的 rAF / nextTick 全部跑完。 */
-async function mountReady(
-  props: Parameters<typeof mountInteractionChart>[0] = {},
-): Promise<ReturnType<typeof mountInteractionChart>> {
+async function mountReady(props: Parameters<typeof mountInteractionChart>[0] = {}): Promise<ReturnType<typeof mountInteractionChart>> {
   const wrapper = mountInteractionChart(props);
   await flushPromises();
   flushRaf();
@@ -181,14 +184,7 @@ beforeEach(() => {
   chartState.overlays = [];
   rafQueue.clear();
   rafSeq = 0;
-  initMock.mockClear();
-  disposeMock.mockClear();
-  registerOverlayMock.mockClear();
-  for (const value of Object.values(chartMock)) {
-    if (typeof value === "function" && "mockClear" in value) {
-      (value as { mockClear: () => void }).mockClear();
-    }
-  }
+  resetKlineMockState(chartMock, [initMock, disposeMock, registerOverlayMock]);
   resetMarketDiag();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);

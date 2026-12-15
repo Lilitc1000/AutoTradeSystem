@@ -5,22 +5,14 @@
  *  - 未解析原因只映射后端有限枚举，不展示原文；
  *  - 只展示 parsed 且有内容的板块；unparsed 走中文 warning；absent 不渲染。
  */
-import type {
-  SettlementDetail,
-  SettlementFormat,
-  SettlementFundItem,
-  SettlementSectionRow,
-  SettlementSections,
-} from "../../../api/settlements";
+import type { SettlementDetail, SettlementFormat, SettlementFundItem, SettlementSectionRow, SettlementSections } from "../../../api/settlements";
 
 /** 完整日期时间 `YYYY-MM-DD HH:mm:ss`（文案规范：日期带年份、时间带秒）。 */
 export function fmtTime(value: string): string {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
-    d.getMinutes(),
-  )}:${p(d.getSeconds())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 export function fmtDate(value: string): string {
@@ -41,24 +33,14 @@ export function formatLabel(format: SettlementFormat): string {
 }
 
 /** 内部 source（ctp:<account_id>）映射为账号名；无映射显示友好标签。 */
-export function sourceLabel(
-  source: string,
-  accounts: { id: number; name: string }[],
-): string {
+export function sourceLabel(source: string, accounts: { id: number; name: string }[]): string {
   const match = /^ctp:(\d+)$/.exec(source);
   if (!match) return source;
   const id = Number(match[1]);
   return accounts.find((item) => item.id === id)?.name ?? "CTP 柜台";
 }
 
-export type SectionKey =
-  | "funds"
-  | "cash_flows"
-  | "trades"
-  | "closes"
-  | "positions"
-  | "position_summary"
-  | "delivery";
+export type SectionKey = "funds" | "cash_flows" | "trades" | "closes" | "positions" | "position_summary" | "delivery";
 
 export interface SectionColumn {
   key: string;
@@ -73,17 +55,9 @@ export interface VisibleSection {
 }
 
 /** 固定板块顺序与中文名，与后端 CSV §7.3 一致；absent 不渲染。 */
-export const SECTION_KEYS: SectionKey[] = [
-  "funds",
-  "cash_flows",
-  "trades",
-  "closes",
-  "positions",
-  "position_summary",
-  "delivery",
-];
+const SECTION_KEYS: SectionKey[] = ["funds", "cash_flows", "trades", "closes", "positions", "position_summary", "delivery"];
 
-export const SECTION_LABELS: Record<SectionKey, string> = {
+const SECTION_LABELS: Record<SectionKey, string> = {
   funds: "结算单资金状况",
   cash_flows: "出入金",
   trades: "成交明细",
@@ -189,7 +163,9 @@ export function cellText(value: unknown): string {
 }
 
 function directionText(value: unknown): string {
-  const key = String(value ?? "").trim().toUpperCase();
+  const key = String(value ?? "")
+    .trim()
+    .toUpperCase();
   if (DIRECTION_LABELS[key]) return DIRECTION_LABELS[key];
   if (["多", "买", "BUY", "B", "多头", "买入"].includes(key)) return "多";
   if (["空", "卖", "SELL", "S", "空头", "卖出"].includes(key)) return "空";
@@ -197,7 +173,10 @@ function directionText(value: unknown): string {
 }
 
 function offsetText(value: unknown): string {
-  const key = String(value ?? "").trim().toUpperCase().replaceAll(" ", "_");
+  const key = String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replaceAll(" ", "_");
   if (OFFSET_LABELS[key]) return OFFSET_LABELS[key];
   if (["开", "开仓", "O"].includes(key)) return "开仓";
   if (["平", "平仓", "C"].includes(key)) return "平仓";
@@ -210,10 +189,7 @@ export function tableColumns(key: SectionKey): SectionColumn[] {
   return SECTION_COLUMNS[key];
 }
 
-export function sectionRows(
-  detail: SettlementDetail | null,
-  key: SectionKey,
-): SettlementSectionRow[] {
+export function sectionRows(detail: SettlementDetail | null, key: SectionKey): SettlementSectionRow[] {
   const section = detail?.sections?.[key];
   if (!section || !("rows" in section)) return [];
   return Array.isArray(section.rows) ? section.rows : [];
@@ -224,14 +200,11 @@ export function fundsItems(detail: SettlementDetail | null): SettlementFundItem[
   return Array.isArray(items) ? items : [];
 }
 
-export function sectionReasonText(reason: string): string {
+function sectionReasonText(reason: string): string {
   return SECTION_REASON_LABELS[reason] ?? "无法解析该板块";
 }
 
-function sectionHasContent(
-  sections: SettlementSections | null | undefined,
-  key: SectionKey,
-): boolean {
+function sectionHasContent(sections: SettlementSections | null | undefined, key: SectionKey): boolean {
   const section = sections?.[key];
   if (!section) return false;
   if (key === "funds") {
@@ -251,10 +224,7 @@ export function visibleSections(detail: SettlementDetail | null): VisibleSection
     // 只显示 parsed 且有内容；unparsed 走下方 warning，absent 不显示。
     if (!section || section.status !== "parsed") continue;
     if (!sectionHasContent(sections, key)) continue;
-    const derived =
-      key === "positions" &&
-      "derived_from" in section &&
-      section.derived_from === "settlement_positions";
+    const derived = key === "positions" && "derived_from" in section && section.derived_from === "settlement_positions";
     out.push({
       key,
       label: derived ? `${SECTION_LABELS[key]}（来自导入留档）` : SECTION_LABELS[key],
@@ -264,9 +234,7 @@ export function visibleSections(detail: SettlementDetail | null): VisibleSection
   return out;
 }
 
-export function unparsedSections(
-  detail: SettlementDetail | null,
-): { key: SectionKey; label: string; reason: string }[] {
+export function unparsedSections(detail: SettlementDetail | null): { key: SectionKey; label: string; reason: string }[] {
   const sections = detail?.sections;
   if (!sections) return [];
   const out: { key: SectionKey; label: string; reason: string }[] = [];

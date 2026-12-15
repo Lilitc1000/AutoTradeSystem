@@ -13,15 +13,13 @@ export type AccountEnvironment = "LIVE" | "SIM" | "UNKNOWN";
 export type EffectiveEnvironment = "LIVE" | "SIM";
 
 /** SimNow/TTS 常见仿真运营商编码；仅用于提示，不参与环境判定。 */
-export const SIM_BROKER_HINT_IDS: readonly string[] = ["9999"];
-export const BROKER_NOT_IN_SIM_HINTS = "BROKER_NOT_IN_SIM_HINTS";
+const SIM_BROKER_HINT_IDS: readonly string[] = ["9999"];
+const BROKER_NOT_IN_SIM_HINTS = "BROKER_NOT_IN_SIM_HINTS";
 
 /** 未设置环境的 fail-closed 说明（产品口径）。 */
-export const UNKNOWN_ENVIRONMENT_HINT =
-  "未设置环境按实盘从严校验，不能手动下单或启动实盘策略";
+export const UNKNOWN_ENVIRONMENT_HINT = "未设置环境按实盘从严校验，不能手动下单或启动实盘策略";
 /** 主界面只给用户可读结论；具体柜台标识/常见运营商编码放 tooltip 诊断。 */
-export const BROKER_HINT_WARNING =
-  "账号声明的仿真环境与当前柜台标识不一致，请确认后再使用";
+export const BROKER_HINT_WARNING = "账号声明的仿真环境与当前柜台标识不一致，请确认后再使用";
 
 /** 告警的原始细节（tooltip/诊断层，不直接作为主文案）。 */
 export function brokerHintDetail(brokerId: unknown): string {
@@ -37,7 +35,9 @@ const LABELS: Record<AccountEnvironment, string> = {
 
 /** 后端契约外的脏值/缺失一律归 UNKNOWN（渲染层兜底，不抛错）。 */
 export function normalizeEnvironment(value: unknown): AccountEnvironment {
-  const raw = String(value ?? "").trim().toUpperCase();
+  const raw = String(value ?? "")
+    .trim()
+    .toUpperCase();
   return raw === "LIVE" || raw === "SIM" ? raw : "UNKNOWN";
 }
 

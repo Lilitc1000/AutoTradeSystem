@@ -150,13 +150,7 @@ const summary: Summary = {
 
 let prevLong = { count: 0, total: 0 };
 
-async function sample(
-  page: Page,
-  cdp: LooseCdp,
-  round: number,
-  phase: string,
-  doGc = true,
-): Promise<Sample> {
+async function sample(page: Page, cdp: LooseCdp, round: number, phase: string, doGc = true): Promise<Sample> {
   const heapNoGc = await page.evaluate(() => {
     const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
     return typeof memory?.usedJSHeapSize === "number" ? memory.usedJSHeapSize : null;
@@ -311,11 +305,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
       // EventSource 存活跟踪（只保留未关闭实例，避免把已关闭连接钉住）。
       try {
         const Native = window.EventSource;
-        const TrackedEventSource = function (
-          this: unknown,
-          url: string | URL,
-          init?: EventSourceInit,
-        ) {
+        const TrackedEventSource = function (this: unknown, url: string | URL, init?: EventSourceInit) {
           const instance = new Native(url, init);
           counters.created += 1;
           counters.instances.add(instance);
@@ -426,9 +416,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     await login(page);
     await page.goto("/market");
     await waitForList(page);
-    summary.gcAvailable = await page.evaluate(
-      () => typeof (window as unknown as { gc?: () => void }).gc === "function",
-    );
+    summary.gcAvailable = await page.evaluate(() => typeof (window as unknown as { gc?: () => void }).gc === "function");
 
     const symbol = await page.evaluate(() => {
       const target =
@@ -449,8 +437,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     // 预热一轮：让列表/详情 KeepAlive 缓存就绪，并记录 KLine 容器身份。
     await openDetail(page, symbol);
     await page.evaluate(() => {
-      (window as unknown as Record<string, unknown>).__soakKlineEl =
-        document.querySelector(".kline-dom");
+      (window as unknown as Record<string, unknown>).__soakKlineEl = document.querySelector(".kline-dom");
     });
     await sample(page, cdp, 0, "detail-warmup");
     if (EVID_DIR) await page.screenshot({ path: `${EVID_DIR}/detail-warmup.png` });
@@ -477,9 +464,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     const marketEs = samples.map((item) => item.esMarketActive);
     summary.maxEsMarketActive = Math.max(...marketEs);
     summary.minEsMarketActive = Math.min(...marketEs);
-    summary.klineIdentityStable = samples
-      .filter((item) => item.phase.startsWith("detail"))
-      .every((item) => item.klineIdentity);
+    summary.klineIdentityStable = samples.filter((item) => item.phase.startsWith("detail")).every((item) => item.klineIdentity);
     const warm = samples.find((item) => item.phase === "detail-warmup");
     summary.canvasCreatedDelta = final.canvasCreated - (warm?.canvasCreated ?? final.canvasCreated);
     const allWorkers = samples;
@@ -487,17 +472,11 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     summary.worker.created = Math.max(...allWorkers.map((item) => item.workerCreated));
     summary.worker.postMessages = Math.max(...allWorkers.map((item) => item.workerPostMessages));
     summary.worker.responses = Math.max(...allWorkers.map((item) => item.workerResponses));
-    summary.worker.playwrightWorkersMax = Math.max(
-      ...allWorkers.map((item) => item.playwrightWorkers),
-    );
+    summary.worker.playwrightWorkersMax = Math.max(...allWorkers.map((item) => item.playwrightWorkers));
     summary.worker.urls = [...new Set(allWorkers.flatMap((item) => item.workerUrls))];
     summary.worker.networkWorkerRequests = [...new Set(workerRequests)];
-    summary.worker.responseRatio =
-      summary.worker.postMessages > 0
-        ? summary.worker.responses / summary.worker.postMessages
-        : 0;
-    summary.worker.used =
-      summary.worker.created > 0 && summary.worker.postMessages > 0 && summary.worker.responses > 0;
+    summary.worker.responseRatio = summary.worker.postMessages > 0 ? summary.worker.responses / summary.worker.postMessages : 0;
+    summary.worker.used = summary.worker.created > 0 && summary.worker.postMessages > 0 && summary.worker.responses > 0;
 
     // 详情静置 5 分钟；期间执行一次 hidden/visible。
     await openDetail(page, symbol);
@@ -543,9 +522,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
           hidden: document.hidden,
           visibilityState: document.visibilityState,
         }));
-        const firstAfterShowMs =
-          quoteTimes.filter((item) => item.at >= shownAt).map((item) => item.at - shownAt)[0] ??
-          null;
+        const firstAfterShowMs = quoteTimes.filter((item) => item.at >= shownAt).map((item) => item.at - shownAt)[0] ?? null;
         summary.hidden = {
           simulated: true,
           beforeHidden: {
@@ -564,18 +541,9 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
         };
       }
     }
-    summary.detailIdleHeapGrowth = pctChange(
-      idleStart.heapUsed,
-      summary.detailIdle[summary.detailIdle.length - 1].heapUsed,
-    );
-    summary.detailIdleNodeGrowth = pctChange(
-      idleStart.domNodes,
-      summary.detailIdle[summary.detailIdle.length - 1].domNodes,
-    );
-    summary.detailIdleListenerGrowth = pctChange(
-      idleStart.listeners,
-      summary.detailIdle[summary.detailIdle.length - 1].listeners,
-    );
+    summary.detailIdleHeapGrowth = pctChange(idleStart.heapUsed, summary.detailIdle[summary.detailIdle.length - 1].heapUsed);
+    summary.detailIdleNodeGrowth = pctChange(idleStart.domNodes, summary.detailIdle[summary.detailIdle.length - 1].domNodes);
+    summary.detailIdleListenerGrowth = pctChange(idleStart.listeners, summary.detailIdle[summary.detailIdle.length - 1].listeners);
 
     // GC 后 baseline：优先 window.gc 多次，否则 CDP collectGarbage 多次。
     const gcRounds = await page.evaluate(() => {
@@ -618,9 +586,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     if (summary.canvasCreatedDelta > 0) {
       failures.push(`首次详情后新增 canvas ${summary.canvasCreatedDelta} 个（疑似 KLine 重建）`);
     }
-    const detailKlineCounts = samples
-      .filter((item) => item.phase.startsWith("detail"))
-      .map((item) => item.klineContainers);
+    const detailKlineCounts = samples.filter((item) => item.phase.startsWith("detail")).map((item) => item.klineContainers);
     if (detailKlineCounts.some((count) => count !== 1)) {
       failures.push(`详情态 .kline-dom 数量出现 ${[...new Set(detailKlineCounts)].join("/")}（目标恒 1）`);
     }
@@ -631,9 +597,7 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
       failures.push(`详情静置 listeners 增长 ${(100 * (summary.detailIdleListenerGrowth ?? 0)).toFixed(2)}% ≥ 10%`);
     }
     if (!summary.worker.used) {
-      failures.push(
-        `Worker 未实际处理批量帧（created=${summary.worker.created}, post=${summary.worker.postMessages}, responses=${summary.worker.responses}）`,
-      );
+      failures.push(`Worker 未实际处理批量帧（created=${summary.worker.created}, post=${summary.worker.postMessages}, responses=${summary.worker.responses}）`);
     }
     if (summary.worker.liveMax > 1) {
       failures.push(`Worker 存活峰值 ${summary.worker.liveMax} > 1（疑似未 terminate）`);

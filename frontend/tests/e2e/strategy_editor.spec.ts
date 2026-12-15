@@ -9,35 +9,38 @@ import { login } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 import { codeStrategyDetail, strategyInstance } from "./strategy_fixtures";
 
-const SHOT_DIR = process.env.UI_SHOT_DIR
-  ? resolveShotDir(process.env.UI_SHOT_DIR, "strategy-editor")
-  : null;
+const SHOT_DIR = process.env.UI_SHOT_DIR ? resolveShotDir(process.env.UI_SHOT_DIR, "strategy-editor") : null;
 
 async function shot(page: Page, name: string): Promise<void> {
   if (!SHOT_DIR) return;
-  await page.screenshot({ path: join(SHOT_DIR, `${name}.png`), fullPage: true, animations: "disabled" });
+  await page.screenshot({
+    path: join(SHOT_DIR, `${name}.png`),
+    fullPage: true,
+    animations: "disabled",
+  });
 }
 
 /** 超长 import 行：必须靠换行完整可见，而不是在右边界静默截断（UI 审定要求）。 */
 const LONG_LINE_TAIL = "END_OF_LONG_SOURCE_LINE";
-const LONG_SOURCE_LINE =
-  "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar  # " +
-  "long_import_comment_".repeat(12) +
-  LONG_LINE_TAIL;
+const LONG_SOURCE_LINE = "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar  # " + "long_import_comment_".repeat(12) + LONG_LINE_TAIL;
 
 const CODE_SOURCE = [
   LONG_SOURCE_LINE,
   "",
   "class MainRule(Strategy):",
   "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
-  "        ctx.set_phase(\"观察\")",
+  '        ctx.set_phase("观察")',
 ].join("\n");
 
 /** 读取长行折行后的视觉行几何：每个视觉行的最左起点（用于验证悬挂缩进）。 */
 async function readWrappedIndent(
   container: Locator,
   marker: string,
-): Promise<{ visualLines: { left: number; top: number }[]; tailOnFirstVisualLine: boolean; fontSize: number }> {
+): Promise<{
+  visualLines: { left: number; top: number }[];
+  tailOnFirstVisualLine: boolean;
+  fontSize: number;
+}> {
   // 等 Web 字体与弹窗展开动画结束再量几何：字体未就绪时字符宽度是 fallback 值；
   // Naive UI 弹窗打开时有 scale 过渡，动画中途量到的 rect 会被整体缩放（实测踩坑）。
   await container.page().evaluate(async () => {
@@ -47,56 +50,55 @@ async function readWrappedIndent(
       new Promise<void>((resolve) => setTimeout(resolve, 2000)),
     ]);
   });
-  return container.locator(".cm-line").first().evaluate((el, tailMarker) => {
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    const nodes: Text[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      nodes.push(node as Text);
-    }
-    const full = nodes.map((node) => node.data).join("");
-    const rectAt = (index: number) => {
-      let acc = 0;
-      for (const textNode of nodes) {
-        const end = acc + textNode.data.length;
-        if (index < end) {
-          const range = document.createRange();
-          range.setStart(textNode, index - acc);
-          range.setEnd(textNode, index - acc + 1);
-          const box = range.getBoundingClientRect();
-          return { left: box.left, top: box.top };
-        }
-        acc = end;
+  return container
+    .locator(".cm-line")
+    .first()
+    .evaluate((el, tailMarker) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push(node as Text);
       }
-      return null;
-    };
-    // 逐字符取 rect，按视觉行 top 分组，取每组最左起点——折行续行没有独立元素，
-    // 只能这样拿到「续行起点」，直接测 tail 标记位置会把行内偏移误当成缩进。
-    const minLeftByTop = new Map<number, number>();
-    for (let index = 0; index < full.length; index += 1) {
-      const box = rectAt(index);
-      if (!box) continue;
-      const key = Math.round(box.top);
-      const current = minLeftByTop.get(key);
-      if (current === undefined || box.left < current) minLeftByTop.set(key, box.left);
-    }
-    const visualLines = [...minLeftByTop.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([top, left]) => ({ left, top }));
-    const tailBox = full.indexOf(tailMarker) >= 0 ? rectAt(full.indexOf(tailMarker)) : null;
-    const firstTop = visualLines[0]?.top ?? null;
-    const tailOnFirstVisualLine = tailBox !== null && firstTop !== null && Math.abs(tailBox.top - firstTop) < 2;
-    const fontSize = parseFloat(getComputedStyle(el).fontSize) || 12;
-    return { visualLines, tailOnFirstVisualLine, fontSize };
-  }, marker);
+      const full = nodes.map((node) => node.data).join("");
+      const rectAt = (index: number) => {
+        let acc = 0;
+        for (const textNode of nodes) {
+          const end = acc + textNode.data.length;
+          if (index < end) {
+            const range = document.createRange();
+            range.setStart(textNode, index - acc);
+            range.setEnd(textNode, index - acc + 1);
+            const box = range.getBoundingClientRect();
+            return { left: box.left, top: box.top };
+          }
+          acc = end;
+        }
+        return null;
+      };
+      // 逐字符取 rect，按视觉行 top 分组，取每组最左起点——折行续行没有独立元素，
+      // 只能这样拿到「续行起点」，直接测 tail 标记位置会把行内偏移误当成缩进。
+      const minLeftByTop = new Map<number, number>();
+      for (let index = 0; index < full.length; index += 1) {
+        const box = rectAt(index);
+        if (!box) continue;
+        const key = Math.round(box.top);
+        const current = minLeftByTop.get(key);
+        if (current === undefined || box.left < current) minLeftByTop.set(key, box.left);
+      }
+      const visualLines = [...minLeftByTop.entries()].sort((a, b) => a[0] - b[0]).map(([top, left]) => ({ left, top }));
+      const tailBox = full.indexOf(tailMarker) >= 0 ? rectAt(full.indexOf(tailMarker)) : null;
+      const firstTop = visualLines[0]?.top ?? null;
+      const tailOnFirstVisualLine = tailBox !== null && firstTop !== null && Math.abs(tailBox.top - firstTop) < 2;
+      const fontSize = parseFloat(getComputedStyle(el).fontSize) || 12;
+      return { visualLines, tailOnFirstVisualLine, fontSize };
+    }, marker);
 }
 
 /** 真实浏览器验证：长行文本完整在 DOM 中，且编辑器无横向溢出（lineWrapping 生效）；
  *  并断言折行后的续行相对首行有约 2ch 悬挂缩进，行号/高亮不变。 */
 async function expectLongLineFullyViewable(container: Locator): Promise<void> {
   await expect(container.locator(".cm-line").first()).toContainText(LONG_LINE_TAIL);
-  const overflow = await container
-    .locator(".cm-scroller")
-    .evaluate((el) => el.scrollWidth - el.clientWidth);
+  const overflow = await container.locator(".cm-scroller").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow).toBeLessThanOrEqual(2);
 
   const geo = await readWrappedIndent(container, LONG_LINE_TAIL);
@@ -138,12 +140,8 @@ async function installMocks(page: Page, state: MockState): Promise<void> {
     if (path === "/api/rolls") return route.fulfill({ json: { rolls: [] } });
     return route.fulfill({ json: { legs: [], events: [], risks: [] } });
   });
-  await page.route(/\/api\/strategies\/instances$/, (route) =>
-    route.fulfill({ json: { instances: state.instances } }),
-  );
-  await page.route(/\/api\/strategies\/editor-strat$/, (route) =>
-    route.fulfill({ json: { ...DETAIL, risk_editable: state.riskEditable } }),
-  );
+  await page.route(/\/api\/strategies\/instances$/, (route) => route.fulfill({ json: { instances: state.instances } }));
+  await page.route(/\/api\/strategies\/editor-strat$/, (route) => route.fulfill({ json: { ...DETAIL, risk_editable: state.riskEditable } }));
 }
 
 test.describe("策略详情编辑器（R-01/R-03）", () => {

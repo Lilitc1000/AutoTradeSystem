@@ -14,13 +14,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
 import { measureFps, openDetail, pctChange, waitForList } from "./soak_helpers";
-import type {
-  AllocationNode,
-  AllocationProfile,
-  DetachedNodeDescriptor,
-  HeapSnapshot,
-  LooseCdp,
-} from "./cdp_types";
+import type { AllocationNode, AllocationProfile, DetachedNodeDescriptor, HeapSnapshot, LooseCdp } from "./cdp_types";
 
 const EVID_DIR = process.env.E2E_SHOT_DIR || "";
 const ROUNDS = 20;
@@ -202,9 +196,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
     documents: dom.documents,
     listeners: dom.jsEventListeners,
     detached: detachedNodes.length,
-    detachedTop: detachedNodes
-      .map((node) => String(node?.treeNode?.nodeName ?? node?.nodeName ?? "?"))
-      .slice(0, 5),
+    detachedTop: detachedNodes.map((node) => String(node?.treeNode?.nodeName ?? node?.nodeName ?? "?")).slice(0, 5),
     esCreated: pageState.esCreated,
     esActiveTotal: pageState.esActiveTotal,
     esMarketActive: pageState.esMarketActive,
@@ -231,8 +223,7 @@ async function sample(page: Page, cdp: LooseCdp, round: number, phase: string): 
 
 async function snapshotJson(cdp: LooseCdp): Promise<HeapSnapshot> {
   const chunks: string[] = [];
-  const handler = (payload: unknown) =>
-    chunks.push(String((payload as { chunk?: string }).chunk ?? ""));
+  const handler = (payload: unknown) => chunks.push(String((payload as { chunk?: string }).chunk ?? ""));
   cdp.on("HeapProfiler.addHeapSnapshotChunk", handler);
   try {
     await cdp.send("HeapProfiler.takeHeapSnapshot", {
@@ -253,12 +244,8 @@ function analyzeDetached(snapshot: HeapSnapshot): unknown {
   const edgeFields: string[] = meta.edge_fields;
   const nodeTypes: string[] = meta.node_types[0];
   const edgeTypes: string[] = meta.edge_types[0];
-  const nodeIndex: Record<string, number> = Object.fromEntries(
-    nodeFields.map((name, i) => [name, i] as [string, number]),
-  );
-  const edgeIndex: Record<string, number> = Object.fromEntries(
-    edgeFields.map((name, i) => [name, i] as [string, number]),
-  );
+  const nodeIndex: Record<string, number> = Object.fromEntries(nodeFields.map((name, i) => [name, i] as [string, number]));
+  const edgeIndex: Record<string, number> = Object.fromEntries(edgeFields.map((name, i) => [name, i] as [string, number]));
   const strings: string[] = snapshot.strings;
   const nodes: number[] = snapshot.nodes;
   const edges: number[] = snapshot.edges;
@@ -281,7 +268,7 @@ function analyzeDetached(snapshot: HeapSnapshot): unknown {
       const to = edges[cursor * ef + edgeIndex.to_node];
       const type = edgeTypes[edges[cursor * ef + edgeIndex.type]];
       const raw = edges[cursor * ef + edgeIndex.name_or_index];
-      const name = type === "element" || type === "hidden" ? String(raw) : strings[raw] ?? String(raw);
+      const name = type === "element" || type === "hidden" ? String(raw) : (strings[raw] ?? String(raw));
       const list = reverse.get(to) ?? [];
       list.push({ from: i, edge: name });
       reverse.set(to, list);
@@ -306,7 +293,9 @@ function analyzeDetached(snapshot: HeapSnapshot): unknown {
   for (const index of detachedIndexes) names[nodeName(index)] = (names[nodeName(index)] ?? 0) + 1;
   return {
     detachedCount: detachedIndexes.length,
-    topNames: Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 10),
+    topNames: Object.entries(names)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10),
     chains,
   };
 }
@@ -348,11 +337,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
         const Native = window.EventSource;
         // 不用 class extends：EventSource 的静态常量是只读属性，Object.assign 会抛错。
         // 用函数包装并返回原生实例，保证 readyState/close 行为完全是浏览器的。
-        const TrackedEventSource = function (
-          this: unknown,
-          url: string | URL,
-          init?: EventSourceInit,
-        ) {
+        const TrackedEventSource = function (this: unknown, url: string | URL, init?: EventSourceInit) {
           const instance = new Native(url, init);
           counters.created += 1;
           counters.instances.add(instance);
@@ -519,11 +504,9 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
         expect(box).not.toBeNull();
         const readHover = async () => Number((await kline.getAttribute("data-hover-index")) ?? -1);
         const hoverAt = async (xRatio: number) => {
-          await page.mouse.move(
-            box!.x + box!.width * xRatio,
-            box!.y + box!.height * 0.45,
-            { steps: 6 },
-          );
+          await page.mouse.move(box!.x + box!.width * xRatio, box!.y + box!.height * 0.45, {
+            steps: 6,
+          });
         };
         // 先在可见状态把 hover 建立起来（否则隐藏后 index=-1 无法区分“暂停”与“鼠标没进去”）。
         await page.mouse.move(0, 0);
@@ -546,8 +529,7 @@ test.describe("KeepAlive 行情列表↔详情真实浏览器 soak @real-feed", 
         await page.evaluate(() => (window as unknown as SoakWindow).__soakSetHidden(false));
         await page.waitForTimeout(2500);
         const requestsAfterShow = quoteRequests;
-        const firstAfterShowMs =
-          quoteTimes.filter((item) => item.at >= shownAt).map((item) => item.at - shownAt)[0] ?? null;
+        const firstAfterShowMs = quoteTimes.filter((item) => item.at >= shownAt).map((item) => item.at - shownAt)[0] ?? null;
         await hoverAt(0.3);
         await page.waitForTimeout(900);
         const indexShown = await readHover();

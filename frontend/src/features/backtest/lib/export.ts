@@ -3,12 +3,7 @@
  *  只构造文件名/内容/MIME，不触碰 DOM；下载由调用方执行。
  */
 
-import type {
-  BacktestReport,
-  BacktestRunSummary,
-  BacktestTrade,
-  EquityPoint,
-} from "../../../api/backtest";
+import type { BacktestReport, BacktestRunSummary, BacktestTrade, EquityPoint } from "../../../api/backtest";
 
 export interface ExportPayload {
   filename: string;
@@ -17,12 +12,7 @@ export interface ExportPayload {
 }
 
 /** 报告 JSON：run/report/全量成交/权益，缩进与字段顺序保持旧导出不变。 */
-export function buildReportExport(
-  run: BacktestRunSummary,
-  report: BacktestReport | null,
-  trades: BacktestTrade[],
-  equity: EquityPoint[],
-): ExportPayload {
+export function buildReportExport(run: BacktestRunSummary, report: BacktestReport | null, trades: BacktestTrade[], equity: EquityPoint[]): ExportPayload {
   return {
     filename: `${run.run_id}.json`,
     content: JSON.stringify({ run, report, trades, equity }, null, 2),
@@ -32,18 +22,7 @@ export function buildReportExport(
 
 /** 成交 CSV：W-RC-C15 slippage_cost 只能追加在末尾，列顺序是稳定外部格式。 */
 export function buildTradesCsv(run: BacktestRunSummary, trades: BacktestTrade[]): ExportPayload {
-  const head = [
-    "ts",
-    "symbol",
-    "contract",
-    "direction",
-    "offset",
-    "quantity",
-    "price",
-    "commission",
-    "pnl",
-    "slippage_cost",
-  ];
+  const head = ["ts", "symbol", "contract", "direction", "offset", "quantity", "price", "commission", "pnl", "slippage_cost"];
   const quote = (value: string | null) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const lines = [head.join(",")];
   for (const trade of trades) {

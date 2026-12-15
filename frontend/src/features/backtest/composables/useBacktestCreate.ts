@@ -9,36 +9,16 @@ import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useMessage } from "naive-ui";
 import { backtestApi, type BacktestJobPayload, type RollAdjustMode } from "../../../api/backtest";
-import {
-  marketApi,
-  type InstrumentItem,
-  type LiquidityMeta,
-} from "../../../api/market";
-import {
-  strategiesApi,
-  type StrategyBrief,
-  type StrategyDetail,
-  type StrategyVersion,
-} from "../../../api/strategies";
+import { marketApi, type InstrumentItem, type LiquidityMeta } from "../../../api/market";
+import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { defaultStrategyId } from "../../../lib/strategy_display";
-import {
-  defaultLiquiditySymbols,
-  symbolsFromTreeKeys,
-  treeKeysFromSymbols,
-} from "../../../lib/instrumentGroups";
-import {
-  buildParamFields,
-  buildParamValues,
-  validateParamValues,
-  type ParamField,
-} from "../../../lib/paramsSchema";
+import { defaultLiquiditySymbols, symbolsFromTreeKeys, treeKeysFromSymbols } from "../../../lib/instrumentGroups";
+import { buildParamFields, buildParamValues, validateParamValues, type ParamField } from "../../../lib/paramsSchema";
 import { validateDateRange } from "../../../lib/backtest_display";
 import { defaultCreateForm, type BacktestCreateForm } from "../lib/create_form";
 
-export function useBacktestCreate(options: {
-  refreshRuns: (query?: { silent?: boolean }) => Promise<void>;
-}) {
+export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: boolean }) => Promise<void> }) {
   const router = useRouter();
   const message = useMessage();
 
@@ -62,17 +42,13 @@ export function useBacktestCreate(options: {
   const liquidityMeta = ref<LiquidityMeta | null>(null);
 
   /** 逆序时即时提示；提交时 validateCreate 也会再拦一次（按钮 disabled 不阻止回显）。 */
-  const createDateError = computed(() =>
-    validateDateRange(createForm.startDate, createForm.endDate),
-  );
+  const createDateError = computed(() => validateDateRange(createForm.startDate, createForm.endDate));
 
   /** R-22/R-24：策略下拉只列本人用户策略（默认副本就是普通策略）；
    *  参数与版本统一取策略最新版本，不提供其他入口。 */
   const strategyOptions = computed(() =>
     strategies.value.map((item) => ({
-      label: item.source_template_key
-        ? `${item.name || item.strategy_id}（默认）`
-        : item.name || item.strategy_id,
+      label: item.source_template_key ? `${item.name || item.strategy_id}（默认）` : item.name || item.strategy_id,
       value: item.strategy_id,
     })),
   );
@@ -85,15 +61,9 @@ export function useBacktestCreate(options: {
     const current =
       detail.current_version === null || detail.current_version === undefined
         ? null
-        : versions.find(
-            (item) => item.version === detail.current_version && item.runnable !== false,
-          );
+        : versions.find((item) => item.version === detail.current_version && item.runnable !== false);
     if (current) return current;
-    return (
-      [...versions]
-        .filter((item) => item.runnable !== false)
-        .sort((a, b) => b.version - a.version)[0] ?? null
-    );
+    return [...versions].filter((item) => item.runnable !== false).sort((a, b) => b.version - a.version)[0] ?? null;
   });
 
   /** 参数表单只按最新版本的 schema 渲染（不展示 JSON 文本域）。 */
@@ -145,9 +115,7 @@ export function useBacktestCreate(options: {
       // 默认勾选散户组高 + 中（后端 default_symbols 权威）；旧响应回退高/中流动性。
       // 已有用户选择时不覆盖；stale 时后端给空集合 → 保持空并提示手动选择。
       if (createForm.symbolKeys.length === 0) {
-        createForm.symbolKeys = treeKeysFromSymbols(
-          defaultLiquiditySymbols(instruments.value, liquidityMeta.value),
-        );
+        createForm.symbolKeys = treeKeysFromSymbols(defaultLiquiditySymbols(instruments.value, liquidityMeta.value));
       }
     } catch (e) {
       instrumentsError.value = errorText(e, "品种列表加载失败，请重试");
@@ -172,9 +140,7 @@ export function useBacktestCreate(options: {
       void loadInstruments();
     } else if (instruments.value.length > 0) {
       // 品种已缓存时不会再走 loadInstruments：这里补默认勾选，避免二次打开弹窗时默认丢失。
-      createForm.symbolKeys = treeKeysFromSymbols(
-        defaultLiquiditySymbols(instruments.value, liquidityMeta.value),
-      );
+      createForm.symbolKeys = treeKeysFromSymbols(defaultLiquiditySymbols(instruments.value, liquidityMeta.value));
     }
   }
 
@@ -196,12 +162,8 @@ export function useBacktestCreate(options: {
       const current =
         detail.current_version === null || detail.current_version === undefined
           ? null
-          : versions.find(
-              (item) => item.version === detail.current_version && item.runnable !== false,
-            );
-      const latest =
-        current ??
-        [...versions].sort((a, b) => b.version - a.version).find((item) => item.runnable !== false);
+          : versions.find((item) => item.version === detail.current_version && item.runnable !== false);
+      const latest = current ?? [...versions].sort((a, b) => b.version - a.version).find((item) => item.runnable !== false);
       createForm.version = latest?.version ?? null;
     } catch (e) {
       if (seq !== _strategyDetailSeq || createForm.strategyId !== strategyId) return;
@@ -238,19 +200,12 @@ export function useBacktestCreate(options: {
     const dateError = validateDateRange(createForm.startDate, createForm.endDate);
     if (dateError) return dateError;
     if (!createForm.strategyId) return "请先在策略库创建策略，再提交回测";
-    if (
-      strategyDetail.value &&
-      (strategyDetail.value.runnable === false || strategyDetail.value.kind === "LEGACY")
-    ) {
+    if (strategyDetail.value && (strategyDetail.value.runnable === false || strategyDetail.value.kind === "LEGACY")) {
       return "历史策略，需迁移后运行，不能创建回测";
     }
     if (createForm.version === null) return "该策略没有可运行版本，请先在策略库保存版本";
     if (createForm.signalIntervals.length === 0) return "用户策略回测必须选择至少一个信号周期";
-    const params = buildParamValues(
-      createFields.value,
-      selectedVersion.value?.params,
-      createForm.paramValues,
-    );
+    const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
     const paramError = validateParamValues(createFields.value, params);
     if (paramError) return paramError;
     return null;
@@ -266,11 +221,7 @@ export function useBacktestCreate(options: {
     }
     creating.value = true;
     try {
-      const params = buildParamValues(
-        createFields.value,
-        selectedVersion.value?.params,
-        createForm.paramValues,
-      );
+      const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
       const payload: BacktestJobPayload = {
         symbols: symbolsFromTreeKeys(createForm.symbolKeys),
         initial_capital: createForm.capital,

@@ -11,24 +11,9 @@
  *  - 不接实盘 tick：本组件只读状态/事件，不本地推断成交或等待根数。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDrawer,
-  NDrawerContent,
-  NEmpty,
-  NSelect,
-  NSpace,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import type { TradeAccountView } from "../../../api/accounts";
-import {
-  strategiesApi,
-  type InstanceStateResponse,
-  type StrategyInstance,
-  type StrategyStateEvent,
-} from "../../../api/strategies";
+import { strategiesApi, type InstanceStateResponse, type StrategyInstance, type StrategyStateEvent } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import {
   buildMonitorRows,
@@ -74,16 +59,12 @@ let _pollTimer: number | null = null;
 
 const instanceOptions = computed(() =>
   props.instances.map((item) => ({
-    label: `${item.instance_id} · ${strategyInstanceStatusLabel(item.status)} · ${
-      item.account_id ? accountName(item.account_id) : "未绑定账号"
-    }`,
+    label: `${item.instance_id} · ${strategyInstanceStatusLabel(item.status)} · ${item.account_id ? accountName(item.account_id) : "未绑定账号"}`,
     value: item.instance_id,
   })),
 );
 
-const selectedInstance = computed(
-  () => props.instances.find((item) => item.instance_id === selectedInstanceId.value) ?? null,
-);
+const selectedInstance = computed(() => props.instances.find((item) => item.instance_id === selectedInstanceId.value) ?? null);
 
 function accountName(accountId: number | null): string {
   if (accountId === null) return "未绑定账号";
@@ -92,9 +73,7 @@ function accountName(accountId: number | null): string {
 }
 
 const rows = computed(() => buildMonitorRows(state.value, selectedInstance.value));
-const stats = computed(() =>
-  monitorStats(rows.value, selectedInstance.value !== null && isActiveInstanceStatus(selectedInstance.value.status)),
-);
+const stats = computed(() => monitorStats(rows.value, selectedInstance.value !== null && isActiveInstanceStatus(selectedInstance.value.status)));
 
 /* ---------------- 筛选 ---------------- */
 const symbolFilter = ref<string>("");
@@ -118,10 +97,7 @@ const phaseOptions = computed(() => [
 ]);
 const accountOptions = computed(() => {
   const ids = [...new Set(rows.value.map((row) => row.accountId))];
-  return [
-    { label: "全部账号", value: "all" },
-    ...ids.map((id) => ({ label: accountName(id), value: String(id ?? "null") })),
-  ];
+  return [{ label: "全部账号", value: "all" }, ...ids.map((id) => ({ label: accountName(id), value: String(id ?? "null") }))];
 });
 
 const filteredRows = computed(() =>
@@ -170,10 +146,7 @@ async function loadState(options: { silent?: boolean } = {}) {
   } catch (e) {
     if (seq !== _stateSeq) return;
     // 轮询失败且已有数据时保留上次成功数据，显式标注。
-    loadError.value =
-      state.value !== null
-        ? `${errorText(e, "实例状态刷新失败")}（当前显示可能是上次成功数据）`
-        : errorText(e, "实例状态加载失败");
+    loadError.value = state.value !== null ? `${errorText(e, "实例状态刷新失败")}（当前显示可能是上次成功数据）` : errorText(e, "实例状态加载失败");
   } finally {
     if (seq === _stateSeq) loading.value = false;
     if (!options.silent) manualLoading.value = false;
@@ -347,9 +320,7 @@ async function _loadEventWindow(
     if (older.reachedEnd) break;
   }
 
-  const items = [...merged.values()]
-    .filter((item) => _matchesRule(item, ruleId))
-    .sort((a, b) => a.seq - b.seq);
+  const items = [...merged.values()].filter((item) => _matchesRule(item, ruleId)).sort((a, b) => a.seq - b.seq);
   // fromSeq>0：窗口之前仍有更早事件未加载；toSeq=null 且未到流末尾：后段也未被加载完。
   const hasEarlier = fromSeq > 0 || (toSeq === null && !first.reachedEnd);
   return { items, hasEarlier };
@@ -390,9 +361,7 @@ async function loadEvents() {
   }
 }
 
-const eventsDisplayCount = computed(() =>
-  Math.min(eventsMatched.value, EVENT_DISPLAY_LIMIT),
-);
+const eventsDisplayCount = computed(() => Math.min(eventsMatched.value, EVENT_DISPLAY_LIMIT));
 
 const timelineDisabledReason = computed(() => {
   const row = timelineRow.value;
@@ -434,14 +403,7 @@ const timelineDisabledReason = computed(() => {
         >
           停止实例
         </n-button>
-        <n-button
-          v-else
-          size="tiny"
-          type="primary"
-          @click="emit('start', selectedInstance)"
-        >
-          启动实例
-        </n-button>
+        <n-button v-else size="tiny" type="primary" @click="emit('start', selectedInstance)"> 启动实例 </n-button>
       </n-space>
     </div>
 
@@ -461,16 +423,20 @@ const timelineDisabledReason = computed(() => {
 
       <template v-else>
         <div class="stats-row" data-testid="monitor-stats">
-          <span class="stat">品种 <b class="num">{{ stats.symbolCount }}</b></span>
-          <span class="stat">运行中 <b class="num">{{ stats.activeSymbols }}/{{ stats.symbolCount }}</b></span>
+          <span class="stat"
+            >品种 <b class="num">{{ stats.symbolCount }}</b></span
+          >
+          <span class="stat"
+            >运行中 <b class="num">{{ stats.activeSymbols }}/{{ stats.symbolCount }}</b></span
+          >
           <span class="stat" :class="{ 'stat-error': stats.abnormalSymbols > 0 }">
             异常 <b class="num">{{ stats.abnormalSymbols }}</b>
           </span>
-          <span class="stat">更新于 <b class="num">{{ shortTime(stats.updatedAt) }}</b></span>
+          <span class="stat"
+            >更新于 <b class="num">{{ shortTime(stats.updatedAt) }}</b></span
+          >
         </div>
-        <div class="execution-line">
-          执行时点：{{ executionText || "未声明" }}
-        </div>
+        <div class="execution-line">执行时点：{{ executionText || "未声明" }}</div>
 
         <div class="filters">
           <n-select
@@ -499,13 +465,7 @@ const timelineDisabledReason = computed(() => {
             class="filter-select"
             @update:value="(value: string) => (statusFilter = value)"
           />
-          <n-select
-            :value="phaseFilter"
-            :options="phaseOptions"
-            size="tiny"
-            class="filter-select"
-            @update:value="(value: string) => (phaseFilter = value)"
-          />
+          <n-select :value="phaseFilter" :options="phaseOptions" size="tiny" class="filter-select" @update:value="(value: string) => (phaseFilter = value)" />
         </div>
 
         <n-empty v-if="filteredRows.length === 0" description="没有符合筛选条件的品种/规则" class="empty-block" />
@@ -524,32 +484,17 @@ const timelineDisabledReason = computed(() => {
             <span>最后更新</span>
             <span class="actions-head">操作</span>
           </div>
-          <div
-            v-for="row in filteredRows"
-            :key="row.key"
-            class="monitor-row"
-            :data-testid="`monitor-row-${row.symbol}-${row.ruleId}`"
-          >
+          <div v-for="row in filteredRows" :key="row.key" class="monitor-row" :data-testid="`monitor-row-${row.symbol}-${row.ruleId}`">
             <span class="account-cell">{{ accountName(row.accountId) }}</span>
             <span class="num symbol-cell">{{ row.symbol }}</span>
             <span class="num rule-cell">{{ row.ruleId }}</span>
             <span>
-              <n-tag
-                size="tiny"
-                :bordered="false"
-                :type="row.dataGap ? 'error' : row.errorState !== 'NORMAL' ? 'warning' : 'success'"
-              >
+              <n-tag size="tiny" :bordered="false" :type="row.dataGap ? 'error' : row.errorState !== 'NORMAL' ? 'warning' : 'success'">
                 {{ row.dataGap ? "数据缺口" : row.errorState !== "NORMAL" ? "异常" : "正常" }}
               </n-tag>
             </span>
             <span>
-              <n-tag
-                v-if="row.phaseDeclared"
-                size="tiny"
-                :bordered="false"
-                :type="phaseTagType(row)"
-                class="phase-tag"
-              >
+              <n-tag v-if="row.phaseDeclared" size="tiny" :bordered="false" :type="phaseTagType(row)" class="phase-tag">
                 {{ phaseTagText(row) }}
               </n-tag>
               <span v-else class="undeclared phase-tag" title="自定义代码未声明阶段">未声明</span>
@@ -574,10 +519,7 @@ const timelineDisabledReason = computed(() => {
                 {{ barSourceLabel(row.barSource) }}
               </n-tag>
               <span v-else class="undeclared" title="未返回 K 线来源，不伪造来源">未声明</span>
-              <span
-                class="bar-ts num"
-                :data-testid="`monitor-last-bar-${row.symbol}-${row.ruleId}`"
-              >
+              <span class="bar-ts num" :data-testid="`monitor-last-bar-${row.symbol}-${row.ruleId}`">
                 最近 K 线 {{ row.lastBarTs ? shortTime(row.lastBarTs) : row.lastBarText }}
                 <template v-if="row.lastBarSource">
                   · 来源
@@ -615,11 +557,7 @@ const timelineDisabledReason = computed(() => {
                 size="tiny"
                 tertiary
                 :disabled="!row.phaseDeclared && !row.machineStateDeclared"
-                :title="
-                  !row.phaseDeclared && !row.machineStateDeclared
-                    ? '未声明阶段/状态机，时间线不可用'
-                    : undefined
-                "
+                :title="!row.phaseDeclared && !row.machineStateDeclared ? '未声明阶段/状态机，时间线不可用' : undefined"
                 :data-testid="`monitor-timeline-${row.symbol}-${row.ruleId}`"
                 @click="openTimeline(row)"
               >
@@ -628,17 +566,12 @@ const timelineDisabledReason = computed(() => {
             </span>
           </div>
         </div>
-        <div class="table-hint">
-          行粒度 = 账号 + 品种 + 规则；每行阶段/原因/持仓独立。未声明阶段不伪造，也不展示时间线。
-        </div>
+        <div class="table-hint">行粒度 = 账号 + 品种 + 规则；每行阶段/原因/持仓独立。未声明阶段不伪造，也不展示时间线。</div>
       </template>
     </n-spin>
 
     <n-drawer v-model:show="timelineOpen" :width="560" placement="right" @after-leave="closeTimeline">
-      <n-drawer-content
-        :title="`状态时间线 · ${timelineRow?.symbol ?? ''} · ${timelineRow?.ruleId ?? ''}`"
-        closable
-      >
+      <n-drawer-content :title="`状态时间线 · ${timelineRow?.symbol ?? ''} · ${timelineRow?.ruleId ?? ''}`" closable>
         <div class="timeline-head">
           <n-select
             :value="eventTypeFilter"
@@ -646,28 +579,23 @@ const timelineDisabledReason = computed(() => {
             size="small"
             class="event-filter"
             data-testid="monitor-event-filter"
-            @update:value="(value: string) => { eventTypeFilter = value; void loadEvents(); }"
+            @update:value="
+              (value: string) => {
+                eventTypeFilter = value;
+                void loadEvents();
+              }
+            "
           />
-          <span class="section-hint">
-            实时：最新在上；信号时间 = 触发周期 K 线收盘，执行时间 = 下一根执行周期开盘，成交时间 = 柜台/事件回报。
-          </span>
+          <span class="section-hint"> 实时：最新在上；信号时间 = 触发周期 K 线收盘，执行时间 = 下一根执行周期开盘，成交时间 = 柜台/事件回报。 </span>
           <span v-if="eventsMatched > 0" class="section-hint num">
-            <template v-if="eventsTruncated">
-              已加载最近窗口中该规则事件 {{ eventsMatched }} 条，显示最近 {{ eventsDisplayCount }} 条
-            </template>
-            <template v-else>该规则事件 {{ eventsMatched }} 条，显示最近 {{ eventsDisplayCount }} 条</template>
+            <template v-if="eventsTruncated"> 已加载最近窗口中该规则事件 {{ eventsMatched }} 条，显示最近 {{ eventsDisplayCount }} 条 </template>
+            {{ !eventsTruncated ? "该规则事件 " + eventsMatched + " 条，显示最近 " + eventsDisplayCount + " 条" : "" }}
           </span>
         </div>
 
-        <n-alert
-          v-if="eventsTruncated"
-          type="warning"
-          :bordered="false"
-          class="page-alert"
-          data-testid="monitor-events-truncated"
-        >
-          时间线从最新事件向前加载（窗口 {{ EVENT_WINDOW }} 条，最多 {{ EVENT_FETCH_CAP }} 条）。
-          更早事件未加载，当前显示已加载窗口内最新 {{ EVENT_DISPLAY_LIMIT }} 条。
+        <n-alert v-if="eventsTruncated" type="warning" :bordered="false" class="page-alert" data-testid="monitor-events-truncated">
+          时间线从最新事件向前加载（窗口 {{ EVENT_WINDOW }} 条，最多 {{ EVENT_FETCH_CAP }} 条）。 更早事件未加载，当前显示已加载窗口内最新
+          {{ EVENT_DISPLAY_LIMIT }} 条。
         </n-alert>
 
         <n-alert v-if="timelineDisabledReason" type="info" :bordered="false" class="page-alert">

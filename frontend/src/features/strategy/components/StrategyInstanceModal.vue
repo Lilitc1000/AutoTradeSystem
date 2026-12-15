@@ -1,16 +1,6 @@
 <script setup lang="ts">
 /** 策略详情「新建运行实例」弹窗：版本、结构化订阅（品种+周期）与资金切片。 */
-import {
-  NAlert,
-  NButton,
-  NForm,
-  NFormItem,
-  NInput,
-  NModal,
-  NSelect,
-  NSpace,
-  type SelectOption,
-} from "naive-ui";
+import { NAlert, NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, type SelectOption } from "naive-ui";
 import type { SubscriptionDraft } from "../lib/detail_form";
 
 defineProps<{
@@ -85,59 +75,28 @@ const emit = defineEmits<{
               class="sub-interval"
               @update:value="(value: string) => emit('update-subscription', index, { interval: value })"
             />
-            <n-button
-              size="tiny"
-              text
-              type="error"
-              :disabled="busy || subscriptions.length <= 1"
-              @click="emit('remove', index)"
-            >
-              移除
-            </n-button>
+            <n-button size="tiny" text type="error" :disabled="busy || subscriptions.length <= 1" @click="emit('remove', index)"> 移除 </n-button>
           </div>
           <div class="subscription-actions">
-            <n-button size="tiny" tertiary :disabled="busy" @click="emit('add')">
-              添加订阅
-            </n-button>
-            <span class="section-hint">
-              默认按执行计划中的品种与评估周期预填；不需要的组合可移除。
-            </span>
+            <n-button size="tiny" tertiary :disabled="busy" @click="emit('add')"> 添加订阅 </n-button>
+            <span class="section-hint"> 默认按执行计划中的品种与评估周期预填；不需要的组合可移除。 </span>
           </div>
         </div>
       </n-form-item>
       <n-form-item label="资金切片">
-        <n-input
-          :value="capital"
-          :disabled="busy"
-          placeholder="1000000"
-          @update:value="(value: string) => emit('update:capital', value)"
-        />
+        <n-input :value="capital" :disabled="busy" placeholder="1000000" @update:value="(value: string) => emit('update:capital', value)" />
       </n-form-item>
       <n-alert type="info" :bordered="false" data-testid="instance-binding-hint">
         创建后默认为已停止状态，不校验交易账号；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘。
       </n-alert>
-      <n-alert
-        v-if="error"
-        type="error"
-        :bordered="false"
-        class="form-alert"
-        data-testid="instance-create-error"
-      >
+      <n-alert v-if="error" type="error" :bordered="false" class="form-alert" data-testid="instance-create-error">
         {{ error }}
       </n-alert>
     </n-form>
     <template #footer>
       <n-space justify="end">
         <n-button size="small" :disabled="busy" @click="emit('update:show', false)">取消</n-button>
-        <n-button
-          size="small"
-          type="primary"
-          :loading="busy"
-          :disabled="busy || pageBusy !== ''"
-          @click="emit('submit')"
-        >
-          创建实例
-        </n-button>
+        <n-button size="small" type="primary" :loading="busy" :disabled="busy || pageBusy !== ''" @click="emit('submit')"> 创建实例 </n-button>
       </n-space>
     </template>
   </n-modal>

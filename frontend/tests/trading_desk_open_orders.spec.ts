@@ -57,7 +57,12 @@ async function mountTab(readOnly: boolean) {
       const url = String(input);
       requests.push(url);
       if (url.includes("/api/trading/orders")) {
-        return jsonResponse({ orders: ordersPayload, total: ordersPayload.length, page: 1, limit: 20 });
+        return jsonResponse({
+          orders: ordersPayload,
+          total: ordersPayload.length,
+          page: 1,
+          limit: 20,
+        });
       }
       return jsonResponse({});
     }),
@@ -113,11 +118,7 @@ describe("挂单 Tab 时间展示", () => {
     expect(text).toContain("未知");
     expect(text).toContain("2026-11-14 02:03");
     // 柜台时间缺失时 hover 说明原因，避免与本地接收时间混淆。
-    expect(
-      wrapper
-        .find('[title="柜台未回报报单时间时为「未知」，请以本地接收时间为准"]')
-        .exists(),
-    ).toBe(true);
+    expect(wrapper.find('[title="柜台未回报报单时间时为「未知」，请以本地接收时间为准"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

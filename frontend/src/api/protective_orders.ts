@@ -14,13 +14,7 @@
 import { createApiRequester, queryString } from "./request";
 
 export type ProtectiveKind = "STOP_LOSS" | "TAKE_PROFIT";
-export type ProtectiveStatus =
-  | "ARMED"
-  | "TRIGGERED"
-  | "EXECUTING"
-  | "FILLED"
-  | "CANCELLED"
-  | "REJECTED";
+export type ProtectiveStatus = "ARMED" | "TRIGGERED" | "EXECUTING" | "FILLED" | "CANCELLED" | "REJECTED";
 export type TrailingMode = "NONE" | "TICKS" | "PERCENT" | "ATR";
 
 export interface ProtectiveOrderView {
@@ -142,13 +136,10 @@ export const protectiveOrdersApi = {
     if (params?.limit != null) query.limit = String(params.limit);
     return req<ProtectiveListResponse>("GET", queryString(query));
   },
-  create: (payload: ProtectiveCreatePayload) =>
-    req<ProtectiveOrderView>("POST", "", payload),
+  create: (payload: ProtectiveCreatePayload) => req<ProtectiveOrderView>("POST", "", payload),
   /** C08：单条改触发价/数量（仅 ARMED、非旧 trailing）。 */
-  update: (id: number, payload: ProtectivePatchPayload) =>
-    req<ProtectiveOrderView>("PATCH", `/${id}`, payload),
+  update: (id: number, payload: ProtectivePatchPayload) => req<ProtectiveOrderView>("PATCH", `/${id}`, payload),
   /** C09：OCO 组改价（同一事务；至少一项且必须产生变化）。 */
-  updateOco: (ocoGroup: string, payload: OcoUpdatePayload) =>
-    req<OcoUpdateResult>("PATCH", `/oco/${encodeURIComponent(ocoGroup)}`, payload),
+  updateOco: (ocoGroup: string, payload: OcoUpdatePayload) => req<OcoUpdateResult>("PATCH", `/oco/${encodeURIComponent(ocoGroup)}`, payload),
   cancel: (id: number) => req<ProtectiveOrderView>("POST", `/${id}/cancel`),
 };

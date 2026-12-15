@@ -1,16 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "index.html",
-    "tests/**/*.spec.ts"
-  ],
-  "project": [
-    "src/**/*.{ts,vue}",
-    "tests/**/*.{ts,vue}"
-  ],
-  "ignoreDependencies": [
-    "jscpd",
-    "vue-eslint-parser"
-  ],
+  "entry": ["index.html", "src/features/*/index.ts", "tests/**/*.spec.ts"],
+  "project": ["src/**/*.{ts,vue}", "tests/**/*.{ts,vue}"],
   "playwright": false
 }

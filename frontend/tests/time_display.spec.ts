@@ -1,12 +1,7 @@
 /** 时间展示纯函数：柜台原样、成交 UTC 转本地、缺失“未知”。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  brokerOrderTime,
-  brokerTradeTime,
-  localReceiveTime,
-  UNKNOWN_TIME_TEXT,
-} from "../src/lib/time_display";
+import { brokerOrderTime, brokerTradeTime, localReceiveTime, UNKNOWN_TIME_TEXT } from "../src/lib/time_display";
 
 describe("时间展示", () => {
   it("柜台订单时间 = TradingDay + InsertTime 原样拼接", () => {
@@ -34,8 +29,6 @@ describe("时间展示", () => {
     expect(localReceiveTime("not-a-time")).toBe("not-a-time");
     // 无时区 ISO 按本地时间展示，便于组件测试稳定
     expect(localReceiveTime("2026-11-14T01:02:03")).toBe("2026-11-14 01:02");
-    expect(localReceiveTime("2026-11-14T01:02:03", { seconds: true })).toBe(
-      "2026-11-14 01:02:03",
-    );
+    expect(localReceiveTime("2026-11-14T01:02:03", { seconds: true })).toBe("2026-11-14 01:02:03");
   });
 });

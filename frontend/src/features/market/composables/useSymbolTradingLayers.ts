@@ -13,21 +13,13 @@
 import { computed, ref, type ComputedRef } from "vue";
 import { useMessage } from "naive-ui";
 import { tradesApi, type TradeListItem } from "../../../api/trades";
-import {
-  protectiveOrdersApi,
-  type ProtectiveOrderView,
-} from "../../../api/protective_orders";
+import { protectiveOrdersApi, type ProtectiveOrderView } from "../../../api/protective_orders";
 import { marketApi, type BarRow, type RollEvent, type RollEventStatus } from "../../../api/market";
 import type { Position } from "../../../api/types";
 import { errorText } from "../../../lib/errors";
 import { fmt } from "../../../lib/format";
 import { KLINE_WINDOW_MAX } from "../../../lib/kline_window";
-import {
-  MANUAL_VIEW_RENEW_MS,
-  manualViewBadge,
-  parseManualViewResult,
-  type ManualViewState,
-} from "../../../lib/manual_view";
+import { MANUAL_VIEW_RENEW_MS, manualViewBadge, parseManualViewResult, type ManualViewState } from "../../../lib/manual_view";
 import {
   alignToTick,
   canEditProtectivePrice,
@@ -54,8 +46,7 @@ export interface SymbolTradingLayersOptions {
 export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
   const message = useMessage();
   const tradeAccounts = useTradeAccountsStore();
-  const { readOnly, symbol, bars, positions, activeContract, tickSize, openBlockedReason } =
-    options;
+  const { readOnly, symbol, bars, positions, activeContract, tickSize, openBlockedReason } = options;
 
   // ---- 成交标记 / 详情 ----------------------------------------------
   /** 当前账号最近成交（limit 500）：按品种过滤后对齐到当前周期 bar。
@@ -138,9 +129,7 @@ export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
     const rollMarkers = buildRollMarkers(markerBars.value, rollEvents.value);
     if (rollMarkers.length === 0) return tradeMarkers;
     if (tradeMarkers.length === 0) return rollMarkers;
-    return [...tradeMarkers, ...rollMarkers].sort(
-      (a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0),
-    );
+    return [...tradeMarkers, ...rollMarkers].sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0));
   });
 
   /** 账号切换/重新激活：拉取前同步清空旧账号成交标记（含作废在途请求）。
@@ -201,7 +190,11 @@ export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
     try {
       // 保护线只关心仍在保护中的单：显式 status=ARMED，避免历史已结束单占用
       // limit=500 名额把仍在保护中的单挤出（持仓较多时保护线会凭空消失）。
-      const resp = await protectiveOrdersApi.list({ account_id: accountId, status: "ARMED", limit: 500 });
+      const resp = await protectiveOrdersApi.list({
+        account_id: accountId,
+        status: "ARMED",
+        limit: 500,
+      });
       if (seq !== _protectiveSeq) return;
       protectiveRows.value = resp.protective_orders;
       protectiveError.value = null;
@@ -217,12 +210,7 @@ export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
    *  策略维护单（instance_id 非空）在图上同样只读，禁止拖动/二次确认/PATCH。 */
   const protectiveLines = computed<ProtectiveLine[]>(() =>
     protectiveRows.value
-      .filter(
-        (row) =>
-          row.status === "ARMED" &&
-          row.contract === activeContract.value &&
-          Number(row.trigger_price) > 0,
-      )
+      .filter((row) => row.status === "ARMED" && row.contract === activeContract.value && Number(row.trigger_price) > 0)
       .map((row) => ({
         id: row.id,
         contract: row.contract,
@@ -321,9 +309,7 @@ export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
         trigger_price: String(pending.price),
       });
       if (tradeAccounts.activeId !== accountId) return;
-      protectiveRows.value = protectiveRows.value.map((row) =>
-        row.id === updated.id ? updated : row,
-      );
+      protectiveRows.value = protectiveRows.value.map((row) => (row.id === updated.id ? updated : row));
       message.success(`${pending.row.kind === "STOP_LOSS" ? "止损价" : "止盈价"}已更新`);
       dragConfirmOpen.value = false;
       dragPending.value = null;
@@ -363,9 +349,7 @@ export function useSymbolTradingLayers(options: SymbolTradingLayersOptions) {
    *  状态文案不得宣称“实时”。 */
   const manualViewState = ref<ManualViewState>("idle");
   const manualViewReason = ref<string | null>(null);
-  const manualViewDisplay = computed(() =>
-    manualViewBadge(manualViewState.value, manualViewReason.value),
-  );
+  const manualViewDisplay = computed(() => manualViewBadge(manualViewState.value, manualViewReason.value));
   let _manualViewTimer: number | null = null;
   let _manualViewSeq = 0;
 

@@ -67,9 +67,7 @@ async function fillRequired(wrapper: ReturnType<typeof mountAccountsView>): Prom
 }
 
 function mdSessionSelect(wrapper: ReturnType<typeof mountAccountsView>) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "account-ctp-session-select")!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "account-ctp-session-select")!;
 }
 
 beforeEach(() => {
@@ -102,9 +100,7 @@ describe("AccountsView：CTP 服务窗口", () => {
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
     expect(mdSessionSelect(wrapper).props("value")).toBe("STANDARD");
-    expect(wrapper.get('[data-testid="account-ctp-session-hint"]').text()).toContain(
-      "不改变交易环境",
-    );
+    expect(wrapper.get('[data-testid="account-ctp-session-hint"]').text()).toContain("不改变交易环境");
 
     await fillRequired(wrapper);
     await wrapper.get('[data-testid="account-save"]').trigger("click");

@@ -51,8 +51,7 @@ export function useBacktestEquityChart(equity: Ref<EquityPoint[]>) {
           borderColor: colors.tooltipBorder,
           textStyle: { color: colors.tooltipText, fontSize: 11 },
           axisPointer: { lineStyle: { color: colors.axis } },
-          valueFormatter: (value: unknown) =>
-            Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
+          valueFormatter: (value: unknown) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
         },
         xAxis: {
           type: "time",

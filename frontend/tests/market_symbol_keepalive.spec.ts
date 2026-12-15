@@ -360,10 +360,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
     const addDocument = vi.spyOn(document, "addEventListener");
     const removeDocument = vi.spyOn(document, "removeEventListener");
     const listenerBalance = () =>
-      addWindow.mock.calls.length +
-      addDocument.mock.calls.length -
-      removeWindow.mock.calls.length -
-      removeDocument.mock.calls.length;
+      addWindow.mock.calls.length + addDocument.mock.calls.length - removeWindow.mock.calls.length - removeDocument.mock.calls.length;
     const baseline = listenerBalance();
 
     for (let i = 0; i < 10; i += 1) {
@@ -410,17 +407,11 @@ describe("列表↔详情 KeepAlive 往返", () => {
 
     // deactivated 期间收到账号切换广播：不得重建 MANUAL_VIEW/SSE。
     const sourcesBefore = FakeEventSource.instances.length;
-    const manualCallsBefore = fetchMock.mock.calls.filter((call) =>
-      String(call[0]).includes("/api/market/ctp/manual-view"),
-    ).length;
+    const manualCallsBefore = fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/market/ctp/manual-view")).length;
     window.dispatchEvent(new CustomEvent("trade-account-changed"));
     await flushPromises();
     expect(FakeEventSource.instances.length).toBe(sourcesBefore);
-    expect(
-      fetchMock.mock.calls.filter((call) =>
-        String(call[0]).includes("/api/market/ctp/manual-view"),
-      ).length,
-    ).toBe(manualCallsBefore);
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/market/ctp/manual-view")).length).toBe(manualCallsBefore);
 
     // 再回详情：重新 watchSymbol（复用缓存实例），并补一次 manual-view 续租。
     refreshQuote.mockClear();
@@ -430,11 +421,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
     expect(wrapper.findComponent(KLineChart).props("paused")).toBe(false);
     expect(FakeEventSource.instances.length).toBeGreaterThan(detailSources);
     expect(activeEventSources()).toBeLessThanOrEqual(1);
-    expect(
-      fetchMock.mock.calls.filter((call) =>
-        String(call[0]).includes("/api/market/ctp/manual-view"),
-      ).length,
-    ).toBeGreaterThan(manualCallsBefore);
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/market/ctp/manual-view")).length).toBeGreaterThan(manualCallsBefore);
     // 图表组件没有被重建。
     expect(initMock).toHaveBeenCalledTimes(1);
 
@@ -447,10 +434,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
     const market = useMarketStore();
     const releaseSymbol = vi.spyOn(market, "releaseSymbol");
     const watchSymbol = vi.spyOn(market, "watchSymbol");
-    const manualCalls = () =>
-      fetchMock.mock.calls.filter((call) =>
-        String(call[0]).includes("/api/market/ctp/manual-view"),
-      ).length;
+    const manualCalls = () => fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/market/ctp/manual-view")).length;
 
     // 真实路由离开详情：/market 没有 :symbol（KeepAlive 下组件不卸载）。
     const route = reactive(routeState);
@@ -482,8 +466,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
   });
 
   it("账号切换：拉取前同步清空旧账号成交标记", async () => {
-    tradeHandler = () =>
-      jsonResponse({ trades: [tradeRow()], account_id: 1, aggregate: false });
+    tradeHandler = () => jsonResponse({ trades: [tradeRow()], account_id: 1, aggregate: false });
     const { wrapper, vm } = await mountHarness();
     await switchTo(vm, "detail");
     await flushPromises();
@@ -516,9 +499,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
     // 阻断 rAF/兜底定时器自动 flush，制造「deactivate 前仍有积压」的窗口。
     vi.stubGlobal("requestAnimationFrame", () => 1);
     const market = useMarketStore();
-    const source = FakeEventSource.instances.filter(
-      (item) => !item.closed && item.url.includes("md.bar.rb"),
-    ).pop();
+    const source = FakeEventSource.instances.filter((item) => !item.closed && item.url.includes("md.bar.rb")).pop();
     expect(source).toBeTruthy();
     const finals: Array<[string, string]> = [
       ["2026-11-13T09:31:00", "3101"],
@@ -548,12 +529,7 @@ describe("列表↔详情 KeepAlive 往返", () => {
 
     await switchTo(vm, "market");
     const rows = market.bars["rb@1m"] ?? [];
-    expect(rows.map((row) => row.ts)).toEqual([
-      "2026-11-13T09:30:00",
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-      "2026-11-13T09:33:00",
-    ]);
+    expect(rows.map((row) => row.ts)).toEqual(["2026-11-13T09:30:00", "2026-11-13T09:31:00", "2026-11-13T09:32:00", "2026-11-13T09:33:00"]);
     expect(rows.map((row) => row.close)).toEqual([3005, 3101, 3102, 3103]);
     expect(market.hasPendingRealtime()).toBe(false);
 

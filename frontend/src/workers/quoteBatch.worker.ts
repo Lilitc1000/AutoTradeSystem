@@ -16,11 +16,7 @@
  */
 
 import type { QuoteSnapshot } from "../api/market";
-import {
-  parseQuoteBatch,
-  quoteContentKey,
-  QUOTE_BATCH_CHANNEL,
-} from "../lib/quote_batch";
+import { parseQuoteBatch, quoteContentKey, QUOTE_BATCH_CHANNEL } from "../lib/quote_batch";
 
 export interface QuoteBatchWorkerFrameRequest {
   type: "frame";
@@ -105,11 +101,7 @@ interface QuoteBatchWorkerScope {
  */
 function _isWorkerScope(): boolean {
   const scopeCtor = (globalThis as { WorkerGlobalScope?: unknown }).WorkerGlobalScope;
-  if (
-    typeof self !== "undefined" &&
-    typeof scopeCtor === "function" &&
-    self instanceof (scopeCtor as unknown as typeof Function)
-  ) {
+  if (typeof self !== "undefined" && typeof scopeCtor === "function" && self instanceof (scopeCtor as unknown as typeof Function)) {
     return true;
   }
   return typeof (globalThis as { importScripts?: unknown }).importScripts === "function";

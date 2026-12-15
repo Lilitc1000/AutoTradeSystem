@@ -32,13 +32,13 @@ export async function measureFps(page: Page, ms = 1000): Promise<number> {
 
 export async function waitForList(page: Page): Promise<void> {
   await page.waitForURL((url) => url.pathname === "/market", { timeout: 20_000 });
-  await expect(page.locator('[data-testid="market-card"]').first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('[data-testid="market-card"]').first()).toBeVisible({
+    timeout: 20_000,
+  });
   await page.waitForTimeout(400);
   const count = await page.locator('[data-testid="market-card"]').count();
   if (count < 50) {
-    await expect
-      .poll(() => page.locator('[data-testid="market-card"]').count(), { timeout: 20_000 })
-      .toBeGreaterThanOrEqual(50);
+    await expect.poll(() => page.locator('[data-testid="market-card"]').count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(50);
   }
 }
 

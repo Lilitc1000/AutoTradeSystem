@@ -50,20 +50,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** 策略详情页公共 mock：详情 + 实例列表 + 账号列表；写请求延迟后 500（保持页面）。 */
-async function installStrategyDetailMock(
-  page: Page,
-  postPattern: RegExp,
-  counter: { value: number },
-): Promise<void> {
-  await page.route(/\/api\/strategies\/instances$/, (route) =>
-    route.fulfill({ json: { instances: [] } }),
-  );
-  await page.route(/\/api\/strategies\/strat-e2e$/, (route) =>
-    route.fulfill({ json: DETAIL_E2E }),
-  );
-  await page.route(/\/api\/accounts$/, (route) =>
-    route.fulfill({ json: { accounts: [] } }),
-  );
+async function installStrategyDetailMock(page: Page, postPattern: RegExp, counter: { value: number }): Promise<void> {
+  await page.route(/\/api\/strategies\/instances$/, (route) => route.fulfill({ json: { instances: [] } }));
+  await page.route(/\/api\/strategies\/strat-e2e$/, (route) => route.fulfill({ json: DETAIL_E2E }));
+  await page.route(/\/api\/accounts$/, (route) => route.fulfill({ json: { accounts: [] } }));
   await page.route(postPattern, async (route) => {
     counter.value += 1;
     await sleep(800);
@@ -100,9 +90,7 @@ test.describe("F-102 双击只产生一次写请求", () => {
         },
       }),
     );
-    await page.route(/\/api\/strategies\/templates$/, (route) =>
-      route.fulfill({ json: { templates: [] } }),
-    );
+    await page.route(/\/api\/strategies\/templates$/, (route) => route.fulfill({ json: { templates: [] } }));
     await page.route(/\/api\/strategies\/ir\/validate$/, (route) =>
       route.fulfill({
         json: {
@@ -123,18 +111,13 @@ test.describe("F-102 双击只产生一次写请求", () => {
       await sleep(800);
       return route.fulfill({ status: 500, json: { detail: "e2e-only" } });
     });
-    await page.route(/\/api\/accounts$/, (route) =>
-      route.fulfill({ json: { accounts: [] } }),
-    );
+    await page.route(/\/api\/accounts$/, (route) => route.fulfill({ json: { accounts: [] } }));
 
     await page.goto("/strategies/new");
     await expect(page.getByTestId("wizard-instruments")).toBeVisible();
     // 默认品种由 liquidity_meta.default_symbols 回填；等回填完成再走下一步。
     await expect(page.getByTestId("wizard-instruments")).toContainText("螺纹钢");
-    await page
-      .locator('[data-testid="wizard-name"] input, input[data-testid="wizard-name"]')
-      .first()
-      .fill("F102 双击策略");
+    await page.locator('[data-testid="wizard-name"] input, input[data-testid="wizard-name"]').first().fill("F102 双击策略");
     await page.getByTestId("wizard-next").click();
     await expect(page.getByTestId("stage-chain")).toBeVisible();
     await page.getByTestId("wizard-next").click();

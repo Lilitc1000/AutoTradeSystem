@@ -22,10 +22,7 @@ import {
   treeKeysFromSymbols,
 } from "../src/lib/instrumentGroups";
 
-function instrument(
-  symbol: string,
-  overrides: Partial<InstrumentItem> = {},
-): InstrumentItem {
+function instrument(symbol: string, overrides: Partial<InstrumentItem> = {}): InstrumentItem {
   return {
     symbol,
     name: `${symbol}名`,
@@ -40,27 +37,29 @@ function instrument(
   };
 }
 
-function retail(
-  symbol: string,
-  grade: InstrumentItem["retail_grade"],
-  rank: number | null,
-  extra: Partial<InstrumentItem> = {},
-): InstrumentItem {
+function retail(symbol: string, grade: InstrumentItem["retail_grade"], rank: number | null, extra: Partial<InstrumentItem> = {}): InstrumentItem {
   return instrument(symbol, {
     liquidity_group: "RETAIL",
     retail_grade: grade,
     retail_rank: rank,
     default_selected: grade === "HIGH" || grade === "MEDIUM",
     retail_score: rank === null ? null : 12345678900 - rank * 1000,
-    retail_reason:
-      grade === "HIGH" ? "TOP20" : grade === "MEDIUM" ? "RANK_21_40" : grade === "LOW" ? "RANK_BEYOND_40" : "NO_SCORE",
+    retail_reason: grade === "HIGH" ? "TOP20" : grade === "MEDIUM" ? "RANK_21_40" : grade === "LOW" ? "RANK_BEYOND_40" : "NO_SCORE",
     ...extra,
   });
 }
 
 const NEW_ITEMS: InstrumentItem[] = [
-  instrument("IF", { liquidity_group: "GATE_500K", default_selected: false, retail_reason: "NOT_ELIGIBLE" }),
-  instrument("I", { liquidity_group: "GATE_100K", default_selected: false, retail_reason: "NOT_ELIGIBLE" }),
+  instrument("IF", {
+    liquidity_group: "GATE_500K",
+    default_selected: false,
+    retail_reason: "NOT_ELIGIBLE",
+  }),
+  instrument("I", {
+    liquidity_group: "GATE_100K",
+    default_selected: false,
+    retail_reason: "NOT_ELIGIBLE",
+  }),
   retail("rb", "HIGH", 1),
   retail("cu", "HIGH", 2),
   retail("ag", "MEDIUM", 21),
@@ -78,18 +77,8 @@ const NEW_META: LiquidityMeta = {
 describe("适当性三组（新响应）", () => {
   it("固定顺序、空组不返回、UNKNOWN 单列", () => {
     const groups = groupInstrumentsByLiquidity(NEW_ITEMS);
-    expect(groups.map((group) => group.group)).toEqual([
-      "GATE_500K",
-      "GATE_100K",
-      "RETAIL",
-      "UNKNOWN",
-    ]);
-    expect(groups.map((group) => group.label)).toEqual([
-      "50 万门槛",
-      "10 万门槛",
-      "散户可做",
-      "数据不足",
-    ]);
+    expect(groups.map((group) => group.group)).toEqual(["GATE_500K", "GATE_100K", "RETAIL", "UNKNOWN"]);
+    expect(groups.map((group) => group.label)).toEqual(["50 万门槛", "10 万门槛", "散户可做", "数据不足"]);
     expect(groups[0].symbols).toEqual(["IF"]);
     expect(groups[2].symbols).toEqual(["rb", "cu", "ag", "jd", "xx"]);
     expect(groups[3].symbols).toEqual(["zz"]);
@@ -140,9 +129,7 @@ describe("适当性三组（新响应）", () => {
 
   it("默认勾选以 liquidity_meta.default_symbols 为准，且只含存在的品种", () => {
     expect(defaultLiquiditySymbols(NEW_ITEMS, NEW_META)).toEqual(["rb", "cu", "ag"]);
-    expect(
-      defaultLiquiditySymbols(NEW_ITEMS, { default_symbols: ["rb", "not-exist"] }),
-    ).toEqual(["rb"]);
+    expect(defaultLiquiditySymbols(NEW_ITEMS, { default_symbols: ["rb", "not-exist"] })).toEqual(["rb"]);
   });
 
   it("无 meta 时用逐条 default_selected；门槛组永不默认", () => {
@@ -156,15 +143,9 @@ describe("适当性三组（新响应）", () => {
     expect(buildLiquidityNotice({ stale: true, stale_reason: "STALE", as_of: "2026-11-10" })).toBe(
       "流动性快照已过期（交易日 2026-11-10），默认不勾选品种，请手动选择。",
     );
-    expect(buildLiquidityNotice({ stale: true, stale_reason: "NO_SNAPSHOT" })).toBe(
-      "流动性数据尚未生成，默认不勾选品种，请手动选择。",
-    );
-    expect(buildLiquidityNotice({ stale: true, stale_reason: "MAP_UNAVAILABLE" })).toBe(
-      "适当性门槛映射不可用，默认不勾选品种，请手动选择。",
-    );
-    expect(buildLiquidityNotice({ stale: true, stale_reason: "UNKNOWN_CODE" })).toBe(
-      "流动性数据不可用，默认不勾选品种，请手动选择。",
-    );
+    expect(buildLiquidityNotice({ stale: true, stale_reason: "NO_SNAPSHOT" })).toBe("流动性数据尚未生成，默认不勾选品种，请手动选择。");
+    expect(buildLiquidityNotice({ stale: true, stale_reason: "MAP_UNAVAILABLE" })).toBe("适当性门槛映射不可用，默认不勾选品种，请手动选择。");
+    expect(buildLiquidityNotice({ stale: true, stale_reason: "UNKNOWN_CODE" })).toBe("流动性数据不可用，默认不勾选品种，请手动选择。");
   });
 });
 

@@ -51,9 +51,7 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
     await login(page);
 
     // 释放容量夹具（上一文件异常残留时兜底），保证预检容量充足。
-    for (const row of (await listAccounts(page)).filter((item) =>
-      item.name.startsWith(CAPACITY_PREFIX),
-    )) {
+    for (const row of (await listAccounts(page)).filter((item) => item.name.startsWith(CAPACITY_PREFIX))) {
       expect((await page.request.delete(`/api/accounts/${row.id}`)).ok()).toBeTruthy();
     }
 
@@ -80,27 +78,17 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
 
     try {
       await page.goto("/accounts");
-      await page
-        .getByTestId("account-row")
-        .filter({ hasText: TARGET })
-        .getByTestId("account-activate")
-        .click();
+      await page.getByTestId("account-row").filter({ hasText: TARGET }).getByTestId("account-activate").click();
 
       const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
       await expect(modal).toBeVisible();
-      await expect(modal.getByTestId("account-switch-active-instances")).toContainText(
-        "有 1 个策略实例正在运行",
-      );
-      await expect(modal.getByTestId("account-switch-active-instances")).toContainText(
-        "退出中（保护执行）",
-      );
+      await expect(modal.getByTestId("account-switch-active-instances")).toContainText("有 1 个策略实例正在运行");
+      await expect(modal.getByTestId("account-switch-active-instances")).toContainText("退出中（保护执行）");
 
       await modal.getByTestId("account-switch-stop-instances").click();
 
       // 请求载荷：显式转保护（不是旧的“停止实例”语义）。
-      await expect
-        .poll(() => activateRequests.length, { message: "未发起 activate 请求" })
-        .toBe(1);
+      await expect.poll(() => activateRequests.length, { message: "未发起 activate 请求" }).toBe(1);
       expect(activateRequests[0]).toEqual({ stop_instances: true });
 
       // 成功 toast 必须同时说明转入退出中（保护执行）与旧账号继续保护。
@@ -115,10 +103,7 @@ test.describe("账号切换：DRAINING 与旧账号保留（W-MA-E 真实后端�
       const targetCard = page.getByTestId("account-row").filter({ hasText: TARGET });
       const oldCard = page.getByTestId("account-row").filter({ hasText: ACTIVE });
       await expect(targetCard.getByTestId("account-state")).toHaveText("使用中");
-      await expect(targetCard.getByTestId("account-state")).toHaveAttribute(
-        "data-runtime-state",
-        "ACTIVE",
-      );
+      await expect(targetCard.getByTestId("account-state")).toHaveAttribute("data-runtime-state", "ACTIVE");
       await expect(oldCard.getByTestId("account-state")).toHaveText("保护中");
       await expect(oldCard.getByTestId("account-retained-reasons")).toContainText("保护单");
       await expect(modal).toBeHidden();

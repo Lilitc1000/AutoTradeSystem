@@ -6,66 +6,64 @@
 import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(
-  () => {
-    const chartState = {
-      dataList: [] as unknown[],
-      loader: null as null | {
-        getBars: (params: { callback: (data: unknown[]) => void }) => void;
-        subscribeBar?: (params: { callback: (data: unknown) => void }) => void;
-        unsubscribeBar?: () => void;
+const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(() => {
+  const chartState = {
+    dataList: [] as unknown[],
+    loader: null as null | {
+      getBars: (params: { callback: (data: unknown[]) => void }) => void;
+      subscribeBar?: (params: { callback: (data: unknown) => void }) => void;
+      unsubscribeBar?: () => void;
+    },
+    barCallback: null as null | ((data: unknown) => void),
+    pushes: [] as unknown[],
+    /** onVisibleRangeChange 回调（paused 用例手动触发可视范围变化）。 */
+    rangeHandler: null as null | (() => void),
+  };
+  const runLoader = () => {
+    chartState.loader?.getBars({
+      callback: (data: unknown[]) => {
+        chartState.dataList = data;
       },
-      barCallback: null as null | ((data: unknown) => void),
-      pushes: [] as unknown[],
-      /** onVisibleRangeChange 回调（paused 用例手动触发可视范围变化）。 */
-      rangeHandler: null as null | (() => void),
-    };
-    const runLoader = () => {
-      chartState.loader?.getBars({
-        callback: (data: unknown[]) => {
-          chartState.dataList = data;
-        },
-      });
-    };
-    const chartMock = {
-      setSymbol: vi.fn(),
-      setPeriod: vi.fn(),
-      setDataLoader: vi.fn((loader: typeof chartState.loader) => {
-        chartState.loader = loader;
-        runLoader();
-        const push = (data: unknown) => {
-          chartState.pushes.push(data);
-        };
-        chartState.barCallback = push;
-        loader?.subscribeBar?.({ callback: push });
-      }),
-      resetData: vi.fn(() => runLoader()),
-      getDataList: vi.fn(() => chartState.dataList),
-      getBarSpace: vi.fn(() => ({ bar: 6, halfBar: 3, gapBar: 1, halfGapBar: 0 })),
-      getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
-      scrollToTimestamp: vi.fn(),
-      setStyles: vi.fn(),
-      subscribeAction: vi.fn((name: string, handler: () => void) => {
-        if (name === "onVisibleRangeChange") chartState.rangeHandler = handler;
-      }),
-      unsubscribeAction: vi.fn(),
-      removeIndicator: vi.fn(),
-      createIndicator: vi.fn(),
-      getOverlays: vi.fn(() => []),
-      removeOverlay: vi.fn(),
-      createOverlay: vi.fn(),
-      convertToPixel: vi.fn(() => ({ x: 10, y: 10 })),
-      convertFromPixel: vi.fn(() => ({ dataIndex: 0 })),
-    };
-    return {
-      chartState,
-      chartMock,
-      initMock: vi.fn(() => chartMock),
-      disposeMock: vi.fn(),
-      registerOverlayMock: vi.fn(),
-    };
-  },
-);
+    });
+  };
+  const chartMock = {
+    setSymbol: vi.fn(),
+    setPeriod: vi.fn(),
+    setDataLoader: vi.fn((loader: typeof chartState.loader) => {
+      chartState.loader = loader;
+      runLoader();
+      const push = (data: unknown) => {
+        chartState.pushes.push(data);
+      };
+      chartState.barCallback = push;
+      loader?.subscribeBar?.({ callback: push });
+    }),
+    resetData: vi.fn(() => runLoader()),
+    getDataList: vi.fn(() => chartState.dataList),
+    getBarSpace: vi.fn(() => ({ bar: 6, halfBar: 3, gapBar: 1, halfGapBar: 0 })),
+    getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
+    scrollToTimestamp: vi.fn(),
+    setStyles: vi.fn(),
+    subscribeAction: vi.fn((name: string, handler: () => void) => {
+      if (name === "onVisibleRangeChange") chartState.rangeHandler = handler;
+    }),
+    unsubscribeAction: vi.fn(),
+    removeIndicator: vi.fn(),
+    createIndicator: vi.fn(),
+    getOverlays: vi.fn(() => []),
+    removeOverlay: vi.fn(),
+    createOverlay: vi.fn(),
+    convertToPixel: vi.fn(() => ({ x: 10, y: 10 })),
+    convertFromPixel: vi.fn(() => ({ dataIndex: 0 })),
+  };
+  return {
+    chartState,
+    chartMock,
+    initMock: vi.fn(() => chartMock),
+    disposeMock: vi.fn(),
+    registerOverlayMock: vi.fn(),
+  };
+});
 
 vi.mock("klinecharts", () => ({
   init: initMock,
@@ -79,23 +77,21 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 });
 
 import type { BarRow } from "../src/api/market";
-import { mountKLineChart } from "./helpers/chart";
-
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
+import { mountKLineChart, resetKlineMockState, stubSyncRaf } from "./helpers/chart";
 
 function bar(ts: string, close = 100): BarRow {
-  return { ts, open: close, high: close + 1, low: close - 1, close, volume: 10, open_interest: null };
+  return {
+    ts,
+    open: close,
+    high: close + 1,
+    low: close - 1,
+    close,
+    volume: 10,
+    open_interest: null,
+  };
 }
 
-const BARS: BarRow[] = [
-  bar("2026-11-13T09:30:00", 100),
-  bar("2026-11-13T09:31:00", 101),
-  bar("2026-11-13T09:32:00", 102),
-];
+const BARS: BarRow[] = [bar("2026-11-13T09:30:00", 100), bar("2026-11-13T09:31:00", 101), bar("2026-11-13T09:32:00", 102)];
 
 function mountRealtimeChart(bars: BarRow[] = BARS) {
   return mountKLineChart({ bars });
@@ -107,20 +103,8 @@ beforeEach(() => {
   chartState.barCallback = null;
   chartState.pushes = [];
   chartState.rangeHandler = null;
-  initMock.mockClear();
-  disposeMock.mockClear();
-  registerOverlayMock.mockClear();
-  for (const value of Object.values(chartMock)) {
-    if (typeof value === "function" && "mockClear" in value) {
-      (value as { mockClear: () => void }).mockClear();
-    }
-  }
-  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  });
-  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  resetKlineMockState(chartMock, [initMock, disposeMock, registerOverlayMock]);
+  stubSyncRaf();
 });
 
 afterEach(() => {

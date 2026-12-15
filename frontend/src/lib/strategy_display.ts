@@ -10,7 +10,7 @@
 
 import type { InstanceSummary, StrategyBrief, StrategyInstance } from "../api/strategies";
 
-export const ACTIVE_INSTANCE_STATUSES = ["STARTING", "RECOVERING", "RUNNING"] as const;
+const ACTIVE_INSTANCE_STATUSES = ["STARTING", "RECOVERING", "RUNNING"] as const;
 
 export type StrategyRunState = "running" | "stopped" | "mixed";
 
@@ -22,19 +22,12 @@ export function isActiveInstanceStatus(status: string): boolean {
 export function summarizeInstances(statuses: string[]): InstanceSummary {
   const total = statuses.length;
   const running = statuses.filter(isActiveInstanceStatus).length;
-  const state: StrategyRunState = running > 0
-    ? "running"
-    : total === 0 || statuses.every((status) => status === "STOPPED")
-      ? "stopped"
-      : "mixed";
+  const state: StrategyRunState = running > 0 ? "running" : total === 0 || statuses.every((status) => status === "STOPPED") ? "stopped" : "mixed";
   return { total, running, mixed: running > 0 && running < total, status: state };
 }
 
 /** 列表/详情共用的运行状态：优先后端聚合，缺失时用实例本地聚合。 */
-export function runStateOf(
-  summary: InstanceSummary | null | undefined,
-  instances?: StrategyInstance[] | null,
-): InstanceSummary {
+export function runStateOf(summary: InstanceSummary | null | undefined, instances?: StrategyInstance[] | null): InstanceSummary {
   if (summary) return summary;
   return summarizeInstances((instances ?? []).map((item) => item.status));
 }
@@ -46,10 +39,7 @@ export function runStateLabel(state: StrategyRunState): string {
 }
 
 /** 品种/周期摘要，如“5 个品种 · 3 个周期”；没有实例时标注周期未配置。 */
-export function strategySummaryText(
-  universe: string[] | null | undefined,
-  instances: StrategyInstance[] | null | undefined,
-): string {
+export function strategySummaryText(universe: string[] | null | undefined, instances: StrategyInstance[] | null | undefined): string {
   const symbols = new Set<string>();
   for (const symbol of universe ?? []) {
     const text = String(symbol ?? "").trim();
@@ -70,10 +60,7 @@ export function strategySummaryText(
 }
 
 /** 该策略的实例（`strategy_pk` 与详情 `id` 对应）。 */
-export function instancesOf(
-  instances: StrategyInstance[] | null | undefined,
-  strategyPk: number | null | undefined,
-): StrategyInstance[] {
+export function instancesOf(instances: StrategyInstance[] | null | undefined, strategyPk: number | null | undefined): StrategyInstance[] {
   if (strategyPk === null || strategyPk === undefined) return [];
   return (instances ?? []).filter((item) => item.strategy_pk === strategyPk);
 }

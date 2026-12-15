@@ -1,20 +1,7 @@
 <script setup lang="ts">
 /** 用户管理（M4-F-1）：创建/角色/禁用/实盘授权/配额/重置密码。 */
 import { computed, onMounted, reactive, ref } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NInput,
-  NInputNumber,
-  NModal,
-  NSelect,
-  NSpace,
-  NSpin,
-  NSwitch,
-  NTag,
-  useMessage,
-} from "naive-ui";
+import { NAlert, NButton, NCard, NInput, NInputNumber, NModal, NSelect, NSpace, NSpin, NSwitch, NTag, useMessage } from "naive-ui";
 import { usersApi, type UserQuota, type UserRole, type UserStatus, type UserView } from "../../api/users";
 import { errorText } from "../../lib/errors";
 
@@ -244,8 +231,7 @@ onMounted(refresh);
     <n-card style="margin-bottom: var(--page-gap)">
       <div class="hint">
         管理员可管理所有用户；普通用户只能看到自己的策略、实例与回测。禁用后旧会话立即失效。
-        实盘授权控制绑定实盘账号的策略实例启动/手动报单；仿真账号不受影响（仍要求账号状态正常）。
-        实盘授权不替代策略隔离与账号隔离机制。
+        实盘授权控制绑定实盘账号的策略实例启动/手动报单；仿真账号不受影响（仍要求账号状态正常）。 实盘授权不替代策略隔离与账号隔离机制。
       </div>
 
       <div class="table-wrap">
@@ -283,8 +269,8 @@ onMounted(refresh);
                 </n-tag>
               </td>
               <td class="quota-cell">
-                策略 {{ user.quota.max_strategies }} / 实例 {{ user.quota.max_instances }}
-                / 实盘 {{ user.quota.max_live_instances }} / 日回测 {{ user.quota.max_daily_backtests }}
+                策略 {{ user.quota.max_strategies }} / 实例 {{ user.quota.max_instances }} / 实盘 {{ user.quota.max_live_instances }} / 日回测
+                {{ user.quota.max_daily_backtests }}
               </td>
               <td class="dim">{{ formatAt(user.last_login_at) }}</td>
               <td>
@@ -292,13 +278,7 @@ onMounted(refresh);
                   <n-button size="tiny" data-testid="user-edit" @click="openEdit(user)">权限</n-button>
                   <n-button size="tiny" data-testid="user-quota" @click="openQuota(user)">配额</n-button>
                   <n-button size="tiny" data-testid="user-reset" @click="openPassword(user)">重置密码</n-button>
-                  <n-button
-                    size="tiny"
-                    type="error"
-                    data-testid="user-delete"
-                    :disabled="user.role === 'admin' && adminCount <= 1"
-                    @click="remove(user)"
-                  >
+                  <n-button size="tiny" type="error" data-testid="user-delete" :disabled="user.role === 'admin' && adminCount <= 1" @click="remove(user)">
                     删除
                   </n-button>
                 </n-space>
@@ -328,7 +308,13 @@ onMounted(refresh);
           {{ modalError }}
         </n-alert>
         <n-input v-model:value="createForm.username" data-testid="user-create-username" placeholder="用户名" />
-        <n-input v-model:value="createForm.password" data-testid="user-create-password" type="password" show-password-on="click" placeholder="初始密码（至少 8 位）" />
+        <n-input
+          v-model:value="createForm.password"
+          data-testid="user-create-password"
+          type="password"
+          show-password-on="click"
+          placeholder="初始密码（至少 8 位）"
+        />
         <n-select v-model:value="createForm.role" :options="roleOptions" />
         <n-space align="center">
           <n-switch v-model:value="createForm.live_enabled" />
@@ -504,6 +490,10 @@ onMounted(refresh);
   margin-top: 8px;
 }
 @media (max-width: 760px) {
-  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
 }
 </style>

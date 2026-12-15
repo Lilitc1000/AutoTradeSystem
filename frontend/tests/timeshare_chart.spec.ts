@@ -127,9 +127,7 @@ describe("TimeShareChart 空态与首帧渲染", () => {
     await nextTick();
 
     expect(wrapper.text()).toContain("当日分时数据暂缺");
-    expect(wrapper.get('[data-testid="timeshare-chart"]').attributes("style") ?? "").toContain(
-      "display: none",
-    );
+    expect(wrapper.get('[data-testid="timeshare-chart"]').attributes("style") ?? "").toContain("display: none");
     expect(chartMock.clear).toHaveBeenCalled();
 
     wrapper.unmount();

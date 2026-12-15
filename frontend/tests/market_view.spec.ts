@@ -9,18 +9,9 @@ import MarketView from "../src/features/market/MarketView.vue";
 import Sparkline from "../src/components/Sparkline.vue";
 import { useMarketStore } from "../src/stores/market";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../src/lib/market_list_cache";
-import {
-  isSymbolViewPrefetched,
-  resetSymbolViewPrefetch,
-} from "../src/lib/route_prefetch";
+import { isSymbolViewPrefetched, resetSymbolViewPrefetch } from "../src/lib/route_prefetch";
 import type { InstrumentItem, QuoteSnapshot } from "../src/api/market";
-import {
-  LIST_POLL_MS,
-  LIST_POLL_QUIET_MS,
-  LIST_SPARK_MS,
-  LIST_SPARK_QUIET_MS,
-  TRADING_DAY_CHECK_MS,
-} from "../src/lib/market_cadence";
+import { LIST_POLL_MS, LIST_POLL_QUIET_MS, LIST_SPARK_MS, LIST_SPARK_QUIET_MS, TRADING_DAY_CHECK_MS } from "../src/lib/market_cadence";
 import { currentTradingDay } from "../src/lib/trading_sessions";
 import { localIso } from "../src/lib/list_sparkline";
 import { jsonResponse } from "./helpers/http";
@@ -65,9 +56,7 @@ class IntersectionObserverStub {
   /** 一次滚动：按 visible 判定每个被观察卡片是否进入视口，聚合成一次回调。 */
   trigger(visible: (el: Element) => boolean): void {
     this.callback(
-      this.elements.map(
-        (target) => ({ target, isIntersecting: visible(target) }) as IntersectionObserverEntry,
-      ),
+      this.elements.map((target) => ({ target, isIntersecting: visible(target) }) as IntersectionObserverEntry),
       this as unknown as IntersectionObserver,
     );
   }
@@ -89,12 +78,7 @@ class FakeEventSource {
   }
 }
 
-function batchEntry(
-  symbol: string,
-  last: string,
-  ts: string,
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function batchEntry(symbol: string, last: string, ts: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     symbol,
     ts,
@@ -111,11 +95,7 @@ function batchEntry(
 }
 
 /** 发一条列表批量行情帧（md.quotes.batch）：一帧可含多个品种。 */
-function emitBatch(
-  source: FakeEventSource,
-  entries: Array<Record<string, unknown>>,
-  overrides: Record<string, unknown> = {},
-): void {
+function emitBatch(source: FakeEventSource, entries: Array<Record<string, unknown>>, overrides: Record<string, unknown> = {}): void {
   const quotes = Object.fromEntries(entries.map((entry) => [String(entry.symbol), entry]));
   source.onmessage?.({
     data: JSON.stringify({
@@ -228,8 +208,7 @@ afterEach(() => {
 
 describe("MarketView 列表状态", () => {
   it("品种加载失败：显示区域错误 + 重试；重试成功后不再显示错误", async () => {
-    instrumentsHandler = async () =>
-      ({ ok: false, status: 500, text: async () => "boom" }) as Response;
+    instrumentsHandler = async () => ({ ok: false, status: 500, text: async () => "boom" }) as Response;
     const wrapper = await mountMarketView();
 
     expect(wrapper.get('[data-testid="market-error"]').text()).toContain("品种列表加载失败");
@@ -273,10 +252,7 @@ describe("MarketView 列表状态", () => {
   });
 
   it("搜索计数随筛选联动，空态可一键清除搜索（U-10）", async () => {
-    const list = [
-      instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷" }),
-    ];
+    const list = [instrument({ symbol: "rb", name: "螺纹钢" }), instrument({ symbol: "hc", name: "热卷" })];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountMarketView();
 
@@ -326,8 +302,7 @@ describe("MarketView 列表状态", () => {
 
   it("重试请求在途时卸载：完成回调同样不得重建 watchQuotes（离页不复活 SSE）", async () => {
     // 首屏加载失败：页面出现重试入口，此时尚未建立批量行情订阅。
-    instrumentsHandler = async () =>
-      ({ ok: false, status: 500, text: async () => "boom" }) as Response;
+    instrumentsHandler = async () => ({ ok: false, status: 500, text: async () => "boom" }) as Response;
 
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -409,7 +384,12 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
   it("高频 tick 到达时点击同步触发路由；合并窗口后价格更新", async () => {
     const list = [
       instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷", today_closes: [3000, 3002], today_ts: [tradingTs(9, 0), tradingTs(9, 5)] }),
+      instrument({
+        symbol: "hc",
+        name: "热卷",
+        today_closes: [3000, 3002],
+        today_ts: [tradingTs(9, 0), tradingTs(9, 5)],
+      }),
     ];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountMarketView();
@@ -418,9 +398,7 @@ describe("MarketView 列表响应性（点击不被加载遮罩阻塞）", () =>
 
     // 一个合并窗口内灌入 60 帧（模拟 86 品种高频 tick），列表尚未重渲染。
     for (let i = 0; i < 60; i += 1) {
-      emitBatch(source, [
-        batchEntry(i % 2 === 0 ? "rb" : "hc", String(3000 + i), "2026-11-13T09:59:55"),
-      ]);
+      emitBatch(source, [batchEntry(i % 2 === 0 ? "rb" : "hc", String(3000 + i), "2026-11-13T09:59:55")]);
     }
     expect(market.quotes).toEqual({});
 
@@ -511,10 +489,7 @@ describe("MarketView 实时走势", () => {
     instrumentsHandler = async () => jsonResponse({ instruments: [rb, hc] });
     const wrapper = await mountMarketView();
     const source = FakeEventSource.instances[FakeEventSource.instances.length - 1];
-    const streak = (symbol: string) =>
-      wrapper
-        .findAllComponents(Sparkline)
-        .find((item) => item.props("symbol") === symbol)!;
+    const streak = (symbol: string) => wrapper.findAllComponents(Sparkline).find((item) => item.props("symbol") === symbol)!;
 
     const rbValues = streak("rb").props("values");
     const hcBefore = streak("hc").props("values");
@@ -532,9 +507,7 @@ describe("MarketView 实时走势", () => {
   });
 
   it("列表页只建一条 SSE 连接并订阅 md.quotes.batch（86 品种不分块）", async () => {
-    const instruments = Array.from({ length: 86 }, (_, i) =>
-      instrument({ symbol: `s${i}`, name: `品种${i}` }),
-    );
+    const instruments = Array.from({ length: 86 }, (_, i) => instrument({ symbol: `s${i}`, name: `品种${i}` }));
     instrumentsHandler = async () => jsonResponse({ instruments });
     await mountMarketView();
 
@@ -685,10 +658,7 @@ describe("MarketView 详情模块空闲预取", () => {
 
 describe("MarketView 分批刷新优先集", () => {
   it("视口内卡片进入 store 优先集，滚出后移出（滚动不重建卡片 DOM）", async () => {
-    const list = [
-      instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷" }),
-    ];
+    const list = [instrument({ symbol: "rb", name: "螺纹钢" }), instrument({ symbol: "hc", name: "热卷" })];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountMarketView();
     const market = useMarketStore();
@@ -715,10 +685,7 @@ describe("MarketView 分批刷新优先集", () => {
   });
 
   it("搜索命中品种加入优先集（不改变分组与筛选结果）", async () => {
-    const list = [
-      instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷" }),
-    ];
+    const list = [instrument({ symbol: "rb", name: "螺纹钢" }), instrument({ symbol: "hc", name: "热卷" })];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountMarketView();
     const market = useMarketStore();
@@ -786,10 +753,7 @@ describe("MarketView 交易日巡检（长驻页面跨日）", () => {
   });
 
   it("同日巡检不触发；跨日触发 loadInstruments 刷新走势，不重建 SSE/卡片节点", async () => {
-    const list = [
-      instrument({ symbol: "rb", name: "螺纹钢" }),
-      instrument({ symbol: "hc", name: "热卷" }),
-    ];
+    const list = [instrument({ symbol: "rb", name: "螺纹钢" }), instrument({ symbol: "hc", name: "热卷" })];
     instrumentsHandler = async () => jsonResponse({ instruments: list });
     const wrapper = await mountMarketView();
     const market = useMarketStore();

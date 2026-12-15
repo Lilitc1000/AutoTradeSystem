@@ -98,42 +98,102 @@ describe("触发价边界（与 C07/C08 同口径）", () => {
 
   it("边界值合法，越界返回中文原因", () => {
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 2999, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 2999,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toBeNull();
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 3000, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 3000,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toContain("多头止损触发价需 ≤ 持仓均价−1tick");
 
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "TAKE_PROFIT", price: 3001, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "TAKE_PROFIT",
+        price: 3001,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toBeNull();
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "TAKE_PROFIT", price: 3000.5, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "TAKE_PROFIT",
+        price: 3000.5,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toContain("触发价需按最小变动价位");
 
     expect(
-      validateTriggerPrice({ direction: "SHORT", kind: "STOP_LOSS", price: 3000, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "SHORT",
+        kind: "STOP_LOSS",
+        price: 3000,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toContain("空头止损触发价需 ≥ 持仓均价+1tick");
     expect(
-      validateTriggerPrice({ direction: "SHORT", kind: "TAKE_PROFIT", price: 3000, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "SHORT",
+        kind: "TAKE_PROFIT",
+        price: 3000,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toContain("空头止盈触发价需 ≤ 持仓均价−1tick");
   });
 
   it("均价不可用只校验 tick（后端仍兜底）", () => {
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 9999, avgPrice: null, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 9999,
+        avgPrice: null,
+        tickSize: 1,
+      }),
     ).toBeNull();
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 9999.5, avgPrice: null, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 9999.5,
+        avgPrice: null,
+        tickSize: 1,
+      }),
     ).toContain("最小变动价位");
   });
 
   it("非正数/缺 tick 被拦截", () => {
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 0, avgPrice: 3000, tickSize: 1 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 0,
+        avgPrice: 3000,
+        tickSize: 1,
+      }),
     ).toBe("触发价必须为正数");
     expect(
-      validateTriggerPrice({ direction: "LONG", kind: "STOP_LOSS", price: 2999, avgPrice: 3000, tickSize: 0 }),
+      validateTriggerPrice({
+        direction: "LONG",
+        kind: "STOP_LOSS",
+        price: 2999,
+        avgPrice: 3000,
+        tickSize: 0,
+      }),
     ).toContain("最小变动价位");
   });
 });

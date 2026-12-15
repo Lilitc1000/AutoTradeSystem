@@ -35,10 +35,7 @@ function _isRecord(value: unknown): value is Record<string, unknown> {
  * `symbols` 给定时只保留列表当前订阅的品种：迟到的旧列表帧/串线帧不得往
  * 其他品种写 quotes/tickSeries。
  */
-export function parseQuoteBatch(
-  payload: unknown,
-  symbols: readonly string[] | null = null,
-): QuoteBatchFrame | null {
+export function parseQuoteBatch(payload: unknown, symbols: readonly string[] | null = null): QuoteBatchFrame | null {
   if (!_isRecord(payload)) return null;
   // type 缺省视为字段扩展容错（发布端扩展/旧版本）；显式给了就必须匹配。
   if (payload.type !== undefined && payload.type !== "quotes.batch") return null;

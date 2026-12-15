@@ -111,15 +111,7 @@ const {
   <div class="wizard">
     <div class="page-head">
       <div class="head-left">
-        <n-button
-          size="small"
-          quaternary
-          :disabled="submitting"
-          data-testid="wizard-back"
-          @click="router.push('/strategies')"
-        >
-          ← 策略库
-        </n-button>
+        <n-button size="small" quaternary :disabled="submitting" data-testid="wizard-back" @click="router.push('/strategies')"> ← 策略库 </n-button>
         <div>
           <div class="page-title">新建策略</div>
           <div class="page-sub">类型与品种 → 规则与阶段 → 参数与确认</div>
@@ -133,13 +125,7 @@ const {
       <n-step title="参数与确认" description="只读链路 / 参数表单" />
     </n-steps>
 
-    <n-alert
-      v-if="showIssues && issues.length"
-      type="warning"
-      :bordered="false"
-      class="page-alert"
-      data-testid="wizard-issue-summary"
-    >
+    <n-alert v-if="showIssues && issues.length" type="warning" :bordered="false" class="page-alert" data-testid="wizard-issue-summary">
       <div class="issue-head">{{ issueSummary }}</div>
       <div
         v-for="(issue, index) in issues"
@@ -154,13 +140,7 @@ const {
       </div>
     </n-alert>
 
-    <n-alert
-      v-if="submitError"
-      type="error"
-      :bordered="false"
-      class="page-alert"
-      data-testid="wizard-submit-error"
-    >
+    <n-alert v-if="submitError" type="error" :bordered="false" class="page-alert" data-testid="wizard-submit-error">
       {{ submitError }}
     </n-alert>
 
@@ -178,12 +158,7 @@ const {
 
             <template v-if="creationMode === 'common'">
               <n-form-item label="常用策略来源">
-                <n-select
-                  v-model:value="commonSource"
-                  :options="commonOptions"
-                  :loading="templatesLoading"
-                  data-testid="wizard-common-source"
-                />
+                <n-select v-model:value="commonSource" :options="commonOptions" :loading="templatesLoading" data-testid="wizard-common-source" />
               </n-form-item>
               <n-alert v-if="templatesError" type="warning" :bordered="false" class="page-alert">
                 <div class="alert-row">
@@ -212,18 +187,10 @@ const {
                 模板策略由系统自动生成执行计划与代码入口（代码策略），无需在此填写规则或执行计划。
               </n-alert>
             </template>
-            <div v-else class="mode-hint">
-              自定义策略使用代码编辑器编辑代码，并必须填写执行计划元数据；不提供规则/条件/状态机表单。
-            </div>
+            <div v-else class="mode-hint">自定义策略使用代码编辑器编辑代码，并必须填写执行计划元数据；不提供规则/条件/状态机表单。</div>
 
             <n-form-item label="策略名称" required :data-issue-field="'name'">
-              <n-input
-                v-model:value="name"
-                maxlength="40"
-                show-count
-                placeholder="例如：15m 趋势 + 60m 过滤"
-                data-testid="wizard-name"
-              />
+              <n-input v-model:value="name" maxlength="40" show-count placeholder="例如：15m 趋势 + 60m 过滤" data-testid="wizard-name" />
               <div v-for="(message, index) in fieldMessages('name')" :key="index" class="field-error">
                 {{ message }}
               </div>
@@ -252,9 +219,7 @@ const {
                 <n-alert v-if="liquidityNotice" type="warning" :bordered="false" class="liquidity-notice">
                   {{ liquidityNotice }}
                 </n-alert>
-                <div class="field-hint">
-                  默认勾选常用评级，可手动调整。
-                </div>
+                <div class="field-hint">默认勾选常用评级，可手动调整。</div>
                 <div v-for="(message, index) in fieldMessages('universe')" :key="index" class="field-error">
                   {{ message }}
                 </div>
@@ -266,13 +231,17 @@ const {
         <!-- ② 规则与阶段 -->
         <div v-else-if="step === 2" class="step-body">
           <template v-if="isTemplate">
-            <n-alert type="info" :bordered="false" class="page-alert">
-              模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。
-            </n-alert>
+            <n-alert type="info" :bordered="false" class="page-alert"> 模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。 </n-alert>
             <div class="rule-grid">
-              <div class="rule-item"><span class="rule-label">模板</span><span>{{ selectedTemplate?.name }}</span></div>
-              <div class="rule-item"><span class="rule-label">说明</span><span>{{ selectedTemplate?.description || "—" }}</span></div>
-              <div class="rule-item"><span class="rule-label">品种</span><span>{{ universeText }}</span></div>
+              <div class="rule-item">
+                <span class="rule-label">模板</span><span>{{ selectedTemplate?.name }}</span>
+              </div>
+              <div class="rule-item">
+                <span class="rule-label">说明</span><span>{{ selectedTemplate?.description || "—" }}</span>
+              </div>
+              <div class="rule-item">
+                <span class="rule-label">品种</span><span>{{ universeText }}</span>
+              </div>
             </div>
           </template>
 
@@ -280,22 +249,11 @@ const {
             <div class="rule-grid">
               <label class="rule-item" data-issue-field="evaluation">
                 <span class="rule-label">评估周期（可多选）</span>
-                <n-select
-                  v-model:value="customEvaluation"
-                  :options="triggerOptions"
-                  multiple
-                  size="small"
-                  data-testid="wizard-custom-evaluation"
-                />
+                <n-select v-model:value="customEvaluation" :options="triggerOptions" multiple size="small" data-testid="wizard-custom-evaluation" />
               </label>
               <label class="rule-item" data-issue-field="execution">
                 <span class="rule-label">执行周期</span>
-                <n-select
-                  v-model:value="customExecution"
-                  :options="executionOptions"
-                  size="small"
-                  data-testid="wizard-custom-execution"
-                />
+                <n-select v-model:value="customExecution" :options="executionOptions" size="small" data-testid="wizard-custom-execution" />
               </label>
             </div>
             <n-alert type="info" :bordered="false" class="page-alert">
@@ -316,12 +274,7 @@ const {
                   :data-testid="`custom-rule-id-${index}`"
                   @update:value="(value: string) => updateCustomRule(index, { id: value })"
                 />
-                <n-input
-                  :value="rule.name"
-                  size="small"
-                  placeholder="规则名称"
-                  @update:value="(value: string) => updateCustomRule(index, { name: value })"
-                />
+                <n-input :value="rule.name" size="small" placeholder="规则名称" @update:value="(value: string) => updateCustomRule(index, { name: value })" />
                 <n-input
                   :value="rule.entrypoint"
                   size="small"
@@ -329,15 +282,7 @@ const {
                   class="entry-input"
                   @update:value="(value: string) => updateCustomRule(index, { entrypoint: value })"
                 />
-                <n-button
-                  size="tiny"
-                  text
-                  type="error"
-                  :disabled="customRules.length <= 1"
-                  @click="removeCustomRule(index)"
-                >
-                  移除
-                </n-button>
+                <n-button size="tiny" text type="error" :disabled="customRules.length <= 1" @click="removeCustomRule(index)"> 移除 </n-button>
                 <n-input
                   :value="rule.summary"
                   size="small"
@@ -350,9 +295,7 @@ const {
               </div>
             </div>
 
-            <div class="fixed-hint">
-              信号在评估周期 K 线收盘时产生；订单在下一根执行周期开盘执行。
-            </div>
+            <div class="fixed-hint">信号在评估周期 K 线收盘时产生；订单在下一根执行周期开盘执行。</div>
             <n-divider />
             <div class="section-label" data-issue-field="code">策略代码</div>
             <code-editor v-model="customCode" height="400px" />
@@ -376,17 +319,8 @@ const {
             <div class="rule-grid">
               <label class="rule-item" data-issue-field="ruleName">
                 <span class="rule-label">规则名</span>
-                <n-input
-                  v-model:value="ruleName"
-                  size="small"
-                  maxlength="40"
-                  data-testid="wizard-rule-name"
-                />
-                <span
-                  v-for="(message, index) in fieldMessages('ruleName')"
-                  :key="index"
-                  class="field-error"
-                >{{ message }}</span>
+                <n-input v-model:value="ruleName" size="small" maxlength="40" data-testid="wizard-rule-name" />
+                <span v-for="(message, index) in fieldMessages('ruleName')" :key="index" class="field-error">{{ message }}</span>
               </label>
               <label class="rule-item" data-issue-field="context">
                 <span class="rule-label">context 周期（可选）</span>
@@ -397,56 +331,27 @@ const {
                   data-testid="wizard-context"
                   @update:value="(value: string) => (contextTf = value || null)"
                 />
-                <span
-                  v-for="(message, index) in fieldMessages('context')"
-                  :key="index"
-                  class="field-error"
-                >{{ message }}</span>
+                <span v-for="(message, index) in fieldMessages('context')" :key="index" class="field-error">{{ message }}</span>
               </label>
               <label class="rule-item" data-issue-field="trigger">
                 <span class="rule-label">触发周期（必填）</span>
-                <n-select
-                  v-model:value="trigger"
-                  :options="triggerOptions"
-                  size="small"
-                  data-testid="wizard-trigger"
-                />
-                <span
-                  v-for="(message, index) in fieldMessages('trigger')"
-                  :key="index"
-                  class="field-error"
-                >{{ message }}</span>
+                <n-select v-model:value="trigger" :options="triggerOptions" size="small" data-testid="wizard-trigger" />
+                <span v-for="(message, index) in fieldMessages('trigger')" :key="index" class="field-error">{{ message }}</span>
               </label>
               <label class="rule-item" data-issue-field="execution">
                 <span class="rule-label">执行周期（必填）</span>
-                <n-select
-                  v-model:value="execution"
-                  :options="executionOptions"
-                  size="small"
-                  data-testid="wizard-execution"
-                />
-                <span
-                  v-for="(message, index) in fieldMessages('execution')"
-                  :key="index"
-                  class="field-error"
-                >{{ message }}</span>
+                <n-select v-model:value="execution" :options="executionOptions" size="small" data-testid="wizard-execution" />
+                <span v-for="(message, index) in fieldMessages('execution')" :key="index" class="field-error">{{ message }}</span>
               </label>
             </div>
-            <div class="fixed-hint">
-              信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。
-            </div>
+            <div class="fixed-hint">信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。</div>
 
             <div class="execution-banner">
               <span class="banner-dot" />
               执行时点：{{ TIMEFRAME_LABEL[execution] }} 下一根开盘；不设等待根数。
             </div>
 
-            <stage-chain-editor
-              v-model="stages"
-              :multi="preset === 'multi' || stages.length > 1"
-              :tf-options="conditionTfOptions"
-              :issues="stageFieldIssues"
-            />
+            <stage-chain-editor v-model="stages" :multi="preset === 'multi' || stages.length > 1" :tf-options="conditionTfOptions" :issues="stageFieldIssues" />
           </template>
         </div>
 
@@ -461,31 +366,36 @@ const {
             <div v-else class="chain-text">{{ chain.join(" → ") }}</div>
             <div v-if="!isTemplate" class="plan-preview num">
               <template v-if="creationMode === 'custom'">
-                执行计划 · 自定义代码 · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }}
-                → 执行 {{ customExecution }} · 规则 {{ customRules.length }} 条
+                执行计划 · 自定义代码 · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }} → 执行 {{ customExecution }} · 规则
+                {{ customRules.length }} 条
               </template>
               <template v-else>
-                执行计划 · 表单生成 · 品种 {{ universeText }} · 评估 {{ built.ruleTimeframes.join(" / ") }}
-                → 执行 {{ execution }} · 规则 1 条
+                执行计划 · 表单生成 · 品种 {{ universeText }} · 评估 {{ built.ruleTimeframes.join(" / ") }} → 执行 {{ execution }} · 规则 1 条
               </template>
             </div>
           </div>
 
           <div class="rule-grid confirm-grid">
-            <div class="rule-item"><span class="rule-label">策略名称</span><span>{{ name || "未填写" }}</span></div>
-            <div class="rule-item"><span class="rule-label">品种</span><span class="num">{{ universeText }}</span></div>
+            <div class="rule-item">
+              <span class="rule-label">策略名称</span><span>{{ name || "未填写" }}</span>
+            </div>
+            <div class="rule-item">
+              <span class="rule-label">品种</span><span class="num">{{ universeText }}</span>
+            </div>
             <div class="rule-item">
               <span class="rule-label">规则摘要</span>
               <span v-if="isTemplate">{{ selectedTemplate?.description || "模板内置" }}</span>
               <span v-else-if="creationMode === 'custom'">{{ customRules.length }} 条执行计划规则</span>
               <span v-else>
-                {{ ruleName }} · {{ stages.map((stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`).join(" → ") }}
+                {{ ruleName }} ·
+                {{ stages.map((stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`).join(" → ") }}
               </span>
             </div>
             <div class="rule-item">
               <span class="rule-label">执行方式</span>
               <span v-if="!isTemplate">
-                {{ TIMEFRAME_LABEL[creationMode === 'custom' ? customExecution : execution] }} 下一根开盘
+                {{ TIMEFRAME_LABEL[creationMode === "custom" ? customExecution : execution] }}
+                下一根开盘
               </span>
               <span v-else>模板内置</span>
             </div>
@@ -508,20 +418,13 @@ const {
 
           <template v-if="isTemplate">
             <div class="section-label param-title">参数（只显示显示名称）</div>
-            <strategy-param-form
-              v-if="templateFields.length"
-              :fields="templateFields"
-              :values="templateValues"
-              @change="onTemplateValue"
-            />
+            <strategy-param-form v-if="templateFields.length" :fields="templateFields" :values="templateValues" @change="onTemplateValue" />
             <div v-else class="param-empty">该模板无需填写参数。</div>
           </template>
 
           <template v-if="creationMode === 'custom'">
             <div class="section-label param-title">代码摘要</div>
-            <div class="code-summary num">
-              {{ customCode.split("\n").length }} 行 · 入口 {{ customRules.length }} 个 · 参数 {{ customFields.length }} 个
-            </div>
+            <div class="code-summary num">{{ customCode.split("\n").length }} 行 · 入口 {{ customRules.length }} 个 · 参数 {{ customFields.length }} 个</div>
             <div class="section-label param-title">执行计划元数据</div>
             <div v-for="rule in customRules" :key="rule.id" class="plan-row num">
               <span>{{ rule.id }}</span>
@@ -529,30 +432,18 @@ const {
               <span>{{ rule.entrypoint }}</span>
             </div>
             <div class="section-label param-title">参数值（只显示显示名称）</div>
-            <strategy-param-form
-              v-if="customFields.length"
-              :fields="customFields"
-              :values="customValues"
-              @change="onCustomValue"
-            />
+            <strategy-param-form v-if="customFields.length" :fields="customFields" :values="customValues" @change="onCustomValue" />
             <div v-else class="param-empty">尚未添加参数。</div>
           </template>
 
           <n-divider />
           <div class="check-row">
-            <n-button size="small" :loading="checking" data-testid="wizard-check" @click="checkDraft">
-              校验
-            </n-button>
+            <n-button size="small" :loading="checking" data-testid="wizard-check" @click="checkDraft"> 校验 </n-button>
             <span v-if="checkState" class="check-text" :class="checkState.ok ? 'text-ok' : 'text-error'">
               {{ checkState.text }}
             </span>
           </div>
-          <n-alert
-            v-if="checkState && checkState.warnings.length"
-            type="info"
-            :bordered="false"
-            class="page-alert"
-          >
+          <n-alert v-if="checkState && checkState.warnings.length" type="info" :bordered="false" class="page-alert">
             <div v-for="(warning, index) in checkState.warnings" :key="index">{{ warning }}</div>
           </n-alert>
         </div>
@@ -564,25 +455,8 @@ const {
         <n-button size="small" :disabled="step === 1 || submitting" @click="prevStep">上一步</n-button>
         <n-space :size="8">
           <n-button size="small" :disabled="submitting" @click="router.push('/strategies')">取消</n-button>
-          <n-button
-            v-if="step < 3"
-            size="small"
-            type="primary"
-            data-testid="wizard-next"
-            @click="nextStep"
-          >
-            下一步
-          </n-button>
-          <n-button
-            v-else
-            size="small"
-            type="primary"
-            :loading="submitting"
-            data-testid="wizard-submit"
-            @click="submit"
-          >
-            创建策略
-          </n-button>
+          <n-button v-if="step < 3" size="small" type="primary" data-testid="wizard-next" @click="nextStep"> 下一步 </n-button>
+          <n-button v-else size="small" type="primary" :loading="submitting" data-testid="wizard-submit" @click="submit"> 创建策略 </n-button>
         </n-space>
       </n-space>
     </div>

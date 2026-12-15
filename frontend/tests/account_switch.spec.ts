@@ -1,12 +1,7 @@
 /** W-MA-E 切换预检/激活结果展示：容量阻断、旧账号保护说明。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  activateNotice,
-  retainedAfterSwitch,
-  switchBlockedInfo,
-  switchRetainedText,
-} from "../src/lib/accountSwitch";
+import { activateNotice, retainedAfterSwitch, switchBlockedInfo, switchRetainedText } from "../src/lib/accountSwitch";
 
 type Preflight = Parameters<typeof switchBlockedInfo>[0];
 
@@ -73,25 +68,17 @@ describe("switchRetainedText", () => {
   });
 
   it("retained_after_switch=false 说明延迟窗口后自动断开", () => {
-    expect(
-      switchRetainedText(preflight({ retained_after_switch: false })),
-    ).toContain("自动断开");
+    expect(switchRetainedText(preflight({ retained_after_switch: false }))).toContain("自动断开");
   });
 
   it("当前没有激活账号时不渲染旧账号说明", () => {
-    expect(
-      switchRetainedText(preflight({ current_account_id: null, retained_after_switch: false })),
-    ).toBeNull();
+    expect(switchRetainedText(preflight({ current_account_id: null, retained_after_switch: false }))).toBeNull();
   });
 });
 
 describe("retainedAfterSwitch", () => {
   it("直接使用后端 retained_after_switch，不做敞口推断", () => {
-    expect(
-      retainedAfterSwitch(
-        preflight({ retained_after_switch: false, current_positions_count: 3 }),
-      ),
-    ).toBe(false);
+    expect(retainedAfterSwitch(preflight({ retained_after_switch: false, current_positions_count: 3 }))).toBe(false);
     expect(retainedAfterSwitch(preflight({ retained_after_switch: true }))).toBe(true);
   });
 });
@@ -103,9 +90,7 @@ describe("activateNotice", () => {
         draining_instance_ids: ["si-1"],
         retained_previous_ids: [7],
       }),
-    ).toBe(
-      "已切换激活交易账号；1 个策略实例已转入退出中（保护执行），请在新账号手动启动；旧账号仍有敞口，将继续在线保护",
-    );
+    ).toBe("已切换激活交易账号；1 个策略实例已转入退出中（保护执行），请在新账号手动启动；旧账号仍有敞口，将继续在线保护");
   });
 
   it("空数组不误报已停止", () => {
@@ -115,8 +100,6 @@ describe("activateNotice", () => {
   });
 
   it("无实例变化/无 retained 时给通用成功提示", () => {
-    expect(activateNotice({ draining_instance_ids: [], retained_previous_ids: [] })).toBe(
-      "已切换激活交易账号（交易网关将自动重连）",
-    );
+    expect(activateNotice({ draining_instance_ids: [], retained_previous_ids: [] })).toBe("已切换激活交易账号（交易网关将自动重连）");
   });
 });

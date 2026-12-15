@@ -41,12 +41,52 @@ function baseInstrument(symbol: string, name: string): MockInstrument {
 }
 
 const NEW_INSTRUMENTS: MockInstrument[] = [
-  { ...baseInstrument("IF", "沪深300"), liquidity_group: "GATE_500K", default_selected: false, retail_reason: "NOT_ELIGIBLE" },
-  { ...baseInstrument("i", "铁矿石"), liquidity_group: "GATE_100K", default_selected: false, retail_reason: "NOT_ELIGIBLE" },
-  { ...baseInstrument("rb", "螺纹钢"), liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, retail_score: 12345678900 },
-  { ...baseInstrument("cu", "沪铜"), liquidity_group: "RETAIL", retail_grade: "MEDIUM", retail_grade_label: "中", retail_rank: 21, retail_reason: "RANK_21_40", default_selected: true },
-  { ...baseInstrument("jd", "鸡蛋"), liquidity_group: "RETAIL", retail_grade: "LOW", retail_grade_label: "低", retail_rank: 41, retail_reason: "RANK_BEYOND_40", default_selected: false },
-  { ...baseInstrument("xx", "无映射"), liquidity_group: "UNKNOWN", retail_reason: "NO_MAPPING", default_selected: false },
+  {
+    ...baseInstrument("IF", "沪深300"),
+    liquidity_group: "GATE_500K",
+    default_selected: false,
+    retail_reason: "NOT_ELIGIBLE",
+  },
+  {
+    ...baseInstrument("i", "铁矿石"),
+    liquidity_group: "GATE_100K",
+    default_selected: false,
+    retail_reason: "NOT_ELIGIBLE",
+  },
+  {
+    ...baseInstrument("rb", "螺纹钢"),
+    liquidity_group: "RETAIL",
+    retail_grade: "HIGH",
+    retail_grade_label: "高",
+    retail_rank: 1,
+    retail_reason: "TOP20",
+    default_selected: true,
+    retail_score: 12345678900,
+  },
+  {
+    ...baseInstrument("cu", "沪铜"),
+    liquidity_group: "RETAIL",
+    retail_grade: "MEDIUM",
+    retail_grade_label: "中",
+    retail_rank: 21,
+    retail_reason: "RANK_21_40",
+    default_selected: true,
+  },
+  {
+    ...baseInstrument("jd", "鸡蛋"),
+    liquidity_group: "RETAIL",
+    retail_grade: "LOW",
+    retail_grade_label: "低",
+    retail_rank: 41,
+    retail_reason: "RANK_BEYOND_40",
+    default_selected: false,
+  },
+  {
+    ...baseInstrument("xx", "无映射"),
+    liquidity_group: "UNKNOWN",
+    retail_reason: "NO_MAPPING",
+    default_selected: false,
+  },
 ];
 
 const NEW_META = {
@@ -92,9 +132,7 @@ test.describe("流动性分组", () => {
     await login(page);
     await installMock(page, defaultMockState([A]));
     await installBacktestRoutes(page);
-    await page.route("**/api/market/instruments**", (route) =>
-      route.fulfill({ json: { instruments: NEW_INSTRUMENTS, liquidity_meta: NEW_META } }),
-    );
+    await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: { instruments: NEW_INSTRUMENTS, liquidity_meta: NEW_META } }));
 
     const modal = await openCreateModal(page);
     await expect(modal.getByTestId("backtest-instrument-select")).toContainText("rb");
@@ -151,19 +189,13 @@ test.describe("流动性分组", () => {
     );
 
     const modal = await openCreateModal(page);
-    await expect(modal.getByTestId("backtest-liquidity-notice")).toContainText(
-      "流动性快照已过期",
-    );
+    await expect(modal.getByTestId("backtest-liquidity-notice")).toContainText("流动性快照已过期");
     const { treeMenu } = await openTree(page, modal);
     await expect(treeMenu).toContainText("数据不足（6）");
     await expect(treeMenu.locator(".n-checkbox--checked")).toHaveCount(0);
 
     // 手动仍可勾选任一品种
     await treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).click();
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(1);
+    await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked")).toHaveCount(1);
   });
-
-
 });

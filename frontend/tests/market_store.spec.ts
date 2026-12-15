@@ -100,21 +100,13 @@ function emit(source: FakeEventSource, payload: Record<string, unknown>): void {
   flushRealtime();
 }
 
-function emitChannel(
-  source: FakeEventSource,
-  channel: string,
-  payload: Record<string, unknown>,
-): void {
+function emitChannel(source: FakeEventSource, channel: string, payload: Record<string, unknown>): void {
   source.onmessage?.({ data: JSON.stringify({ channel, payload }) } as MessageEvent);
   flushRealtime();
 }
 
 /** 只入队、不 flush：burst 用例断言「回调同步阶段不写状态」。 */
-function emitRaw(
-  source: FakeEventSource,
-  channel: string,
-  payload: Record<string, unknown>,
-): void {
+function emitRaw(source: FakeEventSource, channel: string, payload: Record<string, unknown>): void {
   source.onmessage?.({ data: JSON.stringify({ channel, payload }) } as MessageEvent);
 }
 
@@ -136,11 +128,7 @@ function batchEntry(overrides: Record<string, unknown> = {}): Record<string, unk
 }
 
 /** 发一条 md.quotes.batch：一帧可含多个品种（后端全品种汇总）。 */
-function emitBatch(
-  source: FakeEventSource,
-  entries: Array<Record<string, unknown>>,
-  overrides: Record<string, unknown> = {},
-): void {
+function emitBatch(source: FakeEventSource, entries: Array<Record<string, unknown>>, overrides: Record<string, unknown> = {}): void {
   const quotes = Object.fromEntries(entries.map((entry) => [String(entry.symbol), entry]));
   emitChannel(source, "md.quotes.batch", {
     type: "quotes.batch",
@@ -329,7 +317,10 @@ describe("market store REST 兜底不回退 live tick", () => {
     expect(series).toHaveLength(1);
 
     // 10s 兜底返回的 Redis 快照比 tick 早 5 秒。
-    vi.stubGlobal("fetch", vi.fn(async () => response(quote("3031"))));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(quote("3031"))),
+    );
     await market.refreshQuote("rb");
 
     expect(market.quotes.rb?.last).toBe("3035");
@@ -367,9 +358,7 @@ describe("market store REST 兜底不回退 live tick", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        response(quote("3040", { ts: "2026-11-13T10:00:05" })),
-      ),
+      vi.fn(async () => response(quote("3040", { ts: "2026-11-13T10:00:05" }))),
     );
     await market.refreshQuote("rb");
 
@@ -430,71 +419,76 @@ describe("market store 在途响应 epoch", () => {
 });
 
 describe("market store 分时序列质量锁定", () => {
-  it.each(["unavailable", "stale", "research_only"] as const)(
-    "REST 快照 quality=%s：accept=true 的 tick 也不追加分时",
-    (quality) => {
-      const market = useMarketStore();
-      market.quotes = {
-        rb: {
-          ...quote("3032"),
-          quality,
-          // research_only 由 TQ 提供；unavailable 无价格。
-          source: quality === "research_only" ? "tq" : "ctp",
-          environment: quality === "research_only" ? "SIM" : "LIVE",
-          last: quality === "unavailable" ? null : "3032",
-        },
-      };
-      market.watchSymbol("rb");
-      const source = FakeEventSource.last!;
-
-      emit(
-        source,
-        tick({
-          last: "9999",
-          quality: "executable",
-          ...(quality === "research_only"
-            ? { source: "tq", quality: "sim_executable", environment: "SIM" }
-            : {}),
-        }),
-      );
-
-      // tick 被采纳（快照字段更新），但质量保持锁定，分时图不得续画价格。
-      expect(market.quotes.rb?.last).toBe("9999");
-      expect(market.quotes.rb?.quality).toBe(quality);
-      expect(market.tickSeries.rb).toBeUndefined();
-    },
-  );
-
-  it.each(["unavailable", "stale", "research_only"] as const)(
-    "refreshQuote 返回 quality=%s：清空该品种旧实时分时并保留 bars",
-    async (quality) => {
-      const locked: QuoteSnapshot = {
+  it.each(["unavailable", "stale", "research_only"] as const)("REST 快照 quality=%s：accept=true 的 tick 也不追加分时", (quality) => {
+    const market = useMarketStore();
+    market.quotes = {
+      rb: {
         ...quote("3032"),
         quality,
+        // research_only 由 TQ 提供；unavailable 无价格。
         source: quality === "research_only" ? "tq" : "ctp",
         environment: quality === "research_only" ? "SIM" : "LIVE",
         last: quality === "unavailable" ? null : "3032",
-      };
-      vi.stubGlobal("fetch", vi.fn(async () => response(locked)));
-      const market = useMarketStore();
-      market.tickSeries = {
-        rb: [{ ts: 1, price: 3032, avg: null }],
-        hc: [{ ts: 2, price: 3300, avg: null }],
-      };
-      market.bars = {
-        "rb@day": [{ ts: "2026-11-13T09:00:00", open: 1, high: 1, low: 1, close: 1, volume: 1, open_interest: null }],
-      };
+      },
+    };
+    market.watchSymbol("rb");
+    const source = FakeEventSource.last!;
 
-      await market.refreshQuote("rb");
+    emit(
+      source,
+      tick({
+        last: "9999",
+        quality: "executable",
+        ...(quality === "research_only" ? { source: "tq", quality: "sim_executable", environment: "SIM" } : {}),
+      }),
+    );
 
-      expect(market.quotes.rb?.quality).toBe(quality);
-      // 锁定后旧实时线不得继续显示；其他品种的分时不受影响。
-      expect(market.tickSeries.rb).toBeUndefined();
-      expect(market.tickSeries.hc).toHaveLength(1);
-      // bars 是历史行情，与实时质量无关，必须保留。
-      expect(market.bars["rb@day"]).toHaveLength(1);
-    },
-  );
+    // tick 被采纳（快照字段更新），但质量保持锁定，分时图不得续画价格。
+    expect(market.quotes.rb?.last).toBe("9999");
+    expect(market.quotes.rb?.quality).toBe(quality);
+    expect(market.tickSeries.rb).toBeUndefined();
+  });
+
+  it.each(["unavailable", "stale", "research_only"] as const)("refreshQuote 返回 quality=%s：清空该品种旧实时分时并保留 bars", async (quality) => {
+    const locked: QuoteSnapshot = {
+      ...quote("3032"),
+      quality,
+      source: quality === "research_only" ? "tq" : "ctp",
+      environment: quality === "research_only" ? "SIM" : "LIVE",
+      last: quality === "unavailable" ? null : "3032",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(locked)),
+    );
+    const market = useMarketStore();
+    market.tickSeries = {
+      rb: [{ ts: 1, price: 3032, avg: null }],
+      hc: [{ ts: 2, price: 3300, avg: null }],
+    };
+    market.bars = {
+      "rb@day": [
+        {
+          ts: "2026-11-13T09:00:00",
+          open: 1,
+          high: 1,
+          low: 1,
+          close: 1,
+          volume: 1,
+          open_interest: null,
+        },
+      ],
+    };
+
+    await market.refreshQuote("rb");
+
+    expect(market.quotes.rb?.quality).toBe(quality);
+    // 锁定后旧实时线不得继续显示；其他品种的分时不受影响。
+    expect(market.tickSeries.rb).toBeUndefined();
+    expect(market.tickSeries.hc).toHaveLength(1);
+    // bars 是历史行情，与实时质量无关，必须保留。
+    expect(market.bars["rb@day"]).toHaveLength(1);
+  });
 
   it("loadQuotes 快照受限时清空对应品种分时；REST 恢复后 tick 重新积累", async () => {
     vi.stubGlobal(
@@ -575,10 +569,7 @@ describe("market store closed 跨源（REST 已收盘后只能同源更新）", 
     };
     market.watchSymbol("rb");
 
-    emit(
-      FakeEventSource.last!,
-      tick({ source: "ctp", quality: "executable", last: "9999", pre_settlement: "9998" }),
-    );
+    emit(FakeEventSource.last!, tick({ source: "ctp", quality: "executable", last: "9999", pre_settlement: "9998" }));
 
     expect(market.quotes.rb?.source).toBe("tq");
     expect(market.quotes.rb?.last).toBe("3032");
@@ -613,10 +604,7 @@ describe("market store closed 跨源（REST 已收盘后只能同源更新）", 
     };
     market.watchSymbol("rb");
 
-    emit(
-      FakeEventSource.last!,
-      tick({ source: "tq", quality: "sim_executable", environment: "SIM", last: "9999" }),
-    );
+    emit(FakeEventSource.last!, tick({ source: "tq", quality: "sim_executable", environment: "SIM", last: "9999" }));
 
     expect(market.quotes.rb?.source).toBe("tq");
     expect(market.quotes.rb?.last).toBe("9999");
@@ -813,11 +801,7 @@ describe("market store 实时 K 线（md.bar）", () => {
     expect(evaluations).toBe(1);
 
     // day 周期帧：只写 rb@day，不整体替换 bars ref
-    emitChannel(
-      source,
-      "md.bar.rb",
-      barPayload({ interval_minutes: 1440, ts: "2026-11-13T00:00:00", close: "2910" }),
-    );
+    emitChannel(source, "md.bar.rb", barPayload({ interval_minutes: 1440, ts: "2026-11-13T00:00:00", close: "2910" }));
 
     expect(market.bars["rb@day"]).not.toBe(dayBefore);
     expect(market.bars["rb@day"]).toHaveLength(2);
@@ -839,13 +823,11 @@ describe("market store 实时 K 线（md.bar）", () => {
       [240, "4h"],
       [1440, "day"],
     ];
-    market.bars = Object.fromEntries(
-      periods.map(([, key]) => [
-        `rb@${key}`,
-        [barRow("2026-11-13T09:30:00", 3000)],
-      ]),
+    market.bars = Object.fromEntries(periods.map(([, key]) => [`rb@${key}`, [barRow("2026-11-13T09:30:00", 3000)]]));
+    market.watchSymbol(
+      "rb",
+      periods.map(([, key]) => key),
     );
-    market.watchSymbol("rb", periods.map(([, key]) => key));
     const source = FakeEventSource.last!;
 
     for (const [minutes, key] of periods) {
@@ -871,11 +853,7 @@ describe("market store canonical bar 来源/事件（CTP-E）", () => {
     market.watchSymbol("rb");
     const source = FakeEventSource.last!;
 
-    emitChannel(
-      source,
-      "md.bar.rb",
-      barPayload({ source: "ctp", contract: "rb2701", account_id: 7 }),
-    );
+    emitChannel(source, "md.bar.rb", barPayload({ source: "ctp", contract: "rb2701", account_id: 7 }));
     const row = market.bars["rb@1m"][1];
     expect(row.source).toBe("ctp");
     expect(row.contract).toBe("rb2701");
@@ -1059,9 +1037,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     const base = Date.parse("2026-11-13T09:00:00");
     // 每品种窗口内两帧（同一分钟内）：分批只延后应用，价格以最后一帧为准。
     for (const [index, symbol] of symbols.entries()) {
-      emitBatch(source, [
-        batchEntry({ symbol, ts: new Date(base + index * 1000).toISOString(), last: "3000" }),
-      ]);
+      emitBatch(source, [batchEntry({ symbol, ts: new Date(base + index * 1000).toISOString(), last: "3000" })]);
       emitBatch(source, [
         batchEntry({
           symbol,
@@ -1076,9 +1052,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     flushBulkTicks();
     expect(Object.keys(market.quotes)).toHaveLength(BULK_TICK_MAX_SYMBOLS_PER_FRAME);
     expect(marketDiag().listFrames).toBe(1);
-    expect(marketDiag().listPending).toBe(
-      symbols.length - BULK_TICK_MAX_SYMBOLS_PER_FRAME,
-    );
+    expect(marketDiag().listPending).toBe(symbols.length - BULK_TICK_MAX_SYMBOLS_PER_FRAME);
 
     // 后续 rAF 帧继续应用：价格最终全部落地，同分钟只保留一个分时点。
     flushBulkFrames();
@@ -1203,10 +1177,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     const quote = market.quotes.rb;
 
     // 下一批 hc 变化（新交易分钟）、rb 内容不变：重发整批时 rb 必须原样跳过。
-    emitBatch(source, [
-      rb,
-      batchEntry({ symbol: "hc", ts: "2026-11-13T10:00:00", last: "3301" }),
-    ]);
+    emitBatch(source, [rb, batchEntry({ symbol: "hc", ts: "2026-11-13T10:00:00", last: "3301" })]);
     flushBulkTicks();
 
     expect(market.tickSeries.rb).toBe(series);
@@ -1235,9 +1206,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     market.watchQuotes(["rb"]);
     const source = FakeEventSource.last!;
 
-    emitBatch(source, [
-      batchEntry({ symbol: "rb", quality: "closed", live: false, last: "3510" }),
-    ]);
+    emitBatch(source, [batchEntry({ symbol: "rb", quality: "closed", live: false, last: "3510" })]);
     flushBulkTicks();
 
     expect(market.quotes.rb?.quality).toBe("closed");
@@ -1256,9 +1225,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
     flushBulkTicks();
     expect(market.tickSeries.rb).toHaveLength(1);
 
-    emitBatch(source, [
-      batchEntry({ symbol: "rb", ts: "2026-11-13T10:00:10", quality: "stale", live: false }),
-    ]);
+    emitBatch(source, [batchEntry({ symbol: "rb", ts: "2026-11-13T10:00:10", quality: "stale", live: false })]);
     flushBulkTicks();
 
     expect(market.quotes.rb?.quality).toBe("stale");
@@ -1308,9 +1275,7 @@ describe("market store 列表批量行情（md.quotes.batch）", () => {
       volume: 109,
     });
     // 同分钟的 ts 同步更新为末笔 tick：时间与 price/avg/volume 不错配。
-    expect(market.tickSeries.rb?.[0].ts).toBe(
-      new Date(2026, 10, 13, 9, 59, 59).getTime(),
-    );
+    expect(market.tickSeries.rb?.[0].ts).toBe(new Date(2026, 10, 13, 9, 59, 59).getTime());
 
     // 新分钟才 append。
     emit(source, tick({ ts: "2026-11-13T10:00:05", last: "3050" }));
@@ -1612,18 +1577,10 @@ describe("market store 详情页高频 burst 合并", () => {
       );
     }
     // 中间到达 final（定稿）
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }),
-    );
+    emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }));
     // 后续同 ts forming（异常但必须防御）：不得把定稿末根改回 forming 值
     for (let index = 0; index < 499; index += 1) {
-      emitRaw(
-        source,
-        "md.bar.rb",
-        barPayload({ ts: "2026-11-13T09:31:00", close: "9999", final: false }),
-      );
+      emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:31:00", close: "9999", final: false }));
     }
 
     expect(market.bars["rb@1m"]).toHaveLength(1); // 尚未 flush
@@ -1642,16 +1599,8 @@ describe("market store 详情页高频 burst 合并", () => {
     market.watchSymbol("rb");
     const source = FakeEventSource.last!;
 
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ ts: "2026-11-13T09:31:00", close: "3099", final: false }),
-    );
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }),
-    );
+    emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:31:00", close: "3099", final: false }));
+    emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:31:00", close: "3100", final: true }));
     for (let index = 0; index < 500; index += 1) {
       emitRaw(
         source,
@@ -1678,16 +1627,8 @@ describe("market store 详情页高频 burst 合并", () => {
     market.watchSymbol("rb");
     const source = FakeEventSource.last!;
 
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ ts: "2026-11-13T09:31:00", close: "3101", final: true }),
-    );
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ ts: "2026-11-13T09:32:00", close: "3102", final: true }),
-    );
+    emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:31:00", close: "3101", final: true }));
+    emitRaw(source, "md.bar.rb", barPayload({ ts: "2026-11-13T09:32:00", close: "3102", final: true }));
 
     // 首轮 flush：startedAt=1000，之后 Date.now 直接跳到 +100ms → 所有 bar job 超预算。
     const now = vi.spyOn(Date, "now").mockReturnValueOnce(1_000).mockReturnValue(1_100);
@@ -1733,11 +1674,7 @@ describe("market store 详情页高频 burst 合并", () => {
     const source = FakeEventSource.last!;
     const before = market.bars["rb@3m"];
 
-    emitChannel(
-      source,
-      "md.bar.rb",
-      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "9" }),
-    );
+    emitChannel(source, "md.bar.rb", barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "9" }));
 
     expect(market.bars["rb@3m"]).toBe(before);
     expect(marketDiag().received).toBe(1);
@@ -1753,22 +1690,14 @@ describe("market store 详情页高频 burst 合并", () => {
     market.watchSymbol("rb", ["1m", "3m"]);
     const source = FakeEventSource.last!;
 
-    emitRaw(
-      source,
-      "md.bar.rb",
-      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "3009" }),
-    );
+    emitRaw(source, "md.bar.rb", barPayload({ interval_minutes: 3, ts: "2026-11-13T09:33:00", close: "3009" }));
     market.setWatchIntervals(["1m"]);
 
     expect(FakeEventSource.last).toBe(source); // SSE 未重建
     market.flushRealtime();
     expect(market.bars["rb@3m"]).toHaveLength(1);
 
-    emitChannel(
-      source,
-      "md.bar.rb",
-      barPayload({ interval_minutes: 3, ts: "2026-11-13T09:36:00", close: "3010" }),
-    );
+    emitChannel(source, "md.bar.rb", barPayload({ interval_minutes: 3, ts: "2026-11-13T09:36:00", close: "3010" }));
     expect(market.bars["rb@3m"]).toHaveLength(1);
     expect(marketDiag().droppedInterval).toBeGreaterThanOrEqual(2);
   });
@@ -1817,9 +1746,7 @@ describe("market store 详情页兜底轮询节奏", () => {
     vi.useFakeTimers();
     const market = useMarketStore();
     market.quotes = { rb: quote("3032", { quality: "unavailable", live: false }) };
-    const fetchMock = vi.fn(async () =>
-      response(quote("3032", { quality: "unavailable", live: false })),
-    );
+    const fetchMock = vi.fn(async () => response(quote("3032", { quality: "unavailable", live: false })));
     vi.stubGlobal("fetch", fetchMock);
 
     market.watchSymbol("rb");
@@ -1853,9 +1780,7 @@ describe("market store 详情页兜底轮询节奏", () => {
     vi.useFakeTimers();
     const market = useMarketStore();
     market.quotes = { rb: quote("3032", { quality: "closed", live: false }) };
-    const fetchMock = vi.fn(async () =>
-      response(quote("3040", { ts: "2026-11-13T10:00:05", quality: "executable" })),
-    );
+    const fetchMock = vi.fn(async () => response(quote("3040", { ts: "2026-11-13T10:00:05", quality: "executable" })));
     vi.stubGlobal("fetch", fetchMock);
 
     market.watchSymbol("rb");
@@ -1899,18 +1824,10 @@ describe("market store 历史 K 线分页（before/has_more）", () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("before=2026-11-13T09%3A30%3A00");
-    expect(result?.bars.map((row) => row.ts)).toEqual([
-      "2026-11-13T09:28:00",
-      "2026-11-13T09:29:00",
-    ]);
+    expect(result?.bars.map((row) => row.ts)).toEqual(["2026-11-13T09:28:00", "2026-11-13T09:29:00"]);
     expect(result?.has_more).toBe(false);
     const stored = market.bars["rb@1m"];
-    expect(stored.map((row) => row.ts)).toEqual([
-      "2026-11-13T09:28:00",
-      "2026-11-13T09:29:00",
-      "2026-11-13T09:30:00",
-      "2026-11-13T09:31:00",
-    ]);
+    expect(stored.map((row) => row.ts)).toEqual(["2026-11-13T09:28:00", "2026-11-13T09:29:00", "2026-11-13T09:30:00", "2026-11-13T09:31:00"]);
     // 重叠行保留 store 现有对象（SSE 已更新值），不被旧 REST 覆盖。
     expect(stored[2].close).toBe(3000);
 
@@ -1925,9 +1842,7 @@ describe("market store 历史 K 线分页（before/has_more）", () => {
     const market = useMarketStore();
     market.bars = { "rb@1m": [barRow("2026-11-13T09:30:00", 3000)] };
     let resolveBars!: (value: Response) => void;
-    const fetchMock = vi.fn(
-      () => new Promise<Response>((resolve) => (resolveBars = resolve)),
-    );
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (resolveBars = resolve)));
     vi.stubGlobal("fetch", fetchMock);
 
     const first = market.loadOlderBars("rb", "1m", "2026-11-13T09:30:00", 2000);
@@ -1976,11 +1891,7 @@ describe("market store 历史 K 线分页（before/has_more）", () => {
   it("loadBars 尾部重载保留已向前加载的更早历史", async () => {
     const market = useMarketStore();
     market.bars = {
-      "rb@1m": [
-        barRow("2026-11-13T09:20:00", 2990),
-        barRow("2026-11-13T09:25:00", 2995),
-        barRow("2026-11-13T09:30:00", 3000),
-      ],
+      "rb@1m": [barRow("2026-11-13T09:20:00", 2990), barRow("2026-11-13T09:25:00", 2995), barRow("2026-11-13T09:30:00", 3000)],
     };
     vi.stubGlobal(
       "fetch",
@@ -1997,21 +1908,14 @@ describe("market store 历史 K 线分页（before/has_more）", () => {
 
     await market.loadBars("rb", "1m");
 
-    expect(market.bars["rb@1m"].map((row) => row.ts)).toEqual([
-      "2026-11-13T09:20:00",
-      "2026-11-13T09:25:00",
-      "2026-11-13T09:30:00",
-      "2026-11-13T09:31:00",
-    ]);
+    expect(market.bars["rb@1m"].map((row) => row.ts)).toEqual(["2026-11-13T09:20:00", "2026-11-13T09:25:00", "2026-11-13T09:30:00", "2026-11-13T09:31:00"]);
   });
 });
 
 describe("market store 历史分页循环（多页直到最早）", () => {
   it("按 before 连续向前加载到最早：有序、无重复、has_more 最终 false", async () => {
     const market = useMarketStore();
-    const all = Array.from({ length: 8 }, (_, index) =>
-      barRow(`2026-11-13T09:${String(25 + index).padStart(2, "0")}:00`, 3000 + index),
-    );
+    const all = Array.from({ length: 8 }, (_, index) => barRow(`2026-11-13T09:${String(25 + index).padStart(2, "0")}:00`, 3000 + index));
     // 首屏只加载尾部 2 根（模拟 loadBars 的 20k 尾部窗口）。
     market.bars = { "rb@1m": all.slice(-2) };
     const pageSize = 2;
@@ -2043,12 +1947,7 @@ describe("market store 历史分页循环（多页直到最早）", () => {
     expect(market.bars["rb@1m"].map((row) => row.ts)).toEqual(all.map((row) => row.ts));
     expect(new Set(market.bars["rb@1m"].map((row) => row.ts)).size).toBe(all.length);
     // 已到最早：再次调用直接用缓存的 has_more=false，不再发请求。
-    const exhausted = await market.loadOlderBars(
-      "rb",
-      "1m",
-      market.bars["rb@1m"][0].ts,
-      pageSize,
-    );
+    const exhausted = await market.loadOlderBars("rb", "1m", market.bars["rb@1m"][0].ts, pageSize);
     expect(exhausted?.has_more).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });

@@ -1,10 +1,7 @@
 /** batch 解析 Worker 的纯函数行为：结构收窄、品种过滤、内容签名与订阅代际隔离。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  createQuoteBatchParser,
-  type QuoteBatchWorkerFrameRequest,
-} from "../src/workers/quoteBatch.worker";
+import { createQuoteBatchParser, type QuoteBatchWorkerFrameRequest } from "../src/workers/quoteBatch.worker";
 
 function entry(symbol: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -22,10 +19,7 @@ function entry(symbol: string, overrides: Record<string, unknown> = {}): Record<
   };
 }
 
-function raw(
-  quotes: Array<Record<string, unknown>>,
-  channel = "md.quotes.batch",
-): string {
+function raw(quotes: Array<Record<string, unknown>>, channel = "md.quotes.batch"): string {
   return JSON.stringify({
     channel,
     payload: {
@@ -38,11 +32,7 @@ function raw(
   });
 }
 
-function request(
-  data: string,
-  symbols: string[],
-  overrides: Partial<QuoteBatchWorkerFrameRequest> = {},
-): QuoteBatchWorkerFrameRequest {
+function request(data: string, symbols: string[], overrides: Partial<QuoteBatchWorkerFrameRequest> = {}): QuoteBatchWorkerFrameRequest {
   return { type: "frame", id: 1, seq: 1, raw: data, symbols, ...overrides };
 }
 
@@ -91,11 +81,7 @@ describe("quoteBatch worker 解析器", () => {
     const parser = createQuoteBatchParser();
     expect(parser.parse(request("{bad", ["rb"])).quotes).toEqual({});
     expect(parser.parse(request(raw([entry("rb")], "md.tick.rb"), ["rb"])).quotes).toEqual({});
-    expect(
-      parser.parse(
-        request(JSON.stringify({ channel: "md.quotes.batch", payload: { quotes: "bad" } }), ["rb"]),
-      ).quotes,
-    ).toEqual({});
+    expect(parser.parse(request(JSON.stringify({ channel: "md.quotes.batch", payload: { quotes: "bad" } }), ["rb"])).quotes).toEqual({});
   });
 
   it("主线程 import 不安装/覆盖 window.onmessage（仅真实 Worker 内处理）", () => {

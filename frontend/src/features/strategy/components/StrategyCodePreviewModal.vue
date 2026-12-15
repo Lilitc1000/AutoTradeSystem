@@ -23,15 +23,8 @@ const emit = defineEmits<{
     :style="{ width: 'var(--modal-w-lg)', maxWidth: 'var(--modal-viewport-cap)' }"
     @update:show="(value: boolean) => emit('update:show', value)"
   >
-    <div class="code-preview-meta num">
-      {{ fmtTime(version?.created_at) }} · 版本指纹 {{ version?.code_hash?.slice(0, 12) ?? "-" }}
-    </div>
-    <code-editor
-      :model-value="version?.code ?? ''"
-      readonly
-      height="420px"
-      test-id="version-code-content"
-    />
+    <div class="code-preview-meta num">{{ fmtTime(version?.created_at) }} · 版本指纹 {{ version?.code_hash?.slice(0, 12) ?? "-" }}</div>
+    <code-editor :model-value="version?.code ?? ''" readonly height="420px" test-id="version-code-content" />
     <div v-if="!(version?.code ?? '').trim()" class="section-hint">该版本没有源码快照。</div>
     <template #footer>
       <n-space justify="end">

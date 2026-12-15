@@ -46,8 +46,6 @@ describe("对账 API 错误", () => {
 
   it("非 JSON 错误响应保留 API 路径/状态码，便于 errorText 兜底", async () => {
     reconFetch.impl = async () => new Response("bad gateway", { status: 502 });
-    await expect(reconciliationApi.get()).rejects.toThrow(
-      "API /trading/reconciliation -> 502: bad gateway",
-    );
+    await expect(reconciliationApi.get()).rejects.toThrow("API /trading/reconciliation -> 502: bad gateway");
   });
 });

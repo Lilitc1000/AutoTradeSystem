@@ -11,10 +11,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NAlert, NButton, NCard, NEmpty, NSpace, NSpin, NTag, useMessage } from "naive-ui";
-import {
-  type StrategyInstance,
-  type StrategyVersion,
-} from "../../api/strategies";
+import { type StrategyInstance, type StrategyVersion } from "../../api/strategies";
 import RiskLimitForm from "./components/RiskLimitForm.vue";
 import VersionListCard from "./components/VersionListCard.vue";
 import StrategyEditorCard from "./components/StrategyEditorCard.vue";
@@ -31,12 +28,7 @@ import StrategyCodePreviewModal from "./components/StrategyCodePreviewModal.vue"
 import StrategyConfirmModal from "./components/StrategyConfirmModal.vue";
 import "./strategy_detail.css";
 import { planSourceText } from "../../lib/strategy_ir";
-import {
-  fmtTime,
-  kindLabel as kindLabelOf,
-  ownerText as ownerTextOf,
-  runTagType,
-} from "./lib/detail_display";
+import { fmtTime, kindLabel as kindLabelOf, ownerText as ownerTextOf, runTagType } from "./lib/detail_display";
 import type { StrategyBusyState } from "./lib/detail_form";
 import { runStateLabel } from "../../lib/strategy_display";
 import { useAuthStore } from "../../stores/auth";
@@ -127,19 +119,8 @@ editorApi = useStrategyEditor({
   dryRun: dryRunApi,
   applyDetail,
 });
-const {
-  editor,
-  riskForm,
-  formError,
-  riskError,
-  editorTab,
-  paramFields,
-  paramFormValues,
-  paramVisibleErrors,
-  setFieldValue,
-  onRiskUpdate,
-  saveVersion,
-} = editorApi;
+const { editor, riskForm, formError, riskError, editorTab, paramFields, paramFormValues, paramVisibleErrors, setFieldValue, onRiskUpdate, saveVersion } =
+  editorApi;
 
 const versionActions = useStrategyVersionActions({
   detail,
@@ -225,14 +206,7 @@ const backtestApi = useStrategyBacktestRuns({
     void router.push({ name: "backtest-detail", params: { runId } });
   },
 });
-const {
-  backtestRuns,
-  backtestLoading,
-  backtestError,
-  loadBacktestRuns,
-  onEditorTab,
-  openBacktest,
-} = backtestApi;
+const { backtestRuns, backtestLoading, backtestError, loadBacktestRuns, onEditorTab, openBacktest } = backtestApi;
 
 function onEditorTabChange(value: string | number) {
   if (typeof value === "string") editorTab.value = value as typeof editorTab.value;
@@ -266,9 +240,7 @@ function instanceRollPlan(inst: StrategyInstance): RollPlanView | null {
 }
 
 /** 归属展示：不显示数字 ID；本人显示“我的策略”，admin 看他人显示 username。 */
-const ownerText = computed(() =>
-  ownerTextOf(detail.value, { selfId: auth.user?.id ?? null, isAdmin: isAdmin.value }),
-);
+const ownerText = computed(() => ownerTextOf(detail.value, { selfId: auth.user?.id ?? null, isAdmin: isAdmin.value }));
 
 const ownerConfirmText = computed(() => ownerText.value || "未知归属");
 
@@ -321,9 +293,7 @@ watch(strategyId, () => {
   <div class="strategy-detail">
     <div class="page-head">
       <div class="head-left">
-        <n-button size="small" quaternary data-testid="back-to-strategies" @click="router.push('/strategies')">
-          ← 策略库
-        </n-button>
+        <n-button size="small" quaternary data-testid="back-to-strategies" @click="router.push('/strategies')"> ← 策略库 </n-button>
         <div>
           <div class="page-title">{{ detail?.name ?? strategyId }}</div>
           <div class="page-sub num">
@@ -332,7 +302,7 @@ watch(strategyId, () => {
             </n-tag>
             {{ detail?.strategy_id ?? strategyId }} · {{ summaryText }}
             <template v-if="ownerText"> · 归属：{{ ownerText }}</template>
-            <template v-if="detail?.updated_at"> · 更新于 {{ fmtTime(detail.updated_at) }}</template>
+            <template v-if="detail?.updated_at"> · 更新于 {{ fmtTime(detail.updated_at) }} </template>
             <template v-if="detail?.plan_source"> · {{ planSource }}</template>
           </div>
         </div>
@@ -351,13 +321,7 @@ watch(strategyId, () => {
         <n-button size="tiny" tertiary data-testid="detail-error-retry" @click="load">重试</n-button>
       </div>
     </n-alert>
-    <n-alert
-      v-if="legacy"
-      type="warning"
-      :bordered="false"
-      class="page-alert"
-      data-testid="strategy-legacy-banner"
-    >
+    <n-alert v-if="legacy" type="warning" :bordered="false" class="page-alert" data-testid="strategy-legacy-banner">
       历史策略，需迁移后运行：只读展示历史报告；不能创建实例、启动或重跑回测。
     </n-alert>
 
@@ -392,13 +356,7 @@ watch(strategyId, () => {
           @clear-form-error="formError = null"
         >
           <template #rules>
-            <strategy-rules-tab
-              :detail="detail"
-              :kind="kind"
-              :rule-cards="ruleCards"
-              :rule-chain="ruleChain"
-              :plan-source="planSource"
-            />
+            <strategy-rules-tab :detail="detail" :kind="kind" :rule-cards="ruleCards" :rule-chain="ruleChain" :plan-source="planSource" />
           </template>
           <template #params>
             <strategy-params-tab
@@ -412,12 +370,7 @@ watch(strategyId, () => {
             />
           </template>
           <template #code>
-            <strategy-code-tab
-              :code="editor.code"
-              :can-modify-version="canModifyVersion"
-              :param-fields="paramFields"
-              @update:code="editor.code = $event"
-            />
+            <strategy-code-tab :code="editor.code" :can-modify-version="canModifyVersion" :param-fields="paramFields" @update:code="editor.code = $event" />
           </template>
           <template #monitor>
             <strategy-monitor-tab
@@ -436,13 +389,7 @@ watch(strategyId, () => {
             />
           </template>
           <template #backtest>
-            <strategy-backtest-tab
-              :runs="backtestRuns"
-              :loading="backtestLoading"
-              :error="backtestError"
-              @refresh="loadBacktestRuns"
-              @open="openBacktest"
-            />
+            <strategy-backtest-tab :runs="backtestRuns" :loading="backtestLoading" :error="backtestError" @refresh="loadBacktestRuns" @open="openBacktest" />
           </template>
         </strategy-editor-card>
 
@@ -521,11 +468,7 @@ watch(strategyId, () => {
       @closed="onLogsModalClosed"
     />
 
-    <strategy-code-preview-modal
-      :show="codePreviewOpen"
-      :version="codePreviewVersion"
-      @update:show="codePreviewOpen = $event"
-    />
+    <strategy-code-preview-modal :show="codePreviewOpen" :version="codePreviewVersion" @update:show="codePreviewOpen = $event" />
 
     <strategy-confirm-modal
       :show="confirmOpen"
@@ -597,7 +540,11 @@ watch(strategyId, () => {
   }
 }
 @media (max-width: 760px) {
-  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
 }
 @media (max-width: 900px) {
   .detail-layout {

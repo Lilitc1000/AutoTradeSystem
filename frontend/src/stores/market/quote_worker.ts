@@ -10,10 +10,7 @@
  */
 
 import type { QuoteSnapshot } from "../../api/market";
-import type {
-  QuoteBatchWorkerFrameRequest,
-  QuoteBatchWorkerFrameResponse,
-} from "../../workers/quoteBatch.worker";
+import type { QuoteBatchWorkerFrameRequest, QuoteBatchWorkerFrameResponse } from "../../workers/quoteBatch.worker";
 import { QUOTE_WORKER_TIMEOUT_MS } from "./constants";
 
 /** batch 帧等待 Worker 响应的上下文：超时/错误时用它回退主线程解析。 */
@@ -28,19 +25,9 @@ interface QuoteWorkerPending {
 
 export interface QuoteWorkerDeps {
   /** 主线程解析一帧原始 SSE data（Worker 不可用/失效/超时的 fallback 路径）。 */
-  handleRaw: (
-    raw: string,
-    symbols: readonly string[],
-    watch: ReadonlySet<string>,
-    seq: number,
-    epoch: number,
-  ) => void;
+  handleRaw: (raw: string, symbols: readonly string[], watch: ReadonlySet<string>, seq: number, epoch: number) => void;
   /** 应用 Worker 返回的已解析行情。 */
-  applyQuotes: (
-    quotes: Record<string, QuoteSnapshot>,
-    watch: ReadonlySet<string>,
-    keys?: Record<string, string>,
-  ) => void;
+  applyQuotes: (quotes: Record<string, QuoteSnapshot>, watch: ReadonlySet<string>, keys?: Record<string, string>) => void;
   currentBulkSeq: () => number;
   currentEpoch: () => number;
 }
@@ -92,13 +79,7 @@ export function createQuoteWorker(deps: QuoteWorkerDeps) {
   }
 
   /** 有 Worker 时把原始帧交给它；否则主线程解析。超时从当前帧起永久回退。 */
-  function postFrame(
-    raw: string,
-    symbols: readonly string[],
-    watch: ReadonlySet<string>,
-    seq: number,
-    epoch: number,
-  ) {
+  function postFrame(raw: string, symbols: readonly string[], watch: ReadonlySet<string>, seq: number, epoch: number) {
     const worker = _quoteWorker;
     if (worker === null) {
       deps.handleRaw(raw, symbols, watch, seq, epoch);
@@ -137,10 +118,9 @@ export function createQuoteWorker(deps: QuoteWorkerDeps) {
   function start(): boolean {
     if (typeof Worker === "undefined" || _quoteWorkerBroken) return false;
     try {
-      const worker = new Worker(
-        new URL("../../workers/quoteBatch.worker.ts", import.meta.url),
-        { type: "module" },
-      );
+      const worker = new Worker(new URL("../../workers/quoteBatch.worker.ts", import.meta.url), {
+        type: "module",
+      });
       worker.onmessage = _onWorkerMessage;
       worker.onerror = () => fail();
       _quoteWorker = worker;

@@ -87,9 +87,7 @@ describe("运行检查展示映射", () => {
     expect(layerStateText(sandbox)).toBe("不适用（规则策略本地检查）");
     expect(layerStateText(sandbox)).not.toContain("通过");
     // CODE 的正常 sandbox 仍显示通过。
-    const codeSandbox = reportFromResponse(PASS_RESPONSE).layers.find(
-      (item) => item.name === "sandbox",
-    )!;
+    const codeSandbox = reportFromResponse(PASS_RESPONSE).layers.find((item) => item.name === "sandbox")!;
     expect(codeSandbox.applicable).toBe(true);
     expect(layerStateText(codeSandbox)).toBe("通过");
   });
@@ -106,9 +104,7 @@ describe("运行检查展示映射", () => {
     });
     expect(report).not.toBeNull();
     expect(report!.verdict).toBe("FAIL");
-    expect(report!.layers).toEqual([
-      { name: "static", ok: false, applicable: true, reason: null, durationMs: 3 },
-    ]);
+    expect(report!.layers).toEqual([{ name: "static", ok: false, applicable: true, reason: null, durationMs: 3 }]);
     expect(report!.errors[0].message).toContain("MainRule");
   });
 
@@ -128,16 +124,11 @@ describe("运行检查展示映射", () => {
   });
 
   it("422 失败：中文摘要 + 明细，不拼接 API 原文", () => {
-    const error = new StrategyApiError(
-      "静态检查未通过：策略缺少入口类",
-      422,
-      "STRATEGY_DRY_RUN_FAILED",
-      {
-        verdict: "FAIL",
-        layers: { static: { ok: false, duration_ms: 3 } },
-        errors: [{ layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" }],
-      },
-    );
+    const error = new StrategyApiError("静态检查未通过：策略缺少入口类", 422, "STRATEGY_DRY_RUN_FAILED", {
+      verdict: "FAIL",
+      layers: { static: { ok: false, duration_ms: 3 } },
+      errors: [{ layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" }],
+    });
     const info = dryRunErrorInfo(error);
     expect(info.summary).toContain("运行检查未通过");
     expect(info.summary).toContain("策略缺少入口类");
@@ -147,39 +138,25 @@ describe("运行检查展示映射", () => {
   });
 
   it("503/504：使用固定中文文案与下一步，不透传底层异常", () => {
-    const unavailable = dryRunErrorInfo(
-      new StrategyApiError("validation worker not running", 503, "STRATEGY_DRY_RUN_UNAVAILABLE"),
-    );
+    const unavailable = dryRunErrorInfo(new StrategyApiError("validation worker not running", 503, "STRATEGY_DRY_RUN_UNAVAILABLE"));
     expect(unavailable.summary).toBe("运行检查服务不可用");
     expect(unavailable.hint).toContain("已安全拒绝");
     expect(unavailable.report).toBeNull();
 
-    const timeout = dryRunErrorInfo(
-      new StrategyApiError("worker timeout", 504, "STRATEGY_DRY_RUN_TIMEOUT"),
-    );
+    const timeout = dryRunErrorInfo(new StrategyApiError("worker timeout", 504, "STRATEGY_DRY_RUN_TIMEOUT"));
     expect(timeout.summary).toBe("运行检查超时");
     expect(timeout.hint).toContain("死循环");
 
-    expect(isDryRunFailure(new StrategyApiError("busy", 429, "STRATEGY_DRY_RUN_BUSY"))).toBe(
-      true,
-    );
+    expect(isDryRunFailure(new StrategyApiError("busy", 429, "STRATEGY_DRY_RUN_BUSY"))).toBe(true);
     expect(isDryRunFailure(new StrategyApiError("bad", 400, "OTHER"))).toBe(false);
   });
 
   it("保存/启动通用错误：不展示 API 原文，取消/超时有专门文案", () => {
-    const raw = new StrategyApiError(
-      "API /api/strategies/x -> 500: traceback...",
-      500,
-      null,
-    );
+    const raw = new StrategyApiError("API /api/strategies/x -> 500: traceback...", 500, null);
     expect(operationErrorMessage(raw, "保存失败，请稍后重试。")).toBe("保存失败，请稍后重试。");
     expect(operationErrorMessage(new ApiAbortError("/dry-run"), "保存失败")).toBe("操作已取消");
-    expect(operationErrorMessage(new ApiTimeoutError("/dry-run", 60_000), "保存失败")).toContain(
-      "请求超时",
-    );
-    expect(operationErrorMessage(new Error("boom"), "启动失败，请稍后重试。")).toBe(
-      "启动失败，请稍后重试。",
-    );
+    expect(operationErrorMessage(new ApiTimeoutError("/dry-run", 60_000), "保存失败")).toContain("请求超时");
+    expect(operationErrorMessage(new Error("boom"), "启动失败，请稍后重试。")).toBe("启动失败，请稍后重试。");
   });
 });
 
@@ -188,7 +165,8 @@ describe("运行检查文案", () => {
     expect(verdictLabel("PASS")).toBe("检查通过");
     expect(verdictLabel("FAIL")).toBe("检查未通过");
     expect(layerLabel("simulation")).toBe("样例模拟");
-    expect(layerLabel("custom")).toBe("custom");    expect(
+    expect(layerLabel("custom")).toBe("custom");
+    expect(
       actionLabel({
         symbol: "rb",
         rule_id: "main",
@@ -205,19 +183,9 @@ describe("运行检查文案", () => {
   });
 
   it("失败明细给出可操作的下一步：入口映射优先，其余按层提示", () => {
-    expect(
-      dryRunErrorsNextStep([
-        { layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" },
-      ]),
-    ).toContain("入口类与执行计划");
-    expect(
-      dryRunErrorsNextStep([{ layer: "sandbox", code: "SANDBOX_ERROR", message: "执行超时" }]),
-    ).toContain("抛异常、超时");
-    expect(
-      dryRunErrorsNextStep([
-        { layer: "simulation", code: "RISK_DENIED", message: "保证金超限" },
-      ]),
-    ).toContain("风控配置");
+    expect(dryRunErrorsNextStep([{ layer: "static", code: "CODE_INVALID", message: "未找到入口类 MainRule" }])).toContain("入口类与执行计划");
+    expect(dryRunErrorsNextStep([{ layer: "sandbox", code: "SANDBOX_ERROR", message: "执行超时" }])).toContain("抛异常、超时");
+    expect(dryRunErrorsNextStep([{ layer: "simulation", code: "RISK_DENIED", message: "保证金超限" }])).toContain("风控配置");
     expect(dryRunErrorsNextStep([])).toContain("按上方错误");
   });
 });

@@ -8,27 +8,9 @@
  *  - 密码/认证码留空=不修改；环境“未设置”等价于不提交 environment。
  */
 import { computed, reactive, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NForm,
-  NFormItem,
-  NInput,
-  NSelect,
-  NSpace,
-  NSwitch,
-  NTag,
-} from "naive-ui";
-import {
-  type AccountPayload,
-  type AccountUpdatePayload,
-  type TradeAccountView,
-} from "../../../api/accounts";
-import {
-  authRequiredFormHint,
-  normalizeAuthRequired,
-} from "../../../lib/accountAuth";
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSelect, NSpace, NSwitch, NTag } from "naive-ui";
+import { type AccountPayload, type AccountUpdatePayload, type TradeAccountView } from "../../../api/accounts";
+import { authRequiredFormHint, normalizeAuthRequired } from "../../../lib/accountAuth";
 import {
   type AccountEnvironment,
   brokerHintDetail,
@@ -135,9 +117,7 @@ const formUnknownHint = computed(() => unknownEnvironmentHint(form.environment))
 const formBrokerWarning = computed(() => brokerHintWarning(form.environment, form.broker_id));
 
 /** AuthCode 是否必填：新建且开启认证，或编辑时开启认证但库内尚无认证码。 */
-const authCodeRequired = computed(
-  () => form.auth_required && (editingId.value === null || !editingHasAuthCode.value),
-);
+const authCodeRequired = computed(() => form.auth_required && (editingId.value === null || !editingHasAuthCode.value));
 
 function onEnvironmentChange(value: string | number | null): void {
   form.environment = normalizeEnvironment(value);
@@ -228,11 +208,7 @@ function submit(): void {
   <n-card class="form-card" :title="editingId !== null ? '编辑账号' : '添加账号'">
     <n-form label-placement="left" label-width="110">
       <n-form-item label="名称">
-        <n-input
-          v-model:value="form.name"
-          placeholder="如：SimNow 主账号"
-          data-testid="account-name"
-        />
+        <n-input v-model:value="form.name" placeholder="如：SimNow 主账号" data-testid="account-name" />
       </n-form-item>
       <n-form-item label="BrokerID">
         <n-input v-model:value="form.broker_id" placeholder="9999" data-testid="account-broker-id" />
@@ -242,50 +218,25 @@ function submit(): void {
           <!-- 控件、说明、告警必须纵向堆叠：n-form-item 内容区是 flex 行，
                同层放置会被挤成并排窄列（U-15 760 下尤其明显）。 -->
           <div class="field-stack">
-            <n-select
-              :value="form.environment"
-              :options="environmentOptions"
-              data-testid="account-environment"
-              @update:value="onEnvironmentChange"
-            />
+            <n-select :value="form.environment" :options="environmentOptions" data-testid="account-environment" @update:value="onEnvironmentChange" />
             <span class="form-hint dim">
-              环境由账号所有者创建时显式选择，系统不按前置地址或柜台标识自动判断；未设置时按实盘从严校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见 SimNow/TTS）。
+              环境由账号所有者创建时显式选择，系统不按前置地址或柜台标识自动判断；未设置时按实盘从严校验。创建后不可修改。选择仿真前请确认该账号确为仿真柜台（常见
+              SimNow/TTS）。
             </span>
-            <n-alert
-              v-if="formUnknownHint"
-              type="warning"
-              :bordered="false"
-              :show-icon="false"
-              class="env-form-alert"
-              data-testid="account-env-form-unknown"
-            >
+            <n-alert v-if="formUnknownHint" type="warning" :bordered="false" :show-icon="false" class="env-form-alert" data-testid="account-env-form-unknown">
               {{ formUnknownHint }}
             </n-alert>
-            <n-alert
-              v-if="formBrokerWarning"
-              type="warning"
-              :bordered="false"
-              class="env-form-alert"
-              data-testid="account-env-form-warning"
-            >
-              <span :title="brokerHintDetail(form.broker_id)">
-                {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验）
-              </span>
+            <n-alert v-if="formBrokerWarning" type="warning" :bordered="false" class="env-form-alert" data-testid="account-env-form-warning">
+              <span :title="brokerHintDetail(form.broker_id)"> {{ formBrokerWarning }}（可继续保存，系统仍按仿真校验） </span>
             </n-alert>
           </div>
         </template>
         <template v-else>
           <n-space align="center">
-            <n-tag
-              size="small"
-              :type="environmentTagType(form.environment)"
-              data-testid="account-env-readonly"
-            >
+            <n-tag size="small" :type="environmentTagType(form.environment)" data-testid="account-env-readonly">
               {{ environmentLabel(form.environment) }}
             </n-tag>
-            <span class="dim" data-testid="account-env-readonly-hint">
-              环境创建后不可修改（避免绑定实例运行中从仿真切到实盘）；如需纠正请联系管理员。
-            </span>
+            <span class="dim" data-testid="account-env-readonly-hint"> 环境创建后不可修改（避免绑定实例运行中从仿真切到实盘）；如需纠正请联系管理员。 </span>
           </n-space>
         </template>
       </n-form-item>
@@ -304,11 +255,7 @@ function submit(): void {
         </div>
       </n-form-item>
       <n-form-item label="投资者账号">
-        <n-input
-          v-model:value="form.user_id"
-          placeholder="SimNow user_id"
-          data-testid="account-user-id"
-        />
+        <n-input v-model:value="form.user_id" placeholder="SimNow user_id" data-testid="account-user-id" />
       </n-form-item>
       <n-form-item label="交易密码">
         <n-input
@@ -321,19 +268,11 @@ function submit(): void {
       </n-form-item>
       <n-form-item label="需要看穿式认证">
         <div class="field-stack">
-          <n-switch
-            :value="form.auth_required"
-            data-testid="account-auth-required"
-            @update:value="onAuthRequiredChange"
-          />
+          <n-switch :value="form.auth_required" data-testid="account-auth-required" @update:value="onAuthRequiredChange" />
           <span class="form-hint dim" data-testid="account-auth-required-hint">
             {{ authRequiredFormHint(form.auth_required) }}
           </span>
-          <span
-            v-if="editingId !== null"
-            class="form-hint dim"
-            data-testid="account-auth-required-edit-hint"
-          >
+          <span v-if="editingId !== null" class="form-hint dim" data-testid="account-auth-required-edit-hint">
             AppID 清空并保存会清除已保存值；AuthCode 留空表示不修改已保存认证码。
           </span>
         </div>
@@ -341,30 +280,14 @@ function submit(): void {
       <n-form-item label="AuthCode" :required="authCodeRequired">
         <n-input
           v-model:value="form.auth_code"
-          :placeholder="
-            editingId !== null
-              ? '留空则不修改'
-              : form.auth_required
-                ? 'SimNow 填 0000000000000000'
-                : '可留空（已关闭认证）'
-          "
+          :placeholder="editingId !== null ? '留空则不修改' : form.auth_required ? 'SimNow 填 0000000000000000' : '可留空（已关闭认证）'"
           data-testid="account-auth-code"
         />
-        <span
-          v-if="editingId !== null"
-          class="form-hint dim"
-          data-testid="account-auth-code-hint"
-        >
-          留空则不修改已保存的认证码；填写则覆盖。
-        </span>
+        <span v-if="editingId !== null" class="form-hint dim" data-testid="account-auth-code-hint"> 留空则不修改已保存的认证码；填写则覆盖。 </span>
       </n-form-item>
       <n-form-item label="AppID" :required="form.auth_required">
         <div class="field-stack">
-          <n-input
-            v-model:value="form.app_id"
-            :placeholder="form.auth_required ? 'simnow_client_test' : '可留空（已关闭认证）'"
-            data-testid="account-app-id"
-          />
+          <n-input v-model:value="form.app_id" :placeholder="form.auth_required ? 'simnow_client_test' : '可留空（已关闭认证）'" data-testid="account-app-id" />
         </div>
       </n-form-item>
       <n-form-item label="行情前置">
@@ -372,21 +295,13 @@ function submit(): void {
       </n-form-item>
       <n-form-item label="交易前置">
         <div class="field-stack">
-          <n-input
-            v-model:value="form.trade_front"
-            placeholder="tcp://..."
-            data-testid="account-trade-front"
-          />
-          <span class="form-hint dim">
-            SimNow 仿真 30011/30001 仅交易时段可用；随时测试请用 7x24（40011/40001）
-          </span>
+          <n-input v-model:value="form.trade_front" placeholder="tcp://..." data-testid="account-trade-front" />
+          <span class="form-hint dim"> SimNow 仿真 30011/30001 仅交易时段可用；随时测试请用 7x24（40011/40001） </span>
         </div>
       </n-form-item>
       <n-form-item>
         <n-space>
-          <n-button type="primary" data-testid="account-save" @click="submit">
-            保存（密码加密存储）
-          </n-button>
+          <n-button type="primary" data-testid="account-save" @click="submit"> 保存（密码加密存储） </n-button>
           <n-button data-testid="account-cancel" @click="emit('cancel')">取消</n-button>
         </n-space>
       </n-form-item>

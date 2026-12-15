@@ -154,8 +154,7 @@ describe("ProtectiveOrderDetailModal 字段展示", () => {
       }),
     );
     const text = document.body.textContent ?? "";
-    const value = (id: string) =>
-      document.body.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() ?? "";
+    const value = (id: string) => document.body.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() ?? "";
     expect(text).toContain("未知");
     expect(value("protective-detail-trailing")).toBe("无");
     expect(value("protective-detail-created-at")).toBe("未知");
@@ -190,9 +189,7 @@ describe("ProtectiveOrdersPanel 行详情入口", () => {
   });
 
   it("策略维护单（只读）也能打开详情，不影响撤销等既有操作", async () => {
-    const wrapper = await mountPanel(false, [
-      protectiveRow({ id: 1, contract: "rb2701", instance_id: "sma-1" }),
-    ]);
+    const wrapper = await mountPanel(false, [protectiveRow({ id: 1, contract: "rb2701", instance_id: "sma-1" })]);
     const rows = wrapper.findAll('[data-testid="protective-row"]');
     expect(rows).toHaveLength(1);
     expect(wrapper.findAll('[data-testid="protective-update-price"]')).toHaveLength(0);

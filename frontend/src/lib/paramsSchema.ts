@@ -121,12 +121,7 @@ export function buildParamFields(schema: Record<string, unknown> | null | undefi
       max: _number(raw.max ?? raw.maximum),
       step: _number(raw.step ?? (type === "float" ? 0.01 : 1)),
       options: normalizeParamOptions(raw.options ?? raw.enum ?? raw.choices),
-      description:
-        typeof raw.description === "string"
-          ? raw.description
-          : typeof raw.help === "string"
-            ? raw.help
-            : null,
+      description: typeof raw.description === "string" ? raw.description : typeof raw.help === "string" ? raw.help : null,
     });
   }
   return fields;
@@ -184,10 +179,7 @@ export function validateParamField(field: ParamField, value: unknown): string | 
 }
 
 /** 表单级校验（返回第一条中文错误；null = 通过）。 */
-export function validateParamValues(
-  fields: ParamField[],
-  values: Record<string, unknown>,
-): string | null {
+export function validateParamValues(fields: ParamField[], values: Record<string, unknown>): string | null {
   for (const field of fields) {
     const message = validateParamField(field, values[field.key]);
     if (message) return message;
@@ -315,13 +307,11 @@ export function buildParamSchema(definitions: ParamDefinitionDraft[]): ParamSche
 
 /** 新建路径（常用模板）要求每个参数都有非空 label/title（INV-B7-C03）。
  *  历史策略仍允许回退 key；模板缺 label 时前端禁用创建并提示，避免 DOM 暴露内部 key。 */
-export function missingParamLabels(
-  schema: Record<string, unknown> | null | undefined,
-): string[] {
+export function missingParamLabels(schema: Record<string, unknown> | null | undefined): string[] {
   const missing: string[] = [];
   for (const [key, raw] of Object.entries(schema ?? {})) {
     if (key === "risk") continue;
-    const label = _isPlainObject(raw) ? raw.label ?? raw.title : null;
+    const label = _isPlainObject(raw) ? (raw.label ?? raw.title) : null;
     if (typeof label !== "string" || !label.trim()) missing.push(key);
   }
   return missing;

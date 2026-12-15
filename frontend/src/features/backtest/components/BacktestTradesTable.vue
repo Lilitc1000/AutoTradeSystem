@@ -9,13 +9,7 @@ import { NAlert, NButton, NEmpty, NPagination, NSpin } from "naive-ui";
 import type { BacktestTrade } from "../../../api/backtest";
 import { pageSizeOptions } from "../../../shared/composables/usePagedList";
 import { costValue, feeDetailRows } from "../lib/cost_display";
-import {
-  fmtNum,
-  fmtTime,
-  metricClass,
-  offsetLabel,
-  sideLabel,
-} from "../lib/trade_display";
+import { fmtNum, fmtTime, metricClass, offsetLabel, sideLabel } from "../lib/trade_display";
 
 defineProps<{
   items: BacktestTrade[];
@@ -64,7 +58,8 @@ function toggleFeeDetail(key: string): void {
   </n-alert>
   <div v-if="items.length" class="trade-table" data-testid="backtest-trade-table">
     <div class="trade-row trade-head-row">
-      <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>滑点</span><span>盈亏</span>
+      <span>时间</span><span>品种/合约</span><span>方向</span><span>开平</span><span>手数</span><span>价格</span><span>手续费</span><span>滑点</span
+      ><span>盈亏</span>
     </div>
     <template v-for="(trade, index) in items" :key="tradeRowKey(trade, index)">
       <div
@@ -96,25 +91,18 @@ function toggleFeeDetail(key: string): void {
             @keydown.enter.stop="toggleFeeDetail(tradeRowKey(trade, index))"
             @keydown.space.prevent.stop="toggleFeeDetail(tradeRowKey(trade, index))"
           >
-            {{ fmtNum(trade.commission) }} <i class="fee-caret">{{ expandedFeeRows[tradeRowKey(trade, index)] ? "▴" : "▾" }}</i>
+            {{ fmtNum(trade.commission) }}
+            <i class="fee-caret">{{ expandedFeeRows[tradeRowKey(trade, index)] ? "▴" : "▾" }}</i>
           </span>
           <template v-else>
             {{ fmtNum(trade.commission) }}
-            <span
-              class="fee-missing"
-              title="无逐笔明细（旧任务），手续费不可展开"
-              data-testid="backtest-trade-fee-missing"
-            >无明细</span>
+            <span class="fee-missing" title="无逐笔明细（旧任务），手续费不可展开" data-testid="backtest-trade-fee-missing">无明细</span>
           </template>
         </span>
         <span class="num" data-testid="backtest-trade-slippage">{{ costValue(trade.slippage_cost) }}</span>
         <span class="num" :class="metricClass(trade.pnl)" data-testid="backtest-trade-pnl">{{ fmtNum(trade.pnl) }}</span>
       </div>
-      <div
-        v-if="trade.fee_detail && expandedFeeRows[tradeRowKey(trade, index)]"
-        class="fee-detail"
-        data-testid="backtest-trade-fee-detail"
-      >
+      <div v-if="trade.fee_detail && expandedFeeRows[tradeRowKey(trade, index)]" class="fee-detail" data-testid="backtest-trade-fee-detail">
         <span v-for="row in feeDetailRows(trade) ?? []" :key="row.label" class="fee-detail-item">
           <span class="fee-detail-label">{{ row.label }}</span>
           <span class="num">{{ row.value }}</span>
@@ -140,28 +128,93 @@ function toggleFeeDetail(key: string): void {
 </template>
 
 <style scoped>
-.trades-head { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0 6px; }
-.trade-table { border-top: 1px solid var(--border); overflow-x: auto; }
+.trades-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0 6px;
+}
+.trade-table {
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
 /* 1440 详情卡内宽实测约 830px：840 仍有 10px 横向溢出，取 820 留余量，
    使 9 列与末列「盈亏」完整可见；更窄视口由 .trade-table overflow-x 横滚，页面不横滚。 */
-.trade-row { display: grid; grid-template-columns: 1.4fr 1.1fr .5fr .7fr .5fr .8fr 1fr .85fr .9fr; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 820px; }
-.trade-head-row { color: var(--text-tertiary); font-size: 11px; }
-.trade-row-clickable { cursor: pointer; border-radius: 4px; }
-.trade-row-clickable:hover,
-.trade-row-clickable:focus-visible { background: var(--bg-hover); outline: none; }
-.fee-cell { white-space: nowrap; }
-.fee-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--accent); border-radius: 3px; }
-.fee-toggle:hover,
-.fee-toggle:focus-visible { background: var(--bg-hover); outline: none; }
-.fee-caret { font-style: normal; font-size: 10px; color: var(--text-tertiary); }
-.fee-missing { margin-left: 4px; font-size: 10px; color: var(--text-tertiary); cursor: help; }
-.fee-detail {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
-  padding: 7px 12px; margin: -1px 0 6px; border-bottom: 1px solid var(--border);
-  background: var(--bg-hover); border-radius: 0 0 6px 6px;
-  font-size: 11px; color: var(--text-secondary); min-width: 820px;
+.trade-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1.1fr 0.5fr 0.7fr 0.5fr 0.8fr 1fr 0.85fr 0.9fr;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 820px;
 }
-.fee-detail-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-.fee-detail-label { color: var(--text-tertiary); }
-.trade-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
+.trade-head-row {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.trade-row-clickable {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.trade-row-clickable:hover,
+.trade-row-clickable:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.fee-cell {
+  white-space: nowrap;
+}
+.fee-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--accent);
+  border-radius: 3px;
+}
+.fee-toggle:hover,
+.fee-toggle:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.fee-caret {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+.fee-missing {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--text-tertiary);
+  cursor: help;
+}
+.fee-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 7px 12px;
+  margin: -1px 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-hover);
+  border-radius: 0 0 6px 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 820px;
+}
+.fee-detail-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+.fee-detail-label {
+  color: var(--text-tertiary);
+}
+.trade-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
 </style>

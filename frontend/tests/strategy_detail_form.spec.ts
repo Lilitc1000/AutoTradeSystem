@@ -105,9 +105,7 @@ describe("buildVersionPayload", () => {
   });
 
   it("字段级错误优先于风控错误，并定位到参数 tab", () => {
-    const result = buildVersionPayload(
-      formInput({ paramAllErrors: { fast_window: "必须为正整数" }, riskForm: defaultRiskForm() }),
-    );
+    const result = buildVersionPayload(formInput({ paramAllErrors: { fast_window: "必须为正整数" }, riskForm: defaultRiskForm() }));
     expect(result).toMatchObject({
       ok: false,
       message: "必须为正整数",
@@ -119,7 +117,12 @@ describe("buildVersionPayload", () => {
   it("风控非法时只回传 riskError，不覆盖 formError", () => {
     const result = buildVersionPayload(
       formInput({
-        riskForm: { symbolEnabled: true, symbolPercent: 0, totalEnabled: false, totalPercent: null },
+        riskForm: {
+          symbolEnabled: true,
+          symbolPercent: 0,
+          totalEnabled: false,
+          totalPercent: null,
+        },
       }),
     );
     expect(result).toMatchObject({ ok: false, message: null, submitAttempted: true });
@@ -127,9 +130,7 @@ describe("buildVersionPayload", () => {
   });
 
   it("IR 缺 IR 本体时阻断；运行中只读不写入 risk", () => {
-    const missingIr = buildVersionPayload(
-      formInput({ version: formVersion({ ir: null }), detail: formDetail({ ir: null }) }),
-    );
+    const missingIr = buildVersionPayload(formInput({ version: formVersion({ ir: null }), detail: formDetail({ ir: null }) }));
     expect(missingIr).toMatchObject({
       ok: false,
       message: "该规则策略版本缺少规则定义本体，不能保存新版本；请通过新建向导创建策略",
@@ -148,7 +149,11 @@ describe("buildVersionPayload", () => {
       params_schema: { fast_window: { type: "integer" } },
     });
     const ok = buildVersionPayload(
-      formInput({ version: codeVersion, detail: formDetail({ kind: "CODE", code_entrypoints: { main: "MainRule" } }), editorCode: "class MainRule: pass" }),
+      formInput({
+        version: codeVersion,
+        detail: formDetail({ kind: "CODE", code_entrypoints: { main: "MainRule" } }),
+        editorCode: "class MainRule: pass",
+      }),
     );
     expect(ok.ok).toBe(true);
     if (ok.ok) {
@@ -160,7 +165,10 @@ describe("buildVersionPayload", () => {
     }
 
     const missing = buildVersionPayload(
-      formInput({ version: formVersion({ kind: "CODE", plan: FORM_PLAN, code_entrypoints: null }), detail: formDetail({ kind: "CODE", code_entrypoints: null }) }),
+      formInput({
+        version: formVersion({ kind: "CODE", plan: FORM_PLAN, code_entrypoints: null }),
+        detail: formDetail({ kind: "CODE", code_entrypoints: null }),
+      }),
     );
     expect(missing).toMatchObject({
       ok: false,
@@ -172,7 +180,10 @@ describe("buildVersionPayload", () => {
 
   it("历史策略只读", () => {
     const result = buildVersionPayload(
-      formInput({ version: formVersion({ kind: "LEGACY" }), detail: formDetail({ kind: "LEGACY" }) }),
+      formInput({
+        version: formVersion({ kind: "LEGACY" }),
+        detail: formDetail({ kind: "LEGACY" }),
+      }),
     );
     expect(result).toMatchObject({
       ok: false,
@@ -225,9 +236,7 @@ describe("buildDryRunDraft", () => {
 describe("订阅校验与预填", () => {
   it("空、缺字段、重复分别给出中文原因", () => {
     expect(validateSubscriptionRows([])).toBe("至少需要一个订阅");
-    expect(validateSubscriptionRows([{ symbol: "", interval: "15m" }])).toBe(
-      "订阅品种和周期都不能为空",
-    );
+    expect(validateSubscriptionRows([{ symbol: "", interval: "15m" }])).toBe("订阅品种和周期都不能为空");
     expect(
       validateSubscriptionRows([
         { symbol: "rb", interval: "15m" },

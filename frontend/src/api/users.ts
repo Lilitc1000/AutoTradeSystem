@@ -45,10 +45,8 @@ export const usersApi = {
   list: () => req<{ users: UserView[] }>("GET", ""),
   create: (payload: UserCreatePayload) => req<UserView>("POST", "", payload),
   update: (id: number, payload: UserPatchPayload) => req<UserView>("PATCH", `/${id}`, payload),
-  resetPassword: (id: number, password: string) =>
-    req<{ ok: boolean }>("POST", `/${id}/reset-password`, { password }),
-  quota: (id: number, quota: Partial<UserQuota>) =>
-    req<{ quota: UserQuota }>("PUT", `/${id}/quota`, quota),
+  resetPassword: (id: number, password: string) => req<{ ok: boolean }>("POST", `/${id}/reset-password`, { password }),
+  quota: (id: number, quota: Partial<UserQuota>) => req<{ quota: UserQuota }>("PUT", `/${id}/quota`, quota),
   remove: (id: number) => req<{ deleted: number }>("DELETE", `/${id}`),
   myQuota: () => req<{ quota: UserQuota }>("GET", "/me/quota"),
 };

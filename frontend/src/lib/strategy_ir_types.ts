@@ -14,13 +14,7 @@ import { intValue, numValue } from "./strategy_ir_utils";
 export type Timeframe = "1m" | "3m" | "5m" | "15m" | "30m" | "60m" | "4h" | "day";
 export type ExecutionTimeframe = "1m" | "3m" | "5m" | "15m";
 export type PresetKind = "single" | "direction" | "multi";
-export type StageAction =
-  | "WATCH"
-  | "OPEN_LONG"
-  | "OPEN_SHORT"
-  | "CLOSE_LONG"
-  | "CLOSE_SHORT"
-  | "CLOSE";
+export type StageAction = "WATCH" | "OPEN_LONG" | "OPEN_SHORT" | "CLOSE_LONG" | "CLOSE_SHORT" | "CLOSE";
 export type CmpOp = "GT" | "GTE" | "LT" | "LTE" | "EQ" | "NE" | "CROSS_OVER" | "CROSS_UNDER";
 export type OperandKind = "BAR_FIELD" | "INDICATOR" | "CONST" | "PARAM" | "POSITION";
 
@@ -133,9 +127,7 @@ export function timeframeOptions(includeAll = true): { label: string; value: str
 }
 
 export function sortTimeframes(values: Iterable<string>): string[] {
-  return [...new Set(values)]
-    .filter((value) => isTimeframe(value))
-    .sort((a, b) => TIMEFRAME_MINUTES[a as Timeframe] - TIMEFRAME_MINUTES[b as Timeframe]);
+  return [...new Set(values)].filter((value) => isTimeframe(value)).sort((a, b) => TIMEFRAME_MINUTES[a as Timeframe] - TIMEFRAME_MINUTES[b as Timeframe]);
 }
 
 export function defaultIndicatorParams(name: string): Record<string, number | string> {

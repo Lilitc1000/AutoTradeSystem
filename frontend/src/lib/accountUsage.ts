@@ -22,10 +22,7 @@ export type AccountUsage = "active" | "other" | "unknown" | "inactive";
 export type AccountStateTagType = "success" | "info" | "warning" | "default";
 
 type UsageRow = Pick<TradeAccountView, "id" | "is_active" | "owner_id">;
-type RuntimeRow = Pick<
-  TradeAccountView,
-  "runtime_state" | "retained_reasons" | "runtime_state_available"
->;
+type RuntimeRow = Pick<TradeAccountView, "runtime_state" | "retained_reasons" | "runtime_state_available">;
 
 /** 当前用户在列表中的唯一激活账号；me.id 未知返回 null（调用方降级为 unknown）。 */
 export function myActiveAccountId(accounts: UsageRow[], myId: number | null): number | null {
@@ -33,11 +30,7 @@ export function myActiveAccountId(accounts: UsageRow[], myId: number | null): nu
   return accounts.find((a) => a.is_active && a.owner_id === myId)?.id ?? null;
 }
 
-export function accountUsage(
-  row: UsageRow,
-  myId: number | null,
-  myActiveId: number | null,
-): AccountUsage {
+export function accountUsage(row: UsageRow, myId: number | null, myActiveId: number | null): AccountUsage {
   // 归属未知：不能把任何 is_active 当作“当前用户使用中”（F-69 回归）。
   if (myId === null) return row.is_active ? "unknown" : "inactive";
   if (myActiveId !== null) {
@@ -82,10 +75,7 @@ export function retainedReasonsText(reasons: readonly string[] | null | undefine
  *     snapshot 可能短暂停在 IDLE，不能因此显示“未激活”；
  *  3. IDLE 只用于非 active 账号；
  *  4. 其余按归属展示“其他用户使用中/归属未知/未激活”，避免 admin 混显时误判。 */
-export function accountStateDisplay(
-  row: RuntimeRow,
-  usage: AccountUsage,
-): { label: string; tagType: AccountStateTagType } {
+export function accountStateDisplay(row: RuntimeRow, usage: AccountUsage): { label: string; tagType: AccountStateTagType } {
   if (row.runtime_state === "RETAINED") {
     return { label: "保护中", tagType: "warning" };
   }

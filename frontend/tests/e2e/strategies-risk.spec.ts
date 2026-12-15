@@ -131,9 +131,7 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
   test.afterEach(async ({ page }) => {
     for (const id of createdIds) {
       try {
-        const resp = await page.request.delete(
-          `/api/strategies/${encodeURIComponent(id)}`,
-        );
+        const resp = await page.request.delete(`/api/strategies/${encodeURIComponent(id)}`);
         if (resp.status() !== 200 && resp.status() !== 404) {
           console.warn(`清理策略 ${id} 失败：${resp.status()} ${await resp.text()}`);
         }
@@ -157,12 +155,8 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
 
     await expect(symbolInput(page)).toBeEnabled();
     await expect(totalInput(page)).toBeEnabled();
-    await expect(page.getByTestId("risk-symbol-enabled")).not.toHaveClass(
-      /n-switch--disabled/,
-    );
-    await expect(page.getByTestId("risk-total-enabled")).not.toHaveClass(
-      /n-switch--disabled/,
-    );
+    await expect(page.getByTestId("risk-symbol-enabled")).not.toHaveClass(/n-switch--disabled/);
+    await expect(page.getByTestId("risk-total-enabled")).not.toHaveClass(/n-switch--disabled/);
 
     // 数据层核对默认来源与生效值。
     const detail = await fetchDetail(page, id);
@@ -214,10 +208,7 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
     await expect(reloaded).toBeVisible();
     await expect(reloaded.getByText("当前版本配置")).toBeVisible();
     await expect(symbolInput(page)).toHaveValue(/^25(\.00)?$/);
-    await expect(page.getByTestId("risk-total-enabled")).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+    await expect(page.getByTestId("risk-total-enabled")).toHaveAttribute("aria-checked", "false");
     await expect(reloaded.getByText("已关闭（保存为 null）")).toBeVisible();
     await expect(totalInput(page)).toBeDisabled();
 
@@ -235,22 +226,19 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
     createdIds.push(id);
 
     // 1) 真实后端：params.risk=0 → 422 RISK_CONFIG_INVALID，版本不落库。
-    const invalid = await page.request.post(
-      `/api/strategies/${encodeURIComponent(id)}/versions`,
-      {
-        data: {
-          mode: "CODE",
-          plan: PLAN,
-          source_code: CODE,
-          code: { entrypoints: CODE_ENTRYPOINTS },
-          params_schema: {},
-          params: {
-            risk: { max_symbol_margin_pct: "0", max_total_margin_pct: "0.9" },
-          },
-          changelog: "非法风控值",
+    const invalid = await page.request.post(`/api/strategies/${encodeURIComponent(id)}/versions`, {
+      data: {
+        mode: "CODE",
+        plan: PLAN,
+        source_code: CODE,
+        code: { entrypoints: CODE_ENTRYPOINTS },
+        params_schema: {},
+        params: {
+          risk: { max_symbol_margin_pct: "0", max_total_margin_pct: "0.9" },
         },
+        changelog: "非法风控值",
       },
-    );
+    });
     expect(invalid.status()).toBe(422);
     const invalidBody = (await invalid.json()) as { detail?: { code?: string } };
     expect(invalidBody.detail?.code).toBe("RISK_CONFIG_INVALID");
@@ -305,15 +293,9 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
     expect(finalDetail.versions).toHaveLength(1);
   });
 
-  test("risk_editable=false 时风控只读（mock 运行中实例，未启动真实交易链路）", async ({
-    page,
-  }) => {
-    await page.route("**/api/strategies/e2e-risk-readonly", (route) =>
-      route.fulfill({ json: READONLY_DETAIL }),
-    );
-    await page.route("**/api/strategies/instances", (route) =>
-      route.fulfill({ json: { instances: [] } }),
-    );
+  test("risk_editable=false 时风控只读（mock 运行中实例，未启动真实交易链路）", async ({ page }) => {
+    await page.route("**/api/strategies/e2e-risk-readonly", (route) => route.fulfill({ json: READONLY_DETAIL }));
+    await page.route("**/api/strategies/instances", (route) => route.fulfill({ json: { instances: [] } }));
     await page.route(/\/api\/accounts(\?.*)?$/, async (route) => {
       if (route.request().method() === "GET") {
         return route.fulfill({ json: { accounts: [] } });
@@ -333,12 +315,8 @@ test.describe("策略详情：R-10 保证金风控（S-08）", () => {
     await expect(totalInput(page)).toHaveValue(/^90(\.00)?$/);
     await expect(symbolInput(page)).toBeDisabled();
     await expect(totalInput(page)).toBeDisabled();
-    await expect(page.getByTestId("risk-symbol-enabled")).toHaveClass(
-      /n-switch--disabled/,
-    );
-    await expect(page.getByTestId("risk-total-enabled")).toHaveClass(
-      /n-switch--disabled/,
-    );
+    await expect(page.getByTestId("risk-symbol-enabled")).toHaveClass(/n-switch--disabled/);
+    await expect(page.getByTestId("risk-total-enabled")).toHaveClass(/n-switch--disabled/);
     await expect(page.getByRole("button", { name: "保存新版本" })).toBeDisabled();
   });
 });

@@ -37,9 +37,7 @@ export const useTradeAccountsStore = defineStore("tradeAccounts", {
     options: (s): Array<{ label: string; value: number }> => {
       const myId = _myId();
       if (myId === null) return [];
-      return s.accounts
-        .filter((a) => a.owner_id === myId)
-        .map((a) => ({ label: a.name, value: a.id }));
+      return s.accounts.filter((a) => a.owner_id === myId).map((a) => ({ label: a.name, value: a.id }));
     },
   },
   actions: {

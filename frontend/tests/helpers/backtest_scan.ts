@@ -3,8 +3,6 @@
  */
 
 export const SCAN_STRATEGY_ID = "strat-scan";
-/** IR 独立策略 id：与 CODE fixture 区分，避免默认断言被 IR 场景污染。 */
-export const SCAN_IR_STRATEGY_ID = "strat-scan-ir";
 
 export const SCAN_PARAMS_SCHEMA = {
   fast_window: { type: "int", label: "快速均线窗口", default: 12, min: 2 },
@@ -31,10 +29,7 @@ export const SCAN_IR_PLAN = {
 
 /** CODE 策略详情（`GET /api/strategies/:id`）；当前版本 2 为最新，v1 为历史版本。
  *  扫描必须按 current_version=2 取参数/schema/版本，而不是回测任务的 param_version=1。 */
-export function scanStrategyDetail(
-  strategyId: string = SCAN_STRATEGY_ID,
-  kind: "CODE" | "IR" = "CODE",
-) {
+export function scanStrategyDetail(strategyId: string = SCAN_STRATEGY_ID, kind: "CODE" | "IR" = "CODE") {
   return {
     id: 1,
     strategy_id: strategyId,
@@ -76,10 +71,4 @@ export function scanStrategyDetail(
       },
     ],
   };
-}
-
-/** IR 策略详情：最新版本 kind=IR 且 runnable，params_schema 保留 int 参数（可扫描）。
- *  使用独立 strategy_id，避免 CODE 默认 fixture 的断言被 IR 场景改变。 */
-export function scanIrStrategyDetail() {
-  return scanStrategyDetail(SCAN_IR_STRATEGY_ID, "IR");
 }

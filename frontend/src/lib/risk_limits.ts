@@ -63,11 +63,7 @@ export function percentToDecimal(percent: number): string {
 }
 
 /** 单个上限 → 表单字段。缺失键用默认值；`null` = 关闭；非法值按默认展示。 */
-function _field(
-  raw: unknown,
-  fallbackDecimal: string,
-  present: boolean,
-): { enabled: boolean; percent: number | null } {
+function _field(raw: unknown, fallbackDecimal: string, present: boolean): { enabled: boolean; percent: number | null } {
   const fallbackPercent = decimalToPercent(fallbackDecimal) ?? 0;
   if (!present) return { enabled: true, percent: fallbackPercent };
   if (raw === null) return { enabled: false, percent: fallbackPercent };
@@ -79,25 +75,12 @@ function _field(
 }
 
 /** 版本 `params` → 表单（与后端「缺失=默认、null=关闭」同规则）。 */
-export function riskFormFromParams(
-  params: Record<string, unknown> | null | undefined,
-): RiskFormValue {
+export function riskFormFromParams(params: Record<string, unknown> | null | undefined): RiskFormValue {
   const raw = params?.risk;
-  const risk =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : null;
+  const risk = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   if (!risk) return defaultRiskForm();
-  const symbol = _field(
-    risk.max_symbol_margin_pct,
-    DEFAULT_SYMBOL_MARGIN_PCT,
-    "max_symbol_margin_pct" in risk,
-  );
-  const total = _field(
-    risk.max_total_margin_pct,
-    DEFAULT_TOTAL_MARGIN_PCT,
-    "max_total_margin_pct" in risk,
-  );
+  const symbol = _field(risk.max_symbol_margin_pct, DEFAULT_SYMBOL_MARGIN_PCT, "max_symbol_margin_pct" in risk);
+  const total = _field(risk.max_total_margin_pct, DEFAULT_TOTAL_MARGIN_PCT, "max_total_margin_pct" in risk);
   return {
     symbolEnabled: symbol.enabled,
     symbolPercent: symbol.percent,
@@ -107,20 +90,10 @@ export function riskFormFromParams(
 }
 
 /** 后端 `risk_limits` 生效值 → 表单；null = 关闭（缺失键同样按默认启用）。 */
-export function riskFormFromLimits(
-  limits: RiskLimitsView | null | undefined,
-): RiskFormValue {
+export function riskFormFromLimits(limits: RiskLimitsView | null | undefined): RiskFormValue {
   if (!limits) return defaultRiskForm();
-  const symbol = _field(
-    limits.max_symbol_margin_pct,
-    DEFAULT_SYMBOL_MARGIN_PCT,
-    "max_symbol_margin_pct" in limits,
-  );
-  const total = _field(
-    limits.max_total_margin_pct,
-    DEFAULT_TOTAL_MARGIN_PCT,
-    "max_total_margin_pct" in limits,
-  );
+  const symbol = _field(limits.max_symbol_margin_pct, DEFAULT_SYMBOL_MARGIN_PCT, "max_symbol_margin_pct" in limits);
+  const total = _field(limits.max_total_margin_pct, DEFAULT_TOTAL_MARGIN_PCT, "max_total_margin_pct" in limits);
   return {
     symbolEnabled: symbol.enabled,
     symbolPercent: symbol.percent,
@@ -132,14 +105,8 @@ export function riskFormFromLimits(
 /** 表单 → 保存版本时的 `params.risk`（关闭提交 null，不省略键）。 */
 export function riskPayload(form: RiskFormValue): RiskLimitsView {
   return {
-    max_symbol_margin_pct:
-      form.symbolEnabled && form.symbolPercent !== null
-        ? percentToDecimal(form.symbolPercent)
-        : null,
-    max_total_margin_pct:
-      form.totalEnabled && form.totalPercent !== null
-        ? percentToDecimal(form.totalPercent)
-        : null,
+    max_symbol_margin_pct: form.symbolEnabled && form.symbolPercent !== null ? percentToDecimal(form.symbolPercent) : null,
+    max_total_margin_pct: form.totalEnabled && form.totalPercent !== null ? percentToDecimal(form.totalPercent) : null,
   };
 }
 

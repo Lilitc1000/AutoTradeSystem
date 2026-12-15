@@ -38,9 +38,10 @@ export function defaultCreateForm(): BacktestCreateForm {
   };
 }
 
-export const SIGNAL_INTERVAL_OPTIONS = ["1m", "5m", "15m", "30m", "60m", "4h", "day"].map(
-  (value) => ({ label: value, value }),
-);
+export const SIGNAL_INTERVAL_OPTIONS = ["1m", "5m", "15m", "30m", "60m", "4h", "day"].map((value) => ({
+  label: value,
+  value,
+}));
 
 export const EXECUTION_INTERVAL_OPTIONS = [
   { label: "1m", value: "1m" },

@@ -3,13 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { AccountSummary, Position } from "../src/api/types";
-import {
-  fieldSourceLabel,
-  isMissingValue,
-  normalizeFieldSource,
-  positionPnlSource,
-  summaryFieldSource,
-} from "../src/lib/field_source";
+import { fieldSourceLabel, isMissingValue, normalizeFieldSource, positionPnlSource, summaryFieldSource } from "../src/lib/field_source";
 
 function summary(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
@@ -89,9 +83,7 @@ describe("summaryFieldSource：逐字段读 field_sources", () => {
   });
 
   it("field_sources 缺失时回退 estimated_fields；再回退旧 estimated 字段", () => {
-    expect(
-      summaryFieldSource(summary({ estimated_fields: ["equity"] }), "equity", "100000"),
-    ).toBe("estimate");
+    expect(summaryFieldSource(summary({ estimated_fields: ["equity"] }), "equity", "100000")).toBe("estimate");
     expect(summaryFieldSource(summary({ estimated: true }), "equity", "100000")).toBe("estimate");
     // 旧响应没有 estimated=true：不猜测柜台，标未知
     expect(summaryFieldSource(summary(), "equity", "100000")).toBe("unknown");
@@ -108,9 +100,7 @@ describe("positionPnlSource：只读后端 float_pnl_source", () => {
   it("缺失来源/缺失值 → 未知；0 有效", () => {
     expect(positionPnlSource({ float_pnl: "120", float_pnl_source: null })).toBe("unknown");
     expect(positionPnlSource({ float_pnl: null, float_pnl_source: "BROKER" })).toBe("unknown");
-    expect(positionPnlSource({} as Pick<Position, "float_pnl" | "float_pnl_source">)).toBe(
-      "unknown",
-    );
+    expect(positionPnlSource({} as Pick<Position, "float_pnl" | "float_pnl_source">)).toBe("unknown");
     expect(positionPnlSource({ float_pnl: "0", float_pnl_source: "BROKER" })).toBe("broker");
   });
 });

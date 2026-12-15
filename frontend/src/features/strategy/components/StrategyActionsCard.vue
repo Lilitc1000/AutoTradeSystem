@@ -28,38 +28,18 @@ const emit = defineEmits<{
 <template>
   <n-card class="actions-card" title="操作">
     <div class="action-meta">
-      <span>当前版本 <b class="num">v{{ currentVersion ?? "-" }}</b></span>
-      <span>实例 <b class="num">{{ summary.running }}/{{ summary.total }}</b></span>
+      <span
+        >当前版本 <b class="num">v{{ currentVersion ?? "-" }}</b></span
+      >
+      <span
+        >实例 <b class="num">{{ summary.running }}/{{ summary.total }}</b></span
+      >
     </div>
 
     <n-space vertical :size="8">
-      <n-button
-        block
-        secondary
-        :loading="busy === 'check'"
-        :disabled="busy !== '' || legacy"
-        @click="emit('check')"
-      >
-        运行检查
-      </n-button>
-      <n-button
-        v-if="busy === 'check'"
-        block
-        size="tiny"
-        tertiary
-        data-testid="run-check-cancel"
-        @click="emit('cancel-check')"
-      >
-        取消检查
-      </n-button>
-      <n-button
-        block
-        secondary
-        data-testid="save-version"
-        :loading="busy === 'save'"
-        :disabled="!canModifyVersion || busy !== ''"
-        @click="emit('save')"
-      >
+      <n-button block secondary :loading="busy === 'check'" :disabled="busy !== '' || legacy" @click="emit('check')"> 运行检查 </n-button>
+      <n-button v-if="busy === 'check'" block size="tiny" tertiary data-testid="run-check-cancel" @click="emit('cancel-check')"> 取消检查 </n-button>
+      <n-button block secondary data-testid="save-version" :loading="busy === 'save'" :disabled="!canModifyVersion || busy !== ''" @click="emit('save')">
         保存新版本
       </n-button>
       <template v-if="hasInstances">
@@ -87,41 +67,16 @@ const emit = defineEmits<{
           停止全部实例
         </n-button>
       </template>
-      <n-alert v-else type="info" :bordered="false">
-        该策略没有实例，请先新建实例再启动。
-      </n-alert>
-      <n-button
-        block
-        secondary
-        :disabled="busy !== '' || legacy"
-        :title="legacy ? '历史策略需迁移后运行' : undefined"
-        @click="emit('open-instance')"
-      >
+      <n-alert v-else type="info" :bordered="false"> 该策略没有实例，请先新建实例再启动。 </n-alert>
+      <n-button block secondary :disabled="busy !== '' || legacy" :title="legacy ? '历史策略需迁移后运行' : undefined" @click="emit('open-instance')">
         新建实例
       </n-button>
     </n-space>
 
     <n-divider />
-    <n-button
-      block
-      type="error"
-      tertiary
-      :loading="busy === 'delete-strategy'"
-      :disabled="busy !== ''"
-      @click="emit('delete-strategy')"
-    >
-      删除策略
-    </n-button>
+    <n-button block type="error" tertiary :loading="busy === 'delete-strategy'" :disabled="busy !== ''" @click="emit('delete-strategy')"> 删除策略 </n-button>
 
-    <n-alert
-      v-if="actionError"
-      type="error"
-      closable
-      :bordered="false"
-      class="action-alert"
-      data-testid="action-error"
-      @close="emit('clear-error')"
-    >
+    <n-alert v-if="actionError" type="error" closable :bordered="false" class="action-alert" data-testid="action-error" @close="emit('clear-error')">
       {{ actionError }}
     </n-alert>
   </n-card>

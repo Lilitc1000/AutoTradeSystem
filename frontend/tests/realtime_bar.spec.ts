@@ -102,33 +102,19 @@ describe("applyRealtimeBar", () => {
   it("forming 不得覆盖已 final 的同 ts 末根", () => {
     const bars = [bar()];
     const finalized = new Set([bar().ts]);
-    const result = applyRealtimeBar(
-      bars,
-      payload({ ts: bar().ts, close: "9999", final: false }),
-      finalized,
-    );
+    const result = applyRealtimeBar(bars, payload({ ts: bar().ts, close: "9999", final: false }), finalized);
     expect(result).toBeNull();
     expect(bars[0].close).toBe(3002);
   });
 
   it("final 替换同 ts（TQ final 覆盖 provisional）并登记定稿", () => {
     const provisional: BarRow = { ...bar(), close: 3003 };
-    const update = applyRealtimeBar(
-      [provisional],
-      payload({ ts: provisional.ts, close: "3010", final: true }),
-      new Set([provisional.ts]),
-    );
+    const update = applyRealtimeBar([provisional], payload({ ts: provisional.ts, close: "3010", final: true }), new Set([provisional.ts]));
     expect(update?.bars[0].close).toBe(3010);
     expect(update?.finalized.has(provisional.ts)).toBe(true);
 
     // 之后同 ts forming 仍被拒绝
-    expect(
-      applyRealtimeBar(
-        update?.bars,
-        payload({ ts: provisional.ts, close: "1", final: false }),
-        update?.finalized,
-      ),
-    ).toBeNull();
+    expect(applyRealtimeBar(update?.bars, payload({ ts: provisional.ts, close: "1", final: false }), update?.finalized)).toBeNull();
   });
 
   it("final 新 ts 追加并登记定稿；更早 ts 丢弃", () => {
@@ -137,11 +123,7 @@ describe("applyRealtimeBar", () => {
     expect(appended?.bars).toHaveLength(2);
     expect(appended?.finalized.has("2026-11-13T09:31:00")).toBe(true);
 
-    const late = applyRealtimeBar(
-      bars,
-      payload({ ts: "2026-11-13T09:20:00", close: "1" }),
-      new Set(),
-    );
+    const late = applyRealtimeBar(bars, payload({ ts: "2026-11-13T09:20:00", close: "1" }), new Set());
     expect(late).toBeNull();
   });
 
@@ -168,9 +150,7 @@ describe("isTailBarUpdate", () => {
     const first = bar({ ts: "2026-11-13T09:30:00" });
     const second = bar({ ts: "2026-11-13T09:31:00" });
     const prev = [first, second];
-    expect(isTailBarUpdate(prev, [first, second, bar({ ts: "2026-11-13T09:32:00" })])).toBe(
-      true,
-    );
+    expect(isTailBarUpdate(prev, [first, second, bar({ ts: "2026-11-13T09:32:00" })])).toBe(true);
     expect(isTailBarUpdate(prev, [first, { ...second, close: 3003 }])).toBe(true);
   });
 
@@ -196,9 +176,7 @@ describe("isRealtimeBarPatch", () => {
     const first = bar({ ts: "2026-11-13T09:30:00" });
     const second = bar({ ts: "2026-11-13T09:31:00" });
     const tail = bar({ ts: "2026-11-13T09:32:00" });
-    expect(isRealtimeBarPatch([first, second, tail], [first, { ...second, close: 3010 }, tail])).toBe(
-      true,
-    );
+    expect(isRealtimeBarPatch([first, second, tail], [first, { ...second, close: 3010 }, tail])).toBe(true);
   });
 
   it("REST 全量重载/追加新根 → false（必须 resetData）", () => {
@@ -212,10 +190,7 @@ describe("isRealtimeBarPatch", () => {
 describe("mergeBarsAfterRest", () => {
   it("旧 REST 响应不得回退 SSE 已追加的末根", () => {
     const rest = [bar({ ts: "2026-11-13T09:30:00" })];
-    const live = [
-      bar({ ts: "2026-11-13T09:30:00" }),
-      bar({ ts: "2026-11-13T09:31:00", close: 3010 }),
-    ];
+    const live = [bar({ ts: "2026-11-13T09:30:00" }), bar({ ts: "2026-11-13T09:31:00", close: 3010 })];
     const merged = mergeBarsAfterRest(rest, live, new Set(), "2026-11-13T09:31:00");
     expect(merged).toHaveLength(2);
     expect(merged[1].ts).toBe("2026-11-13T09:31:00");
@@ -223,25 +198,14 @@ describe("mergeBarsAfterRest", () => {
 
   it("REST 落后时同 ts 已 SSE 定稿的根以 live 为准", () => {
     const rest = [bar({ ts: "2026-11-13T09:30:00", close: 3000 })];
-    const live = [
-      bar({ ts: "2026-11-13T09:30:00", close: 3005 }),
-      bar({ ts: "2026-11-13T09:31:00", close: 3010 }),
-    ];
-    const merged = mergeBarsAfterRest(
-      rest,
-      live,
-      new Set(["2026-11-13T09:30:00"]),
-      "2026-11-13T09:31:00",
-    );
+    const live = [bar({ ts: "2026-11-13T09:30:00", close: 3005 }), bar({ ts: "2026-11-13T09:31:00", close: 3010 })];
+    const merged = mergeBarsAfterRest(rest, live, new Set(["2026-11-13T09:30:00"]), "2026-11-13T09:31:00");
     expect(merged).toHaveLength(2);
     expect(merged[0].close).toBe(3005);
   });
 
   it("REST 已到 SSE 水位：直接使用 REST，不重复追加", () => {
-    const rest = [
-      bar({ ts: "2026-11-13T09:30:00" }),
-      bar({ ts: "2026-11-13T09:31:00" }),
-    ];
+    const rest = [bar({ ts: "2026-11-13T09:30:00" }), bar({ ts: "2026-11-13T09:31:00" })];
     const live = [bar({ ts: "2026-11-13T09:30:00" }), bar({ ts: "2026-11-13T09:31:00" })];
     const merged = mergeBarsAfterRest(rest, live, new Set(), "2026-11-13T09:31:00");
     expect(merged).toHaveLength(2);
@@ -260,18 +224,11 @@ describe("REST forming 与定稿集合", () => {
   const DAY_TS = "2026-11-16T00:00:00";
 
   it("REST day forming（final=false）不登记，SSE 同 ts forming 可更新", () => {
-    const rest: BarRow[] = [
-      bar({ ts: "2026-11-14T00:00:00" }),
-      { ...bar({ ts: DAY_TS }), final: false },
-    ];
+    const rest: BarRow[] = [bar({ ts: "2026-11-14T00:00:00" }), { ...bar({ ts: DAY_TS }), final: false }];
     const finalized = finalizedAfterRest(rest, rest);
     expect(finalized.has(DAY_TS)).toBe(false);
 
-    const update = applyRealtimeBar(
-      rest,
-      payload({ interval_minutes: 1440, ts: DAY_TS, close: "3105", final: false }),
-      finalized,
-    );
+    const update = applyRealtimeBar(rest, payload({ interval_minutes: 1440, ts: DAY_TS, close: "3105", final: false }), finalized);
     expect(update?.bars[update.bars.length - 1].close).toBe(3105);
   });
 
@@ -280,29 +237,17 @@ describe("REST forming 与定稿集合", () => {
     const finalized = finalizedAfterRest(rest, rest);
     expect(finalized.has(DAY_TS)).toBe(true);
 
-    expect(
-      applyRealtimeBar(
-        rest,
-        payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", final: false }),
-        finalized,
-      ),
-    ).toBeNull();
+    expect(applyRealtimeBar(rest, payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", final: false }), finalized)).toBeNull();
   });
 });
 
 describe("内存上限与定稿集合", () => {
   it("REST 合并后只登记最近窗口的 final ts，并保留 SSE 已定稿的新根", () => {
     const base = Date.parse("2026-11-13T09:00:00");
-    const rest = Array.from({ length: BAR_FINALIZED_CAP + 20 }, (_, i) =>
-      bar({ ts: new Date(base + i * 60_000).toISOString() }),
-    );
+    const rest = Array.from({ length: BAR_FINALIZED_CAP + 20 }, (_, i) => bar({ ts: new Date(base + i * 60_000).toISOString() }));
     const liveTail = bar({ ts: new Date(base + rest.length * 60_000).toISOString(), close: 3100 });
     const merged = [...rest, liveTail];
-    const finalized = finalizedAfterRest(
-      merged,
-      rest,
-      new Set([liveTail.ts, rest[0].ts]),
-    );
+    const finalized = finalizedAfterRest(merged, rest, new Set([liveTail.ts, rest[0].ts]));
     expect(finalized.size).toBeLessThanOrEqual(BAR_FINALIZED_CAP);
     expect(finalized.has(liveTail.ts)).toBe(true);
     // 超出窗口的最旧定稿 ts 被裁掉
@@ -361,16 +306,8 @@ describe("day partial 不得覆盖 REST 完整日 K", () => {
   });
 
   it("partial 内容（close）无变化 → null，不重复重绘", () => {
-    const rest: BarRow[] = [
-      { ...bar({ ts: DAY_TS, close: 3050 }), final: false },
-    ];
-    expect(
-      applyRealtimeBar(
-        rest,
-        payload({ interval_minutes: 1440, ts: DAY_TS, close: "3050", partial: true, final: false }),
-        new Set(),
-      ),
-    ).toBeNull();
+    const rest: BarRow[] = [{ ...bar({ ts: DAY_TS, close: 3050 }), final: false }];
+    expect(applyRealtimeBar(rest, payload({ interval_minutes: 1440, ts: DAY_TS, close: "3050", partial: true, final: false }), new Set())).toBeNull();
   });
 
   it("partial 新根追加并显式标记；即使误带 final 也不登记定稿", () => {
@@ -409,13 +346,7 @@ describe("day partial 不得覆盖 REST 完整日 K", () => {
   it("已 final 的同 ts 日 K 不被迟到 partial 覆盖", () => {
     const rest: BarRow[] = [bar({ ts: DAY_TS })];
     const finalized = finalizedAfterRest(rest, rest);
-    expect(
-      applyRealtimeBar(
-        rest,
-        payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", partial: true, final: false }),
-        finalized,
-      ),
-    ).toBeNull();
+    expect(applyRealtimeBar(rest, payload({ interval_minutes: 1440, ts: DAY_TS, close: "9999", partial: true, final: false }), finalized)).toBeNull();
   });
 });
 
@@ -430,9 +361,7 @@ describe("mergeBarsAfterRest：partial 不覆盖正确日 K", () => {
         partial: true,
       },
     ];
-    const live: BarRow[] = [
-      bar({ ts: DAY_TS, open: 3600, high: 3650, low: 3590, close: 3640, volume: 100 }),
-    ];
+    const live: BarRow[] = [bar({ ts: DAY_TS, open: 3600, high: 3650, low: 3590, close: 3640, volume: 100 })];
     const merged = mergeBarsAfterRest(rest, live, new Set(), DAY_TS);
     expect(merged).toHaveLength(1);
     expect(merged[0].open).toBe(3600);
@@ -495,11 +424,7 @@ describe("CTP-E bar payload 来源字段", () => {
         provisional: true,
       }),
     ];
-    const update = applyRealtimeBar(
-      bars,
-      payload({ final: true, source: "tq" }),
-      new Set<string>(),
-    );
+    const update = applyRealtimeBar(bars, payload({ final: true, source: "tq" }), new Set<string>());
     expect(update).not.toBeNull();
     const last = update!.bars[update!.bars.length - 1];
     expect(last.source).toBe("tq");
@@ -507,9 +432,7 @@ describe("CTP-E bar payload 来源字段", () => {
   });
 
   it("partial 只更新 close，不覆盖完整 OHLCV/source", () => {
-    const bars = [
-      bar({ ts: "2026-11-13T09:31:00", source: "tq", volume: 99 }),
-    ];
+    const bars = [bar({ ts: "2026-11-13T09:31:00", source: "tq", volume: 99 })];
     const update = applyRealtimeBar(
       bars,
       payload({
@@ -533,11 +456,7 @@ describe("CTP-E bar payload 来源字段", () => {
 
   it("旧后端 forming 帧不带 source 时保留已加载来源", () => {
     const bars = [bar({ ts: "2026-11-13T09:31:00", source: "ctp", close: 3002 })];
-    const update = applyRealtimeBar(
-      bars,
-      payload({ final: false, close: "3007" }),
-      new Set<string>(),
-    );
+    const update = applyRealtimeBar(bars, payload({ final: false, close: "3007" }), new Set<string>());
     expect(update!.bars[update!.bars.length - 1].source).toBe("ctp");
   });
 });

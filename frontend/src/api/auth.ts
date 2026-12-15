@@ -26,8 +26,7 @@ export const authApi = {
       password,
       password_confirm: passwordConfirm,
     }),
-  login: (username: string, password: string) =>
-    req<AuthUserSummary>("POST", "/login", { username, password }),
+  login: (username: string, password: string) => req<AuthUserSummary>("POST", "/login", { username, password }),
   logout: () => req<{ ok: boolean }>("POST", "/logout"),
   me: (signal?: AbortSignal) => req<AuthUser>("GET", "/me", undefined, { signal }),
   changePassword: (oldPassword: string, newPassword: string) =>

@@ -2,11 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { BarRow } from "../src/api/market";
-import {
-  barPartialHint,
-  barSourceDisplay,
-  describeBarEvent,
-} from "../src/lib/bar_source";
+import { barPartialHint, barSourceDisplay, describeBarEvent } from "../src/lib/bar_source";
 import { normalizeBarSource } from "../src/lib/realtime_bar";
 
 function bar(overrides: Partial<BarRow> = {}): BarRow {

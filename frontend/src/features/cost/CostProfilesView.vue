@@ -13,22 +13,8 @@
  *    写成功后只刷新该品种；列表分批渲染，避免 86 品种一次全量挂载。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NCheckbox,
-  NEmpty,
-  NInput,
-  NSkeleton,
-  NSpace,
-  useMessage,
-} from "naive-ui";
-import {
-  costProfilesApi,
-  type CostProfileCreatePayload,
-  type CostProfileVersionView,
-} from "../../api/cost_profiles";
+import { NAlert, NButton, NCard, NCheckbox, NEmpty, NInput, NSkeleton, NSpace, useMessage } from "naive-ui";
+import { costProfilesApi, type CostProfileCreatePayload, type CostProfileVersionView } from "../../api/cost_profiles";
 import { marketApi } from "../../api/market";
 import { errorText } from "../../lib/errors";
 import { useAuthStore } from "../../stores/auth";
@@ -116,11 +102,7 @@ function updateCachedSymbol(symbol: string, versions: CostProfileVersionView[]) 
   writeCache(cached.versions);
 }
 
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let index = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -170,9 +152,7 @@ async function load(force = false) {
     }
 
     const cached = force ? null : readCache();
-    const versionsMap: Record<string, CostProfileVersionView[]> = cached
-      ? { ...cached.versions }
-      : {};
+    const versionsMap: Record<string, CostProfileVersionView[]> = cached ? { ...cached.versions } : {};
     const freshFailures = new Set<string>();
     const need = unique.filter((symbol) => !(symbol in versionsMap));
     const results = await mapLimit(need, LOAD_CONCURRENCY, async (symbol) => {
@@ -250,11 +230,7 @@ async function load(force = false) {
 
 const configuredSymbols = computed(() => new Set(rows.value.map((row) => row.symbol)));
 
-const unconfigured = computed(() =>
-  instruments.value.filter(
-    (item) => !configuredSymbols.value.has(item.symbol) && !failedSymbols.value.has(item.symbol),
-  ),
-);
+const unconfigured = computed(() => instruments.value.filter((item) => !configuredSymbols.value.has(item.symbol) && !failedSymbols.value.has(item.symbol)));
 
 const summary = computed(() => {
   let calibrated = 0;
@@ -285,17 +261,13 @@ const filteredRows = computed(() => {
 
 const filteredMissing = computed(() => {
   const query = search.value.trim().toLowerCase();
-  return unconfigured.value.filter((item) =>
-    matchesQuery(item.symbol, item.name, item.exchange, query),
-  );
+  return unconfigured.value.filter((item) => matchesQuery(item.symbol, item.name, item.exchange, query));
 });
 
 /** 默认只显示已配置；勾选“仅看未配置”或有搜索词时展示未配置品种（可发现）。 */
 const showMissingRows = computed(() => onlyMissing.value || search.value.trim() !== "");
 
-const visibleConfigured = computed(() =>
-  onlyMissing.value ? [] : filteredRows.value.slice(0, renderCount.value),
-);
+const visibleConfigured = computed(() => (onlyMissing.value ? [] : filteredRows.value.slice(0, renderCount.value)));
 
 const visibleMissing = computed(() => {
   if (!showMissingRows.value) return [];
@@ -303,16 +275,10 @@ const visibleMissing = computed(() => {
   return filteredMissing.value.slice(0, budget);
 });
 
-const totalItems = computed(
-  () =>
-    (onlyMissing.value ? 0 : filteredRows.value.length) +
-    (showMissingRows.value ? filteredMissing.value.length : 0),
-);
+const totalItems = computed(() => (onlyMissing.value ? 0 : filteredRows.value.length) + (showMissingRows.value ? filteredMissing.value.length : 0));
 
 const hasMore = computed(() => totalItems.value > renderCount.value);
-const hasVisible = computed(
-  () => visibleConfigured.value.length > 0 || visibleMissing.value.length > 0,
-);
+const hasVisible = computed(() => visibleConfigured.value.length > 0 || visibleMissing.value.length > 0);
 
 watch([search, onlyMissing], () => {
   renderCount.value = PAGE_SIZE;
@@ -322,10 +288,7 @@ watch([search, onlyMissing], () => {
 function updateMissingWarning() {
   if (failedCount.value > 0) return;
   const count = unconfigured.value.length;
-  partialWarning.value =
-    count > 0
-      ? `另有 ${count} 个品种尚未配置成本版本（回测/实盘将阻断），管理员可补录。`
-      : null;
+  partialWarning.value = count > 0 ? `另有 ${count} 个品种尚未配置成本版本（回测/实盘将阻断），管理员可补录。` : null;
 }
 
 function loadMore() {
@@ -420,18 +383,8 @@ onMounted(() => {
       </div>
       <n-space align="center">
         <span v-if="rows.length > 0" class="dim num">已配置 {{ rows.length }} 个品种</span>
-        <n-button size="small" :loading="loading" data-testid="cost-refresh" @click="load(true)">
-          刷新
-        </n-button>
-        <n-button
-          v-if="isAdmin"
-          size="small"
-          type="primary"
-          data-testid="cost-add"
-          @click="openCreate()"
-        >
-          新增版本
-        </n-button>
+        <n-button size="small" :loading="loading" data-testid="cost-refresh" @click="load(true)"> 刷新 </n-button>
+        <n-button v-if="isAdmin" size="small" type="primary" data-testid="cost-add" @click="openCreate()"> 新增版本 </n-button>
       </n-space>
     </div>
 
@@ -445,33 +398,19 @@ onMounted(() => {
       <span class="summary-item" data-testid="cost-summary-missing">
         未配置 <b class="num">{{ summary.missing }}</b>
       </span>
-      <span
-        class="summary-item"
-        :class="{ 'summary-warn': summary.failed > 0 }"
-        data-testid="cost-summary-failed"
-      >
+      <span class="summary-item" :class="{ 'summary-warn': summary.failed > 0 }" data-testid="cost-summary-failed">
         部分失败 <b class="num">{{ summary.failed }}</b>
       </span>
     </div>
 
     <div class="cost-toolbar">
-      <n-input
-        v-model:value="search"
-        size="small"
-        clearable
-        placeholder="搜索品种 / 名称 / 交易所"
-        class="search-input"
-        data-testid="cost-search"
-      />
-      <n-checkbox v-model:checked="onlyMissing" data-testid="cost-only-missing">
-        仅看未配置
-      </n-checkbox>
+      <n-input v-model:value="search" size="small" clearable placeholder="搜索品种 / 名称 / 交易所" class="search-input" data-testid="cost-search" />
+      <n-checkbox v-model:checked="onlyMissing" data-testid="cost-only-missing"> 仅看未配置 </n-checkbox>
       <span class="dim num">显示 {{ visibleConfigured.length + visibleMissing.length }} / {{ totalItems }}</span>
     </div>
 
     <n-alert type="info" :bordered="false" class="page-alert" data-testid="cost-default-policy">
-      默认口径：交易所标准 + 0.01 元/手（按成交额模式先算成交额再加 0.01 元/手）、
-      保证金按交易所标准（券商加收留空）、滑点 0。交易所基准值仅作系统默认参考，
+      默认口径：交易所标准 + 0.01 元/手（按成交额模式先算成交额再加 0.01 元/手）、 保证金按交易所标准（券商加收留空）、滑点 0。交易所基准值仅作系统默认参考，
       仍需按交易所公告/结算单校准。
     </n-alert>
 
@@ -480,22 +419,13 @@ onMounted(() => {
         <span>{{ error }}</span>
         <n-button size="tiny" tertiary data-testid="cost-retry" @click="load(true)">重试</n-button>
       </div>
-      <div v-if="rows.length > 0" class="dim" style="margin-top: 6px">
-        下方为上次成功加载的数据，可能已过期。
-      </div>
+      <div v-if="rows.length > 0" class="dim" style="margin-top: 6px">下方为上次成功加载的数据，可能已过期。</div>
     </n-alert>
 
-    <n-alert
-      v-if="partialWarning"
-      type="warning"
-      class="page-alert"
-      data-testid="cost-partial-warning"
-    >
+    <n-alert v-if="partialWarning" type="warning" class="page-alert" data-testid="cost-partial-warning">
       <div class="alert-row">
         <span>{{ partialWarning }}</span>
-        <n-button size="tiny" tertiary data-testid="cost-partial-retry" @click="load(true)">
-          重试
-        </n-button>
+        <n-button size="tiny" tertiary data-testid="cost-partial-retry" @click="load(true)"> 重试 </n-button>
       </div>
     </n-alert>
 
@@ -506,11 +436,7 @@ onMounted(() => {
       </n-card>
     </div>
 
-    <n-empty
-      v-else-if="!error && rows.length === 0"
-      description="还没有任何品种的成本配置"
-      data-testid="cost-empty"
-    >
+    <n-empty v-else-if="!error && rows.length === 0" description="还没有任何品种的成本配置" data-testid="cost-empty">
       <template #extra>
         <span class="empty-hint">
           未配置品种在回测/实盘中会被阻断，不会使用近似默认值；
@@ -519,9 +445,7 @@ onMounted(() => {
       </template>
     </n-empty>
 
-    <div v-else-if="!hasVisible" class="filter-empty" data-testid="cost-filter-empty">
-      没有匹配的品种{{ onlyMissing ? "（当前筛选：仅看未配置）" : "" }}
-    </div>
+    <div v-else-if="!hasVisible" class="filter-empty" data-testid="cost-filter-empty">没有匹配的品种{{ onlyMissing ? "（当前筛选：仅看未配置）" : "" }}</div>
 
     <div v-else class="cost-list">
       <CostProfileCard
@@ -550,9 +474,7 @@ onMounted(() => {
       />
 
       <div v-if="hasMore" class="load-more">
-        <n-button size="small" data-testid="cost-load-more" @click="loadMore">
-          加载更多（还有 {{ totalItems - renderCount }} 个）
-        </n-button>
+        <n-button size="small" data-testid="cost-load-more" @click="loadMore"> 加载更多（还有 {{ totalItems - renderCount }} 个） </n-button>
       </div>
     </div>
 

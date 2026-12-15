@@ -26,11 +26,7 @@ describe("账号 CTP 服务窗口：归一化与展示", () => {
   });
 
   it("下拉选项覆盖三个合法枚举，且按 STANDARD/DAY_ONLY/SIMNOW_7X24 排序", () => {
-    expect(CTP_SESSION_PROFILE_OPTIONS.map((option) => option.value)).toEqual([
-      "STANDARD",
-      "DAY_ONLY",
-      "SIMNOW_7X24",
-    ]);
+    expect(CTP_SESSION_PROFILE_OPTIONS.map((option) => option.value)).toEqual(["STANDARD", "DAY_ONLY", "SIMNOW_7X24"]);
     expect(CTP_SESSION_PROFILE_OPTIONS[0].label).toBe("标准日盘/夜盘");
     expect(CTP_SESSION_PROFILE_OPTIONS[1].label).toBe("仅日盘（08:55–15:16，无夜盘）");
     expect(CTP_SESSION_PROFILE_OPTIONS[2].label).toBe("SimNow 7×24（16:00–次日 09:00）");

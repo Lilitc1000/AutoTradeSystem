@@ -53,9 +53,7 @@ function _actionNotices(before: StageDraft[], after: StageDraft[]): string[] {
   after.forEach((stage, index) => {
     const previous = before[index]?.action;
     if (previous && previous !== stage.action) {
-      changes.push(
-        `阶段 ${index + 1}「${stage.name || "未命名"}」动作已按位置调整为「${STAGE_ACTION_LABEL[stage.action]}」`,
-      );
+      changes.push(`阶段 ${index + 1}「${stage.name || "未命名"}」动作已按位置调整为「${STAGE_ACTION_LABEL[stage.action]}」`);
     }
   });
   return changes;
@@ -93,9 +91,7 @@ function addStage() {
   if (props.modelValue.length >= MAX_STAGES) return;
   const index = props.modelValue.length;
   const tf = props.tfOptions[0] ?? "15m";
-  const condition = makeGroup("AND", [
-    makeCmp(makeBarOperand(tf), "CROSS_OVER", makeIndicatorOperand(tf, "sma")),
-  ]);
+  const condition = makeGroup("AND", [makeCmp(makeBarOperand(tf), "CROSS_OVER", makeIndicatorOperand(tf, "sma"))]);
   applyStages([
     ...props.modelValue,
     {
@@ -151,9 +147,7 @@ function actionHint(index: number): string {
     <div class="chain-head">
       <span class="section-label">阶段链</span>
       <span class="chain-hint num">1–{{ MAX_STAGES }} 个，线性顺序；没有画布与并行分支</span>
-      <n-button size="tiny" tertiary :disabled="modelValue.length >= MAX_STAGES" @click="addStage">
-        添加阶段
-      </n-button>
+      <n-button size="tiny" tertiary :disabled="modelValue.length >= MAX_STAGES" @click="addStage"> 添加阶段 </n-button>
     </div>
 
     <div class="chain-preview num">
@@ -167,83 +161,64 @@ function actionHint(index: number): string {
       <div v-for="(notice, index) in adjustNotices" :key="index">{{ notice }}</div>
     </div>
 
-    <div
-      v-for="(stage, index) in modelValue"
-      :key="stage.id"
-      :data-issue-field="`stage-${stage.id}`"
-    >
-    <n-card
-      size="small"
-      class="stage-card"
-      :data-testid="`stage-card-${index}`"
-    >
-      <template #header>
-        <div class="stage-title">
-          <span class="stage-index num">阶段 {{ index + 1 }}</span>
-          <n-input
-            :value="stage.name"
-            size="small"
-            placeholder="阶段名，例如 观察 / 建仓 / 离场"
-            class="name-input"
-            :data-testid="`stage-name-${index}`"
-            @update:value="(value: string) => updateStage(index, { name: value })"
-          />
-          <n-space :size="4">
-            <n-button size="tiny" tertiary :disabled="index === 0" @click="move(index, -1)">上移</n-button>
-            <n-button
-              size="tiny"
-              tertiary
-              :disabled="index === modelValue.length - 1"
-              @click="move(index, 1)"
-            >
-              下移
-            </n-button>
-            <n-button size="tiny" text type="error" :disabled="modelValue.length <= 1" @click="removeStage(index)">
-              移除
-            </n-button>
-          </n-space>
+    <div v-for="(stage, index) in modelValue" :key="stage.id" :data-issue-field="`stage-${stage.id}`">
+      <n-card size="small" class="stage-card" :data-testid="`stage-card-${index}`">
+        <template #header>
+          <div class="stage-title">
+            <span class="stage-index num">阶段 {{ index + 1 }}</span>
+            <n-input
+              :value="stage.name"
+              size="small"
+              placeholder="阶段名，例如 观察 / 建仓 / 离场"
+              class="name-input"
+              :data-testid="`stage-name-${index}`"
+              @update:value="(value: string) => updateStage(index, { name: value })"
+            />
+            <n-space :size="4">
+              <n-button size="tiny" tertiary :disabled="index === 0" @click="move(index, -1)">上移</n-button>
+              <n-button size="tiny" tertiary :disabled="index === modelValue.length - 1" @click="move(index, 1)"> 下移 </n-button>
+              <n-button size="tiny" text type="error" :disabled="modelValue.length <= 1" @click="removeStage(index)"> 移除 </n-button>
+            </n-space>
+          </div>
+        </template>
+
+        <div class="stage-meta">
+          <label class="meta-field">
+            <span class="meta-label">动作</span>
+            <n-select
+              :value="stage.action"
+              :options="actionOptions(index)"
+              size="small"
+              :data-testid="`stage-action-${index}`"
+              @update:value="(value: StageAction) => updateStage(index, { action: value })"
+            />
+          </label>
+          <label class="meta-field">
+            <span class="meta-label">冷却（执行周期 K 线）</span>
+            <n-input-number
+              :value="stage.cooldown"
+              size="small"
+              :min="0"
+              :max="9999"
+              :data-testid="`stage-cooldown-${index}`"
+              @update:value="(value: number | null) => updateStage(index, { cooldown: value ?? 0 })"
+            />
+          </label>
+          <span class="meta-hint">0 = 不限制；不提供有效期/等待根数。</span>
         </div>
-      </template>
+        <div class="action-hint">{{ actionHint(index) }}</div>
 
-      <div class="stage-meta">
-        <label class="meta-field">
-          <span class="meta-label">动作</span>
-          <n-select
-            :value="stage.action"
-            :options="actionOptions(index)"
-            size="small"
-            :data-testid="`stage-action-${index}`"
-            @update:value="(value: StageAction) => updateStage(index, { action: value })"
-          />
-        </label>
-        <label class="meta-field">
-          <span class="meta-label">冷却（执行周期 K 线）</span>
-          <n-input-number
-            :value="stage.cooldown"
-            size="small"
-            :min="0"
-            :max="9999"
-            :data-testid="`stage-cooldown-${index}`"
-            @update:value="(value: number | null) => updateStage(index, { cooldown: value ?? 0 })"
-          />
-        </label>
-        <span class="meta-hint">0 = 不限制；不提供有效期/等待根数。</span>
-      </div>
-      <div class="action-hint">{{ actionHint(index) }}</div>
-
-      <div class="condition-title">进入条件</div>
-      <condition-tree-editor
-        :model-value="stage.condition"
-        :tf-options="tfOptions"
-        @update:model-value="(value: ConditionNode) => updateStage(index, { condition: value })"
-      />
-      <div class="condition-preview" :data-testid="`stage-preview-${index}`">
-        预览：{{ conditionText(stage.condition) }}
-      </div>
-      <div v-for="(message, issueIndex) in stageIssues(stage)" :key="issueIndex" class="stage-error">
-        {{ message }}
-      </div>
-    </n-card>
+        <div class="condition-title">进入条件</div>
+        <condition-tree-editor
+          :model-value="stage.condition"
+          :tf-options="tfOptions"
+          @update:model-value="(value: ConditionNode) => updateStage(index, { condition: value })"
+        />
+        <div class="condition-preview" :data-testid="`stage-preview-${index}`">预览：{{ conditionText(stage.condition) }}</div>
+        <div v-for="(message, issueIndex) in stageIssues(stage)" :key="issueIndex" class="stage-error">
+          {{ message }}
+        </div>
+      </n-card>
     </div>
   </div>
 </template>

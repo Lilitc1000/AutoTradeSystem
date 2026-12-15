@@ -294,7 +294,15 @@ describe("day_start 优先（盘前/休市边界）", () => {
     const result = buildIntraday({
       symbol: "rb",
       bars1m: [
-        { ts: "2026-11-13 09:00:00", open: 3_000, high: 3_000, low: 3_000, close: 3_000, volume: 5, open_interest: 1 },
+        {
+          ts: "2026-11-13 09:00:00",
+          open: 3_000,
+          high: 3_000,
+          low: 3_000,
+          close: 3_000,
+          volume: 5,
+          open_interest: 1,
+        },
       ],
       dayStart: "2026-11-13",
       now: new Date(2026, 10, 13, 10, 0),

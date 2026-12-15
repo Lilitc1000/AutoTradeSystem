@@ -86,12 +86,7 @@ function errorOf(field: ParamField): string | null {
           style="width: 100%"
           @update:value="(value: number | null) => emit('change', field.key, value)"
         />
-        <n-input
-          v-else
-          :value="textValue(field)"
-          :disabled="readonly"
-          @update:value="(value: string) => emit('change', field.key, value)"
-        />
+        <n-input v-else :value="textValue(field)" :disabled="readonly" @update:value="(value: string) => emit('change', field.key, value)" />
         <div v-if="field.description" class="field-hint">{{ field.description }}</div>
       </div>
     </n-form-item>

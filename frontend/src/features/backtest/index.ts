@@ -3,12 +3,7 @@ export { default as BacktestView } from "./BacktestView.vue";
 /** backtest feature 出口：扫描表单/弹窗与报告 meta 展示。 */
 export { default as ScanModal } from "./ScanModal.vue";
 export { scanApi, ScanError } from "./api";
-export type {
-  ScanFailureRow,
-  ScanPayload,
-  ScanResponse,
-  ScanResultRow,
-} from "./api";
+export type { ScanFailureRow, ScanPayload, ScanResponse, ScanResultRow } from "./api";
 export {
   DEFAULT_ROLL_ADJUST,
   MAX_SCAN_CANDIDATES,
@@ -55,9 +50,4 @@ export type {
   ScanPayloadInput,
 } from "./scan";
 export { LEGACY_META_TEXT, LEGACY_ROLL_NOTE, buildReportMeta } from "./reportMeta";
-export type {
-  BuildReportMetaOptions,
-  ReportMeta,
-  ReportRollMeta,
-  ReportTimeframeMeta,
-} from "./reportMeta";
+export type { BuildReportMetaOptions, ReportMeta, ReportRollMeta, ReportTimeframeMeta } from "./reportMeta";

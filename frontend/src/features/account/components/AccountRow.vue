@@ -9,11 +9,7 @@
 import { computed } from "vue";
 import { NAlert, NButton, NPopconfirm, NSpace, NTag } from "naive-ui";
 import type { TradeAccountView } from "../../../api/accounts";
-import {
-  authRequiredLabel,
-  authRequiredTagType,
-  normalizeAuthRequired,
-} from "../../../lib/accountAuth";
+import { authRequiredLabel, authRequiredTagType, normalizeAuthRequired } from "../../../lib/accountAuth";
 import {
   brokerHintDetail,
   effectiveEnvironment,
@@ -24,13 +20,7 @@ import {
   normalizeEnvironment,
   unknownEnvironmentHint,
 } from "../../../lib/accountEnvironment";
-import {
-  accountStateDisplay,
-  accountUsage,
-  retainedReasonHint,
-  type AccountStateTagType,
-  type AccountUsage,
-} from "../../../lib/accountUsage";
+import { accountStateDisplay, accountUsage, retainedReasonHint, type AccountStateTagType, type AccountUsage } from "../../../lib/accountUsage";
 import { ctpSessionProfileLabel } from "../../../lib/ctpSessionProfile";
 import { errorText } from "../../../lib/errors";
 
@@ -54,12 +44,8 @@ const emit = defineEmits<{
   activate: [];
 }>();
 
-const usage = computed<AccountUsage>(() =>
-  accountUsage(props.row, props.myId, props.myActiveId),
-);
-const state = computed<{ label: string; tagType: AccountStateTagType }>(() =>
-  accountStateDisplay(props.row, usage.value),
-);
+const usage = computed<AccountUsage>(() => accountUsage(props.row, props.myId, props.myActiveId));
+const state = computed<{ label: string; tagType: AccountStateTagType }>(() => accountStateDisplay(props.row, usage.value));
 const reason = computed(() => retainedReasonHint(props.row));
 
 function formatTestAt(value: string | null): string {
@@ -82,22 +68,11 @@ function effectiveText(row: TradeAccountView): string {
 </script>
 
 <template>
-  <div
-    class="account-row"
-    role="listitem"
-    data-testid="account-row"
-    :data-account-id="row.id"
-    :data-account-name="row.name"
-  >
+  <div class="account-row" role="listitem" data-testid="account-row" :data-account-id="row.id" :data-account-name="row.name">
     <div class="cell cell-name">
       <b class="account-name">{{ row.name }}</b>
       <n-space align="center" :size="6" class="tag-line">
-        <n-tag
-          :type="state.tagType"
-          size="small"
-          data-testid="account-state"
-          :data-runtime-state="row.runtime_state"
-        >
+        <n-tag :type="state.tagType" size="small" data-testid="account-state" :data-runtime-state="row.runtime_state">
           {{ state.label }}
         </n-tag>
         <!-- R-25：认证开关；旧响应缺失按 true（凭证要求：必填）展示。 -->
@@ -110,23 +85,14 @@ function effectiveText(row: TradeAccountView): string {
           {{ authRequiredLabel(row.auth_required) }}
         </n-tag>
       </n-space>
-      <span
-        v-if="reason"
-        class="dim"
-        data-testid="account-retained-reasons"
-        :data-runtime-state-available="row.runtime_state_available ?? null"
-      >
+      <span v-if="reason" class="dim" data-testid="account-retained-reasons" :data-runtime-state-available="row.runtime_state_available ?? null">
         {{ reason }}
       </span>
     </div>
 
     <div class="cell cell-env">
       <span class="cell-label">环境</span>
-      <n-tag
-        size="small"
-        :type="environmentTagType(row.environment)"
-        data-testid="account-env-tag"
-      >
+      <n-tag size="small" :type="environmentTagType(row.environment)" data-testid="account-env-tag">
         {{ environmentLabel(row.environment) }}
       </n-tag>
       <span class="dim" data-testid="account-env-effective">{{ effectiveText(row) }}</span>
@@ -186,15 +152,7 @@ function effectiveText(row: TradeAccountView): string {
       >
         连接测试
       </n-button>
-      <n-button
-        v-if="testing === row.id"
-        size="small"
-        tertiary
-        data-testid="account-test-cancel"
-        @click="emit('cancel-test')"
-      >
-        取消测试
-      </n-button>
+      <n-button v-if="testing === row.id" size="small" tertiary data-testid="account-test-cancel" @click="emit('cancel-test')"> 取消测试 </n-button>
       <!-- 只能把自己的账号设为使用；查看他人账号时只读，避免 activate 404。 -->
       <n-button
         v-if="usage === 'inactive' && row.owner_id === myId"
@@ -207,22 +165,8 @@ function effectiveText(row: TradeAccountView): string {
       >
         设为使用
       </n-button>
-      <n-button
-        v-if="viewingOwn"
-        size="small"
-        data-testid="account-edit"
-        @click="emit('edit')"
-      >
-        编辑
-      </n-button>
-      <n-button
-        v-if="isAdmin && viewingOwn"
-        size="small"
-        data-testid="account-correct-environment"
-        @click="emit('correct')"
-      >
-        纠正环境
-      </n-button>
+      <n-button v-if="viewingOwn" size="small" data-testid="account-edit" @click="emit('edit')"> 编辑 </n-button>
+      <n-button v-if="isAdmin && viewingOwn" size="small" data-testid="account-correct-environment" @click="emit('correct')"> 纠正环境 </n-button>
       <!-- 删除不可撤销：二次确认必须说明停实例、取消 PENDING、清空历史归属。
            查看他人账号时整块隐藏，页面 remove() 内另有 guard。 -->
       <n-popconfirm
@@ -235,9 +179,7 @@ function effectiveText(row: TradeAccountView): string {
         @positive-click="emit('delete')"
       >
         <template #trigger>
-          <n-button size="small" type="error" ghost data-testid="account-delete">
-            删除
-          </n-button>
+          <n-button size="small" type="error" ghost data-testid="account-delete"> 删除 </n-button>
         </template>
         <div class="delete-confirm" data-testid="account-delete-confirm">
           <div>删除账号「{{ row.name }}」后将：</div>

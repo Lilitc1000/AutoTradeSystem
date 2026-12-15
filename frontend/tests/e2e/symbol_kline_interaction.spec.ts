@@ -93,24 +93,18 @@ test.describe("详情页 K 线交互降载", () => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
     const state = defaultMockState([mockAccount(101, "E2E-KLINE-INTERACTION", true)]);
-    state.protectiveOrders = [
-      mockProtectiveRow({ id: 1, contract: "rb2701", trigger_price: "2900", status: "ARMED" }),
-    ];
+    state.protectiveOrders = [mockProtectiveRow({ id: 1, contract: "rb2701", trigger_price: "2900", status: "ARMED" })];
     await installMock(page, state);
     await installBarsMock(page);
     await page.goto("/market/rb");
     const chart = page.locator(".kline-dom");
     await expect(chart.locator("canvas").first()).toBeVisible({ timeout: 20_000 });
-    await expect
-      .poll(async () => Number((await chart.getAttribute("data-window-bars")) ?? 0))
-      .toBeGreaterThan(0);
+    await expect.poll(async () => Number((await chart.getAttribute("data-window-bars")) ?? 0)).toBeGreaterThan(0);
 
     // 切到 1 分（400 根 mock 历史）：日线只有 4 根、全部可见，无法验证平移。
     await page.getByRole("button", { name: "1分", exact: true }).click();
     await expect(chart).toHaveAttribute("data-interval", "1m", { timeout: 10_000 });
-    await expect
-      .poll(async () => Number((await chart.getAttribute("data-window-bars")) ?? 0))
-      .toBeGreaterThan(100);
+    await expect.poll(async () => Number((await chart.getAttribute("data-window-bars")) ?? 0)).toBeGreaterThan(100);
 
     const before = await readDiag(page);
     expect(before).not.toBeNull();
@@ -146,21 +140,16 @@ test.describe("详情页 K 线交互降载", () => {
         .poll(
           async () => {
             const now = await readWindowAnchors();
-            return (
-              now.from !== beforeWindow.from ||
-              now.to !== beforeWindow.to ||
-              now.windowStart !== beforeWindow.windowStart
-            );
+            return now.from !== beforeWindow.from || now.to !== beforeWindow.to || now.windowStart !== beforeWindow.windowStart;
           },
           { timeout: 5_000 },
         )
         .toBe(true);
     } catch (error) {
       const afterWindow = await readWindowAnchors();
-      throw new Error(
-        `拖动未改变视窗：before=${JSON.stringify(beforeWindow)} after=${JSON.stringify(afterWindow)}`,
-        { cause: error },
-      );
+      throw new Error(`拖动未改变视窗：before=${JSON.stringify(beforeWindow)} after=${JSON.stringify(afterWindow)}`, {
+        cause: error,
+      });
     }
 
     // 滚轮缩放（独立验证缩放链路）
@@ -169,31 +158,21 @@ test.describe("详情页 K 线交互降载", () => {
     await page.mouse.wheel(0, 240);
 
     // 交互帧被 rAF 合并记录；overlay 更新在交互期间被推迟
-    await expect
-      .poll(async () => (await readDiag(page))?.interactionFrames ?? 0, { timeout: 10_000 })
-      .toBeGreaterThan(before!.interactionFrames);
-    await expect
-      .poll(async () => (await readDiag(page))?.overlayDeferred ?? 0, { timeout: 10_000 })
-      .toBeGreaterThan(before!.overlayDeferred);
+    await expect.poll(async () => (await readDiag(page))?.interactionFrames ?? 0, { timeout: 10_000 }).toBeGreaterThan(before!.interactionFrames);
+    await expect.poll(async () => (await readDiag(page))?.overlayDeferred ?? 0, { timeout: 10_000 }).toBeGreaterThan(before!.overlayDeferred);
 
     // 松手 + idle 后补算：可视范围调试锚点更新
     await expect(chart).toHaveAttribute("data-visible-from", /^\d+$/, { timeout: 5_000 });
     await expect(chart).toHaveAttribute("data-visible-to", /^\d+$/, { timeout: 5_000 });
 
     // 保护线在拖动/缩放后仍存在（overlay 未被交互降载误删）
-    await expect
-      .poll(async () => (await chart.getAttribute("data-protective-lines")) ?? "0")
-      .toBe("1");
-    await expect
-      .poll(async () => (await chart.getAttribute("data-protective-points")) ?? "")
-      .toContain("1:");
+    await expect.poll(async () => (await chart.getAttribute("data-protective-lines")) ?? "0").toBe("1");
+    await expect.poll(async () => (await chart.getAttribute("data-protective-points")) ?? "").toContain("1:");
 
     // 切周期：窗口/overlay 恢复，不因交互态残留而丢失
     await page.getByRole("button", { name: "5分", exact: true }).click();
     await expect(chart).toHaveAttribute("data-interval", "5m", { timeout: 10_000 });
-    await expect
-      .poll(async () => (await chart.getAttribute("data-protective-lines")) ?? "0")
-      .toBe("1");
+    await expect.poll(async () => (await chart.getAttribute("data-protective-lines")) ?? "0").toBe("1");
 
     expect(pageErrors).toEqual([]);
   });

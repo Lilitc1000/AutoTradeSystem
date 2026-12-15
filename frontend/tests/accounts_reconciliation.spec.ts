@@ -17,10 +17,21 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 
-
 const accounts = [
-  tradeAccountFixture({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
-  tradeAccountFixture({ id: 11, owner_id: 2, name: "alice 账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({
+    id: 1,
+    owner_id: 1,
+    name: "我的账号",
+    is_active: true,
+    runtime_state: "ACTIVE",
+  }),
+  tradeAccountFixture({
+    id: 11,
+    owner_id: 2,
+    name: "alice 账号",
+    is_active: true,
+    runtime_state: "ACTIVE",
+  }),
 ];
 
 const users = [
@@ -98,9 +109,7 @@ let selfOwnerId = 1;
 let wrapper: VueWrapper | null = null;
 
 function ownerSelect(view: VueWrapper) {
-  return view
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "account-owner-filter");
+  return view.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "account-owner-filter");
 }
 
 function mountAccountsReconciliationView(pinia: ReturnType<typeof createPinia>) {
@@ -163,9 +172,7 @@ describe("账号页对账卡：admin", () => {
     await flushPromises();
 
     expect(requests).toContain("/api/trading/reconciliation");
-    expect(requests.some((url) => url.startsWith("/api/trading/reconciliation?owner_id"))).toBe(
-      false,
-    );
+    expect(requests.some((url) => url.startsWith("/api/trading/reconciliation?owner_id"))).toBe(false);
     expect(wrapper.find('[data-testid="reconciliation-card"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账正常");
     expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe("本人账号");
@@ -186,12 +193,8 @@ describe("账号页对账卡：admin", () => {
 
     expect(requests).toContain("/api/trading/reconciliation?owner_id=2");
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账异常");
-    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain(
-      "柜台查询不可用",
-    );
-    expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe(
-      "只读查看 alice 的账号",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain("柜台查询不可用");
+    expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe("只读查看 alice 的账号");
     // 卡片只有刷新/重试，不提供放行/忽略差异入口。
     const buttonTexts = wrapper.findAll("button").map((item) => item.text());
     expect(buttonTexts.some((text) => /放行|忽略|强制|跳过/.test(text))).toBe(false);
@@ -206,9 +209,7 @@ describe("账号页对账卡：admin", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(wrapper.get('[data-testid="reconciliation-error"]').text()).toContain(
-      "对账状态加载失败",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-error"]').text()).toContain("对账状态加载失败");
     expect(wrapper.find('[data-testid="reconciliation-retry"]').exists()).toBe(true);
   });
 });

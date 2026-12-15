@@ -47,11 +47,7 @@ function pngSize(path: string): { width: number; height: number } {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-export function createShotManifest(
-  outDir: string,
-  note: string,
-  options: { verifyPng?: boolean } = {},
-): ShotManifest {
+export function createShotManifest(outDir: string, note: string, options: { verifyPng?: boolean } = {}): ShotManifest {
   const records: ShotRecord[] = [];
 
   function flushManifest(): void {
@@ -71,28 +67,8 @@ export function createShotManifest(
   }
 
   function flushTsv(): void {
-    const header = [
-      "file",
-      "bytes",
-      "png_w",
-      "png_h",
-      "viewport",
-      "url",
-      "console_errors",
-      "page_errors",
-    ];
-    const lines = records.map((r) =>
-      [
-        r.file,
-        r.bytes,
-        r.png_w,
-        r.png_h,
-        r.viewport,
-        r.url,
-        r.console_errors.length,
-        r.page_errors.length,
-      ].join("\t"),
-    );
+    const header = ["file", "bytes", "png_w", "png_h", "viewport", "url", "console_errors", "page_errors"];
+    const lines = records.map((r) => [r.file, r.bytes, r.png_w, r.png_h, r.viewport, r.url, r.console_errors.length, r.page_errors.length].join("\t"));
     writeFileSync(`${outDir}/screenshots.tsv`, `${[header.join("\t"), ...lines].join("\n")}\n`);
   }
 
@@ -108,12 +84,7 @@ export function createShotManifest(
     return errors;
   }
 
-  async function capture(
-    page: Page,
-    pageKey: string,
-    viewport: Viewport,
-    errors: string[],
-  ): Promise<void> {
+  async function capture(page: Page, pageKey: string, viewport: Viewport, errors: string[]): Promise<void> {
     await page.waitForTimeout(350);
     const bodyTextChars = await page.evaluate(() => document.body.innerText.trim().length);
     expect(bodyTextChars, `${pageKey} 页面内容不应为空白`).toBeGreaterThan(80);

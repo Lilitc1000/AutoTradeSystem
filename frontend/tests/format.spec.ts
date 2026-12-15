@@ -1,17 +1,7 @@
 /** 展示格式化单测：空值兜底、千分位、百分比、指标值、涨跌色、输入框千分位、日期时间。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  changeClass,
-  fmt,
-  fmtFixed,
-  fmtPct,
-  formatDateTime,
-  formatGrouped,
-  groupedInputText,
-  parseGroupedInput,
-  toFiniteNumber,
-} from "../src/lib/format";
+import { changeClass, fmt, fmtFixed, fmtPct, formatDateTime, formatGrouped, groupedInputText, parseGroupedInput, toFiniteNumber } from "../src/lib/format";
 
 describe("toFiniteNumber", () => {
   it("空值/非法 → null", () => {

@@ -10,27 +10,8 @@
  *  类型筛选由后端 `kind` 服务端过滤，列表/total/统计/分页同一集合，不再本地过滤当前页。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NEmpty,
-  NForm,
-  NFormItem,
-  NInputNumber,
-  NModal,
-  NPagination,
-  NSelect,
-  NSpace,
-  NSpin,
-  NTag,
-  useMessage,
-} from "naive-ui";
-import {
-  protectiveOrdersApi,
-  type ProtectiveKind,
-  type ProtectiveOrderView,
-  type ProtectiveStatus,
-} from "../../api/protective_orders";
+import { NAlert, NButton, NEmpty, NForm, NFormItem, NInputNumber, NModal, NPagination, NSelect, NSpace, NSpin, NTag, useMessage } from "naive-ui";
+import { protectiveOrdersApi, type ProtectiveKind, type ProtectiveOrderView, type ProtectiveStatus } from "../../api/protective_orders";
 import ProtectiveOrderModal from "../../components/ProtectiveOrderModal.vue";
 import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
 import RollPlanTag from "../../components/RollPlanTag.vue";
@@ -81,12 +62,8 @@ const showDetail = ref(false);
 const detailRow = ref<ProtectiveOrderView | null>(null);
 
 const hasScope = computed(() => props.accountId !== null || props.ownerId !== null);
-const noActiveAccount = computed(
-  () => !props.readOnly && props.accountId === null && props.ownerId === null,
-);
-const scopeKey = computed(() =>
-  props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none",
-);
+const noActiveAccount = computed(() => !props.readOnly && props.accountId === null && props.ownerId === null);
+const scopeKey = computed(() => (props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none"));
 
 const statusOptions = [
   { label: "保护中", value: "ARMED" },
@@ -110,9 +87,7 @@ let _statsSeq = 0;
 /** 统计与列表使用同一个服务端 kind 筛选，避免筛选后统计仍显示全量。 */
 const stats = computed(() => ({
   armed: statsRows.value.filter((row) => row.status === "ARMED").length,
-  triggered: statsRows.value.filter(
-    (row) => row.status === "TRIGGERED" || row.status === "EXECUTING",
-  ).length,
+  triggered: statsRows.value.filter((row) => row.status === "TRIGGERED" || row.status === "EXECUTING").length,
   closed: statsRows.value.filter((row) => row.status === "FILLED").length,
   failed: statsRows.value.filter((row) => row.status === "REJECTED").length,
 }));
@@ -240,9 +215,7 @@ function formatTime(value: string | null): string {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
-    d.getMinutes(),
-  )}:${p(d.getSeconds())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 function statusLabel(status: ProtectiveStatus): string {
@@ -398,12 +371,7 @@ function tickSizeFor(symbol: string): number {
 
 function avgPriceFor(contract: string, direction: "LONG" | "SHORT"): number | null {
   const matches = account.positions.filter(
-    (row) =>
-      row.contract === contract &&
-      row.direction === direction &&
-      Number(row.quantity) > 0 &&
-      row.avg_price !== null &&
-      row.avg_price !== "",
+    (row) => row.contract === contract && row.direction === direction && Number(row.quantity) > 0 && row.avg_price !== null && row.avg_price !== "",
   );
   if (matches.length === 0) return null;
   const avg = Number(matches[0].avg_price);
@@ -632,12 +600,8 @@ const confirmError = ref<string | null>(null);
 const submitting = ref(false);
 
 const confirmSummary = computed(() => pending.value?.summary ?? "");
-const confirmTitle = computed(() =>
-  pending.value?.kind === "cancel" ? "确认撤销保护单" : "确认更新触发价",
-);
-const confirmPositiveText = computed(() =>
-  pending.value?.kind === "cancel" ? "确认撤销" : "确认更新",
-);
+const confirmTitle = computed(() => (pending.value?.kind === "cancel" ? "确认撤销保护单" : "确认更新触发价"));
+const confirmPositiveText = computed(() => (pending.value?.kind === "cancel" ? "确认撤销" : "确认更新"));
 const confirmDestructive = computed(() => pending.value?.kind === "cancel");
 
 async function confirmChange(): Promise<void> {
@@ -691,19 +655,22 @@ function cancelChange(): void {
   confirmError.value = null;
 }
 
-watch(scopeKey, () => {
-  // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
-  filterStatus.value = null;
-  filterKind.value = null;
-  _statsSeq += 1;
-  statsRows.value = [];
-  statsTotal.value = 0;
-  statsTruncated.value = false;
-  _closeAllDialogs();
-  bind();
-  ensureLoaded();
-}, { immediate: true });
-
+watch(
+  scopeKey,
+  () => {
+    // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
+    filterStatus.value = null;
+    filterKind.value = null;
+    _statsSeq += 1;
+    statsRows.value = [];
+    statsTotal.value = 0;
+    statsTruncated.value = false;
+    _closeAllDialogs();
+    bind();
+    ensureLoaded();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -742,13 +709,12 @@ watch(scopeKey, () => {
           新建保护单
         </n-button>
       </div>
-      <span class="total-hint num" data-testid="protective-total">
-        共 {{ list.total.value }} 条
-      </span>
+      <span class="total-hint num" data-testid="protective-total"> 共 {{ list.total.value }} 条 </span>
     </div>
 
     <n-alert v-if="props.readOnly" type="info" :bordered="false" class="tab-alert" data-testid="protective-owner-readonly">
-      正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：保护单按该用户全部账号汇总，不能新建、改价或撤销。
+      正在查看
+      {{ ownerScope.ownerName ?? "他人账号" }}（只读）：保护单按该用户全部账号汇总，不能新建、改价或撤销。
     </n-alert>
     <n-alert v-if="error" type="error" closable class="tab-alert" data-testid="protective-error" @close="error = null">
       <div class="alert-row">
@@ -770,10 +736,30 @@ watch(scopeKey, () => {
     </n-alert>
 
     <div class="metrics">
-      <div class="metric"><div class="metric-label">保护中</div><div class="metric-value num" :class="{ zero: stats.armed === 0 }">{{ !hasScope ? "--" : stats.armed }}</div></div>
-      <div class="metric"><div class="metric-label">执行中</div><div class="metric-value num" :class="stats.triggered > 0 ? 'warn' : 'zero'">{{ !hasScope ? "--" : stats.triggered }}</div></div>
-      <div class="metric"><div class="metric-label">已平仓</div><div class="metric-value num" :class="stats.closed > 0 ? 'closed' : 'zero'">{{ !hasScope ? "--" : stats.closed }}</div></div>
-      <div class="metric"><div class="metric-label">失败</div><div class="metric-value num" :class="stats.failed > 0 ? 'failed' : 'zero'">{{ !hasScope ? "--" : stats.failed }}</div></div>
+      <div class="metric">
+        <div class="metric-label">保护中</div>
+        <div class="metric-value num" :class="{ zero: stats.armed === 0 }">
+          {{ !hasScope ? "--" : stats.armed }}
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">执行中</div>
+        <div class="metric-value num" :class="stats.triggered > 0 ? 'warn' : 'zero'">
+          {{ !hasScope ? "--" : stats.triggered }}
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">已平仓</div>
+        <div class="metric-value num" :class="stats.closed > 0 ? 'closed' : 'zero'">
+          {{ !hasScope ? "--" : stats.closed }}
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">失败</div>
+        <div class="metric-value num" :class="stats.failed > 0 ? 'failed' : 'zero'">
+          {{ !hasScope ? "--" : stats.failed }}
+        </div>
+      </div>
     </div>
     <div v-if="statsTruncated" class="stats-hint text-tertiary" data-testid="protective-stats-hint">
       统计基于最近 {{ statsRows.length }} 条（最多 500 条，共 {{ statsTotal }} 条）
@@ -819,7 +805,12 @@ watch(scopeKey, () => {
                 <div v-if="protectiveAlertText(row.error)" class="p0-hint" :title="row.error ?? undefined" data-testid="protective-alert-reason">
                   {{ protectiveAlertText(row.error) }}
                 </div>
-                <div v-if="riskOf(row).label" class="risk-hint" :title="riskOf(row).detail ?? riskOf(row).rule ?? undefined" data-testid="protective-risk-reason">
+                <div
+                  v-if="riskOf(row).label"
+                  class="risk-hint"
+                  :title="riskOf(row).detail ?? riskOf(row).rule ?? undefined"
+                  data-testid="protective-risk-reason"
+                >
                   <n-tag v-if="riskOf(row).severity" size="tiny" :bordered="false" :type="protectiveRiskType(riskOf(row).severity)">
                     {{ severityLabel(riskOf(row).severity) }}
                   </n-tag>
@@ -836,17 +827,13 @@ watch(scopeKey, () => {
                 >
                   {{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}
                 </n-tag>
-                <n-tag
-                  v-else-if="isProtectiveTriggered(row.status)"
-                  size="tiny"
-                  :bordered="false"
-                  type="warning"
-                  data-testid="protective-trigger-missing"
-                >
+                <n-tag v-else-if="isProtectiveTriggered(row.status)" size="tiny" :bordered="false" type="warning" data-testid="protective-trigger-missing">
                   {{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}
                 </n-tag>
                 <span v-else class="dim">{{ triggerQuoteSourceLabel(row.trigger_quote_source, row.status) }}</span>
-                <div v-if="row.trigger_quote_ts" class="dim num">{{ formatTime(row.trigger_quote_ts) }}</div>
+                <div v-if="row.trigger_quote_ts" class="dim num">
+                  {{ formatTime(row.trigger_quote_ts) }}
+                </div>
               </td>
               <td class="contract">
                 <div>{{ row.contract }}</div>
@@ -859,7 +846,9 @@ watch(scopeKey, () => {
                   />
                 </div>
               </td>
-              <td><span :class="row.position_direction === 'LONG' ? 'up' : 'down'">{{ directionLabel(row.position_direction) }}</span></td>
+              <td>
+                <span :class="row.position_direction === 'LONG' ? 'up' : 'down'">{{ directionLabel(row.position_direction) }}</span>
+              </td>
               <td>
                 <n-tag size="small" :bordered="false" :type="row.kind === 'STOP_LOSS' ? 'warning' : 'success'">
                   {{ kindLabel(row.kind) }}
@@ -894,27 +883,18 @@ watch(scopeKey, () => {
                   <n-tag v-if="row.status === 'ARMED' && isLegacyTrailing(row)" size="small" :bordered="false" data-testid="protective-legacy-readonly">
                     只读
                   </n-tag>
-                  <n-tag v-if="row.status === 'ARMED' && row.instance_id && !isLegacyTrailing(row)" size="small" :bordered="false">
-                    策略维护
-                  </n-tag>
+                  <n-tag v-if="row.status === 'ARMED' && row.instance_id && !isLegacyTrailing(row)" size="small" :bordered="false"> 策略维护 </n-tag>
                   <n-button v-if="canCancel(row)" size="tiny" type="error" tertiary data-testid="protective-cancel" @click="requestCancel(row)">撤销</n-button>
                   <span v-if="row.error" class="error-hint" :title="row.error">失败信息</span>
-                  <n-button size="tiny" quaternary data-testid="protective-detail" title="查看保护单详情" @click="openDetail(row)">
-                    详情
-                  </n-button>
+                  <n-button size="tiny" quaternary data-testid="protective-detail" title="查看保护单详情" @click="openDetail(row)"> 详情 </n-button>
                 </n-space>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div
-        class="table-hint"
-        data-testid="protective-source-hint"
-        title="严重原因由风控事件记录，页面只展示已记录原因。"
-      >
-        触发来源只展示已受理订单的触发快照；保护中固定「未触发」，已触发但来源缺失显示「来源未记录」。
-        严重原因：交易通道不可用 / 行情已过期 / 无柜台连接。
+      <div class="table-hint" data-testid="protective-source-hint" title="严重原因由风控事件记录，页面只展示已记录原因。">
+        触发来源只展示已受理订单的触发快照；保护中固定「未触发」，已触发但来源缺失显示「来源未记录」。 严重原因：交易通道不可用 / 行情已过期 / 无柜台连接。
       </div>
 
       <div v-if="hasScope && list.total.value > 0" class="tab-pager">
@@ -940,19 +920,13 @@ watch(scopeKey, () => {
       @created="onCreated"
     />
 
-    <ProtectiveOrderDetailModal
-      v-model:show="showDetail"
-      :order="detailRow"
-      :tick-size="detailRow ? tickSizeFor(symbolOf(detailRow)) : null"
-    />
+    <ProtectiveOrderDetailModal v-model:show="showDetail" :order="detailRow" :tick-size="detailRow ? tickSizeFor(symbolOf(detailRow)) : null" />
 
     <n-modal v-model:show="showUpdate" preset="card" title="更新触发价" :style="{ width: '480px', maxWidth: '94vw' }">
       <n-form label-placement="top" size="small">
         <n-form-item label="合约 / 类型">
           <span class="readonly-value num" data-testid="protective-update-target">
-            {{ updateRow?.contract }} · {{ updateRow ? directionLabel(updateRow.position_direction) : "" }}头{{
-              updateRow ? kindLabel(updateRow.kind) : ""
-            }}
+            {{ updateRow?.contract }} · {{ updateRow ? directionLabel(updateRow.position_direction) : "" }}头{{ updateRow ? kindLabel(updateRow.kind) : "" }}
           </span>
         </n-form-item>
         <n-form-item label="当前触发价">
@@ -973,7 +947,11 @@ watch(scopeKey, () => {
           />
         </n-form-item>
         <div class="form-hint" data-testid="protective-update-tick-hint">
-          {{ updateTickSize > 0 ? `价格按最小变动价位 ${fmtPrice(updateTickSize)} 对齐，未对齐会自动取整。` : "价格按合约最小变动价位（tick）对齐，未对齐会自动取整。" }}
+          {{
+            updateTickSize > 0
+              ? `价格按最小变动价位 ${fmtPrice(updateTickSize)} 对齐，未对齐会自动取整。`
+              : "价格按合约最小变动价位（tick）对齐，未对齐会自动取整。"
+          }}
         </div>
         <div class="form-hint">{{ updatePriceHint }}</div>
       </n-form>
@@ -1078,32 +1056,121 @@ watch(scopeKey, () => {
   font-size: 18px;
   font-weight: 600;
 }
-.metric-value.warn { color: var(--warn); }
+.metric-value.warn {
+  color: var(--warn);
+}
 /* 统计口径不使用涨跌色：已平仓中性灰、失败警示红；0 值统一中性灰。 */
-.metric-value.closed { color: var(--text-secondary); }
-.metric-value.failed { color: var(--error, #e5484d); }
-.metric-value.zero { color: var(--text-tertiary); }
-.stats-hint { font-size: 11px; }
-.readonly-value { font-size: 13px; color: var(--text-primary); }
-.table-wrap { overflow-x: auto; }
-.po-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 900px; }
-.po-table th, .po-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
-.po-table th { color: var(--text-secondary); font-weight: 500; font-size: 11px; white-space: nowrap; }
-.po-table tbody tr:hover { background: var(--bg-hover); }
-.po-table .actions { text-align: right; white-space: nowrap; }
-.contract { font-weight: 600; }
-.roll-mark { margin-top: 2px; font-weight: 400; }
-.dim { color: var(--text-tertiary); font-size: 11px; margin-top: 2px; }
-.up { color: var(--up); }
-.down { color: var(--down); }
-.error-hint { color: var(--error, #e5484d); font-size: 11px; cursor: help; }
-.p0-hint { color: var(--warn); font-size: 11px; margin-top: 2px; }
-.risk-hint { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px; font-size: 11px; color: var(--warn); }
-.risk-label { font-weight: 500; }
-.risk-detail { flex-basis: 100%; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
-.table-hint { font-size: 11px; color: var(--text-tertiary); margin-top: 8px; }
-.empty-block { display: flex; align-items: center; justify-content: center; min-height: 360px; padding: 24px 0; }
-.form-hint { margin-top: 4px; color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
+.metric-value.closed {
+  color: var(--text-secondary);
+}
+.metric-value.failed {
+  color: var(--error, #e5484d);
+}
+.metric-value.zero {
+  color: var(--text-tertiary);
+}
+.stats-hint {
+  font-size: 11px;
+}
+.readonly-value {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.table-wrap {
+  overflow-x: auto;
+}
+.po-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  min-width: 900px;
+}
+.po-table th,
+.po-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+.po-table th {
+  color: var(--text-secondary);
+  font-weight: 500;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.po-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+.po-table .actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.contract {
+  font-weight: 600;
+}
+.roll-mark {
+  margin-top: 2px;
+  font-weight: 400;
+}
+.dim {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  margin-top: 2px;
+}
+.up {
+  color: var(--up);
+}
+.down {
+  color: var(--down);
+}
+.error-hint {
+  color: var(--error, #e5484d);
+  font-size: 11px;
+  cursor: help;
+}
+.p0-hint {
+  color: var(--warn);
+  font-size: 11px;
+  margin-top: 2px;
+}
+.risk-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--warn);
+}
+.risk-label {
+  font-weight: 500;
+}
+.risk-detail {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.table-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 8px;
+}
+.empty-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 360px;
+  padding: 24px 0;
+}
+.form-hint {
+  margin-top: 4px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+}
 /* n-form-item 的内容区是 flex；把输入框和“当前 xxx”包成独立纵向块，
  * 避免当前值被步进器挤到右侧裁切。 */
 .oco-field {
@@ -1118,11 +1185,17 @@ watch(scopeKey, () => {
   width: 100%;
   white-space: nowrap;
 }
-.modal-alert { margin-top: var(--page-gap); }
+.modal-alert {
+  margin-top: var(--page-gap);
+}
 @media (max-width: 1100px) {
-  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 @media (max-width: 760px) {
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

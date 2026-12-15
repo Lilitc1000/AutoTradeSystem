@@ -22,12 +22,7 @@ export interface ApiErrorOptions {
 }
 
 /** 各域共享错误构造：保留原模板，同时按需提取 FastAPI detail。 */
-export function apiError(
-  path: string,
-  status: number,
-  text: string,
-  options: ApiErrorOptions = {},
-): Error {
+export function apiError(path: string, status: number, text: string, options: ApiErrorOptions = {}): Error {
   const limit = options.limit ?? 200;
   let message = `API ${options.displayPath ?? path} -> ${status}: ${text.slice(0, limit)}`;
   const mode = options.detail ?? "none";
@@ -69,19 +64,9 @@ export interface ApiRequestCallOptions {
 export function createApiRequester(
   base: string,
   options: ApiRequesterOptions = {},
-): <T>(
-  method: string,
-  path: string,
-  body?: unknown,
-  callOptions?: ApiRequestCallOptions,
-) => Promise<T> {
+): <T>(method: string, path: string, body?: unknown, callOptions?: ApiRequestCallOptions) => Promise<T> {
   const { displayPath, displayBase, limit, detail, parseError } = options;
-  return function request<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    callOptions: ApiRequestCallOptions = {},
-  ): Promise<T> {
+  return function request<T>(method: string, path: string, body?: unknown, callOptions: ApiRequestCallOptions = {}): Promise<T> {
     return apiRequest<T>(`${base}${path}`, {
       method,
       body,
@@ -91,8 +76,7 @@ export function createApiRequester(
         ? parseError(path)
         : (status, text) =>
             apiError(path, status, text, {
-              displayPath:
-                displayPath ?? (displayBase !== undefined ? `${displayBase}${path}` : undefined),
+              displayPath: displayPath ?? (displayBase !== undefined ? `${displayBase}${path}` : undefined),
               limit,
               detail,
             }),

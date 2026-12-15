@@ -37,20 +37,14 @@ watch(
       @mouseleave="hoverMarker = null"
       @click="emit('marker-click', spot.marker)"
     />
-    <div
-      v-if="hoverMarker"
-      class="marker-tip"
-      :style="{ left: `${hoverMarker.x}px`, top: `${hoverMarker.y - 8}px` }"
-    >
+    <div v-if="hoverMarker" class="marker-tip" :style="{ left: `${hoverMarker.x}px`, top: `${hoverMarker.y - 8}px` }">
       <div class="marker-tip-title">
         {{ hoverMarker.marker.label ?? markerLabel(hoverMarker.marker) }}
         <span class="num">{{ hoverMarker.marker.contract }}</span>
       </div>
       <div class="marker-tip-line num">
         @ {{ fmt(hoverMarker.marker.price) }}
-        <template v-if="hoverMarker.marker.pnl !== null && hoverMarker.marker.pnl !== undefined">
-          · 盈亏 {{ fmt(hoverMarker.marker.pnl) }}
-        </template>
+        <template v-if="hoverMarker.marker.pnl !== null && hoverMarker.marker.pnl !== undefined"> · 盈亏 {{ fmt(hoverMarker.marker.pnl) }} </template>
       </div>
       <div v-if="hoverMarker.marker.reason" class="marker-tip-reason">
         {{ hoverMarker.marker.reason }}

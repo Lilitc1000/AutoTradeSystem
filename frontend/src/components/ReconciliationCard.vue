@@ -77,16 +77,11 @@ const details = computed(() =>
     const rowState = reconcileState(row.status);
     return {
       key: `${row.accountId ?? "unknown"}-${index}`,
-      name: reconcileAccountName(
-        row.accountId,
-        props.accountNames,
-        props.accountNamesLoaded,
-      ),
+      name: reconcileAccountName(row.accountId, props.accountNames, props.accountNamesLoaded),
       hasData: row.status !== null,
       stateLabel: reconcileStateLabel(rowState),
       tagType: reconcileStateTagType(rowState),
-      failureLabel:
-        reconcileFailureLabel(row.status) ?? (row.status === null ? "暂无对账记录" : "--"),
+      failureLabel: reconcileFailureLabel(row.status) ?? (row.status === null ? "暂无对账记录" : "--"),
       retryCount: reconcileRetryCount(row.status),
       backfill: reconcileBackfill(row.status),
       lastSuccess: reconcileTimeLabel(row.status?.last_success_at),
@@ -104,94 +99,40 @@ const details = computed(() =>
       </span>
     </template>
     <template #header-extra>
-      <n-button
-        size="tiny"
-        tertiary
-        :loading="loading"
-        data-testid="reconciliation-refresh"
-        @click="emit('refresh')"
-      >
-        刷新
-      </n-button>
+      <n-button size="tiny" tertiary :loading="loading" data-testid="reconciliation-refresh" @click="emit('refresh')"> 刷新 </n-button>
     </template>
 
-    <n-alert
-      v-if="error"
-      type="error"
-      :bordered="false"
-      :show-icon="false"
-      data-testid="reconciliation-error"
-    >
+    <n-alert v-if="error" type="error" :bordered="false" :show-icon="false" data-testid="reconciliation-error">
       <div class="recon-error-row">
         <span>
           对账状态加载失败：{{ errorText(error) }}
           <template v-if="status">（当前展示的可能是上次成功数据）</template>
         </span>
-        <n-button
-          size="tiny"
-          tertiary
-          type="primary"
-          data-testid="reconciliation-retry"
-          @click="emit('refresh')"
-        >
-          重试
-        </n-button>
+        <n-button size="tiny" tertiary type="primary" data-testid="reconciliation-retry" @click="emit('refresh')"> 重试 </n-button>
       </div>
     </n-alert>
 
-    <div
-      v-if="loading && !status"
-      class="recon-loading"
-      data-testid="reconciliation-loading"
-    >
+    <div v-if="loading && !status" class="recon-loading" data-testid="reconciliation-loading">
       <n-spin size="small" />
       <span class="text-tertiary">对账状态加载中…</span>
     </div>
-    <n-empty
-      v-else-if="!status && !error"
-      description="暂无对账记录"
-      data-testid="reconciliation-empty"
-    />
+    <n-empty v-else-if="!status && !error" description="暂无对账记录" data-testid="reconciliation-empty" />
 
     <template v-if="status">
       <div class="recon-status">
         <n-tag :type="stateTagType" size="small" data-testid="reconciliation-state">
           {{ stateLabel }}
         </n-tag>
-        <span v-if="failureLabel" class="recon-failure" data-testid="reconciliation-failure">
-          故障分类：{{ failureLabel }}
-        </span>
-        <span v-else class="recon-failure text-tertiary" data-testid="reconciliation-failure">
-          故障分类：未提供
-        </span>
-        <span
-          v-if="status.source === 'legacy'"
-          class="recon-legacy text-tertiary"
-          data-testid="reconciliation-legacy"
-        >
-          兼容读取旧全局对账记录
-        </span>
+        <span v-if="failureLabel" class="recon-failure" data-testid="reconciliation-failure"> 故障分类：{{ failureLabel }} </span>
+        <span v-else class="recon-failure text-tertiary" data-testid="reconciliation-failure"> 故障分类：未提供 </span>
+        <span v-if="status.source === 'legacy'" class="recon-legacy text-tertiary" data-testid="reconciliation-legacy"> 兼容读取旧全局对账记录 </span>
       </div>
 
-      <n-alert
-        v-if="failureHint"
-        :type="hintType"
-        :bordered="false"
-        :show-icon="false"
-        class="recon-alert"
-        data-testid="reconciliation-hint"
-      >
+      <n-alert v-if="failureHint" :type="hintType" :bordered="false" :show-icon="false" class="recon-alert" data-testid="reconciliation-hint">
         {{ failureHint }}
       </n-alert>
 
-      <n-alert
-        v-if="diffCount > 0"
-        type="warning"
-        :bordered="false"
-        :show-icon="false"
-        class="recon-alert"
-        data-testid="reconciliation-diffs"
-      >
+      <n-alert v-if="diffCount > 0" type="warning" :bordered="false" :show-icon="false" class="recon-alert" data-testid="reconciliation-diffs">
         发现 {{ diffCount }} 处持仓/委托/成交差异，请先在柜台端核对；对账恢复前不要依赖本地数据。
       </n-alert>
 
@@ -236,12 +177,7 @@ const details = computed(() =>
 
       <div v-if="details.length > 0" class="recon-accounts">
         <div class="recon-accounts-title">账号明细</div>
-        <div
-          v-for="row in details"
-          :key="row.key"
-          class="recon-account"
-          data-testid="reconciliation-account"
-        >
+        <div v-for="row in details" :key="row.key" class="recon-account" data-testid="reconciliation-account">
           <div class="recon-account-head">
             <span class="recon-account-name">{{ row.name }}</span>
             <n-tag v-if="row.hasData" :type="row.tagType" size="small">
@@ -253,9 +189,7 @@ const details = computed(() =>
             <span data-testid="reconciliation-account-failure">{{ row.failureLabel }}</span>
             <span class="num">最近成功 {{ row.lastSuccess }}</span>
             <span class="num">重试 {{ row.retryCount }}</span>
-            <span class="num">
-              外部补账 {{ row.backfill.orders ?? "--" }} 委托 / {{ row.backfill.trades ?? "--" }} 成交
-            </span>
+            <span class="num"> 外部补账 {{ row.backfill.orders ?? "--" }} 委托 / {{ row.backfill.trades ?? "--" }} 成交 </span>
           </div>
         </div>
       </div>

@@ -97,8 +97,7 @@ export const useOwnerScopeStore = defineStore("ownerScope", () => {
     const next = userId === null || userId === myId.value ? null : userId;
     ownerId.value = next;
     ownerAccounts.value = [];
-    ownerName.value =
-      next === null ? null : (users.value.find((user) => user.id === next)?.username ?? null);
+    ownerName.value = next === null ? null : (users.value.find((user) => user.id === next)?.username ?? null);
     if (next !== null) await loadOwnerAccounts();
   }
 

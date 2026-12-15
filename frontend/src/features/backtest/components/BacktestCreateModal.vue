@@ -6,34 +6,14 @@
  */
 
 import { computed, h } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDatePicker,
-  NForm,
-  NFormItem,
-  NInput,
-  NModal,
-  NSelect,
-  NSpace,
-  NTag,
-  NTreeSelect,
-} from "naive-ui";
+import { NAlert, NButton, NDatePicker, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NTag, NTreeSelect } from "naive-ui";
 import type { SelectOption, TreeSelectOption } from "naive-ui";
 import type { InstrumentItem, LiquidityMeta, RetailGrade } from "../../../api/market";
 import type { StrategyBrief } from "../../../api/strategies";
-import {
-  buildInstrumentTree,
-  buildLiquidityNotice,
-  type InstrumentTreeNode,
-} from "../../../lib/instrumentGroups";
+import { buildInstrumentTree, buildLiquidityNotice, type InstrumentTreeNode } from "../../../lib/instrumentGroups";
 import type { ParamField } from "../../../lib/paramsSchema";
 import type { BacktestCreateForm } from "../lib/create_form";
-import {
-  EXECUTION_INTERVAL_OPTIONS,
-  ROLL_ADJUST_SELECT_OPTIONS,
-  SIGNAL_INTERVAL_OPTIONS,
-} from "../lib/create_form";
+import { EXECUTION_INTERVAL_OPTIONS, ROLL_ADJUST_SELECT_OPTIONS, SIGNAL_INTERVAL_OPTIONS } from "../lib/create_form";
 import BacktestParamFields from "./BacktestParamFields.vue";
 
 const props = defineProps<{
@@ -70,9 +50,7 @@ function patchForm(patch: Partial<BacktestCreateForm>) {
 }
 
 const liquidityNotice = computed(() => buildLiquidityNotice(props.liquidityMeta));
-const instrumentTree = computed<TreeSelectOption[]>(
-  () => buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[],
-);
+const instrumentTree = computed<TreeSelectOption[]>(() => buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[]);
 
 /** 散户评级徽标配色：高=成功、中=警告、低=默认；UNKNOWN 不出徽标。 */
 function gradeTagType(grade: RetailGrade): "success" | "warning" | "default" {
@@ -91,11 +69,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
   if (!node.grade || node.grade === "UNKNOWN") return label;
   return h("span", { class: "instrument-label" }, [
     label,
-    h(
-      NTag,
-      { size: "tiny", bordered: false, type: gradeTagType(node.grade) },
-      { default: () => node.gradeLabel },
-    ),
+    h(NTag, { size: "tiny", bordered: false, type: gradeTagType(node.grade) }, { default: () => node.gradeLabel }),
   ]);
 }
 </script>
@@ -128,13 +102,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
         />
       </n-form-item>
       <n-alert v-if="strategiesError" type="warning" :bordered="false" class="page-alert">{{ strategiesError }}</n-alert>
-      <n-alert
-        v-else-if="!strategiesLoading && strategies.length === 0"
-        type="warning"
-        :bordered="false"
-        class="page-alert"
-        data-testid="backtest-no-strategy"
-      >
+      <n-alert v-else-if="!strategiesLoading && strategies.length === 0" type="warning" :bordered="false" class="page-alert" data-testid="backtest-no-strategy">
         还没有可用的用户策略，请先到「策略库」新建策略（新用户的默认策略会出现在列表中）。
       </n-alert>
 
@@ -159,19 +127,10 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
             {{ instrumentsError }}
             <n-button size="tiny" tertiary @click="emit('retry-instruments')">重试</n-button>
           </div>
-          <n-alert
-            v-if="liquidityNotice"
-            type="warning"
-            :bordered="false"
-            closable
-            class="liquidity-notice"
-            data-testid="backtest-liquidity-notice"
-          >
+          <n-alert v-if="liquidityNotice" type="warning" :bordered="false" closable class="liquidity-notice" data-testid="backtest-liquidity-notice">
             {{ liquidityNotice }}
           </n-alert>
-          <div v-if="!instrumentsError" class="field-hint">
-            默认勾选常用评级；可手动选择全部品种。
-          </div>
+          <div v-if="!instrumentsError" class="field-hint">默认勾选常用评级；可手动选择全部品种。</div>
         </div>
       </n-form-item>
 
@@ -201,8 +160,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
             @update:value="(value) => patchForm({ rollAdjust: String(value ?? '') })"
           />
           <div class="field-hint">
-            换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。
-            规则策略暂未接入后复权，实际口径以报告为准。
+            换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。 规则策略暂未接入后复权，实际口径以报告为准。
           </div>
         </div>
       </n-form-item>
@@ -232,26 +190,19 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
               @update:formatted-value="emit('end-date-change', $event)"
             />
           </div>
-          <div v-if="createDateError" class="field-error" data-testid="backtest-date-error">{{ createDateError }}</div>
+          <div v-if="createDateError" class="field-error" data-testid="backtest-date-error">
+            {{ createDateError }}
+          </div>
           <div v-else class="field-hint">不填则回测全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
         </div>
       </n-form-item>
 
       <n-form-item label="初始资金" required>
-        <n-input
-          :value="form.capital"
-          placeholder="1000000"
-          @update:value="(value) => patchForm({ capital: value })"
-        />
+        <n-input :value="form.capital" placeholder="1000000" @update:value="(value) => patchForm({ capital: value })" />
       </n-form-item>
       <n-form-item label="单笔风险比例" required>
         <div class="field-block">
-          <n-input
-            :value="form.riskPct"
-            placeholder="0.01"
-            data-testid="backtest-risk-pct"
-            @update:value="(value) => patchForm({ riskPct: value })"
-          />
+          <n-input :value="form.riskPct" placeholder="0.01" data-testid="backtest-risk-pct" @update:value="(value) => patchForm({ riskPct: value })" />
           <div class="field-hint">每笔交易允许亏损的账户权益占比，取值 0~1（如 0.01 = 1%）。</div>
         </div>
       </n-form-item>
@@ -268,11 +219,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
       </n-form-item>
 
       <div class="section-label param-title">策略参数（按版本参数定义）</div>
-      <BacktestParamFields
-        :fields="createFields"
-        :values="form.paramValues"
-        @set-param="(key, value) => emit('set-param', key, value)"
-      />
+      <BacktestParamFields :fields="createFields" :values="form.paramValues" @set-param="(key, value) => emit('set-param', key, value)" />
     </n-form>
     <template #footer>
       <n-space justify="end">
@@ -293,14 +240,48 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
 </template>
 
 <style scoped>
-.page-alert { margin-bottom: 10px; }
-.section-label { font-size: 12px; color: var(--text-secondary); }
-.create-form .param-title { margin: 6px 0 4px; }
-.date-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
-.date-sep { font-size: 12px; color: var(--text-tertiary); }
-.field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
-.liquidity-notice { margin-top: 6px; }
-.instrument-label { display: inline-flex; align-items: center; gap: 6px; }
-.field-block { width: 100%; }
-.field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
+.page-alert {
+  margin-bottom: 10px;
+}
+.section-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.create-form .param-title {
+  margin: 6px 0 4px;
+}
+.date-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.date-sep {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.field-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.liquidity-notice {
+  margin-top: 6px;
+}
+.instrument-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.field-block {
+  width: 100%;
+}
+.field-error {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--danger, #f0304a);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 </style>

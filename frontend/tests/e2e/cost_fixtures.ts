@@ -6,9 +6,7 @@
 
 import type { CostProfileVersionView } from "../../src/api/cost_profiles";
 
-export function costVersionFixture(
-  overrides: Partial<CostProfileVersionView> = {},
-): CostProfileVersionView {
+export function costVersionFixture(overrides: Partial<CostProfileVersionView> = {}): CostProfileVersionView {
   return {
     symbol: "rb",
     effective_from: "2026-01-01",

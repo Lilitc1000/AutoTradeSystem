@@ -50,12 +50,7 @@ import {
   type PriceType,
 } from "../lib/order";
 import { changeClass, fmt, fmtPct } from "../lib/format";
-import {
-  liveOpenBlockedReason,
-  quoteChangePct,
-  quoteDisplayLast,
-  quotePriceVisible,
-} from "../lib/quote";
+import { liveOpenBlockedReason, quoteChangePct, quoteDisplayLast, quotePriceVisible } from "../lib/quote";
 
 const props = withDefaults(
   defineProps<{
@@ -101,9 +96,7 @@ const emit = defineEmits<{
 const message = useMessage();
 
 /** 交易上下文是否可用：必须有明确的 account_id，不做隐式推断。 */
-const hasAccount = computed(
-  () => typeof props.accountId === "number" && Number.isInteger(props.accountId) && props.accountId > 0,
-);
+const hasAccount = computed(() => typeof props.accountId === "number" && Number.isInteger(props.accountId) && props.accountId > 0);
 /** 提交时必须带出的账号 id；无账号时为 null（所有提交入口都先复核）。 */
 const submitAccountId = computed(() => (hasAccount.value ? (props.accountId as number) : null));
 
@@ -164,9 +157,7 @@ const quoteChange = computed(() => quoteChangePct(props.quote));
 
 /** LIVE 且行情不可执行时，前端阻断开仓/保护单/R-10 入口（后端仍 fail-closed）。
  *  平仓入口保留，但必须提示「需实时柜台校验」——平仓是否允许由后端/Q-4 裁决。 */
-const openBlockedReason = computed(() =>
-  liveOpenBlockedReason(props.quote, props.environment),
-);
+const openBlockedReason = computed(() => liveOpenBlockedReason(props.quote, props.environment));
 /** 平仓提示：仅在实盘行情不可执行时出现（SIM 无此要求）。 */
 const closeQuoteNote = computed<string | null>(() => {
   if (!openBlockedReason.value) return null;
@@ -197,13 +188,9 @@ const closeContractPool = computed<string[]>(() => {
   return held.length > 0 ? held : [props.contract];
 });
 const closeContract = ref<string>(closeContractPool.value[0] ?? props.contract);
-const closeContractOptions = computed(() =>
-  closeContractPool.value.map((contract) => ({ label: contract, value: contract })),
-);
+const closeContractOptions = computed(() => closeContractPool.value.map((contract) => ({ label: contract, value: contract })));
 /** 换月（行情主力 ≠ 持仓合约）或多合约持仓时才展示，常规场景不增加视觉噪音。 */
-const showCloseContract = computed(
-  () => closeContractPool.value.length > 1 || closeContract.value !== props.contract,
-);
+const showCloseContract = computed(() => closeContractPool.value.length > 1 || closeContract.value !== props.contract);
 // 持仓刷新后：原选择仍有效就保留；持仓合约消失则切到当前池首项，绝不回落到行情主力。
 watch(
   () => [props.closeContracts, props.contract] as const,
@@ -288,10 +275,7 @@ const closeTitle = computed<string>(() => {
   const action = resolvedCloseAction.value;
   let text: string;
   if (action === null) {
-    text =
-      closeResolution.value.reason === "AMBIGUOUS"
-        ? "平仓不可用：多空双向持仓，请先选择平多/平空"
-        : `${closeContract.value} 无可平持仓（或持仓方向未知）`;
+    text = closeResolution.value.reason === "AMBIGUOUS" ? "平仓不可用：多空双向持仓，请先选择平多/平空" : `${closeContract.value} 无可平持仓（或持仓方向未知）`;
   } else {
     const side = action === "CLOSE_LONG" ? "卖出" : "买入";
     text = `${ORDER_ACTION_LABELS[action]}（${side} ${quantity.value} 手）`;
@@ -442,9 +426,7 @@ async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
       account_id: accountId,
     });
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
-    resultMsg.value = plans.length > 1
-      ? `已拆单提交：${plans.map((p) => `${p.offset}×${p.quantity}`).join(" + ")}`
-      : "已提交，执行结果见成交回流";
+    resultMsg.value = plans.length > 1 ? `已拆单提交：${plans.map((p) => `${p.offset}×${p.quantity}`).join(" + ")}` : "已提交，执行结果见成交回流";
     // 成功才关闭；失败保留弹窗，错误显示在弹窗内（V20）
     pending.value = null;
     confirmError.value = null;
@@ -459,12 +441,7 @@ async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
 /** 平仓：fire-and-forget；失败/处理中只 toast（品种 + 剩余手数），不渲染任务信息。
  *  F-109：requestId/contract/payload 均由打开确认框时固定，提交时原样携带；
  *  确认后到发请求前的极小窗口若可平量再次变化，只提示、不静默改量/关闭。 */
-async function _submitCloseAsync(
-  action: OrderAction,
-  requestId: string | null,
-  contract: string,
-  payload: Omit<ManualOrderIn, "account_id">,
-) {
+async function _submitCloseAsync(action: OrderAction, requestId: string | null, contract: string, payload: Omit<ManualOrderIn, "account_id">) {
   const epoch = _closeEpoch;
   const accountId = submitAccountId.value;
   if (accountId === null) {
@@ -554,13 +531,7 @@ function _adjust(delta: number) {
       <n-tag size="small" :bordered="false" type="info">人工优先 · 不经策略风控</n-tag>
     </template>
 
-    <n-alert
-      v-if="!hasAccount"
-      type="warning"
-      title="未激活交易账号，无法下单"
-      style="margin-bottom: 10px"
-      data-testid="order-no-account"
-    >
+    <n-alert v-if="!hasAccount" type="warning" title="未激活交易账号，无法下单" style="margin-bottom: 10px" data-testid="order-no-account">
       <n-button size="tiny" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
     </n-alert>
     <n-alert
@@ -571,23 +542,11 @@ function _adjust(delta: number) {
       data-testid="order-positions-error"
     />
     <!-- 实盘行情不可执行 → 开仓/保护单/R-10 前端入口阻断；平仓保留并提示柜台校验 -->
-    <n-alert
-      v-if="openBlockedReason"
-      type="warning"
-      :title="openBlockedReason"
-      style="margin-bottom: 10px"
-      data-testid="order-quote-blocked"
-    >
+    <n-alert v-if="openBlockedReason" type="warning" :title="openBlockedReason" style="margin-bottom: 10px" data-testid="order-quote-blocked">
       <span v-if="closeQuoteNote" class="op-quote-note">{{ closeQuoteNote }}</span>
     </n-alert>
     <!-- 提交类错误：5s 自动消失；提交中禁关闭。 -->
-    <ErrorNotice
-      :message="errorMsg"
-      :auto-dismiss-ms="5000"
-      :busy="submitting"
-      data-testid="order-error"
-      @close="errorMsg = null"
-    />
+    <ErrorNotice :message="errorMsg" :auto-dismiss-ms="5000" :busy="submitting" data-testid="order-error" @close="errorMsg = null" />
     <n-alert v-if="resultMsg" type="success" :title="resultMsg" style="margin-bottom: 10px" />
 
     <div class="op-contract">
@@ -602,13 +561,7 @@ function _adjust(delta: number) {
 
     <div class="op-label">价格类型</div>
     <div class="op-pricetypes">
-      <button
-        v-for="pt in priceTypes"
-        :key="pt"
-        class="op-pt"
-        :class="{ active: priceType === pt }"
-        @click="priceType = pt"
-      >
+      <button v-for="pt in priceTypes" :key="pt" class="op-pt" :class="{ active: priceType === pt }" @click="priceType = pt">
         {{ PRICE_TYPE_LABELS[pt] }}
       </button>
     </div>
@@ -619,14 +572,7 @@ function _adjust(delta: number) {
         买一 {{ fmt(topBook.bid) }} / 卖一 {{ fmt(topBook.ask) }}
       </span>
     </div>
-    <n-input-number
-      v-if="priceType === 'LIMIT'"
-      v-model:value="manualPrice"
-      :min="0"
-      :step="1"
-      size="small"
-      style="width: 100%"
-    />
+    <n-input-number v-if="priceType === 'LIMIT'" v-model:value="manualPrice" :min="0" :step="1" size="small" style="width: 100%" />
     <div v-else class="op-price-display num">
       {{ priceType === "MARKET" ? "市价（按对手价追单）" : displayPrice !== null ? fmt(displayPrice) : "--" }}
     </div>
@@ -640,32 +586,12 @@ function _adjust(delta: number) {
       数量（手）
       <!-- F-10：不展示可平数量，只保留来源标识（持仓仍以后端为准）。 -->
       <span v-if="hasAccount" class="op-position-source" data-testid="order-position-source">
-        <SourceBadge
-          :source="positionSource"
-          :checked-at="brokerCheckedAt"
-          broker-label="CTP 柜台"
-          local-label="本地投影"
-          :failed="!!positionsError"
-        />
+        <SourceBadge :source="positionSource" :checked-at="brokerCheckedAt" broker-label="CTP 柜台" local-label="本地投影" :failed="!!positionsError" />
       </span>
     </div>
     <div class="op-qty">
-      <n-button
-        size="small"
-        :disabled="quantity <= 1"
-        data-testid="order-qty-minus10"
-        @click="_adjust(-10)"
-      >
-        −10
-      </n-button>
-      <n-button
-        size="small"
-        :disabled="quantity <= 1"
-        data-testid="order-qty-minus5"
-        @click="_adjust(-5)"
-      >
-        −5
-      </n-button>
+      <n-button size="small" :disabled="quantity <= 1" data-testid="order-qty-minus10" @click="_adjust(-10)"> −10 </n-button>
+      <n-button size="small" :disabled="quantity <= 1" data-testid="order-qty-minus5" @click="_adjust(-5)"> −5 </n-button>
       <!-- precision=0：输入框层面就拒绝小数；watch 再归一空值/越界（R-07） -->
       <n-input-number
         v-model:value="quantity"
@@ -677,22 +603,8 @@ function _adjust(delta: number) {
         style="flex: 1 1 80px; min-width: 76px"
         data-testid="order-quantity"
       />
-      <n-button
-        size="small"
-        :disabled="quantity >= 1000"
-        data-testid="order-qty-plus5"
-        @click="_adjust(5)"
-      >
-        +5
-      </n-button>
-      <n-button
-        size="small"
-        :disabled="quantity >= 1000"
-        data-testid="order-qty-plus10"
-        @click="_adjust(10)"
-      >
-        +10
-      </n-button>
+      <n-button size="small" :disabled="quantity >= 1000" data-testid="order-qty-plus5" @click="_adjust(5)"> +5 </n-button>
+      <n-button size="small" :disabled="quantity >= 1000" data-testid="order-qty-plus10" @click="_adjust(10)"> +10 </n-button>
     </div>
 
     <div v-if="showCloseContract" class="op-label op-close-contract">
@@ -710,11 +622,7 @@ function _adjust(delta: number) {
     </div>
 
     <!-- 双边持仓：方向无法自动确定，必须显式选择；切换平仓合约会重置选择 -->
-    <div
-      v-if="closeResolution.reason === 'AMBIGUOUS'"
-      class="op-close-dir"
-      data-testid="order-close-direction"
-    >
+    <div v-if="closeResolution.reason === 'AMBIGUOUS'" class="op-close-dir" data-testid="order-close-direction">
       <span class="op-close-dir-label">平仓方向（多空双向）</span>
       <div class="op-close-dir-btns">
         <button

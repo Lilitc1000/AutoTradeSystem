@@ -1,11 +1,7 @@
 /** md.quotes.batch 帧解析与内容去重（列表页单频道批量行情）。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  parseQuoteBatch,
-  quoteContentKey,
-  QUOTE_BATCH_CHANNEL,
-} from "../src/lib/quote_batch";
+import { parseQuoteBatch, quoteContentKey, QUOTE_BATCH_CHANNEL } from "../src/lib/quote_batch";
 
 function entry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -45,10 +41,7 @@ describe("parseQuoteBatch", () => {
   });
 
   it("解析全品种 quotes，保留 source/quality/live 一等字段", () => {
-    const parsed = parseQuoteBatch(
-      frame({ rb: entry(), hc: entry({ symbol: "hc", last: "3300" }) }),
-      ["rb", "hc"],
-    );
+    const parsed = parseQuoteBatch(frame({ rb: entry(), hc: entry({ symbol: "hc", last: "3300" }) }), ["rb", "hc"]);
     expect(parsed).not.toBeNull();
     expect(parsed!.source).toBe("tq");
     expect(Object.keys(parsed!.quotes).sort()).toEqual(["hc", "rb"]);
@@ -59,10 +52,7 @@ describe("parseQuoteBatch", () => {
   });
 
   it("closed（已收盘）保留最近价与同源涨跌幅，仅 live=false", () => {
-    const parsed = parseQuoteBatch(
-      frame({ rb: entry({ quality: "closed", live: false }) }),
-      ["rb"],
-    );
+    const parsed = parseQuoteBatch(frame({ rb: entry({ quality: "closed", live: false }) }), ["rb"]);
     const quote = parsed!.quotes.rb;
     expect(quote.quality).toBe("closed");
     expect(quote.last).toBe("3510");
@@ -73,7 +63,10 @@ describe("parseQuoteBatch", () => {
   it("unavailable 占位仍保留品种（列表集合稳定，价格由展示层显示 --）", () => {
     const parsed = parseQuoteBatch(
       frame(
-        { rb: entry(), hc: entry({ symbol: "hc", last: "", quality: "unavailable", available: false }) },
+        {
+          rb: entry(),
+          hc: entry({ symbol: "hc", last: "", quality: "unavailable", available: false }),
+        },
         { count: 2 },
       ),
       ["rb", "hc"],
@@ -83,18 +76,12 @@ describe("parseQuoteBatch", () => {
   });
 
   it("只保留当前订阅品种（迟到/串线帧不污染其他品种）", () => {
-    const parsed = parseQuoteBatch(
-      frame({ rb: entry(), zz: entry({ symbol: "zz" }) }),
-      ["rb"],
-    );
+    const parsed = parseQuoteBatch(frame({ rb: entry(), zz: entry({ symbol: "zz" }) }), ["rb"]);
     expect(Object.keys(parsed!.quotes)).toEqual(["rb"]);
   });
 
   it("entry 缺 symbol 时用字典 key 补齐；非对象条目直接跳过", () => {
-    const parsed = parseQuoteBatch(
-      frame({ rb: { ...entry(), symbol: undefined }, bad: "not-a-quote" }),
-      ["rb", "bad"],
-    );
+    const parsed = parseQuoteBatch(frame({ rb: { ...entry(), symbol: undefined }, bad: "not-a-quote" }), ["rb", "bad"]);
     expect(parsed!.quotes.rb.symbol).toBe("rb");
     expect(parsed!.quotes.bad).toBeUndefined();
   });
@@ -108,10 +95,7 @@ describe("parseQuoteBatch", () => {
   });
 
   it("允许 type 缺省（发布端字段扩展容错），未知 source 不猜", () => {
-    const parsed = parseQuoteBatch(
-      frame({ rb: entry() }, { type: undefined, source: "weird" }),
-      ["rb"],
-    );
+    const parsed = parseQuoteBatch(frame({ rb: entry() }, { type: undefined, source: "weird" }), ["rb"]);
     expect(parsed).not.toBeNull();
     expect(parsed!.source).toBeNull();
   });

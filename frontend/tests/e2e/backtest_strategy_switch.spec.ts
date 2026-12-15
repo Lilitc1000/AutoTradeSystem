@@ -76,20 +76,14 @@ test.describe("F-101 回测新建弹窗：A→B 快速切换", () => {
     await login(page);
 
     let jobBody: Record<string, unknown> | null = null;
-    await page.route(/\/api\/strategies$/, (route) =>
-      route.fulfill({ json: { strategies: [STRATEGY_A, STRATEGY_B] } }),
-    );
+    await page.route(/\/api\/strategies$/, (route) => route.fulfill({ json: { strategies: [STRATEGY_A, STRATEGY_B] } }));
     // A 的详情故意延迟，模拟迟到响应；B 立即返回最新版本 v7。
     await page.route(/\/api\/strategies\/strat-a$/, async (route) => {
       await sleep(2_000);
       await route.fulfill({ json: strategyDetail(STRATEGY_A, 3, "A 旧版") });
     });
-    await page.route(/\/api\/strategies\/strat-b$/, (route) =>
-      route.fulfill({ json: strategyDetail(STRATEGY_B, 7, "B 最新版") }),
-    );
-    await page.route(/\/api\/market\/instruments$/, (route) =>
-      route.fulfill({ json: INSTRUMENTS }),
-    );
+    await page.route(/\/api\/strategies\/strat-b$/, (route) => route.fulfill({ json: strategyDetail(STRATEGY_B, 7, "B 最新版") }));
+    await page.route(/\/api\/market\/instruments$/, (route) => route.fulfill({ json: INSTRUMENTS }));
     await page.route(/\/api\/backtest\/jobs$/, async (route) => {
       jobBody = (route.request().postDataJSON() as Record<string, unknown>) ?? null;
       // 保持弹窗打开，只验证提交载荷（后续详情刷新非本项关注）。

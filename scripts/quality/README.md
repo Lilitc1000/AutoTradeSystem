@@ -12,7 +12,7 @@ bash scripts/quality/ratchet.sh backend
 # 只检查暂存区（pre-commit 用）
 bash scripts/quality/ratchet.sh backend --staged
 
-# 前端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块（ESLint/knip/madge 见 frontend/package.json）
+# 前端：体量 + 指标 + 测试 helper 重复 + jscpd 重复块（ESLint/knip/madge/Prettier 见 frontend `npm run quality`，CI 必跑）
 bash scripts/quality/ratchet.sh frontend
 
 # 前端重复代码（jscpd；G-01-D 前端部分，需在 frontend 目录执行）
@@ -446,7 +446,7 @@ bash scripts/quality/ratchet.sh frontend   # 已接入
 
 ## 非目标
 
-- 不在本入口实现前端 ESLint/knip/madge（G-01-C 或后续批次）；
+- 不在本入口实现前端 ESLint/knip/madge/Prettier；前端统一由 `cd frontend && npm run quality` 执行并接入 CI，ratchet 继续负责体量/重复/命名/边界/抑制检查。
 - 前端 jscpd 重复检查已按 G-01-D 前端部分落地，入口为 `frontend/package.json` 的
   `duplication`，后端/CI 统一入口 `ratchet.sh` 会一并检查（见上节）；
 - 不自动修改业务代码、不自动删除 `noqa`；

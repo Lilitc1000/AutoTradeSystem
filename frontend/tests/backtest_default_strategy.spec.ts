@@ -102,9 +102,7 @@ const backtestDefaultStrategyFetch = createFetchStub([
 ]);
 
 function selectByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === testId)!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === testId)!;
 }
 
 async function mountCreate(): Promise<ReturnType<typeof mount>> {
@@ -154,9 +152,7 @@ describe("回测新建策略来源（R-24）", () => {
     // 回测固定使用策略最新版本，不再让用户选择历史版本。
     expect(document.querySelector('[data-testid="backtest-version-select"]')).toBeNull();
 
-    const optionLabels = (strategySelect.props("options") as { label: string }[]).map(
-      (item) => item.label,
-    );
+    const optionLabels = (strategySelect.props("options") as { label: string }[]).map((item) => item.label);
     expect(optionLabels.some((label) => label.includes("内置趋势策略"))).toBe(false);
     expect(optionLabels.some((label) => label.includes("默认"))).toBe(true);
   });
@@ -165,12 +161,8 @@ describe("回测新建策略来源（R-24）", () => {
     strategies = [];
     await mountCreate();
 
-    expect(document.querySelector('[data-testid="backtest-no-strategy"]')?.textContent).toContain(
-      "请先到「策略库」新建策略",
-    );
-    const submit = document.querySelector<HTMLButtonElement>(
-      '[data-testid="backtest-create-submit"]',
-    );
+    expect(document.querySelector('[data-testid="backtest-no-strategy"]')?.textContent).toContain("请先到「策略库」新建策略");
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-create-submit"]');
     expect(submit?.disabled).toBe(true);
   });
 });

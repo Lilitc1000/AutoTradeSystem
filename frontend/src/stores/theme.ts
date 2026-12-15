@@ -22,10 +22,14 @@ export const useThemeStore = defineStore("theme", () => {
     mode.value = mode.value === "dark" ? "light" : "dark";
   }
 
-  watch(mode, (value) => {
-    localStorage.setItem(STORAGE_KEY, value);
-    apply();
-  }, { immediate: true });
+  watch(
+    mode,
+    (value) => {
+      localStorage.setItem(STORAGE_KEY, value);
+      apply();
+    },
+    { immediate: true },
+  );
 
   return { mode, toggle, naiveTheme: () => (mode.value === "dark" ? darkTheme : null) };
 });

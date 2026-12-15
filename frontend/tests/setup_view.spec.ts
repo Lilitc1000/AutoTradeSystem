@@ -28,12 +28,7 @@ function inputs(wrapper: ReturnType<typeof mount>) {
   return wrapper.findAll("input");
 }
 
-async function fill(
-  wrapper: ReturnType<typeof mount>,
-  username: string,
-  password: string,
-  confirm: string,
-): Promise<void> {
+async function fill(wrapper: ReturnType<typeof mount>, username: string, password: string, confirm: string): Promise<void> {
   const all = inputs(wrapper);
   await all[0].setValue(username);
   await all[1].setValue(password);

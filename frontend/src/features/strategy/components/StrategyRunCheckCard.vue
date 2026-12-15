@@ -1,14 +1,7 @@
 <script setup lang="ts">
 /** 策略详情右栏「运行检查」面板：层级、错误明细、模拟动作与日志。 */
 import { NAlert, NCard, NSpin, NTag } from "naive-ui";
-import {
-  actionLabel,
-  actionStatusLabel,
-  dryRunErrorsNextStep,
-  layerLabel,
-  layerStateText,
-  type DryRunReport,
-} from "../../../lib/strategy_dry_run";
+import { actionLabel, actionStatusLabel, dryRunErrorsNextStep, layerLabel, layerStateText, type DryRunReport } from "../../../lib/strategy_dry_run";
 import { dryRunErrorScope } from "../lib/detail_display";
 
 defineProps<{
@@ -32,44 +25,20 @@ defineProps<{
 
       <template v-else-if="report">
         <div class="run-check-summary">
-          <n-tag
-            size="small"
-            :bordered="false"
-            :type="verdictType"
-            data-testid="run-check-verdict"
-          >
+          <n-tag size="small" :bordered="false" :type="verdictType" data-testid="run-check-verdict">
             {{ verdictText }}
           </n-tag>
-          <span v-if="report.durationMs !== null" class="run-check-meta num">
-            耗时 {{ report.durationMs }} ms
-          </span>
-          <n-tag
-            v-if="report.sample?.simulated"
-            size="tiny"
-            :bordered="false"
-            type="info"
-          >
-            样例模拟
-          </n-tag>
+          <span v-if="report.durationMs !== null" class="run-check-meta num"> 耗时 {{ report.durationMs }} ms </span>
+          <n-tag v-if="report.sample?.simulated" size="tiny" :bordered="false" type="info"> 样例模拟 </n-tag>
         </div>
 
         <div class="run-check-layers" data-testid="run-check-layers">
-          <div
-            v-for="layer in report.layers"
-            :key="layer.name"
-            class="run-check-layer"
-            :data-testid="`run-check-layer-${layer.name}`"
-          >
-            <span
-              class="layer-dot"
-              :class="!layer.applicable ? 'layer-na' : layer.ok ? 'layer-ok' : 'layer-fail'"
-            ></span>
+          <div v-for="layer in report.layers" :key="layer.name" class="run-check-layer" :data-testid="`run-check-layer-${layer.name}`">
+            <span class="layer-dot" :class="!layer.applicable ? 'layer-na' : layer.ok ? 'layer-ok' : 'layer-fail'"></span>
             <span class="layer-name">{{ layerLabel(layer.name) }}</span>
             <span class="layer-state" :data-applicable="layer.applicable ? 'true' : 'false'">
               {{ layerStateText(layer) }}
-              <template v-if="layer.applicable && layer.durationMs !== null">
-                · {{ layer.durationMs }} ms
-              </template>
+              <template v-if="layer.applicable && layer.durationMs !== null"> · {{ layer.durationMs }} ms </template>
             </span>
           </div>
         </div>
@@ -78,21 +47,10 @@ defineProps<{
           {{ sampleText }}
         </div>
 
-        <n-alert
-          v-if="report.errors.length"
-          type="error"
-          :bordered="false"
-          class="run-check-error-alert"
-          data-testid="run-check-errors"
-        >
+        <n-alert v-if="report.errors.length" type="error" :bordered="false" class="run-check-error-alert" data-testid="run-check-errors">
           <div class="run-check-error-title">请先修正以下问题</div>
           <ul class="run-check-error-list">
-            <li
-              v-for="(item, index) in report.errors"
-              :key="`${item.layer}-${index}`"
-              class="run-check-error-item"
-              data-testid="run-check-error-item"
-            >
+            <li v-for="(item, index) in report.errors" :key="`${item.layer}-${index}`" class="run-check-error-item" data-testid="run-check-error-item">
               <span v-if="item.layer" class="run-check-error-layer">
                 {{ layerLabel(item.layer) }}
               </span>
@@ -107,26 +65,12 @@ defineProps<{
           </div>
         </n-alert>
 
-        <div
-          v-if="report.actions.length"
-          class="run-check-section"
-          data-testid="run-check-actions"
-        >
+        <div v-if="report.actions.length" class="run-check-section" data-testid="run-check-actions">
           <div class="run-check-section-label">动作（模拟，不产生真实委托）</div>
-          <div
-            v-for="(action, index) in report.actions"
-            :key="action.intent_key || index"
-            class="run-check-action"
-          >
+          <div v-for="(action, index) in report.actions" :key="action.intent_key || index" class="run-check-action">
             <span class="num">{{ action.symbol }}</span>
-            <span class="run-check-action-text">
-              {{ actionLabel(action) }} · {{ action.quantity }} 手
-            </span>
-            <n-tag
-              size="tiny"
-              :bordered="false"
-              :type="action.status === 'EXECUTED' ? 'success' : action.status === 'REJECTED' ? 'error' : 'default'"
-            >
+            <span class="run-check-action-text"> {{ actionLabel(action) }} · {{ action.quantity }} 手 </span>
+            <n-tag size="tiny" :bordered="false" :type="action.status === 'EXECUTED' ? 'success' : action.status === 'REJECTED' ? 'error' : 'default'">
               {{ actionStatusLabel(action.status) }}
             </n-tag>
           </div>
@@ -141,19 +85,11 @@ defineProps<{
         </details>
       </template>
 
-      <n-alert
-        v-else-if="errorText"
-        type="error"
-        :bordered="false"
-        class="run-check-error-alert"
-        data-testid="run-check-error"
-      >
+      <n-alert v-else-if="errorText" type="error" :bordered="false" class="run-check-error-alert" data-testid="run-check-error">
         {{ errorText }}
       </n-alert>
 
-      <div v-else class="run-check-empty" data-testid="run-check-empty">
-        尚未运行检查。保存新版本与启动实例前会强制执行；失败将阻断操作。
-      </div>
+      <div v-else class="run-check-empty" data-testid="run-check-empty">尚未运行检查。保存新版本与启动实例前会强制执行；失败将阻断操作。</div>
 
       <div v-if="hint" class="run-check-hint" data-testid="run-check-hint">
         {{ hint }}

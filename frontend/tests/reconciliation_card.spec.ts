@@ -59,22 +59,14 @@ describe("对账状态卡：正常与外部补账", () => {
     });
 
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账正常");
-    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain(
-      "已补录外部委托/成交",
-    );
-    expect(wrapper.get('[data-testid="reconciliation-last-success"]').text()).toBe(
-      "2026-11-14 10:20:30",
-    );
-    expect(wrapper.get('[data-testid="reconciliation-last-sync"]').text()).toBe(
-      "2026-11-14 10:20:30",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain("已补录外部委托/成交");
+    expect(wrapper.get('[data-testid="reconciliation-last-success"]').text()).toBe("2026-11-14 10:20:30");
+    expect(wrapper.get('[data-testid="reconciliation-last-sync"]').text()).toBe("2026-11-14 10:20:30");
     expect(wrapper.get('[data-testid="reconciliation-retry-count"]').text()).toBe("0");
     expect(wrapper.get('[data-testid="reconciliation-next-retry"]').text()).toBe("--");
     expect(wrapper.get('[data-testid="reconciliation-external-orders"]').text()).toBe("1");
     expect(wrapper.get('[data-testid="reconciliation-external-trades"]').text()).toBe("2");
-    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain(
-      "无需人工放行",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain("无需人工放行");
     expect(wrapper.get('[data-testid="reconciliation-account"]').text()).toContain("主账号");
     expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe("本人账号");
   });
@@ -95,9 +87,7 @@ describe("对账状态卡：正常与外部补账", () => {
     });
 
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账异常");
-    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain(
-      "未知故障",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain("未知故障");
     expect(wrapper.get('[data-testid="reconciliation-last-success"]').text()).toBe("--");
     expect(wrapper.get('[data-testid="reconciliation-last-sync"]').text()).toBe("--");
     expect(wrapper.get('[data-testid="reconciliation-retry-count"]').text()).toBe("0");
@@ -118,12 +108,8 @@ describe("对账状态卡：故障与恢复指引", () => {
     });
 
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账异常");
-    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain(
-      "柜台查询不可用",
-    );
-    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain(
-      "自动重试",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain("柜台查询不可用");
+    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain("自动重试");
     expect(wrapper.get('[data-testid="reconciliation-diffs"]').text()).toContain("2 处");
 
     const buttonTexts = wrapper.findAll("button").map((item) => item.text());
@@ -140,12 +126,8 @@ describe("对账状态卡：故障与恢复指引", () => {
     });
 
     expect(wrapper.get('[data-testid="reconciliation-state"]').text()).toBe("对账降级");
-    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain(
-      "数据库结构不一致",
-    );
-    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain(
-      "数据库迁移",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-failure"]').text()).toContain("数据库结构不一致");
+    expect(wrapper.get('[data-testid="reconciliation-hint"]').text()).toContain("数据库迁移");
   });
 });
 
@@ -158,9 +140,7 @@ describe("对账状态卡：三态与聚合明细", () => {
 
   it("无记录显示空态", () => {
     const wrapper = mountCard({ status: null, loading: false });
-    expect(wrapper.get('[data-testid="reconciliation-empty"]').text()).toContain(
-      "暂无对账记录",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-empty"]').text()).toContain("暂无对账记录");
   });
 
   it("加载失败可重试；已有旧数据时保留并标注可能过期", async () => {
@@ -169,9 +149,7 @@ describe("对账状态卡：三态与聚合明细", () => {
       error: "对账状态接口不可用",
     });
 
-    expect(wrapper.get('[data-testid="reconciliation-error"]').text()).toContain(
-      "可能是上次成功数据",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-error"]').text()).toContain("可能是上次成功数据");
     expect(wrapper.find('[data-testid="reconciliation-state"]').exists()).toBe(true);
 
     await wrapper.get('[data-testid="reconciliation-retry"]').trigger("click");
@@ -203,9 +181,7 @@ describe("对账状态卡：三态与聚合明细", () => {
     expect(rows[0].text()).toContain("本地数据库异常");
     expect(rows[1].text()).toContain("备用账号");
     expect(rows[1].text()).toContain("暂无对账记录");
-    expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe(
-      "只读查看 alice 的账号",
-    );
+    expect(wrapper.get('[data-testid="reconciliation-scope"]').text()).toBe("只读查看 alice 的账号");
   });
 
   it("历史账号已删除：名称表已加载且 accountId 有值但名称缺失才显示已删除账号", () => {

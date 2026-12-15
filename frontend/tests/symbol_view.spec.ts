@@ -107,10 +107,7 @@ async function mountSymbolView(
       requests.push(url);
       if (url.includes("/api/accounts")) {
         return jsonResponse({
-          accounts:
-            options.activeAccountId === undefined
-              ? []
-              : [{ id: options.activeAccountId, owner_id: 1, is_active: true, name: "测试账号" }],
+          accounts: options.activeAccountId === undefined ? [] : [{ id: options.activeAccountId, owner_id: 1, is_active: true, name: "测试账号" }],
         });
       }
       if (url.includes("/api/market/quote")) return jsonResponse(currentQuote);
@@ -128,7 +125,11 @@ async function mountSymbolView(
         });
       }
       if (url.includes("/api/trading/account-summary")) {
-        return jsonResponse({ equity: "100", available: "100", account_id: options.activeAccountId ?? null });
+        return jsonResponse({
+          equity: "100",
+          available: "100",
+          account_id: options.activeAccountId ?? null,
+        });
       }
       if (url.includes("/api/trading/trades")) return jsonResponse({ trades: [], total: 0 });
       if (url.includes("/api/protective-orders")) {
@@ -178,16 +179,7 @@ async function mountSymbolView(
   return wrapper;
 }
 
-const HEADER_FIELDS = [
-  "quote-price",
-  "quote-change-pct",
-  "quote-open",
-  "quote-high",
-  "quote-low",
-  "quote-base",
-  "quote-volume",
-  "quote-open-interest",
-];
+const HEADER_FIELDS = ["quote-price", "quote-change-pct", "quote-open", "quote-high", "quote-low", "quote-base", "quote-volume", "quote-open-interest"];
 
 beforeEach(() => {
   currentQuote = quote();
@@ -398,7 +390,10 @@ describe("K 线 bar 来源/完整性徽标（CTP-E）", () => {
   it("partial 提示按周期扩展（30m 不再固定写「日线」）", async () => {
     currentBars = [klineBar({ partial: true })];
     const wrapper = await mountSymbolView();
-    await wrapper.findAll(".period-chips button").find((b) => b.text() === "30分")!.trigger("click");
+    await wrapper
+      .findAll(".period-chips button")
+      .find((b) => b.text() === "30分")!
+      .trigger("click");
     await flushPromises();
 
     const note = wrapper.get('[data-testid="bar-source-note"]');
@@ -480,8 +475,24 @@ describe("B-5 换月标记", () => {
 
   it("切周期只重算 markers，不重复请求换月事件", async () => {
     currentBars = [
-      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
-      { ts: "2026-11-13T10:00:00", open: 3005, high: 3030, low: 3000, close: 3025, volume: 12, final: true },
+      {
+        ts: "2026-11-13T09:00:00",
+        open: 3000,
+        high: 3010,
+        low: 2990,
+        close: 3005,
+        volume: 10,
+        final: true,
+      },
+      {
+        ts: "2026-11-13T10:00:00",
+        open: 3005,
+        high: 3030,
+        low: 3000,
+        close: 3025,
+        volume: 12,
+        final: true,
+      },
     ];
     currentRollEvents = [
       {
@@ -492,8 +503,7 @@ describe("B-5 换月标记", () => {
         new_price: 3020,
       },
     ];
-    const rollRequestCount = () =>
-      requests.filter((url) => url.includes("/api/market/roll-events")).length;
+    const rollRequestCount = () => requests.filter((url) => url.includes("/api/market/roll-events")).length;
 
     const wrapper = await mountSymbolView();
     expect(rollRequestCount()).toBe(1);
@@ -509,7 +519,15 @@ describe("B-5 换月标记", () => {
 
   it("ROLL_DATA_INVALID：轻量说明文件损坏，不阻断 K 线", async () => {
     currentBars = [
-      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
+      {
+        ts: "2026-11-13T09:00:00",
+        open: 3000,
+        high: 3010,
+        low: 2990,
+        close: 3005,
+        volume: 10,
+        final: true,
+      },
     ];
     currentRollStatus = "ROLL_DATA_INVALID";
     currentRollAvailable = false;
@@ -521,7 +539,15 @@ describe("B-5 换月标记", () => {
 
   it("NO_ROLL_DATA 与 NO_EVENT_DATA 区分：前者提示缺失，后者提示暂无事件", async () => {
     currentBars = [
-      { ts: "2026-11-13T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 10, final: true },
+      {
+        ts: "2026-11-13T09:00:00",
+        open: 3000,
+        high: 3010,
+        low: 2990,
+        close: 3005,
+        volume: 10,
+        final: true,
+      },
     ];
     currentRollStatus = "NO_ROLL_DATA";
     currentRollAvailable = false;

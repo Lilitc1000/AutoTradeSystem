@@ -1,11 +1,7 @@
 /** K 线周期选项：后端列表收窄 + 文案推导（30m 必须出现在默认兜底中）。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_INTERVALS,
-  intervalLabel,
-  normalizeIntervals,
-} from "../src/lib/intervals";
+import { DEFAULT_INTERVALS, intervalLabel, normalizeIntervals } from "../src/lib/intervals";
 
 describe("DEFAULT_INTERVALS", () => {
   it("内置兜底覆盖页面全部周期且包含 30m", () => {

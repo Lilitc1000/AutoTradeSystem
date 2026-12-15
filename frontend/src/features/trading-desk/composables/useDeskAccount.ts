@@ -27,45 +27,25 @@ export function useDeskAccount() {
   const readOnly = computed(() => ownerScope.viewingOther);
   const hasAccount = computed(() => readOnly.value || tradeAccounts.activeId !== null);
   /** 请求作用域：owner 视图用 owner_id，本人用 activeId。 */
-  const accountId = computed<number | null>(() =>
-    readOnly.value ? null : tradeAccounts.activeId,
-  );
+  const accountId = computed<number | null>(() => (readOnly.value ? null : tradeAccounts.activeId));
   const ownerId = computed<number | null>(() => (readOnly.value ? ownerScope.ownerId : null));
-  const scopeKey = computed(() =>
-    ownerId.value !== null
-      ? `owner:${ownerId.value}`
-      : accountId.value !== null
-        ? `account:${accountId.value}`
-        : "none",
-  );
+  const scopeKey = computed(() => (ownerId.value !== null ? `owner:${ownerId.value}` : accountId.value !== null ? `account:${accountId.value}` : "none"));
 
   const tradeAccount = computed(() => (readOnly.value ? null : tradeAccounts.active));
   const accountsLoading = computed(() => !tradeAccounts.loaded && !tradeAccounts.error);
-  const noActiveAccount = computed(
-    () => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null,
-  );
+  const noActiveAccount = computed(() => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null);
   const accountsError = computed(() => tradeAccounts.error);
   const accountError = computed(() => account.error);
   const dataFailed = computed(() => account.status === "error");
-  const firstLoad = computed(
-    () => account.lastUpdatedAt === null && (account.status === "idle" || account.status === "loading"),
-  );
+  const firstLoad = computed(() => account.lastUpdatedAt === null && (account.status === "idle" || account.status === "loading"));
 
   /** 合并 account/trading 两条 SSE 的连接错误：401 优先，其次终止性错误。 */
   const streamIssue = computed<StreamError | null>(() => {
-    const issues = [account.streamError, trading.streamError].filter(
-      (item): item is StreamError => item !== null,
-    );
+    const issues = [account.streamError, trading.streamError].filter((item): item is StreamError => item !== null);
     if (issues.length === 0) return null;
-    return (
-      issues.find((item) => item.status === 401) ??
-      issues.find((item) => !item.retryable) ??
-      issues[0]
-    );
+    return issues.find((item) => item.status === 401) ?? issues.find((item) => !item.retryable) ?? issues[0];
   });
-  const streamActionText = computed(() =>
-    streamIssue.value?.status === 401 ? "重新登录" : "立即重试",
-  );
+  const streamActionText = computed(() => (streamIssue.value?.status === 401 ? "重新登录" : "立即重试"));
 
   /** SSE/轮询刷新后递增；Tab 监听它静默刷新当前页。 */
   const refreshToken = ref(0);

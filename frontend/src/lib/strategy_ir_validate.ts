@@ -9,22 +9,11 @@
  *  - 阶段名、规则 id 的重复与格式在提交前阻断，未知字段不伪造。
  */
 
-import {
-  conditionDepth,
-  conditionLeafCount,
-  firstEmptyGroup,
-} from "./strategy_ir_condition";
+import { conditionDepth, conditionLeafCount, firstEmptyGroup } from "./strategy_ir_condition";
 import type { CustomDraftInput } from "./strategy_ir_build";
 import { ruleTimeframes, stageHasExitAction, stageHasOpenAction } from "./strategy_ir_stage";
 import type { StageDraft } from "./strategy_ir_stage";
-import {
-  MAX_CONDITION_LEAVES,
-  MAX_STAGES,
-  TIMEFRAME_MINUTES,
-  isExecutionTimeframe,
-  isTimeframe,
-  type Timeframe,
-} from "./strategy_ir_types";
+import { MAX_CONDITION_LEAVES, MAX_STAGES, TIMEFRAME_MINUTES, isExecutionTimeframe, isTimeframe, type Timeframe } from "./strategy_ir_types";
 import type { StrategyBuildInput } from "./strategy_ir_build";
 
 const MAX_CONDITION_DEPTH = 4; // 根组 + 3 层子组（含 NOT 包裹）
@@ -117,9 +106,17 @@ export function validateStrategyDraft(input: StrategyBuildInput, strategyName = 
   input.stages.forEach((stage, index) => {
     const name = stage.name.trim();
     if (!name) {
-      issues.push({ step: 2, field: `stage-${stage.id}`, message: `阶段 ${index + 1}：请填写阶段名` });
+      issues.push({
+        step: 2,
+        field: `stage-${stage.id}`,
+        message: `阶段 ${index + 1}：请填写阶段名`,
+      });
     } else if (name.length > 20) {
-      issues.push({ step: 2, field: `stage-${stage.id}`, message: `阶段 ${index + 1}：阶段名不能超过 20 个字` });
+      issues.push({
+        step: 2,
+        field: `stage-${stage.id}`,
+        message: `阶段 ${index + 1}：阶段名不能超过 20 个字`,
+      });
     } else if (names.has(name)) {
       issues.push({ step: 2, field: `stage-${stage.id}`, message: `阶段名「${name}」重复` });
     }
@@ -178,10 +175,7 @@ export function validateStrategyDraft(input: StrategyBuildInput, strategyName = 
 
   if (isTimeframe(input.trigger)) {
     const tfs = ruleTimeframes(input.stages, input.trigger);
-    const shortest = tfs.reduce(
-      (min, tf) => Math.min(min, TIMEFRAME_MINUTES[tf as Timeframe] ?? 99999),
-      99999,
-    );
+    const shortest = tfs.reduce((min, tf) => Math.min(min, TIMEFRAME_MINUTES[tf as Timeframe] ?? 99999), 99999);
     if (isExecutionTimeframe(input.execution) && TIMEFRAME_MINUTES[input.execution] > shortest) {
       issues.push({
         step: 2,
@@ -204,11 +198,7 @@ export function validateCustomDraft(input: CustomDraftInput, name: string): Draf
   if (!isExecutionTimeframe(input.execution)) {
     issues.push({ step: 2, field: "execution", message: "执行周期只支持 1m/3m/5m/15m" });
   } else if (input.evaluation.length) {
-    const shortest = Math.min(
-      ...input.evaluation.map(
-        (tf) => TIMEFRAME_MINUTES[tf as Timeframe] ?? Number.POSITIVE_INFINITY,
-      ),
-    );
+    const shortest = Math.min(...input.evaluation.map((tf) => TIMEFRAME_MINUTES[tf as Timeframe] ?? Number.POSITIVE_INFINITY));
     if (TIMEFRAME_MINUTES[input.execution] > shortest) {
       issues.push({ step: 2, field: "execution", message: "执行周期不能大于最短评估周期" });
     }

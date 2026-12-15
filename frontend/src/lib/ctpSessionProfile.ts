@@ -27,8 +27,7 @@ export const CTP_SESSION_PROFILE_OPTIONS: readonly CtpSessionProfileOption[] = [
 ];
 
 /** 表单说明：解释影响范围（行情+交易连接），避免用户误以为会改变交易环境/权限。 */
-export const CTP_SESSION_PROFILE_HINT =
-  "CTP 服务窗口决定行情与交易网关何时保持连接，不改变交易环境、权限或下单规则；请按 CTP 前置实际可用时段选择。";
+export const CTP_SESSION_PROFILE_HINT = "CTP 服务窗口决定行情与交易网关何时保持连接，不改变交易环境、权限或下单规则；请按 CTP 前置实际可用时段选择。";
 
 const LABELS: Record<CtpSessionProfile, string> = {
   STANDARD: "标准日盘/夜盘",
@@ -44,7 +43,9 @@ const DESCRIPTIONS: Record<CtpSessionProfile, string> = {
 
 /** 后端脏值/缺失（旧响应）一律按默认 STANDARD 展示。 */
 export function normalizeCtpSessionProfile(value: unknown): CtpSessionProfile {
-  const raw = String(value ?? "").trim().toUpperCase();
+  const raw = String(value ?? "")
+    .trim()
+    .toUpperCase();
   if (raw === "DAY_ONLY") return "DAY_ONLY";
   if (raw === "SIMNOW_7X24") return "SIMNOW_7X24";
   return "STANDARD";

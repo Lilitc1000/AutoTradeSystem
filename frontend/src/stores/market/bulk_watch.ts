@@ -13,15 +13,8 @@
 import type { Ref } from "vue";
 import type { QuoteSnapshot } from "../../api/market";
 import { subscribeStream } from "../../api/stream";
-import {
-  parseQuoteBatch,
-  quoteContentKey,
-  QUOTE_BATCH_CHANNEL,
-} from "../../lib/quote_batch";
-import {
-  diagListFlush,
-  diagListPending,
-} from "../../lib/market_diag";
+import { parseQuoteBatch, quoteContentKey, QUOTE_BATCH_CHANNEL } from "../../lib/quote_batch";
+import { diagListFlush, diagListPending } from "../../lib/market_diag";
 import { MARKET_LIST_CACHE_IDLE_MS } from "../../lib/market_list_cache";
 import {
   BULK_TICK_FLUSH_MS,
@@ -50,13 +43,7 @@ export interface BulkWatchDeps {
   worker: {
     start: () => boolean;
     dispose: () => void;
-    postFrame: (
-      raw: string,
-      symbols: readonly string[],
-      watch: ReadonlySet<string>,
-      seq: number,
-      epoch: number,
-    ) => void;
+    postFrame: (raw: string, symbols: readonly string[], watch: ReadonlySet<string>, seq: number, epoch: number) => void;
     resetBroken: () => void;
   };
 }
@@ -117,11 +104,7 @@ export function createBulkWatch(deps: BulkWatchDeps) {
   }
 
   /** 应用一批已解析的行情：只接受当前订阅品种（迟到/串线帧不污染其他品种）。 */
-  function applyBatchQuotes(
-    batchQuotes: Record<string, QuoteSnapshot>,
-    watch: ReadonlySet<string>,
-    keys?: Record<string, string>,
-  ) {
+  function applyBatchQuotes(batchQuotes: Record<string, QuoteSnapshot>, watch: ReadonlySet<string>, keys?: Record<string, string>) {
     for (const tick of Object.values(batchQuotes)) {
       if (!watch.has(tick.symbol)) continue;
       _routeBatchTick(tick.symbol, tick, keys?.[tick.symbol]);
@@ -129,13 +112,7 @@ export function createBulkWatch(deps: BulkWatchDeps) {
   }
 
   /** 主线程解析一帧原始 SSE data（无 Worker / Worker 失效/超时的 fallback 路径）。 */
-  function handleRaw(
-    raw: string,
-    symbols: readonly string[],
-    watch: ReadonlySet<string>,
-    seq: number,
-    epoch: number,
-  ) {
+  function handleRaw(raw: string, symbols: readonly string[], watch: ReadonlySet<string>, seq: number, epoch: number) {
     if (seq !== _bulkSeq || epoch !== deps.currentEpoch()) return;
     let message: unknown;
     try {
@@ -157,10 +134,7 @@ export function createBulkWatch(deps: BulkWatchDeps) {
    *  详情页正在看的品种优先即时更新，其余列表品种走批量分时上限。 */
   function _applyBatchTick(symbol: string, tick: QuoteSnapshot) {
     const watched = deps.currentWatchedSymbol();
-    if (
-      deps.tickSeries.value[symbol] !== undefined &&
-      quoteContentKey(deps.quotes.value[symbol]) === quoteContentKey(tick)
-    ) {
+    if (deps.tickSeries.value[symbol] !== undefined && quoteContentKey(deps.quotes.value[symbol]) === quoteContentKey(tick)) {
       return;
     }
     deps.applyTick(symbol, tick, symbol === watched ? TICK_SERIES_CAP : BULK_TICK_SERIES_CAP);

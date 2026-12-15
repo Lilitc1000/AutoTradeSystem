@@ -6,13 +6,7 @@
  */
 
 import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
-import {
-  backtestApi,
-  type BacktestReport,
-  type BacktestRunSummary,
-  type BacktestTrade,
-  type EquityPoint,
-} from "../../../api/backtest";
+import { backtestApi, type BacktestReport, type BacktestRunSummary, type BacktestTrade, type EquityPoint } from "../../../api/backtest";
 import { marketApi, type BarRow } from "../../../api/market";
 import type { StrategyStateEvent, StrategyKind, StrategyPlan, StrategyVersion } from "../../../api/strategies";
 import { strategiesApi } from "../../../api/strategies";
@@ -113,10 +107,7 @@ export function useBacktestDetail(options: {
   }
 
   /** current_version 优先；缺失时取最大版本号（扫描只面向最新版本）。 */
-  function _latestStrategyVersion(
-    currentVersion: number | null | undefined,
-    versions: StrategyVersion[],
-  ): StrategyVersion | null {
+  function _latestStrategyVersion(currentVersion: number | null | undefined, versions: StrategyVersion[]): StrategyVersion | null {
     if (!versions.length) return null;
     if (currentVersion !== null && currentVersion !== undefined) {
       const current = versions.find((item) => item.version === currentVersion);
@@ -323,19 +314,13 @@ export function useBacktestDetail(options: {
     const ts = event.bar_close_ts ?? event.ts;
     if (!ts) return;
     const timeframe = event.timeframe ?? "";
-    const intervalChanged =
-      Boolean(timeframe) && CHART_INTERVAL_OPTIONS.some((item) => item.value === timeframe);
+    const intervalChanged = Boolean(timeframe) && CHART_INTERVAL_OPTIONS.some((item) => item.value === timeframe);
     if (intervalChanged) chartInterval.value = timeframe;
     const symbolChanged = chartSymbol.value !== event.symbol;
     chartSymbol.value = event.symbol;
     tradeFocus.value = { symbol: event.symbol, ts };
     detailTab.value = "chart";
-    if (
-      symbolChanged ||
-      intervalChanged ||
-      bars.value.length === 0 ||
-      alignTradeTsToBar(bars.value, ts) === null
-    ) {
+    if (symbolChanged || intervalChanged || bars.value.length === 0 || alignTradeTsToBar(bars.value, ts) === null) {
       bars.value = [];
       await loadChart();
     }
@@ -357,13 +342,7 @@ export function useBacktestDetail(options: {
     chartLoading.value = true;
     chartError.value = null;
     try {
-      const resp = await marketApi.bars(
-        symbol,
-        chartInterval.value,
-        5000,
-        undefined,
-        _focusPageAround() ?? undefined,
-      );
+      const resp = await marketApi.bars(symbol, chartInterval.value, 5000, undefined, _focusPageAround() ?? undefined);
       if (seq !== _chartSeq) return;
       bars.value = resp.bars;
     } catch (e) {
@@ -393,11 +372,7 @@ export function useBacktestDetail(options: {
     tradeFocus.value = { symbol: trade.symbol, ts: trade.ts };
     chartSymbol.value = trade.symbol;
     detailTab.value = "chart";
-    if (
-      symbolChanged ||
-      bars.value.length === 0 ||
-      alignTradeTsToBar(bars.value, trade.ts) === null
-    ) {
+    if (symbolChanged || bars.value.length === 0 || alignTradeTsToBar(bars.value, trade.ts) === null) {
       // 旧品种 bars 不能继续显示在新品种标题下；目标不在当前范围时按 before 重载附近页。
       bars.value = [];
       await loadChart();

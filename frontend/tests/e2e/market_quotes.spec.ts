@@ -81,7 +81,13 @@ async function disableSse(page: Page): Promise<void> {
 
 function rgbOf(cssVar: string): string {
   const hex = cssVar.trim().replace("#", "");
-  const full = hex.length === 3 ? hex.split("").map((c) => c + c).join("") : hex;
+  const full =
+    hex.length === 3
+      ? hex
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : hex;
   const r = parseInt(full.slice(0, 2), 16);
   const g = parseInt(full.slice(2, 4), 16);
   const b = parseInt(full.slice(4, 6), 16);
@@ -103,9 +109,7 @@ async function liveQuote(page: Page): Promise<Record<string, unknown> | null> {
 test.describe("S-02 一档深度盘口方向色 @real-feed", () => {
   test("仅 1 档深度时买盘仍为买盘色（不按 nth-child/档位数量切色）", async ({ page }) => {
     await disableSse(page);
-    await page.route("**/api/market/quote?symbol=*", (route) =>
-      route.fulfill({ json: ONE_LEVEL_QUOTE }),
-    );
+    await page.route("**/api/market/quote?symbol=*", (route) => route.fulfill({ json: ONE_LEVEL_QUOTE }));
     await login(page);
     await page.goto(`/market/${SYMBOL}`);
     await expect(page.locator(".orderbook")).toBeVisible({ timeout: 15_000 });
@@ -151,9 +155,7 @@ test.describe("S-02 行情详情 @real-feed", () => {
     // 运行态后端若未部署 source/quality，真实快照会被前端按「静态历史」显示 --。
     // 本用例只验证头部/五档布局，用真实契约形状的 mock 快照隔离后端版本差异。
     await disableSse(page);
-    await page.route("**/api/market/quote?symbol=*", (route) =>
-      route.fulfill({ json: FIVE_LEVEL_QUOTE }),
-    );
+    await page.route("**/api/market/quote?symbol=*", (route) => route.fulfill({ json: FIVE_LEVEL_QUOTE }));
     await login(page);
     await page.goto(`/market/${SYMBOL}`);
     await expect(page.locator(".chart-card")).toBeVisible({ timeout: 15_000 });
@@ -194,7 +196,11 @@ test.describe("S-02 行情详情 @real-feed", () => {
     await login(page);
     const instrumentResp = await page.request.get("/api/market/instruments");
     const instruments = instrumentResp.ok()
-      ? ((await instrumentResp.json()) as { instruments: { symbol: string; last_close: number | null }[] }).instruments
+      ? (
+          (await instrumentResp.json()) as {
+            instruments: { symbol: string; last_close: number | null }[];
+          }
+        ).instruments
       : [];
     const dailyClose = instruments.find((item) => item.symbol === SYMBOL)?.last_close ?? null;
 

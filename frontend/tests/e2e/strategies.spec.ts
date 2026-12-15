@@ -99,15 +99,9 @@ async function openInstancesTab(page: Page) {
 test.describe("策略库：实例绑定账号（B-016）", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
-    await page.route(/\/api\/strategies$/, (route) =>
-      route.fulfill({ json: { strategies: [BRIEF] } }),
-    );
-    await page.route(/\/api\/strategies\/trend$/, (route) =>
-      route.fulfill({ json: DETAIL }),
-    );
-    await page.route(/\/api\/strategies\/instances$/, (route) =>
-      route.fulfill({ json: INSTANCES }),
-    );
+    await page.route(/\/api\/strategies$/, (route) => route.fulfill({ json: { strategies: [BRIEF] } }));
+    await page.route(/\/api\/strategies\/trend$/, (route) => route.fulfill({ json: DETAIL }));
+    await page.route(/\/api\/strategies\/instances$/, (route) => route.fulfill({ json: INSTANCES }));
     // 实例监控 tab 会轮询 state/events；这里返回空态，避免落到真实实例。
     await page.route(/\/api\/strategies\/trend\/instances\/[^/]+\/state/, (route) =>
       route.fulfill({
@@ -126,9 +120,7 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
         },
       }),
     );
-    await page.route(/\/api\/strategies\/instances\/[^/]+\/events/, (route) =>
-      route.fulfill({ json: { items: [], has_more: false, next_seq: 0 } }),
-    );
+    await page.route(/\/api\/strategies\/instances\/[^/]+\/events/, (route) => route.fulfill({ json: { items: [], has_more: false, next_seq: 0 } }));
     await page.route(/\/api\/accounts$/, async (route) => {
       if (route.request().method() === "GET") {
         return route.fulfill({ json: { accounts: [ACCOUNT] } });
@@ -142,7 +134,9 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     await page.route(/\/api\/strategies\/trend\/instances$/, async (route) => {
       if (route.request().method() === "POST") {
         createBody = route.request().postDataJSON() as Record<string, unknown>;
-        return route.fulfill({ json: instance({ instance_id: "new-1", mode: "SIM", status: "STOPPED" }) });
+        return route.fulfill({
+          json: instance({ instance_id: "new-1", mode: "SIM", status: "STOPPED" }),
+        });
       }
       return route.continue();
     });
@@ -154,9 +148,7 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     const modal = page.locator(".n-modal").filter({ hasText: "新建运行实例" });
     await expect(modal).toBeVisible();
     await expect(modal.getByText("运行模式")).toHaveCount(0);
-    await expect(modal.getByTestId("instance-binding-hint")).toContainText(
-      "启动时自动绑定当前激活交易账号",
-    );
+    await expect(modal.getByTestId("instance-binding-hint")).toContainText("启动时自动绑定当前激活交易账号");
     await expect(page.getByText(/SHADOW|影子/)).toHaveCount(0);
 
     await modal.getByRole("button", { name: "创建实例" }).click();

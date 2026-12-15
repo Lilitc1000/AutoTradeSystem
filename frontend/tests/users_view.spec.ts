@@ -36,10 +36,7 @@ function user(overrides: Partial<UserView>): UserView {
   };
 }
 
-const USERS: UserView[] = [
-  user({ id: 1, username: "alice", role: "user" }),
-  user({ id: 2, username: "admin", role: "admin" }),
-];
+const USERS: UserView[] = [user({ id: 1, username: "alice", role: "user" }), user({ id: 2, username: "admin", role: "admin" })];
 
 type FetchImpl = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -109,9 +106,7 @@ describe("用户管理页标题与危险操作（U-11）", () => {
     expect(adminDelete.attributes("disabled")).toBeDefined();
   });
   it("最近登录与创建时间统一显示到秒（YYYY-MM-DD HH:mm:ss）", async () => {
-    const withLogin = [
-      user({ id: 3, username: "bob", last_login_at: "2026-12-13T18:18:05" }),
-    ];
+    const withLogin = [user({ id: 3, username: "bob", last_login_at: "2026-12-13T18:18:05" })];
     const wrapper = mountUsersView(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/users")) return jsonResponse({ users: withLogin });
@@ -189,7 +184,10 @@ describe("删除用户确认文案（S-11）", () => {
     });
     await flushPromises();
 
-    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal(
+      "confirm",
+      vi.fn(() => true),
+    );
     const aliceRow = wrapper.findAll('[data-testid="user-row"]')[0];
     await aliceRow.get('[data-testid="user-delete"]').trigger("click");
     await flushPromises();

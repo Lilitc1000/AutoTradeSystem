@@ -6,19 +6,7 @@
  *  委托 Tab 为全部订单只读，两 Tab 语义不同，允许同一订单同时出现。
  */
 import { computed, h, onUnmounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDataTable,
-  NEmpty,
-  NInput,
-  NInputNumber,
-  NModal,
-  NPagination,
-  NSpace,
-  NSpin,
-  useMessage,
-} from "naive-ui";
+import { NAlert, NButton, NDataTable, NEmpty, NInput, NInputNumber, NModal, NPagination, NSpace, NSpin, useMessage } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
 import { ordersApi, type AmendOrderIn } from "../../../api/orders";
 import type { Order } from "../../../api/types";
@@ -96,9 +84,7 @@ const amendRemain = computed(() => {
   return Math.max(0, (Number.isFinite(total) ? total : 0) - amendFilled.value);
 });
 const amendPayload = computed<AmendOrderIn | null>(() =>
-  amendTarget.value === null
-    ? null
-    : buildAmendPayload(amendTarget.value, amendPrice.value, amendQuantity.value),
+  amendTarget.value === null ? null : buildAmendPayload(amendTarget.value, amendPrice.value, amendQuantity.value),
 );
 const amendValid = computed(() => {
   if (amendTarget.value === null) return false;
@@ -130,11 +116,7 @@ function _abortPending(): void {
 }
 
 function _canAmend(order: Order): boolean {
-  return (
-    order.instance_id === "manual" &&
-    (order.status === "PENDING" || order.status === "SUBMITTED") &&
-    order.price_type === "LIMIT"
-  );
+  return order.instance_id === "manual" && (order.status === "PENDING" || order.status === "SUBMITTED") && order.price_type === "LIMIT";
 }
 
 function _statusType(status: string): "info" | "warning" | "success" | "default" {
@@ -247,7 +229,9 @@ async function _pollCancelled(orderId: string, startedScope: string, token: numb
         return;
       }
       if (row.status === "FILLED" || row.status === "REJECTED") {
-        message.warning(`订单已转为「${orderStatusLabel(row.status)}」，撤单未生效`, { duration: 5000 });
+        message.warning(`订单已转为「${orderStatusLabel(row.status)}」，撤单未生效`, {
+          duration: 5000,
+        });
         await _refreshList(true);
         return;
       }
@@ -290,15 +274,19 @@ async function refreshFromAmendError(): Promise<void> {
   closeAmend();
 }
 
-watch(scopeKey, () => {
-  // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
-  contractFilter.value = "";
-  detailOpen.value = false;
-  detailOrder.value = null;
-  _abortPending();
-  bind();
-  ensureLoaded();
-}, { immediate: true });
+watch(
+  scopeKey,
+  () => {
+    // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
+    contractFilter.value = "";
+    detailOpen.value = false;
+    detailOrder.value = null;
+    _abortPending();
+    bind();
+    ensureLoaded();
+  },
+  { immediate: true },
+);
 
 onUnmounted(() => {
   _abortPending();
@@ -362,9 +350,7 @@ const columns = computed<DataTableColumns<Order>>(() => {
           data-testid="open-orders-contract-filter"
           @keyup.enter="applyFilter"
         />
-        <n-button size="small" tertiary :loading="list.loading.value" data-testid="open-orders-refresh" @click="list.load()">
-          刷新挂单
-        </n-button>
+        <n-button size="small" tertiary :loading="list.loading.value" data-testid="open-orders-refresh" @click="list.load()"> 刷新挂单 </n-button>
       </div>
       <span class="total-hint num" data-testid="open-orders-total">共 {{ list.total.value }} 条</span>
     </div>
@@ -384,30 +370,10 @@ const columns = computed<DataTableColumns<Order>>(() => {
 
     <n-spin :show="list.loading.value && !list.hasData.value" class="tab-table-wrap">
       <n-empty v-if="!hasScope" description="未激活交易账号" data-testid="open-orders-empty" />
-      <n-empty
-        v-else-if="list.error.value && !list.hasData.value"
-        description="挂单数据加载失败，请重试"
-        data-testid="open-orders-error-empty"
-      />
-      <n-empty
-        v-else-if="!list.loaded.value"
-        description="挂单加载中…"
-        data-testid="open-orders-loading"
-      />
-      <n-empty
-        v-else-if="list.total.value === 0"
-        description="暂无挂单"
-        data-testid="open-orders-empty"
-      />
-      <n-data-table
-        v-else
-        :columns="columns"
-        :data="list.rows.value"
-        :bordered="false"
-        size="small"
-        :scroll-x="1040"
-        :style="{ minHeight: '80px' }"
-      />
+      <n-empty v-else-if="list.error.value && !list.hasData.value" description="挂单数据加载失败，请重试" data-testid="open-orders-error-empty" />
+      <n-empty v-else-if="!list.loaded.value" description="挂单加载中…" data-testid="open-orders-loading" />
+      <n-empty v-else-if="list.total.value === 0" description="暂无挂单" data-testid="open-orders-empty" />
+      <n-data-table v-else :columns="columns" :data="list.rows.value" :bordered="false" size="small" :scroll-x="1040" :style="{ minHeight: '80px' }" />
     </n-spin>
 
     <div v-if="hasScope && list.total.value > 0" class="tab-pager">
@@ -438,7 +404,10 @@ const columns = computed<DataTableColumns<Order>>(() => {
       :mask-closable="!confirmBusy"
       :close-on-esc="!confirmBusy"
       :closable="!confirmBusy"
-      :positive-button-props="{ loading: confirmBusy, type: confirmState?.kind === 'cancel' ? 'error' : 'primary' }"
+      :positive-button-props="{
+        loading: confirmBusy,
+        type: confirmState?.kind === 'cancel' ? 'error' : 'primary',
+      }"
       :negative-button-props="{ disabled: confirmBusy }"
       @update:show="onConfirmShow"
       @positive-click="confirmAction"
@@ -480,7 +449,15 @@ const columns = computed<DataTableColumns<Order>>(() => {
         </div>
         <div class="amend-field">
           <span class="amend-label">目标总数量</span>
-          <n-input-number v-model:value="amendQuantity" :min="amendFilled + 1" :precision="0" :step="1" :show-button="false" :disabled="amending" data-testid="amend-quantity" />
+          <n-input-number
+            v-model:value="amendQuantity"
+            :min="amendFilled + 1"
+            :precision="0"
+            :step="1"
+            :show-button="false"
+            :disabled="amending"
+            data-testid="amend-quantity"
+          />
         </div>
         <div class="amend-hint text-tertiary">
           目标总数量须大于已成交 {{ amendFilled }} 手（原单剩余 {{ amendRemain }} 手）；改单 = 撤销原单 + 按新价格、新总量重下剩余量。
@@ -494,9 +471,7 @@ const columns = computed<DataTableColumns<Order>>(() => {
         </n-alert>
         <div class="modal-actions">
           <n-button :disabled="amending" @click="closeAmend">取消</n-button>
-          <n-button type="primary" :loading="amending" :disabled="!amendValid" data-testid="amend-submit" @click="askAmend">
-            提交改单
-          </n-button>
+          <n-button type="primary" :loading="amending" :disabled="!amendValid" data-testid="amend-submit" @click="askAmend"> 提交改单 </n-button>
         </div>
       </n-space>
     </n-modal>

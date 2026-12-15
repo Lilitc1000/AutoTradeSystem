@@ -157,9 +157,7 @@ test.describe("详情页 K 线 20k 历史交互", () => {
         timeout: 2_000,
       })
       .toBeGreaterThanOrEqual(0);
-    await expect.poll(async () => (await ohlc.textContent()) ?? "", { timeout: 2_000 }).not.toBe(
-      beforeHover,
-    );
+    await expect.poll(async () => (await ohlc.textContent()) ?? "", { timeout: 2_000 }).not.toBe(beforeHover);
 
     // 缩放 + 向左拖动到最左：触发向前分页（窗口按页增长，不一次装载 20k）
     const initialStart = Number((await chart.getAttribute("data-window-start")) ?? -1);
@@ -170,7 +168,9 @@ test.describe("详情页 K 线 20k 历史交互", () => {
     const pan = async (fromRatio: number, toRatio: number) => {
       await page.mouse.move(box!.x + box!.width * fromRatio, box!.y + box!.height * 0.5);
       await page.mouse.down();
-      await page.mouse.move(box!.x + box!.width * toRatio, box!.y + box!.height * 0.5, { steps: 12 });
+      await page.mouse.move(box!.x + box!.width * toRatio, box!.y + box!.height * 0.5, {
+        steps: 12,
+      });
       await page.mouse.up();
       await page.waitForTimeout(30);
     };

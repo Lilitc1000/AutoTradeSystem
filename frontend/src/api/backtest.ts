@@ -221,20 +221,17 @@ export const backtestApi = {
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
   /** 交易明细分页（limit 上限 500）。 */
   trades: (runId: string, offset = 0, limit = 200) =>
-    req<BacktestTradePage>(
-      "GET",
-      `/runs/${encodeURIComponent(runId)}/trades${queryString({ offset, limit })}`,
-    ),
+    req<BacktestTradePage>("GET", `/runs/${encodeURIComponent(runId)}/trades${queryString({ offset, limit })}`),
   report: (runId: string) =>
-    req<{ run_id: string; status: string; error: string | null; report: BacktestReport | null; trades: BacktestTrade[] }>(
-      "GET",
-      `/reports/${encodeURIComponent(runId)}`,
-    ),
+    req<{
+      run_id: string;
+      status: string;
+      error: string | null;
+      report: BacktestReport | null;
+      trades: BacktestTrade[];
+    }>("GET", `/reports/${encodeURIComponent(runId)}`),
   equity: (runId: string, maxPoints = 2000) =>
-    req<{ run_id: string; points: EquityPoint[] }>(
-      "GET",
-      `/runs/${encodeURIComponent(runId)}/equity${queryString({ max_points: maxPoints })}`,
-    ),
+    req<{ run_id: string; points: EquityPoint[] }>("GET", `/runs/${encodeURIComponent(runId)}/equity${queryString({ max_points: maxPoints })}`),
   /** 状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
   timeline: (runId: string, query: BacktestTimelineQuery = {}) =>
     req<BacktestTimelineResponse>(

@@ -5,13 +5,7 @@
  *  时只显示「开多」，不输出 undefined）。
  */
 
-import {
-  BAR_FIELD_LABEL,
-  CMP_LABEL,
-  POSITION_FIELD_LABEL,
-  indicatorLabel,
-  type CmpOp,
-} from "./strategy_ir_types";
+import { BAR_FIELD_LABEL, CMP_LABEL, POSITION_FIELD_LABEL, indicatorLabel, type CmpOp } from "./strategy_ir_types";
 import { intValue, isPlainObject } from "./strategy_ir_utils";
 
 export interface IrDisplayAction {
@@ -34,9 +28,7 @@ export function irConditionText(value: unknown): string {
     const args = Array.isArray(value.args) ? value.args : [];
     if (!args.length) return "空条件组";
     if (args.length === 1) return irConditionText(args[0]);
-    return `${op === "AND" ? "满足全部" : "满足任一"}：${args
-      .map(irConditionText)
-      .join("；")}`;
+    return `${op === "AND" ? "满足全部" : "满足任一"}：${args.map(irConditionText).join("；")}`;
   }
   if (op === "NOT") return `非（${irConditionText(value.arg)}）`;
   if (op === "CMP") {
@@ -45,7 +37,7 @@ export function irConditionText(value: unknown): string {
   return "未声明条件";
 }
 
-export function irOperandText(value: unknown): string {
+function irOperandText(value: unknown): string {
   if (!isPlainObject(value)) return "—";
   const kind = String(value.kind ?? "");
   if (kind === "BAR_FIELD") {
@@ -144,9 +136,7 @@ export function irStateTransitions(rule: unknown): IrDisplayTransition[] {
     }
     for (const transition of transitions) {
       if (!isPlainObject(transition)) continue;
-      const actions = Array.isArray(transition.actions)
-        ? transition.actions.map(irActionText)
-        : [];
+      const actions = Array.isArray(transition.actions) ? transition.actions.map(irActionText) : [];
       rows.push({
         state,
         to: String(transition.to ?? "—"),

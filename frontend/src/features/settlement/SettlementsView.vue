@@ -22,15 +22,7 @@
  *  展示层拆分：权益 Tab / 记录列表 / 详情面板 / 导入弹窗分别在 `components/`。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NSpace,
-  NTabPane,
-  NTabs,
-  useMessage,
-  type SelectOption,
-} from "naive-ui";
+import { NAlert, NButton, NSpace, NTabPane, NTabs, useMessage, type SelectOption } from "naive-ui";
 import {
   settlementsApi,
   settlementCsvFilename,
@@ -96,9 +88,7 @@ const importKey = ref(0);
 
 const activeId = computed(() => accounts.activeId);
 const activeAccount = computed(() => accounts.active);
-const noActiveAccount = computed(
-  () => !viewingOther.value && accounts.loaded && accounts.activeId === null,
-);
+const noActiveAccount = computed(() => !viewingOther.value && accounts.loaded && accounts.activeId === null);
 /** 全部账号视图不依赖激活账号；只有单账号视图才因无激活账号进入空态。 */
 const aggregateView = computed(() => listScope.value === "all" && !viewingOther.value);
 const showAccountName = computed(() => aggregateView.value);
@@ -109,9 +99,7 @@ const selectedAccountId = computed<number | null>(() => {
   return listScope.value;
 });
 /** 只有“当前激活账号”视图在无激活账号时进入空态；显式选中具体账号仍可查询。 */
-const noAccountEmpty = computed(
-  () => !viewingOther.value && listScope.value === "active" && noActiveAccount.value,
-);
+const noAccountEmpty = computed(() => !viewingOther.value && listScope.value === "active" && noActiveAccount.value);
 /** 本人账号（admin 的 accounts 列表可能混入他人账号，筛选必须按 owner_id 收窄）。 */
 const myAccounts = computed(() => {
   const myId = accounts.myId;
@@ -357,14 +345,7 @@ function onAccountChanged() {
 
 /** R-17.3：切换记录筛选；旧请求序号作废，避免旧响应覆盖新视图。 */
 function onListScopeChange(next: string | number | null) {
-  const value: ListScope =
-    next === "all"
-      ? "all"
-      : next === "active" || next === null
-        ? "active"
-        : typeof next === "number"
-          ? next
-          : "active";
+  const value: ListScope = next === "all" ? "all" : next === "active" || next === null ? "active" : typeof next === "number" ? next : "active";
   if (value === listScope.value) return;
   listScope.value = value;
   _resetPageAndReload();
@@ -374,10 +355,7 @@ function onListScopeChange(next: string | number | null) {
 function onRecordRangeChange(value: number | [number, number] | null) {
   const next = Array.isArray(value) ? value : null;
   const current = recordRange.value;
-  if (
-    (next === null && current === null) ||
-    (next !== null && current !== null && next[0] === current[0] && next[1] === current[1])
-  ) {
+  if ((next === null && current === null) || (next !== null && current !== null && next[0] === current[0] && next[1] === current[1])) {
     return;
   }
   recordRange.value = next;
@@ -538,14 +516,9 @@ onUnmounted(() => {
       </n-space>
     </div>
 
-    <n-alert
-      v-if="readOnly"
-      type="info"
-      :bordered="false"
-      class="page-alert"
-      data-testid="settlements-owner-readonly"
-    >
-      正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：结算记录按该用户全部账号汇总，不能导入。权益曲线使用该用户当前激活账号。
+    <n-alert v-if="readOnly" type="info" :bordered="false" class="page-alert" data-testid="settlements-owner-readonly">
+      正在查看
+      {{ ownerScope.ownerName ?? "他人账号" }}（只读）：结算记录按该用户全部账号汇总，不能导入。权益曲线使用该用户当前激活账号。
     </n-alert>
 
     <n-alert v-if="error" type="error" closable class="page-alert" data-testid="settlements-error" @close="error = null">
@@ -556,12 +529,7 @@ onUnmounted(() => {
     </n-alert>
 
     <!-- display-directive="show"：两个 tab 保留 DOM，切换不重置列表/图表，既有 testid 仍可查询。 -->
-    <n-tabs
-      v-model:value="activeTab"
-      type="line"
-      class="settle-tabs"
-      data-testid="settlements-tabs"
-    >
+    <n-tabs v-model:value="activeTab" type="line" class="settle-tabs" data-testid="settlements-tabs">
       <n-tab-pane name="equity" tab="权益" display-directive="show">
         <SettlementEquityTab
           v-model:range-preset="rangePreset"

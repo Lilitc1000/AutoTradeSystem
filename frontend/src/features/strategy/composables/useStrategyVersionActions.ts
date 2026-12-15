@@ -6,11 +6,7 @@
 
 import { computed, ref, type ComputedRef, type Ref } from "vue";
 import type { MessageApi } from "naive-ui";
-import {
-  strategiesApi,
-  type StrategyDetail,
-  type StrategyInstance,
-} from "../../../api/strategies";
+import { strategiesApi, type StrategyDetail, type StrategyInstance } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { isActiveInstanceStatus } from "../../../lib/strategy_display";
 import type { StrategyBusyState } from "../lib/detail_form";
@@ -150,10 +146,7 @@ export function useStrategyVersionActions(options: StrategyVersionActionsOptions
     try {
       if (state.kind === "switch" && state.version !== null) {
         options.busy.value = "switch";
-        const next = await strategiesApi.switchVersion(
-          options.detail.value.strategy_id,
-          state.version,
-        );
+        const next = await strategiesApi.switchVersion(options.detail.value.strategy_id, state.version);
         options.applyDetail(next, state.version);
         options.message.success(`当前版本已切换为 v${state.version}`);
       } else if (state.kind === "delete-version" && state.version !== null) {
@@ -178,9 +171,7 @@ export function useStrategyVersionActions(options: StrategyVersionActionsOptions
         const result = await strategiesApi.stopStrategy(options.detail.value.strategy_id);
         const failed = result.failed ?? [];
         if (failed.length) {
-          confirmError.value = `部分实例停止失败：${failed
-            .map((item) => `${item.instance_id}（${item.message || item.code}）`)
-            .join("；")}`;
+          confirmError.value = `部分实例停止失败：${failed.map((item) => `${item.instance_id}（${item.message || item.code}）`).join("；")}`;
           await Promise.all([options.refreshInstances(), options.refreshDetailOnly()]);
           // 保留确认弹窗显示失败原因，便于用户重试/逐个停止。
           return;

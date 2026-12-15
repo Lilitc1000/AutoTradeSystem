@@ -15,17 +15,11 @@ import { resolveShotDir } from "./shot_dir";
 import { VIEWPORTS, createShotManifest } from "./shot_manifest";
 import { login } from "./e2e_helpers";
 import { costVersionFixture as costVersion } from "./cost_fixtures";
-import {
-  costPayloadFixture as BACKTEST_COST,
-  costTradesFixture as BACKTEST_TRADES,
-} from "./backtest_cost_fixtures";
+import { costPayloadFixture as BACKTEST_COST, costTradesFixture as BACKTEST_TRADES } from "./backtest_cost_fixtures";
 import { installRollsDetailMock } from "./rolls_fixtures";
 
 const OUT_DIR = resolveShotDir(process.env.COST_PROFILES_SHOT_DIR, "cost-ui");
-const { collectBrowserErrors, capture } = createShotManifest(
-  OUT_DIR,
-  "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库",
-);
+const { collectBrowserErrors, capture } = createShotManifest(OUT_DIR, "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库");
 
 // ---------------- 成本配置页 fixture ----------------
 
@@ -60,9 +54,7 @@ const COST_VERSIONS: Record<string, CostProfileVersionView[]> = {
 };
 
 async function mockCosts(page: Page): Promise<void> {
-  await page.route("**/api/market/instruments", (route: Route) =>
-    route.fulfill({ json: { instruments: INSTRUMENTS } }),
-  );
+  await page.route("**/api/market/instruments", (route: Route) => route.fulfill({ json: { instruments: INSTRUMENTS } }));
   await page.route("**/api/cost-profiles**", (route: Route) => {
     const url = new URL(route.request().url());
     const match = /^\/api\/cost-profiles\/([^/]+)\/versions$/.exec(url.pathname);

@@ -9,14 +9,7 @@
  *  真实柜台撤单/改单链路属外部 BLOCKED（无活跃撮合），不在本 spec 覆盖。
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  openTradingDeskTab,
-  switchViaTopBar,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, openTradingDeskTab, switchViaTopBar } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-OPEN-A", true);
 const B = mockAccount(102, "E2E-OPEN-B", false);
@@ -41,11 +34,7 @@ interface MockOrder {
   updated_at: string;
 }
 
-function order(
-  id: number,
-  contract: string,
-  overrides: Partial<MockOrder> = {},
-): MockOrder {
+function order(id: number, contract: string, overrides: Partial<MockOrder> = {}): MockOrder {
   return {
     id,
     order_id: `ORD-${contract}`,
@@ -151,9 +140,7 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
           status: state.amendStatus,
           json: {
             detail: {
-              code:
-                state.amendCode ??
-                (state.amendStatus === 504 ? "CANCEL_NOT_CONFIRMED" : "REPLACE_FAILED"),
+              code: state.amendCode ?? (state.amendStatus === 504 ? "CANCEL_NOT_CONFIRMED" : "REPLACE_FAILED"),
               message: "mock amend failure",
               context: {},
             },
@@ -171,10 +158,8 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
         if (index < 0) continue;
         const old = rows[index];
         rows[index] = { ...old, status: "CANCELLED" };
-        const quantity =
-          typeof amendBody.quantity === "number" ? amendBody.quantity : Number(old.quantity);
-        const price =
-          typeof amendBody.limit_price === "string" ? amendBody.limit_price : old.limit_price;
+        const quantity = typeof amendBody.quantity === "number" ? amendBody.quantity : Number(old.quantity);
+        const price = typeof amendBody.limit_price === "string" ? amendBody.limit_price : old.limit_price;
         replaced = {
           ...old,
           id: old.id + 1000,
@@ -211,11 +196,7 @@ async function installOrdersMock(page: Page): Promise<OrdersMockState> {
       }
       if (open) state.openRequests.push(url.toString());
       const rows = (state.orders[accountId] ?? []).map((row) => ({ ...row }));
-      const active = rows.filter(
-        (row) =>
-          ["PENDING", "SUBMITTED", "PARTIAL"].includes(row.status) &&
-          Number(row.filled_quantity) < Number(row.quantity),
-      );
+      const active = rows.filter((row) => ["PENDING", "SUBMITTED", "PARTIAL"].includes(row.status) && Number(row.filled_quantity) < Number(row.quantity));
       return route.fulfill({
         json: { orders: open ? active : rows, account_id: accountId, aggregate: false },
       });
@@ -369,9 +350,7 @@ test.describe("S-01 改价/改量", () => {
 
     await expect(page.getByText(/改单已投递/)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/新单尚未确认/)).toBeVisible();
-    expect(state.amendCalls).toEqual([
-      { orderId: "ORD-rb2701", body: { limit_price: "3010", quantity: 4, reason: "user_amend" } },
-    ]);
+    expect(state.amendCalls).toEqual([{ orderId: "ORD-rb2701", body: { limit_price: "3010", quantity: 4, reason: "user_amend" } }]);
     // 成功后必须刷新挂单：旧单移出活动列表，新单按目标总量/新价显示
     await expect(page.getByTestId("order-cancel-ORD-rb2701")).toHaveCount(0);
     await expect(page.getByTestId("order-amend-ORD-AMEND-rb2701")).toBeVisible();
@@ -410,9 +389,7 @@ test.describe("S-01 改价/改量", () => {
     await page.getByTestId("amend-submit").click();
     await page.getByRole("button", { name: "确认改单" }).click();
 
-    await expect(page.getByTestId("amend-error")).toContainText(
-      "原挂单已撤销，但重新下单失败",
-    );
+    await expect(page.getByTestId("amend-error")).toContainText("原挂单已撤销，但重新下单失败");
     await expect(page.getByTestId("amend-error")).toContainText("手动重新下单");
     await expect(page.getByText(/API \/api\/trading\/orders/)).toHaveCount(0);
     expect(state.amendCalls).toHaveLength(1);

@@ -68,9 +68,7 @@ function mountStrategyCreateForm(): ReturnType<typeof mount> {
 }
 
 function clickButton(root: ParentNode, text: string) {
-  const button = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
-    (item) => (item.textContent ?? "").trim() === text,
-  );
+  const button = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((item) => (item.textContent ?? "").trim() === text);
   if (!button) throw new Error(`未找到按钮：${text}`);
   button.click();
 }

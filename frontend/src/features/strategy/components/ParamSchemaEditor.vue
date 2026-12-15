@@ -7,11 +7,7 @@
  *  - 类型切换时清空与目标类型不匹配的字段，避免隐藏的脏值。
  */
 import { NButton, NInput, NSelect } from "naive-ui";
-import {
-  emptyParamDefinition,
-  type ParamDefinitionDraft,
-  type ParamFieldType,
-} from "../../../lib/paramsSchema";
+import { emptyParamDefinition, type ParamDefinitionDraft, type ParamFieldType } from "../../../lib/paramsSchema";
 
 const props = defineProps<{ modelValue: ParamDefinitionDraft[] }>();
 const emit = defineEmits<{ "update:modelValue": [value: ParamDefinitionDraft[]] }>();
@@ -53,9 +49,7 @@ function removeRow(index: number) {
 
 <template>
   <div class="schema-editor" data-testid="param-schema-editor">
-    <div v-if="modelValue.length === 0" class="schema-empty">
-      还没有参数定义。至少添加一个参数，或创建无参策略。
-    </div>
+    <div v-if="modelValue.length === 0" class="schema-empty">还没有参数定义。至少添加一个参数，或创建无参策略。</div>
     <div v-for="(item, index) in modelValue" :key="index" class="schema-row">
       <div class="schema-row-head">
         <span class="row-index num">参数 {{ index + 1 }}</span>
@@ -64,30 +58,15 @@ function removeRow(index: number) {
       <div class="schema-grid">
         <label class="schema-field">
           <span class="schema-label">变量名</span>
-          <n-input
-            :value="item.key"
-            size="small"
-            placeholder="fast_window"
-            @update:value="(value: string) => update(index, { key: value })"
-          />
+          <n-input :value="item.key" size="small" placeholder="fast_window" @update:value="(value: string) => update(index, { key: value })" />
         </label>
         <label class="schema-field">
           <span class="schema-label">显示名称</span>
-          <n-input
-            :value="item.label"
-            size="small"
-            placeholder="快线周期"
-            @update:value="(value: string) => update(index, { label: value })"
-          />
+          <n-input :value="item.label" size="small" placeholder="快线周期" @update:value="(value: string) => update(index, { label: value })" />
         </label>
         <label class="schema-field">
           <span class="schema-label">类型</span>
-          <n-select
-            :value="item.type"
-            :options="TYPE_OPTIONS"
-            size="small"
-            @update:value="(value: ParamFieldType) => onTypeChange(index, value)"
-          />
+          <n-select :value="item.type" :options="TYPE_OPTIONS" size="small" @update:value="(value: ParamFieldType) => onTypeChange(index, value)" />
         </label>
         <label class="schema-field">
           <span class="schema-label">默认值</span>
@@ -100,30 +79,15 @@ function removeRow(index: number) {
         </label>
         <label v-if="item.type === 'int' || item.type === 'float'" class="schema-field">
           <span class="schema-label">最小值</span>
-          <n-input
-            :value="item.min"
-            size="small"
-            placeholder="可选"
-            @update:value="(value: string) => update(index, { min: value })"
-          />
+          <n-input :value="item.min" size="small" placeholder="可选" @update:value="(value: string) => update(index, { min: value })" />
         </label>
         <label v-if="item.type === 'int' || item.type === 'float'" class="schema-field">
           <span class="schema-label">最大值</span>
-          <n-input
-            :value="item.max"
-            size="small"
-            placeholder="可选"
-            @update:value="(value: string) => update(index, { max: value })"
-          />
+          <n-input :value="item.max" size="small" placeholder="可选" @update:value="(value: string) => update(index, { max: value })" />
         </label>
         <label v-if="item.type === 'enum'" class="schema-field schema-field-wide">
           <span class="schema-label">选项（逗号分隔）</span>
-          <n-input
-            :value="item.options"
-            size="small"
-            placeholder="上涨, 下跌, 震荡"
-            @update:value="(value: string) => update(index, { options: value })"
-          />
+          <n-input :value="item.options" size="small" placeholder="上涨, 下跌, 震荡" @update:value="(value: string) => update(index, { options: value })" />
         </label>
       </div>
     </div>

@@ -21,9 +21,9 @@ test.describe("新建策略向导（真实后端）", () => {
     await page.getByTestId("wizard-name").locator("input").fill(name);
     // 品种树走真实 instruments；等默认品种（散户高/中）出现再进入下一步。
     await expect(page.getByTestId("wizard-instruments")).toBeVisible();
-    await expect(
-      page.getByTestId("wizard-instruments").locator(".n-tag").first(),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("wizard-instruments").locator(".n-tag").first()).toBeVisible({
+      timeout: 30_000,
+    });
   }
 
   async function submitAndGetId(page: Page, nextClicks = 2): Promise<string> {
@@ -32,10 +32,9 @@ test.describe("新建策略向导（真实后端）", () => {
     }
     await expect(page.getByTestId("wizard-submit")).toBeVisible();
     await page.getByTestId("wizard-submit").click();
-    await page.waitForURL(
-      (url) => /^\/strategies\/[^/]+$/.test(url.pathname) && url.pathname !== "/strategies/new",
-      { timeout: 30_000 },
-    );
+    await page.waitForURL((url) => /^\/strategies\/[^/]+$/.test(url.pathname) && url.pathname !== "/strategies/new", {
+      timeout: 30_000,
+    });
     const path = new URL(page.url()).pathname;
     const id = decodeURIComponent(path.split("/").filter(Boolean).pop() ?? "");
     expect(id).not.toBe("");
@@ -56,9 +55,7 @@ test.describe("新建策略向导（真实后端）", () => {
       strategies: { strategy_id: string; source_template_key?: string | null }[];
     };
     for (const item of body.strategies.filter((row) => row.source_template_key)) {
-      const del = await page.request.delete(
-        `/api/strategies/${encodeURIComponent(item.strategy_id)}`,
-      );
+      const del = await page.request.delete(`/api/strategies/${encodeURIComponent(item.strategy_id)}`);
       expect(del.status(), `删除 seed 模板副本 ${item.strategy_id}`).toBeLessThan(300);
     }
   }
@@ -88,10 +85,7 @@ test.describe("新建策略向导（真实后端）", () => {
     const name = `E2E 自定义 ${Date.now()}`;
     await openWizard(page, name);
 
-    await page
-      .locator(".n-radio-button")
-      .filter({ hasText: "自定义策略" })
-      .click();
+    await page.locator(".n-radio-button").filter({ hasText: "自定义策略" }).click();
     await page.getByTestId("wizard-next").click();
     await expect(page.locator(".cm-editor")).toBeVisible({ timeout: 30_000 });
 

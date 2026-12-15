@@ -7,13 +7,7 @@
  *  - 失败/处理中只 toast（品种 + 剩余手数），DOM/URL 无 task_id。
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, type MockHandle } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-F10-A", true);
 
@@ -68,9 +62,7 @@ test.describe("F-10 人工平仓异步（无任务 UI）", () => {
     await expect(page.getByTestId("position-contract")).toBeVisible();
 
     const positionsTab = page.getByTestId("positions-tab");
-    const headers = (await positionsTab.locator(".n-data-table th").allTextContents()).map((text) =>
-      text.trim(),
-    );
+    const headers = (await positionsTab.locator(".n-data-table th").allTextContents()).map((text) => text.trim());
     expect(headers.slice(0, 4)).toEqual(["合约", "方向", "持仓数量", "浮盈浮亏"]);
     for (const forbidden of ["操作", "今/昨", "均价", "最新价", "保证金", "可平量"]) {
       await expect(positionsTab.getByText(forbidden, { exact: true })).toHaveCount(0);
@@ -115,9 +107,7 @@ test.describe("F-10 人工平仓异步（无任务 UI）", () => {
     await confirmClose(page);
 
     // 模拟柜台快照更新：前端只通过 refresh 读后端，不自行扣减
-    mock.state.positionsByAccount[101] = [
-      { contract: "rb2701", direction: "LONG", quantity: "1", float_pnl: "8.00" },
-    ];
+    mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1", float_pnl: "8.00" }];
     await page.goto("/dashboard");
     await expect(page.getByTestId("position-quantity")).toHaveText("1", { timeout: 3000 });
     await expect(page.getByTestId("position-pnl")).toHaveText("8.00（柜台）");

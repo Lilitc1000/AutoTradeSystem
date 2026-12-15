@@ -6,15 +6,7 @@
  *  - CRITICAL 原因说明可见（TD 不可用 / TQ 过期 / 无 CTP）。
  */
 import { expect, test } from "@playwright/test";
-import {
-  defaultMockState,
-  login,
-  installMock,
-  mockAccount,
-  mockProtectiveRow,
-  type MockProtectiveRow,
-  openTradingDeskTab,
-} from "./e2e_helpers";
+import { defaultMockState, login, installMock, mockAccount, mockProtectiveRow, type MockProtectiveRow, openTradingDeskTab } from "./e2e_helpers";
 
 const ACCOUNT_ID = 101;
 

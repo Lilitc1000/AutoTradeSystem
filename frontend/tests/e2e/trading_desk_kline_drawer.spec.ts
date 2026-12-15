@@ -5,72 +5,38 @@
  *  - R-12：抽屉保护线只读（无可拖点），尝试拖拽零 PATCH。
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  mockProtectiveRow,
-  openTradingDeskTab,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, mockProtectiveRow, openTradingDeskTab, type MockHandle } from "./e2e_helpers";
+import { TRADING_DESK_TRADES as TRADES } from "./trading_desk_fixtures";
 
 const A = mockAccount(101, "E2E-DESK-KLINE", true);
 
 const BARS_1M = [
-  { ts: "2026-12-01T09:00:00", open: 2990, high: 2995, low: 2988, close: 2992, volume: 20, open_interest: 100 },
-  { ts: "2026-12-01T09:01:00", open: 2992, high: 3000, low: 2990, close: 2998, volume: 30, open_interest: 100 },
-  { ts: "2026-12-01T09:02:00", open: 2998, high: 3005, low: 2996, close: 3004, volume: 25, open_interest: 100 },
-];
-
-const TRADES = [
   {
-    id: 201,
-    order_pk: 1,
-    quantity: "1",
-    price: "2991",
-    commission: "0",
-    ts: "2026-12-01T09:00:10",
-    account_id: 101,
-    order_id: "ORD-201",
-    instance_id: "manual",
-    symbol: "rb",
-    contract: "rb2701",
-    direction: "LONG",
-    offset: "OPEN",
-    pnl: null,
+    ts: "2026-12-01T09:00:00",
+    open: 2990,
+    high: 2995,
+    low: 2988,
+    close: 2992,
+    volume: 20,
+    open_interest: 100,
   },
   {
-    id: 202,
-    order_pk: 2,
-    quantity: "1",
-    price: "2999",
-    commission: "0",
-    ts: "2026-12-01T09:01:10",
-    account_id: 101,
-    order_id: "ORD-202",
-    instance_id: "manual",
-    symbol: "rb",
-    contract: "rb2701",
-    direction: "LONG",
-    offset: "OPEN",
-    pnl: null,
+    ts: "2026-12-01T09:01:00",
+    open: 2992,
+    high: 3000,
+    low: 2990,
+    close: 2998,
+    volume: 30,
+    open_interest: 100,
   },
   {
-    id: 203,
-    order_pk: 3,
-    quantity: "1",
-    price: "3004",
-    commission: "0",
-    ts: "2026-12-01T09:01:50",
-    account_id: 101,
-    order_id: "ORD-203",
-    instance_id: "manual",
-    symbol: "rb",
-    contract: "rb2701",
-    direction: "SHORT",
-    offset: "CLOSE",
-    pnl: "120",
+    ts: "2026-12-01T09:02:00",
+    open: 2998,
+    high: 3005,
+    low: 2996,
+    close: 3004,
+    volume: 25,
+    open_interest: 100,
   },
 ];
 
@@ -147,13 +113,9 @@ test.describe("R-26 K 线抽屉", () => {
 
     // K 线抽屉高度链：stage/canvas 必须有实际高度（不得塌陷为 0）。
     const stage = page.getByTestId("kline-drawer").locator(".kline-chart-stage");
-    await expect
-      .poll(async () => stage.evaluate((el) => el.clientHeight), { timeout: 15_000 })
-      .toBeGreaterThan(0);
+    await expect.poll(async () => stage.evaluate((el) => el.clientHeight), { timeout: 15_000 }).toBeGreaterThan(0);
     const canvas = stage.locator("canvas").first();
-    await expect
-      .poll(async () => canvas.evaluate((el) => el.clientHeight), { timeout: 15_000 })
-      .toBeGreaterThan(0);
+    await expect.poll(async () => canvas.evaluate((el) => el.clientHeight), { timeout: 15_000 }).toBeGreaterThan(0);
 
     await page.getByTestId("kline-drawer-close").click();
     await expect(page.getByTestId("kline-drawer")).toHaveCount(0);
@@ -162,10 +124,13 @@ test.describe("R-26 K 线抽屉", () => {
     // 目标行高亮保留（关闭抽屉不清除），且必须是可见样式而非只有 class。
     const highlighted = page.locator("tr.trade-row-highlight");
     await expect(highlighted).toHaveCount(1);
-    const highlightStyle = await highlighted.locator("td").first().evaluate((el) => {
-      const style = getComputedStyle(el);
-      return { background: style.backgroundColor, shadow: style.boxShadow };
-    });
+    const highlightStyle = await highlighted
+      .locator("td")
+      .first()
+      .evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { background: style.backgroundColor, shadow: style.boxShadow };
+      });
     expect(highlightStyle.background).not.toBe("rgba(0, 0, 0, 0)");
     expect(highlightStyle.shadow).not.toBe("none");
   });
@@ -186,9 +151,7 @@ test.describe("R-26 K 线抽屉", () => {
     await expect(page.getByTestId("drawer-trade-row-202")).toHaveClass(/targeted/);
   });
 
-  test("周期与详情页共享：详情选 4时 → 抽屉沿用；抽屉切 15分 → 切成交/刷新/详情页保持", async ({
-    page,
-  }) => {
+  test("周期与详情页共享：详情选 4时 → 抽屉沿用；抽屉切 15分 → 切成交/刷新/详情页保持", async ({ page }) => {
     await prepare(page);
     const intervalKey = "ats.market.interval.v1";
 
@@ -196,9 +159,7 @@ test.describe("R-26 K 线抽屉", () => {
     await page.goto("/market/rb");
     await expect(page.getByTestId("symbol-interval-4h")).toBeVisible({ timeout: 15_000 });
     await page.getByTestId("symbol-interval-4h").click();
-    await expect
-      .poll(() => page.evaluate((key) => localStorage.getItem(key), intervalKey))
-      .toBe("4h");
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), intervalKey)).toBe("4h");
 
     // 工作台抽屉打开即沿用 4时，而不是重置成抽屉默认周期。
     await page.goto("/dashboard");
@@ -210,9 +171,7 @@ test.describe("R-26 K 线抽屉", () => {
     // 抽屉切周期：持久化，抽屉内 active 立即切换。
     await page.getByTestId("kline-drawer-interval-15m").click();
     await expect(page.getByTestId("kline-drawer-interval-15m")).toHaveClass(/active/);
-    await expect
-      .poll(() => page.evaluate((key) => localStorage.getItem(key), intervalKey))
-      .toBe("15m");
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), intervalKey)).toBe("15m");
 
     // 切目标成交不重置周期。
     await page.getByTestId("kline-drawer-close").click();

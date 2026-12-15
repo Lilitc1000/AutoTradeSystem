@@ -387,4 +387,3 @@ export function useKLineInteraction(deps: KLineInteractionDeps): KLineInteractio
     disposeInteraction,
   };
 }
-

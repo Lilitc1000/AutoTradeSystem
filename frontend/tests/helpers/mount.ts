@@ -36,10 +36,7 @@ function _setTestUser(user: AuthUser): void {
 }
 
 /** 用 NMessageProvider 包裹目标组件挂载；与各 spec 原模板行为一致。 */
-export function mountWithProviders(
-  component: Component,
-  options: MountWithProvidersOptions = {},
-): ReturnType<typeof mount> {
+export function mountWithProviders(component: Component, options: MountWithProvidersOptions = {}): ReturnType<typeof mount> {
   const pinia = options.pinia ?? createTestPinia();
   if (options.user) _setTestUser(options.user);
   const Host = defineComponent({

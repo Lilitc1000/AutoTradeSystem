@@ -12,19 +12,8 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { NDatePicker } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  formatRunDate,
-  formatRunRange,
-  validateDateRange,
-} from "../src/lib/backtest_display";
-import {
-  DETAIL,
-  INSTRUMENTS,
-  ResizeObserverStub,
-  STRATEGY,
-  mountBacktestView,
-  openBacktestCreateModal,
-} from "./helpers/backtest_fixtures";
+import { formatRunDate, formatRunRange, validateDateRange } from "../src/lib/backtest_display";
+import { DETAIL, INSTRUMENTS, ResizeObserverStub, STRATEGY, mountBacktestView, openBacktestCreateModal } from "./helpers/backtest_fixtures";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 type FetchCall = { url: string; method: string; body: unknown };
@@ -57,9 +46,7 @@ const backtestDateRangeFetch = createFetchStub([
 ]);
 
 function datePicker(wrapper: ReturnType<typeof mount>, testId: string) {
-  return wrapper
-    .findAllComponents(NDatePicker)
-    .find((item) => item.attributes("data-testid") === testId)!;
+  return wrapper.findAllComponents(NDatePicker).find((item) => item.attributes("data-testid") === testId)!;
 }
 
 async function mountCreate(): Promise<ReturnType<typeof mount>> {
@@ -101,9 +88,7 @@ describe("回测日期区间纯函数", () => {
   });
 
   it("区间文案：双端/单端/缺失", () => {
-    expect(formatRunRange("2026-01-01T00:00:00", "2026-03-31T00:00:00")).toBe(
-      "2026-01-01 ~ 2026-03-31",
-    );
+    expect(formatRunRange("2026-01-01T00:00:00", "2026-03-31T00:00:00")).toBe("2026-01-01 ~ 2026-03-31");
     expect(formatRunRange("2026-01-01", null)).toBe("2026-01-01 起");
     expect(formatRunRange(null, "2026-03-31")).toBe("2026-03-31 前");
     expect(formatRunRange(null, null)).toBe("--");
@@ -146,16 +131,12 @@ describe("新建回测日期范围", () => {
     await flushPromises();
 
     // NModal teleport 到 body，wrapper 只包含组件根内节点。
-    expect(
-      document.querySelector('[data-testid="backtest-date-error"]')?.textContent,
-    ).toContain("开始日期不能晚于结束日期");
+    expect(document.querySelector('[data-testid="backtest-date-error"]')?.textContent).toContain("开始日期不能晚于结束日期");
     submitButton().click();
     await flushPromises();
 
     expect(createPost()).toBeUndefined();
-    expect(
-      document.querySelector('[data-testid="backtest-create-error"]')?.textContent,
-    ).toContain("开始日期不能晚于结束日期");
+    expect(document.querySelector('[data-testid="backtest-create-error"]')?.textContent).toContain("开始日期不能晚于结束日期");
   });
 
   it("不填日期时仍显式发送 null（沿用全部历史）", async () => {

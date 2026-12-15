@@ -4,13 +4,7 @@
  *  各一条保护单与结算记录；不使用 SimNow 真实凭证。
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  installAccountsMock,
-  listAccounts,
-  login,
-  seedAccounts,
-  switchViaTopBar,
-  type AccountRow, openTradingDeskTab } from "./e2e_helpers";
+import { installAccountsMock, listAccounts, login, seedAccounts, switchViaTopBar, type AccountRow, openTradingDeskTab } from "./e2e_helpers";
 
 let a: AccountRow | undefined;
 let b: AccountRow | undefined;
@@ -145,7 +139,12 @@ test.describe("保护单跟随激活账号", () => {
     await page.route("**/api/accounts", async (route) => {
       if (route.request().method() === "GET") {
         await route.fulfill({
-          json: { accounts: [{ ...a, is_active: false }, { ...b, is_active: false }] },
+          json: {
+            accounts: [
+              { ...a, is_active: false },
+              { ...b, is_active: false },
+            ],
+          },
         });
       } else {
         await route.continue();
@@ -197,10 +196,7 @@ test.describe("结算跟随激活账号", () => {
     await modal.getByTestId("settlements-import-file-input").setInputFiles({
       name: "e2e-settlement.csv",
       mimeType: "text/csv",
-      buffer: Buffer.from(
-        "date,contract,direction,quantity,avg_price\n2026-01-16,rb2701,LONG,1,3000",
-        "utf-8",
-      ),
+      buffer: Buffer.from("date,contract,direction,quantity,avg_price\n2026-01-16,rb2701,LONG,1,3000", "utf-8"),
     });
     await expect(modal).toContainText("e2e-settlement.csv");
     await modal.getByTestId("settlements-import-submit").click();
@@ -211,7 +207,12 @@ test.describe("结算跟随激活账号", () => {
     await page.route("**/api/accounts", async (route) => {
       if (route.request().method() === "GET") {
         await route.fulfill({
-          json: { accounts: [{ ...a, is_active: false }, { ...b, is_active: false }] },
+          json: {
+            accounts: [
+              { ...a, is_active: false },
+              { ...b, is_active: false },
+            ],
+          },
         });
       } else {
         await route.continue();

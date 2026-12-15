@@ -11,13 +11,7 @@
 
 import { cloneCondition, conditionToIr, makeGroup, type ConditionNode } from "./strategy_ir_condition";
 import { makeStage, ruleTimeframes, stageActions, type StageDraft } from "./strategy_ir_stage";
-import {
-  STAGE_ACTION_LABEL,
-  TIMEFRAME_LABEL,
-  sortTimeframes,
-  type IrCondition,
-  type Timeframe,
-} from "./strategy_ir_types";
+import { STAGE_ACTION_LABEL, TIMEFRAME_LABEL, sortTimeframes, type IrCondition, type Timeframe } from "./strategy_ir_types";
 import { intValue } from "./strategy_ir_utils";
 
 export interface StrategyPlanRule {
@@ -58,7 +52,7 @@ export interface StrategyBuildResult {
   ruleTimeframes: string[];
 }
 
-export const DEFAULT_POSITION_POLICY: Record<string, unknown> = {
+const DEFAULT_POSITION_POLICY: Record<string, unknown> = {
   ownership: "open_rule",
   reverse: false,
   stack: false,
@@ -106,11 +100,7 @@ function _positionFlatCondition(): IrCondition {
 }
 
 /** 多阶段：一条规则内的线性状态机（FLAT → stage_2 → … → FLAT）。 */
-function _multiStageRule(
-  stages: StageDraft[],
-  trigger: string,
-  timeframes: string[],
-): Record<string, unknown> {
+function _multiStageRule(stages: StageDraft[], trigger: string, timeframes: string[]): Record<string, unknown> {
   const states: Record<string, unknown> = {};
   const first = stages[0];
   const second = stages[1];
@@ -201,9 +191,7 @@ export function buildStrategyDraft(input: StrategyBuildInput): StrategyBuildResu
 
 /** 可读链路（向导 Step 3 / 详情兜底）：阶段 1 → 阶段 2 → … → 执行周期下一根开盘。 */
 export function strategyChain(input: StrategyBuildInput): string[] {
-  const stages = input.stages.map(
-    (stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`,
-  );
+  const stages = input.stages.map((stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`);
   return [...stages, `${TIMEFRAME_LABEL[input.execution as Timeframe] ?? input.execution} 下一根开盘执行`];
 }
 

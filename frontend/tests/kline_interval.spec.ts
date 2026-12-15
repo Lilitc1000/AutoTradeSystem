@@ -125,9 +125,7 @@ describe("共享可用周期集合", () => {
   it("初始为 DEFAULT_INTERVALS（含 4h）", async () => {
     const mod = await loadModule();
     const { availableIntervals } = mod.useKlineInterval();
-    expect(availableIntervals.value.map((item: { key: string }) => item.key)).toEqual(
-      DEFAULT_INTERVALS.map((item) => item.key),
-    );
+    expect(availableIntervals.value.map((item: { key: string }) => item.key)).toEqual(DEFAULT_INTERVALS.map((item) => item.key));
   });
 
   it("SymbolView 更新后多个调用方共享同一列表", async () => {
@@ -149,8 +147,6 @@ describe("共享可用周期集合", () => {
     const before = availableIntervals.value;
     setAvailableIntervals([]);
     expect(availableIntervals.value).toBe(before);
-    expect(availableIntervals.value.map((item: { key: string }) => item.key)).toEqual(
-      DEFAULT_INTERVALS.map((item) => item.key),
-    );
+    expect(availableIntervals.value.map((item: { key: string }) => item.key)).toEqual(DEFAULT_INTERVALS.map((item) => item.key));
   });
 });

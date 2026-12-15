@@ -56,9 +56,7 @@ export function seedAccounts(accounts: AccountRow[]): {
 export async function switchViaTopBar(page: Page, name: string): Promise<void> {
   await page.getByTestId("account-switcher").click();
   // S-11：切换器只显示 name（不暴露资金账号）。
-  const option = page
-    .getByRole("option", { name })
-    .or(page.locator(".n-base-select-option").filter({ hasText: name }));
+  const option = page.getByRole("option", { name }).or(page.locator(".n-base-select-option").filter({ hasText: name }));
   await option.first().click();
 }
 
@@ -66,10 +64,7 @@ export async function switchViaTopBar(page: Page, name: string): Promise<void> {
  *  admin 可见多个 owner 的激活账号，会干扰“当前激活账号”断言；
  *  E2E 用 seed 的 A/B 作为唯一账号集，交易/结算接口仍走真实后端。
  */
-export async function installAccountsMock(
-  page: Page,
-  accounts: AccountRow[],
-): Promise<{ state: AccountRow[] }> {
+export async function installAccountsMock(page: Page, accounts: AccountRow[]): Promise<{ state: AccountRow[] }> {
   const myId = await fetchMyId(page);
   const state = accounts.map((item) => ({ ...item, owner_id: item.owner_id ?? myId }));
   await page.route("**/api/accounts", async (route) => {
@@ -82,7 +77,10 @@ export async function installAccountsMock(
     const id = Number(new URL(route.request().url()).pathname.split("/")[3]);
     for (const item of state) item.is_active = item.id === id;
     const account = state.find((item) => item.id === id);
-    return route.fulfill({ json: account ?? { detail: "账号不存在" }, status: account ? 200 : 404 });
+    return route.fulfill({
+      json: account ?? { detail: "账号不存在" },
+      status: account ? 200 : 404,
+    });
   });
   return { state };
 }
@@ -248,8 +246,7 @@ export interface MockProtectiveRow {
 export function mockProtectiveRow(overrides: Partial<MockProtectiveRow> = {}): MockProtectiveRow {
   const kind = overrides.kind ?? "STOP_LOSS";
   const direction = overrides.position_direction ?? "LONG";
-  const triggerWhen =
-    direction === "LONG" ? (kind === "STOP_LOSS" ? "LTE" : "GTE") : kind === "STOP_LOSS" ? "GTE" : "LTE";
+  const triggerWhen = direction === "LONG" ? (kind === "STOP_LOSS" ? "LTE" : "GTE") : kind === "STOP_LOSS" ? "GTE" : "LTE";
   return {
     id: 1,
     protective_id: "po-e2e-1",
@@ -419,7 +416,13 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
       const limit = Number(url.searchParams.get("limit") ?? "0") || 0;
       const all = payload.positions;
       const positions = limit > 0 ? all.slice((page - 1) * limit, page * limit) : all;
-      return json(route, { ...payload, positions, total: all.length, page, limit: limit || all.length });
+      return json(route, {
+        ...payload,
+        positions,
+        total: all.length,
+        page,
+        limit: limit || all.length,
+      });
     }
 
     if (path === "/api/trading/account-summary") {
@@ -464,9 +467,7 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     const closeTaskDetail = /^\/api\/trading\/close-tasks\/([^/]+)$/.exec(path);
     if (closeTaskDetail && req.method() === "GET") {
       state.closeTaskGets.push(closeTaskDetail[1]);
-      const terminal = ["MANUAL_REQUIRED", "COMPLETED", "CANCELLED"].includes(
-        state.closeTaskDetailStatus,
-      );
+      const terminal = ["MANUAL_REQUIRED", "COMPLETED", "CANCELLED"].includes(state.closeTaskDetailStatus);
       return json(route, {
         status: state.closeTaskDetailStatus,
         result: terminal
@@ -486,9 +487,7 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     if (path === "/api/protective-orders") {
       if (req.method() === "GET") {
         const accountId = Number(url.searchParams.get("account_id"));
-        let rows = Number.isFinite(accountId)
-          ? state.protectiveOrders.filter((row) => row.account_id === accountId)
-          : state.protectiveOrders;
+        let rows = Number.isFinite(accountId) ? state.protectiveOrders.filter((row) => row.account_id === accountId) : state.protectiveOrders;
         // R-26：status/kind/oco_group 服务端筛选 + page/limit/total（统计请求 limit=500 无 status）。
         const status = url.searchParams.get("status");
         if (status) rows = rows.filter((row) => row.status === status);
@@ -537,11 +536,7 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
       }
       const legs = state.protectiveOrders.filter((item) => item.oco_group === group);
       if (legs.length === 0) {
-        return json(
-          route,
-          { detail: { code: "OCO_NOT_FOUND", message: "OCO 组不存在", context: {} } },
-          404,
-        );
+        return json(route, { detail: { code: "OCO_NOT_FOUND", message: "OCO 组不存在", context: {} } }, 404);
       }
       const updated: MockProtectiveRow[] = [];
       for (const leg of legs) {
@@ -629,11 +624,7 @@ export async function installMock(page: Page, state: MockState): Promise<MockHan
     state,
     tradeRequests,
     positionsCallsFor: (accountId: number) =>
-      tradeRequests.filter(
-        (item) =>
-          new URL(item).pathname === "/api/trading/positions" &&
-          new URL(item).searchParams.get("account_id") === String(accountId),
-      ),
+      tradeRequests.filter((item) => new URL(item).pathname === "/api/trading/positions" && new URL(item).searchParams.get("account_id") === String(accountId)),
   };
 }
 

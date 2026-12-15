@@ -7,16 +7,11 @@
  */
 import { registerOverlay, type Chart, type KLineData, type Period } from "klinecharts";
 import type { BarRow } from "../../api/market";
-import {
-  fmtQuantity,
-  fmtPrice,
-  type ProtectiveDragPayload,
-  type ProtectiveLine,
-} from "../../lib/protective";
+import { fmtQuantity, fmtPrice, type ProtectiveDragPayload, type ProtectiveLine } from "../../lib/protective";
 import { markerSignature, tradeMarkerLabel, tradeMarkerTone, type ChartMarker } from "../../lib/trade_markers";
 
-export const UP = "#f0304a";
-export const DOWN = "#0bab77";
+const UP = "#f0304a";
+const DOWN = "#0bab77";
 /** 持仓线蓝虚线（ui 已批准基线：持仓蓝 / 止损红 / 止盈绿）。 */
 const ACCENT = "#2f7cf6";
 // 平仓/平盘灰、换月橙（V21：买红卖绿平灰；文字统一白）
@@ -97,15 +92,29 @@ export function chartStyles() {
       // 关键：关闭 overlay 指标在价格轴上的 last-value 标记——避免与价格重叠
       lastValueMark: { show: false },
     },
-    xAxis: { show: true, axisLine: { show: false }, tickLine: { show: false }, tickText: { color: axisColor, size: 11 } },
-    yAxis: { show: true, axisLine: { show: false }, tickLine: { show: false }, tickText: { color: axisColor, size: 11 } },
+    xAxis: {
+      show: true,
+      axisLine: { show: false },
+      tickLine: { show: false },
+      tickText: { color: axisColor, size: 11 },
+    },
+    yAxis: {
+      show: true,
+      axisLine: { show: false },
+      tickLine: { show: false },
+      tickText: { color: axisColor, size: 11 },
+    },
     separator: { color: gridColor },
-    layout: { backgroundColor: "transparent", textColor: cssVar("--text-secondary", "#c8cdd5"), fontSize: 11 },
+    layout: {
+      backgroundColor: "transparent",
+      textColor: cssVar("--text-secondary", "#c8cdd5"),
+      fontSize: 11,
+    },
   };
 }
 
 /** 当前窗口的时间范围（ms）；空窗口返回 null。成交标记/热区只处理该范围。 */
-export function windowRangeMs(bars: BarRow[]): { first: number; last: number } | null {
+function windowRangeMs(bars: BarRow[]): { first: number; last: number } | null {
   if (bars.length === 0) return null;
   const first = Date.parse(bars[0].ts);
   const last = Date.parse(bars[bars.length - 1].ts);
@@ -114,11 +123,7 @@ export function windowRangeMs(bars: BarRow[]): { first: number; last: number } |
 }
 
 /** 持仓成本线（期货软件标配）：开仓均价画水平线 + 手数/方向标签。 */
-export function drawPositionLines(
-  chart: Chart,
-  windowBars: BarRow[],
-  positions: KLinePosition[],
-): number {
+export function drawPositionLines(chart: Chart, windowBars: BarRow[], positions: KLinePosition[]): number {
   for (const ov of chart.getOverlays({ name: "positionLine" })) chart.removeOverlay({ id: ov.id });
   const firstTs = windowBars.length > 0 ? new Date(windowBars[0].ts).getTime() : NaN;
   if (!Number.isFinite(firstTs)) return 0;
@@ -139,20 +144,14 @@ export function drawPositionLines(
 }
 
 /** S-05：止损/止盈线（整宽虚线 + 左侧标签；可拖动的松手后抛给页面确认）。 */
-export function protectiveLabel(line: ProtectiveLine): string {
+function protectiveLabel(line: ProtectiveLine): string {
   const name = line.kind === "STOP_LOSS" ? "止损" : "止盈";
-  const quantity =
-    Number.isFinite(line.quantity) && line.quantity > 0 ? ` · ${fmtQuantity(line.quantity)}手` : "";
+  const quantity = Number.isFinite(line.quantity) && line.quantity > 0 ? ` · ${fmtQuantity(line.quantity)}手` : "";
   // 价格按数值有效精度去尾零：API Decimal 尾部零不得画到图上（U-09）。
   return `${name} ${fmtPrice(line.trigger_price)}${quantity}`;
 }
 
-export function drawProtectiveLines(
-  chart: Chart,
-  windowBars: BarRow[],
-  lines: ProtectiveLine[],
-  onDrag: (payload: ProtectiveDragPayload) => void,
-): number {
+export function drawProtectiveLines(chart: Chart, windowBars: BarRow[], lines: ProtectiveLine[], onDrag: (payload: ProtectiveDragPayload) => void): number {
   for (const ov of chart.getOverlays({ name: "protectiveLine" })) {
     chart.removeOverlay({ id: ov.id });
   }
@@ -192,7 +191,7 @@ export function drawProtectiveLines(
 }
 
 /** 标记色：买卖按方向，平仓灰，换月橙（与 lib/trade_markers 的 tone 同源）。 */
-export function markerColor(marker: ChartMarker): string {
+function markerColor(marker: ChartMarker): string {
   const tone = tradeMarkerTone(marker.side, marker.offset);
   if (tone === "up") return UP;
   if (tone === "down") return DOWN;
@@ -213,15 +212,9 @@ export interface MarkerDrawResult {
 
 /** 回测买卖/平仓/换月标记：文字 + 圆点，避免密集时遮住 K 线。
  *  只画窗口内标记——20k 历史 × 数百成交时不再创建画布外 overlay。 */
-export function drawTradeMarkers(
-  chart: Chart,
-  windowBars: BarRow[],
-  markers: ChartMarker[],
-): MarkerDrawResult {
+export function drawTradeMarkers(chart: Chart, windowBars: BarRow[], markers: ChartMarker[]): MarkerDrawResult {
   const signature = markerSignature(markers);
-  const rollCount = markers.filter(
-    (marker) => marker.offset === "ROLL" && typeof marker.trade_pk !== "number",
-  ).length;
+  const rollCount = markers.filter((marker) => marker.offset === "ROLL" && typeof marker.trade_pk !== "number").length;
   const clickable = markers.some((marker) => typeof marker.trade_pk === "number");
   for (const ov of chart.getOverlays({ name: "tradeMarker" })) chart.removeOverlay({ id: ov.id });
   if (markers.length === 0) {
@@ -260,7 +253,13 @@ export function registerKlineOverlays(): void {
     createPointFigures: ({ coordinates, overlay }) => {
       const point = coordinates[0];
       if (!point) return [];
-      const data = overlay.extendData as { label: string; color: string; contract?: string; pnl?: string | null; reason?: string | null };
+      const data = overlay.extendData as {
+        label: string;
+        color: string;
+        contract?: string;
+        pnl?: string | null;
+        reason?: string | null;
+      };
       return [
         {
           type: "circle",

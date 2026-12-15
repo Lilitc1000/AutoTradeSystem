@@ -17,14 +17,7 @@ const emit = defineEmits<{ "open-params": [] }>();
 
 <template>
   <div class="kline-toolbar kline-subtoolbar">
-    <n-select
-      v-model:value="stack"
-      :options="stackOptions"
-      size="tiny"
-      placeholder="无副图"
-      class="kline-select"
-      style="width: 110px"
-    />
+    <n-select v-model:value="stack" :options="stackOptions" size="tiny" placeholder="无副图" class="kline-select" style="width: 110px" />
     <KLineParamButton @click="emit('open-params')" />
     <div class="kline-values num">
       <span v-if="!stack" class="text-tertiary" style="font-size: 12px">未选择副图指标</span>

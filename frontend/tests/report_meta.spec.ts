@@ -125,10 +125,7 @@ describe("buildReportMeta 换月三态", () => {
 
 describe("buildReportMeta 历史报告 fallback", () => {
   it("旧报告只有 roll_count：显示次数并标注历史未记录适用性", () => {
-    const meta = buildReportMeta(
-      { roll_count: 0 },
-      { isBuiltin: false, intervalMinutes: 1440 },
-    );
+    const meta = buildReportMeta({ roll_count: 0 }, { isBuiltin: false, intervalMinutes: 1440 });
     expect(meta.roll.legacy).toBe(true);
     expect(meta.roll.shortText).toBe("0（历史任务未记录适用性）");
     expect(meta.roll.shortText).not.toBe("0");
@@ -138,12 +135,7 @@ describe("buildReportMeta 历史报告 fallback", () => {
     const meta = buildReportMeta({}, { isBuiltin: false, intervalMinutes: 1440 });
     expect(meta.roll.legacy).toBe(true);
     expect(meta.roll.shortText).toBe(LEGACY_META_TEXT);
-    const texts = [
-      meta.timeframe.executionText,
-      meta.timeframe.signalIntervalsText,
-      meta.roll.shortText,
-      meta.roll.detailText,
-    ].join(" ");
+    const texts = [meta.timeframe.executionText, meta.timeframe.signalIntervalsText, meta.roll.shortText, meta.roll.detailText].join(" ");
     expect(texts).not.toContain("-");
   });
 });

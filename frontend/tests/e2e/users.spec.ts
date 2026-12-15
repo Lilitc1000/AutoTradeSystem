@@ -85,12 +85,7 @@ test.describe("用户管理", () => {
     await expect(page.locator("h1.page-title")).toHaveText("用户管理");
 
     /** 提交中的弹窗：遮罩/ESC/X 都不能关闭；失败后错误仍在弹窗内；请求结束后恢复可关闭。 */
-    async function expectGuardedDuringSubmit(
-      modal: Locator,
-      submitId: string,
-      cancelId: string,
-      errorId: string,
-    ): Promise<void> {
+    async function expectGuardedDuringSubmit(modal: Locator, submitId: string, cancelId: string, errorId: string): Promise<void> {
       await page.getByTestId(submitId).click();
       await expect(page.getByTestId(submitId)).toHaveClass(/n-button--loading/);
       await expect(page.getByTestId(cancelId)).toBeDisabled();

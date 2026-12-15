@@ -4,12 +4,7 @@
  *  看权限即可导出，导出不经过原文/其它格式（INV-S2-11/16）。 */
 
 import { apiFetch, LONG_REQUEST_TIMEOUT_MS } from "./client";
-import {
-  apiError,
-  createApiRequester,
-  queryString,
-  scopeQuery,
-} from "./request";
+import { apiError, createApiRequester, queryString, scopeQuery } from "./request";
 export interface SettlementDiff {
   ok: boolean;
   position_diffs: string[];
@@ -87,12 +82,7 @@ export interface SettlementEquityCurve {
 /* ---------------- 详情板块与 CSV 导出 ---------------- */
 
 /** 详情整体状态：缺 document 的旧行/JSON 导入/自动快照必须显式降级，不伪造空表。 */
-export type SettlementSectionsStatus =
-  | "parsed"
-  | "partial"
-  | "raw_missing"
-  | "snapshot_only"
-  | "legacy_missing";
+export type SettlementSectionsStatus = "parsed" | "partial" | "raw_missing" | "snapshot_only" | "legacy_missing";
 
 /** 单个板块三态：parsed 有内容才展示；unparsed 显示原因；absent 不展示。 */
 export type SettlementSectionStatus = "parsed" | "unparsed" | "absent";
@@ -202,9 +192,7 @@ function _filenameFromDisposition(header: string | null): string | null {
 export function settlementCsvFilename(settlementId: number, date: string): string {
   const day = /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] ?? "";
   const compact = day.replaceAll("-", "");
-  return compact
-    ? `settlement-${settlementId}-${compact}.csv`
-    : `settlement-${settlementId}.csv`;
+  return compact ? `settlement-${settlementId}-${compact}.csv` : `settlement-${settlementId}.csv`;
 }
 
 export interface SettlementListQuery {
@@ -275,12 +263,7 @@ export const settlementsApi = {
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
   /** 前端读取文件文本后提交，不做 multipart。 */
-  importAuto: (payload: {
-    text: string;
-    account_id: number;
-    source?: string | null;
-    date?: string | null;
-  }) =>
+  importAuto: (payload: { text: string; account_id: number; source?: string | null; date?: string | null }) =>
     req<SettlementAutoResult>(
       "POST",
       "/settlements/import-auto",

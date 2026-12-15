@@ -4,10 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type {
-  AccountReconcileView,
-  ReconciliationView,
-} from "../src/api/reconciliation";
+import type { AccountReconcileView, ReconciliationView } from "../src/api/reconciliation";
 import {
   reconcileAccountName,
   reconcileBackfill,
@@ -57,53 +54,27 @@ describe("对账状态", () => {
 describe("故障分类", () => {
   it("后端枚举逐项中文映射，不向用户直出英文", () => {
     expect(reconcileFailureLabel(row())).toBe("无故障");
-    expect(
-      reconcileFailureLabel(row({ status: "error", error_class: "QUERY_UNAVAILABLE" })),
-    ).toBe("柜台查询不可用");
-    expect(
-      reconcileFailureLabel(row({ status: "error", error_class: "LOCAL_DB" })),
-    ).toBe("本地数据库异常");
-    expect(
-      reconcileFailureLabel(row({ status: "error", error_class: "LOCAL_REDIS" })),
-    ).toBe("本地状态存储异常");
-    expect(
-      reconcileFailureLabel(row({ status: "degraded", error_class: "SCHEMA_MISMATCH" })),
-    ).toBe("数据库结构不一致");
-    expect(
-      reconcileFailureLabel(row({ status: "error", error_class: "CONFIG_ERROR" })),
-    ).toBe("账号配置错误");
-    expect(
-      reconcileFailureLabel(row({ status: "error", error_class: "BROKER_DIFF" })),
-    ).toBe("柜台与本地存在差异");
-    expect(
-      reconcileFailureLabel(row({ status: "ready", error_class: "EXTERNAL_BACKFILL" })),
-    ).toBe("已补录外部委托/成交");
+    expect(reconcileFailureLabel(row({ status: "error", error_class: "QUERY_UNAVAILABLE" }))).toBe("柜台查询不可用");
+    expect(reconcileFailureLabel(row({ status: "error", error_class: "LOCAL_DB" }))).toBe("本地数据库异常");
+    expect(reconcileFailureLabel(row({ status: "error", error_class: "LOCAL_REDIS" }))).toBe("本地状态存储异常");
+    expect(reconcileFailureLabel(row({ status: "degraded", error_class: "SCHEMA_MISMATCH" }))).toBe("数据库结构不一致");
+    expect(reconcileFailureLabel(row({ status: "error", error_class: "CONFIG_ERROR" }))).toBe("账号配置错误");
+    expect(reconcileFailureLabel(row({ status: "error", error_class: "BROKER_DIFF" }))).toBe("柜台与本地存在差异");
+    expect(reconcileFailureLabel(row({ status: "ready", error_class: "EXTERNAL_BACKFILL" }))).toBe("已补录外部委托/成交");
   });
 
   it("失败但无分类按 UNKNOWN；状态未知不编造分类", () => {
-    expect(reconcileFailureClass(row({ status: "error", error_class: null }))).toBe(
-      "UNKNOWN",
-    );
-    expect(reconcileFailureClass(row({ status: "degraded", error_class: null }))).toBe(
-      "UNKNOWN",
-    );
+    expect(reconcileFailureClass(row({ status: "error", error_class: null }))).toBe("UNKNOWN");
+    expect(reconcileFailureClass(row({ status: "degraded", error_class: null }))).toBe("UNKNOWN");
     expect(reconcileFailureClass(row({ status: "unknown", error_class: null }))).toBeNull();
-    expect(
-      reconcileFailureClass(row({ status: "error", error_class: "SOMETHING_NEW" })),
-    ).toBe("UNKNOWN");
+    expect(reconcileFailureClass(row({ status: "error", error_class: "SOMETHING_NEW" }))).toBe("UNKNOWN");
   });
 
   it("故障分类给下一步指引；正常/补录不给阻断式文案", () => {
     expect(reconcileFailureHint(row())).toBeNull();
-    expect(
-      reconcileFailureHint(row({ status: "error", error_class: "QUERY_UNAVAILABLE" })),
-    ).toContain("自动重试");
-    expect(
-      reconcileFailureHint(row({ status: "error", error_class: "BROKER_DIFF" })),
-    ).toContain("不会自动放行");
-    expect(
-      reconcileFailureHint(row({ status: "ready", error_class: "EXTERNAL_BACKFILL" })),
-    ).toContain("无需人工放行");
+    expect(reconcileFailureHint(row({ status: "error", error_class: "QUERY_UNAVAILABLE" }))).toContain("自动重试");
+    expect(reconcileFailureHint(row({ status: "error", error_class: "BROKER_DIFF" }))).toContain("不会自动放行");
+    expect(reconcileFailureHint(row({ status: "ready", error_class: "EXTERNAL_BACKFILL" }))).toContain("无需人工放行");
   });
 });
 
@@ -118,9 +89,10 @@ describe("外部补账统计", () => {
   });
 
   it("顶层缺失时回退 backfill_stats；全缺失为 null", () => {
-    expect(
-      reconcileBackfill(row({ backfill_stats: { external_orders: 1, external_trades: 3 } })),
-    ).toEqual({ orders: 1, trades: 3 });
+    expect(reconcileBackfill(row({ backfill_stats: { external_orders: 1, external_trades: 3 } }))).toEqual({
+      orders: 1,
+      trades: 3,
+    });
     expect(reconcileBackfill(row())).toEqual({ orders: null, trades: null });
     expect(reconcileBackfill(null)).toEqual({ orders: null, trades: null });
   });

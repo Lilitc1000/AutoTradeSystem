@@ -11,26 +11,9 @@
 
 import type { QuoteSnapshot } from "../../api/market";
 import { barIntervalKey, type RealtimeBarPayload } from "../../lib/realtime_bar";
-import {
-  diagApplied,
-  diagDropped,
-  diagFlush,
-  diagQueued,
-} from "../../lib/market_diag";
-import {
-  isFinalFrame,
-  mergePendingBar,
-  mergePendingTick,
-  pendingBarFrames,
-  type PendingBar,
-  type PendingTick,
-} from "../../lib/realtime_queue";
-import {
-  REALTIME_FLUSH_BUDGET_MS,
-  REALTIME_FLUSH_FALLBACK_MS,
-  REALTIME_FLUSH_MAX_ITEMS,
-  TICK_SERIES_CAP,
-} from "./constants";
+import { diagApplied, diagDropped, diagFlush, diagQueued } from "../../lib/market_diag";
+import { isFinalFrame, mergePendingBar, mergePendingTick, pendingBarFrames, type PendingBar, type PendingTick } from "../../lib/realtime_queue";
+import { REALTIME_FLUSH_BUDGET_MS, REALTIME_FLUSH_FALLBACK_MS, REALTIME_FLUSH_MAX_ITEMS, TICK_SERIES_CAP } from "./constants";
 
 export interface RealtimeFlushDeps {
   /** 应用一条 tick（写 quotes + 分时序列，按账号隔离）。 */
@@ -175,22 +158,13 @@ export function createRealtimeFlush(deps: RealtimeFlushDeps) {
         jobs.push({ key, symbol, payload });
       }
     }
-    jobs.sort(
-      (left, right) =>
-        Number(isFinalFrame(right.payload)) - Number(isFinalFrame(left.payload)),
-    );
+    jobs.sort((left, right) => Number(isFinalFrame(right.payload)) - Number(isFinalFrame(left.payload)));
 
     // 只回填「尚未应用」的那部分帧：final 全部保留（同 key 可能连续定稿多根），
     // 末根也保留；已应用的帧不能整 entry 再塞回队列，否则下一轮会重复应用。
-    const deferred = new Map<
-      string,
-      { latest: RealtimeBarPayload | null; latestAt: number; finals: RealtimeBarPayload[] }
-    >();
+    const deferred = new Map<string, { latest: RealtimeBarPayload | null; latestAt: number; finals: RealtimeBarPayload[] }>();
     for (const job of jobs) {
-      const overBudget =
-        !force &&
-        (applied >= REALTIME_FLUSH_MAX_ITEMS ||
-          Date.now() - startedAt >= REALTIME_FLUSH_BUDGET_MS);
+      const overBudget = !force && (applied >= REALTIME_FLUSH_MAX_ITEMS || Date.now() - startedAt >= REALTIME_FLUSH_BUDGET_MS);
       if (overBudget) {
         // final 与末根顺延到下一帧；其余（forming/旧帧）直接丢弃并计数。
         const entry = bars.get(job.key);

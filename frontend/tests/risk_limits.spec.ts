@@ -63,9 +63,7 @@ describe("R-10 版本配置读取", () => {
   });
 
   it("后端生效值 risk_limits 优先用于当前版本展示", () => {
-    expect(
-      riskFormFromLimits({ max_symbol_margin_pct: "0.30", max_total_margin_pct: null }),
-    ).toEqual({
+    expect(riskFormFromLimits({ max_symbol_margin_pct: "0.30", max_total_margin_pct: null })).toEqual({
       symbolEnabled: true,
       symbolPercent: 30,
       totalEnabled: false,

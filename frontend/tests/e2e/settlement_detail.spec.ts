@@ -98,7 +98,7 @@ async function installSettlementMock(page: Page): Promise<string[]> {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": 'attachment; filename="settlement-7-20261110.csv"',
         },
-        body: "\uFEFF板块,序号\r\n\"资金状况\",1\r\n",
+        body: '\uFEFF板块,序号\r\n"资金状况",1\r\n',
       });
     }
     if (/^\/api\/trading\/settlements\/\d+$/.test(path)) {
@@ -161,10 +161,7 @@ test.describe("结算详情板块与 CSV 导出", () => {
     await expect(trades).toContainText("开仓");
 
     // 导出：文件名为后端 Content-Disposition 指定值。
-    const [download] = await Promise.all([
-      page.waitForEvent("download"),
-      page.getByTestId("settlement-export").click(),
-    ]);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("settlement-export").click()]);
     expect(download.suggestedFilename()).toBe("settlement-7-20261110.csv");
     expect(calls.some((item) => item.includes("/export.csv"))).toBe(true);
   });

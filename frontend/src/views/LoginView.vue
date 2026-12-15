@@ -35,13 +35,7 @@ async function submit() {
         <span class="dim">请登录</span>
       </template>
       <!-- S-12：登录失败只展示友好文案（5s 自动消失），API 原文不上屏 -->
-      <ErrorNotice
-        :message="errorMsg"
-        :auto-dismiss-ms="5000"
-        :busy="submitting"
-        data-testid="login-error"
-        @close="errorMsg = null"
-      />
+      <ErrorNotice :message="errorMsg" :auto-dismiss-ms="5000" :busy="submitting" data-testid="login-error" @close="errorMsg = null" />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
           <n-input
@@ -62,14 +56,7 @@ async function submit() {
           />
         </n-form-item>
         <n-form-item>
-          <n-button
-            type="primary"
-            :loading="submitting"
-            :disabled="!form.username || !form.password"
-            @click="submit"
-          >
-            登录
-          </n-button>
+          <n-button type="primary" :loading="submitting" :disabled="!form.username || !form.password" @click="submit"> 登录 </n-button>
         </n-form-item>
       </n-form>
     </n-card>

@@ -101,12 +101,8 @@ export function useStrategyDryRun(options: StrategyDryRunOptions) {
     dryRunHint.value = "已取消本次运行检查；未保存或启动任何内容。";
   }
 
-  const dryRunVerdictText = computed(() =>
-    dryRunReport.value ? verdictLabel(dryRunReport.value.verdict) : "",
-  );
-  const dryRunVerdictType = computed(() =>
-    dryRunReport.value ? verdictTagType(dryRunReport.value.verdict) : "warning",
-  );
+  const dryRunVerdictText = computed(() => (dryRunReport.value ? verdictLabel(dryRunReport.value.verdict) : ""));
+  const dryRunVerdictType = computed(() => (dryRunReport.value ? verdictTagType(dryRunReport.value.verdict) : "warning"));
   const dryRunSampleText = computed(() => sampleText(dryRunReport.value?.sample ?? null));
 
   return {

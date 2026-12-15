@@ -7,14 +7,7 @@
  */
 import { NTag } from "naive-ui";
 import type { StrategyStateEvent } from "../api/strategies";
-import {
-  categoryTagType,
-  eventCategory,
-  eventLabel,
-  eventSummary,
-  eventTimeText,
-  machineStateLabel,
-} from "../lib/instance_monitor";
+import { categoryTagType, eventCategory, eventLabel, eventSummary, eventTimeText, machineStateLabel } from "../lib/instance_monitor";
 
 const props = withDefaults(
   defineProps<{
@@ -60,15 +53,11 @@ function onLocate(event: StrategyStateEvent): void {
           <span v-if="metaMode === 'live' && event.symbol">品种 {{ event.symbol }}</span>
           <span v-if="event.rule_id">规则 {{ event.rule_id }}</span>
           <span v-if="metaMode === 'backtest' && event.timeframe">周期 {{ event.timeframe }}</span>
-          <span v-if="metaMode === 'backtest' && event.machine_state">
-            状态机 {{ machineStateLabel(event.machine_state) }}
-          </span>
+          <span v-if="metaMode === 'backtest' && event.machine_state"> 状态机 {{ machineStateLabel(event.machine_state) }} </span>
           <span v-if="event.phase">阶段 {{ event.phase }}</span>
           <span v-if="event.intent_id">意图 {{ event.intent_id }}</span>
           <span v-if="metaMode === 'backtest' && event.intent_status">意图状态 {{ event.intent_status }}</span>
-          <span v-if="metaMode === 'backtest' && typeof event.payload.cancel_reason === 'string'">
-            取消 {{ event.payload.cancel_reason }}
-          </span>
+          <span v-if="metaMode === 'backtest' && typeof event.payload.cancel_reason === 'string'"> 取消 {{ event.payload.cancel_reason }} </span>
         </div>
       </div>
     </div>

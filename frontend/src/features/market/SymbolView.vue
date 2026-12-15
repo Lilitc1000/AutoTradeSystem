@@ -134,13 +134,7 @@ const {
         <n-button size="tiny" type="primary" tertiary @click="$router.push('/accounts')">前往交易账号页</n-button>
       </div>
     </n-alert>
-    <n-alert
-      v-else-if="accountError && !accountErrorDismissed"
-      type="error"
-      closable
-      data-testid="account-error"
-      @close="accountErrorDismissed = true"
-    >
+    <n-alert v-else-if="accountError && !accountErrorDismissed" type="error" closable data-testid="account-error" @close="accountErrorDismissed = true">
       <div class="guide-row">
         <span>持仓数据加载失败：{{ errorText(accountError) }}</span>
         <n-button size="tiny" type="primary" tertiary data-testid="account-retry" @click="retryAccount">重试</n-button>
@@ -167,12 +161,7 @@ const {
             </button>
           </div>
           <div class="toolbar-actions">
-            <BarSourceBadge
-              v-if="chartMode === 'kline'"
-              :row="lastBar"
-              :environment="environment"
-              :interval="interval"
-            />
+            <BarSourceBadge v-if="chartMode === 'kline'" :row="lastBar" :environment="environment" :interval="interval" />
             <span v-if="protectiveCount > 0" class="toolbar-note num">保护中 {{ protectiveCount }}</span>
             <n-button
               size="tiny"
@@ -206,7 +195,7 @@ const {
           <span class="text-tertiary">
             （{{ barEventNotice.symbol }}
             <template v-if="barEventNotice.interval"> · {{ barEventNotice.interval }}</template>
-            <template v-if="barEventNotice.ts"> · {{ formatDateTime(barEventNotice.ts) }}</template>）
+            {{ barEventNotice.ts ? " · " + formatDateTime(barEventNotice.ts) : "" }}）
           </span>
         </n-alert>
 
@@ -222,15 +211,11 @@ const {
         <template v-else>
           <div v-if="tradeMarkerError" class="chart-mark-error" data-testid="chart-marker-error">
             <span>成交标记加载失败：{{ tradeMarkerError }}</span>
-            <n-button size="tiny" tertiary type="primary" data-testid="chart-marker-retry" @click="loadTradeMarkers">
-              重试
-            </n-button>
+            <n-button size="tiny" tertiary type="primary" data-testid="chart-marker-retry" @click="loadTradeMarkers"> 重试 </n-button>
           </div>
           <div v-if="rollEventError" class="chart-mark-error" data-testid="roll-events-error">
             <span>换月标记加载失败：{{ rollEventError }}</span>
-            <n-button size="tiny" tertiary type="primary" data-testid="roll-events-retry" @click="loadRollEvents">
-              重试
-            </n-button>
+            <n-button size="tiny" tertiary type="primary" data-testid="roll-events-retry" @click="loadRollEvents"> 重试 </n-button>
           </div>
           <!-- 换月事件是辅助信息：文件缺失/损坏/无事件只做轻量提示，不阻断行情。 -->
           <div
@@ -243,9 +228,7 @@ const {
           </div>
           <div v-if="protectiveError" class="chart-mark-error" data-testid="protective-lines-error">
             <span>保护单加载失败：{{ protectiveError }}</span>
-            <n-button size="tiny" tertiary type="primary" data-testid="protective-lines-retry" @click="loadProtectiveOrders">
-              重试
-            </n-button>
+            <n-button size="tiny" tertiary type="primary" data-testid="protective-lines-retry" @click="loadProtectiveOrders"> 重试 </n-button>
           </div>
           <KLineChart
             v-if="bars.length > 0"
@@ -273,14 +256,9 @@ const {
           <div class="rail-title">五档盘口</div>
           <OrderBook :quote="quote" />
         </div>
-        <n-alert
-          v-if="readOnly"
-          type="info"
-          :bordered="false"
-          data-testid="symbol-owner-readonly"
-          style="margin-bottom: 10px"
-        >
-          正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：交易操作已禁用，请先返回我的账号。
+        <n-alert v-if="readOnly" type="info" :bordered="false" data-testid="symbol-owner-readonly" style="margin-bottom: 10px">
+          正在查看
+          {{ ownerScope.ownerName ?? "他人账号" }}（只读）：交易操作已禁用，请先返回我的账号。
         </n-alert>
         <OrderPanel
           v-else

@@ -25,10 +25,7 @@ function uniqueUserId(): string {
   // 未来若加前缀/后缀，下面断言会立即失败，避免超长 422 被误判成产品缺陷。
   const id = `e2e${stamp}${String(_userIdSeq % 100).padStart(2, "0")}`;
   const bytes = Buffer.byteLength(id, "utf8");
-  expect(
-    bytes,
-    `uniqueUserId 生成的 "${id}" 为 ${bytes} 字节，超过 CTP user_id 上限 ${CTP_USER_ID_MAX_BYTES} 字节`,
-  ).toBeLessThanOrEqual(CTP_USER_ID_MAX_BYTES);
+  expect(bytes, `uniqueUserId 生成的 "${id}" 为 ${bytes} 字节，超过 CTP user_id 上限 ${CTP_USER_ID_MAX_BYTES} 字节`).toBeLessThanOrEqual(CTP_USER_ID_MAX_BYTES);
   return id;
 }
 
@@ -122,9 +119,7 @@ function field(page: Page, testId: string) {
 async function selectEnvironment(page: Page, choice: EnvironmentChoice): Promise<void> {
   const label = choice === "SIM" ? "仿真（SimNow/TTS 等）" : "实盘（真实资金）";
   await page.getByTestId("account-environment").click();
-  const option = page
-    .getByRole("option", { name: label })
-    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+  const option = page.getByRole("option", { name: label }).or(page.locator(".n-base-select-option").filter({ hasText: label }));
   await option.first().click();
 }
 
@@ -139,18 +134,11 @@ const CTP_SESSION_LABELS: Record<CtpSessionChoice, string> = {
 async function selectCtpSessionProfile(page: Page, choice: CtpSessionChoice): Promise<void> {
   const label = CTP_SESSION_LABELS[choice];
   await page.getByTestId("account-ctp-session-select").click();
-  const option = page
-    .getByRole("option", { name: label })
-    .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+  const option = page.getByRole("option", { name: label }).or(page.locator(".n-base-select-option").filter({ hasText: label }));
   await option.first().click();
 }
 
-async function fillAccountForm(
-  page: Page,
-  name: string,
-  userId: string,
-  brokerId = "9999",
-): Promise<void> {
+async function fillAccountForm(page: Page, name: string, userId: string, brokerId = "9999"): Promise<void> {
   await field(page, "account-name").fill(name);
   await field(page, "account-broker-id").fill(brokerId);
   await field(page, "account-user-id").fill(userId);
@@ -161,12 +149,7 @@ async function fillAccountForm(
   await field(page, "account-trade-front").fill("tcp://182.254.243.31:30001");
 }
 
-async function addAccount(
-  page: Page,
-  name: string,
-  userId: string,
-  opts: { brokerId?: string; environment?: EnvironmentChoice } = {},
-): Promise<void> {
+async function addAccount(page: Page, name: string, userId: string, opts: { brokerId?: string; environment?: EnvironmentChoice } = {}): Promise<void> {
   await page.getByTestId("account-create").click();
   await fillAccountForm(page, name, userId, opts.brokerId);
   if (opts.environment) await selectEnvironment(page, opts.environment);
@@ -177,9 +160,7 @@ async function addAccount(
 async function switchViaTopBar(page: Page, name: string): Promise<void> {
   await page.getByTestId("account-switcher").click();
   // S-11：切换器只显示 name（不暴露资金账号）。
-  const option = page
-    .getByRole("option", { name })
-    .or(page.locator(".n-base-select-option").filter({ hasText: name }));
+  const option = page.getByRole("option", { name }).or(page.locator(".n-base-select-option").filter({ hasText: name }));
   await option.first().click();
 }
 
@@ -279,9 +260,7 @@ test.describe("交易账号：添加与切换", () => {
       // 行内容换行/堆叠，不允许页面或列表卡产生横向滚动。
       const overflow = await page.evaluate(() => ({
         doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        list:
-          document.querySelector(".account-list")!.scrollWidth -
-          document.querySelector(".account-list")!.clientWidth,
+        list: document.querySelector(".account-list")!.scrollWidth - document.querySelector(".account-list")!.clientWidth,
       }));
       expect(overflow.doc, `${width}px 页面横向溢出`).toBeLessThanOrEqual(1);
       expect(overflow.list, `${width}px 列表横向溢出`).toBeLessThanOrEqual(1);
@@ -347,9 +326,7 @@ test.describe("交易账号：添加与切换", () => {
       await page.getByTestId("account-save").click();
 
       await expect(page.getByTestId("accounts-error")).toContainText("请填写：认证码");
-      expect(createRequests, `AuthCode 为 "${emptyValue}" 时不应发起 POST /api/accounts`).toBe(
-        before,
-      );
+      expect(createRequests, `AuthCode 为 "${emptyValue}" 时不应发起 POST /api/accounts`).toBe(before);
       await expect(page.getByTestId("account-row").filter({ hasText: name })).toHaveCount(0);
 
       // 关闭弹窗，下一轮从干净状态重新打开
@@ -373,11 +350,7 @@ test.describe("交易账号：添加与切换", () => {
     await expect(field(page, "account-auth-code")).toHaveAttribute("placeholder", "留空则不修改");
     await expect(page.getByTestId("account-auth-code-hint")).toContainText("留空则不修改");
 
-    const updateRequest = page.waitForRequest(
-      (req) =>
-        req.method() === "PUT" &&
-        /\/api\/accounts\/\d+$/.test(new URL(req.url()).pathname),
-    );
+    const updateRequest = page.waitForRequest((req) => req.method() === "PUT" && /\/api\/accounts\/\d+$/.test(new URL(req.url()).pathname));
     await page.getByTestId("account-save").click();
     const request = await updateRequest;
     // 留空 = 省略 auth_code；提交空串会被后端 422
@@ -406,9 +379,7 @@ test.describe("交易账号：添加与切换", () => {
     await cardB.getByTestId("account-activate").click();
     const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
     await expect(modal).toBeVisible();
-    await expect(modal.getByTestId("account-switch-active-instances")).toContainText(
-      "有 1 个策略实例正在运行",
-    );
+    await expect(modal.getByTestId("account-switch-active-instances")).toContainText("有 1 个策略实例正在运行");
     await expect(modal).toContainText("之后需在新账号手动启动");
 
     // 取消不改 active
@@ -417,11 +388,7 @@ test.describe("交易账号：添加与切换", () => {
 
     await cardB.getByTestId("account-activate").click();
     await expect(modal).toBeVisible();
-    const activateRequest = page.waitForRequest(
-      (req) =>
-        req.method() === "POST" &&
-        /\/api\/accounts\/\d+\/activate$/.test(new URL(req.url()).pathname),
-    );
+    const activateRequest = page.waitForRequest((req) => req.method() === "POST" && /\/api\/accounts\/\d+\/activate$/.test(new URL(req.url()).pathname));
     await modal.getByTestId("account-switch-stop-instances").click();
     const request = await activateRequest;
     expect(request.postDataJSON()).toMatchObject({ stop_instances: true });
@@ -444,9 +411,7 @@ test.describe("交易账号：添加与切换", () => {
 
     await cardB.getByTestId("account-activate").click();
     const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
-    await expect(modal.getByTestId("account-switch-old-account-data")).toContainText(
-      "旧账号仍有 2 个持仓 / 1 个挂单",
-    );
+    await expect(modal.getByTestId("account-switch-old-account-data")).toContainText("旧账号仍有 2 个持仓 / 1 个挂单");
     await expect(modal).toContainText("不会迁移到新账号");
     await expect(modal).toContainText("需切回旧账号自行处理");
     await expect(modal.getByTestId("account-switch-confirm")).toHaveText("仍要切换");
@@ -481,9 +446,7 @@ test.describe("交易账号：添加与切换", () => {
 
     await card.getByTestId("account-activate").click();
     const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
-    await expect(modal.getByTestId("account-switch-data-unavailable")).toContainText(
-      "无法确认旧账号持仓/挂单，请自行核对",
-    );
+    await expect(modal.getByTestId("account-switch-data-unavailable")).toContainText("无法确认旧账号持仓/挂单，请自行核对");
     await expect(modal.getByTestId("account-switch-confirm")).toBeVisible();
     await modal.getByTestId("account-switch-cancel").click();
   });
@@ -522,11 +485,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(page.getByTestId("account-env-readonly-hint")).toContainText("环境创建后不可修改");
     await expect(page.getByTestId("account-environment")).toHaveCount(0);
 
-    const updateRequest = page.waitForRequest(
-      (req) =>
-        req.method() === "PUT" &&
-        new URL(req.url()).pathname === `/api/accounts/${created.id}`,
-    );
+    const updateRequest = page.waitForRequest((req) => req.method() === "PUT" && new URL(req.url()).pathname === `/api/accounts/${created.id}`);
     await page.getByTestId("account-save").click();
     const request = await updateRequest;
     expect(request.postDataJSON()).not.toHaveProperty("environment");
@@ -555,16 +514,10 @@ test.describe("交易账号：环境（B-014）", () => {
     await expect(modal).toContainText("有绑定实例会被拒绝");
 
     await modal.getByTestId("account-correct-env-select").click();
-    const option = page
-      .getByRole("option", { name: "实盘（真实资金）" })
-      .or(page.locator(".n-base-select-option").filter({ hasText: "实盘（真实资金）" }));
+    const option = page.getByRole("option", { name: "实盘（真实资金）" }).or(page.locator(".n-base-select-option").filter({ hasText: "实盘（真实资金）" }));
     await option.first().click();
     await modal.getByTestId("account-correct-reason").locator("textarea").fill("E2E：创建时未选择环境");
-    const patchRequest = page.waitForRequest(
-      (req) =>
-        req.method() === "PATCH" &&
-        new URL(req.url()).pathname === `/api/accounts/${account.id}/environment`,
-    );
+    const patchRequest = page.waitForRequest((req) => req.method() === "PATCH" && new URL(req.url()).pathname === `/api/accounts/${account.id}/environment`);
     await modal.getByTestId("account-correct-submit").click();
     const request = await patchRequest;
     expect(request.postDataJSON()).toMatchObject({
@@ -616,9 +569,7 @@ test.describe("交易账号：环境（B-014）", () => {
     await modal.getByTestId("account-correct-reason").locator("textarea").fill("E2E：误选环境");
     await modal.getByTestId("account-correct-submit").click();
 
-    await expect(modal.getByTestId("account-correct-error")).toContainText(
-      "该账号已有 1 个绑定实例，不能纠正环境",
-    );
+    await expect(modal.getByTestId("account-correct-error")).toContainText("该账号已有 1 个绑定实例，不能纠正环境");
     await expect(modal).toBeVisible();
     // 环境未被修改
     await modal.getByTestId("account-correct-cancel").click();
@@ -627,9 +578,7 @@ test.describe("交易账号：环境（B-014）", () => {
 
   test("owner 无纠正入口：环境编辑只读", async ({ page }) => {
     // 角色来自 /api/auth/me；mock 后 reload 让 auth store 重新 bootstrap。
-    await page.route(/\/api\/auth\/me$/, (route) =>
-      route.fulfill({ json: { username: "e2e_owner", role: "user" } }),
-    );
+    await page.route(/\/api\/auth\/me$/, (route) => route.fulfill({ json: { username: "e2e_owner", role: "user" } }));
     await page.reload();
     await expect(page.getByRole("heading", { name: "交易账号", level: 1 })).toBeVisible();
 
@@ -684,9 +633,7 @@ test.describe("交易账号：CTP 服务窗口", () => {
     // 下拉提供三档；DAY_ONLY 只需前端可选（后端枚举可能尚未合并，本用例不提交它）
     await page.getByTestId("account-ctp-session-select").click();
     for (const label of Object.values(CTP_SESSION_LABELS)) {
-      const option = page
-        .getByRole("option", { name: label })
-        .or(page.locator(".n-base-select-option").filter({ hasText: label }));
+      const option = page.getByRole("option", { name: label }).or(page.locator(".n-base-select-option").filter({ hasText: label }));
       await expect(option.first()).toBeVisible();
     }
     // 弹层已展开，直接选回 STANDARD 关闭（值不变），避免重复点击切换器的时序差异。
@@ -697,9 +644,7 @@ test.describe("交易账号：CTP 服务窗口", () => {
       .click();
 
     await fillAccountForm(page, name, userId);
-    const createRequest = page.waitForRequest(
-      (req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts",
-    );
+    const createRequest = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts");
     await page.getByTestId("account-save").click();
     const createdRequest = await createRequest;
     expect(createdRequest.postDataJSON()).toMatchObject({ ctp_session_profile: "STANDARD" });
@@ -713,11 +658,7 @@ test.describe("交易账号：CTP 服务窗口", () => {
     // 编辑：改为 7×24 并提交
     await card.getByTestId("account-edit").click();
     await selectCtpSessionProfile(page, "SIMNOW_7X24");
-    const updateRequest = page.waitForRequest(
-      (req) =>
-        req.method() === "PUT" &&
-        new URL(req.url()).pathname === `/api/accounts/${created.id}`,
-    );
+    const updateRequest = page.waitForRequest((req) => req.method() === "PUT" && new URL(req.url()).pathname === `/api/accounts/${created.id}`);
     await page.getByTestId("account-save").click();
     const updatedRequest = await updateRequest;
     expect(updatedRequest.postDataJSON()).toMatchObject({ ctp_session_profile: "SIMNOW_7X24" });
@@ -769,11 +710,7 @@ test.describe("交易账号：CTP 服务窗口", () => {
  */
 const E2E_ACCOUNT_PREFIX = `E2E-R25-${Date.now()}`;
 
-async function fillAccountWithoutAuth(
-  page: Page,
-  name: string,
-  userId: string,
-): Promise<void> {
+async function fillAccountWithoutAuth(page: Page, name: string, userId: string): Promise<void> {
   await field(page, "account-name").fill(name);
   await field(page, "account-broker-id").fill("9999");
   await field(page, "account-user-id").fill(userId);
@@ -799,16 +736,12 @@ test.describe("交易账号：认证开关（R-25）", () => {
     await expect(page.getByTestId("account-auth-required-hint")).toContainText("可为空");
     await expect(field(page, "account-auth-code")).toHaveValue("");
     await expect(field(page, "account-app-id")).toHaveValue("");
-    await expect(
-      page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk"),
-    ).toHaveCount(0);
+    await expect(page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk")).toHaveCount(0);
 
     const name = `${E2E_ACCOUNT_PREFIX}-NSIGHT`;
     const userId = uniqueUserId();
     await fillAccountWithoutAuth(page, name, userId);
-    const createRequest = page.waitForRequest(
-      (req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts",
-    );
+    const createRequest = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/accounts");
     await page.getByTestId("account-save").click();
     const request = await createRequest;
     expect(request.postDataJSON()).toMatchObject({
@@ -847,17 +780,12 @@ test.describe("交易账号：认证开关（R-25）", () => {
     await expect(field(page, "account-auth-code")).toHaveValue("");
     await expect(page.getByTestId("account-auth-required-hint")).toContainText("可为空");
     await expect(page.getByTestId("account-auth-required-edit-hint")).toContainText("AppID 清空");
-    await expect(
-      page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk"),
-    ).toHaveCount(0);
+    await expect(page.locator(".n-form-item").filter({ hasText: "AuthCode" }).locator(".n-form-item-label__asterisk")).toHaveCount(0);
 
     // false→true 缺 AppID/AuthCode：前端直接中文提示，不发起 PUT。
     let putRequests = 0;
     page.on("request", (req) => {
-      if (
-        req.method() === "PUT" &&
-        new URL(req.url()).pathname === `/api/accounts/${created.id}`
-      ) {
+      if (req.method() === "PUT" && new URL(req.url()).pathname === `/api/accounts/${created.id}`) {
         putRequests += 1;
       }
     });

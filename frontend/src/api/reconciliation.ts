@@ -22,15 +22,7 @@ import { createApiRequester, scopeQuery } from "./request";
 
 /** 与后端 `ReconcileFailureClass` 保持一致；未知值由渲染层兜底为 UNKNOWN。 */
 export type ReconcileFailureClass =
-  | "NONE"
-  | "QUERY_UNAVAILABLE"
-  | "LOCAL_DB"
-  | "LOCAL_REDIS"
-  | "SCHEMA_MISMATCH"
-  | "CONFIG_ERROR"
-  | "BROKER_DIFF"
-  | "EXTERNAL_BACKFILL"
-  | "UNKNOWN";
+  "NONE" | "QUERY_UNAVAILABLE" | "LOCAL_DB" | "LOCAL_REDIS" | "SCHEMA_MISMATCH" | "CONFIG_ERROR" | "BROKER_DIFF" | "EXTERNAL_BACKFILL" | "UNKNOWN";
 
 /** 后端 status：ready/error/unknown，启动预检失败时为 degraded。 */
 export type ReconcileState = "ready" | "degraded" | "error" | "unknown";
@@ -100,10 +92,7 @@ const req = createApiRequester("/api/trading/reconciliation", {
 export const reconciliationApi = {
   /** 只读：查询单账号或按 owner/全量聚合的对账状态。 */
   get: (query: ReconciliationQuery = {}) =>
-    req<ReconciliationView>(
-      "GET",
-      scopeQuery(query.accountId, query.ownerId, query.aggregate),
-      undefined,
-      { signal: query.signal },
-    ),
+    req<ReconciliationView>("GET", scopeQuery(query.accountId, query.ownerId, query.aggregate), undefined, {
+      signal: query.signal,
+    }),
 };

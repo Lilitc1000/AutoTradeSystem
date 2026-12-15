@@ -55,35 +55,14 @@ function binding(inst: StrategyInstance) {
         <n-tag size="small" :bordered="false" :type="statusType(inst.status)">
           {{ strategyInstanceStatusLabel(inst.status) }}
         </n-tag>
-        <RollPlanTag
-          v-if="planOf(inst)"
-          kind="ROLLING"
-          label="换月中"
-          :plan-id="planOf(inst)!.plan_id"
-          test-id="instance-rolling-tag"
-        />
-        <router-link
-          v-if="planOf(inst)"
-          :to="rollsPath(planOf(inst)!.plan_id)"
-          class="instance-roll-link"
-          data-testid="instance-roll-link"
-        >
+        <RollPlanTag v-if="planOf(inst)" kind="ROLLING" label="换月中" :plan-id="planOf(inst)!.plan_id" test-id="instance-rolling-tag" />
+        <router-link v-if="planOf(inst)" :to="rollsPath(planOf(inst)!.plan_id)" class="instance-roll-link" data-testid="instance-roll-link">
           最近移仓计划
         </router-link>
-        <n-tag
-          v-if="binding(inst).environment"
-          size="small"
-          :bordered="false"
-          :type="binding(inst).tagType"
-          data-testid="instance-env-tag"
-        >
+        <n-tag v-if="binding(inst).environment" size="small" :bordered="false" :type="binding(inst).tagType" data-testid="instance-env-tag">
           {{ binding(inst).environmentLabel }}
         </n-tag>
-        <span
-          class="instance-binding"
-          :class="{ 'instance-binding-empty': !binding(inst).bound }"
-          data-testid="instance-binding"
-        >
+        <span class="instance-binding" :class="{ 'instance-binding-empty': !binding(inst).bound }" data-testid="instance-binding">
           {{ binding(inst).bound ? `绑定 ${binding(inst).label}` : "未绑定账号" }}
         </span>
       </div>
@@ -94,7 +73,9 @@ function binding(inst: StrategyInstance) {
         <span class="num">{{ frozenRiskText(inst) }}</span>
         <span>最近 K 线 {{ fmtTime(inst.last_bar_ts) }}</span>
       </div>
-      <div v-if="inst.last_error" class="instance-error">{{ humanizePendingText(inst.last_error) }}</div>
+      <div v-if="inst.last_error" class="instance-error">
+        {{ humanizePendingText(inst.last_error) }}
+      </div>
     </div>
     <n-space>
       <n-button size="tiny" @click="emit('logs', inst)">日志</n-button>
@@ -102,11 +83,7 @@ function binding(inst: StrategyInstance) {
         size="tiny"
         :type="isActiveInstanceStatus(inst.status) ? 'error' : 'primary'"
         :loading="props.busyInstance === inst.instance_id"
-        :disabled="
-          props.busyInstance !== null ||
-          props.busy !== '' ||
-          (props.legacy && !isActiveInstanceStatus(inst.status))
-        "
+        :disabled="props.busyInstance !== null || props.busy !== '' || (props.legacy && !isActiveInstanceStatus(inst.status))"
         :title="
           props.legacy && !isActiveInstanceStatus(inst.status)
             ? '历史策略需迁移后运行'

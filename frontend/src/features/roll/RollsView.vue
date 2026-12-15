@@ -12,23 +12,7 @@
  *
  *  页面壳只保留布局；状态与动作在 `composables/useRollsPage`。
  */
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NCheckbox,
-  NDrawer,
-  NDrawerContent,
-  NEmpty,
-  NForm,
-  NFormItem,
-  NInput,
-  NModal,
-  NSelect,
-  NSpace,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NCard, NCheckbox, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
 import { severityLabel } from "../../lib/status_text";
 import { useRollsPage } from "./composables/useRollsPage";
@@ -119,14 +103,10 @@ const {
       <div class="page-head">
         <div>
           <div class="page-title">换月</div>
-          <div class="page-sub">
-            主力切换自动移仓 · 先平旧后开新 · 目标执行周期 · 仅生成计划，不追价
-          </div>
+          <div class="page-sub">主力切换自动移仓 · 先平旧后开新 · 目标执行周期 · 仅生成计划，不追价</div>
         </div>
         <n-space>
-          <span v-if="lastUpdatedAt" class="updated-at num">
-            更新于 {{ formatTime(lastUpdatedAt) }}
-          </span>
+          <span v-if="lastUpdatedAt" class="updated-at num"> 更新于 {{ formatTime(lastUpdatedAt) }} </span>
           <n-button size="small" data-testid="rolls-refresh" @click="refresh()">刷新</n-button>
           <n-button
             size="small"
@@ -141,24 +121,12 @@ const {
         </n-space>
       </div>
 
-      <n-alert
-        v-if="readOnly"
-        type="info"
-        :bordered="false"
-        class="page-alert"
-        data-testid="rolls-owner-readonly"
-      >
-        正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：换月计划按交易账号展示，
-        请返回我的账号后操作。
+      <n-alert v-if="readOnly" type="info" :bordered="false" class="page-alert" data-testid="rolls-owner-readonly">
+        正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：换月计划按交易账号展示， 请返回我的账号后操作。
       </n-alert>
 
       <!-- 加载失败必须常驻可重试：可关闭会让 rows 为空时误落空态并露出创建入口。 -->
-      <n-alert
-        v-if="error"
-        type="error"
-        class="page-alert"
-        data-testid="rolls-error"
-      >
+      <n-alert v-if="error" type="error" class="page-alert" data-testid="rolls-error">
         <div class="alert-row">
           <span>{{ errorText(error) }}</span>
           <n-button size="tiny" tertiary data-testid="rolls-retry" @click="refresh()">重试</n-button>
@@ -211,9 +179,7 @@ const {
         <div v-else-if="noActiveAccount" class="empty-block" data-testid="no-active-account">
           <n-empty description="未激活交易账号，无法查看或创建换月计划">
             <template #extra>
-              <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')">
-                前往交易账号页
-              </n-button>
+              <n-button size="small" type="primary" tertiary @click="$router.push('/accounts')"> 前往交易账号页 </n-button>
             </template>
           </n-empty>
         </div>
@@ -235,14 +201,7 @@ const {
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="row in rows"
-                :key="row.plan_id"
-                data-testid="rolls-row"
-                :data-plan-id="row.plan_id"
-                class="roll-row"
-                @click="openDetail(row)"
-              >
+              <tr v-for="row in rows" :key="row.plan_id" data-testid="rolls-row" :data-plan-id="row.plan_id" class="roll-row" @click="openDetail(row)">
                 <td class="dim">{{ accountName(row.account_id) }}</td>
                 <td class="symbol">{{ row.symbol }}</td>
                 <td class="num">{{ row.old_contract }} → {{ row.new_contract }}</td>
@@ -254,9 +213,7 @@ const {
                 <td class="num">
                   {{ fmt(row.planned_qty, 0) }} / {{ fmt(row.close_filled, 0) }} /
                   {{ fmt(row.open_filled, 0) }}
-                  <span v-if="Number(row.reduced_qty) > 0" class="dim">
-                    缩量 {{ fmt(row.reduced_qty, 0) }}
-                  </span>
+                  <span v-if="Number(row.reduced_qty) > 0" class="dim"> 缩量 {{ fmt(row.reduced_qty, 0) }} </span>
                 </td>
                 <td>
                   <n-tag size="small" :bordered="false" :type="statusType(row.status)">
@@ -271,39 +228,12 @@ const {
                 </td>
                 <td class="actions" @click.stop>
                   <n-space :size="4" justify="end">
-                    <n-button
-                      size="tiny"
-                      data-testid="rolls-detail"
-                      @click="openDetail(row)"
-                    >
-                      详情
-                    </n-button>
-                    <n-button
-                      v-if="canRetry(row)"
-                      size="tiny"
-                      data-testid="rolls-retry-action"
-                      @click="openAction('retry', row)"
-                    >
-                      重试
-                    </n-button>
-                    <n-button
-                      v-if="canResolve(row)"
-                      size="tiny"
-                      type="warning"
-                      tertiary
-                      data-testid="rolls-resolve-action"
-                      @click="openAction('resolve', row)"
-                    >
+                    <n-button size="tiny" data-testid="rolls-detail" @click="openDetail(row)"> 详情 </n-button>
+                    <n-button v-if="canRetry(row)" size="tiny" data-testid="rolls-retry-action" @click="openAction('retry', row)"> 重试 </n-button>
+                    <n-button v-if="canResolve(row)" size="tiny" type="warning" tertiary data-testid="rolls-resolve-action" @click="openAction('resolve', row)">
                       人工解决
                     </n-button>
-                    <n-button
-                      v-if="canCancel(row)"
-                      size="tiny"
-                      type="error"
-                      tertiary
-                      data-testid="rolls-cancel-action"
-                      @click="openAction('cancel', row)"
-                    >
+                    <n-button v-if="canCancel(row)" size="tiny" type="error" tertiary data-testid="rolls-cancel-action" @click="openAction('cancel', row)">
                       取消
                     </n-button>
                   </n-space>
@@ -323,33 +253,20 @@ const {
         <div v-else class="empty-block" data-testid="rolls-empty">
           <n-empty description="暂无换月计划">
             <template #extra>
-              <n-button size="small" data-testid="rolls-empty-create" @click="openCreate">
-                预检 / 创建计划
-              </n-button>
+              <n-button size="small" data-testid="rolls-empty-create" @click="openCreate"> 预检 / 创建计划 </n-button>
             </template>
           </n-empty>
         </div>
       </n-card>
 
       <!-- 详情抽屉：腿 / 成交 / 成本（NOT_APPLICABLE → 不适用）/ 事件 / 风险 -->
-      <n-drawer
-        v-model:show="showDetail"
-        :width="drawerWidth"
-        placement="right"
-        @after-leave="clearDetail"
-      >
+      <n-drawer v-model:show="showDetail" :width="drawerWidth" placement="right" @after-leave="clearDetail">
         <n-drawer-content :title="detailTitle" closable data-testid="rolls-detail-drawer">
           <n-spin :show="detailLoading">
             <n-alert v-if="detailError" type="error" class="page-alert" data-testid="rolls-detail-error">
               <div class="alert-row">
                 <span>{{ errorText(detailError) }}</span>
-                <n-button
-                  size="tiny"
-                  tertiary
-                  @click="activePlanId && loadDetail(activePlanId)"
-                >
-                  重试
-                </n-button>
+                <n-button size="tiny" tertiary @click="activePlanId && loadDetail(activePlanId)"> 重试 </n-button>
               </div>
             </n-alert>
             <n-empty v-else-if="!detail" description="暂无详情" />
@@ -358,9 +275,7 @@ const {
                 <n-tag size="small" :bordered="false" :type="statusType(detail.status)">
                   {{ statusLabel(detail.status) }}
                 </n-tag>
-                <n-tag size="small" :bordered="false">
-                  {{ directionLabel(detail.direction) }}头
-                </n-tag>
+                <n-tag size="small" :bordered="false"> {{ directionLabel(detail.direction) }}头 </n-tag>
                 <n-tag size="small" :bordered="false">
                   {{ ownershipLabel(detail.ownership_kind) }}
                 </n-tag>
@@ -373,22 +288,25 @@ const {
               <div class="detail-grid">
                 <div><span class="label">账号</span>{{ accountName(detail.account_id) }}</div>
                 <div><span class="label">品种</span>{{ detail.symbol }}</div>
-                <div class="num"><span class="label">旧 → 新</span>{{ detail.old_contract }} → {{ detail.new_contract }}</div>
-                <div class="num"><span class="label">计划 / 已平 / 已开</span>{{ fmt(detail.planned_qty, 0) }} / {{ fmt(detail.close_filled, 0) }} / {{ fmt(detail.open_filled, 0) }}</div>
+                <div class="num">
+                  <span class="label">旧 → 新</span>{{ detail.old_contract }} →
+                  {{ detail.new_contract }}
+                </div>
+                <div class="num">
+                  <span class="label">计划 / 已平 / 已开</span>{{ fmt(detail.planned_qty, 0) }} / {{ fmt(detail.close_filled, 0) }} /
+                  {{ fmt(detail.open_filled, 0) }}
+                </div>
                 <div class="num"><span class="label">事件时间</span>{{ formatTime(detail.event_ts) }}</div>
                 <div class="num"><span class="label">检测时间</span>{{ formatTime(detail.detected_at) }}</div>
                 <div class="num"><span class="label">目标执行周期</span>{{ formatTime(detail.target_exec_bar_ts) }}</div>
-                <div class="num"><span class="label">开始 / 结束</span>{{ formatTime(detail.started_at) }} / {{ formatTime(detail.finished_at) }}</div>
+                <div class="num">
+                  <span class="label">开始 / 结束</span>{{ formatTime(detail.started_at) }} /
+                  {{ formatTime(detail.finished_at) }}
+                </div>
                 <div class="num"><span class="label">尝试次数</span>{{ detail.attempts }}</div>
               </div>
 
-              <n-alert
-                v-if="detail.last_error"
-                type="warning"
-                :bordered="false"
-                class="page-alert"
-                data-testid="rolls-detail-last-error"
-              >
+              <n-alert v-if="detail.last_error" type="warning" :bordered="false" class="page-alert" data-testid="rolls-detail-last-error">
                 失败/人工原因：{{ lastErrorText(detail) }}
               </n-alert>
 
@@ -399,8 +317,14 @@ const {
               <details class="secondary-group" data-testid="rolls-detail-secondary">
                 <summary data-testid="rolls-detail-secondary-toggle">成本口径与持仓构成</summary>
                 <div class="detail-grid secondary">
-                  <div class="num"><span class="label">策略 / 手工 / 系统外</span>{{ fmt(detail.strategy_qty, 0) }} / {{ fmt(detail.manual_qty, 0) }} / {{ fmt(detail.external_qty, 0) }}</div>
-                  <div class="num"><span class="label">无均价仓 / 缩量</span>{{ fmt(detail.cost_unknown_qty, 0) }} / {{ fmt(detail.reduced_qty, 0) }}</div>
+                  <div class="num">
+                    <span class="label">策略 / 手工 / 系统外</span>{{ fmt(detail.strategy_qty, 0) }} / {{ fmt(detail.manual_qty, 0) }} /
+                    {{ fmt(detail.external_qty, 0) }}
+                  </div>
+                  <div class="num">
+                    <span class="label">无均价仓 / 缩量</span>{{ fmt(detail.cost_unknown_qty, 0) }} /
+                    {{ fmt(detail.reduced_qty, 0) }}
+                  </div>
                   <div class="num"><span class="label">成本口径</span>{{ costSourceText(detail.cost_basis_source) }}</div>
                   <div class="num"><span class="label">成本基准价</span>{{ costPriceText(detail.cost_basis_price) }}</div>
                   <div class="num"><span class="label">计划 ID</span>{{ detail.plan_id }}</div>
@@ -478,14 +402,7 @@ const {
               </ul>
 
               <div class="detail-actions">
-                <n-button
-                  v-if="canRetry(detail)"
-                  size="small"
-                  data-testid="rolls-detail-retry"
-                  @click="openAction('retry', detail)"
-                >
-                  重试
-                </n-button>
+                <n-button v-if="canRetry(detail)" size="small" data-testid="rolls-detail-retry" @click="openAction('retry', detail)"> 重试 </n-button>
                 <n-button
                   v-if="canResolve(detail)"
                   size="small"
@@ -496,14 +413,7 @@ const {
                 >
                   人工解决
                 </n-button>
-                <n-button
-                  v-if="canCancel(detail)"
-                  size="small"
-                  type="error"
-                  tertiary
-                  data-testid="rolls-detail-cancel"
-                  @click="openAction('cancel', detail)"
-                >
+                <n-button v-if="canCancel(detail)" size="small" type="error" tertiary data-testid="rolls-detail-cancel" @click="openAction('cancel', detail)">
                   取消计划
                 </n-button>
               </div>
@@ -525,14 +435,11 @@ const {
         <n-form label-placement="top" size="small">
           <n-form-item label="计划">
             <span class="readonly-value num" data-testid="rolls-action-target">
-              {{ actionTarget?.symbol }} · {{ actionTarget?.old_contract }} →
-              {{ actionTarget?.new_contract }} · {{ actionTarget ? statusLabel(actionTarget.status) : "" }}
+              {{ actionTarget?.symbol }} · {{ actionTarget?.old_contract }} → {{ actionTarget?.new_contract }} ·
+              {{ actionTarget ? statusLabel(actionTarget.status) : "" }}
             </span>
           </n-form-item>
-          <n-form-item
-            :label="actionReasonRequired ? '处理原因（必填）' : '原因（可选）'"
-            :required="actionReasonRequired"
-          >
+          <n-form-item :label="actionReasonRequired ? '处理原因（必填）' : '原因（可选）'" :required="actionReasonRequired">
             <n-input
               v-model:value="actionReason"
               type="textarea"
@@ -551,12 +458,7 @@ const {
         <template #footer>
           <n-space justify="end">
             <n-button :disabled="actionSubmitting" @click="showAction = false">取消</n-button>
-            <n-button
-              type="primary"
-              :loading="actionSubmitting"
-              data-testid="rolls-action-submit"
-              @click="submitAction"
-            >
+            <n-button type="primary" :loading="actionSubmitting" data-testid="rolls-action-submit" @click="submitAction">
               {{ actionMeta.positive }}
             </n-button>
           </n-space>
@@ -578,49 +480,25 @@ const {
             <span class="readonly-value">{{ formAccountName }}</span>
           </n-form-item>
           <n-form-item label="品种" required>
-            <n-input
-              v-model:value="formSymbol"
-              placeholder="如 rb"
-              maxlength="32"
-              data-testid="rolls-form-symbol"
-            />
+            <n-input v-model:value="formSymbol" placeholder="如 rb" maxlength="32" data-testid="rolls-form-symbol" />
           </n-form-item>
           <n-form-item label="旧合约" required>
-            <n-input
-              v-model:value="formOld"
-              placeholder="如 rb2701"
-              maxlength="32"
-              data-testid="rolls-form-old"
-            />
+            <n-input v-model:value="formOld" placeholder="如 rb2701" maxlength="32" data-testid="rolls-form-old" />
           </n-form-item>
           <n-form-item label="新合约" required>
-            <n-input
-              v-model:value="formNew"
-              placeholder="如 rb2705"
-              maxlength="32"
-              data-testid="rolls-form-new"
-            />
+            <n-input v-model:value="formNew" placeholder="如 rb2705" maxlength="32" data-testid="rolls-form-new" />
           </n-form-item>
           <n-form-item>
-            <n-checkbox v-model:checked="dryRun" data-testid="rolls-form-dry-run">
-              仅预检（dry_run）· 不创建计划
-            </n-checkbox>
+            <n-checkbox v-model:checked="dryRun" data-testid="rolls-form-dry-run"> 仅预检（dry_run）· 不创建计划 </n-checkbox>
           </n-form-item>
           <div class="form-hint">
-            预检只读取持仓/事件并返回计划数量与阻断原因，无副作用。
-            真实创建<strong>只生成计划（等待执行周期）</strong>，不在收盘后下单；
+            预检只读取持仓/事件并返回计划数量与阻断原因，无副作用。 真实创建<strong>只生成计划（等待执行周期）</strong>，不在收盘后下单；
             实际移仓由执行器在下一个目标执行周期完成。
           </div>
           <n-alert v-if="formError" type="error" class="modal-alert" data-testid="rolls-form-error">
             {{ formError }}
           </n-alert>
-          <n-alert
-            v-if="blockedReasons.length > 0"
-            type="warning"
-            :bordered="false"
-            class="modal-alert"
-            data-testid="rolls-blocked-reasons"
-          >
+          <n-alert v-if="blockedReasons.length > 0" type="warning" :bordered="false" class="modal-alert" data-testid="rolls-blocked-reasons">
             <div class="blocked-title">预检阻断原因</div>
             <ul class="reason-list">
               <li v-for="reason in blockedReasons" :key="reason">{{ reason }}</li>
@@ -630,37 +508,22 @@ const {
 
         <div v-if="preview" class="preview-box" data-testid="rolls-preview-result">
           <div class="preview-head">
-            <n-tag
-              v-if="preview.executable && !preview.manual_required"
-              size="small"
-              type="success"
-              :bordered="false"
-            >
-              预检通过
-            </n-tag>
-            <n-tag v-else-if="preview.manual_required" size="small" type="warning" :bordered="false">
-              需人工处理
-            </n-tag>
+            <n-tag v-if="preview.executable && !preview.manual_required" size="small" type="success" :bordered="false"> 预检通过 </n-tag>
+            <n-tag v-else-if="preview.manual_required" size="small" type="warning" :bordered="false"> 需人工处理 </n-tag>
             <n-tag v-else size="small" type="warning" :bordered="false">预检不可执行</n-tag>
             <span class="dim num">
-              计划 {{ fmt(preview.planned_qty, 0) }} 手 ·
-              {{ directionLabel(preview.direction) }}头 ·
+              计划 {{ fmt(preview.planned_qty, 0) }} 手 · {{ directionLabel(preview.direction) }}头 ·
               {{ preview.executable ? "可执行" : "不可执行" }}
               <template v-if="preview.deferred"> · 延后</template>
             </span>
           </div>
           <div class="preview-meta num">
-            策略 {{ fmt(preview.strategy_qty, 0) }} / 手工 {{ fmt(preview.manual_qty, 0) }} /
-            系统外 {{ fmt(preview.external_qty, 0) }} · 无均价 {{ fmt(preview.cost_unknown_qty, 0) }} ·
-            缩量 {{ fmt(preview.reduced_qty, 0) }} · 成本口径 {{ costSourceText(preview.cost_basis_source) }}
+            策略 {{ fmt(preview.strategy_qty, 0) }} / 手工 {{ fmt(preview.manual_qty, 0) }} / 系统外 {{ fmt(preview.external_qty, 0) }} · 无均价
+            {{ fmt(preview.cost_unknown_qty, 0) }} · 缩量 {{ fmt(preview.reduced_qty, 0) }} · 成本口径
+            {{ costSourceText(preview.cost_basis_source) }}
           </div>
-          <div
-            v-if="!preview.executable && preview.reasons.length === 0"
-            class="form-hint"
-            data-testid="rolls-preview-next-step"
-          >
-            当前不可直接执行：请检查该账号的持仓、主力合约与柜台对账状态后重新预检；
-            仍不可执行请联系管理员确认换月事件与行情。
+          <div v-if="!preview.executable && preview.reasons.length === 0" class="form-hint" data-testid="rolls-preview-next-step">
+            当前不可直接执行：请检查该账号的持仓、主力合约与柜台对账状态后重新预检； 仍不可执行请联系管理员确认换月事件与行情。
           </div>
           <ul v-if="preview.reasons.length > 0" class="reason-list">
             <li v-for="reason in preview.reasons" :key="reason">{{ reasonText(reason) }}</li>
@@ -701,9 +564,7 @@ const {
             </n-tag>
             <span class="dim num">{{ statusLabel(createResult.status) }}</span>
           </div>
-          <div class="form-hint">
-            当前仅生成计划，未下单；执行器将在目标执行周期平旧、开新并迁移保护单。
-          </div>
+          <div class="form-hint">当前仅生成计划，未下单；执行器将在目标执行周期平旧、开新并迁移保护单。</div>
           <ul v-if="createResult.reasons.length > 0" class="reason-list">
             <li v-for="reason in createResult.reasons" :key="reason">{{ reasonText(reason) }}</li>
           </ul>
@@ -712,13 +573,7 @@ const {
         <template #footer>
           <n-space justify="end">
             <n-button :disabled="formSubmitting" @click="showCreate = false">关闭</n-button>
-            <n-button
-              :loading="formSubmitting"
-              data-testid="rolls-form-preview"
-              @click="submitPreview"
-            >
-              预检
-            </n-button>
+            <n-button :loading="formSubmitting" data-testid="rolls-form-preview" @click="submitPreview"> 预检 </n-button>
             <n-button
               type="primary"
               :disabled="dryRun || formSubmitting"

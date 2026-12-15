@@ -13,18 +13,8 @@
 import { computed, h, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { NTag, useMessage, type TreeSelectOption } from "naive-ui";
-import {
-  StrategyApiError,
-  strategiesApi,
-  type StrategyDetail,
-  type StrategyTemplate,
-} from "../../../api/strategies";
-import {
-  marketApi,
-  type InstrumentItem,
-  type LiquidityMeta,
-  type RetailGrade,
-} from "../../../api/market";
+import { StrategyApiError, strategiesApi, type StrategyDetail, type StrategyTemplate } from "../../../api/strategies";
+import { marketApi, type InstrumentItem, type LiquidityMeta, type RetailGrade } from "../../../api/market";
 import { errorText } from "../../../lib/errors";
 import {
   buildInstrumentTree,
@@ -117,9 +107,7 @@ export function useStrategyWizard() {
   const instrumentsError = ref<string | null>(null);
   const universeKeys = ref<string[]>([]);
   const liquidityNotice = computed(() => buildLiquidityNotice(liquidityMeta.value));
-  const instrumentTree = computed<TreeSelectOption[]>(
-    () => buildInstrumentTree(instruments.value) as unknown as TreeSelectOption[],
-  );
+  const instrumentTree = computed<TreeSelectOption[]>(() => buildInstrumentTree(instruments.value) as unknown as TreeSelectOption[]);
 
   function gradeTagType(grade: RetailGrade): "success" | "warning" | "default" {
     if (grade === "HIGH") return "success";
@@ -132,11 +120,7 @@ export function useStrategyWizard() {
     const base = node.hint ? h("span", { title: node.hint }, node.label) : node.label;
     if (!node.grade || node.grade === "UNKNOWN") return base;
     // 徽标参数单独构造：与回测弹窗的树渲染保持同源语义，但避免复制整段表达式。
-    const badge = h(
-      NTag,
-      { size: "tiny", bordered: false, type: gradeTagType(node.grade) },
-      { default: () => node.gradeLabel },
-    );
+    const badge = h(NTag, { size: "tiny", bordered: false, type: gradeTagType(node.grade) }, { default: () => node.gradeLabel });
     return h("span", { class: "instrument-label" }, [base, badge]);
   }
 
@@ -148,9 +132,7 @@ export function useStrategyWizard() {
       instruments.value = resp.instruments;
       liquidityMeta.value = resp.liquidity_meta;
       if (universeKeys.value.length === 0) {
-        universeKeys.value = treeKeysFromSymbols(
-          defaultLiquiditySymbols(resp.instruments, resp.liquidity_meta),
-        );
+        universeKeys.value = treeKeysFromSymbols(defaultLiquiditySymbols(resp.instruments, resp.liquidity_meta));
       }
     } catch (e) {
       instrumentsError.value = errorText(e, "品种列表加载失败");
@@ -198,11 +180,7 @@ export function useStrategyWizard() {
     })),
   ]);
 
-  const preset = computed<PresetKind>(() =>
-    PRESET_LIST.includes(commonSource.value as PresetKind)
-      ? (commonSource.value as PresetKind)
-      : "single",
-  );
+  const preset = computed<PresetKind>(() => (PRESET_LIST.includes(commonSource.value as PresetKind) ? (commonSource.value as PresetKind) : "single"));
 
   /* ---------------- 规则与阶段 ---------------- */
   const ruleName = ref("主规则");
@@ -216,18 +194,12 @@ export function useStrategyWizard() {
     label: TIMEFRAME_LABEL[value],
     value,
   }));
-  const contextOptions = computed(() => [
-    { label: "不使用", value: "" },
-    ...TIMEFRAMES.map((value) => ({ label: TIMEFRAME_LABEL[value], value })),
-  ]);
-  const conditionTfOptions = computed(() =>
-    [contextTf.value, trigger.value].filter((value): value is string => Boolean(value)),
-  );
+  const contextOptions = computed(() => [{ label: "不使用", value: "" }, ...TIMEFRAMES.map((value) => ({ label: TIMEFRAME_LABEL[value], value }))]);
+  const conditionTfOptions = computed(() => [contextTf.value, trigger.value].filter((value): value is string => Boolean(value)));
 
   function applyPreset(next: PresetKind) {
     if (next === "direction" && !contextTf.value) contextTf.value = "60m";
-    ruleName.value =
-      next === "single" ? "单周期规则" : next === "direction" ? "方向+触发规则" : "多阶段规则";
+    ruleName.value = next === "single" ? "单周期规则" : next === "direction" ? "方向+触发规则" : "多阶段规则";
     stages.value = presetStages(next, trigger.value, contextTf.value);
     checkState.value = null;
   }
@@ -283,14 +255,10 @@ export function useStrategyWizard() {
   const customRules = ref<CustomPlanRuleDraft[]>([makeCustomRule(0)]);
 
   const customSchema = computed(() => buildParamSchema(customDefinitions.value));
-  const customFields = computed(() =>
-    customSchema.value.error ? [] : buildParamFields(customSchema.value.schema),
-  );
+  const customFields = computed(() => (customSchema.value.error ? [] : buildParamFields(customSchema.value.schema)));
 
   const templateFields = computed(() => buildParamFields(selectedTemplate.value?.params_schema ?? {}));
-  const templateMissing = computed(() =>
-    missingParamLabels(selectedTemplate.value?.params_schema ?? {}),
-  );
+  const templateMissing = computed(() => missingParamLabels(selectedTemplate.value?.params_schema ?? {}));
 
   function onTemplateValue(key: string, value: unknown) {
     templateValues.value = { ...templateValues.value, [key]: value };
@@ -306,9 +274,7 @@ export function useStrategyWizard() {
   }
 
   function updateCustomRule(index: number, patch: Partial<CustomPlanRuleDraft>) {
-    customRules.value = customRules.value.map((rule, idx) =>
-      idx === index ? { ...rule, ...patch } : rule,
-    );
+    customRules.value = customRules.value.map((rule, idx) => (idx === index ? { ...rule, ...patch } : rule));
   }
 
   function removeCustomRule(index: number) {
@@ -348,11 +314,7 @@ export function useStrategyWizard() {
         list.push({ step: 1, message: "该模板有参数缺少显示名称，暂时无法创建" });
       }
       if (templateFields.value.length) {
-        const values = buildParamValues(
-          templateFields.value,
-          selectedTemplate.value?.default_params,
-          templateValues.value,
-        );
+        const values = buildParamValues(templateFields.value, selectedTemplate.value?.default_params, templateValues.value);
         const error = validateParamValues(templateFields.value, values);
         if (error) list.push({ step: 3, field: "params", message: error });
       }
@@ -382,9 +344,7 @@ export function useStrategyWizard() {
   const issueSummary = computed(() => {
     if (!issues.value.length) return "";
     const steps = [1, 2, 3].filter((target) => issuesFor(target).length > 0);
-    return steps
-      .map((target) => `第 ${target} 步有 ${issuesFor(target).length} 个问题`)
-      .join("；");
+    return steps.map((target) => `第 ${target} 步有 ${issuesFor(target).length} 个问题`).join("；");
   });
 
   /* ---------------- 构建 ---------------- */
@@ -410,9 +370,7 @@ export function useStrategyWizard() {
     }),
   );
 
-  const universeText = computed(() =>
-    universe.value.length ? universe.value.join("、") : "未选择",
-  );
+  const universeText = computed(() => (universe.value.length ? universe.value.join("、") : "未选择"));
 
   /* ---------------- 步骤/提交 ---------------- */
   function gotoStep(target: number) {
@@ -462,11 +420,7 @@ export function useStrategyWizard() {
     if (!path) return null;
     const pointer = path.startsWith("/") ? path : `/${path}`;
     // 服务端 JSON Pointer → 输入所在步骤；先判更具体的 /plan/universe 等。
-    if (
-      pointer.startsWith("/name") ||
-      pointer.startsWith("/universe") ||
-      pointer.startsWith("/plan/universe")
-    ) {
+    if (pointer.startsWith("/name") || pointer.startsWith("/universe") || pointer.startsWith("/plan/universe")) {
       return 1;
     }
     if (
@@ -479,12 +433,7 @@ export function useStrategyWizard() {
     ) {
       return 2;
     }
-    if (
-      pointer.startsWith("/params") ||
-      pointer.startsWith("/code") ||
-      pointer.startsWith("/entrypoint") ||
-      pointer.startsWith("/plan/params")
-    ) {
+    if (pointer.startsWith("/params") || pointer.startsWith("/code") || pointer.startsWith("/entrypoint") || pointer.startsWith("/plan/params")) {
       return 3;
     }
     return null;
@@ -518,11 +467,7 @@ export function useStrategyWizard() {
     checking.value = true;
     try {
       if (creationMode.value === "custom") {
-        const result = await strategiesApi.planValidate(
-          customPlan.value,
-          "custom_code",
-          buildEntrypoints(customRules.value),
-        );
+        const result = await strategiesApi.planValidate(customPlan.value, "custom_code", buildEntrypoints(customRules.value));
         checkState.value = {
           ok: true,
           text: `执行计划校验通过（版本指纹 ${result.plan_hash.slice(0, 12)}）`,
@@ -574,11 +519,7 @@ export function useStrategyWizard() {
       } else if (isTemplate.value) {
         const template = selectedTemplate.value;
         if (!template) throw new Error("请选择常用模板");
-        const params = buildParamValues(
-          templateFields.value,
-          template.default_params,
-          templateValues.value,
-        );
+        const params = buildParamValues(templateFields.value, template.default_params, templateValues.value);
         created = await strategiesApi.createFromTemplate({
           template_key: template.id,
           name: name.value.trim(),

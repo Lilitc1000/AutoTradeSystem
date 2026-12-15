@@ -108,6 +108,15 @@ if [ -n "$frontend_naming_files" ]; then
     fi
 fi
 
+if [ -n "$frontend_files" ] || [ -n "$frontend_naming_files" ]; then
+    echo "[gate] Prettier 格式检查（frontend）"
+    if [ -x frontend/node_modules/.bin/prettier ]; then
+        (cd frontend && node_modules/.bin/prettier --check .) || status=1
+    else
+        echo "[gate][warn] frontend/node_modules/.bin/prettier 不存在，跳过 Prettier 检查——请先 npm install"
+    fi
+fi
+
 if [ -n "$docs_files" ]; then
     echo "[gate] 文档治理检查（docs_check，$(echo "$docs_files" | wc -l) 个文件）"
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/docs_check.py ]; then

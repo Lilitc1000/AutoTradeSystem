@@ -16,11 +16,5 @@ defineProps<{
 </script>
 
 <template>
-  <ProtectiveOrdersPanel
-    :account-id="accountId"
-    :owner-id="ownerId"
-    :read-only="readOnly"
-    :active="active"
-    :refresh-token="refreshToken"
-  />
+  <ProtectiveOrdersPanel :account-id="accountId" :owner-id="ownerId" :read-only="readOnly" :active="active" :refresh-token="refreshToken" />
 </template>

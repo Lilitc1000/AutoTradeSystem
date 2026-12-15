@@ -15,13 +15,7 @@ import { defineStore } from "pinia";
 import { rollsApi, type RollPlanView } from "../api/rolls";
 import { useTradeAccountsStore } from "./tradeAccounts";
 import { useOwnerScopeStore } from "./ownerScope";
-import {
-  ROLL_MARK_LABELS,
-  isActiveRollStatus,
-  isRunningRollStatus,
-  rollMarkKind,
-  type RollMarkKind,
-} from "../lib/roll_marks";
+import { ROLL_MARK_LABELS, isActiveRollStatus, isRunningRollStatus, rollMarkKind, type RollMarkKind } from "../lib/roll_marks";
 
 export interface RollMark {
   kind: RollMarkKind;
@@ -75,8 +69,7 @@ export const useActiveRollsStore = defineStore("activeRolls", () => {
       if (
         current === undefined ||
         (isRunningRollStatus(plan.status) && !isRunningRollStatus(current.status)) ||
-        (isRunningRollStatus(plan.status) === isRunningRollStatus(current.status) &&
-          _planTime(plan) > _planTime(current))
+        (isRunningRollStatus(plan.status) === isRunningRollStatus(current.status) && _planTime(plan) > _planTime(current))
       ) {
         map.set(key, plan);
       }
@@ -154,9 +147,7 @@ export const useActiveRollsStore = defineStore("activeRolls", () => {
   function isRetainedAccount(accountId: number | null): boolean {
     if (accountId === null) return false;
     const ownerScope = useOwnerScopeStore();
-    const rows = ownerScope.viewingOther
-      ? ownerScope.ownerAccounts
-      : useTradeAccountsStore().accounts;
+    const rows = ownerScope.viewingOther ? ownerScope.ownerAccounts : useTradeAccountsStore().accounts;
     const row = rows.find((item) => item.id === accountId);
     if (!row || row.runtime_state_available === false) return false;
     return row.runtime_state === "RETAINED";
@@ -192,9 +183,7 @@ export const useActiveRollsStore = defineStore("activeRolls", () => {
     refreshing.value = true;
     error.value = null;
     try {
-      const resp = await rollsApi.list(
-        viewingOther ? { owner_id: ownerScope.ownerId } : undefined,
-      );
+      const resp = await rollsApi.list(viewingOther ? { owner_id: ownerScope.ownerId } : undefined);
       if (seq !== _seq || _dataKey !== key) return;
       const active = resp.rolls.filter((plan) => isActiveRollStatus(plan.status));
       const completed = resp.rolls

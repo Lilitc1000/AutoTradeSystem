@@ -107,22 +107,14 @@ export const ordersApi = {
   /** 订单列表（默认最新 100 条；用于轮询撤单/改单后的终态）。
    *  显式 ownerId 时按 owner 聚合（仅 admin）；否则按当前用户自有范围。 */
   list: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
-    req<OrdersResponse>(
-      "GET",
-      queryString(scopeParams(accountId, ownerId, aggregate)),
-    ),
+    req<OrdersResponse>("GET", queryString(scopeParams(accountId, ownerId, aggregate))),
   /** R-26 工作台：分页 + 多条件查询；响应带 total/page/limit。 */
   query: (query: OrdersQuery = {}) => req<OrdersResponse>("GET", _pageQuery(query)),
   /** 当前挂单（C03）：活动单过滤由后端完成。 */
   open: (accountId?: number | null, ownerId?: number | null, aggregate = false) =>
-    req<OrdersResponse>(
-      "GET",
-      queryString({ open: true, ...scopeParams(accountId, ownerId, aggregate) }),
-    ),
+    req<OrdersResponse>("GET", queryString({ open: true, ...scopeParams(accountId, ownerId, aggregate) })),
   /** 撤单（C04）：202 后由调用方轮询 list 至 CANCELLED。 */
-  cancel: (orderId: string, payload: CancelOrderIn = {}) =>
-    req<CancelOrderResult>("POST", `/${encodeURIComponent(orderId)}/cancel`, payload),
+  cancel: (orderId: string, payload: CancelOrderIn = {}) => req<CancelOrderResult>("POST", `/${encodeURIComponent(orderId)}/cancel`, payload),
   /** 改价/改量（C05）：成功即撤单已确认并用新 signal_id 重下。 */
-  amend: (orderId: string, payload: AmendOrderIn) =>
-    req<AmendOrderResult>("POST", `/${encodeURIComponent(orderId)}/amend`, payload),
+  amend: (orderId: string, payload: AmendOrderIn) => req<AmendOrderResult>("POST", `/${encodeURIComponent(orderId)}/amend`, payload),
 };

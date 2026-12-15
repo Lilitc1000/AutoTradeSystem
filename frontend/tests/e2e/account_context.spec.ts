@@ -4,13 +4,7 @@
  *  follow_active_account.spec.ts（使用 E2E seed 账号）。
  */
 import { expect, test } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  switchViaTopBar,
-  tradeRequestPaths, openTradingDeskTab } from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, switchViaTopBar, tradeRequestPaths, openTradingDeskTab } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-MOCK-A", true);
 const B = mockAccount(102, "E2E-MOCK-B", false);
@@ -258,9 +252,7 @@ test.describe("换月联动标记（总览持仓）", () => {
     await login(page);
     await page.waitForTimeout(1000);
     const mock = await installMock(page, defaultMockState([A, B]));
-    mock.state.positionsByAccount[101] = [
-      { contract: "A2701", direction: "LONG", quantity: "1" },
-    ];
+    mock.state.positionsByAccount[101] = [{ contract: "A2701", direction: "LONG", quantity: "1" }];
     const plan = {
       plan_id: "roll-home-1",
       owner_id: 1,

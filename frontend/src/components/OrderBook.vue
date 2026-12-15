@@ -12,12 +12,7 @@
 import { computed } from "vue";
 import type { QuoteSnapshot } from "../api/market";
 import { changeClass, fmt, fmtPct } from "../lib/format";
-import {
-  quoteChangePct,
-  quoteDisplayLast,
-  quoteDisplayQuality,
-  quotePriceVisible,
-} from "../lib/quote";
+import { quoteChangePct, quoteDisplayLast, quoteDisplayQuality, quotePriceVisible } from "../lib/quote";
 
 const props = defineProps<{ quote: QuoteSnapshot | null }>();
 
@@ -104,40 +99,22 @@ const depthNote = computed<string | null>(() => {
 
 <template>
   <div class="orderbook" v-if="quote">
-    <div
-      v-for="row in askRows"
-      :key="row.label"
-      class="ob-row ask-row"
-      :class="{ 'ob-placeholder': row.placeholder }"
-    >
+    <div v-for="row in askRows" :key="row.label" class="ob-row ask-row" :class="{ 'ob-placeholder': row.placeholder }">
       <span class="ob-label">{{ row.label }}</span>
       <span class="ob-price num">{{ fmt(row.price) }}</span>
       <span class="ob-qty num">{{ row.qty === null ? "--" : row.qty.toLocaleString() }}</span>
-      <span
-        v-if="row.qty !== null"
-        class="ob-bar"
-        :style="{ width: `${(row.qty / maxQty) * 100}%` }"
-      />
+      <span v-if="row.qty !== null" class="ob-bar" :style="{ width: `${(row.qty / maxQty) * 100}%` }" />
     </div>
     <div class="ob-last num">
       <span class="ob-label">最新</span>
       <span class="ob-last-price" :class="changeClass(changePct)">{{ fmt(last) }}</span>
       <span class="ob-pct" :class="changeClass(changePct)">{{ fmtPct(changePct) }}</span>
     </div>
-    <div
-      v-for="row in bidRows"
-      :key="row.label"
-      class="ob-row bid-row"
-      :class="{ 'ob-placeholder': row.placeholder }"
-    >
+    <div v-for="row in bidRows" :key="row.label" class="ob-row bid-row" :class="{ 'ob-placeholder': row.placeholder }">
       <span class="ob-label">{{ row.label }}</span>
       <span class="ob-price num">{{ fmt(row.price) }}</span>
       <span class="ob-qty num">{{ row.qty === null ? "--" : row.qty.toLocaleString() }}</span>
-      <span
-        v-if="row.qty !== null"
-        class="ob-bar"
-        :style="{ width: `${(row.qty / maxQty) * 100}%` }"
-      />
+      <span v-if="row.qty !== null" class="ob-bar" :style="{ width: `${(row.qty / maxQty) * 100}%` }" />
     </div>
     <div v-if="depthNote" class="ob-note text-tertiary" data-testid="orderbook-note">
       {{ depthNote }}

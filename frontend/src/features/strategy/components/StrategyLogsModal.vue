@@ -31,15 +31,7 @@ const emit = defineEmits<{
     @after-leave="emit('closed')"
   >
     <template #header-extra>
-      <n-button
-        v-if="loading"
-        size="tiny"
-        tertiary
-        data-testid="logs-cancel"
-        @click="emit('cancel')"
-      >
-        取消加载
-      </n-button>
+      <n-button v-if="loading" size="tiny" tertiary data-testid="logs-cancel" @click="emit('cancel')"> 取消加载 </n-button>
     </template>
     <n-spin :show="loading">
       <n-alert v-if="error" type="error" :bordered="false" class="form-alert" data-testid="logs-error">
@@ -51,11 +43,7 @@ const emit = defineEmits<{
       <n-empty v-else-if="logs.length === 0 && !loading" description="暂无日志" />
       <div v-for="(log, index) in logs" :key="`${log.ts}-${index}`" class="log-row">
         <span class="log-time num">{{ fmtTime(log.ts) }}</span>
-        <n-tag
-          size="small"
-          :bordered="false"
-          :type="log.level === 'ERROR' ? 'error' : log.level === 'WARNING' ? 'warning' : 'info'"
-        >
+        <n-tag size="small" :bordered="false" :type="log.level === 'ERROR' ? 'error' : log.level === 'WARNING' ? 'warning' : 'info'">
           {{ log.level }}
         </n-tag>
         <span class="log-message">{{ humanizePendingText(log.message) }}</span>

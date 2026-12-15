@@ -136,10 +136,7 @@ function _sameModels(a: readonly MarketCardModel[], b: readonly MarketCardModel[
 }
 
 /** 清掉已下线品种的缓存，避免重试/品种变更后缓存无限增长。 */
-export function pruneMarketListCaches(
-  caches: MarketListCaches,
-  symbols: readonly string[],
-): void {
+export function pruneMarketListCaches(caches: MarketListCaches, symbols: readonly string[]): void {
   const alive = new Set(symbols);
   for (const key of caches.cards.keys()) if (!alive.has(key)) caches.cards.delete(key);
   for (const key of caches.sparks.keys()) if (!alive.has(key)) caches.sparks.delete(key);

@@ -11,11 +11,7 @@
  */
 import { computed, onMounted, ref, watch } from "vue";
 import { NAlert, NButton, NEmpty, NSelect, NSpace, NSpin } from "naive-ui";
-import {
-  backtestApi,
-  type BacktestReport,
-  type BacktestTimelineQuery,
-} from "../api/backtest";
+import { backtestApi, type BacktestReport, type BacktestTimelineQuery } from "../api/backtest";
 import type { StrategyStateEvent } from "../api/strategies";
 import { errorText } from "../lib/errors";
 import { eventTypeOptions, sortEventsOldest } from "../lib/instance_monitor";
@@ -54,9 +50,7 @@ const ruleOptions = computed(() => {
   if (fromReport.length) return [{ label: "全部规则", value: "" }, ...fromReport];
   return [
     { label: "全部规则", value: "" },
-    ...[...new Set(items.value.map((item) => item.rule_id ?? ""))]
-      .filter(Boolean)
-      .map((ruleId) => ({ label: ruleId, value: ruleId })),
+    ...[...new Set(items.value.map((item) => item.rule_id ?? ""))].filter(Boolean).map((ruleId) => ({ label: ruleId, value: ruleId })),
   ];
 });
 
@@ -161,21 +155,36 @@ onMounted(() => {
           :options="symbolOptions"
           size="tiny"
           style="width: 120px"
-          @update:value="(value: string) => { symbolFilter = value; onFilterChange(); }"
+          @update:value="
+            (value: string) => {
+              symbolFilter = value;
+              onFilterChange();
+            }
+          "
         />
         <n-select
           :value="ruleFilter"
           :options="ruleOptions"
           size="tiny"
           style="width: 170px"
-          @update:value="(value: string) => { ruleFilter = value; onFilterChange(); }"
+          @update:value="
+            (value: string) => {
+              ruleFilter = value;
+              onFilterChange();
+            }
+          "
         />
         <n-select
           :value="typeFilter"
           :options="[{ label: '全部事件', value: '' }, ...eventTypeOptionList]"
           size="tiny"
           style="width: 150px"
-          @update:value="(value: string) => { typeFilter = value; onFilterChange(); }"
+          @update:value="
+            (value: string) => {
+              typeFilter = value;
+              onFilterChange();
+            }
+          "
         />
         <n-button size="tiny" :loading="loading" @click="load(true)">刷新</n-button>
         <span class="hint num">共 {{ total }} 条 · 最早在上</span>
@@ -189,20 +198,12 @@ onMounted(() => {
       </div>
     </n-alert>
 
-    <div class="policy-hint">
-      信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。没有多根等待窗口：下一根开盘未成交即取消，只展示取消原因。
-    </div>
+    <div class="policy-hint">信号在触发周期 K 线收盘时产生；订单在下一根执行周期开盘执行。没有多根等待窗口：下一根开盘未成交即取消，只展示取消原因。</div>
 
     <n-spin :show="loading && items.length === 0">
       <n-empty
         v-if="items.length === 0 && !error"
-        :description="
-          !report
-            ? '回测报告加载中…'
-            : isLegacyReport
-              ? '该报告未包含状态时间线（旧版本任务）'
-              : '暂无状态事件（任务可能仍在运行或未产生状态链）'
-        "
+        :description="!report ? '回测报告加载中…' : isLegacyReport ? '该报告未包含状态时间线（旧版本任务）' : '暂无状态事件（任务可能仍在运行或未产生状态链）'"
         data-testid="backtest-timeline-empty"
       />
 
@@ -211,12 +212,7 @@ onMounted(() => {
           <span class="symbol-name num">{{ group.symbol }}</span>
           <span class="hint num">{{ group.events.length }} 条（当前页）</span>
         </div>
-        <StateEventTimeline
-          :events="group.events"
-          interactive
-          meta-mode="backtest"
-          @locate="onLocate"
-        />
+        <StateEventTimeline :events="group.events" interactive meta-mode="backtest" @locate="onLocate" />
       </div>
 
       <div v-if="hasMore" class="load-more">

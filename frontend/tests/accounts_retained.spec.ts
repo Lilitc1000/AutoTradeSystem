@@ -102,10 +102,7 @@ async function settle(): Promise<void> {
   await flushPromises();
 }
 
-async function openSwitch(
-  view: ReturnType<typeof mountAccountsRetainedView>,
-  accountId = 3,
-): Promise<void> {
+async function openSwitch(view: ReturnType<typeof mountAccountsRetainedView>, accountId = 3): Promise<void> {
   await view.get(`[data-account-id="${accountId}"] [data-testid="account-activate"]`).trigger("click");
   await settle();
 }
@@ -181,9 +178,7 @@ describe("账号运行态展示（W-MA-E）", () => {
     await settle();
 
     expect(view.findAll('[data-testid="account-state"]')[1].text()).toBe("保护中");
-    expect(view.get('[data-testid="account-retained-reasons"]').text()).toContain(
-      "运行态判定暂不可用",
-    );
+    expect(view.get('[data-testid="account-retained-reasons"]').text()).toContain("运行态判定暂不可用");
   });
 });
 
@@ -239,16 +234,10 @@ describe("切换确认文案与 activate 载荷", () => {
     expect(modal?.textContent).toContain("开仓待执行信号会被取消");
     expect(modal?.textContent).toContain("平仓/减仓信号与保护单保留");
     expect(body("account-switch-policy")).not.toBeNull();
-    expect(body("account-switch-capacity")?.textContent).toContain(
-      "3 个账号行情会话：容量充足",
-    );
+    expect(body("account-switch-capacity")?.textContent).toContain("3 个账号行情会话：容量充足");
     expect(body("account-switch-retained")?.textContent).toContain("仍保持在线保护");
-    expect(body("account-switch-retained")?.textContent).toContain(
-      "持仓、保护单、待执行信号、未完成委托",
-    );
-    expect(body("account-switch-old-account-data")?.textContent).toContain(
-      "2 个持仓 / 1 个挂单 / 1 个保护单 / 1 个待执行减仓信号",
-    );
+    expect(body("account-switch-retained")?.textContent).toContain("持仓、保护单、待执行信号、未完成委托");
+    expect(body("account-switch-old-account-data")?.textContent).toContain("2 个持仓 / 1 个挂单 / 1 个保护单 / 1 个待执行减仓信号");
   });
 
   it("有活动实例：显式“让实例转入保护并切换”才提交 stop_instances=true", async () => {
@@ -289,9 +278,7 @@ describe("账号弹窗宽度（U-15）", () => {
     body("account-switch-cancel")?.click();
     await settle();
 
-    await view
-      .get('[data-account-id="3"] [data-testid="account-correct-environment"]')
-      .trigger("click");
+    await view.get('[data-account-id="3"] [data-testid="account-correct-environment"]').trigger("click");
     await settle();
     expect(body("account-correct-modal")?.getAttribute("style")).toContain("var(--modal-w-md)");
   });

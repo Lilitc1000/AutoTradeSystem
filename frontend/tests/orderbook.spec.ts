@@ -107,7 +107,9 @@ describe("OrderBook 五档", () => {
 
   it("depth_levels 与实际数组不一致时取实际档位（不超出真实数据）", () => {
     const wrapper = mount(OrderBook, {
-      props: { quote: { ...QUOTE, depth_levels: 5, bids: [["12665", "8"]], asks: [["12667", "23"]] } },
+      props: {
+        quote: { ...QUOTE, depth_levels: 5, bids: [["12665", "8"]], asks: [["12667", "23"]] },
+      },
     });
     expect(wrapper.findAll(".ob-placeholder")).toHaveLength(8);
   });

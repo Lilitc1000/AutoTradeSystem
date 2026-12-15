@@ -92,9 +92,7 @@ watch(scopeKey, () => resetDrawer());
 <template>
   <div class="desk">
     <!-- 账号上下文三态（迁移自 HomeView） -->
-    <n-alert v-if="accountsLoading" type="default" :bordered="false" class="desk-alert" data-testid="accounts-loading">
-      正在加载交易账号…
-    </n-alert>
+    <n-alert v-if="accountsLoading" type="default" :bordered="false" class="desk-alert" data-testid="accounts-loading"> 正在加载交易账号… </n-alert>
     <n-alert v-else-if="accountsError" type="error" closable class="desk-alert" data-testid="accounts-error">
       <div class="alert-row">
         <span>交易账号加载失败：{{ errorText(accountsError) }}</span>
@@ -102,7 +100,8 @@ watch(scopeKey, () => resetDrawer());
       </div>
     </n-alert>
     <n-alert v-else-if="readOnly" type="info" :bordered="false" class="desk-alert" data-testid="owner-readonly-banner">
-      正在查看 {{ ownerScope.ownerName ?? "他人账号" }}（只读）：数据为该用户全部账号汇总，不能下单、撤单、改单。
+      正在查看
+      {{ ownerScope.ownerName ?? "他人账号" }}（只读）：数据为该用户全部账号汇总，不能下单、撤单、改单。
     </n-alert>
     <n-alert v-else-if="noActiveAccount" type="warning" class="desk-alert" data-testid="no-active-account">
       <div class="alert-row">
@@ -127,12 +126,7 @@ watch(scopeKey, () => resetDrawer());
       </div>
     </n-alert>
 
-    <n-alert
-      v-if="streamIssue"
-      :type="streamIssue.retryable && streamIssue.status !== 401 ? 'warning' : 'error'"
-      class="desk-alert"
-      data-testid="stream-error"
-    >
+    <n-alert v-if="streamIssue" :type="streamIssue.retryable && streamIssue.status !== 401 ? 'warning' : 'error'" class="desk-alert" data-testid="stream-error">
       <div class="alert-row">
         <span>
           实时动态：{{ streamIssue.message }}
@@ -157,17 +151,9 @@ watch(scopeKey, () => resetDrawer());
       />
       <span v-if="summary.funds_as_of" class="source-caption num" data-testid="funds-as-of">最后结算 {{ summary.funds_as_of }}</span>
       <span v-if="summary.daily_pnl_available === false" class="source-caption">日切快照不可用</span>
-      <span v-if="account.lastUpdatedAt" class="source-caption num update-time" data-testid="summary-updated-at">
-        更新于 {{ updatedAtLabel }}
-      </span>
+      <span v-if="account.lastUpdatedAt" class="source-caption num update-time" data-testid="summary-updated-at"> 更新于 {{ updatedAtLabel }} </span>
     </div>
-    <n-alert
-      v-if="hasAccount && summary && !fundsAvailable"
-      type="warning"
-      :bordered="false"
-      class="desk-alert"
-      data-testid="funds-unavailable"
-    >
+    <n-alert v-if="hasAccount && summary && !fundsAvailable" type="warning" :bordered="false" class="desk-alert" data-testid="funds-unavailable">
       柜台资金不可用，权益/可用资金/保证金暂不展示
     </n-alert>
 
@@ -175,33 +161,59 @@ watch(scopeKey, () => resetDrawer());
       <div class="metrics">
         <div class="metric">
           <div class="metric-label">
-            总权益<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-equity-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "equity", summary.equity)) }}）</span>
+            总权益<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-equity-source"
+              >（{{ fieldSourceLabel(summaryFieldSource(summary, "equity", summary.equity)) }}）</span
+            >
           </div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-equity">{{ money(summary?.equity) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-equity">
+            {{ money(summary?.equity) }}
+          </div>
         </div>
         <div class="metric">
           <div class="metric-label">可用资金</div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-available">{{ money(summary?.available) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-available">
+            {{ money(summary?.available) }}
+          </div>
         </div>
         <div class="metric">
           <div class="metric-label">
-            保证金占用<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-margin-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "margin_used", summary.margin_used)) }}）</span>
+            保证金占用<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-margin-source"
+              >（{{ fieldSourceLabel(summaryFieldSource(summary, "margin_used", summary.margin_used)) }}）</span
+            >
           </div>
-          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-margin">{{ money(summary?.margin_used) }}</div>
+          <div class="metric-value num" :class="{ 'text-tertiary': !hasAccount || !fundsAvailable }" data-testid="summary-margin">
+            {{ money(summary?.margin_used) }}
+          </div>
         </div>
         <div class="metric">
           <div class="metric-label">风险度</div>
-          <div class="metric-value num" :class="fundsAvailable && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''" data-testid="summary-risk">{{ riskText() }}</div>
+          <div class="metric-value num" :class="fundsAvailable && summary && Number(summary.risk_ratio) > 0.5 ? 'text-up' : ''" data-testid="summary-risk">
+            {{ riskText() }}
+          </div>
         </div>
         <div class="metric">
           <div class="metric-label">
-            浮动盈亏<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-unrealized-source">（{{ fieldSourceLabel(summaryFieldSource(summary, "unrealized", summary.unrealized)) }}）</span>
+            浮动盈亏<span v-if="fundsAvailable && summary" class="metric-source" data-testid="summary-unrealized-source"
+              >（{{ fieldSourceLabel(summaryFieldSource(summary, "unrealized", summary.unrealized)) }}）</span
+            >
           </div>
-          <div class="metric-value num" :class="fundsAvailable && summary?.unrealized ? changeClass(Number(summary.unrealized)) : ''" data-testid="summary-unrealized">{{ money(summary?.unrealized) }}</div>
+          <div
+            class="metric-value num"
+            :class="fundsAvailable && summary?.unrealized ? changeClass(Number(summary.unrealized)) : ''"
+            data-testid="summary-unrealized"
+          >
+            {{ money(summary?.unrealized) }}
+          </div>
         </div>
         <div class="metric">
           <div class="metric-label">当日已实现</div>
-          <div class="metric-value num" :class="fundsAvailable && summary?.realized ? changeClass(Number(summary.realized)) : ''" data-testid="summary-realized">{{ money(summary?.realized) }}</div>
+          <div
+            class="metric-value num"
+            :class="fundsAvailable && summary?.realized ? changeClass(Number(summary.realized)) : ''"
+            data-testid="summary-realized"
+          >
+            {{ money(summary?.realized) }}
+          </div>
         </div>
       </div>
     </n-spin>
@@ -274,7 +286,11 @@ watch(scopeKey, () => resetDrawer());
       :trade="drawerTarget"
       :account-id="accountId"
       :owner-id="ownerId"
-      @update:show="(value: boolean) => { if (!value) resetDrawer(); }"
+      @update:show="
+        (value: boolean) => {
+          if (!value) resetDrawer();
+        }
+      "
     />
   </div>
 </template>
@@ -361,11 +377,20 @@ watch(scopeKey, () => resetDrawer());
   min-width: 0;
 }
 @media (max-width: 1100px) {
-  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 @media (max-width: 760px) {
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .desk-tabs { overflow-x: auto; }
-  .desk-tab { white-space: nowrap; padding: 8px 12px; }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .desk-tabs {
+    overflow-x: auto;
+  }
+  .desk-tab {
+    white-space: nowrap;
+    padding: 8px 12px;
+  }
 }
 </style>

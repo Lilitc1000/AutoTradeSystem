@@ -81,8 +81,24 @@ const REPORT: BacktestReport = {
 };
 
 const BARS = [
-  { ts: "2026-11-10T09:00:00", open: 2990, high: 3010, low: 2980, close: 3000, volume: 10, open_interest: null },
-  { ts: "2026-11-11T09:00:00", open: 3000, high: 3020, low: 2990, close: 3010, volume: 12, open_interest: null },
+  {
+    ts: "2026-11-10T09:00:00",
+    open: 2990,
+    high: 3010,
+    low: 2980,
+    close: 3000,
+    volume: 10,
+    open_interest: null,
+  },
+  {
+    ts: "2026-11-11T09:00:00",
+    open: 3000,
+    high: 3020,
+    low: 2990,
+    close: 3010,
+    volume: 12,
+    open_interest: null,
+  },
 ];
 
 let wrappers: ReturnType<typeof mount>[] = [];
@@ -100,7 +116,13 @@ async function mountBacktestTradeMarkers() {
       }
       if (url.includes("/api/backtest/reports/run-old")) {
         return Promise.resolve(
-          jsonResponse({ run_id: "run-old", status: "SUCCEEDED", error: null, report: REPORT, trades: TRADES }),
+          jsonResponse({
+            run_id: "run-old",
+            status: "SUCCEEDED",
+            error: null,
+            report: REPORT,
+            trades: TRADES,
+          }),
         );
       }
       if (url.includes("/api/backtest/runs/run-old/equity")) {
@@ -109,9 +131,7 @@ async function mountBacktestTradeMarkers() {
       if (url.includes("/api/backtest/runs/run-old")) return Promise.resolve(jsonResponse(RUN));
       if (url.includes("/api/backtest/runs")) return Promise.resolve(jsonResponse({ runs: [RUN] }));
       if (url.includes("/api/market/bars")) {
-        return Promise.resolve(
-          jsonResponse({ symbol: "rb", interval: "day", bars: BARS, source: "tdx" }),
-        );
+        return Promise.resolve(jsonResponse({ symbol: "rb", interval: "day", bars: BARS, source: "tdx" }));
       }
       return Promise.resolve(jsonResponse({}));
     }),
@@ -140,9 +160,7 @@ async function mountBacktestTradeMarkers() {
 
 /** 切到 K 线 Tab（n-tab-pane 非活动时不渲染，必须先点击）。 */
 async function openChartTab(wrapper: Awaited<ReturnType<typeof mountBacktestTradeMarkers>>) {
-  const tab = wrapper
-    .findAll(".n-tabs-tab")
-    .find((item) => item.text().includes("K 线买卖点"));
+  const tab = wrapper.findAll(".n-tabs-tab").find((item) => item.text().includes("K 线买卖点"));
   expect(tab, "缺少 K 线买卖点 Tab").toBeTruthy();
   await tab!.trigger("click");
   await flushPromises();
@@ -172,9 +190,7 @@ describe("回测 K 线买卖点品种过滤", () => {
     const wrapper = await mountBacktestTradeMarkers();
 
     // 成交行在默认“交易明细”Tab；点击后组件自动切到 K 线 Tab。
-    const hcRow = wrapper
-      .findAll('[data-testid="backtest-trade-row"]')
-      .find((row) => row.text().includes("hc2701"));
+    const hcRow = wrapper.findAll('[data-testid="backtest-trade-row"]').find((row) => row.text().includes("hc2701"));
     expect(hcRow, "缺少 hc 成交行").toBeTruthy();
     await hcRow!.trigger("click");
     await flushPromises();

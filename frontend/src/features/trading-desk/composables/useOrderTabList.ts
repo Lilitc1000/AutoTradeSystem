@@ -31,9 +31,7 @@ export interface OrderTabListOptions {
 export function useOrderTabList(options: OrderTabListOptions) {
   const list = usePagedList<Order>();
 
-  const hasScope = computed(
-    () => options.accountId() !== null || options.ownerId() !== null,
-  );
+  const hasScope = computed(() => options.accountId() !== null || options.ownerId() !== null);
   const scopeKey = computed(() => {
     const ownerId = options.ownerId();
     const accountId = options.accountId();

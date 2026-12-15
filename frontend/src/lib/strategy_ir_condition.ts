@@ -45,7 +45,7 @@ export interface ConditionNode {
   right: OperandDraft;
 }
 
-export function makeOperand(partial: Partial<OperandDraft> = {}): OperandDraft {
+function makeOperand(partial: Partial<OperandDraft> = {}): OperandDraft {
   return {
     kind: "BAR_FIELD",
     tf: "15m",
@@ -80,11 +80,7 @@ export function makeGroup(op: "AND" | "OR" = "AND", children: ConditionNode[] = 
   };
 }
 
-export function makeCmp(
-  left: OperandDraft = makeBarOperand("15m"),
-  cmp: CmpOp = "GT",
-  right: OperandDraft = makeIndicatorOperand("15m"),
-): ConditionNode {
+export function makeCmp(left: OperandDraft = makeBarOperand("15m"), cmp: CmpOp = "GT", right: OperandDraft = makeIndicatorOperand("15m")): ConditionNode {
   return {
     id: nextGeneratedId("cmp"),
     kind: "cmp",
@@ -119,23 +115,11 @@ export function ensureGroupRoot(node: ConditionNode): ConditionNode {
 }
 
 /** 把条件树中引用指定周期的操作数改到新周期（向导 context/trigger 变更时同步预设条件）。 */
-export function retargetConditionTf(
-  node: ConditionNode,
-  from: string,
-  to: string,
-): ConditionNode {
+export function retargetConditionTf(node: ConditionNode, from: string, to: string): ConditionNode {
   if (!from || !to || from === to) return node;
   if (node.kind === "cmp") {
-    const left =
-      (node.left.kind === "BAR_FIELD" || node.left.kind === "INDICATOR") &&
-      node.left.tf === from
-        ? { ...node.left, tf: to }
-        : node.left;
-    const right =
-      (node.right.kind === "BAR_FIELD" || node.right.kind === "INDICATOR") &&
-      node.right.tf === from
-        ? { ...node.right, tf: to }
-        : node.right;
+    const left = (node.left.kind === "BAR_FIELD" || node.left.kind === "INDICATOR") && node.left.tf === from ? { ...node.left, tf: to } : node.left;
+    const right = (node.right.kind === "BAR_FIELD" || node.right.kind === "INDICATOR") && node.right.tf === from ? { ...node.right, tf: to } : node.right;
     if (left === node.left && right === node.right) return node;
     return { ...node, left, right };
   }
@@ -148,7 +132,7 @@ export function retargetConditionTf(
   return changed ? { ...node, children } : node;
 }
 
-export function operandText(operand: OperandDraft): string {
+function operandText(operand: OperandDraft): string {
   if (operand.kind === "BAR_FIELD") {
     const field = BAR_FIELD_LABEL[operand.field] ?? operand.field;
     return operand.offset > 0 ? `${field}[前 ${operand.offset} 根]` : field;
@@ -171,9 +155,7 @@ export function conditionText(node: ConditionNode): string {
   const base =
     node.children.length === 1
       ? conditionText(node.children[0])
-      : `${node.op === "AND" ? "满足全部" : "满足任一"}：${node.children
-          .map(conditionText)
-          .join("；")}`;
+      : `${node.op === "AND" ? "满足全部" : "满足任一"}：${node.children.map(conditionText).join("；")}`;
   return node.negate ? `非（${base}）` : base;
 }
 
@@ -181,9 +163,7 @@ export function conditionText(node: ConditionNode): string {
 export function conditionDepth(node: ConditionNode): number {
   const negate = node.negate ? 1 : 0;
   if (node.kind === "cmp") return 1 + negate;
-  const childDepth = node.children.length
-    ? Math.max(...node.children.map(conditionDepth))
-    : 0;
+  const childDepth = node.children.length ? Math.max(...node.children.map(conditionDepth)) : 0;
   return 1 + negate + childDepth;
 }
 
@@ -258,9 +238,7 @@ export function conditionToIr(node: ConditionNode): IrCondition | null {
     return node.negate ? { op: "NOT", arg: cmp } : cmp;
   }
   if (node.children.length === 0) return null;
-  const args = node.children
-    .map(conditionToIr)
-    .filter((item): item is IrCondition => item !== null);
+  const args = node.children.map(conditionToIr).filter((item): item is IrCondition => item !== null);
   if (args.length === 0) return null;
   const base: IrCondition = args.length === 1 ? args[0] : { op: node.op, args };
   return node.negate ? { op: "NOT", arg: base } : base;

@@ -10,20 +10,39 @@ import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = resolveShotDir(
-  process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/f-iu` : undefined,
-  "f-iu",
-);
+const SHOT_DIR = resolveShotDir(process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/f-iu` : undefined, "f-iu");
 
 const QUOTE_5 = {
-  symbol: "rb", contract: "rb2701", ts: new Date().toISOString(),
-  last: "3000", pre_settlement: "2990", change_pct: 0.33,
-  open: "2995", high: "3005", low: "2988",
-  volume: "10000", open_interest: "20000",
-  source: "ctp", quality: "executable", environment: "LIVE",
-  depth_levels: 5, live: true,
-  bids: [["2999", "10"], ["2998", "12"], ["2997", "8"], ["2996", "15"], ["2995", "9"]],
-  asks: [["3000", "11"], ["3001", "13"], ["3002", "7"], ["3003", "16"], ["3004", "10"]],
+  symbol: "rb",
+  contract: "rb2701",
+  ts: new Date().toISOString(),
+  last: "3000",
+  pre_settlement: "2990",
+  change_pct: 0.33,
+  open: "2995",
+  high: "3005",
+  low: "2988",
+  volume: "10000",
+  open_interest: "20000",
+  source: "ctp",
+  quality: "executable",
+  environment: "LIVE",
+  depth_levels: 5,
+  live: true,
+  bids: [
+    ["2999", "10"],
+    ["2998", "12"],
+    ["2997", "8"],
+    ["2996", "15"],
+    ["2995", "9"],
+  ],
+  asks: [
+    ["3000", "11"],
+    ["3001", "13"],
+    ["3002", "7"],
+    ["3003", "16"],
+    ["3004", "10"],
+  ],
 };
 
 async function installQuote5(page: Page): Promise<void> {
@@ -36,12 +55,24 @@ async function installF97Routes(page: Page, accountId: number): Promise<void> {
   await page.route("**/api/trading/account-summary**", (route) =>
     route.fulfill({
       json: {
-        equity: "111111.00", realized: "0", unrealized: "0", margin_used: "0",
-        available: "111111.00", risk_ratio: "0", position_count: 1,
-        initial_capital: "1000000", pnl_date: null, estimated: false,
-        source: "BROKER", broker_checked_at: new Date().toISOString(),
-        account_id: accountId, aggregate: false, pnl_scope: "account",
-        daily_pnl_available: true, pnl_instances: 1, pnl_account_id: accountId,
+        equity: "111111.00",
+        realized: "0",
+        unrealized: "0",
+        margin_used: "0",
+        available: "111111.00",
+        risk_ratio: "0",
+        position_count: 1,
+        initial_capital: "1000000",
+        pnl_date: null,
+        estimated: false,
+        source: "BROKER",
+        broker_checked_at: new Date().toISOString(),
+        account_id: accountId,
+        aggregate: false,
+        pnl_scope: "account",
+        daily_pnl_available: true,
+        pnl_instances: 1,
+        pnl_account_id: accountId,
         field_sources: { equity: "broker", margin_used: "broker", unrealized: "broker" },
         estimated_fields: [],
       },
@@ -50,15 +81,32 @@ async function installF97Routes(page: Page, accountId: number): Promise<void> {
   await page.route("**/api/trading/positions**", (route) =>
     route.fulfill({
       json: {
-        positions: [{
-          id: 0, instance_id: "broker", contract: "rb2701", symbol: "rb",
-          direction: "LONG", quantity: "1", today_quantity: "1", yesterday_quantity: "0",
-          avg_price: "3000", updated_at: new Date().toISOString(), account_id: accountId,
-          source: "BROKER", float_pnl: null, float_pnl_source: null,
-        }],
-        local_positions: [], broker_positions: [],
-        source: "BROKER", broker_available: true, broker_ok: true,
-        broker_checked_at: new Date().toISOString(), account_id: accountId, aggregate: false,
+        positions: [
+          {
+            id: 0,
+            instance_id: "broker",
+            contract: "rb2701",
+            symbol: "rb",
+            direction: "LONG",
+            quantity: "1",
+            today_quantity: "1",
+            yesterday_quantity: "0",
+            avg_price: "3000",
+            updated_at: new Date().toISOString(),
+            account_id: accountId,
+            source: "BROKER",
+            float_pnl: null,
+            float_pnl_source: null,
+          },
+        ],
+        local_positions: [],
+        broker_positions: [],
+        source: "BROKER",
+        broker_available: true,
+        broker_ok: true,
+        broker_checked_at: new Date().toISOString(),
+        account_id: accountId,
+        aggregate: false,
       },
     }),
   );

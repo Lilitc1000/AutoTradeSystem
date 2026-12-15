@@ -20,25 +20,15 @@ const props = defineProps<{
 
 const isBroker = computed(() => props.source === "BROKER");
 const isSettlement = computed(() => props.source === "SETTLEMENT");
-const stale = computed(
-  () => (isBroker.value || isSettlement.value) && (props.failed || isSnapshotStale(props.checkedAt)),
-);
+const stale = computed(() => (isBroker.value || isSettlement.value) && (props.failed || isSnapshotStale(props.checkedAt)));
 const label = computed(() =>
-  isSettlement.value
-    ? (props.settlementLabel ?? "最后结算单")
-    : isBroker.value
-      ? (props.brokerLabel ?? "CTP 柜台")
-      : (props.localLabel ?? "本地投影"),
+  isSettlement.value ? (props.settlementLabel ?? "最后结算单") : isBroker.value ? (props.brokerLabel ?? "CTP 柜台") : (props.localLabel ?? "本地投影"),
 );
 </script>
 
 <template>
   <span class="source-badge">
-    <n-tag
-      size="tiny"
-      :bordered="false"
-      :type="isBroker || isSettlement ? (stale ? 'warning' : 'success') : 'warning'"
-    >
+    <n-tag size="tiny" :bordered="false" :type="isBroker || isSettlement ? (stale ? 'warning' : 'success') : 'warning'">
       {{ label }}
     </n-tag>
     <span v-if="isBroker" class="source-time num" :title="`快照时间：${checkedAt ?? '未知'}`">
@@ -46,9 +36,7 @@ const label = computed(() =>
     </span>
     <span v-if="failed" class="source-stale">刷新失败，展示的可能是上次数据</span>
     <span v-else-if="isSettlement" class="source-stale">历史结算单，非实时资金</span>
-    <span v-else-if="stale" class="source-stale">
-      快照超过 {{ SNAPSHOT_STALE_MS / 60000 }} 分钟或时间缺失，可能已过期
-    </span>
+    <span v-else-if="stale" class="source-stale"> 快照超过 {{ SNAPSHOT_STALE_MS / 60000 }} 分钟或时间缺失，可能已过期 </span>
     <span v-else-if="!isBroker" class="source-stale">非柜台权威</span>
   </span>
 </template>

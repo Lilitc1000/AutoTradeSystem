@@ -6,17 +6,7 @@
  *  - 导出仅 CSV（页面负责 fetch→blob），无可导出内容时禁用。
  */
 import { computed } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NCollapse,
-  NCollapseItem,
-  NEmpty,
-  NSpace,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NCard, NCollapse, NCollapseItem, NEmpty, NSpace, NSpin, NTag } from "naive-ui";
 import type { SettlementDetail, SettlementRecord } from "../../../api/settlements";
 import {
   cashLabel,
@@ -57,17 +47,12 @@ const selectedDiff = computed(() => props.selected?.diff_summary.position_diffs 
 const sections = computed(() => visibleSections(props.detail));
 const unparsed = computed(() => unparsedSections(props.detail));
 const sectionsDerived = computed(() => sections.value.some((section) => section.derived));
-const reconcileCashVisible = computed(
-  () => !props.detailLoading && !fundsAvailable(props.detail),
-);
+const reconcileCashVisible = computed(() => !props.detailLoading && !fundsAvailable(props.detail));
 </script>
 
 <template>
   <n-card class="detail-card">
-    <n-empty
-      v-if="!selected"
-      :description="noAccountEmpty ? '未激活交易账号' : '选择一条结算记录查看详情'"
-    />
+    <n-empty v-if="!selected" :description="noAccountEmpty ? '未激活交易账号' : '选择一条结算记录查看详情'" />
     <template v-else>
       <div class="detail-head">
         <div>
@@ -95,30 +80,31 @@ const reconcileCashVisible = computed(
         </n-space>
       </div>
 
-      <div
-        v-if="exportVisible && !exportable"
-        class="muted export-hint"
-        data-testid="settlement-export-hint"
-      >
-        无可导出内容
-      </div>
+      <div v-if="exportVisible && !exportable" class="muted export-hint" data-testid="settlement-export-hint">无可导出内容</div>
 
-      <n-alert
-        v-if="exportError"
-        type="error"
-        :bordered="false"
-        class="page-alert"
-        data-testid="settlement-export-error"
-      >
+      <n-alert v-if="exportError" type="error" :bordered="false" class="page-alert" data-testid="settlement-export-error">
         {{ exportError }}
       </n-alert>
 
       <n-collapse class="detail-collapse">
         <n-collapse-item title="结算详情（对账差异）" name="detail">
           <div class="metrics sub-metrics">
-            <div class="metric"><div class="metric-label">结算权益</div><div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div></div>
-            <div class="metric"><div class="metric-label">本地持仓</div><div class="metric-value small num">{{ selected.diff_summary.local_position_count ?? "--" }}</div></div>
-            <div class="metric"><div class="metric-label">结算持仓</div><div class="metric-value small num">{{ selected.diff_summary.settlement_position_count ?? "--" }}</div></div>
+            <div class="metric">
+              <div class="metric-label">结算权益</div>
+              <div class="metric-value small num">{{ selected.diff_summary.equity ?? "--" }}</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">本地持仓</div>
+              <div class="metric-value small num">
+                {{ selected.diff_summary.local_position_count ?? "--" }}
+              </div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">结算持仓</div>
+              <div class="metric-value small num">
+                {{ selected.diff_summary.settlement_position_count ?? "--" }}
+              </div>
+            </div>
             <div class="metric">
               <div class="metric-label">差异</div>
               <div class="metric-value small">
@@ -132,16 +118,16 @@ const reconcileCashVisible = computed(
           <div v-if="reconcileCashVisible" data-testid="settlement-reconcile-cash">
             <div class="section-label">对账资金摘要</div>
             <div class="cash-list">
-              <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num">
-                {{ cashLabel(key) }}：{{ value }}
-              </span>
+              <span v-for="(value, key) in selected.diff_summary.cash ?? {}" :key="key" class="cash-item num"> {{ cashLabel(key) }}：{{ value }} </span>
               <span v-if="!Object.keys(selected.diff_summary.cash ?? {}).length" class="muted">无对账资金字段</span>
             </div>
           </div>
 
           <div class="section-label">持仓差异</div>
           <div v-if="selectedDiff.length" class="diff-list">
-            <div v-for="(diff, index) in selectedDiff" :key="index" class="diff-item">{{ diff }}</div>
+            <div v-for="(diff, index) in selectedDiff" :key="index" class="diff-item">
+              {{ diff }}
+            </div>
           </div>
           <n-empty v-else description="本地持仓与结算持仓一致" />
         </n-collapse-item>
@@ -150,34 +136,14 @@ const reconcileCashVisible = computed(
       <!-- 结构化板块。只展示 parsed 且有内容的板块；旧行/快照显式降级。 -->
       <div class="sections" data-testid="settlement-sections">
         <n-spin :show="detailLoading">
-          <div
-            v-if="detailLoading"
-            class="muted section-loading"
-            data-testid="settlement-sections-loading"
-          >
-            加载完整板块…
-          </div>
-          <n-alert
-            v-if="detailError"
-            type="error"
-            :bordered="false"
-            class="page-alert"
-            data-testid="settlement-detail-error"
-          >
+          <div v-if="detailLoading" class="muted section-loading" data-testid="settlement-sections-loading">加载完整板块…</div>
+          <n-alert v-if="detailError" type="error" :bordered="false" class="page-alert" data-testid="settlement-detail-error">
             <div class="alert-row">
               <span>完整板块加载失败：{{ detailError }}</span>
-              <n-button size="tiny" tertiary data-testid="settlement-detail-retry" @click="emit('retry-detail')">
-                重试
-              </n-button>
+              <n-button size="tiny" tertiary data-testid="settlement-detail-retry" @click="emit('retry-detail')"> 重试 </n-button>
             </div>
           </n-alert>
-          <n-alert
-            v-else-if="detailLegacy"
-            type="info"
-            :bordered="false"
-            class="page-alert"
-            data-testid="settlement-detail-legacy"
-          >
+          <n-alert v-else-if="detailLegacy" type="info" :bordered="false" class="page-alert" data-testid="settlement-detail-legacy">
             历史记录仅保留对账摘要，无完整板块。
           </n-alert>
           <template v-else-if="detail">
@@ -208,13 +174,7 @@ const reconcileCashVisible = computed(
             >
               该记录来自自动快照，未保留原文；以下为导入时整理后的结构化数据。
             </n-alert>
-            <n-alert
-              v-if="detail.sections_status === 'partial'"
-              type="warning"
-              :bordered="false"
-              class="page-alert"
-              data-testid="settlement-sections-partial"
-            >
+            <n-alert v-if="detail.sections_status === 'partial'" type="warning" :bordered="false" class="page-alert" data-testid="settlement-sections-partial">
               部分板块未能解析，已解析板块照常展示；未解析原因见下。
             </n-alert>
             <n-alert
@@ -227,18 +187,11 @@ const reconcileCashVisible = computed(
             >
               {{ warning.label }}未能解析：{{ warning.reason }}
             </n-alert>
-            <div
-              v-if="sectionsDerived"
-              class="muted derived-note"
-              data-testid="settlement-derived-note"
-            >
+            <div v-if="sectionsDerived" class="muted derived-note" data-testid="settlement-derived-note">
               持仓明细（来自导入留档）：仅用于展示与导出，不代表本次对账口径。
             </div>
 
-            <div
-              v-if="sections.length"
-              class="sections-head"
-            >
+            <div v-if="sections.length" class="sections-head">
               <span class="section-label">结算单板块</span>
             </div>
 
@@ -265,10 +218,7 @@ const reconcileCashVisible = computed(
                       </tr>
                     </thead>
                     <tbody>
-                      <tr
-                        v-for="(item, index) in fundsItems(detail)"
-                        :key="`${item.key ?? item.label ?? 'item'}-${index}`"
-                      >
+                      <tr v-for="(item, index) in fundsItems(detail)" :key="`${item.key ?? item.label ?? 'item'}-${index}`">
                         <td>{{ cellText(item.label) }}</td>
                         <td class="numeric num">{{ cellText(item.value) }}</td>
                       </tr>
@@ -277,22 +227,14 @@ const reconcileCashVisible = computed(
                   <table v-else class="section-table">
                     <thead>
                       <tr>
-                        <th
-                          v-for="column in tableColumns(section.key)"
-                          :key="column.key"
-                          :class="{ numeric: column.numeric }"
-                        >
+                        <th v-for="column in tableColumns(section.key)" :key="column.key" :class="{ numeric: column.numeric }">
                           {{ column.label }}
                         </th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr v-for="(row, index) in sectionRows(detail, section.key)" :key="index">
-                        <td
-                          v-for="column in tableColumns(section.key)"
-                          :key="column.key"
-                          :class="{ numeric: column.numeric, num: column.numeric }"
-                        >
+                        <td v-for="column in tableColumns(section.key)" :key="column.key" :class="{ numeric: column.numeric, num: column.numeric }">
                           {{ cellValue(row, column.key) }}
                         </td>
                       </tr>
@@ -301,12 +243,7 @@ const reconcileCashVisible = computed(
                 </div>
               </n-collapse-item>
             </n-collapse>
-            <n-empty
-              v-else
-              class="section-empty"
-              description="暂无可展示的结构化板块"
-              data-testid="settlement-sections-empty"
-            />
+            <n-empty v-else class="section-empty" description="暂无可展示的结构化板块" data-testid="settlement-sections-empty" />
           </template>
         </n-spin>
       </div>

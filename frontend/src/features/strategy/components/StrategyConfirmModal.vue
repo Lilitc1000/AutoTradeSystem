@@ -52,34 +52,14 @@ const emit = defineEmits<{
         <span class="confirm-value num">{{ instanceId }}</span>
       </div>
       <p class="confirm-consequence">{{ consequence }}</p>
-      <n-alert
-        v-if="error"
-        type="error"
-        :bordered="false"
-        class="confirm-error"
-        data-testid="confirm-error"
-      >
+      <n-alert v-if="error" type="error" :bordered="false" class="confirm-error" data-testid="confirm-error">
         {{ error }}
       </n-alert>
     </div>
     <template #footer>
       <n-space justify="end">
-        <n-button
-          size="small"
-          :disabled="busy"
-          data-testid="confirm-cancel"
-          @click="emit('close')"
-        >
-          取消
-        </n-button>
-        <n-button
-          size="small"
-          type="error"
-          :loading="busy"
-          :disabled="busy"
-          data-testid="confirm-accept"
-          @click="emit('accept')"
-        >
+        <n-button size="small" :disabled="busy" data-testid="confirm-cancel" @click="emit('close')"> 取消 </n-button>
+        <n-button size="small" type="error" :loading="busy" :disabled="busy" data-testid="confirm-accept" @click="emit('accept')">
           {{ confirmText }}
         </n-button>
       </n-space>

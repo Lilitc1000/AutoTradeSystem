@@ -10,18 +10,7 @@
  *  - 错误必须渲染在弹窗内（F-30/V20），文案经 lib/errors 翻译，不显示 API 原文。
  */
 import { computed, reactive, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCheckbox,
-  NForm,
-  NFormItem,
-  NInputNumber,
-  NModal,
-  NSelect,
-  NSpace,
-  useMessage,
-} from "naive-ui";
+import { NAlert, NButton, NCheckbox, NForm, NFormItem, NInputNumber, NModal, NSelect, NSpace, useMessage } from "naive-ui";
 import { protectiveOrdersApi, type ProtectiveCreatePayload, type ProtectiveKind } from "../api/protective_orders";
 import type { InstrumentItem } from "../api/market";
 import type { Position } from "../api/types";
@@ -77,9 +66,7 @@ const kindOptions = [
   { label: "止盈", value: "TAKE_PROFIT" },
 ];
 
-const contractOptions = computed(() =>
-  buildContractOptions(props.positions ?? [], props.instruments ?? []),
-);
+const contractOptions = computed(() => buildContractOptions(props.positions ?? [], props.instruments ?? []));
 const hasPosition = computed(() => contractOptions.value.length > 0);
 
 const selected = computed(() => positionSummaryFor(props.positions ?? [], form.contract));
@@ -91,9 +78,7 @@ const tickSize = computed(() => {
   return Number.isFinite(value) && value > 0 ? value : 0;
 });
 const pricePrecision = computed(() => tickPrecision(tickSize.value || 1));
-const canSubmit = computed(
-  () => !saving.value && hasPosition.value && props.accountId !== null && tickSize.value > 0,
-);
+const canSubmit = computed(() => !saving.value && hasPosition.value && props.accountId !== null && tickSize.value > 0);
 
 function _resetForm() {
   error.value = null;
@@ -109,12 +94,8 @@ function _resetForm() {
   form.quantity = 1;
   const all = contractOptions.value.flatMap((group) => group.children);
   const preferred =
-    (props.defaultContract
-      ? all.find((option) => option.value === props.defaultContract)
-      : undefined) ??
-    (props.defaultSymbol
-      ? all.find((option) => symbolOfContract(option.value) === props.defaultSymbol)
-      : undefined) ??
+    (props.defaultContract ? all.find((option) => option.value === props.defaultContract) : undefined) ??
+    (props.defaultSymbol ? all.find((option) => symbolOfContract(option.value) === props.defaultSymbol) : undefined) ??
     all[0];
   form.contract = preferred?.value ?? "";
   const summary = positionSummaryFor(props.positions ?? [], form.contract);
@@ -186,19 +167,10 @@ function _validate(): boolean {
   } else {
     priceError.value = _validateSingle(form.kind, form.price);
   }
-  return (
-    quantityError.value === null &&
-    priceError.value === null &&
-    stopPriceError.value === null &&
-    takePriceError.value === null
-  );
+  return quantityError.value === null && priceError.value === null && stopPriceError.value === null && takePriceError.value === null;
 }
 
-function _payload(
-  kind: ProtectiveKind,
-  price: number,
-  ocoGroup: string | null,
-): ProtectiveCreatePayload {
+function _payload(kind: ProtectiveKind, price: number, ocoGroup: string | null): ProtectiveCreatePayload {
   const summary = selected.value;
   return {
     account_id: props.accountId as number,
@@ -222,13 +194,9 @@ async function submit() {
       const group = newOcoGroup();
       let firstId: number | null = null;
       try {
-        const first = await protectiveOrdersApi.create(
-          _payload("STOP_LOSS", form.stopPrice as number, group),
-        );
+        const first = await protectiveOrdersApi.create(_payload("STOP_LOSS", form.stopPrice as number, group));
         firstId = first.id;
-        await protectiveOrdersApi.create(
-          _payload("TAKE_PROFIT", form.takePrice as number, group),
-        );
+        await protectiveOrdersApi.create(_payload("TAKE_PROFIT", form.takePrice as number, group));
       } catch (e) {
         let rolledBack = false;
         if (firstId !== null) {
@@ -248,9 +216,7 @@ async function submit() {
       }
       message.success(`OCO 保护单已创建（${quantity} 手）`);
     } else {
-      await protectiveOrdersApi.create(
-        _payload(form.kind, form.price as number, null),
-      );
+      await protectiveOrdersApi.create(_payload(form.kind, form.price as number, null));
       message.success("保护单已创建");
     }
     emit("created");
@@ -272,7 +238,11 @@ async function submit() {
     :mask-closable="!saving"
     :close-on-esc="!saving"
     :closable="!saving"
-    @update:show="(value: boolean) => { if (!value) _close(); }"
+    @update:show="
+      (value: boolean) => {
+        if (!value) _close();
+      }
+    "
   >
     <n-alert v-if="error" type="error" class="modal-alert" data-testid="protective-modal-error">
       {{ error }}
@@ -283,12 +253,7 @@ async function submit() {
 
     <n-form label-placement="top" size="small" :disabled="saving">
       <n-form-item label="合约" required>
-        <n-select
-          v-model:value="form.contract"
-          :options="contractOptions"
-          placeholder="选择有持仓的合约"
-          data-testid="protective-contract"
-        />
+        <n-select v-model:value="form.contract" :options="contractOptions" placeholder="选择有持仓的合约" data-testid="protective-contract" />
       </n-form-item>
       <n-form-item label="持仓方向（自动带出）">
         <span class="readonly-value num" data-testid="protective-direction">
@@ -299,7 +264,7 @@ async function submit() {
         <span class="readonly-value num" data-testid="protective-position">
           <template v-if="selected">
             {{ fmt(selected.quantity, 0) }} 手
-            <template v-if="selected.avg_price !== null"> @ 均价 {{ fmt(selected.avg_price) }}</template>
+            <template v-if="selected.avg_price !== null"> @ 均价 {{ fmt(selected.avg_price) }} </template>
             <template v-else> · 均价不可用</template>
           </template>
           <template v-else>--</template>
@@ -317,17 +282,10 @@ async function submit() {
         />
       </n-form-item>
       <n-form-item label="OCO 成组">
-        <n-checkbox v-model:checked="form.oco" data-testid="protective-oco">
-          同时创建止损与止盈，任一触发后另一条自动失效
-        </n-checkbox>
+        <n-checkbox v-model:checked="form.oco" data-testid="protective-oco"> 同时创建止损与止盈，任一触发后另一条自动失效 </n-checkbox>
       </n-form-item>
       <template v-if="form.oco">
-        <n-form-item
-          label="止损价"
-          required
-          :feedback="stopPriceError ?? undefined"
-          :validation-status="stopPriceError ? 'error' : undefined"
-        >
+        <n-form-item label="止损价" required :feedback="stopPriceError ?? undefined" :validation-status="stopPriceError ? 'error' : undefined">
           <n-input-number
             v-model:value="form.stopPrice"
             :min="0"
@@ -340,12 +298,7 @@ async function submit() {
             data-testid="protective-stop-price"
           />
         </n-form-item>
-        <n-form-item
-          label="止盈价"
-          required
-          :feedback="takePriceError ?? undefined"
-          :validation-status="takePriceError ? 'error' : undefined"
-        >
+        <n-form-item label="止盈价" required :feedback="takePriceError ?? undefined" :validation-status="takePriceError ? 'error' : undefined">
           <n-input-number
             v-model:value="form.takePrice"
             :min="0"
@@ -363,12 +316,7 @@ async function submit() {
         <n-form-item label="类型" required>
           <n-select v-model:value="form.kind" :options="kindOptions" data-testid="protective-kind" />
         </n-form-item>
-        <n-form-item
-          label="触发价"
-          required
-          :feedback="priceError ?? undefined"
-          :validation-status="priceError ? 'error' : undefined"
-        >
+        <n-form-item label="触发价" required :feedback="priceError ?? undefined" :validation-status="priceError ? 'error' : undefined">
           <n-input-number
             v-model:value="form.price"
             :min="0"
@@ -382,9 +330,7 @@ async function submit() {
           />
         </n-form-item>
       </template>
-      <div class="form-hint">
-        触发价按最小变动价位对齐；多头止损需 ≤ 均价−1 个最小变动价位、止盈 ≥ 均价+1 个最小变动价位，空头反向。保护单只减仓。
-      </div>
+      <div class="form-hint">触发价按最小变动价位对齐；多头止损需 ≤ 均价−1 个最小变动价位、止盈 ≥ 均价+1 个最小变动价位，空头反向。保护单只减仓。</div>
     </n-form>
 
     <template #footer>

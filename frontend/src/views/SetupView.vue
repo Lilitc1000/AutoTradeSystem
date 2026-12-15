@@ -47,24 +47,12 @@ async function submit() {
       <template #header-extra>
         <span class="dim">首次启用</span>
       </template>
-      <n-alert type="info" style="margin-bottom: 12px">
-        系统尚未创建任何账号——设置后将以此账号登录工作台。
-      </n-alert>
-      <ErrorNotice
-        :message="errorMsg"
-        :auto-dismiss-ms="5000"
-        :busy="submitting"
-        data-testid="setup-error"
-        @close="errorMsg = null"
-      />
+      <n-alert type="info" style="margin-bottom: 12px"> 系统尚未创建任何账号——设置后将以此账号登录工作台。 </n-alert>
+      <ErrorNotice :message="errorMsg" :auto-dismiss-ms="5000" :busy="submitting" data-testid="setup-error" @close="errorMsg = null" />
       <n-form label-placement="left" label-width="72">
         <n-form-item label="用户名">
           <!-- 创建管理员：不应被浏览器自动填入已保存的账号（autocomplete=off） -->
-          <n-input
-            v-model:value="form.username"
-            :input-props="{ autocomplete: 'off', name: 'setup-username' }"
-            placeholder="管理员用户名"
-          />
+          <n-input v-model:value="form.username" :input-props="{ autocomplete: 'off', name: 'setup-username' }" placeholder="管理员用户名" />
         </n-form-item>
         <n-form-item label="密码">
           <n-input

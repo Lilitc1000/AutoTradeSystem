@@ -36,10 +36,24 @@ const NIGHT_0100 = new Set(["cu", "al", "zn", "pb", "ni", "sn", "ss", "ao", "bc"
 const NIGHT_0230 = new Set(["au", "ag", "sc"]);
 /** 无夜盘品种。 */
 const NO_NIGHT = new Set([
-  "IF", "IC", "IH", "IM", "T", "TF", "TS", "TL", // 中金所
-  "wr", "ec", // 线材、集运指数（欧线）
-  "jd", "fb", "bb", "lh", "lg", // 大商所无夜盘：鸡蛋/胶合板/刨花板/生猪/原木
-  "UR", "PK", "CJ", // 郑商所无夜盘：尿素/花生/红枣
+  "IF",
+  "IC",
+  "IH",
+  "IM",
+  "T",
+  "TF",
+  "TS",
+  "TL", // 中金所
+  "wr",
+  "ec", // 线材、集运指数（欧线）
+  "jd",
+  "fb",
+  "bb",
+  "lh",
+  "lg", // 大商所无夜盘：鸡蛋/胶合板/刨花板/生猪/原木
+  "UR",
+  "PK",
+  "CJ", // 郑商所无夜盘：尿素/花生/红枣
 ]);
 /** 中金所股指：09:30-11:30 / 13:00-15:00。 */
 const CFFEX_EQUITY = new Set(["IF", "IC", "IH", "IM"]);
@@ -61,7 +75,7 @@ export function isNightSymbol(symbol: string): boolean {
 /** 品种交易日内的时段序列：夜盘在前，日盘在后。 */
 export function tradingSpans(symbol: string): TimeSpan[] {
   const cffex = CFFEX_EQUITY.has(symbol) || CFFEX_BOND.has(symbol);
-  const day: TimeSpan[] = (cffex
+  const day: TimeSpan[] = cffex
     ? [
         { startClock: 570, endClock: 690, night: false },
         // 国债 15:15 收盘；股指 15:00（F-113）
@@ -71,7 +85,7 @@ export function tradingSpans(symbol: string): TimeSpan[] {
         { startClock: 540, endClock: 615, night: false },
         { startClock: 630, endClock: 690, night: false },
         { startClock: 810, endClock: 900, night: false },
-      ]);
+      ];
   if (!isNightSymbol(symbol)) return day;
   const endClock = NIGHT_0230.has(symbol) ? 1590 : NIGHT_0100.has(symbol) ? 1500 : 1380;
   return [{ startClock: 1260, endClock, night: true }, ...day];
@@ -166,9 +180,7 @@ export function tradingDayWindow(symbol: string, base: number): TradingDayWindow
   const first = spans[0];
   const last = spans[spans.length - 1];
   const nightStart = _previousBusinessDay(day);
-  const start = first.night
-    ? nightStart.getTime() + first.startClock * 60_000
-    : dayStart + first.startClock * 60_000;
+  const start = first.night ? nightStart.getTime() + first.startClock * 60_000 : dayStart + first.startClock * 60_000;
   const end = dayStart + last.endClock * 60_000;
   return {
     start,
@@ -182,10 +194,7 @@ export function tradingDayWindow(symbol: string, base: number): TradingDayWindow
  * 夜盘品种 **21:00 夜盘开盘**才归属下一自然日的交易日（主流期货软件口径）；
  * 20:00–20:59 日盘收盘后仍属当前交易日。
  */
-export function currentTradingDay(
-  symbol: string,
-  now: Date = new Date(),
-): TradingDayWindow {
+export function currentTradingDay(symbol: string, now: Date = new Date()): TradingDayWindow {
   const night = isNightSymbol(symbol);
   const m = now.getHours() * 60 + now.getMinutes();
   let day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -209,11 +218,7 @@ export function parseDayStart(value: string | null | undefined): number | null {
   const date = Number(match[3]);
   const parsed = new Date(year, month - 1, date);
   // 拒绝 2026-02-31 这类会滚到下一月的非法日期。
-  if (
-    parsed.getFullYear() !== year ||
-    parsed.getMonth() !== month - 1 ||
-    parsed.getDate() !== date
-  ) {
+  if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== date) {
     return null;
   }
   return parsed.getTime();
@@ -227,8 +232,7 @@ export function parseDayStart(value: string | null | undefined): number | null {
  */
 export function parseLocalTimestamp(value: string): number | null {
   if (typeof value !== "string") return null;
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.trim());
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.trim());
   if (!match) {
     const fallback = Date.parse(value);
     return Number.isFinite(fallback) ? fallback : null;

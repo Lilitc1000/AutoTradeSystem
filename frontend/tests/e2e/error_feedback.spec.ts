@@ -4,14 +4,7 @@
  *  page.route 返回 401，验证前端停止重连并引导重新登录。
  */
 import { expect, test } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  USERNAME,
-  PASSWORD,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, USERNAME, PASSWORD } from "./e2e_helpers";
 
 test.describe("S-12 404", () => {
   test("未知路径在外壳内显示图标/文案/当前路径，可返回总览", async ({ page }) => {

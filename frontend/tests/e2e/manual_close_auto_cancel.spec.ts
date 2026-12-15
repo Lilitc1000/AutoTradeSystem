@@ -81,10 +81,7 @@ test.describe("人工平仓归零 → 保护单自动撤销（F-10-P1 真实后�
     await login(page);
 
     const owner = await findFixtureOwner(page);
-    test.skip(
-      !owner,
-      "未找到 F-10-P1 夹具 owner（seed_e2e_manual_close.py 未播种）：请用 bash scripts/test/run_e2e.sh 运行",
-    );
+    test.skip(!owner, "未找到 F-10-P1 夹具 owner（seed_e2e_manual_close.py 未播种）：请用 bash scripts/test/run_e2e.sh 运行");
 
     // ---- 1) 任务链路：真实 runner 已把任务推到终态，且柜台归零 ----
     const taskResp = await page.request.get(`/api/trading/close-tasks/${TASK_ID}`);
@@ -128,10 +125,9 @@ test.describe("人工平仓归零 → 保护单自动撤销（F-10-P1 真实后�
     await expect(page.getByTestId("owner-readonly-banner")).toBeVisible({ timeout: 10_000 });
     await page.getByTestId("desk-tab-protective").click();
     // 首访保护单 Tab 要走 Vite 懒加载 + 拉保护单/账户/品种元数据，给足渲染窗口。
-    await expect(page.getByTestId("protective-owner-readonly")).toContainText(
-      `${USERNAME}${OWNER_SUFFIX}`,
-      { timeout: 20_000 },
-    );
+    await expect(page.getByTestId("protective-owner-readonly")).toContainText(`${USERNAME}${OWNER_SUFFIX}`, {
+      timeout: 20_000,
+    });
     await expect(page.getByTestId("protective-error")).toHaveCount(0);
 
     const targetRow = page.getByTestId("protective-row").filter({ hasText: CONTRACT_TARGET });

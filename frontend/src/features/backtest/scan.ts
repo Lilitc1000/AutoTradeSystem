@@ -142,10 +142,7 @@ function _clamp(value: number, min: number | null, max: number | null): number {
 
 /** 以策略最新版本的 `params` 为初值；缺失取 schema 默认值，再缺失给合理默认（2）。
  *  min/max 来自 schema，最终值会夹在区间内，保证表单提交前不因默认值非法被拦。 */
-export function scanParamDefaults(
-  fields: ScanParamField[],
-  source: unknown,
-): Record<string, number> {
+export function scanParamDefaults(fields: ScanParamField[], source: unknown): Record<string, number> {
   const raw = _isPlainObject(source) ? source : {};
   const out: Record<string, number> = {};
   for (const field of fields) {
@@ -170,7 +167,8 @@ export function scanDefaultGridValues(field: ScanParamField): number[] {
 
 /** 由策略版本 schema 生成可扫描字段：只保留 int，默认值优先取版本 params。
  *  float/bool/string/enum 一律不进入扫描（后端网格只接受整数）。 */
-export function buildScanParamFields(  schema: Record<string, unknown> | null | undefined,
+export function buildScanParamFields(
+  schema: Record<string, unknown> | null | undefined,
   baseParams: Record<string, unknown> | null | undefined,
 ): ScanParamField[] {
   const raw = baseParams ?? {};
@@ -190,10 +188,7 @@ export function buildScanParamFields(  schema: Record<string, unknown> | null | 
 }
 
 /** 基础参数校验（整数、schema 下限/上限）；返回第一条中文错误。 */
-export function validateScanParams(
-  values: Record<string, number | null>,
-  fields: ScanParamField[],
-): string | null {
+export function validateScanParams(values: Record<string, number | null>, fields: ScanParamField[]): string | null {
   for (const field of fields) {
     const value = values[field.key];
     if (value === null || value === undefined) return `请填写「${field.label}」`;
@@ -226,7 +221,10 @@ export function parseScanValues(text: string): { values: number[]; error: string
   }
   if (values.length === 0) return { values: [], error: "请至少填写一个值" };
   if (values.length > MAX_SCAN_GRID_VALUES) {
-    return { values: [], error: `单个参数最多 ${MAX_SCAN_GRID_VALUES} 个值（当前 ${values.length}）` };
+    return {
+      values: [],
+      error: `单个参数最多 ${MAX_SCAN_GRID_VALUES} 个值（当前 ${values.length}）`,
+    };
   }
   return { values, error: null };
 }
@@ -263,10 +261,7 @@ export function buildScanGrid(
 /** 网格取值校验：只按 schema 的 min/max 检查（min 可为 ≤0，允许 0/负数）；
  *  参数间业务约束由后端逐组合执行时判定。前端不写死参数名或参数规则，
  *  一切可扫描字段与边界都来自策略最新版本的 `params_schema`。 */
-export function validateScanGridValues(
-  grid: Record<string, number[]>,
-  fields: ScanParamField[],
-): string | null {
+export function validateScanGridValues(grid: Record<string, number[]>, fields: ScanParamField[]): string | null {
   for (const [key, values] of Object.entries(grid)) {
     const field = fields.find((item) => item.key === key);
     if (!field) return `不支持参数「${key}」`;
@@ -293,10 +288,7 @@ export function scanGridCombinationCount(grid: Record<string, number[]>): number
 }
 
 /** 宽松解析网格行：供候选预览实时展示，不因半填写的行中断；提交仍走严格校验。 */
-export function parseScanGridLenient(
-  rows: ScanGridRow[],
-  fields: ScanParamField[],
-): Record<string, number[]> {
+export function parseScanGridLenient(rows: ScanGridRow[], fields: ScanParamField[]): Record<string, number[]> {
   const grid: Record<string, number[]> = {};
   for (const row of rows) {
     const key = row.key.trim();
@@ -314,11 +306,7 @@ export function parseScanGridLenient(
  *  pending/重确认承接，前端只通过 `slowExecutionNotice` 提示，不阻断提交。
  *  IR 的评估周期来自 PLAN，不受 CODE 的「最多 4 个」限制；CODE 保持原上限。
  */
-export function validateScanIntervals(
-  signalIntervals: string[],
-  executionInterval: string,
-  strategyKind: StrategyKind | null = null,
-): string | null {
+export function validateScanIntervals(signalIntervals: string[], executionInterval: string, strategyKind: StrategyKind | null = null): string | null {
   const signals = Array.from(new Set(signalIntervals.filter(Boolean)));
   if (signals.length === 0) return "请至少选择一个信号周期";
   if (strategyKind !== "IR" && signals.length > MAX_SCAN_SIGNAL_INTERVALS) {
@@ -333,10 +321,7 @@ export function validateScanIntervals(
 }
 
 /** 是否存在慢执行候选（任一信号周期比执行周期更快）。 */
-export function isSlowExecution(
-  signalIntervals: string[],
-  executionInterval: string,
-): boolean {
+export function isSlowExecution(signalIntervals: string[], executionInterval: string): boolean {
   const execution = intervalMinutes(executionInterval);
   if (execution === null) return false;
   return signalIntervals.some((interval) => {
@@ -352,10 +337,7 @@ export const SLOW_EXECUTION_NOTICE =
   "重确认失效的信号会被丢弃，不排队、不重试，也不承诺立即成交。";
 
 /** 慢执行提示；无需提示（执行周期不慢于任一信号周期）返回 null。 */
-export function slowExecutionNotice(
-  signalIntervals: string[],
-  executionInterval: string,
-): string | null {
+export function slowExecutionNotice(signalIntervals: string[], executionInterval: string): string | null {
   return isSlowExecution(signalIntervals, executionInterval) ? SLOW_EXECUTION_NOTICE : null;
 }
 
@@ -431,7 +413,6 @@ export function pendingStatRows(stats: unknown): PendingStatRow[] | null {
     value: byKey.get(field.key) ?? null,
   }));
 }
-
 
 export interface CandidatePreview {
   count: number;
@@ -535,11 +516,7 @@ export function buildScanPayload(input: ScanPayloadInput): {
     return { payload: null, error: "止损倍数必须大于 0" };
   }
 
-  const intervalError = validateScanIntervals(
-    input.signalIntervals,
-    input.executionInterval,
-    input.strategyKind,
-  );
+  const intervalError = validateScanIntervals(input.signalIntervals, input.executionInterval, input.strategyKind);
   if (intervalError) return { payload: null, error: intervalError };
 
   const paramError = validateScanParams(input.params, input.fields);

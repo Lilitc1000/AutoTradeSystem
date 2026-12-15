@@ -11,19 +11,9 @@
  *  纯函数，不依赖 Vue；树节点 key 加前缀，避免分组 key 与品种同名。
  */
 
-import type {
-  InstrumentItem,
-  LiquidityGroup,
-  LiquidityMeta,
-  RetailGrade,
-} from "../api/market";
+import type { InstrumentItem, LiquidityGroup, LiquidityMeta, RetailGrade } from "../api/market";
 
-export const LIQUIDITY_GROUP_ORDER: LiquidityGroup[] = [
-  "GATE_500K",
-  "GATE_100K",
-  "RETAIL",
-  "UNKNOWN",
-];
+const LIQUIDITY_GROUP_ORDER: LiquidityGroup[] = ["GATE_500K", "GATE_100K", "RETAIL", "UNKNOWN"];
 
 const GROUP_LABEL: Record<LiquidityGroup, string> = {
   GATE_500K: "50 万门槛",
@@ -82,9 +72,7 @@ export function normalizeLiquidityGroup(value: unknown): LiquidityGroup | null {
     .toUpperCase();
   if (!key) return null;
   if (key === "NO_GATE") return "RETAIL";
-  return LIQUIDITY_GROUP_ORDER.includes(key as LiquidityGroup)
-    ? (key as LiquidityGroup)
-    : null;
+  return LIQUIDITY_GROUP_ORDER.includes(key as LiquidityGroup) ? (key as LiquidityGroup) : null;
 }
 
 function _normalizeGrade(value: unknown): RetailGrade {
@@ -103,31 +91,24 @@ export function groupInstrumentsByLiquidity(instruments: InstrumentItem[]): Inst
     list.push(instrument);
     buckets.set(group, list);
   }
-  return LIQUIDITY_GROUP_ORDER.filter((group) => (buckets.get(group)?.length ?? 0) > 0).map(
-    (group) => {
-      const items = buckets.get(group) ?? [];
-      return {
-        group,
-        label: GROUP_LABEL[group],
-        symbols: items.map((item) => item.symbol),
-        items,
-      };
-    },
-  );
+  return LIQUIDITY_GROUP_ORDER.filter((group) => (buckets.get(group)?.length ?? 0) > 0).map((group) => {
+    const items = buckets.get(group) ?? [];
+    return {
+      group,
+      label: GROUP_LABEL[group],
+      symbols: items.map((item) => item.symbol),
+      items,
+    };
+  });
 }
 
 /** 默认勾选品种：`liquidity_meta.default_symbols` 为权威（stale 时为空数组）。 */
-export function defaultLiquiditySymbols(
-  instruments: InstrumentItem[],
-  meta?: LiquidityMeta | null,
-): string[] {
+export function defaultLiquiditySymbols(instruments: InstrumentItem[], meta?: LiquidityMeta | null): string[] {
   const known = new Set(instruments.map((instrument) => instrument.symbol));
   if (meta && Array.isArray(meta.default_symbols)) {
     return meta.default_symbols.filter((symbol) => known.has(symbol));
   }
-  return instruments
-    .filter((instrument) => instrument.default_selected === true)
-    .map((instrument) => instrument.symbol);
+  return instruments.filter((instrument) => instrument.default_selected === true).map((instrument) => instrument.symbol);
 }
 
 /** 评分原值（元）→ 可读金额；缺失/非正数返回 null。 */
@@ -168,10 +149,7 @@ function _leafNode(instrument: InstrumentItem, parent: InstrumentGroup): Instrum
   if (parent.group === "RETAIL") {
     const grade = _normalizeGrade(instrument.retail_grade);
     node.grade = grade;
-    node.gradeLabel =
-      grade === "UNKNOWN"
-        ? RETAIL_GRADE_LABEL.UNKNOWN
-        : (instrument.retail_grade_label ?? RETAIL_GRADE_LABEL[grade]);
+    node.gradeLabel = grade === "UNKNOWN" ? RETAIL_GRADE_LABEL.UNKNOWN : (instrument.retail_grade_label ?? RETAIL_GRADE_LABEL[grade]);
     node.hint = _retailHint(instrument);
   } else if (parent.group === "UNKNOWN") {
     node.hint = retailReasonText(instrument.retail_reason ?? "NO_MAPPING");

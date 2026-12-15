@@ -205,9 +205,7 @@ describe("SettlementsView 只读 owner 作用域", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="settlements-owner-readonly"]').text()).toContain("只读");
-    expect(requests.some((url) => url.includes("/api/trading/settlements?owner_id=2"))).toBe(
-      true,
-    );
+    expect(requests.some((url) => url.includes("/api/trading/settlements?owner_id=2"))).toBe(true);
     expect(wrapper.get('[data-testid="settlements-import"]').attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });

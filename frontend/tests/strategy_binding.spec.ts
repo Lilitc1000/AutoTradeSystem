@@ -29,10 +29,7 @@ function account(overrides: Partial<TradeAccountView>): TradeAccountView {
 
 describe("策略实例绑定账号展示", () => {
   it("从未启动/历史实例显示未绑定", () => {
-    const display = boundAccountDisplay(
-      { account_id: null, execution_environment: null },
-      [account({})],
-    );
+    const display = boundAccountDisplay({ account_id: null, execution_environment: null }, [account({})]);
     expect(display.bound).toBe(false);
     expect(display.label).toBe("未绑定");
     expect(display.environment).toBeNull();
@@ -41,10 +38,7 @@ describe("策略实例绑定账号展示", () => {
 
   it("展示账号名与环境快照（SIM=仿真/绿，LIVE=实盘/红）", () => {
     const accounts = [account({ id: 7, name: "仿真 A" })];
-    const sim = boundAccountDisplay(
-      { account_id: 7, execution_environment: "SIM" },
-      accounts,
-    );
+    const sim = boundAccountDisplay({ account_id: 7, execution_environment: "SIM" }, accounts);
     expect(sim).toMatchObject({
       bound: true,
       label: "仿真 A",
@@ -53,26 +47,19 @@ describe("策略实例绑定账号展示", () => {
       tagType: "success",
     });
 
-    const live = boundAccountDisplay(
-      { account_id: 7, execution_environment: "LIVE" },
-      accounts,
-    );
+    const live = boundAccountDisplay({ account_id: 7, execution_environment: "LIVE" }, accounts);
     expect(live.environmentLabel).toBe("实盘");
     expect(live.tagType).toBe("error");
   });
 
   it("账号不可见时按 id 兜底；环境快照缺失时用账号 effective_environment", () => {
-    const missing = boundAccountDisplay(
-      { account_id: 318, execution_environment: null },
-      [],
-    );
+    const missing = boundAccountDisplay({ account_id: 318, execution_environment: null }, []);
     expect(missing.label).toBe("账号 #318");
     expect(missing.environment).toBeNull();
 
-    const fallback = boundAccountDisplay(
-      { account_id: 9, execution_environment: null },
-      [account({ id: 9, name: "实盘 B", environment: "UNKNOWN", effective_environment: "LIVE" })],
-    );
+    const fallback = boundAccountDisplay({ account_id: 9, execution_environment: null }, [
+      account({ id: 9, name: "实盘 B", environment: "UNKNOWN", effective_environment: "LIVE" }),
+    ]);
     expect(fallback.label).toBe("实盘 B");
     expect(fallback.environment).toBe("LIVE");
     expect(fallback.environmentLabel).toBe("实盘");

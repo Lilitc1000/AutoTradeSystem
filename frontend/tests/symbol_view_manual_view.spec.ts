@@ -91,19 +91,14 @@ function _readBody(options: RequestInit | undefined): Record<string, unknown> {
   if (typeof options?.body !== "string") return {};
   try {
     const parsed: unknown = JSON.parse(options.body);
-    return parsed !== null && typeof parsed === "object"
-      ? (parsed as Record<string, unknown>)
-      : {};
+    return parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
   }
 }
 
 function manualCallsOf(symbol: string, accountId?: number): ManualCall[] {
-  return manualCalls.filter(
-    (call) =>
-      call.symbol === symbol && (accountId === undefined || call.account_id === accountId),
-  );
+  return manualCalls.filter((call) => call.symbol === symbol && (accountId === undefined || call.account_id === accountId));
 }
 
 function stubFetch() {
@@ -122,7 +117,12 @@ function stubFetch() {
     if (url.includes("/api/market/quote")) return jsonResponse(QUOTE);
     if (url.includes("/api/market/instruments")) return jsonResponse({ instruments: [] });
     if (url.includes("/api/market/intervals")) {
-      return jsonResponse({ intervals: [{ key: "1m", minutes: 1 }, { key: "day", minutes: 1440 }] });
+      return jsonResponse({
+        intervals: [
+          { key: "1m", minutes: 1 },
+          { key: "day", minutes: 1440 },
+        ],
+      });
     }
     if (url.includes("/api/market/bars")) {
       return jsonResponse({ symbol: "rb", interval: "day", bars: [], source: "tq" });
@@ -319,9 +319,7 @@ describe("SymbolView MANUAL_VIEW 生命周期", () => {
     manualViewFails = true;
     const { wrapper } = await mountSymbol();
 
-    expect(wrapper.get('[data-testid="manual-view-status"]').text()).toBe(
-      "CTP 订阅失败",
-    );
+    expect(wrapper.get('[data-testid="manual-view-status"]').text()).toBe("CTP 订阅失败");
     // 订阅失败不得写 account.error，也不得污染 K 线空态文案。
     expect(wrapper.find('[data-testid="account-error"]').exists()).toBe(false);
     expect(wrapper.get(".chart-empty").text()).toBe("暂无数据");

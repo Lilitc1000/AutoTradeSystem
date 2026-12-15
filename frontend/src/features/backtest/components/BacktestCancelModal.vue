@@ -31,7 +31,9 @@ const emit = defineEmits<{
     @update:show="emit('update:show', $event)"
   >
     <div class="confirm-body">
-      <p>确定取消回测任务 <span class="num">{{ target?.run_id }}</span>？</p>
+      <p>
+        确定取消回测任务 <span class="num">{{ target?.run_id }}</span>？
+      </p>
       <p class="muted">{{ target ? strategyLabel(target) : "" }} · {{ (target?.universe || []).join(", ") }}</p>
       <p class="muted">取消提交后任务会在检查点停止，已完成部分不会回滚。</p>
     </div>
@@ -45,7 +47,15 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
-.num { font-variant-numeric: tabular-nums; }
-.confirm-body p { margin: 0 0 8px; font-size: 13px; }
-.confirm-body .muted { color: var(--text-tertiary); font-size: 12px; }
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.confirm-body p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.confirm-body .muted {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
 </style>

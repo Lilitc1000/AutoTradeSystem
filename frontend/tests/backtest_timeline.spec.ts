@@ -24,7 +24,13 @@ function report(kind: string): BacktestReport {
   };
 }
 
-let timelineBody: unknown = { run_id: "run-1", source: "parquet", items: [], total: 0, has_more: false };
+let timelineBody: unknown = {
+  run_id: "run-1",
+  source: "parquet",
+  items: [],
+  total: 0,
+  has_more: false,
+};
 
 const backtestTimelineFetch = createFetchStub([() => jsonResponse(timelineBody)]);
 

@@ -24,9 +24,7 @@ export function useStrategyBacktestRuns(options: StrategyBacktestRunsOptions) {
     try {
       const resp = await backtestApi.runs({ limit: 200 });
       if (seq !== _backtestSeq) return;
-      backtestRuns.value = resp.runs.filter(
-        (run) => run.strategy_id === options.detail.value?.strategy_id,
-      );
+      backtestRuns.value = resp.runs.filter((run) => run.strategy_id === options.detail.value?.strategy_id);
     } catch (e) {
       if (seq !== _backtestSeq) return;
       backtestRuns.value = [];

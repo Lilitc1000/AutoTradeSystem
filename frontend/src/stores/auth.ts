@@ -58,11 +58,7 @@ export const useAuthStore = defineStore("auth", () => {
     } catch (e) {
       if (seq !== _meSeq) return false;
       meStatus.value = "error";
-      meError.value = controller.signal.aborted
-        ? "获取当前用户超时，请重试"
-        : e instanceof Error
-          ? e.message
-          : String(e);
+      meError.value = controller.signal.aborted ? "获取当前用户超时，请重试" : e instanceof Error ? e.message : String(e);
       return false;
     } finally {
       clearTimeout(timer);

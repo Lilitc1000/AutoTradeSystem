@@ -21,13 +21,7 @@ import { quoteReasonText } from "./quote";
 /** 续租周期：后端 TTL 60s，取一半留出网络/时钟误差余量。 */
 export const MANUAL_VIEW_RENEW_MS = 30_000;
 
-export type ManualViewState =
-  | "idle"
-  | "pending"
-  | "subscribed"
-  | "denied"
-  | "unavailable"
-  | "error";
+export type ManualViewState = "idle" | "pending" | "subscribed" | "denied" | "unavailable" | "error";
 
 export interface ManualViewStatus {
   state: ManualViewState;
@@ -35,21 +29,9 @@ export interface ManualViewStatus {
   reason: string | null;
 }
 
-const SUBSCRIBED_STATUS = new Set([
-  "ok",
-  "accepted",
-  "active",
-  "subscribed",
-  "success",
-]);
+const SUBSCRIBED_STATUS = new Set(["ok", "accepted", "active", "subscribed", "success"]);
 
-const DENIED_STATUS = new Set([
-  "denied",
-  "permission_denied",
-  "ctp_permission_denied",
-  "forbidden",
-  "not_authorized",
-]);
+const DENIED_STATUS = new Set(["denied", "permission_denied", "ctp_permission_denied", "forbidden", "not_authorized"]);
 
 const UNAVAILABLE_STATUS = new Set([
   "unavailable",
@@ -142,10 +124,7 @@ export interface ManualViewBadge {
 }
 
 /** 状态徽标文案。任何状态都不含“实时”字样，避免把订阅登记误报为实时行情。 */
-export function manualViewBadge(
-  state: ManualViewState,
-  reason: string | null = null,
-): ManualViewBadge | null {
+export function manualViewBadge(state: ManualViewState, reason: string | null = null): ManualViewBadge | null {
   switch (state) {
     case "pending":
       return {

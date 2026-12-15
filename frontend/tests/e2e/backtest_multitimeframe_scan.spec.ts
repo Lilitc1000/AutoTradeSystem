@@ -18,8 +18,20 @@ const SHOT_DIR = resolveShotDir(process.env.UI_SHOT_DIR, "batch3-backtest");
 
 const INSTRUMENTS = {
   instruments: [
-    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
-    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+    {
+      symbol: "rb",
+      name: "螺纹钢",
+      exchange: "SHFE",
+      liquidity_group: "RETAIL",
+      default_selected: true,
+    },
+    {
+      symbol: "ag",
+      name: "白银",
+      exchange: "SHFE",
+      liquidity_group: "RETAIL",
+      default_selected: true,
+    },
   ],
   liquidity_meta: { stale: false, default_symbols: ["rb", "ag"] },
 };
@@ -48,9 +60,7 @@ function runSummary(runId: string, overrides: Record<string, unknown> = {}) {
 
 /** 扫描入口资格查询；所有扫描用例必须 mock，避免打到真实策略接口。 */
 async function mockCodeStrategy(page: Page, strategyId = SCAN_STRATEGY_ID): Promise<void> {
-  await page.route(new RegExp(`/api/strategies/${strategyId}$`), (route) =>
-    route.fulfill({ json: { ...scanStrategyDetail(strategyId) } }),
-  );
+  await page.route(new RegExp(`/api/strategies/${strategyId}$`), (route) => route.fulfill({ json: { ...scanStrategyDetail(strategyId) } }));
 }
 
 function reportBody(runId: string, config: Record<string, unknown>) {
@@ -86,20 +96,16 @@ function equityPoints(): { ts: string; equity: string }[] {
 }
 
 async function scrollScanToBottom(modal: Locator): Promise<void> {
-  await modal
-    .getByTestId("backtest-scan-scroll")
-    .evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
+  await modal.getByTestId("backtest-scan-scroll").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await modal.page().waitForTimeout(120);
 }
 
 async function scrollScanToTop(modal: Locator): Promise<void> {
-  await modal
-    .getByTestId("backtest-scan-scroll")
-    .evaluate((element) => {
-      element.scrollTop = 0;
-    });
+  await modal.getByTestId("backtest-scan-scroll").evaluate((element) => {
+    element.scrollTop = 0;
+  });
   await modal.page().waitForTimeout(120);
 }
 
@@ -122,11 +128,7 @@ async function expectFailureNextFullyVisible(modal: Locator): Promise<void> {
   const next = modal.getByTestId("backtest-scan-failure-next");
   const footer = modal.locator(".n-card__footer");
   await expect(next).toBeVisible();
-  const [scrollBox, nextBox, footerBox] = await Promise.all([
-    scroll.boundingBox(),
-    next.boundingBox(),
-    footer.boundingBox(),
-  ]);
+  const [scrollBox, nextBox, footerBox] = await Promise.all([scroll.boundingBox(), next.boundingBox(), footer.boundingBox()]);
   expect(scrollBox).not.toBeNull();
   expect(nextBox).not.toBeNull();
   expect(footerBox).not.toBeNull();
@@ -141,10 +143,7 @@ async function expectToastBelowAccountSwitcher(page: Page): Promise<void> {
   const message = page.locator(".n-message").first();
   await expect(message).toBeVisible();
   const switcher = page.getByTestId("account-switcher");
-  const [switcherBox, messageBox] = await Promise.all([
-    switcher.boundingBox(),
-    message.boundingBox(),
-  ]);
+  const [switcherBox, messageBox] = await Promise.all([switcher.boundingBox(), message.boundingBox()]);
   expect(switcherBox).not.toBeNull();
   expect(messageBox).not.toBeNull();
   if (switcherBox && messageBox) {
@@ -167,12 +166,8 @@ async function openRun(page: Page, runId: string): Promise<void> {
 /** 回测详情/报告/成交/权益/品种列表的公共 mock；扫描响应由各用例单独注册。 */
 async function mockRunRoutes(page: Page, runId: string): Promise<void> {
   const run = runSummary(runId);
-  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
-    route.fulfill({ json: { runs: [run] } }),
-  );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
-    route.fulfill({ json: run }),
-  );
+  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) => route.fulfill({ json: { runs: [run] } }));
+  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) => route.fulfill({ json: run }));
   await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
     route.fulfill({
       json: reportBody(runId, {
@@ -181,15 +176,9 @@ async function mockRunRoutes(page: Page, runId: string): Promise<void> {
       }),
     }),
   );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-    route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-  );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
-    route.fulfill({ json: { run_id: runId, points: [] } }),
-  );
-  await page.route("**/api/market/instruments**", (route) =>
-    route.fulfill({ json: INSTRUMENTS }),
-  );
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) => route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }));
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) => route.fulfill({ json: { run_id: runId, points: [] } }));
+  await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: INSTRUMENTS }));
 }
 
 test.describe("回测多周期扫描", () => {
@@ -322,7 +311,10 @@ test.describe("回测多周期扫描", () => {
 
     // 执行周期 5m 真实参与成交；提交请求含新契约字段、无旧 interval。
     await modal.getByTestId("backtest-scan-execution-interval").click();
-    await page.locator(".n-base-select-option").filter({ hasText: /^5 分钟$/ }).click();
+    await page
+      .locator(".n-base-select-option")
+      .filter({ hasText: /^5 分钟$/ })
+      .click();
     await expect(slowNotice).toHaveCount(0);
     await modal.getByTestId("backtest-scan-grid-values-0").locator("input").fill("5, 10");
     await modal.getByRole("button", { name: "开始扫描" }).click();
@@ -351,13 +343,9 @@ test.describe("回测多周期扫描", () => {
     await expect(rows).toHaveCount(3);
     await expect(rows.first()).toContainText("15m → 5m");
     await expect(rows.nth(1)).toContainText("day → 5m");
-    await expect(modal.getByTestId("backtest-scan-failures")).toContainText(
-      "候选回测执行异常",
-    );
+    await expect(modal.getByTestId("backtest-scan-failures")).toContainText("候选回测执行异常");
     // 失败候选必须给出下一步，且不得把预检“样本不足”伪装成候选失败。
-    await expect(modal.getByTestId("backtest-scan-failure-next")).toContainText(
-      "调整回测区间",
-    );
+    await expect(modal.getByTestId("backtest-scan-failure-next")).toContainText("调整回测区间");
 
     // 1280×720 高视口：滚到底时 footer 不得裁掉失败列表最后一行/下一步提示。
     await scrollScanToBottom(modal);
@@ -495,12 +483,8 @@ test.describe("回测多周期扫描", () => {
 
     const runId = "bt-precheck-missing";
     const run = runSummary(runId);
-    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
-      route.fulfill({ json: { runs: [run] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
-      route.fulfill({ json: run }),
-    );
+    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) => route.fulfill({ json: { runs: [run] } }));
+    await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) => route.fulfill({ json: run }));
     await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
       route.fulfill({
         json: reportBody(runId, {
@@ -509,23 +493,16 @@ test.describe("回测多周期扫描", () => {
         }),
       }),
     );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-      route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
-      route.fulfill({ json: { run_id: runId, points: equityPoints() } }),
-    );
-    await page.route("**/api/market/instruments**", (route) =>
-      route.fulfill({ json: INSTRUMENTS }),
-    );
+    await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) => route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }));
+    await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) => route.fulfill({ json: { run_id: runId, points: equityPoints() } }));
+    await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: INSTRUMENTS }));
     await page.route(/\/api\/backtest\/scan$/, (route) =>
       route.fulfill({
         status: 422,
         json: {
           detail: {
             code: "SCAN_DATA_MISSING",
-            message:
-              "品种 rb 在 2025-09-01 至 2025-09-03 内 15m 历史数据不足（12 根，至少需要 200 根）",
+            message: "品种 rb 在 2025-09-01 至 2025-09-03 内 15m 历史数据不足（12 根，至少需要 200 根）",
             context: { symbol: "rb", interval: "15m", cycle: "signal" },
           },
         },
@@ -538,7 +515,10 @@ test.describe("回测多周期扫描", () => {
     const modal = page.getByTestId("backtest-scan-modal");
     await modal.getByTestId("backtest-scan-signal-15m").click();
     await modal.getByTestId("backtest-scan-execution-interval").click();
-    await page.locator(".n-base-select-option").filter({ hasText: /^5 分钟$/ }).click();
+    await page
+      .locator(".n-base-select-option")
+      .filter({ hasText: /^5 分钟$/ })
+      .click();
     await modal.getByRole("button", { name: "开始扫描" }).click();
 
     // 预检错误进入结果视图，而不是留在配置表单尾部。
@@ -574,15 +554,9 @@ test.describe("回测报告 meta 三态", () => {
       interval_minutes: 1440,
     });
 
-    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) =>
-      route.fulfill({ json: { runs: [newRun, legacyRun] } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${newRunId}$`), (route) =>
-      route.fulfill({ json: newRun }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${legacyRunId}$`), (route) =>
-      route.fulfill({ json: legacyRun }),
-    );
+    await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) => route.fulfill({ json: { runs: [newRun, legacyRun] } }));
+    await page.route(new RegExp(`/api/backtest/runs/${newRunId}$`), (route) => route.fulfill({ json: newRun }));
+    await page.route(new RegExp(`/api/backtest/runs/${legacyRunId}$`), (route) => route.fulfill({ json: legacyRun }));
     await page.route(new RegExp(`/api/backtest/reports/${newRunId}$`), (route) =>
       route.fulfill({
         json: reportBody(newRunId, {
@@ -603,17 +577,11 @@ test.describe("回测报告 meta 三态", () => {
       route.fulfill({ json: reportBody(legacyRunId, { strategy_name: "历史策略" }) }),
     );
     for (const runId of [newRunId, legacyRunId]) {
-      await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-        route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-      );
+      await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) => route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }));
     }
     // 新任务有权益曲线；历史任务无曲线时页面必须给出“未保存”而非“完成后显示”。
-    await page.route(new RegExp(`/api/backtest/runs/${newRunId}/equity`), (route) =>
-      route.fulfill({ json: { run_id: newRunId, points: equityPoints() } }),
-    );
-    await page.route(new RegExp(`/api/backtest/runs/${legacyRunId}/equity`), (route) =>
-      route.fulfill({ json: { run_id: legacyRunId, points: [] } }),
-    );
+    await page.route(new RegExp(`/api/backtest/runs/${newRunId}/equity`), (route) => route.fulfill({ json: { run_id: newRunId, points: equityPoints() } }));
+    await page.route(new RegExp(`/api/backtest/runs/${legacyRunId}/equity`), (route) => route.fulfill({ json: { run_id: legacyRunId, points: [] } }));
 
     await page.goto("/backtest");
     await openRun(page, newRunId);

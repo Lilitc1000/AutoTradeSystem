@@ -36,10 +36,7 @@ export interface SingleAccountOptions {
 }
 
 /** 单一激活账号（owner=当前登录用户），并用空交易快照隔离真实柜台接口。 */
-export async function installSingleAccount(
-  page: Page,
-  options: SingleAccountOptions,
-): Promise<void> {
+export async function installSingleAccount(page: Page, options: SingleAccountOptions): Promise<void> {
   const meResp = await page.request.get("/api/auth/me");
   const me = meResp.ok() ? ((await meResp.json()) as { id?: number | null }) : {};
   const environment = options.environment ?? "LIVE";
@@ -108,18 +105,12 @@ export async function installSingleAccount(
   await page.route("**/api/trading/orders**", (route) => route.fulfill({ json: { orders: [] } }));
   await page.route("**/api/trading/trades**", (route) => route.fulfill({ json: { trades: [] } }));
   if (options.includeProtectiveOrders) {
-    await page.route("**/api/protective-orders**", (route) =>
-      route.fulfill({ json: { protective_orders: [] } }),
-    );
+    await page.route("**/api/protective-orders**", (route) => route.fulfill({ json: { protective_orders: [] } }));
   }
 }
 
 /** 默认单品种 CTP 快照（source/quality/environment 与后端 to_payload 对齐）。 */
-export function marketQuote(
-  accountId: number,
-  symbol: string,
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function marketQuote(accountId: number, symbol: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     symbol,
     contract: `${symbol}2701`,
@@ -141,14 +132,9 @@ export function marketQuote(
 }
 
 /** 行情详情页最小壳：单品种 quote + instruments + intervals。 */
-export async function installMarketShell(
-  page: Page,
-  options: { accountId: number; symbol: string; quote?: Record<string, unknown> },
-): Promise<void> {
+export async function installMarketShell(page: Page, options: { accountId: number; symbol: string; quote?: Record<string, unknown> }): Promise<void> {
   const { accountId, symbol } = options;
-  await page.route("**/api/market/quote?symbol=*", (route) =>
-    route.fulfill({ json: options.quote ?? marketQuote(accountId, symbol) }),
-  );
+  await page.route("**/api/market/quote?symbol=*", (route) => route.fulfill({ json: options.quote ?? marketQuote(accountId, symbol) }));
   await page.route("**/api/market/instruments", (route) =>
     route.fulfill({
       json: {

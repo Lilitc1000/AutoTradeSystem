@@ -61,7 +61,12 @@ test.describe("CTP-E bar 来源徽标", () => {
   test("partial 提示按周期扩展（5m），合并进来源徽标 note，不再出现第二个 partial tag", async ({ page }) => {
     await page.route("**/api/market/bars**", (route) =>
       route.fulfill({
-        json: { symbol: SYMBOL, interval: "5m", bars: [bar({ partial: true, final: false })], source: "parquet" },
+        json: {
+          symbol: SYMBOL,
+          interval: "5m",
+          bars: [bar({ partial: true, final: false })],
+          source: "parquet",
+        },
       }),
     );
     await page.goto(`/market/${SYMBOL}`);

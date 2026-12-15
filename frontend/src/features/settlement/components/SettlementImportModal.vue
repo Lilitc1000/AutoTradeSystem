@@ -6,17 +6,7 @@
  *  - API 错误/结果由页面持有并传入，弹窗内渲染（页面级 n-alert 会被遮罩挡住）。
  */
 import { computed, reactive, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NForm,
-  NFormItem,
-  NInput,
-  NModal,
-  NSelect,
-  NSpace,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NTag } from "naive-ui";
 import type { SettlementAutoResult } from "../../../api/settlements";
 import { formatFileSize, readFileText } from "../../../lib/fileText";
 import { errorText } from "../../../lib/errors";
@@ -214,7 +204,9 @@ function requestClose() {
 
     <div v-if="importResult" class="import-result" data-testid="settlements-import-result">
       <div class="import-result-head">
-        <span>识别格式：<strong>{{ formatLabel(importResult.format) }}</strong></span>
+        <span
+          >识别格式：<strong>{{ formatLabel(importResult.format) }}</strong></span
+        >
         <n-tag size="small" :bordered="false" type="success">导入 {{ importResult.imported }} 组</n-tag>
       </div>
       <div v-for="(item, index) in importResult.results" :key="index" class="import-row">
@@ -268,7 +260,9 @@ function requestClose() {
   padding: 18px 16px;
   text-align: center;
   cursor: pointer;
-  transition: border-color var(--transition), background var(--transition);
+  transition:
+    border-color var(--transition),
+    background var(--transition);
 }
 .drop-zone:hover,
 .drop-zone.active {

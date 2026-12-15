@@ -32,16 +32,7 @@
  *  展示层拆分：列表行 / 表单 / 切换弹窗 / 纠正弹窗分别在 `components/`。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NEmpty,
-  NSelect,
-  NSpace,
-  NSpin,
-  useMessage,
-} from "naive-ui";
+import { NAlert, NButton, NCard, NEmpty, NSelect, NSpace, NSpin, useMessage } from "naive-ui";
 import ReconciliationCard from "../../components/ReconciliationCard.vue";
 import {
   accountsApi,
@@ -52,16 +43,9 @@ import {
   type TradeAccountView,
 } from "../../api/accounts";
 import { ApiAbortError } from "../../api/client";
-import {
-  reconciliationApi,
-  type ReconciliationView,
-} from "../../api/reconciliation";
+import { reconciliationApi, type ReconciliationView } from "../../api/reconciliation";
 import { myActiveAccountId } from "../../lib/accountUsage";
-import {
-  activateNotice,
-  retainedAfterSwitch,
-  switchBlockedInfo,
-} from "../../lib/accountSwitch";
+import { activateNotice, retainedAfterSwitch, switchBlockedInfo } from "../../lib/accountSwitch";
 import { errorText } from "../../lib/errors";
 import { useAccountStore } from "../../stores/account";
 import { useAuthStore } from "../../stores/auth";
@@ -116,9 +100,7 @@ const canCreate = computed(() => (isAdmin.value ? viewingOwn.value : true));
 /** 下拉值：本人用 myId 表示（store.ownerId=null 等价于本人）。 */
 const ownerFilterValue = computed(() => scope.ownerId ?? myId.value);
 /** 空态文案：区分“自己还没账号”和“该 owner 没账号”。 */
-const emptyText = computed(() =>
-  viewingOwn.value ? "暂无账号——添加 SimNow 账号开始" : "该用户暂无交易账号",
-);
+const emptyText = computed(() => (viewingOwn.value ? "暂无账号——添加 SimNow 账号开始" : "该用户暂无交易账号"));
 
 /* ---------------- 对账状态（只读；后端当前仅管理员可读） ----------------
  *
@@ -140,11 +122,7 @@ const reconcileAccountNames = computed<Record<number, string>>(() => {
   return names;
 });
 
-const reconcileScopeLabel = computed(() =>
-  scope.viewingOther
-    ? `只读查看 ${scope.ownerName ?? "他人账号"} 的账号`
-    : "本人账号",
-);
+const reconcileScopeLabel = computed(() => (scope.viewingOther ? `只读查看 ${scope.ownerName ?? "他人账号"} 的账号` : "本人账号"));
 
 async function refreshReconciliation(): Promise<void> {
   if (!isAdmin.value) {
@@ -232,10 +210,7 @@ async function refresh() {
     const response = await accountsApi.list(ownerId !== null ? { ownerId } : {});
     if (seq !== _refreshSeq) return;
     // 后端已按 owner 收窄；这里再按同一口径过滤，防止旧响应混入其他 owner。
-    accounts.value =
-      ownerId !== null
-        ? response.accounts.filter((row) => row.owner_id === ownerId)
-        : response.accounts;
+    accounts.value = ownerId !== null ? response.accounts.filter((row) => row.owner_id === ownerId) : response.accounts;
     accountsLoaded.value = true;
     // 不把筛选结果写回顶栏 store：store 始终是“我的账号”，筛选他人不得影响交易上下文。
   } catch (e) {
@@ -346,9 +321,7 @@ const switching = ref(false);
 /** 弹窗内写操作错误必须渲染在弹窗内，页面级 n-alert 会被遮罩挡住（F-30）。 */
 const switchError = ref<string | null>(null);
 /** W-MA-A：容量/owner 禁用才阻断；旧账号敞口不阻断，转在线保护。 */
-const switchBlock = computed(() =>
-  preflight.value ? switchBlockedInfo(preflight.value) : null,
-);
+const switchBlock = computed(() => (preflight.value ? switchBlockedInfo(preflight.value) : null));
 const switchBlocked = computed(() => switchBlock.value !== null);
 
 function resetSwitch() {
@@ -504,41 +477,17 @@ onMounted(() => {
           data-testid="account-owner-filter"
           @update:value="onOwnerScopeChange"
         />
-        <n-button
-          v-if="canCreate"
-          type="primary"
-          size="small"
-          data-testid="account-create"
-          @click="openCreate"
-        >
-          添加账号
-        </n-button>
+        <n-button v-if="canCreate" type="primary" size="small" data-testid="account-create" @click="openCreate"> 添加账号 </n-button>
       </n-space>
     </div>
 
-    <n-alert
-      v-if="error"
-      type="error"
-      :title="error"
-      closable
-      data-testid="accounts-error"
-      style="margin-bottom: 12px"
-      @close="error = null"
-    >
+    <n-alert v-if="error" type="error" :title="error" closable data-testid="accounts-error" style="margin-bottom: 12px" @close="error = null">
       <n-button size="tiny" tertiary data-testid="accounts-error-retry" @click="refresh">重试</n-button>
     </n-alert>
 
-    <n-alert
-      v-if="ownerUnknown"
-      type="warning"
-      :show-icon="false"
-      data-testid="accounts-owner-unknown"
-      style="margin-bottom: 12px"
-    >
+    <n-alert v-if="ownerUnknown" type="warning" :show-icon="false" data-testid="accounts-owner-unknown" style="margin-bottom: 12px">
       无法确认当前用户身份，账号归属未知，暂不标记「使用中」。
-      <n-button text type="primary" size="small" data-testid="accounts-owner-retry" @click="retryIdentity">
-        重试
-      </n-button>
+      <n-button text type="primary" size="small" data-testid="accounts-owner-retry" @click="retryIdentity"> 重试 </n-button>
     </n-alert>
 
     <!-- 对账状态：只读；后端当前仅管理员可读，非 admin 不请求也不渲染。 -->
@@ -580,14 +529,7 @@ onMounted(() => {
       <n-empty v-else :description="emptyText" style="padding: 24px 0" />
     </n-card>
 
-    <AccountFormCard
-      v-if="showForm"
-      :editing="editingRow"
-      :open-key="formKey"
-      @save="save"
-      @cancel="closeForm"
-      @error="onFormError"
-    />
+    <AccountFormCard v-if="showForm" :editing="editingRow" :open-key="formKey" @save="save" @cancel="closeForm" @error="onFormError" />
 
     <AccountSwitchModal
       v-model:show="switchOpen"
@@ -637,7 +579,13 @@ onMounted(() => {
   padding: 0 16px;
 }
 @media (max-width: 760px) {
-  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
-  .account-list { padding: 0 12px; }
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .account-list {
+    padding: 0 12px;
+  }
 }
 </style>

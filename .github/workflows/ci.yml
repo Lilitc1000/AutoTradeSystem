@@ -71,11 +71,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Lint
-        run: npm run lint
-
-      - name: Circular dependency check
-        run: npm run madge
+      - name: Quality gate (format/madge/knip/lint)
+        run: npm run quality
 
       - name: Type check
         run: npx vue-tsc -b

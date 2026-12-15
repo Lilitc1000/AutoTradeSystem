@@ -44,13 +44,7 @@ import {
 import type { SelectOption, TreeSelectOption } from "naive-ui";
 import type { InstrumentItem, LiquidityMeta } from "../../api/market";
 import { ApiAbortError } from "../../api/client";
-import {
-  buildInstrumentTree,
-  buildLiquidityNotice,
-  symbolsFromTreeKeys,
-  treeKeysFromSymbols,
-  type InstrumentTreeNode,
-} from "../../lib/instrumentGroups";
+import { buildInstrumentTree, buildLiquidityNotice, symbolsFromTreeKeys, treeKeysFromSymbols, type InstrumentTreeNode } from "../../lib/instrumentGroups";
 import { validateDateRange } from "../../lib/backtest_display";
 import { errorText } from "../../lib/errors";
 import { changeClass, fmt } from "../../lib/format";
@@ -119,9 +113,7 @@ const scanOpen = computed({
 });
 
 /** 只把 schema 中 type=int 的字段纳入扫描；float/bool/string/enum 不进入。 */
-const scanFields = computed<ScanParamField[]>(() =>
-  buildScanParamFields(props.scanParamsSchema, props.scanParams),
-);
+const scanFields = computed<ScanParamField[]>(() => buildScanParamFields(props.scanParamsSchema, props.scanParams));
 
 /** IR 不适用复权：隐藏复权控件，提交时固定 none（后端同样忽略请求值）。 */
 const isIr = computed(() => props.strategyKind === "IR");
@@ -186,27 +178,13 @@ const rollAdjustOptions: SelectOption[] = ROLL_ADJUST_OPTIONS.map((item) => ({
   label: item.label,
   value: item.value,
 }));
-const rollAdjustCurrentLabel = computed(
-  () => rollAdjustLabel(form.rollAdjust) ?? DEFAULT_ROLL_ADJUST,
-);
+const rollAdjustCurrentLabel = computed(() => rollAdjustLabel(form.rollAdjust) ?? DEFAULT_ROLL_ADJUST);
 
 const dateError = computed(() => validateDateRange(form.startDate, form.endDate));
-const intervalError = computed(() =>
-  validateScanIntervals(form.signalIntervals, form.executionInterval, props.strategyKind),
-);
+const intervalError = computed(() => validateScanIntervals(form.signalIntervals, form.executionInterval, props.strategyKind));
 /** 慢执行只提示，不阻断：文案说明等待/重确认/失效丢弃/不承诺立即成交。 */
-const slowNotice = computed(() =>
-  slowExecutionNotice(form.signalIntervals, form.executionInterval),
-);
-const candidatePreview = computed(() =>
-  buildCandidatePreview(
-    form.signalIntervals,
-    form.gridRows,
-    form.paramValues,
-    scanFields.value,
-    props.strategyKind,
-  ),
-);
+const slowNotice = computed(() => slowExecutionNotice(form.signalIntervals, form.executionInterval));
+const candidatePreview = computed(() => buildCandidatePreview(form.signalIntervals, form.gridRows, form.paramValues, scanFields.value, props.strategyKind));
 const candidateLimitError = computed(() => {
   if (candidatePreview.value.count <= MAX_SCAN_CANDIDATES) return null;
   // IR 候选只随网格变化，信号周期不可调。
@@ -240,10 +218,7 @@ const slowPending = computed(() => {
  *  已记录但部分字段缺失时由 `pendingStatRows` 补 null，展示为“不适用”。 */
 const pendingRows = computed(() => pendingStatRows(lastResult.value?.pending_stats));
 
-const instrumentTree = computed<TreeSelectOption[]>(
-  () =>
-    buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[],
-);
+const instrumentTree = computed<TreeSelectOption[]>(() => buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[]);
 const liquidityNotice = computed(() => buildLiquidityNotice(props.liquidityMeta));
 
 function _gradeTagType(grade: string): "success" | "warning" | "default" {
@@ -259,11 +234,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
   if (!node.grade || node.grade === "UNKNOWN") return label;
   return h("span", { class: "instrument-label" }, [
     label,
-    h(
-      NTag,
-      { size: "tiny", bordered: false, type: _gradeTagType(node.grade) },
-      { default: () => node.gradeLabel },
-    ),
+    h(NTag, { size: "tiny", bordered: false, type: _gradeTagType(node.grade) }, { default: () => node.gradeLabel }),
   ]);
 }
 
@@ -279,9 +250,7 @@ function _defaultExecutionInterval(signal: string): string {
 
 function resetForm(): void {
   const signal = _defaultSignalInterval();
-  const planned = (props.defaultSignalIntervals ?? []).filter((item) =>
-    SCAN_INTERVAL_OPTIONS.some((option) => option.value === item),
-  );
+  const planned = (props.defaultSignalIntervals ?? []).filter((item) => SCAN_INTERVAL_OPTIONS.some((option) => option.value === item));
   form.symbolKeys = treeKeysFromSymbols(props.defaultSymbols);
   // IR 用 PLAN 完整评估周期列表；CODE 回退单值默认。
   form.signalIntervals = planned.length ? Array.from(new Set(planned)) : [signal];
@@ -355,8 +324,7 @@ function gridKeyOptions(rowIndex: number): SelectOption[] {
 function addGridRow(): void {
   if (form.gridRows.length >= 2) return;
   const used = form.gridRows.map((row) => row.key);
-  const next =
-    scanFields.value.find((field) => !used.includes(field.key)) ?? scanFields.value[0];
+  const next = scanFields.value.find((field) => !used.includes(field.key)) ?? scanFields.value[0];
   if (!next) return;
   form.gridRows = [...form.gridRows, { key: next.key, values: "" }];
 }
@@ -439,16 +407,10 @@ async function submit(): Promise<void> {
     if (stats?.allSuccess) {
       message.success(`扫描完成：${stats.success} 组候选全部成功`);
     } else if (stats?.failed) {
-      const notEvaluated = stats.notEvaluated
-        ? `、未评估 ${stats.notEvaluated} 组`
-        : "";
-      message.warning(
-        `扫描完成：部分成功，成功 ${stats.success} 组、失败 ${stats.failed} 组${notEvaluated}`,
-      );
+      const notEvaluated = stats.notEvaluated ? `、未评估 ${stats.notEvaluated} 组` : "";
+      message.warning(`扫描完成：部分成功，成功 ${stats.success} 组、失败 ${stats.failed} 组${notEvaluated}`);
     } else if (stats) {
-      message.warning(
-        `扫描完成：结果不完整，成功 ${stats.success} 组、未评估 ${stats.notEvaluated} 组`,
-      );
+      message.warning(`扫描完成：结果不完整，成功 ${stats.success} 组、未评估 ${stats.notEvaluated} 组`);
     }
   } catch (e) {
     if (e instanceof ApiAbortError || controller.signal.aborted) {
@@ -509,297 +471,234 @@ function onShow(value: boolean): void {
     @update:show="onShow"
   >
     <!-- 配置视图：只放表单；结果不再挂在此处尾部。 -->
-    <div
-      v-if="view === 'config'"
-      ref="configScrollEl"
-      class="scan-scroll scan-scroll--config"
-      data-testid="backtest-scan-scroll"
-    >
-    <div data-testid="backtest-scan-config-view">
-    <n-alert v-if="error" type="error" :bordered="false" class="page-alert" data-testid="backtest-scan-error">
-      <div>{{ errorText(error) }}</div>
-      <div v-if="errorCode" class="scan-error-next">
-        下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。
-      </div>
-    </n-alert>
-    <n-alert
-      v-if="noScanFields"
-      type="warning"
-      :bordered="false"
-      class="page-alert"
-      data-testid="backtest-scan-no-params"
-    >
-      该策略没有可扫描的整数参数，请先在策略库为最新版本定义整数参数后再扫描。
-    </n-alert>
-    <n-alert
-      v-if="isIr"
-      type="info"
-      :bordered="false"
-      class="page-alert"
-      data-testid="backtest-scan-ir-plan-locked"
-    >
-      规则策略扫描按执行计划固定品种与周期，表单不可修改；参数网格仍来自最新版本的参数定义。
-    </n-alert>
-    <n-form label-placement="top" size="small">
-      <n-form-item label="品种" required>
-        <div class="field-block">
-          <n-tree-select
-            v-model:value="form.symbolKeys"
-            :options="instrumentTree"
-            :render-label="renderInstrumentLabel"
-            multiple
-            checkable
-            check-strategy="child"
-            default-expand-all
-            filterable
-            :loading="props.instrumentsLoading"
-            :disabled="isIr"
-            placeholder="按交易所门槛 / 散户可做分组选择品种"
-            data-testid="backtest-scan-instruments"
-            style="width: 100%"
-          />
-          <div class="scan-symbol-actions">
-            <n-space :size="6">
-              <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-all" @click="selectAllSymbols">全选</n-button>
-              <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-clear" @click="clearSymbols">清空</n-button>
-            </n-space>
-            <span class="field-hint">已选 {{ form.symbolKeys.length }} 个；至少选择 1 个</span>
-          </div>
-          <div v-if="props.instrumentsError" class="field-error">
-            {{ props.instrumentsError }}
-            <n-button size="tiny" tertiary @click="emit('retry-instruments')">重试</n-button>
-          </div>
-          <n-alert
-            v-if="liquidityNotice"
-            type="warning"
-            :bordered="false"
-            closable
-            class="liquidity-notice"
-            data-testid="backtest-scan-liquidity-notice"
-          >
-            {{ liquidityNotice }}
-          </n-alert>
-        </div>
-      </n-form-item>
-
-      <n-form-item label="信号周期（多选，1–4 个）" required>
-        <div class="field-block">
-          <n-checkbox-group
-            v-model:value="form.signalIntervals"
-            :disabled="isIr"
-            data-testid="backtest-scan-signal-intervals"
-          >
-            <div class="scan-interval-options">
-              <n-checkbox
-                v-for="item in signalIntervalOptions"
-                :key="item.value"
-                :value="item.value"
-                :label="item.label"
+    <div v-if="view === 'config'" ref="configScrollEl" class="scan-scroll scan-scroll--config" data-testid="backtest-scan-scroll">
+      <div data-testid="backtest-scan-config-view">
+        <n-alert v-if="error" type="error" :bordered="false" class="page-alert" data-testid="backtest-scan-error">
+          <div>{{ errorText(error) }}</div>
+          <div v-if="errorCode" class="scan-error-next">下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。</div>
+        </n-alert>
+        <n-alert v-if="noScanFields" type="warning" :bordered="false" class="page-alert" data-testid="backtest-scan-no-params">
+          该策略没有可扫描的整数参数，请先在策略库为最新版本定义整数参数后再扫描。
+        </n-alert>
+        <n-alert v-if="isIr" type="info" :bordered="false" class="page-alert" data-testid="backtest-scan-ir-plan-locked">
+          规则策略扫描按执行计划固定品种与周期，表单不可修改；参数网格仍来自最新版本的参数定义。
+        </n-alert>
+        <n-form label-placement="top" size="small">
+          <n-form-item label="品种" required>
+            <div class="field-block">
+              <n-tree-select
+                v-model:value="form.symbolKeys"
+                :options="instrumentTree"
+                :render-label="renderInstrumentLabel"
+                multiple
+                checkable
+                check-strategy="child"
+                default-expand-all
+                filterable
+                :loading="props.instrumentsLoading"
                 :disabled="isIr"
-                :data-testid="`backtest-scan-signal-${item.value}`"
-              />
-            </div>
-          </n-checkbox-group>
-          <div v-if="intervalError" class="field-error" data-testid="backtest-scan-interval-error">
-            {{ intervalError }}
-          </div>
-          <div v-else class="field-hint">
-            {{ isIr
-              ? "候选 = 参数网格组合；规则策略无信号周期维度，周期按执行计划固定。"
-              : "候选 = 信号周期 × 参数网格；执行周期真实参与成交。" }}
-          </div>
-        </div>
-      </n-form-item>
-
-      <n-form-item label="执行周期（单值，真实参与成交）" required>
-        <div class="field-block">
-          <n-select
-            v-model:value="form.executionInterval"
-            :options="executionIntervalOptions"
-            :disabled="isIr"
-            placeholder="选择执行周期"
-            data-testid="backtest-scan-execution-interval"
-          />
-          <div class="field-hint">
-            {{ isIr
-              ? "执行周期来自执行计划，不可修改。"
-              : "执行周期可快于或慢于信号周期；慢执行会在下一根执行周期 K 线开盘前重新确认后成交。" }}
-          </div>
-        </div>
-      </n-form-item>
-
-      <n-form-item v-if="!isIr" label="复权方式">
-        <div class="field-block">
-          <n-select
-            v-model:value="form.rollAdjust"
-            :options="rollAdjustOptions"
-            data-testid="backtest-scan-roll-adjust"
-          />
-          <div class="field-hint">
-            换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。
-          </div>
-          <div class="field-hint" data-testid="backtest-scan-roll-adjust-current">
-            当前：{{ rollAdjustCurrentLabel }}
-          </div>
-        </div>
-      </n-form-item>
-      <n-form-item v-else label="复权方式">
-        <div class="field-block">
-          <div class="field-hint" data-testid="backtest-scan-roll-adjust-ir-note">
-            规则策略扫描不适用复权，固定为不复权。
-          </div>
-        </div>
-      </n-form-item>
-
-      <n-alert
-        v-if="slowNotice && !isIr"
-        type="info"
-        :bordered="false"
-        class="page-alert scan-slow-notice"
-        data-testid="backtest-scan-slow-execution-notice"
-      >
-        {{ slowNotice }}
-      </n-alert>
-
-      <n-form-item label="候选组合">
-        <div class="field-block">
-          <div class="candidate-box">
-            <div class="candidate-head">
-              <span class="candidate-count num" data-testid="backtest-scan-candidate-count">
-                候选 {{ candidatePreview.count }} 组
-              </span>
-              <span class="field-hint">上限 {{ MAX_SCAN_CANDIDATES }} 组</span>
-            </div>
-            <div v-if="candidatePreview.labels.length" class="candidate-labels" data-testid="backtest-scan-candidate-preview">
-              <span v-for="label in candidatePreview.labels" :key="label" class="candidate-chip num">{{ label }}</span>
-              <span v-if="candidatePreview.count > candidatePreview.labels.length" class="candidate-more">
-                …共 {{ candidatePreview.count }} 组
-              </span>
-            </div>
-            <div v-else class="field-hint">填写信号周期与扫描网格后显示候选组合。</div>
-            <div v-if="candidateWarning" class="field-error" data-testid="backtest-scan-candidate-error">
-              {{ candidateWarning }}
-            </div>
-          </div>
-        </div>
-      </n-form-item>
-
-      <n-form-item label="回测区间（可选）">
-        <div class="field-block">
-          <div class="date-range">
-            <n-date-picker
-              :formatted-value="form.startDate"
-              type="date"
-              value-format="yyyy-MM-dd"
-              placeholder="开始日期"
-              clearable
-              style="width: 100%"
-              data-testid="backtest-scan-start-date"
-              @update:formatted-value="onStartDateChange"
-            />
-            <span class="date-sep">至</span>
-            <n-date-picker
-              :formatted-value="form.endDate"
-              type="date"
-              value-format="yyyy-MM-dd"
-              placeholder="结束日期"
-              clearable
-              style="width: 100%"
-              data-testid="backtest-scan-end-date"
-              @update:formatted-value="onEndDateChange"
-            />
-          </div>
-          <div v-if="dateError" class="field-error" data-testid="backtest-scan-date-error">{{ dateError }}</div>
-          <div v-else class="field-hint">不填则扫描全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
-        </div>
-      </n-form-item>
-
-      <n-form-item label="基础参数">
-        <div class="field-block">
-          <div class="scan-param-grid">
-            <div v-for="field in scanFields" :key="field.key" class="scan-param-item">
-              <span class="scan-param-label">{{ field.label }}</span>
-              <n-input-number
-                :value="paramValue(field.key)"
-                :min="field.min ?? undefined"
-                :max="field.max ?? undefined"
-                :step="1"
-                :precision="0"
+                placeholder="按交易所门槛 / 散户可做分组选择品种"
+                data-testid="backtest-scan-instruments"
                 style="width: 100%"
-                :data-testid="`backtest-scan-param-${field.key}`"
-                @update:value="(value: number | null) => setParam(field.key, value)"
               />
+              <div class="scan-symbol-actions">
+                <n-space :size="6">
+                  <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-all" @click="selectAllSymbols">全选</n-button>
+                  <n-button size="tiny" :disabled="isIr" data-testid="backtest-scan-symbols-clear" @click="clearSymbols">清空</n-button>
+                </n-space>
+                <span class="field-hint">已选 {{ form.symbolKeys.length }} 个；至少选择 1 个</span>
+              </div>
+              <div v-if="props.instrumentsError" class="field-error">
+                {{ props.instrumentsError }}
+                <n-button size="tiny" tertiary @click="emit('retry-instruments')">重试</n-button>
+              </div>
+              <n-alert v-if="liquidityNotice" type="warning" :bordered="false" closable class="liquidity-notice" data-testid="backtest-scan-liquidity-notice">
+                {{ liquidityNotice }}
+              </n-alert>
             </div>
-          </div>
-          <div class="field-hint">初值取自策略最新版本参数与参数定义；缺失时用默认值。</div>
-        </div>
-      </n-form-item>
+          </n-form-item>
 
-      <n-form-item label="扫描网格（最多 2 个参数）">
-        <div class="field-block">
-          <div
-            v-for="(row, index) in form.gridRows"
-            :key="index"
-            class="scan-grid-row"
-            data-testid="backtest-scan-grid-row"
+          <n-form-item label="信号周期（多选，1–4 个）" required>
+            <div class="field-block">
+              <n-checkbox-group v-model:value="form.signalIntervals" :disabled="isIr" data-testid="backtest-scan-signal-intervals">
+                <div class="scan-interval-options">
+                  <n-checkbox
+                    v-for="item in signalIntervalOptions"
+                    :key="item.value"
+                    :value="item.value"
+                    :label="item.label"
+                    :disabled="isIr"
+                    :data-testid="`backtest-scan-signal-${item.value}`"
+                  />
+                </div>
+              </n-checkbox-group>
+              <div v-if="intervalError" class="field-error" data-testid="backtest-scan-interval-error">
+                {{ intervalError }}
+              </div>
+              <div v-else class="field-hint">
+                {{ isIr ? "候选 = 参数网格组合；规则策略无信号周期维度，周期按执行计划固定。" : "候选 = 信号周期 × 参数网格；执行周期真实参与成交。" }}
+              </div>
+            </div>
+          </n-form-item>
+
+          <n-form-item label="执行周期（单值，真实参与成交）" required>
+            <div class="field-block">
+              <n-select
+                v-model:value="form.executionInterval"
+                :options="executionIntervalOptions"
+                :disabled="isIr"
+                placeholder="选择执行周期"
+                data-testid="backtest-scan-execution-interval"
+              />
+              <div class="field-hint">
+                {{ isIr ? "执行周期来自执行计划，不可修改。" : "执行周期可快于或慢于信号周期；慢执行会在下一根执行周期 K 线开盘前重新确认后成交。" }}
+              </div>
+            </div>
+          </n-form-item>
+
+          <n-form-item v-if="!isIr" label="复权方式">
+            <div class="field-block">
+              <n-select v-model:value="form.rollAdjust" :options="rollAdjustOptions" data-testid="backtest-scan-roll-adjust" />
+              <div class="field-hint">换月时调整历史价格：比例复权保持收益率连续（默认），价差复权保持点数差，不复权使用原始价格。</div>
+              <div class="field-hint" data-testid="backtest-scan-roll-adjust-current">当前：{{ rollAdjustCurrentLabel }}</div>
+            </div>
+          </n-form-item>
+          <n-form-item v-else label="复权方式">
+            <div class="field-block">
+              <div class="field-hint" data-testid="backtest-scan-roll-adjust-ir-note">规则策略扫描不适用复权，固定为不复权。</div>
+            </div>
+          </n-form-item>
+
+          <n-alert
+            v-if="slowNotice && !isIr"
+            type="info"
+            :bordered="false"
+            class="page-alert scan-slow-notice"
+            data-testid="backtest-scan-slow-execution-notice"
           >
-            <n-select
-              :value="row.key"
-              :options="gridKeyOptions(index)"
-              placeholder="参数名"
-              :data-testid="`backtest-scan-grid-key-${index}`"
-              @update:value="(value: string | number | null) => setGridKey(index, value)"
-            />
-            <n-input
-              :value="row.values"
-              placeholder="值列表，如 5, 10, 20"
-              :data-testid="`backtest-scan-grid-values-${index}`"
-              @update:value="(value: string) => setGridValues(index, value)"
-            />
-            <n-button
-              size="tiny"
-              quaternary
-              :disabled="form.gridRows.length <= 1"
-              :data-testid="`backtest-scan-grid-remove-${index}`"
-              @click="removeGridRow(index)"
-            >
-              删除
-            </n-button>
-          </div>
-          <div class="scan-grid-actions">
-            <n-button
-              size="tiny"
-              :disabled="noScanFields || form.gridRows.length >= 2"
-              data-testid="backtest-scan-grid-add"
-              @click="addGridRow"
-            >
-              + 添加参数
-            </n-button>
-            <span class="field-hint">值用逗号/空格分隔整数（含 0/负数，按参数范围校验）；不接受 JSON 文本。</span>
-          </div>
+            {{ slowNotice }}
+          </n-alert>
+
+          <n-form-item label="候选组合">
+            <div class="field-block">
+              <div class="candidate-box">
+                <div class="candidate-head">
+                  <span class="candidate-count num" data-testid="backtest-scan-candidate-count"> 候选 {{ candidatePreview.count }} 组 </span>
+                  <span class="field-hint">上限 {{ MAX_SCAN_CANDIDATES }} 组</span>
+                </div>
+                <div v-if="candidatePreview.labels.length" class="candidate-labels" data-testid="backtest-scan-candidate-preview">
+                  <span v-for="label in candidatePreview.labels" :key="label" class="candidate-chip num">{{ label }}</span>
+                  <span v-if="candidatePreview.count > candidatePreview.labels.length" class="candidate-more"> …共 {{ candidatePreview.count }} 组 </span>
+                </div>
+                <div v-else class="field-hint">填写信号周期与扫描网格后显示候选组合。</div>
+                <div v-if="candidateWarning" class="field-error" data-testid="backtest-scan-candidate-error">
+                  {{ candidateWarning }}
+                </div>
+              </div>
+            </div>
+          </n-form-item>
+
+          <n-form-item label="回测区间（可选）">
+            <div class="field-block">
+              <div class="date-range">
+                <n-date-picker
+                  :formatted-value="form.startDate"
+                  type="date"
+                  value-format="yyyy-MM-dd"
+                  placeholder="开始日期"
+                  clearable
+                  style="width: 100%"
+                  data-testid="backtest-scan-start-date"
+                  @update:formatted-value="onStartDateChange"
+                />
+                <span class="date-sep">至</span>
+                <n-date-picker
+                  :formatted-value="form.endDate"
+                  type="date"
+                  value-format="yyyy-MM-dd"
+                  placeholder="结束日期"
+                  clearable
+                  style="width: 100%"
+                  data-testid="backtest-scan-end-date"
+                  @update:formatted-value="onEndDateChange"
+                />
+              </div>
+              <div v-if="dateError" class="field-error" data-testid="backtest-scan-date-error">
+                {{ dateError }}
+              </div>
+              <div v-else class="field-hint">不填则扫描全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
+            </div>
+          </n-form-item>
+
+          <n-form-item label="基础参数">
+            <div class="field-block">
+              <div class="scan-param-grid">
+                <div v-for="field in scanFields" :key="field.key" class="scan-param-item">
+                  <span class="scan-param-label">{{ field.label }}</span>
+                  <n-input-number
+                    :value="paramValue(field.key)"
+                    :min="field.min ?? undefined"
+                    :max="field.max ?? undefined"
+                    :step="1"
+                    :precision="0"
+                    style="width: 100%"
+                    :data-testid="`backtest-scan-param-${field.key}`"
+                    @update:value="(value: number | null) => setParam(field.key, value)"
+                  />
+                </div>
+              </div>
+              <div class="field-hint">初值取自策略最新版本参数与参数定义；缺失时用默认值。</div>
+            </div>
+          </n-form-item>
+
+          <n-form-item label="扫描网格（最多 2 个参数）">
+            <div class="field-block">
+              <div v-for="(row, index) in form.gridRows" :key="index" class="scan-grid-row" data-testid="backtest-scan-grid-row">
+                <n-select
+                  :value="row.key"
+                  :options="gridKeyOptions(index)"
+                  placeholder="参数名"
+                  :data-testid="`backtest-scan-grid-key-${index}`"
+                  @update:value="(value: string | number | null) => setGridKey(index, value)"
+                />
+                <n-input
+                  :value="row.values"
+                  placeholder="值列表，如 5, 10, 20"
+                  :data-testid="`backtest-scan-grid-values-${index}`"
+                  @update:value="(value: string) => setGridValues(index, value)"
+                />
+                <n-button
+                  size="tiny"
+                  quaternary
+                  :disabled="form.gridRows.length <= 1"
+                  :data-testid="`backtest-scan-grid-remove-${index}`"
+                  @click="removeGridRow(index)"
+                >
+                  删除
+                </n-button>
+              </div>
+              <div class="scan-grid-actions">
+                <n-button size="tiny" :disabled="noScanFields || form.gridRows.length >= 2" data-testid="backtest-scan-grid-add" @click="addGridRow">
+                  + 添加参数
+                </n-button>
+                <span class="field-hint">值用逗号/空格分隔整数（含 0/负数，按参数范围校验）；不接受 JSON 文本。</span>
+              </div>
+            </div>
+          </n-form-item>
+
+          <n-form-item label="初始资金 / 风险 / 止损">
+            <n-space>
+              <n-input v-model:value="form.capital" style="width: 130px" data-testid="backtest-scan-capital" />
+              <n-input v-model:value="form.riskPct" style="width: 100px" data-testid="backtest-scan-risk" />
+              <n-input v-model:value="form.stopMultiplier" style="width: 100px" data-testid="backtest-scan-stop" />
+            </n-space>
+          </n-form-item>
+        </n-form>
+
+        <div v-if="lastResult" class="scan-config-result-link">
+          <n-button size="tiny" tertiary data-testid="backtest-scan-view-results" @click="view = 'results'"> 查看上次扫描结果 </n-button>
         </div>
-      </n-form-item>
-
-      <n-form-item label="初始资金 / 风险 / 止损">
-        <n-space>
-          <n-input v-model:value="form.capital" style="width: 130px" data-testid="backtest-scan-capital" />
-          <n-input v-model:value="form.riskPct" style="width: 100px" data-testid="backtest-scan-risk" />
-          <n-input v-model:value="form.stopMultiplier" style="width: 100px" data-testid="backtest-scan-stop" />
-        </n-space>
-      </n-form-item>
-    </n-form>
-
-    <div v-if="lastResult" class="scan-config-result-link">
-      <n-button
-        size="tiny"
-        tertiary
-        data-testid="backtest-scan-view-results"
-        @click="view = 'results'"
-      >
-        查看上次扫描结果
-      </n-button>
-    </div>
-    </div>
+      </div>
     </div>
 
     <!-- 结果视图：独立标题 + 固定头部；等待/成功/部分失败/预检错误均在此层级。 -->
@@ -815,41 +714,21 @@ function onShow(value: boolean): void {
               <template v-else-if="lastResult">本次扫描的候选结果与失败明细</template>
             </div>
           </div>
-          <n-button
-            size="small"
-            secondary
-            data-testid="backtest-scan-back"
-            @click="backToConfig"
-          >
-            返回配置
-          </n-button>
+          <n-button size="small" secondary data-testid="backtest-scan-back" @click="backToConfig"> 返回配置 </n-button>
         </div>
         <div v-if="lastResult && resultStats" class="scan-summary num" data-testid="backtest-scan-summary">
-          执行周期 {{ lastResult.execution_interval }} · 信号周期
-          {{ lastResult.signal_intervals.join(" / ") }} · 候选 {{ lastResult.candidate_count }} 组 ·
+          执行周期 {{ lastResult.execution_interval }} · 信号周期 {{ lastResult.signal_intervals.join(" / ") }} · 候选 {{ lastResult.candidate_count }} 组 ·
           成功 {{ resultStats.success }} · 失败 {{ resultStats.failed }}
           <span v-if="resultStats.notEvaluated"> · 未评估 {{ resultStats.notEvaluated }}</span>
           <span v-if="resultStats.failed" class="scan-partial">（部分成功，含失败候选）</span>
         </div>
-        <div
-          v-if="isIr && lastResult"
-          class="field-hint scan-ir-result-note"
-          data-testid="backtest-scan-ir-result-note"
-        >
+        <div v-if="isIr && lastResult" class="field-hint scan-ir-result-note" data-testid="backtest-scan-ir-result-note">
           实际评估周期以执行计划为准；结果行展示最短评估周期。
         </div>
-        <n-alert
-          v-if="error"
-          type="error"
-          :bordered="false"
-          class="page-alert scan-result-alert"
-          data-testid="backtest-scan-error"
-        >
+        <n-alert v-if="error" type="error" :bordered="false" class="page-alert scan-result-alert" data-testid="backtest-scan-error">
           <div>{{ errorText(error) }}</div>
           <div class="scan-error-next">
-            <template v-if="errorCode">
-              下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。
-            </template>
+            <template v-if="errorCode"> 下一步：调整回测区间（扩大区间）、信号/执行周期或品种后重试。 </template>
             <template v-else>下一步：返回配置调整参数后重试。</template>
           </div>
         </n-alert>
@@ -857,21 +736,13 @@ function onShow(value: boolean): void {
           已取消等待；后端同步计算可能仍在继续，重新扫描会发起新的请求。
         </div>
       </div>
-      <div
-        ref="resultScrollEl"
-        class="scan-scroll scan-scroll--results"
-        data-testid="backtest-scan-scroll"
-      >
+      <div ref="resultScrollEl" class="scan-scroll scan-scroll--results" data-testid="backtest-scan-scroll">
         <n-spin :show="loading">
           <div v-if="loading" class="scan-loading-hint" data-testid="backtest-scan-loading">
             扫描进行中：参数组合较多时会同步计算；可取消等待，后端可能继续计算。
           </div>
           <template v-else-if="lastResult">
-            <div
-              class="scan-pending"
-              :class="{ 'scan-pending--na': !slowPending }"
-              data-testid="backtest-scan-pending-stats"
-            >
+            <div class="scan-pending" :class="{ 'scan-pending--na': !slowPending }" data-testid="backtest-scan-pending-stats">
               <div class="scan-pending-head">
                 <n-tooltip trigger="hover" placement="top">
                   <template #trigger>
@@ -881,20 +752,8 @@ function onShow(value: boolean): void {
                   </template>
                   <div class="scan-pending-tooltip">{{ PENDING_STATS_TOOLTIP }}</div>
                 </n-tooltip>
-                <span
-                  v-if="!slowPending"
-                  class="field-hint"
-                  data-testid="backtest-scan-pending-not-applicable"
-                >
-                  不适用（本次无慢执行组合）
-                </span>
-                <span
-                  v-else-if="!pendingRows"
-                  class="field-hint"
-                  data-testid="backtest-scan-pending-missing"
-                >
-                  未记录（旧扫描响应未包含待成交统计）
-                </span>
+                <span v-if="!slowPending" class="field-hint" data-testid="backtest-scan-pending-not-applicable"> 不适用（本次无慢执行组合） </span>
+                <span v-else-if="!pendingRows" class="field-hint" data-testid="backtest-scan-pending-missing"> 未记录（旧扫描响应未包含待成交统计） </span>
               </div>
               <div v-if="slowPending && pendingRows" class="scan-pending-grid">
                 <span
@@ -913,14 +772,13 @@ function onShow(value: boolean): void {
               <div class="scan-row scan-head">
                 <span>信号 → 执行</span><span>参数</span><span>总收益 %</span><span>最大回撤 %</span><span>夏普</span><span>交易</span>
               </div>
-              <div
-                v-for="row in lastResult.results"
-                :key="row.candidate_index"
-                class="scan-row num"
-                data-testid="backtest-scan-result-row"
-              >
+              <div v-for="row in lastResult.results" :key="row.candidate_index" class="scan-row num" data-testid="backtest-scan-result-row">
                 <span class="scan-period">{{ row.signal_interval }} → {{ row.execution_interval }}</span>
-                <span>{{ Object.entries(row.params).map(([k, v]) => `${k}=${v}`).join(" · ") }}</span>
+                <span>{{
+                  Object.entries(row.params)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(" · ")
+                }}</span>
                 <span :class="changeClass(Number(row.total_return_pct))">{{ fmt(row.total_return_pct) }}</span>
                 <span>{{ fmt(row.max_drawdown_pct) }}</span>
                 <span>{{ fmt(row.sharpe, 3) }}</span>
@@ -930,13 +788,13 @@ function onShow(value: boolean): void {
             <div v-else class="scan-hint">本次扫描没有成功的候选结果。</div>
             <div v-if="lastResult.failures.length" class="scan-failures" data-testid="backtest-scan-failures">
               <div class="scan-failures-title">失败候选 {{ lastResult.failures.length }} 个</div>
-              <div
-                v-for="row in lastResult.failures"
-                :key="`fail-${row.candidate_index}`"
-                class="scan-failure-row num"
-              >
+              <div v-for="row in lastResult.failures" :key="`fail-${row.candidate_index}`" class="scan-failure-row num">
                 <span class="scan-period">{{ row.signal_interval }} → {{ row.execution_interval }}</span>
-                <span>{{ Object.entries(row.params).map(([k, v]) => `${k}=${v}`).join(" · ") }}</span>
+                <span>{{
+                  Object.entries(row.params)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(" · ")
+                }}</span>
                 <span class="scan-failure-message">{{ row.message }}</span>
               </div>
               <div class="scan-failure-next" data-testid="backtest-scan-failure-next">
@@ -950,18 +808,14 @@ function onShow(value: boolean): void {
               class="page-alert scan-not-evaluated"
               data-testid="backtest-scan-not-evaluated"
             >
-              还有 {{ resultStats.notEvaluated }} 组候选未评估（可能因任务中断或取消）；请重新扫描以查看全部候选结果。
+              还有
+              {{ resultStats.notEvaluated }}
+              组候选未评估（可能因任务中断或取消）；请重新扫描以查看全部候选结果。
             </n-alert>
           </template>
-          <div v-else-if="error" class="scan-hint" data-testid="backtest-scan-back-hint">
-            预检未通过，请返回配置修改参数后重试。
-          </div>
-          <div v-else-if="cancelled" class="scan-hint" data-testid="backtest-scan-cancelled-hint">
-            已取消等待；可返回配置修改，或直接重新扫描。
-          </div>
-          <div v-else class="scan-hint">
-            填写网格后点击「开始扫描」；参数组合较多时会同步计算，请等待返回。
-          </div>
+          <div v-else-if="error" class="scan-hint" data-testid="backtest-scan-back-hint">预检未通过，请返回配置修改参数后重试。</div>
+          <div v-else-if="cancelled" class="scan-hint" data-testid="backtest-scan-cancelled-hint">已取消等待；可返回配置修改，或直接重新扫描。</div>
+          <div v-else class="scan-hint">填写网格后点击「开始扫描」；参数组合较多时会同步计算，请等待返回。</div>
         </n-spin>
       </div>
     </div>
@@ -970,44 +824,12 @@ function onShow(value: boolean): void {
       <n-space justify="end">
         <n-button size="small" data-testid="backtest-scan-close" @click="close">关闭</n-button>
         <template v-if="view === 'config'">
-          <n-button
-            size="small"
-            type="primary"
-            :disabled="noScanFields"
-            data-testid="backtest-scan-submit"
-            @click="submit"
-          >
-            开始扫描
-          </n-button>
+          <n-button size="small" type="primary" :disabled="noScanFields" data-testid="backtest-scan-submit" @click="submit"> 开始扫描 </n-button>
         </template>
         <template v-else>
-          <n-button
-            v-if="loading"
-            size="small"
-            type="error"
-            data-testid="backtest-scan-cancel"
-            @click="cancelScan"
-          >
-            取消扫描
-          </n-button>
-          <n-button
-            v-else-if="lastResult"
-            size="small"
-            type="primary"
-            data-testid="backtest-scan-rescan"
-            @click="rescan"
-          >
-            重新扫描
-          </n-button>
-          <n-button
-            v-else
-            size="small"
-            type="primary"
-            data-testid="backtest-scan-back-footer"
-            @click="backToConfig"
-          >
-            返回配置修改
-          </n-button>
+          <n-button v-if="loading" size="small" type="error" data-testid="backtest-scan-cancel" @click="cancelScan"> 取消扫描 </n-button>
+          <n-button v-else-if="lastResult" size="small" type="primary" data-testid="backtest-scan-rescan" @click="rescan"> 重新扫描 </n-button>
+          <n-button v-else size="small" type="primary" data-testid="backtest-scan-back-footer" @click="backToConfig"> 返回配置修改 </n-button>
         </template>
       </n-space>
     </template>
@@ -1027,75 +849,307 @@ function onShow(value: boolean): void {
 .scan-scroll--results {
   padding-top: 10px;
 }
-.scan-result-view { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.scan-result-view {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
 .scan-result-head {
   flex: 0 0 auto;
   padding: 10px 24px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }
-.scan-result-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.scan-result-heading { min-width: 0; }
-.scan-result-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
-.scan-result-sub { margin-top: 2px; font-size: 11px; color: var(--text-tertiary); }
-.scan-result-alert { margin-top: 8px; }
-.scan-cancelled { margin-top: 8px; font-size: 11px; color: var(--warn); }
-.scan-config-result-link { display: flex; justify-content: flex-start; padding: 2px 0 4px; }
-.scan-loading-hint { padding: 18px 0; color: var(--text-secondary); font-size: 12px; }
-.page-alert { margin-bottom: 10px; }
-.scan-error-next { margin-top: 6px; font-size: 11px; color: var(--text-secondary); }
-.field-block { width: 100%; }
-.field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
-.field-error { margin-top: 4px; font-size: 11px; color: var(--danger, #f0304a); display: flex; align-items: center; gap: 8px; }
-.date-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
-.date-sep { font-size: 12px; color: var(--text-tertiary); }
-.liquidity-notice { margin-top: 6px; }
-.instrument-label { display: inline-flex; align-items: center; gap: 6px; }
-.scan-symbol-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
-.scan-interval-options { display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.scan-param-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.scan-param-label { display: block; margin-bottom: 4px; font-size: 11px; color: var(--text-tertiary); }
-.scan-grid-row { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 6px; }
-.scan-grid-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.candidate-box { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-hover); }
-.candidate-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.candidate-count { font-size: 12px; font-weight: 600; }
-.candidate-labels { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; }
-.candidate-chip { padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; color: var(--text-secondary); }
-.candidate-more { font-size: 11px; color: var(--text-tertiary); }
-.scan-summary { padding: 8px 0 6px; font-size: 12px; color: var(--text-secondary); }
-.scan-ir-result-note { margin: 0 0 6px; }
-.scan-partial { color: var(--warn); }
-.scan-slow-notice { margin: 0 0 10px; }
-.scan-pending { padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-hover); }
-.scan-pending--na { padding: 7px 10px; }
-.scan-pending-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.scan-pending-title { font-size: 12px; font-weight: 600; }
-.scan-pending-title--help { border-bottom: 1px dotted var(--text-tertiary); cursor: help; }
-.scan-pending-tooltip { max-width: 320px; line-height: 1.5; }
-.scan-pending-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px 10px; margin-top: 6px; }
-.scan-pending-item { display: inline-flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--text-secondary); }
-.scan-pending-label { color: var(--text-tertiary); }
-.scan-pending-value { font-weight: 600; color: var(--text-primary); }
+.scan-result-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.scan-result-heading {
+  min-width: 0;
+}
+.scan-result-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.scan-result-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.scan-result-alert {
+  margin-top: 8px;
+}
+.scan-cancelled {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--warn);
+}
+.scan-config-result-link {
+  display: flex;
+  justify-content: flex-start;
+  padding: 2px 0 4px;
+}
+.scan-loading-hint {
+  padding: 18px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.page-alert {
+  margin-bottom: 10px;
+}
+.scan-error-next {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.field-block {
+  width: 100%;
+}
+.field-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.field-error {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--danger, #f0304a);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.date-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.date-sep {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.liquidity-notice {
+  margin-top: 6px;
+}
+.instrument-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.scan-symbol-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.scan-interval-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.scan-param-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.scan-param-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.scan-grid-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.scan-grid-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.candidate-box {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+.candidate-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.candidate-count {
+  font-size: 12px;
+  font-weight: 600;
+}
+.candidate-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 6px;
+}
+.candidate-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.candidate-more {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.scan-summary {
+  padding: 8px 0 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.scan-ir-result-note {
+  margin: 0 0 6px;
+}
+.scan-partial {
+  color: var(--warn);
+}
+.scan-slow-notice {
+  margin: 0 0 10px;
+}
+.scan-pending {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-hover);
+}
+.scan-pending--na {
+  padding: 7px 10px;
+}
+.scan-pending-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.scan-pending-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.scan-pending-title--help {
+  border-bottom: 1px dotted var(--text-tertiary);
+  cursor: help;
+}
+.scan-pending-tooltip {
+  max-width: 320px;
+  line-height: 1.5;
+}
+.scan-pending-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 4px 10px;
+  margin-top: 6px;
+}
+.scan-pending-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.scan-pending-label {
+  color: var(--text-tertiary);
+}
+.scan-pending-value {
+  font-weight: 600;
+  color: var(--text-primary);
+}
 /* 0 与缺失都不代表“有活动”：统一置灰，避免被读成成功/异常。 */
-.scan-pending-item.is-zero .scan-pending-value { color: var(--text-tertiary); font-weight: 500; }
-.scan-pending-item.is-missing { color: var(--text-tertiary); }
-.scan-pending-item.is-missing .scan-pending-value { color: var(--text-tertiary); font-weight: 500; }
-.scan-table, .scan-failures { overflow-x: auto; }
-.scan-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(200px, 1.8fr) repeat(4, minmax(70px, 1fr)); gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 640px; }
-.scan-head { color: var(--text-tertiary); font-size: 11px; }
-.scan-period { white-space: nowrap; }
-.scan-failures { margin-top: 10px; border-top: 1px solid var(--border); }
-.scan-failures-title { padding: 8px 4px 0; font-size: 12px; color: var(--warn); }
-.scan-failure-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(200px, 1.8fr) minmax(180px, 2fr); gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 520px; }
-.scan-failure-message { color: var(--danger, #f0304a); }
-.scan-failure-next { padding: 8px 4px 2px; font-size: 11px; color: var(--text-tertiary); }
-.scan-not-evaluated { margin-top: 10px; }
-.scan-hint { padding: 18px 0; color: var(--text-tertiary); font-size: 12px; }
+.scan-pending-item.is-zero .scan-pending-value {
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.scan-pending-item.is-missing {
+  color: var(--text-tertiary);
+}
+.scan-pending-item.is-missing .scan-pending-value {
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.scan-table,
+.scan-failures {
+  overflow-x: auto;
+}
+.scan-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(200px, 1.8fr) repeat(4, minmax(70px, 1fr));
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  align-items: center;
+  min-width: 640px;
+}
+.scan-head {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+.scan-period {
+  white-space: nowrap;
+}
+.scan-failures {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.scan-failures-title {
+  padding: 8px 4px 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+.scan-failure-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(200px, 1.8fr) minmax(180px, 2fr);
+  gap: 8px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 520px;
+}
+.scan-failure-message {
+  color: var(--danger, #f0304a);
+}
+.scan-failure-next {
+  padding: 8px 4px 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.scan-not-evaluated {
+  margin-top: 10px;
+}
+.scan-hint {
+  padding: 18px 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
 @media (max-width: 760px) {
-  .scan-scroll { padding: 4px 14px 10px; }
-  .scan-result-head { padding: 10px 14px; }
-  .scan-param-grid { grid-template-columns: minmax(0, 1fr); }
-  .scan-grid-row { grid-template-columns: minmax(0, 1fr); }
+  .scan-scroll {
+    padding: 4px 14px 10px;
+  }
+  .scan-result-head {
+    padding: 10px 14px;
+  }
+  .scan-param-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scan-grid-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

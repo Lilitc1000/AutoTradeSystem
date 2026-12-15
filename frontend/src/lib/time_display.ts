@@ -22,13 +22,8 @@ function _text(value: string | null | undefined): string | null {
 }
 
 /** 柜台订单时间：`TradingDay InsertTime` 原样拼接（不做日期/时区换算）。 */
-export function brokerOrderTime(
-  insertTime: string | null | undefined,
-  tradingDay: string | null | undefined,
-): string {
-  const parts = [_text(tradingDay), _text(insertTime)].filter(
-    (item): item is string => item !== null,
-  );
+export function brokerOrderTime(insertTime: string | null | undefined, tradingDay: string | null | undefined): string {
+  const parts = [_text(tradingDay), _text(insertTime)].filter((item): item is string => item !== null);
   return parts.length > 0 ? parts.join(" ") : UNKNOWN_TIME_TEXT;
 }
 
@@ -43,9 +38,7 @@ export function brokerOrderTime(
 export function brokerTradeTime(value: string | null | undefined): string {
   const text = _text(value);
   if (text === null) return UNKNOWN_TIME_TEXT;
-  const match = text.match(
-    /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/,
-  );
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/);
   if (match?.[3]) {
     const date = new Date(text);
     if (!Number.isNaN(date.getTime())) {
@@ -60,9 +53,7 @@ export function brokerTradeTime(value: string | null | undefined): string {
         hourCycle: "h23",
       }).formatToParts(date);
       const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "00";
-      const time = match[2].split(":").length >= 3
-        ? `${part("hour")}:${part("minute")}:${part("second")}`
-        : `${part("hour")}:${part("minute")}`;
+      const time = match[2].split(":").length >= 3 ? `${part("hour")}:${part("minute")}:${part("second")}` : `${part("hour")}:${part("minute")}`;
       return `${part("year")}-${part("month")}-${part("day")} ${time}`;
     }
   }
@@ -72,17 +63,12 @@ export function brokerTradeTime(value: string | null | undefined): string {
 }
 
 /** 本地接收时间：空 → “未知”；非法字符串原样返回，合法 ISO 按浏览器本地时区展示。 */
-export function localReceiveTime(
-  value: string | null | undefined,
-  options: { seconds?: boolean } = {},
-): string {
+export function localReceiveTime(value: string | null | undefined, options: { seconds?: boolean } = {}): string {
   const text = _text(value);
   if (text === null) return UNKNOWN_TIME_TEXT;
   const date = new Date(text);
   if (Number.isNaN(date.getTime())) return text;
   const p = (n: number) => String(n).padStart(2, "0");
-  const base = `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(
-    date.getHours(),
-  )}:${p(date.getMinutes())}`;
+  const base = `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`;
   return options.seconds ? `${base}:${p(date.getSeconds())}` : base;
 }

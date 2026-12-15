@@ -49,11 +49,6 @@ export function topOfBook(quote: QuoteSnapshot | null): { bid: number | null; as
   return { bid: bid ?? fallback, ask: ask ?? fallback };
 }
 
-/** 是否有真实深度档位（非交易时段/SimNow 只给一档时用于提示）。 */
-export function depthLevels(quote: QuoteSnapshot | null): number {
-  return Math.min(quote?.bids?.length ?? 0, quote?.asks?.length ?? 0);
-}
-
 /** 按方向解析对手价：买→卖一，卖→买一。 */
 export function resolveOpponentPrice(quote: QuoteSnapshot | null, isBuy: boolean): number | null {
   const { bid, ask } = topOfBook(quote);
@@ -112,10 +107,7 @@ function _symbolOfContract(contract: string): string {
  *
  *  F-03：详情页行情 `contract` 是主力合约，换月/持仓合约与主力不一致时不能用来平仓。
  *  平仓合约只能从这里取；无持仓返回空数组（调用方决定回退策略，不在此猜测）。 */
-export function heldContractsOf(
-  positions: { contract: string; symbol?: string; quantity: string | number }[],
-  symbol: string,
-): string[] {
+export function heldContractsOf(positions: { contract: string; symbol?: string; quantity: string | number }[], symbol: string): string[] {
   const totals = new Map<string, number>();
   for (const position of positions) {
     const quantity = Number(position.quantity);
@@ -123,9 +115,7 @@ export function heldContractsOf(
     if ((position.symbol || _symbolOfContract(position.contract)) !== symbol) continue;
     totals.set(position.contract, (totals.get(position.contract) ?? 0) + quantity);
   }
-  return [...totals.entries()]
-    .sort(([a, qtyA], [b, qtyB]) => qtyB - qtyA || a.localeCompare(b))
-    .map(([contract]) => contract);
+  return [...totals.entries()].sort(([a, qtyA], [b, qtyB]) => qtyB - qtyA || a.localeCompare(b)).map(([contract]) => contract);
 }
 
 /** 可平量展示聚合（数据必须来自后端 positions，柜台快照优先）。
@@ -162,10 +152,7 @@ export interface CloseSideResolution {
   reason?: CloseSideReason;
 }
 
-export function resolveCloseSide(
-  positions: { contract: string; direction: string; quantity: string | number }[],
-  contract: string,
-): CloseSideResolution {
+export function resolveCloseSide(positions: { contract: string; direction: string; quantity: string | number }[], contract: string): CloseSideResolution {
   const { long, short } = closeableOf(positions, contract);
   if (long > 0 && short <= 0) return { side: "LONG", long, short };
   if (short > 0 && long <= 0) return { side: "SHORT", long, short };
@@ -197,10 +184,7 @@ export function validateOrder(params: {
 /** 涨跌方向（图表用）：平盘与昨收缺失一律 flat（灰），不得判红/绿（F-44）。 */
 export type TrendTone = "up" | "down" | "flat";
 
-export function trendTone(
-  last: number | null | undefined,
-  prevClose: number | null | undefined,
-): TrendTone {
+export function trendTone(last: number | null | undefined, prevClose: number | null | undefined): TrendTone {
   const current = toFiniteNumber(last);
   const base = toFiniteNumber(prevClose);
   if (current === null || base === null || current === base) return "flat";
@@ -220,27 +204,15 @@ export function normalizeContract(value: string | null | undefined): string | nu
  *  仅手工单、仅 PENDING/SUBMITTED、仅 LIMIT：
  *  - PARTIAL 已成交部分不可回滚，先撤单再手动重下；
  *  - 策略单改单会绕过策略逻辑，只允许撤单。 */
-export function canAmendOrder(order: {
-  instance_id: string;
-  status: string;
-  price_type: string;
-}): boolean {
-  return (
-    order.instance_id === "manual" &&
-    (order.status === "PENDING" || order.status === "SUBMITTED") &&
-    order.price_type === "LIMIT"
-  );
+export function canAmendOrder(order: { instance_id: string; status: string; price_type: string }): boolean {
+  return order.instance_id === "manual" && (order.status === "PENDING" || order.status === "SUBMITTED") && order.price_type === "LIMIT";
 }
 
 /** 构造改单 payload（C05）：只发送实际变化的字段，无变化返回 null。
  *
  *  `quantity` 是目标总数量（不是增量），后端会减去已成交量后重下剩余量。
  *  前端先拦“无变化”避免无意义的 422 AMEND_NO_CHANGE。 */
-export function buildAmendPayload(
-  order: { quantity: string; limit_price: string | null },
-  price: number | null,
-  quantity: number | null,
-): AmendOrderIn | null {
+export function buildAmendPayload(order: { quantity: string; limit_price: string | null }, price: number | null, quantity: number | null): AmendOrderIn | null {
   const payload: AmendOrderIn = {};
   if (price !== null && Number.isFinite(price) && price > 0) {
     const current = order.limit_price === null ? null : Number(order.limit_price);

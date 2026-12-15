@@ -102,14 +102,7 @@ async function logout() {
             <h1 class="page-title">{{ pageTitle }}</h1>
             <n-space align="center" :size="12">
               <AccountSwitcher />
-              <n-button
-                v-if="ownerScope.viewingOther"
-                size="tiny"
-                type="warning"
-                tertiary
-                data-testid="owner-scope-readonly"
-                @click="ownerScope.select(null)"
-              >
+              <n-button v-if="ownerScope.viewingOther" size="tiny" type="warning" tertiary data-testid="owner-scope-readonly" @click="ownerScope.select(null)">
                 只读查看 {{ ownerScope.ownerName ?? "他人账号" }} · 返回我的账号
               </n-button>
               <n-tag :bordered="false" size="small" :type="theme.mode === 'dark' ? 'info' : 'default'" style="cursor: pointer" @click="theme.toggle">

@@ -50,17 +50,8 @@ function onTab(value: string | number): void {
     <n-alert v-else-if="props.kind === 'CODE'" type="info" :bordered="false" class="editor-alert">
       可编辑源码与参数并保存新版本；执行计划元数据随版本冻结，源码入口类与执行计划规则按顺序一一对应。
     </n-alert>
-    <n-alert v-else-if="!props.canModifyVersion" type="info" :bordered="false" class="editor-alert">
-      该版本为只读快照。
-    </n-alert>
-    <n-alert
-      v-if="props.formError"
-      type="error"
-      closable
-      :bordered="false"
-      class="editor-alert"
-      @close="emit('clear-form-error')"
-    >
+    <n-alert v-else-if="!props.canModifyVersion" type="info" :bordered="false" class="editor-alert"> 该版本为只读快照。 </n-alert>
+    <n-alert v-if="props.formError" type="error" closable :bordered="false" class="editor-alert" @close="emit('clear-form-error')">
       {{ props.formError }}
     </n-alert>
 

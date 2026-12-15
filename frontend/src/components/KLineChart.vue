@@ -26,13 +26,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { dispose as klineDispose, init, type Chart, type KLineData } from "klinecharts";
-import {
-  loadParams,
-  loadParamsRemote,
-  saveParamsRemote,
-  resetParams,
-  type IndicatorParams,
-} from "../lib/indicatorParams";
+import { loadParams, loadParamsRemote, saveParamsRemote, resetParams, type IndicatorParams } from "../lib/indicatorParams";
 import type { BarRow } from "../api/market";
 import { boll, ema, last, macd, kdj, rsi, sma } from "../lib/indicators";
 import { fmtFixed } from "../lib/format";
@@ -54,22 +48,19 @@ import KLineMarkerLayer from "./kline/KLineMarkerLayer.vue";
 import KLineParamDialog from "./kline/KLineParamDialog.vue";
 import KLineStackToolbar from "./kline/KLineStackToolbar.vue";
 import { useKLineInteraction } from "./kline/interaction";
-import {
-  chartStyles,
-  drawPositionLines,
-  drawProtectiveLines,
-  drawTradeMarkers,
-  periodObj,
-  registerKlineOverlays,
-  toKlineData,
-} from "./kline/overlays";
+import { chartStyles, drawPositionLines, drawProtectiveLines, drawTradeMarkers, periodObj, registerKlineOverlays, toKlineData } from "./kline/overlays";
 
 const props = defineProps<{
   bars: BarRow[];
   symbol: string;
   interval: string;
   /** 持仓成本线（开仓均价 + 手数 + 方向；空 = 不画）。 */
-  positions?: { contract: string; avg_price: number; volume: number; direction: "long" | "short" }[];
+  positions?: {
+    contract: string;
+    avg_price: number;
+    volume: number;
+    direction: "long" | "short";
+  }[];
   /** 图表首次加载/切换任务时定位到的时间戳（回测标注用）。 */
   focusTs?: number | string | null;
   /** 回测买卖/平仓标记 + S-07 成交标记。 */
@@ -215,8 +206,7 @@ function _windowContains(ts: number | null): boolean {
 }
 
 /** 有外部分页时覆盖全历史（安全上限）；无 loadOlder（回测/抽屉）沿用 2000 根上限。 */
-const _windowMax = (): number =>
-  props.loadOlder ? KLINE_WINDOW_HISTORY_MAX : KLINE_WINDOW_MAX;
+const _windowMax = (): number => (props.loadOlder ? KLINE_WINDOW_HISTORY_MAX : KLINE_WINDOW_MAX);
 
 function _afterWindowChange() {
   void nextTick(() => {
@@ -238,9 +228,7 @@ function _applyOlderWindow(older: BarWindow, externalHasMore?: boolean): OlderPa
   _afterWindowChange();
   // 本地页耗尽（_winStart=0）但仍有外部 loadOlder 时，必须继续声明 forward=true，
   // 否则 klinecharts 会停在初始 store 尾部（例如 20k 窗口），永远不触发 before 分页。
-  const hasMore =
-    nextWindow.length < _windowMax() &&
-    (externalHasMore ?? (_winStart > 0 || props.loadOlder !== undefined));
+  const hasMore = nextWindow.length < _windowMax() && (externalHasMore ?? (_winStart > 0 || props.loadOlder !== undefined));
   return { bars: klines, hasMore };
 }
 
@@ -262,9 +250,7 @@ async function _loadOlderFromStore(): Promise<OlderPageResult> {
       if (older.bars.length > 0) return _applyOlderWindow(older, page.hasMore);
     }
     // props 尚未到达：用返回页直接前插，头部新增分支会平移索引（不重复/不回跳）。
-    return page.bars.length > 0
-      ? _applyOlderWindow({ start: 0, end: page.bars.length, bars: page.bars }, page.hasMore)
-      : EMPTY_PAGE;
+    return page.bars.length > 0 ? _applyOlderWindow({ start: 0, end: page.bars.length, bars: page.bars }, page.hasMore) : EMPTY_PAGE;
   } finally {
     _olderInFlight = false;
   }
@@ -340,10 +326,7 @@ function _syncBars(next: BarRow[]) {
     const nextTail = next[next.length - 1];
     _allBars = next;
     _winEnd = next.length;
-    windowBars.value =
-      next.length === prev.length
-        ? (next.slice(_winStart, _winEnd) as BarRow[])
-        : [...windowBars.value, nextTail];
+    windowBars.value = next.length === prev.length ? (next.slice(_winStart, _winEnd) as BarRow[]) : [...windowBars.value, nextTail];
     _updateWindowDataset();
     if (nextTail !== prevTail && !_pushLastBar()) {
       // 增量通道尚未就绪（首次挂载竞态）：退化为全量装载
@@ -376,12 +359,18 @@ const overlayValues = computed(() => {
     if (name === "MA") {
       groups.push({
         group: "MA",
-        items: params.value.MA.map((p) => ({ label: `MA${p}`, value: fmtFixed(last(sma(closes, p))) })),
+        items: params.value.MA.map((p) => ({
+          label: `MA${p}`,
+          value: fmtFixed(last(sma(closes, p))),
+        })),
       });
     } else if (name === "EMA") {
       groups.push({
         group: "EMA",
-        items: params.value.EMA.map((p) => ({ label: `EMA${p}`, value: fmtFixed(last(ema(closes, p))) })),
+        items: params.value.EMA.map((p) => ({
+          label: `EMA${p}`,
+          value: fmtFixed(last(ema(closes, p))),
+        })),
       });
     } else {
       const b = boll(closes, params.value.BOLL[0], params.value.BOLL[1]);
@@ -454,13 +443,20 @@ function onResetParams() {
 
 function _calcParams(name: string): number[] | undefined {
   switch (name) {
-    case "MA": return params.value.MA;
-    case "EMA": return params.value.EMA;
-    case "BOLL": return params.value.BOLL;
-    case "MACD": return params.value.MACD;
-    case "KDJ": return params.value.KDJ;
-    case "RSI": return params.value.RSI;
-    default: return undefined;
+    case "MA":
+      return params.value.MA;
+    case "EMA":
+      return params.value.EMA;
+    case "BOLL":
+      return params.value.BOLL;
+    case "MACD":
+      return params.value.MACD;
+    case "KDJ":
+      return params.value.KDJ;
+    case "RSI":
+      return params.value.RSI;
+    default:
+      return undefined;
   }
 }
 
@@ -489,12 +485,7 @@ function _applyPositions() {
 /** S-05：止损/止盈线（整宽虚线 + 左侧标签；可拖动的松手后抛给页面确认）。 */
 function _applyProtectiveLines() {
   if (!chart) return;
-  const applied = drawProtectiveLines(
-    chart,
-    windowBars.value,
-    props.protectiveLines ?? [],
-    (payload) => emit("protective-drag", payload),
-  );
+  const applied = drawProtectiveLines(chart, windowBars.value, props.protectiveLines ?? [], (payload) => emit("protective-drag", payload));
   if (dom.value) dom.value.dataset.protectiveLines = String(applied);
   void nextTick(interaction.updateProtectivePoints);
 }
@@ -606,9 +597,7 @@ onMounted(async () => {
       // 实时末根增量更新（push/替换 dataRef）会绕过库的滚动/指标记账。
       callback(dataRef.slice(), {
         // 有外部分页时本地到首根也允许 forward（下一轮再拉页）；回测保持原判断。
-        forward:
-          windowBars.value.length < _windowMax() &&
-          (_winStart > 0 || props.loadOlder !== undefined),
+        forward: windowBars.value.length < _windowMax() && (_winStart > 0 || props.loadOlder !== undefined),
         backward: _winEnd < _allBars.length,
       });
     },
@@ -646,31 +635,37 @@ onMounted(async () => {
 
 // 切周期/换品种先于 bars watch 注册：两者同批更新时，先按新周期重建窗口，
 // bars watch 看到 `_allBars === props.bars` 后不会再重复 resetData。
-watch(() => props.interval, () => {
-  // 切周期会重建窗口/overlay：先退出交互态，避免新的坐标重算被误判为「拖动中」
-  interaction.resetInteraction();
-  _prepareWindow();
-  const c = chart;
-  if (!c) return;
-  c.setPeriod(periodObj(props.interval));
-  _markerSignature = markerSignature(props.markers);
-  _applyPositions();
-  _applyMarkers();
-  _applyProtectiveLines();
-  _focusWhenReady(focusTimestamp());
-});
-watch(() => props.symbol, () => {
-  interaction.resetInteraction();
-  _prepareWindow();
-  const c = chart;
-  if (!c) return;
-  c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
-  _markerSignature = markerSignature(props.markers);
-  _applyPositions();
-  _applyMarkers();
-  _applyProtectiveLines();
-  _focusWhenReady(focusTimestamp());
-});
+watch(
+  () => props.interval,
+  () => {
+    // 切周期会重建窗口/overlay：先退出交互态，避免新的坐标重算被误判为「拖动中」
+    interaction.resetInteraction();
+    _prepareWindow();
+    const c = chart;
+    if (!c) return;
+    c.setPeriod(periodObj(props.interval));
+    _markerSignature = markerSignature(props.markers);
+    _applyPositions();
+    _applyMarkers();
+    _applyProtectiveLines();
+    _focusWhenReady(focusTimestamp());
+  },
+);
+watch(
+  () => props.symbol,
+  () => {
+    interaction.resetInteraction();
+    _prepareWindow();
+    const c = chart;
+    if (!c) return;
+    c.setSymbol({ ticker: props.symbol, pricePrecision: 2, volumePrecision: 0 });
+    _markerSignature = markerSignature(props.markers);
+    _applyPositions();
+    _applyMarkers();
+    _applyProtectiveLines();
+    _focusWhenReady(focusTimestamp());
+  },
+);
 
 // 实时 forming/final 只改末根或追加一根：走 subscribeBar 增量通道，不重置视窗；
 // 只有切周期/换品种/REST 重载/focus 越界才 resetData。用首根引用 + 长度判断，
@@ -678,27 +673,31 @@ watch(() => props.symbol, () => {
 watch(() => props.bars, _syncBars);
 // 标记按内容签名去重：SymbolView 每秒重算的新数组内容相同时不重建 overlay。
 // 拖动/缩放期间新成交也不重建（推迟到 idle 后补），避免打断交互。
-watch(() => props.markers, (next) => {
-  if (markerSignature(next) === _markerSignature) return;
-  if (interaction.deferForInteraction()) return;
-  _applyMarkers();
-});
-watch(() => props.focusTs, () => {
-  const ts = focusTimestamp();
-  // focus 落在窗口外（回测成交定位）：按 focus 重建窗口，再滚动。
-  if (ts !== null && !_windowContains(ts)) {
-    _reloadWindow();
-    return;
-  }
-  _focusWhenReady(ts);
-});
+watch(
+  () => props.markers,
+  (next) => {
+    if (markerSignature(next) === _markerSignature) return;
+    if (interaction.deferForInteraction()) return;
+    _applyMarkers();
+  },
+);
+watch(
+  () => props.focusTs,
+  () => {
+    const ts = focusTimestamp();
+    // focus 落在窗口外（回测成交定位）：按 focus 重建窗口，再滚动。
+    if (ts !== null && !_windowContains(ts)) {
+      _reloadWindow();
+      return;
+    }
+    _focusWhenReady(ts);
+  },
+);
 watch(overlay, _applyIndicators, { deep: true });
 watch(() => props.positions, _applyPositions, { deep: true });
-watch(
-  [() => props.protectiveLines, () => props.protectiveRevision],
-  _applyProtectiveLines,
-  { deep: true },
-);
+watch([() => props.protectiveLines, () => props.protectiveRevision], _applyProtectiveLines, {
+  deep: true,
+});
 watch(stack, _applyIndicators);
 /** 停用/隐藏 → 取消未执行的几何与 hover rAF；恢复 → 若期间有变化同步补算一次。 */
 watch(
@@ -706,7 +705,10 @@ watch(
   (paused) => interaction.handlePausedChange(paused === true),
 );
 // 亮/暗主题切换：klinecharts 样式整体重设（坐标轴/网格/文字，F-43）
-watch(() => theme.mode, () => chart?.setStyles(chartStyles()));
+watch(
+  () => theme.mode,
+  () => chart?.setStyles(chartStyles()),
+);
 
 onBeforeUnmount(() => {
   _disposed = true; // 异步历史页返回后不得再回调已销毁的图表
@@ -757,22 +759,12 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 副指标工具条：位于图表区域之下（不遮挡绘图区） -->
-    <KLineStackToolbar
-      v-model:stack="stack"
-      :stack-options="stackOptions"
-      :stack-values="stackValues"
-      @open-params="openParamModal"
-    />
+    <KLineStackToolbar v-model:stack="stack" :stack-options="stackOptions" :stack-values="stackValues" @open-params="openParamModal" />
   </div>
 
   <!-- 指标参数设置（自绘浮层——n-modal 在本组件多根结构下未 teleport，
        内容会直接渲染到页面上，故改为受控浮层） -->
-  <KLineParamDialog
-    v-model:show="showParamModal"
-    :params="params"
-    @save="onSaveParams"
-    @reset="onResetParams"
-  />
+  <KLineParamDialog v-model:show="showParamModal" :params="params" @save="onSaveParams" @reset="onResetParams" />
 </template>
 
 <style scoped>

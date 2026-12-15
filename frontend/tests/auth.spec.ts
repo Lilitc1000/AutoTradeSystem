@@ -11,23 +11,27 @@ interface FetchCall {
 }
 
 let fetchCalls: FetchCall[] = [];
-let fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = async () =>
-  new Response("{}", { status: 200 });
+let fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = async () => new Response("{}", { status: 200 });
 
 beforeEach(() => {
   setActivePinia(createPinia());
   fetchCalls = [];
   fetchImpl = async () => new Response("{}", { status: 200 });
-  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
-    fetchCalls.push({ url, init });
-    return fetchImpl(url, init);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      fetchCalls.push({ url, init });
+      return fetchImpl(url, init);
+    }),
+  );
 });
 
 describe("auth store", () => {
   it("bootstrap: 零用户 → needsSetup=true 且不查 me", async () => {
     fetchImpl = async (url) =>
-      new Response(JSON.stringify(url.endsWith("/status") ? { needs_setup: true } : {}), { status: 200 });
+      new Response(JSON.stringify(url.endsWith("/status") ? { needs_setup: true } : {}), {
+        status: 200,
+      });
     const auth = useAuthStore();
     await auth.bootstrap();
     expect(auth.needsSetup).toBe(true);
@@ -68,7 +72,13 @@ describe("auth store", () => {
     expect(auth.user?.username).toBe("admin");
     expect(auth.needsSetup).toBe(false);
     expect(auth.ready).toBe(true);
-    expect(resolveGuardTarget("/dashboard", { ready: auth.ready, authenticated: auth.user !== null, needsSetup: auth.needsSetup })).toBeNull();
+    expect(
+      resolveGuardTarget("/dashboard", {
+        ready: auth.ready,
+        authenticated: auth.user !== null,
+        needsSetup: auth.needsSetup,
+      }),
+    ).toBeNull();
   });
 
   it("setup 成功 → needsSetup 置 false（建号后守卫放行 /dashboard）", async () => {
@@ -80,11 +90,23 @@ describe("auth store", () => {
     const auth = useAuthStore();
     await auth.bootstrap();
     expect(auth.needsSetup).toBe(true);
-    expect(resolveGuardTarget("/dashboard", { ready: true, authenticated: true, needsSetup: auth.needsSetup })).toBe("/setup");
+    expect(
+      resolveGuardTarget("/dashboard", {
+        ready: true,
+        authenticated: true,
+        needsSetup: auth.needsSetup,
+      }),
+    ).toBe("/setup");
     await auth.setup("admin", "password8", "password8");
     expect(auth.needsSetup).toBe(false);
     expect(auth.ready).toBe(true);
-    expect(resolveGuardTarget("/dashboard", { ready: auth.ready, authenticated: auth.user !== null, needsSetup: auth.needsSetup })).toBeNull();
+    expect(
+      resolveGuardTarget("/dashboard", {
+        ready: auth.ready,
+        authenticated: auth.user !== null,
+        needsSetup: auth.needsSetup,
+      }),
+    ).toBeNull();
   });
 
   it("login 后 /me 挂起 → ≤5s 超时，登录不永久 loading 且暴露可重试状态", async () => {
@@ -92,13 +114,13 @@ describe("auth store", () => {
     try {
       fetchImpl = async (url, init) => {
         if (url.endsWith("/api/auth/login")) {
-          return new Response(JSON.stringify({ username: "admin", role: "admin" }), { status: 200 });
+          return new Response(JSON.stringify({ username: "admin", role: "admin" }), {
+            status: 200,
+          });
         }
         if (url.endsWith("/api/auth/me")) {
           return new Promise<Response>((_, reject) => {
-            init?.signal?.addEventListener("abort", () =>
-              reject(new DOMException("Aborted", "AbortError")),
-            );
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
           });
         }
         return new Response("{}", { status: 200 });
@@ -127,7 +149,9 @@ describe("auth store", () => {
       if (url.endsWith("/api/auth/me")) {
         meCalls += 1;
         if (meCalls === 1) return new Response("boom", { status: 500 });
-        return new Response(JSON.stringify({ id: 7, username: "admin", role: "admin" }), { status: 200 });
+        return new Response(JSON.stringify({ id: 7, username: "admin", role: "admin" }), {
+          status: 200,
+        });
       }
       return new Response("{}", { status: 200 });
     };

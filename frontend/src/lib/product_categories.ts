@@ -12,17 +12,7 @@
 - 金融：股指、国债、集运欧线
 */
 
-export const CATEGORY_ORDER = [
-  "贵金属",
-  "有色",
-  "黑色",
-  "能源",
-  "化工",
-  "工业品",
-  "农副",
-  "金融",
-  "其他",
-] as const;
+export const CATEGORY_ORDER = ["贵金属", "有色", "黑色", "能源", "化工", "工业品", "农副", "金融", "其他"] as const;
 
 export type Category = (typeof CATEGORY_ORDER)[number];
 

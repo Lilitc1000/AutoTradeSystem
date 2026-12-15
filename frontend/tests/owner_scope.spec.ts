@@ -55,10 +55,7 @@ beforeEach(() => {
       }
       if (path === "/api/accounts?owner_id=2") {
         return jsonResponse({
-          accounts: [
-            account({ id: 11, owner_id: 2, name: "alice 账号", is_active: true }),
-            account({ id: 12, owner_id: 2, name: "alice 备用" }),
-          ],
+          accounts: [account({ id: 11, owner_id: 2, name: "alice 账号", is_active: true }), account({ id: 12, owner_id: 2, name: "alice 备用" })],
           owner_id: 2,
           owner_name: "alice",
           scope: "owner",

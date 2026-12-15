@@ -4,19 +4,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import {
-  BULK_TICK_FLUSH_MS,
-  QUOTE_WORKER_TIMEOUT_MS,
-  useMarketStore,
-} from "../src/stores/market";
+import { BULK_TICK_FLUSH_MS, QUOTE_WORKER_TIMEOUT_MS, useMarketStore } from "../src/stores/market";
 import { useAuthStore } from "../src/stores/auth";
 import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import type { TradeAccountView } from "../src/api/accounts";
-import {
-  createQuoteBatchParser,
-  type QuoteBatchWorkerFrameRequest,
-  type QuoteBatchWorkerFrameResponse,
-} from "../src/workers/quoteBatch.worker";
+import { createQuoteBatchParser, type QuoteBatchWorkerFrameRequest, type QuoteBatchWorkerFrameResponse } from "../src/workers/quoteBatch.worker";
 
 const ACCOUNT = {
   id: 1,

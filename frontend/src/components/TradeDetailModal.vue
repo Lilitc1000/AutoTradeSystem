@@ -1,13 +1,6 @@
-/** 成交详情（S-07 / W12-B1-C06b）：总览“成交动态”与 K 线买卖点共用的唯一详情。
- *
- *  约束：
- *  - 用列表项 `id`（DB 主键）调用 `/api/trading/trades/{id}`，不用柜台 TradeID；
- *  - 字段齐全：品种/方向/开平/时间/价/手数/订单号/手续费/盈亏（另含成交编号/日期）；
- *    缺失一律显示“未知”，不得用 0 或 `--` 冒充；
- *  - 不展示 account_id（V18：界面禁止出现资金账号）；
- *  - 组件内自取数（详情弹窗独立），loading/error/empty 三态；错误在弹窗内，
- *    文案走 lib/errors，不展示 API 原文。
- */
+/** 成交详情（S-07 / W12-B1-C06b）：总览“成交动态”与 K 线买卖点共用的唯一详情。 * * 约束： * - 用列表项 `id`（DB 主键）调用 `/api/trading/trades/{id}`，不用柜台
+TradeID； * - 字段齐全：品种/方向/开平/时间/价/手数/订单号/手续费/盈亏（另含成交编号/日期）； * 缺失一律显示“未知”，不得用 0 或 `--` 冒充； * - 不展示
+account_id（V18：界面禁止出现资金账号）； * - 组件内自取数（详情弹窗独立），loading/error/empty 三态；错误在弹窗内， * 文案走 lib/errors，不展示 API 原文。 */
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { NAlert, NButton, NModal } from "naive-ui";
@@ -120,9 +113,7 @@ watch(
     <n-alert v-else-if="error" type="error" data-testid="trade-detail-error">
       <div class="detail-error-row">
         <span>{{ error }}</span>
-        <n-button size="tiny" tertiary type="primary" data-testid="trade-detail-retry" @click="_load">
-          重试
-        </n-button>
+        <n-button size="tiny" tertiary type="primary" data-testid="trade-detail-retry" @click="_load"> 重试 </n-button>
       </div>
     </n-alert>
     <div v-else-if="detail" class="detail-grid" data-testid="trade-detail-body">
@@ -152,7 +143,9 @@ watch(
       </div>
       <div class="detail-item">
         <span class="detail-label">本地接收时间</span>
-        <span class="detail-value num" data-testid="trade-detail-local-time">{{ localReceiveTime(detail.local_received_at ?? detail.created_at, { seconds: true }) }}</span>
+        <span class="detail-value num" data-testid="trade-detail-local-time">{{
+          localReceiveTime(detail.local_received_at ?? detail.created_at, { seconds: true })
+        }}</span>
       </div>
       <div class="detail-item">
         <span class="detail-label">成交价</span>
@@ -172,11 +165,7 @@ watch(
       </div>
       <div class="detail-item">
         <span class="detail-label">盈亏</span>
-        <span
-          class="detail-value num"
-          :class="detail.pnl !== null ? changeClass(Number(detail.pnl)) : ''"
-          data-testid="trade-detail-pnl"
-        >
+        <span class="detail-value num" :class="detail.pnl !== null ? changeClass(Number(detail.pnl)) : ''" data-testid="trade-detail-pnl">
           {{ _num(detail.pnl) }}
           <span v-if="_pnlHint()" class="detail-hint">{{ _pnlHint() }}</span>
         </span>
@@ -219,7 +208,9 @@ watch(
   animation: detail-spin 2s linear infinite;
 }
 @keyframes detail-spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 .detail-error-row {
   display: flex;

@@ -31,12 +31,7 @@ const RUNNING_STATUSES = new Set<string>([
 ]);
 
 /** 尚未执行但仍会推进的状态（等待执行 bar / 等待重试）。 */
-const WAITING_STATUSES = new Set<string>([
-  "DETECTED",
-  "PRECHECK_OK",
-  "WAITING_EXEC_BAR",
-  "RETRY_WAIT",
-]);
+const WAITING_STATUSES = new Set<string>(["DETECTED", "PRECHECK_OK", "WAITING_EXEC_BAR", "RETRY_WAIT"]);
 
 export function isRunningRollStatus(status: string): boolean {
   return RUNNING_STATUSES.has(status);

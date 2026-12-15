@@ -32,22 +32,10 @@ const display = computed(() =>
 
 <template>
   <span class="bar-source-badge" data-testid="bar-source-badge">
-    <n-tag
-      size="tiny"
-      :bordered="false"
-      :type="display.type"
-      :title="display.note ?? undefined"
-      data-testid="bar-source-tag"
-    >
+    <n-tag size="tiny" :bordered="false" :type="display.type" :title="display.note ?? undefined" data-testid="bar-source-tag">
       {{ display.label }}
     </n-tag>
-    <span
-      v-if="!compact && display.note"
-      class="bs-note"
-      :class="{ 'bs-note-warn': display.warn }"
-      :title="display.note"
-      data-testid="bar-source-note"
-    >
+    <span v-if="!compact && display.note" class="bs-note" :class="{ 'bs-note-warn': display.warn }" :title="display.note" data-testid="bar-source-note">
       {{ display.note }}
     </span>
   </span>

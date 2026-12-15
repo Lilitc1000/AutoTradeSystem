@@ -114,7 +114,6 @@ function csvResponse(body = "板块,序号\r\n"): Response {
   });
 }
 
-
 function baseMetrics(includeTotalPnl: boolean): Record<string, unknown> {
   return {
     ...(includeTotalPnl ? { total_pnl: "1500.50" } : {}),
@@ -199,10 +198,7 @@ async function mountSettlementsView(role: "admin" | "user" = "admin") {
  *  普通用户与 admin 的 aggregate 都只返回现存账号（无 account_id/account_name
  *  均为 null 的历史行）。
  */
-function installAggregateFetch(
-  aggregateRows: unknown[] = [RECORD],
-  aggregateScope: "self" | "aggregate" = "self",
-): string[] {
+function installAggregateFetch(aggregateRows: unknown[] = [RECORD], aggregateScope: "self" | "aggregate" = "self"): string[] {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -250,21 +246,15 @@ function installAggregateFetch(
 }
 
 function scopeSelect(wrapper: ReturnType<typeof mount>) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "settlements-scope")!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "settlements-scope")!;
 }
 
 function pageSizeSelect(wrapper: ReturnType<typeof mount>) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "settlements-page-size")!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "settlements-page-size")!;
 }
 
 function rangePicker(wrapper: ReturnType<typeof mount>) {
-  return wrapper
-    .findAllComponents(NDatePicker)
-    .find((item) => item.attributes("data-testid") === "settlements-record-range")!;
+  return wrapper.findAllComponents(NDatePicker).find((item) => item.attributes("data-testid") === "settlements-record-range")!;
 }
 
 function pagination(wrapper: ReturnType<typeof mount>) {
@@ -349,9 +339,7 @@ describe("SettlementsView 结算总视图（R-17.3）", () => {
     await flushPromises();
     await flushPromises();
 
-    const aggregateCall = calls.find(
-      (url) => url.includes("/api/trading/settlements?") && url.includes("aggregate=true"),
-    );
+    const aggregateCall = calls.find((url) => url.includes("/api/trading/settlements?") && url.includes("aggregate=true"));
     expect(aggregateCall).toBeTruthy();
     expect(aggregateCall).not.toContain("account_id=");
     expect(aggregateCall).toContain("limit=20");
@@ -469,10 +457,7 @@ describe("SettlementsView 记录筛选与分页", () => {
     // 日期范围占位必须是中文，不能透出 Naive 默认英文。
     expect(rangePicker(wrapper).props("startPlaceholder")).toBe("开始日期");
     expect(rangePicker(wrapper).props("endPlaceholder")).toBe("结束日期");
-    const range: [number, number] = [
-      new Date(2026, 10, 1).getTime(),
-      new Date(2026, 10, 10).getTime(),
-    ];
+    const range: [number, number] = [new Date(2026, 10, 1).getTime(), new Date(2026, 10, 10).getTime()];
 
     rangePicker(wrapper).vm.$emit("update:value", range);
     await flushPromises();
@@ -524,10 +509,7 @@ describe("SettlementsView 记录筛选与分页", () => {
     await flushPromises();
     expect(listCalls(calls).at(-1)).toContain("page=3");
 
-    rangePicker(wrapper).vm.$emit("update:value", [
-      new Date(2026, 10, 1).getTime(),
-      new Date(2026, 10, 2).getTime(),
-    ]);
+    rangePicker(wrapper).vm.$emit("update:value", [new Date(2026, 10, 1).getTime(), new Date(2026, 10, 2).getTime()]);
     await flushPromises();
     await flushPromises();
 
@@ -540,10 +522,7 @@ describe("SettlementsView 记录筛选与分页", () => {
 });
 
 /** 自定义详情/导出响应，列表仍走默认单账号查询。 */
-function installDetailFetch(
-  detail: Record<string, unknown> | (() => Response),
-  options: { rows?: unknown[]; exportResponse?: () => Response } = {},
-): string[] {
+function installDetailFetch(detail: Record<string, unknown> | (() => Response), options: { rows?: unknown[]; exportResponse?: () => Response } = {}): string[] {
   const calls: string[] = [];
   const rows = options.rows ?? [RECORD];
   vi.stubGlobal(
@@ -694,9 +673,7 @@ describe("SettlementsView 详情板块", () => {
     expect(wrapper.text()).not.toContain("对账资金摘要");
     expect(wrapper.find('[data-testid="settlement-reconcile-cash"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("结算单板块");
-    expect(wrapper.get('[data-testid="settlement-section-funds"]').text()).toContain(
-      "结算单资金状况",
-    );
+    expect(wrapper.get('[data-testid="settlement-section-funds"]').text()).toContain("结算单资金状况");
 
     wrapper.unmount();
   });
@@ -713,9 +690,7 @@ describe("SettlementsView 详情板块", () => {
     installDetailFetch({ ...RECORD }, { rows: [rowWithCash] });
     const wrapper = await mountSettlementsView("admin");
 
-    const detailHeader = wrapper
-      .findAll(".n-collapse-item__header-main")
-      .find((header) => header.text().includes("结算详情（对账差异）"));
+    const detailHeader = wrapper.findAll(".n-collapse-item__header-main").find((header) => header.text().includes("结算详情（对账差异）"));
     expect(detailHeader, "结算详情折叠标题存在").toBeTruthy();
     await detailHeader!.trigger("click");
     await flushPromises();
@@ -820,14 +795,10 @@ describe("SettlementsView 详情板块", () => {
   });
 
   it("raw_missing：提示原文未留存，不伪造空表；无 exportable 时禁用导出", async () => {
-    installDetailFetch(
-      detailBody(1, { sections_status: "raw_missing", sections: null, exportable: false }),
-    );
+    installDetailFetch(detailBody(1, { sections_status: "raw_missing", sections: null, exportable: false }));
     const wrapper = await mountSettlementsView("admin");
 
-    expect(wrapper.get('[data-testid="settlement-sections-raw-missing"]').text()).toContain(
-      "原始结算单未留存",
-    );
+    expect(wrapper.get('[data-testid="settlement-sections-raw-missing"]').text()).toContain("原始结算单未留存");
     expect(wrapper.find('[data-testid="settlement-sections-empty"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="settlement-section-trades"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="settlement-export"]').attributes("disabled")).toBeDefined();
@@ -853,9 +824,7 @@ describe("SettlementsView 详情板块", () => {
     );
     const wrapper = await mountSettlementsView("admin");
 
-    expect(wrapper.get('[data-testid="settlement-sections-legacy"]').text()).toContain(
-      "历史记录仅保留对账摘要",
-    );
+    expect(wrapper.get('[data-testid="settlement-sections-legacy"]').text()).toContain("历史记录仅保留对账摘要");
     const positions = wrapper.get('[data-testid="settlement-section-positions"]');
     expect(positions.text()).toContain("持仓明细（来自导入留档）");
     expect(wrapper.get('[data-testid="settlement-derived-note"]').text()).toContain("来自导入留档");
@@ -867,16 +836,15 @@ describe("SettlementsView 详情板块", () => {
     installDetailFetch({ ...RECORD });
     const wrapper = await mountSettlementsView("admin");
 
-    expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain(
-      "历史记录仅保留对账摘要",
-    );
+    expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain("历史记录仅保留对账摘要");
     expect(wrapper.find('[data-testid="settlement-section-funds"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="settlement-export"]').exists()).toBe(false);
 
     wrapper.unmount();
   });
 
-  it("详情 404（旧后端/无权）：保留摘要、提示仅剩对账摘要，隐藏导出", async () => {    installDetailFetch(
+  it("详情 404（旧后端/无权）：保留摘要、提示仅剩对账摘要，隐藏导出", async () => {
+    installDetailFetch(
       () =>
         new Response(JSON.stringify({ detail: { code: "SETTLEMENT_NOT_FOUND", message: "不存在" } }), {
           status: 404,
@@ -885,9 +853,7 @@ describe("SettlementsView 详情板块", () => {
     );
     const wrapper = await mountSettlementsView("admin");
 
-    expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain(
-      "历史记录仅保留对账摘要",
-    );
+    expect(wrapper.get('[data-testid="settlement-detail-legacy"]').text()).toContain("历史记录仅保留对账摘要");
     expect(wrapper.find('[data-testid="settlement-export"]').exists()).toBe(false);
     // 列表摘要仍在，不白屏。
     expect(wrapper.get(".detail-title").text()).toContain("2026-11-10");
@@ -921,11 +887,9 @@ describe("SettlementsView 详情板块", () => {
     const calls = installDetailFetch(detailBody(1));
     const objectUrl = stubObjectUrl();
     let downloaded = "";
-    const click = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(function (this: HTMLAnchorElement) {
-        downloaded = this.download;
-      });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded = this.download;
+    });
     try {
       const wrapper = await mountSettlementsView("admin");
       await wrapper.get('[data-testid="settlement-export"]').trigger("click");
@@ -937,9 +901,7 @@ describe("SettlementsView 详情板块", () => {
       expect(objectUrl.revoke).toHaveBeenCalledWith("blob:mock-url");
       expect(wrapper.find('[data-testid="settlement-export-error"]').exists()).toBe(false);
       // 后端未给 Content-Disposition 时的回退文件名。
-      expect(settlementCsvFilename(7, "2026-11-09T00:00:00+08:00")).toBe(
-        "settlement-7-20261109.csv",
-      );
+      expect(settlementCsvFilename(7, "2026-11-09T00:00:00+08:00")).toBe("settlement-7-20261109.csv");
 
       wrapper.unmount();
     } finally {

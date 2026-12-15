@@ -84,38 +84,27 @@ test("真实 IR 回测 + PLAN 锁定参数扫描", async ({ page }) => {
   const scanModal = page.getByTestId("backtest-scan-modal");
   await expect(scanModal.getByRole("heading", { name: "参数扫描", exact: true })).toBeVisible();
   await expect(scanModal.getByTestId("backtest-scan-param-lookback")).toBeVisible();
-  await expect(scanModal.getByTestId("backtest-scan-ir-plan-locked")).toContainText(
-    "执行计划固定品种与周期",
-  );
+  await expect(scanModal.getByTestId("backtest-scan-ir-plan-locked")).toContainText("执行计划固定品种与周期");
 
   // IR 不适用复权：无复权控件，只有“不适用”说明。
   await expect(scanModal.getByTestId("backtest-scan-roll-adjust")).toHaveCount(0);
   await expect(scanModal.getByTestId("backtest-scan-roll-adjust-ir-note")).toBeVisible();
 
   // PLAN 固定品种/信号周期/执行周期（Naive 无原生 input，按根 class 断言禁用）。
-  await expect(
-    scanModal.getByTestId("backtest-scan-instruments").locator(".n-base-selection").first(),
-  ).toHaveClass(/n-base-selection--disabled/);
-  await expect(scanModal.getByTestId("backtest-scan-signal-15m")).toHaveClass(
-    /n-checkbox--disabled/,
-  );
-  await expect(
-    scanModal.getByTestId("backtest-scan-execution-interval").locator(".n-base-selection"),
-  ).toHaveClass(/n-base-selection--disabled/);
+  await expect(scanModal.getByTestId("backtest-scan-instruments").locator(".n-base-selection").first()).toHaveClass(/n-base-selection--disabled/);
+  await expect(scanModal.getByTestId("backtest-scan-signal-15m")).toHaveClass(/n-checkbox--disabled/);
+  await expect(scanModal.getByTestId("backtest-scan-execution-interval").locator(".n-base-selection")).toHaveClass(/n-base-selection--disabled/);
 
   // 默认候选 = 网格组合（lookback 默认 3500 → 3500/3501/3502），不乘评估周期。
   await expect(scanModal.getByTestId("backtest-scan-candidate-count")).toContainText("候选 3 组");
-  await expect(
-    scanModal.getByTestId("backtest-scan-grid-values-0").locator("input"),
-  ).toHaveValue("3500, 3501, 3502");
+  await expect(scanModal.getByTestId("backtest-scan-grid-values-0").locator("input")).toHaveValue("3500, 3501, 3502");
   await page.screenshot({ path: `${evidenceDir}/01-ir-scan-config.png`, fullPage: true });
 
   // 4) 单候选真实扫描：lookback=5 使回看条件恒真，触发上穿开多。
   await scanModal.getByTestId("backtest-scan-grid-values-0").locator("input").fill("5");
-  const scanResponsePromise = page.waitForResponse(
-    (resp) => resp.url().includes("/api/backtest/scan") && resp.request().method() === "POST",
-    { timeout: 150_000 },
-  );
+  const scanResponsePromise = page.waitForResponse((resp) => resp.url().includes("/api/backtest/scan") && resp.request().method() === "POST", {
+    timeout: 150_000,
+  });
   await scanModal.getByTestId("backtest-scan-submit").click();
   const scanResp = await scanResponsePromise;
   const scanText = await scanResp.text();

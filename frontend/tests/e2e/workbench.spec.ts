@@ -63,9 +63,7 @@ async function mockExecutableQuote(page: Page): Promise<void> {
     quote_unavailable_reason: null,
     live: true,
   };
-  await page.route("**/api/market/quote?symbol=*", (route) =>
-    route.fulfill({ json: quote }),
-  );
+  await page.route("**/api/market/quote?symbol=*", (route) => route.fulfill({ json: quote }));
 }
 
 test.describe("行情与下单面板", () => {

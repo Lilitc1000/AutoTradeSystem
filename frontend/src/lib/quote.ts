@@ -14,19 +14,13 @@
  * 纯函数不依赖 Vue/DOM/store，单测直接覆盖。
  */
 
-import type {
-  QuoteEnvironment,
-  QuoteQuality,
-  QuoteSnapshot,
-  QuoteSource,
-  QuoteUnavailableReason,
-} from "../api/market";
+import type { QuoteEnvironment, QuoteQuality, QuoteSnapshot, QuoteSource, QuoteUnavailableReason } from "../api/market";
 
 export type QuoteValue = number | string | null | undefined;
 
 /** 展示时效：≤60s 实时，≤600s 延迟展示，>600s 已过期。 */
-export const QUOTE_LIVE_MAX_AGE_SECONDS = 60;
-export const QUOTE_STALE_MAX_AGE_SECONDS = 600;
+const QUOTE_LIVE_MAX_AGE_SECONDS = 60;
+const QUOTE_STALE_MAX_AGE_SECONDS = 600;
 
 /** 宽松数值解析：空串/null/非法值 → null。 */
 export function num(value: QuoteValue): number | null {
@@ -59,10 +53,7 @@ export function quoteBase(quote: ChangeFields | null | undefined): number | null
 }
 
 /** 快照时间与现在（秒）；ts 缺失/非法 → null（不猜）。 */
-export function quoteAgeSeconds(
-  quote: Pick<ChangeFields, "ts"> | null | undefined,
-  now = Date.now(),
-): number | null {
+export function quoteAgeSeconds(quote: Pick<ChangeFields, "ts"> | null | undefined, now = Date.now()): number | null {
   if (!quote?.ts) return null;
   const parsed = Date.parse(quote.ts);
   if (!Number.isFinite(parsed)) return null;
@@ -84,10 +75,7 @@ export function quoteTsMs(ts: string | null | undefined): number | null {
  * 行情时间」的 REST 快照覆盖价格；缺失时间信息时不猜（保守接受，仍由 quality
  * 锁定兜底）。
  */
-export function restSnapshotIsCurrent(
-  lastMs: number | null | undefined,
-  ts: string | null | undefined,
-): boolean {
+export function restSnapshotIsCurrent(lastMs: number | null | undefined, ts: string | null | undefined): boolean {
   if (lastMs === null || lastMs === undefined) return true;
   const incoming = quoteTsMs(ts);
   if (incoming === null) return true;
@@ -101,18 +89,10 @@ export function restSnapshotIsCurrent(
  * - 可执行快照超过展示时效 → 降级为 display_only；超过 600s → stale；
  * - quality 缺失（旧协议日线回落 / SSE tick）→ null，由调用方按「无来源不展示」处理。
  */
-export function quoteDisplayQuality(
-  quote: (ChangeFields & { live?: boolean }) | null | undefined,
-  now = Date.now(),
-): QuoteQuality | null {
+export function quoteDisplayQuality(quote: (ChangeFields & { live?: boolean }) | null | undefined, now = Date.now()): QuoteQuality | null {
   if (!quote) return null;
   const base = quote.quality ?? null;
-  if (
-    base === "unavailable" ||
-    base === "research_only" ||
-    base === "closed" ||
-    base === "stale"
-  ) {
+  if (base === "unavailable" || base === "research_only" || base === "closed" || base === "stale") {
     return base;
   }
   const age = quoteAgeSeconds(quote, now);
@@ -134,10 +114,7 @@ export function quoteDisplayQuality(
  * - 已过期仍显示最近价，但必须带「已过期/休市」标记且不显示涨跌幅（§9.3）；
  * - 无 quality 的旧响应必须带 source（SSE tick）才展示。
  */
-export function quotePriceVisible(
-  quote: (ChangeFields & { live?: boolean }) | null | undefined,
-  now = Date.now(),
-): boolean {
+export function quotePriceVisible(quote: (ChangeFields & { live?: boolean }) | null | undefined, now = Date.now()): boolean {
   if (!quote) return false;
   const quality = quoteDisplayQuality(quote, now);
   if (quality === "unavailable") return false;
@@ -146,10 +123,7 @@ export function quotePriceVisible(
 }
 
 /** 展示用最新价：不可展示、非正数 → null（模板显示 `--`）。 */
-export function quoteDisplayLast(
-  quote: (ChangeFields & { live?: boolean }) | null | undefined,
-  now = Date.now(),
-): number | null {
+export function quoteDisplayLast(quote: (ChangeFields & { live?: boolean }) | null | undefined, now = Date.now()): number | null {
   if (!quote || !quotePriceVisible(quote, now)) return null;
   const last = num(quote.last);
   return last !== null && last > 0 ? last : null;
@@ -167,10 +141,7 @@ export function quoteLast(quote: ChangeFields | null | undefined): number | null
  * - change_base_source 与 source 不同源（后端跨源即非法）。
  * `closed` 是正常收盘，保留最近涨跌幅（颜色随符号），因此不在此列。
  */
-export function quoteChangePct(
-  quote: (ChangeFields & { live?: boolean }) | null | undefined,
-  now = Date.now(),
-): number | null {
+export function quoteChangePct(quote: (ChangeFields & { live?: boolean }) | null | undefined, now = Date.now()): number | null {
   if (!quote) return null;
   const quality = quoteDisplayQuality(quote, now);
   // unavailable/stale 不显示为实时涨跌；research_only/closed 是有效快照（仅展示）。
@@ -193,10 +164,7 @@ export function quoteChangePct(
 
 /** 是否实时可执行（executable/sim_executable）；用于「实时」标记与开仓判断。
  *  `closed`/`stale`/`research_only`/`display_only` 一律 false。 */
-export function quoteIsExecutable(
-  quote: ChangeFields | null | undefined,
-  now = Date.now(),
-): boolean {
+export function quoteIsExecutable(quote: ChangeFields | null | undefined, now = Date.now()): boolean {
   const quality = quoteDisplayQuality(quote, now);
   return quality === "executable" || quality === "sim_executable";
 }
@@ -216,10 +184,7 @@ const SOURCE_LABELS: Record<QuoteSource, { LIVE: string; SIM: string }> = {
  * 行情不可用 / 已收盘 / 已过期。环境由文案承载（SIM=仿真、LIVE=实盘），无环境时按来源兜底。
  * `closed` 用中性 default（灰）——收盘是正常状态，不与 stale 的 warning 混淆。
  */
-export function quoteSourceBadge(
-  quote: ChangeFields | null | undefined,
-  now = Date.now(),
-): QuoteBadgeInfo {
+export function quoteSourceBadge(quote: ChangeFields | null | undefined, now = Date.now()): QuoteBadgeInfo {
   if (!quote) return { label: "行情不可用", type: "error" };
   const quality = quoteDisplayQuality(quote, now);
   if (quality === "unavailable") return { label: "行情不可用", type: "error" };
@@ -258,9 +223,7 @@ const REASON_TEXT: Record<QuoteUnavailableReason, string> = {
 };
 
 /** 原因码 → 面向用户的中文（未知码返回 null，由调用方给通用文案）。 */
-export function quoteReasonText(
-  reason: QuoteUnavailableReason | null | undefined,
-): string | null {
+export function quoteReasonText(reason: QuoteUnavailableReason | null | undefined): string | null {
   if (!reason) return null;
   return REASON_TEXT[reason] ?? null;
 }
@@ -284,8 +247,7 @@ export function liveOpenBlockedReason(
   const reason =
     quality === "closed"
       ? "已收盘，非交易时段"
-      : quoteReasonText(quote?.quote_unavailable_reason) ??
-        (quality === "display_only" ? "实盘行情仅可展示，未达可执行时效" : "实盘行情不可用");
+      : (quoteReasonText(quote?.quote_unavailable_reason) ?? (quality === "display_only" ? "实盘行情仅可展示，未达可执行时效" : "实盘行情不可用"));
   return `${reason}；实盘开仓/保护单已阻断（保证金风控），平仓需实时柜台校验`;
 }
 
@@ -310,18 +272,10 @@ function _rejected(prev: QuoteSnapshot | null | undefined, tick: QuoteSnapshot):
 /** 已确认不可展示/研究/已收盘/过期的质量：SSE tick 不得把它升级为可显示/可执行价格。
  *  只有新的 REST 快照（refreshQuote/loadQuotes 整块替换）可以改变。
  *  `closed` 同样锁定：收盘快照不得被残留 executable tick 抬回实时（下单入口安全）。 */
-const LOCKED_QUOTE_QUALITIES: ReadonlySet<QuoteQuality> = new Set<QuoteQuality>([
-  "unavailable",
-  "closed",
-  "stale",
-  "research_only",
-]);
+const LOCKED_QUOTE_QUALITIES: ReadonlySet<QuoteQuality> = new Set<QuoteQuality>(["unavailable", "closed", "stale", "research_only"]);
 
 /** 合并 quality：已锁定的快照保留原质量，tick（无 quality 或 executable）都不能升级。 */
-function _mergeQuality(
-  prev: QuoteSnapshot | null | undefined,
-  tick: QuoteSnapshot,
-): QuoteQuality | null {
+function _mergeQuality(prev: QuoteSnapshot | null | undefined, tick: QuoteSnapshot): QuoteQuality | null {
   const prevQuality = prev?.quality ?? null;
   if (prevQuality !== null && LOCKED_QUOTE_QUALITIES.has(prevQuality)) return prevQuality;
   return tick.quality ?? prevQuality;
@@ -347,21 +301,12 @@ function _mergeQuality(
  * - **质量锁定**：现有快照已是 unavailable/closed/stale/research_only 时，tick 无论
  *   无 quality 还是带 executable 都不得升级为可显示；只有新的 REST 快照能改变。
  */
-export function mergeTickQuote(
-  prev: QuoteSnapshot | null | undefined,
-  tick: QuoteSnapshot,
-  context: TickContext = {},
-): TickMergeResult {
+export function mergeTickQuote(prev: QuoteSnapshot | null | undefined, tick: QuoteSnapshot, context: TickContext = {}): TickMergeResult {
   const tickSource = tick.source ?? null;
   const prevSource = prev?.source ?? null;
 
   // 账号隔离：tick 带账号但当前上下文不是该账号（含无 active 账号）→ 丢弃。
-  if (
-    context.accountId !== undefined &&
-    tick.account_id !== null &&
-    tick.account_id !== undefined &&
-    tick.account_id !== context.accountId
-  ) {
+  if (context.accountId !== undefined && tick.account_id !== null && tick.account_id !== undefined && tick.account_id !== context.accountId) {
     return _rejected(prev, tick);
   }
 

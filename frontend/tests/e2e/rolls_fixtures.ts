@@ -6,7 +6,7 @@
 
 import type { Page, Route } from "@playwright/test";
 
-export const ROLL_ACCOUNT_ID = 9001;
+const ROLL_ACCOUNT_ID = 9001;
 
 export interface RollsDetailMockOptions {
   accountName: string;
@@ -15,9 +15,7 @@ export interface RollsDetailMockOptions {
   protectiveId: string;
 }
 
-export function rollLegFixture(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function rollLegFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     leg_group: "STRATEGY",
     leg_type: "CLOSE_OLD",
@@ -35,10 +33,7 @@ export function rollLegFixture(
   };
 }
 
-export async function installRollsDetailMock(
-  page: Page,
-  options: RollsDetailMockOptions,
-): Promise<void> {
+export async function installRollsDetailMock(page: Page, options: RollsDetailMockOptions): Promise<void> {
   const resp = await page.request.get("/api/auth/me");
   const myId = resp.ok() ? (((await resp.json()) as { id?: number | null }).id ?? null) : null;
 

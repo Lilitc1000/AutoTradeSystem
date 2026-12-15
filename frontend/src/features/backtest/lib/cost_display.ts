@@ -165,9 +165,7 @@ export function rollSourceLabel(event: { source?: string; mapping_override?: str
   return "通达信";
 }
 
-export function rollSourceType(
-  event: { source?: string; mapping_override?: string },
-): "default" | "warning" | "info" {
+export function rollSourceType(event: { source?: string; mapping_override?: string }): "default" | "warning" | "info" {
   if (event.mapping_override) return "warning";
   if (event.source === "tqsdk") return "info";
   return "default";

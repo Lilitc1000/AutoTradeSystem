@@ -142,9 +142,7 @@ const ACTION_STATUS_LABELS: Record<string, string> = {
 };
 
 function _record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function _array<T>(value: unknown): T[] {
@@ -166,8 +164,7 @@ function _layers(value: unknown): DryRunLayerView[] {
       name,
       ok: Boolean(layer.ok),
       applicable: layer.applicable !== false,
-      reason:
-        typeof layer.reason === "string" && layer.reason.trim() ? layer.reason.trim() : null,
+      reason: typeof layer.reason === "string" && layer.reason.trim() ? layer.reason.trim() : null,
       durationMs: _number(layer.duration_ms),
     });
   }
@@ -260,10 +257,7 @@ export function dryRunErrorInfo(error: unknown): DryRunErrorInfo {
       };
     }
     const detail =
-      code === "STRATEGY_DRY_RUN_FAILED" ||
-      code === "DRY_RUN_INPUT_INVALID" ||
-      code === "DRY_RUN_INPUT_CONFLICT" ||
-      code === "STRATEGY_DRY_RUN_TOO_LARGE"
+      code === "STRATEGY_DRY_RUN_FAILED" || code === "DRY_RUN_INPUT_INVALID" || code === "DRY_RUN_INPUT_CONFLICT" || code === "STRATEGY_DRY_RUN_TOO_LARGE"
         ? _safeBackendMessage(error)
         : null;
     return {

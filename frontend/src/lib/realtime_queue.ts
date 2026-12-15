@@ -62,10 +62,7 @@ function _sameTs(left: RealtimeBarPayload, ms: number): boolean {
 }
 
 /** 按 ts 去重并保持升序插入；同 ts 的旧 final 被新帧替换（后到内容更完整）。 */
-function _upsertFinal(
-  finals: readonly RealtimeBarPayload[],
-  payload: RealtimeBarPayload,
-): RealtimeBarPayload[] {
+function _upsertFinal(finals: readonly RealtimeBarPayload[], payload: RealtimeBarPayload): RealtimeBarPayload[] {
   const ms = barTsMs(payload.ts ?? "");
   const next = finals.filter((frame) => !_sameTs(frame, ms));
   let index = 0;
@@ -74,20 +71,13 @@ function _upsertFinal(
   return next;
 }
 
-function _finalAt(
-  finals: readonly RealtimeBarPayload[],
-  ms: number,
-): RealtimeBarPayload | null {
+function _finalAt(finals: readonly RealtimeBarPayload[], ms: number): RealtimeBarPayload | null {
   for (const frame of finals) if (_sameTs(frame, ms)) return frame;
   return null;
 }
 
 /** tick 入队：同品种保留 ts 最新；时间缺失按「最新」处理（不猜、不阻塞）。 */
-export function mergePendingTick(
-  prev: PendingTick | undefined,
-  tick: QuoteSnapshot,
-  at: number,
-): MergeResult<PendingTick> {
+export function mergePendingTick(prev: PendingTick | undefined, tick: QuoteSnapshot, at: number): MergeResult<PendingTick> {
   if (!prev) return { entry: { tick, at }, dropped: 0 };
   const prevMs = quoteTsMs(prev.tick.ts);
   const nextMs = quoteTsMs(tick.ts);
@@ -99,11 +89,7 @@ export function mergePendingTick(
 }
 
 /** bar 入队：同一 key 累积未应用 final（按 ts 去重），末根始终保留最新帧。 */
-export function mergePendingBar(
-  prev: PendingBar | undefined,
-  payload: RealtimeBarPayload,
-  at: number,
-): MergeResult<PendingBar> {
+export function mergePendingBar(prev: PendingBar | undefined, payload: RealtimeBarPayload, at: number): MergeResult<PendingBar> {
   const isFinal = isFinalFrame(payload);
   const incomingMs = barTsMs(payload.ts ?? "");
   if (!prev) {

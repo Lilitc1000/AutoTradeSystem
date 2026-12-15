@@ -11,37 +11,15 @@
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NEmpty,
-  NPopconfirm,
-  NSelect,
-  NSpace,
-  NSpin,
-  NTag,
-  useMessage,
-} from "naive-ui";
-import {
-  strategiesApi,
-  type StrategyBrief,
-  type StrategyInstance,
-  type StrategyListOptions,
-} from "../../api/strategies";
+import { NAlert, NButton, NCard, NEmpty, NPopconfirm, NSelect, NSpace, NSpin, NTag, useMessage } from "naive-ui";
+import { strategiesApi, type StrategyBrief, type StrategyInstance, type StrategyListOptions } from "../../api/strategies";
 import { usersApi, type UserView } from "../../api/users";
 import { useAuthStore } from "../../stores/auth";
 import { useTradeAccountsStore } from "../../stores/tradeAccounts";
 import { errorText } from "../../lib/errors";
 import { formatDateTime } from "../../lib/format";
 import { strategyTypeLabel } from "../../lib/status_text";
-import {
-  instancesOf,
-  runStateLabel,
-  runStateOf,
-  strategySummaryText,
-  type StrategyRunState,
-} from "../../lib/strategy_display";
+import { instancesOf, runStateLabel, runStateOf, strategySummaryText, type StrategyRunState } from "../../lib/strategy_display";
 
 const router = useRouter();
 const message = useMessage();
@@ -79,9 +57,7 @@ const scopeOptions = [
   { label: "全部", value: "all" },
 ];
 
-const ownerOptions = computed(() =>
-  adminUsers.value.map((item) => ({ label: item.username, value: item.id })),
-);
+const ownerOptions = computed(() => adminUsers.value.map((item) => ({ label: item.username, value: item.id })));
 
 /** 与 BacktestView 对齐：用户名下拉，不手输数字 ID。 */
 async function loadAdminUsers() {
@@ -115,10 +91,7 @@ async function refresh() {
   loading.value = true;
   error.value = null;
   try {
-    const [nextList, nextInstances] = await Promise.all([
-      strategiesApi.list(listOptions.value),
-      strategiesApi.instances(),
-    ]);
+    const [nextList, nextInstances] = await Promise.all([strategiesApi.list(listOptions.value), strategiesApi.instances()]);
     list.value = nextList.strategies;
     instances.value = nextInstances.instances;
   } catch (e) {
@@ -193,19 +166,12 @@ async function toggleStrategy(item: StrategyBrief, action: "start" | "stop") {
         return;
       }
     }
-    const result =
-      action === "start"
-        ? await strategiesApi.startStrategy(item.strategy_id)
-        : await strategiesApi.stopStrategy(item.strategy_id);
+    const result = action === "start" ? await strategiesApi.startStrategy(item.strategy_id) : await strategiesApi.stopStrategy(item.strategy_id);
     const failed = result.failed ?? [];
     if (failed.length) {
-      error.value = `部分实例操作失败：${failed
-        .map((failure) => `${failure.instance_id}（${failure.message || failure.code}）`)
-        .join("；")}`;
+      error.value = `部分实例操作失败：${failed.map((failure) => `${failure.instance_id}（${failure.message || failure.code}）`).join("；")}`;
     } else {
-      message.success(
-        action === "start" ? "已提交启动该策略全部实例" : "已停止该策略全部实例，未自动平仓",
-      );
+      message.success(action === "start" ? "已提交启动该策略全部实例" : "已停止该策略全部实例，未自动平仓");
     }
     await refresh();
   } catch (e) {
@@ -261,27 +227,14 @@ function onAccountChanged() {
     <n-alert type="info" :bordered="false" class="page-alert">
       策略在隔离运行环境中执行，无法访问数据库、交易凭证或网络，避免误操作与凭证泄露；启动时自动绑定当前激活交易账号，由账号环境决定仿真/实盘，绑定实盘账号还需管理员开通实盘权限。
     </n-alert>
-    <n-alert
-      v-if="tradeAccounts.loaded && !hasActiveAccount"
-      type="warning"
-      :bordered="false"
-      class="page-alert"
-      data-testid="strategies-no-active-account"
-    >
+    <n-alert v-if="tradeAccounts.loaded && !hasActiveAccount" type="warning" :bordered="false" class="page-alert" data-testid="strategies-no-active-account">
       当前没有激活的交易账号：可以先创建实例，但启动前请先创建并激活交易账号。
     </n-alert>
 
     <n-card class="list-card">
       <div v-if="isAdmin" class="filters">
         <span class="filter-label">范围</span>
-        <n-select
-          :value="scope"
-          :options="scopeOptions"
-          size="small"
-          class="scope-select"
-          data-testid="strategies-scope"
-          @update:value="onScopeChange"
-        />
+        <n-select :value="scope" :options="scopeOptions" size="small" class="scope-select" data-testid="strategies-scope" @update:value="onScopeChange" />
         <template v-if="scope === 'owner'">
           <n-select
             :value="ownerId"
@@ -306,25 +259,11 @@ function onAccountChanged() {
             <span>更新时间</span>
             <span class="actions-head">操作</span>
           </div>
-          <div
-            v-for="item in list"
-            :key="item.strategy_id"
-            class="strategy-row strategy-item"
-            data-testid="strategy-item"
-            @click="openDetail(item)"
-          >
+          <div v-for="item in list" :key="item.strategy_id" class="strategy-row strategy-item" data-testid="strategy-item" @click="openDetail(item)">
             <div class="strategy-name-cell">
               <div class="strategy-name-line">
                 <span class="strategy-name">{{ item.name || item.strategy_id }}</span>
-                <n-tag
-                  v-if="item.source_template_key"
-                  size="tiny"
-                  :bordered="false"
-                  type="info"
-                  data-testid="strategy-default-tag"
-                >
-                  默认
-                </n-tag>
+                <n-tag v-if="item.source_template_key" size="tiny" :bordered="false" type="info" data-testid="strategy-default-tag"> 默认 </n-tag>
               </div>
               <div class="strategy-id num">{{ item.strategy_id }} · {{ strategyTypeLabel(item.type) }}</div>
             </div>
@@ -335,7 +274,9 @@ function onAccountChanged() {
               </n-tag>
               <span class="state-count num">{{ itemSummary(item).running }}/{{ itemSummary(item).total }}</span>
             </div>
-            <div class="strategy-updated num">{{ formatDateTime(item.updated_at ?? item.created_at) }}</div>
+            <div class="strategy-updated num">
+              {{ formatDateTime(item.updated_at ?? item.created_at) }}
+            </div>
             <div class="strategy-actions" @click.stop>
               <template v-if="itemSummary(item).total === 0">
                 <n-button size="tiny" disabled title="该策略没有实例">无实例</n-button>
@@ -357,14 +298,7 @@ function onAccountChanged() {
                   @positive-click="toggleStrategy(item, 'stop')"
                 >
                   <template #trigger>
-                    <n-button
-                      size="tiny"
-                      type="error"
-                      tertiary
-                      :loading="busyStrategy === item.strategy_id"
-                    >
-                      停止
-                    </n-button>
+                    <n-button size="tiny" type="error" tertiary :loading="busyStrategy === item.strategy_id"> 停止 </n-button>
                   </template>
                   停止只结束策略运行，不会自动平仓；已有持仓请自行确认保护单或手工处理。
                 </n-popconfirm>
@@ -375,7 +309,6 @@ function onAccountChanged() {
         </div>
       </n-spin>
     </n-card>
-
   </div>
 </template>
 
@@ -509,7 +442,11 @@ function onAccountChanged() {
   padding: 24px 0;
 }
 @media (max-width: 760px) {
-  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
 }
 @media (max-width: 900px) {
   .strategy-head-row {

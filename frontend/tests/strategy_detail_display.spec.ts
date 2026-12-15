@@ -120,21 +120,15 @@ describe("标签与摘要", () => {
   });
 
   it("dry-run 错误定位只拼 symbol/rule", () => {
-    expect(
-      dryRunErrorScope({ layer: "static", code: "X", message: "x", symbol: "rb", rule_id: "main" }),
-    ).toBe("rb · main");
+    expect(dryRunErrorScope({ layer: "static", code: "X", message: "x", symbol: "rb", rule_id: "main" })).toBe("rb · main");
     expect(dryRunErrorScope({ layer: "static", code: "X", message: "x" })).toBe("");
   });
 });
 
 describe("归属与时间", () => {
   it("本人优先、admin 看他人显示 username、无归属按管理员/普通区分", () => {
-    expect(ownerText({ owner_id: 7, owner_username: "alice" }, { selfId: 7, isAdmin: false })).toBe(
-      "我的策略",
-    );
-    expect(ownerText({ owner_id: 8, owner_username: "bob" }, { selfId: 7, isAdmin: true })).toBe(
-      "bob",
-    );
+    expect(ownerText({ owner_id: 7, owner_username: "alice" }, { selfId: 7, isAdmin: false })).toBe("我的策略");
+    expect(ownerText({ owner_id: 8, owner_username: "bob" }, { selfId: 7, isAdmin: true })).toBe("bob");
     expect(ownerText({ owner_id: null }, { selfId: 7, isAdmin: true })).toBe("");
     expect(ownerText({ owner_id: null }, { selfId: 7, isAdmin: false })).toBe("我的策略");
     expect(ownerText({ owner_id: 9 }, { selfId: 7, isAdmin: true })).toBe("其他用户");

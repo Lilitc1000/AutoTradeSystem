@@ -103,14 +103,7 @@ describe("逐笔费用构成", () => {
     expect(closeBucketLabel({ ...trade, fee_detail: null })).toBe("不适用");
 
     const rows = feeDetailRows(trade);
-    expect(rows?.map((row) => row.label)).toEqual([
-      "计费模式",
-      "交易所标准",
-      "每手加收",
-      "今昨桶",
-      "按额加收",
-      "单笔最低",
-    ]);
+    expect(rows?.map((row) => row.label)).toEqual(["计费模式", "交易所标准", "每手加收", "今昨桶", "按额加收", "单笔最低"]);
     expect(rows?.find((row) => row.label === "按额加收")?.value).toBe("0.02%");
     expect(rows?.find((row) => row.label === "单笔最低")?.value).toBe("0.5 元（已触发）");
     expect(feeDetailRows({ ...trade, fee_detail: null })).toBeNull();

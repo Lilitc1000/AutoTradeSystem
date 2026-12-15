@@ -10,11 +10,7 @@
  *  账号上下文沿用真实 /me；普通用户用例只把 /me 换成 role=user 后 reload。
  */
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
-import type {
-  CommissionMode,
-  CostProfileVersionView,
-  CostSource,
-} from "../../src/api/cost_profiles";
+import type { CommissionMode, CostProfileVersionView, CostSource } from "../../src/api/cost_profiles";
 import { costVersionFixture as version } from "./cost_fixtures";
 import { login } from "./e2e_helpers";
 
@@ -77,9 +73,7 @@ function defaultState(): MockState {
 }
 
 async function installCostMock(page: Page, state: MockState): Promise<void> {
-  await page.route("**/api/market/instruments", (route: Route) =>
-    route.fulfill({ json: { instruments: INSTRUMENTS } }),
-  );
+  await page.route("**/api/market/instruments", (route: Route) => route.fulfill({ json: { instruments: INSTRUMENTS } }));
   await page.route("**/api/cost-profiles**", async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -92,7 +86,9 @@ async function installCostMock(page: Page, state: MockState): Promise<void> {
       if (state.versionsStatus !== null || state.failSymbols.includes(symbol)) {
         return route.fulfill({
           status: state.versionsStatus ?? 500,
-          json: { detail: { code: "COST_PROFILE_INCOMPLETE", message: "mock 加载失败", context: {} } },
+          json: {
+            detail: { code: "COST_PROFILE_INCOMPLETE", message: "mock 加载失败", context: {} },
+          },
         });
       }
       return route.fulfill({
@@ -118,8 +114,7 @@ async function installCostMock(page: Page, state: MockState): Promise<void> {
         source: (body.source as CostSource) ?? "MANUAL",
         open_per_lot: String(body.open_per_lot ?? "0"),
         open_rate: String(body.open_rate ?? "0"),
-        close_today_per_lot:
-          typeof body.close_today_per_lot === "string" ? body.close_today_per_lot : null,
+        close_today_per_lot: typeof body.close_today_per_lot === "string" ? body.close_today_per_lot : null,
         margin_exchange_rate: String(body.margin_exchange_rate),
         version: (state.versionsBySymbol[symbol]?.length ?? 0) + 1,
         note: typeof body.note === "string" ? body.note : null,

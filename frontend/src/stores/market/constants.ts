@@ -32,10 +32,7 @@ export const REALTIME_FLUSH_BUDGET_MS = 8;
 export const QUOTE_WORKER_TIMEOUT_MS = 1_000;
 /** canonical 缺口/冲突事件频道（CTP-B）：按 symbol 过滤后给详情页做非阻塞提示。
  *  事件是低频审计帧，不进入任何轮询/列表刷新路径。 */
-export const BAR_EVENT_CHANNELS: readonly string[] = [
-  "md.bar.final_conflict",
-  "md.bar.persist_skipped_existing",
-];
+export const BAR_EVENT_CHANNELS: readonly string[] = ["md.bar.final_conflict", "md.bar.persist_skipped_existing"];
 
 export interface TickPoint {
   ts: number;

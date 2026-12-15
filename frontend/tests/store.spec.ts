@@ -10,11 +10,31 @@ import { useTradingStore } from "../src/stores/trading";
 import type { TradeAccountView } from "../src/api/accounts";
 
 const FIXTURES: Record<string, unknown> = {
-  "/api/trading/positions": { positions: [{ id: 1, instance_id: "i1", contract: "rb2701", direction: "LONG", quantity: "3", avg_price: "3050", updated_at: "2026-10-20T02:00:00Z" }] },
+  "/api/trading/positions": {
+    positions: [
+      {
+        id: 1,
+        instance_id: "i1",
+        contract: "rb2701",
+        direction: "LONG",
+        quantity: "3",
+        avg_price: "3050",
+        updated_at: "2026-10-20T02:00:00Z",
+      },
+    ],
+  },
   "/api/trading/orders": { orders: [] },
   "/api/trading/trades": { trades: [] },
-  "/api/trading/account-summary": { equity: "101900", realized: "1200", unrealized: "-300", position_count: 1, pnl_date: "2026-10-20" },
-  "/api/trading/heartbeat": { heartbeats: { md_gateway: { ts: 1 }, strategy_core: null, trade_gateway: { ts: 2 } } },
+  "/api/trading/account-summary": {
+    equity: "101900",
+    realized: "1200",
+    unrealized: "-300",
+    position_count: 1,
+    pnl_date: "2026-10-20",
+  },
+  "/api/trading/heartbeat": {
+    heartbeats: { md_gateway: { ts: 1 }, strategy_core: null, trade_gateway: { ts: 2 } },
+  },
 };
 
 const ACTIVE_ACCOUNT = {
@@ -75,13 +95,16 @@ beforeEach(() => {
   FakeEventSource.instances = [];
   seedActiveAccount();
   seedAuthUser();
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    const path = url.split("?")[0];
-    return {
-      ok: true,
-      json: async () => FIXTURES[path] ?? {},
-    };
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = url.split("?")[0];
+      return {
+        ok: true,
+        json: async () => FIXTURES[path] ?? {},
+      };
+    }),
+  );
   vi.stubGlobal("EventSource", FakeEventSource);
 });
 
@@ -104,9 +127,7 @@ describe("trading store", () => {
     vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
       const path = String(input).split("?")[0];
       return new Promise<Response>((resolve) => {
-        releases.push(() =>
-          resolve({ ok: true, json: async () => FIXTURES[path] ?? {} } as Response),
-        );
+        releases.push(() => resolve({ ok: true, json: async () => FIXTURES[path] ?? {} } as Response));
       });
     });
     const pending = store.refresh({ silent: true });
@@ -244,7 +265,10 @@ describe("trading store", () => {
     let resolveFirst!: (value: Response) => void;
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementationOnce(
-      () => new Promise<Response>((resolve) => { resolveFirst = resolve; }),
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        }),
     );
     const pending = store.refresh();
     // 模拟切换：清空并改账号
@@ -253,7 +277,19 @@ describe("trading store", () => {
     await store.refresh();
     resolveFirst({
       ok: true,
-      json: async () => ({ positions: [{ id: 1, instance_id: "old", contract: "OLD2701", direction: "LONG", quantity: "9", avg_price: "1", updated_at: null }] }),
+      json: async () => ({
+        positions: [
+          {
+            id: 1,
+            instance_id: "old",
+            contract: "OLD2701",
+            direction: "LONG",
+            quantity: "9",
+            avg_price: "1",
+            updated_at: null,
+          },
+        ],
+      }),
     } as Response);
     await pending;
     expect(store.positions.map((p) => p.contract)).not.toContain("OLD2701");

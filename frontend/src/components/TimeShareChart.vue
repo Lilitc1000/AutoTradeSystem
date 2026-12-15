@@ -18,11 +18,7 @@ import { trendTone } from "../lib/order";
 import { dedupeTooltipSeries } from "../lib/timeshare_tooltip";
 import { useThemeStore } from "../stores/theme";
 import type { TickPoint } from "../stores/market";
-import {
-  fmtClock,
-  sessionLayout,
-  toTradingMinute,
-} from "../lib/trading_sessions";
+import { fmtClock, sessionLayout, toTradingMinute } from "../lib/trading_sessions";
 
 const props = defineProps<{
   points: TickPoint[];
@@ -118,8 +114,7 @@ function _render() {
   const tone = trendTone(last, props.prevClose);
   const lineColor = tone === "up" ? UP : tone === "down" ? DOWN : FLAT;
   // 平盘/昨收缺失 → 灰色面积，不能用红/绿暗示方向。
-  const areaBase =
-    tone === "up" ? "rgba(240,48,74,0.22)" : tone === "down" ? "rgba(11,171,119,0.22)" : "rgba(138,143,153,0.18)";
+  const areaBase = tone === "up" ? "rgba(240,48,74,0.22)" : tone === "down" ? "rgba(11,171,119,0.22)" : "rgba(138,143,153,0.18)";
 
   // x 轴用「交易分钟」坐标：各时段首尾相接（休盘被压缩 → 曲线自动连接、不留缺口），
   // 间距按**实际交易时长**比例——夜盘到次日 09:00 不再按真实 12 小时拉长，
@@ -146,10 +141,7 @@ function _render() {
   instance.setOption(
     {
       animation: false,
-      grid: [
-        { ...GRID[0] },
-        { ...GRID[1] },
-      ],
+      grid: [{ ...GRID[0] }, { ...GRID[1] }],
       xAxis: [
         {
           type: "value",
@@ -219,9 +211,7 @@ function _render() {
           yAxisIndex: 0,
           showSymbol: false,
           lineStyle: { color: "#e8a13a", width: 1 },
-          data: mapped
-            .filter((e) => e.p.avg !== null)
-            .map((e) => [e.x as number, e.p.avg as number]),
+          data: mapped.filter((e) => e.p.avg !== null).map((e) => [e.x as number, e.p.avg as number]),
         },
         {
           name: "成交量",
@@ -267,15 +257,10 @@ function _render() {
         formatter: (params: unknown) => {
           const arr = Array.isArray(params) ? params : params ? [params] : [];
           const first = arr[0] as { value?: unknown } | undefined;
-          const axisX =
-            Array.isArray(first?.value) && typeof first.value[0] === "number"
-              ? first.value[0]
-              : null;
+          const axisX = Array.isArray(first?.value) && typeof first.value[0] === "number" ? first.value[0] : null;
           const picked = dedupeTooltipSeries(params, axisX);
           if (picked.length === 0) return "";
-          const lines = picked
-            .map((p) => `${p.name} ${fmt(p.value[1])}`)
-            .join("<br/>");
+          const lines = picked.map((p) => `${p.name} ${fmt(p.value[1])}`).join("<br/>");
           return `${clockAt(axisX ?? picked[0].value[0])}<br/>${lines}`;
         },
       },
@@ -359,7 +344,10 @@ watch(
 );
 watch(() => props.prevClose, _renderThrottled);
 // 亮/暗主题切换：坐标轴/网格/提示框颜色随时重绘（F-43）
-watch(() => theme.mode, () => _render());
+watch(
+  () => theme.mode,
+  () => _render(),
+);
 </script>
 
 <template>

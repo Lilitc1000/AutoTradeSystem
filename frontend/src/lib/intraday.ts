@@ -12,12 +12,7 @@
  *    分钟坐标，同分钟多个点只会叠在同一 x 上（hover 多行、价格线回折）。
  */
 import type { BarRow } from "../api/market";
-import {
-  currentTradingDay,
-  parseDayStart,
-  parseLocalTimestamp,
-  tradingDayWindow,
-} from "./trading_sessions";
+import { currentTradingDay, parseDayStart, parseLocalTimestamp, tradingDayWindow } from "./trading_sessions";
 
 export interface IntradayTick {
   ts: number;
@@ -82,10 +77,7 @@ export function buildIntraday(params: {
 }): IntradayResult {
   const now = params.now ?? new Date();
   const backendBase = parseDayStart(params.dayStart);
-  const { start, end, base } =
-    backendBase !== null
-      ? tradingDayWindow(params.symbol, backendBase)
-      : currentTradingDay(params.symbol, now);
+  const { start, end, base } = backendBase !== null ? tradingDayWindow(params.symbol, backendBase) : currentTradingDay(params.symbol, now);
 
   // 实时 tick：先按交易分钟聚合（同分钟只留最后一笔价格/均价/累计量），再过滤当前
   // 交易日窗口。tickSeries 在 KeepAlive/断线重连后可能残留上一交易日的点，必须丢弃，
@@ -97,17 +89,18 @@ export function buildIntraday(params: {
     byMinute.set(Math.floor(tick.ts / MINUTE_MS), tick);
   }
   // 分钟键数值排序（聚合后最多数百个），避免对原始 tick 全量排序 + Date parse。
-  const ticks = [...byMinute.entries()]
-    .sort((left, right) => left[0] - right[0])
-    .map((entry) => entry[1]);
+  const ticks = [...byMinute.entries()].sort((left, right) => left[0] - right[0]).map((entry) => entry[1]);
 
   // 1m 优先；1m 缺失才回退 5m（两者并存时不可合并——同一时段会重复画点）
   // 输入先切最近窗口：store 可能持有 20k 历史，分时只用尾部。
   const bars1mWindow = _recentBars(params.bars1m);
-  const rawBars =
-    bars1mWindow.length > 0 ? bars1mWindow : _recentBars(params.bars5m);
+  const rawBars = bars1mWindow.length > 0 ? bars1mWindow : _recentBars(params.bars5m);
   const bars = rawBars
-    .map((bar) => ({ ts: _finiteTs(bar.ts), close: Number(bar.close), volume: Number(bar.volume) || 0 }))
+    .map((bar) => ({
+      ts: _finiteTs(bar.ts),
+      close: Number(bar.close),
+      volume: Number(bar.volume) || 0,
+    }))
     .filter((bar): bar is { ts: number; close: number; volume: number } => bar.ts !== null && Number.isFinite(bar.close))
     .sort((a, b) => a.ts - b.ts);
 
@@ -198,12 +191,7 @@ export function buildIntraday(params: {
 }
 
 /** tick → 分时点：量为分钟差分，均价优先官方 avg，缺失时延续累计 VWAP。 */
-function _ticksToPoints(
-  ticks: IntradayTick[],
-  prevCumBase: number | null,
-  cumPVBase: number,
-  cumVBase: number,
-): { points: IntradayPoint[] } {
+function _ticksToPoints(ticks: IntradayTick[], prevCumBase: number | null, cumPVBase: number, cumVBase: number): { points: IntradayPoint[] } {
   let prevCum = prevCumBase;
   let cumPV = cumPVBase;
   let cumV = cumVBase;

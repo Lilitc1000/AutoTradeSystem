@@ -13,11 +13,7 @@ const errorMsg = ref<string | null>(null);
 const okMsg = ref<string | null>(null);
 
 const valid = computed(
-  () =>
-    form.oldPassword.length > 0 &&
-    form.newPassword.length >= 8 &&
-    form.newPassword === form.confirm &&
-    form.newPassword !== form.oldPassword,
+  () => form.oldPassword.length > 0 && form.newPassword.length >= 8 && form.newPassword === form.confirm && form.newPassword !== form.oldPassword,
 );
 
 async function submit() {
@@ -45,13 +41,7 @@ async function submit() {
       <template #header-extra>
         <span class="dim">{{ auth.user?.username ?? "" }}</span>
       </template>
-      <ErrorNotice
-        :message="errorMsg"
-        :auto-dismiss-ms="5000"
-        :busy="submitting"
-        data-testid="password-error"
-        @close="errorMsg = null"
-      />
+      <ErrorNotice :message="errorMsg" :auto-dismiss-ms="5000" :busy="submitting" data-testid="password-error" @close="errorMsg = null" />
       <n-alert v-if="okMsg" type="success" :title="okMsg" style="margin-bottom: 12px" />
       <n-form label-placement="left" label-width="80">
         <n-form-item label="当前密码">

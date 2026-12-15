@@ -15,9 +15,7 @@ const currentPath = computed(() => route.fullPath);
     <div class="nf-icon" aria-hidden="true">404</div>
     <h2 class="nf-title">页面不存在</h2>
     <p class="nf-path num" data-testid="not-found-path">{{ currentPath }}</p>
-    <n-button type="primary" data-testid="not-found-home" @click="router.push('/dashboard')">
-      返回总览
-    </n-button>
+    <n-button type="primary" data-testid="not-found-home" @click="router.push('/dashboard')"> 返回总览 </n-button>
   </div>
 </template>
 

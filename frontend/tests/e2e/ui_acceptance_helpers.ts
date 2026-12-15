@@ -10,10 +10,7 @@ import { expect, type Page } from "@playwright/test";
 import { listAccounts, login, seedAccounts } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-export const SHOT_DIR = resolveShotDir(
-  process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.E2E_SHOT_DIR,
-  "ui-iu",
-);
+const SHOT_DIR = resolveShotDir(process.env.UI_ACCEPTANCE_SHOT_DIR ?? process.env.E2E_SHOT_DIR, "ui-iu");
 
 /** 等布局稳定后整页截图；截图名保持原验收文件名，便于回看历史证据。 */
 export async function shot(page: Page, name: string): Promise<void> {
@@ -22,7 +19,7 @@ export async function shot(page: Page, name: string): Promise<void> {
 }
 
 /** 激活种子账号 A（不存在时退化为 B），返回账号 id 供业务请求复用。 */
-export async function activateSeededAccount(page: Page): Promise<number> {
+async function activateSeededAccount(page: Page): Promise<number> {
   const accounts = await listAccounts(page);
   const { a, b } = seedAccounts(accounts);
   const target = a ?? b;

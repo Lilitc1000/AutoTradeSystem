@@ -13,10 +13,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { login, listAccounts } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = resolveShotDir(
-  process.env.TRADING_SCOPE_SHOT_DIR ?? "/workspace/backend/data/acceptance/20261122/ui-iu2",
-  "ui-iu2",
-);
+const SHOT_DIR = resolveShotDir(process.env.TRADING_SCOPE_SHOT_DIR ?? "/workspace/backend/data/acceptance/20261122/ui-iu2", "ui-iu2");
 
 async function shot(page: Page, name: string): Promise<void> {
   await page.waitForTimeout(250);
@@ -232,15 +229,10 @@ async function createStrategy(page: Page, label: string): Promise<string> {
   return ((await resp.json()) as { strategy_id: string }).strategy_id;
 }
 
-async function createInstance(
-  page: Page,
-  strategyId: string,
-  capital = "1000000",
-): Promise<string> {
-  const resp = await page.request.post(
-    `/api/strategies/${encodeURIComponent(strategyId)}/instances`,
-    { data: { version: 1, capital_slice: capital } },
-  );
+async function createInstance(page: Page, strategyId: string, capital = "1000000"): Promise<string> {
+  const resp = await page.request.post(`/api/strategies/${encodeURIComponent(strategyId)}/instances`, {
+    data: { version: 1, capital_slice: capital },
+  });
   expect(resp.status(), `创建实例失败：${await resp.text()}`).toBe(200);
   return ((await resp.json()) as { instance_id: string }).instance_id;
 }
@@ -309,9 +301,7 @@ test.describe("F-23 切换竞态（真实后端 + 延迟旧响应）", () => {
       });
       await page.goto(`/strategies/${sidB}`);
       await expect(page.locator(".strategy-detail .page-title")).toHaveText(nameB);
-      const aRequest = page.waitForRequest(
-        (req) => new URL(req.url()).pathname === `/api/strategies/${sidA}`,
-      );
+      const aRequest = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/strategies/${sidA}`);
       await pushRoute(page, `/strategies/${sidA}`);
       await aRequest;
       await pushRoute(page, `/strategies/${sidB}`);
@@ -390,9 +380,10 @@ test.describe("F-24 busy 禁用（真实后端 + 延迟 start 响应）", () => 
 
       await btn1.evaluate((el) => (el as HTMLButtonElement).click());
       await page.waitForTimeout(1900);
-      const samples = (await page.evaluate(
-        () => (window as unknown as { __f24?: unknown[] }).__f24 ?? [],
-      )) as Array<{ t: number; rows: Array<{ buttons: Array<{ text: string; disabled: boolean; cls: string }> }> }>;
+      const samples = (await page.evaluate(() => (window as unknown as { __f24?: unknown[] }).__f24 ?? [])) as Array<{
+        t: number;
+        rows: Array<{ buttons: Array<{ text: string; disabled: boolean; cls: string }> }>;
+      }>;
       await shot(page, "F24-busy");
       // 等待在途 start（含可能的重复请求）结束。
       await page.waitForTimeout(2600);
@@ -400,11 +391,8 @@ test.describe("F-24 busy 禁用（真实后端 + 延迟 start 响应）", () => 
 
       // 取 700–1500ms 的采样（首个请求仍在途）：两个实例的启动按钮都应 busy。
       const during = samples.filter((s) => s.t >= 700 && s.t <= 1500);
-      const startButtons = during.flatMap((s) =>
-        s.rows.flatMap((r) => r.buttons.filter((b) => b.text === "启动")),
-      );
-      const allBusy = startButtons.length > 0 &&
-        startButtons.every((b) => b.disabled || /n-button--loading|n-button--disabled/.test(b.cls));
+      const startButtons = during.flatMap((s) => s.rows.flatMap((r) => r.buttons.filter((b) => b.text === "启动")));
+      const allBusy = startButtons.length > 0 && startButtons.every((b) => b.disabled || /n-button--loading|n-button--disabled/.test(b.cls));
       console.log(
         "F24 evidence=",
         JSON.stringify({

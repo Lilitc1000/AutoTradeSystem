@@ -19,6 +19,5 @@ export const preferencesApi = {
   /** 当前用户全部偏好。 */
   getAll: () => req<PreferencesResponse>("GET", "/preferences"),
   /** 写入单个偏好键；value 为任意 JSON 值（键的合法性由后端校验）。 */
-  set: (key: string, value: unknown) =>
-    req<{ ok: boolean; key: string }>("PUT", `/preferences/${encodeURIComponent(key)}`, { value }),
+  set: (key: string, value: unknown) => req<{ ok: boolean; key: string }>("PUT", `/preferences/${encodeURIComponent(key)}`, { value }),
 };

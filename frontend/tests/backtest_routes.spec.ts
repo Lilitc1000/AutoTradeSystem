@@ -80,13 +80,53 @@ const REPORT: BacktestReport = {
 };
 
 const BARS = [
-  { ts: "2026-11-13T09:00:00", open: 2980, high: 3000, low: 2970, close: 2990, volume: 10, open_interest: 1 },
-  { ts: "2026-11-13T10:00:00", open: 2990, high: 3010, low: 2980, close: 3000, volume: 12, open_interest: 1 },
-  { ts: "2026-11-13T11:00:00", open: 3000, high: 3020, low: 2990, close: 3010, volume: 8, open_interest: 1 },
+  {
+    ts: "2026-11-13T09:00:00",
+    open: 2980,
+    high: 3000,
+    low: 2970,
+    close: 2990,
+    volume: 10,
+    open_interest: 1,
+  },
+  {
+    ts: "2026-11-13T10:00:00",
+    open: 2990,
+    high: 3010,
+    low: 2980,
+    close: 3000,
+    volume: 12,
+    open_interest: 1,
+  },
+  {
+    ts: "2026-11-13T11:00:00",
+    open: 3000,
+    high: 3020,
+    low: 2990,
+    close: 3010,
+    volume: 8,
+    open_interest: 1,
+  },
 ];
 const EARLY_BARS = [
-  { ts: "2026-10-01T09:00:00", open: 2800, high: 2820, low: 2790, close: 2810, volume: 10, open_interest: 1 },
-  { ts: "2026-10-01T10:00:00", open: 2810, high: 2830, low: 2805, close: 2825, volume: 12, open_interest: 1 },
+  {
+    ts: "2026-10-01T09:00:00",
+    open: 2800,
+    high: 2820,
+    low: 2790,
+    close: 2810,
+    volume: 10,
+    open_interest: 1,
+  },
+  {
+    ts: "2026-10-01T10:00:00",
+    open: 2810,
+    high: 2830,
+    low: 2805,
+    close: 2825,
+    volume: 12,
+    open_interest: 1,
+  },
 ];
 
 let wrappers: ReturnType<typeof mount>[] = [];
@@ -99,7 +139,13 @@ function installFetch(trade: BacktestTrade) {
       if (url.includes("/api/users")) return Promise.resolve(jsonResponse({ users: [] }));
       if (url.includes("/reports/")) {
         return Promise.resolve(
-          jsonResponse({ run_id: RUN.run_id, status: "SUCCEEDED", error: null, report: REPORT, trades: [trade] }),
+          jsonResponse({
+            run_id: RUN.run_id,
+            status: "SUCCEEDED",
+            error: null,
+            report: REPORT,
+            trades: [trade],
+          }),
         );
       }
       if (url.includes("/trades")) {
@@ -194,28 +240,20 @@ describe("回测列表 / 详情独立路由", () => {
 
   it("R-11.3/11.5：列表与详情显示实际区间；摘要条 5 项主指标，原 6 指标卡保留", async () => {
     const { wrapper } = await mountAt("/backtest");
-    expect(wrapper.get('[data-testid="backtest-run-range"]').text()).toContain(
-      "2026-11-09 ~ 2026-11-13",
-    );
+    expect(wrapper.get('[data-testid="backtest-run-range"]').text()).toContain("2026-11-09 ~ 2026-11-13");
 
     const { wrapper: detail } = await mountAt("/backtest/run-1");
     const summary = detail.get('[data-testid="backtest-summary"]');
     expect(summary.findAll(".summary-item")).toHaveLength(5);
-    expect(summary.get('[data-testid="backtest-summary-range"]').text()).toContain(
-      "区间 2026-11-09 ~ 2026-11-13",
-    );
+    expect(summary.get('[data-testid="backtest-summary-range"]').text()).toContain("区间 2026-11-09 ~ 2026-11-13");
     // 历史报告（REPORT.config 无 roll_* 字段）按新语义兜底为「不适用」，原因在 note 说明一次，
     // 不再以 0 冒充缺失的换月次数。
     expect(summary.get('[data-testid="backtest-summary-rolls"]').text()).toContain("换月 不适用");
     // 压缩摘要不替换既有指标卡（E2E 对 .metric 数量有断言）。
     expect(detail.findAll(".metrics .metric")).toHaveLength(6);
     // 最大回撤是风险幅度而非方向涨跌：摘要卡与指标卡都不得借用跌绿。
-    expect(summary.findAll(".summary-item")[1].get(".summary-value").classes()).not.toContain(
-      "text-down",
-    );
-    expect(detail.findAll(".metrics .metric")[1].get(".metric-value").classes()).not.toContain(
-      "text-down",
-    );
+    expect(summary.findAll(".summary-item")[1].get(".summary-value").classes()).not.toContain("text-down");
+    expect(detail.findAll(".metrics .metric")[1].get(".metric-value").classes()).not.toContain("text-down");
   });
 });
 

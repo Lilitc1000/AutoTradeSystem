@@ -19,12 +19,19 @@ function pad(n: number): string {
 
 function localIso(ts: number): string {
   const d = new Date(ts);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` + `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function barAt(ts: number, close: number, volume = 10): BarRow {
-  return { ts: localIso(ts), open: close, high: close, low: close, close, volume, open_interest: 1 };
+  return {
+    ts: localIso(ts),
+    open: close,
+    high: close,
+    low: close,
+    close,
+    volume,
+    open_interest: 1,
+  };
 }
 
 function bar(month: number, day: number, hour: number, minute: number, close: number, volume = 10): BarRow {
@@ -104,10 +111,7 @@ describe("列表 sparkline 与详情分时一致", () => {
 
   it("无 tick：两侧都保留全部当日历史 bars", () => {
     const now = new Date(2026, 10, 10, 10, 0);
-    const bars = [
-      ...Array.from({ length: 5 }, (_, i) => bar(11, 9, 21, i, 12_600 + i)),
-      ...Array.from({ length: 5 }, (_, i) => bar(11, 10, 9, i, 12_700 + i)),
-    ];
+    const bars = [...Array.from({ length: 5 }, (_, i) => bar(11, 9, 21, i, 12_600 + i)), ...Array.from({ length: 5 }, (_, i) => bar(11, 10, 9, i, 12_700 + i))];
 
     const { listValues } = expectConsistent({ symbol: "ag", bars, ticks: [], now });
 
@@ -158,12 +162,7 @@ describe("列表 sparkline 与详情分时一致", () => {
 
   it("21:00 夜盘开盘两侧同时切新交易日：旧日日盘一起丢弃", () => {
     const now = new Date(2026, 10, 13, 21, 0); // 周五 21:00 夜盘开盘
-    const bars = [
-      bar(11, 13, 9, 0, 3_000),
-      bar(11, 13, 14, 59, 3_010),
-      bar(11, 13, 21, 0, 3_020),
-      bar(11, 13, 21, 1, 3_021),
-    ];
+    const bars = [bar(11, 13, 9, 0, 3_000), bar(11, 13, 14, 59, 3_010), bar(11, 13, 21, 0, 3_020), bar(11, 13, 21, 1, 3_021)];
 
     const { listValues } = expectConsistent({ symbol: "rb", bars, ticks: [], now });
 

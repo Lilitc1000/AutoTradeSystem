@@ -23,13 +23,7 @@ const to = computed(() => (props.planId ? rollsPath(props.planId) : null));
 </script>
 
 <template>
-  <router-link
-    v-if="to"
-    :to="to"
-    class="roll-plan-tag-link"
-    :title="`查看换月计划 ${planId}`"
-    @click.stop
-  >
+  <router-link v-if="to" :to="to" class="roll-plan-tag-link" :title="`查看换月计划 ${planId}`" @click.stop>
     <n-tag size="small" :bordered="false" :type="type" :data-testid="testId">{{ text }}</n-tag>
   </router-link>
   <n-tag v-else size="small" :bordered="false" :type="type" :data-testid="testId">{{ text }}</n-tag>

@@ -4,16 +4,7 @@
  *  分页/筛选状态由页面持有；这里只渲染并转发用户动作，避免“新筛选 + 旧数据”错乱。
  *  总视图显示后端 account_name；单账号/owner 视图保持 source 映射。
  */
-import {
-  NButton,
-  NCard,
-  NDatePicker,
-  NEmpty,
-  NPagination,
-  NSelect,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NButton, NCard, NDatePicker, NEmpty, NPagination, NSelect, NSpin, NTag } from "naive-ui";
 import type { SelectOption } from "naive-ui";
 import type { SettlementRecord } from "../../../api/settlements";
 import { fmtDate, fmtTime, sourceLabel } from "../lib/settlementDisplay";
@@ -66,14 +57,7 @@ function onPageSizeChange(value: string | number): void {
 <template>
   <n-card class="list-card" title="结算记录">
     <div class="record-filters">
-      <n-select
-        v-if="!viewingOther"
-        :value="listScope"
-        :options="accountOptions"
-        size="small"
-        data-testid="settlements-scope"
-        @update:value="onScopeChange"
-      />
+      <n-select v-if="!viewingOther" :value="listScope" :options="accountOptions" size="small" data-testid="settlements-scope" @update:value="onScopeChange" />
       <n-date-picker
         :value="recordRange"
         type="daterange"
@@ -94,15 +78,7 @@ function onPageSizeChange(value: string | number): void {
         </n-empty>
       </div>
       <div v-else-if="records.length === 0 && !loading" class="empty-block">
-        <n-empty
-          :description="
-            viewingOther
-              ? '该用户还没有结算记录'
-              : aggregateView
-                ? '全部账号还没有结算记录'
-                : '当前账号还没有结算记录'
-          "
-        />
+        <n-empty :description="viewingOther ? '该用户还没有结算记录' : aggregateView ? '全部账号还没有结算记录' : '当前账号还没有结算记录'" />
       </div>
       <div
         v-for="row in records"

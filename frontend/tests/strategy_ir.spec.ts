@@ -74,17 +74,13 @@ describe("PLAN / IR 构造", () => {
   });
 
   it("方向+触发：两个周期进入规则并集与评估周期", () => {
-    const build = buildStrategyDraft(
-      singleInput({ stages: presetStages("direction", "15m", "60m") }),
-    );
+    const build = buildStrategyDraft(singleInput({ stages: presetStages("direction", "15m", "60m") }));
     expect(build.ruleTimeframes).toEqual(["15m", "60m"]);
     expect(build.plan.timeframes.evaluation).toEqual(["15m", "60m"]);
   });
 
   it("多阶段：一条规则内的线性状态机，末状态回到 FLAT", () => {
-    const build = buildStrategyDraft(
-      singleInput({ stages: presetStages("multi", "15m", null) }),
-    );
+    const build = buildStrategyDraft(singleInput({ stages: presetStages("multi", "15m", null) }));
     const rule = build.ir.rules[0] as Record<string, unknown>;
     const machine = rule.state_machine as { initial: string; states: Record<string, unknown> };
     expect(machine.initial).toBe("FLAT");
@@ -105,10 +101,7 @@ describe("条件树", () => {
       value: "10000",
     });
     negative.negate = true;
-    const node = makeGroup("AND", [
-      makeCmp(makeBarOperand("15m", "close"), "GT", makeIndicatorOperand("15m", "sma")),
-      negative,
-    ]);
+    const node = makeGroup("AND", [makeCmp(makeBarOperand("15m", "close"), "GT", makeIndicatorOperand("15m", "sma")), negative]);
     expect(conditionText(node)).toBe("满足全部：收盘价 大于 MA20；非（成交量 小于 10000）");
     expect(conditionLeafCount(node)).toBe(2);
     expect(conditionDepth(node)).toBe(3);
@@ -118,8 +111,21 @@ describe("条件树", () => {
     const irCondition = {
       op: "AND",
       args: [
-        { op: "CMP", left: { kind: "BAR_FIELD", field: "close" }, cmp: "GT", right: { kind: "INDICATOR", name: "ema", params: { period: 20 } } },
-        { op: "NOT", arg: { op: "CMP", left: { kind: "POSITION", field: "quantity" }, cmp: "GT", right: { kind: "CONST", value: "0" } } },
+        {
+          op: "CMP",
+          left: { kind: "BAR_FIELD", field: "close" },
+          cmp: "GT",
+          right: { kind: "INDICATOR", name: "ema", params: { period: 20 } },
+        },
+        {
+          op: "NOT",
+          arg: {
+            op: "CMP",
+            left: { kind: "POSITION", field: "quantity" },
+            cmp: "GT",
+            right: { kind: "CONST", value: "0" },
+          },
+        },
       ],
     };
     expect(irConditionText(irCondition)).toBe("满足全部：收盘价 大于 EMA20；非（持仓数量 大于 0）");
@@ -127,7 +133,9 @@ describe("条件树", () => {
       state_machine: {
         initial: "FLAT",
         states: {
-          FLAT: { on: [{ to: "stage_2", when: irCondition, actions: [{ type: "SET_PHASE", value: "观察" }] }] },
+          FLAT: {
+            on: [{ to: "stage_2", when: irCondition, actions: [{ type: "SET_PHASE", value: "观察" }] }],
+          },
         },
       },
     });
@@ -159,19 +167,12 @@ describe("动作文案（规则卡与状态机表格同源）", () => {
       },
     };
     // 摘要只给类型；OPEN 必须回到 IR 取 lots=risk，而不是渲染 undefined。
-    expect(irActionLabels(rule, ["OPEN", "SET_PHASE"])).toEqual([
-      "开多（按风险）",
-      "阶段设为「建仓」",
-    ]);
+    expect(irActionLabels(rule, ["OPEN", "SET_PHASE"])).toEqual(["开多（按风险）", "阶段设为「建仓」"]);
     expect(irActionLabels(rule, ["CLOSE"])).toEqual(["平仓（本规则）"]);
     // 完整动作缺失时安全降级（CODE/LEGACY 摘要路径）。
     expect(irActionLabels(null, ["OPEN"])).toEqual(["开多"]);
     // 只收集动作本身（顶层 2 + 转移 1），不得把 state.on 的转移对象算作动作。
-    expect(irRuleActions(rule).map((action) => action.type)).toEqual([
-      "OPEN",
-      "SET_PHASE",
-      "CLOSE",
-    ]);
+    expect(irRuleActions(rule).map((action) => action.type)).toEqual(["OPEN", "SET_PHASE", "CLOSE"]);
   });
 
   it("状态机转移里的 OPEN 带 lots：规则卡文案与状态机表格一致", () => {
@@ -202,20 +203,13 @@ describe("动作文案（规则卡与状态机表格同源）", () => {
     const rows = irStateTransitions(rule);
     expect(rows[0].actions.map((action) => action.text)).toEqual(["开空（2 手）"]);
     expect(rows[1].actions.map((action) => action.text)).toEqual(["平仓（本规则）"]);
-    expect(rows.map((row) => row.actions.map((action) => action.text))).toEqual([
-      irActionLabels(rule, ["OPEN"]),
-      irActionLabels(rule, ["CLOSE"]),
-    ]);
+    expect(rows.map((row) => row.actions.map((action) => action.text))).toEqual([irActionLabels(rule, ["OPEN"]), irActionLabels(rule, ["CLOSE"])]);
   });
 });
 
 describe("UI 修复的纯函数", () => {
   it("根 CMP 统一包成 AND 组，语义不变", () => {
-    const cmp = makeCmp(
-      makeBarOperand("15m", "close"),
-      "GT",
-      makeIndicatorOperand("15m", "sma"),
-    );
+    const cmp = makeCmp(makeBarOperand("15m", "close"), "GT", makeIndicatorOperand("15m", "sma"));
     const root = ensureGroupRoot(cmp);
     expect(root.kind).toBe("group");
     expect(root.op).toBe("AND");
@@ -243,10 +237,7 @@ describe("UI 修复的纯函数", () => {
     ];
     const normalized = normalizeStageActions(stages, true);
     expect(normalized.map((stage) => stage.action)).toEqual(["WATCH", "WATCH", "CLOSE_SHORT"]);
-    const single = normalizeStageActions(
-      [makeStage("A", "CLOSE_LONG", makeGroup("AND", [makeCmp()]))],
-      false,
-    );
+    const single = normalizeStageActions([makeStage("A", "CLOSE_LONG", makeGroup("AND", [makeCmp()]))], false);
     expect(single[0].action).toBe("OPEN_LONG");
   });
 
@@ -277,10 +268,7 @@ describe("向导校验", () => {
     );
     expect(duplicate.some((issue) => issue.message.includes("重复"))).toBe(true);
 
-    const tooSlow = validateStrategyDraft(
-      singleInput({ trigger: "5m", execution: "15m" }),
-      "测试策略",
-    );
+    const tooSlow = validateStrategyDraft(singleInput({ trigger: "5m", execution: "15m" }), "测试策略");
     expect(tooSlow.some((issue) => issue.message.includes("执行周期不能大于最短评估周期"))).toBe(true);
   });
 
@@ -288,11 +276,7 @@ describe("向导校验", () => {
     const condition = presetStages("single", "15m", null)[0].condition;
     const issues = validateStrategyDraft(
       singleInput({
-        stages: [
-          makeStage("观察", "OPEN_LONG", condition),
-          makeStage("建仓", "CLOSE_LONG", condition),
-          makeStage("离场", "OPEN_LONG", condition),
-        ],
+        stages: [makeStage("观察", "OPEN_LONG", condition), makeStage("建仓", "CLOSE_LONG", condition), makeStage("离场", "OPEN_LONG", condition)],
       }),
       "测试策略",
     );
@@ -315,10 +299,7 @@ describe("向导校验", () => {
     expect(issues.some((issue) => issue.message.includes("规则 id 需以小写字母开头"))).toBe(true);
     expect(issues.some((issue) => issue.message.includes("重复"))).toBe(true);
 
-    const missingEntry = validateCustomDraft(
-      { ...input, rules: [{ id: "trend", name: "趋势", summary: "说明", entrypoint: "" }] },
-      "自定义策略",
-    );
+    const missingEntry = validateCustomDraft({ ...input, rules: [{ id: "trend", name: "趋势", summary: "说明", entrypoint: "" }] }, "自定义策略");
     expect(missingEntry.some((issue) => issue.message.includes("代码入口类名"))).toBe(true);
   });
 
@@ -336,5 +317,3 @@ describe("向导校验", () => {
     });
   });
 });
-
-

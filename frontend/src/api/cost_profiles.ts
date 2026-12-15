@@ -87,18 +87,9 @@ const req = createApiRequester("/api/cost-profiles", {
 
 export const costProfilesApi = {
   /** 指定交易日生效版本；未配置 404 `COST_PROFILE_NOT_FOUND`（不返回近似默认值）。 */
-  current: (symbol: string, asOf?: string | null) =>
-    req<{ profile: CostProfileView }>(
-      "GET",
-      queryString({ symbol, as_of: asOf ?? undefined }),
-    ),
+  current: (symbol: string, asOf?: string | null) => req<{ profile: CostProfileView }>("GET", queryString({ symbol, as_of: asOf ?? undefined })),
   /** 全部历史版本（新→旧）；未配置返回空列表（未配置是合法状态，不是错误）。 */
-  versions: (symbol: string) =>
-    req<{ symbol: string; versions: CostProfileVersionView[] }>(
-      "GET",
-      `/${encodeURIComponent(symbol)}/versions`,
-    ),
+  versions: (symbol: string) => req<{ symbol: string; versions: CostProfileVersionView[] }>("GET", `/${encodeURIComponent(symbol)}/versions`),
   /** 新增版本（admin）；重叠/乱序 409、字段非法 422、非管理员 403。 */
-  create: (symbol: string, payload: CostProfileCreatePayload) =>
-    req<CostProfileVersionView>("POST", `/${encodeURIComponent(symbol)}`, payload),
+  create: (symbol: string, payload: CostProfileCreatePayload) => req<CostProfileVersionView>("POST", `/${encodeURIComponent(symbol)}`, payload),
 };

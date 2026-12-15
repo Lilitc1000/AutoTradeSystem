@@ -25,13 +25,7 @@ function onCode(value: string): void {
     <span class="section-label">单文件策略代码</span>
     <span class="section-hint">运行检查在隔离环境执行样例模拟；保存/启动前强制通过。</span>
   </div>
-  <code-editor
-    :model-value="props.code"
-    :readonly="!props.canModifyVersion"
-    height="420px"
-    test-id="strategy-code"
-    @update:model-value="onCode"
-  />
+  <code-editor :model-value="props.code" :readonly="!props.canModifyVersion" height="420px" test-id="strategy-code" @update:model-value="onCode" />
   <div class="schema-list">
     <div class="schema-list-title">参数定义（随版本冻结）</div>
     <n-empty v-if="props.paramFields.length === 0" description="该版本未声明参数" />

@@ -1,12 +1,7 @@
 /** 结算指标卡（S-10/C21）：13 项、格式化、缺失 `--`、颜色语义。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  SETTLEMENT_METRICS,
-  formatSettlementMetric,
-  settlementMetricClass,
-  settlementMetricMeta,
-} from "../src/lib/settlementMetrics";
+import { SETTLEMENT_METRICS, formatSettlementMetric, settlementMetricClass, settlementMetricMeta } from "../src/lib/settlementMetrics";
 
 describe("结算指标元数据", () => {
   it("固定 13 项，total_pnl 在首位且顺序稳定", () => {

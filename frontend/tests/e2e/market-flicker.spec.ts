@@ -151,15 +151,9 @@ async function installMarketMocks(page: Page): Promise<void> {
     has_night: true,
     has_minute: true,
   };
-  await page.route("**/api/market/quote?symbol=*", (route) =>
-    route.fulfill({ json: unavailableQuote() }),
-  );
-  await page.route("**/api/market/instruments", (route) =>
-    route.fulfill({ json: { instruments: [instrument] } }),
-  );
-  await page.route("**/api/market/intervals", (route) =>
-    route.fulfill({ json: { intervals: [{ key: "day", minutes: 1440 }] } }),
-  );
+  await page.route("**/api/market/quote?symbol=*", (route) => route.fulfill({ json: unavailableQuote() }));
+  await page.route("**/api/market/instruments", (route) => route.fulfill({ json: { instruments: [instrument] } }));
+  await page.route("**/api/market/intervals", (route) => route.fulfill({ json: { intervals: [{ key: "day", minutes: 1440 }] } }));
   await page.route("**/api/market/bars**", async (route) => {
     const url = new URL(route.request().url());
     await route.fulfill({
@@ -172,9 +166,7 @@ async function installMarketMocks(page: Page): Promise<void> {
       },
     });
   });
-  await page.route("**/api/market/ctp/manual-view", (route) =>
-    route.fulfill({ json: { status: "ok" } }),
-  );
+  await page.route("**/api/market/ctp/manual-view", (route) => route.fulfill({ json: { status: "ok" } }));
 }
 
 /** 向页面实际订阅的 md.tick.{symbol} 推一帧；返回投递到的连接数。 */
@@ -217,12 +209,8 @@ async function sampleHeader(page: Page, count = 12, gapMs = 50): Promise<HeaderS
       const out: { price: string; badge: string }[] = [];
       for (let index = 0; index < total; index += 1) {
         out.push({
-          price:
-            document.querySelector('[data-testid="quote-price"]')?.textContent ?? "",
-          badge:
-            document.querySelector(
-              '.quote-header [data-testid="quote-source-tag"]',
-            )?.textContent ?? "",
+          price: document.querySelector('[data-testid="quote-price"]')?.textContent ?? "",
+          badge: document.querySelector('.quote-header [data-testid="quote-source-tag"]')?.textContent ?? "",
         });
         await new Promise((resolve) => setTimeout(resolve, gap));
       }
@@ -284,31 +272,20 @@ test.describe("详情页行情不可用 + SSE tick 闪烁稳定性", () => {
     expect(delivered).toBeGreaterThanOrEqual(1);
 
     // tick 确实进入合并逻辑（而不是被旧订阅/账号上下文丢弃）。
-    await expect
-      .poll(async () => (await readDiag(page)).received, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(1);
-    await expect
-      .poll(async () => (await readDiag(page)).applied, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(1);
+    await expect.poll(async () => (await readDiag(page)).received, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+    await expect.poll(async () => (await readDiag(page)).applied, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
 
     await expectStableUnavailable(page);
   });
 
   test("tick 显式 quality=unavailable：仍不展示 tick 价格，也不闪回实时徽标", async ({ page }) => {
-    const delivered = await emitTick(
-      page,
-      tickPayload({ quality: "unavailable", available: false, source: null }),
-    );
+    const delivered = await emitTick(page, tickPayload({ quality: "unavailable", available: false, source: null }));
     expect(delivered).toBeGreaterThanOrEqual(1);
 
-    await expect
-      .poll(async () => (await readDiag(page)).applied, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(1);
+    await expect.poll(async () => (await readDiag(page)).applied, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
 
     await expectStableUnavailable(page);
     // 显式 unavailable 的 tick 不应改变不可用原因文案。
-    await expect(page.locator(".quote-header").getByTestId("quote-source-note")).toContainText(
-      "CTP 无行情推送",
-    );
+    await expect(page.locator(".quote-header").getByTestId("quote-source-note")).toContainText("CTP 无行情推送");
   });
 });

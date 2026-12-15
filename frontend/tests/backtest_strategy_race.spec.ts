@@ -162,9 +162,7 @@ const backtestStrategyRaceFetch = createFetchStub([
 let wrappers: ReturnType<typeof mount>[] = [];
 
 function selectByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === testId)!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === testId)!;
 }
 
 async function mountBacktestStrategyRace() {

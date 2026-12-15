@@ -280,9 +280,7 @@ describe("新建策略向导", () => {
     await flushPromises();
     setInput("wizard-name", "自定义 B8 策略");
 
-    const radio = Array.from(document.querySelectorAll<HTMLElement>(".n-radio-button")).find(
-      (item) => (item.textContent ?? "").trim() === "自定义策略",
-    );
+    const radio = Array.from(document.querySelectorAll<HTMLElement>(".n-radio-button")).find((item) => (item.textContent ?? "").trim() === "自定义策略");
     expect(radio).toBeDefined();
     radio!.click();
     await flushPromises();
@@ -335,9 +333,7 @@ describe("新建策略向导", () => {
     await flushPromises();
     setInput("wizard-name", "自定义 B8 策略");
 
-    const radio = Array.from(document.querySelectorAll<HTMLElement>(".n-radio-button")).find(
-      (item) => (item.textContent ?? "").trim() === "自定义策略",
-    );
+    const radio = Array.from(document.querySelectorAll<HTMLElement>(".n-radio-button")).find((item) => (item.textContent ?? "").trim() === "自定义策略");
     radio!.click();
     await flushPromises();
 

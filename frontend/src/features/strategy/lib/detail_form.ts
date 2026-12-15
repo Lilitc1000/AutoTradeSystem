@@ -6,12 +6,7 @@
  *    `submitAttempted=true` 表示已进入字段级校验阶段（调用方应标记「尝试保存」）。
  */
 
-import type {
-  StrategyDetail,
-  StrategyDryRunDraftInput,
-  StrategyVersion,
-  StrategyVersionPayload,
-} from "../../../api/strategies";
+import type { StrategyDetail, StrategyDryRunDraftInput, StrategyVersion, StrategyVersionPayload } from "../../../api/strategies";
 import { riskPayload, validateRiskForm, type RiskFormValue } from "../../../lib/risk_limits";
 import type { StrategyPlan } from "../../../lib/strategy_ir";
 
@@ -47,24 +42,19 @@ export interface VersionPayloadFailure {
   riskError?: string;
 }
 
-export type BuildVersionPayloadResult =
-  | { ok: true; payload: StrategyVersionPayload }
-  | VersionPayloadFailure;
+export type BuildVersionPayloadResult = { ok: true; payload: StrategyVersionPayload } | VersionPayloadFailure;
 
 /**
  * 保存与运行检查共用的版本 payload（INV-B2-06/D8）：
  * params/params_schema/plan/ir/source_code/entrypoints 必须同源，禁止两套构造。
  */
-export function buildVersionPayload(
-  input: BuildVersionPayloadInput,
-): BuildVersionPayloadResult {
+export function buildVersionPayload(input: BuildVersionPayloadInput): BuildVersionPayloadResult {
   const { detail, version, currentVersion } = input;
   if (!detail || !version) {
     return { ok: false, message: "请先选择要保存/检查的版本", submitAttempted: false };
   }
   // 历史版本行可能早于 PLAN 落库；仅当前版本可回退到详情顶层快照。
-  const versionPlan =
-    version.plan ?? (version.version === currentVersion ? (detail.plan ?? null) : null);
+  const versionPlan = version.plan ?? (version.version === currentVersion ? (detail.plan ?? null) : null);
   if (!versionPlan) {
     return {
       ok: false,
@@ -95,8 +85,7 @@ export function buildVersionPayload(
   if (input.riskEditable) params.risk = riskPayload(input.riskForm);
 
   if (versionKind === "IR") {
-    const versionIr =
-      version.ir ?? (version.version === currentVersion ? (detail.ir ?? null) : null);
+    const versionIr = version.ir ?? (version.version === currentVersion ? (detail.ir ?? null) : null);
     if (!versionIr) {
       return {
         ok: false,
@@ -121,16 +110,10 @@ export function buildVersionPayload(
     // 旧版本未持久化 entrypoints 时只能新建 CODE 版本。
     const entrypoints = version.code_entrypoints ?? detail.code_entrypoints;
     const ruleIds = versionPlan.rules.map((rule) => rule.id);
-    if (
-      !entrypoints ||
-      !ruleIds.length ||
-      ruleIds.some((id) => !entrypoints[id]) ||
-      Object.keys(entrypoints).length !== ruleIds.length
-    ) {
+    if (!entrypoints || !ruleIds.length || ruleIds.some((id) => !entrypoints[id]) || Object.keys(entrypoints).length !== ruleIds.length) {
       return {
         ok: false,
-        message:
-          "该代码策略版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建代码策略版本",
+        message: "该代码策略版本缺少可用的代码入口映射（code.entrypoints），不能保存新版本；请新建代码策略版本",
         submitAttempted: true,
         tab: "code",
       };
@@ -192,10 +175,7 @@ export function validateSubscriptionRows(rows: SubscriptionDraft[]): string | nu
 }
 
 /** 按 PLAN universe × 评估周期预填订阅；空集合回退到 rb@15m。 */
-export function prefillSubscriptionRows(
-  symbols: string[],
-  intervals: string[],
-): SubscriptionDraft[] {
+export function prefillSubscriptionRows(symbols: string[], intervals: string[]): SubscriptionDraft[] {
   const safeSymbols = symbols.length ? symbols : ["rb"];
   const safeIntervals = intervals.length ? intervals : ["15m"];
   const rows: SubscriptionDraft[] = [];
@@ -206,21 +186,13 @@ export function prefillSubscriptionRows(
 }
 
 /** 实例所选版本的 PLAN（旧版本缺少版本快照时回退详情顶层）。 */
-export function instancePlanOf(
-  detail: StrategyDetail | null,
-  version: StrategyVersion | null,
-  currentVersion: number | null,
-): StrategyPlan | null {
-  const fallback =
-    version && version.version === currentVersion ? (detail?.plan ?? null) : null;
+export function instancePlanOf(detail: StrategyDetail | null, version: StrategyVersion | null, currentVersion: number | null): StrategyPlan | null {
+  const fallback = version && version.version === currentVersion ? (detail?.plan ?? null) : null;
   return version?.plan ?? fallback ?? detail?.plan ?? null;
 }
 
 /** 实例订阅可选品种：PLAN universe 优先后端详情 universe，去重去空。 */
-export function instanceSymbolsOf(
-  plan: StrategyPlan | null,
-  detail: StrategyDetail | null,
-): string[] {
+export function instanceSymbolsOf(plan: StrategyPlan | null, detail: StrategyDetail | null): string[] {
   const symbols = plan?.universe?.symbols ?? detail?.universe ?? [];
   return [...new Set(symbols.filter(Boolean))];
 }
@@ -233,12 +205,4 @@ export function instanceIntervalsOf(plan: StrategyPlan | null): string[] {
 }
 
 /** 详情页共享的操作锁状态（保存/检查/启停互斥）。 */
-export type StrategyBusyState =
-  | ""
-  | "check"
-  | "save"
-  | "switch"
-  | "delete"
-  | "delete-strategy"
-  | "start"
-  | "stop";
+export type StrategyBusyState = "" | "check" | "save" | "switch" | "delete" | "delete-strategy" | "start" | "stop";

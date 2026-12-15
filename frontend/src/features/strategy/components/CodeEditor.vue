@@ -105,13 +105,7 @@ watch(
 </script>
 
 <template>
-  <div
-    ref="host"
-    class="code-editor"
-    :style="{ height }"
-    :data-testid="testId"
-    :data-readonly="readonly ? 'true' : 'false'"
-  />
+  <div ref="host" class="code-editor" :style="{ height }" :data-testid="testId" :data-readonly="readonly ? 'true' : 'false'" />
 </template>
 
 <style scoped>

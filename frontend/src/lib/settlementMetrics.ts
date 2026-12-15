@@ -41,8 +41,7 @@ export const SETTLEMENT_METRICS: SettlementMetricMeta[] = [
     label: "总盈亏",
     kind: "money",
     digits: 2,
-    formula:
-      "总盈亏 = 期末权益 − 期初权益\n金额口径（元），按区间内首个与最后一个有效权益点计算，缺失日不插值。",
+    formula: "总盈亏 = 期末权益 − 期初权益\n金额口径（元），按区间内首个与最后一个有效权益点计算，缺失日不插值。",
   },
   {
     key: "total_return",
@@ -135,10 +134,7 @@ export function settlementMetricMeta(key: SettlementMetricKey): SettlementMetric
 }
 
 /** 指标值格式化；缺失/非法统一 `--`（不显示 0）。 */
-export function formatSettlementMetric(
-  key: SettlementMetricKey,
-  value: string | number | null | undefined,
-): string {
+export function formatSettlementMetric(key: SettlementMetricKey, value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === "") return "--";
   const number = Number(value);
   if (!Number.isFinite(number)) return "--";
@@ -171,18 +167,11 @@ export function formatSettlementMetric(
 }
 
 /** 指标颜色：仅方向性盈亏/收益/盈亏比/期望值按正负；最大回撤是风险幅度、其余指标中性（V2/V3）。 */
-export function settlementMetricClass(
-  key: SettlementMetricKey,
-  value: string | number | null | undefined,
-): string {
+export function settlementMetricClass(key: SettlementMetricKey, value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === "") return "";
   const number = Number(value);
   if (!Number.isFinite(number) || number === 0) return "";
-  if (
-    !["total_pnl", "total_return", "annual_return", "profit_factor", "expectancy"].includes(
-      key,
-    )
-  ) {
+  if (!["total_pnl", "total_return", "annual_return", "profit_factor", "expectancy"].includes(key)) {
     return "";
   }
   return number > 0 ? "text-up" : "text-down";

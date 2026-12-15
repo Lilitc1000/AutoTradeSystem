@@ -7,12 +7,7 @@
  *  临时策略在 finally 中删除，避免污染隔离库。
  */
 import { expect, test } from "@playwright/test";
-import {
-  createTempCodeStrategy,
-  deleteTempStrategy,
-  loginWithSeededAccount,
-  shot,
-} from "./ui_acceptance_helpers";
+import { createTempCodeStrategy, deleteTempStrategy, loginWithSeededAccount, shot } from "./ui_acceptance_helpers";
 
 test.describe("策略 F-22/F-25/F-53 + U-12/U-13/U-14（真实后端）", () => {
   test.beforeEach(async ({ page }) => {
@@ -41,9 +36,7 @@ test.describe("策略 F-22/F-25/F-53 + U-12/U-13/U-14（真实后端）", () => 
       await expect(page).toHaveURL(new RegExp(`/strategies/${sid}`));
       await expect(page.getByTestId("strategy-kind")).toBeVisible();
       const before = detailRequests.length;
-      const refreshResp = page.waitForResponse(
-        (r) => new URL(r.url()).pathname === `/api/strategies/${sid}`,
-      );
+      const refreshResp = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/strategies/${sid}`);
       await page.getByRole("button", { name: "刷新", exact: true }).click();
       expect((await refreshResp).ok()).toBeTruthy();
       await expect.poll(() => detailRequests.length).toBeGreaterThan(before);
@@ -63,9 +56,7 @@ test.describe("策略 F-22/F-25/F-53 + U-12/U-13/U-14（真实后端）", () => 
       const dialog = page.getByTestId("confirm-dialog");
       await expect(dialog).toBeVisible();
       await shot(page, "F53-delete-confirm");
-      const deleted = page.waitForResponse(
-        (r) => new URL(r.url()).pathname === `/api/strategies/${sid}` && r.request().method() === "DELETE",
-      );
+      const deleted = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/strategies/${sid}` && r.request().method() === "DELETE");
       await page.getByTestId("confirm-accept").click();
       expect((await deleted).ok()).toBeTruthy();
       await expect(page).toHaveURL(/\/strategies$/);

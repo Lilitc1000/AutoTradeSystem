@@ -13,6 +13,7 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 import pluginVue from "eslint-plugin-vue";
 import boundaries from "eslint-plugin-boundaries";
+import eslintConfigPrettier from "eslint-config-prettier/flat";
 
 const projectRoot = import.meta.dirname;
 
@@ -128,4 +129,6 @@ export default [
       ],
     },
   },
+  // 关闭与 Prettier 冲突的格式类规则；必须放最后，格式由 `npm run format:check` 守护。
+  eslintConfigPrettier,
 ];

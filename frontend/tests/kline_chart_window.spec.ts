@@ -57,9 +57,7 @@ const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi
     unsubscribeAction: vi.fn(),
     removeIndicator: vi.fn(),
     createIndicator: vi.fn(),
-    getOverlays: vi.fn((filter?: { name?: string }) =>
-      filter?.name === "tradeMarker" ? chartState.overlays.slice() : [],
-    ),
+    getOverlays: vi.fn((filter?: { name?: string }) => (filter?.name === "tradeMarker" ? chartState.overlays.slice() : [])),
     removeOverlay: vi.fn(() => {
       chartState.overlays = [];
     }),
@@ -96,13 +94,7 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 import type { BarRow } from "../src/api/market";
 import type { ChartMarker } from "../src/lib/trade_markers";
 import { KLINE_WINDOW_BARS, KLINE_WINDOW_MAX, KLINE_WINDOW_PAGE } from "../src/lib/kline_window";
-import { mountKLineChart } from "./helpers/chart";
-
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
+import { mountKLineChart, resetKlineMockState, stubSyncRaf } from "./helpers/chart";
 
 /** 20k 根每分钟 bar（本地 naive 时间，与后端一致）。 */
 function makeBars(count: number, symbolOffset = 0): BarRow[] {
@@ -110,18 +102,29 @@ function makeBars(count: number, symbolOffset = 0): BarRow[] {
   return Array.from({ length: count }, (_, index) => {
     const ts = new Date(start + (index + symbolOffset) * 60_000);
     const pad = (n: number) => String(n).padStart(2, "0");
-    const text = `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}T${pad(ts.getHours())}:${pad(
-      ts.getMinutes(),
-    )}:${pad(ts.getSeconds())}`;
+    const text = `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}T${pad(ts.getHours())}:${pad(ts.getMinutes())}:${pad(ts.getSeconds())}`;
     const close = 3000 + (index % 50);
-    return { ts: text, open: close, high: close + 2, low: close - 2, close, volume: 10, open_interest: null };
+    return {
+      ts: text,
+      open: close,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 10,
+      open_interest: null,
+    };
   });
 }
 
 const BARS = makeBars(20_000);
 
 function mountWindowChart(
-  props: Partial<{ bars: BarRow[]; interval: string; markers: ChartMarker[]; focusTs: string }> = {},
+  props: Partial<{
+    bars: BarRow[];
+    interval: string;
+    markers: ChartMarker[];
+    focusTs: string;
+  }> = {},
 ) {
   return mountKLineChart({ bars: BARS, ...props });
 }
@@ -173,20 +176,8 @@ beforeEach(() => {
   chartState.pushes = [];
   chartState.initMore = null;
   chartState.overlays = [];
-  initMock.mockClear();
-  disposeMock.mockClear();
-  registerOverlayMock.mockClear();
-  for (const value of Object.values(chartMock)) {
-    if (typeof value === "function" && "mockClear" in value) {
-      (value as { mockClear: () => void }).mockClear();
-    }
-  }
-  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  });
-  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  resetKlineMockState(chartMock, [initMock, disposeMock, registerOverlayMock]);
+  stubSyncRaf();
 });
 
 afterEach(() => {

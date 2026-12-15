@@ -6,12 +6,7 @@
  *  - Decimal 字符串只做展示去尾零，不转数值回传；
  *  - 语义色令牌：基准=warn，已校准=success，规则=accent，手工=中性。
  */
-import type {
-  CommissionMode,
-  CostProfileVersionView,
-  CostSource,
-  SlippageMode,
-} from "../../../api/cost_profiles";
+import type { CommissionMode, CostProfileVersionView, CostSource, SlippageMode } from "../../../api/cost_profiles";
 
 export type FeeBucket = "open" | "close" | "close_today" | "close_yesterday";
 
@@ -47,10 +42,7 @@ export const SLIPPAGE_OPTIONS: { label: string; value: SlippageMode }[] = [
   { label: "按 bps", value: "BPS" },
 ];
 
-const BUCKET_FIELDS: Record<
-  FeeBucket,
-  { perLot: keyof CostProfileVersionView; rate: keyof CostProfileVersionView }
-> = {
+const BUCKET_FIELDS: Record<FeeBucket, { perLot: keyof CostProfileVersionView; rate: keyof CostProfileVersionView }> = {
   open: { perLot: "open_per_lot", rate: "open_rate" },
   close: { perLot: "close_per_lot", rate: "close_rate" },
   close_today: { perLot: "close_today_per_lot", rate: "close_today_rate" },
@@ -123,18 +115,18 @@ export function calibrationTone(source: CostSource): string {
 }
 
 /** 去掉 Decimal 字符串的无意义尾零（仅在小数点时处理，避免把 100 变成 1）。 */
-export function trimDecimal(value: string): string {
+function trimDecimal(value: string): string {
   if (!value.includes(".")) return value;
   return value.replace(/0+$/, "").replace(/\.$/, "");
 }
 
-export function fixedFeeText(value: string | null | undefined): string {
+function fixedFeeText(value: string | null | undefined): string {
   if (value === null || value === undefined || value === "") return "未配置（将阻断）";
   return `${trimDecimal(String(value))} 元/手`;
 }
 
 /** 比例费率 → “0.01%（成交额 · 万分之 1）”；不再裸展示 0.0001。 */
-export function rateText(value: string): string {
+function rateText(value: string): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return `${value}（成交额）`;
   const pct = Number((num * 100).toFixed(6));
@@ -142,7 +134,7 @@ export function rateText(value: string): string {
   return `${pct}%（成交额 · 万分之 ${trimDecimal(String(wan))}）`;
 }
 
-export function ratePct(value: string | null): string {
+function ratePct(value: string | null): string {
   if (value === null || value === "") return "--";
   const num = Number(value);
   if (!Number.isFinite(num)) return value;
@@ -160,14 +152,10 @@ export function bucketCell(profile: CostProfileVersionView, bucket: FeeBucket): 
   const hasRate = rate !== null && rate !== "";
 
   if (usePerLot && !useRate) {
-    return hasPerLot
-      ? { text: fixedFeeText(perLot), missing: false }
-      : { text: "未配置（将阻断）", missing: true };
+    return hasPerLot ? { text: fixedFeeText(perLot), missing: false } : { text: "未配置（将阻断）", missing: true };
   }
   if (!usePerLot) {
-    return hasRate
-      ? { text: rateText(rate as string), missing: false }
-      : { text: "未配置（将阻断）", missing: true };
+    return hasRate ? { text: rateText(rate as string), missing: false } : { text: "未配置（将阻断）", missing: true };
   }
 
   const parts: string[] = [];

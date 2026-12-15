@@ -28,9 +28,7 @@ const compareRows = computed(() => {
   };
   const metricRow = (label: string, key: string, suffix = "") => ({
     label,
-    values: rows.map((row) =>
-      reportValueMissing(row.report, key) ? "-" : `${val(row.report, key)}${suffix}`,
-    ),
+    values: rows.map((row) => (reportValueMissing(row.report, key) ? "-" : `${val(row.report, key)}${suffix}`)),
   });
   return [
     metricRow("总收益", "total_return_pct", "%"),
@@ -59,12 +57,11 @@ const compareRows = computed(() => {
   >
     <n-spin :show="loading">
       <n-alert v-if="error" type="warning" :bordered="false" class="page-alert">{{ error }}</n-alert>
-      <div v-if="reports.length < 2" class="empty-block"><n-empty description="至少选择 2 个已完成任务" /></div>
+      <div v-if="reports.length < 2" class="empty-block">
+        <n-empty description="至少选择 2 个已完成任务" />
+      </div>
       <div v-else class="compare-table">
-        <div
-          class="compare-row compare-head"
-          :style="{ gridTemplateColumns: `150px repeat(${reports.length}, minmax(140px, 1fr))` }"
-        >
+        <div class="compare-row compare-head" :style="{ gridTemplateColumns: `150px repeat(${reports.length}, minmax(140px, 1fr))` }">
           <span>指标</span>
           <span v-for="row in reports" :key="row.run.run_id" class="num">{{ row.run.run_id }}</span>
         </div>
@@ -77,14 +74,9 @@ const compareRows = computed(() => {
           <span>{{ row.label }}</span>
           <span v-for="(value, index) in row.values" :key="`${row.label}-${index}`" class="num">{{ value }}</span>
         </div>
-        <div
-          class="compare-row"
-          :style="{ gridTemplateColumns: `150px repeat(${reports.length}, minmax(140px, 1fr))` }"
-        >
+        <div class="compare-row" :style="{ gridTemplateColumns: `150px repeat(${reports.length}, minmax(140px, 1fr))` }">
           <span>策略 / 版本</span>
-          <span v-for="row in reports" :key="`meta-${row.run.run_id}`" class="num">
-            {{ strategyLabel(row.run) }} / v{{ row.run.param_version }}
-          </span>
+          <span v-for="row in reports" :key="`meta-${row.run.run_id}`" class="num"> {{ strategyLabel(row.run) }} / v{{ row.run.param_version }} </span>
         </div>
       </div>
     </n-spin>
@@ -92,9 +84,26 @@ const compareRows = computed(() => {
 </template>
 
 <style scoped>
-.page-alert { margin-bottom: 10px; }
-.num { font-variant-numeric: tabular-nums; }
-.compare-table { overflow-x: auto; }
-.compare-row { display: grid; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 620px; }
-.compare-head { color: var(--text-tertiary); font-size: 11px; }
+.page-alert {
+  margin-bottom: 10px;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.compare-table {
+  overflow-x: auto;
+}
+.compare-row {
+  display: grid;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  align-items: center;
+  min-width: 620px;
+}
+.compare-head {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
 </style>

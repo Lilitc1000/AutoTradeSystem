@@ -12,14 +12,7 @@ import { NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BacktestReport, BacktestRunSummary } from "../src/api/backtest";
 import { ROLL_ADJUST_OPTIONS } from "../src/features/backtest";
-import {
-  DETAIL,
-  INSTRUMENTS,
-  ResizeObserverStub,
-  STRATEGY,
-  mountBacktestView,
-  openBacktestCreateModal,
-} from "./helpers/backtest_fixtures";
+import { DETAIL, INSTRUMENTS, ResizeObserverStub, STRATEGY, mountBacktestView, openBacktestCreateModal } from "./helpers/backtest_fixtures";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 type FetchCall = { url: string; method: string; body: unknown };
@@ -73,9 +66,7 @@ const backtestRollAdjustFetch = createFetchStub([
         metrics: { total_return_pct: "1.2" },
         signal_stats: {},
       };
-      return Promise.resolve(
-        jsonResponse({ run_id: RUN.run_id, status: "SUCCEEDED", error: null, report, trades: [] }),
-      );
+      return Promise.resolve(jsonResponse({ run_id: RUN.run_id, status: "SUCCEEDED", error: null, report, trades: [] }));
     }
     if (url.includes("/api/backtest/runs/run-1/trades")) {
       return Promise.resolve(jsonResponse({ run_id: RUN.run_id, total: 0, trades: [] }));
@@ -109,9 +100,7 @@ function createPost(): FetchCall | undefined {
 }
 
 function rollAdjustSelect(wrapper: ReturnType<typeof mount>) {
-  return wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "backtest-roll-adjust")!;
+  return wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "backtest-roll-adjust")!;
 }
 
 beforeEach(() => {
@@ -133,13 +122,9 @@ describe("新建回测复权方式（B-5）", () => {
     const select = rollAdjustSelect(wrapper);
     expect(select.props("value")).toBe("ratio");
     // 回测与扫描共用同一套 value/label，避免视图内再维护第二份文案。
-    expect(select.props("options")).toEqual(
-      ROLL_ADJUST_OPTIONS.map(({ label, value }) => ({ label, value })),
-    );
+    expect(select.props("options")).toEqual(ROLL_ADJUST_OPTIONS.map(({ label, value }) => ({ label, value })));
 
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="backtest-create-submit"]')!
-      .click();
+    document.querySelector<HTMLButtonElement>('[data-testid="backtest-create-submit"]')!.click();
     await flushPromises();
     expect(createPost()?.body).toMatchObject({ roll_adjust: "ratio" });
 
@@ -149,9 +134,7 @@ describe("新建回测复权方式（B-5）", () => {
     await flushPromises();
     rollAdjustSelect(wrapper).vm.$emit("update:value", "difference");
     await flushPromises();
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="backtest-create-submit"]')!
-      .click();
+    document.querySelector<HTMLButtonElement>('[data-testid="backtest-create-submit"]')!.click();
     await flushPromises();
     expect(createPost()?.body).toMatchObject({ roll_adjust: "difference" });
   });
@@ -184,9 +167,7 @@ describe("回测报告复权方式展示（B-5）", () => {
       roll_adjust_reason: "FUTURE_REASON",
     };
     const unknown = await mountDetail();
-    expect(unknown.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe(
-      "复权 当前策略类型不适用",
-    );
+    expect(unknown.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe("复权 当前策略类型不适用");
 
     reportConfig = {
       strategy_type: "USER",
@@ -197,9 +178,7 @@ describe("回测报告复权方式展示（B-5）", () => {
       roll_adjust_reason: null,
     };
     const missing = await mountDetail();
-    expect(missing.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe(
-      "复权 当前策略类型不适用",
-    );
+    expect(missing.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe("复权 当前策略类型不适用");
   });
 
   it("普通报告展示实际生效口径；历史报告缺字段显示历史任务未记录", async () => {
@@ -210,14 +189,10 @@ describe("回测报告复权方式展示（B-5）", () => {
       roll_adjust_applicable: true,
     };
     const applied = await mountDetail();
-    expect(applied.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe(
-      "复权 价差复权（保点数）",
-    );
+    expect(applied.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe("复权 价差复权（保点数）");
 
     reportConfig = { strategy_type: "TREND_ATR" };
     const legacy = await mountDetail();
-    expect(legacy.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe(
-      "复权 历史任务未记录",
-    );
+    expect(legacy.get('[data-testid="backtest-meta-roll-adjust"]').text()).toBe("复权 历史任务未记录");
   });
 });

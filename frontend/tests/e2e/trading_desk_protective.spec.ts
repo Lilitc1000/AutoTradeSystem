@@ -5,15 +5,7 @@
  *  protective_trigger_source 迁移用例覆盖。）
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  mockProtectiveRow,
-  openTradingDeskTab,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, mockProtectiveRow, openTradingDeskTab, type MockHandle } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-DESK-PO", true);
 
@@ -24,10 +16,22 @@ async function prepare(page: Page): Promise<MockHandle> {
   mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "2" }];
   mock.state.protectiveOrders = [
     mockProtectiveRow({ id: 1, account_id: 101, contract: "rb2701", status: "ARMED" }),
-    mockProtectiveRow({ id: 2, account_id: 101, contract: "rb2702", status: "ARMED", kind: "TAKE_PROFIT" }),
+    mockProtectiveRow({
+      id: 2,
+      account_id: 101,
+      contract: "rb2702",
+      status: "ARMED",
+      kind: "TAKE_PROFIT",
+    }),
     mockProtectiveRow({ id: 3, account_id: 101, contract: "rb2703", status: "FILLED" }),
     // 策略维护单：只读（可撤销，无改价）
-    mockProtectiveRow({ id: 4, account_id: 101, contract: "rb2704", status: "ARMED", instance_id: "sma-1" }),
+    mockProtectiveRow({
+      id: 4,
+      account_id: 101,
+      contract: "rb2704",
+      status: "ARMED",
+      instance_id: "sma-1",
+    }),
   ];
   await page.goto("/dashboard");
   await openTradingDeskTab(page, "protective");
@@ -105,11 +109,7 @@ test.describe("R-26 工作台保护单 Tab", () => {
     const kindRequestUrls = () =>
       mock.tradeRequests
         .map((item) => new URL(item))
-        .filter(
-          (url) =>
-            url.pathname === "/api/protective-orders" &&
-            url.searchParams.get("kind") === "TAKE_PROFIT",
-        );
+        .filter((url) => url.pathname === "/api/protective-orders" && url.searchParams.get("kind") === "TAKE_PROFIT");
     await expect.poll(() => kindRequestUrls().length).toBeGreaterThanOrEqual(2);
     expect(kindRequestUrls().every((url) => url.searchParams.get("page") === "1")).toBe(true);
   });
@@ -155,10 +155,7 @@ test.describe("R-26 工作台保护单 Tab", () => {
       .poll(() =>
         mock.tradeRequests.some((item) => {
           const url = new URL(item);
-          return (
-            url.pathname === "/api/protective-orders" &&
-            url.searchParams.get("oco_group") === "oco-page"
-          );
+          return url.pathname === "/api/protective-orders" && url.searchParams.get("oco_group") === "oco-page";
         }),
       )
       .toBe(true);
@@ -171,9 +168,7 @@ test.describe("R-26 工作台保护单 Tab", () => {
     await expect(page.getByTestId("protective-confirm-summary")).toContainText("OCO 组 oco-page");
     await page.getByRole("button", { name: "确认更新" }).click();
 
-    await expect.poll(() => mock.state.ocoPatchCalls).toEqual([
-      { group: "oco-page", body: { stop_loss_price: "2890", take_profit_price: "3110" } },
-    ]);
+    await expect.poll(() => mock.state.ocoPatchCalls).toEqual([{ group: "oco-page", body: { stop_loss_price: "2890", take_profit_price: "3110" } }]);
   });
 
   test("OCO 半组 fail-closed：读取后拒绝打开表单，零 PATCH", async ({ page }) => {
@@ -181,9 +176,7 @@ test.describe("R-26 工作台保护单 Tab", () => {
     await page.waitForTimeout(800);
     const mock = await installMock(page, defaultMockState([A]));
     mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "1" }];
-    mock.state.protectiveOrders = [
-      mockProtectiveRow({ id: 41, account_id: 101, oco_group: "oco-half" }),
-    ];
+    mock.state.protectiveOrders = [mockProtectiveRow({ id: 41, account_id: 101, oco_group: "oco-half" })];
     await page.goto("/dashboard");
     await openTradingDeskTab(page, "protective");
 

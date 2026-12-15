@@ -32,9 +32,7 @@ export const STATUS_OPTIONS = [
   { label: "等待重试", value: "RETRY_WAIT" },
 ];
 
-const STATUS_LABELS: Record<string, string> = Object.fromEntries(
-  STATUS_OPTIONS.map((item) => [item.value, item.label]),
-);
+const STATUS_LABELS: Record<string, string> = Object.fromEntries(STATUS_OPTIONS.map((item) => [item.value, item.label]));
 const LEG_TYPE_LABELS: Record<string, string> = {
   CLOSE_OLD: "平旧",
   OPEN_NEW: "开新",
@@ -71,7 +69,7 @@ const COST_SOURCE_LABELS: Record<string, string> = {
 };
 
 /** 执行中状态集合（详情/列表共用；statistics 与按钮禁用都据此判定）。 */
-export const RUNNING_STATUSES = new Set([
+const RUNNING_STATUSES = new Set([
   "PROTECTIVE_SUSPENDING",
   "CLOSE_SUBMITTED",
   "CLOSE_PARTIAL",
@@ -137,9 +135,7 @@ export function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? `未知（${status}）`;
 }
 
-export function statusType(
-  status: string,
-): "default" | "success" | "warning" | "error" | "info" {
+export function statusType(status: string): "default" | "success" | "warning" | "error" | "info" {
   if (status === "COMPLETED") return "success";
   if (status === "MANUAL_REQUIRED" || status === "PRECHECK_BLOCKED") return "error";
   if (status === "CANCELLED") return "default";
@@ -173,9 +169,7 @@ export function legStatusLabel(status: RollLegStatus | string): string {
   return LEG_STATUS_LABELS[status] ?? `未知（${status}）`;
 }
 
-export function legStatusType(
-  status: RollLegStatus | string,
-): "default" | "success" | "warning" | "error" | "info" {
+export function legStatusType(status: RollLegStatus | string): "default" | "success" | "warning" | "error" | "info" {
   if (status === "FILLED") return "success";
   if (status === "REJECTED" || status === "FAILED") return "error";
   if (status === "PARTIAL" || status === "SUBMITTED") return "warning";

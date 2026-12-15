@@ -11,28 +11,38 @@ import { expect, test, type Page } from "@playwright/test";
 import { defaultMockState, installMock, login, mockAccount } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = resolveShotDir(
-  process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/u15-layout` : undefined,
-  "u15-layout",
-);
+const SHOT_DIR = resolveShotDir(process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/u15-layout` : undefined, "u15-layout");
 
 interface KlineBar {
-  ts: string; open: number; high: number; low: number; close: number;
-  volume: number; open_interest: number | null;
+  ts: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  open_interest: number | null;
 }
 
 const DAY_BARS: KlineBar[] = Array.from({ length: 30 }, (_, i) => ({
   ts: `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00`,
-  open: 3000 + i, high: 3010 + i, low: 2990 + i, close: 3005 + i,
-  volume: 1000, open_interest: 5000,
+  open: 3000 + i,
+  high: 3010 + i,
+  low: 2990 + i,
+  close: 3005 + i,
+  volume: 1000,
+  open_interest: 5000,
 }));
 
 const MINUTE_BARS: KlineBar[] = Array.from({ length: 120 }, (_, i) => {
   const pad = (v: number) => String(v).padStart(2, "0");
   return {
     ts: `2026-11-18T${pad(9 + Math.floor(i / 60))}:${pad(i % 60)}:00`,
-    open: 3000 + i, high: 3002 + i, low: 2998 + i, close: 3000 + i,
-    volume: 10, open_interest: 5000,
+    open: 3000 + i,
+    high: 3002 + i,
+    low: 2998 + i,
+    close: 3000 + i,
+    volume: 10,
+    open_interest: 5000,
   };
 });
 
@@ -62,36 +72,36 @@ interface Metrics {
 }
 
 function readMetrics(page: Page, chartSelector: string, bottomSelector?: string): Promise<Metrics> {
-  return page.evaluate(({ selector, bottomSel }) => {
-    const card = document.querySelector(".chart-card") as HTMLElement | null;
-    const rail = document.querySelector(".side-rail") as HTMLElement | null;
-    const content = document.querySelector(".content") as HTMLElement | null;
-    const pageEl = document.querySelector(".symbol-page") as HTMLElement | null;
-    const chart = document.querySelector(selector) as HTMLElement | null;
-    const bottomEl = (bottomSel ? document.querySelector(bottomSel) : card) as HTMLElement | null;
-    if (!card || !content || !chart || !bottomEl) throw new Error(`缺少布局节点（${selector}/${bottomSel}）`);
-    const cardRect = card.getBoundingClientRect();
-    const chartRect = chart.getBoundingClientRect();
-    const style = getComputedStyle(card);
-    const padBottom = parseFloat(style.paddingBottom || "0");
-    return {
-      docScrollWidth: document.documentElement.scrollWidth,
-      innerWidth: window.innerWidth,
-      cardBottom: cardRect.bottom,
-      railBottom: rail ? rail.getBoundingClientRect().bottom : null,
-      chartHeight: chartRect.height,
-      contentBottom: content.getBoundingClientRect().bottom,
-      pageBottom: pageEl ? pageEl.getBoundingClientRect().bottom : cardRect.bottom,
-      bottomGap: cardRect.bottom - padBottom - bottomEl.getBoundingClientRect().bottom,
-    };
-  }, { selector: chartSelector, bottomSel: bottomSelector ?? null });
+  return page.evaluate(
+    ({ selector, bottomSel }) => {
+      const card = document.querySelector(".chart-card") as HTMLElement | null;
+      const rail = document.querySelector(".side-rail") as HTMLElement | null;
+      const content = document.querySelector(".content") as HTMLElement | null;
+      const pageEl = document.querySelector(".symbol-page") as HTMLElement | null;
+      const chart = document.querySelector(selector) as HTMLElement | null;
+      const bottomEl = (bottomSel ? document.querySelector(bottomSel) : card) as HTMLElement | null;
+      if (!card || !content || !chart || !bottomEl) throw new Error(`缺少布局节点（${selector}/${bottomSel}）`);
+      const cardRect = card.getBoundingClientRect();
+      const chartRect = chart.getBoundingClientRect();
+      const style = getComputedStyle(card);
+      const padBottom = parseFloat(style.paddingBottom || "0");
+      return {
+        docScrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        cardBottom: cardRect.bottom,
+        railBottom: rail ? rail.getBoundingClientRect().bottom : null,
+        chartHeight: chartRect.height,
+        contentBottom: content.getBoundingClientRect().bottom,
+        pageBottom: pageEl ? pageEl.getBoundingClientRect().bottom : cardRect.bottom,
+        bottomGap: cardRect.bottom - padBottom - bottomEl.getBoundingClientRect().bottom,
+      };
+    },
+    { selector: chartSelector, bottomSel: bottomSelector ?? null },
+  );
 }
 
 async function settle(page: Page): Promise<void> {
-  await page.evaluate(
-    () => new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-  );
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.waitForTimeout(200);
 }
 
@@ -140,7 +150,8 @@ for (const vp of VIEWPORTS) {
           json: {
             symbol: url.searchParams.get("symbol") ?? "rb",
             interval: url.searchParams.get("interval") ?? "1m",
-            bars: MINUTE_BARS, source: "e2e",
+            bars: MINUTE_BARS,
+            source: "e2e",
           },
         });
       });

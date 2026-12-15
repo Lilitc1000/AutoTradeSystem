@@ -95,10 +95,13 @@ async function settle(page: Page): Promise<void> {
 
 async function expectAligned(page: Page, chartSelector: string): Promise<Boxes> {
   await expect
-    .poll(async () => {
-      const boxes = await readBoxes(page, chartSelector);
-      return Math.abs(boxes.card.bottom - boxes.rail.bottom);
-    }, { timeout: 10_000, message: "chart-card 与 side-rail 底部应对齐（<2px）" })
+    .poll(
+      async () => {
+        const boxes = await readBoxes(page, chartSelector);
+        return Math.abs(boxes.card.bottom - boxes.rail.bottom);
+      },
+      { timeout: 10_000, message: "chart-card 与 side-rail 底部应对齐（<2px）" },
+    )
     .toBeLessThan(2);
   await settle(page);
   const boxes = await readBoxes(page, chartSelector);

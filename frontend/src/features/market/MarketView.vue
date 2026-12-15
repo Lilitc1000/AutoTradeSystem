@@ -8,11 +8,7 @@
  *    未变化卡片的 SVG path 不会重算；
  *  - 卸载后 60s 内仍无人回到列表则释放，避免缓存常驻内存。
  */
-import {
-  clearMarketListCaches,
-  createMarketListCaches,
-  MARKET_LIST_CACHE_IDLE_MS,
-} from "../../lib/market_list_cache";
+import { clearMarketListCaches, createMarketListCaches, MARKET_LIST_CACHE_IDLE_MS } from "../../lib/market_list_cache";
 
 /** sparkline 独立刷新周期：价格文本随 250ms 批量窗口更新，走势降频到 1s，
  *  避免 86 条 SVG path 每秒重算多次。静市（全 closed/unavailable）降为 5s，
@@ -39,40 +35,18 @@ function _scheduleListCacheIdleCleanup(): void {
 
 <script setup lang="ts">
 /** 行情中心列表（P1）：全部主力合约 + 搜索 + 走势预览，点击进详情页。 */
-import {
-  computed,
-  nextTick,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-  shallowRef,
-  watch,
-} from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import { NAlert, NButton, NInput, NSkeleton } from "naive-ui";
 import { useMarketStore } from "../../stores/market";
 import { useTradeAccountsStore } from "../../stores/tradeAccounts";
 import MarketCardGrid from "./components/MarketCardGrid.vue";
 import type { ListSparkline } from "../../lib/list_sparkline";
-import {
-  buildMarketCards,
-  buildSparkMap,
-  pruneMarketListCaches,
-  type MarketCardModel,
-} from "../../lib/market_list_cache";
+import { buildMarketCards, buildSparkMap, pruneMarketListCaches, type MarketCardModel } from "../../lib/market_list_cache";
 import { CATEGORY_ORDER, categoryOf, type Category } from "../../lib/product_categories";
 import { errorText } from "../../lib/errors";
 import { prefetchSymbolViewWhenIdle } from "../../lib/route_prefetch";
-import {
-  isQuietMarket,
-  LIST_POLL_MS,
-  LIST_POLL_QUIET_MS,
-  LIST_SPARK_MS,
-  LIST_SPARK_QUIET_MS,
-  TRADING_DAY_CHECK_MS,
-} from "../../lib/market_cadence";
+import { isQuietMarket, LIST_POLL_MS, LIST_POLL_QUIET_MS, LIST_SPARK_MS, LIST_SPARK_QUIET_MS, TRADING_DAY_CHECK_MS } from "../../lib/market_cadence";
 import { tradingDaySignature } from "../../lib/trading_sessions";
 
 const market = useMarketStore();
@@ -118,9 +92,7 @@ let _daySignature: string | null = null;
 let _dayRefreshPending = false;
 
 function _syncTradingDaySignature() {
-  _daySignature = market.instruments.length > 0
-    ? tradingDaySignature(market.instruments.map((item) => item.symbol))
-    : null;
+  _daySignature = market.instruments.length > 0 ? tradingDaySignature(market.instruments.map((item) => item.symbol)) : null;
 }
 
 /** 重拉品种（`today_*` 随新交易日更新）。失败不更新签名，下个 60s 巡检自动重试。 */
@@ -153,10 +125,13 @@ function _checkTradingDay() {
 /** 账号切换：store 已关闭并按新账号重建批量订阅（_resetForAccountChange），
  *  页面只补一次快照，避免重复建连。旧账号在途响应由 store epoch 丢弃。
  *  deactivated 期间切换账号不发请求，等返回列表由 _activate 补一次。 */
-watch(() => tradeAccounts.activeId, () => {
-  if (!_isLive()) return;
-  pollQuotes();
-});
+watch(
+  () => tradeAccounts.activeId,
+  () => {
+    if (!_isLive()) return;
+    pollQuotes();
+  },
+);
 
 /** 列表 sparkline 数据：历史 today_closes + 实时 tickSeries 合并（纯函数 + 按品种缓存）。
  *  ⚠️ 不得再直接读 item.today_closes——那是 5m 静态快照，盘中不会随 tick 更新。
@@ -177,12 +152,15 @@ function refreshSparks() {
 
 /** 品种列表加载/刷新后立即重建走势（首屏不等 1s）；tick 只由定时器驱动。
  *  同时在此调度详情模块预取：首屏卡片刻画完再空闲加载 SymbolView。 */
-watch(() => market.instruments, () => {
-  refreshSparks();
-  // 品种刷新（含跨日重拉）后同步交易日基线；刷新失败不触发 watch，签名保留供下次巡检重试。
-  if (market.instruments.length > 0) _syncTradingDaySignature();
-  _scheduleDetailPrefetch();
-});
+watch(
+  () => market.instruments,
+  () => {
+    refreshSparks();
+    // 品种刷新（含跨日重拉）后同步交易日基线；刷新失败不触发 watch，签名保留供下次巡检重试。
+    if (market.instruments.length > 0) _syncTradingDaySignature();
+    _scheduleDetailPrefetch();
+  },
+);
 
 /** 品种展示模型（价格/涨幅/颜色/走势）按输入引用缓存：
  *  高频 tick 时只重建「快照或走势变化」的那一个品种，未变化卡片复用原对象引用，
@@ -191,7 +169,10 @@ const cards = computed<MarketCardModel[]>(() => {
   const list = buildMarketCards(market.instruments, market.quotes, sparkData.value, _listCaches);
   // 品种列表刷新后清掉已下线品种，避免缓存随重试无限增长。
   if (_listCaches.cards.size !== list.length) {
-    pruneMarketListCaches(_listCaches, market.instruments.map((item) => item.symbol));
+    pruneMarketListCaches(
+      _listCaches,
+      market.instruments.map((item) => item.symbol),
+    );
   }
   return list;
 });
@@ -202,10 +183,7 @@ const firstLoading = computed(() => market.loading && market.instruments.length 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   if (!kw) return cards.value;
-  return cards.value.filter(
-    (m) =>
-      m.item.symbol.toLowerCase().includes(kw) || m.item.name.includes(keyword.value.trim()),
-  );
+  return cards.value.filter((m) => m.item.symbol.toLowerCase().includes(kw) || m.item.name.includes(keyword.value.trim()));
 });
 
 interface MarketGroup {
@@ -226,11 +204,7 @@ function _sameCards(a: readonly MarketCardModel[], b: readonly MarketCardModel[]
 /** 按板块分组（组序固定，组内保持原有排序；空组不显示）。 */
 const groups = computed<MarketGroup[]>(() => {
   const visible = filtered.value;
-  if (
-    _groupsCache !== null &&
-    _groupsSignature !== null &&
-    _sameCards(_groupsSignature, visible)
-  ) {
+  if (_groupsCache !== null && _groupsSignature !== null && _sameCards(_groupsSignature, visible)) {
     return _groupsCache;
   }
   const map = new Map<Category, MarketCardModel[]>();
@@ -353,12 +327,8 @@ function _prefetchDetailOnHover() {
 }
 
 /** 品种列表加载失败：区分「无品种」与「搜索无结果」，并提供重试。 */
-const emptyNoInstruments = computed(
-  () => !market.loading && !market.error && market.instruments.length === 0,
-);
-const emptyNoMatch = computed(
-  () => !market.loading && market.instruments.length > 0 && filtered.value.length === 0,
-);
+const emptyNoInstruments = computed(() => !market.loading && !market.error && market.instruments.length === 0);
+const emptyNoMatch = computed(() => !market.loading && market.instruments.length > 0 && filtered.value.length === 0);
 
 /** 生命周期标记：
  *  - `_disposed`：真卸载（KeepAlive 淘汰或整页卸载），之后不得再建任何订阅；
@@ -388,16 +358,10 @@ function _startTimers() {
   // 静市降频：spark 1s→5s、REST 兜底 5s→30s；SSE 仍实时接收，不发多余请求/不重算 SVG。
   const quiet = marketQuiet.value;
   if (_quotePoll === null) {
-    _quotePoll = window.setInterval(
-      pollQuotes,
-      quiet ? LIST_POLL_QUIET_MS : LIST_POLL_MS,
-    );
+    _quotePoll = window.setInterval(pollQuotes, quiet ? LIST_POLL_QUIET_MS : LIST_POLL_MS);
   }
   if (_sparkTimer === null) {
-    _sparkTimer = window.setInterval(
-      refreshSparks,
-      quiet ? LIST_SPARK_QUIET_MS : LIST_SPARK_MS,
-    );
+    _sparkTimer = window.setInterval(refreshSparks, quiet ? LIST_SPARK_QUIET_MS : LIST_SPARK_MS);
   }
   // 交易日巡检与静市降频无关：跨日必须按 60s 检测，不受 closed 影响。
   if (_dayCheckTimer === null) {
@@ -550,25 +514,13 @@ onUnmounted(() => {
     <n-alert v-if="market.error" type="error" data-testid="market-error">
       <div class="market-error-row">
         <span>品种列表加载失败：{{ errorText(market.error) }}</span>
-        <n-button size="tiny" type="primary" tertiary data-testid="market-retry" @click="retryInstruments">
-          重试
-        </n-button>
+        <n-button size="tiny" type="primary" tertiary data-testid="market-retry" @click="retryInstruments"> 重试 </n-button>
       </div>
     </n-alert>
 
     <!-- 仅首次无数据用骨架；已有品种时任何刷新都不得遮罩列表（点击阻塞回归） -->
-    <div
-      v-if="firstLoading"
-      class="market-grid"
-      data-testid="market-loading"
-      aria-busy="true"
-    >
-      <div
-        v-for="n in 8"
-        :key="n"
-        class="market-skeleton-card"
-        aria-hidden="true"
-      >
+    <div v-if="firstLoading" class="market-grid" data-testid="market-loading" aria-busy="true">
+      <div v-for="n in 8" :key="n" class="market-skeleton-card" aria-hidden="true">
         <n-skeleton height="16px" width="45%" />
         <n-skeleton height="11px" width="30%" style="margin-top: 6px" />
         <n-skeleton height="22px" width="55%" style="margin-top: 10px" />
@@ -581,29 +533,17 @@ onUnmounted(() => {
           <span class="mg-title">{{ g.name }}</span>
           <span class="text-tertiary" style="font-size: 12px">{{ g.items.length }} 个品种</span>
         </div>
-        <MarketCardGrid
-          :items="g.items"
-          @open="_open"
-          @prefetch="_prefetchDetailOnHover"
-        />
+        <MarketCardGrid :items="g.items" @open="_open" @prefetch="_prefetchDetailOnHover" />
       </div>
-      <div
-        v-if="emptyNoInstruments"
-        class="market-empty text-tertiary"
-        data-testid="market-empty"
-      >
+      <div v-if="emptyNoInstruments" class="market-empty text-tertiary" data-testid="market-empty">
         <div class="market-empty-title">暂无可交易品种</div>
         <div class="market-empty-hint">请确认行情服务已启动，或稍后重新加载</div>
-        <n-button size="small" data-testid="market-empty-retry" @click="retryInstruments">
-          重新加载
-        </n-button>
+        <n-button size="small" data-testid="market-empty-retry" @click="retryInstruments"> 重新加载 </n-button>
       </div>
       <div v-else-if="emptyNoMatch" class="market-empty text-tertiary" data-testid="market-no-match">
         <div class="market-empty-title">未找到匹配品种</div>
         <div class="market-empty-hint">试试品种代码（如 rb）或中文名称（如 螺纹钢）</div>
-        <n-button size="small" data-testid="market-clear-search" @click="keyword = ''">
-          清除搜索
-        </n-button>
+        <n-button size="small" data-testid="market-clear-search" @click="keyword = ''"> 清除搜索 </n-button>
       </div>
     </template>
   </div>

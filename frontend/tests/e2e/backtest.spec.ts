@@ -147,9 +147,7 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
   await expect(scanModal.getByTestId("backtest-scan-candidate-count")).toContainText("候选 3 组");
   // 网格收敛为 1 组（默认 5,10,20），缩短同步扫描时间；日期留空 = 全部历史。
   await scanModal.getByTestId("backtest-scan-grid-values-0").locator("input").fill("5");
-  const scanRequest = page.waitForRequest(
-    (request) => request.url().includes("/api/backtest/scan") && request.method() === "POST",
-  );
+  const scanRequest = page.waitForRequest((request) => request.url().includes("/api/backtest/scan") && request.method() === "POST");
   await scanModal.getByRole("button", { name: "开始扫描" }).click();
   const scanBody = (await scanRequest).postDataJSON() as Record<string, unknown>;
   expect(scanBody.signal_intervals).toEqual(["day"]);
@@ -228,7 +226,13 @@ test("换月事件成本列：NOT_APPLICABLE 显示不适用，有值显示金�
           }),
         ],
       },
-      metrics: { total_pnl: "0", total_return_pct: "0", max_drawdown_pct: "0", sharpe: "0", win_rate_pct: "0" },
+      metrics: {
+        total_pnl: "0",
+        total_return_pct: "0",
+        max_drawdown_pct: "0",
+        sharpe: "0",
+        win_rate_pct: "0",
+      },
       signal_stats: {},
       equity_points: 0,
       trade_count: 0,
@@ -237,21 +241,11 @@ test("换月事件成本列：NOT_APPLICABLE 显示不适用，有值显示金�
     trades: [],
   };
 
-  await page.route(/\/api\/backtest\/runs$/, (route) =>
-    route.fulfill({ json: { runs: [summary] } }),
-  );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) =>
-    route.fulfill({ json: summary }),
-  );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) =>
-    route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }),
-  );
-  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) =>
-    route.fulfill({ json: { run_id: runId, points: [] } }),
-  );
-  await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) =>
-    route.fulfill({ json: report }),
-  );
+  await page.route(/\/api\/backtest\/runs$/, (route) => route.fulfill({ json: { runs: [summary] } }));
+  await page.route(new RegExp(`/api/backtest/runs/${runId}$`), (route) => route.fulfill({ json: summary }));
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/trades`), (route) => route.fulfill({ json: { run_id: runId, total: 0, trades: [] } }));
+  await page.route(new RegExp(`/api/backtest/runs/${runId}/equity`), (route) => route.fulfill({ json: { run_id: runId, points: [] } }));
+  await page.route(new RegExp(`/api/backtest/reports/${runId}$`), (route) => route.fulfill({ json: report }));
 
   await page.goto(`/backtest/${runId}`);
   await expect(page.getByText("换月事件（2）")).toBeVisible();

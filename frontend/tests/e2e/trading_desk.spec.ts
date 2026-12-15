@@ -4,14 +4,7 @@
  *  - 委托 Tab 只读（无撤单/改价按钮）。
  */
 import { expect, test } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  openTradingDeskTab,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, openTradingDeskTab, type MockHandle } from "./e2e_helpers";
 
 const A = mockAccount(101, "E2E-DESK-A", true);
 
@@ -24,10 +17,7 @@ async function prepare(page: import("@playwright/test").Page): Promise<MockHandl
 test.describe("R-26 路由与 Tab", () => {
   test("默认持仓；旧 /trading 与 /protective-orders 直接 404，侧栏无独立保护单", async ({ page }) => {
     const mock = await prepare(page);
-    const protectiveRequests = () =>
-      mock.tradeRequests
-        .map((item) => new URL(item).pathname)
-        .filter((path) => path.startsWith("/api/protective-orders"));
+    const protectiveRequests = () => mock.tradeRequests.map((item) => new URL(item).pathname).filter((path) => path.startsWith("/api/protective-orders"));
     await page.goto("/dashboard");
     await expect(page.getByTestId("trading-desk-tabs")).toBeVisible();
     await expect(page.getByTestId("desk-tab-positions")).toHaveAttribute("aria-selected", "true");

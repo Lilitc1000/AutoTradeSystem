@@ -14,11 +14,7 @@ export function parseSnapshotTime(value: string | null | undefined): number | nu
 }
 
 /** 快照是否陈旧：时间缺失按陈旧处理（无法证明新鲜）。 */
-export function isSnapshotStale(
-  value: string | null | undefined,
-  now: number = Date.now(),
-  thresholdMs: number = SNAPSHOT_STALE_MS,
-): boolean {
+export function isSnapshotStale(value: string | null | undefined, now: number = Date.now(), thresholdMs: number = SNAPSHOT_STALE_MS): boolean {
   const ts = parseSnapshotTime(value);
   if (ts === null) return true;
   return now - ts > thresholdMs;

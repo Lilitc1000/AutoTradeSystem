@@ -14,20 +14,9 @@
 import { createApiRequester, scopeQuery } from "./request";
 
 export type RollDirection = "LONG" | "SHORT";
-export type RollLegType =
-  | "CLOSE_OLD"
-  | "OPEN_NEW"
-  | "PROTECTIVE_CANCEL"
-  | "PROTECTIVE_REBUILD";
+export type RollLegType = "CLOSE_OLD" | "OPEN_NEW" | "PROTECTIVE_CANCEL" | "PROTECTIVE_REBUILD";
 export type RollLegGroup = "STRATEGY" | "MANUAL";
-export type RollLegStatus =
-  | "PENDING"
-  | "SUBMITTED"
-  | "PARTIAL"
-  | "FILLED"
-  | "REJECTED"
-  | "CANCELLED"
-  | "FAILED";
+export type RollLegStatus = "PENDING" | "SUBMITTED" | "PARTIAL" | "FILLED" | "REJECTED" | "CANCELLED" | "FAILED";
 export type RollPlanStatus =
   | "DETECTED"
   | "PRECHECK_BLOCKED"
@@ -202,17 +191,12 @@ export const rollsApi = {
         status: params?.status ?? undefined,
       }),
     ),
-  detail: (planId: string) =>
-    req<RollPlanView>("GET", `/${encodeURIComponent(planId)}`),
+  detail: (planId: string) => req<RollPlanView>("GET", `/${encodeURIComponent(planId)}`),
   /** dry_run 决定预检或创建；两种响应结构由 `dry_run` 字段区分。 */
-  create: (payload: RollCreatePayload) =>
-    req<RollCreateResponse>("POST", "", payload),
-  retry: (planId: string, payload: RollActionPayload = {}) =>
-    req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/retry`, payload),
-  manualResolve: (planId: string, reason: string) =>
-    req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/manual-resolve`, { reason }),
-  cancel: (planId: string, payload: RollActionPayload = {}) =>
-    req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/cancel`, payload),
+  create: (payload: RollCreatePayload) => req<RollCreateResponse>("POST", "", payload),
+  retry: (planId: string, payload: RollActionPayload = {}) => req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/retry`, payload),
+  manualResolve: (planId: string, reason: string) => req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/manual-resolve`, { reason }),
+  cancel: (planId: string, payload: RollActionPayload = {}) => req<RollActionResponse>("POST", `/${encodeURIComponent(planId)}/cancel`, payload),
 };
 
 export interface RollErrorDetail {
@@ -240,10 +224,7 @@ export function parseRollErrorDetail(error: unknown): RollErrorDetail {
     }
     if (detail && typeof detail === "object") {
       const record = detail as { code?: unknown; message?: unknown; context?: unknown };
-      const context =
-        record.context && typeof record.context === "object" && !Array.isArray(record.context)
-          ? (record.context as Record<string, unknown>)
-          : {};
+      const context = record.context && typeof record.context === "object" && !Array.isArray(record.context) ? (record.context as Record<string, unknown>) : {};
       return {
         code: typeof record.code === "string" ? record.code : null,
         message: typeof record.message === "string" ? record.message : null,

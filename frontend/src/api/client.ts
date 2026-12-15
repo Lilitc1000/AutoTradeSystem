@@ -42,9 +42,7 @@ export class ApiTimeoutError extends Error {
   readonly timeoutMs: number;
 
   constructor(path: string, timeoutMs: number) {
-    const seconds = Number.isInteger(timeoutMs / 1000)
-      ? String(timeoutMs / 1000)
-      : (timeoutMs / 1000).toFixed(1);
+    const seconds = Number.isInteger(timeoutMs / 1000) ? String(timeoutMs / 1000) : (timeoutMs / 1000).toFixed(1);
     super(`请求超时（${seconds} 秒），请检查网络后重试；提交类操作请先刷新确认结果`);
     this.name = "ApiTimeoutError";
     this.path = path;
@@ -83,13 +81,7 @@ function _headers(body: unknown, headers?: HeadersInit): HeadersInit | undefined
 /** 统一 fetch 入口：cookie 会话 + 默认超时 + 调用方取消。
  *  内部 AbortController 同时响应超时与外部 signal，确保两种取消都能中断底层请求。 */
 export async function apiFetch(path: string, options: ApiFetchOptions = {}): Promise<Response> {
-  const {
-    method = "GET",
-    body,
-    signal,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    headers,
-  } = options;
+  const { method = "GET", body, signal, timeoutMs = DEFAULT_TIMEOUT_MS, headers } = options;
   const controller = new AbortController();
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -135,10 +127,7 @@ function _defaultParseError(path: string): (status: number, text: string) => Err
 }
 
 /** fetch + JSON 解析 + 非 2xx 抛错；错误解析可由调用方覆盖。 */
-export async function apiRequest<T>(
-  path: string,
-  options: ApiRequestOptions = {},
-): Promise<T> {
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { parseError, ...fetchOptions } = options;
   const resp = await apiFetch(path, fetchOptions);
   if (!resp.ok) {
@@ -158,13 +147,7 @@ async function get<T>(path: string): Promise<T> {
 
 export const api = {
   /** 持仓：默认 page=1/limit=20；传 page/limit 时响应带 total。 */
-  positions: (
-    accountId?: number | null,
-    ownerId?: number | null,
-    aggregate = false,
-    page?: number,
-    limit?: number,
-  ) =>
+  positions: (accountId?: number | null, ownerId?: number | null, aggregate = false, page?: number, limit?: number) =>
     get<PositionsResponse>(
       `/trading/positions${scopeQuery(accountId, ownerId, aggregate, {
         page,

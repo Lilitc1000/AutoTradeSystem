@@ -11,13 +11,7 @@ export type LiquidityGroup = "GATE_500K" | "GATE_100K" | "RETAIL" | "UNKNOWN";
 export type RetailGrade = "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
 
 /** 散户评级原因码（后端 key，前端映射中文，不直接展示）。 */
-export type RetailReason =
-  | "TOP20"
-  | "RANK_21_40"
-  | "RANK_BEYOND_40"
-  | "NO_SCORE"
-  | "NOT_ELIGIBLE"
-  | "NO_MAPPING";
+export type RetailReason = "TOP20" | "RANK_21_40" | "RANK_BEYOND_40" | "NO_SCORE" | "NOT_ELIGIBLE" | "NO_MAPPING";
 
 /** 流动性元信息。审计字段（source_url 等）前端不展示。 */
 export interface LiquidityMeta {
@@ -72,14 +66,7 @@ export type QuoteSource = "tq" | "ctp";
 export type QuoteEnvironment = "LIVE" | "SIM";
 /** 质量：可执行 / 仿真可执行 / 仅展示 / 研究 / 已收盘 / 过期 / 不可用（设计 §7.2）。
  *  `closed` 是「已收盘」：价格/涨跌幅/走势保留展示，但不是实时行情、不可执行。 */
-export type QuoteQuality =
-  | "executable"
-  | "sim_executable"
-  | "display_only"
-  | "research_only"
-  | "closed"
-  | "stale"
-  | "unavailable";
+export type QuoteQuality = "executable" | "sim_executable" | "display_only" | "research_only" | "closed" | "stale" | "unavailable";
 /** quote_unavailable 原因码（设计 §7.4）。未知码按通用文案兜底，不直接展示给用户。 */
 export type QuoteUnavailableReason =
   | "NO_ACTIVE_ACCOUNT"
@@ -134,11 +121,7 @@ export interface MarketInterval {
 
 /** B-5：换月事件状态。NO_ROLL_DATA=事件文件缺失，NO_EVENT_DATA=该品种无事件，
  *  ROLL_DATA_INVALID=事件文件损坏；三者均按空列表处理，不伪造事件。 */
-export type RollEventStatus =
-  | "OK"
-  | "NO_EVENT_DATA"
-  | "NO_ROLL_DATA"
-  | "ROLL_DATA_INVALID";
+export type RollEventStatus = "OK" | "NO_EVENT_DATA" | "NO_ROLL_DATA" | "ROLL_DATA_INVALID";
 
 /** B-5：`GET /api/market/roll-events?symbol=` 单条换月事件。
  *  价格为后端 float 解析结果（缺失为 null）；只用于图表标记，不参与行情主链路。 */
@@ -206,18 +189,12 @@ export interface QuoteSnapshot {
 /** 行情域 request：错误保留相对 path 模板（供 errorText 兜底）。 */
 const req = createApiRequester("/api/market");
 
-export async function quotesBatch(
-  symbols: string[],
-  signal?: AbortSignal,
-): Promise<Record<string, QuoteSnapshot>> {
-  const data = await apiRequest<{ quotes: Record<string, QuoteSnapshot> }>(
-    `/api/market/quotes${queryString({ symbols: symbols.join(",") })}`,
-    {
-      signal,
-      // 批量行情错误保持旧文案，不带 detail（列表页静默重试）。
-      parseError: (status) => new Error(`quotes ${status}`),
-    },
-  );
+export async function quotesBatch(symbols: string[], signal?: AbortSignal): Promise<Record<string, QuoteSnapshot>> {
+  const data = await apiRequest<{ quotes: Record<string, QuoteSnapshot> }>(`/api/market/quotes${queryString({ symbols: symbols.join(",") })}`, {
+    signal,
+    // 批量行情错误保持旧文案，不带 detail（列表页静默重试）。
+    parseError: (status) => new Error(`quotes ${status}`),
+  });
   return data.quotes;
 }
 
@@ -227,11 +204,7 @@ export async function quotesBatch(
 export type ManualViewResult = Record<string, unknown>;
 
 export const marketApi = {
-  instruments: () =>
-    req<{ instruments: InstrumentItem[]; liquidity_meta: LiquidityMeta }>(
-      "GET",
-      "/instruments",
-    ),
+  instruments: () => req<{ instruments: InstrumentItem[]; liquidity_meta: LiquidityMeta }>("GET", "/instruments"),
   intervals: () => req<{ intervals: MarketInterval[] }>("GET", "/intervals"),
   /** 响应顶层 `source` 是数据层来源（parquet-* / none），**不是**单根 bar 的
    *  `BarRow.source`；页面不得把顶层 source 映射成 CTP/TQ 徽标。
@@ -250,11 +223,9 @@ export const marketApi = {
       hint?: string;
       has_more?: boolean;
     }>("GET", `/bars${queryString({ symbol, interval, limit, before, around })}`),
-  quote: (symbol: string) =>
-    req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
+  quote: (symbol: string) => req<QuoteSnapshot>("GET", `/quote${queryString({ symbol })}`),
   /** 登记/续租当前账号对该品种的 CTP 手动查看需求（后端 TTL 60s，前端 30s 续租）。 */
-  manualView: (payload: { account_id: number; symbol: string }) =>
-    req<ManualViewResult>("POST", "/ctp/manual-view", payload),
+  manualView: (payload: { account_id: number; symbol: string }) => req<ManualViewResult>("POST", "/ctp/manual-view", payload),
   /** B-5：当前品种的换月事件（登录用户只读）。失败/无数据均返回空事件，
    *  页面按 status 静默处理，不阻断行情主链路。 */
   rollEvents: (symbol: string, signal?: AbortSignal) =>

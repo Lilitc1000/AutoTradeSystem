@@ -11,11 +11,7 @@ import {
   tradeMarkerTone,
 } from "../src/lib/trade_markers";
 
-const BARS = [
-  { ts: "2026-11-10T09:00:00" },
-  { ts: "2026-11-10T09:01:00" },
-  { ts: "2026-11-10T09:02:00" },
-];
+const BARS = [{ ts: "2026-11-10T09:00:00" }, { ts: "2026-11-10T09:01:00" }, { ts: "2026-11-10T09:02:00" }];
 
 describe("alignTradeTsToBar（按当前周期定位）", () => {
   it("落在不晚于成交时间的最后一根 bar", () => {
@@ -84,46 +80,50 @@ describe("tradeMarkerTone（买红卖绿平灰）", () => {
 
 describe("buildTradeMarkers", () => {
   it("只保留当前品种，按成交时间排序并对齐当前周期", () => {
-    const markers = buildTradeMarkers(BARS, [
-      {
-        id: 2,
-        ts: "2026-11-10T09:01:20",
-        price: "3005",
-        symbol: "rb",
-        contract: "rb2701",
-        direction: "SHORT",
-        offset: "CLOSE",
-        pnl: "120",
-      },
-      {
-        id: 1,
-        ts: "2026-11-10T09:00:10",
-        price: "3000",
-        symbol: "rb",
-        contract: "rb2701",
-        direction: "LONG",
-        offset: "OPEN",
-        pnl: null,
-      },
-      {
-        id: 3,
-        ts: "2026-11-10T09:01:20",
-        price: "3005",
-        symbol: "cu",
-        contract: "cu2701",
-        direction: "LONG",
-        offset: "OPEN",
-      },
-      {
-        id: 4,
-        ts: "2026-11-01T09:00:00",
-        price: "2900",
-        symbol: "rb",
-        contract: "rb2701",
-        direction: "LONG",
-        offset: "OPEN",
-      },
-    ], "rb");
+    const markers = buildTradeMarkers(
+      BARS,
+      [
+        {
+          id: 2,
+          ts: "2026-11-10T09:01:20",
+          price: "3005",
+          symbol: "rb",
+          contract: "rb2701",
+          direction: "SHORT",
+          offset: "CLOSE",
+          pnl: "120",
+        },
+        {
+          id: 1,
+          ts: "2026-11-10T09:00:10",
+          price: "3000",
+          symbol: "rb",
+          contract: "rb2701",
+          direction: "LONG",
+          offset: "OPEN",
+          pnl: null,
+        },
+        {
+          id: 3,
+          ts: "2026-11-10T09:01:20",
+          price: "3005",
+          symbol: "cu",
+          contract: "cu2701",
+          direction: "LONG",
+          offset: "OPEN",
+        },
+        {
+          id: 4,
+          ts: "2026-11-01T09:00:00",
+          price: "2900",
+          symbol: "rb",
+          contract: "rb2701",
+          direction: "LONG",
+          offset: "OPEN",
+        },
+      ],
+      "rb",
+    );
 
     expect(markers.map((m) => m.trade_pk)).toEqual([1, 2]);
     expect(markers[0]).toMatchObject({
@@ -139,20 +139,58 @@ describe("buildTradeMarkers", () => {
   });
 
   it("无价格/无时间的脏数据被丢弃", () => {
-    const markers = buildTradeMarkers(BARS, [
-      { id: 9, ts: "2026-11-10T09:01:00", price: "", symbol: "rb" },
-    ], "rb");
+    const markers = buildTradeMarkers(BARS, [{ id: 9, ts: "2026-11-10T09:01:00", price: "", symbol: "rb" }], "rb");
     expect(markers).toHaveLength(0);
   });
 });
 
 describe("buildTradeMarkers 聚合（仅工作台抽屉启用）", () => {
   const trades = [
-    { id: 1, ts: "2026-11-10T09:01:05", price: "3000", symbol: "rb", contract: "rb2701", direction: "LONG", offset: "OPEN" },
-    { id: 2, ts: "2026-11-10T09:01:20", price: "3001", symbol: "rb", contract: "rb2701", direction: "LONG", offset: "OPEN" },
-    { id: 3, ts: "2026-11-10T09:01:40", price: "3002", symbol: "rb", contract: "rb2701", direction: "SHORT", offset: "CLOSE" },
-    { id: 4, ts: "2026-11-10T09:02:05", price: "3010", symbol: "rb", contract: "rb2701", direction: "LONG", offset: "OPEN" },
-    { id: 5, ts: "2026-11-10T09:02:10", price: "9999", symbol: "rb", contract: "rb2702", direction: "LONG", offset: "OPEN" },
+    {
+      id: 1,
+      ts: "2026-11-10T09:01:05",
+      price: "3000",
+      symbol: "rb",
+      contract: "rb2701",
+      direction: "LONG",
+      offset: "OPEN",
+    },
+    {
+      id: 2,
+      ts: "2026-11-10T09:01:20",
+      price: "3001",
+      symbol: "rb",
+      contract: "rb2701",
+      direction: "LONG",
+      offset: "OPEN",
+    },
+    {
+      id: 3,
+      ts: "2026-11-10T09:01:40",
+      price: "3002",
+      symbol: "rb",
+      contract: "rb2701",
+      direction: "SHORT",
+      offset: "CLOSE",
+    },
+    {
+      id: 4,
+      ts: "2026-11-10T09:02:05",
+      price: "3010",
+      symbol: "rb",
+      contract: "rb2701",
+      direction: "LONG",
+      offset: "OPEN",
+    },
+    {
+      id: 5,
+      ts: "2026-11-10T09:02:10",
+      price: "9999",
+      symbol: "rb",
+      contract: "rb2702",
+      direction: "LONG",
+      offset: "OPEN",
+    },
   ];
 
   it("同 (contract, bar_ts) 多成交合并为一个标记，显示笔数与首笔方向", () => {
@@ -195,8 +233,20 @@ describe("buildTradeMarkers 聚合（仅工作台抽屉启用）", () => {
 describe("buildRollMarkers（B-5 换月标记）", () => {
   it("事件时间对齐到不晚于事件的最后一根 bar，早于首根不画", () => {
     const markers = buildRollMarkers(BARS, [
-      { ts: "2026-11-10T09:01:30", old_contract: "rb2701", new_contract: "rb2705", old_price: 3000, new_price: 3020 },
-      { ts: "2026-11-10T08:59:59", old_contract: "rb2701", new_contract: "rb2705", old_price: 3000, new_price: 3020 },
+      {
+        ts: "2026-11-10T09:01:30",
+        old_contract: "rb2701",
+        new_contract: "rb2705",
+        old_price: 3000,
+        new_price: 3020,
+      },
+      {
+        ts: "2026-11-10T08:59:59",
+        old_contract: "rb2701",
+        new_contract: "rb2705",
+        old_price: 3000,
+        new_price: 3020,
+      },
     ]);
 
     expect(markers).toHaveLength(1);
@@ -215,29 +265,56 @@ describe("buildRollMarkers（B-5 换月标记）", () => {
 
   it("多事件按 bar 时间排序；新价缺失回退旧价，两边都缺失则跳过", () => {
     const markers = buildRollMarkers(BARS, [
-      { ts: "2026-11-10T09:02:10", old_contract: "rb2701", new_contract: "rb2709", old_price: 3010, new_price: null },
-      { ts: "2026-11-10T09:00:05", old_contract: "rb2612", new_contract: "rb2701", old_price: 2990, new_price: 3000 },
-      { ts: "2026-11-10T09:01:10", old_contract: "rb2705", new_contract: "rb2709", old_price: null, new_price: null },
+      {
+        ts: "2026-11-10T09:02:10",
+        old_contract: "rb2701",
+        new_contract: "rb2709",
+        old_price: 3010,
+        new_price: null,
+      },
+      {
+        ts: "2026-11-10T09:00:05",
+        old_contract: "rb2612",
+        new_contract: "rb2701",
+        old_price: 2990,
+        new_price: 3000,
+      },
+      {
+        ts: "2026-11-10T09:01:10",
+        old_contract: "rb2705",
+        new_contract: "rb2709",
+        old_price: null,
+        new_price: null,
+      },
     ]);
 
-    expect(markers.map((m) => m.ts)).toEqual([
-      "2026-11-10T09:00:00",
-      "2026-11-10T09:02:00",
-    ]);
+    expect(markers.map((m) => m.ts)).toEqual(["2026-11-10T09:00:00", "2026-11-10T09:02:00"]);
     expect(markers[0]).toMatchObject({ price: 3000, label: "换月 rb2612→rb2701" });
     // new_price 缺失时用 old_price 定位，仍保留换月文案
     expect(markers[1]).toMatchObject({ price: 3010, label: "换月 rb2701→rb2709" });
   });
 
   it("空 bars / 空事件返回空数组", () => {
-    expect(buildRollMarkers([], [
-      { ts: "2026-11-10T09:01:00", old_contract: "rb2701", new_contract: "rb2705", old_price: 1, new_price: 2 },
-    ])).toEqual([]);
+    expect(
+      buildRollMarkers(
+        [],
+        [
+          {
+            ts: "2026-11-10T09:01:00",
+            old_contract: "rb2701",
+            new_contract: "rb2705",
+            old_price: 1,
+            new_price: 2,
+          },
+        ],
+      ),
+    ).toEqual([]);
     expect(buildRollMarkers(BARS, [])).toEqual([]);
   });
 });
 
-describe("markerSignature（聚合成交主键集合）", () => {  const base = {
+describe("markerSignature（聚合成交主键集合）", () => {
+  const base = {
     ts: "2026-11-10T09:01:00",
     price: 3000,
     side: "LONG",

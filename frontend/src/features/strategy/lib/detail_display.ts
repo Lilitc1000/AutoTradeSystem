@@ -5,22 +5,14 @@
  */
 
 import type { DryRunErrorItem, StrategyInstance, StrategyKind } from "../../../api/strategies";
-import {
-  cooldownText,
-  irActionLabels,
-  irActionText,
-  irConditionText,
-  type IrDisplayAction,
-} from "../../../lib/strategy_ir";
+import { cooldownText, irActionLabels, irActionText, irConditionText, type IrDisplayAction } from "../../../lib/strategy_ir";
 import type { StrategyRunState } from "../../../lib/strategy_display";
 
 type IrRule = Record<string, unknown>;
 
 export function irRulesOf(detail: { ir?: Record<string, unknown> | null } | null): IrRule[] {
   const raw = detail?.ir?.rules;
-  return Array.isArray(raw)
-    ? raw.filter((item): item is IrRule => typeof item === "object" && item !== null)
-    : [];
+  return Array.isArray(raw) ? raw.filter((item): item is IrRule => typeof item === "object" && item !== null) : [];
 }
 
 export function irRuleOf(rules: IrRule[], ruleId: string): IrRule | null {
@@ -77,9 +69,7 @@ export function kindLabel(kind: StrategyKind | null | undefined): string {
   return "历史策略";
 }
 
-export function statusType(
-  status: string,
-): "default" | "success" | "warning" | "error" | "info" {
+export function statusType(status: string): "default" | "success" | "warning" | "error" | "info" {
   if (status === "RUNNING") return "success";
   if (status === "STARTING" || status === "RECOVERING") return "warning";
   if (status === "FAILED" || status === "ERROR") return "error";
@@ -111,9 +101,7 @@ export function frozenRiskText(inst: StrategyInstance): string {
 
 /** 错误来源定位：layer 单独以标签展示，这里只补充 symbol/rule 等定位信息。 */
 export function dryRunErrorScope(item: DryRunErrorItem): string {
-  return [item.symbol, item.rule_id]
-    .filter((value): value is string => Boolean(value))
-    .join(" · ");
+  return [item.symbol, item.rule_id].filter((value): value is string => Boolean(value)).join(" · ");
 }
 
 export interface OwnerTextOptions {
@@ -127,10 +115,7 @@ export interface StrategyOwnerFields {
 }
 
 /** 归属展示：不显示数字 ID；本人显示“我的策略”，admin 看他人显示 username。 */
-export function ownerText(
-  item: StrategyOwnerFields | null,
-  options: OwnerTextOptions,
-): string {
+export function ownerText(item: StrategyOwnerFields | null, options: OwnerTextOptions): string {
   if (!item) return "";
   const selfId = options.selfId;
   if (item.owner_id !== null && item.owner_id !== undefined && item.owner_id === selfId) {
@@ -148,7 +133,5 @@ export function fmtTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }

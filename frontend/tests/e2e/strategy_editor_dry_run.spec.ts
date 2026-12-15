@@ -13,13 +13,15 @@ import { DRY_RUN_FAIL, DRY_RUN_PASS } from "../helpers/strategy_dry_run";
 import { codeStrategyDetail, strategyInstance } from "./strategy_fixtures";
 import { resolveShotDir } from "./shot_dir";
 
-const SHOT_DIR = process.env.UI_SHOT_DIR
-  ? resolveShotDir(process.env.UI_SHOT_DIR, "strategy-editor-dry-run")
-  : null;
+const SHOT_DIR = process.env.UI_SHOT_DIR ? resolveShotDir(process.env.UI_SHOT_DIR, "strategy-editor-dry-run") : null;
 
 async function shot(page: Page, name: string): Promise<void> {
   if (!SHOT_DIR) return;
-  await page.screenshot({ path: join(SHOT_DIR, `${name}.png`), fullPage: true, animations: "disabled" });
+  await page.screenshot({
+    path: join(SHOT_DIR, `${name}.png`),
+    fullPage: true,
+    animations: "disabled",
+  });
 }
 
 const CODE_SOURCE = [
@@ -27,7 +29,7 @@ const CODE_SOURCE = [
   "",
   "class MainRule(Strategy):",
   "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:",
-  "        ctx.set_phase(\"观察\")",
+  '        ctx.set_phase("观察")',
 ].join("\n");
 
 const PARAM_SCHEMA = {
@@ -74,7 +76,12 @@ const IR_PLAN = {
   universe: { mode: "symbols", symbols: ["rb"] },
   timeframes: { execution: "1m", evaluation: ["15m"] },
   rules: [
-    { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
+    {
+      id: "main",
+      name: "主规则",
+      summary: "主规则",
+      execution: { timeframe: "1m", mode: "next_open" },
+    },
   ],
 };
 
@@ -142,9 +149,7 @@ async function installMocks(
     if (path === "/api/rolls") return route.fulfill({ json: { rolls: [] } });
     return route.fulfill({ json: { legs: [], events: [], risks: [] } });
   });
-  await page.route(/\/api\/strategies\/instances$/, (route) =>
-    route.fulfill({ json: { instances: state.instances } }),
-  );
+  await page.route(/\/api\/strategies\/instances$/, (route) => route.fulfill({ json: { instances: state.instances } }));
   await page.route(/\/api\/strategies\/dry-run$/, (route) => {
     state.dryRunBody = route.request().postDataJSON() as Record<string, unknown>;
     return route.fulfill({
@@ -171,8 +176,12 @@ async function installMocks(
     route.fulfill({
       json: {
         ...(options.detail ?? DETAIL),
-        instance_summary:
-          state.instanceSummary ?? { total: 0, running: 0, mixed: false, status: "stopped" },
+        instance_summary: state.instanceSummary ?? {
+          total: 0,
+          running: 0,
+          mixed: false,
+          status: "stopped",
+        },
       },
     }),
   );

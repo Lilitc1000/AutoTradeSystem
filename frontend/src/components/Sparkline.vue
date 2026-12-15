@@ -30,13 +30,7 @@ const xs = computed<number[] | null>(() => {
   if (vals.length < 2) return null;
   // 时间戳必须与数值一一对应且至少两个点；空数组/长度不符时退化均匀分布，
   // 否则 xs[i] 为 undefined，路径会渲染成 NaN。
-  if (
-    props.ts &&
-    props.ts.length === vals.length &&
-    props.ts.length > 1 &&
-    props.symbol &&
-    props.dayStart
-  ) {
+  if (props.ts && props.ts.length === vals.length && props.ts.length > 1 && props.symbol && props.dayStart) {
     const layout = sessionLayout(props.symbol);
     const out: number[] = [];
     for (const t of props.ts) {
@@ -66,9 +60,7 @@ const pts = computed(() => {
 const path = computed(() => {
   const p = pts.value;
   if (!p || p.length < 2) return "";
-  return p
-    .map((q, i) => `${i === 0 ? "M" : "L"}${q.x.toFixed(1)},${q.y.toFixed(1)}`)
-    .join(" ");
+  return p.map((q, i) => `${i === 0 ? "M" : "L"}${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ");
 });
 
 const up = computed<boolean | null>(() => {
@@ -79,19 +71,9 @@ const up = computed<boolean | null>(() => {
 </script>
 
 <template>
-  <svg
-    v-if="path"
-    :viewBox="`0 0 ${width ?? 120} ${height ?? 32}`"
-    class="sparkline"
-    role="img"
-  >
+  <svg v-if="path" :viewBox="`0 0 ${width ?? 120} ${height ?? 32}`" class="sparkline" role="img">
     <title>当日分时走势</title>
-    <path
-      :d="path"
-      fill="none"
-      :stroke="up === null ? 'var(--text-tertiary)' : up ? 'var(--up)' : 'var(--down)'"
-      stroke-width="1.5"
-    />
+    <path :d="path" fill="none" :stroke="up === null ? 'var(--text-tertiary)' : up ? 'var(--up)' : 'var(--down)'" stroke-width="1.5" />
   </svg>
   <span v-else class="text-tertiary">--</span>
 </template>

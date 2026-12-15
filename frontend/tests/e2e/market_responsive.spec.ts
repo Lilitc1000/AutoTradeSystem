@@ -80,100 +80,101 @@ function quote(symbol: string, last = "3000") {
  *  消息压力，又贴近真实每个品种 2.5 条/秒的价格点速率；同时统计实例数，
  *  用于断言列表页 SSE 连接数恒为 1。 */
 async function installQuoteBurst(page: Page): Promise<void> {
-  await page.addInitScript((symbols: string[]) => {
-    interface BurstWindow extends Window {
-      __atsEsInstances?: number;
-    }
-    const burstWindow = window as BurstWindow;
-    burstWindow.__atsEsInstances = 0;
+  await page.addInitScript(
+    (symbols: string[]) => {
+      interface BurstWindow extends Window {
+        __atsEsInstances?: number;
+      }
+      const burstWindow = window as BurstWindow;
+      burstWindow.__atsEsInstances = 0;
 
-    class BurstEventSource {
-      onopen: ((event: Event) => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      onerror: ((event: Event) => void) | null = null;
-      readyState = 1;
-      private timer: number | null = null;
-      private seq = 0;
-      private prices = new Map<string, number>();
+      class BurstEventSource {
+        onopen: ((event: Event) => void) | null = null;
+        onmessage: ((event: MessageEvent) => void) | null = null;
+        onerror: ((event: Event) => void) | null = null;
+        readyState = 1;
+        private timer: number | null = null;
+        private seq = 0;
+        private prices = new Map<string, number>();
 
-      constructor(url: string) {
-        burstWindow.__atsEsInstances = (burstWindow.__atsEsInstances ?? 0) + 1;
-        const match = /channels=([^&]*)/.exec(url);
-        const channels = match ? decodeURIComponent(match[1]).split(",") : [];
-        setTimeout(() => this.onopen?.(new Event("open")), 0);
-        if (!channels.includes("md.quotes.batch")) return;
-        this.timer = window.setInterval(() => {
-          this.seq += 1;
-          const changed = symbols[this.seq % symbols.length] ?? "rb";
-          this.prices.set(changed, 3000 + (this.seq % 400));
-          const quotes: Record<string, unknown> = {};
-          for (const symbol of symbols) {
-            quotes[symbol] = {
-              symbol,
-              ts: new Date().toISOString(),
-              last: String(this.prices.get(symbol) ?? 3000),
-              pre_settlement: "3000",
-              change_pct: 0,
-              avg: "3000",
-              volume: "100",
-              source: "tq",
-              quality: "display_only",
-              live: true,
-              account_id: null,
-            };
-          }
-          this.onmessage?.(
-            new MessageEvent("message", {
-              data: JSON.stringify({
-                channel: "md.quotes.batch",
-                payload: {
-                  type: "quotes.batch",
-                  source: "tq",
-                  count: symbols.length,
-                  ts: new Date().toISOString(),
-                  quotes,
-                },
+        constructor(url: string) {
+          burstWindow.__atsEsInstances = (burstWindow.__atsEsInstances ?? 0) + 1;
+          const match = /channels=([^&]*)/.exec(url);
+          const channels = match ? decodeURIComponent(match[1]).split(",") : [];
+          setTimeout(() => this.onopen?.(new Event("open")), 0);
+          if (!channels.includes("md.quotes.batch")) return;
+          this.timer = window.setInterval(() => {
+            this.seq += 1;
+            const changed = symbols[this.seq % symbols.length] ?? "rb";
+            this.prices.set(changed, 3000 + (this.seq % 400));
+            const quotes: Record<string, unknown> = {};
+            for (const symbol of symbols) {
+              quotes[symbol] = {
+                symbol,
+                ts: new Date().toISOString(),
+                last: String(this.prices.get(symbol) ?? 3000),
+                pre_settlement: "3000",
+                change_pct: 0,
+                avg: "3000",
+                volume: "100",
+                source: "tq",
+                quality: "display_only",
+                live: true,
+                account_id: null,
+              };
+            }
+            this.onmessage?.(
+              new MessageEvent("message", {
+                data: JSON.stringify({
+                  channel: "md.quotes.batch",
+                  payload: {
+                    type: "quotes.batch",
+                    source: "tq",
+                    count: symbols.length,
+                    ts: new Date().toISOString(),
+                    quotes,
+                  },
+                }),
               }),
-            }),
-          );
-        }, 4);
-      }
+            );
+          }, 4);
+        }
 
-      close(): void {
-        this.readyState = 2;
-        if (this.timer !== null) window.clearInterval(this.timer);
+        close(): void {
+          this.readyState = 2;
+          if (this.timer !== null) window.clearInterval(this.timer);
+        }
       }
-    }
-    Object.defineProperty(window, "EventSource", {
-      configurable: true,
-      writable: true,
-      value: BurstEventSource,
-    });
-  }, INSTRUMENTS.map((item) => item.symbol));
+      Object.defineProperty(window, "EventSource", {
+        configurable: true,
+        writable: true,
+        value: BurstEventSource,
+      });
+    },
+    INSTRUMENTS.map((item) => item.symbol),
+  );
 }
 
 /** 当日 09:00 起的历史分时（naive 本地时间）：保证 sparkline 无论当前是否在交易时段
  *  都能画出路径——否则收盘/夜盘间隙跑用例时走势区只有 `--`。 */
-function todaySeries(closes: number[]): { today_closes: number[]; today_ts: string[]; day_start: string } {
+function todaySeries(closes: number[]): {
+  today_closes: number[];
+  today_ts: string[];
+  day_start: string;
+} {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).getTime();
   const pad = (value: number) => String(value).padStart(2, "0");
   const today_ts = closes.map((_, index) => {
     const d = new Date(start + index * 60_000);
-    return (
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-      `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-    );
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` + `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   });
   const dayStart = today_ts[0]?.slice(0, 10) ?? "";
   return { today_closes: closes, today_ts, day_start: dayStart };
 }
 
 /** 只 mock 行情接口；slowInstrumentsMs > 0 时模拟慢 instruments 请求。 */
-async function installMarketMocks(
-  page: Page,
-  options: { slowInstrumentsMs?: number } = {},
-): Promise<void> {
+async function installMarketMocks(page: Page, options: { slowInstrumentsMs?: number } = {}): Promise<void> {
   const series = todaySeries([3000, 3002, 3001, 3004, 3003, 3005]);
   const instruments = INSTRUMENTS.map((item) => ({
     ...item,
@@ -233,9 +234,7 @@ async function installMarketMocks(
 }
 
 test.describe("行情列表响应性（慢加载 / 高频批量行情）", () => {
-  test("首次 instruments 慢请求：骨架后卡片可点击，高频 tick 期间进入详情不阻塞", async ({
-    page,
-  }) => {
+  test("首次 instruments 慢请求：骨架后卡片可点击，高频 tick 期间进入详情不阻塞", async ({ page }) => {
     await installQuoteBurst(page);
     await installMarketMocks(page, { slowInstrumentsMs: 1200 });
     await login(page);
@@ -292,11 +291,7 @@ test.describe("行情列表 SSE 连接数", () => {
       const target = window as TrackedWindow;
       target.__atsEsUrls = [];
       const Original = window.EventSource;
-      const Tracked = function (
-        this: unknown,
-        url: string | URL,
-        init?: EventSourceInit,
-      ): EventSource {
+      const Tracked = function (this: unknown, url: string | URL, init?: EventSourceInit): EventSource {
         target.__atsEsUrls?.push(String(url));
         return new Original(url, init);
       } as unknown as typeof EventSource;
@@ -311,13 +306,7 @@ test.describe("行情列表 SSE 连接数", () => {
     await page.goto("/market");
     await expect(page.getByTestId("market-card").first()).toBeVisible({ timeout: 10_000 });
 
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () => (window as Window & { __atsEsUrls?: string[] }).__atsEsUrls?.length ?? 0,
-        ),
-      )
-      .toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => (window as Window & { __atsEsUrls?: string[] }).__atsEsUrls?.length ?? 0)).toBeGreaterThan(0);
     const channels = await page.evaluate(() =>
       ((window as Window & { __atsEsUrls?: string[] }).__atsEsUrls ?? []).flatMap(
         (url) => new URL(url, location.origin).searchParams.get("channels")?.split(",") ?? [],
@@ -352,15 +341,11 @@ test.describe("行情列表 hover / 详情返回缓存", () => {
     await expect(rbCard).toBeVisible({ timeout: 10_000 });
 
     // 卡片任何时候都可交互（加载骨架/父级样式不得把 pointer-events 置 none）。
-    await expect
-      .poll(() => rbCard.evaluate((el) => getComputedStyle(el).pointerEvents))
-      .toBe("auto");
+    await expect.poll(() => rbCard.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("auto");
 
     await rbCard.hover();
     // .market-card:hover 的边框强调色（--accent #2f7cf6）必须真实生效。
-    await expect
-      .poll(() => rbCard.evaluate((el) => getComputedStyle(el).borderColor))
-      .toBe("rgb(47, 124, 246)");
+    await expect.poll(() => rbCard.evaluate((el) => getComputedStyle(el).borderColor)).toBe("rgb(47, 124, 246)");
 
     await rbCard.click();
     await expect(page).toHaveURL(/\/market\/rb$/);
@@ -382,12 +367,7 @@ test.describe("行情列表 hover / 详情返回缓存", () => {
         el.dataset.probe = String(index);
       });
     });
-    const probes = () =>
-      page.evaluate(() =>
-        Array.from(document.querySelectorAll<HTMLElement>(".market-card")).map(
-          (el) => el.dataset.probe ?? "",
-        ),
-      );
+    const probes = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(".market-card")).map((el) => el.dataset.probe ?? ""));
     const before = await probes();
     expect(before.length).toBeGreaterThan(10);
 
@@ -417,9 +397,7 @@ test.describe("行情列表 hover / 详情返回缓存", () => {
     // 返回后走势区已有 path：复用列表 tickSeries/缓存，而不是等下一个节拍从零重建。
     await expect(back.locator(".mc-spark svg")).toBeVisible();
     await back.hover();
-    await expect
-      .poll(() => back.evaluate((el) => getComputedStyle(el).borderColor))
-      .toBe("rgb(47, 124, 246)");
+    await expect.poll(() => back.evaluate((el) => getComputedStyle(el).borderColor)).toBe("rgb(47, 124, 246)");
     await back.click();
     await expect(page).toHaveURL(/\/market\/rb$/);
   });
@@ -437,24 +415,20 @@ test.describe("行情中心渲染优化（分批刷新 / content-visibility）",
 
     // 86 卡不全量布局：视口外卡片 content-visibility:auto，并声明固有尺寸占位。
     const first = cards.first();
-    await expect
-      .poll(() => first.evaluate((el) => getComputedStyle(el).contentVisibility))
-      .toBe("auto");
+    await expect.poll(() => first.evaluate((el) => getComputedStyle(el).contentVisibility)).toBe("auto");
     expect(await first.evaluate((el) => getComputedStyle(el).containIntrinsicSize)).not.toBe("");
 
     // 分批刷新：窗口到期后已执行帧、单帧耗时与待应用品种数都可从诊断读取。
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const diag = (window as Window & { __ATS_MARKET_DIAG__?: { listFrames?: number } })
-            .__ATS_MARKET_DIAG__;
+          const diag = (window as Window & { __ATS_MARKET_DIAG__?: { listFrames?: number } }).__ATS_MARKET_DIAG__;
           return diag?.listFrames ?? 0;
         }),
       )
       .toBeGreaterThan(0);
     const diag = await page.evaluate(() => {
-      const state = (window as Window & { __ATS_MARKET_DIAG__?: Record<string, unknown> })
-        .__ATS_MARKET_DIAG__;
+      const state = (window as Window & { __ATS_MARKET_DIAG__?: Record<string, unknown> }).__ATS_MARKET_DIAG__;
       return {
         frames: state?.listFrames,
         flushMs: state?.listFlushMs,
@@ -470,9 +444,7 @@ test.describe("行情中心渲染优化（分批刷新 / content-visibility）",
     await lastCard.scrollIntoViewIfNeeded();
     await expect(lastCard).toBeVisible();
     await lastCard.hover();
-    await expect
-      .poll(() => lastCard.evaluate((el) => getComputedStyle(el).borderColor))
-      .toBe("rgb(47, 124, 246)");
+    await expect.poll(() => lastCard.evaluate((el) => getComputedStyle(el).borderColor)).toBe("rgb(47, 124, 246)");
 
     await lastCard.click();
     await expect(page).toHaveURL(/\/market\/lh$/);

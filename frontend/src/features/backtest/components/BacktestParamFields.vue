@@ -60,11 +60,7 @@ function paramOptions(field: ParamField): SelectOption[] {
           style="width: 100%"
           @update:value="(value: number | null) => emit('set-param', field.key, value)"
         />
-        <n-input
-          v-else
-          :value="textValue(field)"
-          @update:value="(value: string) => emit('set-param', field.key, value)"
-        />
+        <n-input v-else :value="textValue(field)" @update:value="(value: string) => emit('set-param', field.key, value)" />
         <div v-if="field.description" class="field-hint">{{ field.description }}</div>
       </div>
     </n-form-item>
@@ -73,7 +69,19 @@ function paramOptions(field: ParamField): SelectOption[] {
 </template>
 
 <style scoped>
-.field-block { width: 100%; }
-.field-hint { margin-top: 4px; font-size: 11px; color: var(--text-tertiary); }
-.param-empty { padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-tertiary); font-size: 12px; }
+.field-block {
+  width: 100%;
+}
+.field-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.param-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
 </style>

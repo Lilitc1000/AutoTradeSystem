@@ -23,9 +23,7 @@ export function fmtTime(value: string | null | undefined): string {
 export function fmtNum(value: string | number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || value === "") return "-";
   const n = Number(value);
-  return Number.isFinite(n)
-    ? n.toLocaleString("zh-CN", { maximumFractionDigits: digits })
-    : String(value);
+  return Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: digits }) : String(value);
 }
 
 export function metricClass(value: string | number | null | undefined): string {

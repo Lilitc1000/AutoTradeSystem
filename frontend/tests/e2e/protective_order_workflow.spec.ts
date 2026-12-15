@@ -8,15 +8,7 @@
  *  K 线拖线为 canvas 交互，E2E 不覆盖（纯函数边界/对齐由 tests/protective.spec.ts 覆盖）。
  */
 import { expect, test, type Page } from "@playwright/test";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  mockProtectiveRow,
-  openTradingDeskTab,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, mockProtectiveRow, openTradingDeskTab, type MockHandle } from "./e2e_helpers";
 import { resolveShotDir } from "./shot_dir";
 
 /** 截图落盘到验收证据目录（容器内 /workspace/backend/...）。 */
@@ -64,10 +56,7 @@ async function installBarsMock(page: Page): Promise<void> {
 }
 
 /** 登录后安装保护单 mock（等待真实 dashboard 请求收尾，避免与 mock 抢路由）。 */
-async function installProtectiveMock(
-  page: Page,
-  configure?: (mock: MockHandle) => void,
-): Promise<MockHandle> {
+async function installProtectiveMock(page: Page, configure?: (mock: MockHandle) => void): Promise<MockHandle> {
   await page.waitForTimeout(500);
   const mock = await installMock(page, defaultMockState([mockAccount(101, "E2E-MOCK-A", true)]));
   mock.state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "2" }];
@@ -81,9 +70,7 @@ test.describe("S-06 更新止损价", () => {
   test("二次确认后 PATCH，成功读回新值", async ({ page }) => {
     await login(page);
     const mock = await installProtectiveMock(page);
-    mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 7, trigger_price: "2900" }),
-    );
+    mock.state.protectiveOrders.push(mockProtectiveRow({ id: 7, trigger_price: "2900" }));
 
     await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-row")).toHaveCount(1);
@@ -106,9 +93,7 @@ test.describe("S-06 更新止损价", () => {
   test("PATCH 失败：提示未生效、不展示 API 原文、保留旧值", async ({ page }) => {
     await login(page);
     const mock = await installProtectiveMock(page);
-    mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 8, trigger_price: "2900" }),
-    );
+    mock.state.protectiveOrders.push(mockProtectiveRow({ id: 8, trigger_price: "2900" }));
     mock.state.protectivePatchStatus = 422;
     mock.state.protectivePatchDetail = {
       detail: {
@@ -145,9 +130,7 @@ test.describe("S-06 更新止损价", () => {
   test("旧 trailing 数据只读可撤，无更新入口", async ({ page }) => {
     await login(page);
     const mock = await installProtectiveMock(page);
-    mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 9, trailing_mode: "TICKS", trail_distance: "20" }),
-    );
+    mock.state.protectiveOrders.push(mockProtectiveRow({ id: 9, trailing_mode: "TICKS", trail_distance: "20" }));
 
     await openTradingDeskTab(page, "protective");
     await expect(page.getByTestId("protective-legacy-readonly")).toBeVisible();
@@ -170,7 +153,8 @@ test.describe("S-06 更新止损价", () => {
   });
 });
 
-test.describe("S-05 保护单创建（详情页入口）", () => {  test("OCO 成组创建：方向只读、两次 POST 同一组", async ({ page }) => {
+test.describe("S-05 保护单创建（详情页入口）", () => {
+  test("OCO 成组创建：方向只读、两次 POST 同一组", async ({ page }) => {
     await login(page);
     const mock = await installProtectiveMock(page);
 
@@ -230,9 +214,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
   test("撤销保护单：居中二次确认含合约/类型/对象，不使用 window.confirm", async ({ page }) => {
     await login(page);
     const mock = await installProtectiveMock(page);
-    mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 12, quantity: "2" }),
-    );
+    mock.state.protectiveOrders.push(mockProtectiveRow({ id: 12, quantity: "2" }));
     let nativeDialogs = 0;
     page.on("dialog", async (dialog) => {
       nativeDialogs += 1;
@@ -261,8 +243,18 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
     await login(page);
     const mock = await installProtectiveMock(page);
     mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 21, kind: "STOP_LOSS", trigger_price: "2900", oco_group: "oco-e2e-1" }),
-      mockProtectiveRow({ id: 22, kind: "TAKE_PROFIT", trigger_price: "3100", oco_group: "oco-e2e-1" }),
+      mockProtectiveRow({
+        id: 21,
+        kind: "STOP_LOSS",
+        trigger_price: "2900",
+        oco_group: "oco-e2e-1",
+      }),
+      mockProtectiveRow({
+        id: 22,
+        kind: "TAKE_PROFIT",
+        trigger_price: "3100",
+        oco_group: "oco-e2e-1",
+      }),
     );
 
     await openTradingDeskTab(page, "protective");
@@ -274,10 +266,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
       .poll(() =>
         mock.tradeRequests.some((item) => {
           const url = new URL(item);
-          return (
-            url.pathname === "/api/protective-orders" &&
-            url.searchParams.get("oco_group") === "oco-e2e-1"
-          );
+          return url.pathname === "/api/protective-orders" && url.searchParams.get("oco_group") === "oco-e2e-1";
         }),
       )
       .toBe(true);
@@ -294,9 +283,7 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
 
     await expect.poll(() => mock.state.ocoPatchCalls.length).toBe(1);
     // R-12：整组改价只发一次 `/oco/{group}`，不得退化成逐腿 PATCH。
-    expect(mock.state.ocoPatchCalls).toEqual([
-      { group: "oco-e2e-1", body: { stop_loss_price: "2890", take_profit_price: "3110" } },
-    ]);
+    expect(mock.state.ocoPatchCalls).toEqual([{ group: "oco-e2e-1", body: { stop_loss_price: "2890", take_profit_price: "3110" } }]);
     expect(mock.state.protectivePatchCalls).toEqual([]);
     await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,890");
     await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,110");
@@ -306,8 +293,18 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
     await login(page);
     const mock = await installProtectiveMock(page);
     mock.state.protectiveOrders.push(
-      mockProtectiveRow({ id: 31, kind: "STOP_LOSS", trigger_price: "2900", oco_group: "oco-e2e-2" }),
-      mockProtectiveRow({ id: 32, kind: "TAKE_PROFIT", trigger_price: "3100", oco_group: "oco-e2e-2" }),
+      mockProtectiveRow({
+        id: 31,
+        kind: "STOP_LOSS",
+        trigger_price: "2900",
+        oco_group: "oco-e2e-2",
+      }),
+      mockProtectiveRow({
+        id: 32,
+        kind: "TAKE_PROFIT",
+        trigger_price: "3100",
+        oco_group: "oco-e2e-2",
+      }),
     );
     mock.state.protectivePatchStatus = 409;
     mock.state.protectivePatchDetail = {
@@ -330,17 +327,11 @@ test.describe("S-06 撤销与 OCO 组更新", () => {
     await expect(error).toContainText("OCO 组内存在非 ARMED 腿");
     await expect(error).toContainText("请刷新后确认");
     await expect(error).not.toContainText("API /protective-orders");
-    await page
-      .locator(".n-modal")
-      .filter({ hasText: "确认更新触发价" })
-      .getByRole("button", { name: "取消" })
-      .click();
+    await page.locator(".n-modal").filter({ hasText: "确认更新触发价" }).getByRole("button", { name: "取消" }).click();
     await expect(page.getByTestId("protective-row").nth(0)).toContainText("2,900");
     await expect(page.getByTestId("protective-row").nth(1)).toContainText("3,100");
     // 失败也只发一次成组请求、无逐腿 PATCH；mock 数据未被修改 → 读回旧值。
-    expect(mock.state.ocoPatchCalls).toEqual([
-      { group: "oco-e2e-2", body: { stop_loss_price: "2890" } },
-    ]);
+    expect(mock.state.ocoPatchCalls).toEqual([{ group: "oco-e2e-2", body: { stop_loss_price: "2890" } }]);
     expect(mock.state.protectivePatchCalls).toEqual([]);
     expect(mock.state.protectiveOrders.find((row) => row.id === 31)?.trigger_price).toBe("2900");
     expect(mock.state.protectiveOrders.find((row) => row.id === 32)?.trigger_price).toBe("3100");
@@ -353,10 +344,7 @@ async function installDetailMock(page: Page, configure?: (mock: MockHandle) => v
   await page.setViewportSize({ width: 1280, height: 720 });
   await login(page);
   await page.waitForTimeout(500);
-  const state = defaultMockState([
-    mockAccount(101, "E2E-MOCK-A", true),
-    mockAccount(102, "E2E-MOCK-B", false),
-  ]);
+  const state = defaultMockState([mockAccount(101, "E2E-MOCK-A", true), mockAccount(102, "E2E-MOCK-B", false)]);
   state.positionsByAccount[101] = [{ contract: "rb2701", direction: "LONG", quantity: "2" }];
   state.positionsByAccount[102] = [];
   const mock = await installMock(page, state);
@@ -365,11 +353,7 @@ async function installDetailMock(page: Page, configure?: (mock: MockHandle) => v
   return mock;
 }
 
-async function protectivePoint(
-  page: Page,
-  id = 7,
-  attr = "data-protective-points",
-): Promise<{ x: number; y: number; offsetX: number; offsetY: number }> {
+async function protectivePoint(page: Page, id = 7, attr = "data-protective-points"): Promise<{ x: number; y: number; offsetX: number; offsetY: number }> {
   const el = page.locator(".kline-dom");
   await expect(el).toHaveAttribute(attr, new RegExp(`${id}:`), { timeout: 15_000 });
   const raw = (await el.getAttribute(attr)) ?? "";
@@ -429,20 +413,14 @@ async function switchAccountUnderModal(page: Page, name: string): Promise<void> 
 }
 
 async function expectPointY(page: Page, expected: number, tolerance = 1): Promise<void> {
-  await expect
-    .poll(async () => (await protectivePoint(page, 7)).y, { timeout: 8_000 })
-    .toBeGreaterThanOrEqual(expected - tolerance);
-  await expect
-    .poll(async () => (await protectivePoint(page, 7)).y, { timeout: 8_000 })
-    .toBeLessThanOrEqual(expected + tolerance);
+  await expect.poll(async () => (await protectivePoint(page, 7)).y, { timeout: 8_000 }).toBeGreaterThanOrEqual(expected - tolerance);
+  await expect.poll(async () => (await protectivePoint(page, 7)).y, { timeout: 8_000 }).toBeLessThanOrEqual(expected + tolerance);
 }
 
 test.describe("S-05 K 线拖线与账号切换", () => {
   test("拖线二次确认、取消回弹、越界回弹；亮暗主题", async ({ page }) => {
     const mock = await installDetailMock(page, (handle) => {
-      handle.state.protectiveOrders.push(
-        mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }),
-      );
+      handle.state.protectiveOrders.push(mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }));
     });
     await page.goto("/market/rb");
     await expect(page.getByTestId("protective-entry")).toBeVisible({ timeout: 15_000 });
@@ -485,9 +463,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
 
   test("单腿拖线确认：只 PATCH 目标单一次，零 OCO 成组请求", async ({ page }) => {
     const mock = await installDetailMock(page, (handle) => {
-      handle.state.protectiveOrders.push(
-        mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }),
-      );
+      handle.state.protectiveOrders.push(mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }));
     });
     await page.goto("/market/rb");
     await expect(page.getByTestId("protective-entry")).toBeVisible({ timeout: 15_000 });
@@ -506,9 +482,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     expect(Number(call.body.trigger_price)).not.toBe(2990);
     expect(mock.state.ocoPatchCalls).toEqual([]);
     // 成功读回：mock 目标行已改为提交价，列表重拉后显示同一值。
-    expect(mock.state.protectiveOrders.find((row) => row.id === 7)?.trigger_price).toBe(
-      String(call.body.trigger_price),
-    );
+    expect(mock.state.protectiveOrders.find((row) => row.id === 7)?.trigger_price).toBe(String(call.body.trigger_price));
   });
 
   test("OCO 两腿同图拖一条：只 PATCH 被拖腿，兄弟腿不变、无成组", async ({ page }) => {
@@ -547,9 +521,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     expect(mock.state.protectivePatchCalls[0].id).toBe(7);
     expect(mock.state.ocoPatchCalls).toEqual([]);
     expect(mock.state.protectiveOrders.find((row) => row.id === 8)?.trigger_price).toBe("3100");
-    expect(mock.state.protectiveOrders.find((row) => row.id === 8)?.updated_at).toBe(
-      "2026-01-01T09:00:00",
-    );
+    expect(mock.state.protectiveOrders.find((row) => row.id === 8)?.updated_at).toBe("2026-01-01T09:00:00");
   });
 
   test("策略维护单在 K 线只读：无可拖点、拖拽不弹确认、不发 PATCH；手工单仍可拖", async ({ page }) => {
@@ -586,9 +558,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     // 手工保护单保持原有拖线流程：弹二次确认，取消后不发 PATCH
     await dragProtectiveLine(page, 18, 7);
     await expect(dragModal).toBeVisible();
-    await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText(
-      "止损价：2,990 →",
-    );
+    await expect(page.getByTestId("protective-drag-confirm-summary")).toContainText("止损价：2,990 →");
     await shot(page, "p1-manual-line-still-draggable");
     await page.getByRole("button", { name: "取消" }).click();
     await expect(dragModal).toBeHidden();
@@ -604,9 +574,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
 
   test("账号切换关闭详情页保护单弹窗/拖线确认框，并清空旧保护线", async ({ page }) => {
     await installDetailMock(page, (handle) => {
-      handle.state.protectiveOrders.push(
-        mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }),
-      );
+      handle.state.protectiveOrders.push(mockProtectiveRow({ id: 7, trigger_price: "2990", quantity: "2" }));
     });
     await page.goto("/market/rb");
     await expect(page.getByTestId("protective-entry")).toBeVisible({ timeout: 15_000 });
@@ -617,13 +585,13 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await expect(createModal).toBeVisible();
     await switchAccountUnderModal(page, "E2E-MOCK-B");
     await expect(createModal).toBeHidden();
-    await expect
-      .poll(async () => (await page.locator(".kline-dom").getAttribute("data-protective-points")) ?? "")
-      .toBe("");
+    await expect.poll(async () => (await page.locator(".kline-dom").getAttribute("data-protective-points")) ?? "").toBe("");
 
     // 切回 A：拖线确认框打开时切换账号 → 确认框关闭、待确认价格清空
     await switchAccountUnderModal(page, "E2E-MOCK-A");
-    await expect(page.locator(".kline-dom")).toHaveAttribute("data-protective-points", /7:/, { timeout: 15_000 });
+    await expect(page.locator(".kline-dom")).toHaveAttribute("data-protective-points", /7:/, {
+      timeout: 15_000,
+    });
     await dragProtectiveLine(page, 18);
     const dragModal = page.getByTestId("protective-drag-confirm-modal");
     await expect(dragModal).toBeVisible();
@@ -636,10 +604,7 @@ test.describe("S-05 K 线拖线与账号切换", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await login(page);
     await page.waitForTimeout(500);
-    const state = defaultMockState([
-      mockAccount(101, "E2E-MOCK-A", true),
-      mockAccount(102, "E2E-MOCK-B", false),
-    ]);
+    const state = defaultMockState([mockAccount(101, "E2E-MOCK-A", true), mockAccount(102, "E2E-MOCK-B", false)]);
     state.protectiveOrders.push(
       mockProtectiveRow({ id: 41, account_id: 101, contract: "rb2701", symbol: "rb" }),
       mockProtectiveRow({ id: 42, account_id: 102, contract: "hc2701", symbol: "hc" }),

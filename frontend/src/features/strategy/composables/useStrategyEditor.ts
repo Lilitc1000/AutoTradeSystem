@@ -9,21 +9,9 @@ import type { MessageApi } from "naive-ui";
 import { StrategyApiError, strategiesApi } from "../../../api/strategies";
 import type { StrategyDetail, StrategyVersion, StrategyVersionPayload } from "../../../api/strategies";
 import { buildParamFields, validateParamField } from "../../../lib/paramsSchema";
-import {
-  operationErrorMessage,
-  isDryRunFailure,
-} from "../../../lib/strategy_dry_run";
-import {
-  riskConfigErrorText,
-  riskFormFromLimits,
-  riskFormFromParams,
-  type RiskFormValue,
-} from "../../../lib/risk_limits";
-import {
-  buildVersionPayload as buildVersionPayloadFromState,
-  type StrategyBusyState,
-  type StrategyEditorTab,
-} from "../lib/detail_form";
+import { operationErrorMessage, isDryRunFailure } from "../../../lib/strategy_dry_run";
+import { riskConfigErrorText, riskFormFromLimits, riskFormFromParams, type RiskFormValue } from "../../../lib/risk_limits";
+import { buildVersionPayload as buildVersionPayloadFromState, type StrategyBusyState, type StrategyEditorTab } from "../lib/detail_form";
 
 export interface StrategyEditorOptions {
   detail: Ref<StrategyDetail | null>;
@@ -53,9 +41,7 @@ export function useStrategyEditor(options: StrategyEditorOptions) {
   const riskError = ref<string | null>(null);
   const editorTab = ref<StrategyEditorTab>("rules");
 
-  const schemaObject = computed<Record<string, unknown>>(
-    () => options.selected.value?.params_schema ?? {},
-  );
+  const schemaObject = computed<Record<string, unknown>>(() => options.selected.value?.params_schema ?? {});
   const paramFields = computed(() => buildParamFields(schemaObject.value));
 
   /** 表单值 = 版本 params 基底 + 用户编辑覆盖（含 schema 默认值）。
@@ -112,10 +98,7 @@ export function useStrategyEditor(options: StrategyEditorOptions) {
     editor.changelog = "";
     editor.paramValues = {};
     const isCurrent = version.version === options.currentVersion.value;
-    riskForm.value =
-      isCurrent && options.detail.value?.risk_limits
-        ? riskFormFromLimits(options.detail.value.risk_limits)
-        : riskFormFromParams(version.params);
+    riskForm.value = isCurrent && options.detail.value?.risk_limits ? riskFormFromLimits(options.detail.value.risk_limits) : riskFormFromParams(version.params);
   }
 
   function setFieldValue(key: string, value: unknown) {
@@ -161,11 +144,7 @@ export function useStrategyEditor(options: StrategyEditorOptions) {
   async function saveVersion() {
     if (!options.detail.value || !options.selected.value || options.busy.value) return;
     if (!options.canModifyVersion.value) {
-      options.message.warning(
-        options.legacy.value
-          ? "历史策略只读，不能保存新版本"
-          : "运行中实例存在，请先停止实例再保存新版本",
-      );
+      options.message.warning(options.legacy.value ? "历史策略只读，不能保存新版本" : "运行中实例存在，请先停止实例再保存新版本");
       return;
     }
     const payload = getPayload();
@@ -180,8 +159,7 @@ export function useStrategyEditor(options: StrategyEditorOptions) {
       options.dryRun.clearDryRunResult();
     } catch (e) {
       if (e instanceof StrategyApiError && e.code === "RISK_CONFIG_INVALID") {
-        riskError.value =
-          riskConfigErrorText(e.code) ?? operationErrorMessage(e, "风控配置不合法");
+        riskError.value = riskConfigErrorText(e.code) ?? operationErrorMessage(e, "风控配置不合法");
       } else {
         formError.value = operationErrorMessage(e, "保存失败，请稍后重试。");
         options.dryRun.showMutationDryRunFailure(e);

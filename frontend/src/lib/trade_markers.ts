@@ -75,10 +75,7 @@ function _time(value: string): number {
 /** 成交时间 → 当前周期 bar 时间（正序 bars；找不到返回 null）。
  *  晚于最后一根（盘中实时成交）归到最后一根。
  *  二分查找：20k 根历史 × 数百成交时不再逐根扫描（K 线卡顿优化）。 */
-export function alignTradeTsToBar(
-  bars: TradeMarkerBar[],
-  tradeTs: string,
-): string | null {
+export function alignTradeTsToBar(bars: TradeMarkerBar[], tradeTs: string): string | null {
   if (bars.length === 0) return null;
   const target = _time(tradeTs);
   if (!Number.isFinite(target)) return null;
@@ -90,10 +87,7 @@ export function alignTradeTsToBar(
 /** 成交时间 → 视窗定位 bar：早于第一根时取最近的第一根（只用于视窗定位，
  *  不用于画标记——标记仍用 `alignTradeTsToBar`，避免把范围外成交钉在图内冒充）。
  *  晚于最后一根归最后一根；空 bars / 非法时间返回 null。 */
-export function locateTradeBar(
-  bars: TradeMarkerBar[],
-  tradeTs: string,
-): string | null {
+export function locateTradeBar(bars: TradeMarkerBar[], tradeTs: string): string | null {
   if (bars.length === 0) return null;
   const target = _time(tradeTs);
   if (!Number.isFinite(target)) return null;
@@ -119,10 +113,7 @@ export function tradeMarkerLabel(direction: string | null | undefined, offset: s
 }
 
 /** 标记色：买红、卖绿、平灰、换月橙（V21）。 */
-export function tradeMarkerTone(
-  direction: string | null | undefined,
-  offset: string | null | undefined,
-): TradeMarkerTone {
+export function tradeMarkerTone(direction: string | null | undefined, offset: string | null | undefined): TradeMarkerTone {
   const isClose = offset === "CLOSE" || offset === "CLOSE_TODAY" || offset === "CLOSE_YESTERDAY";
   if (isClose) return "flat";
   if (offset === "OPEN") {
@@ -175,8 +166,7 @@ export function buildTradeMarkers(
       _barKey: `${contract}|${ts}`,
     });
   }
-  const byTime = (a: TradeMarkerData, b: TradeMarkerData) =>
-    (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk;
+  const byTime = (a: TradeMarkerData, b: TradeMarkerData) => (_time(a.ts) || 0) - (_time(b.ts) || 0) || a.trade_pk - b.trade_pk;
   if (!options.aggregate) {
     return raw
       .map(({ _barKey, ...marker }) => {
@@ -215,10 +205,7 @@ export function buildTradeMarkers(
 
 /** B-5：换月事件源直接复用 API 契约类型，避免前端维护第二份结构。
  *  这里用 Pick 只声明 buildRollMarkers 真正读取的字段。 */
-export type RollEventSource = Pick<
-  RollEvent,
-  "ts" | "old_contract" | "new_contract" | "old_price" | "new_price" | "source" | "verified"
->;
+export type RollEventSource = Pick<RollEvent, "ts" | "old_contract" | "new_contract" | "old_price" | "new_price" | "source" | "verified">;
 
 function _price(value: number | null | undefined): number | null {
   if (value === null || value === undefined) return null;
@@ -235,10 +222,7 @@ function _price(value: number | null | undefined): number | null {
  *  - side/offset 固定 ROLL，`tradeMarkerTone` 据此返回 roll（橙色）；
  *  - 不设置 `trade_pk`：KLineChart 只给带主键的标记建点击热区。
  */
-export function buildRollMarkers(
-  bars: TradeMarkerBar[],
-  events: readonly RollEventSource[],
-): ChartMarker[] {
+export function buildRollMarkers(bars: TradeMarkerBar[], events: readonly RollEventSource[]): ChartMarker[] {
   const markers: ChartMarker[] = [];
   for (const event of events) {
     const ts = alignTradeTsToBar(bars, event.ts);
@@ -266,15 +250,11 @@ export function markerSignature(markers: readonly ChartMarker[] | null | undefin
   if (!markers || markers.length === 0) return "";
   const parts: string[] = [];
   for (const marker of markers) {
-    const pks = marker.trade_pks && marker.trade_pks.length > 0
-      ? [...marker.trade_pks].sort((a, b) => a - b).join(",")
-      : "";
+    const pks = marker.trade_pks && marker.trade_pks.length > 0 ? [...marker.trade_pks].sort((a, b) => a - b).join(",") : "";
     parts.push(
       `${marker.ts}|${marker.price}|${marker.side}|${marker.offset}|${marker.label ?? ""}|${
         marker.trade_pk ?? ""
-      }|${marker.count ?? ""}|${marker.marker_key ?? ""}|${marker.pnl ?? ""}|${
-        marker.contract ?? ""
-      }|${marker.reason ?? ""}|${pks}`,
+      }|${marker.count ?? ""}|${marker.marker_key ?? ""}|${marker.pnl ?? ""}|${marker.contract ?? ""}|${marker.reason ?? ""}|${pks}`,
     );
   }
   return parts.join(";");

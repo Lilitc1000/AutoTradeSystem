@@ -18,14 +18,7 @@
 
 import { defineStore } from "pinia";
 import { ref, toRaw, watch } from "vue";
-import {
-  marketApi,
-  quotesBatch,
-  type BarRow,
-  type InstrumentItem,
-  type QuoteEnvironment,
-  type QuoteSnapshot,
-} from "../api/market";
+import { marketApi, quotesBatch, type BarRow, type InstrumentItem, type QuoteEnvironment, type QuoteSnapshot } from "../api/market";
 import { subscribeStream } from "../api/stream";
 import { mergeTickQuote, quoteChangePct, quoteTsMs, restSnapshotIsCurrent } from "../lib/quote";
 import {
@@ -53,6 +46,8 @@ import { createRealtimeFlush } from "./market/realtime_flush";
 import { createQuoteWorker } from "./market/quote_worker";
 import { createBulkWatch } from "./market/bulk_watch";
 
+/** 行情 store 公开常量出口（文档契约与单测共享）。
+ *  @public 这些常量是页面/store/单测的既有契约，改值需同步文档与单测。 */
 export {
   BAR_EVENT_CHANNELS,
   BULK_TICK_FLUSH_MS,
@@ -173,10 +168,7 @@ export const useMarketStore = defineStore("market", () => {
    * （例如收盘/过期/恢复可执行）。价格、时间、盘口等实时字段必须保留 tick 值；
    * 跨源（source 变化）时不拼接，整条跳过等下一轮更新。
    */
-  function _mergeOlderRest(
-    previous: QuoteSnapshot | undefined,
-    incoming: QuoteSnapshot,
-  ): QuoteSnapshot | null {
+  function _mergeOlderRest(previous: QuoteSnapshot | undefined, incoming: QuoteSnapshot): QuoteSnapshot | null {
     if (!previous) return incoming;
     if (
       incoming.source !== null &&
@@ -216,16 +208,13 @@ export const useMarketStore = defineStore("market", () => {
     worker: {
       start: () => workerRef.current?.start() ?? false,
       dispose: () => workerRef.current?.dispose(),
-      postFrame: (raw, symbols, watchSet, seq, epoch) =>
-        workerRef.current?.postFrame(raw, symbols, watchSet, seq, epoch),
+      postFrame: (raw, symbols, watchSet, seq, epoch) => workerRef.current?.postFrame(raw, symbols, watchSet, seq, epoch),
       resetBroken: () => workerRef.current?.resetBroken(),
     },
   });
   workerRef.current = createQuoteWorker({
-    handleRaw: (raw, symbols, watchSet, seq, epoch) =>
-      bulk.handleRaw(raw, symbols, watchSet, seq, epoch),
-    applyQuotes: (batchQuotes, watchSet, keys) =>
-      bulk.applyBatchQuotes(batchQuotes, watchSet, keys),
+    handleRaw: (raw, symbols, watchSet, seq, epoch) => bulk.handleRaw(raw, symbols, watchSet, seq, epoch),
+    applyQuotes: (batchQuotes, watchSet, keys) => bulk.applyBatchQuotes(batchQuotes, watchSet, keys),
     currentBulkSeq: () => bulk.bulkSeq(),
     currentEpoch: () => _epoch,
   });
@@ -266,11 +255,9 @@ export const useMarketStore = defineStore("market", () => {
     if (bulkSymbols !== null) bulk.watchQuotes(bulkSymbols);
   }
 
-  watch(
-    [() => useTradeAccountsStore().activeId, _activeEnvironment],
-    _resetForAccountChange,
-    { flush: "sync" },
-  );
+  watch([() => useTradeAccountsStore().activeId, _activeEnvironment], _resetForAccountChange, {
+    flush: "sync",
+  });
 
   async function loadInstruments() {
     loading.value = true;
@@ -409,26 +396,15 @@ export const useMarketStore = defineStore("market", () => {
       // 同 key 已有更新请求返回：旧响应直接丢弃，不得覆盖新结果。
       if (_barRequestSeq.get(key) !== seq) return null;
       // 首屏只拉尾部窗口；调用方传更大 limit 时同样按默认页截断。
-      const restBars =
-        result.bars.length > BARS_PER_KEY_CAP
-          ? result.bars.slice(result.bars.length - BARS_PER_KEY_CAP)
-          : result.bars;
+      const restBars = result.bars.length > BARS_PER_KEY_CAP ? result.bars.slice(result.bars.length - BARS_PER_KEY_CAP) : result.bars;
       const existing = bars.value[key];
-      const tail = mergeBarsAfterRest(
-        restBars,
-        existing,
-        _barFinalized.get(key),
-        _barLiveTs.get(key) ?? null,
-      );
+      const tail = mergeBarsAfterRest(restBars, existing, _barFinalized.get(key), _barLiveTs.get(key) ?? null);
       // REST 尾部重载不得丢弃用户已向前加载的更早历史（只拼接严格更早的行）。
       const merged = capBarsHistory(mergeLoadedHistory(existing, tail));
       // REST 历史默认已落盘（final）：登记末窗口 ts，后续同 ts forming 不得覆盖。
       // 例外：后端 day forming 行显式 final=false，不能登记（否则 SSE 同日
       // forming 会被误判为覆盖 final，导致日 K 盘中停在旧值）。
-      _barFinalized.set(
-        key,
-        finalizedAfterRest(merged, restBars, _barFinalized.get(key)),
-      );
+      _barFinalized.set(key, finalizedAfterRest(merged, restBars, _barFinalized.get(key)));
       _barHasMore.set(key, result.has_more === true);
       // 按 key 就地写：其他周期/品种的 bars 更新不会让本图 computed 失效。
       bars.value[key] = merged;
@@ -451,12 +427,7 @@ export const useMarketStore = defineStore("market", () => {
    * - 只前置、不动现有元素对象：SSE 已更新的末根/最新行不得被旧 REST 覆盖；
    * - 返回本次实际前置的页（时间升序），供图表窗口 prepend。
    */
-  async function loadOlderBars(
-    symbol: string,
-    interval: string,
-    beforeTs: string,
-    limit = BARS_PER_KEY_CAP,
-  ) {
+  async function loadOlderBars(symbol: string, interval: string, beforeTs: string, limit = BARS_PER_KEY_CAP) {
     const key = `${symbol}@${interval}`;
     // 后端已明确没有更早历史：不再发空请求（重试走 loadBars/重新进入）。
     if ((_barHasMore.get(key) ?? true) === false) {
@@ -516,11 +487,7 @@ export const useMarketStore = defineStore("market", () => {
     const tradeAccounts = useTradeAccountsStore();
     const activeId = tradeAccounts.activeId;
     // 账号隔离：tick 带其他账号 id（含无 active 账号时）直接拒绝。
-    if (
-      tick.account_id !== null &&
-      tick.account_id !== undefined &&
-      tick.account_id !== activeId
-    ) {
+    if (tick.account_id !== null && tick.account_id !== undefined && tick.account_id !== activeId) {
       return;
     }
     // 按 source 分流——TQ tick 不得覆盖 CTP 主报价；两源不同即整块切换，
@@ -612,9 +579,7 @@ export const useMarketStore = defineStore("market", () => {
     _watchedSymbol = symbol;
     // 跨交易日重新激活/切品种：旧交易日的 tickSeries 残留点不得进入当前分时。
     _pruneStaleTickSeries(symbol);
-    _watchedIntervals = new Set(
-      intervals.length > 0 ? intervals : DEFAULT_REALTIME_INTERVALS,
-    );
+    _watchedIntervals = new Set(intervals.length > 0 ? intervals : DEFAULT_REALTIME_INTERVALS);
     // 重新进入/切换品种：诊断计数从头统计，现场判断当前品种的合并效果。
     resetMarketDiag();
     const epoch = _epoch;

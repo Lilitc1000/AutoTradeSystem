@@ -12,12 +12,7 @@
  *  - comparable=true、未知 slippage_mode 不回显英文、窄屏布局各一条用例。
  */
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
-import {
-  costPayloadFixture as NEW_COST,
-  costTradesFixture as NEW_TRADES,
-  type CostPayload,
-  type TradePayload,
-} from "./backtest_cost_fixtures";
+import { costPayloadFixture as NEW_COST, costTradesFixture as NEW_TRADES, type CostPayload, type TradePayload } from "./backtest_cost_fixtures";
 import { login } from "./e2e_helpers";
 
 const NEW_RUN = "bt-cost-new";
@@ -60,9 +55,7 @@ const PARTIAL_TRADES: TradePayload[] = [
 /** 可比成本快照：comparable=true 且来源全为券商结算单。 */
 const COMPARABLE_COST: CostPayload = {
   ...NEW_COST,
-  profile_versions: [
-    { symbol: "rb", version: 5, effective_from: "2026-10-01", source: "BROKER_SETTLEMENT" },
-  ],
+  profile_versions: [{ symbol: "rb", version: 5, effective_from: "2026-10-01", source: "BROKER_SETTLEMENT" }],
   margin_peak: "222222.00",
   comparable: true,
 };
@@ -86,7 +79,12 @@ const RUNS: Record<string, MockRun> = {
     configCost: NEW_COST,
     trades: NEW_TRADES,
   },
-  [LEGACY_RUN]: { run_id: LEGACY_RUN, status: "SUCCEEDED", universe: ["rb"], trades: LEGACY_TRADES },
+  [LEGACY_RUN]: {
+    run_id: LEGACY_RUN,
+    status: "SUCCEEDED",
+    universe: ["rb"],
+    trades: LEGACY_TRADES,
+  },
   [PARTIAL_RUN]: {
     run_id: PARTIAL_RUN,
     status: "SUCCEEDED",
@@ -205,14 +203,22 @@ async function installBacktestMock(page: Page): Promise<void> {
     if (tradesMatch) {
       const run = RUNS[tradesMatch[1]];
       if (!run) return route.fulfill({ status: 404, json: { detail: "not found" } });
-      return route.fulfill({ json: { run_id: run.run_id, total: run.trades.length, trades: run.trades } });
+      return route.fulfill({
+        json: { run_id: run.run_id, total: run.trades.length, trades: run.trades },
+      });
     }
     const reportMatch = /^\/api\/backtest\/reports\/([^/]+)$/.exec(path);
     if (reportMatch) {
       const run = RUNS[reportMatch[1]];
       if (!run) return route.fulfill({ status: 404, json: { detail: "not found" } });
       return route.fulfill({
-        json: { run_id: run.run_id, status: run.status, error: null, report: report(run), trades: run.trades },
+        json: {
+          run_id: run.run_id,
+          status: run.status,
+          error: null,
+          report: report(run),
+          trades: run.trades,
+        },
       });
     }
     const runMatch = /^\/api\/backtest\/runs\/([^/]+)$/.exec(path);
@@ -234,9 +240,7 @@ async function rightGap(inner: Locator, outer: Locator): Promise<number> {
 
 /** 页面级水平溢出像素（>0 = 页面横滚）。 */
 async function pageHorizontalOverflow(page: Page): Promise<number> {
-  return page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
+  return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 }
 
 /** 元素按行分组后的高度，用于校验同一 grid 行内卡片等高。 */
@@ -252,7 +256,7 @@ async function rowHeights(locator: Locator): Promise<Map<number, number[]>> {
   return rows;
 }
 
-/** 拦截 Blob 生成，读取导出的文件文本；不改页面导出实现。 */async function captureNextBlobText(
+/** 拦截 Blob 生成，读取导出的文件文本；不改页面导出实现。 */ async function captureNextBlobText(
   page: Page,
   marker = "slippage_cost",
 ): Promise<() => Promise<string>> {
@@ -268,9 +272,7 @@ async function rowHeights(locator: Locator): Promise<Map<number, number[]>> {
     };
   });
   return async () => {
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __blobText: string | null }).__blobText ?? ""))
-      .toContain(marker);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __blobText: string | null }).__blobText ?? "")).toContain(marker);
     return page.evaluate(() => (window as unknown as { __blobText: string | null }).__blobText ?? "");
   };
 }
@@ -350,20 +352,8 @@ test.describe("回测成本披露", () => {
     await downloadPromise;
     const csv = (await readCsv()).replace(/^\uFEFF/, "");
     const lines = csv.split("\n");
-    expect(lines[0]).toBe(
-      "ts,symbol,contract,direction,offset,quantity,price,commission,pnl,slippage_cost",
-    );
-    expect(lines[1].split(",").slice(0, 9)).toEqual([
-      '"2026-10-10T09:05:00+08:00"',
-      '"rb"',
-      '"rb2701"',
-      '"LONG"',
-      '"OPEN"',
-      '"2"',
-      '"3800"',
-      '"12.34"',
-      '""',
-    ]);
+    expect(lines[0]).toBe("ts,symbol,contract,direction,offset,quantity,price,commission,pnl,slippage_cost");
+    expect(lines[1].split(",").slice(0, 9)).toEqual(['"2026-10-10T09:05:00+08:00"', '"rb"', '"rb2701"', '"LONG"', '"OPEN"', '"2"', '"3800"', '"12.34"', '""']);
     expect(lines[1].endsWith('"5.00"')).toBe(true);
     expect(lines[3].endsWith('""')).toBe(true);
 

@@ -5,16 +5,7 @@
  *  不渲染撤单/改价按钮、不发写请求（INV-ARCH-14）。
  */
 import { computed, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDataTable,
-  NEmpty,
-  NInput,
-  NPagination,
-  NSelect,
-  NSpin,
-} from "naive-ui";
+import { NAlert, NButton, NDataTable, NEmpty, NInput, NPagination, NSelect, NSpin } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
 import type { Order } from "../../../api/types";
 import { errorText } from "../../../lib/errors";
@@ -67,17 +58,21 @@ const offsetOptions = [
   { label: "平仓", value: "CLOSE" },
 ];
 
-watch(scopeKey, () => {
-  // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
-  contractFilter.value = "";
-  statusFilter.value = null;
-  directionFilter.value = null;
-  offsetFilter.value = null;
-  detailOpen.value = false;
-  detailOrder.value = null;
-  bind();
-  ensureLoaded();
-}, { immediate: true });
+watch(
+  scopeKey,
+  () => {
+    // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
+    contractFilter.value = "";
+    statusFilter.value = null;
+    directionFilter.value = null;
+    offsetFilter.value = null;
+    detailOpen.value = false;
+    detailOrder.value = null;
+    bind();
+    ensureLoaded();
+  },
+  { immediate: true },
+);
 
 watch(
   () => props.active,
@@ -129,9 +124,33 @@ const columns = computed<DataTableColumns<Order>>(() => [
           data-testid="all-orders-contract-filter"
           @keyup.enter="applyFilter"
         />
-        <n-select v-model:value="statusFilter" size="small" clearable :options="statusOptions" placeholder="全部状态" style="width: 130px" data-testid="all-orders-status" />
-        <n-select v-model:value="directionFilter" size="small" clearable :options="directionOptions" placeholder="方向" style="width: 100px" data-testid="all-orders-direction" />
-        <n-select v-model:value="offsetFilter" size="small" clearable :options="offsetOptions" placeholder="开平" style="width: 100px" data-testid="all-orders-offset" />
+        <n-select
+          v-model:value="statusFilter"
+          size="small"
+          clearable
+          :options="statusOptions"
+          placeholder="全部状态"
+          style="width: 130px"
+          data-testid="all-orders-status"
+        />
+        <n-select
+          v-model:value="directionFilter"
+          size="small"
+          clearable
+          :options="directionOptions"
+          placeholder="方向"
+          style="width: 100px"
+          data-testid="all-orders-direction"
+        />
+        <n-select
+          v-model:value="offsetFilter"
+          size="small"
+          clearable
+          :options="offsetOptions"
+          placeholder="开平"
+          style="width: 100px"
+          data-testid="all-orders-offset"
+        />
         <n-button size="small" type="primary" tertiary data-testid="all-orders-apply" @click="applyFilter">查询</n-button>
       </div>
       <span class="total-hint num" data-testid="all-orders-total">共 {{ list.total.value }} 条</span>
@@ -152,25 +171,9 @@ const columns = computed<DataTableColumns<Order>>(() => [
 
     <n-spin :show="list.loading.value && !list.hasData.value" class="tab-table-wrap">
       <n-empty v-if="!hasScope" description="未激活交易账号" data-testid="all-orders-empty" />
-      <n-empty
-        v-else-if="list.error.value && !list.hasData.value"
-        description="委托数据加载失败，请重试"
-        data-testid="all-orders-error-empty"
-      />
-      <n-empty
-        v-else-if="list.loaded.value && list.total.value === 0"
-        description="暂无委托"
-        data-testid="all-orders-empty"
-      />
-      <n-data-table
-        v-else
-        :columns="columns"
-        :data="list.rows.value"
-        :bordered="false"
-        size="small"
-        :scroll-x="1040"
-        :style="{ minHeight: '80px' }"
-      />
+      <n-empty v-else-if="list.error.value && !list.hasData.value" description="委托数据加载失败，请重试" data-testid="all-orders-error-empty" />
+      <n-empty v-else-if="list.loaded.value && list.total.value === 0" description="暂无委托" data-testid="all-orders-empty" />
+      <n-data-table v-else :columns="columns" :data="list.rows.value" :bordered="false" size="small" :scroll-x="1040" :style="{ minHeight: '80px' }" />
     </n-spin>
 
     <div v-if="hasScope && list.total.value > 0" class="tab-pager">

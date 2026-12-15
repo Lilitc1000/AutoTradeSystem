@@ -3,12 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { barIndexAtOrBefore } from "../src/lib/bar_lookup";
 
-const BARS = [
-  { ts: "2026-11-10T09:00:00" },
-  { ts: "2026-11-10T09:01:00" },
-  { ts: "2026-11-10T09:02:00" },
-  { ts: "2026-11-10T09:03:00" },
-];
+const BARS = [{ ts: "2026-11-10T09:00:00" }, { ts: "2026-11-10T09:01:00" }, { ts: "2026-11-10T09:02:00" }, { ts: "2026-11-10T09:03:00" }];
 
 describe("barIndexAtOrBefore", () => {
   it("命中等于某根的时间戳", () => {
@@ -41,10 +36,7 @@ describe("barIndexAtOrBefore", () => {
     }));
     for (const probe of [0, 1, 9_999, 19_998, 19_999]) {
       const target = Date.parse(rows[probe].ts);
-      const linear = rows.reduce(
-        (hit, row, index) => (Date.parse(row.ts) <= target ? index : hit),
-        -1,
-      );
+      const linear = rows.reduce((hit, row, index) => (Date.parse(row.ts) <= target ? index : hit), -1);
       expect(barIndexAtOrBefore(rows, target)).toBe(linear);
     }
   });

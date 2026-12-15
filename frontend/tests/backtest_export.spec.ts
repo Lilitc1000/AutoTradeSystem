@@ -76,12 +76,8 @@ describe("回测导出纯函数", () => {
     expect(payload.type).toBe("text/csv;charset=utf-8");
     expect(payload.content.startsWith("\uFEFF")).toBe(true);
     const lines = payload.content.slice(1).split("\n");
-    expect(lines[0]).toBe(
-      "ts,symbol,contract,direction,offset,quantity,price,commission,pnl,slippage_cost",
-    );
-    expect(lines[1]).toBe(
-      '"2026-11-13T10:30:00","rb","rb2701","LONG","OPEN","1","3000","1.2","","0.5"',
-    );
+    expect(lines[0]).toBe("ts,symbol,contract,direction,offset,quantity,price,commission,pnl,slippage_cost");
+    expect(lines[1]).toBe('"2026-11-13T10:30:00","rb","rb2701","LONG","OPEN","1","3000","1.2","","0.5"');
     expect(lines[2].endsWith(',""')).toBe(true);
   });
 

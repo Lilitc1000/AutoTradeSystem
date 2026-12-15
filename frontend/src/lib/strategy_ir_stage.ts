@@ -9,20 +9,9 @@
  *  - 执行只允许 next_open，不生成 TTL/等待根数字段。
  */
 
-import {
-  collectConditionTimeframes,
-  makeBarOperand,
-  makeCmp,
-  makeGroup,
-  makeIndicatorOperand,
-} from "./strategy_ir_condition";
+import { collectConditionTimeframes, makeBarOperand, makeCmp, makeGroup, makeIndicatorOperand } from "./strategy_ir_condition";
 import type { ConditionNode } from "./strategy_ir_condition";
-import {
-  sortTimeframes,
-  type CmpOp,
-  type PresetKind,
-  type StageAction,
-} from "./strategy_ir_types";
+import { sortTimeframes, type CmpOp, type PresetKind, type StageAction } from "./strategy_ir_types";
 import { nextGeneratedId } from "./strategy_ir_utils";
 
 const CLOSE_ACTIONS_SET: StageAction[] = ["CLOSE_LONG", "CLOSE_SHORT", "CLOSE"];
@@ -57,9 +46,7 @@ export interface IrAction {
 export function normalizeStageActions(stages: StageDraft[], multi: boolean): StageDraft[] {
   if (!stages.length) return stages;
   if (!multi) {
-    return stages.map((stage) =>
-      CLOSE_ACTIONS_SET.includes(stage.action) ? { ...stage, action: "OPEN_LONG" } : stage,
-    );
+    return stages.map((stage) => (CLOSE_ACTIONS_SET.includes(stage.action) ? { ...stage, action: "OPEN_LONG" } : stage));
   }
   const lastIndex = stages.length - 1;
   return stages.map((stage, index) => {
@@ -77,12 +64,7 @@ export function normalizeStageActions(stages: StageDraft[], multi: boolean): Sta
   });
 }
 
-export function makeStage(
-  name: string,
-  action: StageAction,
-  condition: ConditionNode,
-  cooldown = 0,
-): StageDraft {
+export function makeStage(name: string, action: StageAction, condition: ConditionNode, cooldown = 0): StageDraft {
   return { id: nextGeneratedId("stage"), name, action, condition, cooldown };
 }
 
@@ -91,20 +73,13 @@ function _maCondition(tf: string, cmp: CmpOp = "GT"): ConditionNode {
 }
 
 /** 预设默认阶段链；用户可在 Step 2 继续编辑。 */
-export function presetStages(
-  preset: PresetKind,
-  trigger: string,
-  context: string | null,
-): StageDraft[] {
+export function presetStages(preset: PresetKind, trigger: string, context: string | null): StageDraft[] {
   if (preset === "single") {
     return [makeStage("交易", "OPEN_LONG", _maCondition(trigger, "CROSS_OVER"))];
   }
   if (preset === "direction") {
     const directionTf = context ?? "60m";
-    const condition = makeGroup("AND", [
-      _maCondition(directionTf, "GT"),
-      _maCondition(trigger, "CROSS_OVER"),
-    ]);
+    const condition = makeGroup("AND", [_maCondition(directionTf, "GT"), _maCondition(trigger, "CROSS_OVER")]);
     return [makeStage("方向+触发", "OPEN_LONG", condition)];
   }
   return [

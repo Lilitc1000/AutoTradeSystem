@@ -22,8 +22,7 @@ export interface ErrorInfo {
 
 const API_RE = /API\s+(\S+)\s+->\s+(\d{3})(?:\s*:\s*([\s\S]*))?/;
 const CJK_RE = /[\u4e00-\u9fa5]/;
-const NETWORK_RE =
-  /failed to fetch|networkerror|network error|load failed|fetch failed|econnrefused|etimedout|timed out|timeout/i;
+const NETWORK_RE = /failed to fetch|networkerror|network error|load failed|fetch failed|econnrefused|etimedout|timed out|timeout/i;
 const MAX_DETAIL = 160;
 
 function _clean(text: string | null | undefined): string {
@@ -44,10 +43,7 @@ function _extractDetail(detailRaw: string): { message: string; code: string | nu
   try {
     const body = JSON.parse(text) as unknown;
     const detail = (body as { detail?: unknown } | null)?.detail ?? body;
-    const outerCode =
-      body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string"
-        ? (body as { code: string }).code
-        : null;
+    const outerCode = body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string" ? (body as { code: string }).code : null;
     if (typeof detail === "string") return { message: detail, code: outerCode };
     if (Array.isArray(detail)) {
       // FastAPI 422：保留 msg，字段名交给页面自己的字段翻译（如 AccountsView）。
@@ -91,8 +87,7 @@ const CODE_HINTS: Record<string, string> = {
   AMEND_QUANTITY_BELOW_FILLED: "目标总数量必须大于已成交量；已部分成交建议先撤单再手动重下",
   AMEND_CANCEL_PUBLISH_FAILED: "订单未变更，可稍后重试改单；若持续失败请联系管理员",
   CANCEL_NOT_CONFIRMED: "原挂单可能仍然有效，本次不会自动重下；请刷新挂单确认后再决定是否重试",
-  REPLACE_FAILED:
-    "原挂单已撤销且未重下，请手动重新下单（按原方向、价格与剩余数量）；不要再次改单",
+  REPLACE_FAILED: "原挂单已撤销且未重下，请手动重新下单（按原方向、价格与剩余数量）；不要再次改单",
   NO_POSITION: "请确认该账号该合约存在对应方向持仓后再试",
   POSITION_UNAVAILABLE: "请等待柜台对账恢复后重试",
   POSITION_AVG_UNAVAILABLE: "请等待持仓投影同步后重试",
@@ -204,18 +199,13 @@ export function parseError(error: unknown, fallback = "操作失败，请重试"
     const fallbackInfo = _statusFallback(status, path);
     const message = _clean(detail.message);
     // 后端中文业务提示优先（如“可平量不足…”）；英文/技术 detail 用错误码/状态码兜底文案。
-    const title =
-      message && CJK_RE.test(message)
-        ? _clip(message)
-        : (detail.code ? CODE_TITLES[detail.code] : undefined) ?? fallbackInfo.title;
+    const title = message && CJK_RE.test(message) ? _clip(message) : ((detail.code ? CODE_TITLES[detail.code] : undefined) ?? fallbackInfo.title);
     const isLoginPath = /\/login$|\/bootstrap$/.test(path);
     // 登录 401 的下一步固定为“检查用户名和密码”，不被通用“密码”关键词覆盖。
     const hint =
       isLoginPath && status === 401
         ? fallbackInfo.hint
-        : (detail.code ? CODE_HINTS[detail.code] : undefined) ??
-          _businessHint(message || title) ??
-          fallbackInfo.hint;
+        : ((detail.code ? CODE_HINTS[detail.code] : undefined) ?? _businessHint(message || title) ?? fallbackInfo.hint);
     return { title, hint, raw, status, code: detail.code };
   }
 

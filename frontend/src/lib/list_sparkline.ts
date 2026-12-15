@@ -18,12 +18,7 @@
  */
 
 import type { InstrumentItem } from "../api/market";
-import {
-  currentTradingDay,
-  parseDayStart,
-  parseLocalTimestamp,
-  tradingDayWindow,
-} from "./trading_sessions";
+import { currentTradingDay, parseDayStart, parseLocalTimestamp, tradingDayWindow } from "./trading_sessions";
 
 export interface ListSparklineTick {
   ts: number;
@@ -58,8 +53,7 @@ export function localIso(ts: number): string {
   const date = new Date(ts);
   const pad = (value: number) => String(value).padStart(2, "0");
   return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
   );
 }
 
@@ -122,13 +116,11 @@ export function buildListSparkline(params: {
   // 其 today series，若这里按 now 推当前交易日，窗口会把序列整段过滤掉（列表丢历史）。
   // 只有 day_start 缺失/非法时才回退 currentTradingDay。
   const backendBase = parseDayStart(item.day_start);
-  const day =
-    backendBase !== null ? tradingDayWindow(symbol, backendBase) : currentTradingDay(symbol, now);
+  const day = backendBase !== null ? tradingDayWindow(symbol, backendBase) : currentTradingDay(symbol, now);
   // 先按目标交易日窗口过滤历史：20:00–20:59 收盘后仍属当前交易日（21:00 夜盘开盘才切）。
   // 有后端 day_start 时窗口已权威（可能回退上一交易日），直接用 start——与详情完全同源；
   // 只有按 now 推当前交易日且尚未开盘时回看 12h 兜底。
-  const cutoff =
-    backendBase !== null || now.getTime() >= day.start ? day.start : day.start - STALE_LOOKBACK_MS;
+  const cutoff = backendBase !== null || now.getTime() >= day.start ? day.start : day.start - STALE_LOOKBACK_MS;
   const today = _baseSeries(item, { start: cutoff, end: day.end });
   const hasToday = today.values.length > 0;
   // 历史时间戳必须与数值一一对应，才能按分钟与 tick 对齐去重。

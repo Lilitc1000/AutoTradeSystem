@@ -143,20 +143,13 @@ const req = createApiRequester("/api/accounts", { detail: "message" });
 export const accountsApi = {
   /** 默认不传 owner_id：服务端只返回当前用户账号；
    *  admin 查看他人账号时必须显式传 owner_id。 */
-  list: (options: AccountListOptions = {}) =>
-    req<AccountListResponse>(
-      "GET",
-      queryString({ owner_id: options.ownerId ?? undefined }),
-    ),
+  list: (options: AccountListOptions = {}) => req<AccountListResponse>("GET", queryString({ owner_id: options.ownerId ?? undefined })),
   create: (payload: AccountPayload) => req<TradeAccountView>("POST", "", payload),
-  update: (id: number, payload: AccountUpdatePayload) =>
-    req<TradeAccountView>("PUT", `/${id}`, payload),
-  correctEnvironment: (id: number, payload: EnvironmentCorrectionPayload) =>
-    req<TradeAccountView>("PATCH", `/${id}/environment`, payload),
+  update: (id: number, payload: AccountUpdatePayload) => req<TradeAccountView>("PUT", `/${id}`, payload),
+  correctEnvironment: (id: number, payload: EnvironmentCorrectionPayload) => req<TradeAccountView>("PATCH", `/${id}/environment`, payload),
   remove: (id: number) => req<{ deleted: number }>("DELETE", `/${id}`),
   switchPreflight: (id: number) => req<SwitchPreflight>("GET", `/${id}/switch-preflight`),
-  activate: (id: number, options: ActivateOptions = {}) =>
-    req<ActivateAccountResult>("POST", `/${id}/activate`, options),
+  activate: (id: number, options: ActivateOptions = {}) => req<ActivateAccountResult>("POST", `/${id}/activate`, options),
   /** CTP 连接测试会同步登录柜台，允许超过默认 15s，但仍保留 60s 兜底；
    *  调用方可传 AbortSignal 放弃等待（柜台侧可能仍会完成本次测试）。 */
   test: (id: number, signal?: AbortSignal) =>

@@ -23,11 +23,88 @@ async function shot(page: Page, name: string, dir = SHOT_DIR): Promise<void> {
 
 /** 三组 + 数据不足；散户组高/中默认勾选，LOW 不默认。 */
 const INSTRUMENTS = [
-  { symbol: "rb", name: "螺纹钢", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 1, retail_reason: "TOP20", default_selected: true, last_close: 3000, prev_close: 2990, change_pct: 0.3, has_minute: true },
-  { symbol: "hc", name: "热卷", exchange: "SHFE", multiplier: "10", tick_size: "1", liquidity_group: "RETAIL", retail_grade: "HIGH", retail_grade_label: "高", retail_rank: 2, retail_reason: "TOP20", default_selected: true, last_close: 3100, prev_close: 3090, change_pct: 0.3, has_minute: true },
-  { symbol: "cu", name: "沪铜", exchange: "SHFE", multiplier: "5", tick_size: "10", liquidity_group: "RETAIL", retail_grade: "MEDIUM", retail_grade_label: "中", retail_rank: 21, retail_reason: "RANK_21_40", default_selected: true, last_close: 70000, prev_close: 69900, change_pct: 0.1, has_minute: true },
-  { symbol: "i", name: "铁矿石", exchange: "DCE", multiplier: "100", tick_size: "0.5", liquidity_group: "RETAIL", retail_grade: "LOW", retail_grade_label: "低", retail_rank: 41, retail_reason: "RANK_BEYOND_40", default_selected: false, last_close: 800, prev_close: 795, change_pct: 0.6, has_minute: true },
-  { symbol: "xx", name: "无数据品种", exchange: "DCE", multiplier: "10", tick_size: "1", liquidity_group: "UNKNOWN", retail_reason: "NO_MAPPING", default_selected: false, last_close: 1, prev_close: 1, change_pct: 0, has_minute: false },
+  {
+    symbol: "rb",
+    name: "螺纹钢",
+    exchange: "SHFE",
+    multiplier: "10",
+    tick_size: "1",
+    liquidity_group: "RETAIL",
+    retail_grade: "HIGH",
+    retail_grade_label: "高",
+    retail_rank: 1,
+    retail_reason: "TOP20",
+    default_selected: true,
+    last_close: 3000,
+    prev_close: 2990,
+    change_pct: 0.3,
+    has_minute: true,
+  },
+  {
+    symbol: "hc",
+    name: "热卷",
+    exchange: "SHFE",
+    multiplier: "10",
+    tick_size: "1",
+    liquidity_group: "RETAIL",
+    retail_grade: "HIGH",
+    retail_grade_label: "高",
+    retail_rank: 2,
+    retail_reason: "TOP20",
+    default_selected: true,
+    last_close: 3100,
+    prev_close: 3090,
+    change_pct: 0.3,
+    has_minute: true,
+  },
+  {
+    symbol: "cu",
+    name: "沪铜",
+    exchange: "SHFE",
+    multiplier: "5",
+    tick_size: "10",
+    liquidity_group: "RETAIL",
+    retail_grade: "MEDIUM",
+    retail_grade_label: "中",
+    retail_rank: 21,
+    retail_reason: "RANK_21_40",
+    default_selected: true,
+    last_close: 70000,
+    prev_close: 69900,
+    change_pct: 0.1,
+    has_minute: true,
+  },
+  {
+    symbol: "i",
+    name: "铁矿石",
+    exchange: "DCE",
+    multiplier: "100",
+    tick_size: "0.5",
+    liquidity_group: "RETAIL",
+    retail_grade: "LOW",
+    retail_grade_label: "低",
+    retail_rank: 41,
+    retail_reason: "RANK_BEYOND_40",
+    default_selected: false,
+    last_close: 800,
+    prev_close: 795,
+    change_pct: 0.6,
+    has_minute: true,
+  },
+  {
+    symbol: "xx",
+    name: "无数据品种",
+    exchange: "DCE",
+    multiplier: "10",
+    tick_size: "1",
+    liquidity_group: "UNKNOWN",
+    retail_reason: "NO_MAPPING",
+    default_selected: false,
+    last_close: 1,
+    prev_close: 1,
+    change_pct: 0,
+    has_minute: false,
+  },
 ];
 
 const LIQUIDITY_META = {
@@ -38,8 +115,24 @@ const LIQUIDITY_META = {
 };
 
 const BARS_DAY = [
-  { ts: "2026-11-09T00:00:00", open: 2980, high: 2995, low: 2970, close: 2990, volume: 800, open_interest: 90 },
-  { ts: "2026-11-10T00:00:00", open: 2990, high: 3015, low: 2985, close: 3005, volume: 1000, open_interest: 100 },
+  {
+    ts: "2026-11-09T00:00:00",
+    open: 2980,
+    high: 2995,
+    low: 2970,
+    close: 2990,
+    volume: 800,
+    open_interest: 90,
+  },
+  {
+    ts: "2026-11-10T00:00:00",
+    open: 2990,
+    high: 3015,
+    low: 2985,
+    close: 3005,
+    volume: 1000,
+    open_interest: 100,
+  },
 ];
 
 const RUN_OK = {
@@ -207,7 +300,9 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
     }
     if (path === `/api/backtest/runs/${RUN_OK.run_id}/trades`) {
       calls.tradeQueries.push(url.search);
-      return route.fulfill({ json: { run_id: RUN_OK.run_id, total: TRADES.length, trades: TRADES } });
+      return route.fulfill({
+        json: { run_id: RUN_OK.run_id, total: TRADES.length, trades: TRADES },
+      });
     }
     if (path === `/api/backtest/runs/${RUN_OK.run_id}/equity`) {
       return route.fulfill({
@@ -222,7 +317,13 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
     }
     if (path === `/api/backtest/reports/${RUN_OK.run_id}`) {
       return route.fulfill({
-        json: { run_id: RUN_OK.run_id, status: "SUCCEEDED", error: null, report: REPORT, trades: TRADES },
+        json: {
+          run_id: RUN_OK.run_id,
+          status: "SUCCEEDED",
+          error: null,
+          report: REPORT,
+          trades: TRADES,
+        },
       });
     }
     if (path === `/api/backtest/runs/${RUN_OK.run_id}`) return route.fulfill({ json: RUN_OK });
@@ -232,7 +333,15 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
       });
     }
     if (path === `/api/backtest/reports/${RUN_RUNNING.run_id}`) {
-      return route.fulfill({ json: { run_id: RUN_RUNNING.run_id, status: "RUNNING", error: null, report: null, trades: [] } });
+      return route.fulfill({
+        json: {
+          run_id: RUN_RUNNING.run_id,
+          status: "RUNNING",
+          error: null,
+          report: null,
+          trades: [],
+        },
+      });
     }
     if (path === `/api/backtest/runs/${RUN_RUNNING.run_id}/trades`) {
       return route.fulfill({ json: { run_id: RUN_RUNNING.run_id, total: 0, trades: [] } });
@@ -240,9 +349,7 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });
   });
 
-  await page.route("**/api/market/instruments**", (route) =>
-    route.fulfill({ json: { instruments: INSTRUMENTS, liquidity_meta: LIQUIDITY_META } }),
-  );
+  await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: { instruments: INSTRUMENTS, liquidity_meta: LIQUIDITY_META } }));
   await page.route("**/api/market/bars**", (route) =>
     route.fulfill({
       json: {
@@ -278,7 +385,9 @@ async function installBacktestMock(page: Page): Promise<BacktestCalls> {
               params: { fast: 10 },
               code: "",
               code_hash: null,
-              params_schema: { fast: { type: "int", default: 10, label: "快线周期", min: 2, max: 60 } },
+              params_schema: {
+                fast: { type: "int", default: 10, label: "快线周期", min: 2, max: 60 },
+              },
               changelog: "默认参数",
               created_at: "2026-11-02T00:00:00",
             },
@@ -334,7 +443,9 @@ async function installSettlementMock(page: Page): Promise<{ equityQueries: strin
       });
     }
     if (path === "/api/trading/settlements") {
-      return route.fulfill({ json: { settlements: [SETTLEMENT_RECORD], account_id: 101, aggregate: false } });
+      return route.fulfill({
+        json: { settlements: [SETTLEMENT_RECORD], account_id: 101, aggregate: false },
+      });
     }
     const exportMatch = /^\/api\/trading\/settlements\/(\d+)\/export\.csv$/.exec(path);
     if (exportMatch) {
@@ -432,7 +543,13 @@ test.describe("S-09 详情恢复", () => {
         return route.fulfill({ status: 500, json: { detail: "报告生成失败" } });
       }
       return route.fulfill({
-        json: { run_id: RUN_OK.run_id, status: "SUCCEEDED", error: null, report: REPORT, trades: TRADES },
+        json: {
+          run_id: RUN_OK.run_id,
+          status: "SUCCEEDED",
+          error: null,
+          report: REPORT,
+          trades: TRADES,
+        },
       });
     });
 
@@ -599,15 +716,9 @@ test.describe("S-09 新建回测", () => {
     await expect(treeMenu).toContainText("数据不足（1）");
     await expect(treeMenu).not.toContainText("NO_GATE");
     await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "散户可做" })).toHaveCount(1);
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(1);
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "cu · 沪铜" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(1);
-    await expect(
-      treeMenu.locator(".n-tree-node").filter({ hasText: "i · 铁矿石" }).locator(".n-checkbox--checked"),
-    ).toHaveCount(0);
+    await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "rb · 螺纹钢" }).locator(".n-checkbox--checked")).toHaveCount(1);
+    await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "cu · 沪铜" }).locator(".n-checkbox--checked")).toHaveCount(1);
+    await expect(treeMenu.locator(".n-tree-node").filter({ hasText: "i · 铁矿石" }).locator(".n-checkbox--checked")).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     // 选择用户策略 → 固定最新版本的 schema 参数表单（无版本下拉、无 JSON 文本域）

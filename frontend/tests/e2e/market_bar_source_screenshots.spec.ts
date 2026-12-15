@@ -11,20 +11,12 @@ import { resolveShotDir } from "./shot_dir";
 import { VIEWPORTS, createShotManifest } from "./shot_manifest";
 import { disableSse, installMarketShell, installSingleAccount } from "./market_fixtures";
 import { installRollsDetailMock } from "./rolls_fixtures";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  mockProtectiveRow,
-  type MockProtectiveRow, openTradingDeskTab } from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, mockProtectiveRow, type MockProtectiveRow, openTradingDeskTab } from "./e2e_helpers";
 
 const OUT_DIR = resolveShotDir(process.env.MARKET_BAR_SOURCE_SHOT_DIR, "ctp-ui");
-const { collectBrowserErrors, capture, flushTsv } = createShotManifest(
-  OUT_DIR,
-  "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库、不碰真实账号",
-  { verifyPng: true },
-);
+const { collectBrowserErrors, capture, flushTsv } = createShotManifest(OUT_DIR, "真实 Chromium 渲染；业务 API 为 E2E fixture mock，不写库、不碰真实账号", {
+  verifyPng: true,
+});
 
 // ---------------- market/rb fixture（沿用 bar_source.spec 口径） ----------------
 

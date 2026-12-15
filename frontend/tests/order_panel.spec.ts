@@ -60,11 +60,7 @@ const QUOTE: QuoteSnapshot = {
   live: true,
 };
 
-function position(
-  direction: "LONG" | "SHORT",
-  quantity: string,
-  contract = "rb2701",
-): Position {
+function position(direction: "LONG" | "SHORT", quantity: string, contract = "rb2701"): Position {
   return {
     id: 1,
     instance_id: "broker",
@@ -111,9 +107,7 @@ function mountPanel(
 }
 
 function bodyButton(text: string): HTMLButtonElement {
-  const button = Array.from(document.body.querySelectorAll("button")).find(
-    (item) => item.textContent?.trim() === text,
-  );
+  const button = Array.from(document.body.querySelectorAll("button")).find((item) => item.textContent?.trim() === text);
   if (!button) throw new Error(`未找到按钮：${text}`);
   return button;
 }
@@ -233,9 +227,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     requestIdMock.next.mockReturnValue("cid-submit");
     await confirmDialog();
 
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ client_request_id: "cid-open" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ client_request_id: "cid-open" }));
     wrapper.unmount();
   });
 
@@ -359,9 +351,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     expect(bodyText()).toContain("平多确认");
     await confirmDialog();
 
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "SHORT", offset: "CLOSE" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "SHORT", offset: "CLOSE" }));
     wrapper.unmount();
   });
 
@@ -374,9 +364,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     expect(bodyText()).toContain("平空确认");
     await confirmDialog();
 
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "LONG", offset: "CLOSE" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "LONG", offset: "CLOSE" }));
     wrapper.unmount();
   });
 
@@ -392,9 +380,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     await wrapper.get('[data-testid="order-close-direction-short"]').trigger("click");
     await confirmDialog();
 
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "SHORT", offset: "CLOSE" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "SHORT", offset: "CLOSE" }));
     wrapper.unmount();
   });
 
@@ -526,9 +512,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     expect(bodyText()).toContain("平多 6 手");
 
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "SHORT", offset: "CLOSE", quantity: 6 }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "SHORT", offset: "CLOSE", quantity: 6 }));
     wrapper.unmount();
   });
 
@@ -545,9 +529,7 @@ describe("OrderPanel 平仓方向（F-01/F-10）", () => {
     expect(bodyText()).toContain("平多 6 手");
 
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "SHORT", offset: "CLOSE", quantity: 6 }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "SHORT", offset: "CLOSE", quantity: 6 }));
     wrapper.unmount();
   });
 
@@ -622,9 +604,7 @@ describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
   it("数量快捷为 −10/−5/+5/+10，且不会低于 1", async () => {
     const wrapper = mountPanel([position("LONG", "30")]);
     // 过滤 n-input-number 内部无文本的步进按钮
-    const buttons = wrapper
-      .findAll(".op-qty button")
-      .filter((item) => item.text().length > 0);
+    const buttons = wrapper.findAll(".op-qty button").filter((item) => item.text().length > 0);
     expect(buttons.map((item) => item.text())).toEqual(["−10", "−5", "+5", "+10"]);
     // 初始 1 手：减号不可用
     expect(buttons[0].attributes("disabled")).toBeDefined();
@@ -637,27 +617,22 @@ describe("OrderPanel 数量快捷与确认框（S-03/S-04）", () => {
   });
 
   it("失败只 toast：品种 + 剩余手数，不展示 API 原文、不重开弹窗", async () => {
-    closeApi.create.mockRejectedValue(
-      new CloseTaskError(400, "可平量不足", "CLOSE_INSUFFICIENT", "0", "rb2701"),
-    );
+    closeApi.create.mockRejectedValue(new CloseTaskError(400, "可平量不足", "CLOSE_INSUFFICIENT", "0", "rb2701"));
     const wrapper = mountPanel([position("LONG", "2")]);
 
     await wrapper.get('[data-testid="order-close"]').trigger("click");
     await confirmDialog();
 
     expect(confirmModal(wrapper).props("show")).toBe(false);
-    expect(messageMock.error).toHaveBeenCalledWith(
-      "rb2701 平仓失败，剩余 0 手；请重试或到总览处理挂单",
-      { duration: 5000 },
-    );
+    expect(messageMock.error).toHaveBeenCalledWith("rb2701 平仓失败，剩余 0 手；请重试或到总览处理挂单", {
+      duration: 5000,
+    });
     expect(bodyText()).not.toContain("API /api/trading/close-tasks");
     wrapper.unmount();
   });
 
   it("处理中（重复提交）只提示“平仓处理中”", async () => {
-    closeApi.create.mockRejectedValue(
-      new CloseTaskError(409, "平仓处理中", "CLOSE_TASK_ACTIVE", null, "rb2701"),
-    );
+    closeApi.create.mockRejectedValue(new CloseTaskError(409, "平仓处理中", "CLOSE_TASK_ACTIVE", null, "rb2701"));
     const wrapper = mountPanel([position("LONG", "2")]);
 
     await wrapper.get('[data-testid="order-close"]').trigger("click");
@@ -756,10 +731,9 @@ describe("OrderPanel 平仓合约（F-03）", () => {
 
   it("多合约持仓时默认按持仓量最大合约，可切换后提交对应合约", async () => {
     closeApi.create.mockResolvedValue({ task_id: "c3", contract: "rb2610", status: "PENDING" });
-    const wrapper = mountPanel(
-      [position("LONG", "5", "rb2701"), position("LONG", "2", "rb2610")],
-      { closeContracts: ["rb2701", "rb2610"] },
-    );
+    const wrapper = mountPanel([position("LONG", "5", "rb2701"), position("LONG", "2", "rb2610")], {
+      closeContracts: ["rb2701", "rb2610"],
+    });
 
     // 默认取池首（持仓量最大）
     await wrapper.get('[data-testid="order-close"]').trigger("click");
@@ -775,18 +749,15 @@ describe("OrderPanel 平仓合约（F-03）", () => {
     await wrapper.get('[data-testid="order-close"]').trigger("click");
     expect(bodyText()).toContain("rb2610 平多");
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ contract: "rb2610", direction: "SHORT", offset: "CLOSE" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ contract: "rb2610", direction: "SHORT", offset: "CLOSE" }));
     wrapper.unmount();
   });
 
   it("切换平仓合约重算方向：不同合约分别自动定向", async () => {
     closeApi.create.mockResolvedValue({ task_id: "c5", contract: "rb2701", status: "PENDING" });
-    const wrapper = mountPanel(
-      [position("LONG", "2", "rb2610"), position("SHORT", "1", "rb2701")],
-      { closeContracts: ["rb2610", "rb2701"] },
-    );
+    const wrapper = mountPanel([position("LONG", "2", "rb2610"), position("SHORT", "1", "rb2701")], {
+      closeContracts: ["rb2610", "rb2701"],
+    });
 
     // 默认 rb2610（只有多单）：平仓自动定向为平多
     const close = wrapper.get('[data-testid="order-close"]');
@@ -802,21 +773,14 @@ describe("OrderPanel 平仓合约（F-03）", () => {
     await close.trigger("click");
     expect(bodyText()).toContain("rb2701 平空");
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ contract: "rb2701", direction: "LONG", offset: "CLOSE" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ contract: "rb2701", direction: "LONG", offset: "CLOSE" }));
     wrapper.unmount();
   });
 
   it("切换平仓合约会清空已选的平仓方向（双边 → 单边/另一边）", async () => {
-    const wrapper = mountPanel(
-      [
-        position("LONG", "2", "rb2610"),
-        position("SHORT", "1", "rb2610"),
-        position("SHORT", "2", "rb2701"),
-      ],
-      { closeContracts: ["rb2610", "rb2701"] },
-    );
+    const wrapper = mountPanel([position("LONG", "2", "rb2610"), position("SHORT", "1", "rb2610"), position("SHORT", "2", "rb2701")], {
+      closeContracts: ["rb2610", "rb2701"],
+    });
 
     // rb2610 双边：选平多后可用
     expect(wrapper.get('[data-testid="order-close"]').attributes("disabled")).toBeDefined();
@@ -846,9 +810,7 @@ describe("OrderPanel 平仓合约（F-03）", () => {
     await flushPromises();
 
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ contract: "rb2610" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ contract: "rb2610" }));
     wrapper.unmount();
   });
 });
@@ -869,9 +831,7 @@ describe("OrderPanel 实盘行情门", () => {
 
     expect(wrapper.get('[data-testid="order-open-long"]').attributes("disabled")).toBeDefined();
     expect(wrapper.get('[data-testid="order-open-short"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.get('[data-testid="order-open-long"]').attributes("title")).toContain(
-      "实盘开仓/保护单已阻断（保证金风控）",
-    );
+    expect(wrapper.get('[data-testid="order-open-long"]').attributes("title")).toContain("实盘开仓/保护单已阻断（保证金风控）");
     const alert = wrapper.get('[data-testid="order-quote-blocked"]');
     expect(alert.text()).toContain("CTP 无行情推送");
     expect(alert.text()).toContain("平仓需实时柜台校验");
@@ -891,9 +851,7 @@ describe("OrderPanel 实盘行情门", () => {
     await closeLong.trigger("click");
     expect(bodyText()).toContain("平多确认");
     await confirmDialog();
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ direction: "SHORT", offset: "CLOSE", price_type: "MARKET" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ direction: "SHORT", offset: "CLOSE", price_type: "MARKET" }));
     wrapper.unmount();
   });
 
@@ -947,9 +905,7 @@ describe("OrderPanel 显式交易账号", () => {
     expect(bodyText()).toContain("买开确认");
     await confirmDialog();
 
-    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ account_id: 42, contract: "rb2701" }),
-    );
+    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(expect.objectContaining({ account_id: 42, contract: "rb2701" }));
     wrapper.unmount();
   });
 
@@ -960,9 +916,7 @@ describe("OrderPanel 显式交易账号", () => {
     await wrapper.get('[data-testid="order-close"]').trigger("click");
     await confirmDialog();
 
-    expect(closeApi.create).toHaveBeenCalledWith(
-      expect.objectContaining({ account_id: 7, contract: "rb2701" }),
-    );
+    expect(closeApi.create).toHaveBeenCalledWith(expect.objectContaining({ account_id: 7, contract: "rb2701" }));
     wrapper.unmount();
   });
 
@@ -1000,9 +954,7 @@ describe("OrderPanel 确认框摘要与 payload 一致（F-109）", () => {
     await wrapper.setProps({ quote: { ...QUOTE, ask1: "3100", asks: [["3100", "10"]] } });
     await confirmDialog();
 
-    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ price_type: "LIMIT", limit_price: "3081" }),
-    );
+    expect(manualOrderApi.placeManualOrder).toHaveBeenCalledWith(expect.objectContaining({ price_type: "LIMIT", limit_price: "3081" }));
     wrapper.unmount();
   });
 

@@ -7,24 +7,9 @@
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as echarts from "echarts";
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NDatePicker,
-  NEmpty,
-  NSelect,
-  NSpace,
-  NSpin,
-  NTooltip,
-} from "naive-ui";
+import { NAlert, NButton, NCard, NDatePicker, NEmpty, NSelect, NSpace, NSpin, NTooltip } from "naive-ui";
 import type { SettlementEquityCurve } from "../../../api/settlements";
-import {
-  SETTLEMENT_METRICS,
-  formatSettlementMetric,
-  settlementMetricClass,
-  type SettlementMetricKey,
-} from "../../../lib/settlementMetrics";
+import { SETTLEMENT_METRICS, formatSettlementMetric, settlementMetricClass, type SettlementMetricKey } from "../../../lib/settlementMetrics";
 import { useThemeStore } from "../../../stores/theme";
 
 const props = defineProps<{
@@ -57,8 +42,7 @@ const rangeOptions = [
   { label: "自定义", value: "custom" },
 ];
 
-const metricValue = (key: SettlementMetricKey): string | number | null =>
-  props.curve?.metrics[key] ?? null;
+const metricValue = (key: SettlementMetricKey): string | number | null => props.curve?.metrics[key] ?? null;
 
 function metricLabel(key: SettlementMetricKey): string {
   return SETTLEMENT_METRICS.find((item) => item.key === key)?.label ?? key;
@@ -109,8 +93,7 @@ function drawEquity() {
         borderColor: colors.tooltipBorder,
         textStyle: { color: colors.tooltipText, fontSize: 11 },
         axisPointer: { lineStyle: { color: colors.axis } },
-        valueFormatter: (value: unknown) =>
-          Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
+        valueFormatter: (value: unknown) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
       },
       xAxis: {
         type: "category",
@@ -200,15 +183,7 @@ onBeforeUnmount(() => {
     <div v-if="noAccount" class="empty-block" data-testid="settlements-equity-no-account">
       <n-empty :description="viewingOther ? '该用户暂无交易账号' : '未激活交易账号，无法查看权益曲线'">
         <template #extra>
-          <n-button
-            v-if="!viewingOther"
-            size="small"
-            type="primary"
-            tertiary
-            @click="$router.push('/accounts')"
-          >
-            前往交易账号页
-          </n-button>
+          <n-button v-if="!viewingOther" size="small" type="primary" tertiary @click="$router.push('/accounts')"> 前往交易账号页 </n-button>
         </template>
       </n-empty>
     </div>
@@ -219,22 +194,10 @@ onBeforeUnmount(() => {
           <n-button size="tiny" tertiary @click="emit('range-change')">重试</n-button>
         </div>
       </n-alert>
-      <n-alert
-        v-if="curve?.missing.insufficient_points"
-        type="info"
-        :bordered="false"
-        class="page-alert"
-        data-testid="settlements-insufficient"
-      >
+      <n-alert v-if="curve?.missing.insufficient_points" type="info" :bordered="false" class="page-alert" data-testid="settlements-insufficient">
         有效权益点不足 2 天，收益/回撤/夏普等曲线类指标暂不可用。
       </n-alert>
-      <n-alert
-        v-if="(curve?.missing.days_without_equity ?? 0) > 0"
-        type="warning"
-        :bordered="false"
-        class="page-alert"
-        data-testid="settlements-missing-days"
-      >
+      <n-alert v-if="(curve?.missing.days_without_equity ?? 0) > 0" type="warning" :bordered="false" class="page-alert" data-testid="settlements-missing-days">
         区间内有 {{ curve?.missing.days_without_equity }} 天缺少结算权益（未插值，仅参与缺失统计）。
       </n-alert>
 
@@ -282,18 +245,11 @@ onBeforeUnmount(() => {
           <span class="section-label">按日权益曲线</span>
           <span class="chart-note">
             仅使用结算单中的客户权益 · 缺失日不插值 · 指标基于结算单计算
-            <template v-if="curve?.range.start && curve?.range.end">
-              · 曲线范围 {{ curve.range.start }} ~ {{ curve.range.end }}
-            </template>
+            <template v-if="curve?.range.start && curve?.range.end"> · 曲线范围 {{ curve.range.start }} ~ {{ curve.range.end }} </template>
           </span>
         </div>
         <div v-if="(curve?.points.length ?? 0) > 0" ref="equityDom" class="equity-dom" data-testid="settlements-equity-chart" />
-        <n-empty
-          v-else
-          class="chart-empty"
-          description="暂无按日权益数据（需要导入包含「客户权益」的结算单）"
-          data-testid="settlements-equity-empty"
-        />
+        <n-empty v-else class="chart-empty" description="暂无按日权益数据（需要导入包含「客户权益」的结算单）" data-testid="settlements-equity-empty" />
       </n-spin>
     </template>
   </n-card>

@@ -33,15 +33,13 @@ describe("无夜盘品种表", () => {
   });
 
   it("其余无夜盘品种保持不变", () => {
-    const noNight = [
-      "IF", "IC", "IH", "IM", "T", "TF", "TS", "TL",
-      "UR", "PK", "CJ",
-      "jd", "fb", "bb", "lh", "lg",
-      "wr", "ec",
-    ];
+    const noNight = ["IF", "IC", "IH", "IM", "T", "TF", "TS", "TL", "UR", "PK", "CJ", "jd", "fb", "bb", "lh", "lg", "wr", "ec"];
     for (const symbol of noNight) {
       expect(isNightSymbol(symbol), symbol).toBe(false);
-      expect(tradingSpans(symbol).some((s) => s.night), symbol).toBe(false);
+      expect(
+        tradingSpans(symbol).some((s) => s.night),
+        symbol,
+      ).toBe(false);
     }
   });
 

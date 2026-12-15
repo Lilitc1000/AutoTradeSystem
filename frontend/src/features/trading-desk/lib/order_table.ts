@@ -21,13 +21,8 @@ function orderPriceText(row: Order): string {
 }
 
 /** 基础列：合约/方向/开平/价格/数量/已成交/状态/柜台时间/本地接收时间。 */
-export function buildOrderBaseColumns(options: {
-  statusType: (status: string) => OrderStatusTagType;
-  contractTestId?: string;
-}): DataTableColumns<Order> {
-  const contractAttrs = options.contractTestId
-    ? { class: "num", "data-testid": options.contractTestId }
-    : { class: "num" };
+export function buildOrderBaseColumns(options: { statusType: (status: string) => OrderStatusTagType; contractTestId?: string }): DataTableColumns<Order> {
+  const contractAttrs = options.contractTestId ? { class: "num", "data-testid": options.contractTestId } : { class: "num" };
   return [
     {
       title: "合约",
@@ -38,21 +33,32 @@ export function buildOrderBaseColumns(options: {
       title: "方向",
       key: "direction",
       render: (row) =>
-        h(
-          NTag,
-          { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false },
-          () => orderDirectionLabel(row.direction),
-        ),
+        h(NTag, { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false }, () => orderDirectionLabel(row.direction)),
     },
-    { title: "开平", key: "offset", render: (row) => h("span", { class: "text-secondary" }, orderOffsetLabel(row.offset)) },
-    { title: "价格", key: "price", render: (row) => h("span", { class: "num" }, orderPriceText(row)) },
-    { title: "数量", key: "quantity", render: (row) => h("span", { class: "num" }, fmt(row.quantity, 0)) },
-    { title: "已成交", key: "filled_quantity", render: (row) => h("span", { class: "num text-secondary" }, fmt(row.filled_quantity, 0)) },
+    {
+      title: "开平",
+      key: "offset",
+      render: (row) => h("span", { class: "text-secondary" }, orderOffsetLabel(row.offset)),
+    },
+    {
+      title: "价格",
+      key: "price",
+      render: (row) => h("span", { class: "num" }, orderPriceText(row)),
+    },
+    {
+      title: "数量",
+      key: "quantity",
+      render: (row) => h("span", { class: "num" }, fmt(row.quantity, 0)),
+    },
+    {
+      title: "已成交",
+      key: "filled_quantity",
+      render: (row) => h("span", { class: "num text-secondary" }, fmt(row.filled_quantity, 0)),
+    },
     {
       title: "状态",
       key: "status",
-      render: (row) =>
-        h(NTag, { type: options.statusType(row.status), size: "small", bordered: false }, () => orderStatusLabel(row.status)),
+      render: (row) => h(NTag, { type: options.statusType(row.status), size: "small", bordered: false }, () => orderStatusLabel(row.status)),
     },
     {
       title: "柜台时间",
@@ -62,20 +68,24 @@ export function buildOrderBaseColumns(options: {
         // 柜台未回报时显示「未知」而不是 0/--；hover 说明原因与替代口径，避免与本地接收时间混淆。
         const attrs =
           text === UNKNOWN_TIME_TEXT
-            ? { class: "num text-tertiary", title: "柜台未回报报单时间时为「未知」，请以本地接收时间为准" }
+            ? {
+                class: "num text-tertiary",
+                title: "柜台未回报报单时间时为「未知」，请以本地接收时间为准",
+              }
             : { class: "num text-tertiary" };
         return h("span", attrs, text);
       },
     },
-    { title: "本地接收时间", key: "created_at", render: (row) => h("span", { class: "num text-tertiary" }, localReceiveTime(row.local_received_at ?? row.created_at, { seconds: true })) },
+    {
+      title: "本地接收时间",
+      key: "created_at",
+      render: (row) => h("span", { class: "num text-tertiary" }, localReceiveTime(row.local_received_at ?? row.created_at, { seconds: true })),
+    },
   ];
 }
 
 /** 详情列：`testIdPrefix + order_id` 保持各 Tab 原有 testid。 */
-export function buildOrderDetailColumn(
-  testIdPrefix: string,
-  onOpen: (row: Order) => void,
-): DataTableColumns<Order>[number] {
+export function buildOrderDetailColumn(testIdPrefix: string, onOpen: (row: Order) => void): DataTableColumns<Order>[number] {
   return {
     title: "",
     key: "detail",

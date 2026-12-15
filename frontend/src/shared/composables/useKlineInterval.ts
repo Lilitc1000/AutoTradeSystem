@@ -12,18 +12,18 @@ import type { MarketInterval } from "../../api/market";
 import { DEFAULT_INTERVALS } from "../../lib/intervals";
 
 export const KLINE_INTERVAL_STORAGE_KEY = "ats.market.interval.v1";
-export const KLINE_INTERVAL_FALLBACK = "day";
+const KLINE_INTERVAL_FALLBACK = "day";
 
-const VALID_INTERVAL_KEYS: ReadonlySet<string> = new Set(
-  DEFAULT_INTERVALS.map((item) => item.key),
-);
+const VALID_INTERVAL_KEYS: ReadonlySet<string> = new Set(DEFAULT_INTERVALS.map((item) => item.key));
 
-/** 是否为当前前端已知的合法周期 key（含 4h；不含后端偶发未知周期）。 */
+/** 是否为当前前端已知的合法周期 key（含 4h；不含后端偶发未知周期）。
+ *  @public 单测通过动态 import 覆盖，保持公开导出。 */
 export function isKnownInterval(value: unknown): value is string {
   return typeof value === "string" && VALID_INTERVAL_KEYS.has(value);
 }
 
-/** 读取持久化周期；storage 可注入便于纯函数单测。 */
+/** 读取持久化周期；storage 可注入便于纯函数单测。
+ *  @public 单测通过动态 import 覆盖，保持公开导出。 */
 export function readStoredInterval(storage: Storage | null): string {
   if (storage === null) return KLINE_INTERVAL_FALLBACK;
   try {
@@ -35,7 +35,8 @@ export function readStoredInterval(storage: Storage | null): string {
   }
 }
 
-/** 写入持久化周期；非法值不落盘，写入失败吞掉（仅本次会话生效）。 */
+/** 写入持久化周期；非法值不落盘，写入失败吞掉（仅本次会话生效）。
+ *  @public 单测通过动态 import 覆盖，保持公开导出。 */
 export function writeStoredInterval(storage: Storage | null, value: string): void {
   if (storage === null || !isKnownInterval(value)) return;
   try {

@@ -90,16 +90,8 @@ function _merge(saved: Partial<IndicatorParams>): IndicatorParams {
     MA: _clampPositive(saved.MA ?? [], DEFAULT_PARAMS.MA),
     EMA: _clampPositive(saved.EMA ?? [], DEFAULT_PARAMS.EMA),
     BOLL: [saved.BOLL?.[0] ?? DEFAULT_PARAMS.BOLL[0], saved.BOLL?.[1] ?? DEFAULT_PARAMS.BOLL[1]],
-    MACD: [
-      saved.MACD?.[0] ?? DEFAULT_PARAMS.MACD[0],
-      saved.MACD?.[1] ?? DEFAULT_PARAMS.MACD[1],
-      saved.MACD?.[2] ?? DEFAULT_PARAMS.MACD[2],
-    ],
-    KDJ: [
-      saved.KDJ?.[0] ?? DEFAULT_PARAMS.KDJ[0],
-      saved.KDJ?.[1] ?? DEFAULT_PARAMS.KDJ[1],
-      saved.KDJ?.[2] ?? DEFAULT_PARAMS.KDJ[2],
-    ],
+    MACD: [saved.MACD?.[0] ?? DEFAULT_PARAMS.MACD[0], saved.MACD?.[1] ?? DEFAULT_PARAMS.MACD[1], saved.MACD?.[2] ?? DEFAULT_PARAMS.MACD[2]],
+    KDJ: [saved.KDJ?.[0] ?? DEFAULT_PARAMS.KDJ[0], saved.KDJ?.[1] ?? DEFAULT_PARAMS.KDJ[1], saved.KDJ?.[2] ?? DEFAULT_PARAMS.KDJ[2]],
     RSI: _clampPositive(saved.RSI ?? [], DEFAULT_PARAMS.RSI),
   };
 }
@@ -115,7 +107,7 @@ export function loadParams(): IndicatorParams {
   }
 }
 
-export function saveParams(params: IndicatorParams): void {
+function saveParams(params: IndicatorParams): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(params));
   } catch {

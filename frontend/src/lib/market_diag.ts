@@ -22,7 +22,7 @@
  * ❌ 不要把计数放进 pinia state：任何组件 computed 依赖它都会让「统计」本身产生渲染开销，
  *    而且控制台诊断需要稳定的对象引用。这里只在 window 上挂一个长期存活的可变对象。
  */
-export const MARKET_DIAG_KEY = "__ATS_MARKET_DIAG__";
+const MARKET_DIAG_KEY = "__ATS_MARKET_DIAG__";
 
 export interface MarketDiag {
   received: number;

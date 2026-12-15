@@ -73,20 +73,18 @@ describe("focusBarWindow", () => {
     expect(win.start).toBeLessThan(2_000);
     expect(win.end).toBe(win.start + KLINE_WINDOW_BARS);
     expect(Date.parse(win.bars[0].ts)).toBeLessThanOrEqual(Date.parse(source[2_000].ts));
-    expect(Date.parse(win.bars[win.bars.length - 1].ts)).toBeGreaterThanOrEqual(
-      Date.parse(source[2_000].ts),
-    );
+    expect(Date.parse(win.bars[win.bars.length - 1].ts)).toBeGreaterThanOrEqual(Date.parse(source[2_000].ts));
   });
 
   it("focus 缺失/非法/早于首根时退回尾部窗口", () => {
     const source = bars(5000);
-    expect(focusBarWindow(source, null, KLINE_WINDOW_BARS)).toMatchObject({ start: 5_000 - KLINE_WINDOW_BARS });
+    expect(focusBarWindow(source, null, KLINE_WINDOW_BARS)).toMatchObject({
+      start: 5_000 - KLINE_WINDOW_BARS,
+    });
     expect(focusBarWindow(source, Number.NaN, KLINE_WINDOW_BARS)).toMatchObject({
       start: 5_000 - KLINE_WINDOW_BARS,
     });
-    expect(
-      focusBarWindow(source, Date.parse("2000-01-01T00:00:00"), KLINE_WINDOW_BARS),
-    ).toMatchObject({
+    expect(focusBarWindow(source, Date.parse("2000-01-01T00:00:00"), KLINE_WINDOW_BARS)).toMatchObject({
       start: 5_000 - KLINE_WINDOW_BARS,
     });
   });
@@ -104,7 +102,11 @@ describe("olderBarWindow（滚动分页）", () => {
 
   it("到历史首根后返回空窗口（不再声明还有更早数据）", () => {
     const source = bars(5000);
-    expect(olderBarWindow(source, 0, KLINE_WINDOW_PAGE)).toMatchObject({ start: 0, end: 0, bars: [] });
+    expect(olderBarWindow(source, 0, KLINE_WINDOW_PAGE)).toMatchObject({
+      start: 0,
+      end: 0,
+      bars: [],
+    });
   });
 
   it("常量满足「本地窗口 1000–2000、外部分页覆盖全历史」的约束", () => {

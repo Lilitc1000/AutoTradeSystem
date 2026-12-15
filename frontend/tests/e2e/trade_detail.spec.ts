@@ -369,8 +369,7 @@ test.describe("S-07 成交动态三态", () => {
     await login(page);
     await page.waitForTimeout(1000);
     await installMock(page, stateWithRb());
-    const failTrades = async (route: import("@playwright/test").Route) =>
-      route.fulfill({ status: 500, json: { detail: "mock trades 500" } });
+    const failTrades = async (route: import("@playwright/test").Route) => route.fulfill({ status: 500, json: { detail: "mock trades 500" } });
     await page.route("**/api/trading/trades**", failTrades);
     await page.goto("/dashboard");
     await openTradingDeskTab(page, "trades");

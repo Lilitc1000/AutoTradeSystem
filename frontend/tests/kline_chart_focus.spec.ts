@@ -13,51 +13,49 @@
 import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(
-  () => {
-    const chartState = {
-      dataList: [] as unknown[],
-      loader: null as null | { getBars: (params: { callback: (data: unknown[]) => void }) => void },
-    };
-    const runLoader = () => {
-      chartState.loader?.getBars({
-        callback: (data: unknown[]) => {
-          chartState.dataList = data;
-        },
-      });
-    };
-    const chartMock = {
-      setSymbol: vi.fn(),
-      setPeriod: vi.fn(),
-      setDataLoader: vi.fn((loader: typeof chartState.loader) => {
-        chartState.loader = loader;
-        runLoader();
-      }),
-      resetData: vi.fn(() => runLoader()),
-      getDataList: vi.fn(() => chartState.dataList),
-      getBarSpace: vi.fn(() => ({ bar: 6, halfBar: 3, gapBar: 1, halfGapBar: 0 })),
-      getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
-      scrollToTimestamp: vi.fn(),
-      setStyles: vi.fn(),
-      subscribeAction: vi.fn(),
-      unsubscribeAction: vi.fn(),
-      removeIndicator: vi.fn(),
-      createIndicator: vi.fn(),
-      getOverlays: vi.fn(() => []),
-      removeOverlay: vi.fn(),
-      createOverlay: vi.fn(),
-      convertToPixel: vi.fn(() => ({ x: 10, y: 10 })),
-      convertFromPixel: vi.fn(() => ({ dataIndex: 0 })),
-    };
-    return {
-      chartState,
-      chartMock,
-      initMock: vi.fn(() => chartMock),
-      disposeMock: vi.fn(),
-      registerOverlayMock: vi.fn(),
-    };
-  },
-);
+const { chartState, chartMock, initMock, disposeMock, registerOverlayMock } = vi.hoisted(() => {
+  const chartState = {
+    dataList: [] as unknown[],
+    loader: null as null | { getBars: (params: { callback: (data: unknown[]) => void }) => void },
+  };
+  const runLoader = () => {
+    chartState.loader?.getBars({
+      callback: (data: unknown[]) => {
+        chartState.dataList = data;
+      },
+    });
+  };
+  const chartMock = {
+    setSymbol: vi.fn(),
+    setPeriod: vi.fn(),
+    setDataLoader: vi.fn((loader: typeof chartState.loader) => {
+      chartState.loader = loader;
+      runLoader();
+    }),
+    resetData: vi.fn(() => runLoader()),
+    getDataList: vi.fn(() => chartState.dataList),
+    getBarSpace: vi.fn(() => ({ bar: 6, halfBar: 3, gapBar: 1, halfGapBar: 0 })),
+    getVisibleRange: vi.fn(() => ({ from: 0, to: 10, realFrom: 0, realTo: 10 })),
+    scrollToTimestamp: vi.fn(),
+    setStyles: vi.fn(),
+    subscribeAction: vi.fn(),
+    unsubscribeAction: vi.fn(),
+    removeIndicator: vi.fn(),
+    createIndicator: vi.fn(),
+    getOverlays: vi.fn(() => []),
+    removeOverlay: vi.fn(),
+    createOverlay: vi.fn(),
+    convertToPixel: vi.fn(() => ({ x: 10, y: 10 })),
+    convertFromPixel: vi.fn(() => ({ dataIndex: 0 })),
+  };
+  return {
+    chartState,
+    chartMock,
+    initMock: vi.fn(() => chartMock),
+    disposeMock: vi.fn(),
+    registerOverlayMock: vi.fn(),
+  };
+});
 
 vi.mock("klinecharts", () => ({
   init: initMock,
@@ -71,23 +69,21 @@ vi.mock("../src/lib/indicatorParams", async (importOriginal) => {
 });
 
 import type { BarRow } from "../src/api/market";
-import { mountKLineChart } from "./helpers/chart";
-
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
+import { mountKLineChart, resetKlineMockState, stubSyncRaf } from "./helpers/chart";
 
 function bar(ts: string, close = 100): BarRow {
-  return { ts, open: close, high: close + 1, low: close - 1, close, volume: 10, open_interest: null };
+  return {
+    ts,
+    open: close,
+    high: close + 1,
+    low: close - 1,
+    close,
+    volume: 10,
+    open_interest: null,
+  };
 }
 
-const BARS: BarRow[] = [
-  bar("2015-01-05T09:00:00", 100),
-  bar("2015-01-06T09:00:00", 101),
-  bar("2015-01-07T09:00:00", 102),
-];
+const BARS: BarRow[] = [bar("2015-01-05T09:00:00", 100), bar("2015-01-06T09:00:00", 101), bar("2015-01-07T09:00:00", 102)];
 
 function mountFocusChart(props: { bars: BarRow[]; focusTs?: string | null }) {
   return mountKLineChart({ interval: "day", ...props });
@@ -96,21 +92,8 @@ function mountFocusChart(props: { bars: BarRow[]; focusTs?: string | null }) {
 beforeEach(() => {
   chartState.dataList = [];
   chartState.loader = null;
-  initMock.mockClear();
-  disposeMock.mockClear();
-  registerOverlayMock.mockClear();
-  for (const value of Object.values(chartMock)) {
-    if (typeof value === "function" && "mockClear" in value) {
-      (value as { mockClear: () => void }).mockClear();
-    }
-  }
-  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
-  // 同步执行 rAF：测试只关心“布局后”这一相对顺序，不引入真实 16ms 等待。
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  });
-  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  resetKlineMockState(chartMock, [initMock, disposeMock, registerOverlayMock]);
+  stubSyncRaf();
 });
 
 afterEach(() => {
@@ -123,10 +106,7 @@ describe("KLineChart 成交定位", () => {
     await flushPromises();
 
     expect(chartMock.scrollToTimestamp).toHaveBeenCalledTimes(1);
-    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(
-      new Date(BARS[2].ts).getTime(),
-      0,
-    );
+    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(new Date(BARS[2].ts).getTime(), 0);
   });
 
   it("bars 更新（apply）后先重载数据再滚动，顺序不能反", async () => {
@@ -140,10 +120,7 @@ describe("KLineChart 成交定位", () => {
     await flushPromises();
 
     expect(chartMock.resetData).toHaveBeenCalled();
-    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(
-      new Date(nextBars[3].ts).getTime(),
-      0,
-    );
+    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(new Date(nextBars[3].ts).getTime(), 0);
     const resetOrder = chartMock.resetData.mock.invocationCallOrder[0];
     const scrollOrder = chartMock.scrollToTimestamp.mock.invocationCallOrder[0];
     expect(resetOrder).toBeLessThan(scrollOrder);
@@ -157,10 +134,7 @@ describe("KLineChart 成交定位", () => {
     await wrapper.setProps({ focusTs: BARS[1].ts });
     await flushPromises();
 
-    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(
-      new Date(BARS[1].ts).getTime(),
-      0,
-    );
+    expect(chartMock.scrollToTimestamp).toHaveBeenCalledWith(new Date(BARS[1].ts).getTime(), 0);
   });
 
   it("bars 为空时不猜位置（数据没进图表就不 scroll）", async () => {

@@ -57,15 +57,8 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
         <span v-if="name" class="cost-name">{{ name }}</span>
         <span class="dim exchange-tag">{{ exchange }}</span>
         <template v-if="current">
-          <n-tag size="small" :bordered="false" type="default">
-            v{{ current.version }}
-          </n-tag>
-          <span
-            class="source-pill"
-            :class="calibrationTone(current.source)"
-            :title="sourceText(current.source)"
-            data-testid="cost-source-tag"
-          >
+          <n-tag size="small" :bordered="false" type="default"> v{{ current.version }} </n-tag>
+          <span class="source-pill" :class="calibrationTone(current.source)" :title="sourceText(current.source)" data-testid="cost-source-tag">
             {{ calibrationText(current.source) }}
           </span>
           <n-tag size="small" :bordered="false" type="info">
@@ -76,61 +69,25 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
       </div>
       <n-space v-if="current" align="center" :size="8">
         <span class="dim num">生效 {{ current.effective_from }}</span>
-        <n-button
-          size="tiny"
-          quaternary
-          data-testid="cost-history-toggle"
-          @click="emit('toggle-history')"
-        >
-          历史版本 {{ props.versions?.length }}
-        </n-button>
-        <n-button
-          v-if="isAdmin"
-          size="tiny"
-          tertiary
-          data-testid="cost-add-symbol"
-          @click="emit('add-symbol')"
-        >
-          新增版本
-        </n-button>
+        <n-button size="tiny" quaternary data-testid="cost-history-toggle" @click="emit('toggle-history')"> 历史版本 {{ props.versions?.length }} </n-button>
+        <n-button v-if="isAdmin" size="tiny" tertiary data-testid="cost-add-symbol" @click="emit('add-symbol')"> 新增版本 </n-button>
       </n-space>
-      <n-button
-        v-else-if="isAdmin"
-        size="tiny"
-        tertiary
-        data-testid="cost-add-missing"
-        @click="emit('add-missing')"
-      >
-        补录
-      </n-button>
+      <n-button v-else-if="isAdmin" size="tiny" tertiary data-testid="cost-add-missing" @click="emit('add-missing')"> 补录 </n-button>
     </div>
 
     <template v-if="current">
-      <div
-        v-if="current.source === 'EXCHANGE_DEFAULT'"
-        class="cost-default-strip"
-        data-testid="cost-ex-default"
-      >
-        交易所基准：交易所标准 + 0.01 元/手、保证金交易所、滑点 0；
-        请按交易所公告/结算单校准后再用于实盘。
+      <div v-if="current.source === 'EXCHANGE_DEFAULT'" class="cost-default-strip" data-testid="cost-ex-default">
+        交易所基准：交易所标准 + 0.01 元/手、保证金交易所、滑点 0； 请按交易所公告/结算单校准后再用于实盘。
       </div>
 
       <div class="cost-grid">
         <div v-for="bucket in FEE_BUCKETS" :key="bucket.key" class="num">
           <span class="label">{{ bucket.label }}</span>
-          <span
-            :class="{ 'bucket-missing': bucketCell(current, bucket.key).missing }"
-          >{{ bucketCell(current, bucket.key).text }}</span>
+          <span :class="{ 'bucket-missing': bucketCell(current, bucket.key).missing }">{{ bucketCell(current, bucket.key).text }}</span>
         </div>
-        <div class="num">
-          <span class="label">保证金</span>{{ marginText(current) }}
-        </div>
-        <div class="num">
-          <span class="label">滑点</span>{{ slippageText(current) }}
-        </div>
-        <div class="num">
-          <span class="label">每手加收</span>{{ brokerFeeText(current.broker_per_lot_fee) }}
-        </div>
+        <div class="num"><span class="label">保证金</span>{{ marginText(current) }}</div>
+        <div class="num"><span class="label">滑点</span>{{ slippageText(current) }}</div>
+        <div class="num"><span class="label">每手加收</span>{{ brokerFeeText(current.broker_per_lot_fee) }}</div>
       </div>
 
       <div class="cost-note" data-testid="cost-note">
@@ -165,10 +122,7 @@ const current = computed<CostProfileVersionView | null>(() => props.versions?.[0
                 {{ sourceNote(version.source) }}
               </td>
               <td>{{ modeText(version.commission_mode) }}</td>
-              <td
-                class="num"
-                :class="{ 'bucket-missing': bucketCell(version, 'open').missing }"
-              >
+              <td class="num" :class="{ 'bucket-missing': bucketCell(version, 'open').missing }">
                 {{ bucketCell(version, "open").text }}
               </td>
               <td class="num">{{ marginText(version) }}</td>

@@ -18,11 +18,7 @@ export function queryString(params: Record<string, QueryValue>): string {
 }
 
 /** account_id → owner_id → aggregate 互斥作用域（与后端裁决顺序一致）。 */
-export function scopeParams(
-  accountId?: number | null,
-  ownerId?: number | null,
-  aggregate = false,
-): Record<string, string> {
+export function scopeParams(accountId?: number | null, ownerId?: number | null, aggregate = false): Record<string, string> {
   if (accountId != null) return { account_id: String(accountId) };
   if (ownerId != null) return { owner_id: String(ownerId) };
   if (aggregate) return { aggregate: "true" };
@@ -30,11 +26,6 @@ export function scopeParams(
 }
 
 /** 作用域 + 额外过滤条件：作用域键在前，extra 键序保持调用方顺序。 */
-export function scopeQuery(
-  accountId?: number | null,
-  ownerId?: number | null,
-  aggregate = false,
-  extra?: Record<string, QueryValue>,
-): string {
+export function scopeQuery(accountId?: number | null, ownerId?: number | null, aggregate = false, extra?: Record<string, QueryValue>): string {
   return queryString({ ...scopeParams(accountId, ownerId, aggregate), ...(extra ?? {}) });
 }

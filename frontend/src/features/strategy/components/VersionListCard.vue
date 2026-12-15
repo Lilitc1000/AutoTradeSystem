@@ -33,48 +33,23 @@ const emit = defineEmits<{
       >
         <div class="version-head">
           <span class="version-tag num">v{{ version.version }}</span>
-          <n-tag v-if="version.version === currentVersion" size="tiny" type="success" :bordered="false">
-            当前
-          </n-tag>
+          <n-tag v-if="version.version === currentVersion" size="tiny" type="success" :bordered="false"> 当前 </n-tag>
           <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
           <n-tag size="tiny" :bordered="false" type="default">{{ kindLabel(version.kind) }}</n-tag>
-          <n-button
-            size="tiny"
-            text
-            type="primary"
-            class="version-code-btn"
-            data-testid="version-code-preview"
-            @click.stop="emit('preview', version)"
-          >
+          <n-button size="tiny" text type="primary" class="version-code-btn" data-testid="version-code-preview" @click.stop="emit('preview', version)">
             代码
           </n-button>
         </div>
         <div class="version-log">{{ version.changelog || "无说明" }}</div>
         <div class="version-meta num">{{ fmtTime(version.created_at) }}</div>
         <div v-if="version.version !== currentVersion" class="version-actions">
-          <n-button
-            size="tiny"
-            :disabled="running || busy !== ''"
-            @click.stop="emit('switch-version', version.version)"
-          >
-            设为当前
-          </n-button>
-          <n-button
-            size="tiny"
-            type="error"
-            tertiary
-            :disabled="running || busy !== ''"
-            @click.stop="emit('delete-version', version.version)"
-          >
-            删除
-          </n-button>
+          <n-button size="tiny" :disabled="running || busy !== ''" @click.stop="emit('switch-version', version.version)"> 设为当前 </n-button>
+          <n-button size="tiny" type="error" tertiary :disabled="running || busy !== ''" @click.stop="emit('delete-version', version.version)"> 删除 </n-button>
         </div>
       </div>
       <n-empty v-if="versions.length === 0" description="暂无版本" />
     </div>
-    <n-alert v-if="running" type="info" :bordered="false" class="version-hint">
-      运行中实例存在：禁止切换/删除版本，请先停止实例。
-    </n-alert>
+    <n-alert v-if="running" type="info" :bordered="false" class="version-hint"> 运行中实例存在：禁止切换/删除版本，请先停止实例。 </n-alert>
   </n-card>
 </template>
 

@@ -6,15 +6,7 @@
  *  - 纠正不会迁移持仓/挂单，也不会重启实例。
  */
 import { reactive, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NFormItem,
-  NInput,
-  NModal,
-  NSelect,
-  NSpace,
-} from "naive-ui";
+import { NAlert, NButton, NFormItem, NInput, NModal, NSelect, NSpace } from "naive-ui";
 import type { EnvironmentCorrection, TradeAccountView } from "../../../api/accounts";
 import { environmentLabel, normalizeEnvironment } from "../../../lib/accountEnvironment";
 
@@ -86,17 +78,11 @@ function submit(): void {
     @update:show="(value: boolean) => (value ? emit('update:show', true) : requestClose())"
   >
     <n-space vertical :size="12">
-      <n-alert
-        v-if="error || localError"
-        type="error"
-        :bordered="false"
-        data-testid="account-correct-error"
-      >
+      <n-alert v-if="error || localError" type="error" :bordered="false" data-testid="account-correct-error">
         {{ error || localError }}
       </n-alert>
       <span>
-        账号：<b>{{ target?.name }}</b>
-        （当前：{{ environmentLabel(target?.environment) }}）
+        账号：<b>{{ target?.name }}</b> （当前：{{ environmentLabel(target?.environment) }}）
       </span>
       <n-alert type="warning" :bordered="false">
         环境创建后不可修改。仅管理员可在账号无任何绑定实例时纠正；有绑定实例会被拒绝。纠正不会迁移持仓/挂单，也不会重启实例。
@@ -121,18 +107,8 @@ function submit(): void {
     </n-space>
     <template #footer>
       <n-space justify="end">
-        <n-button size="small" data-testid="account-correct-cancel" @click="requestClose">
-          取消
-        </n-button>
-        <n-button
-          size="small"
-          type="warning"
-          :loading="correcting"
-          data-testid="account-correct-submit"
-          @click="submit"
-        >
-          确认纠正
-        </n-button>
+        <n-button size="small" data-testid="account-correct-cancel" @click="requestClose"> 取消 </n-button>
+        <n-button size="small" type="warning" :loading="correcting" data-testid="account-correct-submit" @click="submit"> 确认纠正 </n-button>
       </n-space>
     </template>
   </n-modal>

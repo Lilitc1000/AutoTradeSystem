@@ -121,21 +121,11 @@ describe("buildMarketCards", () => {
 
     const first = buildMarketCards([rb, hc], quotes, buildSparkMap([rb, hc], {}, caches), caches);
     // 走势按 1s 刷新会传新的 sparkData 对象，但缓存命中的值引用不变 → 卡片数组复用。
-    const second = buildMarketCards(
-      [rb, hc],
-      quotes,
-      buildSparkMap([rb, hc], {}, caches),
-      caches,
-    );
+    const second = buildMarketCards([rb, hc], quotes, buildSparkMap([rb, hc], {}, caches), caches);
     expect(second).toBe(first);
 
     // 只有 rb 价格变化：返回新数组，未变化的 hc 卡片引用仍保留。
-    const third = buildMarketCards(
-      [rb, hc],
-      { ...quotes, rb: quote("rb", "3020") },
-      buildSparkMap([rb, hc], {}, caches),
-      caches,
-    );
+    const third = buildMarketCards([rb, hc], { ...quotes, rb: quote("rb", "3020") }, buildSparkMap([rb, hc], {}, caches), caches);
     expect(third).not.toBe(first);
     expect(third[0]).not.toBe(first[0]);
     expect(third[1]).toBe(first[1]);
@@ -146,20 +136,10 @@ describe("buildMarketCards", () => {
     const rb = instrument("rb");
     const hc = instrument("hc");
     const quotes = { rb: quote("rb", "3010"), hc: quote("hc", "3300") };
-    const first = buildMarketCards(
-      [rb, hc],
-      quotes,
-      buildSparkMap([rb, hc], {}, caches),
-      caches,
-    );
+    const first = buildMarketCards([rb, hc], quotes, buildSparkMap([rb, hc], {}, caches), caches);
 
     const nextQuotes = { ...quotes, rb: quote("rb", "3050") };
-    const second = buildMarketCards(
-      [rb, hc],
-      nextQuotes,
-      buildSparkMap([rb, hc], {}, caches),
-      caches,
-    );
+    const second = buildMarketCards([rb, hc], nextQuotes, buildSparkMap([rb, hc], {}, caches), caches);
 
     expect(second[0]).not.toBe(first[0]);
     expect(second[0].last).toBe(3050);

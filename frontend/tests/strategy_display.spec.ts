@@ -2,12 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { StrategyInstance } from "../src/api/strategies";
-import {
-  instancesOf,
-  runStateOf,
-  strategySummaryText,
-  summarizeInstances,
-} from "../src/lib/strategy_display";
+import { instancesOf, runStateOf, strategySummaryText, summarizeInstances } from "../src/lib/strategy_display";
 
 function instance(overrides: Partial<StrategyInstance>): StrategyInstance {
   return {

@@ -4,21 +4,22 @@
  *  保留各 spec 对控件类型、超长源码等差异，避免把不同断言前提硬合并。
  */
 
-export const STRATEGY_PLAN = {
+const STRATEGY_PLAN = {
   schema_version: 1,
   source: "custom_code",
   universe: { mode: "symbols", symbols: ["rb"] },
   timeframes: { execution: "1m", evaluation: ["15m"] },
   rules: [
-    { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
+    {
+      id: "main",
+      name: "主规则",
+      summary: "主规则",
+      execution: { timeframe: "1m", mode: "next_open" },
+    },
   ],
 };
 
-export function strategyVersion(
-  params: Record<string, unknown>,
-  paramSchema: Record<string, unknown>,
-  code: string,
-): Record<string, unknown> {
+function strategyVersion(params: Record<string, unknown>, paramSchema: Record<string, unknown>, code: string): Record<string, unknown> {
   return {
     version: 1,
     kind: "CODE",
@@ -35,11 +36,7 @@ export function strategyVersion(
   };
 }
 
-export function codeStrategyDetail(
-  params: Record<string, unknown>,
-  paramSchema: Record<string, unknown>,
-  code: string,
-): Record<string, unknown> {
+export function codeStrategyDetail(params: Record<string, unknown>, paramSchema: Record<string, unknown>, code: string): Record<string, unknown> {
   return {
     id: 1,
     strategy_id: "editor-strat",

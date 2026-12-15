@@ -21,17 +21,10 @@ defineProps<{ cost: BacktestCost | null }>();
 <template>
   <n-collapse class="cost-collapse" :default-expanded-names="['cost']" data-testid="backtest-cost-block">
     <n-collapse-item title="成本" name="cost">
-      <div v-if="!cost" class="cost-legacy cost-warn" data-testid="backtest-cost-legacy">
-        旧成本口径（未记录），不可横向比较
-      </div>
+      <div v-if="!cost" class="cost-legacy cost-warn" data-testid="backtest-cost-legacy">旧成本口径（未记录），不可横向比较</div>
       <template v-else>
         <div class="cost-profiles" data-testid="backtest-cost-profiles">
-          <n-tooltip
-            v-for="profile in cost.profile_versions"
-            :key="`${profile.symbol}-${profile.version}`"
-            trigger="hover"
-            placement="top"
-          >
+          <n-tooltip v-for="profile in cost.profile_versions" :key="`${profile.symbol}-${profile.version}`" trigger="hover" placement="top">
             <template #trigger>
               <n-tag
                 size="small"
@@ -40,7 +33,8 @@ defineProps<{ cost: BacktestCost | null }>();
                 data-testid="backtest-cost-profile"
                 :data-source="profile.source"
               >
-                {{ profile.symbol }} v{{ profile.version }} · {{ costCalibrationText(profile.source) }}
+                {{ profile.symbol }} v{{ profile.version }} ·
+                {{ costCalibrationText(profile.source) }}
               </n-tag>
             </template>
             <div class="summary-tooltip">
@@ -48,9 +42,7 @@ defineProps<{ cost: BacktestCost | null }>();
               <div>生效日 {{ profile.effective_from }}</div>
             </div>
           </n-tooltip>
-          <span v-if="cost.profile_versions.length === 0" class="chart-note" data-testid="backtest-cost-profiles-empty">
-            版本未记录
-          </span>
+          <span v-if="cost.profile_versions.length === 0" class="chart-note" data-testid="backtest-cost-profiles-empty"> 版本未记录 </span>
         </div>
 
         <div class="cost-grid">
@@ -81,17 +73,14 @@ defineProps<{ cost: BacktestCost | null }>();
         </div>
 
         <div class="cost-note" data-testid="backtest-cost-note">
-          手续费 = 交易所标准（{{ commissionModeLabel(cost.commission_mode) }}）+ 每手加收
-          {{ brokerPerLotText(cost.broker_per_lot_fee) }}。
+          手续费 = 交易所标准（{{ commissionModeLabel(cost.commission_mode) }}）+ 每手加收 {{ brokerPerLotText(cost.broker_per_lot_fee) }}。
         </div>
-        <div
-          class="cost-note"
-          :class="cost.comparable ? 'text-flat' : 'cost-warn'"
-          data-testid="backtest-cost-calibration"
-        >
-          {{ cost.comparable
-            ? "费率来源为券商结算单（已校准），成本口径可用于实盘对照。"
-            : "基准未校准：默认费率为交易所标准 + 券商加收估算，成本只用于相对比较，不代表实盘逐笔一致。" }}
+        <div class="cost-note" :class="cost.comparable ? 'text-flat' : 'cost-warn'" data-testid="backtest-cost-calibration">
+          {{
+            cost.comparable
+              ? "费率来源为券商结算单（已校准），成本口径可用于实盘对照。"
+              : "基准未校准：默认费率为交易所标准 + 券商加收估算，成本只用于相对比较，不代表实盘逐笔一致。"
+          }}
         </div>
       </template>
     </n-collapse-item>
@@ -99,14 +88,59 @@ defineProps<{ cost: BacktestCost | null }>();
 </template>
 
 <style scoped>
-.cost-collapse { margin-top: 10px; }
-.cost-profiles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
-.cost-legacy { padding: 10px 12px; font-size: 12px; color: var(--text-tertiary); border: 1px dashed var(--border); border-radius: 8px; }
-.cost-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-.cost-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
-.cost-label { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
-.cost-value { margin-top: 3px; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cost-note { margin-top: 8px; font-size: 11px; color: var(--text-tertiary); line-height: 1.6; }
-.cost-warn { color: var(--warn); }
-@media (max-width: 1100px) { .cost-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.cost-collapse {
+  margin-top: 10px;
+}
+.cost-profiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cost-legacy {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+.cost-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.cost-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-width: 0;
+}
+.cost-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.cost-value {
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cost-note {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  line-height: 1.6;
+}
+.cost-warn {
+  color: var(--warn);
+}
+@media (max-width: 1100px) {
+  .cost-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 </style>

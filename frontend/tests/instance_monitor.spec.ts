@@ -1,12 +1,7 @@
 /** 实例监控展示纯函数：行粒度、declared=false 未声明、统计与事件排序。 */
 
 import { describe, expect, it } from "vitest";
-import type {
-  InstanceStateResponse,
-  StrategyInstance,
-  StrategyStateEvent,
-  SymbolState,
-} from "../src/api/strategies";
+import type { InstanceStateResponse, StrategyInstance, StrategyStateEvent, SymbolState } from "../src/api/strategies";
 import {
   barBlockedReasonText,
   barSourceAlertText,
@@ -174,8 +169,7 @@ describe("实例监控行", () => {
   });
 
   it("阶段映射：内置英文阶段转中文，自定义阶段保留用户命名", () => {
-    const row = (phase: string): MonitorRow =>
-      ({ phase, phaseDeclared: true, dataGap: false, errorState: "NORMAL" }) as MonitorRow;
+    const row = (phase: string): MonitorRow => ({ phase, phaseDeclared: true, dataGap: false, errorState: "NORMAL" }) as MonitorRow;
     expect(phaseTagText(row("holding"))).toBe("持仓");
     expect(phaseTagText(row("ENTRY"))).toBe("建仓");
     expect(phaseTagText(row("EXIT"))).toBe("离场");
@@ -327,7 +321,9 @@ describe("CTP-E bar 来源/暂停原因", () => {
 
     // 规则未声明时回退品种级字段（不把缺失当暂停）。
     const symbolOnly = buildMonitorRows(
-      state({ rb: symbolState({ last_bar_source: "tq", last_bar_ts: "2026-11-15T10:31:00+08:00" }) }),
+      state({
+        rb: symbolState({ last_bar_source: "tq", last_bar_ts: "2026-11-15T10:31:00+08:00" }),
+      }),
       INSTANCE,
     );
     expect(symbolOnly[0].lastBarSource).toBe("tq");

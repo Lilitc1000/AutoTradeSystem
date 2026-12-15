@@ -10,18 +10,7 @@
  *  - 点击 K 线图标同时高亮目标行；翻页/改筛选/切 Tab/切账号时清除高亮。
  */
 import { computed, h, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDataTable,
-  NDatePicker,
-  NEmpty,
-  NInput,
-  NPagination,
-  NSelect,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NDataTable, NDatePicker, NEmpty, NInput, NPagination, NSelect, NSpin, NTag } from "naive-ui";
 import type { DataTableColumns } from "naive-ui";
 import { tradesApi, type TradeListItem } from "../../../api/trades";
 import { errorText } from "../../../lib/errors";
@@ -69,9 +58,7 @@ const offsetOptions = [
 ];
 
 const hasScope = computed(() => props.accountId !== null || props.ownerId !== null);
-const scopeKey = computed(() =>
-  props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none",
-);
+const scopeKey = computed(() => (props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none"));
 
 /** 本地自然日边界 → UTC ISO；后端按 UTC 解释，CST 00:00–08:00 不会漏。
  *  fallback 用实时今天：跨午夜后旧默认区间不应继续兜底。 */
@@ -110,22 +97,26 @@ function ensureLoaded(): void {
   if (!list.loaded.value) void list.load();
 }
 
-watch(scopeKey, () => {
-  // 账号/owner 切换：筛选与高亮全部回默认，分页由 usePagedList.bind 重置到第 1 页；
-  // 同一 scope 内翻页/筛选仍各自保留。默认区间实时取今天（工作台可能已跨午夜）。
-  const today = todayLocalRange();
-  contractFilter.value = "";
-  directionFilter.value = null;
-  offsetFilter.value = null;
-  highlightId.value = null;
-  detailOpen.value = false;
-  detailTradeId.value = null;
-  rangeError.value = null;
-  _knownDefaultRange = today;
-  dateRange.value = [...today];
-  bind();
-  ensureLoaded();
-}, { immediate: true });
+watch(
+  scopeKey,
+  () => {
+    // 账号/owner 切换：筛选与高亮全部回默认，分页由 usePagedList.bind 重置到第 1 页；
+    // 同一 scope 内翻页/筛选仍各自保留。默认区间实时取今天（工作台可能已跨午夜）。
+    const today = todayLocalRange();
+    contractFilter.value = "";
+    directionFilter.value = null;
+    offsetFilter.value = null;
+    highlightId.value = null;
+    detailOpen.value = false;
+    detailTradeId.value = null;
+    rangeError.value = null;
+    _knownDefaultRange = today;
+    dateRange.value = [...today];
+    bind();
+    ensureLoaded();
+  },
+  { immediate: true },
+);
 
 watch(
   () => props.active,
@@ -138,8 +129,7 @@ watch(
     // 进入成交 Tab：若仍停留在上一个默认区间（或清空），说明用户没自定义，
     // 跨午夜后要滚到新的「今天」并 reload；用户手选区间保持不动。
     const today = todayLocalRange();
-    const stillDefault =
-      dateRange.value === null || isSameRange(dateRange.value, _knownDefaultRange);
+    const stillDefault = dateRange.value === null || isSameRange(dateRange.value, _knownDefaultRange);
     _knownDefaultRange = today;
     if (!stillDefault) {
       ensureLoaded();
@@ -205,8 +195,7 @@ function openKline(row: TradeListItem): void {
 }
 
 function _action(row: TradeListItem): string {
-  const close =
-    row.offset === "CLOSE" || row.offset === "CLOSE_TODAY" || row.offset === "CLOSE_YESTERDAY";
+  const close = row.offset === "CLOSE" || row.offset === "CLOSE_TODAY" || row.offset === "CLOSE_YESTERDAY";
   if (close) {
     if (row.direction === "SHORT") return "平多";
     if (row.direction === "LONG") return "平空";
@@ -229,15 +218,17 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
     key: "ts",
     render: (row) => h("span", { class: "num", "data-testid": "trade-ts" }, brokerTradeTime(row.ts)),
   },
-  { title: "合约", key: "contract", render: (row) => h("span", { class: "num" }, row.contract ?? "未知") },
+  {
+    title: "合约",
+    key: "contract",
+    render: (row) => h("span", { class: "num" }, row.contract ?? "未知"),
+  },
   {
     title: "方向",
     key: "direction",
     render: (row) =>
-      h(
-        NTag,
-        { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false },
-        () => (row.direction ? orderDirectionLabel(row.direction) : "未知"),
+      h(NTag, { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false }, () =>
+        row.direction ? orderDirectionLabel(row.direction) : "未知",
       ),
   },
   {
@@ -246,14 +237,20 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
     render: (row) => h("span", { class: row.offset?.startsWith("CLOSE") ? "text-flat" : "" }, _action(row)),
   },
   { title: "价格", key: "price", render: (row) => h("span", { class: "num" }, fmt(row.price)) },
-  { title: "手数", key: "quantity", render: (row) => h("span", { class: "num" }, fmt(row.quantity, 0)) },
+  {
+    title: "手数",
+    key: "quantity",
+    render: (row) => h("span", { class: "num" }, fmt(row.quantity, 0)),
+  },
   {
     title: "盈亏",
     key: "pnl",
     render: (row) =>
       h(
         "span",
-        { class: row.pnl === null || row.pnl === undefined ? "num text-tertiary" : `num ${changeClass(Number(row.pnl))}` },
+        {
+          class: row.pnl === null || row.pnl === undefined ? "num text-tertiary" : `num ${changeClass(Number(row.pnl))}`,
+        },
         row.pnl === null || row.pnl === undefined ? "未知" : fmt(row.pnl),
       ),
   },
@@ -317,8 +314,24 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
           data-testid="trades-contract-filter"
           @keyup.enter="applyFilter"
         />
-        <n-select v-model:value="directionFilter" size="small" clearable :options="directionOptions" placeholder="方向" style="width: 96px" data-testid="trades-direction" />
-        <n-select v-model:value="offsetFilter" size="small" clearable :options="offsetOptions" placeholder="开平" style="width: 96px" data-testid="trades-offset" />
+        <n-select
+          v-model:value="directionFilter"
+          size="small"
+          clearable
+          :options="directionOptions"
+          placeholder="方向"
+          style="width: 96px"
+          data-testid="trades-direction"
+        />
+        <n-select
+          v-model:value="offsetFilter"
+          size="small"
+          clearable
+          :options="offsetOptions"
+          placeholder="开平"
+          style="width: 96px"
+          data-testid="trades-offset"
+        />
         <n-button size="small" type="primary" tertiary data-testid="trades-apply" @click="applyFilter">查询</n-button>
       </div>
       <span class="total-hint num" data-testid="trades-total">共 {{ list.total.value }} 条</span>
@@ -342,21 +355,9 @@ const columns = computed<DataTableColumns<TradeListItem>>(() => [
 
     <n-spin :show="list.loading.value && !list.hasData.value" class="tab-table-wrap">
       <n-empty v-if="!hasScope" description="未激活交易账号" data-testid="trades-empty" />
-      <n-empty
-        v-else-if="list.error.value && !list.hasData.value"
-        description="成交数据加载失败，请重试"
-        data-testid="trades-error-empty"
-      />
-      <n-empty
-        v-else-if="!list.loaded.value"
-        description="成交加载中…"
-        data-testid="trades-loading"
-      />
-      <n-empty
-        v-else-if="list.total.value === 0"
-        description="当前时间范围内暂无成交"
-        data-testid="trades-empty"
-      />
+      <n-empty v-else-if="list.error.value && !list.hasData.value" description="成交数据加载失败，请重试" data-testid="trades-error-empty" />
+      <n-empty v-else-if="!list.loaded.value" description="成交加载中…" data-testid="trades-loading" />
+      <n-empty v-else-if="list.total.value === 0" description="当前时间范围内暂无成交" data-testid="trades-empty" />
       <n-data-table
         v-else
         :columns="columns"

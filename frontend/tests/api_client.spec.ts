@@ -5,13 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  apiFetch,
-  apiRequest,
-  ApiAbortError,
-  ApiTimeoutError,
-  DEFAULT_TIMEOUT_MS,
-} from "../src/api/client";
+import { apiFetch, apiRequest, ApiAbortError, ApiTimeoutError, DEFAULT_TIMEOUT_MS } from "../src/api/client";
 
 function hangingFetch(init?: RequestInit): Promise<Response> {
   return new Promise((_resolve, reject) => {
@@ -80,11 +74,12 @@ describe("apiFetch：默认超时与长请求豁免", () => {
 
   it("自定义 timeoutMs 生效（按调用配置）", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)));
-
-    const result = apiFetch("/api/market/instruments", { timeoutMs: 500 }).catch(
-      (e: unknown) => e,
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)),
     );
+
+    const result = apiFetch("/api/market/instruments", { timeoutMs: 500 }).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(500);
     const error = await result;
     expect(error).toBeInstanceOf(ApiTimeoutError);
@@ -94,12 +89,13 @@ describe("apiFetch：默认超时与长请求豁免", () => {
 
 describe("apiFetch：合并调用方 AbortSignal", () => {
   it("外部 abort 抛 ApiAbortError，错误文案不提示超时", async () => {
-    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)),
+    );
 
     const controller = new AbortController();
-    const result = apiFetch("/api/auth/me", { signal: controller.signal }).catch(
-      (e: unknown) => e,
-    );
+    const result = apiFetch("/api/auth/me", { signal: controller.signal }).catch((e: unknown) => e);
     controller.abort();
 
     const error = await result;
@@ -108,22 +104,21 @@ describe("apiFetch：合并调用方 AbortSignal", () => {
   });
 
   it("传入已 abort 的 signal 立即取消，不等待超时", async () => {
-    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => hangingFetch(init)),
+    );
 
     const controller = new AbortController();
     controller.abort();
-    await expect(
-      apiFetch("/api/auth/me", { signal: controller.signal }),
-    ).rejects.toBeInstanceOf(ApiAbortError);
+    await expect(apiFetch("/api/auth/me", { signal: controller.signal })).rejects.toBeInstanceOf(ApiAbortError);
   });
 });
 
 describe("apiFetch：请求构造", () => {
   it("默认 credentials=include；有 body 时自动 JSON 序列化并带 Content-Type", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
-      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
-    );
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(apiRequest("/api/accounts", { method: "POST", body: { name: "A" } })).resolves.toEqual({
@@ -141,9 +136,7 @@ describe("apiFetch：请求构造", () => {
   });
 
   it("无 body 的 GET 不设置 Content-Type", async () => {
-    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
-      async () => new Response("{}", { status: 200 }),
-    );
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await apiFetch("/api/trading/heartbeat");
@@ -160,18 +153,13 @@ describe("apiRequest：错误解析", () => {
       vi.fn(async () => new Response("boom", { status: 502 })),
     );
 
-    await expect(apiRequest("/api/trading/trades")).rejects.toThrow(
-      "API /api/trading/trades -> 502: boom",
-    );
+    await expect(apiRequest("/api/trading/trades")).rejects.toThrow("API /api/trading/trades -> 502: boom");
   });
 
   it("可覆盖 parseError 保留各域 detail 规则", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify({ detail: "该账号已有绑定实例" }), { status: 409 }),
-      ),
+      vi.fn(async () => new Response(JSON.stringify({ detail: "该账号已有绑定实例" }), { status: 409 })),
     );
 
     await expect(

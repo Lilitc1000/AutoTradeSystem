@@ -29,9 +29,7 @@ test.describe("U-09 数值精度（真实后端）", () => {
       const priceText = (await prices.nth(i).innerText()).trim();
       const qtyText = (await quantities.nth(i).innerText()).trim();
       // 小数部分若存在，末位必须非零（"1.00000000" → "1"，"3500.00" → "3,500"）。
-      expect(priceText, `${raw.contract} 触发价展示（API=${raw.trigger_price}）`).toMatch(
-        /^\d[\d,]*(?:\.\d*[1-9])?$/,
-      );
+      expect(priceText, `${raw.contract} 触发价展示（API=${raw.trigger_price}）`).toMatch(/^\d[\d,]*(?:\.\d*[1-9])?$/);
       expect(qtyText, `${raw.contract} 数量展示（API=${raw.quantity}）`).toMatch(/^\d[\d,]*$/);
     }
   });

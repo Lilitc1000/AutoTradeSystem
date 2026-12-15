@@ -29,11 +29,7 @@ const emit = defineEmits<{
     </div>
   </n-alert>
   <n-spin :show="loading">
-    <n-empty
-      v-if="runs.length === 0 && !loading"
-      description="该策略还没有回测记录"
-      data-testid="strategy-backtests-empty"
-    />
+    <n-empty v-if="runs.length === 0 && !loading" description="该策略还没有回测记录" data-testid="strategy-backtests-empty" />
     <div
       v-for="item in runs"
       :key="item.run_id"

@@ -37,20 +37,12 @@ const account = useAccountStore();
 const rolls = useActiveRollsStore();
 const list = usePagedList<Position>();
 
-const scopeKey = computed(() =>
-  props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none",
-);
+const scopeKey = computed(() => (props.ownerId !== null ? `owner:${props.ownerId}` : props.accountId !== null ? `account:${props.accountId}` : "none"));
 const hasScope = computed(() => props.accountId !== null || props.ownerId !== null);
 const dataFailed = computed(() => account.status === "error");
 
 async function loader(page: number, limit: number) {
-  const resp = await api.positions(
-    props.ownerId !== null ? null : props.accountId,
-    props.ownerId,
-    false,
-    page,
-    limit,
-  );
+  const resp = await api.positions(props.ownerId !== null ? null : props.accountId, props.ownerId, false, page, limit);
   return { rows: resp.positions, total: resp.total ?? resp.positions.length };
 }
 
@@ -68,10 +60,14 @@ function ensureLoaded(): void {
   if (!list.loaded.value) void list.load();
 }
 
-watch(scopeKey, () => {
-  bind();
-  ensureLoaded();
-}, { immediate: true });
+watch(
+  scopeKey,
+  () => {
+    bind();
+    ensureLoaded();
+  },
+  { immediate: true },
+);
 
 watch(
   () => props.active,
@@ -123,7 +119,14 @@ const columns = computed<DataTableColumns<Position>>(() => [
       return h("div", { class: "contract-cell" }, [
         h("span", { class: "num", "data-testid": "position-contract" }, row.contract),
         ...(mark
-          ? [h(RollPlanTag, { kind: mark.kind, label: mark.label, planId: mark.planId, testId: "position-roll-mark" })]
+          ? [
+              h(RollPlanTag, {
+                kind: mark.kind,
+                label: mark.label,
+                planId: mark.planId,
+                testId: "position-roll-mark",
+              }),
+            ]
           : []),
       ]);
     },
@@ -132,11 +135,7 @@ const columns = computed<DataTableColumns<Position>>(() => [
     title: POSITION_COLUMN_TITLES[1],
     key: "direction",
     render: (row) =>
-      h(
-        NTag,
-        { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false },
-        () => (row.direction === "LONG" ? "多" : "空"),
-      ),
+      h(NTag, { type: row.direction === "LONG" ? "error" : "success", size: "small", bordered: false }, () => (row.direction === "LONG" ? "多" : "空")),
   },
   {
     title: POSITION_COLUMN_TITLES[2],
@@ -149,11 +148,7 @@ const columns = computed<DataTableColumns<Position>>(() => [
     render: (row) =>
       h("span", { class: `num ${positionPnlClass(row)}`, "data-testid": "position-pnl" }, [
         positionPnlText(row),
-        h(
-          "span",
-          { class: "pnl-source", "data-testid": "position-pnl-source" },
-          `（${fieldSourceLabel(positionPnlSource(row))}）`,
-        ),
+        h("span", { class: "pnl-source", "data-testid": "position-pnl-source" }, `（${fieldSourceLabel(positionPnlSource(row))}）`),
       ]),
   },
   {
@@ -181,9 +176,7 @@ const columns = computed<DataTableColumns<Position>>(() => [
   <div class="tab-body" data-testid="positions-tab">
     <div class="tab-toolbar">
       <div class="filters">
-        <n-button size="small" tertiary data-testid="positions-refresh" :loading="list.loading.value" @click="refreshAll">
-          刷新
-        </n-button>
+        <n-button size="small" tertiary data-testid="positions-refresh" :loading="list.loading.value" @click="refreshAll"> 刷新 </n-button>
       </div>
       <span class="total-hint num" data-testid="positions-total">共 {{ list.total.value }} 条</span>
       <SourceBadge
@@ -195,14 +188,7 @@ const columns = computed<DataTableColumns<Position>>(() => [
         local-label="本地投影"
         :failed="dataFailed"
       />
-      <n-tag
-        v-if="hasScope && account.positionSource === 'BROKER' && !account.brokerOk"
-        size="tiny"
-        type="error"
-        :bordered="false"
-      >
-        对账不一致
-      </n-tag>
+      <n-tag v-if="hasScope && account.positionSource === 'BROKER' && !account.brokerOk" size="tiny" type="error" :bordered="false"> 对账不一致 </n-tag>
     </div>
 
     <n-alert v-if="list.error.value" type="error" closable class="tab-alert" data-testid="positions-error">
@@ -220,16 +206,8 @@ const columns = computed<DataTableColumns<Position>>(() => [
 
     <n-spin :show="list.loading.value && !list.hasData.value" class="tab-table-wrap">
       <n-empty v-if="!hasScope" description="未激活交易账号" data-testid="positions-empty" />
-      <n-empty
-        v-else-if="list.error.value && !list.hasData.value"
-        description="持仓数据加载失败，请重试"
-        data-testid="positions-error-empty"
-      />
-      <n-empty
-        v-else-if="list.loaded.value && list.total.value === 0"
-        description="暂无持仓"
-        data-testid="positions-empty"
-      />
+      <n-empty v-else-if="list.error.value && !list.hasData.value" description="持仓数据加载失败，请重试" data-testid="positions-error-empty" />
+      <n-empty v-else-if="list.loaded.value && list.total.value === 0" description="暂无持仓" data-testid="positions-empty" />
       <n-data-table
         v-else
         :columns="columns"

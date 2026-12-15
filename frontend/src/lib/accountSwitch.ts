@@ -40,10 +40,7 @@ type PreflightLike = Pick<
 export function switchBlockedInfo(p: PreflightLike): SwitchBlockInfo | null {
   const reason = p.blocked_reason;
   if (reason === "MD_CAPACITY") {
-    const projected =
-      typeof p.projected_md_sessions === "number"
-        ? `预计需要 ${p.projected_md_sessions} 个账号行情会话，`
-        : "";
+    const projected = typeof p.projected_md_sessions === "number" ? `预计需要 ${p.projected_md_sessions} 个账号行情会话，` : "";
     return {
       code: "MD_CAPACITY",
       title: "行情会话容量不足，已阻断切换",
@@ -86,9 +83,7 @@ export function retainedAfterSwitch(p: PreflightLike): boolean {
 }
 
 /** activate 成功提示：DRAINING（继续保护）+ 旧账号保留敞口。 */
-export function activateNotice(
-  result: Pick<ActivateAccountResult, "draining_instance_ids" | "retained_previous_ids">,
-): string {
+export function activateNotice(result: Pick<ActivateAccountResult, "draining_instance_ids" | "retained_previous_ids">): string {
   const draining = result.draining_instance_ids.length;
   const retained = result.retained_previous_ids.length;
   const parts: string[] = [];
@@ -98,7 +93,5 @@ export function activateNotice(
   if (retained > 0) {
     parts.push("旧账号仍有敞口，将继续在线保护");
   }
-  return parts.length > 0
-    ? `已切换激活交易账号；${parts.join("；")}`
-    : "已切换激活交易账号（交易网关将自动重连）";
+  return parts.length > 0 ? `已切换激活交易账号；${parts.join("；")}` : "已切换激活交易账号（交易网关将自动重连）";
 }

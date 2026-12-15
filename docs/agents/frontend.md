@@ -64,6 +64,7 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
 - 质量门禁：`bash scripts/quality/ratchet.sh frontend`（体量/指标/重复/命名 + feature 边界）；
+  `cd frontend && npm run quality`（`format:check` + `madge` + `knip` + `lint`，CI 必跑）；
   只查边界可单独运行 `python3 scripts/quality/frontend_boundaries.py check`
 - 改 feature 边界/迁移页面后，同步更新 `baseline/frontend_boundaries.json`（只登记地图与
   public 边，不用它冻结违规）
@@ -137,6 +138,11 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 4. 后端响应只做 `as T` 断言，无运行时 schema 校验（无 Zod/valibot）；字段缺失必须在渲染层
    兜底为 `--`（`fmt` 已处理 null/undefined/空串）。
 5. 不写 `any`；JSON 解析结果用 `unknown` + 逐层收窄（`api/accounts.ts:43-48`）。
+6. 代码格式统一由 **Prettier** 负责（`frontend/.prettierrc`：`printWidth=160`、双引号、分号、
+   `trailingComma=all`、LF；`eslint.config.js` 末尾接 `eslint-config-prettier/flat`）。
+   提交前跑 `cd frontend && npm run format:check`；需要改写用 `npm run format`。
+   `.prettierignore` 排除生成文件、锁文件及 `BacktestDetailHeader.vue`（密集模板展开会超过
+   `file-size` +80 行预算，待基线调整/模板重构后移除该例外）。
 
 ### 4. 错误处理与用户反馈
 
@@ -325,7 +331,7 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 
 - 改功能/修 bug 必须在同一变更内删除被替换的旧组件、store、API 封装、类型、测试、import；禁止新旧并行或注释保留。
 - 兼容层必须经用户/产品批准，注明移除条件与期限；无批准不保留旧路径。
-- 提交前 `npx vue-tsc -b`；引入 `knip` 后跑 `knip --include files,exports,dependencies`（配置 Vue 入口/忽略项），并清理无用文件/导出/依赖。
+- 提交前 `npx vue-tsc -b` 与 `cd frontend && npm run quality`；`knip` 已接入 quality/CI（`src/features/*/index.ts` 为公开出口，其余无用导出/依赖需清理，不得用宽泛 ignore 掩盖死代码）。
 - reviewer 检查旧组件/旧 store/旧 API/旧路由是否删除；新增抽象前先确认现有实现不能直接修改。
 
 - 写表单的 `submit()` 必须有 in-flight guard 和 valid 复核；按钮 `:disabled` 不能阻止确认框 `@keyup.enter` 直接调用提交（F-107）。

@@ -25,11 +25,7 @@ describe("prefetchSymbolView 一次性加载", () => {
   it("并发/重复调用只执行一次 loader", async () => {
     const loader = vi.fn(async () => ({}));
 
-    await Promise.all([
-      prefetchSymbolView(loader),
-      prefetchSymbolView(loader),
-      prefetchSymbolView(loader),
-    ]);
+    await Promise.all([prefetchSymbolView(loader), prefetchSymbolView(loader), prefetchSymbolView(loader)]);
     await prefetchSymbolView(loader);
 
     expect(loader).toHaveBeenCalledTimes(1);
@@ -37,10 +33,7 @@ describe("prefetchSymbolView 一次性加载", () => {
   });
 
   it("loader 首次失败静默并清空缓存，允许重试一次成功", async () => {
-    const loader = vi
-      .fn<() => Promise<unknown>>()
-      .mockRejectedValueOnce(new Error("chunk load failed"))
-      .mockResolvedValueOnce({});
+    const loader = vi.fn<() => Promise<unknown>>().mockRejectedValueOnce(new Error("chunk load failed")).mockResolvedValueOnce({});
 
     await expect(prefetchSymbolView(loader)).resolves.toBeUndefined();
     expect(loader).toHaveBeenCalledTimes(1);

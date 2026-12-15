@@ -23,8 +23,7 @@ vi.mock("../src/features/strategy/components/CodeEditor.vue", () => ({
       testId: { type: String, default: "code-editor" },
     },
     emits: ["update:modelValue"],
-    template:
-      '<div data-code-editor-stub :data-testid="testId" :data-readonly="readonly ? \'true\' : \'false\'">{{ modelValue }}</div>',
+    template: "<div data-code-editor-stub :data-testid=\"testId\" :data-readonly=\"readonly ? 'true' : 'false'\">{{ modelValue }}</div>",
   },
 }));
 
@@ -97,7 +96,12 @@ const IR_RULE = {
         on: [
           {
             to: "FLAT",
-            when: { op: "CMP", left: { kind: "POSITION", field: "quantity" }, cmp: "LTE", right: { kind: "CONST", value: "0" } },
+            when: {
+              op: "CMP",
+              left: { kind: "POSITION", field: "quantity" },
+              cmp: "LTE",
+              right: { kind: "CONST", value: "0" },
+            },
             actions: [{ type: "SET_PHASE", value: "观察" }],
           },
         ],
@@ -126,7 +130,14 @@ const DETAIL: StrategyDetail = {
     source: "form_generated",
     universe: { mode: "symbols", symbols: ["rb", "i"] },
     timeframes: { execution: "1m", evaluation: ["15m"] },
-    rules: [{ id: "main", name: "主规则", summary: "15m 上穿 MA20 开多", execution: { timeframe: "1m", mode: "next_open" } }],
+    rules: [
+      {
+        id: "main",
+        name: "主规则",
+        summary: "15m 上穿 MA20 开多",
+        execution: { timeframe: "1m", mode: "next_open" },
+      },
+    ],
   },
   ir: { schema_version: 1, rules: [IR_RULE] },
   rules: [
@@ -222,8 +233,42 @@ const STATE = {
 
 const RUNS = {
   runs: [
-    { run_id: "run-ir", owner_id: 1, strategy_id: "strat-ir", strategy_name: "IR 多阶段策略", param_version: 1, universe: ["rb"], interval_minutes: 1, status: "SUCCEEDED", progress: 100, retry_count: 0, error: null, created_at: "2026-11-15T09:00:00", start_date: null, end_date: null, started_at: null, finished_at: null },
-    { run_id: "run-other", owner_id: 1, strategy_id: "strat-other", strategy_name: "其他策略", param_version: 1, universe: ["rb"], interval_minutes: 1, status: "SUCCEEDED", progress: 100, retry_count: 0, error: null, created_at: "2026-11-15T09:00:00", start_date: null, end_date: null, started_at: null, finished_at: null },
+    {
+      run_id: "run-ir",
+      owner_id: 1,
+      strategy_id: "strat-ir",
+      strategy_name: "IR 多阶段策略",
+      param_version: 1,
+      universe: ["rb"],
+      interval_minutes: 1,
+      status: "SUCCEEDED",
+      progress: 100,
+      retry_count: 0,
+      error: null,
+      created_at: "2026-11-15T09:00:00",
+      start_date: null,
+      end_date: null,
+      started_at: null,
+      finished_at: null,
+    },
+    {
+      run_id: "run-other",
+      owner_id: 1,
+      strategy_id: "strat-other",
+      strategy_name: "其他策略",
+      param_version: 1,
+      universe: ["rb"],
+      interval_minutes: 1,
+      status: "SUCCEEDED",
+      progress: 100,
+      retry_count: 0,
+      error: null,
+      created_at: "2026-11-15T09:00:00",
+      start_date: null,
+      end_date: null,
+      started_at: null,
+      finished_at: null,
+    },
   ],
 };
 
@@ -235,9 +280,7 @@ let startResponse: Response | null = null;
 const versionBodies: Record<string, unknown>[] = [];
 const instanceBodies: Record<string, unknown>[] = [];
 const dryRunBodies: Record<string, unknown>[] = [];
-let dryRunHandler:
-  | ((body: Record<string, unknown>, init?: RequestInit) => Promise<Response>)
-  | null = null;
+let dryRunHandler: ((body: Record<string, unknown>, init?: RequestInit) => Promise<Response>) | null = null;
 let stopCalls = 0;
 let startCalls = 0;
 
@@ -264,9 +307,7 @@ const strategyDetailFetch = createFetchStub([
     }
     if (method === "POST" && /\/api\/strategies\/strat-ir\/start$/.test(url)) {
       startCalls += 1;
-      return Promise.resolve(
-        startResponse ?? jsonResponse({ ok: true, results: [], failed: [] }),
-      );
+      return Promise.resolve(startResponse ?? jsonResponse({ ok: true, results: [], failed: [] }));
     }
     if (method === "POST" && url.includes("/api/strategies/dry-run")) {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -319,9 +360,7 @@ function text(): string {
 }
 
 function clickTab(name: string) {
-  const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
-    (item.textContent ?? "").trim() === name,
-  );
+  const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) => (item.textContent ?? "").trim() === name);
   if (!tab) throw new Error(`未找到 tab：${name}`);
   tab.click();
 }
@@ -333,9 +372,7 @@ function clickButton(name: string) {
 }
 
 function findButton(name: string): HTMLButtonElement | undefined {
-  return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-    (item) => (item.textContent ?? "").trim() === name,
-  );
+  return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((item) => (item.textContent ?? "").trim() === name);
 }
 
 function editableDetail(overrides: Partial<StrategyDetail>): StrategyDetail {
@@ -347,7 +384,7 @@ const CODE_SOURCE = [
   "",
   "class MainRule(Strategy):",
   "    def on_bar(self, ctx: Context, bar: Bar) -> None:",
-  "        ctx.set_phase(\"观察\")",
+  '        ctx.set_phase("观察")',
 ].join("\n");
 
 /** R-03 四类参数：int/float/bool/enum/string（number 归一为 int/float）。 */
@@ -379,7 +416,12 @@ function codeDetailWithParams(overrides: Partial<StrategyDetail> = {}): Strategy
       universe: { mode: "symbols", symbols: ["rb"] },
       timeframes: { execution: "1m", evaluation: ["15m"] },
       rules: [
-        { id: "main", name: "主规则", summary: "主规则", execution: { timeframe: "1m", mode: "next_open" } },
+        {
+          id: "main",
+          name: "主规则",
+          summary: "主规则",
+          execution: { timeframe: "1m", mode: "next_open" },
+        },
       ],
     },
     versions: [
@@ -616,7 +658,12 @@ describe("策略详情", () => {
     currentInstances = [];
     currentDetail = codeDetailWithoutParams([
       MAIN_RULE,
-      { id: "sub", name: "子规则", summary: "子规则", execution: { timeframe: "1m", mode: "next_open" } },
+      {
+        id: "sub",
+        name: "子规则",
+        summary: "子规则",
+        execution: { timeframe: "1m", mode: "next_open" },
+      },
     ]);
     mountDetail();
     await flushPromises();
@@ -663,10 +710,7 @@ describe("策略详情", () => {
 
     clickTab("源码");
     await flushPromises();
-    const readFlag = () =>
-      document
-        .querySelector<HTMLElement>('[data-testid="strategy-code"]')!
-        .getAttribute("data-readonly");
+    const readFlag = () => document.querySelector<HTMLElement>('[data-testid="strategy-code"]')!.getAttribute("data-readonly");
     expect(readFlag()).toBe("false");
 
     currentInstances = [INSTANCE];
@@ -678,9 +722,7 @@ describe("策略详情", () => {
 
     clickTab("参数");
     await flushPromises();
-    const paramInput = document.querySelector<HTMLInputElement>(
-      '[data-testid="param-field-fast_window"] input',
-    );
+    const paramInput = document.querySelector<HTMLInputElement>('[data-testid="param-field-fast_window"] input');
     expect(paramInput?.disabled).toBe(true);
   });
 
@@ -757,7 +799,12 @@ describe("策略详情", () => {
     expect(body.mode).toBe("CODE");
     expect(typeof body.params).toBe("object");
     expect(typeof body.params_schema).toBe("object");
-    expect(body.params).toMatchObject({ fast_window: 10, ratio: 0.5, enabled: true, mode: "trend" });
+    expect(body.params).toMatchObject({
+      fast_window: 10,
+      ratio: 0.5,
+      enabled: true,
+      mode: "trend",
+    });
     expect(body.params_schema).toMatchObject({
       fast_window: { type: "int", label: "快线周期", min: 2, max: 60 },
     });
@@ -850,9 +897,7 @@ describe("策略详情", () => {
     vi.useFakeTimers();
     dryRunHandler = (_body, init) =>
       new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () =>
-          reject(new DOMException("aborted", "AbortError")),
-        );
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       });
 
     clickButton("运行检查");
@@ -861,9 +906,7 @@ describe("策略详情", () => {
 
     const panel = document.querySelector<HTMLElement>('[data-testid="run-check-panel"]');
     expect(panel?.textContent).toContain("运行检查超时");
-    const runButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (item) => (item.textContent ?? "").trim() === "运行检查",
-    );
+    const runButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((item) => (item.textContent ?? "").trim() === "运行检查");
     expect(runButton?.disabled).toBe(false);
   });
 
@@ -876,17 +919,13 @@ describe("策略详情", () => {
 
     dryRunHandler = (_body, init) =>
       new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () =>
-          reject(new DOMException("aborted", "AbortError")),
-        );
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       });
 
     clickButton("运行检查");
     await flushPromises();
 
-    const runButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (item) => (item.textContent ?? "").trim() === "运行检查",
-    );
+    const runButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((item) => (item.textContent ?? "").trim() === "运行检查");
     expect(runButton?.disabled).toBe(true);
     // 再次点击（按钮已禁用）不得发起第二个请求。
     clickButton("运行检查");
@@ -935,9 +974,7 @@ describe("策略详情", () => {
     expect(dryRunBodies).toHaveLength(1);
 
     // 在途期间切到 v2：旧请求的响应晚到，必须被代次丢弃。
-    const versionRows = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-testid="version-row"]'),
-    );
+    const versionRows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="version-row"]'));
     const v2Row = versionRows.find((row) => (row.textContent ?? "").includes("v2"));
     expect(v2Row).not.toBeUndefined();
     v2Row!.click();
@@ -1000,9 +1037,7 @@ describe("策略详情", () => {
     expect(panel?.textContent).toContain("请先修正以下问题");
     expect(panel?.textContent).toContain("未找到入口类 MainRule");
     expect(panel?.textContent).toContain("入口类与执行计划");
-    expect(
-      document.querySelector('[data-testid="run-check-errors"]')?.classList.contains("n-alert"),
-    ).toBe(true);
+    expect(document.querySelector('[data-testid="run-check-errors"]')?.classList.contains("n-alert")).toBe(true);
     expect(document.body.textContent ?? "").toContain("运行检查未通过");
     expect(document.body.textContent ?? "").not.toContain("API /api");
     // 无实例状态：保存为次要操作，不出现启动/停止主按钮。
@@ -1054,9 +1089,7 @@ describe("策略详情", () => {
     expect(document.body.textContent ?? "").not.toContain("API /api");
     // dry-run 门禁失败只由运行检查卡展示，操作卡不再重复同一条错误。
     expect(document.querySelector('[data-testid="action-error"]')).toBeNull();
-    expect(
-      document.querySelector('[data-testid="run-check-panel"]')?.textContent ?? "",
-    ).toContain("运行检查服务不可用");
+    expect(document.querySelector('[data-testid="run-check-panel"]')?.textContent ?? "").toContain("运行检查服务不可用");
     // 错误提示在按钮组之后，按钮仍然存在（不伪装成运行中）。
     expect(findButton("启动全部实例")).not.toBeUndefined();
   });

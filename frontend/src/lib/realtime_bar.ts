@@ -25,7 +25,7 @@ import type { BarRow, BarSource } from "../api/market";
 export const BARS_PER_KEY_CAP = 20_000;
 /** 单个 key 的 K 线内存硬上限：详情页允许加载完整历史（1m 约 177k），
  *  300k 只作失控保护；SSE 末根追加与向前分页都不得把已加载历史裁掉。 */
-export const BARS_PER_KEY_HARD_CAP = 300_000;
+const BARS_PER_KEY_HARD_CAP = 300_000;
 /** 每 key 保留的已定稿 ts 数量：只需覆盖迟到 forming 的窗口，不必登记全部历史。 */
 export const BAR_FINALIZED_CAP = 256;
 /** 同一 store 内 bars key 数量上限（多品种 × 多周期）；超出淘汰最久未访问的 key。 */
@@ -299,11 +299,7 @@ export function mergeBarsAfterRest(
   const liveLastMs = _tsMs(liveLast.ts);
   const waterMs = liveTs === null ? Number.NEGATIVE_INFINITY : _tsMs(liveTs);
   // REST 同 ts 只是 partial（缺首根失真）、SSE 已给出完整值：不能提前采用 REST。
-  const restPartialStale =
-    restLast !== null &&
-    restLast.ts === liveLast.ts &&
-    restLast.partial === true &&
-    liveLast.partial !== true;
+  const restPartialStale = restLast !== null && restLast.ts === liveLast.ts && restLast.partial === true && liveLast.partial !== true;
   // REST 已到 SSE 水位（或没有水位但末根不落后）：以 REST 为准。
   if (Math.max(waterMs, liveLastMs) <= restLastMs && !restPartialStale) {
     return [...rest];
@@ -318,8 +314,7 @@ export function mergeBarsAfterRest(
     const bar = result[i];
     const liveBar = liveByTs.get(bar.ts);
     if (!liveBar || _sameBar(bar, liveBar)) continue;
-    const liveWins =
-      finalized.has(bar.ts) || (bar.partial === true && liveBar.partial !== true);
+    const liveWins = finalized.has(bar.ts) || (bar.partial === true && liveBar.partial !== true);
     if (liveWins) result[i] = liveBar;
   }
   let lastMs = result.length > 0 ? _tsMs(result[result.length - 1].ts) : restLastMs;
@@ -338,11 +333,7 @@ export function mergeBarsAfterRest(
  *  例外：REST 行的 `final: false` 是 day forming（从 1m 聚合，盘中仍会变化），
  *  不得登记为定稿，否则同 ts 的 SSE forming 会被当成“覆盖 final”而丢弃。
  */
-export function finalizedAfterRest(
-  merged: readonly BarRow[],
-  rest: readonly BarRow[],
-  previous: ReadonlySet<string> = new Set<string>(),
-): Set<string> {
+export function finalizedAfterRest(merged: readonly BarRow[], rest: readonly BarRow[], previous: ReadonlySet<string> = new Set<string>()): Set<string> {
   const restFinal = new Map<string, boolean>();
   for (const bar of rest) restFinal.set(bar.ts, bar.final !== false);
   const result = new Set<string>();
@@ -363,10 +354,7 @@ export function finalizedAfterRest(
  * - 同 ts 保留现有对象（SSE 已更新的末根/行不得被旧 REST 覆盖）；
  * - 返回新数组，调用方按 key 就地写（不得整体替换 bars.value）。
  */
-export function prependOlderBars(
-  existing: readonly BarRow[] | undefined,
-  older: readonly BarRow[],
-): BarRow[] {
+export function prependOlderBars(existing: readonly BarRow[] | undefined, older: readonly BarRow[]): BarRow[] {
   if (!existing || existing.length === 0) return [...older];
   if (older.length === 0) return [...existing];
   const firstMs = _tsMs(existing[0].ts);
@@ -391,10 +379,7 @@ export function prependOlderBars(
  * 会直接返回 REST 页。这里把 existing 中严格早于 REST 页首根的部分拼回去；
  * existing 没有更早历史时等价于 `[...tail]`。
  */
-export function mergeLoadedHistory(
-  existing: readonly BarRow[] | undefined,
-  tail: readonly BarRow[],
-): BarRow[] {
+export function mergeLoadedHistory(existing: readonly BarRow[] | undefined, tail: readonly BarRow[]): BarRow[] {
   if (!existing || existing.length === 0) return [...tail];
   if (tail.length === 0) return [...existing];
   const tailHeadMs = _tsMs(tail[0].ts);

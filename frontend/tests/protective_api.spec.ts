@@ -1,10 +1,7 @@
 /** 保护单 API 契约：换月迁移字段（设计 §8/§14.4）必须原样透传给前端。 */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  protectiveOrdersApi,
-  type ProtectiveOrderView,
-} from "../src/api/protective_orders";
+import { protectiveOrdersApi, type ProtectiveOrderView } from "../src/api/protective_orders";
 
 function view(overrides: Partial<ProtectiveOrderView> = {}): ProtectiveOrderView {
   return {
@@ -65,12 +62,7 @@ describe("保护单 API 换月字段", () => {
     );
 
     const resp = await protectiveOrdersApi.list({ account_id: 2 });
-    expect(
-      resp.protective_orders.map((row) => [
-        row.roll_plan_id,
-        row.roll_source_protective_id,
-      ]),
-    ).toEqual([
+    expect(resp.protective_orders.map((row) => [row.roll_plan_id, row.roll_source_protective_id])).toEqual([
       [null, null],
       ["roll-abc", "po-old"],
     ]);

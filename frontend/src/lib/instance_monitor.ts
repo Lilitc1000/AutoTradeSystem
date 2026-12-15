@@ -9,12 +9,7 @@
  *  - 实时时间线最新在上；回测时间线最早在上（由调用方决定排序）。
  */
 
-import type {
-  InstanceStateResponse,
-  StrategyInstance,
-  StrategyStateEvent,
-  SymbolState,
-} from "../api/strategies";
+import type { InstanceStateResponse, StrategyInstance, StrategyStateEvent, SymbolState } from "../api/strategies";
 
 export interface MonitorRow {
   key: string;
@@ -73,7 +68,7 @@ export function machineStateLabel(value: string | null): string {
   return `未知（${value}）`;
 }
 
-export function directionLabel(value: string | null | undefined): string {
+function directionLabel(value: string | null | undefined): string {
   const key = String(value ?? "").toUpperCase();
   if (key === "LONG" || key === "BUY" || key === "多") return "多";
   if (key === "SHORT" || key === "SELL" || key === "空") return "空";
@@ -81,7 +76,7 @@ export function directionLabel(value: string | null | undefined): string {
 }
 
 /** 持仓归属规则：优先 position.rule_id，缺失时回退 ownership.rule_id。 */
-export function positionRuleId(symbolState: SymbolState): string {
+function positionRuleId(symbolState: SymbolState): string {
   return symbolState.position?.rule_id || symbolState.ownership?.rule_id || "";
 }
 
@@ -99,18 +94,16 @@ export function positionText(symbolState: SymbolState, ruleId?: string): string 
   return `${directionLabel(position.direction)} ${position.quantity} 手 · ${position.contract}`;
 }
 
-export function hasPositionFor(symbolState: SymbolState, ruleId?: string): boolean {
+function hasPositionFor(symbolState: SymbolState, ruleId?: string): boolean {
   const position = symbolState.position;
   if (!position || Number(position.quantity) === 0) return false;
   const ownerRule = positionRuleId(symbolState);
   return !(ruleId && ruleId !== "—" && ownerRule && ownerRule !== ruleId);
 }
 
-export function lastBarText(symbolState: SymbolState, ruleId: string): string {
+function lastBarText(symbolState: SymbolState, ruleId: string): string {
   const rule = symbolState.rules?.[ruleId];
-  const bars = rule?.last_bars && Object.keys(rule.last_bars).length
-    ? rule.last_bars
-    : symbolState.last_bars;
+  const bars = rule?.last_bars && Object.keys(rule.last_bars).length ? rule.last_bars : symbolState.last_bars;
   if (!bars || !Object.keys(bars).length) return "—";
   return Object.entries(bars)
     .map(([tf, ts]) => `${tf} ${shortTime(ts)}`)
@@ -127,9 +120,7 @@ export function barSourceLabel(value: string | null | undefined): string {
 }
 
 /** bar 来源标签色：TQ 回退必须黄色，不得与 CTP 同色。 */
-export function barSourceTagType(
-  value: string | null | undefined,
-): "default" | "info" | "success" | "warning" {
+export function barSourceTagType(value: string | null | undefined): "default" | "info" | "success" | "warning" {
   if (value === "ctp") return "success";
   if (value === "tq") return "info";
   if (value === "tq_fallback") return "warning";
@@ -159,23 +150,16 @@ export function shortTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 /** 状态 → 监控行；每品种每规则一行（多规则独立阶段/原因）。 */
-export function buildMonitorRows(
-  state: InstanceStateResponse | null | undefined,
-  instance: StrategyInstance | null | undefined,
-): MonitorRow[] {
+export function buildMonitorRows(state: InstanceStateResponse | null | undefined, instance: StrategyInstance | null | undefined): MonitorRow[] {
   if (!state) return [];
   const rows: MonitorRow[] = [];
   for (const [symbol, symbolState] of Object.entries(state.symbols ?? {})) {
     const ruleEntries = Object.entries(symbolState.rules ?? {});
-    const ruleIds = ruleEntries.length
-      ? ruleEntries.map(([ruleId]) => ruleId)
-      : ["—"];
+    const ruleIds = ruleEntries.length ? ruleEntries.map(([ruleId]) => ruleId) : ["—"];
     for (const ruleId of ruleIds) {
       const rule = ruleId === "—" ? null : symbolState.rules[ruleId];
       const updatedAt = rule?.updated_at ?? symbolState.updated_at ?? null;
@@ -198,9 +182,7 @@ export function buildMonitorRows(
         lastEventSeq: rule?.last_event_seq ?? 0,
         lastBarText: lastBarText(symbolState, ruleId),
         barSource: rule?.bar_source ?? symbolState.bar_source ?? null,
-        barSourceDeclared:
-          (rule?.bar_source ?? symbolState.bar_source ?? null) !== null ||
-          symbolState.declared?.[`${ruleId}.bar_source`] === true,
+        barSourceDeclared: (rule?.bar_source ?? symbolState.bar_source ?? null) !== null || symbolState.declared?.[`${ruleId}.bar_source`] === true,
         lastBarSource: rule?.last_bar_source ?? symbolState.last_bar_source ?? null,
         lastBarTs: rule?.last_bar_ts ?? symbolState.last_bar_ts ?? null,
         barBlockedReason: rule?.bar_blocked_reason ?? symbolState.bar_blocked_reason ?? null,
@@ -288,7 +270,7 @@ export function phaseTagType(row: MonitorRow): "default" | "success" | "warning"
 
 /* ---------------- 状态事件 ---------------- */
 
-export const EVENT_TYPE_LABEL: Record<string, string> = {
+const EVENT_TYPE_LABEL: Record<string, string> = {
   BAR_EVALUATED: "K 线评估",
   CONDITION_TRUE: "条件成立",
   STATE_TRANSITION: "状态转移",
@@ -408,8 +390,7 @@ function _payloadTime(payload: Record<string, unknown> | undefined, key: string)
 /** 事件时间：信号 bar 闭合、执行开盘、事件时间三者分开，不混用。 */
 export function eventTimes(event: StrategyStateEvent): EventTimes {
   return {
-    signal:
-      _payloadTime(event.payload, "signal_bar_close_ts") ?? event.bar_close_ts ?? null,
+    signal: _payloadTime(event.payload, "signal_bar_close_ts") ?? event.bar_close_ts ?? null,
     execution: _payloadTime(event.payload, "execution_open_ts"),
     event: event.ts ?? null,
   };

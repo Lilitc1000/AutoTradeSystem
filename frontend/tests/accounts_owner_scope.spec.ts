@@ -24,7 +24,6 @@ class ResizeObserverStub {
   disconnect(): void {}
 }
 
-
 function user(overrides: Partial<UserView>): UserView {
   return {
     id: 1,
@@ -47,8 +46,20 @@ function user(overrides: Partial<UserView>): UserView {
 }
 
 const accounts: TradeAccountView[] = [
-  tradeAccountFixture({ id: 1, owner_id: 1, name: "我的账号", is_active: true, runtime_state: "ACTIVE" }),
-  tradeAccountFixture({ id: 2, owner_id: 2, name: "他人账号", is_active: true, runtime_state: "ACTIVE" }),
+  tradeAccountFixture({
+    id: 1,
+    owner_id: 1,
+    name: "我的账号",
+    is_active: true,
+    runtime_state: "ACTIVE",
+  }),
+  tradeAccountFixture({
+    id: 2,
+    owner_id: 2,
+    name: "他人账号",
+    is_active: true,
+    runtime_state: "ACTIVE",
+  }),
 ];
 const users = [user({ id: 1, username: "admin" }), user({ id: 2, username: "alice", role: "user" })];
 
@@ -56,9 +67,7 @@ let requests: string[] = [];
 let wrapper: VueWrapper | null = null;
 
 function ownerSelect(view: VueWrapper) {
-  return view
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === "account-owner-filter");
+  return view.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === "account-owner-filter");
 }
 
 async function mountAdminView(): Promise<VueWrapper> {
@@ -165,9 +174,7 @@ describe("admin owner 作用域", () => {
     expect(wrapper.find('[data-testid="account-correct-environment"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="account-delete"]').exists()).toBe(false);
     // active 展示仍保留，但按归属标成“其他用户使用中”。
-    expect(wrapper.get('[data-account-id="2"] [data-testid="account-state"]').text()).toBe(
-      "其他用户使用中",
-    );
+    expect(wrapper.get('[data-account-id="2"] [data-testid="account-state"]').text()).toBe("其他用户使用中");
   });
 });
 
@@ -208,9 +215,7 @@ describe("删除账号二次确认", () => {
     // 未确认前不得发删除请求。
     expect(requests).not.toContain("/api/accounts/1");
 
-    const positive = Array.from(document.body.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "确认删除",
-    );
+    const positive = Array.from(document.body.querySelectorAll("button")).find((button) => button.textContent?.trim() === "确认删除");
     expect(positive).toBeDefined();
     positive!.click();
     await flushPromises();

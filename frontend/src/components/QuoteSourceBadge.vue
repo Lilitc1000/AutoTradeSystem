@@ -8,12 +8,7 @@
 import { computed } from "vue";
 import { NTag } from "naive-ui";
 import type { QuoteSnapshot } from "../api/market";
-import {
-  quoteDisplayQuality,
-  quoteReasonText,
-  quoteSourceBadge,
-  type ChangeFields,
-} from "../lib/quote";
+import { quoteDisplayQuality, quoteReasonText, quoteSourceBadge, type ChangeFields } from "../lib/quote";
 
 const props = withDefaults(
   defineProps<{

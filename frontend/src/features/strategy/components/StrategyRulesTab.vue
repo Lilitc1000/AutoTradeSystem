@@ -1,11 +1,7 @@
 <script setup lang="ts">
 /** 策略详情「规则」tab：只读执行链路、规则卡、IR 条件/动作/状态机表格。 */
 import { NAlert, NTag } from "naive-ui";
-import type {
-  StrategyDetail,
-  StrategyKind,
-  StrategyRuleSummary,
-} from "../../../api/strategies";
+import type { StrategyDetail, StrategyKind, StrategyRuleSummary } from "../../../api/strategies";
 import { irStateTransitions } from "../../../lib/strategy_ir";
 import {
   actionLabels,
@@ -35,12 +31,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
 
 <template>
   <div class="rules-tab" data-testid="strategy-rules">
-    <n-alert
-      v-if="props.ruleCards.length === 0"
-      type="info"
-      :bordered="false"
-      data-testid="strategy-rules-empty"
-    >
+    <n-alert v-if="props.ruleCards.length === 0" type="info" :bordered="false" data-testid="strategy-rules-empty">
       该版本未声明执行计划规则（历史版本只读）。新版本必须同时提供执行计划与规则/代码。
     </n-alert>
 
@@ -49,22 +40,14 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
       <div class="chain-line">{{ props.ruleChain.join(" → ") }}</div>
     </div>
 
-    <div
-      v-for="card in props.ruleCards"
-      :key="card.id"
-      class="rule-card"
-      :data-testid="`rule-card-${card.id}`"
-    >
+    <div v-for="card in props.ruleCards" :key="card.id" class="rule-card" :data-testid="`rule-card-${card.id}`">
       <div class="rule-card-head">
         <span class="rule-name">{{ card.name }}</span>
         <n-tag size="tiny" :bordered="false" :type="card.enabled ? 'success' : 'default'">
           {{ card.enabled ? "启用" : "停用" }}
         </n-tag>
         <span class="rule-id num">规则 ID {{ card.id }}</span>
-        <span class="rule-exec num">
-          {{ card.evaluate_on?.join(" / ") || "—" }} 评估 →
-          {{ card.execution.timeframe || "—" }} 下一根开盘
-        </span>
+        <span class="rule-exec num"> {{ card.evaluate_on?.join(" / ") || "—" }} 评估 → {{ card.execution.timeframe || "—" }} 下一根开盘 </span>
       </div>
       <div class="rule-summary">{{ card.summary || "—" }}</div>
       <div class="rule-meta num">
@@ -82,11 +65,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
         <div class="rule-block">
           <div class="block-label">动作</div>
           <div class="block-text">
-            <span
-              v-for="(action, index) in irActions(ruleOf(card.id))"
-              :key="index"
-              class="action-chip"
-            >
+            <span v-for="(action, index) in irActions(ruleOf(card.id))" :key="index" class="action-chip">
               {{ action.text }}
             </span>
             <span v-if="irActions(ruleOf(card.id)).length === 0">—</span>
@@ -95,14 +74,8 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
         <div v-if="irStateTransitions(ruleOf(card.id)).length" class="rule-block">
           <div class="block-label">状态 × 转移（表格，无画布）</div>
           <div class="state-table">
-            <div class="state-row state-head">
-              <span>状态</span><span>转移</span><span>条件</span><span>动作</span>
-            </div>
-            <div
-              v-for="(transition, index) in irStateTransitions(ruleOf(card.id))"
-              :key="index"
-              class="state-row"
-            >
+            <div class="state-row state-head"><span>状态</span><span>转移</span><span>条件</span><span>动作</span></div>
+            <div v-for="(transition, index) in irStateTransitions(ruleOf(card.id))" :key="index" class="state-row">
               <span class="num">{{ transition.state }}</span>
               <span class="num">{{ transition.to }}</span>
               <span>{{ transition.when }}</span>
@@ -120,9 +93,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
 
       <div v-else-if="props.kind === 'CODE'" class="rule-block">
         <div class="block-label">自定义代码</div>
-        <div class="block-text">
-          阶段/原因由代码声明，本页不展示条件/状态机；未声明时监控页显示「未声明」，不伪造。
-        </div>
+        <div class="block-text">阶段/原因由代码声明，本页不展示条件/状态机；未声明时监控页显示「未声明」，不伪造。</div>
       </div>
     </div>
 

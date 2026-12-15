@@ -157,12 +157,7 @@ function onChildIndicator(index: number, side: "left" | "right", name: string) {
   });
 }
 
-function setChildParam(
-  index: number,
-  side: "left" | "right",
-  key: string,
-  value: string | number | null,
-) {
+function setChildParam(index: number, side: "left" | "right", key: string, value: string | number | null) {
   const child = props.modelValue.children[index];
   if (!child) return;
   const params = { ...child[side].params };
@@ -231,19 +226,13 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
           @update:value="(value: string) => patch({ op: value === 'OR' ? 'OR' : 'AND' })"
         />
         <label class="negate">
-          <n-switch
-            :value="modelValue.negate"
-            size="small"
-            @update:value="(value: boolean) => patch({ negate: value })"
-          />
+          <n-switch :value="modelValue.negate" size="small" @update:value="(value: boolean) => patch({ negate: value })" />
           <span>非</span>
         </label>
         <span class="node-hint">第 {{ depth }} 层</span>
         <n-space :size="4">
           <n-button size="tiny" tertiary @click="addCmp">添加条件</n-button>
-          <n-button size="tiny" tertiary :disabled="depth >= maxDepth" @click="addGroup">
-            添加子组
-          </n-button>
+          <n-button size="tiny" tertiary :disabled="depth >= maxDepth" @click="addGroup"> 添加子组 </n-button>
         </n-space>
       </div>
 
@@ -258,9 +247,7 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
               :tf-options="tfOptions"
               @update:model-value="(next: ConditionNode) => replaceChild(index, next)"
             />
-            <n-button size="tiny" text type="error" class="remove-group" @click="removeChild(index)">
-              移除子组
-            </n-button>
+            <n-button size="tiny" text type="error" class="remove-group" @click="removeChild(index)"> 移除子组 </n-button>
           </div>
 
           <div v-else class="cmp-row">
@@ -288,11 +275,7 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
                 class="indicator-select"
                 @update:value="(value: string) => onChildIndicator(index, 'left', value)"
               />
-              <span
-                v-for="key in indicatorSpec(child.left.name).params.filter((item) => item !== 'band')"
-                :key="key"
-                class="param-field"
-              >
+              <span v-for="key in indicatorSpec(child.left.name).params.filter((item) => item !== 'band')" :key="key" class="param-field">
                 <span class="param-label">{{ paramLabel(key) }}</span>
                 <n-input-number
                   :value="paramValue(child.left, key)"
@@ -348,13 +331,7 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
               @update:value="(value: string) => setChildOperand(index, 'left', { ...child.left, tf: value })"
             />
 
-            <n-select
-              :value="child.cmp"
-              :options="CMP_OPTIONS"
-              size="tiny"
-              class="cmp-select"
-              @update:value="(value: CmpOp) => setChildCmp(index, value)"
-            />
+            <n-select :value="child.cmp" :options="CMP_OPTIONS" size="tiny" class="cmp-select" @update:value="(value: CmpOp) => setChildCmp(index, value)" />
 
             <n-select
               :value="child.right.kind"
@@ -380,11 +357,7 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
                 class="indicator-select"
                 @update:value="(value: string) => onChildIndicator(index, 'right', value)"
               />
-              <span
-                v-for="key in indicatorSpec(child.right.name).params.filter((item) => item !== 'band')"
-                :key="key"
-                class="param-field"
-              >
+              <span v-for="key in indicatorSpec(child.right.name).params.filter((item) => item !== 'band')" :key="key" class="param-field">
                 <span class="param-label">{{ paramLabel(key) }}</span>
                 <n-input-number
                   :value="paramValue(child.right, key)"
@@ -441,22 +414,10 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
             />
 
             <label class="negate">
-              <n-switch
-                :value="child.negate"
-                size="small"
-                @update:value="(value: boolean) => replaceChild(index, { ...child, negate: value })"
-              />
+              <n-switch :value="child.negate" size="small" @update:value="(value: boolean) => replaceChild(index, { ...child, negate: value })" />
               <span>非</span>
             </label>
-            <n-button
-              size="tiny"
-              text
-              type="error"
-              data-testid="condition-remove"
-              @click="removeChild(index)"
-            >
-              删除
-            </n-button>
+            <n-button size="tiny" text type="error" data-testid="condition-remove" @click="removeChild(index)"> 删除 </n-button>
           </div>
         </div>
       </div>
@@ -464,12 +425,7 @@ watch(() => props.modelValue.kind, _ensureGroupRoot);
 
     <div v-else class="cmp-row single">
       <span class="single-hint">{{ operandKindLabel(modelValue.left.kind) }}</span>
-      <n-input
-        :value="modelValue.left.kind === 'BAR_FIELD' ? modelValue.left.field : modelValue.left.name"
-        size="tiny"
-        readonly
-        class="value-input"
-      />
+      <n-input :value="modelValue.left.kind === 'BAR_FIELD' ? modelValue.left.field : modelValue.left.name" size="tiny" readonly class="value-input" />
     </div>
   </div>
 </template>

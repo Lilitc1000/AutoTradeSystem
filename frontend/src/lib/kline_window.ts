@@ -33,7 +33,6 @@ export const KLINE_WINDOW_HISTORY_PAGE = 2000;
 /** focus 定位时窗口首根在 focus 之前预留的根数（看上下文/成交所在 bar）。 */
 const FOCUS_LEAD_BARS = 200;
 
-
 /** 成交/K 线定位的时间：转成后端 bars 契约要求的本地 naive 时间。
  *
  *  API 的 `around` 会按 bar 序号把目标居中，不能再用“成交次日”这种时间偏移：
@@ -45,9 +44,7 @@ export function focusAround(focusTs: string): string | null {
   if (!Number.isFinite(parsed)) return null;
   const date = new Date(parsed);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export interface BarWindow {
@@ -78,11 +75,7 @@ export function tailBarWindow(bars: readonly BarRow[], size = KLINE_WINDOW_BARS)
 
 /** focus 定位窗口：目标在尾部窗口内时直接用尾部窗口；更早时前移到目标附近。
  *  始终不超过 `size` 根，避免一次定位又把全历史拉回图表。 */
-export function focusBarWindow(
-  bars: readonly BarRow[],
-  focusTs: number | null,
-  size = KLINE_WINDOW_BARS,
-): BarWindow {
+export function focusBarWindow(bars: readonly BarRow[], focusTs: number | null, size = KLINE_WINDOW_BARS): BarWindow {
   if (focusTs === null || !Number.isFinite(focusTs)) return tailBarWindow(bars, size);
   const index = barIndexAtOrBefore(bars, focusTs);
   if (index < 0) return tailBarWindow(bars, size);
@@ -94,11 +87,7 @@ export function focusBarWindow(
 }
 
 /** 向前（更早）扩一页；start 是当前窗口首根在源数组中的索引。 */
-export function olderBarWindow(
-  bars: readonly BarRow[],
-  start: number,
-  page = KLINE_WINDOW_PAGE,
-): BarWindow {
+export function olderBarWindow(bars: readonly BarRow[], start: number, page = KLINE_WINDOW_PAGE): BarWindow {
   const end = _clamp(start, bars.length);
   const nextStart = Math.max(0, end - Math.max(0, Math.trunc(page)));
   return barWindow(bars, nextStart, end);

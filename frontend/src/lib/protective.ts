@@ -24,11 +24,7 @@ import { fmt, formatGrouped, toFiniteNumber } from "./format";
  *  ⚠️ 两处入口必须同源：曾经 K 线只判断 trailing_mode，策略单在列表只读、
  *  在图上却能拖动改价（P1）。
  */
-export function canEditProtectivePrice(row: {
-  status: string;
-  trailing_mode: string;
-  instance_id?: string | null;
-}): boolean {
+export function canEditProtectivePrice(row: { status: string; trailing_mode: string; instance_id?: string | null }): boolean {
   return row.status === "ARMED" && row.trailing_mode === "NONE" && !row.instance_id;
 }
 
@@ -76,10 +72,7 @@ export function tickPrecision(tickSize: string | number | null | undefined): num
  *  直接插值会原样透出；这里统一按 tick 精度渲染（tick 缺失时按数值有效小数位，
  *  最多 6 位），如 `1.00000000 → "1"`、`0.02 tick 下 3500.5 → "3,500.5"`。
  */
-export function fmtPrice(
-  value: string | number | null | undefined,
-  tickSize?: string | number | null,
-): string {
+export function fmtPrice(value: string | number | null | undefined, tickSize?: string | number | null): string {
   const num = toFiniteNumber(value);
   if (num === null) return "--";
   const tick = Number(tickSize);
@@ -113,19 +106,8 @@ export interface TriggerBounds {
 }
 
 /** 触发价相对持仓均价的边界（与 C07/C08 后端口径一致）。 */
-export function triggerBounds(
-  direction: "LONG" | "SHORT",
-  kind: ProtectiveKind,
-  avgPrice: number | null,
-  tickSize: number,
-): TriggerBounds {
-  if (
-    avgPrice === null ||
-    !Number.isFinite(avgPrice) ||
-    avgPrice <= 0 ||
-    !Number.isFinite(tickSize) ||
-    tickSize <= 0
-  ) {
+export function triggerBounds(direction: "LONG" | "SHORT", kind: ProtectiveKind, avgPrice: number | null, tickSize: number): TriggerBounds {
+  if (avgPrice === null || !Number.isFinite(avgPrice) || avgPrice <= 0 || !Number.isFinite(tickSize) || tickSize <= 0) {
     return { min: null, max: null };
   }
   const lower = alignToTick(avgPrice - tickSize, tickSize);
@@ -164,10 +146,7 @@ export function validateTriggerPrice(params: {
 }
 
 /** 数量校验：整数、≥1、且不超过该方向持仓量（保护单只减仓）。 */
-export function validateProtectiveQuantity(
-  quantity: number | null,
-  positionQuantity: number,
-): string | null {
+export function validateProtectiveQuantity(quantity: number | null, positionQuantity: number): string | null {
   if (quantity === null || !Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
     return "数量必须为正整数";
   }
@@ -190,9 +169,7 @@ export function positionSummaryFor(positions: Position[], contract: string): Con
   const rows = positions.filter((row) => row.contract === contract && Number(row.quantity) > 0);
   if (rows.length === 0) return null;
   const head = rows[0];
-  const quantity = rows
-    .filter((row) => row.direction === head.direction)
-    .reduce((sum, row) => sum + Number(row.quantity || 0), 0);
+  const quantity = rows.filter((row) => row.direction === head.direction).reduce((sum, row) => sum + Number(row.quantity || 0), 0);
   const avg = head.avg_price === null || head.avg_price === "" ? null : Number(head.avg_price);
   return {
     contract: head.contract,
@@ -215,10 +192,7 @@ export type ContractGroupOption = {
  *  后端没有“全部月份合约”列表接口，保护单又必须基于持仓——用持仓合约是
  *  唯一真实且不会误导用户的数据源（不发明接口）。
  */
-export function buildContractOptions(
-  positions: Position[],
-  instruments: InstrumentItem[],
-): ContractGroupOption[] {
+export function buildContractOptions(positions: Position[], instruments: InstrumentItem[]): ContractGroupOption[] {
   const bySymbol = new Map<string, Position[]>();
   for (const position of positions) {
     const quantity = Number(position.quantity);
@@ -260,10 +234,7 @@ export type TriggerQuoteSource = "ctp" | "tq_fallback";
 
 /** 触发来源文案：ARMED 固定「未触发」；已触发但来源缺失显示「来源未记录」，
  *  不得把 null 说成 CTP 或「未触发」。 */
-export function triggerQuoteSourceLabel(
-  source: string | null | undefined,
-  status?: string,
-): string {
+export function triggerQuoteSourceLabel(source: string | null | undefined, status?: string): string {
   if (status === "ARMED") return "未触发";
   if (source === "ctp") return "CTP";
   if (source === "tq_fallback") return "TQ 回退";
@@ -272,9 +243,7 @@ export function triggerQuoteSourceLabel(
 }
 
 /** 来源标签色：TQ 回退必须是黄色，与 CTP 区分。 */
-export function triggerQuoteSourceType(
-  source: string | null | undefined,
-): "default" | "success" | "warning" {
+export function triggerQuoteSourceType(source: string | null | undefined): "default" | "success" | "warning" {
   if (source === "ctp") return "success";
   if (source === "tq_fallback") return "warning";
   return "default";
@@ -330,9 +299,7 @@ export function protectiveRiskInfo(row: {
 }
 
 /** 风控严重度标签色：CRITICAL 红 / HIGH 黄 / 其他灰（MEDIUM 与未知码均灰）。 */
-export function protectiveRiskType(
-  severity: string | null | undefined,
-): "default" | "warning" | "error" {
+export function protectiveRiskType(severity: string | null | undefined): "default" | "warning" | "error" {
   if (severity === "CRITICAL") return "error";
   if (severity === "HIGH") return "warning";
   return "default";

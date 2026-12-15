@@ -4,13 +4,7 @@ import { mount } from "@vue/test-utils";
 import { NInputNumber, NSelect } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ConditionTreeEditor from "../src/features/strategy/components/ConditionTreeEditor.vue";
-import {
-  makeBarOperand,
-  makeCmp,
-  makeGroup,
-  makeIndicatorOperand,
-  type ConditionNode,
-} from "../src/lib/strategy_ir";
+import { makeBarOperand, makeCmp, makeGroup, makeIndicatorOperand, type ConditionNode } from "../src/lib/strategy_ir";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -19,11 +13,7 @@ class ResizeObserverStub {
 }
 
 function cmpNode() {
-  return makeCmp(
-    makeBarOperand("15m", "close"),
-    "CROSS_OVER",
-    makeIndicatorOperand("15m", "sma"),
-  );
+  return makeCmp(makeBarOperand("15m", "close"), "CROSS_OVER", makeIndicatorOperand("15m", "sma"));
 }
 
 function lastUpdate(wrapper: ReturnType<typeof mount>): ConditionNode {

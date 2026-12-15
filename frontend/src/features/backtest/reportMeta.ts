@@ -83,11 +83,7 @@ function _stringList(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
 }
 
-function _timeframeMeta(
-  config: Record<string, unknown>,
-  isBuiltin: boolean,
-  intervalMinutes: number | null,
-): ReportTimeframeMeta {
+function _timeframeMeta(config: Record<string, unknown>, isBuiltin: boolean, intervalMinutes: number | null): ReportTimeframeMeta {
   const derived = isBuiltin ? intervalLabelFromMinutes(intervalMinutes) : null;
 
   const rawExecution = _string(config.execution_interval);
@@ -222,10 +218,7 @@ export interface BuildReportMetaOptions {
 }
 
 /** 解析报告 config → 展示 meta；不修改后端字段，不伪造缺失值。 */
-export function buildReportMeta(
-  config: Record<string, unknown> | null | undefined,
-  options: BuildReportMetaOptions,
-): ReportMeta {
+export function buildReportMeta(config: Record<string, unknown> | null | undefined, options: BuildReportMetaOptions): ReportMeta {
   const safeConfig = config ?? {};
   return {
     timeframe: _timeframeMeta(safeConfig, options.isBuiltin, options.intervalMinutes),

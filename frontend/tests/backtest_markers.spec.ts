@@ -5,11 +5,7 @@ import type { BacktestTrade } from "../src/api/backtest";
 import type { BacktestRollEvent } from "../src/features/backtest/lib/markers";
 import { buildTradeMarkers } from "../src/features/backtest/lib/markers";
 
-const MARKER_BARS = [
-  { ts: "2026-11-13T09:00:00" },
-  { ts: "2026-11-13T10:00:00" },
-  { ts: "2026-11-13T11:00:00" },
-];
+const MARKER_BARS = [{ ts: "2026-11-13T09:00:00" }, { ts: "2026-11-13T10:00:00" }, { ts: "2026-11-13T11:00:00" }];
 
 function trade(overrides: Partial<BacktestTrade> = {}): BacktestTrade {
   return {
@@ -42,11 +38,7 @@ const rollSourceLabel = (event: { source?: string; mapping_override?: string }) 
 describe("buildTradeMarkers", () => {
   it("只保留当前品种成交，并对齐到不晚于成交时间的 bar", () => {
     const markers = buildTradeMarkers({
-      allTrades: [
-        trade(),
-        trade({ symbol: "cu", contract: "cu2701" }),
-        trade({ ts: "2026-11-13T08:00:00", contract: "rb2701" }),
-      ],
+      allTrades: [trade(), trade({ symbol: "cu", contract: "cu2701" }), trade({ ts: "2026-11-13T08:00:00", contract: "rb2701" })],
       rollEvents: [],
       bars: MARKER_BARS,
       symbol: "rb",
@@ -71,10 +63,7 @@ describe("buildTradeMarkers", () => {
       symbol: "rb",
       rollSourceLabel,
     });
-    expect(markers.map((item) => item.ts)).toEqual([
-      "2026-11-13T10:00:00",
-      "2026-11-13T11:00:00",
-    ]);
+    expect(markers.map((item) => item.ts)).toEqual(["2026-11-13T10:00:00", "2026-11-13T11:00:00"]);
     expect(markers[1]).toMatchObject({
       side: "ROLL",
       offset: "ROLL",

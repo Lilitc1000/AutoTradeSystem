@@ -118,7 +118,13 @@ const PREVIEW: RollPreviewView = {
   deferred: false,
   legs: [
     mockLeg({ leg_type: "CLOSE_OLD" }),
-    mockLeg({ leg_type: "OPEN_NEW", seq: 2, contract: "rb2705", cost_basis_source: "NOT_APPLICABLE", cost_basis_price: "NOT_APPLICABLE" }),
+    mockLeg({
+      leg_type: "OPEN_NEW",
+      seq: 2,
+      contract: "rb2705",
+      cost_basis_source: "NOT_APPLICABLE",
+      cost_basis_price: "NOT_APPLICABLE",
+    }),
   ],
 };
 
@@ -133,10 +139,7 @@ interface RollsMockState {
 }
 
 /** mock /api/rolls*：列表/详情/预检/动作；其余请求走真实后端。 */
-async function installRollsMock(
-  page: Page,
-  state: RollsMockState,
-): Promise<RollsMockState> {
+async function installRollsMock(page: Page, state: RollsMockState): Promise<RollsMockState> {
   await page.route("**/api/rolls**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -173,16 +176,17 @@ async function installRollsMock(
     if (detail && req.method() === "GET") {
       const plan = state.plans.find((item) => item.plan_id === detail[1]);
       if (!plan) {
-        return json(
-          route,
-          { detail: { code: "ROLL_NOT_FOUND", message: "换月计划不存在", context: {} } },
-          404,
-        );
+        return json(route, { detail: { code: "ROLL_NOT_FOUND", message: "换月计划不存在", context: {} } }, 404);
       }
       return json(route, {
         ...plan,
         legs: [
-          mockLeg({ status: "FILLED", filled_qty: "2", cost_basis_source: "OWNERSHIP", cost_basis_price: "3000" }),
+          mockLeg({
+            status: "FILLED",
+            filled_qty: "2",
+            cost_basis_source: "OWNERSHIP",
+            cost_basis_price: "3000",
+          }),
           mockLeg({ leg_type: "OPEN_NEW", seq: 2, contract: "rb2705", filled_qty: "0" }),
           mockLeg({
             leg_type: "PROTECTIVE_REBUILD",
@@ -206,22 +210,23 @@ async function installRollsMock(
             created_at: "2026-01-15T16:30:06",
           },
         ],
-        risks: plan.status === "MANUAL_REQUIRED"
-          ? [
-              {
-                rule: "ROLL_MANUAL_REQUIRED",
-                severity: "HIGH",
-                detail: { reason: "PROTECTIVE_PRICE_INVALID" },
-                created_at: "2026-01-16T09:00:02",
-              },
-              {
-                rule: "ROLL_REDUCED_BY_POSITION_LIMIT",
-                severity: "MEDIUM",
-                detail: { reason: "ROLL_REDUCED_BY_POSITION_LIMIT" },
-                created_at: "2026-01-16T09:00:03",
-              },
-            ]
-          : [],
+        risks:
+          plan.status === "MANUAL_REQUIRED"
+            ? [
+                {
+                  rule: "ROLL_MANUAL_REQUIRED",
+                  severity: "HIGH",
+                  detail: { reason: "PROTECTIVE_PRICE_INVALID" },
+                  created_at: "2026-01-16T09:00:02",
+                },
+                {
+                  rule: "ROLL_REDUCED_BY_POSITION_LIMIT",
+                  severity: "MEDIUM",
+                  detail: { reason: "ROLL_REDUCED_BY_POSITION_LIMIT" },
+                  created_at: "2026-01-16T09:00:03",
+                },
+              ]
+            : [],
       });
     }
 
@@ -240,11 +245,7 @@ async function installRollsMock(
   return state;
 }
 
-function baseState(
-  plans: RollPlanView[],
-  previewBlocked = false,
-  listError = false,
-): RollsMockState {
+function baseState(plans: RollPlanView[], previewBlocked = false, listError = false): RollsMockState {
   return { plans, previewBlocked, listError, actions: [], creates: [] };
 }
 
@@ -287,7 +288,11 @@ test.describe("换月计划页", () => {
     const state = await installRollsMock(
       page,
       baseState([
-        mockPlan({ plan_id: "roll-e2e-manual", status: "MANUAL_REQUIRED", last_error: "COST_UNKNOWN" }),
+        mockPlan({
+          plan_id: "roll-e2e-manual",
+          status: "MANUAL_REQUIRED",
+          last_error: "COST_UNKNOWN",
+        }),
         mockPlan({ plan_id: "roll-e2e-waiting", status: "WAITING_EXEC_BAR" }),
       ]),
     );
@@ -300,11 +305,7 @@ test.describe("换月计划页", () => {
 
     // Naive UI 下拉是虚拟列表（无 role=option），只操作已渲染窗口内的选项。
     await page.getByTestId("rolls-status-filter").locator(".n-base-selection").click();
-    await page
-      .locator(".n-base-select-option")
-      .filter({ hasText: "等待执行周期" })
-      .first()
-      .click();
+    await page.locator(".n-base-select-option").filter({ hasText: "等待执行周期" }).first().click();
     await expect(page.getByTestId("rolls-row")).toHaveCount(1);
     await expect(page.getByText("rb2701 → rb2705")).toHaveCount(1);
     await expect(page.getByText("等待执行周期").first()).toBeVisible();
@@ -372,10 +373,7 @@ test.describe("换月计划页", () => {
     // 等待执行周期 的计划：可取消，不可重试。
     await page.locator(".n-drawer-header__close").click();
     await expect(page.getByTestId("rolls-detail-body")).toHaveCount(0);
-    await page
-      .locator('[data-plan-id="roll-e2e-waiting"]')
-      .getByTestId("rolls-detail")
-      .click();
+    await page.locator('[data-plan-id="roll-e2e-waiting"]').getByTestId("rolls-detail").click();
     await expect(page.getByTestId("rolls-detail-cancel")).toBeVisible();
     await expect(page.getByTestId("rolls-detail-retry")).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -387,10 +385,7 @@ test.describe("换月计划页", () => {
     await installAccountMock(page);
     await installRollsMock(
       page,
-      baseState([
-        mockPlan({ plan_id: "roll-e2e-manual", status: "MANUAL_REQUIRED" }),
-        mockPlan({ plan_id: "roll-e2e-waiting", status: "WAITING_EXEC_BAR" }),
-      ]),
+      baseState([mockPlan({ plan_id: "roll-e2e-manual", status: "MANUAL_REQUIRED" }), mockPlan({ plan_id: "roll-e2e-waiting", status: "WAITING_EXEC_BAR" })]),
     );
     // 列表未就绪也应按 id 打开详情；刷新轮询不得把抽屉反复重开。
     await page.goto("/rolls?plan_id=roll-e2e-waiting");
@@ -425,9 +420,7 @@ test.describe("换月计划页", () => {
     await page.getByTestId("rolls-form-dry-run").click();
     await page.getByTestId("rolls-form-create").click();
     await expect(page.getByTestId("rolls-create-confirm-modal")).toBeVisible();
-    await expect(page.getByTestId("rolls-create-confirm-summary")).toContainText(
-      "不在收盘后下单",
-    );
+    await expect(page.getByTestId("rolls-create-confirm-summary")).toContainText("不在收盘后下单");
     await page.locator(".n-modal").getByRole("button", { name: "取消" }).last().click();
     await expect(page.getByTestId("rolls-create-confirm-modal")).toHaveCount(0);
     expect(errors).toEqual([]);

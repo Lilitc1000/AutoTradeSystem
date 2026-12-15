@@ -63,26 +63,12 @@ function setTotalPercent(value: number | null) {
       <span class="risk-title">保证金风控</span>
       <span v-if="sourceText" class="risk-source">{{ sourceText }}</span>
     </div>
-    <p class="risk-desc">
-      上限为占实例资金切片的保证金比例；两项可单独关闭，关闭后该维度不限制。保证金率为估算值。
-    </p>
+    <p class="risk-desc">上限为占实例资金切片的保证金比例；两项可单独关闭，关闭后该维度不限制。保证金率为估算值。</p>
 
-    <n-alert
-      v-if="!editable"
-      type="warning"
-      :bordered="false"
-      class="risk-alert"
-      data-testid="risk-readonly"
-    >
+    <n-alert v-if="!editable" type="warning" :bordered="false" class="risk-alert" data-testid="risk-readonly">
       该策略存在运行中实例，风控配置只读；停止实例后可修改。
     </n-alert>
-    <n-alert
-      v-if="error"
-      type="error"
-      :bordered="false"
-      class="risk-alert"
-      data-testid="risk-error"
-    >
+    <n-alert v-if="error" type="error" :bordered="false" class="risk-alert" data-testid="risk-error">
       {{ error }}
     </n-alert>
 

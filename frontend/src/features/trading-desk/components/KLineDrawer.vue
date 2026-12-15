@@ -17,15 +17,7 @@
  *    naive 时间错位（docs/agents/frontend.md 已知坑）。
  */
 import { computed, nextTick, ref, watch } from "vue";
-import {
-  NAlert,
-  NButton,
-  NDrawer,
-  NDrawerContent,
-  NEmpty,
-  NSpin,
-  NTag,
-} from "naive-ui";
+import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NSpin, NTag } from "naive-ui";
 import { marketApi, type BarRow } from "../../../api/market";
 import { protectiveOrdersApi, type ProtectiveOrderView } from "../../../api/protective_orders";
 import { tradesApi, type TradeListItem } from "../../../api/trades";
@@ -39,12 +31,7 @@ import type { ProtectiveLine } from "../../../lib/protective";
 import { orderOffsetLabel } from "../../../lib/status_text";
 import { brokerTradeTime } from "../../../lib/time_display";
 import { useKlineInterval } from "../../../shared/composables/useKlineInterval";
-import {
-  alignTradeTsToBar,
-  buildTradeMarkers,
-  locateTradeBar,
-  type ChartMarker,
-} from "../../../lib/trade_markers";
+import { alignTradeTsToBar, buildTradeMarkers, locateTradeBar, type ChartMarker } from "../../../lib/trade_markers";
 
 const props = defineProps<{
   show: boolean;
@@ -63,11 +50,7 @@ const KLINE_DRAWER_BARS = 2000;
 const TRADE_LIMIT = 500;
 
 /** 打开/切成交沿用共享周期；只有用户点按钮才持久化（INV-4）。 */
-const {
-  interval,
-  availableIntervals,
-  setInterval: setKlineInterval,
-} = useKlineInterval();
+const { interval, availableIntervals, setInterval: setKlineInterval } = useKlineInterval();
 const bars = ref<BarRow[]>([]);
 const trades = ref<TradeListItem[]>([]);
 const protectiveRows = ref<ProtectiveOrderView[]>([]);
@@ -122,12 +105,7 @@ const markers = computed<ChartMarker[]>(() => {
 
 const protectiveLines = computed<ProtectiveLine[]>(() =>
   protectiveRows.value
-    .filter(
-      (row) =>
-        row.status === "ARMED" &&
-        row.contract === contract.value &&
-        Number(row.trigger_price) > 0,
-    )
+    .filter((row) => row.status === "ARMED" && row.contract === contract.value && Number(row.trigger_price) > 0)
     .map((row) => ({
       id: row.id,
       contract: row.contract,
@@ -171,13 +149,7 @@ async function loadAll(): Promise<void> {
   try {
     const scope = _scope();
     const [barsResp, tradeResp, protectiveResp] = await Promise.all([
-      marketApi.bars(
-        symbol.value,
-        interval.value,
-        KLINE_DRAWER_BARS,
-        undefined,
-        _barPageAround(trade) ?? undefined,
-      ),
+      marketApi.bars(symbol.value, interval.value, KLINE_DRAWER_BARS, undefined, _barPageAround(trade) ?? undefined),
       tradesApi.list({ ...scope, contract: contract.value, limit: TRADE_LIMIT }),
       protectiveOrdersApi.list({ ...scope, status: "ARMED", limit: 500 }),
     ]);
@@ -209,13 +181,7 @@ async function loadBarsOnly(): Promise<void> {
   loading.value = true;
   error.value = null;
   try {
-    const resp = await marketApi.bars(
-      symbol.value,
-      interval.value,
-      KLINE_DRAWER_BARS,
-      undefined,
-      _barPageAround(trade) ?? undefined,
-    );
+    const resp = await marketApi.bars(symbol.value, interval.value, KLINE_DRAWER_BARS, undefined, _barPageAround(trade) ?? undefined);
     if (seq !== _seq) return;
     bars.value = resp.bars;
     _locate(trade);
@@ -256,9 +222,7 @@ function _locate(trade: TradeListItem): void {
   // 目标成交即使不在最近 500 笔内也会显式注入 contractTrades，确保 marker/明细可定位。
   if (aligned !== null) {
     selectedBarTs.value = aligned;
-    selectedBarTrades.value = contractTrades.value.filter(
-      (row) => alignTradeTsToBar(bars.value, row.ts) === aligned,
-    );
+    selectedBarTrades.value = contractTrades.value.filter((row) => alignTradeTsToBar(bars.value, row.ts) === aligned);
     if (selectedBarTrades.value.some((row) => row.id === trade.id)) {
       highlightId.value = trade.id;
       _scrollToTrade(trade.id);
@@ -281,8 +245,7 @@ function openDetail(row: TradeListItem): void {
 }
 
 function _action(row: TradeListItem): string {
-  const close =
-    row.offset === "CLOSE" || row.offset === "CLOSE_TODAY" || row.offset === "CLOSE_YESTERDAY";
+  const close = row.offset === "CLOSE" || row.offset === "CLOSE_TODAY" || row.offset === "CLOSE_YESTERDAY";
   if (close) {
     if (row.direction === "SHORT") return "平多";
     if (row.direction === "LONG") return "平空";
@@ -329,11 +292,7 @@ watch(interval, () => {
     data-testid="kline-drawer"
     @update:show="(value: boolean) => emit('update:show', value)"
   >
-    <n-drawer-content
-      :title="`K 线定位 · ${contract || symbol || '成交'}`"
-      closable
-      @keydown.esc="close"
-    >
+    <n-drawer-content :title="`K 线定位 · ${contract || symbol || '成交'}`" closable @keydown.esc="close">
       <div v-if="trade" class="drawer-head">
         <n-tag size="small" :bordered="false">{{ trade.contract ?? "未知合约" }}</n-tag>
         <span class="num text-secondary">成交 {{ brokerTradeTime(trade.ts) }}</span>
@@ -416,7 +375,6 @@ watch(interval, () => {
           </button>
         </aside>
       </div>
-
     </n-drawer-content>
   </n-drawer>
   <!-- 放在抽屉 DOM 外：Modal 自己 teleport + focus trap；不要再嵌在 DrawerContent 里，
@@ -456,8 +414,15 @@ watch(interval, () => {
   display: flex;
   gap: 6px;
 }
-.drawer-alert { margin-bottom: 8px; }
-.alert-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drawer-alert {
+  margin-bottom: 8px;
+}
+.alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 /* 抽屉内 K 线必须沿明确高度链铺满：drawer-body 定高 → chart-col/NSpin
  * container/content 100% → KLineChart .kline-wrap 100% → stage flex:1。
  * 否则 stage 无确定高度，klinecharts canvas 会塌陷成 0。 */
@@ -502,7 +467,10 @@ watch(interval, () => {
   color: var(--text-secondary);
   margin-bottom: 8px;
 }
-.trade-col-empty { font-size: 12px; line-height: 1.6; }
+.trade-col-empty {
+  font-size: 12px;
+  line-height: 1.6;
+}
 .drawer-trade-row {
   display: block;
   width: 100%;
@@ -517,15 +485,30 @@ watch(interval, () => {
   border-radius: var(--radius-md);
   cursor: pointer;
 }
-.drawer-trade-row:hover { background: var(--bg-hover); }
+.drawer-trade-row:hover {
+  background: var(--bg-hover);
+}
 .drawer-trade-row.targeted {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
-.row-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.row-sub { font-size: 11px; margin-top: 2px; }
-.target-tag { margin-left: 6px; color: var(--accent); }
+.row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.row-sub {
+  font-size: 11px;
+  margin-top: 2px;
+}
+.target-tag {
+  margin-left: 6px;
+  color: var(--accent);
+}
 @media (max-width: 1100px) {
-  .drawer-body { grid-template-columns: minmax(0, 1fr); }
+  .drawer-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

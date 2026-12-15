@@ -20,15 +20,11 @@ export interface SelectedMeta {
   rollAdjustRequested: string | null;
 }
 
-export function buildSelectedMeta(
-  run: BacktestRunSummary | null,
-  report: BacktestReport | null,
-): SelectedMeta {
+export function buildSelectedMeta(run: BacktestRunSummary | null, report: BacktestReport | null): SelectedMeta {
   const cfg = report?.config ?? {};
   const actualAdjust = rollAdjustLabel(cfg.roll_adjust);
   const requestedAdjust = rollAdjustLabel(cfg.roll_adjust_requested);
-  const applicable =
-    typeof cfg.roll_adjust_applicable === "boolean" ? cfg.roll_adjust_applicable : null;
+  const applicable = typeof cfg.roll_adjust_applicable === "boolean" ? cfg.roll_adjust_applicable : null;
   return {
     strategyName: String(cfg.strategy_name ?? cfg.strategy_type ?? "-"),
     reportMeta: buildReportMeta(cfg, {
@@ -41,10 +37,7 @@ export function buildSelectedMeta(
     rollUnverified: Number(cfg.roll_unverified ?? 0),
     rollTqsdk: Number(cfg.roll_tqsdk ?? 0),
     rollMappingExceptions: Number(cfg.roll_mapping_exceptions ?? 0),
-    rollAdjust:
-      applicable === false
-        ? rollAdjustNotApplicableText(cfg.roll_adjust_reason)
-        : (actualAdjust ?? "历史任务未记录"),
+    rollAdjust: applicable === false ? rollAdjustNotApplicableText(cfg.roll_adjust_reason) : (actualAdjust ?? "历史任务未记录"),
     rollAdjustActual: actualAdjust,
     rollAdjustRequested: requestedAdjust,
   };

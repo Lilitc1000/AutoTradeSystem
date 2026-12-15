@@ -58,9 +58,7 @@ export function useRollsPage() {
   /** 查看他人 owner：只读约束沿用保护单页（后端仍兜底）。 */
   const readOnly = computed(() => ownerScope.viewingOther);
   const activeId = computed(() => accounts.activeId);
-  const noActiveAccount = computed(
-    () => !readOnly.value && accounts.loaded && accounts.activeId === null,
-  );
+  const noActiveAccount = computed(() => !readOnly.value && accounts.loaded && accounts.activeId === null);
 
   const rows = ref<RollPlanView[]>([]);
   const loading = ref(false);
@@ -131,9 +129,7 @@ export function useRollsPage() {
   const activePlanId = ref<string | null>(null);
   let _detailSeq = 0;
 
-  const detailTitle = computed(() =>
-    detail.value ? `换月计划 · ${detail.value.symbol}` : "换月计划详情",
-  );
+  const detailTitle = computed(() => (detail.value ? `换月计划 · ${detail.value.symbol}` : "换月计划详情"));
   const detailLegs = computed(() => detail.value?.legs ?? []);
   const detailEvents = computed(() => detail.value?.events ?? []);
   const detailRisks = computed(() => detail.value?.risks ?? []);
@@ -304,9 +300,7 @@ export function useRollsPage() {
   const blockedReasons = ref<string[]>([]);
   const showCreateConfirm = ref(false);
 
-  const formAccountName = computed(() =>
-    formAccountId.value === null ? "当前激活账号" : accountName(formAccountId.value),
-  );
+  const formAccountName = computed(() => (formAccountId.value === null ? "当前激活账号" : accountName(formAccountId.value)));
 
   function resetForm(): void {
     formAccountId.value = activeId.value;
@@ -365,10 +359,7 @@ export function useRollsPage() {
     const detail = parseRollErrorDetail(e);
     const reasons = blockedReasonList(e);
     // 非预检阻断的失败不必展开原因列表；只有 409 阻断需要给用户可操作的中文原因。
-    blockedReasons.value =
-      detail.code === "ROLL_PRECHECK_BLOCKED" || reasons.length > 1
-        ? reasons.map(reasonText)
-        : [];
+    blockedReasons.value = detail.code === "ROLL_PRECHECK_BLOCKED" || reasons.length > 1 ? reasons.map(reasonText) : [];
   }
 
   async function submitPreview(): Promise<void> {
@@ -558,6 +549,5 @@ export function useRollsPage() {
     submitAction,
     submitPreview,
     triggerLabel,
-
   };
 }

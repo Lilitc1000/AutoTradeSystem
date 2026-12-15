@@ -57,19 +57,13 @@ describe("保护单弹窗无持仓阻断", () => {
     await settle();
 
     expect(document.body.querySelector('[data-testid="protective-no-position"]')).not.toBeNull();
-    const submit = document.body.querySelector<HTMLButtonElement>(
-      '[data-testid="protective-submit"]',
-    );
+    const submit = document.body.querySelector<HTMLButtonElement>('[data-testid="protective-submit"]');
     expect(submit).not.toBeNull();
     expect(submit?.disabled).toBe(true);
-    expect(submit?.getAttribute("title")).toBe(
-      "当前账号没有可保护持仓，请先在行情页开仓",
-    );
+    expect(submit?.getAttribute("title")).toBe("当前账号没有可保护持仓，请先在行情页开仓");
 
     // 价格输入展示千分位，但解析回数字，提交载荷不受影响。
-    const priceInput = wrapper
-      .findAllComponents(NInputNumber)
-      .find((item) => item.attributes("data-testid") === "protective-price")!;
+    const priceInput = wrapper.findAllComponents(NInputNumber).find((item) => item.attributes("data-testid") === "protective-price")!;
     const format = priceInput.props("format") as (value: number | null) => string;
     const parse = priceInput.props("parse") as (text: string) => number | null;
     expect(format(2900)).toBe("2,900");

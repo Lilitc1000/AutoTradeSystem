@@ -9,11 +9,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InstanceStatePanel from "../src/features/strategy/components/InstanceStatePanel.vue";
-import type {
-  InstanceStateResponse,
-  StrategyInstance,
-  StrategyStateEvent,
-} from "../src/api/strategies";
+import type { InstanceStateResponse, StrategyInstance, StrategyStateEvent } from "../src/api/strategies";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 class ResizeObserverStub {
@@ -97,7 +93,11 @@ function event(seq: number, ruleId: string): StrategyStateEvent {
 
 let eventRequests = 0;
 
-function eventsPage(url: URL): { items: StrategyStateEvent[]; has_more: boolean; next_seq: number } {
+function eventsPage(url: URL): {
+  items: StrategyStateEvent[];
+  has_more: boolean;
+  next_seq: number;
+} {
   eventRequests += 1;
   const since = Number(url.searchParams.get("since_seq") ?? "0");
   const items = Array.from({ length: 200 }, (_, index) => {
@@ -124,7 +124,12 @@ async function mountPanel() {
   const pinia = createPinia();
   setActivePinia(pinia);
   const wrapper = mount(InstanceStatePanel, {
-    props: { strategyId: "strat-1", instances: [INSTANCE], accounts: [], executionText: "15m 下一根开盘" },
+    props: {
+      strategyId: "strat-1",
+      instances: [INSTANCE],
+      accounts: [],
+      executionText: "15m 下一根开盘",
+    },
     attachTo: document.body,
     global: { plugins: [pinia] },
   });
@@ -159,9 +164,7 @@ describe("实例监控时间线（events 分页）", () => {
 
     expect(eventRequests).toBe(2);
     expect(document.body.textContent).toContain("该规则事件 5 条，显示最近 5 条");
-    const seqs = Array.from(document.querySelectorAll(".timeline-item .event-meta")).map(
-      (item) => item.textContent ?? "",
-    );
+    const seqs = Array.from(document.querySelectorAll(".timeline-item .event-meta")).map((item) => item.textContent ?? "");
     expect(seqs).toHaveLength(5);
     expect(seqs.join(" ")).toContain("#205");
     expect(seqs.join(" ")).toContain("#201");
@@ -169,21 +172,24 @@ describe("实例监控时间线（events 分页）", () => {
   });
 
   it("超过分页上限时提示事件可能不完整，不静默截断", async () => {
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
-      const url = new URL(String(input), "http://127.0.0.1");
-      if (url.pathname.endsWith("/state")) {
-        return Promise.resolve(jsonResponse({ ...STATE, last_event_seq: 100_000 }));
-      }
-      eventRequests += 1;
-      const since = Number(url.searchParams.get("since_seq") ?? "0");
-      return Promise.resolve(
-        jsonResponse({
-          items: Array.from({ length: 200 }, (_, index) => event(since + index + 1, "main")),
-          has_more: true,
-          next_seq: since + 200,
-        }),
-      );
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://127.0.0.1");
+        if (url.pathname.endsWith("/state")) {
+          return Promise.resolve(jsonResponse({ ...STATE, last_event_seq: 100_000 }));
+        }
+        eventRequests += 1;
+        const since = Number(url.searchParams.get("since_seq") ?? "0");
+        return Promise.resolve(
+          jsonResponse({
+            items: Array.from({ length: 200 }, (_, index) => event(since + index + 1, "main")),
+            has_more: true,
+            next_seq: since + 200,
+          }),
+        );
+      }),
+    );
 
     await mountPanel();
     byTestId<HTMLButtonElement>("monitor-timeline-rb-main")!.click();

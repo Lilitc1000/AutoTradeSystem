@@ -52,13 +52,7 @@ export class CloseTaskError extends Error {
   readonly remaining: string | null;
   readonly contract: string | null;
 
-  constructor(
-    status: number,
-    message: string,
-    code: string | null = null,
-    remaining: string | null = null,
-    contract: string | null = null,
-  ) {
+  constructor(status: number, message: string, code: string | null = null, remaining: string | null = null, contract: string | null = null) {
     super(message);
     this.name = "CloseTaskError";
     this.status = status;
@@ -98,13 +92,7 @@ function _taskError(status: number, text: string): CloseTaskError {
     // 非 JSON 错误体：保留原文仅作调试，UI 用 code/模板兜底。
     message = text.slice(0, 300);
   }
-  return new CloseTaskError(
-    status,
-    message || `平仓请求失败 HTTP ${status}`,
-    code,
-    remaining,
-    contract,
-  );
+  return new CloseTaskError(status, message || `平仓请求失败 HTTP ${status}`, code, remaining, contract);
 }
 
 const _req = createApiRequester(BASE, {

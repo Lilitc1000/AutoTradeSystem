@@ -12,13 +12,7 @@
 import type { BarRow } from "../api/market";
 import { effectiveEnvironment } from "./accountEnvironment";
 
-export type BarSourceDisplayKey =
-  | "ctp"
-  | "tq"
-  | "tq_fallback"
-  | "tick"
-  | "partial"
-  | "history";
+export type BarSourceDisplayKey = "ctp" | "tq" | "tq_fallback" | "tick" | "partial" | "history";
 
 export type BarSourceTagType = "default" | "primary" | "info" | "success" | "warning" | "error";
 
@@ -54,10 +48,7 @@ export function barPartialHint(interval: string): string {
 }
 
 /** 单根 bar 的来源徽标；row 缺失/无任何标记按「历史」展示（不猜实时来源）。 */
-export function barSourceDisplay(
-  row: BarRow | null | undefined,
-  options: { environment?: unknown; interval?: string } = {},
-): BarSourceDisplay {
+export function barSourceDisplay(row: BarRow | null | undefined, options: { environment?: unknown; interval?: string } = {}): BarSourceDisplay {
   const interval = options.interval ?? "day";
   if (row?.partial === true) {
     return {
@@ -158,9 +149,7 @@ export function describeBarEvent(payload: unknown): BarEventNotice | null {
   const ts = _text(data.ts) ?? _text(data.bar_ts);
   const source = _text(data.source);
   const minutes = Number(data.interval_minutes);
-  const interval =
-    _text(data.interval) ??
-    (Number.isFinite(minutes) && minutes > 0 ? EVENT_INTERVAL_TEXT[minutes] ?? null : null);
+  const interval = _text(data.interval) ?? (Number.isFinite(minutes) && minutes > 0 ? (EVENT_INTERVAL_TEXT[minutes] ?? null) : null);
   if (data.event === "BAR_PERSIST_SKIPPED_EXISTING" || "interval" in data) {
     return {
       kind: "skipped",

@@ -20,20 +20,16 @@ export interface BoundAccountDisplay {
 }
 
 type BindingSource = Pick<StrategyInstance, "account_id" | "execution_environment">;
-type AccountSource = Pick<
-  TradeAccountView,
-  "id" | "name" | "environment" | "effective_environment"
->;
+type AccountSource = Pick<TradeAccountView, "id" | "name" | "environment" | "effective_environment">;
 
 function environmentOf(value: unknown): BoundEnvironment | null {
-  const raw = String(value ?? "").trim().toUpperCase();
+  const raw = String(value ?? "")
+    .trim()
+    .toUpperCase();
   return raw === "SIM" || raw === "LIVE" ? raw : null;
 }
 
-export function boundAccountDisplay(
-  instance: BindingSource,
-  accounts: AccountSource[],
-): BoundAccountDisplay {
+export function boundAccountDisplay(instance: BindingSource, accounts: AccountSource[]): BoundAccountDisplay {
   const accountId = instance.account_id ?? null;
   if (accountId === null) {
     return {
@@ -47,11 +43,7 @@ export function boundAccountDisplay(
   const account = accounts.find((item) => item.id === accountId);
   const environment =
     environmentOf(instance.execution_environment) ??
-    (account
-      ? environmentOf(
-          account.effective_environment ?? effectiveEnvironment(account.environment),
-        )
-      : null);
+    (account ? environmentOf(account.effective_environment ?? effectiveEnvironment(account.environment)) : null);
   return {
     bound: true,
     label: account?.name || `账号 #${accountId}`,

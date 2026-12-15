@@ -74,12 +74,7 @@ export interface Trade {
 /** F-97：后端逐字段来源码（BROKER 柜台 / DAILY_PNL 本地日切 / DERIVED 推导 / ESTIMATE 估算）。 */
 export type AccountFieldSource = "BROKER" | "SETTLEMENT" | "DAILY_PNL" | "DERIVED" | "ESTIMATE";
 
-export type AccountSummaryField =
-  | "equity"
-  | "realized"
-  | "unrealized"
-  | "margin_used"
-  | "available";
+export type AccountSummaryField = "equity" | "realized" | "unrealized" | "margin_used" | "available";
 
 export interface AccountSummary {
   equity: string;

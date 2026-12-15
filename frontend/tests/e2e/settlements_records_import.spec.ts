@@ -43,18 +43,16 @@ test.describe("结算 R-17.4/R-17.6 记录与导入（真实后端）", () => {
     await expect(modal).toBeVisible();
     await expect(modal.getByTestId("settlements-import-account")).not.toHaveText("未激活交易账号");
 
-    const csv =
-      "合约,方向,持仓量,均价,权益,日期,来源\n" +
-      "rb2701,LONG,1,3000,1000500.25,2026-01-20,broker\n";
-    await modal
-      .getByTestId("settlements-import-file-input")
-      .setInputFiles({ name: "settlement_20260120.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    const csv = "合约,方向,持仓量,均价,权益,日期,来源\n" + "rb2701,LONG,1,3000,1000500.25,2026-01-20,broker\n";
+    await modal.getByTestId("settlements-import-file-input").setInputFiles({
+      name: "settlement_20260120.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(csv),
+    });
     await expect(modal.getByText(/已读取 \d+ 字符/)).toBeVisible();
     await shot(page, "R17.6-file-picked");
 
-    const imported = page.waitForResponse(
-      (r) => r.url().includes("/settlements/import-auto") && r.request().method() === "POST",
-    );
+    const imported = page.waitForResponse((r) => r.url().includes("/settlements/import-auto") && r.request().method() === "POST");
     await modal.getByTestId("settlements-import-submit").click();
     const resp = await imported;
     expect(resp.ok()).toBeTruthy();

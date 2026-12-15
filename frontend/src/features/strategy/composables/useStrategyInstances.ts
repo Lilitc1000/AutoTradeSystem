@@ -7,13 +7,7 @@
 import { computed, reactive, ref, type ComputedRef, type Ref } from "vue";
 import type { MessageApi } from "naive-ui";
 import { ApiAbortError } from "../../../api/client";
-import {
-  strategiesApi,
-  type StrategyDetail,
-  type StrategyInstance,
-  type StrategyLogItem,
-  type StrategyVersion,
-} from "../../../api/strategies";
+import { strategiesApi, type StrategyDetail, type StrategyInstance, type StrategyLogItem, type StrategyVersion } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import { isDryRunFailure, operationErrorMessage } from "../../../lib/strategy_dry_run";
 import { isActiveInstanceStatus } from "../../../lib/strategy_display";
@@ -71,20 +65,10 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
     })),
   );
   /** 实例所选版本的 PLAN（旧版本缺少版本快照时回退详情顶层）。 */
-  const instanceVersion = computed(
-    () =>
-      options.versions.value.find((item) => item.version === instanceForm.version) ??
-      options.selected.value,
-  );
-  const instancePlan = computed(() =>
-    instancePlanOf(options.detail.value, instanceVersion.value, options.currentVersion.value),
-  );
-  const instanceSymbols = computed(() =>
-    instanceSymbolsOf(instancePlan.value, options.detail.value),
-  );
-  const instanceSymbolOptions = computed(() =>
-    instanceSymbols.value.map((symbol) => ({ label: symbol, value: symbol })),
-  );
+  const instanceVersion = computed(() => options.versions.value.find((item) => item.version === instanceForm.version) ?? options.selected.value);
+  const instancePlan = computed(() => instancePlanOf(options.detail.value, instanceVersion.value, options.currentVersion.value));
+  const instanceSymbols = computed(() => instanceSymbolsOf(instancePlan.value, options.detail.value));
+  const instanceSymbolOptions = computed(() => instanceSymbols.value.map((symbol) => ({ label: symbol, value: symbol })));
   const instanceIntervals = computed(() => instanceIntervalsOf(instancePlan.value));
   const instanceIntervalOptions = computed(() =>
     instanceIntervals.value.map((value) => ({
@@ -94,10 +78,7 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
   );
 
   function prefillSubscriptions() {
-    instanceSubscriptions.value = prefillSubscriptionRows(
-      instanceSymbols.value,
-      instanceIntervals.value,
-    );
+    instanceSubscriptions.value = prefillSubscriptionRows(instanceSymbols.value, instanceIntervals.value);
   }
 
   function addSubscription() {
@@ -116,9 +97,7 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
   }
 
   function updateSubscription(index: number, patch: Partial<SubscriptionDraft>) {
-    instanceSubscriptions.value = instanceSubscriptions.value.map((row, idx) =>
-      idx === index ? { ...row, ...patch } : row,
-    );
+    instanceSubscriptions.value = instanceSubscriptions.value.map((row, idx) => (idx === index ? { ...row, ...patch } : row));
   }
 
   function onInstanceVersionChange(value: string | number | null) {
@@ -134,10 +113,7 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
       return;
     }
     // C12/§8.1.7：新建实例默认绑定 current_version；用户仍可在弹窗内改选其他版本。
-    instanceForm.version =
-      options.currentVersion.value ??
-      options.versions.value[options.versions.value.length - 1]?.version ??
-      1;
+    instanceForm.version = options.currentVersion.value ?? options.versions.value[options.versions.value.length - 1]?.version ?? 1;
     instanceForm.capital = "1000000";
     prefillSubscriptions();
     instanceError.value = null;
@@ -195,9 +171,7 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
       const result = await strategiesApi.startStrategy(options.detail.value.strategy_id);
       const failed = result.failed ?? [];
       if (failed.length) {
-        options.actionError.value = `部分实例操作失败：${failed
-          .map((item) => `${item.instance_id}（${item.message || item.code}）`)
-          .join("；")}`;
+        options.actionError.value = `部分实例操作失败：${failed.map((item) => `${item.instance_id}（${item.message || item.code}）`).join("；")}`;
       } else {
         options.message.success("已提交启动全部实例");
         options.dryRun.clearDryRunResult();

@@ -12,7 +12,12 @@ import { useTradeAccountsStore } from "../src/stores/tradeAccounts";
 import type { TradeAccountView } from "../src/api/accounts";
 
 const FIXTURES: Record<string, unknown> = {
-  "/api/trading/positions": { positions: [], local_positions: [], broker_positions: [], source: "BROKER" },
+  "/api/trading/positions": {
+    positions: [],
+    local_positions: [],
+    broker_positions: [],
+    source: "BROKER",
+  },
   "/api/trading/orders": { orders: [] },
   "/api/trading/trades": { trades: [] },
   "/api/trading/account-summary": { equity: "100000", realized: "0", unrealized: "0" },

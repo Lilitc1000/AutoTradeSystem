@@ -25,15 +25,7 @@ const emit = defineEmits<{ "open-params": [] }>();
 
 <template>
   <div class="kline-toolbar">
-    <n-select
-      v-model:value="overlay"
-      multiple
-      :options="overlayOptions"
-      size="tiny"
-      placeholder="无主图指标"
-      class="kline-select"
-      style="width: 160px"
-    />
+    <n-select v-model:value="overlay" multiple :options="overlayOptions" size="tiny" placeholder="无主图指标" class="kline-select" style="width: 160px" />
     <KLineParamButton @click="emit('open-params')" />
     <div class="kline-values num kline-values-stack">
       <n-tag v-if="overlay.length === 0" size="small" :bordered="false">未叠加指标</n-tag>

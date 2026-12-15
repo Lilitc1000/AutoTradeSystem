@@ -1,12 +1,6 @@
 /** 换月联动标记纯函数（设计 §14.4）：终态归类、文案与深链。 */
 import { describe, expect, it } from "vitest";
-import {
-  isActiveRollStatus,
-  isRunningRollStatus,
-  rollCostText,
-  rollMarkKind,
-  rollsPath,
-} from "../src/lib/roll_marks";
+import { isActiveRollStatus, isRunningRollStatus, rollCostText, rollMarkKind, rollsPath } from "../src/lib/roll_marks";
 
 describe("换月标记状态归类", () => {
   it("终态不显示迁移中标记，未知状态也不伪造", () => {

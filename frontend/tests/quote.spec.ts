@@ -71,7 +71,13 @@ describe("涨跌幅", () => {
     expect(quoteChangePct({ last: "3032", pre_settlement: "3031", source: "ctp" }, NOW)).toBe(0.03);
     expect(
       quoteChangePct(
-        { last: "12632", pre_settlement: "12610", source: "tq", quality: "sim_executable", environment: "SIM" },
+        {
+          last: "12632",
+          pre_settlement: "12610",
+          source: "tq",
+          quality: "sim_executable",
+          environment: "SIM",
+        },
         NOW,
       ),
     ).toBe(0.17);
@@ -84,9 +90,7 @@ describe("涨跌幅", () => {
   });
 
   it("基准来源与行情源不同源 → 不可算", () => {
-    expect(
-      quoteChangePct(quote({ change_base_source: "tq", source: "ctp" }), NOW),
-    ).toBeNull();
+    expect(quoteChangePct(quote({ change_base_source: "tq", source: "ctp" }), NOW)).toBeNull();
   });
 
   it("不可用/过期快照不显示涨跌幅；研究快照可展示但不可执行", () => {
@@ -97,9 +101,7 @@ describe("涨跌幅", () => {
   });
 
   it("无 quality 的静态日线回落（无 source）不显示涨跌幅", () => {
-    expect(
-      quoteChangePct({ last: 3000, prev_close: 2990, change_pct: 0.33 }, NOW),
-    ).toBeNull();
+    expect(quoteChangePct({ last: 3000, prev_close: 2990, change_pct: 0.33 }, NOW)).toBeNull();
   });
 });
 
@@ -148,12 +150,10 @@ describe("来源徽标", () => {
   it("LIVE CTP → CTP 实盘；SIM TQ → TQ 仿真；研究 → 天勤研究", () => {
     // CTP 实盘主报价用 primary（蓝），不得与「行情不可用」的 error（红）同色。
     expect(quoteSourceBadge(quote(), NOW)).toEqual({ label: "CTP 实盘", type: "primary" });
-    expect(
-      quoteSourceBadge(
-        quote({ source: "tq", quality: "sim_executable", environment: "SIM" }),
-        NOW,
-      ),
-    ).toEqual({ label: "TQ 仿真", type: "success" });
+    expect(quoteSourceBadge(quote({ source: "tq", quality: "sim_executable", environment: "SIM" }), NOW)).toEqual({
+      label: "TQ 仿真",
+      type: "success",
+    });
     expect(quoteSourceBadge(quote({ quality: "research_only" }), NOW)).toEqual({
       label: "天勤研究",
       type: "info",
@@ -170,12 +170,10 @@ describe("来源徽标", () => {
   });
 
   it("SIM 整体切 CTP 时显示 CTP 仿真（源必须真实反映）", () => {
-    expect(
-      quoteSourceBadge(
-        quote({ source: "ctp", quality: "sim_executable", environment: "SIM" }),
-        NOW,
-      ),
-    ).toEqual({ label: "CTP 仿真", type: "success" });
+    expect(quoteSourceBadge(quote({ source: "ctp", quality: "sim_executable", environment: "SIM" }), NOW)).toEqual({
+      label: "CTP 仿真",
+      type: "success",
+    });
   });
 });
 
@@ -186,22 +184,14 @@ describe("已收盘（closed）", () => {
     expect(quoteDisplayLast(quote({ quality: "closed" }), NOW)).toBe(3032);
     expect(quoteChangePct(quote({ quality: "closed" }), NOW)).toBe(0.03);
     expect(changeClass(quoteChangePct(quote({ quality: "closed" }), NOW))).toBe("text-up");
-    expect(
-      changeClass(quoteChangePct(quote({ quality: "closed", change_pct: -0.5 }), NOW)),
-    ).toBe("text-down");
-    expect(
-      changeClass(quoteChangePct(quote({ quality: "closed", change_pct: 0 }), NOW)),
-    ).toBe("text-flat");
+    expect(changeClass(quoteChangePct(quote({ quality: "closed", change_pct: -0.5 }), NOW))).toBe("text-down");
+    expect(changeClass(quoteChangePct(quote({ quality: "closed", change_pct: 0 }), NOW))).toBe("text-flat");
     // 后端没给 change_pct 时仍按同源昨结算补算（收盘快照是有效快照）
-    expect(
-      quoteChangePct({ last: "3032", pre_settlement: "3031", source: "ctp", quality: "closed" }, NOW),
-    ).toBe(0.03);
+    expect(quoteChangePct({ last: "3032", pre_settlement: "3031", source: "ctp", quality: "closed" }, NOW)).toBe(0.03);
   });
 
   it("不按快照时间降级：收盘就是收盘，不变成已过期", () => {
-    expect(
-      quoteDisplayQuality(quote({ quality: "closed", ts: "2026-11-13T09:00:00" }), NOW),
-    ).toBe("closed");
+    expect(quoteDisplayQuality(quote({ quality: "closed", ts: "2026-11-13T09:00:00" }), NOW)).toBe("closed");
   });
 
   it("徽标「已收盘」用中性 default（灰），且不可执行", () => {
@@ -325,50 +315,40 @@ describe("原因码文案", () => {
 
 describe("LIVE 开仓入口阻断", () => {
   it("LIVE + 不可执行 → 阻断并带原因", () => {
-    const reason = liveOpenBlockedReason(
-      quote({ quality: "unavailable", quote_unavailable_reason: "CTP_NO_TICK" }),
-      null,
-      NOW,
-    );
+    const reason = liveOpenBlockedReason(quote({ quality: "unavailable", quote_unavailable_reason: "CTP_NO_TICK" }), null, NOW);
     expect(reason).toContain("CTP 无行情推送");
     expect(reason).toContain("平仓需实时柜台校验");
   });
 
   it("LIVE + executable 放行；display_only 阻断", () => {
     expect(liveOpenBlockedReason(quote(), null, NOW)).toBeNull();
-    expect(
-      liveOpenBlockedReason(quote({ quality: "display_only" }), null, NOW),
-    ).toContain("未达可执行时效");
+    expect(liveOpenBlockedReason(quote({ quality: "display_only" }), null, NOW)).toContain("未达可执行时效");
   });
 
   it("SIM/无环境不阻断（后端 fail-closed 兜底）", () => {
-    expect(
-      liveOpenBlockedReason(quote({ quality: "unavailable", environment: "SIM" }), "SIM", NOW),
-    ).toBeNull();
+    expect(liveOpenBlockedReason(quote({ quality: "unavailable", environment: "SIM" }), "SIM", NOW)).toBeNull();
     expect(liveOpenBlockedReason(null, null, NOW)).toBeNull();
   });
 
   it("quality 缺失（旧协议/SSE tick）不猜，交后端拒绝", () => {
-    expect(
-      liveOpenBlockedReason({ last: "3032", source: "ctp", environment: "LIVE" }, null, NOW),
-    ).toBeNull();
+    expect(liveOpenBlockedReason({ last: "3032", source: "ctp", environment: "LIVE" }, null, NOW)).toBeNull();
   });
 
   it("environment 缺失时用账号环境兜底", () => {
-    expect(
-      liveOpenBlockedReason(
-        quote({ environment: null, quality: "unavailable" }),
-        "LIVE",
-        NOW,
-      ),
-    ).not.toBeNull();
+    expect(liveOpenBlockedReason(quote({ environment: null, quality: "unavailable" }), "LIVE", NOW)).not.toBeNull();
   });
 });
 
 describe("SSE tick 合并（不混源）", () => {
   it("同源 tick 允许续接缺失字段并保留 quality", () => {
     const prev = quote({ pre_settlement: "3031", quality: "executable" });
-    const tick = { symbol: "rb", ts: "2026-11-13T09:59:55", last: "3035", source: "ctp", live: true } as QuoteSnapshot;
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "3035",
+      source: "ctp",
+      live: true,
+    } as QuoteSnapshot;
     const { quote: merged, accept } = mergeTickQuote(prev, tick);
     expect(accept).toBe(true);
     expect(merged.last).toBe("3035");
@@ -526,14 +506,25 @@ describe("SSE tick 合并（不混源）", () => {
 
   it("tick 无 source 且已有带 source 快照 → 丢弃（不猜来源）", () => {
     const prev = quote();
-    const tick = { symbol: "rb", ts: "2026-11-13T09:59:55", last: "1", live: true } as QuoteSnapshot;
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "1",
+      live: true,
+    } as QuoteSnapshot;
     const { quote: merged, accept } = mergeTickQuote(prev, tick);
     expect(accept).toBe(false);
     expect(merged).toBe(prev);
   });
 
   it("无历史快照时接受首个 tick（旧 payload 无 source）", () => {
-    const tick = { symbol: "rb", ts: "2026-11-13T09:59:55", last: "3035", source: "tq", live: true } as QuoteSnapshot;
+    const tick = {
+      symbol: "rb",
+      ts: "2026-11-13T09:59:55",
+      last: "3035",
+      source: "tq",
+      live: true,
+    } as QuoteSnapshot;
     const { quote: merged, accept } = mergeTickQuote(null, tick);
     expect(accept).toBe(true);
     expect(merged.last).toBe("3035");
@@ -641,11 +632,7 @@ describe("SSE tick 不得升级已锁定的质量", () => {
 
   it("research_only 快照：tick 带 executable 不得升级为可执行主报价", () => {
     const prev = quote({ quality: "research_only", source: "tq", environment: "SIM" });
-    const { quote: merged } = mergeTickQuote(
-      prev,
-      { ...tickExecutable, source: "tq", quality: "sim_executable" } as QuoteSnapshot,
-      { environment: "SIM" },
-    );
+    const { quote: merged } = mergeTickQuote(prev, { ...tickExecutable, source: "tq", quality: "sim_executable" } as QuoteSnapshot, { environment: "SIM" });
     expect(merged.quality).toBe("research_only");
     expect(quoteIsExecutable(merged, NOW)).toBe(false);
     expect(quoteSourceBadge(merged, NOW).label).toBe("天勤研究");

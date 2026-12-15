@@ -67,9 +67,27 @@ function hangingFetch(init?: RequestInit): Promise<Response> {
 
 const INSTRUMENTS = {
   instruments: [
-    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
-    { symbol: "ag", name: "白银", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
-    { symbol: "jm", name: "焦煤", exchange: "DCE", liquidity_group: "RETAIL", default_selected: true },
+    {
+      symbol: "rb",
+      name: "螺纹钢",
+      exchange: "SHFE",
+      liquidity_group: "RETAIL",
+      default_selected: true,
+    },
+    {
+      symbol: "ag",
+      name: "白银",
+      exchange: "SHFE",
+      liquidity_group: "RETAIL",
+      default_selected: true,
+    },
+    {
+      symbol: "jm",
+      name: "焦煤",
+      exchange: "DCE",
+      liquidity_group: "RETAIL",
+      default_selected: true,
+    },
   ],
   liquidity_meta: { stale: false, default_symbols: ["rb", "ag", "jm"] },
 };
@@ -238,9 +256,7 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
           return Promise.resolve(
             jsonResponse({
               ...detail,
-              versions: detail.versions.map((version) =>
-                version.version === 2 ? { ...version, plan } : version,
-              ),
+              versions: detail.versions.map((version) => (version.version === 2 ? { ...version, plan } : version)),
             }),
           );
         }
@@ -248,12 +264,18 @@ async function mountBacktestScan(role: "admin" | "user", options: MountOptions =
       }
       if (url.includes("/api/market/instruments")) return Promise.resolve(jsonResponse(INSTRUMENTS));
       if (url.includes("/api/backtest/scan")) {
-        return options.scan
-          ? options.scan(init)
-          : Promise.resolve(jsonResponse(SCAN_RESPONSE));
+        return options.scan ? options.scan(init) : Promise.resolve(jsonResponse(SCAN_RESPONSE));
       }
       if (url.includes("/reports/")) {
-        return Promise.resolve(jsonResponse({ run_id: "run-1", status: "SUCCEEDED", error: null, report: activeReport, trades: [] }));
+        return Promise.resolve(
+          jsonResponse({
+            run_id: "run-1",
+            status: "SUCCEEDED",
+            error: null,
+            report: activeReport,
+            trades: [],
+          }),
+        );
       }
       if (url.includes("/trades")) return Promise.resolve(jsonResponse({ run_id: "run-1", total: 0, trades: [] }));
       if (url.includes("/equity")) return Promise.resolve(jsonResponse({ run_id: "run-1", points: [] }));
@@ -300,15 +322,11 @@ function clickTestId(testId: string): void {
 }
 
 function datePicker(wrapper: ReturnType<typeof mount>, testId: string) {
-  return wrapper
-    .findAllComponents(NDatePicker)
-    .find((item) => item.attributes("data-testid") === testId)!;
+  return wrapper.findAllComponents(NDatePicker).find((item) => item.attributes("data-testid") === testId)!;
 }
 
 function inputByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
-  return wrapper
-    .findAllComponents(NInput)
-    .find((item) => item.attributes("data-testid") === testId)!;
+  return wrapper.findAllComponents(NInput).find((item) => item.attributes("data-testid") === testId)!;
 }
 
 function modalText(): string {
@@ -323,9 +341,7 @@ function toggleSignalCheckbox(interval: string): void {
 }
 
 function selectByTestId(wrapper: ReturnType<typeof mount>, testId: string) {
-  const select = wrapper
-    .findAllComponents(NSelect)
-    .find((item) => item.attributes("data-testid") === testId);
+  const select = wrapper.findAllComponents(NSelect).find((item) => item.attributes("data-testid") === testId);
   expect(select).toBeDefined();
   return select!;
 }
@@ -446,9 +462,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     clickTestId("backtest-scan-submit");
     await flushPromises();
 
-    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
-      "请至少选择一个品种",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain("请至少选择一个品种");
     expect(scanPost()).toBeUndefined();
   });
 
@@ -457,9 +471,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await openScan(wrapper);
 
     expect(document.querySelectorAll('[data-testid="backtest-scan-grid-row"]').length).toBe(1);
-    const removeFirst = document.querySelector<HTMLButtonElement>(
-      '[data-testid="backtest-scan-grid-remove-0"]',
-    );
+    const removeFirst = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-grid-remove-0"]');
     expect(removeFirst?.disabled).toBe(true);
 
     clickTestId("backtest-scan-grid-add");
@@ -480,9 +492,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await flushPromises();
     clickTestId("backtest-scan-submit");
     await flushPromises();
-    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
-      "不支持 JSON 文本",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain("不支持 JSON 文本");
     expect(scanPost()).toBeUndefined();
 
     inputByTestId(wrapper, "backtest-scan-grid-values-0").vm.$emit("update:value", "5, 10，15");
@@ -499,14 +509,8 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
-    datePicker(wrapper, "backtest-scan-start-date").vm.$emit(
-      "update:formatted-value",
-      "2026-01-01",
-    );
-    datePicker(wrapper, "backtest-scan-end-date").vm.$emit(
-      "update:formatted-value",
-      "2026-03-31",
-    );
+    datePicker(wrapper, "backtest-scan-start-date").vm.$emit("update:formatted-value", "2026-01-01");
+    datePicker(wrapper, "backtest-scan-end-date").vm.$emit("update:formatted-value", "2026-03-31");
     await flushPromises();
     expect(document.querySelector('[data-testid="backtest-scan-date-error"]')).toBeNull();
 
@@ -540,18 +544,14 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     clickTestId("backtest-scan-submit");
     await flushPromises();
 
-    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
-      "不能小于 2",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain("不能小于 2");
     expect(scanPost()).toBeUndefined();
   });
 
   it("策略没有整数参数时提示并禁止提交", async () => {
     const wrapper = await mountBacktestScan("admin", { strategyDetail: "float-only" });
     await openScan(wrapper);
-    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain(
-      "该策略没有可扫描的整数参数",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain("该策略没有可扫描的整数参数");
     const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-submit"]');
     expect(submit?.disabled).toBe(true);
     expect(scanPost()).toBeUndefined();
@@ -566,40 +566,25 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
 
     expect(document.querySelector('[data-testid="backtest-scan-modal"]')).not.toBeNull();
     // 明确告知 IR 按执行计划固定品种/周期。
-    expect(
-      document.querySelector('[data-testid="backtest-scan-ir-plan-locked"]')?.textContent,
-    ).toContain("执行计划固定品种与周期");
+    expect(document.querySelector('[data-testid="backtest-scan-ir-plan-locked"]')?.textContent).toContain("执行计划固定品种与周期");
     // IR 不适用复权：不渲染复权选择器，改为简短说明。
     expect(document.querySelector('[data-testid="backtest-scan-roll-adjust"]')).toBeNull();
-    expect(
-      document.querySelector('[data-testid="backtest-scan-roll-adjust-ir-note"]')?.textContent,
-    ).toContain("不适用复权");
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust-ir-note"]')?.textContent).toContain("不适用复权");
 
     // 品种/信号周期/执行周期全部只读；值来自最新版本 PLAN（ag/rb、15m+60m、3m）。
-    const tree = wrapper
-      .findAllComponents(NTreeSelect)
-      .find((item) => item.attributes("data-testid") === "backtest-scan-instruments");
+    const tree = wrapper.findAllComponents(NTreeSelect).find((item) => item.attributes("data-testid") === "backtest-scan-instruments");
     expect(tree?.props("disabled")).toBe(true);
-    const group = wrapper
-      .findAllComponents(NCheckboxGroup)
-      .find((item) => item.attributes("data-testid") === "backtest-scan-signal-intervals");
+    const group = wrapper.findAllComponents(NCheckboxGroup).find((item) => item.attributes("data-testid") === "backtest-scan-signal-intervals");
     expect(group?.props("disabled")).toBe(true);
     const exec = selectByTestId(wrapper, "backtest-scan-execution-interval");
     expect(exec.props("value")).toBe("3m");
     expect(exec.props("disabled")).toBe(true);
-    expect(
-      document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-all"]')?.disabled,
-    ).toBe(true);
-    expect(
-      document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-clear"]')?.disabled,
-    ).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-all"]')?.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-symbols-clear"]')?.disabled).toBe(true);
 
     // IR 候选只算参数网格组合（默认 3 个 fast_window 值），不乘两个评估周期。
-    expect(
-      document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent,
-    ).toContain("候选 3 组");
-    const previewText =
-      document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent ?? "";
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent).toContain("候选 3 组");
+    const previewText = document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent ?? "";
     expect(previewText).toContain("15m · fast_window=10");
     expect(previewText).not.toContain("60m");
 
@@ -621,9 +606,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     expect(body).not.toHaveProperty("strategy_kind");
     expect(document.querySelector('[data-testid="backtest-scan-summary"]')).not.toBeNull();
     // IR 结果区说明：实际评估周期以执行计划为准，行内展示最短周期。
-    expect(
-      document.querySelector('[data-testid="backtest-scan-ir-result-note"]')?.textContent,
-    ).toContain("实际评估周期以执行计划");
+    expect(document.querySelector('[data-testid="backtest-scan-ir-result-note"]')?.textContent).toContain("实际评估周期以执行计划");
   });
 
   it("IR 的 PLAN 评估周期超过 4 个不阻断（CODE 仍限 4）", async () => {
@@ -632,9 +615,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
 
     expect(document.querySelector('[data-testid="backtest-scan-interval-error"]')).toBeNull();
     // 候选仍只算参数网格（默认 3 组），5 个评估周期不乘入。
-    expect(
-      document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent,
-    ).toContain("候选 3 组");
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent).toContain("候选 3 组");
 
     clickTestId("backtest-scan-submit");
     await flushPromises();
@@ -648,9 +629,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     const wrapper = await mountBacktestScan("admin", { strategyDetail: "ir-float-only" });
     await openScan(wrapper);
 
-    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain(
-      "该策略没有可扫描的整数参数",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-no-params"]')?.textContent).toContain("该策略没有可扫描的整数参数");
     const submit = document.querySelector<HTMLButtonElement>('[data-testid="backtest-scan-submit"]');
     expect(submit?.disabled).toBe(true);
     expect(scanPost()).toBeUndefined();
@@ -664,12 +643,8 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     // 默认 day 信号/执行；追加 15m 后候选 = 2 信号 × 3 网格值 = 6 组。
     toggleSignalCheckbox("15m");
     await flushPromises();
-    expect(document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent).toContain(
-      "候选 6 组",
-    );
-    expect(document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent).toContain(
-      "15m · fast_window=5",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-count"]')?.textContent).toContain("候选 6 组");
+    expect(document.querySelector('[data-testid="backtest-scan-candidate-preview"]')?.textContent).toContain("15m · fast_window=5");
 
     selectByTestId(wrapper, "backtest-scan-execution-interval").vm.$emit("update:value", "5m");
     await flushPromises();
@@ -686,13 +661,9 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     expect(body.signal_intervals).toEqual(["15m", "day"]);
     expect(body.execution_interval).toBe("5m");
     expect(body).not.toHaveProperty("interval");
-    expect(document.querySelector('[data-testid="backtest-scan-result-row"]')?.textContent).toContain(
-      "day → day",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-result-row"]')?.textContent).toContain("day → day");
     // 最大回撤是风险幅度而非方向涨跌，结果行不得借用跌绿（text-down）。
-    expect(
-      document.querySelectorAll('[data-testid="backtest-scan-result-row"] .text-down'),
-    ).toHaveLength(0);
+    expect(document.querySelectorAll('[data-testid="backtest-scan-result-row"] .text-down')).toHaveLength(0);
   });
 
   it("复权方式默认 ratio：展示当前值，提交载荷带 roll_adjust", async () => {
@@ -701,9 +672,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
 
     const select = selectByTestId(wrapper, "backtest-scan-roll-adjust");
     expect(select.props("value")).toBe("ratio");
-    expect(
-      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
-    ).toContain("比例复权");
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent).toContain("比例复权");
 
     clickTestId("backtest-scan-submit");
     await flushPromises();
@@ -717,9 +686,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
 
     selectByTestId(wrapper, "backtest-scan-roll-adjust").vm.$emit("update:value", "difference");
     await flushPromises();
-    expect(
-      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
-    ).toContain("价差复权");
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent).toContain("价差复权");
 
     clickTestId("backtest-scan-submit");
     await flushPromises();
@@ -731,9 +698,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     calls = [];
     await openScan(wrapper);
     expect(selectByTestId(wrapper, "backtest-scan-roll-adjust").props("value")).toBe("ratio");
-    expect(
-      document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent,
-    ).toContain("比例复权");
+    expect(document.querySelector('[data-testid="backtest-scan-roll-adjust-current"]')?.textContent).toContain("比例复权");
   });
 
   it("慢执行不再阻断：显示等待/重确认提示，请求正常发出", async () => {
@@ -744,9 +709,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     toggleSignalCheckbox("15m");
     await flushPromises();
 
-    const notice = document.querySelector(
-      '[data-testid="backtest-scan-slow-execution-notice"]',
-    )?.textContent ?? "";
+    const notice = document.querySelector('[data-testid="backtest-scan-slow-execution-notice"]')?.textContent ?? "";
     expect(notice).toContain("等待下一根执行周期 K 线");
     expect(notice).toContain("重新确认");
     expect(notice).toContain("不承诺立即成交");
@@ -798,16 +761,12 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await flushPromises();
     await flushPromises();
 
-    const pending = document.querySelector(
-      '[data-testid="backtest-scan-pending-stats"]',
-    )?.textContent ?? "";
+    const pending = document.querySelector('[data-testid="backtest-scan-pending-stats"]')?.textContent ?? "";
     expect(pending).toContain("创建");
     expect(pending).toContain("已成交");
     expect(pending).toContain("过期");
     expect(pending).toContain("重确认失效");
-    expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')?.textContent).toContain(
-      "3",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')?.textContent).toContain("3");
     expect(document.querySelector('[data-testid="backtest-scan-pending-missing"]')).toBeNull();
     // 缺失字段显示“不适用”并置灰；0 值字段同样置灰，不冒充“有活动”。
     const skipped = document.querySelector('[data-testid="backtest-scan-pending-skipped"]');
@@ -825,9 +784,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(
-      document.querySelector('[data-testid="backtest-scan-pending-not-applicable"]')?.textContent,
-    ).toContain("本次无慢执行组合");
+    expect(document.querySelector('[data-testid="backtest-scan-pending-not-applicable"]')?.textContent).toContain("本次无慢执行组合");
     expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')).toBeNull();
     // 标题统一为中文，不再出现英文 pending。
     expect(modalText()).toContain("慢执行待成交统计");
@@ -880,9 +837,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(
-      document.querySelector('[data-testid="backtest-scan-pending-missing"]')?.textContent,
-    ).toContain("未记录");
+    expect(document.querySelector('[data-testid="backtest-scan-pending-missing"]')?.textContent).toContain("未记录");
     expect(document.querySelector('[data-testid="backtest-scan-pending-created"]')).toBeNull();
   });
 
@@ -896,9 +851,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     clickTestId("backtest-scan-submit");
     await flushPromises();
 
-    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain(
-      "请至少选择一个信号周期",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-error"]')?.textContent).toContain("请至少选择一个信号周期");
     expect(scanPost()).toBeUndefined();
   });
 
@@ -937,12 +890,8 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     await flushPromises();
 
     expect(document.querySelector('[data-testid="backtest-scan-summary"]')?.textContent).toContain("失败 1");
-    expect(document.querySelector('[data-testid="backtest-scan-failures"]')?.textContent).toContain(
-      "候选回测执行异常",
-    );
-    expect(document.querySelector('[data-testid="backtest-scan-failure-next"]')?.textContent).toContain(
-      "调整回测区间",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-failures"]')?.textContent).toContain("候选回测执行异常");
+    expect(document.querySelector('[data-testid="backtest-scan-failure-next"]')?.textContent).toContain("调整回测区间");
   });
 
   it("候选计数不自洽时显示未评估数，不把缺失行静默吞掉", async () => {
@@ -974,9 +923,7 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     expect(summary).toContain("候选 4 组");
     expect(summary).toContain("成功 1");
     expect(summary).toContain("未评估 3");
-    expect(
-      document.querySelector('[data-testid="backtest-scan-not-evaluated"]')?.textContent,
-    ).toContain("3 组候选未评估");
+    expect(document.querySelector('[data-testid="backtest-scan-not-evaluated"]')?.textContent).toContain("3 组候选未评估");
   });
 
   it("数据预检 422（SCAN_DATA_MISSING）显示错误与下一步，不伪装成候选失败", async () => {
@@ -1015,19 +962,11 @@ describe("参数扫描表单（R-11.7/11.8/11.9）", () => {
     const wrapper = await mountBacktestScan("admin");
     await openScan(wrapper);
 
-    datePicker(wrapper, "backtest-scan-start-date").vm.$emit(
-      "update:formatted-value",
-      "2026-04-01",
-    );
-    datePicker(wrapper, "backtest-scan-end-date").vm.$emit(
-      "update:formatted-value",
-      "2026-03-31",
-    );
+    datePicker(wrapper, "backtest-scan-start-date").vm.$emit("update:formatted-value", "2026-04-01");
+    datePicker(wrapper, "backtest-scan-end-date").vm.$emit("update:formatted-value", "2026-03-31");
     await flushPromises();
 
-    expect(document.querySelector('[data-testid="backtest-scan-date-error"]')?.textContent).toContain(
-      "开始日期不能晚于结束日期",
-    );
+    expect(document.querySelector('[data-testid="backtest-scan-date-error"]')?.textContent).toContain("开始日期不能晚于结束日期");
     clickTestId("backtest-scan-submit");
     await flushPromises();
     expect(scanPost()).toBeUndefined();
@@ -1056,15 +995,9 @@ describe("扫描网格纯函数", () => {
 
   it("缺少策略 id/版本时拒绝构建请求（扫描必须绑定策略最新版本）", () => {
     expect(buildScanPayload(validScanInput({ strategyId: "" })).error).toContain("缺少策略信息");
-    expect(buildScanPayload(validScanInput({ strategyVersion: 0 })).error).toContain(
-      "缺少有效的策略版本",
-    );
-    expect(buildScanPayload(validScanInput({ strategyVersion: 1 })).payload?.strategy_id).toBe(
-      SCAN_STRATEGY_ID,
-    );
-    expect(buildScanPayload(validScanInput({ fields: [] })).error).toContain(
-      "没有可扫描的整数参数",
-    );
+    expect(buildScanPayload(validScanInput({ strategyVersion: 0 })).error).toContain("缺少有效的策略版本");
+    expect(buildScanPayload(validScanInput({ strategyVersion: 1 })).payload?.strategy_id).toBe(SCAN_STRATEGY_ID);
+    expect(buildScanPayload(validScanInput({ fields: [] })).error).toContain("没有可扫描的整数参数");
   });
 
   it("复权方式三值校验：合法值原样输出，非法/缺失默认 ratio", () => {
@@ -1146,9 +1079,7 @@ describe("扫描网格纯函数", () => {
     expect(validateScanIntervals(["15m"], "day")).toBeNull();
     expect(validateScanIntervals(["15m", "day"], "5m")).toBeNull();
     expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m")).toContain("最多 4 个");
-    expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m", "CODE")).toContain(
-      "最多 4 个",
-    );
+    expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m", "CODE")).toContain("最多 4 个");
     // IR 评估周期来自 PLAN，不受 CODE 的 4 个上限；仍校验非空与周期合法。
     expect(validateScanIntervals(["1m", "3m", "5m", "15m", "30m"], "1m", "IR")).toBeNull();
     expect(validateScanIntervals([], "1m", "IR")).toContain("请至少选择一个信号周期");
@@ -1156,20 +1087,12 @@ describe("扫描网格纯函数", () => {
   });
 
   it("IR 默认网格值按字段 min/max 生成，避免打开弹窗即超限", () => {
-    expect(
-      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: null }),
-    ).toEqual([10, 11, 12]);
+    expect(scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: null })).toEqual([10, 11, 12]);
     // max 小于默认跨步时去重并夹在 max，不再固定 5,10,20。
-    expect(
-      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: 10 }),
-    ).toEqual([10]);
-    expect(
-      scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 20, min: 2, max: 16 }),
-    ).toEqual([16]);
+    expect(scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 10, min: 2, max: 10 })).toEqual([10]);
+    expect(scanDefaultGridValues({ key: "window", label: "窗口", defaultValue: 20, min: 2, max: 16 })).toEqual([16]);
     // 允许 0/负数的字段按 min/max 生成合法值。
-    expect(
-      scanDefaultGridValues({ key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 }),
-    ).toEqual([0, 1, 2]);
+    expect(scanDefaultGridValues({ key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 })).toEqual([0, 1, 2]);
   });
 
   it("慢执行判定与提示：只在实际存在 signal<execution 时提示", () => {
@@ -1226,25 +1149,13 @@ describe("扫描网格纯函数", () => {
   it("IR 候选只算参数网格组合，预览用最短评估周期展示；CODE 仍乘信号周期", () => {
     const gridRows = [{ key: "fast_window", values: "5, 10, 20" }];
     const params = { fast_window: 10, slow_window: 30, atr_window: 20 };
-    const ir = buildCandidatePreview(
-      ["60m", "15m"],
-      gridRows,
-      params,
-      SCAN_FIELDS,
-      "IR",
-    );
+    const ir = buildCandidatePreview(["60m", "15m"], gridRows, params, SCAN_FIELDS, "IR");
     // 2 个评估周期不乘入候选数，只算 3 个网格组合。
     expect(ir.count).toBe(3);
     expect(ir.labels[0]).toContain("15m · fast_window=5");
     expect(ir.labels.some((label) => label.includes("60m"))).toBe(false);
 
-    const code = buildCandidatePreview(
-      ["60m", "15m"],
-      gridRows,
-      params,
-      SCAN_FIELDS,
-      "CODE",
-    );
+    const code = buildCandidatePreview(["60m", "15m"], gridRows, params, SCAN_FIELDS, "CODE");
     expect(code.count).toBe(6);
     expect(code.labels.some((label) => label.includes("60m"))).toBe(true);
   });
@@ -1314,17 +1225,13 @@ describe("扫描网格纯函数", () => {
     expect(validateScanGridValues({ fast_window: [30] }, SCAN_FIELDS)).toBeNull();
     expect(validateScanGridValues({ atr_window: [1] }, SCAN_FIELDS)).toContain("不能小于 2");
     expect(validateScanGridValues({ atr_window: [2, 5] }, SCAN_FIELDS)).toBeNull();
-    const capped: ScanParamField[] = [
-      { key: "window", label: "窗口", defaultValue: 5, min: 2, max: 10 },
-    ];
+    const capped: ScanParamField[] = [{ key: "window", label: "窗口", defaultValue: 5, min: 2, max: 10 }];
     expect(validateScanGridValues({ window: [11] }, capped)).toContain("不能大于 10");
     expect(validateScanGridValues({ window: [0] }, capped)).toContain("不能小于 2");
     // 非整数仍拒绝（文案不再限定“正整数”）。
     expect(validateScanGridValues({ window: [2.5] }, capped)).toContain("必须是整数");
     // 字段 min≤0 时，0/负数合法，只按 min/max 判定。
-    const signed: ScanParamField[] = [
-      { key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 },
-    ];
+    const signed: ScanParamField[] = [{ key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 }];
     expect(validateScanGridValues({ bias: [-3, 0, 3] }, signed)).toBeNull();
     expect(validateScanGridValues({ bias: [-6] }, signed)).toContain("不能小于 -5");
     expect(validateScanGridValues({ bias: [6] }, signed)).toContain("不能大于 5");
@@ -1333,9 +1240,7 @@ describe("扫描网格纯函数", () => {
   });
 
   it("字段 min≤0 时负整数/0 网格值可提交（与后端 schema 一致）", () => {
-    const signed: ScanParamField[] = [
-      { key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 },
-    ];
+    const signed: ScanParamField[] = [{ key: "bias", label: "偏移", defaultValue: 0, min: -5, max: 5 }];
     const built = buildScanPayload(
       validScanInput({
         params: { bias: 0 },

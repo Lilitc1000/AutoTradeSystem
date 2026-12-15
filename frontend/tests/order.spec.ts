@@ -2,16 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { QuoteSnapshot } from "../src/api/market";
-import {
-  buildOrderPayload,
-  closeableOf,
-  heldContractsOf,
-  resolveCloseSide,
-  resolveOpponentPrice,
-  topOfBook,
-  trendTone,
-  validateOrder,
-} from "../src/lib/order";
+import { buildOrderPayload, closeableOf, heldContractsOf, resolveCloseSide, resolveOpponentPrice, topOfBook, trendTone, validateOrder } from "../src/lib/order";
 import { boll, ema, kdj, last, macd, rsi, sma } from "../src/lib/indicators";
 
 const QUOTE: QuoteSnapshot = {
@@ -241,13 +232,25 @@ describe("可平量与校验", () => {
 
   it("数量非正被拒", () => {
     expect(
-      validateOrder({ action: "OPEN_LONG", quantity: 0, priceType: "MARKET", manualPrice: null, quote: QUOTE }),
+      validateOrder({
+        action: "OPEN_LONG",
+        quantity: 0,
+        priceType: "MARKET",
+        manualPrice: null,
+        quote: QUOTE,
+      }),
     ).toBe("数量必须为正整数");
   });
 
   it("合法开仓通过", () => {
     expect(
-      validateOrder({ action: "OPEN_LONG", quantity: 1, priceType: "OPPONENT", manualPrice: null, quote: QUOTE }),
+      validateOrder({
+        action: "OPEN_LONG",
+        quantity: 1,
+        priceType: "OPPONENT",
+        manualPrice: null,
+        quote: QUOTE,
+      }),
     ).toBeNull();
   });
 });
@@ -306,9 +309,12 @@ describe("resolveCloseSide 平仓方向解析（三键）", () => {
   });
 
   it("数量为 0 的持仓不参与解析", () => {
-    expect(
-      resolveCloseSide([{ contract: "rb2701", direction: "SHORT", quantity: "0" }], "rb2701"),
-    ).toEqual({ side: null, long: 0, short: 0, reason: "NONE" });
+    expect(resolveCloseSide([{ contract: "rb2701", direction: "SHORT", quantity: "0" }], "rb2701")).toEqual({
+      side: null,
+      long: 0,
+      short: 0,
+      reason: "NONE",
+    });
   });
 });
 

@@ -30,7 +30,18 @@ const { dom } = useBacktestEquityChart(toRef(props, "equity"));
 </template>
 
 <style scoped>
-.chart-block { margin-top: 14px; }
-.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.equity-dom { width: 100%; height: 220px; }
+.chart-block {
+  margin-top: 14px;
+}
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.equity-dom {
+  width: 100%;
+  height: 220px;
+}
 </style>

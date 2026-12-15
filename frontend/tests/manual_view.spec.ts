@@ -1,11 +1,7 @@
 /** MANUAL_VIEW 短租状态解析：权限拒绝优先、缺字段不误报订阅/实时。 */
 
 import { describe, expect, it } from "vitest";
-import {
-  MANUAL_VIEW_RENEW_MS,
-  manualViewBadge,
-  parseManualViewResult,
-} from "../src/lib/manual_view";
+import { MANUAL_VIEW_RENEW_MS, manualViewBadge, parseManualViewResult } from "../src/lib/manual_view";
 
 describe("parseManualViewResult", () => {
   it("明确 subscribed/accepted/status 才认定为订阅中", () => {
@@ -30,9 +26,7 @@ describe("parseManualViewResult", () => {
   });
 
   it("会话/订阅不可用与无权限区分", () => {
-    expect(parseManualViewResult({ status: "ctp_session_unavailable" }).state).toBe(
-      "unavailable",
-    );
+    expect(parseManualViewResult({ status: "ctp_session_unavailable" }).state).toBe("unavailable");
     expect(parseManualViewResult({ available: false }).state).toBe("unavailable");
     expect(parseManualViewResult({ status: "rejected" }).state).toBe("unavailable");
   });

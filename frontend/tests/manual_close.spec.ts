@@ -20,8 +20,7 @@ interface FetchCall {
 }
 
 let calls: FetchCall[] = [];
-let impl: (url: string, init?: RequestInit) => Promise<Response> = async () =>
-  new Response("{}", { status: 200 });
+let impl: (url: string, init?: RequestInit) => Promise<Response> = async () => new Response("{}", { status: 200 });
 
 function stubFetch() {
   calls = [];
@@ -56,33 +55,33 @@ describe("平仓 toast 文案（用户口径）", () => {
   });
 
   it("CLOSE_NOT_AVAILABLE → 剩余 0 手", () => {
-    const toast = closeErrorToast(
-      new CloseTaskError(409, "x", "CLOSE_NOT_AVAILABLE", "0", "rb2701"),
-      "rb2701",
-    );
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 0 手；请重试或到总览处理挂单", type: "error" });
+    const toast = closeErrorToast(new CloseTaskError(409, "x", "CLOSE_NOT_AVAILABLE", "0", "rb2701"), "rb2701");
+    expect(toast).toEqual({
+      text: "rb2701 平仓失败，剩余 0 手；请重试或到总览处理挂单",
+      type: "error",
+    });
   });
 
   it("CLOSE_INSUFFICIENT 使用后端可平量作为 remaining", () => {
-    const toast = closeErrorToast(
-      new CloseTaskError(400, "可平量不足", "CLOSE_INSUFFICIENT", "2", "rb2701"),
-      "rb2701",
-    );
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 2 手；请重试或到总览处理挂单", type: "error" });
+    const toast = closeErrorToast(new CloseTaskError(400, "可平量不足", "CLOSE_INSUFFICIENT", "2", "rb2701"), "rb2701");
+    expect(toast).toEqual({
+      text: "rb2701 平仓失败，剩余 2 手；请重试或到总览处理挂单",
+      type: "error",
+    });
   });
 
   it("CLOSE_NO_ACTIVE_ACCOUNT 提示先激活账号", () => {
-    const toast = closeErrorToast(
-      new CloseTaskError(409, "x", "CLOSE_NO_ACTIVE_ACCOUNT"),
-      "rb2701",
-    );
+    const toast = closeErrorToast(new CloseTaskError(409, "x", "CLOSE_NO_ACTIVE_ACCOUNT"), "rb2701");
     expect(toast.type).toBe("error");
     expect(toast.text).toContain("未激活交易账号");
   });
 
   it("未知/网络错误 → 失败 + --，不回显 API 原文", () => {
     const toast = closeErrorToast(new TypeError("Failed to fetch"), "rb2701");
-    expect(toast).toEqual({ text: "rb2701 平仓失败，剩余 -- 手；请重试或到总览处理挂单", type: "error" });
+    expect(toast).toEqual({
+      text: "rb2701 平仓失败，剩余 -- 手；请重试或到总览处理挂单",
+      type: "error",
+    });
   });
 });
 
@@ -162,9 +161,7 @@ describe("closeTaskApi", () => {
         }),
         { status: 400 },
       );
-    await expect(
-      closeTaskApi.create({ account_id: 9, contract: "rb2701", direction: "SHORT", quantity: 3 }),
-    ).rejects.toMatchObject({
+    await expect(closeTaskApi.create({ account_id: 9, contract: "rb2701", direction: "SHORT", quantity: 3 })).rejects.toMatchObject({
       name: "CloseTaskError",
       status: 400,
       code: "CLOSE_INSUFFICIENT",
@@ -195,8 +192,7 @@ describe("closeTaskApi", () => {
 
   it("trackCloseTask 超时前补查终态：仍 RUNNING 时回调一次 remaining=null（显示 --）", async () => {
     stubFetch();
-    impl = async () =>
-      new Response(JSON.stringify({ status: "RUNNING", result: null }), { status: 200 });
+    impl = async () => new Response(JSON.stringify({ status: "RUNNING", result: null }), { status: 200 });
     vi.useFakeTimers();
     const onManual = vi.fn();
     const tracker = trackCloseTask({ task_id: "t-slow", contract: "rb2701" }, onManual);
@@ -252,8 +248,7 @@ describe("closeTaskApi", () => {
 
   it("trackCloseTask stop() 后到超时也不再查询/不回调", async () => {
     stubFetch();
-    impl = async () =>
-      new Response(JSON.stringify({ status: "RUNNING", result: null }), { status: 200 });
+    impl = async () => new Response(JSON.stringify({ status: "RUNNING", result: null }), { status: 200 });
     vi.useFakeTimers();
     const onManual = vi.fn();
     const tracker = trackCloseTask({ task_id: "t-stop", contract: "rb2701" }, onManual);
@@ -265,8 +260,7 @@ describe("closeTaskApi", () => {
 
   it("trackCloseTask 对 COMPLETED 静默停止", async () => {
     stubFetch();
-    impl = async () =>
-      new Response(JSON.stringify({ status: "COMPLETED", result: null }), { status: 200 });
+    impl = async () => new Response(JSON.stringify({ status: "COMPLETED", result: null }), { status: 200 });
     vi.useFakeTimers();
     const onManual = vi.fn();
     const tracker = trackCloseTask({ task_id: "t-2", contract: "rb2701" }, onManual);

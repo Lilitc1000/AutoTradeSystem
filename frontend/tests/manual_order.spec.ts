@@ -38,9 +38,7 @@ describe("placeManualOrder", () => {
   it("后端错误 detail 作为可读消息抛出", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        new Response(JSON.stringify({ detail: "交易账号 9 不存在" }), { status: 404 }),
-      ),
+      vi.fn(async () => new Response(JSON.stringify({ detail: "交易账号 9 不存在" }), { status: 404 })),
     );
 
     await expect(placeManualOrder(payload)).rejects.toThrow("交易账号 9 不存在");

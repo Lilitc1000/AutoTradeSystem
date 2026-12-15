@@ -22,11 +22,8 @@ describe("账号环境纠正 API", () => {
   });
 
   it("非 admin 403：错误消息取后端 detail 原文", async () => {
-    accountsFetch.impl = async () =>
-      new Response(JSON.stringify({ detail: "仅管理员可纠正账号环境" }), { status: 403 });
-    await expect(
-      accountsApi.correctEnvironment(7, { environment: "SIM", reason: "x" }),
-    ).rejects.toThrow("仅管理员可纠正账号环境");
+    accountsFetch.impl = async () => new Response(JSON.stringify({ detail: "仅管理员可纠正账号环境" }), { status: 403 });
+    await expect(accountsApi.correctEnvironment(7, { environment: "SIM", reason: "x" })).rejects.toThrow("仅管理员可纠正账号环境");
   });
 
   it("有绑定实例 409：错误消息取 detail.message，而非 API 原文", async () => {
@@ -41,9 +38,7 @@ describe("账号环境纠正 API", () => {
         }),
         { status: 409 },
       );
-    await expect(
-      accountsApi.correctEnvironment(7, { environment: "LIVE", reason: "x" }),
-    ).rejects.toThrow("该账号已有 1 个绑定实例，不能纠正环境");
+    await expect(accountsApi.correctEnvironment(7, { environment: "LIVE", reason: "x" })).rejects.toThrow("该账号已有 1 个绑定实例，不能纠正环境");
   });
 });
 

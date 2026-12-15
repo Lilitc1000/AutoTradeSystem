@@ -8,15 +8,8 @@ import { test, expect, type Page } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveShotDir } from "./shot_dir";
-import {
-  defaultMockState,
-  installMock,
-  login,
-  mockAccount,
-  mockProtectiveRow,
-  openTradingDeskTab,
-  type MockHandle,
-} from "./e2e_helpers";
+import { defaultMockState, installMock, login, mockAccount, mockProtectiveRow, openTradingDeskTab, type MockHandle } from "./e2e_helpers";
+import { TRADING_DESK_TRADES } from "./trading_desk_fixtures";
 
 const SHOT_DIR = resolveShotDir(process.env.UI_SHOT_DIR, "trading-desk-ui");
 const A = mockAccount(101, "E2E-UI-DESK", true);
@@ -73,10 +66,23 @@ function buildDailyBars(): Array<{
 const BARS = buildDailyBars();
 
 const TRADES = [
-  { id: 201, order_pk: 1, quantity: "1", price: "2991", commission: "0", ts: "2026-12-01T09:00:10", account_id: 101, order_id: "ORD-201", instance_id: "manual", symbol: "rb", contract: "rb2701", direction: "LONG", offset: "OPEN", pnl: null },
-  { id: 202, order_pk: 2, quantity: "1", price: "2999", commission: "0", ts: "2026-12-01T09:01:10", account_id: 101, order_id: "ORD-202", instance_id: "manual", symbol: "rb", contract: "rb2701", direction: "LONG", offset: "OPEN", pnl: null },
-  { id: 203, order_pk: 3, quantity: "1", price: "3004", commission: "0", ts: "2026-12-01T09:01:50", account_id: 101, order_id: "ORD-203", instance_id: "manual", symbol: "rb", contract: "rb2701", direction: "SHORT", offset: "CLOSE", pnl: "120" },
-  { id: 204, order_pk: 4, quantity: "1", price: "3008", commission: "0", ts: "2026-12-01T09:04:10", account_id: 101, order_id: "ORD-204", instance_id: "manual", symbol: "rb", contract: "rb2701", direction: "SHORT", offset: "CLOSE", pnl: "80" },
+  ...TRADING_DESK_TRADES,
+  {
+    id: 204,
+    order_pk: 4,
+    quantity: "1",
+    price: "3008",
+    commission: "0",
+    ts: "2026-12-01T09:04:10",
+    account_id: 101,
+    order_id: "ORD-204",
+    instance_id: "manual",
+    symbol: "rb",
+    contract: "rb2701",
+    direction: "SHORT",
+    offset: "CLOSE",
+    pnl: "80",
+  },
 ];
 
 async function shot(page: Page, name: string, fullPage = true): Promise<void> {
@@ -97,9 +103,31 @@ async function prepareDesk(page: Page): Promise<MockHandle> {
     { contract: "hc2701", direction: "SHORT", quantity: "1", float_pnl: "-80" },
   ];
   state.protectiveOrders = [
-    mockProtectiveRow({ id: 1, account_id: 101, contract: "rb2701", kind: "STOP_LOSS", trigger_price: "2900", oco_group: "oco-ui" }),
-    mockProtectiveRow({ id: 21, account_id: 101, contract: "rb2701", kind: "TAKE_PROFIT", trigger_price: "3100", oco_group: "oco-ui" }),
-    mockProtectiveRow({ id: 22, account_id: 101, contract: "hc2701", kind: "STOP_LOSS", trigger_price: "3300", status: "FILLED", position_direction: "SHORT" }),
+    mockProtectiveRow({
+      id: 1,
+      account_id: 101,
+      contract: "rb2701",
+      kind: "STOP_LOSS",
+      trigger_price: "2900",
+      oco_group: "oco-ui",
+    }),
+    mockProtectiveRow({
+      id: 21,
+      account_id: 101,
+      contract: "rb2701",
+      kind: "TAKE_PROFIT",
+      trigger_price: "3100",
+      oco_group: "oco-ui",
+    }),
+    mockProtectiveRow({
+      id: 22,
+      account_id: 101,
+      contract: "hc2701",
+      kind: "STOP_LOSS",
+      trigger_price: "3300",
+      status: "FILLED",
+      position_direction: "SHORT",
+    }),
   ];
   const mock = await installMock(page, state);
   await page.route("**/api/market/bars**", (route) => {

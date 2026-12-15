@@ -32,10 +32,7 @@ function _localDayKey(value: number): string | null {
  * 从而只在未自定义时自动滚到新的当天，不覆盖用户手选区间。
  * null 与 null 视为相同；一边为空返回 false；任一值非法返回 false。
  */
-export function isSameRange(
-  a: [number, number] | null | undefined,
-  b: [number, number] | null | undefined,
-): boolean {
+export function isSameRange(a: [number, number] | null | undefined, b: [number, number] | null | undefined): boolean {
   if (a == null && b == null) return true;
   if (a == null || b == null) return false;
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 2 || b.length !== 2) return false;
@@ -51,10 +48,7 @@ export function isSameRange(
  * 选择的日期范围（任意两个本地日时间戳，顺序不限）→ 本地自然日起止的 UTC ISO。
  * 无效/空范围回退 `fallback`；返回 null 表示起止非法（调用方拦截，不发请求）。
  */
-export function tradeRangeIso(
-  range: [number, number] | null,
-  fallback: [number, number],
-): { start: string; end: string } | null {
+export function tradeRangeIso(range: [number, number] | null, fallback: [number, number]): { start: string; end: string } | null {
   const source = range ?? fallback;
   if (!Array.isArray(source) || source.length !== 2) return null;
   if (!source.every((value) => Number.isFinite(value))) return null;
@@ -62,23 +56,7 @@ export function tradeRangeIso(
   const hi = Math.max(...source);
   const loDate = new Date(lo);
   const hiDate = new Date(hi);
-  const start = new Date(
-    loDate.getFullYear(),
-    loDate.getMonth(),
-    loDate.getDate(),
-    0,
-    0,
-    0,
-    0,
-  ).toISOString();
-  const end = new Date(
-    hiDate.getFullYear(),
-    hiDate.getMonth(),
-    hiDate.getDate(),
-    23,
-    59,
-    59,
-    999,
-  ).toISOString();
+  const start = new Date(loDate.getFullYear(), loDate.getMonth(), loDate.getDate(), 0, 0, 0, 0).toISOString();
+  const end = new Date(hiDate.getFullYear(), hiDate.getMonth(), hiDate.getDate(), 23, 59, 59, 999).toISOString();
   return start > end ? null : { start, end };
 }

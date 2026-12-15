@@ -24,10 +24,7 @@ export function formatRunDate(value: string | null | undefined): string {
 }
 
 /** 回测区间文案：双端、单端或缺失（`--`）。 */
-export function formatRunRange(
-  start: string | null | undefined,
-  end: string | null | undefined,
-): string {
+export function formatRunRange(start: string | null | undefined, end: string | null | undefined): string {
   const from = formatRunDate(start);
   const to = formatRunDate(end);
   if (from === "--" && to === "--") return "--";
@@ -37,10 +34,7 @@ export function formatRunRange(
 }
 
 /** 校验可选日期区间：逆序返回中文提示，合法/留空返回 null。 */
-export function validateDateRange(
-  start: string | null | undefined,
-  end: string | null | undefined,
-): string | null {
+export function validateDateRange(start: string | null | undefined, end: string | null | undefined): string | null {
   if (!start || !end) return null;
   return start > end ? "开始日期不能晚于结束日期" : null;
 }

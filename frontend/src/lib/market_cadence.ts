@@ -51,10 +51,7 @@ export function detailPollDelayMs(quality: QuoteQuality | null | undefined): num
  * 缺快照（首屏/断线/新订阅）不判静市——必须保留常规轮询等待行情恢复；
  * 任一品种是 unavailable（等待恢复）或 display_only 等可展示质量即恢复常规节奏。
  */
-export function isQuietMarket(
-  quotes: Record<string, QuoteSnapshot | null | undefined>,
-  symbols: readonly string[],
-): boolean {
+export function isQuietMarket(quotes: Record<string, QuoteSnapshot | null | undefined>, symbols: readonly string[]): boolean {
   if (symbols.length === 0) return false;
   for (const symbol of symbols) {
     const quote = quotes[symbol];

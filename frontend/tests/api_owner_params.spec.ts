@@ -49,11 +49,7 @@ describe("交易数据列表 owner_id", () => {
     await api.positions(null, 2);
     await api.accountSummary(null, 2);
     await api.trades(null, 2);
-    expect(calls).toEqual([
-      "/api/trading/positions?owner_id=2",
-      "/api/trading/account-summary?owner_id=2",
-      "/api/trading/trades?owner_id=2",
-    ]);
+    expect(calls).toEqual(["/api/trading/positions?owner_id=2", "/api/trading/account-summary?owner_id=2", "/api/trading/trades?owner_id=2"]);
   });
 
   it("account_id 优先于 owner_id（互斥）", async () => {
@@ -66,10 +62,7 @@ describe("交易数据列表 owner_id", () => {
     stub();
     await ordersApi.list(null, 2);
     await ordersApi.open(null, 2);
-    expect(calls).toEqual([
-      "/api/trading/orders?owner_id=2",
-      "/api/trading/orders?open=true&owner_id=2",
-    ]);
+    expect(calls).toEqual(["/api/trading/orders?owner_id=2", "/api/trading/orders?open=true&owner_id=2"]);
   });
 
   it("settlements 默认带 limit，owner 视图传 owner_id", async () => {

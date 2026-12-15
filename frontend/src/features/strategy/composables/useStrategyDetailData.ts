@@ -5,17 +5,9 @@
  */
 
 import { computed, ref, type ComputedRef, type Ref } from "vue";
-import {
-  strategiesApi,
-  type StrategyDetail,
-  type StrategyInstance,
-} from "../../../api/strategies";
+import { strategiesApi, type StrategyDetail, type StrategyInstance } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
-import {
-  instancesOf,
-  runStateOf,
-  strategySummaryText,
-} from "../../../lib/strategy_display";
+import { instancesOf, runStateOf, strategySummaryText } from "../../../lib/strategy_display";
 
 export interface StrategyDetailDataOptions {
   strategyId: ComputedRef<string>;
@@ -41,28 +33,17 @@ export function useStrategyDetailData(options: StrategyDetailDataOptions) {
     return versions.value[versions.value.length - 1]?.version ?? null;
   });
   const selected = computed(
-    () =>
-      versions.value.find((item) => item.version === selectedVersion.value) ??
-      versions.value.find((item) => item.version === currentVersion.value) ??
-      null,
+    () => versions.value.find((item) => item.version === selectedVersion.value) ?? versions.value.find((item) => item.version === currentVersion.value) ?? null,
   );
   const strategyInstances = computed(() => instancesOf(instances.value, detail.value?.id));
-  const summary = computed(() =>
-    runStateOf(detail.value?.instance_summary, strategyInstances.value),
-  );
-  const running = computed(
-    () => detail.value?.risk_editable === false || summary.value.running > 0,
-  );
+  const summary = computed(() => runStateOf(detail.value?.instance_summary, strategyInstances.value));
+  const running = computed(() => detail.value?.risk_editable === false || summary.value.running > 0);
   const riskEditable = computed(() => detail.value?.risk_editable ?? !running.value);
   const kind = computed(() => detail.value?.kind ?? "LEGACY");
-  const legacy = computed(
-    () => detail.value?.runnable === false || kind.value === "LEGACY",
-  );
+  const legacy = computed(() => detail.value?.runnable === false || kind.value === "LEGACY");
   // IR/CODE 可保存新版本（新契约必须带 PLAN）；LEGACY 只读，运行中只读。
   const canModifyVersion = computed(() => !running.value && !legacy.value);
-  const summaryText = computed(() =>
-    strategySummaryText(detail.value?.universe, strategyInstances.value),
-  );
+  const summaryText = computed(() => strategySummaryText(detail.value?.universe, strategyInstances.value));
 
   /** F-23：切换策略/刷新时用序号丢弃旧响应，避免 A 的迟到详情覆盖后选中的 B。 */
   let _detailSeq = 0;
@@ -70,11 +51,8 @@ export function useStrategyDetailData(options: StrategyDetailDataOptions) {
 
   function applyDetail(next: StrategyDetail, preferred?: number | null) {
     detail.value = next;
-    const target =
-      preferred ?? next.current_version ?? next.versions[next.versions.length - 1]?.version ?? null;
-    selectedVersion.value = next.versions.some((item) => item.version === target)
-      ? target
-      : (next.versions[next.versions.length - 1]?.version ?? null);
+    const target = preferred ?? next.current_version ?? next.versions[next.versions.length - 1]?.version ?? null;
+    selectedVersion.value = next.versions.some((item) => item.version === target) ? target : (next.versions[next.versions.length - 1]?.version ?? null);
     options.onDetailApplied(selectedVersion.value);
   }
 
@@ -85,10 +63,7 @@ export function useStrategyDetailData(options: StrategyDetailDataOptions) {
     loading.value = true;
     error.value = null;
     try {
-      const [nextDetail, nextInstances] = await Promise.all([
-        strategiesApi.get(options.strategyId.value),
-        strategiesApi.instances(),
-      ]);
+      const [nextDetail, nextInstances] = await Promise.all([strategiesApi.get(options.strategyId.value), strategiesApi.instances()]);
       if (detailSeq !== _detailSeq) return;
       if (instancesSeq === _instancesSeq) instances.value = nextInstances.instances;
       applyDetail(nextDetail, selectedVersion.value);
@@ -122,10 +97,7 @@ export function useStrategyDetailData(options: StrategyDetailDataOptions) {
       const next = await strategiesApi.get(detail.value.strategy_id);
       if (seq !== _detailSeq) return;
       detail.value = next;
-      if (
-        selectedVersion.value !== null &&
-        !next.versions.some((item) => item.version === selectedVersion.value)
-      ) {
+      if (selectedVersion.value !== null && !next.versions.some((item) => item.version === selectedVersion.value)) {
         selectedVersion.value = next.current_version ?? null;
         options.onDetailApplied(selectedVersion.value);
       }

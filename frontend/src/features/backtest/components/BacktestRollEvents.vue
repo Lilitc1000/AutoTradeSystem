@@ -31,8 +31,25 @@ defineProps<{ events: BacktestRollEvent[] }>();
 </template>
 
 <style scoped>
-.roll-collapse { margin-top: 14px; }
-.roll-table { border-top: 1px solid var(--border); overflow-x: auto; }
-.roll-row { display: grid; grid-template-columns: 1.1fr .6fr 1.6fr .8fr .8fr 1.1fr .9fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 12px; align-items: center; min-width: 780px; }
-.roll-head-row { color: var(--text-tertiary); font-size: 11px; }
+.roll-collapse {
+  margin-top: 14px;
+}
+.roll-table {
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+.roll-row {
+  display: grid;
+  grid-template-columns: 1.1fr 0.6fr 1.6fr 0.8fr 0.8fr 1.1fr 0.9fr;
+  gap: 8px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  align-items: center;
+  min-width: 780px;
+}
+.roll-head-row {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
 </style>

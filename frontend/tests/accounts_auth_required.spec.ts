@@ -12,12 +12,7 @@ import { flushPromises } from "@vue/test-utils";
 import { NSwitch } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeAccountView } from "../src/api/accounts";
-import {
-  authRequiredFormHint,
-  authRequiredLabel,
-  authRequiredTagType,
-  normalizeAuthRequired,
-} from "../src/lib/accountAuth";
+import { authRequiredFormHint, authRequiredLabel, authRequiredTagType, normalizeAuthRequired } from "../src/lib/accountAuth";
 import AccountsView from "../src/features/account/AccountsView.vue";
 import { jsonResponse } from "./helpers/http";
 import { mountWithProviders } from "./helpers/mount";
@@ -80,10 +75,7 @@ function authSwitch(wrapper: ReturnType<typeof mountAccountsAuthRequiredView>) {
   return wrapper.getComponent(NSwitch);
 }
 
-async function setAuthRequired(
-  wrapper: ReturnType<typeof mountAccountsAuthRequiredView>,
-  value: boolean,
-): Promise<void> {
+async function setAuthRequired(wrapper: ReturnType<typeof mountAccountsAuthRequiredView>, value: boolean): Promise<void> {
   authSwitch(wrapper).vm.$emit("update:value", value);
   await flushPromises();
 }
@@ -131,19 +123,13 @@ describe("AccountsView：认证开关（R-25）", () => {
 
     await wrapper.get('[data-testid="account-create"]').trigger("click");
     expect(authSwitch(wrapper).props("value")).toBe(true);
-    expect(wrapper.get('[data-testid="account-auth-required-hint"]').text()).toContain(
-      "必填",
-    );
+    expect(wrapper.get('[data-testid="account-auth-required-hint"]').text()).toContain("必填");
 
     await setAuthRequired(wrapper, false);
     expect(authSwitch(wrapper).props("value")).toBe(false);
     expect((wrapper.get('[data-testid="account-app-id"] input').element as HTMLInputElement).value).toBe("");
-    expect(
-      (wrapper.get('[data-testid="account-auth-code"] input').element as HTMLInputElement).value,
-    ).toBe("");
-    expect(wrapper.get('[data-testid="account-auth-required-hint"]').text()).toContain(
-      "可为空",
-    );
+    expect((wrapper.get('[data-testid="account-auth-code"] input').element as HTMLInputElement).value).toBe("");
+    expect(wrapper.get('[data-testid="account-auth-required-hint"]').text()).toContain("可为空");
 
     await fillRequired(wrapper);
     await wrapper.get('[data-testid="account-save"]').trigger("click");

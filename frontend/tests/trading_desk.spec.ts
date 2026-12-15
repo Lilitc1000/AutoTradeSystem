@@ -204,18 +204,8 @@ describe("成交时间范围（R-26 时区）", () => {
     expect(desktopEnd.getMinutes()).toBe(59);
 
     // CST 00:00–08:00 的成交必须落在今日范围内（修复前会漏）。
-    const early = new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate(),
-      7,
-      59,
-      59,
-      999,
-    ).getTime();
-    expect(desktopStart.getTime()).toBeLessThanOrEqual(
-      new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0).getTime(),
-    );
+    const early = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 7, 59, 59, 999).getTime();
+    expect(desktopStart.getTime()).toBeLessThanOrEqual(new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0).getTime());
     expect(desktopEnd.getTime()).toBeGreaterThanOrEqual(early);
 
     if (today.getTimezoneOffset() === -480) {
@@ -258,10 +248,7 @@ describe("isSameRange（跨午夜/自定义判断）", () => {
 
   it("自定义区间不等于默认今日；null 只与 null 相同", () => {
     const today = todayLocalRange(new Date(2026, 0, 11, 12, 0, 0));
-    const custom: [number, number] = [
-      new Date(2026, 0, 5, 0, 0, 0, 0).getTime(),
-      new Date(2026, 0, 6, 23, 59, 59, 999).getTime(),
-    ];
+    const custom: [number, number] = [new Date(2026, 0, 5, 0, 0, 0, 0).getTime(), new Date(2026, 0, 6, 23, 59, 59, 999).getTime()];
     expect(isSameRange(custom, today)).toBe(false);
     expect(isSameRange(null, today)).toBe(false);
     expect(isSameRange(null, null)).toBe(true);
@@ -321,10 +308,7 @@ describe("TradesTab 跨日默认区间（R-26 reviewer）", () => {
     const wrapper = mountTrades();
     await flushPromises();
 
-    const custom: [number, number] = [
-      new Date(2026, 0, 5, 0, 0, 0, 0).getTime(),
-      new Date(2026, 0, 6, 23, 59, 59, 999).getTime(),
-    ];
+    const custom: [number, number] = [new Date(2026, 0, 5, 0, 0, 0, 0).getTime(), new Date(2026, 0, 6, 23, 59, 59, 999).getTime()];
     wrapper.findComponent(NDatePicker).vm.$emit("update:value", custom);
     await flushPromises();
 
@@ -414,9 +398,7 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
     });
     await flushPromises();
 
-    const labels = Array.from(document.body.querySelectorAll(".interval-btn")).map((button) =>
-      (button.textContent ?? "").trim(),
-    );
+    const labels = Array.from(document.body.querySelectorAll(".interval-btn")).map((button) => (button.textContent ?? "").trim());
     expect(labels).toEqual(["1分", "30分"]);
 
     wrapper.unmount();
@@ -433,8 +415,24 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
       contract: "rb2601",
     };
     const bars = [
-      { ts: "2026-11-10T08:59:00", open: 2850, high: 2865, low: 2848, close: 2860, volume: 1000, open_interest: 1000 },
-      { ts: "2026-11-10T09:00:00", open: 2860, high: 2870, low: 2855, close: 2864, volume: 1200, open_interest: 1000 },
+      {
+        ts: "2026-11-10T08:59:00",
+        open: 2850,
+        high: 2865,
+        low: 2848,
+        close: 2860,
+        volume: 1000,
+        open_interest: 1000,
+      },
+      {
+        ts: "2026-11-10T09:00:00",
+        open: 2860,
+        high: 2870,
+        low: 2855,
+        close: 2864,
+        volume: 1200,
+        open_interest: 1000,
+      },
     ];
     const requests: string[] = [];
     vi.stubGlobal(
@@ -445,9 +443,19 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
         if (url.includes("/api/market/bars")) {
           // 不带 around 只返回 12 月尾部；带 around 才返回 11-10 目标页。
           return jsonResponse({
-            bars: url.includes("around=") ? bars : [
-              { ts: "2026-12-01T09:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 1000, open_interest: 1000 },
-            ],
+            bars: url.includes("around=")
+              ? bars
+              : [
+                  {
+                    ts: "2026-12-01T09:00:00",
+                    open: 3000,
+                    high: 3010,
+                    low: 2990,
+                    close: 3005,
+                    volume: 1000,
+                    open_interest: 1000,
+                  },
+                ],
             source: "e2e",
             has_more: url.includes("around=") === false,
           });
@@ -491,8 +499,24 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
       pnl: "120",
     };
     const bars = [
-      { ts: "2026-11-30T00:00:00", open: 2980, high: 2995, low: 2975, close: 2990, volume: 1000, open_interest: 1000 },
-      { ts: "2026-12-01T00:00:00", open: 2992, high: 3010, low: 2988, close: 3008, volume: 1500, open_interest: 1000 },
+      {
+        ts: "2026-11-30T00:00:00",
+        open: 2980,
+        high: 2995,
+        low: 2975,
+        close: 2990,
+        volume: 1000,
+        open_interest: 1000,
+      },
+      {
+        ts: "2026-12-01T00:00:00",
+        open: 2992,
+        high: 3010,
+        low: 2988,
+        close: 3008,
+        volume: 1500,
+        open_interest: 1000,
+      },
     ];
 
     vi.stubGlobal(
@@ -521,12 +545,8 @@ describe("KLineDrawer 周期按钮共享可用集合", () => {
     await flushPromises();
 
     expect(document.body.querySelector('[data-testid="kline-drawer-trade-empty"]')).toBeNull();
-    expect(
-      document.body.querySelector('[data-testid="drawer-trade-row-203"]'),
-    ).not.toBeNull();
-    expect(
-      document.body.querySelector('[data-testid="drawer-trade-row-202"]')?.className,
-    ).toContain("targeted");
+    expect(document.body.querySelector('[data-testid="drawer-trade-row-203"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="drawer-trade-row-202"]')?.className).toContain("targeted");
 
     wrapper.unmount();
   });
@@ -598,7 +618,12 @@ describe("工作台资金来源标识（F-97）", () => {
       funds_available: false,
       funds_unavailable_reason: "NO_BROKER_SNAPSHOT",
       daily_pnl_available: true,
-      field_sources: { equity: "DAILY_PNL", realized: "DAILY_PNL", unrealized: "DAILY_PNL", margin_used: "ESTIMATE" },
+      field_sources: {
+        equity: "DAILY_PNL",
+        realized: "DAILY_PNL",
+        unrealized: "DAILY_PNL",
+        margin_used: "ESTIMATE",
+      },
     });
     const wrapper = await mountTradingDesk();
 

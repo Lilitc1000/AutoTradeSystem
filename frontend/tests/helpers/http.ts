@@ -24,9 +24,7 @@ export interface FetchStubContext {
 }
 
 /** 返回 undefined 表示未命中，继续尝试下一条路由。 */
-export type FetchStubRoute = (
-  ctx: FetchStubContext,
-) => Response | Promise<Response> | undefined;
+export type FetchStubRoute = (ctx: FetchStubContext) => Response | Promise<Response> | undefined;
 
 export interface FetchStubOptions {
   /** 每次请求进入路由前回调（用于记录 url/method/body 等调用事实）。 */
@@ -34,10 +32,7 @@ export interface FetchStubOptions {
 }
 
 /** 把路由数组组合成 fetch 替身；未命中统一返回 `{}`，与原各 spec 兜底一致。 */
-export function createFetchStub(
-  routes: FetchStubRoute[],
-  options: FetchStubOptions = {},
-): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
+export function createFetchStub(routes: FetchStubRoute[], options: FetchStubOptions = {}): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
   return async (input, init) => {
     const url = String(input);
     const pathname = new URL(url, "http://127.0.0.1").pathname;

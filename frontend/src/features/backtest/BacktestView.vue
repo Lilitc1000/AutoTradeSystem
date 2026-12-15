@@ -1,21 +1,11 @@
-/** 回测工作台（S-09 / W12-C1）：列表 / 详情分离、schema 参数表单、分页成交、K 线买卖点。
- *
- *  关键约束（拆分后仍由本视图/子模块共同守住）：
- *  - `/backtest` 只渲染任务列表；`/backtest/:runId` 为详情路由（props 驱动同一组件），
- *    列表点击 push 详情、详情页可返回列表，避免复制加载/轮询/图表逻辑；
- *  - 列表默认 `scope=mine`（admin 也不混显他人，C16）；admin 可切“全部/指定用户”；
- *  - 例行轮询（2.5s）静默：不置 loading、不抢焦点；首次/手动刷新才显示 spinner；
- *  - 详情异步加载使用序号丢弃旧响应（F-85）；分页成交走 C17，K 线标记用报告全量成交；
- *  - 成交行可点击：切 K 线 Tab、按成交品种加载并定位视窗；成交早于 bar 范围时定位最近
- *    首根并提示（locateTradeBar），标记仍只画在真实 bar 上；
- *  - 新建弹窗 620 单列，品种用适当性分组树（50 万/10 万门槛 + 散户可做 + 数据不足，
- *    散户组高/中评级默认选，B7/R-21），参数按版本 schema 渲染表单（禁止手写 JSON）；
- *    错误显示在弹窗内（V20）。
- *  - R-11.3：新建可选起止日期（YYYY-MM-DD，含起止），逆序阻止提交并中文提示；
- *    列表/详情只展示后端实际 `start_date/end_date` 的完整日期，缺失 `--`；
- *  - R-11.5（Q12=A）：详情顶部摘要条只保留总收益/回撤/夏普/胜率/交易数一行主指标，
- *    换月等次要信息收进 tooltip；原 6 张指标卡保留（`.metric` 结构与数量不变）。
- */
+/** 回测工作台（S-09 / W12-C1）：列表 / 详情分离、schema 参数表单、分页成交、K 线买卖点。 * * 关键约束（拆分后仍由本视图/子模块共同守住）： * - `/backtest`
+只渲染任务列表；`/backtest/:runId` 为详情路由（props 驱动同一组件）， * 列表点击 push 详情、详情页可返回列表，避免复制加载/轮询/图表逻辑； * - 列表默认
+`scope=mine`（admin 也不混显他人，C16）；admin 可切“全部/指定用户”； * - 例行轮询（2.5s）静默：不置 loading、不抢焦点；首次/手动刷新才显示 spinner； * -
+详情异步加载使用序号丢弃旧响应（F-85）；分页成交走 C17，K 线标记用报告全量成交； * - 成交行可点击：切 K 线 Tab、按成交品种加载并定位视窗；成交早于 bar
+范围时定位最近 * 首根并提示（locateTradeBar），标记仍只画在真实 bar 上； * - 新建弹窗 620 单列，品种用适当性分组树（50 万/10 万门槛 + 散户可做 + 数据不足， *
+散户组高/中评级默认选，B7/R-21），参数按版本 schema 渲染表单（禁止手写 JSON）； * 错误显示在弹窗内（V20）。 * -
+R-11.3：新建可选起止日期（YYYY-MM-DD，含起止），逆序阻止提交并中文提示； * 列表/详情只展示后端实际 `start_date/end_date` 的完整日期，缺失 `--`； * -
+R-11.5（Q12=A）：详情顶部摘要条只保留总收益/回撤/夏普/胜率/交易数一行主指标， * 换月等次要信息收进 tooltip；原 6 张指标卡保留（`.metric` 结构与数量不变）。 */
 <script setup lang="ts">
 import { computed, onMounted, ref, toRef } from "vue";
 import { useRouter } from "vue-router";
@@ -53,19 +43,8 @@ const message = useMessage();
 const auth = useAuthStore();
 const isAdmin = computed(() => auth.user?.role === "admin");
 
-const {
-  runs,
-  loading,
-  listError,
-  scope,
-  ownerId,
-  scopeOptions,
-  ownerOptions,
-  refreshRuns,
-  loadAdminUsers,
-  onScopeChange,
-  onOwnerChange,
-} = useBacktestList(isAdmin);
+const { runs, loading, listError, scope, ownerId, scopeOptions, ownerOptions, refreshRuns, loadAdminUsers, onScopeChange, onOwnerChange } =
+  useBacktestList(isAdmin);
 
 const {
   run,
@@ -147,15 +126,7 @@ const cancelTarget = ref<BacktestRunSummary | null>(null);
 const cancelOpen = ref(false);
 const cancelling = ref(false);
 
-const {
-  compareIds,
-  compareOpen,
-  compareLoading,
-  compareError,
-  compareReports,
-  toggleCompare,
-  openCompare,
-} = useBacktestCompare(runs);
+const { compareIds, compareOpen, compareLoading, compareError, compareReports, toggleCompare, openCompare } = useBacktestCompare(runs);
 
 const scanOpen = ref(false);
 
@@ -235,12 +206,7 @@ function exportTradesCsv() {
 }
 
 /** 扫描入口：admin + 策略最新版本为 IR/CODE 且可运行（LEGACY 不扫描）。 */
-const canScan = computed(
-  () =>
-    isAdmin.value &&
-    Boolean(report.value) &&
-    (scanKind.value === "IR" || scanKind.value === "CODE"),
-);
+const canScan = computed(() => isAdmin.value && Boolean(report.value) && (scanKind.value === "IR" || scanKind.value === "CODE"));
 
 function openScan() {
   // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
@@ -255,12 +221,8 @@ function openScan() {
 const scanDefaults = computed(() => {
   const cfg = report.value?.config ?? {};
   const signals = Array.isArray(cfg.signal_intervals) ? cfg.signal_intervals : [];
-  const codeSignalInterval =
-    signals[0] ?? intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day";
-  const codeExecutionInterval =
-    typeof cfg.execution_interval === "string" && cfg.execution_interval
-      ? cfg.execution_interval
-      : codeSignalInterval;
+  const codeSignalInterval = signals[0] ?? intervalLabelFromMinutes(run.value?.interval_minutes ?? null) ?? "day";
+  const codeExecutionInterval = typeof cfg.execution_interval === "string" && cfg.execution_interval ? cfg.execution_interval : codeSignalInterval;
 
   const isIr = scanKind.value === "IR";
   const plan = scanPlan.value;
@@ -276,7 +238,7 @@ const scanDefaults = computed(() => {
     symbols: isIr ? (plan?.universe?.symbols ?? []) : (run.value?.universe ?? []),
     signalInterval: isIr ? (planSignals[0] ?? codeSignalInterval) : codeSignalInterval,
     signalIntervals,
-    executionInterval: isIr ? (planExecution || codeExecutionInterval) : codeExecutionInterval,
+    executionInterval: isIr ? planExecution || codeExecutionInterval : codeExecutionInterval,
     params: scanParams.value,
     paramsSchema: scanParamsSchema.value,
     capital: String(cfg.initial_capital ?? "1000000"),
@@ -290,22 +252,13 @@ onMounted(async () => {
   // 例行轮询静默（V14）：无 spinner/布局位移
   startPolling(refreshRuns);
 });
-
 </script>
 
 <template>
   <div class="backtest">
     <div class="page-head">
       <div class="head-left">
-        <n-button
-          v-if="detailMode"
-          size="small"
-          quaternary
-          data-testid="backtest-back"
-          @click="backToList"
-        >
-          ← 回测列表
-        </n-button>
+        <n-button v-if="detailMode" size="small" quaternary data-testid="backtest-back" @click="backToList"> ← 回测列表 </n-button>
         <div>
           <div class="page-title">{{ detailMode ? "回测详情" : "回测" }}</div>
           <div class="page-sub">{{ pageSubtitle }}</div>
@@ -344,7 +297,9 @@ onMounted(async () => {
       />
 
       <n-card v-if="detailMode" class="detail-card" data-testid="backtest-detail-card">
-        <div v-if="!run && !detailLoading && !detailError" class="empty-block"><n-empty description="任务不存在或无权访问" /></div>
+        <div v-if="!run && !detailLoading && !detailError" class="empty-block">
+          <n-empty description="任务不存在或无权访问" />
+        </div>
         <n-spin v-else :show="detailLoading">
           <!-- 详情首包失败（run=null）也必须露出错误与重试，不能被空态吞掉 -->
           <n-alert v-if="detailError" type="error" :bordered="false" class="page-alert" data-testid="backtest-detail-error">
@@ -371,11 +326,7 @@ onMounted(async () => {
               </template>
             </BacktestDetailHeader>
 
-            <BacktestEquityChart
-              :equity="equity"
-              :empty-text="equityEmptyText"
-              :note="equityNote"
-            />
+            <BacktestEquityChart :equity="equity" :empty-text="equityEmptyText" :note="equityNote" />
 
             <n-tabs :value="detailTab" type="line" class="detail-tabs" @update:value="onTabChange">
               <n-tab-pane name="trades" tab="交易明细">
@@ -394,12 +345,7 @@ onMounted(async () => {
               </n-tab-pane>
 
               <n-tab-pane name="timeline" tab="状态时间线">
-                <backtest-timeline
-                  :run-id="run.run_id"
-                  :report="report"
-                  :symbols="symbols"
-                  @locate="locateTimelineEvent"
-                />
+                <backtest-timeline :run-id="run.run_id" :report="report" :symbols="symbols" @locate="locateTimelineEvent" />
               </n-tab-pane>
 
               <n-tab-pane name="chart" tab="K 线买卖点">
@@ -461,13 +407,7 @@ onMounted(async () => {
       @confirm="confirmCancel"
     />
 
-    <BacktestCompareModal
-      :show="compareOpen"
-      :loading="compareLoading"
-      :error="compareError"
-      :reports="compareReports"
-      @update:show="compareOpen = $event"
-    />
+    <BacktestCompareModal :show="compareOpen" :loading="compareLoading" :error="compareError" :reports="compareReports" @update:show="compareOpen = $event" />
 
     <ScanModal
       v-model:show="scanOpen"
@@ -493,18 +433,59 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.backtest { padding: 4px 0 24px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.page-title { font-size: var(--page-title-size); font-weight: 600; }
-.page-sub { margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
-.layout { display: grid; grid-template-columns: var(--col-rail) minmax(0, 1fr); gap: var(--page-gap); }
-.layout.list-only { grid-template-columns: minmax(0, 1fr); }
-.list-card, .detail-card { min-height: 560px; }
-.detail-tabs { margin-top: 16px; }
-.detail-loading-placeholder { min-height: 200px; }
-@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.backtest {
+  padding: 4px 0 24px;
+}
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.page-title {
+  font-size: var(--page-title-size);
+  font-weight: 600;
+}
+.page-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.layout {
+  display: grid;
+  grid-template-columns: var(--col-rail) minmax(0, 1fr);
+  gap: var(--page-gap);
+}
+.layout.list-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+.list-card,
+.detail-card {
+  min-height: 560px;
+}
+.detail-tabs {
+  margin-top: 16px;
+}
+.detail-loading-placeholder {
+  min-height: 200px;
+}
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 760px) {
-  .page-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
 }
 </style>

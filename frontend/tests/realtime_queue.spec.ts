@@ -6,13 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { QuoteSnapshot } from "../src/api/market";
-import {
-  isFinalFrame,
-  mergePendingBar,
-  mergePendingTick,
-  pendingBarFrames,
-  type PendingBar,
-} from "../src/lib/realtime_queue";
+import { isFinalFrame, mergePendingBar, mergePendingTick, pendingBarFrames, type PendingBar } from "../src/lib/realtime_queue";
 import type { RealtimeBarPayload } from "../src/lib/realtime_bar";
 
 function tick(ts: string, last: string): QuoteSnapshot {
@@ -106,38 +100,19 @@ describe("mergePendingBar", () => {
 
   it("final 之后进入下一根：final 与最新末根都保留，flush 时 final 先应用", () => {
     const forming = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:31:00" }), 1);
-    const final = mergePendingBar(
-      forming.entry,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      2,
-    );
-    const next = mergePendingBar(
-      final.entry,
-      bar({ ts: "2026-11-13T09:32:00", close: "3015" }),
-      3,
-    );
+    const final = mergePendingBar(forming.entry, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 2);
+    const next = mergePendingBar(final.entry, bar({ ts: "2026-11-13T09:32:00", close: "3015" }), 3);
 
     expect(next.entry.finals.map((frame) => frame.ts)).toEqual(["2026-11-13T09:31:00"]);
     expect(next.entry.latest.ts).toBe("2026-11-13T09:32:00");
     const frames = pendingBarFrames(next.entry);
-    expect(frames.map((item) => item.ts)).toEqual([
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-    ]);
+    expect(frames.map((item) => item.ts)).toEqual(["2026-11-13T09:31:00", "2026-11-13T09:32:00"]);
     expect(isFinalFrame(frames[0])).toBe(true);
   });
 
   it("同一轮 flush 前连续两根 final：A、B 都要在 flush 帧里", () => {
-    const first = mergePendingBar(
-      undefined,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      1,
-    );
-    const second = mergePendingBar(
-      first.entry,
-      bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }),
-      2,
-    );
+    const first = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 1);
+    const second = mergePendingBar(first.entry, bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }), 2);
 
     expect(second.entry.latest.ts).toBe("2026-11-13T09:32:00");
     const frames = pendingBarFrames(second.entry);
@@ -149,85 +124,40 @@ describe("mergePendingBar", () => {
   });
 
   it("多根 final + 新 forming 末根：finals 全保留且按 ts 升序，latest 最后", () => {
-    let entry = mergePendingBar(
-      undefined,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      1,
-    ).entry;
-    entry = mergePendingBar(
-      entry,
-      bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }),
-      2,
-    ).entry;
+    let entry = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 1).entry;
+    entry = mergePendingBar(entry, bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }), 2).entry;
     entry = mergePendingBar(entry, bar({ ts: "2026-11-13T09:33:00", close: "3022" }), 3).entry;
 
-    expect(entry.finals.map((frame) => frame.ts)).toEqual([
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-    ]);
-    expect(pendingBarFrames(entry).map((frame) => frame.ts)).toEqual([
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-      "2026-11-13T09:33:00",
-    ]);
+    expect(entry.finals.map((frame) => frame.ts)).toEqual(["2026-11-13T09:31:00", "2026-11-13T09:32:00"]);
+    expect(pendingBarFrames(entry).map((frame) => frame.ts)).toEqual(["2026-11-13T09:31:00", "2026-11-13T09:32:00", "2026-11-13T09:33:00"]);
   });
 
   it("迟到 final（ts 早于末根）作为历史补丁保留", () => {
     const latest = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:32:00" }), 1);
-    const lateFinal = mergePendingBar(
-      latest.entry,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      2,
-    );
+    const lateFinal = mergePendingBar(latest.entry, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 2);
 
     expect(lateFinal.entry.latest.ts).toBe("2026-11-13T09:32:00");
     expect(lateFinal.entry.finals.map((frame) => frame.close)).toEqual(["3008"]);
     const frames = pendingBarFrames(lateFinal.entry);
-    expect(frames.map((item) => item.ts)).toEqual([
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-    ]);
+    expect(frames.map((item) => item.ts)).toEqual(["2026-11-13T09:31:00", "2026-11-13T09:32:00"]);
   });
 
   it("乱序 final：B 先到、A 迟到，flush 仍按 ts 升序应用两根", () => {
-    const upper = mergePendingBar(
-      undefined,
-      bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }),
-      1,
-    );
-    const lower = mergePendingBar(
-      upper.entry,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      2,
-    );
+    const upper = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:32:00", close: "3015", final: true }), 1);
+    const lower = mergePendingBar(upper.entry, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 2);
 
     expect(lower.entry.latest.ts).toBe("2026-11-13T09:32:00");
-    expect(pendingBarFrames(lower.entry).map((frame) => frame.ts)).toEqual([
-      "2026-11-13T09:31:00",
-      "2026-11-13T09:32:00",
-    ]);
+    expect(pendingBarFrames(lower.entry).map((frame) => frame.ts)).toEqual(["2026-11-13T09:31:00", "2026-11-13T09:32:00"]);
   });
 
   it("同 ts final 去重：重复帧只保留一份，内容变化时以后到者为准", () => {
-    const first = mergePendingBar(
-      undefined,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      1,
-    );
-    const replay = mergePendingBar(
-      first.entry,
-      bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }),
-      2,
-    );
+    const first = mergePendingBar(undefined, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 1);
+    const replay = mergePendingBar(first.entry, bar({ ts: "2026-11-13T09:31:00", close: "3008", final: true }), 2);
     expect(replay.entry).toBe(first.entry);
     expect(replay.dropped).toBe(1);
     expect(first.entry.finals).toHaveLength(1);
 
-    const corrected = mergePendingBar(
-      first.entry,
-      bar({ ts: "2026-11-13T09:31:00", close: "3010", final: true }),
-      3,
-    );
+    const corrected = mergePendingBar(first.entry, bar({ ts: "2026-11-13T09:31:00", close: "3010", final: true }), 3);
     expect(corrected.entry.finals).toHaveLength(1);
     expect(corrected.entry.finals[0]?.close).toBe("3010");
     expect(corrected.entry.latest.close).toBe("3010");
@@ -246,11 +176,7 @@ describe("mergePendingBar", () => {
   });
 
   it("partial 缺首根即使带 final 也不算定稿", () => {
-    const result = mergePendingBar(
-      undefined,
-      bar({ close: "3008", final: true, partial: true }),
-      1,
-    );
+    const result = mergePendingBar(undefined, bar({ close: "3008", final: true, partial: true }), 1);
     expect(result.entry.finals).toHaveLength(0);
   });
 

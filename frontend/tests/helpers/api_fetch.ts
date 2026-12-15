@@ -18,7 +18,7 @@ export interface RecordingFetchFixture {
   impl: FetchImpl;
 }
 
-export function installRecordingFetch(calls: FetchCall[], currentImpl: () => FetchImpl): void {
+function installRecordingFetch(calls: FetchCall[], currentImpl: () => FetchImpl): void {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {

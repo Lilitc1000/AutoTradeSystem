@@ -142,9 +142,7 @@ function mountWithProvider(component: unknown): Wrapper {
 }
 
 function buttonByText(root: ParentNode, text: string): HTMLButtonElement {
-  const found = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
-    (button) => (button.textContent ?? "").trim() === text,
-  );
+  const found = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((button) => (button.textContent ?? "").trim() === text);
   if (!found) throw new Error(`未找到按钮：${text}`);
   return found;
 }
@@ -177,9 +175,7 @@ describe("策略日志取消（U-07）", () => {
     await flushPromises();
     await flushPromises();
 
-    const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
-      (item.textContent ?? "").includes("实例监控"),
-    );
+    const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) => (item.textContent ?? "").includes("实例监控"));
     tab!.click();
     await flushPromises();
 
@@ -217,9 +213,7 @@ describe("策略页用户文案（U-12/U-13/U-14）", () => {
     await flushPromises();
     await flushPromises();
 
-    const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) =>
-      (item.textContent ?? "").includes("实例监控"),
-    );
+    const tab = Array.from(document.querySelectorAll<HTMLElement>(".n-tabs-tab")).find((item) => (item.textContent ?? "").includes("实例监控"));
     expect(tab).toBeDefined();
     tab!.click();
     await flushPromises();

@@ -33,9 +33,7 @@ export function backtestStatusLabel(status: string): string {
  *  「PENDING 信号」整体替换，避免出现「待执行信号 信号」的中英/同词重复。 */
 export function humanizePendingText(text: string | null | undefined): string {
   if (!text) return "";
-  return text
-    .replace(/\bPENDING\s*信号/g, PENDING_SIGNAL_TEXT)
-    .replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
+  return text.replace(/\bPENDING\s*信号/g, PENDING_SIGNAL_TEXT).replace(/\bPENDING\b/g, PENDING_SIGNAL_TEXT);
 }
 
 /** 策略实例状态（C15）：用户可见文案，禁止直接渲染 BACKEND 枚举。 */

@@ -49,10 +49,7 @@ export function isMissingValue(value: string | null | undefined): boolean {
 /** 资金五项逐字段来源：值缺失 → 未知；否则读 `field_sources`；再回退 `estimated_fields`。
  *  旧响应无 `field_sources` 时，总权益仅在 `estimated=true` 时按估算兜底。 */
 export function summaryFieldSource(
-  summary:
-    | Pick<AccountSummary, "field_sources" | "estimated_fields" | "estimated">
-    | null
-    | undefined,
+  summary: Pick<AccountSummary, "field_sources" | "estimated_fields" | "estimated"> | null | undefined,
   field: SummaryField,
   value: string | null | undefined,
 ): FieldSourceKind {
@@ -68,9 +65,7 @@ export function summaryFieldSource(
 /** 持仓浮盈来源：只读后端 `float_pnl_source`。
  *  BROKER=逐持仓柜台字段；DERIVED=后端均价+行情推导（非柜台权威，按「估算」展示）；
  *  缺失（含本地投影 float_pnl=null）→「未知」。 */
-export function positionPnlSource(
-  row: Pick<Position, "float_pnl" | "float_pnl_source">,
-): FieldSourceKind {
+export function positionPnlSource(row: Pick<Position, "float_pnl" | "float_pnl_source">): FieldSourceKind {
   if (isMissingValue(row.float_pnl)) return "unknown";
   if (row.float_pnl_source === "BROKER") return "broker";
   if (row.float_pnl_source === "DERIVED") return "estimate";

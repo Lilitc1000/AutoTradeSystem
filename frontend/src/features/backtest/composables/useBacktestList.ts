@@ -24,9 +24,7 @@ export function useBacktestList(isAdmin: Ref<boolean>) {
     { label: "指定用户", value: "owner" },
   ];
 
-  const ownerOptions = computed(() =>
-    adminUsers.value.map((item) => ({ label: item.username, value: item.id })),
-  );
+  const ownerOptions = computed(() => adminUsers.value.map((item) => ({ label: item.username, value: item.id })));
 
   function runsQuery(): BacktestRunQuery {
     if (isAdmin.value) {

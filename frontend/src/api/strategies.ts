@@ -480,13 +480,7 @@ export class StrategyApiError extends Error {
   /** JSON Pointer（如 /rules/0/conditions/args/1/left/tf），用于定位字段。 */
   readonly path: string | null;
 
-  constructor(
-    message: string,
-    status: number,
-    code: string | null = null,
-    context: Record<string, unknown> | null = null,
-    path: string | null = null,
-  ) {
+  constructor(message: string, status: number, code: string | null = null, context: Record<string, unknown> | null = null, path: string | null = null) {
     super(message);
     this.name = "StrategyApiError";
     this.status = status;
@@ -496,7 +490,11 @@ export class StrategyApiError extends Error {
   }
 }
 
-function _errorMessage(text: string, status: number, path: string): {
+function _errorMessage(
+  text: string,
+  status: number,
+  path: string,
+): {
   message: string;
   code: string | null;
   context: Record<string, unknown> | null;
@@ -517,24 +515,16 @@ function _errorMessage(text: string, status: number, path: string): {
         path?: unknown;
       };
       return {
-        message:
-          typeof structured.message === "string" ? structured.message : fallback,
+        message: typeof structured.message === "string" ? structured.message : fallback,
         code: typeof structured.code === "string" ? structured.code : null,
-        context:
-          structured.context && typeof structured.context === "object"
-            ? (structured.context as Record<string, unknown>)
-            : null,
+        context: structured.context && typeof structured.context === "object" ? (structured.context as Record<string, unknown>) : null,
         pointer: typeof structured.path === "string" ? structured.path : null,
       };
     }
     if (Array.isArray(detail)) {
       // FastAPI 422 字段错误：保留 msg，交页面翻译。
       const parts = detail
-        .map((item) =>
-          item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string"
-            ? ((item as { msg: string }).msg)
-            : null,
-        )
+        .map((item) => (item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string" ? (item as { msg: string }).msg : null))
         .filter((item): item is string => item !== null);
       return { message: parts.join("；") || fallback, code: null, context: null, pointer: null };
     }
@@ -548,13 +538,7 @@ function _errorMessage(text: string, status: number, path: string): {
 const req = createApiRequester("/api/strategies", {
   parseError: (path) => (status, text) => {
     const parsed = _errorMessage(text, status, path);
-    return new StrategyApiError(
-      parsed.message,
-      status,
-      parsed.code,
-      parsed.context,
-      parsed.pointer,
-    );
+    return new StrategyApiError(parsed.message, status, parsed.code, parsed.context, parsed.pointer);
   },
 });
 
@@ -588,8 +572,7 @@ export const strategiesApi = {
   },
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
   /** IR 创建（PLAN 必填，前端构造结构化 IR）。 */
-  createIr: (payload: StrategyIrCreatePayload) =>
-    req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  createIr: (payload: StrategyIrCreatePayload) => req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** CODE 创建（PLAN + source_code + code.entrypoints）。 */
   createCode: (payload: StrategyCodeCreatePayload) =>
     req<StrategyDetail>(
@@ -607,27 +590,22 @@ export const strategiesApi = {
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
   /** R-24：常用策略创建（服务端注入模板 code/schema，并按表单生成 PLAN）。 */
-  createFromTemplate: (payload: StrategyTemplateCreatePayload) =>
-    req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  createFromTemplate: (payload: StrategyTemplateCreatePayload) => req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** PLAN 校验（不写库）；CODE 可传 entrypoints 校验 key 集合一致。 */
-  planValidate: (
-    plan: StrategyPlan,
-    mode: "ir" | "custom_code",
-    entrypoints?: Record<string, string>,
-  ) =>
-    req<PlanValidateResponse>(
-      "POST",
-      "/plan/validate",
-      { plan, mode, ...(entrypoints ? { entrypoints } : {}) },
-      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-    ),
+  planValidate: (plan: StrategyPlan, mode: "ir" | "custom_code", entrypoints?: Record<string, string>) =>
+    req<PlanValidateResponse>("POST", "/plan/validate", { plan, mode, ...(entrypoints ? { entrypoints } : {}) }, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** IR 校验/编译（并校验 PLAN 一致性）。 */
   irValidate: (plan: StrategyPlan, ir: Record<string, unknown>, paramsSchema?: Record<string, unknown>) =>
-    req<IrValidateResponse>("POST", "/ir/validate", {
-      plan,
-      ir,
-      ...(paramsSchema ? { params_schema: paramsSchema } : {}),
-    }, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+    req<IrValidateResponse>(
+      "POST",
+      "/ir/validate",
+      {
+        plan,
+        ir,
+        ...(paramsSchema ? { params_schema: paramsSchema } : {}),
+      },
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ),
   /** 保存新版本：IR 不发 code；CODE 的 entrypoints 按契约包进 `code.entrypoints`。 */
   addVersion: (strategyId: string, payload: StrategyVersionPayload) => {
     const body =
@@ -648,12 +626,9 @@ export const strategiesApi = {
             params: payload.params,
             changelog: payload.changelog,
           };
-    return req<StrategyDetail>(
-      "POST",
-      `/${encodeURIComponent(strategyId)}/versions`,
-      body,
-      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-    );
+    return req<StrategyDetail>("POST", `/${encodeURIComponent(strategyId)}/versions`, body, {
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    });
   },
   /** R-09：运行检查（dry-run）——已保存版本或草稿二选一。
    *  后端先静态检查再进真实 bwrap 沙箱，并跑确定性样例模拟；失败 fail-closed。
@@ -698,34 +673,20 @@ export const strategiesApi = {
   },
   createInstance: (strategyId: string, payload: StrategyInstancePayload) =>
     req<StrategyInstance>("POST", `/${encodeURIComponent(strategyId)}/instances`, payload),
-  start: (instanceId: string) =>
-    req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/start`),
-  stop: (instanceId: string) =>
-    req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/stop`),
+  start: (instanceId: string) => req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/start`),
+  stop: (instanceId: string) => req<StrategyInstance>("POST", `/instances/${encodeURIComponent(instanceId)}/stop`),
   logs: (instanceId: string, limit = 200, signal?: AbortSignal) =>
-    req<{ logs: StrategyLogItem[] }>(
-      "GET",
-      `/instances/${encodeURIComponent(instanceId)}/logs?limit=${limit}`,
-      undefined,
-      { signal },
-    ),
+    req<{ logs: StrategyLogItem[] }>("GET", `/instances/${encodeURIComponent(instanceId)}/logs?limit=${limit}`, undefined, { signal }),
   /** C12：切换默认版本（运行中实例返回 409 INSTANCE_RUNNING）。 */
   switchVersion: (strategyId: string, version: number) =>
     req<StrategyDetail>("PUT", `/${encodeURIComponent(strategyId)}/current-version`, {
       version,
     }),
   /** C13：删除版本（被实例/回测引用/当前版本/最后一版返回 409）。 */
-  deleteVersion: (strategyId: string, version: number) =>
-    req<{ ok: boolean }>(
-      "DELETE",
-      `/${encodeURIComponent(strategyId)}/versions/${version}`,
-    ),
+  deleteVersion: (strategyId: string, version: number) => req<{ ok: boolean }>("DELETE", `/${encodeURIComponent(strategyId)}/versions/${version}`),
   /** C14：删除策略（有实例/回测记录返回 409）。 */
-  deleteStrategy: (strategyId: string) =>
-    req<{ ok: boolean }>("DELETE", `/${encodeURIComponent(strategyId)}`),
+  deleteStrategy: (strategyId: string) => req<{ ok: boolean }>("DELETE", `/${encodeURIComponent(strategyId)}`),
   /** C15：批量启动/停止该策略全部实例；部分失败 207 `ok:false`。 */
-  startStrategy: (strategyId: string) =>
-    req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/start`),
-  stopStrategy: (strategyId: string) =>
-    req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/stop`),
+  startStrategy: (strategyId: string) => req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/start`),
+  stopStrategy: (strategyId: string) => req<StrategyBulkResult>("POST", `/${encodeURIComponent(strategyId)}/stop`),
 };

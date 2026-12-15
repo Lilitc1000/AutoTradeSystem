@@ -63,10 +63,7 @@ function _retryableError(status: number | null): StreamError {
   return {
     kind: status === 503 ? "unavailable" : "network",
     status,
-    message:
-      status === 503
-        ? "实时流暂不可用（503），实时连接中断，重试中"
-        : "实时连接中断，重试中",
+    message: status === 503 ? "实时流暂不可用（503），实时连接中断，重试中" : "实时连接中断，重试中",
     retryable: true,
   };
 }

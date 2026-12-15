@@ -10,15 +10,7 @@
  *  `watchSymbol`（含 store 内 10s 兜底轮询）、MANUAL_VIEW 续租和图表 rAF/几何换算。
  */
 
-import {
-  computed,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-  watch,
-} from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useAccountStore } from "../../../stores/account";
 import { useMarketStore } from "../../../stores/market";
@@ -32,14 +24,7 @@ import { errorText } from "../../../lib/errors";
 import { changeClass, fmt, fmtPct, formatDateTime } from "../../../lib/format";
 import { heldContractsOf, normalizeContract } from "../../../lib/order";
 import { buildIntraday } from "../../../lib/intraday";
-import {
-  liveOpenBlockedReason,
-  num,
-  quoteBase,
-  quoteChangePct,
-  quoteDisplayLast,
-  quotePriceVisible,
-} from "../../../lib/quote";
+import { liveOpenBlockedReason, num, quoteBase, quoteChangePct, quoteDisplayLast, quotePriceVisible } from "../../../lib/quote";
 import { useSymbolTradingLayers } from "./useSymbolTradingLayers";
 
 export function useSymbolPage() {
@@ -57,9 +42,7 @@ export function useSymbolPage() {
    *  误触发 watchSymbol("rb")/releaseSymbol/手动续租——必须保留最后有效品种。 */
   function _routeSymbol(): string | null {
     const value = route.params.symbol;
-    return route.name === "symbol" && typeof value === "string" && value.length > 0
-      ? value
-      : null;
+    return route.name === "symbol" && typeof value === "string" && value.length > 0 ? value : null;
   }
   const _lastSymbol = ref(_routeSymbol() ?? "rb");
   const symbol = computed(() => _routeSymbol() ?? _lastSymbol.value);
@@ -69,12 +52,7 @@ export function useSymbolPage() {
   });
   /** 周期列表以后端 `/api/market/intervals` 为准；共享可用集合初始为内置默认（含 30m/4h），
    *  接口失败不阻断行情，抽屉与详情页始终使用同一集合。 */
-  const {
-    interval,
-    availableIntervals: periods,
-    setInterval: setKlineInterval,
-    setAvailableIntervals,
-  } = useKlineInterval();
+  const { interval, availableIntervals: periods, setInterval: setKlineInterval, setAvailableIntervals } = useKlineInterval();
 
   async function loadPeriods() {
     try {
@@ -147,9 +125,7 @@ export function useSymbolPage() {
   /** 涨跌基准 = 同源昨结算；不可展示/缺失均显示 `--`（不跨源、不回退昨收/日线）。 */
   const quoteBaseValue = computed(() => (quoteVisible.value ? quoteBase(quote.value) : null));
   const quoteVolume = computed(() => (quoteVisible.value ? num(quote.value?.volume) : null));
-  const quoteOpenInterest = computed(() =>
-    quoteVisible.value ? num(quote.value?.open_interest) : null,
-  );
+  const quoteOpenInterest = computed(() => (quoteVisible.value ? num(quote.value?.open_interest) : null));
 
   /** LIVE 行情不可执行 → 保护单/开仓入口阻断（OrderPanel 内部同一判定）。
    *  环境优先取行情响应（后端按 active 账号判定），缺失时用账号 effective_environment 兜底。 */
@@ -189,9 +165,7 @@ export function useSymbolPage() {
       })),
   );
 
-  const noActiveAccount = computed(
-    () => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null,
-  );
+  const noActiveAccount = computed(() => !readOnly.value && tradeAccounts.loaded && tradeAccounts.activeId === null);
   const accountError = computed(() => account.error);
   /** 用户关闭持仓错误提示后保持关闭；再次失败（error 重新写入）时自动恢复显示。 */
   const accountErrorDismissed = ref(false);
@@ -280,17 +254,10 @@ export function useSymbolPage() {
   /** 详情页 K 线向前分页：按当前品种/周期向 store 拉一页更早历史。
    *  切品种/周期/离开页面后旧响应返回空页（store 内部也会按 key 序号丢弃）；
    *  图表据此 prepend，不直接改窗口（窗口索引由 KLineChart 统一维护）。 */
-  async function loadOlderBars(
-    beforeTs: string,
-  ): Promise<{ bars: BarRow[]; hasMore: boolean }> {
+  async function loadOlderBars(beforeTs: string): Promise<{ bars: BarRow[]; hasMore: boolean }> {
     const target = symbol.value;
     const current = interval.value;
-    const result = await market.loadOlderBars(
-      target,
-      current,
-      beforeTs,
-      KLINE_WINDOW_HISTORY_PAGE,
-    );
+    const result = await market.loadOlderBars(target, current, beforeTs, KLINE_WINDOW_HISTORY_PAGE);
     if (!_isLive() || symbol.value !== target || interval.value !== current) {
       return { bars: [], hasMore: false };
     }

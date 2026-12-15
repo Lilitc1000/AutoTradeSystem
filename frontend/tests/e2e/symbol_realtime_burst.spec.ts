@@ -23,8 +23,24 @@ interface KlineBar {
 }
 
 const DAY_BARS: KlineBar[] = [
-  { ts: "2026-11-16T00:00:00", open: 3000, high: 3010, low: 2990, close: 3005, volume: 1000, open_interest: 5000 },
-  { ts: "2026-11-17T00:00:00", open: 3005, high: 3020, low: 3000, close: 3010, volume: 1100, open_interest: 5100 },
+  {
+    ts: "2026-11-16T00:00:00",
+    open: 3000,
+    high: 3010,
+    low: 2990,
+    close: 3005,
+    volume: 1000,
+    open_interest: 5000,
+  },
+  {
+    ts: "2026-11-17T00:00:00",
+    open: 3005,
+    high: 3020,
+    low: 3000,
+    close: 3010,
+    volume: 1100,
+    open_interest: 5100,
+  },
 ];
 const DAY_FINAL_CLOSE = 3210;
 
@@ -220,9 +236,7 @@ test.describe("详情页夜盘行情 burst", () => {
     await page.getByRole("button", { name: "分时", exact: true }).click();
     await expect(page.locator(".ts-wrap")).toBeVisible({ timeout: 5_000 });
     // 1000 条 tick 已合并（合并结果由 diag.applied 断言），分时点不应按帧数膨胀。
-    expect(
-      Number((await page.getByTestId("timeshare-chart").getAttribute("data-tick-points")) ?? 0),
-    ).toBeLessThanOrEqual(10);
+    expect(Number((await page.getByTestId("timeshare-chart").getAttribute("data-tick-points")) ?? 0)).toBeLessThanOrEqual(10);
 
     // 切回 K 线，切周期（5m 不在白名单时走 REST）仍正常。
     await page.getByRole("button", { name: "K线", exact: true }).click();

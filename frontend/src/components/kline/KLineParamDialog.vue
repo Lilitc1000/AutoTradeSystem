@@ -5,11 +5,7 @@
  */
 import { reactive, watch } from "vue";
 import { NButton, NInput } from "naive-ui";
-import {
-  DEFAULT_PARAMS,
-  PARAM_FIELDS,
-  type IndicatorParams,
-} from "../../lib/indicatorParams";
+import { DEFAULT_PARAMS, PARAM_FIELDS, type IndicatorParams } from "../../lib/indicatorParams";
 
 const props = defineProps<{
   show: boolean;
@@ -51,13 +47,19 @@ function parseList(text: string, fallback: number[]): number[] {
 }
 
 function parsePair(text: string, fallback: [number, number]): [number, number] {
-  const nums = text.split(/[,，\s]+/).map((s) => Number(s.trim())).filter((n) => Number.isFinite(n));
+  const nums = text
+    .split(/[,，\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n));
   if (nums.length < 2) return fallback;
   return [nums[0], nums[1]];
 }
 
 function parseTriple(text: string, fallback: [number, number, number]): [number, number, number] {
-  const nums = text.split(/[,，\s]+/).map((s) => Number(s.trim())).filter((n) => Number.isFinite(n));
+  const nums = text
+    .split(/[,，\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n));
   if (nums.length < 3) return fallback;
   return [nums[0], nums[1], nums[2]];
 }
