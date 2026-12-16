@@ -2,6 +2,10 @@ name: ci
 
 # CI only. Deployment is a separate workflow/environment because it needs
 # environment-scoped secrets; never put server credentials in this file.
+#
+# 门禁权威：backend/frontend 均以 ratchet.sh 全量检查 + 类型/测试/构建/依赖审计为硬门禁。
+# E2E（Docker Compose 隔离栈 + Playwright + 真实行情/账号）保持批次门禁/T3 手动 lane，
+# 不在基础 CI 中运行；见 docs/agents/quality-baseline.md 与 scripts/quality/README.md。
 on:
   push:
     branches: [dev, main]
@@ -11,6 +15,10 @@ on:
 permissions:
   contents: read
 
+# 项目硬性约定：容器与 CI 统一 Asia/Shanghai，源码/测试直接用 datetime.now() 本地时间。
+env:
+  TZ: Asia/Shanghai
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,7 +26,39 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 真实 PG/Redis 全量 pytest 耗时较长（实测容器 8 核约 15 分钟），预留余量避免误超时。
+    timeout-minutes: 45
+    # 提供真实 PostgreSQL/Redis，避免连库用例静默 skip；仅用于 CI 的临时测试库/口令。
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          TZ: Asia/Shanghai
+          POSTGRES_USER: autotrade
+          POSTGRES_PASSWORD: autotrade_test_pw
+          POSTGRES_DB: autotrade_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U autotrade -d autotrade_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        env:
+          TZ: Asia/Shanghai
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      ATS_TEST_DATABASE_URL: postgresql+asyncpg://autotrade:autotrade_test_pw@127.0.0.1:5432/autotrade_test
+      DATABASE_URL: postgresql+asyncpg://autotrade:autotrade_test_pw@127.0.0.1:5432/autotrade_test
+      REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
 
@@ -28,10 +68,22 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
       - name: Install backend dev dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e "backend[dev]"
+
+      # ratchet.sh backend 的 duplication 检查依赖 frontend/node_modules/.bin/jscpd；
+      # 按锁文件确定性安装，不跳过重复检查。
+      - name: Install frontend dependencies (jscpd for ratchet)
+        working-directory: frontend
+        run: npm ci
 
       - name: Ruff check
         run: |
@@ -39,19 +91,72 @@ jobs:
           ruff check scripts/quality .devcontainer --config backend/pyproject.toml
           ruff format --check backend/
 
-      - name: Quality policy gates
-        run: |
-          python3 scripts/quality/noqa_policy.py check --scope all
-          python3 scripts/quality/typeignore_policy.py check --scope all
-          python3 scripts/quality/naming_comments.py check --scope all
-          python3 scripts/quality/docs_check.py check
-          (cd backend && vulture src vulture_whitelist.py --min-confidence 80)
+      - name: Quality ratchet (backend)
+        run: bash scripts/quality/ratchet.sh backend
 
       - name: mypy
-        run: mypy backend/src
+        working-directory: backend
+        run: mypy --warn-unused-ignores src
 
-      - name: pytest
-        run: pytest backend/tests --cov=backend/src --cov-report=term-missing
+      # GitHub services 不支持自定义 command；显式设置测试库默认时区并用新会话断言。
+      - name: Align PostgreSQL test database timezone (Asia/Shanghai)
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          import re
+
+          import asyncpg
+          from sqlalchemy.engine import make_url
+
+
+          async def main() -> None:
+              raw_url = os.environ["DATABASE_URL"]
+              parsed = make_url(raw_url)
+              db_name = parsed.database or ""
+              if not re.fullmatch(r"[A-Za-z0-9_]+_test", db_name):
+                  raise SystemExit("DATABASE_URL 必须指向 *_test 测试库，拒绝设置数据库时区")
+              dsn = parsed.set(drivername="postgresql").render_as_string(hide_password=False)
+              conn = await asyncpg.connect(dsn)
+              try:
+                  await conn.execute(f'ALTER DATABASE "{db_name}" SET timezone = \'Asia/Shanghai\'')
+              finally:
+                  await conn.close()
+              # 新连接验证数据库默认时区生效（不依赖 runner 是否有 psql）。
+              conn = await asyncpg.connect(dsn)
+              try:
+                  timezone = await conn.fetchval("SELECT current_setting('TimeZone')")
+              finally:
+                  await conn.close()
+              if timezone != "Asia/Shanghai":
+                  raise SystemExit(f"PostgreSQL 会话时区不是 Asia/Shanghai: {timezone!r}")
+              print(f"[ci] PostgreSQL session timezone verified: {timezone}")
+
+
+          asyncio.run(main())
+          PY
+
+      - name: pytest (real test PostgreSQL + Redis, zero warnings)
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          log=/tmp/backend-pytest.log
+          pytest backend/tests -o addopts='' -q --cov=backend/src --cov-report=term-missing 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          rc=${statuses[0]:-1}
+          tee_rc=${statuses[1]:-1}
+          set -e
+          if [ "$tee_rc" -ne 0 ] || [ ! -r "$log" ]; then
+            echo "[ci][error] pytest 日志 tee 写入失败（tee_rc=$tee_rc，日志：$log）" >&2
+            exit 1
+          fi
+          if grep -q 'warnings summary' "$log"; then
+            echo "[ci][error] pytest 输出包含 warnings summary（日志：$log）" >&2
+            echo "[ci] 能修则修；第三方不可修须在 backend/pyproject.toml 定向过滤并注明原因（docs/agents/test.md）" >&2
+            exit 1
+          fi
+          exit "$rc"
 
   frontend:
     runs-on: ubuntu-latest
@@ -62,6 +167,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -71,6 +180,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Quality ratchet (frontend)
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/quality/ratchet.sh frontend
+
       - name: Quality gate (format/madge/knip/lint)
         run: npm run quality
 
@@ -79,3 +192,13 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Dependency audit (frontend)
+        run: npm audit
+
+      - name: Dependency audit (root lockfile)
+        working-directory: ${{ github.workspace }}
+        run: npm audit --package-lock-only

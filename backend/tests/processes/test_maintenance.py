@@ -402,9 +402,7 @@ class TestCloseRetryTradingDayGate:
         assert maintenance.is_close_retry_trading_day(close_at, checker=checker) is expected
         assert maintenance._close_retry_applicable(close_at, checker=checker) is expected
 
-    def test_calendar_unavailable_skips(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_calendar_unavailable_skips(self, caplog: pytest.LogCaptureFixture) -> None:
         def boom(_day: date) -> bool:
             raise TradingCalendarError("no calendar")
 

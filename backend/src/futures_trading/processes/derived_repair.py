@@ -422,9 +422,7 @@ def _collect_dirty_entries(connection: Any, *, strict: bool) -> list[dict[str, A
                 continue
             raw_symbol = str(item.get("symbol") or "").strip()
             if strict and raw_symbol and raw_symbol != symbol_key:
-                raise ValueError(
-                    f"派生脏标记条目 symbol 与 key 不一致（key={symbol_key} entry.symbol={raw_symbol}）"
-                )
+                raise ValueError(f"派生脏标记条目 symbol 与 key 不一致（key={symbol_key} entry.symbol={raw_symbol}）")
             entry = _normalize_entry(item, symbol_key)
             if entry is None:
                 if strict:
@@ -441,9 +439,7 @@ def _collect_dirty_entries(connection: Any, *, strict: bool) -> list[dict[str, A
                 continue
             if not is_dirty_trigger_interval(late_interval):
                 if strict and late_interval != "day":
-                    raise ValueError(
-                        f"派生脏标记条目 late_interval 非法（{symbol_key}）：{late_interval!r}"
-                    )
+                    raise ValueError(f"派生脏标记条目 late_interval 非法（{symbol_key}）：{late_interval!r}")
                 logger.warning(
                     "跳过非派生周期脏标记 %s:%s（不触发修复，等待 TTL）",
                     symbol_key,

@@ -239,11 +239,7 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
         message = str(exc)
         now = time.monotonic()
         previous = self._live_history_stale_log.get(instance_id)
-        if (
-            previous is not None
-            and previous[0] == message
-            and now - previous[1] < HISTORY_STALE_LOG_INTERVAL_SECONDS
-        ):
+        if previous is not None and previous[0] == message and now - previous[1] < HISTORY_STALE_LOG_INTERVAL_SECONDS:
             return
         self._live_history_stale_log[instance_id] = (message, now)
         self.logger.warning(

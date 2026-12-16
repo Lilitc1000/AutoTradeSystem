@@ -63,9 +63,11 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
 ## 必守约定
 
 - 改完必须 `npx vue-tsc -b`（package.json `type: module`，临时脚本用 `.cjs`）
-- 质量门禁：`bash scripts/quality/ratchet.sh frontend`（体量/指标/重复/命名 + feature 边界）；
-  `cd frontend && npm run quality`（`format:check` + `madge` + `knip` + `lint`，CI 必跑）；
-  只查边界可单独运行 `python3 scripts/quality/frontend_boundaries.py check`
+- 质量门禁（fail-closed）：
+  - `pre-commit` 只查 staged 命中文件，工具/依赖缺失或失败一律非 0；
+  - `pre-push` 本地完整：`bash scripts/quality/ratchet.sh frontend`、`npm run quality`、`npx vue-tsc -b`、`npm test`、`npm run build`；
+  - CI `.github/workflows/ci.yml` 权威执行上述全部 + frontend `npm audit`（目标 0）+ root lockfile `npm audit --package-lock-only`（目标 0）；
+  - `bash scripts/quality/ratchet.sh frontend`（体量/指标/重复/命名 + feature 边界）；`cd frontend && npm run quality`（`format:check` + `madge` + `knip` + `lint`，CI 必跑）；只查边界可单独运行 `python3 scripts/quality/frontend_boundaries.py check`
 - 改 feature 边界/迁移页面后，同步更新 `baseline/frontend_boundaries.json`（只登记地图与
   public 边，不用它冻结违规）
 - 重复代码检查：`cd frontend && npm run duplication`
@@ -73,7 +75,8 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
   2026-12-06 基线 84 块、重复行 1.82%，新增重复块不得高于基线。测试 helper 当前计数见
   `scripts/quality/baseline/test_helpers.json`，新增同名重复定义为 0。
 - E2E 容器化：`bash scripts/test/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`；
-  **不要**在 frontend 容器装 Chromium（重建即丢、污染开发容器）
+  **不要**在 frontend 容器装 Chromium（重建即丢、污染开发容器）。E2E 依赖隔离栈与真实账号/行情，
+  保持批次门禁/T3 手动 lane，**不接入基础 CI** `.github/workflows/ci.yml`，不要误认为 CI 漏跑。
 - 对接/调用后端接口前，先核对 API 契约真相源：`http://127.0.0.1:8000/docs` 或 `/openapi.json`
   （本文件与 backend.md 的接口摘要是索引，不是契约）；发现摘要与实际不符，按 AGENTS.md #8
   以代码为准并回报修正
@@ -142,7 +145,8 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    `trailingComma=all`、LF；`eslint.config.js` 末尾接 `eslint-config-prettier/flat`）。
    提交前跑 `cd frontend && npm run format:check`；需要改写用 `npm run format`。
    `.prettierignore` 只排除生成文件、构建产物与锁文件，不为业务源码保留例外。
-   `npm audit` 当前为 0（`npm audit --omit=dev` 也为 0）；工具链基线为 Node >=22.12、
+   `npm audit` 当前为 0（`npm audit --omit=dev` 也为 0），CI 权威执行 frontend `npm audit` 与
+   root lockfile `npm audit --package-lock-only`（目标 0）；工具链基线为 Node >=22.12、
    Vite 8 / Vitest 5 / vue-tsc 3 / plugin-vue 6。`package.json` 的 `overrides` 将
    `js-beautify` 的 `editorconfig`/`glob` 临时提到已修复版本，待上游放宽依赖后可移除；
    不得用 `npm audit fix --force` 盲目升级。

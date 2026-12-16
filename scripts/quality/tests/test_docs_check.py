@@ -47,11 +47,15 @@ class DocsCheckTest(unittest.TestCase):
             "docs/agents/reviewer.md",
         ):
             self._write(rel, "# doc\n")
-        self._write("docs/backlog.md", "# 待办\n\n## 1. 待办\n\n| ID | 项 | 状态 |\n|---|---|---|\n| B-1 | demo | OPEN |\n")
+        self._write(
+            "docs/backlog.md",
+            "# 待办\n\n## 1. 待办\n\n| ID | 项 | 状态 |\n|---|---|---|\n| B-1 | demo | OPEN |\n",
+        )
         self._write("docs/features/README.md", "# Features\n\n`demo.md`\n")
         self._write(
             "docs/features/demo.md",
-            "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；待办见 `backlog.md`。\n\n## 功能描述\n\n行为。\n",
+            "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；"
+            "待办见 `backlog.md`。\n\n## 功能描述\n\n行为。\n",
         )
         self._write("docs/features/requirements/current.md", "# Current\n")
 
@@ -67,7 +71,10 @@ class DocsCheckTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
     def test_done_row_in_backlog_fails(self) -> None:
-        self._write("docs/backlog.md", "| ID | 项 | 状态 |\n|---|---|---|\n| B-1 | demo | DONE |\n")
+        self._write(
+            "docs/backlog.md",
+            "| ID | 项 | 状态 |\n|---|---|---|\n| B-1 | demo | DONE |\n",
+        )
         code, output = self._run()
         self.assertEqual(code, 1, output)
         self.assertIn("DONE/CLOSED", output)
@@ -75,14 +82,19 @@ class DocsCheckTest(unittest.TestCase):
     def test_dated_feature_history_fails(self) -> None:
         self._write(
             "docs/features/demo.md",
-            "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；待办见 `backlog.md`。\n\n## 功能描述\n\n> **2026-01-01 更新**：旧状态\n",
+            "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；"
+            "待办见 `backlog.md`。\n\n## 功能描述\n\n> **2026-01-01 更新**：旧状态\n",
         )
         code, output = self._run()
         self.assertEqual(code, 1, output)
         self.assertIn("按日期当前态", output)
 
     def test_missing_backlog_section_fails(self) -> None:
-        self._write("docs/features/demo.md", "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；待办见 `backlog.md §9.9`。\n\n## 功能描述\n")
+        self._write(
+            "docs/features/demo.md",
+            "# Demo\n\n> 需求状态见 `docs/features/requirements/current.md`；"
+            "待办见 `backlog.md §9.9`。\n\n## 功能描述\n",
+        )
         code, output = self._run()
         self.assertEqual(code, 1, output)
         self.assertIn("§9.9", output)

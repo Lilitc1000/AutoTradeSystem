@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# pre-commit：staged 文件门禁（容器优先，本机兜底，都没有则警告不阻塞）
+# pre-commit：staged 文件快速门禁（容器优先，本机兜底，fail-closed）
 #
-# 设计原则：开发主环境是 devcontainer（ruff 在容器内），但提交也可能发生在
-# WSL 裸环境——门禁不能因环境差异卡死提交，只用可用资源做最大检查。
+# 设计原则：只检查 staged 命中路径（快）；任何必需工具/脚本缺失或检查失败都必须非 0，
+# 输出可操作的修复提示。全量门禁在 pre-push 与 CI 执行，不得用 warn 跳过冒充通过。
 
 set -u
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
-# Windows git 通道（UNC cwd）下容器门禁不可用——降级警告不阻塞。
-# 完整门禁在 WSL git（主开发环境）生效：ruff/vue-tsc/pytest。
+# Windows git 通道（UNC/跨文件系统 cwd）下容器门禁不可用——fail-closed。
+# 完整门禁在 WSL git（主开发环境）生效：ruff/mypy/vue-tsc/pytest。
 case "$PWD" in
     //*|/mnt/*)
-        echo "[gate][warn] UNC/跨文件系统环境，容器门禁不可用——请用 WSL git 提交以启用完整门禁"
-        exit 0
+        echo "[gate][error] UNC/跨文件系统环境（$PWD），容器门禁不可用。" >&2
+        echo "[gate][error] 请在 WSL 仓库路径下用 WSL git 提交（或改用 devcontainer 内 git）；门禁不放行。" >&2
+        exit 1
         ;;
 esac
 
@@ -22,13 +23,17 @@ container_running() {
     docker info >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"
 }
 
-backend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^backend/.*\.py$' || true)
-frontend_files=$(git diff --cached --name-only --diff-filter=ACM | grep '^frontend/src/.*\.\(ts\|vue\)$' || true)
-frontend_suppression_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
-python_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$' || true)
-docs_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^(docs/|AGENTS\.md$)' || true)
-backend_naming_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^backend/(src|tests)/.*\.py$' || true)
-frontend_naming_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
+if ! staged_files=$(git diff --cached --name-only --diff-filter=ACM); then
+    echo "[gate][error] 无法读取 git 暂存区（git diff --cached 失败），pre-commit 门禁 fail-closed（不要 --no-verify）。" >&2
+    exit 1
+fi
+backend_files=$(printf '%s\n' "$staged_files" | grep '^backend/.*\.py$' || true)
+frontend_files=$(printf '%s\n' "$staged_files" | grep '^frontend/src/.*\.\(ts\|vue\)$' || true)
+frontend_suppression_files=$(printf '%s\n' "$staged_files" | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
+python_files=$(printf '%s\n' "$staged_files" | grep '\.py$' || true)
+docs_files=$(printf '%s\n' "$staged_files" | grep -E '^(docs/|AGENTS\.md$)' || true)
+backend_naming_files=$(printf '%s\n' "$staged_files" | grep -E '^backend/(src|tests)/.*\.py$' || true)
+frontend_naming_files=$(printf '%s\n' "$staged_files" | grep -E '^frontend/(src|tests)/.*\.(ts|tsx|js|vue)$' || true)
 
 status=0
 
@@ -37,26 +42,34 @@ if [ -n "$backend_files" ]; then
     if container_running; then
         # docker.exe 不支持 UNC 工作目录（Windows git 通道实踩）——先切本地盘
         case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
-        docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff check src tests scripts migrations --no-cache || status=1
+        if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff check src tests scripts migrations --no-cache; then
+            echo "[gate][error] 容器内 ruff 检查失败或工具缺失。修复上方错误；若镜像缺 ruff 请重建 devcontainer-app:latest（不要 --no-verify）。" >&2
+            status=1
+        fi
     elif command -v ruff >/dev/null 2>&1; then
         (cd backend && ruff check src tests scripts migrations --no-cache) || status=1
     elif python3 -c 'import ruff' 2>/dev/null; then
         (cd backend && python3 -m ruff check src tests scripts migrations --no-cache) || status=1
     else
-        echo "[gate][warn] 无 ruff 环境（容器未运行/本机未装），跳过 ruff 检查——请自行确认"
+        echo "[gate][error] 无 ruff 环境（容器未运行且本机未装）。请启动 devcontainer-app-1，或安装 backend 开发依赖（pip install -e \"backend[dev]\"）；门禁 fail-closed。" >&2
+        status=1
     fi
 
-    echo "[gate] mypy 类型检查（backend: mypy src）"
+    echo "[gate] mypy 类型检查（backend: mypy --warn-unused-ignores src）"
     if container_running; then
         # docker.exe 不支持 UNC 工作目录（Windows git 通道实踩）——先切本地盘
         case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
-        docker exec -w /workspace/backend "$CONTAINER" python3 -m mypy src || status=1
+        if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m mypy --warn-unused-ignores src; then
+            echo "[gate][error] 容器内 mypy 检查失败或工具缺失。修复上方错误；若镜像缺 mypy 请重建 devcontainer-app:latest（不要 --no-verify）。" >&2
+            status=1
+        fi
     elif command -v mypy >/dev/null 2>&1; then
-        (cd backend && mypy src) || status=1
+        (cd backend && mypy --warn-unused-ignores src) || status=1
     elif python3 -c 'import mypy' 2>/dev/null; then
-        (cd backend && python3 -m mypy src) || status=1
+        (cd backend && python3 -m mypy --warn-unused-ignores src) || status=1
     else
-        echo "[gate][warn] 无 mypy 环境（容器未运行/本机未装），跳过类型检查——请自行确认"
+        echo "[gate][error] 无 mypy 环境（容器未运行且本机未装）。请启动 devcontainer-app-1，或安装 backend 开发依赖（pip install -e \"backend[dev]\"）；门禁 fail-closed。" >&2
+        status=1
     fi
 fi
 
@@ -65,7 +78,7 @@ if [ -n "$python_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/noqa_policy.py ]; then
         python3 scripts/quality/noqa_policy.py check --staged || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/noqa_policy.py，noqa 门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/noqa_policy.py，noqa 门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 
@@ -73,7 +86,7 @@ if [ -n "$python_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/typeignore_policy.py ]; then
         python3 scripts/quality/typeignore_policy.py check --staged || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/typeignore_policy.py，type ignore 门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/typeignore_policy.py，type ignore 门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 fi
@@ -83,7 +96,7 @@ if [ -n "$frontend_suppression_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/suppression_policy.py ]; then
         python3 scripts/quality/suppression_policy.py check --staged || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/suppression_policy.py，前端抑制门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/suppression_policy.py，前端抑制门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 fi
@@ -93,7 +106,7 @@ if [ -n "$backend_naming_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/naming_comments.py ]; then
         python3 scripts/quality/naming_comments.py check --scope backend --staged || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 fi
@@ -103,17 +116,18 @@ if [ -n "$frontend_naming_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/naming_comments.py ]; then
         python3 scripts/quality/naming_comments.py check --scope frontend --staged || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/naming_comments.py，命名/标记门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 fi
 
 if [ -n "$frontend_files" ] || [ -n "$frontend_naming_files" ]; then
     echo "[gate] Prettier 格式检查（frontend）"
-    if [ -x frontend/node_modules/.bin/prettier ]; then
+    if command -v node >/dev/null 2>&1 && [ -x frontend/node_modules/.bin/prettier ]; then
         (cd frontend && node_modules/.bin/prettier --check .) || status=1
     else
-        echo "[gate][warn] frontend/node_modules/.bin/prettier 不存在，跳过 Prettier 检查——请先 npm install"
+        echo "[gate][error] 缺少 node 或 frontend/node_modules/.bin/prettier，Prettier 门禁 fail-closed：请在 frontend 执行 npm ci 后重试" >&2
+        status=1
     fi
 fi
 
@@ -122,21 +136,22 @@ if [ -n "$docs_files" ]; then
     if command -v python3 >/dev/null 2>&1 && [ -f scripts/quality/docs_check.py ]; then
         python3 scripts/quality/docs_check.py check || status=1
     else
-        echo "[gate][error] 缺少 python3 或 scripts/quality/docs_check.py，文档门禁 fail-closed" >&2
+        echo "[gate][error] 缺少 python3 或 scripts/quality/docs_check.py，文档门禁 fail-closed（请安装 python3 并恢复脚本）" >&2
         status=1
     fi
 fi
 
 if [ -n "$frontend_files" ]; then
     echo "[gate] vue-tsc 类型检查（frontend, $(echo "$frontend_files" | wc -l) 个文件）"
-    if [ -f frontend/node_modules/.bin/vue-tsc ]; then
+    if command -v node >/dev/null 2>&1 && [ -x frontend/node_modules/.bin/vue-tsc ]; then
         (cd frontend && node_modules/.bin/vue-tsc --noEmit) || status=1
     else
-        echo "[gate][warn] frontend/node_modules 未安装，跳过 vue-tsc——请先 npm install"
+        echo "[gate][error] 缺少 node 或 frontend/node_modules/.bin/vue-tsc，类型门禁 fail-closed：请在 frontend 执行 npm ci 后重试" >&2
+        status=1
     fi
 fi
 
 if [ "$status" -ne 0 ]; then
-    echo "[gate] 门禁未通过，提交被阻止"
+    echo "[gate] 门禁未通过，提交被阻止" >&2
 fi
 exit "$status"

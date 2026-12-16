@@ -45,7 +45,7 @@ def _dirty_key(symbol: str) -> str:
     return f"{settings.redis_key_prefix}:md:derived_dirty:{symbol}"
 
 
-def _entry(symbol: str, late_interval: str, late_ts: str = LATE_TS) -> dict[str, str]:
+def _dirty_entry(symbol: str, late_interval: str, late_ts: str = LATE_TS) -> dict[str, str]:
     return {
         "symbol": symbol,
         "late_interval": late_interval,
@@ -54,7 +54,7 @@ def _entry(symbol: str, late_interval: str, late_ts: str = LATE_TS) -> dict[str,
     }
 
 
-class _FakeRedis:
+class _StrictReaderRedis:
     """最小严格读取替身：scan_iter/get/close，可注入 scan/read 异常。"""
 
     def __init__(
@@ -130,7 +130,7 @@ class _ConsistencyChecker:
         )
 
 
-def _patch_strict_reader(monkeypatch: pytest.MonkeyPatch, client: _FakeRedis) -> None:
+def _patch_strict_reader(monkeypatch: pytest.MonkeyPatch, client: _StrictReaderRedis) -> None:
     """让门禁经严格读 helper 读取 fake Redis（同时覆盖真实严格读实现）。"""
 
     def read() -> list[dict[str, Any]]:
@@ -140,7 +140,7 @@ def _patch_strict_reader(monkeypatch: pytest.MonkeyPatch, client: _FakeRedis) ->
 
 
 async def test_no_dirty_allows_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _FakeRedis()
+    client = _StrictReaderRedis()
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker()
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -159,7 +159,7 @@ async def test_relevant_unfixed_dirty_blocks_start_and_skips_history_load(
     interval: str,
     late_ts: str,
 ) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", interval, late_ts)])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", interval, late_ts)])})
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker(mismatch_intervals=("15m",))
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -198,10 +198,10 @@ async def test_relevant_unfixed_dirty_blocks_start_and_skips_history_load(
 async def test_unrelated_symbol_or_interval_dirty_allows_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = _FakeRedis(
+    client = _StrictReaderRedis(
         {
-            _dirty_key("i"): json.dumps([_entry("i", "1m")]),
-            _dirty_key("rb"): json.dumps([_entry("rb", "30m")]),
+            _dirty_key("i"): json.dumps([_dirty_entry("i", "1m")]),
+            _dirty_key("rb"): json.dumps([_dirty_entry("rb", "30m")]),
         }
     )
     _patch_strict_reader(monkeypatch, client)
@@ -215,7 +215,7 @@ async def test_unrelated_symbol_or_interval_dirty_allows_start(
 
 
 async def test_consistent_dirty_allows_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "15m")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "15m")])})
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker()
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -230,7 +230,7 @@ async def test_redis_read_failure_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
     error_kind: str,
 ) -> None:
-    client = _FakeRedis(
+    client = _StrictReaderRedis(
         {_dirty_key("rb"): "[]"} if error_kind == "read" else {},
         scan_error=OSError("redis scan down") if error_kind == "scan" else None,
         read_error=OSError("redis read down") if error_kind == "read" else None,
@@ -246,7 +246,7 @@ async def test_redis_read_failure_fails_closed(
 
 
 async def test_consistency_exception_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "1m")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "1m")])})
     _patch_strict_reader(monkeypatch, client)
 
     def boom(*_args: object, **_kwargs: object) -> list[str]:
@@ -263,17 +263,15 @@ async def test_consistency_exception_fails_closed(monkeypatch: pytest.MonkeyPatc
 
 async def test_strict_reader_raises_on_redis_or_corrupt_value() -> None:
     with pytest.raises(OSError):
-        derived_repair.read_dirty_entries_strict(_FakeRedis(scan_error=OSError("scan down")))
+        derived_repair.read_dirty_entries_strict(_StrictReaderRedis(scan_error=OSError("scan down")))
     with pytest.raises(OSError):
         derived_repair.read_dirty_entries_strict(
-            _FakeRedis({_dirty_key("rb"): "[]"}, read_error=OSError("read down"))
+            _StrictReaderRedis({_dirty_key("rb"): "[]"}, read_error=OSError("read down"))
         )
     with pytest.raises(ValueError, match="解析失败"):
-        derived_repair.read_dirty_entries_strict(_FakeRedis({_dirty_key("rb"): "{bad"}))
+        derived_repair.read_dirty_entries_strict(_StrictReaderRedis({_dirty_key("rb"): "{bad"}))
     with pytest.raises(ValueError, match="格式异常"):
-        derived_repair.read_dirty_entries_strict(
-            _FakeRedis({_dirty_key("rb"): json.dumps({"symbol": "rb"})})
-        )
+        derived_repair.read_dirty_entries_strict(_StrictReaderRedis({_dirty_key("rb"): json.dumps({"symbol": "rb"})}))
 
 
 async def test_guarded_stale_sets_recovering_warns_throttled_no_stack(
@@ -311,9 +309,7 @@ async def test_guarded_stale_sets_recovering_warns_throttled_no_stack(
     assert retry_at["si-stale"] > 0
 
     warnings = [
-        record
-        for record in caplog.records
-        if record.levelno == logging.WARNING and "si-stale" in record.getMessage()
+        record for record in caplog.records if record.levelno == logging.WARNING and "si-stale" in record.getMessage()
     ]
     assert len(warnings) == 2
     assert "历史新鲜度门禁拦截" in warnings[0].getMessage()
@@ -321,6 +317,7 @@ async def test_guarded_stale_sets_recovering_warns_throttled_no_stack(
     assert "symbol=i" in warnings[1].getMessage()
     assert "Traceback" not in caplog.text
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
 
 @pytest.mark.parametrize(
     "moment",
@@ -331,7 +328,7 @@ async def test_1m_dirty_only_checks_required_timeframes_not_4h(
     moment: datetime,
 ) -> None:
     """策略只用 1m/15m 时，1m dirty 不得因无关 4h 未定稿/不一致阻塞启动。"""
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "1m")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "1m")])})
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker(mismatch_intervals=("4h",), now=moment)
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -343,7 +340,7 @@ async def test_1m_dirty_only_checks_required_timeframes_not_4h(
     # 旧的全周期校验确实会被 4h 未定稿/不一致阻塞（证明用例覆盖 P0 场景）。
     full_issues = entries_consistency_issues(
         "rb",
-        [_entry("rb", "1m")],
+        [_dirty_entry("rb", "1m")],
         loader=checker.loader,
         range_loader=checker.range_loader,
         now=moment,
@@ -361,7 +358,7 @@ async def test_execution_timeframe_dirty_is_checked(
         evaluation_timeframes=("15m",),
         execution_timeframe=execution_timeframe,
     )
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", execution_timeframe)])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", execution_timeframe)])})
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker(mismatch_intervals=(execution_timeframe,))
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -379,7 +376,7 @@ async def test_execution_timeframe_consistent_dirty_allows_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     live = replace(_live(), evaluation_timeframes=("15m",), execution_timeframe="5m")
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "5m")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "5m")])})
     _patch_strict_reader(monkeypatch, client)
     checker = _ConsistencyChecker()
     monkeypatch.setattr(core_bars, "entries_consistency_issues", checker)
@@ -403,7 +400,7 @@ async def test_corrupt_entry_fails_closed_in_strict_reader_and_gate(
     entry: dict[str, str],
     match: str,
 ) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([entry])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([entry])})
     with pytest.raises(ValueError, match=match):
         derived_repair.read_dirty_entries_strict(client)
 
@@ -420,17 +417,17 @@ async def test_corrupt_entry_fails_closed_in_strict_reader_and_gate(
 async def test_strict_reader_skips_day_residue_with_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "day")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "day")])})
     with caplog.at_level(logging.WARNING, logger="derived_repair"):
         assert derived_repair.read_dirty_entries_strict(client) == []
     assert any("跳过非派生周期脏标记" in record.getMessage() for record in caplog.records)
 
 
 async def test_strict_reader_creates_and_closes_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _FakeRedis({_dirty_key("rb"): json.dumps([_entry("rb", "15m")])})
+    client = _StrictReaderRedis({_dirty_key("rb"): json.dumps([_dirty_entry("rb", "15m")])})
     strict_calls: list[bool] = []
 
-    def fake_connection(*, strict: bool = False) -> _FakeRedis:
+    def fake_connection(*, strict: bool = False) -> _StrictReaderRedis:
         strict_calls.append(strict)
         return client
 
@@ -442,9 +439,9 @@ async def test_strict_reader_creates_and_closes_connection(monkeypatch: pytest.M
     assert strict_calls == [True]
     assert client.closed is True
 
-    failing_client = _FakeRedis(scan_error=OSError("scan down"))
+    failing_client = _StrictReaderRedis(scan_error=OSError("scan down"))
 
-    def fake_failing_connection(*, strict: bool = False) -> _FakeRedis:
+    def fake_failing_connection(*, strict: bool = False) -> _StrictReaderRedis:
         assert strict is True
         return failing_client
 
@@ -457,9 +454,9 @@ async def test_strict_reader_creates_and_closes_connection(monkeypatch: pytest.M
 async def test_strict_reader_connection_sets_socket_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
     redis = pytest.importorskip("redis")
     captured: dict[str, object] = {}
-    client = _FakeRedis()
+    client = _StrictReaderRedis()
 
-    def fake_from_url(url: str, **kwargs: object) -> _FakeRedis:
+    def fake_from_url(url: str, **kwargs: object) -> _StrictReaderRedis:
         captured["url"] = url
         captured.update(kwargs)
         return client
@@ -475,11 +472,12 @@ async def test_strict_reader_connection_sets_socket_timeouts(monkeypatch: pytest
 
 
 async def test_redis_timeout_fails_closed_as_history_stale(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _FakeRedis(
+    client = _StrictReaderRedis(
         {_dirty_key("rb"): "[]"},
         read_error=TimeoutError("redis read timeout"),
     )
-    def fake_connection(*, strict: bool = False) -> _FakeRedis:
+
+    def fake_connection(*, strict: bool = False) -> _StrictReaderRedis:
         assert strict is True
         return client
 

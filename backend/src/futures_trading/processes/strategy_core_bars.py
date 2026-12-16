@@ -86,9 +86,7 @@ class StrategyBarsMixin(_StrategyBarsBase):
         timeframes = set(live.evaluation_timeframes) | {live.execution_timeframe}
         allowed_derived = {timeframe for timeframe in timeframes if timeframe in DERIVED_INTERVALS}
         symbols = set(live.symbols)
-        scope_desc = (
-            f"symbols={','.join(sorted(symbols))} timeframes={','.join(sorted(timeframes))}"
-        )
+        scope_desc = f"symbols={','.join(sorted(symbols))} timeframes={','.join(sorted(timeframes))}"
 
         def check() -> None:
             try:
@@ -140,8 +138,7 @@ class StrategyBarsMixin(_StrategyBarsBase):
             )
         except TimeoutError as exc:
             raise HistoryStaleError(
-                f"校验历史脏标记超时（>{HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS:.1f}s），"
-                f"拒绝启动预热（{scope_desc}）"
+                f"校验历史脏标记超时（>{HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS:.1f}s），拒绝启动预热（{scope_desc}）"
             ) from exc
 
     @staticmethod

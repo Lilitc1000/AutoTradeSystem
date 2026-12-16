@@ -20,7 +20,7 @@
 1. 质量门禁只覆盖 lint/类型，**不覆盖死代码、重复、循环依赖、文件体量、依赖方向**；
 2. 存量债没有冻结基线，新增代码可以继续加厚巨型文件与重复实现；
 3. 后端 `processes/` 与 `trading/application/` 存在业务编排落位偏差，前端 `api/` 存在重复封装；
-4. 质量工具已在 devDeps/镜像落地（vulture / import-linter / jscpd / knip / ESLint / madge / Prettier）；当前门禁状态：后端 vulture 与 naming_comments、docs_check 在 ratchet/CI，前端 `npm run quality`（format:check/madge/knip/lint）在 CI；前端 knip 已清零、Prettier 已全量覆盖（含 `BacktestDetailHeader` 样式外置）；前端工具链已升级 Vite 8 / Vitest 5 / vue-tsc 3，`npm audit` 与 `npm audit --omit=dev` 均为 0（`js-beautify` 子依赖用 overrides 消除上游 audit）。
+4. 质量工具已在 devDeps/镜像落地（vulture / import-linter / jscpd / knip / ESLint / madge / Prettier）；当前门禁状态：pre-commit 仅查 staged 且 fail-closed（工具/脚本缺失或失败一律非 0）；pre-push 为本地完整门禁（后端 pytest/mypy/ratchet、前端 ratchet/quality/vue-tsc/test/build）；GitHub Actions `.github/workflows/ci.yml` 权威执行 `ratchet.sh backend|frontend`、ruff、mypy `--warn-unused-ignores`、pytest、前端 quality/vue-tsc/test/build、frontend 与 root lockfile `npm audit`。E2E 依赖隔离栈与真实账号，保持批次门禁/T3 lane，不在基础 CI。前端 knip 已清零、Prettier 已全量覆盖（含 `BacktestDetailHeader` 样式外置）；前端工具链已升级 Vite 8 / Vitest 5 / vue-tsc 3，`npm audit` 与 `npm audit --omit=dev` 均为 0（`js-beautify` 子依赖用 overrides 消除上游 audit）。
 
 ---
 
@@ -159,10 +159,10 @@
 2. **双轨规则**：
    - **存量轨**：baseline 只减不增，不要求一次清零；
    - **新增/被改轨**：新文件与 diff 触碰到的文件适用更严格规则（见 §3.3）。
-3. **门禁点**：
-   - `pre-commit`：只检查 staged 文件（快，容器优先）；
-   - CI：全量检查 + baseline 比对（权威）；
-   - `pre-push`：兜底全量（沿用现有 pre-push 模式）。
+3. **门禁分层**：
+   - `pre-commit`：只检查 staged 命中文件（快，容器优先），工具/脚本缺失或检查失败一律非 0（UNC/跨文件系统直接失败）；
+   - `pre-push`：本地完整门禁（容器优先/本机兜底）：后端 pytest（强制 `DATABASE_URL` 为 `*_test` 测试库、校验 `REDIS_URL`、拦截 `warnings summary`，`-o addopts='' -q`）+ `mypy --warn-unused-ignores src` + `ratchet.sh backend`，前端 `ratchet.sh frontend` + quality + `vue-tsc` + test + build；缺测试库/Redis/工具/容器/依赖同样非 0；UNC/跨文件系统直接失败；
+   - CI（`.github/workflows/ci.yml`）：权威全量检查 + baseline 比对，含 backend/frontend ratchet、前端 build 与 frontend/root lockfile `npm audit`；backend job 提供 postgres/redis services 并注入 `*_test` 库与 Redis 环境，真实运行连库用例；workflow/服务统一 `TZ=Asia/Shanghai`，pytest 前断言 PostgreSQL 会话时区并拦截 `warnings summary`；网络审计只在此权威执行。E2E 保持批次门禁/T3 手动 lane，不在基础 CI。
 4. **fail-closed**：工具缺失、baseline 损坏、指标上升一律失败；禁止静默跳过或把空 baseline 当通过。
 
 ### 3.2 指标与门禁规则
@@ -292,8 +292,8 @@ scripts/quality/
 
 **接入点：**
 
-- `.husky/pre-commit`：ruff/mypy/vue-tsc + noqa/typeignore/suppression/docs（按 staged 路径触发）+ naming_comments（backend/frontend staged）；宿主无工具时明确失败或按 §6 的渐进策略处理；
-- `.github/workflows/ci.yml`：后端质量策略（noqa/typeignore/naming_comments/docs_check/vulture）+ 前端 lint/madge/type/test；完整 ratchet 仍为本地/后续 CI 扩展入口；
+- `.husky/pre-commit`：ruff/mypy（`--warn-unused-ignores`）/vue-tsc/Prettier + noqa/typeignore/suppression/docs（按 staged 路径触发）+ naming_comments（backend/frontend staged）；工具/脚本缺失或检查失败一律非 0 并输出修复提示（UNC/跨文件系统直接失败），不静默跳过；
+- `.github/workflows/ci.yml`：workflow 顶层 `TZ=Asia/Shanghai`（postgres/redis service 同步 `TZ`）；backend job 跑 ruff、`bash scripts/quality/ratchet.sh backend`（duplication 依赖 frontend `npm ci` 提供的 `frontend/node_modules/.bin/jscpd`）、`mypy --warn-unused-ignores src`，配置 postgres/redis services 与 `ATS_TEST_DATABASE_URL`/`DATABASE_URL`（均为 `*_test`）/ `REDIS_URL`，pytest 前用 asyncpg 执行 `ALTER DATABASE ... SET timezone='Asia/Shanghai'` 并以新会话断言时区，避免连库/Redis 用例静默 skip；pytest 捕获日志并拦截 `warnings summary`；frontend job 跑 `bash scripts/quality/ratchet.sh frontend`、`npm run quality`、`npx vue-tsc -b`、`npm test`、`npm run build`、frontend `npm audit` 与 root lockfile `npm audit --package-lock-only`。E2E 不在基础 CI（见 §3.1）；
 - `scripts/README.md` 登记 `scripts/quality/`；
 - `backend/pyproject.toml` dev 组加 `vulture`、`import-linter`；
 - `frontend/package.json` 加 `lint`/`quality` scripts 与 devDeps；
@@ -661,7 +661,7 @@ API/DB/交易状态机/账号隔离/时区口径未改。
     与 `--staged`/`--base` 同用或在 CI/pre-commit 环境使用直接失败。
   - 自测：`python3 scripts/quality/tests/test_noqa_policy.py`（仅标准库负向用例）。
 - **前端**：现状 `eslint-disable` 为 0，`@typescript-eslint/ban-ts-comment` 已要求
-  description；CI 暂无前端 lint job（仅 ruff/mypy/pytest），列为后续项，本批不改前端。
+  description；CI frontend job 已跑 `npm run quality`（含 lint）。
 
 ### 3.17 WQ-B1 SLF001 收口与启用（2026-12-12）
 
@@ -1144,7 +1144,7 @@ ratchet/pre-commit/CI + 本文档。只改注释与质量脚本，不改业务�
     `typeignore_policy.py check --scope all`（透传 `--staged`/`--base`），`baseline` 子命令
     同步维护（固定六范围全量，不接受 `--scope`）；
   - `.husky/pre-commit` 对 staged Python 文件调用 `check --staged`（缺 python/脚本时 fail-closed）；
-  - `.gitlab-ci.yml` 的 `ruff` job 增加 `check --scope all`。
+  - `.github/workflows/ci.yml` 的 backend job 通过 `bash scripts/quality/ratchet.sh backend` 调用 `typeignore_policy.py check --scope all`。
 - **命令与结果**：
   - `python3 scripts/quality/typeignore_policy.py check`（默认 scope all）→ **0**；
   - `python3 scripts/quality/typeignore_policy.py baseline` → **0**（幂等）；
@@ -1157,7 +1157,7 @@ ratchet/pre-commit/CI + 本文档。只改注释与质量脚本，不改业务�
     （合法/无原因/无 code/total 增长/staged/baseline 幂等/report JSON）。
 - **剩余风险**：359 条存量 type ignore 尚未逐类重写原因（TYPE-B/C 后续处理）；tests 未纳入
   项目 mypy，unused 检查依赖 `--explicit-package-bases` 的临时扫描，未来 tests 纳入 mypy 时
-  需重评；CI 的 `mypy` job 未启 `--warn-unused-ignores`，unused 复发靠人工/后续批次扫描。
+  需重评；CI 与 pre-push 的 mypy 已启用 `--warn-unused-ignores src`，unused ignore 复发会被门禁拦截。
 
 ### 3.27 WQ-TYPE-B 存量 type ignore 补具体原因（2026-12-12）
 
@@ -2010,7 +2010,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 
 | 阶段 | 涉及文件/模块 | 是否改业务代码 | 顺序 |
 |---|---|---|---|
-| G-01-B | `backend/pyproject.toml`、`frontend/package.json`、root `package.json`、`.gitlab-ci.yml`、`.husky/pre-commit`、`scripts/quality/**`、`scripts/README.md` | 否 | 1 |
+| G-01-B | `backend/pyproject.toml`、`frontend/package.json`、root `package.json`、`.github/workflows/ci.yml`、`.husky/pre-commit`、`scripts/quality/**`、`scripts/README.md` | 否 | 1 |
 | G-01-C | 同上 + eslint/knip/import-linter 配置 + 22 处 infra→app 登记（存量例外，G-01-E 下沉） | 否（仅依赖整理） | 2 |
 | G-01-D | `scripts/quality/file_size.py`、`test_helpers.py`、`duplication.py`、jscpd 配置、baseline JSON、hooks | 否 | 2（可与 C 并行） |
 | G-01-E | `trading/router/trading.py`、`processes/trade_gateway.py`、`processes/strategy_core.py`、`trading/application/*` | 是（重构，行为不变） | 3 |
@@ -2024,7 +2024,8 @@ external = ["PLC", "PLR", "PLW", "S102"]
 
 | 场景 | 行为 |
 |---|---|
-| 工具未安装 | CI：失败（`quality` stage 红）；本地 pre-commit：容器可用则失败；宿主不可用则明确警告并让 pre-push 失败。**禁止打印“跳过”后当通过**。 |
+| 工具/依赖未安装 | CI：对应 job 失败（红）；本地 pre-commit：容器不可用且本机缺工具/脚本时非 0，输出启动容器/安装依赖提示（UNC/跨文件系统直接非 0）；pre-push：容器或本机依赖缺失非 0，输出修复路径。**禁止“明确警告后继续”或“跳过当通过”**。 |
+| 后端测试库/Redis 未配置 | pre-push：容器内（`/.dockerenv`）自动安全加载 `.devcontainer/.env`，仍无满足 `*_test` 的 `DATABASE_URL`/`ATS_TEST_DATABASE_URL` 或 `REDIS_URL` 时非 0 并提示启动 devcontainer/导出测试环境，不得降级为 pytest skip 通过；CI：backend job 使用 postgres/redis services 与 `*_test` 环境，测试库/Redis 不可用即 job 红。 |
 | baseline 文件缺失/JSON 损坏 | 失败，提示运行 `ratchet.sh baseline`；不得按空 baseline 放行。 |
 | 指标高于 baseline | 失败，输出超限文件/指标/差值；要求拆分或显式更新 baseline（需 reviewer 批准）。 |
 | `--update` 无确认 | 失败；更新 baseline 必须显式参数并附 reason，提交信息写 `Refs: G-01`。 |
@@ -2044,7 +2045,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 | 批次 | 范围 | 依赖 | 主要交付物 | 验收要点 | 停止条件 |
 |---|---|---|---|---|---|
 | **G-01-B** 工具落位与基线冻结（低风险） | 安装 vulture/import-linter/eslint/knip/jscpd/madge；建 `scripts/quality/`；生成 baseline；CI 先 report-only；文档与 hooks 骨架 | A 批准 | 工具版本锁定；`ratchet.sh baseline` 幂等；baseline 入库；CI 能跑 | QG-01、QG-02、QG-14 | 工具要求改业务代码才能跑通 → 停，登记例外 |
-| **G-01-C** lint/类型/依赖/死代码硬门禁（低-中） | ruff/mypy 全量硬门禁（已绿）；import-linter 契约；vulture/knip/eslint/madge baseline；22 处 infra→app 全部登记（不伪造修复，G-01-E 下沉）；hooks 从 warn 切 block | B | 全量 `ratchet.sh check` 退出 0；故意注入违规退出非 0；CI `quality` stage 生效 | QG-03、QG-05、QG-06、QG-07、QG-11 | 存量规则无法稳定表达/误报 > 20% → 降为 report 并记录，不绕过 |
+| **G-01-C** lint/类型/依赖/死代码硬门禁（低-中） | ruff/mypy 全量硬门禁（已绿）；import-linter 契约；vulture/knip/eslint/madge baseline；22 处 infra→app 全部登记（不伪造修复，G-01-E 下沉）；hooks 全程 fail-closed（pre-commit staged + pre-push 本地完整） | B | 全量 `ratchet.sh check` 退出 0；故意注入违规退出非 0；CI `.github/workflows/ci.yml` backend/frontend jobs 生效 | QG-03、QG-05、QG-06、QG-07、QG-11 | 存量规则无法稳定表达/误报 > 20% → 降为 report 并记录，不绕过 |
 | **G-01-D** 体量与重复 ratchet（低-中；2026-12-06 已落地 file_size/test_helpers/duplication + baseline） | `file_size.py`、jscpd、noqa/type ignore 计数、测试 helper 重复检测；接入 staged/CI | B（C 可并行） | 新文件超限被拒；冻结文件净增被拒；重复块/helper 增量被拒 | QG-04、QG-08、QG-09、QG-10 | 阈值导致正常业务无法提交（误报 > 20%）→ 调整阈值并记录 |
 | **G-01-E** 后端结构性债务拆分（高风险） | E1 `router/trading.py` 按资源拆；E2 `trade_gateway`/`strategy_core` 业务下沉；E3 `strategy_live_runtime`/`strategy_service`/`protective_order_service` 拆分 | C、D | 每子批一个 commit；行为不变；体量下降；无新增 import 违规 | QG-11、QG-12、QG-15 | 需要改契约/DB/状态机 → 回 architect 出设计页，不顺手改 |
 | **G-01-F** 前端债务收敛（中-高） | F1 `api/*` 统一 `apiRequest` + 重复类型；F2 格式化函数收敛；F3 `tests/helpers/` 集中；F4 按 feature 触碰即迁；F5 大组件拆分 | D | 每子批一个 commit；vue-tsc 0；相关 vitest/E2E 绿；无新增重复/未用导出 | QG-12、QG-13、QG-16 | 影响路由/UI 行为 → 回 ui/architect；新增 feature 超出 architecture §5 → 先改架构 |
@@ -2089,7 +2090,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 | 编号 | 验收项 | 命令 / 操作 | 通过判定 |
 |---|---|---|---|
 | QG-01 | 工具与 baseline 可复现 | `bash scripts/quality/ratchet.sh baseline --check` | 退出 0；连续两次生成结果一致；baseline 文件已入库 |
-| QG-02 | 新代码 lint/类型零错误 | `cd backend && .venv/bin/ruff check src tests --no-cache && .venv/bin/mypy src`；`cd frontend && npx vue-tsc -b` | 全部退出 0 |
+| QG-02 | 新代码 lint/类型零错误 | `cd backend && .venv/bin/ruff check src tests --no-cache && .venv/bin/mypy --warn-unused-ignores src`；`cd frontend && npx vue-tsc -b` | 全部退出 0 |
 | QG-03 | 新增文件体量上限 | 临时新增 601 行 Python / 501 行 Vue 文件，`git add` 后跑 `bash scripts/quality/ratchet.sh check --staged` | 退出非 0，指出文件与超限行数；删除临时文件后恢复 0 |
 | QG-04 | 存量冻结文件净增被拒 | 对 > 3000 行文件追加 1 行，`git add` 后跑 `check --staged` | 退出非 0；还原后 0 |
 | QG-05 | 依赖方向契约 | `cd backend && .venv/bin/lint-imports` | 退出 0；新增 `infrastructure → application` 时退出非 0 |
@@ -2098,7 +2099,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 | QG-08 | 无新增重复块 | `python3 scripts/quality/duplication.py check --scope all`（或 `ratchet.sh check`） | `clones`/`duplicated_lines` 不高于 baseline；`percentage` 仅记录（绝对量同步上升时作失败证据）；`lines`/`sources` 仅记录 |
 | QG-09 | 抑制注释只减不增 | `bash scripts/quality/ratchet.sh check` | `noqa`/`type: ignore` 计数 ≤ baseline |
 | QG-10 | 测试 helper 不重复 | `python3 scripts/quality/test_helpers.py check --scope all`（或 `ratchet.sh check`） | 新增同名重复定义 = 0；存量次数只减不增 |
-| QG-11 | CI 质量门禁 | GitLab pipeline `quality` stage | 干净树绿；注入违规红 |
+| QG-11 | CI 质量门禁 | GitHub Actions `.github/workflows/ci.yml`（backend/frontend jobs；含 ratchet、build、audit） | 干净树绿；注入违规红 |
 | QG-12 | 重构不改变行为 | `bash scripts/agent/test.sh r0f`；受影响 E2E | `0 failed, 0 error`；无 warnings summary；E2E 全绿 |
 | QG-13 | 前端无裸 fetch / 统一 client | `bash scripts/quality/ratchet.sh check`（bare-fetch 指标）；`rg 'fetch\\(' frontend/src --glob '!api/client.ts'` 仅用于定位存量 | 计数 ≤ baseline；新增文件 0 |
 | QG-14 | 工具版本一致 | `docker exec devcontainer-app-1 ruff --version` 与 CI 镜像 | 版本一致；不一致即失败 |
@@ -2124,8 +2125,7 @@ external = ["PLC", "PLR", "PLW", "S102"]
 
 1. **文件体量阈值**：Python 新增 600 行、测试 800、Vue/TS 500，被改文件 +100/+80，是否接受？
    是否需要按目录分档（如 `router/` 和 `processes/` 更严）？
-2. **pre-commit 强度**：当前 hooks 在工具缺失时是 warn；Ratchet 是否改为 container-first + fail-closed？
-   宿主无工具时是否允许“警告但 pre-push 兜底”？
+2. **pre-commit 强度（已按 fail-closed 落地）**：pre-commit 只查 staged，但工具/脚本缺失或检查失败一律非 0（容器优先/本机兜底；UNC/跨文件系统直接失败）；pre-push 为本地完整门禁（缺环境非 0）；CI 权威执行 ratchet/build/audit。宿主无工具须启动 devcontainer 或安装依赖，不放行。
 3. **依赖变更窗口**：`vulture`/`import-linter` 加入 `pyproject.toml` 需重建 10 服务共用镜像；
    是否批准在 G-01-B 维护窗口执行？
 4. **`infrastructure → application`**：G-01-C 实测共 22 处（G-01-B 只登记 6 处，漏登 16 处）。

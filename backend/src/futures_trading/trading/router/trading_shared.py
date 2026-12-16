@@ -97,7 +97,7 @@ async def account_environment(account_id: int | None) -> str | None:
 
 
 async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[str, Any]]:
-    """trades JOIN orders → projections 输入 dict 列表（按 ts 正序）。
+    """trades JOIN orders → projections 输入 dict 列表（按 ts、Trade.id 正序）。
 
     账号归属以 ``coalesce(Trade.account_id, Order.account_id)`` 为准。
     不能用 OR 匹配两侧——否则「订单 A + 成交 B」这类不一致历史行会同时出现
@@ -108,7 +108,7 @@ async def _load_trade_dicts(account_ids: list[int] | None = None) -> list[dict[s
     跨账号取数时绝不能把不同账号的同合约持仓合并/互抵。
     """
     async with _session() as session:
-        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts)
+        stmt = select(Trade, Order).join(Order, Trade.order_pk == Order.id).order_by(Trade.ts, Trade.id)
         if account_ids is not None:
             stmt = stmt.where(func.coalesce(Trade.account_id, Order.account_id).in_(account_ids))
         result = await session.execute(stmt)

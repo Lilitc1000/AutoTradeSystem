@@ -341,8 +341,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 
 ## GitHub Actions 与云端凭据（2026-12-13）
 
-- CI 模板：`.github/workflows/ci.yml`，只跑 backend/frontend lint、mypy、pytest、Vitest；
-  **不放任何部署凭据**。
+- CI 模板：`.github/workflows/ci.yml`：workflow/服务统一 `TZ=Asia/Shanghai`；backend job 带 postgres/redis 测试服务并注入 `*_test` 测试库/Redis 环境，pytest 前用 asyncpg 设置并断言 PostgreSQL 会话时区 `Asia/Shanghai`，跑 ruff、`ratchet.sh backend`、`mypy --warn-unused-ignores src`、pytest（日志捕获并拦截 `warnings summary`）；frontend job 跑 `ratchet.sh frontend`、`npm run quality`、`npx vue-tsc -b`、`npm test`、`npm run build`、frontend `npm audit` 与 root lockfile `npm audit --package-lock-only`；E2E 保持批次门禁/T3 手动 lane，不在基础 CI；**不放任何部署凭据**。
 - 部署必须独立 workflow，并绑定 GitHub `environment: production`（required reviewers +
   branch/tag 限制）；禁止在 `pull_request` / `pull_request_target` 中注入生产 secrets。
 - 服务器地址/用户名放 GitHub **Variables**（如 `DEPLOY_HOST`/`DEPLOY_USER`）；

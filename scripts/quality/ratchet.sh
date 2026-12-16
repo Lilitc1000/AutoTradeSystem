@@ -115,9 +115,6 @@ run_ui_copy() {
 run_docs_check() {
   "$PYTHON" "$SCRIPT_DIR/docs_check.py" check
 }
-run_docs_check() {
-  "$PYTHON" "$SCRIPT_DIR/docs_check.py" check
-}
 
 run_frontend_boundaries_baseline() {
   local args=()
@@ -189,7 +186,6 @@ run_backend() {
   run_domain_registry || status=1
   run_module_boundaries || status=1
   run_import_contract || status=1
-  run_docs_check || status=1
   run_docs_check || status=1
   run_vulture || status=1
   return "$status"

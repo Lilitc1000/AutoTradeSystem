@@ -1,77 +1,259 @@
 #!/usr/bin/env bash
-# pre-push：推送前全量测试 + 类型检查（保险闸——容器优先，本机兜底；
-#           无可用环境时明确警告并继续，但不允许静默跳过）
+# pre-push：本地完整门禁（fail-closed；容器优先，本机兜底）
 #
-# 为什么放 pre-push 而不是 pre-commit：全量 pytest ~20s，放提交时会太吵；
-# 推送是代码离开本机的最后关口，值得跑一遍。
-# mypy 与 pre-commit 的检查保持一致，推送前再兜一次类型门禁。
+# 为什么放 pre-push 而不是 pre-commit：全量 pytest/Vitest 较慢，放提交时会太吵；
+# 推送是代码离开本机的最后关口，必须跑完整本地门禁。
+# 后端：全量 pytest（强制 *_test 测试库 URL 与 REDIS_URL，拦截 warnings summary）、
+#       mypy --warn-unused-ignores src、ratchet.sh backend；
+# 前端：ratchet.sh frontend、npm run quality、npx vue-tsc -b、npm test、npm run build。
+# 网络型 npm audit 只在 CI 权威执行（避免离线推送被阻塞）；E2E 保持批次门禁/T3 lane。
+# 任何必需工具/容器/依赖/测试库缺失或检查失败一律非 0，并输出可操作的修复提示。
 
 set -u
 
-cd "$(git rev-parse --show-toplevel)" || exit 1
+ROOT="$(git rev-parse --show-toplevel)" || {
+    echo "[gate][error] 无法定位仓库根目录，推送前门禁 fail-closed" >&2
+    exit 1
+}
+cd "$ROOT" || exit 1
+
+# Windows git 通道（UNC/跨文件系统 cwd）下容器/仓库路径不可靠——fail-closed（同 pre-commit）。
+case "$PWD" in
+    //*|/mnt/*)
+        echo "[gate][error] UNC/跨文件系统环境（$PWD），推送前门禁不可用。" >&2
+        echo "[gate][error] 请在 WSL 仓库路径下用 WSL git 推送（或改用 devcontainer 内 git）；门禁不放行。" >&2
+        exit 1
+        ;;
+esac
 
 CONTAINER="devcontainer-app-1"
 container_running() {
+    command -v docker >/dev/null 2>&1 || return 1
     docker info >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"
 }
 
-if container_running; then
-    # docker.exe 不支持 UNC 工作目录——先切本地盘
-    case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
+status=0
+fail_msg() {
+    echo "[gate][error] $*" >&2
+    status=1
+}
 
-    echo "[gate] 后端全量测试（容器内 pytest）..."
-    if ! docker exec -w /workspace/backend "$CONTAINER" \
-        bash -c 'PYTHONPATH=src python3 -m pytest tests -q'; then
-        echo "[gate] 测试未通过，推送被阻止"
-        exit 1
+PYTEST_LOG_DIR="${ATS_AGENT_LOG_DIR:-/tmp/ats-agent}"
+if ! mkdir -p "$PYTEST_LOG_DIR"; then
+    echo "[gate][error] 无法创建日志目录 $PYTEST_LOG_DIR（权限问题请修复该目录归属后重试）" >&2
+    exit 1
+fi
+PYTEST_LOG="$PYTEST_LOG_DIR/pre-push-pytest.log"
+
+handle_backend_pytest() {
+    local rc="$1"
+    local failed=0
+    if grep -q 'warnings summary' "$PYTEST_LOG"; then
+        echo "[gate][error] 后端测试产生 warnings summary（完整日志：$PYTEST_LOG）" >&2
+        echo "[gate] 能修则修；第三方不可修须在 backend/pyproject.toml 定向过滤并注明原因（docs/agents/test.md）" >&2
+        fail_msg "后端测试存在 warnings summary，门禁失败"
+        failed=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        tail -n 80 "$PYTEST_LOG" >&2
+        fail_msg "后端全量测试失败（exit=$rc，完整日志：$PYTEST_LOG）：修复测试/测试环境后重试（不要 --no-verify）"
+        failed=1
+    fi
+    if [ "$failed" -eq 0 ]; then
+        echo "[gate] 后端全量测试通过（日志：$PYTEST_LOG）"
+    fi
+}
+
+if container_running; then
+    echo "[gate] 环境: 容器 $CONTAINER"
+
+    # 后端环境预检：缺工具立即报错并跳过后续后端命令，避免一连串难懂的失败。
+    if docker exec -w /workspace/backend "$CONTAINER" sh -lc \
+        'python3 -c "import pytest, mypy" >/dev/null 2>&1 && command -v vulture >/dev/null 2>&1 && command -v lint-imports >/dev/null 2>&1'; then
+        echo "[gate] 后端全量测试（容器内 pytest，强制 *_test 库与 Redis 环境）..."
+        backend_pytest_rc=0
+        docker exec -w /workspace "$CONTAINER" bash -c '
+            set -u
+            if [ -r /workspace/scripts/agent/common.sh ]; then
+                source /workspace/scripts/agent/common.sh
+                if [ -f /.dockerenv ]; then load_devcontainer_env || true; fi
+            else
+                echo "[gate][error] 缺少 /workspace/scripts/agent/common.sh，无法安全加载测试库/Redis 环境" >&2
+                exit 2
+            fi
+            export DATABASE_URL="${ATS_TEST_DATABASE_URL:-${DATABASE_URL:-}}"
+            db_name="${DATABASE_URL##*/}"
+            db_name="${db_name%%\?*}"
+            case "$db_name" in
+                *_test) ;;
+                *) echo "[gate][error] 测试库 URL 必须指向 *_test 库；请启动 devcontainer-app-1 或导出 ATS_TEST_DATABASE_URL（*_test 库）" >&2; exit 2 ;;
+            esac
+            if [ -z "${REDIS_URL:-}" ]; then
+                echo "[gate][error] 未配置 REDIS_URL；请启动 devcontainer 或导出测试环境 REDIS_URL（不得静默跳过 Redis 用例）" >&2
+                exit 3
+            fi
+            cd /workspace/backend || exit 1
+            PYTHONPATH=src python3 -m pytest tests -o addopts="" -q
+        ' > "$PYTEST_LOG" 2>&1 || backend_pytest_rc=$?
+        handle_backend_pytest "$backend_pytest_rc"
+
+        echo "[gate] 后端类型检查（容器内 mypy --warn-unused-ignores src）..."
+        if ! docker exec -w /workspace/backend "$CONTAINER" \
+            python3 -m mypy --warn-unused-ignores src; then
+            fail_msg "后端类型检查失败：修复类型错误后重试"
+        fi
+
+        echo "[gate] 后端质量 ratchet（容器内 ratchet.sh backend）..."
+        if ! docker exec -w /workspace "$CONTAINER" \
+            bash scripts/quality/ratchet.sh backend; then
+            fail_msg "后端质量 ratchet 失败：按上方输出修复；不得更新 baseline 掩盖上升"
+        fi
+    else
+        fail_msg "容器内缺少后端门禁依赖（pytest/mypy/vulture/lint-imports）：请安装 backend[dev] 或按 docs/agents/ops.md 重建 devcontainer-app:latest"
     fi
 
-    echo "[gate] 后端类型检查（容器内 mypy src）..."
-    if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m mypy src; then
-        echo "[gate] 类型检查未通过，推送被阻止"
-        exit 1
+    # 前端依赖预检：ratchet/quality/type/test/build 所需本地工具。
+    frontend_missing="$(docker exec -w /workspace/frontend "$CONTAINER" sh -lc \
+        'missing=""; for tool in jscpd prettier madge knip eslint vue-tsc vitest vite; do [ -x "node_modules/.bin/$tool" ] || missing="$missing $tool"; done; command -v node >/dev/null 2>&1 || missing="$missing node"; command -v npm >/dev/null 2>&1 || missing="$missing npm"; printf "%s" "$missing"')" || \
+        frontend_missing="node_modules/.bin（容器检查失败）"
+    frontend_missing="${frontend_missing# }"
+    if [ -n "$frontend_missing" ]; then
+        fail_msg "容器内缺少前端依赖工具: $frontend_missing；请在 frontend 执行 npm ci 后重试（或重建 devcontainer-app:latest）"
+    else
+        echo "[gate] 前端质量 ratchet（容器内 ratchet.sh frontend）..."
+        if ! docker exec -w /workspace "$CONTAINER" \
+            bash scripts/quality/ratchet.sh frontend; then
+            fail_msg "前端质量 ratchet 失败：按上方输出修复"
+        fi
+
+        echo "[gate] 前端 quality（容器内 npm run quality）..."
+        if ! docker exec -w /workspace/frontend "$CONTAINER" npm run quality; then
+            fail_msg "前端 quality 失败（format/madge/knip/lint）：修复后重试"
+        fi
+
+        echo "[gate] 前端类型检查（容器内 npx vue-tsc -b）..."
+        if ! docker exec -w /workspace/frontend "$CONTAINER" npx vue-tsc -b; then
+            fail_msg "前端类型检查失败：修复后重试"
+        fi
+
+        echo "[gate] 前端单元测试（容器内 npm test）..."
+        if ! docker exec -w /workspace/frontend "$CONTAINER" npm test; then
+            fail_msg "前端单元测试失败：修复后重试"
+        fi
+
+        echo "[gate] 前端构建（容器内 npm run build）..."
+        if ! docker exec -w /workspace/frontend "$CONTAINER" npm run build; then
+            fail_msg "前端构建失败：修复后重试"
+        fi
     fi
 else
-    ran_pytest=0
-    ran_mypy=0
+    echo "[gate] 环境: 本机（未检测到运行中的 $CONTAINER）"
 
-    if command -v pytest >/dev/null 2>&1 && python3 -c 'import futures_trading' 2>/dev/null; then
-        echo "[gate] 后端全量测试（本机 pytest）..."
-        if ! (cd backend && PYTHONPATH=src python3 -m pytest tests -q); then
-            echo "[gate] 测试未通过，推送被阻止"
-            exit 1
-        fi
-        ran_pytest=1
-    elif python3 -c 'import pytest' 2>/dev/null && python3 -c 'import futures_trading' 2>/dev/null; then
-        echo "[gate] 后端全量测试（本机 pytest，python -m）..."
-        if ! (cd backend && PYTHONPATH=src python3 -m pytest tests -q); then
-            echo "[gate] 测试未通过，推送被阻止"
-            exit 1
-        fi
-        ran_pytest=1
+    backend_python=""
+    if [ -x "$ROOT/backend/.venv/bin/python" ] && \
+        (cd "$ROOT/backend" && PYTHONPATH=src "$ROOT/backend/.venv/bin/python" -c 'import pytest, futures_trading' >/dev/null 2>&1); then
+        backend_python="$ROOT/backend/.venv/bin/python"
+    elif command -v python3 >/dev/null 2>&1 && \
+        (cd "$ROOT/backend" && PYTHONPATH=src python3 -c 'import pytest, futures_trading' >/dev/null 2>&1); then
+        backend_python="python3"
     fi
 
-    if command -v mypy >/dev/null 2>&1; then
-        echo "[gate] 后端类型检查（本机 mypy src）..."
-        if ! (cd backend && mypy src); then
-            echo "[gate] 类型检查未通过，推送被阻止"
-            exit 1
+    if [ -z "$backend_python" ]; then
+        fail_msg "未找到可运行 pytest 的后端 Python 环境：请启动 devcontainer-app-1，或在 backend 安装开发依赖（python3 -m venv .venv && backend/.venv/bin/pip install -e 'backend[dev]'）"
+    else
+        echo "[gate] 后端全量测试（本机 pytest，强制 *_test 库与 Redis 环境）..."
+        backend_pytest_rc=0
+        (
+            set -u
+            if [ -r "$ROOT/scripts/agent/common.sh" ]; then
+                source "$ROOT/scripts/agent/common.sh"
+                if [ -f /.dockerenv ]; then load_devcontainer_env || true; fi
+            else
+                echo "[gate][error] 缺少 scripts/agent/common.sh，无法安全加载测试库/Redis 环境" >&2
+                exit 2
+            fi
+            export DATABASE_URL="${ATS_TEST_DATABASE_URL:-${DATABASE_URL:-}}"
+            db_name="${DATABASE_URL##*/}"
+            db_name="${db_name%%\?*}"
+            case "$db_name" in
+                *_test) ;;
+                *) echo "[gate][error] 测试库 URL 必须指向 *_test 库；请启动 devcontainer-app-1 或导出 ATS_TEST_DATABASE_URL（*_test 库）" >&2; exit 2 ;;
+            esac
+            if [ -z "${REDIS_URL:-}" ]; then
+                echo "[gate][error] 未配置 REDIS_URL；请启动 devcontainer 或导出测试环境 REDIS_URL（不得静默跳过 Redis 用例）" >&2
+                exit 3
+            fi
+            cd "$ROOT/backend" || exit 1
+            PYTHONPATH=src "$backend_python" -m pytest tests -o addopts="" -q
+        ) > "$PYTEST_LOG" 2>&1 || backend_pytest_rc=$?
+        handle_backend_pytest "$backend_pytest_rc"
+
+        echo "[gate] 后端质量 ratchet（本机 ratchet.sh backend）..."
+        if ! bash "$ROOT/scripts/quality/ratchet.sh" backend; then
+            fail_msg "后端质量 ratchet 失败：按上方输出修复；本机缺 vulture/lint-imports 时请安装 backend[dev] 或启动 devcontainer-app-1"
         fi
-        ran_mypy=1
-    elif python3 -c 'import mypy' 2>/dev/null; then
-        echo "[gate] 后端类型检查（本机 mypy src，python -m）..."
-        if ! (cd backend && python3 -m mypy src); then
-            echo "[gate] 类型检查未通过，推送被阻止"
-            exit 1
-        fi
-        ran_mypy=1
     fi
 
-    if [ "$ran_pytest" -eq 0 ] || [ "$ran_mypy" -eq 0 ]; then
-        [ "$ran_pytest" -eq 0 ] && echo "[gate][warn] 无测试环境（容器未运行/本机无 pytest 依赖），未执行全量测试"
-        [ "$ran_mypy" -eq 0 ] && echo "[gate][warn] 无 mypy 环境（容器未运行/本机未装），未执行类型检查"
-        echo "[gate][warn] 推送继续，但上述门禁未验证——请自行确认（本机请用 devcontainer 或安装依赖）"
+    if [ -x "$ROOT/backend/.venv/bin/python" ] && \
+        (cd "$ROOT/backend" && "$ROOT/backend/.venv/bin/python" -c 'import mypy' >/dev/null 2>&1); then
+        echo "[gate] 后端类型检查（本机 mypy --warn-unused-ignores src）..."
+        if ! (cd "$ROOT/backend" && "$ROOT/backend/.venv/bin/python" -m mypy --warn-unused-ignores src); then
+            fail_msg "后端类型检查失败：修复类型错误后重试"
+        fi
+    elif command -v mypy >/dev/null 2>&1; then
+        echo "[gate] 后端类型检查（本机 mypy --warn-unused-ignores src）..."
+        if ! (cd "$ROOT/backend" && mypy --warn-unused-ignores src); then
+            fail_msg "后端类型检查失败：修复类型错误后重试"
+        fi
+    elif command -v python3 >/dev/null 2>&1 && python3 -c 'import mypy' >/dev/null 2>&1; then
+        echo "[gate] 后端类型检查（本机 python3 -m mypy --warn-unused-ignores src）..."
+        if ! (cd "$ROOT/backend" && python3 -m mypy --warn-unused-ignores src); then
+            fail_msg "后端类型检查失败：修复类型错误后重试"
+        fi
+    else
+        fail_msg "无 mypy 环境（容器未运行且本机未装）：请启动 devcontainer-app-1，或安装 backend 开发依赖（pip install -e \"backend[dev]\"）"
+    fi
+
+    frontend_missing=""
+    for tool in jscpd prettier madge knip eslint vue-tsc vitest vite; do
+        [ -x "$ROOT/frontend/node_modules/.bin/$tool" ] || frontend_missing="$frontend_missing $tool"
+    done
+    command -v node >/dev/null 2>&1 || frontend_missing="$frontend_missing node"
+    command -v npm >/dev/null 2>&1 || frontend_missing="$frontend_missing npm"
+    frontend_missing="${frontend_missing# }"
+    if [ -n "$frontend_missing" ]; then
+        fail_msg "缺少前端依赖工具: $frontend_missing；请在 frontend 执行 npm ci 后重试"
+    else
+        echo "[gate] 前端质量 ratchet（本机 ratchet.sh frontend）..."
+        if ! bash "$ROOT/scripts/quality/ratchet.sh" frontend; then
+            fail_msg "前端质量 ratchet 失败：按上方输出修复"
+        fi
+
+        echo "[gate] 前端 quality（本机 npm run quality）..."
+        if ! (cd "$ROOT/frontend" && npm run quality); then
+            fail_msg "前端 quality 失败（format/madge/knip/lint）：修复后重试"
+        fi
+
+        echo "[gate] 前端类型检查（本机 npx vue-tsc -b）..."
+        if ! (cd "$ROOT/frontend" && npx vue-tsc -b); then
+            fail_msg "前端类型检查失败：修复后重试"
+        fi
+
+        echo "[gate] 前端单元测试（本机 npm test）..."
+        if ! (cd "$ROOT/frontend" && npm test); then
+            fail_msg "前端单元测试失败：修复后重试"
+        fi
+
+        echo "[gate] 前端构建（本机 npm run build）..."
+        if ! (cd "$ROOT/frontend" && npm run build); then
+            fail_msg "前端构建失败：修复后重试"
+        fi
     fi
 fi
 
+if [ "$status" -ne 0 ]; then
+    echo "[gate][error] 本地完整门禁未通过，推送被阻止" >&2
+    exit 1
+fi
+echo "[gate] 本地完整门禁通过"
 exit 0

@@ -130,6 +130,16 @@
   真实行情/CTP 用例走真实 lane `scripts/test/run_e2e_real.sh`（显式
   `E2E_ALLOW_PRODUCTION=1` + `E2E_BASE_URL`，只跑 `@real-feed`/`@ctp`，不 seed 测试库）。
   真实环境依赖不得硬塞隔离栈；标签约定与命令细节以 `docs/agents/test.md` 为准。
+  E2E 保持批次门禁/T3 手动 lane，不接入基础 CI `.github/workflows/ci.yml`。
+- **门禁分层（fail-closed）**：`pre-commit` 只查 staged 命中文件，必需工具/脚本缺失或检查失败一律非 0
+  （UNC/跨文件系统直接失败并提示用 WSL git）；`pre-push` 为本地完整门禁（后端全量 pytest 强制
+  `DATABASE_URL` 指向 `*_test` 测试库、校验 `REDIS_URL`、拦截 `warnings summary`（`-o addopts='' -q`）+
+  `mypy --warn-unused-ignores src` + `ratchet.sh backend`；前端 `ratchet.sh frontend` + `npm run quality` +
+  `npx vue-tsc -b` + `npm test` + `npm run build`），容器/测试库/依赖缺失非 0 并给出修复提示；
+  CI `.github/workflows/ci.yml` 为权威（backend/frontend ratchet、build、frontend 与 root lockfile
+  `npm audit` 目标 0；workflow/服务 `TZ=Asia/Shanghai`，backend job 带 postgres/redis services 并注入
+  `*_test` 测试库/Redis 环境，pytest 前断言数据库会话时区、捕获日志拦截 `warnings summary`）。
+  细节见 `docs/agents/quality-baseline.md` 与 `scripts/quality/README.md`。
 - **E2E 文件命名门禁**：`frontend/tests/e2e/*.spec.ts` 用页面/功能语义命名，
   禁止批次号/需求号前缀（`b7_`/`b8_`/`f80_`/`f_iu_`/`iu2_`/`ui_iu_`/`u15_`/`s02_` 等）；
   新增 spec 必须通过 `backend/tests/processes/test_e2e_file_naming.py`（R1b 回归），
