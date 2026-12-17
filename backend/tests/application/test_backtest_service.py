@@ -157,7 +157,7 @@ class TestDateRange:
 
     def test_no_dates_keeps_all_bars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_a, **_k: bars)
         spec = BacktestJobSpec.from_dict({"symbols": ["rb"]})
         loaded = backtest_service._load_range_bars("rb", "day", spec)
         assert loaded == bars
@@ -167,7 +167,7 @@ class TestDateRange:
     ) -> None:
         _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_a, **_k: bars)
         spec = BacktestJobSpec.from_dict(
             {
                 "symbols": ["rb"],
@@ -187,7 +187,7 @@ class TestDateRange:
     ) -> None:
         _extend_calendar_to_2024(_trading_calendar_cache)
         bars = [_bar(START + timedelta(days=offset)) for offset in range(5)]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_a, **_k: bars)
         spec = BacktestJobSpec.from_dict({"symbols": ["rb"], "start_date": "2026-01-08"})
         loaded = backtest_service._load_range_bars("rb", "day", spec)
         assert [bar.ts.date() for bar in loaded] == [
@@ -197,7 +197,7 @@ class TestDateRange:
 
     def test_empty_range_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bars = [_bar(START)]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_a, **_k: bars)
         spec = BacktestJobSpec.from_dict(
             {
                 "symbols": ["rb"],
@@ -210,7 +210,7 @@ class TestDateRange:
 
     def test_single_bar_range_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bars = [_bar(START)]
-        monkeypatch.setattr(backtest_service, "load_bars", lambda *_: bars)
+        monkeypatch.setattr(backtest_service, "load_bars", lambda *_a, **_k: bars)
         spec = BacktestJobSpec.from_dict(
             {
                 "symbols": ["rb"],
@@ -281,7 +281,9 @@ class Demo(Strategy):
         (tmp_path / "roll_events.json").write_text(json.dumps(self._roll_payload()), encoding="utf-8")
         bars_by_interval = {"15m": self._bars(15, 4), "1m": self._bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval])
+        monkeypatch.setattr(
+            backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval]
+        )
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         seen: list[RollEvent] = []
         self.adjust_modes: list[str] = []
@@ -395,7 +397,9 @@ class Demo(Strategy):
 
         bars_by_interval = {"15m": bars(15, 4), "1m": bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval: bars_by_interval[interval])
+        monkeypatch.setattr(
+            backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval]
+        )
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         spec = BacktestJobSpec.from_dict(
             {

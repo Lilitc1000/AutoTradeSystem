@@ -12,7 +12,7 @@ import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -29,6 +29,7 @@ from .....common.trading_calendar import ensure_cache_readable
 from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from .....strategy_sdk import load_strategy, validate_strategy_code
 from ....domain.service.cost_model import CostModel
+from ....domain.service.risk_engine import RiskLimits
 from ....domain.strategy_contract import StrategyContractViolation
 from ....domain.strategy_ir.validator import validate_ir
 from ....domain.strategy_plan.validator import validate_plan
@@ -102,6 +103,12 @@ class BacktestJobSpec:
     risk_per_trade_pct: Decimal
     stop_multiplier: Decimal
     initial_capital: Decimal
+    # 风控软阈值（RiskEngine 规则本身不可关闭；只允许在 (0, 1] 内调阈值）。
+    # 研究/PDF 对齐探针可传 1.0 近似停用熔断（仍保留规则），默认值与
+    # RiskLimits 默认一致；旧任务快照缺字段回落默认。
+    risk_daily_loss_limit_pct: Decimal = Decimal("0.02")
+    risk_slice_drawdown_limit_pct: Decimal = Decimal("0.15")
+    risk_portfolio_drawdown_limit_pct: Decimal = Decimal("0.10")
     strategy_id: str | None = None
     strategy_name: str = ""
     strategy_version: int = 1
@@ -128,6 +135,8 @@ class BacktestJobSpec:
             raise ValidationError("回测品种不能为空")
         roll_adjust = validate_roll_adjust(raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST)
         kind = raw.get("strategy_kind")
+        raw_risk_limits_value = raw.get("risk_limits")
+        raw_risk_limits: dict[str, Any] = raw_risk_limits_value if isinstance(raw_risk_limits_value, dict) else {}
         try:
             return cls(
                 symbols=symbols,
@@ -136,6 +145,15 @@ class BacktestJobSpec:
                 risk_per_trade_pct=Decimal(str(raw.get("risk_per_trade_pct", "0.01"))),
                 stop_multiplier=Decimal(str(raw.get("stop_multiplier", "2"))),
                 initial_capital=Decimal(str(raw.get("initial_capital", "1000000"))),
+                risk_daily_loss_limit_pct=Decimal(
+                    str(raw_risk_limits.get("daily_loss_limit_pct", "0.02"))
+                ),
+                risk_slice_drawdown_limit_pct=Decimal(
+                    str(raw_risk_limits.get("slice_drawdown_limit_pct", "0.15"))
+                ),
+                risk_portfolio_drawdown_limit_pct=Decimal(
+                    str(raw_risk_limits.get("portfolio_drawdown_limit_pct", "0.10"))
+                ),
                 strategy_id=raw.get("strategy_id") or None,
                 strategy_name=str(raw.get("strategy_name") or ""),
                 strategy_version=int(raw.get("strategy_version") or 1),
@@ -162,6 +180,11 @@ class BacktestJobSpec:
             "risk_per_trade_pct": str(self.risk_per_trade_pct),
             "stop_multiplier": str(self.stop_multiplier),
             "initial_capital": str(self.initial_capital),
+            "risk_limits": {
+                "daily_loss_limit_pct": str(self.risk_daily_loss_limit_pct),
+                "slice_drawdown_limit_pct": str(self.risk_slice_drawdown_limit_pct),
+                "portfolio_drawdown_limit_pct": str(self.risk_portfolio_drawdown_limit_pct),
+            },
             "strategy_id": self.strategy_id,
             "strategy_name": self.strategy_name,
             "strategy_version": self.strategy_version,
@@ -194,6 +217,13 @@ class BacktestJobSpec:
             raise ValidationError("单笔风险比例必须在 (0, 1] 区间")
         if self.stop_multiplier <= 0:
             raise ValidationError("止损倍数必须为正")
+        for field, value in (
+            ("daily_loss_limit_pct", self.risk_daily_loss_limit_pct),
+            ("slice_drawdown_limit_pct", self.risk_slice_drawdown_limit_pct),
+            ("portfolio_drawdown_limit_pct", self.risk_portfolio_drawdown_limit_pct),
+        ):
+            if not (Decimal("0") < value <= Decimal("1")):
+                raise ValidationError(f"risk_limits.{field} 必须在 (0, 1] 区间")
         validate_roll_adjust(self.roll_adjust)
         if self.strategy_kind == "IR":
             self._validate_ir_spec()
@@ -333,8 +363,21 @@ def _load_bars_in_range(
     *,
     data_label: str = "历史数据",
 ) -> list[Bar]:
-    """读取并按自然日区间过滤；无数据/不足给明确 ValidationError。"""
-    loaded = load_bars(symbol, interval)
+    """读取并按自然日区间过滤；无数据/不足给明确 ValidationError。
+
+    有日期范围时走 ``load_bars_range`` 下推过滤，避免为 1m 历史整份反序列化；
+    无范围时保持全量读取。
+    """
+    if start_date is not None or end_date is not None:
+        start_dt = datetime.combine(start_date, time.min) if start_date is not None else datetime(1970, 1, 1)
+        end_dt = (
+            datetime.combine(end_date + timedelta(days=1), time.min)
+            if end_date is not None
+            else datetime.now() + timedelta(days=2)
+        )
+        loaded = load_bars(symbol, interval, start=start_dt, end=end_dt)
+    else:
+        loaded = load_bars(symbol, interval)
     if not loaded:
         raise ValidationError(f"品种 {symbol} 无 {interval} {data_label}")
     if start_date is None and end_date is None:
@@ -865,6 +908,11 @@ def _run_strategy_job(
     runtime = StrategyRuntime(
         instance_id=run_id,
         strategy_code=code,
+        risk_limits=RiskLimits(
+            daily_loss_limit_pct=spec.risk_daily_loss_limit_pct,
+            slice_drawdown_limit_pct=spec.risk_slice_drawdown_limit_pct,
+            portfolio_drawdown_limit_pct=spec.risk_portfolio_drawdown_limit_pct,
+        ),
         params=spec.params,
         subscriptions=[{"symbol": symbol, "interval": interval} for symbol, interval in subscriptions],
         mode="BACKTEST",
@@ -943,7 +991,7 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
     client.set(progress_key, 0, ex=_KEY_TTL)
     # data/ 只读挂载进沙箱；旧缓存 0600 会让沙箱 uid 读不到交易日历。
     ensure_cache_readable()
-    limits = SandboxLimits(memory_mb=2048)
+    limits = SandboxLimits(memory_mb=3072)
     argv = build_sandbox_command(
         worker_module="futures_trading.processes.backtest_sandbox_worker",
         data_dir=DATA_ROOT,
@@ -1001,6 +1049,9 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
         equity_curve=list(report_payload.get("equity_curve") or []),
         trades=list(report_payload.get("trades") or []),
         signal_stats={str(k): int(v) for k, v in (report_payload.get("signal_stats") or {}).items()},
+        signal_reject_reasons={
+            str(k): int(v) for k, v in (report_payload.get("signal_reject_reasons") or {}).items()
+        },
         created_at=created_at,
     )
     save_equity_curve(

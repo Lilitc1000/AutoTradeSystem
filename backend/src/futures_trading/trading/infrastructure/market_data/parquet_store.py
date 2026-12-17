@@ -320,14 +320,29 @@ def _dec(value: object) -> Decimal:
     return Decimal(str(value))
 
 
-def load_bars(symbol: str, interval: str, *, include_provisional: bool = False) -> list[Bar] | None:
+def load_bars(
+    symbol: str,
+    interval: str,
+    *,
+    include_provisional: bool = False,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> list[Bar] | None:
     """便捷入口：直接读成 domain Bar 列表。
 
     默认剔除 ``source=tick`` 的 provisional 末根：策略、回测、扫描与启动
     历史入口不得把暂定 OHLCV 当真。REST/诊断需要展示时显式传入
     ``include_provisional=True``。
+
+    可选 ``start``/``end``（[start, end)）走 parquet 过滤下推；回测只读任务
+    区间，避免为 1m 全历史反序列化造成 2GB 沙箱内存溢出。
     """
-    df = load_bars_df(symbol, interval)
+    if start is not None or end is not None:
+        lower = start if start is not None else datetime(1970, 1, 1)
+        upper = end if end is not None else datetime.now() + timedelta(days=2)
+        df = load_bars_range(symbol, interval, lower, upper)
+    else:
+        df = load_bars_df(symbol, interval)
     if df is None:
         return None
     return df_to_bars(

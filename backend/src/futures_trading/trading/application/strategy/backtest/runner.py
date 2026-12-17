@@ -21,6 +21,9 @@ class BacktestReport:
     equity_curve: list[dict[str, object]] = field(default_factory=list)
     trades: list[dict[str, object]] = field(default_factory=list)
     signal_stats: dict[str, int] = field(default_factory=dict)
+    # 未执行信号按 “STATUS:规则/原因” 聚合的计数（如 REJECTED:R05_PORTFOLIO_DRAWDOWN）。
+    # 仅用于报告可观测性；原始逐条原因仍在 result.outcomes（不写报告 JSONB）。
+    signal_reject_reasons: dict[str, int] = field(default_factory=dict)
     created_at: datetime | None = None
     # IR 回测的结构化状态事件（与 strategy_state_events 同 schema）。
     # 回测只落 timeline.parquet，不写 strategy_state_events，也不进入报告 JSONB。
@@ -37,6 +40,7 @@ class BacktestReport:
             "config": self.config,
             "metrics": self.metrics,
             "signal_stats": self.signal_stats,
+            "signal_reject_reasons": self.signal_reject_reasons,
             "equity_points": len(self.equity_curve),
             "trade_count": len(self.trades),
             "created_at": self.created_at.isoformat() if self.created_at else None,

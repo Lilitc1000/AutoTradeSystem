@@ -104,7 +104,19 @@ class FillsMixin(_FillsBase):
             return
         if order.offset is not Offset.OPEN:
             parent = getattr(order, "order_id", "")
-            self._protections = [p for p in self._protections if p.parent_id != parent]
+            contract = _contract_key(getattr(order, "contract", ""))
+            position = self.instance.positions.get(contract)
+            if position is None or position.is_flat():
+                # 换月平旧（以及显式平仓）后旧保护单的 parent 不是本次平仓单；
+                # 只按 parent 清会留下旧合约/旧方向保护单，后续触发时已无持仓
+                # （InsufficientPositionError，2026-12-16 P0）。平到 0 仓即清该合约全部保护。
+                self._protections = [
+                    p
+                    for p in self._protections
+                    if p.parent_id != parent and _contract_key(p.contract) != contract
+                ]
+            else:
+                self._protections = [p for p in self._protections if p.parent_id != parent]
             return
         stop = getattr(order, "stop_loss_price", None)
         take = getattr(order, "take_profit_price", None)

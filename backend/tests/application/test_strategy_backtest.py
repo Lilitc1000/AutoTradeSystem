@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.market_data_dto import Bar
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.order_dto import OrderCommand
+from futures_trading.common.types import Money, Price, Quantity
+from futures_trading.strategy_sdk import IntentAction
 from futures_trading.trading.application.roll import RollBook, RollEvent
 from futures_trading.trading.application.strategy.backtest.strategy_backtest import (
     MultiPeriodBacktestConfig,
@@ -17,6 +23,7 @@ from futures_trading.trading.application.strategy.backtest.strategy_backtest imp
     build_strategy_report,
 )
 from futures_trading.trading.application.strategy.live.strategy_runtime import StrategyRuntime
+from futures_trading.trading.application.strategy.live.strategy_runtime_signal import _protection_price_to_raw
 from tests.support.cost import legacy_cost_model
 
 CODE = """
@@ -55,6 +62,19 @@ class Demo(Strategy):
         ctx.cancel("rb")
         if ctx.position("rb") is None:
             ctx.open("rb", "LONG", lots=1, reason="v2-api")
+"""
+
+CODE_FIXED_LOTS = """
+from decimal import Decimal
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        if ctx.position("rb") is None:
+            ctx.open(
+                "rb", "LONG", lots=2, reason="fixed-lots",
+                stop_loss=Decimal("3300"),
+            )
 """
 
 BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
@@ -215,6 +235,230 @@ class TestMultiPeriod:
         assert data["config"]["roll_events"][0]["symbol"] == "rb"
 
 
+class TestP0Fixes:
+    """交易日记账/保护单清理/复权价换算回归。"""
+
+    def test_backtest_trading_day_roll_resets_daily_pnl(self) -> None:
+        runtime = _runtime()
+        runtime.instance.daily_pnl = Money(Decimal("-500"))
+        runtime.portfolio.equity = Money(Decimal("999500"))
+        runtime.roll_to_new_trading_day()
+        assert runtime.instance.daily_pnl == Money(Decimal("0"))
+        assert runtime.portfolio.equity == Money(Decimal("1000000"))
+
+    def test_close_to_flat_clears_contract_protections(self) -> None:
+        runtime = _runtime()
+        open_order = SimpleNamespace(
+            order_id="OPEN-1",
+            offset=Offset.OPEN,
+            direction=Direction.LONG,
+            contract="rb2510",
+            symbol="rb",
+            filled_quantity=Decimal("1"),
+            avg_fill_price=Decimal("3500"),
+            stop_loss_price=Decimal("3400"),
+            take_profit_price=Decimal("3600"),
+        )
+        runtime._apply_fills([open_order])
+        assert len(runtime._protections) == 2
+        # 换月平旧：parent 不是旧保护单，仍必须清掉该合约全部保护单。
+        close_order = SimpleNamespace(
+            order_id="ROLL-C-1",
+            offset=Offset.CLOSE,
+            direction=Direction.SHORT,
+            contract="rb2510",
+            symbol="rb",
+            filled_quantity=Decimal("1"),
+            avg_fill_price=Decimal("3490"),
+        )
+        runtime._apply_fills([close_order])
+        assert runtime._protections == []
+
+    def test_ratio_protection_price_is_converted_to_raw(self) -> None:
+        raw = _bar(15, BASE, "3000", "rb2510")
+        raw_bar = replace(raw, close=Price(Decimal("3100")), high=Price(Decimal("3105")), low=Price(Decimal("3095")))
+        factor = Decimal("3200") / Decimal("3100")
+        adj_bar = replace(
+            raw_bar,
+            close=Price(Decimal("3100") * factor),
+            high=Price(Decimal("3105") * factor),
+            low=Price(Decimal("3095") * factor),
+            adj=True,
+            adj_factor=factor,
+        )
+        raw_stop = Decimal("2990")
+        assert _protection_price_to_raw(raw_stop * factor, adj_bar, raw_bar) == raw_stop
+
+    def test_protective_update_moves_stop_to_breakeven(self) -> None:
+        """PROTECTIVE_UPDATE 在回测本地保护单生效，且复权 trigger 换算回真实价。
+
+        PDF 核心退出规则是 +1R 后止损移到成本价；旧回测直接忽略该动作，
+        导致无法验证保本规则。这里验证：复权空间 trigger=7000（ratio=2）
+        → 真实 3500；随后 bar 跌破 3500 但未到旧止损 3400，应按保本价 3500 平仓。
+        """
+        runtime = _runtime()
+        raw_bar = _bar(15, BASE, "3500")
+        assert runtime.broker is not None
+        runtime.broker.submit(
+            OrderCommand(
+                instance_id=runtime.instance_id,
+                contract="rb2510",
+                symbol="rb",
+                direction=Direction.LONG,
+                offset=Offset.OPEN,
+                quantity=Quantity(Decimal("1")),
+                price_type=PriceType.LIMIT,
+                limit_price=Price(Decimal("3500")),
+                signal_id="sig-open",
+                stop_loss_price=Price(Decimal("3400")),
+            )
+        )
+        filled = runtime.broker.on_bar(raw_bar)
+        assert len(filled) == 1
+        runtime._apply_fills(filled)
+        assert len(runtime._protections) == 1
+        assert runtime._protections[0].trigger == Decimal("3400")
+        adj_bar = replace(
+            raw_bar,
+            open=Price(Decimal("7000")),
+            high=Price(Decimal("7010")),
+            low=Price(Decimal("6990")),
+            close=Price(Decimal("7000")),
+            adj=True,
+            adj_factor=Decimal("2"),
+        )
+        out = runtime._signals_from_actions(
+            [
+                IntentAction(
+                    action="PROTECTIVE_UPDATE",
+                    symbol="rb",
+                    kind="STOP_LOSS",
+                    trigger_price=Decimal("7000"),
+                    reason="be at 1R",
+                )
+            ],
+            adj_bar,
+            raw_bar=raw_bar,
+        )
+        assert out == []
+        assert runtime._protections[0].trigger == Decimal("3500")
+
+        trigger_bar = replace(
+            raw_bar,
+            open=Price(Decimal("3502")),
+            high=Price(Decimal("3510")),
+            low=Price(Decimal("3490")),
+            close=Price(Decimal("3495")),
+        )
+        runtime._process_protections(trigger_bar)
+        assert runtime.position("rb") is None
+        assert runtime.broker.trade_log[-1]["pnl"] == Decimal("0")
+        assert runtime._protections == []
+
+    def test_fixed_lots_are_not_resized_by_atr(self) -> None:
+        """CODE 策略 lots=2 在回测按 2 手成交，不再被 ATR/1% 风险预算重算。"""
+        runtime = StrategyRuntime(
+            instance_id="si-fixed-lots",
+            strategy_code=CODE_FIXED_LOTS,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
+        )
+        signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
+        execution_bars = {
+            "rb": [_bar(1, BASE + timedelta(minutes=15 + i), str(3500 + i)) for i in range(5)]
+        }
+        result = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars).run()
+        opens = [trade for trade in result.trades if trade["offset"] == "OPEN"]
+        assert opens, result.trades
+        assert Decimal(str(opens[0]["quantity"])) == Decimal("2")
+
+    def test_runtime_receives_risk_limits(self) -> None:
+        """回测 runtime 的 RiskEngine 使用任务传入的软阈值（研究模式可放宽）。"""
+        from futures_trading.trading.domain.service.risk_engine import RiskLimits
+
+        limits = RiskLimits(
+            daily_loss_limit_pct=Decimal("1.0"),
+            slice_drawdown_limit_pct=Decimal("1.0"),
+            portfolio_drawdown_limit_pct=Decimal("1.0"),
+        )
+        runtime = StrategyRuntime(
+            instance_id="si-risk-limits",
+            strategy_code=CODE,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
+            risk_limits=limits,
+        )
+        assert runtime.risk_limits == limits
+        # SignalPipeline/RiskEngine 是 runtime 内部协作对象；此处验证阈值确实
+        # 传到组合回撤/实例回撤/日亏检查所读取的 limits，而不是被默认值覆盖。
+        assert runtime.pipeline._risk._limits == limits
+
+    def test_report_includes_signal_reject_reasons(self) -> None:
+        from futures_trading.trading.application.strategy.backtest.engine import BacktestResult
+        from futures_trading.trading.application.strategy.backtest.signal_pipeline import SignalOutcome
+        from futures_trading.trading.domain.model.signal import Signal
+
+        sig = Signal(instance_id="i", symbol="rb", direction=Direction.LONG, ts=BASE, reason="test")
+        result = BacktestResult(
+            outcomes=[
+                SignalOutcome(sig, "REJECTED", "R05_PORTFOLIO_DRAWDOWN: 组合回撤 10.0% 触及熔断线"),
+                SignalOutcome(sig, "REJECTED", "R07_DAILY_LOSS_LIMIT: 当日亏损 2.0% 触及限额"),
+                SignalOutcome(sig, "IGNORED", "组合已持有同向净敞口"),
+                SignalOutcome(sig, "SIZED_OUT", "四层约束不足最小手数"),
+                SignalOutcome(sig, "EXECUTED", lots=1, order_id="O-1"),
+            ]
+        )
+        config = MultiPeriodBacktestConfig(
+            strategy_name="s",
+            code_hash="h",
+            params={},
+            signal_intervals=("15m",),
+            execution_interval="1m",
+            subscriptions=(("rb", "15m"),),
+        )
+        report = build_strategy_report(
+            run_id="r",
+            config=config,
+            result=result,
+            initial_capital=Decimal("1000000"),
+            risk_per_trade_pct=Decimal("0.01"),
+        )
+        expected = {
+            "IGNORED:组合已持有同向净敞口": 1,
+            "REJECTED:R05_PORTFOLIO_DRAWDOWN": 1,
+            "REJECTED:R07_DAILY_LOSS_LIMIT": 1,
+            "SIZED_OUT:四层约束不足最小手数": 1,
+        }
+        assert report.signal_reject_reasons == expected
+        assert report.to_dict()["signal_reject_reasons"] == expected
+
+    def test_difference_protection_price_is_converted_to_raw(self) -> None:
+        raw_bar = _bar(15, BASE, "3000", "rb2510")
+        adj_bar = replace(
+            raw_bar,
+            open=Price(Decimal("3100")),
+            high=Price(Decimal("3110")),
+            low=Price(Decimal("3090")),
+            close=Price(Decimal("3100")),
+            adj=True,
+            adj_factor=Decimal("1"),
+        )
+        # difference: adj = raw + gap(100)
+        assert _protection_price_to_raw(Decimal("3090"), adj_bar, raw_bar) == Decimal("2990")
+
+
 class TestRollOver:
     def test_roll_closes_old_opens_new(self) -> None:
         from futures_trading.trading.application.roll import RollBook, RollEvent
@@ -259,6 +503,59 @@ class TestRollOver:
         contracts = [trade["contract"] for trade in result.trades]
         assert "rb2510" in contracts and "rb2605" in contracts
         assert runtime.position("rb") is not None
+
+    def test_roll_recreates_stop_on_new_contract_shifted_by_gap(self) -> None:
+        """换月开新腿必须重建保护单；触发价按旧/新合约价差平移，不能裸奔。"""
+        from futures_trading.trading.application.roll import RollBook, RollEvent
+
+        runtime = StrategyRuntime(
+            instance_id="si-roll-protect",
+            strategy_code=CODE_STOP,
+            params={},
+            subscriptions=[{"symbol": "rb", "interval": "15m"}],
+            mode="BACKTEST",
+            capital_slice=Decimal("1000000"),
+            slice_peak=Decimal("1000000"),
+            daily_pnl=Decimal("0"),
+            state={},
+            cost_model=legacy_cost_model(),
+        )
+        signal_bars = {("rb", 15): [_bar(15, BASE, "3500", "rb2510")]}
+        execution_bars = {
+            "rb": [
+                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605")
+                for i in range(25)
+            ]
+        }
+        roll_book = RollBook(
+            {
+                "rb": [
+                    RollEvent(
+                        symbol="rb",
+                        ts=BASE + timedelta(minutes=18),
+                        old_contract="rb2510",
+                        new_contract="rb2605",
+                        old_price=Decimal("3510"),
+                        new_price=Decimal("3600"),
+                    )
+                ]
+            }
+        )
+        MultiPeriodBacktestEngine(
+            runtime,
+            signal_bars,
+            execution_bars,
+            roll_book=roll_book,
+            roll_pause_bars=1,
+        ).run()
+        assert runtime.position("rb") is not None
+        protects = runtime._protections
+        assert protects
+        assert all(p.contract == "rb2605" for p in protects)
+        # 旧 stop=3400；gap=3600-3510=90；新 stop=3490。
+        stops = [p for p in protects if p.kind == "STOP_LOSS"]
+        assert len(stops) == 1
+        assert stops[0].trigger == Decimal("3490")
 
     def test_uppercase_event_file_key_matches_lowercase_user_symbol(self) -> None:
         """B-2：事件文件 key 大写 RB、用户策略 symbol 小写 rb，换月必须完整执行。

@@ -219,6 +219,7 @@
 | 新回归场景 | R1/R2 测试集 | 否（运行时） |
 | 重大决策 | `product.md` 重大架构决策 | 是（L2） |
 | 未完成/阻塞 | `backlog.md` | 是（L2） |
+| 策略研究假设/预注册/结论/限制 | `docs/research/<topic>.md`（全部尝试/聚合指标/限制）；当前阻塞入 `backlog.md §5`；脚本/大产物不入库 | 按需（研究/策略任务，L2） |
 | 一次性过程/时间线/中间设计 | 删除工作副本，git 保留 | 否（L3，按需考古） |
 
 验收证据按日期/任务归档在 `backend/data/acceptance/`，只保留路径与结论，不把长日志喂给
@@ -234,6 +235,7 @@ agent。历史记录默认不读；需要追溯时按 `§9 跨会话考古` 的�
 | 状态账本 | `docs/backlog.md`（工程/问题 ID）；`docs/features/requirements/current.md`（需求级状态） | 当前 OPEN/PARTIAL/BLOCKED/DONE/CLOSED、owner、证据；同一 ID 只在一处记当前状态，另一方链接 | 长期规则、完整事故经过 |
 | 操作/运行手册 | `docs/agents/ops.md` 等角色卡 | 命令、恢复流程、永久预警 | 当前进度、已解除旧状态 |
 | 历史/证据 | git 历史、`backend/data/acceptance/`、feature 历史注记 | 已发生事实、日期、证据路径 | 未标日期的“当前/仍” |
+| 研究知识 | `docs/research/*.md` | 预注册、假设/规则、全部尝试结果、统计/成本/集中度限制、复现口径与证据来源 | 当前 OPEN/BLOCKED 状态（只写 `backlog.md §5`）、功能行为契约、脚本/大产物清单 |
 
 - **一个事实只有一个 canonical 位置**：角色卡与 feature 文档只链接状态账本，不复制当前状态。
 - **状态与规则分离**：角色卡/领域契约不写“当前仍运行旧代码/未部署/待验证”等当前态；需要保留的历史事件统一写 `[历史 YYYY-MM-DD，已解除，见 <canonical>]`。

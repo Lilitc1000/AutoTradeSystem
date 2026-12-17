@@ -395,7 +395,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 
 1. 沙箱 worker 禁止引入 pandas/numpy/akshare 等重依赖（worker RSS 约 20MB 基线）
 2. worker 只做策略计算；DB/Redis/CTP/文件 IO 留父进程；勿把凭证/socket 传进 bwrap
-3. 默认内存上限 512MB；新功能先测 RSS 再调
+3. 默认内存上限 512MB；新功能先测 RSS 再调；**CODE 回测沙箱例外为 3072MB**（`backtest_service.py`/`scan.py`；配合 `Bar(slots=True)`，30 品种全年 5m 单次/8 品种全年 1m 已跑通，30 品种 1m 单次仍超限）
 4. 单实例崩溃退避 4/8/16/30s，防重启风暴
 5. 云端 VM/Docker 需支持 `SYS_ADMIN + seccomp=unconfined`；勿用 privileged
 6. 用户策略回测必须走 `run_sandboxed_strategy_job`，勿绕过沙箱
@@ -613,7 +613,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 表/状态机/API + owner/account/instance 隔离；手动开仓 `stop_loss_price/take_profit_price` →
   FillWriter 成交后建 OCO；trade_gateway 固定价格触发 + 只减仓平仓引擎
 - 策略 SDK `ctx.open/close/cancel` 的保护价 `stop_loss/take_profit` 为**绝对价**；`ctx.buy/sell` 不在当前 SDK 契约内（AST 静态门禁拒绝，见「策略 SDK 与 CODE 沙箱」）。策略侧更新已有保护单用 `ctx.update_protective`（只本实例 ARMED、单腿、审计、失败不中断 bar；不提供 `allow_strategy_managed` 旁路），不走人工 API。移动止损/`trailing_ticks/trailing_percent` 旧口径保留在人工/IR 层，CODE 不在本批扩展。
-- 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log
+- 回测/影子运行时成交后注册本地保护单，按执行 bar 的 high/low 触发，写入回测 trade_log；策略 `PROTECTIVE_UPDATE` 在回测按 `symbol + kind` 更新本地保护单 trigger/quantity（复权 trigger 先换算真实价，无匹配记 WARNING；与实盘父进程 DB 路径不同源但语义一致）。报告另含 `signal_reject_reasons` 按 `STATUS:规则码` 聚合非 EXECUTED 信号，用于定位 R05/R07 等拒绝。
+- CODE 回测仓位：`ctx.open(lots=正整数)` 透传为 `Signal.lots`，`SignalPipeline` 直接按固定手数下单（与实盘 FIXED 对齐），不再被 ATR/1% 风险预算重算；`lots="risk"` 才走四层取小。固定手数模式跳过 ATR exposure/margin 上限（PDF 固定保证金口径），风控终检仍执行；`lots=正整数` 仍应显式带 `stop_loss`。
+- 回测风控软阈值：`StrategyRuntime(risk_limits=RiskLimits(...))` → `SignalPipeline(RiskEngine(risk_limits))`；`BacktestJobSpec`/`JobRequest.risk_limits` 支持 `daily_loss_limit_pct`/`slice_drawdown_limit_pct`/`portfolio_drawdown_limit_pct`（`(0,1]`，默认 2%/15%/10%），旧任务缺字段回落默认；规则不可关闭，研究可传 `1.0` 近似停用熔断。阈值越界 API 422 + spec validate 拒绝；`/scan` 暂不支持。
 - 保护单管理入口 = 交易工作台（`/dashboard`）「保护单」Tab（`/protective-orders` 深链 404）；后端 API `/api/protective-orders` 保留；保护单触发时 CTP 持仓查询瞬时 0 做 3 次重试防误判
 - **部分平仓后数量联动（B-020，2026-12-06，永久口径）**：**不在每个成交/每个来源各写一次**，而是在 `trade_gateway` 的**成功柜台持仓快照**后统一收敛（成交后即时快照、单账号对账、周期对账三处）。同一事务内**先** `cancel_flat_armed_protectives`（scope 归零→`CANCELLED`）**再** `sync_armed_protective_quantities`（active scope→按剩余持仓缩量），避免先缩后撤。手工单（`instance_id IS NULL`）口径=账号+合约（`contract_key` 归一）+ 方向柜台快照；策略单（`instance_id` 非空）口径=实例本地 trades 投影，会话未 resync 该组 deferred。守住：只缩不增、零持仓不写 0、OCO 同组取最小后同值、换月非终态跳过、目标行 `SELECT ... FOR UPDATE`、`audit_log(action=protective.quantity.sync)`、同值幂等、异常限频 `RiskEvent(PROTECTIVE_QUANTITY_SYNC, MEDIUM, 60s)`、收敛异常不拖垮成交/对账/触发。**宽限只认 `created_at`（30s，缺失 fail-closed）+ Redis 数量扩量标记**：`{prefix}:protective:qty_expanded:<protective_id>` 仅在 `_upsert_bracket`/`upsert_bracket_from_fill`（含 resync）使数量**扩大**时写（TTL=30+30s），读失败整批 deferred（`QUANTITY_MARKER_UNAVAILABLE`）；**绝不能用 `updated_at` 做宽限**（trailing/策略高频改价持续刷新，会让部分平仓后保护单永久不缩）。`_execute_protective` 的 `min(单量, 持仓)` 仅保留为执行期兜底；同 scope 多张 ARMED 单的总量分配仍是显式非目标。
 

@@ -22,6 +22,21 @@ from ..backtest.signal_pipeline import SignalOutcome, SignalPipeline
 from .strategy_runtime_types import StrategyRuntimeError, _PendingSignal
 
 
+def _protection_price_to_raw(price: Decimal | None, bar: Bar, raw_bar: Bar | None) -> Decimal | None:
+    """把信号 bar 复权空间的绝对保护价换算回真实价（P0，2026-12-16）。
+
+    CODE 信号 bar 是后复权序列，执行/撮合是真实价；绝对 stop/target 若直接
+    透传，会在换月前历史段整体错位。ratio 用 adj_factor 还原；difference
+    用同根 bar 的 adj/raw 收盘差平移；none/无 raw_bar 原样返回。
+    """
+    if price is None or raw_bar is None or not bar.adj:
+        return price
+    factor = Decimal(bar.adj_factor)
+    if factor != Decimal("1"):
+        return price / factor
+    return price - (Decimal(bar.close) - Decimal(raw_bar.close))
+
+
 class _SignalBase:
     instance_id: str
     instance: StrategyInstance
@@ -44,6 +59,7 @@ class _SignalBase:
     _is_tradable_moment: Callable[[str, Bar], bool]
     _park_signal: Callable[[Bar, Signal, str], None]
     _atr: Callable[[str, int], Decimal]
+    _protections: list[Any]
 
 
 class SignalMixin(_SignalBase):
@@ -53,6 +69,7 @@ class SignalMixin(_SignalBase):
         *,
         suppress: Iterable[tuple[str, Direction]] = (),
         park_untradable: bool = True,
+        raw_bar: Bar | None = None,
     ) -> list[SignalOutcome]:
         """调用策略并逐条处理信号。
 
@@ -68,7 +85,7 @@ class SignalMixin(_SignalBase):
             raise StrategyRuntimeError(f"on_bar 异常：{type(exc).__name__}: {exc}") from exc
         suppressed = list(suppress)
         outcomes: list[SignalOutcome] = []
-        for signal in self._signals_from_actions(ctx.actions, bar):
+        for signal in self._signals_from_actions(ctx.actions, bar, raw_bar=raw_bar):
             contract = self._order_contract(signal, bar)
             if any(
                 signal.direction is direction and contract == pending_contract
@@ -104,12 +121,19 @@ class SignalMixin(_SignalBase):
             outcomes.append(outcome)
         return outcomes
 
-    def _signals_from_actions(self, actions: list[IntentAction], bar: Bar) -> list[Signal]:
+    def _signals_from_actions(
+        self,
+        actions: list[IntentAction],
+        bar: Bar,
+        *,
+        raw_bar: Bar | None = None,
+    ) -> list[Signal]:
         """SDK 声明动作 → 回测 Signal。
 
-        回测沿用既有 ``SignalPipeline`` 仓位/风控口径（ATR × stop_multiplier）；
-        ``lots`` 不直接改写手数，``stop_loss`` /
-        ``take_profit`` 继续透传为成交后的本地保护单。恢复模式只允许平仓。
+        ``lots=正整数`` 透传为固定手数（与实盘 FIXED 一致，不再按 ATR/风险
+        预算重算）；``lots="risk"`` 沿用既有 ``SignalPipeline`` 仓位口径
+        （ATR × stop_multiplier）。``stop_loss`` / ``take_profit`` 继续透传为
+        成交后的本地保护单。恢复模式只允许平仓。
         """
         signals: list[Signal] = []
         for action in actions:
@@ -136,8 +160,13 @@ class SignalMixin(_SignalBase):
                         direction=direction,
                         ts=bar.ts,
                         reason=action.reason or f"user-{direction.value.lower()}",
-                        stop_loss=action.stop_loss,
-                        take_profit=action.take_profit,
+                        lots=(
+                            action.lots
+                            if isinstance(action.lots, int) and not isinstance(action.lots, bool)
+                            else None
+                        ),
+                        stop_loss=_protection_price_to_raw(action.stop_loss, bar, raw_bar),
+                        take_profit=_protection_price_to_raw(action.take_profit, bar, raw_bar),
                         trailing_mode="NONE",
                     )
                 )
@@ -158,11 +187,39 @@ class SignalMixin(_SignalBase):
             elif action.action == "CANCEL":
                 self._cancel_pending_action(action, bar)
             elif action.action == "PROTECTIVE_UPDATE":
-                # 回测本地保护单不支持策略侧改价/改量（与实盘父进程 DB 路径
-                # 不同源）；显式留日志，不静默伪装成功。
+                # 回测本地保护单与实盘父进程 DB 路径不同源，但语义一致：按
+                # instance/symbol/kind 定位已 ARMED 的保护单，改触发价/数量。
+                # 复权信号 bar 的 trigger_price 必须先换算回真实价（与 open 的
+                # stop/target 同口径），否则 1R 保本/移损在换月前历史段错位。
+                if action.error:
+                    self.log(
+                        f"回测拒绝保护单更新 {action.symbol}: {action.error}",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    continue
+                matches = [
+                    protection
+                    for protection in self._protections
+                    if protection.symbol == action.symbol and protection.kind == action.kind
+                ]
+                if not matches:
+                    self.log(
+                        f"回测保护单更新未找到匹配 {action.symbol} {action.kind or ''}".strip(),
+                        "WARNING",
+                        bar.ts,
+                    )
+                    continue
+                trigger = _protection_price_to_raw(action.trigger_price, bar, raw_bar)
+                for protection in matches:
+                    if trigger is not None:
+                        protection.trigger = trigger
+                    if action.quantity is not None:
+                        protection.quantity = Decimal(action.quantity)
                 self.log(
-                    f"回测不支持策略更新保护单，忽略 {action.symbol} {action.kind or ''}".strip(),
-                    "WARNING",
+                    f"回测保护单更新 {action.kind} {action.symbol} "
+                    f"trigger={trigger} qty={action.quantity}",
+                    "INFO",
                     bar.ts,
                 )
         return signals

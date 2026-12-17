@@ -133,6 +133,22 @@ class TestAccounting:
         # 盈亏 = (3520-3501)*1*10 = 190；手续费 20
         assert broker.balance == Money(Decimal("100000") + Decimal("190") - Decimal("20"))
 
+    def test_reverse_after_flat_uses_new_direction_pnl(self, broker: BacktestBroker) -> None:
+        """先多后空：broker 不得复用已平仓的旧 LONG 桶，空头 PnL 必须按新方向计。"""
+        # 多：3501 开，3520 平 -> +190
+        broker.submit(market_command(Direction.LONG, qty="1"))
+        broker.on_bar(make_bar(open_price="3500"))
+        broker.submit(market_command(Direction.SHORT, offset=Offset.CLOSE, qty="1"))
+        broker.on_bar(make_bar(open_price="3521"))
+        assert broker.trade_log[-1]["pnl"] == Decimal("190")
+        # 空：3499 开，3481 平 -> 空头盈利 +180（若复用旧 LONG 桶会算成 -180）
+        broker.submit(market_command(Direction.SHORT, qty="1"))
+        broker.on_bar(make_bar(open_price="3500"))
+        broker.submit(market_command(Direction.LONG, offset=Offset.CLOSE, qty="1"))
+        broker.on_bar(make_bar(open_price="3480"))
+        assert broker.trade_log[-1]["pnl"] == Decimal("180")
+        assert broker.positions[("inst-1", "rb2510")].direction is Direction.SHORT
+
     def test_equity_includes_floating(self, broker: BacktestBroker) -> None:
         broker.submit(market_command(Direction.LONG, qty="1"))
         broker.on_bar(make_bar(open_price="3500"))

@@ -43,6 +43,7 @@ from .strategy_runtime_types import (
     ROLL_OPEN_ORDER_PREFIX,
     RollPositionResult,
     StrategyRuntimeError,
+    _LocalProtection,
 )
 
 
@@ -61,6 +62,7 @@ class _RollBase:
     observations: list[dict[str, Any]]
     log: Callable[..., None]
     _apply_fills: Callable[..., None]
+    _protections: list[_LocalProtection]
 
 
 class RollMixin(_RollBase):
@@ -155,6 +157,14 @@ class RollMixin(_RollBase):
             else:
                 branch_reason = "SIGNAL_EXIT"
             qty = position.quantity
+            # 换月平旧/开新两腿本身不带 stop/target；先保存旧保护单，开新腿后
+            # 按旧/新合约价差平移重建，否则换月后持仓裸奔直到下一个信号/换月
+            # （2026-12-16 P0：cu 空单跨多月无止损，单笔 -10.5 万）。
+            old_protections = [
+                protection
+                for protection in self._protections
+                if _contract_key(protection.contract) == old_key and protection.direction is position.direction
+            ]
             stamp = f"{symbol}-{ts.strftime('%Y%m%d%H%M')}"
             close_leg = RollLeg(
                 contract=position.contract,  # 持仓精确键，确保平的是同一桶
@@ -193,6 +203,28 @@ class RollMixin(_RollBase):
             )
             orders = RollExecutor.execute(plan, self.instance_id, self.broker, ts)
             self._apply_fills(orders)
+            if not branch_close_only and old_protections:
+                open_orders = [order for order in orders if order.offset is Offset.OPEN]
+                if open_orders:
+                    new_order = open_orders[0]
+                    gap = anchor.new_price - anchor.old_price
+                    for protection in old_protections:
+                        self._protections.append(
+                            _LocalProtection(
+                                parent_id=str(new_order.order_id),
+                                instance_id=self.instance_id,
+                                contract=str(new_order.contract),
+                                symbol=symbol,
+                                direction=protection.direction,
+                                quantity=protection.quantity,
+                                kind=protection.kind,
+                                trigger=(
+                                    protection.trigger + gap if protection.trigger is not None else None
+                                ),
+                                trailing_mode=protection.trailing_mode,
+                                trail_distance=protection.trail_distance,
+                            )
+                        )
             if branch_close_only:
                 snapshot = (
                     f"verdict={verdict.action if verdict else None}/"

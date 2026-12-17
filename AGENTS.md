@@ -123,6 +123,8 @@ bash scripts/quality/ratchet.sh backend
 
 功能/领域行为契约入口：`docs/features/README.md`（按页面/领域索引；只写当前行为与契约，不写状态或历史）。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。
 
+策略研究知识入口：`docs/research/README.md`（研究结论与证据）；当前研究待办/阻塞只查 `docs/backlog.md §5`；研究纪律与已排除路线见 `docs/agents/quant.md`。研究结论不能只留在外部工作区或脚本里，必须提炼回写 `docs/research/` 与 backlog；研究脚本与原始运行产物按项目体量规则不入库，知识、口径、全部尝试与限制必须入库；新研究先预注册后回测，2026 未获授权不触碰。
+
 ## 多 agent 工作流（本项目）
 
 主 agent（orchestrator）分析提示词并按角色派发。派发前先看

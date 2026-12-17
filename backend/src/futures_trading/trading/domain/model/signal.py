@@ -25,6 +25,10 @@ class Signal:
     ts: datetime
     strength: Decimal = ONE  # 信号强度（0~1），预留
     reason: str = ""  # 人类可读的产生原因（审计用）
+    # CODE 回测：策略显式 lots=正整数 时透传固定手数；None 表示沿用
+    # SignalPipeline 的 ATR/风险预算手数。与实盘 _resolve_open_quantity 的
+    # FIXED/RISK 两态一致（实盘固定手数不按风险预算重算）。
+    lots: int | None = None
     stop_loss: Decimal | None = None
     take_profit: Decimal | None = None
     trailing_mode: str = "NONE"

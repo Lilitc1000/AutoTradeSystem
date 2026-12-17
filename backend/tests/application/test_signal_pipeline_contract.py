@@ -148,3 +148,33 @@ def test_czce_same_direction_signal_is_ignored_not_reopened(bar_contract: str) -
     assert outcome.status == "IGNORED", outcome.reason
     assert outcome.reason == "组合已持有同向净敞口"
     assert port.commands == []
+
+def test_fixed_lots_override_atr_sizing() -> None:
+    """策略显式 lots=正整数 → 回测按固定手数下单（与实盘 FIXED 对齐）。"""
+    pipeline, port, portfolio = _setup(lots="3")
+    instance = portfolio.instances[INSTANCE]
+    instance.positions.clear()  # 空仓，允许开多
+    signal = Signal(
+        instance_id=INSTANCE,
+        symbol="TA",
+        direction=Direction.LONG,
+        ts=TS,
+        reason="fixed-lots",
+        lots=7,
+        stop_loss=Decimal("4900"),
+    )
+    outcome = pipeline.process(
+        signal,
+        portfolio,
+        {"TA": _bar("ta505")},
+        risk_per_trade_pct=Decimal("0.01"),
+        stop_multiplier=Decimal("2"),
+        atr=Decimal("10"),
+        price_type=PriceType.MARKET,
+    )
+    assert outcome.status == "EXECUTED", outcome.reason
+    assert outcome.lots == 7
+    assert outcome.binding_layer == "FIXED"
+    assert len(port.commands) == 1
+    assert port.commands[0].offset is Offset.OPEN
+    assert port.commands[0].quantity == Quantity(Decimal("7"))

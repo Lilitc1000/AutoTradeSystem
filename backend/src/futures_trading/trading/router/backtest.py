@@ -44,6 +44,18 @@ from .auth import CurrentUser
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
 
+class RiskLimitsRequest(BaseModel):
+    """回测风控软阈值（规则不可关闭；仅在 (0, 1] 内调阈值）。
+
+    默认值必须与 domain.service.risk_engine.RiskLimits 一致；研究/PDF 对齐
+    探针可传 1.0 近似停用熔断（组合回撤/实例回撤/日亏规则仍执行，但阈值不可达）。
+    """
+
+    daily_loss_limit_pct: Decimal = Field(default=Decimal("0.02"), gt=0, le=1)
+    slice_drawdown_limit_pct: Decimal = Field(default=Decimal("0.15"), gt=0, le=1)
+    portfolio_drawdown_limit_pct: Decimal = Field(default=Decimal("0.10"), gt=0, le=1)
+
+
 class JobRequest(BaseModel):
     """创建回测任务请求。"""
 
@@ -53,6 +65,7 @@ class JobRequest(BaseModel):
     risk_per_trade_pct: Decimal = Decimal("0.01")
     stop_multiplier: Decimal = Decimal("2")
     initial_capital: Decimal = Decimal("1000000")
+    risk_limits: RiskLimitsRequest | None = None
     strategy_id: str | None = None
     strategy_version: int | None = None
     signal_intervals: list[str] = Field(default_factory=list)

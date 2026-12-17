@@ -719,7 +719,7 @@ def run_sandboxed_scan(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            preexec_fn=sandbox_preexec(SandboxLimits(memory_mb=2048)),
+            preexec_fn=sandbox_preexec(SandboxLimits(memory_mb=3072)),
         )
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(

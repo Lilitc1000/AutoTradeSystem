@@ -124,35 +124,48 @@ class SignalPipeline:
                 signal_id=signal_id,
             )
 
-        # ---- 仓位计算（四层取小）----
+        # ---- 仓位计算（四层取小；显式固定手数则跳过 ATR 风险预算）----
         instance = portfolio.instances.get(signal.instance_id)
         if instance is None:
             return SignalOutcome(signal, "IGNORED", f"实例 {signal.instance_id} 未注册")
-        current_exposure = portfolio.instrument_exposure(signal.symbol, {contract: Price(price)})
-        exposure_cap = Decimal(portfolio.equity) * Decimal(portfolio.constraints.instrument_exposure_cap_pct)
-        slice_remaining = Decimal(instance.capital_slice) + Decimal(instance.daily_pnl)
-        sizing = calculate(
-            SizingInput(
-                capital=instance.capital_slice,
-                risk_per_trade_pct=risk_per_trade_pct,
-                atr=Price(atr),
-                stop_multiplier=stop_multiplier,
-                multiplier=instrument.multiplier,
-                tick_size=instrument.tick_size,
-                price=Price(price),
-                margin_rate=instrument.margin_rate,
-                constraints=SizingConstraints(
-                    instrument_exposure_cap=Money(exposure_cap),
-                    current_instrument_exposure=current_exposure,
-                    available_margin=Money(Decimal("1e12")),  # 回测简化：保证金由 L2/L4 约束代管
-                    margin_usage_cap_pct=Decimal("1"),
-                    strategy_slice_remaining=Money(max(slice_remaining, ZERO)),
-                    min_lots=1,
-                ),
+        lots: int
+        binding_layer: str | None
+        if signal.lots is not None:
+            if signal.lots <= 0:
+                return SignalOutcome(signal, "SIZED_OUT", "固定手数必须为正整数", binding_layer="FIXED")
+            # 与实盘 FIXED 对齐：策略显式 lots 优先，不按 ATR/风险预算重算。
+            # 固定手数模式不套用 ATR 四层取小的 exposure/margin 上限（PDF
+            # 资金管理由保证金/仓位数约束）；风控终检仍会执行。
+            lots = signal.lots
+            binding_layer = "FIXED"
+        else:
+            current_exposure = portfolio.instrument_exposure(signal.symbol, {contract: Price(price)})
+            exposure_cap = Decimal(portfolio.equity) * Decimal(portfolio.constraints.instrument_exposure_cap_pct)
+            slice_remaining = Decimal(instance.capital_slice) + Decimal(instance.daily_pnl)
+            sizing = calculate(
+                SizingInput(
+                    capital=instance.capital_slice,
+                    risk_per_trade_pct=risk_per_trade_pct,
+                    atr=Price(atr),
+                    stop_multiplier=stop_multiplier,
+                    multiplier=instrument.multiplier,
+                    tick_size=instrument.tick_size,
+                    price=Price(price),
+                    margin_rate=instrument.margin_rate,
+                    constraints=SizingConstraints(
+                        instrument_exposure_cap=Money(exposure_cap),
+                        current_instrument_exposure=current_exposure,
+                        available_margin=Money(Decimal("1e12")),  # 回测简化：保证金由 L2/L4 约束代管
+                        margin_usage_cap_pct=Decimal("1"),
+                        strategy_slice_remaining=Money(max(slice_remaining, ZERO)),
+                        min_lots=1,
+                    ),
+                )
             )
-        )
-        if sizing.lots == 0:
-            return SignalOutcome(signal, "SIZED_OUT", "四层约束不足最小手数", binding_layer=None)
+            if sizing.lots == 0:
+                return SignalOutcome(signal, "SIZED_OUT", "四层约束不足最小手数", binding_layer=None)
+            lots = sizing.lots
+            binding_layer = sizing.binding_layer
 
         # ---- 风控终检（硬规则）----
         decision = self._risk.check(
@@ -180,7 +193,7 @@ class SignalPipeline:
             symbol=signal.symbol,
             direction=signal.direction,
             offset=Offset.OPEN,
-            quantity=Quantity(Decimal(sizing.lots)),
+            quantity=Quantity(Decimal(lots)),
             price_type=price_type,
             # SHFE 不支持市价单（错误码 79）——实盘默认 LIMIT @ 信号 bar 收盘价；
             # 回测传 MARKET，由 broker 在下一根 bar 开盘价 + 滑点成交。
@@ -195,8 +208,8 @@ class SignalPipeline:
         return SignalOutcome(
             signal,
             "EXECUTED",
-            lots=sizing.lots,
-            binding_layer=sizing.binding_layer,
+            lots=lots,
+            binding_layer=binding_layer,
             order_id=order.order_id,
         )
 

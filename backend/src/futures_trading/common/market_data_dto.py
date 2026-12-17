@@ -44,7 +44,7 @@ class Tick:
     asks: tuple[tuple[Price, Quantity], ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Bar:
     """一根 K 线（任意周期）。
 

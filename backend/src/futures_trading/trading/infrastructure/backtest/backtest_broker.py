@@ -318,7 +318,10 @@ class BacktestBroker:
         self._contract_symbol[order.contract] = order.symbol
         key = (order.instance_id, order.contract)
         position = self.positions.get(key)
-        if position is None:
+        # 平仓后 broker 保留 0 仓的旧 Position；下一次开仓若方向相反，必须换新
+        # 聚合，否则旧方向继续参与 reduce()，把空头 PnL 记成多头（回测胜率/
+        # 收益/日亏风控连锁错误）。同向加仓仍复用原桶。
+        if position is None or position.is_flat():
             position = Position(
                 instance_id=order.instance_id,
                 contract=order.contract,

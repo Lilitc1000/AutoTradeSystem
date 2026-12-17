@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 
+from futures_trading.common.errors import ValidationError
 from futures_trading.trading.application import strategy as strategy_service
 from futures_trading.trading.application.roll import ROLL_ADJUST_MODES
 from futures_trading.trading.application.strategy.backtest import backtest_service as backtest_service
@@ -453,6 +454,88 @@ class TestCreateJobDateRange:
             )
         assert exc.value.status_code == 422
         assert "起始日期不能晚于结束日期" in str(exc.value.detail)
+
+
+class TestRiskLimitsRequest:
+    """回测风控软阈值：默认与 RiskEngine 一致、可配置、越界拒绝。"""
+
+    async def test_defaults_match_risk_engine(self) -> None:
+        from futures_trading.trading.domain.service.risk_engine import RiskLimits
+
+        defaults = RiskLimits()
+        req = backtest.JobRequest(symbols=["rb"])
+        assert req.risk_limits is None
+        limits = backtest.RiskLimitsRequest()
+        assert limits.daily_loss_limit_pct == defaults.daily_loss_limit_pct
+        assert limits.slice_drawdown_limit_pct == defaults.slice_drawdown_limit_pct
+        assert limits.portfolio_drawdown_limit_pct == defaults.portfolio_drawdown_limit_pct
+
+    async def test_custom_limits_reach_spec(self) -> None:
+        req = backtest.JobRequest(
+            symbols=["rb"],
+            risk_limits={
+                "daily_loss_limit_pct": "1.0",
+                "slice_drawdown_limit_pct": "0.99",
+                "portfolio_drawdown_limit_pct": "0.98",
+            },
+        )
+        spec = backtest_service.BacktestJobSpec.from_dict(req.model_dump(mode="json"))
+        assert spec.risk_daily_loss_limit_pct == Decimal("1.0")
+        assert spec.risk_slice_drawdown_limit_pct == Decimal("0.99")
+        assert spec.risk_portfolio_drawdown_limit_pct == Decimal("0.98")
+        assert spec.to_dict()["risk_limits"] == {
+            "daily_loss_limit_pct": "1.0",
+            "slice_drawdown_limit_pct": "0.99",
+            "portfolio_drawdown_limit_pct": "0.98",
+        }
+
+    @pytest.mark.parametrize("value", ["0", "-0.1", "1.01"])
+    async def test_pydantic_rejects_out_of_range(self, value: str) -> None:
+        with pytest.raises(PydanticValidationError):
+            backtest.JobRequest(symbols=["rb"], risk_limits={"daily_loss_limit_pct": value})
+
+    async def test_spec_validate_rejects_out_of_range(self) -> None:
+        spec = backtest_service.BacktestJobSpec.from_dict(
+            {"symbols": ["rb"], "risk_limits": {"daily_loss_limit_pct": "0"}}
+        )
+        with pytest.raises(ValidationError, match="risk_limits.daily_loss_limit_pct"):
+            spec.validate()
+
+    async def test_create_job_passes_risk_limits_to_spec(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _wire(monkeypatch, db)
+        captured: dict[str, object] = {}
+
+        async def _fake_create(spec: Any, *, owner_id: int, enforce_quota: bool) -> str:
+            del owner_id, enforce_quota
+            captured["risk_limits"] = spec.to_dict()["risk_limits"]
+            return "bt-risk-limits"
+
+        async def _noop(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(backtest, "create_run", _fake_create)
+        monkeypatch.setattr(backtest, "enqueue", _noop)
+        monkeypatch.setattr(backtest, "record_audit", _noop)
+        result = await backtest.create_job(
+            backtest.JobRequest(
+                symbols=["rb"],
+                signal_intervals=["15m"],
+                risk_limits={
+                    "daily_loss_limit_pct": "1.0",
+                    "slice_drawdown_limit_pct": "1.0",
+                    "portfolio_drawdown_limit_pct": "1.0",
+                },
+            ),
+            _user(8101),
+        )
+        assert result["run_id"] == "bt-risk-limits"
+        assert captured["risk_limits"] == {
+            "daily_loss_limit_pct": "1.0",
+            "slice_drawdown_limit_pct": "1.0",
+            "portfolio_drawdown_limit_pct": "1.0",
+        }
 
 
 class TestRollAdjustSingleSource:

@@ -11,7 +11,7 @@ A2 起 runtime 只依赖 ``MultiPeriodRuntime`` 协议：CODE 仍用
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -328,8 +328,13 @@ def build_strategy_report(
         risk_budget_per_trade=risk_budget,
     )
     signal_stats: dict[str, int] = {}
+    reject_reasons: Counter[str] = Counter()
     for outcome in result.outcomes:
         signal_stats[outcome.status] = signal_stats.get(outcome.status, 0) + 1
+        if outcome.status != "EXECUTED":
+            reason = str(outcome.reason or "UNKNOWN").strip()
+            code = reason.split(":", 1)[0].strip() or "UNKNOWN"
+            reject_reasons[f"{outcome.status}:{code}"] += 1
     roll_executed_count = sum(1 for row in result.roll_events if str(row.get("status")) == "EXECUTED")
     # B-6：只平旧（CLOSE_ONLY）不计入 roll_executed_count，单列计数。
     roll_close_only_count = sum(1 for row in result.roll_events if str(row.get("status")) == "CLOSE_ONLY")
@@ -429,6 +434,7 @@ def build_strategy_report(
         equity_curve=[{"ts": ts.isoformat(), "equity": str(equity)} for ts, equity in result.equity_curve],
         trades=[{k: _json_safe(v) for k, v in trade.items()} for trade in result.trades],
         signal_stats=signal_stats,
+        signal_reject_reasons=dict(sorted(reject_reasons.items())),
     )
 
 

@@ -50,7 +50,7 @@ from ....domain.model.portfolio import Portfolio, PortfolioConstraints
 from ....domain.model.position import Fill, Position
 from ....domain.model.strategy import InstanceMode, StrategyInstance
 from ....domain.service.cost_model import CostModel
-from ....domain.service.risk_engine import RiskEngine
+from ....domain.service.risk_engine import RiskEngine, RiskLimits
 from ....infrastructure.backtest.backtest_broker import BacktestBroker
 from ....infrastructure.messaging.bus_order_port import BusOrderPort
 from ...execution import trading_day_start
@@ -129,6 +129,7 @@ class StrategyRuntime(
         recovering: bool = False,
         risk_per_trade_pct: Decimal = Decimal("0.01"),
         stop_multiplier: Decimal = Decimal("2"),
+        risk_limits: RiskLimits | None = None,
         execution_interval_minutes: int | None = None,
         order_price_type: PriceType = PriceType.LIMIT,
         pending: Iterable[Mapping[str, Any]] | None = None,
@@ -189,7 +190,7 @@ class StrategyRuntime(
                 instruments=self.instruments,
             )
             self.order_port = self.broker
-        self.pipeline = SignalPipeline(RiskEngine(), self.order_port, self.instruments)
+        self.pipeline = SignalPipeline(RiskEngine(risk_limits), self.order_port, self.instruments)
 
         self.bars: dict[tuple[str, int], list[Bar]] = {key: [] for key in self.subscriptions}
         # F-82：final 决策水位——(symbol, interval) → 最后一个已决策的 final ts。
@@ -235,6 +236,7 @@ class StrategyRuntime(
         self._last_verdict: dict[str, RollVerdict] = {}
         self.risk_per_trade_pct = Decimal(risk_per_trade_pct)
         self.stop_multiplier = Decimal(stop_multiplier)
+        self.risk_limits = risk_limits
         # 仅回测多周期引擎使用：信号周期之外，用独立执行周期撮合。
         self.execution_interval_minutes = execution_interval_minutes
         self.order_price_type = order_price_type
@@ -378,11 +380,17 @@ class StrategyRuntime(
         self.log(f"交易日切换 {day.date()}：今仓转昨仓，daily_pnl 归零", "INFO")
 
     def roll_to_new_trading_day(self) -> None:
-        """交易日切换：实例与 broker 的今仓同时转昨仓（CODE 回测成本口径）。"""
+        """交易日切换：实例与 broker 的今仓同时转昨仓（CODE 回测成本口径）。
+
+        回测和实盘都必须按交易日清零 ``daily_pnl``；否则日亏风控会把跨天累计盈亏
+        当成“当日亏损”并永久停止开新仓（2026-12-16 P0）。
+        """
         for position in self.instance.positions.values():
             position.roll_new_year()
         if self.broker is not None:
             self.broker.roll_positions_to_new_day()
+            self.instance.daily_pnl = Money(ZERO)
+            self.portfolio.equity = self.broker.equity(self._last_prices)
 
     def on_bar(self, bar: Bar) -> list[SignalOutcome]:
         key = (bar.symbol, bar.interval_minutes)
@@ -431,10 +439,9 @@ class StrategyRuntime(
     def on_signal_bar(self, bar: Bar, *, raw_bar: Bar | None = None) -> list[SignalOutcome]:
         """回测多周期：信号 bar 收盘 → 只产意图/报单，不立刻撮合。
 
-        ``raw_bar`` 是同一信号 bar 的未复权形态，供内置适配器做 raw sizing/
-        换月取价；CODE 内核只需要后复权信号 bar，故忽略该参数（A2）。
+        ``raw_bar`` 是同一信号 bar 的未复权形态：CODE 用复权 bar 做指标/信号，
+        但绝对 stop/target 必须换算回真实价再交给原始价撮合（P0，2026-12-16）。
         """
-        del raw_bar
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
             return []
@@ -442,7 +449,7 @@ class StrategyRuntime(
         self._maybe_roll_trading_day(bar.ts)
         self._append(bar)
         # 回测多周期由引擎在下一根 open 撮合，不进入实盘 PENDING 语义。
-        outcomes = self._call_strategy(bar, park_untradable=False)
+        outcomes = self._call_strategy(bar, park_untradable=False, raw_bar=raw_bar)
         # B-6：on_signal_bar 后更新换月裁决缓存（不重放 on_bar、只读既有
         # 结论，INV-B6-2）；恢复路径走 _call_strategy 直调，不经过此处，
         # 恢复持仓的裁决保持缺失 → fail-closed。

@@ -52,13 +52,15 @@ TS = datetime(2026, 1, 5, 9, tzinfo=UTC)
 # CZCE 端到端：真实事件 2024-12-16 TA501→TA505（data/roll_events_validated.json），
 # 行情合约按 parquet 归一为小写 ta501/ta505。
 TA_CODE = """
+from decimal import Decimal
 from futures_trading.strategy_sdk import Bar, Strategy
 
 
 class Demo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("TA") is None:
-            ctx.open("TA", "LONG", lots=1, reason="entry")
+            # 用 risk 手数（需止损）保留“多手换月”覆盖；固定 lots=1 不再被回测放大。
+            ctx.open("TA", "LONG", lots="risk", stop_loss=Decimal("4700"), reason="entry")
 """
 
 TA_TS = datetime(2024, 12, 16, 9, tzinfo=UTC)
