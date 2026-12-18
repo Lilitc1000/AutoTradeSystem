@@ -33,6 +33,9 @@ services:
     # PID 1 = docker-init 负责收尸：command 里的 startup.sh(bash) 不 reap 子进程，
     # bwrap 子进程退出后会永久堆积为僵尸（曾达 819 个），把 RLIMIT_NPROC 的计数推高。
     init: true
+    # Docker Desktop / daemon 重启后自动拉起开发容器（其余进程服务已有该策略）。
+    # 否则 app 停掉会同时导致 ats.py SSH 通道不可用，且不会随其它服务恢复。
+    restart: unless-stopped
     logging: *default-logging
     depends_on:
       db:
