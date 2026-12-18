@@ -515,3 +515,77 @@ class TestConcurrentDedup:
 
         assert len(await _audits(service_db, "roll.observed")) == 1
         assert len(await _risks(service_db, "ROLL_RETAINED_SKIPPED")) == 1
+
+
+class TestWatermarkAndReplay:
+    """检测水位幂等：同 day/mode 只执行一次；replay 只观察/审计，不建计划。"""
+
+    async def test_replay_writes_observation_only_and_no_plan(
+        self, service_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owner_id, account_id = await _seed_account(service_db, username="replay")
+        candidate = make_candidate(account_id=account_id, owner_id=owner_id)
+        report = DetectionReport(DAY, (candidate,), (), (), 1)
+
+        async def _fake_detect(_day: date, **_kwargs: Any) -> DetectionReport:
+            return report
+
+        monkeypatch.setattr(service, "detect", _fake_detect)
+
+        summary = await service.run_detection(DAY, refresh_ok=True, mode="replay")
+
+        assert summary["mode"] == "replay"
+        assert summary["checked"] is True
+        assert summary["planned"] == 0
+        assert summary["observations"] == 1
+        assert await _plans(service_db) == []
+        observed = await _audits(service_db, "roll.observed")
+        assert len(observed) == 1
+        assert observed[0].detail["reason"] == service.OBS_REPLAY_ONLY
+        assert await _risks(service_db) == []
+        assert len(await _audits(service_db, service.AUDIT_CHECKED)) == 1
+
+    async def test_repeated_detection_skips_and_does_not_duplicate_observation(
+        self, service_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owner_id, account_id = await _seed_account(service_db, username="idem")
+        candidate = make_candidate(account_id=account_id, owner_id=owner_id)
+        observation = RollObservation(account_id, "hc", "hc2701", "hc2705", EVENT_TS, OBS_NO_POSITION)
+        report = DetectionReport(DAY, (candidate,), (observation,), (), 1)
+        calls = 0
+
+        async def _fake_detect(_day: date, **_kwargs: Any) -> DetectionReport:
+            nonlocal calls
+            calls += 1
+            return report
+
+        monkeypatch.setattr(service, "detect", _fake_detect)
+
+        first = await service.run_detection(DAY, refresh_ok=True)
+        second = await service.run_detection(DAY, refresh_ok=True)
+
+        assert first["checked"] is True and first["planned"] == 1
+        assert second["checked"] is False
+        assert calls == 1
+        assert len(await _plans(service_db)) == 1
+        assert len(await _audits(service_db, "roll.observed")) == 1
+        assert len(await _audits(service_db, service.AUDIT_CHECKED)) == 1
+
+    async def test_replay_watermark_does_not_block_normal_detection(
+        self, service_db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owner_id, account_id = await _seed_account(service_db, username="replay-normal")
+        candidate = make_candidate(account_id=account_id, owner_id=owner_id)
+        report = DetectionReport(DAY, (candidate,), (), (), 1)
+
+        async def _fake_detect(_day: date, **_kwargs: Any) -> DetectionReport:
+            return report
+
+        monkeypatch.setattr(service, "detect", _fake_detect)
+
+        replay = await service.run_detection(DAY, refresh_ok=True, mode="replay")
+        normal = await service.run_detection(DAY, refresh_ok=True, mode="normal")
+
+        assert replay["checked"] is True and replay["planned"] == 0
+        assert normal["checked"] is True and normal["planned"] == 1
+        assert len(await _plans(service_db)) == 1

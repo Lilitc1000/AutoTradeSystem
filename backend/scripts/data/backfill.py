@@ -24,12 +24,14 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_exhq  # 交易日归属唯一真相源（_trading_day_of）
+import tq_day_backfill
 
 from futures_trading.common.instrument_registry import (
     NO_SOURCE_SYMBOLS as NO_SOURCE,
@@ -147,6 +149,26 @@ def _covers_target(ts: pd.Series, interval: str, target: pd.Timestamp) -> bool:
     return not day_bars.empty and bool(day_bars.max() >= target + pd.Timedelta(hours=14, minutes=55))
 
 
+def _missing_symbols(interval: str, target: pd.Timestamp) -> list[str]:
+    """某周期在目标交易日缺失的品种列表（文件不存在/读取失败/覆盖不足）。"""
+    missing: list[str] = []
+    for sym in known_symbols():
+        if sym.upper() in NO_SOURCE:
+            continue  # ExHq/tqsdk 均无行情的稻谷麦类
+        p = ROOT / interval / f"{sym}.parquet"
+        if not p.exists():
+            missing.append(sym)
+            continue
+        try:
+            df = pd.read_parquet(p)
+        except Exception:  # noqa: BLE001 - 单个 parquet 读取失败按缺失处理，继续检查下个品种
+            missing.append(sym)
+            continue
+        if df.empty or not _covers_target(df["ts"], interval, target):
+            missing.append(sym)
+    return missing
+
+
 def find_gaps(target_day: str | None = None) -> dict[str, list[str]]:
     """返回 {周期: [缺失品种...]}——仅检查 1m 和 day，其余周期由 build_intervals 本地生成。"""
     gaps: dict[str, list[str]] = {}
@@ -156,26 +178,74 @@ def find_gaps(target_day: str | None = None) -> dict[str, list[str]]:
         thresh = thresholds.get(iv)
         if thresh is None:
             continue
-        t = pd.Timestamp(thresh)
-        target = t.normalize()
-        missing = []
-        for sym in known_symbols():
-            if sym.upper() in NO_SOURCE:
-                continue  # ExHq/tqsdk 均无行情的稻谷麦类
-            p = ROOT / iv / f"{sym}.parquet"
-            if not p.exists():
-                missing.append(sym)
-                continue
-            try:
-                df = pd.read_parquet(p)
-            except Exception:  # noqa: BLE001 - 单个 parquet 读取失败按缺失处理，继续检查下个品种
-                missing.append(sym)
-                continue
-            if df.empty or not _covers_target(df["ts"], iv, target):
-                missing.append(sym)
+        missing = _missing_symbols(iv, pd.Timestamp(thresh).normalize())
         if missing:
             gaps[iv] = missing
     return gaps
+
+
+def find_day_gaps(target_day: str | None = None) -> list[str]:
+    """仅查目标交易日 day 缺口（ExHq 后 TQ 定向回退使用，避免重扫 1m 大文件）。"""
+    target = pd.Timestamp(_fresh_thresholds(target_day)["day"]).normalize()
+    return _missing_symbols("day", target)
+
+
+def run_tq_day_fallback(
+    target_day: str,
+    *,
+    symbols: list[str] | None = None,
+    **kwargs: Any,
+) -> dict[str, int]:
+    """ExHq 批量完成后对仍缺目标日 day 的品种走有界 TQ 定向补拉。
+
+    失败/超限只记 deferred 日志，不改变 ExHq 失败语义、不阻断 backfill 退出；
+    残留缺口由 verify_data 报告（不假绿）。
+    """
+
+    def _run() -> dict[str, int]:
+        missing = list(symbols) if symbols is not None else find_day_gaps(target_day)
+        if not missing:
+            return {}
+        print(f"[TQ day] 目标日 {target_day} 仍缺 day {len(missing)} 个 → TQ 定向补拉（有界）", flush=True)
+        counts = tq_day_backfill.run(missing, pd.Timestamp(target_day).date(), **kwargs)
+        print(f"[TQ day] 完成：{counts}", flush=True)
+        return counts
+
+    ok, payload = tq_day_backfill.safe_call(_run)
+    if ok:
+        return payload
+    print(f"[TQ day] 回退异常（deferred，待下次维护）：{type(payload).__name__}", flush=True)
+    return {"deferred": len(symbols) if symbols is not None else 1, "error": 1}
+
+
+def _run_tq_day_fallback_only(target_day: str | None) -> int:
+    """CLI 子命令：仅复查仍缺目标日 day 的品种并做有界 TQ 回退（不跑 ExHq）。"""
+    if not target_day:
+        print("[错误] --tq-day-fallback-only 需要 --target-day", flush=True)
+        return 2
+    try:
+        requested = pd.Timestamp(target_day).date()
+    except (ValueError, TypeError):
+        print(f"[错误] 非法目标交易日 {target_day!r}（应为 YYYY-MM-DD）", flush=True)
+        return 2
+    today = datetime.now().date()
+    if requested > today:
+        print(f"[错误] 目标交易日 {requested} 晚于今天 {today}，拒绝补缺", flush=True)
+        return 1
+    try:
+        if not is_trading_day(requested):
+            print(f"[错误] {requested} 不是交易日，拒绝补缺", flush=True)
+            return 2
+    except TradingCalendarError as exc:
+        print(f"[错误] 交易日历不可用：{exc}", flush=True)
+        return 1
+    target_text = str(requested)
+    print(f"[TQ day] 仅回退模式 目标交易日 {target_text}", flush=True)
+    counts = run_tq_day_fallback(target_text)
+    if counts.get("error") or int(counts.get("deferred", 0)) > 0:
+        print(f"[TQ day] 仅回退模式未全部完成（deferred/error）：{counts}", flush=True)
+        return 1
+    return 0
 
 
 def _trading_day_ts(symbol: str, root: Path, target: pd.Timestamp) -> set[pd.Timestamp] | None:
@@ -261,7 +331,14 @@ def main() -> int:
             f"等价环境变量 {STALE_TARGET_ENV}=1；会打印醒目告警）"
         ),
     )
+    parser.add_argument(
+        "--tq-day-fallback-only",
+        action="store_true",
+        help="仅对仍缺目标交易日 day 的品种执行有界 TQ 定向回退后退出（maintenance roll_map 刷新后调用）",
+    )
     args = parser.parse_args()
+    if args.tq_day_fallback_only:
+        return _run_tq_day_fallback_only(args.target_day)
 
     override_note = ""
     moment = datetime.now()
@@ -397,6 +474,8 @@ def main() -> int:
                     print(f"    [stderr] {line}", flush=True)
                 print(f"    [子进程退出码] {r.returncode}", flush=True)
                 failed_batches += 1
+    # ExHq 批量完成后，对仍缺目标交易日 day 的品种做有界 TQ 定向回退（不写 1m）。
+    run_tq_day_fallback(target_day)
     print(
         f"[补缺] 完成：写入 {written_total}，未取到 {missed_total}"
         f"（共 {total_missing} 个组合）；未取到的由下次维护重试" + (f"；{override_note}" if override_note else ""),

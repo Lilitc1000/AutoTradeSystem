@@ -13,6 +13,7 @@ import pytest
 
 from futures_trading.common.instrument import is_contract_of
 from futures_trading.processes import derived_consistency
+from futures_trading.trading.infrastructure.market_data import parquet_store
 from scripts.data import fetch_exhq
 
 from ._derived_dirty_redis import FakeDirtyRedis as _DirtyRedis
@@ -77,6 +78,7 @@ class TestTargetDay:
 
         assert df is not None
         assert list(pd.to_datetime(df["ts"])) == [pd.Timestamp("2026-11-06 00:00")]
+        assert set(df["source"]) == {"tdx"}
 
     def test_day_target_day_missing_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """源只有 11-09 占位而没有目标日 11-06：不得把占位日当目标写入。"""
@@ -200,6 +202,47 @@ class TestWriteGuard:
             fetch_exhq.merge_save(df, "rb", "day", replace=False)
 
 
+class TestSourceMerge:
+    """ExHq 新行显式 source=tdx；合并已有行不得清空既有 source（含 legacy 空值）。"""
+
+    def test_merge_save_preserves_existing_source_and_marks_new_rows_tdx(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(fetch_exhq, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(fetch_exhq, "_today", lambda *_a, **_k: pd.Timestamp("2026-11-08"))
+        path = tmp_path / "bars" / "day" / "rb.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            {
+                "symbol": ["rb", "rb"],
+                "interval_minutes": [1440, 1440],
+                "ts": pd.to_datetime(["2026-11-04", "2026-11-05"]),
+                "open": [3000.0, 3001.0],
+                "high": [3010.0, 3011.0],
+                "low": [2990.0, 2991.0],
+                "close": [3005.0, 3006.0],
+                "volume": [10.0, 11.0],
+                "open_interest": [100.0, 101.0],
+                "series": ["rbl8", "rbl8"],
+                "contract": ["rbl8", "rbl8"],
+                "source": [None, "tq"],
+            }
+        ).to_parquet(path, index=False)
+        monkeypatch.setattr(fetch_exhq, "_fetch_bars_paged", lambda *_a, **_k: [_bar_ymd(2026, 11, 6, 15, 0, 3100)])
+
+        df = fetch_exhq.fetch_one(
+            None, "rb", "day", only_today=True, max_bars=3, target_day="2026-11-06", today="2026-11-08"
+        )
+        assert df is not None
+        fetch_exhq.merge_save(df, "rb", "day", replace=False)
+
+        out = pd.read_parquet(path).set_index(pd.to_datetime(pd.read_parquet(path)["ts"]))
+        assert out.loc[pd.Timestamp("2026-11-05"), "source"] == "tq"
+        assert pd.isna(out.loc[pd.Timestamp("2026-11-04"), "source"])
+        assert out.loc[pd.Timestamp("2026-11-06"), "source"] == "tdx"
+
+
 class TestContractNormalization:
     """F-105：ExHq 落盘 contract 统一小写，L7/L8 保留 L 标识。"""
 
@@ -212,6 +255,7 @@ class TestContractNormalization:
         assert df is not None
         assert set(df["contract"]) == {"rbl8"}
         assert set(df["series"]) == {"rbl8"}
+        assert set(df["source"]) == {"tdx"}
         assert df["symbol"].iloc[0] == "rb"
 
     def test_czce_l8_contract_lowercase(self, monkeypatch: pytest.MonkeyPatch) -> None:

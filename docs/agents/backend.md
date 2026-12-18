@@ -314,6 +314,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
 - 换月：`roll_events.json` / `roll_events_validated.json` 由 TQ 具体合约日线 open 生成（`build_roll_events.py`，条数以文件为准，不在文档写死）；**事件 `ts` 锚点 = 换月交易日可交易首根**——有夜盘品种前一日 21:00、无夜盘商品 09:00、CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）09:30；09:25 集合竞价**不生成事件**，复用旧 CFFEX 09:00/09:25 ts 时自动纠正为 09:30。历史 184 条 CFFEX 事件已于 2026-12-06 迁移为 09:30（备份 `data/backups/roll/cffex-0930-*`）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
+- **source 写入**：`fetch_exhq.fetch_one` 新拉取行显式 `source="tdx"`、`fetch_tq.fetch_one` 显式 `source="tq"`；合并只让新行带来源，既有行的 `tq/ctp/tdx/legacy(空)` 原样保留。历史大面积为空 `source` 按 legacy 读取，无重拉比对证据不得批量改或伪造。
+- **day 缺口 TQ 定向回退**：`backfill.py` 仍先 ExHq 批量；`find_day_gaps` 仅查目标交易日 day，残留缺口交 `scripts/data/tq_day_backfill.py`：KQ.m 只取数并 `wait_update` 等待首帧（受单品种超时保护）；`contract/series` 必须来自 `MainContractMap.has_mapping(symbol, target_day)` 的目标日显式具体月份合约（缺失/非具体合约不写），只写缺失目标日、`append_bars(skip_existing=True, source="tq")` 不覆盖已有行/不碰 1m/派生，TQ 日线按 CST 交易日过滤；单品种 45s 超时、连续 2 次超时熔断、整批 300s 预算，意外异常在最外层边界收敛为 deferred，不拖垮 maintenance/tq_stream。`maintenance` 在 `_refresh_roll_map` 成功后、finalize/build 前再调用 `backfill.py --tq-day-fallback-only --target-day <day>` 复查残留 day 缺口（失败只日志）。不做 day 缺失 H/L 主观阈值分级；`verify_data` 仍对缺失 day 报非零。
+- **换月检测交易日归属/水位**：`detector.event_trading_day` 走 `trading_day_cst`（naive 按本地时间、aware 转 CST，21:00 夜盘归下一交易日；日历不可用抛 `TradingCalendarError` fail-closed）；`_latest_events`/`_conflicted_symbols` 均按交易日分组。`roll.service.run_detection(day, mode=normal|replay)` 以 `audit_log(action="roll.checked")` 水位幂等（normal `roll:checked:{day}`、replay `roll:checked:{day}:replay`，互不抑制）；文件级 `validated_missing:`/`validated_invalid:`、可恢复前置观察（`OBS_ACCOUNTS_UNAVAILABLE`/`OBS_SNAPSHOT_UNAVAILABLE`/`OBS_MAIN_CONTRACT_UNAVAILABLE`/`OBS_CANDIDATE_FAILED`）或候选创建失败时不写完成水位，允许同日重判；单行/单 symbol 脏事件不阻断水位。`replay` 只写观察/审计、不写 `RiskEvent`、不创建计划；历史缺水位扫描不自动执行。
 - **series / contract 双字段（2026-12-12）**：`series` = 实际价格来源序列（如 apl8 / KQ.m@... / ap705），
   `contract` = 真实身份；`bars_to_df` 为域 `Bar` 落盘（tq_stream canonical、finalize 末根、实时写入）
   统一写 `series=contract`，因此未来数据两条标签都不为空。历史空 `series` **不得从 contract 反推**
@@ -330,7 +333,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   凭证判定与环境变量/`.devcontainer/.env` 统一，需要刷新但无凭证 → `roll_map=FAIL`（不 SKIP）；
   刷新失败或本次新增/变更事件 `validate_unverified>0` → `roll_map=FAIL`/`roll_validate=FAIL`，
   build/dirty repair 可继续但 **fail-closed 跳过 contract_labels/integrity/lifecycle/verify 与换月检测**，
-  避免用旧映射修标签/判定）→ `scripts/data/finalize_last_bar.py` 一次无状态末根补拉（只补本地缺的
+  避免用旧映射修标签/判定；刷新成功后在 finalize/build 前调用
+  `backfill.py --tq-day-fallback-only --target-day <day>` 复查残留 day 缺口，失败只日志）→
+  `scripts/data/finalize_last_bar.py` 一次无状态末根补拉（只补本地缺的
   session 末根 1m，附 `source=tq`；失败只日志、不阻断 build；同日盘末根 11:29/14:59/15:14）
   → `build_intervals.py`（1m 按精确 session 分桶聚合 3m/5m/15m/30m/60m/4h，与实时 `MultiIntervalAggregator` 同口径）
   → 迟到 1m dirty repair → **contract_labels 门禁**（roll_map 刷新之后执行，用当天新映射自动修 1m contract；
@@ -344,7 +349,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   → **末根/末桶完整性门禁 `_integrity_gate`**（1m 末根与全部分钟周期最后桶缺失即 FAIL，跳过 lifecycle/verify）
   → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
   backfill 或 future 门禁失败会跳过 build/lifecycle，integrity 失败会跳过 lifecycle/verify，
-  不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合
+  不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合。
+  `verify_data.py --cross` 失败（含单品种 day 缺口）仍使维护返回 FAIL（不假绿），但**不再
+  阻断换月检测**（roll_map 刷新成功时继续 `roll_detect`）；映射刷新/validated 不可用仍
+  fail-closed 不判定；roll_detect 异常只记日志/写 P1，不影响核心维护返回
 - **收盘后短窗口末根补拉**（maintenance 进程内，与 16:30 共用调度循环，不新增容器）：收盘时点
   `11:30/15:00/15:15/23:00/01:00/02:30` 后 **+30s 首次**执行 `finalize_last_bar.py`；失败/仍有
   缺失按 **+2/5/10/20/30 分钟**重试，成功或无目标（CLI 退出 0）即结束本轮，窗口结束

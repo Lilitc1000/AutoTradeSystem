@@ -55,6 +55,7 @@ from .detector import (
     contract_is_valid,
     detect,
     evaluate_manual_candidate,
+    event_trading_day,
     load_validated_events,
 )
 from .execution import (
@@ -236,6 +237,7 @@ __all__ = [
     "detect",
     "evaluate_manual_candidate",
     "event_price_diff",
+    "event_trading_day",
     "force_fill_orders",
     "get_roll_plan",
     "list_roll_plans",

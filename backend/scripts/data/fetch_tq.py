@@ -136,6 +136,8 @@ def fetch_one(
             # series = 实际价格来源序列；TQ 当前就是 KQ.m 主力连续标签，
             # 与 contract 同值（TQ 导入不伪造具体合约）。
             "series": tq_symbol,
+            # 新拉取行显式标记 source=tq，避免 save_bars 写出 None/legacy。
+            "source": "tq",
         }
     )
 

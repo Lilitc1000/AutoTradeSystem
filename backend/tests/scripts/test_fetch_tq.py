@@ -38,6 +38,7 @@ class TestContinuousLabel:
         assert list(df["contract"]) == ["KQ.m@SHFE.rb", "KQ.m@SHFE.rb"]
         # series 与 contract 同为主力连续标签（TQ 不伪造具体合约）
         assert list(df["series"]) == ["KQ.m@SHFE.rb", "KQ.m@SHFE.rb"]
+        assert list(df["source"]) == ["tq", "tq"]
         # 同时确认上一轮的按日期映射写入口已移除
         assert not hasattr(fetch_tq, "_map_contracts")
         assert not hasattr(fetch_tq, "_write_bars")

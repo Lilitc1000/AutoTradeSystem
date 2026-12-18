@@ -13,6 +13,11 @@
   按 ``dedup_key`` 去重，写入前取事务级 advisory lock，并发/重入最多一次副作用。
 - 异常隔离：单候选创建失败只写 P1 ``ROLL_PLAN_CREATE_FAILED`` 并继续其它候选，
   不中止整轮检测。
+- 检测水位/幂等（设计页 D2）：``run_detection`` 以 ``audit_log`` 的
+  ``roll.checked``（normal 用 ``roll:checked:{day}``，replay 用
+  ``roll:checked:{day}:replay``）作为入口水位；同一模式重复调用直接返回，
+  观察/风险/计划各自保留原有 dedup。``mode="replay"`` 只写观察/审计、不创建
+  计划（历史缺水位补判入口；当前不自动扫描历史日、不写生产 DB）。
 
 预检（设计 §7 步骤 1）：
 - 不可恢复（归属/本地投影勾稽不成立）→ ``MANUAL_REQUIRED`` + P1；
@@ -98,6 +103,13 @@ AUDIT_PRECHECK_BLOCKED = "roll.precheck_blocked"
 AUDIT_OBSERVED = "roll.observed"
 AUDIT_DEFERRED = "roll.deferred"
 AUDIT_MANUAL_REQUIRED = "roll.manual_required"
+AUDIT_CHECKED = "roll.checked"
+
+# 检测模式：normal 建计划；replay 只写观察/审计、不创建计划。
+MODE_NORMAL = "normal"
+MODE_REPLAY = "replay"
+DETECTION_MODES = (MODE_NORMAL, MODE_REPLAY)
+OBS_REPLAY_ONLY = "REPLAY_ONLY"
 
 # 风险事件（设计 §12；ROLL_DETECTION_FAILED 用于维护流程异常）。
 RISK_MANUAL_REQUIRED = "ROLL_MANUAL_REQUIRED"
@@ -132,6 +144,10 @@ _OBSERVATION_RISKS: dict[str, tuple[str, RiskSeverity]] = {
     OBS_MAIN_CONTRACT_MISMATCH: (RISK_VALIDATED_UNAVAILABLE, RiskSeverity.HIGH),
     OBS_CANDIDATE_FAILED: (RISK_PLAN_FAILED, RiskSeverity.HIGH),
 }
+# 可恢复前置观察：不写完成水位，允许同日修复后重判；replay 不写 RiskEvent。
+_RECOVERABLE_OBSERVATIONS = frozenset(
+    {OBS_ACCOUNTS_UNAVAILABLE, OBS_SNAPSHOT_UNAVAILABLE, OBS_MAIN_CONTRACT_UNAVAILABLE, OBS_CANDIDATE_FAILED}
+)
 
 
 @dataclass(frozen=True)
@@ -958,8 +974,11 @@ async def cancel_roll_plan(
         raise RollError(409, ERROR_STATE_INVALID, str(exc)) from exc
 
 
-async def record_observation(observation: RollObservation, *, day: date) -> None:
-    """记录不建计划的观察（无仓/retained/disabled/数据不可用/事件冲突）。"""
+async def record_observation(observation: RollObservation, *, day: date, emit_risk: bool = True) -> None:
+    """记录不建计划的观察（无仓/retained/disabled/数据不可用/事件冲突）。
+
+    ``emit_risk=False`` 仅写 ``roll.observed`` 审计（replay 模式用，不产生 HIGH 风险事件）。
+    """
     detail: dict[str, Any] = {
         "account_id": observation.account_id,
         "symbol": observation.symbol,
@@ -976,7 +995,7 @@ async def record_observation(observation: RollObservation, *, day: date) -> None
     async with database.session() as session:
         await _audit_once(session, action=AUDIT_OBSERVED, dedup_key=dedup_key, detail=detail)
         risk = _OBSERVATION_RISKS.get(observation.reason)
-        if risk is not None:
+        if emit_risk and risk is not None:
             rule, severity = risk
             await _risk_once(
                 session,
@@ -1079,15 +1098,51 @@ async def record_detection_failure(day: date, error: str) -> None:
         )
 
 
+def _checked_dedup_key(day: date, mode: str) -> str:
+    """检测水位 dedup_key；replay 独立水位，避免历史补判抑制当日 normal 检测。"""
+    base = f"roll:checked:{day.isoformat()}"
+    return f"{base}:replay" if mode == MODE_REPLAY else base
+
+
+async def _has_checked_watermark(day: date, mode: str) -> bool:
+    """该交易日/模式是否已有检测水位（audit_log 幂等查询）。"""
+    key = _checked_dedup_key(day, mode)
+    async with database.session() as session:
+        stmt = (
+            select(AuditLog.id)
+            .where(AuditLog.action == AUDIT_CHECKED, AuditLog.detail["dedup_key"].astext == key)
+            .limit(1)
+        )
+        return (await session.execute(stmt)).first() is not None
+
+
+async def _record_checked(day: date, mode: str, summary: dict[str, Any]) -> None:
+    """写检测入口水位（同 day/mode 至多一次副作用）。"""
+    detail: dict[str, Any] = {"account_id": None, "symbol": None, "mode": mode}
+    keys = ("events", "planned", "reused", "manual", "failed", "observations", "errors")
+    detail.update({key: int(summary.get(key, 0)) for key in keys})
+    async with database.session() as session:
+        await _audit_once(session, action=AUDIT_CHECKED, dedup_key=_checked_dedup_key(day, mode), detail=detail)
+
+
 async def run_detection(
     day: date,
     *,
     refresh_ok: bool = True,
     event_path: str | None = None,
+    mode: str = MODE_NORMAL,
 ) -> dict[str, Any]:
-    """维护入口：刷新成功后检测并落计划；刷新失败只写 P1，不判定。"""
+    """维护入口：刷新成功后检测并落计划；刷新失败只写 P1，不判定。
+
+    ``mode="replay"`` 只写观察/审计、不创建计划（历史缺水位补判入口，当前不
+    自动扫描历史日）；同一 day/mode 已存在 ``roll.checked`` 水位时直接跳过（幂等）。
+    """
+    if mode not in DETECTION_MODES:
+        raise ValidationError(f"未知换月检测模式 {mode!r}（只允许 {','.join(DETECTION_MODES)}）")
     summary: dict[str, Any] = {
         "day": day.isoformat(),
+        "mode": mode,
+        "checked": False,
         "events": 0,
         "planned": 0,
         "reused": 0,
@@ -1102,42 +1157,81 @@ async def run_detection(
         )
         summary["errors"] += 1
         return summary
+    if await _has_checked_watermark(day, mode):
+        logger.info("换月检测跳过（day=%s mode=%s 已有水位，幂等）", day.isoformat(), mode)
+        return summary
 
     report: DetectionReport = await detect(day, event_path=event_path)
     summary["events"] = report.events_considered
+    # 文件级 validated 不可用不算完成；单行/单 symbol 脏事件不阻断其它品种。
+    watermark_ok = not any(err.startswith(("validated_missing:", "validated_invalid:")) for err in report.event_errors)
     if report.event_errors:
         summary["errors"] += len(report.event_errors)
         await _record_validated_unavailable(
-            day=day,
-            reason="VALIDATED_UNAVAILABLE",
-            detail_text=";".join(report.event_errors),
+            day=day, reason="VALIDATED_UNAVAILABLE", detail_text=";".join(report.event_errors)
         )
+    emit_risk = mode != MODE_REPLAY
+    if any(obs.reason in _RECOVERABLE_OBSERVATIONS for obs in report.observations):
+        watermark_ok = False
     for observation in report.observations:
-        await record_observation(observation, day=day)
+        await record_observation(observation, day=day, emit_risk=emit_risk)
         summary["observations"] += 1
-    for candidate in report.candidates:
-        # 单账号/品种异常不得中止整轮：记录失败事件后继续其它候选。
-        try:
-            outcome = await create_or_reuse_plan(candidate)
-        except Exception as exc:  # noqa: BLE001 - 隔离单候选异常，继续检测
-            summary["failed"] += 1
-            await record_plan_failure(candidate, str(exc), day=day)
-            continue
-        if outcome.reused:
-            summary["reused"] += 1
-        elif outcome.manual_required:
-            summary["manual"] += 1
-        else:
-            summary["planned"] += 1
+    if mode == MODE_REPLAY:
+        for candidate in report.candidates:
+            await record_observation(
+                RollObservation(
+                    candidate.account_id,
+                    candidate.symbol,
+                    candidate.old_contract,
+                    candidate.new_contract,
+                    candidate.event_ts,
+                    OBS_REPLAY_ONLY,
+                    "replay only: no plan created",
+                ),
+                day=day,
+                emit_risk=False,
+            )
+            summary["observations"] += 1
+    else:
+        for candidate in report.candidates:
+            # 单账号/品种异常不得中止整轮：记录失败事件后继续其它候选。
+            try:
+                outcome = await create_or_reuse_plan(candidate)
+            except Exception as exc:  # noqa: BLE001 - 隔离单候选异常，继续检测
+                summary["failed"] += 1
+                await record_plan_failure(candidate, str(exc), day=day)
+                continue
+            if outcome.reused:
+                summary["reused"] += 1
+            elif outcome.manual_required:
+                summary["manual"] += 1
+            else:
+                summary["planned"] += 1
+    if summary["failed"] > 0:
+        watermark_ok = False
+    if watermark_ok:
+        await _record_checked(day, mode, summary)
+        summary["checked"] = True
+    else:
+        logger.info(
+            "换月检测未写水位（day=%s mode=%s：文件级事件错误/可恢复观察/候选失败，允许重判）",
+            day.isoformat(),
+            mode,
+        )
     return summary
 
 
 __all__ = [
+    "AUDIT_CHECKED",
     "AUDIT_DEFERRED",
     "AUDIT_DETECTED",
     "AUDIT_MANUAL_REQUIRED",
     "AUDIT_OBSERVED",
     "AUDIT_PRECHECK_BLOCKED",
+    "DETECTION_MODES",
+    "MODE_NORMAL",
+    "MODE_REPLAY",
+    "OBS_REPLAY_ONLY",
     "PlanOutcome",
     "RISK_COST_UNKNOWN",
     "RISK_DETECTION_FAILED",

@@ -48,6 +48,7 @@ def test_all_steps_ok_runs_in_order() -> None:
     assert [s.split()[1] for s in steps] == [
         "scripts/data/backfill.py",
         "scripts/data/verify_data.py",
+        "scripts/data/backfill.py",
         "scripts/data/finalize_last_bar.py",
         "scripts/data/build_intervals.py",
         "scripts/data/repair_bar_contract_labels.py",
@@ -56,7 +57,8 @@ def test_all_steps_ok_runs_in_order() -> None:
         "scripts/data/verify_data.py",
     ]
     assert "--future-only" in steps[1]
-    assert "finalize_last_bar.py" in steps[2]
+    assert "--tq-day-fallback-only" in steps[2]
+    assert "finalize_last_bar.py" in steps[3]
     assert "--cross" in steps[-1]
     assert actions == ["pause", "resume"]
 
@@ -851,6 +853,21 @@ class TestRollDetectionHook:
             is True
         )
 
+    def test_verify_failure_does_not_skip_roll_detect(self) -> None:
+        """verify 失败仍返回 FAIL，但单品种 day 缺口/数据质量告警不阻断换月检测。"""
+        runner = FakeRunner({"verify_data.py --cross": False})
+        _actions, control = _control()
+        calls: list[tuple[date, bool]] = []
+
+        def roll_detect(day: date, refresh_ok: bool) -> None:
+            calls.append((day, refresh_ok))
+
+        ok = maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect)
+
+        assert ok is False
+        assert calls == [(TRADING_DAY, True)]
+        assert any("verify_data.py --cross" in step for step in runner.steps)
+
     def test_roll_detect_skipped_when_core_fails(self) -> None:
         runner = FakeRunner({"backfill.py": False})
         _actions, control = _control()
@@ -879,6 +896,87 @@ class TestRollDetectionHook:
             runner=runner, control=control, today=TRADING_DAY, roll_detect=roll_detect
         )
         assert calls == []
+
+
+class TestTqDayFallbackHook:
+    """roll_map 刷新成功后、build 前再次执行有界 TQ day 回退；失败不阻断核心。"""
+
+    def test_runs_after_roll_map_refresh_before_build(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = tmp_path / "stale_map.json"
+        path.write_text(json.dumps({"rb": {"2026-11-05": "rb2601"}}), encoding="utf-8")
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+        runner = FakeRunner()
+        _actions, control = _control()
+
+        assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
+
+        steps = runner.steps
+        refresh_index = next(index for index, step in enumerate(steps) if "refresh_roll_data.py" in step)
+        fallback_index = next(index for index, step in enumerate(steps) if "--tq-day-fallback-only" in step)
+        build_index = next(
+            index for index, step in enumerate(steps) if step.endswith("scripts/data/build_intervals.py")
+        )
+        assert refresh_index < fallback_index < build_index
+        assert f"--target-day {TRADING_DAY.isoformat()}" in steps[fallback_index]
+
+    def test_failure_does_not_fail_core(self, caplog: pytest.LogCaptureFixture) -> None:
+        runner = FakeRunner({"tq-day-fallback-only": False})
+        _actions, control = _control()
+
+        with caplog.at_level(logging.WARNING, logger="maintenance"):
+            assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
+
+        text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "tq_day_fallback=FAIL" in text
+        assert any("lifecycle.py" in step for step in runner.steps)
+
+    def test_runner_unlisted_exception_is_safe_false_and_core_continues(self, caplog: pytest.LogCaptureFixture) -> None:
+        class _Unlisted(Exception):
+            pass
+
+        calls: list[list[str]] = []
+
+        def runner(cmd: list[str]) -> bool:
+            calls.append(cmd)
+            if "--tq-day-fallback-only" in " ".join(cmd):
+                raise _Unlisted("boom")
+            return True
+
+        with caplog.at_level(logging.WARNING, logger="maintenance"):
+            ok = maintenance.daily_maintenance(runner=runner, control=_control()[1], today=TRADING_DAY)
+
+        assert ok is True
+        assert any("build_intervals.py" in " ".join(cmd) for cmd in calls)
+        assert any("lifecycle.py" in " ".join(cmd) for cmd in calls)
+        assert "tq_day_fallback=FAIL" in "\n".join(rec.getMessage() for rec in caplog.records)
+
+    def test_runner_unlisted_exception_returns_false(self, caplog: pytest.LogCaptureFixture) -> None:
+        class _Unlisted(Exception):
+            pass
+
+        def runner(_cmd: list[str]) -> bool:
+            raise _Unlisted("boom")
+
+        with caplog.at_level(logging.WARNING, logger="maintenance"):
+            assert maintenance.run_tq_day_fallback_once(runner, TRADING_DAY) is False
+        assert "tq_day_fallback=FAIL" in "\n".join(rec.getMessage() for rec in caplog.records)
+
+    def test_runner_keyboard_interrupt_not_swallowed(self) -> None:
+        def runner(_cmd: list[str]) -> bool:
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            maintenance.run_tq_day_fallback_once(runner, TRADING_DAY)
+
+    def test_not_run_when_roll_map_refresh_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = tmp_path / "stale_map.json"
+        path.write_text(json.dumps({"rb": {"2026-11-05": "rb2601"}}), encoding="utf-8")
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", path)
+        runner = FakeRunner({"refresh_roll_data.py": False})
+        _actions, control = _control()
+
+        assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is False
+        assert not any("--tq-day-fallback-only" in step for step in runner.steps)
 
 
 class TestDerivedDirtyRepair:

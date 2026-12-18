@@ -19,13 +19,14 @@
 
 | 脚本 | 用途 | 注意 |
 |---|---|---|
-| `backfill.py` | 校验数据新鲜度，只补缺口，不重拿已最新数据 | `maintenance.py` 每日 16:30 调用 |
+| `backfill.py` | 校验数据新鲜度，只补缺口，不重拿已最新数据；ExHq 后残留 day 做有界 TQ 回退 | `maintenance.py` 每日 16:30 调用；`--tq-day-fallback-only --target-day <day>` 供 maintenance 在 roll_map 刷新后复查残留 day 缺口（不跑 ExHq） |
 | `build_intervals.py` | 1m 聚合 3m/5m/15m/30m/60m/4h | `maintenance.py` 调用 |
 | `finalize_last_bar.py` | TQ 无状态末根补拉：最近 12h session 末根，只补本地缺的 1m（`source=tq`） | `maintenance.py` 16:30（build 前，兜底）与各收盘后短窗口重试（收盘 +30s，失败 2/5/10/20/30 分钟）；不常驻、无 pending；`--symbols/--target-ts` 手工补 |
 | `build_roll_events.py` | 用 TQ 具体合约日线 open 生成换月事件（唯一入口） | L7/L8 仅离线校验；不覆盖生产需显式 `--out` |
 | `refresh_roll_data.py` | 换月映射刷新编排（TQ map → 换月事件 → validate） | maintenance 在 backfill/future 后、build/contract_labels 前调用；本次新增/变更事件 unverified 记 `roll_validate=FAIL` 并保留旧 validated |
 | `fetch_contract_map.py` | 主力合约历史映射 → `main_contract_history.json` | 依赖 TQ 凭证 |
-| `fetch_exhq.py` | 通达信扩展行情取数（定时任务主数据源） | 匿名协议，端口 7727 |
+| `fetch_exhq.py` | 通达信扩展行情取数（定时任务主数据源） | 匿名协议，端口 7727；新行显式 `source=tdx`，合并保留既有行来源 |
+| `tq_day_backfill.py` | ExHq 后残留 day 缺口的有界 TQ 日线定向回退（供 backfill 调用） | KQ.m 只取数 + `wait_update` 等首帧；`contract/series` 必须由 `MainContractMap.has_mapping` 严格覆盖目标日的具体合约；只写缺失目标日 `source=tq`/不碰 1m；单品种 45s、连续 2 次超时熔断、整批 300s；解析/未列异常边界只记 deferred |
 | `fetch_history.py` | akshare 历史行情 → Parquet | 与 `fetch_tq.py` 分工见文件头 |
 | `fetch_instruments.py` | 品种目录 → `instrument_catalog.json` | `instrument_registry.py` 依赖 |
 | `fetch_tq.py` | TQSDK 主力连续行情导入 | 与新浪/通达信口径差异见文件头 |

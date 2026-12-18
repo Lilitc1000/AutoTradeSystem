@@ -8,9 +8,9 @@
 - 文件按 symbol 存事件数组、**没有显式去抖标记**：本模块按
   ``(symbol, old, new, ts)`` 去重；同品种同日出现多条矛盾 ``(old,new)`` 时
   不猜，只写观察/风险并由 service 转人工（设计 §4.2）。
-- 事件窗口：只接受 ``event_ts.date() == day``（``day`` 即 maintenance 的最近
-  已收盘交易日）的事件。旧事件不每日重评——否则账号仓位变化后旧事件会作用
-  于新开仓；判定失败当日不补判历史事件。
+- 事件窗口：按**交易日**归属 ``event_trading_day(event.event_ts) == day``
+  （``day`` 即 maintenance 的最近已收盘交易日；21:00 夜盘归下一交易日）。
+  旧事件不每日重评——否则账号仓位变化后旧事件会作用于新开仓；判定失败当日不补判历史事件。
 - 主力一致性（设计 §4.1）：每条 verified 事件建计划前必须与轻量主力解析器
   （TQ 快照 → ``data/main_contracts.json``，与 ``application.market_data.resolve``
   同口径）解析出的当前主力一致，且当前主力必须等于 ``new_contract``。
@@ -44,7 +44,7 @@ from sqlalchemy import select
 from futures_trading.common.instrument import Exchange
 from futures_trading.common.order_contract import Direction
 
-from ....common.beijing_time import now_cst, to_cst
+from ....common.beijing_time import now_cst, to_cst, trading_day_cst
 from ....common.instrument_registry import get_instrument
 from ....common.types import ZERO, Quantity
 from ...domain.roll_policy import ProtectiveSpec
@@ -249,16 +249,29 @@ def contract_is_valid(symbol: str, contract: str) -> bool:
     return 1 <= int(digits[-2:]) <= 12
 
 
+def event_trading_day(event_ts: datetime) -> date:
+    """换月事件时刻 → 所属期货交易日（21:00 夜盘归下一交易日）。
+
+    唯一口径走 ``trading_day_cst``（内部 ``trading_day_of`` + ``to_cst``：
+    naive 按容器本地时间解释，不自行 +8；aware 先转 CST）。交易日历不可用
+    或日期越界时抛出 ``TradingCalendarError``（fail-closed，不猜自然日），
+    调用方不得吞掉后继续生成计划。
+    """
+    return trading_day_cst(event_ts)
+
+
 def _latest_events(events: Sequence[ValidatedRollEvent], day: date) -> list[ValidatedRollEvent]:
     """只保留判定日（最近已收盘交易日）的事件 + 去重。
 
+    按事件所属**交易日**过滤（``trading_day_of`` 口径，不是 ``event_ts.date()``）。
     旧事件不进入判定：账号仓位每日变化，重评过期事件会把换月计划作用到
     新开仓上（reviewer P1）。同一事件至多判定一次，由计划幂等兜底。
+    交易日历不可用时 ``event_trading_day`` 抛错，整轮 fail-closed 不判定。
     """
     seen: set[tuple[str, str, str, datetime]] = set()
     out: list[ValidatedRollEvent] = []
     for event in events:
-        if event.event_ts.date() != day:
+        if event_trading_day(event.event_ts) != day:
             continue
         key = (event.symbol, event.old_contract, event.new_contract, event.event_ts)
         if key in seen:
@@ -295,10 +308,11 @@ def _resolve_main_contract(symbol: str) -> str:
 
 
 def _conflicted_symbols(events: Sequence[ValidatedRollEvent]) -> set[str]:
-    """同日同品种出现多条矛盾事件 → 不猜，人工处理。"""
+    """同一交易日同品种出现多条矛盾事件 → 不猜，人工处理。"""
     by_symbol: dict[tuple[str, date], set[tuple[str, str]]] = {}
     for event in events:
-        by_symbol.setdefault((event.symbol, event.event_ts.date()), set()).add((event.old_contract, event.new_contract))
+        key = (event.symbol, event_trading_day(event.event_ts))
+        by_symbol.setdefault(key, set()).add((event.old_contract, event.new_contract))
     return {symbol for (symbol, _day), pairs in by_symbol.items() if len(pairs) > 1}
 
 
@@ -989,5 +1003,6 @@ __all__ = [
     "contract_is_valid",
     "detect",
     "evaluate_manual_candidate",
+    "event_trading_day",
     "load_validated_events",
 ]

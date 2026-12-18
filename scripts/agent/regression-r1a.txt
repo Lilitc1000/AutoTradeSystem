@@ -56,7 +56,9 @@ tests/application/test_strategy_state_service.py
 tests/application/test_roll.py
 tests/application/test_roll_api.py
 tests/application/test_roll_detector.py
+tests/application/test_roll_detector_trading_day.py
 tests/application/test_roll_service.py
+tests/application/test_roll_service_watermark.py
 tests/application/test_roll_executor.py
 tests/application/test_roll_protective.py
 tests/application/test_roll_ownership.py

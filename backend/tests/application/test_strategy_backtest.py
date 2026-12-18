@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -64,18 +65,20 @@ class Demo(Strategy):
             ctx.open("rb", "LONG", lots=1, reason="v2-api")
 """
 
-CODE_FIXED_LOTS = """
-from decimal import Decimal
-from futures_trading.strategy_sdk import Strategy, Bar
+CODE_FIXED_LOTS = textwrap.dedent(
+    """
+    from decimal import Decimal
+    from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
-    def on_bar(self, ctx, bar: Bar) -> None:
-        if ctx.position("rb") is None:
-            ctx.open(
-                "rb", "LONG", lots=2, reason="fixed-lots",
-                stop_loss=Decimal("3300"),
-            )
-"""
+    class Demo(Strategy):
+        def on_bar(self, ctx, bar: Bar) -> None:
+            if ctx.position("rb") is None:
+                ctx.open(
+                    "rb", "LONG", lots=2, reason="fixed-lots",
+                    stop_loss=Decimal("3300"),
+                )
+    """
+)
 
 BASE = datetime(2026, 1, 5, 9, tzinfo=UTC)
 
@@ -370,9 +373,7 @@ class TestP0Fixes:
             cost_model=legacy_cost_model(),
         )
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500")]}
-        execution_bars = {
-            "rb": [_bar(1, BASE + timedelta(minutes=15 + i), str(3500 + i)) for i in range(5)]
-        }
+        execution_bars = {"rb": [_bar(1, BASE + timedelta(minutes=15 + i), str(3500 + i)) for i in range(5)]}
         result = MultiPeriodBacktestEngine(runtime, signal_bars, execution_bars).run()
         opens = [trade for trade in result.trades if trade["offset"] == "OPEN"]
         assert opens, result.trades
@@ -523,8 +524,7 @@ class TestRollOver:
         signal_bars = {("rb", 15): [_bar(15, BASE, "3500", "rb2510")]}
         execution_bars = {
             "rb": [
-                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605")
-                for i in range(25)
+                _bar(1, BASE + timedelta(minutes=i), str(3500 + i), "rb2510" if i < 18 else "rb2605") for i in range(25)
             ]
         }
         roll_book = RollBook(

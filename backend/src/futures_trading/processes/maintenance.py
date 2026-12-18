@@ -66,12 +66,16 @@ dirty repair 不依赖映射，仍先执行。日志通过 `--status-json` 透�
 ``trading.application.roll.run_detection``（每日 16:30，不新增轮询）。
 只读 validated 事件并生成 ``WAITING_EXEC_BAR``/``MANUAL_REQUIRED`` 计划，
 **不发任何订单**；刷新失败/映射硬门禁失败时维护提前返回，不判定。
-检测异常不影响核心维护结果（写 P1 ``ROLL_DETECTION_FAILED`` + 日志）。
+``verify_data.py --cross`` 失败（含单品种 day 缺口）仍作为维护 FAIL 返回，
+但不再阻断 roll_detect（换月判定与数据质量校验解耦）；映射刷新/validated
+不可用仍 fail-closed 不判定。检测异常不影响核心维护结果（写 P1
+``ROLL_DETECTION_FAILED`` + 日志）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -122,6 +126,7 @@ logger = logging.getLogger("maintenance")
 DEFAULT_RUN_AT = (16, 30)  # 每日 16:30
 RUN_AT_ENV = "ATS_MAINTENANCE_RUN_AT"
 FINALIZE_COMMAND = ["python3", "scripts/data/finalize_last_bar.py"]
+TQ_DAY_FALLBACK_COMMAND = ["python3", "scripts/data/backfill.py", "--tq-day-fallback-only", "--target-day"]
 # 收盘后短窗口重试：11:30/15:00/15:15/23:00/01:00/02:30；+30s 首枪，失败按 2/5/10/20/30 分钟重试。
 CLOSE_RETRY_TIMES: tuple[tuple[int, int], ...] = ((11, 30), (15, 0), (15, 15), (23, 0), (1, 0), (2, 30))
 # 跨零点夜盘的收盘窗口：01:00/02:30 的 session anchor 是前一自然日（周五夜盘 → 周六 02:30）。
@@ -744,6 +749,22 @@ def run_finalize_once(runner: Callable[[list[str]], bool] = _run) -> bool:
     return ok
 
 
+def run_tq_day_fallback_once(runner: Callable[[list[str]], bool], day: date) -> bool:
+    """roll_map 刷新成功后复查残留 day 缺口并跑有界 TQ 回退；失败只日志不阻断。"""
+    cmd = [*TQ_DAY_FALLBACK_COMMAND, day.isoformat()]
+    ok = False
+    with contextlib.suppress(Exception):
+        ok = runner(cmd)
+    if not ok:
+        logger.warning(
+            "tq_day_fallback=FAIL（deferred，不影响核心维护，目标日 %s；runner 异常或返回失败）",
+            day.isoformat(),
+        )
+        return False
+    logger.info("tq_day_fallback=OK（目标日 %s 残留 day 缺口复查）", day.isoformat())
+    return True
+
+
 def _run_roll_detection(day: date, refresh_ok: bool) -> None:
     """16:30 换月判定入口：只建计划（WAITING_EXEC_BAR），不发任何订单。
 
@@ -784,7 +805,9 @@ def _run_roll_detection(day: date, refresh_ok: bool) -> None:
             logger.error("roll_detect=FAIL 写风险事件失败：%s", inner)
         return
     logger.info(
-        "roll_detect=OK events=%s planned=%s reused=%s manual=%s observations=%s errors=%s",
+        "roll_detect=OK mode=%s checked=%s events=%s planned=%s reused=%s manual=%s observations=%s errors=%s",
+        summary.get("mode"),
+        summary.get("checked"),
         summary.get("events"),
         summary.get("planned"),
         summary.get("reused"),
@@ -858,6 +881,9 @@ def daily_maintenance(
     #      repair 不依赖映射仍先执行，但 contract_labels 及之后必须跳过。
     results["roll_map"] = _refresh_roll_map(runner, day)
     roll_map_ok = results["roll_map"]
+    if roll_map_ok:
+        # 映射刷新后用严格目标日映射复查残留 day 缺口；失败只日志，不阻断核心维护。
+        run_tq_day_fallback_once(runner, day)
     # 4.5) TQ 末根补拉（backfill 之后、build 之前）：只补本地缺的 session
     #      末根 1m，无状态、不落 pending；失败只日志，不阻断 build。
     #      日常末根由各收盘后短窗口重试补；这里是 16:30 兜底。
@@ -993,10 +1019,15 @@ def daily_maintenance(
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
     _log_summary(results)
     # finalize 是兜底补拉：失败不改变核心维护结论（仍由 integrity 门禁暴露缺失）。
+    # verify 失败仍让维护返回 FAIL（不假绿），但不再阻断 roll_detect：
+    # 单品种 day 缺口/数据质量告警与换月事件判定解耦（设计页 I3）。
     core_ok = all(ok for name, ok in results.items() if name != "finalize")
-    if not core_ok:
-        logger.info("roll_map 刷新已完成；核心维护失败，保留旧映射并跳过换月检测")
+    core_without_verify = all(ok for name, ok in results.items() if name not in {"finalize", "verify"})
+    if not core_without_verify:
+        logger.info("核心维护失败（verify 之前步骤）；保留旧映射并跳过换月检测")
         return core_ok
+    if not core_ok:
+        logger.warning("verify=FAIL；核心维护其余步骤完成，继续换月检测（维护仍返回 FAIL）")
     # 10) 换月检测：只生成 WAITING_EXEC_BAR/MANUAL_REQUIRED 计划，不发单。
     #     映射刷新失败/roll_validate=FAIL 时上方已提前返回，不会用旧映射判定。
     if roll_detect is not None:

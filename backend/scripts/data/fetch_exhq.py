@@ -207,6 +207,8 @@ def fetch_one(
     df["contract"] = normalize_contract_label(symbol + suffix)
     # series（实际价格来源序列）= 本次拉取的 L8/L7 序列本身，与 contract 同值。
     df["series"] = df["contract"]
+    # source 显式标记 ExHq/TDX 来源（现有合法枚举 tdx；旧合并行保持原值不动）。
+    df["source"] = "tdx"
     df = df.rename(columns={"trade": "volume", "position": "open_interest"})
     if interval == "day":
         # 日线不做 END→START 偏移：ExHq 日线的 datetime 是 15:00（收盘时刻），
