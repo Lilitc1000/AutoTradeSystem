@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """每日补缺的 TQ 日线定向回退（ExHq 批量之后的残留 day 缺口）。
 
-边界（设计页 ``docs/agents/acceptance-data-gap-roll.md``）：
+边界（永久口径见 ``docs/agents/backend.md``「day 缺口 TQ 定向回退」）：
 - 只补目标交易日的 **day** 行，不写 1m/派生；1m 主路径仍由 ExHq/实时负责。
 - ``KQ.m@EX.symbol`` 只用于向 TQ 取数，落盘 ``contract``/``series`` 必须是
   ``MainContractMap`` 给出的具体月份合约；映射缺失/非具体合约一律不写
