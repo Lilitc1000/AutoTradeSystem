@@ -127,6 +127,9 @@ class BacktestJobSpec:
     # B-5：指标序列后复权口径。API 默认 ratio 与引擎默认一致；旧任务快照
     # 没有该字段时 from_dict 回落 ratio，保证重跑行为不漂移。
     roll_adjust: str = DEFAULT_ROLL_ADJUST
+    # 预热：start_date 前额外加载 N 根已闭合 bar 到 ctx.bars/history，不触发
+    # on_bar、不参与撮合/权益；默认 0 保持旧任务逐位复现。仅 CODE 回测生效。
+    warmup_bars: int = 0
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
@@ -145,12 +148,8 @@ class BacktestJobSpec:
                 risk_per_trade_pct=Decimal(str(raw.get("risk_per_trade_pct", "0.01"))),
                 stop_multiplier=Decimal(str(raw.get("stop_multiplier", "2"))),
                 initial_capital=Decimal(str(raw.get("initial_capital", "1000000"))),
-                risk_daily_loss_limit_pct=Decimal(
-                    str(raw_risk_limits.get("daily_loss_limit_pct", "0.02"))
-                ),
-                risk_slice_drawdown_limit_pct=Decimal(
-                    str(raw_risk_limits.get("slice_drawdown_limit_pct", "0.15"))
-                ),
+                risk_daily_loss_limit_pct=Decimal(str(raw_risk_limits.get("daily_loss_limit_pct", "0.02"))),
+                risk_slice_drawdown_limit_pct=Decimal(str(raw_risk_limits.get("slice_drawdown_limit_pct", "0.15"))),
                 risk_portfolio_drawdown_limit_pct=Decimal(
                     str(raw_risk_limits.get("portfolio_drawdown_limit_pct", "0.10"))
                 ),
@@ -168,6 +167,7 @@ class BacktestJobSpec:
                 start_date=_parse_optional_date(raw.get("start_date"), "start_date"),
                 end_date=_parse_optional_date(raw.get("end_date"), "end_date"),
                 roll_adjust=roll_adjust,
+                warmup_bars=int(raw.get("warmup_bars") or 0),
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -199,6 +199,7 @@ class BacktestJobSpec:
             "start_date": self.start_date.isoformat() if self.start_date else None,
             "end_date": self.end_date.isoformat() if self.end_date else None,
             "roll_adjust": self.roll_adjust,
+            "warmup_bars": self.warmup_bars,
         }
 
     def interval_minutes(self) -> int:
@@ -211,6 +212,12 @@ class BacktestJobSpec:
         """创建/执行任务时校验：参数有效、数据覆盖、快照 hash 一致。"""
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValidationError("起始日期不能晚于结束日期")
+        if self.warmup_bars < 0 or self.warmup_bars > 1000:
+            raise ValidationError("warmup_bars 必须在 0～1000 之间")
+        if self.warmup_bars > 0 and self.start_date is None:
+            raise ValidationError("warmup_bars 需要同时指定 start_date（预热只取 start_date 前历史）")
+        if self.warmup_bars > 0 and self.strategy_kind == "IR":
+            raise ValidationError("warmup_bars 仅支持 CODE 回测；IR 通过自身评估周期处理历史")
         if self.initial_capital <= 0:
             raise ValidationError("初始资金必须为正")
         if not (Decimal("0") < self.risk_per_trade_pct <= Decimal("1")):
@@ -409,6 +416,50 @@ def _load_range_bars(
         spec.end_date,
         data_label=data_label,
     )
+
+
+WARMUP_BARS_MAX = 1000
+
+
+def _warmup_lookback_days(interval: str, bars: int) -> int:
+    """为 N 根预热 bar 估算自然日回看窗口（含周末/假期缓冲）。"""
+    if interval == "day":
+        return bars * 2 + 30
+    minutes = _interval_minutes(interval)
+    per_day = max(1, 360 // minutes)
+    return (bars + per_day - 1) // per_day + 20
+
+
+def _load_warmup_bars(
+    symbol: str,
+    interval: str,
+    spec: BacktestJobSpec,
+    *,
+    roll_book: RollBook,
+    contract_map: Any = None,
+) -> list[Bar]:
+    """加载 start_date 前最后 N 根已闭合信号 bar，并按同一口径复权/映射合约。
+
+    仅用于 ``runtime.preload``（ctx.bars/history 预热）；不加入 signal_bars/
+    execution_bars 时间轴，因此不会调用 on_bar、不会产生信号/成交。没有
+    start_date 前历史时返回空列表（例如 start_date 即数据最早日）。
+    """
+    if spec.warmup_bars <= 0 or spec.start_date is None:
+        return []
+    start_date = spec.start_date
+    lookback = _warmup_lookback_days(interval, spec.warmup_bars)
+    warmup_start = start_date - timedelta(days=lookback)
+    start_dt = datetime.combine(start_date, time.min)
+    warmup_start_dt = datetime.combine(warmup_start, time.min)
+    loaded = load_bars(symbol, interval, start=warmup_start_dt, end=start_dt) or []
+    before = [bar for bar in loaded if bar.ts.date() < start_date]
+    if not before:
+        return []
+    selected = before[-spec.warmup_bars :]
+    adjusted = roll_book.adjust_bars(selected, mode=spec.roll_adjust)
+    if contract_map is not None:
+        adjusted = contract_map.apply_to_bars(adjusted, symbol)
+    return adjusted
 
 
 async def create_run(
@@ -924,6 +975,23 @@ def _run_strategy_job(
         execution_interval_minutes=_interval_minutes(spec.execution_interval),
         cost_model=cost_model,
     )
+    if spec.warmup_bars > 0:
+        # 预热复权必须覆盖 start_date 前发生的换月；只作用于 preload bars，
+        # 不进入引擎的 roll_book（引擎 roll 事件仍严格限定在回测区间内）。
+        warmup_roll_book = RollBook.load_default(DATA_ROOT).within(None, spec.end_date)
+        warmup_map: dict[tuple[str, int], list[Bar]] = {}
+        for symbol, interval in subscriptions:
+            warmup = _load_warmup_bars(
+                symbol,
+                interval,
+                spec,
+                roll_book=warmup_roll_book,
+                contract_map=contract_map,
+            )
+            if warmup:
+                warmup_map[(symbol, _interval_minutes(interval))] = warmup
+        if warmup_map:
+            runtime.preload(warmup_map)
     engine = MultiPeriodBacktestEngine(
         runtime,
         signal_bars,
@@ -947,6 +1015,7 @@ def _run_strategy_job(
             subscriptions=subscriptions,
             # B-5：报告口径必须跟随任务请求，不再硬编码 ratio。
             roll_adjust=spec.roll_adjust,
+            warmup_bars=spec.warmup_bars,
             roll_events=tuple(
                 {
                     # B-2：events_for 已把 event.symbol 绑定为回测实际 symbol
@@ -1051,9 +1120,7 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
         equity_curve=list(report_payload.get("equity_curve") or []),
         trades=list(report_payload.get("trades") or []),
         signal_stats={str(k): int(v) for k, v in (report_payload.get("signal_stats") or {}).items()},
-        signal_reject_reasons={
-            str(k): int(v) for k, v in (report_payload.get("signal_reject_reasons") or {}).items()
-        },
+        signal_reject_reasons={str(k): int(v) for k, v in (report_payload.get("signal_reject_reasons") or {}).items()},
         created_at=created_at,
     )
     save_equity_curve(

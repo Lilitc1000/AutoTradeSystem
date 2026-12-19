@@ -66,6 +66,7 @@ class MultiPeriodBacktestConfig:
     execution_interval: str
     subscriptions: tuple[tuple[str, str], ...]
     roll_adjust: str = "ratio"
+    warmup_bars: int = 0
     roll_count: int = 0
     roll_verified: int = 0
     roll_unverified: int = 0
@@ -398,6 +399,7 @@ def build_strategy_report(
             "signal_intervals_applicable": bool(config.signal_intervals),
             "roll_mode": "l7_l8",
             "roll_adjust": config.roll_adjust,
+            "warmup_bars": config.warmup_bars,
             "roll_count": roll_meta.count,
             "roll_verified": config.roll_verified,
             "roll_unverified": config.roll_unverified,

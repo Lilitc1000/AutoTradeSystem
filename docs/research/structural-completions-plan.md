@@ -179,7 +179,7 @@ ownership `stack=false`，同品种同方向已有活动仓位时不允许加仓
 ## 6. 建议的下一步顺序（等用户确认）
 
 **推荐路径 A（低成本先探路）**：
-1. 写 S-01（2R 压力全仓止盈）预注册与 CODE 策略；5m、冻结 v2 参数、旧样本/2025 作为探索集，不改基础代码；**2026-12-20：S-01 FAIL；S-02 已独立预注册并 near-miss FAIL（`s02-day-volume-filter.md` §7；旧样本 8 批全部 SUCCEEDED；PF 1.217/1 跳 1.126，但 p=.068/CI 跨 1/B2 负/2022-12 预热无交易；不调参）；S-02-A 2025 已见段复现 FAIL（`s02-day-volume-filter.md` §9；WM PF 1.110、净 -43.8 万 vs baseline；CI 跨 1、B2 再负）；下一步优先补**回测预热数据**（当前 start_date 前历史未加载，导致 day/MA 类假设首月失真），再考虑 S-03/S-04；2024Q4/2026 暂不读**；
+1. 写 S-01（2R 压力全仓止盈）预注册与 CODE 策略；5m、冻结 v2 参数、旧样本/2025 作为探索集，不改基础代码；**2026-12-20：S-01 FAIL；S-02 已独立预注册并 near-miss FAIL（`s02-day-volume-filter.md` §7；旧样本 8 批全部 SUCCEEDED；PF 1.217/1 跳 1.126，但 p=.068/CI 跨 1/B2 负/2022-12 预热无交易；不调参）；S-02-A 2025 已见段复现 FAIL（`s02-day-volume-filter.md` §9；WM PF 1.110、净 -43.8 万 vs baseline；CI 跨 1、B2 再负）；回测预热数据（`warmup_bars`，2026-12-20）已补：CODE 回测 `start_date` 前历史可 preload 至 `ctx.bars`，不触发 on_bar/成交；S-02 已归档 FAIL；下一步 S-03 形态（独立预注册）或 S-04；2024Q4/2026 暂不读**；
 2. 写 S-02（day/均线/量能，不带 OI）预注册；与 S-01 分开评估；
 3. 若 S-01/S-02 出现稳定增量 → 评估是否值得做 B-01（部分平仓）或 S-03（形态），再决定 2024Q4 sanity；仍不碰 2026。
 

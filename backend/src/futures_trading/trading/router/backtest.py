@@ -78,6 +78,9 @@ class JobRequest(BaseModel):
     # application/roll/book.py::ROLL_ADJUST_MODES 一致——Pydantic 需要静态
     # Literal，mypy 不支持 `Literal[*tuple]`，由 test_backtest_router 守护。
     roll_adjust: Literal["difference", "ratio", "none"] = DEFAULT_ROLL_ADJUST
+    # 预热：仅 CODE 回测；start_date 前加载 N 根已闭合信号 bar 供 ctx.bars，
+    # 不触发 on_bar/不参与撮合。默认 0 保持旧结果可复现。
+    warmup_bars: int = Field(default=0, ge=0, le=1000)
 
 
 class ScanRequest(BaseModel):

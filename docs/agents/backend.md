@@ -286,6 +286,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 回测执行只走 IR 引擎（`IrBacktestEngine`）与 CODE `StrategyRuntime` + `MultiPeriodBacktestEngine`
   （同一时间戳先 1m 撮合，再触发 15m/60m 信号）
 - 换月（R-11.13 起）：IR/CODE 回测与用户策略**同源**加载 `data/roll_events_validated.json`（`_load_scoped_roll_book` 按区间裁剪）；
+- 预热（2026-12-20）：CODE `JobRequest`/`BacktestJobSpec` 新增可选 `warmup_bars`（0～1000，默认 0；需 `start_date`，IR 拒绝）；worker 在 `start_date` 前按订阅周期加载最后 N 根已闭合 bar，用覆盖 `start_date` 前换月的 `RollBook.within(None, end_date)` 做同一复权+合约映射，`runtime.preload` 进 `ctx.bars`；预热不进引擎时间轴、不触发 `on_bar`/成交/权益，报告 `config.warmup_bars` 记录；默认 0 保持旧结果可复现，`/scan` 不支持；
   触发点是**事件所属交易日的首根 bar**（`trading_day_of(bar.ts)==trading_day_of(event.ts)`，有夜盘落前一日 21:00、无夜盘商品落 09:00、金融 CFFEX 落 09:30），
   不再是 `bar.contract` 变化；平旧价取前一根 bar close、开新价取本根 bar open（`price_source="bars"`），
   事件里的 `old_price/new_price` 仅记录 `event_price_diff`（>5% 才记 `price_check=suspicious`）
