@@ -109,10 +109,49 @@ function eventsPage(url: URL): {
   return { items, has_more: since < 200, next_seq: since + 200 };
 }
 
+const RESTING_ORDER = {
+  intent_id: "intent-rest-1",
+  intent_key: "key-rest-1",
+  rule_id: "main",
+  symbol: "rb",
+  contract: "rb2601",
+  direction: "LONG",
+  action: "OPEN",
+  order_kind: "RESTING_LIMIT",
+  status: "EXECUTING",
+  quantity_mode: "FIXED",
+  requested_lots: 1,
+  limit_price: "3490",
+  ttl_bars: 2,
+  ttl_remaining: 1,
+  client_order_id: "L-1",
+  order_ids: "ord-rest-1",
+  cancel_requested_at: null,
+  cancel_reason: null,
+  error_code: null,
+  reason: "left",
+  signal_bar_close_ts: "2026-11-15T10:15:00+08:00",
+  signal_bar_close: "3500",
+  signal_timeframe: "15m",
+  execution_timeframe: "1m",
+  execution_open_ts: "2026-11-15T10:16:00+08:00",
+  bar_source: "tq",
+  created_at: "2026-11-15T10:15:00+08:00",
+  updated_at: "2026-11-15T10:16:00+08:00",
+};
+
+const RESTING_RESPONSE = {
+  instance_id: "inst-1",
+  strategy_id: "strat-1",
+  count: 1,
+  items: [RESTING_ORDER],
+};
+
 const instanceMonitorFetch = createFetchStub([
   ({ input }) => {
     const url = new URL(String(input), "http://127.0.0.1");
     if (url.pathname.endsWith("/state")) return jsonResponse(STATE);
+    if (url.pathname.endsWith("/resting-orders")) return jsonResponse(RESTING_RESPONSE);
     if (url.pathname.endsWith("/events")) return jsonResponse(eventsPage(url));
     return undefined;
   },
@@ -179,6 +218,9 @@ describe("实例监控时间线（events 分页）", () => {
         if (url.pathname.endsWith("/state")) {
           return Promise.resolve(jsonResponse({ ...STATE, last_event_seq: 100_000 }));
         }
+        if (url.pathname.endsWith("/resting-orders")) {
+          return Promise.resolve(jsonResponse({ instance_id: "inst-1", strategy_id: "strat-1", count: 0, items: [] }));
+        }
         eventRequests += 1;
         const since = Number(url.searchParams.get("since_seq") ?? "0");
         return Promise.resolve(
@@ -199,5 +241,19 @@ describe("实例监控时间线（events 分页）", () => {
     expect(eventRequests).toBeGreaterThan(1);
     expect(byTestId("monitor-events-truncated")).not.toBeNull();
     expect(document.body.textContent).toContain("时间线从最新事件向前加载");
+  });
+
+  it("展示活动 resting LIMIT 挂单（限价/TTL/挂单号/订单号）", async () => {
+    await mountPanel();
+    expect(byTestId("monitor-resting-orders")).not.toBeNull();
+    const row = byTestId("resting-row-L-1");
+    expect(row).not.toBeNull();
+    const text = row?.textContent ?? "";
+    expect(text).toContain("rb");
+    expect(text).toContain("3490");
+    expect(text).toContain("1/2");
+    expect(text).toContain("挂单中");
+    expect(text).toContain("L-1");
+    expect(text).toContain("ord-rest-1");
   });
 });

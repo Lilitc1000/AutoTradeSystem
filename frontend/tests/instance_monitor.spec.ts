@@ -336,3 +336,38 @@ describe("CTP-E bar 来源/暂停原因", () => {
     expect(legacy[0].barBlockedReason).toBeNull();
   });
 });
+
+describe("resting LIMIT 事件展示", () => {
+  it("限价挂单生命周期事件有中文标签/订单分类与关键字段摘要", () => {
+    const expired = EVENT({
+      event_type: "RESTING_EXPIRED",
+      payload: { client_order_id: "L-1", ttl_bars: 2, order_ids: "ord-1", limit_price: "3490" },
+      reason: "RESTING_TTL_EXPIRED",
+    });
+    expect(eventLabel(expired.event_type)).toBe("限价挂单到期");
+    expect(eventCategory(expired.event_type)).toBe("订单");
+    expect(eventSummary(expired)).toContain("挂单 L-1");
+    expect(eventSummary(expired)).toContain("限价 3490");
+    expect(eventSummary(expired)).toContain("TTL 2 根");
+    expect(eventSummary(expired)).toContain("订单 ord-1");
+
+    const cancel = EVENT({
+      event_type: "RESTING_CANCEL_REQUESTED",
+      payload: { client_order_id: "L-1", ttl_remaining: 0, order_ids: "ord-1", limit_price: "3490" },
+      reason: "ACTION_CANCEL",
+    });
+    expect(eventLabel(cancel.event_type)).toBe("限价撤单请求");
+    expect(eventCategory(cancel.event_type)).toBe("订单");
+    expect(eventSummary(cancel)).toContain("挂单 L-1");
+    expect(eventSummary(cancel)).toContain("剩余 0 根");
+    expect(eventSummary(cancel)).toContain("ACTION_CANCEL");
+
+    const executing = EVENT({
+      event_type: "INTENT_EXECUTING",
+      payload: { limit_price: "3490", quantity: "1" },
+    });
+    expect(eventLabel(executing.event_type)).toBe("意图执行中");
+    expect(eventCategory(executing.event_type)).toBe("订单");
+    expect(eventSummary(executing)).toContain("限价 3490");
+  });
+});

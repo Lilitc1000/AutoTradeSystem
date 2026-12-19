@@ -276,7 +276,10 @@ const EVENT_TYPE_LABEL: Record<string, string> = {
   STATE_TRANSITION: "状态转移",
   PHASE_CHANGED: "阶段变更",
   ACTION_INTENT_CREATED: "意图创建",
+  INTENT_EXECUTING: "意图执行中",
   INTENT_EXECUTED: "意图成交",
+  RESTING_CANCEL_REQUESTED: "限价撤单请求",
+  RESTING_EXPIRED: "限价挂单到期",
   INTENT_REJECTED: "意图被拒",
   INTENT_CANCELLED: "意图取消",
   INTENT_SUPERSEDED: "意图被替代",
@@ -307,7 +310,10 @@ const EVENT_CATEGORY: Record<string, EventCategory> = {
   CONDITION_TRUE: "信号",
   BAR_EVALUATED: "信号",
   ACTION_INTENT_CREATED: "订单",
+  INTENT_EXECUTING: "订单",
   INTENT_CANCELLED: "订单",
+  RESTING_CANCEL_REQUESTED: "订单",
+  RESTING_EXPIRED: "订单",
   INTENT_SUPERSEDED: "订单",
   INTENT_EXECUTED: "成交",
   OWNERSHIP_ACQUIRED: "成交",
@@ -367,6 +373,15 @@ export function eventSummary(event: StrategyStateEvent): string {
     if (payload.execution_price_source === "bar_open") parts.push("下一根开盘价");
   }
   if (typeof payload.order_id === "string") parts.push(`订单 ${payload.order_id}`);
+  if (typeof payload.client_order_id === "string") parts.push(`挂单 ${payload.client_order_id}`);
+  if (typeof payload.limit_price === "string" || typeof payload.limit_price === "number") {
+    parts.push(`限价 ${payload.limit_price}`);
+  }
+  if (typeof payload.ttl_bars === "number") parts.push(`TTL ${payload.ttl_bars} 根`);
+  if (typeof payload.ttl_remaining === "number") parts.push(`剩余 ${payload.ttl_remaining} 根`);
+  if (typeof payload.order_ids === "string" && payload.order_ids) {
+    parts.push(`订单 ${payload.order_ids}`);
+  }
   if (event.reason && !parts.some((part) => part.includes(event.reason as string))) {
     parts.push(event.reason);
   }

@@ -374,6 +374,45 @@ export interface InstanceEventsResponse {
   next_seq: number;
 }
 
+/** B-02 P2c：活动 resting LIMIT 挂单（PENDING/EXECUTING/UNKNOWN）。 */
+export interface RestingOrderView {
+  intent_id: string;
+  intent_key: string;
+  rule_id: string;
+  symbol: string;
+  contract: string;
+  direction: string;
+  action: string;
+  order_kind: "RESTING_LIMIT";
+  status: "PENDING" | "EXECUTING" | "UNKNOWN";
+  quantity_mode: string;
+  requested_lots: number | null;
+  limit_price: string | null;
+  ttl_bars: number | null;
+  ttl_remaining: number | null;
+  client_order_id: string | null;
+  order_ids: string | null;
+  cancel_requested_at: string | null;
+  cancel_reason: string | null;
+  error_code: string | null;
+  reason: string | null;
+  signal_bar_close_ts: string | null;
+  signal_bar_close: string | null;
+  signal_timeframe: string;
+  execution_timeframe: string;
+  execution_open_ts: string | null;
+  bar_source: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface RestingOrdersResponse {
+  instance_id: string;
+  strategy_id: string;
+  items: RestingOrderView[];
+  count: number;
+}
+
 /* ---------------- 运行检查（dry-run） ---------------- */
 
 /** 运行检查错误码（后端 `{detail:{code,message,context}}`）；413/429/503/504 由后端映射。 */
@@ -667,6 +706,15 @@ export const strategiesApi = {
         limit: options.limit,
         since_seq: options.sinceSeq,
       })}`,
+      undefined,
+      { signal: options.signal },
+    );
+  },
+  /** 当前活动 resting LIMIT 挂单（PENDING/EXECUTING/UNKNOWN；终态不返回）。 */
+  instanceRestingOrders: (instanceId: string, options: { symbol?: string; signal?: AbortSignal } = {}) => {
+    return req<RestingOrdersResponse>(
+      "GET",
+      `/instances/${encodeURIComponent(instanceId)}/resting-orders${queryString({ symbol: options.symbol })}`,
       undefined,
       { signal: options.signal },
     );

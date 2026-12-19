@@ -13,7 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import type { TradeAccountView } from "../../../api/accounts";
-import { strategiesApi, type InstanceStateResponse, type StrategyInstance, type StrategyStateEvent } from "../../../api/strategies";
+import { strategiesApi, type InstanceStateResponse, type RestingOrderView, type StrategyInstance, type StrategyStateEvent } from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
 import {
   buildMonitorRows,
@@ -54,7 +54,10 @@ const loading = ref(false);
 /** 手动刷新按钮的 loading；5s 轮询走 silent，绝不触发它。 */
 const manualLoading = ref(false);
 const loadError = ref<string | null>(null);
+const restingOrders = ref<RestingOrderView[]>([]);
+const restingError = ref<string | null>(null);
 let _stateSeq = 0;
+let _restingSeq = 0;
 let _pollTimer: number | null = null;
 
 const instanceOptions = computed(() =>
@@ -131,6 +134,9 @@ async function loadState(options: { silent?: boolean } = {}) {
   const instance = selectedInstance.value;
   if (!instance) {
     state.value = null;
+    restingOrders.value = [];
+    restingError.value = null;
+    _restingSeq += 1;
     return;
   }
   const seq = ++_stateSeq;
@@ -143,6 +149,7 @@ async function loadState(options: { silent?: boolean } = {}) {
     if (seq !== _stateSeq) return;
     state.value = next;
     loadError.value = null;
+    void loadRestingOrders(instance.instance_id);
   } catch (e) {
     if (seq !== _stateSeq) return;
     // 轮询失败且已有数据时保留上次成功数据，显式标注。
@@ -151,6 +158,26 @@ async function loadState(options: { silent?: boolean } = {}) {
     if (seq === _stateSeq) loading.value = false;
     if (!options.silent) manualLoading.value = false;
   }
+}
+
+async function loadRestingOrders(instanceId: string) {
+  const seq = ++_restingSeq;
+  try {
+    const next = await strategiesApi.instanceRestingOrders(instanceId);
+    if (seq !== _restingSeq) return;
+    restingOrders.value = next.items;
+    restingError.value = null;
+  } catch (e) {
+    if (seq !== _restingSeq) return;
+    restingError.value = errorText(e, "限价挂单加载失败");
+  }
+}
+
+function restingStatusLabel(status: string): string {
+  if (status === "PENDING") return "待提交";
+  if (status === "EXECUTING") return "挂单中";
+  if (status === "UNKNOWN") return "状态未知";
+  return status;
 }
 
 function _startPoll() {
@@ -171,6 +198,9 @@ function _stopPoll() {
 watch(selectedInstanceId, () => {
   state.value = null;
   loadError.value = null;
+  restingOrders.value = [];
+  restingError.value = null;
+  _restingSeq += 1;
   void loadState();
 });
 
@@ -190,6 +220,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   _stopPoll();
   _stateSeq += 1;
+  _restingSeq += 1;
   _eventsSeq += 1;
 });
 
@@ -438,6 +469,45 @@ const timelineDisabledReason = computed(() => {
         </div>
         <div class="execution-line">执行时点：{{ executionText || "未声明" }}</div>
 
+        <div class="resting-section" data-testid="monitor-resting-orders">
+          <div class="resting-head">
+            <span class="section-label">活动限价挂单</span>
+            <span class="section-hint">resting LIMIT · 仅活动/挂单中（终态见时间线）</span>
+            <n-button size="tiny" tertiary @click="loadRestingOrders(selectedInstance.instance_id)">刷新挂单</n-button>
+          </div>
+          <n-alert v-if="restingError" type="error" :bordered="false" class="page-alert">
+            <div class="alert-row">
+              <span>{{ restingError }}</span>
+              <n-button size="tiny" tertiary @click="loadRestingOrders(selectedInstance.instance_id)">重试</n-button>
+            </div>
+          </n-alert>
+          <div v-if="!restingOrders.length" class="resting-empty">暂无活动 resting 限价挂单</div>
+          <div v-else class="resting-list">
+            <div
+              v-for="order in restingOrders"
+              :key="order.intent_id"
+              class="resting-card"
+              :data-testid="`resting-row-${order.client_order_id ?? order.intent_id}`"
+            >
+              <span class="resting-main">
+                <b>{{ order.symbol }}</b> · {{ order.contract }} · {{ order.direction === "LONG" ? "多" : "空" }} · {{ order.rule_id }}
+              </span>
+              <span
+                >限价 <b class="num">{{ order.limit_price ?? "—" }}</b></span
+              >
+              <span
+                >TTL <b class="num">{{ order.ttl_remaining ?? "—" }}/{{ order.ttl_bars ?? "—" }}</b></span
+              >
+              <n-tag size="tiny" :bordered="false" :type="order.status === 'UNKNOWN' ? 'warning' : 'info'">
+                {{ restingStatusLabel(order.status) }}
+              </n-tag>
+              <span>挂单 {{ order.client_order_id ?? "—" }}</span>
+              <span v-if="order.order_ids">订单 {{ order.order_ids }}</span>
+              <span v-if="order.cancel_requested_at" class="resting-cancel">撤单请求中 · {{ shortTime(order.cancel_requested_at) }}</span>
+            </div>
+          </div>
+        </div>
+
         <div class="filters">
           <n-select
             :value="accountFilter"
@@ -622,6 +692,47 @@ const timelineDisabledReason = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.resting-section {
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.resting-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.resting-empty {
+  color: #888;
+  font-size: 12px;
+}
+.resting-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.resting-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  border-top: 1px dashed #eee;
+  font-size: 12px;
+}
+.resting-card:first-child {
+  border-top: 0;
+}
+.resting-main {
+  font-weight: 600;
+}
+.resting-cancel {
+  color: #d97706;
 }
 .panel-head {
   display: flex;
