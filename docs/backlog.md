@@ -121,10 +121,10 @@
 
 | ID | 项 | 状态 | owner | 触发 / 下一步 |
 |---|---|---|---|---|
-| Q-01 | 可上线策略 edge 缺口 | BLOCKED | quant/product | 2025 六个机械假设（S1/S1-ATR/S2/S3/PDF v1/v2）均无统计稳健 edge；等待用户选定方向：停止 PDF 机械复刻（建议）/换 edge 来源/人机结合/降低目标/严格约束下补结构性形态；未选定前不新增形态、不碰 2026 |
-| Q-02 | PDF 对齐探针结构性补全 | DEFERRED | quant | 触发=用户明确选择继续 PDF 且接受不调参/严格 OOS；范围=2R 压力止盈/分批、筹码密集区回踩/头肩/趋势线/三角形、day 辅助、1m、成本校准；先 2025 过 PF≥1.2 且跨月/跨品种/方向稳定；未过不碰 2026 |
+| Q-01 | 可上线策略 edge 缺口 | BLOCKED | quant/product | 2025 六个机械假设（S1/S1-ATR/S2/S3/PDF v1/v2）均无统计稳健 edge；2026-12-19 预注册旧样本复核（2022-12-05～2024-10-18，`docs/research/2022-2024-pdf-v2-robustness.md`）：旧 roll 口径 §6 为 WM PF 1.083/Box 1.009；换月数据补全后 §7 重跑（2026-12-19，补入 2022-12～2023-07 验证事件）为 **WM PF 1.051/+166.6 万、Box PF 0.984/-40.5 万**，CI 跨 1、利润更集中于 2024-09 与 SA（剔后 WM PF≈1.00、Box 转大亏）、1 跳/边后两版均负、2022-12～2023-07 前段由正转负，五项门槛全 FAIL；仍等待用户选定方向：停止 PDF 机械复刻（建议）/换 edge 来源/人机结合/降低目标/严格约束下补结构性形态；结构性补全路线见 `docs/research/structural-completions-plan.md`；未选定前不新增形态、不碰 2026 |
+| Q-02 | PDF 对齐探针结构性补全 | DEFERRED | quant/backend | 触发=用户明确选择继续 PDF 结构性探索且接受不调参/严格 OOS；方案/顺序见 `docs/research/structural-completions-plan.md`：先做不改基础代码的 S-01 2R 压力全仓止盈 → S-02 day/均线/量能（OI 视数据）→ S-03 形态 → S-04 筹码/区间代理；B-01 部分平仓、B-02 左侧 resting entry 仅在明确假设后立项；2025/旧样本均已见，先作探索；2024Q4 仅预注册后 sanity，2026 需用户单独授权 |
 | Q-03 | 2024Q4 sanity / 2026 OOS | DEFERRED | quant | 触发=2025 候选过 PF≥1.2 且通过成本/集中度/统计稳健性；2024Q4 先 sanity，2026 最后由用户授权后一次性 OOS |
-| Q-04 | 回测 P0-lite 剩余能力 | DEFERRED | backend/architect | 触发=策略研究需要：30 品种 1m 单次（30 品种 5m 单次、8 品种 1m 已可跑；分 4 批 1m 可行未全量）、系统级目标保证金/固定资金止损自动模式、trailing/分批与实盘 DB 语义、R-10/真实保证金/T3/soak |
+| Q-04 | 回测 P0-lite 剩余能力 | DEFERRED | backend/architect | 触发=已冻结的策略假设需要且 Q-02 路线确认；能力与依赖见 `docs/research/structural-completions-plan.md` §4：B-01 部分平仓（优先候选，复用 B-020 保护单缩量）、B-02 左侧 resting LIMIT/TTL/cancel（SDK→回测→实盘→DB，工作量大）、B-03 加仓、B-04 单账户资金管理、B-05 30 品种 1m 性能；30 品种 5m/8 品种 1m 已可跑；tick/盘口无数据不做真实承诺；R-10/真实保证金/T3/soak 另行 |
 
 ## 6. 工程治理
 

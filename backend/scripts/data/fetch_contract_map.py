@@ -13,8 +13,11 @@
 - 写前备份旧文件到 data/backups/roll/，并记录品种数/最新日期/SHA/备份路径。
 
 用法（容器内，需 TQ_USER/TQ_PASS）：
-  PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
+  PYTHONPATH=src python3 scripts/data/fetch_contract_map.py                 # 默认 --days 1500（约6年）
   PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --symbols rb,hc --days 2000
+
+历史窗口：默认 1500 个交易日（2026-12 时覆盖到 2020-10），不要退回 800——800 会把 2023-07 前
+的换月切换截掉；TQ query_his_cont_quotes 实测可回溯到 2016 甚至更早（取决于品种上市日）。
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from futures_trading.common.instrument_registry import get_instrument, known_symbols
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
 from scripts.data import contract_map_io as _contract_map_io
+from scripts.data.contract_map_io import DEFAULT_HISTORY_DAYS
 
 # 保留脚本原有模块级名字（测试按这些名字调用）；脚本内部同样走共享实现。
 _latest_by_symbol = _contract_map_io.latest_by_symbol
@@ -40,6 +44,7 @@ _normalize = _contract_map_io.normalize_contract
 safe_update_mapping = _contract_map_io.safe_update_mapping
 
 DEFAULT_OUT = DATA_ROOT / "main_contract_history.json"
+DEFAULT_DAYS = DEFAULT_HISTORY_DAYS
 DEFAULT_BACKUP_DIR = DATA_ROOT / "backups" / "roll"
 AUDIT_NAME = "main_contract_history.audit.json"
 
@@ -71,7 +76,12 @@ update_mapping = partial(
 def main() -> int:
     parser = argparse.ArgumentParser(description="拉取主力连续的历史合约映射（增量合并）")
     parser.add_argument("--symbols", default="", help="逗号分隔；默认全部注册品种")
-    parser.add_argument("--days", type=int, default=800, help="每个品种回溯交易日数")
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=DEFAULT_DAYS,
+        help="每个品种回溯交易日数（默认1500≈6年，勿退回800）",
+    )
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))
     parser.add_argument("--dry-run", action="store_true", help="只打印将写入的摘要，不落盘")

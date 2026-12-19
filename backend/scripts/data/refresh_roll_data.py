@@ -62,8 +62,10 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT
+from scripts.data.contract_map_io import DEFAULT_HISTORY_DAYS as MAP_HISTORY_DAYS
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 FETCH_SCRIPT = BACKEND_ROOT / "scripts" / "data" / "fetch_contract_map.py"
@@ -356,6 +358,10 @@ def refresh(
             str(map_path),
             "--backup-dir",
             str(backup_dir),
+            # 与 fetch_contract_map 默认同源；显式传防止编排侧/默认值漂移回 800，
+            # 导致 2023-07 前的换月映射被截断。
+            "--days",
+            str(MAP_HISTORY_DAYS),
         ]
         if dry_run:
             cmd.append("--dry-run")

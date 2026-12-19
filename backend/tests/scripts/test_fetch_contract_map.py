@@ -187,3 +187,8 @@ def test_structurally_invalid_mapping_is_not_overwritten(tmp_path: Path) -> None
 
     assert rc == 1
     assert path.read_bytes() == before
+
+
+def test_default_history_window_covers_earlier_rolls() -> None:
+    """默认取数窗口必须覆盖 2023-07 之前；旧默认 800 曾截断 2022-12 起的换月。"""
+    assert script.DEFAULT_DAYS == script.DEFAULT_HISTORY_DAYS == 1500

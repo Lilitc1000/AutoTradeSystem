@@ -261,13 +261,15 @@ sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
 - 执行（容器内，backend 目录；fetch 需 `TQ_USER`/`TQ_PASS` 已注入）：
 
 ```bash
-PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 800
+PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 1500
 PYTHONPATH=src python3 scripts/data/build_roll_events.py   # TQ 具体合约日线 open（默认 --symbols all 全量）
 PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 TQ 凭证；可 --symbols 分批
 ```
 
   也可直接跑编排（手工触发一次完整自动流程）：
   `PYTHONPATH=src python3 scripts/data/refresh_roll_data.py [--force-map] [--dry-run]`。
+  `fetch_contract_map.py` 默认 `--days 1500`（约 6 年；2026-12 时覆盖到 2020-10），`refresh_roll_data.py` 也会显式传同一常量；
+  **勿退回 800**：800 个交易日会把映射截到 2023-07 前后，2022-12→2023-07 的换月事件全部缺失（2026-12-19 已实测并补全，旧样本按新口径重跑见研究文档 §7）。
 
   注意：fetch 默认**增量合并**（旧品种/日期保留，损坏旧文件时 fail-closed 不覆盖）；
   build 先读旧文件再合并，缺 TQ 日线/缺交易日的品种保留旧事件；

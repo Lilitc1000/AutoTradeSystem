@@ -19,6 +19,11 @@ from pathlib import Path
 
 MappingTable = dict[str, dict[str, str]]
 
+# TQ query_his_cont_quotes 没有 800 天硬限制；1500 个交易日约 6 年（实测 2026-12 可回到 2020-10），
+# 足以覆盖 2022-12 起的 TDX 1m 历史并留出前序换月缓冲；旧默认 800 会把映射截到 2023-07 前后，
+# 导致 2022-12→2023-07 的换月事件无法生成。fetch/refresh 共用此默认，勿各自写死。
+DEFAULT_HISTORY_DAYS = 1500
+
 
 def normalize_contract(contract: object) -> str:
     """去掉交易所前缀，只保留合约代码（`SHFE.rb2601` → `rb2601`）。"""

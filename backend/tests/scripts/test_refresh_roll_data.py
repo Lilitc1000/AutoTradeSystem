@@ -126,6 +126,8 @@ def test_stale_map_with_credentials_refreshes_then_builds(tmp_path: Path) -> Non
     }
     assert len(runner.calls) == 3
     assert "fetch_contract_map.py" in runner.steps[0]
+    assert f"--days {script.MAP_HISTORY_DAYS}" in runner.steps[0]
+    assert script.MAP_HISTORY_DAYS == 1500
     assert "build_roll_events.py" in runner.steps[1]
     assert "--symbols all" in runner.steps[1]
     assert "--source api" not in runner.steps[1]
