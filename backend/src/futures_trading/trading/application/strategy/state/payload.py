@@ -16,10 +16,12 @@ from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import (
     Strategy,
     StrategyInstance,
+    StrategyOrderIntent,
     StrategyPositionOwnership,
     StrategyStateEvent,
     StrategySymbolState,
 )
+from ..intent import INTENT_ACTIVE_STATUSES
 from ..live.strategy_runtime_state import read_runtime_state
 from .dto import instance_universe
 from .service import (
@@ -296,4 +298,93 @@ async def list_instance_events(
             "items": [_event_dict(row) for row in items],
             "has_more": has_more,
             "next_seq": int(items[-1].seq) if items else since_seq,
+        }
+
+
+def _resting_decimal_text(value: Any) -> str | None:
+    """Numeric(20,8) → 规范十进制字符串（3490.00000000 → 3490），避免 API 噪声。"""
+    if value is None:
+        return None
+    text = format(value.normalize(), "f")
+    return "0" if text in {"-0", "+0"} else text
+
+
+def _resting_order_dict(row: StrategyOrderIntent) -> dict[str, Any]:
+    """B-02 P2c：活动 resting LIMIT 的只读 API 投影（不暴露内部重试细节）。"""
+    return {
+        "intent_id": row.intent_id,
+        "intent_key": row.intent_key,
+        "rule_id": row.rule_id,
+        "symbol": row.symbol,
+        "contract": row.contract,
+        "direction": row.direction,
+        "action": row.action,
+        "order_kind": row.order_kind,
+        "status": row.status,
+        "quantity_mode": row.quantity_mode,
+        "requested_lots": row.requested_lots,
+        "limit_price": _resting_decimal_text(row.limit_price),
+        "ttl_bars": row.ttl_bars,
+        "ttl_remaining": row.ttl_remaining,
+        "client_order_id": row.client_order_id,
+        "order_ids": row.order_ids,
+        "cancel_requested_at": _local_iso(row.cancel_requested_at),
+        "cancel_reason": row.cancel_reason,
+        "error_code": row.error_code,
+        "reason": row.reason,
+        "signal_bar_close_ts": _local_iso(row.signal_bar_close_ts),
+        "signal_bar_close": _resting_decimal_text(row.signal_bar_close),
+        "signal_timeframe": row.signal_timeframe,
+        "execution_timeframe": row.execution_timeframe,
+        "execution_open_ts": _local_iso(row.execution_open_ts),
+        "bar_source": row.bar_source,
+        "created_at": _local_iso(row.created_at),
+        "updated_at": _local_iso(row.updated_at),
+    }
+
+
+async def list_instance_resting_orders(
+    instance_id: str,
+    *,
+    strategy_id: str | None = None,
+    symbol: str | None = None,
+    owner_id: int | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """实例当前活动 resting LIMIT 挂单（PENDING/EXECUTING/UNKNOWN，按创建倒序）。
+
+    只读 DB 权威表；终态挂单不在此列表（由事件时间线/恢复记录审计）。
+    越权/实例不存在统一 ValidationError → 路由 404，不泄露存在性。
+    """
+    if symbol is not None:
+        symbol = _state_text(symbol, "symbol", max_length=32)
+    async with database.session() as session:
+        instance, strategy = await _load_instance_with_strategy(
+            session,
+            instance_id,
+            strategy_id=strategy_id,
+            owner_id=owner_id,
+            is_admin=is_admin,
+        )
+        stmt = select(StrategyOrderIntent).where(
+            StrategyOrderIntent.instance_id == instance_id,
+            StrategyOrderIntent.order_kind == "RESTING_LIMIT",
+            StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
+        )
+        if symbol is not None:
+            stmt = stmt.where(StrategyOrderIntent.symbol == symbol)
+        rows = list(
+            (
+                await session.execute(
+                    stmt.order_by(StrategyOrderIntent.created_at.desc(), StrategyOrderIntent.id.desc()).limit(200)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {
+            "instance_id": instance_id,
+            "strategy_id": strategy.strategy_id,
+            "items": [_resting_order_dict(row) for row in rows],
+            "count": len(rows),
         }

@@ -221,3 +221,39 @@ def test_required_strategy_data_uses_plan_union() -> None:
         {"symbol": "rb", "timeframe": "15m"},
         {"symbol": "rb", "timeframe": "1m"},
     ]
+
+
+def test_ir_close_optional_lots_is_normalized() -> None:
+    """B-01 IR：CLOSE 可选 lots=正整数；省略仍全平。"""
+    from futures_trading.trading.domain.strategy_ir.validator import validate_ir
+
+    ir = _ir()
+    ir["rules"][0]["actions"] = [{"type": "CLOSE", "scope": "rule", "lots": 2}]
+    normalized = validate_ir(ir, plan=_plan()).normalized_ir
+    action = normalized["rules"][0]["actions"][0]
+    assert action == {"type": "CLOSE", "scope": "rule", "lots": 2}
+
+    ir["rules"][0]["actions"] = [{"type": "CLOSE", "scope": "rule"}]
+    normalized = validate_ir(ir, plan=_plan()).normalized_ir
+    assert normalized["rules"][0]["actions"][0] == {"type": "CLOSE", "scope": "rule"}
+
+
+@pytest.mark.parametrize("lots", [0, -1, "2", 1.5, True])
+def test_ir_close_rejects_invalid_lots(lots: object) -> None:
+    from futures_trading.trading.domain.strategy_ir.validator import validate_ir
+
+    ir = _ir()
+    ir["rules"][0]["actions"] = [{"type": "CLOSE", "scope": "rule", "lots": lots}]
+    with pytest.raises(StrategyContractViolation) as excinfo:
+        validate_ir(ir, plan=_plan())
+    assert excinfo.value.code == "IR_INVALID"
+
+
+def test_ir_cancel_does_not_accept_lots() -> None:
+    from futures_trading.trading.domain.strategy_ir.validator import validate_ir
+
+    ir = _ir()
+    ir["rules"][0]["actions"] = [{"type": "CANCEL", "scope": "rule", "lots": 2}]
+    with pytest.raises(StrategyContractViolation) as excinfo:
+        validate_ir(ir, plan=_plan())
+    assert excinfo.value.code == "IR_INVALID"

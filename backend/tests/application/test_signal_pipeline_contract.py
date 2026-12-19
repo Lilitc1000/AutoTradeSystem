@@ -149,6 +149,7 @@ def test_czce_same_direction_signal_is_ignored_not_reopened(bar_contract: str) -
     assert outcome.reason == "组合已持有同向净敞口"
     assert port.commands == []
 
+
 def test_fixed_lots_override_atr_sizing() -> None:
     """策略显式 lots=正整数 → 回测按固定手数下单（与实盘 FIXED 对齐）。"""
     pipeline, port, portfolio = _setup(lots="3")
@@ -178,3 +179,105 @@ def test_fixed_lots_override_atr_sizing() -> None:
     assert len(port.commands) == 1
     assert port.commands[0].offset is Offset.OPEN
     assert port.commands[0].quantity == Quantity(Decimal("7"))
+
+
+def _setup_rb(*, total: str = "3", today: str = "1") -> tuple[SignalPipeline, _RecordingOrderPort, Portfolio]:
+    instrument = get_instrument("rb")
+    assert instrument.exchange.value == "SHFE"
+    portfolio = Portfolio(equity=Money(Decimal("1000000")), peak_equity=Money(Decimal("1000000")))
+    instance = StrategyInstance(
+        instance_id=INSTANCE,
+        strategy_id="demo",
+        param_version=1,
+        mode=InstanceMode.BACKTEST,
+        capital_slice=Money(Decimal("1000000")),
+        slice_peak=Money(Decimal("1000000")),
+    )
+    position = Position(
+        instance_id=INSTANCE,
+        contract="rb2510",
+        direction=Direction.LONG,
+        multiplier=instrument.multiplier,
+    )
+    position.add(Fill(quantity=Quantity(Decimal(total)), price=Price(Decimal("3450"))))
+    position.today_quantity = Quantity(Decimal(today))
+    instance.positions["rb2510"] = position
+    portfolio.register(instance)
+    port = _RecordingOrderPort()
+    pipeline = SignalPipeline(RiskEngine(), port, {"rb": instrument})
+    return pipeline, port, portfolio
+
+
+def _rb_bar() -> Bar:
+    return Bar(
+        symbol="rb",
+        interval_minutes=1,
+        ts=TS,
+        open=Price(Decimal("3500")),
+        high=Price(Decimal("3510")),
+        low=Price(Decimal("3490")),
+        close=Price(Decimal("3500")),
+        volume=Quantity(Decimal("100")),
+        contract="rb2510",
+    )
+
+
+@pytest.mark.parametrize(
+    ("lots", "expected"),
+    [
+        (2, [(Offset.CLOSE_YESTERDAY, Decimal("2"))]),
+        (3, [(Offset.CLOSE_YESTERDAY, Decimal("2")), (Offset.CLOSE_TODAY, Decimal("1"))]),
+    ],
+)
+def test_partial_close_mixed_today_yesterday_closes_yesterday_first(
+    lots: int, expected: list[tuple[Offset, Decimal]]
+) -> None:
+    """B-01：混合今昨的部分平仓一律先平昨再平今（与实盘一致）。"""
+    pipeline, port, portfolio = _setup_rb(total="3", today="1")
+    signal = Signal(
+        instance_id=INSTANCE,
+        symbol="rb",
+        direction=Direction.SHORT,
+        ts=TS,
+        reason="partial",
+        close_lots=lots,
+    )
+    outcome = pipeline.process(
+        signal,
+        portfolio,
+        {"rb": _rb_bar()},
+        risk_per_trade_pct=Decimal("0.01"),
+        stop_multiplier=Decimal("2"),
+        atr=Decimal("10"),
+        price_type=PriceType.MARKET,
+    )
+    assert outcome.status == "EXECUTED", outcome.reason
+    assert [(command.offset, command.quantity) for command in port.commands] == [
+        (offset, Quantity(quantity)) for offset, quantity in expected
+    ]
+
+
+def test_full_close_mixed_today_yesterday_closes_yesterday_first() -> None:
+    """全平与部分平仓一致：SHFE 混合今昨先平昨再平今（不再保留回测旧口径）。"""
+    pipeline, port, portfolio = _setup_rb(total="3", today="1")
+    signal = Signal(
+        instance_id=INSTANCE,
+        symbol="rb",
+        direction=Direction.SHORT,
+        ts=TS,
+        reason="exit-all",
+    )
+    outcome = pipeline.process(
+        signal,
+        portfolio,
+        {"rb": _rb_bar()},
+        risk_per_trade_pct=Decimal("0.01"),
+        stop_multiplier=Decimal("2"),
+        atr=Decimal("10"),
+        price_type=PriceType.MARKET,
+    )
+    assert outcome.status == "EXECUTED", outcome.reason
+    assert [(command.offset, command.quantity) for command in port.commands] == [
+        (Offset.CLOSE_YESTERDAY, Quantity(Decimal("2"))),
+        (Offset.CLOSE_TODAY, Quantity(Decimal("1"))),
+    ]

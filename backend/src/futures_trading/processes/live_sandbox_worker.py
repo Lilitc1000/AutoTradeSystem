@@ -412,7 +412,7 @@ def _text(value: object) -> str | None:
 
 
 def _action_payload(action: IntentAction) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "action": action.action,
         "symbol": action.symbol,
         "direction": action.direction,
@@ -428,6 +428,15 @@ def _action_payload(action: IntentAction) -> dict[str, object]:
         # 参数非法的声明动作仍回传原因，父进程只拒绝该条，不清空整批。
         "error": action.error,
     }
+    # B-02 P1：resting LIMIT 字段按需透传；普通 OPEN/CLOSE 的 payload 形状保持
+    # 保持原形状，避免改动既有 worker 协议与旧测试；LIVE 父进程会显式拒绝 resting。
+    if action.limit_price is not None:
+        payload["limit_price"] = str(action.limit_price)
+    if action.ttl_bars is not None:
+        payload["ttl_bars"] = action.ttl_bars
+    if action.client_order_id is not None:
+        payload["client_order_id"] = action.client_order_id
+    return payload
 
 
 def _result(

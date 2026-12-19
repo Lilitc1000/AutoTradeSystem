@@ -46,6 +46,30 @@ class CodeGateMixin(LiveGateCommonMixin, _CodeGateBase):
         self._live = True
         self._book.enable_live()
 
+    def set_rolling_symbols(self, symbols: set[str] | frozenset[str]) -> None:
+        """进入换月的品种：取消 PENDING resting；已挂单写撤单请求。"""
+        previous = self._rolling_symbols
+        super().set_rolling_symbols(symbols)
+        entering = self._rolling_symbols - previous
+        book = getattr(self, "_book", None)
+        if entering and book is not None:
+            book.request_resting_cancel_scope(
+                ts=self._watermark or datetime.now(),
+                reason="ROLL_IN_PROGRESS",
+                symbols=entering,
+            )
+
+    def set_draining(self, draining: bool) -> None:
+        """DRAINING：除 PENDING OPEN 外，对活动 resting 写撤单请求。"""
+        was = self._draining
+        super().set_draining(draining)
+        book = getattr(self, "_book", None)
+        if draining and not was and book is not None:
+            book.request_resting_cancel_scope(
+                ts=self._watermark or datetime.now(),
+                reason="DRAINING",
+            )
+
     def note_bar_source(self, bar: Bar, source: str | None) -> None:
         """登记该 bar 的来源（CTP-C）：父进程选源后调用。"""
         if not source:

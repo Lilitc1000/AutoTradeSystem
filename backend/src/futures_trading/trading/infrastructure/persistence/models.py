@@ -513,6 +513,15 @@ class StrategyOrderIntent(Base):
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     quantity_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     requested_lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # B-02 P2：resting LIMIT 生命周期字段；旧行/普通 next_open 为 NEXT_OPEN + NULL。
+    # PENDING=等待首根执行 bar 提交；EXECUTING=已挂/部分成交；终态沿用 intent 状态；
+    # TTL 到期/主动撤单/换月撤单由 CANCELLED + cancel_reason 区分。
+    order_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="NEXT_OPEN", server_default="NEXT_OPEN")
+    limit_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    ttl_bars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ttl_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    client_order_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # CODE ``ctx.open`` 的绝对止损/止盈价随 intent 落库，供报单与
     # 保护单链路重放/审计；IR 的相对 stop/take 不写在这里。
     stop_loss_price: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
@@ -548,6 +557,20 @@ class StrategyOrderIntent(Base):
             "bar_source IS NULL OR bar_source IN ('ctp', 'tq', 'tq_fallback')",
             name="ck_strategy_intents_bar_source",
         ),
+        CheckConstraint("order_kind IN ('NEXT_OPEN', 'RESTING_LIMIT')", name="ck_strategy_intents_order_kind"),
+        CheckConstraint("limit_price IS NULL OR limit_price > 0", name="ck_strategy_intents_limit_price"),
+        CheckConstraint(
+            "((ttl_bars IS NULL OR ttl_bars > 0) AND (ttl_remaining IS NULL OR ttl_remaining >= 0))",
+            name="ck_strategy_intents_ttl_bounds",
+        ),
+        CheckConstraint(
+            "order_kind = 'NEXT_OPEN' OR ("
+            "action = 'OPEN' AND limit_price IS NOT NULL AND limit_price > 0 "
+            "AND ttl_bars IS NOT NULL AND ttl_bars > 0 "
+            "AND ttl_remaining IS NOT NULL AND ttl_remaining >= 0 "
+            "AND client_order_id IS NOT NULL)",
+            name="ck_strategy_intents_resting_fields",
+        ),
         Index(
             "uq_strategy_intent_active",
             "instance_id",
@@ -558,6 +581,13 @@ class StrategyOrderIntent(Base):
             postgresql_where=text("status IN ('PENDING', 'EXECUTING', 'UNKNOWN')"),
         ),
         Index("ix_strategy_intents_instance_status", "instance_id", "status"),
+        Index(
+            "uq_strategy_intents_client_order_id",
+            "instance_id",
+            "client_order_id",
+            unique=True,
+            postgresql_where=text("client_order_id IS NOT NULL"),
+        ),
         Index(
             "ix_strategy_intents_pending_open_ts",
             "execution_open_ts",

@@ -688,3 +688,31 @@ class TestRejectedPending:
         assert transition["risk_rule"] == RISK_PENDING_REJECTED
         assert transition["risk"]["detail"]["outcome"] == "REJECTED"
         assert transition["risk"]["detail"]["reason"] == "风控拒绝"
+
+
+def test_pending_partial_close_preserves_close_lots() -> None:
+    """B-01：部分平仓进入 PENDING 后，执行时不能退化成全平。"""
+    runtime = _runtime(NOOP_CODE)
+    runtime.preload({("rb", 15): _history()})
+    runtime.restore_positions(
+        [
+            {
+                "symbol": "rb",
+                "contract": "rb2510",
+                "direction": "LONG",
+                "quantity": "3",
+                "avg_price": "3450",
+                "today_quantity": "3",
+                "yesterday_quantity": "0",
+            }
+        ]
+    )
+    payload = _account_pending_payload("sig-partial-close", account_id=None)
+    payload.update({"direction": "SHORT", "signal_reason": "partial", "close_lots": 2})
+    runtime.load_pending([payload])
+    runtime.start()
+    runtime.on_bar(_bar(EXEC_TS, open_="3501", high="3510", low="3495", close="3505"))
+    orders = runtime.drain_orders()
+    assert len(orders) == 1
+    assert orders[0].quantity == Decimal("2")
+    assert runtime.instance.positions["rb2510"].quantity == Decimal("3")  # SIM 尚未成交，待回报减仓

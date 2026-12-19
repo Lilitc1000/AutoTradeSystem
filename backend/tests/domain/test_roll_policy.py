@@ -102,8 +102,8 @@ class TestOwnershipAndExecutionTiming:
         decision = POLICY.decide(make_input(today_qty=q("2"), yesterday_qty=q("3")))
 
         assert decision.close_legs == (
-            CloseLegPlan(ROLL_OFFSET_CLOSE_TODAY, q("2")),
             CloseLegPlan(ROLL_OFFSET_CLOSE_YESTERDAY, q("3")),
+            CloseLegPlan(ROLL_OFFSET_CLOSE_TODAY, q("2")),
         )
         assert decision.open_legs[0].leg_group == ROLL_LEG_GROUP_STRATEGY
 
@@ -121,8 +121,8 @@ class TestOwnershipAndExecutionTiming:
         decision = POLICY.decide(make_input(today_qty=q("2"), yesterday_qty=q("3"), shfe_like=None))
 
         assert [leg.offset for leg in decision.close_legs] == [
-            ROLL_OFFSET_CLOSE_TODAY,
             ROLL_OFFSET_CLOSE_YESTERDAY,
+            ROLL_OFFSET_CLOSE_TODAY,
         ]
 
     def test_manual_and_external_with_broker_avg_are_included(self) -> None:

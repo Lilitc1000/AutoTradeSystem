@@ -61,7 +61,7 @@ from .live.strategy_runtime_observation import (
     record_risk_event,
     set_instance_status,
 )
-from .state.payload import get_instance_state, list_instance_events
+from .state.payload import get_instance_state, list_instance_events, list_instance_resting_orders
 from .state.service import (
     append_state_event,
     ensure_risk_limits_frozen,
@@ -101,6 +101,7 @@ __all__ = [
     "get_strategy",
     "heartbeat",
     "list_instance_events",
+    "list_instance_resting_orders",
     "list_instances",
     "list_logs",
     "list_permission_revoked_owners",

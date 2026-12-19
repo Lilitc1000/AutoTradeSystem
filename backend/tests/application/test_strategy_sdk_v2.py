@@ -406,3 +406,112 @@ def test_context_interval_uses_plan_timeframe_labels(minutes: int, expected: str
         now=datetime(2026, 11, 17, 9, 0),
     )
     assert ctx.interval == expected
+
+
+def test_close_partial_lots_is_declarative_and_all_is_default() -> None:
+    """B-01：ctx.close(lots=N) 部分平仓；省略/None 仍为全平。"""
+    ctx = _ctx()
+    ctx.close("rb", lots=2, reason="take half")
+    ctx.close("rb", reason="flat")
+    assert [item.action for item in ctx.actions] == ["CLOSE", "CLOSE"]
+    first, second = ctx.actions
+    assert first.quantity == 2
+    assert first.lots is None  # close 走 quantity（worker 已透传），不新增协议字段
+    assert first.reason == "take half"
+    assert second.quantity is None
+    assert second.reason == "flat"
+
+
+@pytest.mark.parametrize("lots", [0, -1, True, "risk", "2", Decimal("1"), 1.5])
+def test_close_rejects_invalid_lots_at_runtime(lots: Any) -> None:
+    with pytest.raises(ValidationError, match="lots"):
+        _ctx().close("rb", lots=lots)  # 测试故意传非法类型，验证运行时校验拒绝
+
+
+def test_close_lots_contract_is_rejected_at_save() -> None:
+    for expression in (
+        "ctx.close(bar.symbol, lots=0)",
+        "ctx.close(bar.symbol, lots=-1)",
+        'ctx.close(bar.symbol, lots="risk")',
+        "ctx.close(bar.symbol, lots=True)",
+        "ctx.close(bar.symbol, lots=1.5)",
+    ):
+        code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
+        with pytest.raises(ValidationError, match="lots"):
+            validate_strategy_code(code)
+
+
+def test_close_lots_valid_forms_pass_save() -> None:
+    for expression in (
+        "ctx.close(bar.symbol)",
+        "ctx.close(bar.symbol, lots=None)",
+        "ctx.close(bar.symbol, lots=2)",
+        "ctx.close(bar.symbol, lots=bar.close + 0)",  # 动态表达式交运行时校验
+    ):
+        code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
+        validate_strategy_code(code)
+
+
+def test_open_limit_is_declarative_and_returns_client_order_id() -> None:
+    """B-02 P1：open_limit 声明 LIMIT 意图并返回 client_order_id，cancel_order 按 id 撤单。"""
+    ctx = _ctx()
+    cid = ctx.open_limit(
+        "rb",
+        "LONG",
+        price=3490,
+        lots=1,
+        stop_loss=3400,
+        take_profit=3600,
+        ttl_bars=2,
+        client_order_id="L-1",
+        reason="left",
+    )
+    assert cid == "L-1"
+    action = ctx.actions[0]
+    assert action.action == "OPEN_LIMIT"
+    assert action.symbol == "rb" and action.direction == "LONG"
+    assert action.limit_price == Decimal("3490")
+    assert action.ttl_bars == 2
+    assert action.client_order_id == "L-1"
+    assert action.lots == 1
+    ctx.cancel_order("L-1")
+    assert ctx.actions[1].action == "CANCEL_ORDER"
+    assert ctx.actions[1].client_order_id == "L-1"
+
+
+def test_open_limit_generates_client_id_when_omitted() -> None:
+    ctx = _ctx()
+    cid = ctx.open_limit("rb", "LONG", price=3490, lots=1, stop_loss=3400, ttl_bars=1)
+    assert cid and len(cid) <= 32
+    assert ctx.actions[0].client_order_id == cid
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"price": 0, "ttl_bars": 1},
+        {"price": -1, "ttl_bars": 1},
+        {"price": 3490, "ttl_bars": 0},
+        {"price": 3490, "ttl_bars": True},
+        {"price": 3490, "ttl_bars": 1.5},
+        {"price": 3490, "ttl_bars": 1, "client_order_id": ""},
+        {"price": 3490, "ttl_bars": 1, "client_order_id": "x" * 33},
+    ],
+)
+def test_open_limit_rejects_invalid_arguments(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _ctx().open_limit("rb", "LONG", lots=1, stop_loss=3400, **kwargs)
+
+
+def test_open_limit_and_cancel_contracts_are_checked_at_save() -> None:
+    valid = "ctx.open_limit(bar.symbol, 'LONG', price=3490, lots=1, stop_loss=3400, ttl_bars=2, client_order_id='L-1')"
+    validate_strategy_code(f"class S:\n    def on_bar(self, ctx, bar):\n        {valid}\n")
+    for expression in (
+        "ctx.open_limit(bar.symbol, 'LONG', price=0, lots=1, stop_loss=3400, ttl_bars=1)",
+        "ctx.open_limit(bar.symbol, 'LONG', price=3490, lots=1, stop_loss=3400, ttl_bars=0)",
+        "ctx.open_limit(bar.symbol, 'LONG', price=3490, lots=0, stop_loss=3400, ttl_bars=1)",
+        "ctx.open_limit(bar.symbol, 'LONG', price=3490, ttl_bars=1)",
+    ):
+        code = f"class S:\n    def on_bar(self, ctx, bar):\n        {expression}\n"
+        with pytest.raises(ValidationError):
+            validate_strategy_code(code)

@@ -61,6 +61,41 @@ class _StrategyOrdersBase:
 
 
 class StrategyOrdersMixin(_StrategyOrdersBase):
+    async def _apply_resting_cancels(self, runtime: LiveRuntime, live: LiveInstance) -> None:
+        """把运行时 cancel_requested_at 的 resting 请求写为 CANCEL outbox。
+
+        - 目标订单行不存在（尚未 dispatch）时保留活动，下一根 bar 重试；
+        - 目标已终态/可撤量 0 时跳过，由订单回报/恢复收敛，绝不伪造终态；
+        - ``enqueue_cancel`` 对在途撤单幂等返回既有行，重复调用安全。
+        """
+        getter = getattr(runtime, "resting_cancel_requests", None)
+        requests = tuple(getter()) if callable(getter) else ()
+        if not requests or live.account_id is None:
+            return
+        import uuid
+
+        from ..trading.application.execution import CancelTargetUnavailableError, enqueue_cancel
+        from ..trading.application.strategy.live import strategy_live_flush
+        from ..trading.application.strategy.live.strategy_live_recovery import split_order_ids
+
+        async with strategy_live_flush.database.session() as session:
+            for intent in requests:
+                reason = "RESTING_TTL_EXPIRED" if intent.ttl_remaining == 0 else "ACTION_CANCEL"
+                for order_id in split_order_ids(intent.order_ids):
+                    try:
+                        await enqueue_cancel(
+                            session,
+                            outbox_id=str(uuid.uuid4()),
+                            target_order_id=order_id,
+                            account_id=int(live.account_id),
+                            actor="system",
+                            reason=reason,
+                        )
+                    except CancelTargetUnavailableError:
+                        # 订单尚未落到 orders 投影或已终态：保持 intent 活动，
+                        # 下单回报/恢复会给出权威终态；下一 bar 再重试。
+                        continue
+
     async def _publish_live_intents(
         self,
         runtime: LiveRuntime,
@@ -89,13 +124,20 @@ class StrategyOrdersMixin(_StrategyOrdersBase):
         positions: list[DerivedPosition] = []
         snapshot_state = ""
         for intent in handed:
+            # resting LIMIT 必须使用用户限价（不是执行 bar open / CTP 追价）；
+            # 普通 next_open/保护单仍按既有统一 limit_price 口径。
+            order_limit = (
+                intent.limit_price
+                if intent.order_kind == "RESTING_LIMIT" and intent.limit_price is not None
+                else limit_price
+            )
             if intent.action != "CLOSE" or not is_shfe_like_contract(intent.symbol, intent.contract):
                 payloads.append(
                     (
                         build_order_payload(
                             intent,
                             account_id=live.account_id,
-                            limit_price=limit_price,
+                            limit_price=order_limit,
                         ),
                         intent.intent_key,
                     )
@@ -127,7 +169,7 @@ class StrategyOrdersMixin(_StrategyOrdersBase):
                         build_order_payload(
                             intent,
                             account_id=live.account_id,
-                            limit_price=limit_price,
+                            limit_price=order_limit,
                             offset=plan.offset,
                             quantity=plan.quantity,
                         ),

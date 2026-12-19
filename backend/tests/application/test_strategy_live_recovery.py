@@ -838,3 +838,60 @@ async def test_recovery_cancel_outbox_rolls_back_with_transaction(
             )
         ).scalar_one()
         assert intent.status == "EXECUTING"
+
+
+def _as_resting(row: StrategyOrderIntent, client_id: str = "R-1") -> StrategyOrderIntent:
+    row.order_kind = "RESTING_LIMIT"
+    row.limit_price = Decimal("3490")
+    row.ttl_bars = 2
+    row.ttl_remaining = 2
+    row.client_order_id = client_id
+    return row
+
+
+async def test_recovery_pending_resting_intent_is_cancelled_not_revived(recovery_db) -> None:
+    """B-02 P2a：重启时尚未提交的 resting intent 必须 RESTART_DROPPED，不重放挂单。"""
+    async with recovery_db.session() as session:
+        session.add(_as_resting(_intent(intent_id="i-rest-pending", status="PENDING"), "R-PENDING"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
+    assert report.cancelled_pending == 1
+    assert report.can_trade is True
+    async with recovery_db.session() as session:
+        row = (
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-rest-pending"))
+        ).scalar_one()
+        assert row.status == "CANCELLED"
+        assert row.cancel_reason == recovery.RESTART_DROP_REASON
+        assert row.order_kind == "RESTING_LIMIT"
+        assert row.client_order_id == "R-PENDING"
+
+
+async def test_recovery_executing_resting_with_active_order_cancels_and_stays_unknown(recovery_db) -> None:
+    """B-02 P2a：已挂 resting 单重启时按订单投影收敛；有活动单→UNKNOWN+CANCEL。"""
+    async with recovery_db.session() as session:
+        session.add(
+            _as_resting(
+                _intent(intent_id="i-rest-active", status="EXECUTING", order_ids="o-rest-active"),
+                "R-ACTIVE",
+            )
+        )
+        session.add(_order_row(order_id="o-rest-active", status="PARTIAL", filled="1"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(session, instance_id="si-recovery", account_id=7)
+    assert report.unknown == 1
+    assert report.can_trade is False
+    async with recovery_db.session() as session:
+        cancel_rows = list(
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.target_order_id == "o-rest-active")))
+            .scalars()
+            .all()
+        )
+        assert len(cancel_rows) == 1
+        assert cancel_rows[0].command_type == "CANCEL"
+        row = (
+            await session.execute(select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id == "i-rest-active"))
+        ).scalar_one()
+        assert row.status == "UNKNOWN"
+        assert row.ttl_remaining == 2
+        assert row.cancel_reason is None

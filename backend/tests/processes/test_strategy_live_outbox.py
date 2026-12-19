@@ -1133,3 +1133,117 @@ async def test_restart_cancels_pending_intent_outbox_keeps_executing(
     assert by_key["restart-key-0"].status == "CANCELLED"
     assert by_key["restart-key-0"].result_code == "RESTART_DROPPED"
     assert by_key["restart-key-1"].status == "PUBLISHED"
+
+
+async def test_resting_ttl_expiry_writes_cancel_outbox(
+    seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
+) -> None:
+    """B-02 P2b：cancel_requested_at 的 resting 已挂单 → 写 CANCEL outbox（幂等）。"""
+    db, account_id, instance_id, _audited = seeded_db
+    base = _intent(
+        instance_id=instance_id, account_id=account_id, key="key-resting-cancel", intent_id="intent-resting-cancel"
+    )
+    resting = replace(
+        base,
+        order_kind="RESTING_LIMIT",
+        limit_price=Decimal("3490"),
+        ttl_bars=2,
+        ttl_remaining=0,
+        client_order_id="R-1",
+        cancel_requested_at=datetime(2026, 1, 5, 9, 17),
+    )
+    await _run_publish(instance_id=instance_id, account_id=account_id, intent=resting)
+    rows = await _outbox_rows(db)
+    assert len(rows) == 1
+    order_outbox = rows[0]
+    assert order_outbox.command_type == "ORDER"
+
+    async with db.session() as session:
+        session.add(
+            Order(
+                order_id=order_outbox.order_id,
+                idempotency_key=order_outbox.idempotency_key,
+                account_id=account_id,
+                instance_id=instance_id,
+                signal_id=resting.intent_id,
+                contract="rb2510",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3490"),
+                status="PENDING",
+                filled_quantity=Decimal("0"),
+            )
+        )
+    cancel_intent = replace(resting, order_ids=order_outbox.order_id)
+    fake_runtime = SimpleNamespace(resting_cancel_requests=lambda: (cancel_intent,))
+    supervisor = strategy_core.StrategySupervisor()
+    await supervisor._apply_resting_cancels(
+        cast(LiveRuntime, fake_runtime),
+        _live(instance_id, account_id),
+    )
+    cancels = [row for row in await _outbox_rows(db) if row.command_type == "CANCEL"]
+    assert len(cancels) == 1
+    assert cancels[0].target_order_id == order_outbox.order_id
+    assert cancels[0].account_id == account_id
+    assert cancels[0].payload.get("reason") == "RESTING_TTL_EXPIRED"
+
+    # 重复调用走 enqueue_cancel 幂等返回既有在途行，不新增第二行。
+    await supervisor._apply_resting_cancels(
+        cast(LiveRuntime, fake_runtime),
+        _live(instance_id, account_id),
+    )
+    cancels_again = [row for row in await _outbox_rows(db) if row.command_type == "CANCEL"]
+    assert len(cancels_again) == 1
+
+
+async def test_resting_cancel_waits_for_order_projection_and_retries(
+    seeded_db: tuple[Database, int, str, list[tuple[str, str, dict[str, object]]]],
+) -> None:
+    """B-02 P2b 评审修复：orders 行未就绪时撤单跳过；投影出现后重试即可写 CANCEL。"""
+    db, account_id, instance_id, _audited = seeded_db
+    base = _intent(
+        instance_id=instance_id, account_id=account_id, key="key-resting-retry", intent_id="intent-resting-retry"
+    )
+    resting = replace(
+        base,
+        order_kind="RESTING_LIMIT",
+        limit_price=Decimal("3490"),
+        ttl_bars=2,
+        ttl_remaining=0,
+        client_order_id="R-RETRY",
+        cancel_requested_at=datetime(2026, 1, 5, 9, 17),
+    )
+    await _run_publish(instance_id=instance_id, account_id=account_id, intent=resting)
+    order_outbox = (await _outbox_rows(db))[0]
+    cancel_intent = replace(resting, order_ids=order_outbox.order_id)
+    fake_runtime = SimpleNamespace(resting_cancel_requests=lambda: (cancel_intent,))
+    supervisor = strategy_core.StrategySupervisor()
+    await supervisor._apply_resting_cancels(cast(LiveRuntime, fake_runtime), _live(instance_id, account_id))
+    assert [row for row in await _outbox_rows(db) if row.command_type == "CANCEL"] == []
+
+    async with db.session() as session:
+        session.add(
+            Order(
+                order_id=order_outbox.order_id,
+                idempotency_key=order_outbox.idempotency_key,
+                account_id=account_id,
+                instance_id=instance_id,
+                signal_id=resting.intent_id,
+                contract="rb2510",
+                symbol="rb",
+                direction="LONG",
+                offset="OPEN",
+                quantity=Decimal("1"),
+                price_type="LIMIT",
+                limit_price=Decimal("3490"),
+                status="PENDING",
+                filled_quantity=Decimal("0"),
+            )
+        )
+    await supervisor._apply_resting_cancels(cast(LiveRuntime, fake_runtime), _live(instance_id, account_id))
+    cancels = [row for row in await _outbox_rows(db) if row.command_type == "CANCEL"]
+    assert len(cancels) == 1
+    assert cancels[0].target_order_id == order_outbox.order_id

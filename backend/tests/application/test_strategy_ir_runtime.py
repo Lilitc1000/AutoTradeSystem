@@ -1256,3 +1256,121 @@ def test_ir_contract_rejects_true_policy() -> None:
     with pytest.raises(StrategyContractViolation) as excinfo:
         validate_ir(ir, plan=_plan())
     assert excinfo.value.code == "IR_POLICY_UNSUPPORTED"
+
+
+def test_ir_partial_close_lots_reduces_ownership_and_keeps_remainder() -> None:
+    """B-01 IR：OPEN 3 → CLOSE lots=2 后 ownership 剩 1，后续可继续平。"""
+    machine = {
+        "initial": "FLAT",
+        "states": {
+            "FLAT": {
+                "on": [
+                    {
+                        "to": "ARMED",
+                        "when": _condition(tf="15m"),
+                        "actions": [{"type": "OPEN", "direction": "LONG", "lots": 3}],
+                    }
+                ]
+            },
+            "ARMED": {
+                "on": [
+                    {
+                        "to": "ARMED",
+                        "when": _condition(tf="15m"),
+                        "actions": [{"type": "CLOSE", "scope": "rule", "lots": 2}],
+                    },
+                    {
+                        "to": "FLAT",
+                        "when": _condition(tf="15m", cmp="LT", value="0"),
+                    },
+                ]
+            },
+        },
+    }
+    signal1 = _bar("rb", 15, BASE, "3500")
+    signal2 = _bar("rb", 15, BASE + timedelta(minutes=30), "3510")
+    execution = _exec_bars(count=60)
+    runtime = _runtime(
+        ir=_ir(rules=[_rule(actions=[{"type": "NOOP"}], state_machine=machine)]),
+        bars={("rb", "15m"): [signal1, signal2], ("rb", "1m"): execution},
+    )
+    runtime.register_bar(signal1)
+    runtime.on_signal_bar(signal1, "s1")
+    for bar in [item for item in execution if item.ts <= BASE + timedelta(minutes=17)]:
+        runtime.advance_to(bar.ts + timedelta(minutes=bar.interval_minutes))
+        runtime.register_bar(bar)
+        runtime.on_execution_bar(bar)
+    assert runtime.ownership["rb"].remaining_qty == Decimal("3")
+
+    runtime.register_bar(signal2)
+    runtime.on_signal_bar(signal2, "s1")
+    for bar in [item for item in execution if item.ts > BASE + timedelta(minutes=17)]:
+        runtime.advance_to(bar.ts + timedelta(minutes=bar.interval_minutes))
+        runtime.register_bar(bar)
+        runtime.on_execution_bar(bar)
+    assert runtime.ownership["rb"].remaining_qty == Decimal("1")
+    closes = [trade for trade in runtime.trades if trade["offset"] == "CLOSE"]
+    assert len(closes) == 1
+    assert closes[0]["quantity"] == Decimal("2")
+
+
+def test_ir_partial_close_over_position_is_rejected_without_touching_ownership() -> None:
+    """B-01 IR：CLOSE lots 超过 ownership.remaining_qty → INTENT_REJECTED，仓位不变。"""
+    machine = {
+        "initial": "FLAT",
+        "states": {
+            "FLAT": {
+                "on": [
+                    {
+                        "to": "ARMED",
+                        "when": _condition(tf="15m"),
+                        "actions": [{"type": "OPEN", "direction": "LONG", "lots": 3}],
+                    }
+                ]
+            },
+            "ARMED": {
+                "on": [
+                    {
+                        "to": "ARMED",
+                        "when": _condition(tf="15m"),
+                        "actions": [{"type": "CLOSE", "scope": "rule", "lots": 5}],
+                    },
+                    {
+                        "to": "FLAT",
+                        "when": _condition(tf="15m", cmp="LT", value="0"),
+                    },
+                ]
+            },
+        },
+    }
+    signal1 = _bar("rb", 15, BASE, "3500")
+    signal2 = _bar("rb", 15, BASE + timedelta(minutes=30), "3510")
+    execution = _exec_bars(count=60)
+    runtime = _runtime(
+        ir=_ir(rules=[_rule(actions=[{"type": "NOOP"}], state_machine=machine)]),
+        bars={("rb", "15m"): [signal1, signal2], ("rb", "1m"): execution},
+    )
+    runtime.register_bar(signal1)
+    runtime.on_signal_bar(signal1, "s1")
+    for bar in [item for item in execution if item.ts <= BASE + timedelta(minutes=17)]:
+        runtime.advance_to(bar.ts + timedelta(minutes=bar.interval_minutes))
+        runtime.register_bar(bar)
+        runtime.on_execution_bar(bar)
+    assert runtime.ownership["rb"].remaining_qty == Decimal("3")
+
+    runtime.register_bar(signal2)
+    runtime.on_signal_bar(signal2, "s1")
+    rejected = [
+        event
+        for event in runtime.events
+        if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "QUANTITY_EXCEEDS_POSITION"
+    ]
+    assert len(rejected) == 1
+    assert rejected[0].payload == {
+        "action": "CLOSE",
+        "error_code": "QUANTITY_EXCEEDS_POSITION",
+        "requested_lots": "5",
+        "remaining_qty": "3",
+    }
+    assert runtime.ownership["rb"].remaining_qty == Decimal("3")
+    assert [trade for trade in runtime.trades if trade["offset"] == "CLOSE"] == []

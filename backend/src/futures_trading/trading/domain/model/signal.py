@@ -33,6 +33,8 @@ class Signal:
     take_profit: Decimal | None = None
     trailing_mode: str = "NONE"
     trail_distance: Decimal | None = None
+    # CODE 回测：ctx.close(lots=正整数) 的部分平仓手数；None=全平。
+    close_lots: int | None = None
 
     @property
     def signal_id(self) -> str:

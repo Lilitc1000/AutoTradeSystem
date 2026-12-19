@@ -111,12 +111,16 @@ class FillsMixin(_FillsBase):
                 # 只按 parent 清会留下旧合约/旧方向保护单，后续触发时已无持仓
                 # （InsufficientPositionError，2026-12-16 P0）。平到 0 仓即清该合约全部保护。
                 self._protections = [
-                    p
-                    for p in self._protections
-                    if p.parent_id != parent and _contract_key(p.contract) != contract
+                    p for p in self._protections if p.parent_id != parent and _contract_key(p.contract) != contract
                 ]
             else:
                 self._protections = [p for p in self._protections if p.parent_id != parent]
+                # B-01：部分平仓后剩余仓位仍在，保护单数量必须缩到剩余持仓，
+                # 否则后续触发会用原始数量尝试超量平仓。只缩不增（同 B-020 口径）。
+                remaining = Decimal(position.quantity)
+                for protection in self._protections:
+                    if _contract_key(protection.contract) == contract:
+                        protection.quantity = min(protection.quantity, remaining)
             return
         stop = getattr(order, "stop_loss_price", None)
         take = getattr(order, "take_profit_price", None)

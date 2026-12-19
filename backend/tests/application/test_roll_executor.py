@@ -108,16 +108,21 @@ class TestHappyPath:
         assert plan.finished_at is not None
         assert report.completed == [plan_id]
 
-        # 顺序：先平今、再平昨、最后开新；开新时旧腿已全部成交。
+        # 顺序：先平昨、再平今、最后开新；两腿共 2+3 手，昨 3 优先分配。
         offsets = [command.offset for command in submit.commands]
         assert offsets == [
-            Offset.CLOSE_TODAY,
             Offset.CLOSE_YESTERDAY,
+            Offset.CLOSE_YESTERDAY,
+            Offset.CLOSE_TODAY,
             Offset.OPEN,
         ]
-        assert submit.commands[0].quantity == Decimal("2")
-        assert submit.commands[1].quantity == Decimal("3")
-        assert submit.commands[2].direction is Direction.LONG
+        assert [command.quantity for command in submit.commands] == [
+            Decimal("2"),
+            Decimal("1"),
+            Decimal("2"),
+            Decimal("5"),
+        ]
+        assert submit.commands[-1].direction is Direction.LONG
         assert submit.commands[0].direction is Direction.SHORT
         assert all(command.account_id == account_id for command in submit.commands)
         assert all(len(command.signal_id or "") <= 32 for command in submit.commands)
@@ -415,8 +420,8 @@ class TestAccountGates:
 
         # 平旧（reduce-only）可执行；开新必须等对账通过。
         assert [c.offset for c in submit.commands] == [
-            Offset.CLOSE_TODAY,
             Offset.CLOSE_YESTERDAY,
+            Offset.CLOSE_TODAY,
         ]
         assert not any(c.offset is Offset.OPEN for c in submit.commands)
         plan = await support.reload_plan(roll_db, PLAN)

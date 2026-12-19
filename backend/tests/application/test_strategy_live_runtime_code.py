@@ -614,3 +614,418 @@ class TestCodeSandboxRuntime:
             assert not any(event.event_type == "INTENT_SUPERSEDED" for event in runtime.events)
         finally:
             await runtime.stop_code_sandbox()
+
+
+class TestCodePartialClose:
+    """B-01：CODE LIVE/SIM 的部分平仓 intent 与 ownership 数量联动。"""
+
+    PARTIAL_CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        position = ctx.position(bar.symbol)\n"
+        "        if position is None:\n"
+        '            ctx.open(bar.symbol, "LONG", lots=3, reason="entry")\n'
+        "        elif position.quantity > 1:\n"
+        '            ctx.close(bar.symbol, lots=2, reason="partial")\n'
+        "        else:\n"
+        '            ctx.close(bar.symbol, lots=1, reason="last")\n'
+    )
+    OVERCLOSE_CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        if ctx.position(bar.symbol) is None:\n"
+        '            ctx.open(bar.symbol, "LONG", lots=3, reason="entry")\n'
+        "        else:\n"
+        '            ctx.close(bar.symbol, lots=5, reason="too much")\n'
+    )
+
+    def _runtime(self, code: str) -> CodeLiveRuntime:
+        first = _bar("rb", 15, BASE, "3500")
+        second = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
+        third = _bar("rb", 15, BASE + timedelta(minutes=30), "3700")
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=code,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            spec,
+            bars={
+                ("rb", "15m"): [first, second, third],
+                ("rb", "1m"): _exec_bars(count=120),
+            },
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        return runtime
+
+    def test_partial_close_intent_quantity_is_withheld_and_then_released(self) -> None:
+        runtime = self._runtime(self.PARTIAL_CODE)
+        first = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(first)
+        runtime.on_signal_bar(first, "s1")
+        open_intent = runtime.pending_intents[0]
+        runtime.apply_fill(open_intent.intent_key, ts=_exec_bars(count=1)[0].ts)
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("3")
+
+        second = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
+        runtime.register_bar(second)
+        runtime.on_signal_bar(second, "s1")
+        close_intent = runtime.pending_intents[0]
+        assert close_intent.action == "CLOSE"
+        assert close_intent.quantity == Decimal("2")
+        assert close_intent.quantity_mode == "FIXED"
+        assert close_intent.requested_lots == 2
+        runtime.apply_fill(close_intent.intent_key, ts=second.ts + timedelta(minutes=1))
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("1")
+
+        third = _bar("rb", 15, BASE + timedelta(minutes=30), "3700")
+        runtime.register_bar(third)
+        runtime.on_signal_bar(third, "s1")
+        last_intent = runtime.pending_intents[0]
+        assert last_intent.action == "CLOSE"
+        assert last_intent.quantity == Decimal("1")
+        assert last_intent.quantity_mode == "ALL"  # 恰好等于剩余量，保持 ALL 语义
+        assert last_intent.requested_lots is None
+        runtime.apply_fill(last_intent.intent_key, ts=third.ts + timedelta(minutes=1))
+        assert runtime.ownership_view == {}
+
+    def test_overclose_is_rejected_and_does_not_create_intent(self) -> None:
+        runtime = self._runtime(self.OVERCLOSE_CODE)
+        first = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(first)
+        runtime.on_signal_bar(first, "s1")
+        open_intent = runtime.pending_intents[0]
+        runtime.apply_fill(open_intent.intent_key, ts=_exec_bars(count=1)[0].ts)
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("3")
+
+        second = _bar("rb", 15, BASE + timedelta(minutes=15), "3600")
+        runtime.register_bar(second)
+        runtime.on_signal_bar(second, "s1")
+        assert runtime.pending_intents == ()
+        assert runtime.ownership_view["rb"].remaining_qty == Decimal("3")
+        rejected = [
+            event
+            for event in runtime.events
+            if event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "QUANTITY_EXCEEDS_POSITION"
+        ]
+        assert rejected
+        assert rejected[-1].payload["requested_lots"] == "5"
+        assert rejected[-1].payload["remaining_qty"] == "3"
+
+
+def test_signal_request_parses_close_quantity_for_partial_close() -> None:
+    """B-01：worker/父进程回传的 CLOSE quantity 必须解析为正整数手数。"""
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime_helpers import (
+        _signal_request,
+    )
+
+    request = _signal_request({"action": "CLOSE", "symbol": "rb", "quantity": 2})
+    assert request.error is None
+    assert request.action == "CLOSE"
+    assert request.quantity == Decimal("2")
+
+    empty = _signal_request({"action": "CLOSE", "symbol": "rb"})
+    assert empty.error is None and empty.quantity is None  # 省略=全平
+
+    for bad in (0, -1, "1.5", True):
+        invalid = _signal_request({"action": "CLOSE", "symbol": "rb", "quantity": bad})
+        assert invalid.error
+
+
+def test_open_limit_then_cancel_same_bar_cancels_before_submit() -> None:
+    """B-02 P2b：同 bar 先挂后撤的 resting 仍为 PENDING，直接取消且不发单。"""
+    code = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        '        ctx.open_limit(bar.symbol, "LONG", price=3400, lots=1, stop_loss=3300,\n'
+        '                        ttl_bars=2, client_order_id="L1")\n'
+        '        ctx.cancel_order("L1")\n'
+    )
+    signal = _bar("rb", 15, BASE, "3500")
+    spec = _spec(plan=_plan(source="custom_code"), kind="CODE", source_code=code, entrypoints={"s1": "S"})
+    runtime = create_live_runtime(
+        spec,
+        bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)},
+    )
+    assert isinstance(runtime, CodeLiveRuntime)
+    runtime.register_bar(signal)
+    runtime.on_signal_bar(signal, "s1")
+    assert len(runtime.intents) == 1
+    intent = runtime.intents[0]
+    assert intent.order_kind == "RESTING_LIMIT"
+    assert intent.status == "CANCELLED"
+    assert intent.cancel_reason == "ACTION_CANCEL"
+    assert intent.limit_price == Decimal("3400")
+    assert intent.ttl_bars == 2
+    assert intent.client_order_id == "L1"
+    assert intent.order_ids is None
+    assert not any(
+        event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "RESTING_ENTRY_LIVE_UNSUPPORTED"
+        for event in runtime.events
+    )
+
+
+class TestCodeRestingLimit:
+    """B-02 P2b：LIVE/SIM CODE resting LIMIT 的创建/提交/TTL/撤单语义。"""
+
+    CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        state = ctx.state()\n"
+        "        if not state.get('placed'):\n"
+        '            ctx.open_limit(bar.symbol, "LONG", price=3490, lots=1, stop_loss=3400,\n'
+        '                            ttl_bars=2, client_order_id="L-1", reason="left")\n'
+        "            ctx.save_state({'placed': True})\n"
+    )
+
+    CANCEL_CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        state = ctx.state()\n"
+        "        if not state.get('placed'):\n"
+        '            ctx.open_limit(bar.symbol, "LONG", price=3490, lots=1, stop_loss=3400,\n'
+        '                            ttl_bars=5, client_order_id="L-1")\n'
+        "            ctx.save_state({'placed': True})\n"
+        "        elif not state.get('cancelled'):\n"
+        '            ctx.cancel_order("L-1")\n'
+        "            ctx.save_state({**state, 'cancelled': True})\n"
+    )
+
+    def _runtime(self, code: str, bars: list[Bar] | None = None) -> CodeLiveRuntime:
+        spec = _spec(
+            plan=_plan(source="custom_code"),
+            kind="CODE",
+            source_code=code,
+            entrypoints={"s1": "S"},
+        )
+        runtime = create_live_runtime(
+            spec,
+            bars={("rb", "15m"): bars or [_bar("rb", 15, BASE, "3500")], ("rb", "1m"): _exec_bars(count=60)},
+        )
+        assert isinstance(runtime, CodeLiveRuntime)
+        return runtime
+
+    def test_create_submit_then_ttl_ticks_without_forging_terminal(self) -> None:
+        from futures_trading.trading.application.strategy.live.strategy_live_execution import build_order_payload
+
+        runtime = self._runtime(self.CODE)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        intent = runtime.intents[0]
+        assert intent.order_kind == "RESTING_LIMIT"
+        assert intent.status == "PENDING"
+        assert intent.action == "OPEN"
+        assert intent.limit_price == Decimal("3490")
+        assert intent.ttl_bars == 2 and intent.ttl_remaining == 2
+        assert intent.client_order_id == "L-1"
+        assert intent.execution_open_ts == BASE + timedelta(minutes=16)
+
+        handed = runtime.execution_window(runtime._bars[("rb", "1m")][16])
+        assert [item.intent_key for item in handed] == [intent.intent_key]
+        assert handed[0].status == "EXECUTING"
+        executed = [event for event in runtime.events if event.event_type == "INTENT_EXECUTING"][-1]
+        assert executed.payload["limit_price"] == "3490"
+        # 已挂单的报单 payload 口径：_publish_live_intents 对 resting 传用户限价
+        # （以 intent.limit_price 覆盖执行 bar 价格）；这里验证 payload 构造。
+        payload = build_order_payload(handed[0], account_id=7, limit_price=handed[0].limit_price)
+        assert payload["price_type"] == "LIMIT"
+        assert payload["limit_price"] == "3490"
+
+        execution = runtime._bars[("rb", "1m")]
+        assert runtime.tick_resting("rb", execution[17].ts) is True
+        assert runtime.intents[0].ttl_remaining == 1
+        assert runtime.intents[0].status == "EXECUTING"
+        assert runtime.tick_resting("rb", execution[18].ts) is True
+        assert runtime.intents[0].ttl_remaining == 0
+        assert runtime.intents[0].status == "EXECUTING"
+        assert runtime.intents[0].cancel_requested_at == execution[18].ts
+        assert [item.client_order_id for item in runtime.resting_cancel_requests] == ["L-1"]
+        assert any(event.event_type == "RESTING_EXPIRED" for event in runtime.events)
+
+    def test_ttl1_expires_before_second_execution_bar(self) -> None:
+        code = self.CODE.replace("ttl_bars=2", "ttl_bars=1")
+        runtime = self._runtime(code)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        runtime.execution_window(execution[16])
+        assert runtime.intents[0].ttl_remaining == 1
+        runtime.tick_resting("rb", execution[17].ts)
+        intent = runtime.intents[0]
+        assert intent.status == "EXECUTING"
+        assert intent.ttl_remaining == 0
+        assert intent.cancel_requested_at == execution[17].ts
+
+    def test_cancel_order_after_submit_requests_cancel_not_fake_terminal(self) -> None:
+        signal1 = _bar("rb", 15, BASE, "3500")
+        signal2 = _bar("rb", 15, BASE + timedelta(minutes=30), "3510")
+        runtime = self._runtime(self.CANCEL_CODE, bars=[signal1, signal2])
+        runtime.register_bar(signal1)
+        runtime.on_signal_bar(signal1, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        handed = runtime.execution_window(execution[16])
+        assert handed and handed[0].status == "EXECUTING"
+        runtime.register_bar(signal2)
+        runtime.on_signal_bar(signal2, "s1")
+        intent = runtime.intents[0]
+        assert intent.status == "EXECUTING"
+        assert intent.cancel_requested_at is not None
+        assert [item.client_order_id for item in runtime.resting_cancel_requests] == ["L-1"]
+        assert any(event.event_type == "RESTING_CANCEL_REQUESTED" for event in runtime.events)
+
+    ORDERS_CODE = (
+        "from futures_trading.strategy_sdk import Strategy\n"
+        "\n"
+        "class S(Strategy):\n"
+        "    def on_bar(self, ctx, bar):\n"
+        "        state = ctx.state()\n"
+        "        if not state.get('placed'):\n"
+        '            ctx.open_limit(bar.symbol, "LONG", price=3490, lots=1, stop_loss=3400,\n'
+        '                            ttl_bars=5, client_order_id="L-1")\n'
+        "            ctx.save_state({'placed': True})\n"
+        "        elif 'snap' not in state:\n"
+        "            ctx.save_state({**state, 'snap': [\n"
+        "                (o.action, o.status, str(o.limit_price), o.ttl_bars, o.client_order_id, bool(o.order_id))\n"
+        "                for o in ctx.orders('rb')\n"
+        "            ]})\n"
+    )
+
+    def test_ctx_orders_exposes_active_resting_limit(self) -> None:
+        signal1 = _bar("rb", 15, BASE, "3500")
+        signal2 = _bar("rb", 15, BASE + timedelta(minutes=30), "3510")
+        runtime = self._runtime(self.ORDERS_CODE, bars=[signal1, signal2])
+        runtime.register_bar(signal1)
+        runtime.on_signal_bar(signal1, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        runtime.execution_window(execution[16])
+        runtime.register_bar(signal2)
+        runtime.on_signal_bar(signal2, "s1")
+        snap = runtime.rule_state("rb", "s1").get("snap")
+        assert snap == [("OPEN_LIMIT", "EXECUTING", "3490", 5, "L-1", False)]
+
+    def test_draining_requests_cancel_for_active_resting(self) -> None:
+        runtime = self._runtime(self.CODE)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        runtime.execution_window(execution[16])
+        runtime.set_draining(True)
+        intent = runtime.intents[0]
+        assert intent.status == "EXECUTING"
+        assert intent.cancel_requested_at is not None
+        assert [item.client_order_id for item in runtime.resting_cancel_requests] == ["L-1"]
+        assert any(
+            event.event_type == "RESTING_CANCEL_REQUESTED" and event.reason == "DRAINING" for event in runtime.events
+        )
+
+    def test_rolling_symbol_requests_cancel_for_active_resting(self) -> None:
+        runtime = self._runtime(self.CODE)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        runtime.execution_window(execution[16])
+        runtime.set_rolling_symbols(frozenset({"rb"}))
+        intent = runtime.intents[0]
+        assert intent.status == "EXECUTING"
+        assert intent.cancel_requested_at is not None
+        assert any(
+            event.event_type == "RESTING_CANCEL_REQUESTED" and event.reason == "ROLL_IN_PROGRESS"
+            for event in runtime.events
+        )
+
+    def test_unknown_resting_still_ticks_ttl_and_requests_cancel(self) -> None:
+        """回执超时把 EXECUTING 置 UNKNOWN 后，TTL 仍须递减/到期发撤单请求。"""
+        runtime = self._runtime(self.CODE)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        execution = runtime._bars[("rb", "1m")]
+        runtime.execution_window(execution[16])
+        intent = runtime.intents[0]
+        runtime.attach_order(intent.intent_key, "order-unknown-1", ts=execution[16].ts)
+        expired = runtime.expire_order_acks(execution[17].ts + timedelta(seconds=2), 1.0)
+        assert expired and expired[0].status == "UNKNOWN"
+        assert runtime.tick_resting("rb", execution[17].ts) is True
+        assert runtime.intents[0].status == "UNKNOWN"
+        assert runtime.intents[0].ttl_remaining == 1
+        assert runtime.tick_resting("rb", execution[18].ts) is True
+        unknown = runtime.intents[0]
+        assert unknown.status == "UNKNOWN"
+        assert unknown.ttl_remaining == 0
+        assert unknown.cancel_requested_at == execution[18].ts
+        assert [item.client_order_id for item in runtime.resting_cancel_requests] == ["L-1"]
+
+    def test_resting_limit_requires_stop_better_than_limit_price(self) -> None:
+        bad = self.CODE.replace("stop_loss=3400", "stop_loss=3500")
+        runtime = self._runtime(bad)
+        signal = _bar("rb", 15, BASE, "3500")
+        runtime.register_bar(signal)
+        runtime.on_signal_bar(signal, "s1")
+        assert runtime.intents == ()
+        assert any(
+            event.event_type == "INTENT_REJECTED" and event.payload.get("error_code") == "PROTECTION_INVALID"
+            for event in runtime.events
+        )
+
+
+def test_signal_request_parses_open_limit_fields() -> None:
+    from futures_trading.trading.application.strategy.live.strategy_live_runtime_helpers import (
+        _signal_request,
+    )
+
+    request = _signal_request(
+        {
+            "action": "OPEN_LIMIT",
+            "symbol": "rb",
+            "direction": "LONG",
+            "lots": 1,
+            "limit_price": "3400",
+            "ttl_bars": 2,
+            "client_order_id": "L1",
+        }
+    )
+    assert request.error is None
+    assert request.limit_price == Decimal("3400")
+    assert request.ttl_bars == 2
+    assert request.client_order_id == "L1"
+
+    bad = _signal_request(
+        {"action": "OPEN_LIMIT", "symbol": "rb", "direction": "LONG", "limit_price": "0", "ttl_bars": 0}
+    )
+    assert bad.error
+
+
+def test_worker_action_payload_includes_resting_fields_only_when_present() -> None:
+    from futures_trading.processes.live_sandbox_worker import _action_payload
+    from futures_trading.strategy_sdk import IntentAction
+
+    resting = _action_payload(
+        IntentAction(
+            action="OPEN_LIMIT",
+            symbol="rb",
+            direction="LONG",
+            limit_price=Decimal("3400"),
+            ttl_bars=2,
+            client_order_id="L1",
+        )
+    )
+    assert resting["limit_price"] == "3400"
+    assert resting["ttl_bars"] == 2
+    assert resting["client_order_id"] == "L1"
+    normal = _action_payload(IntentAction(action="OPEN", symbol="rb", direction="LONG"))
+    assert "limit_price" not in normal and "ttl_bars" not in normal and "client_order_id" not in normal

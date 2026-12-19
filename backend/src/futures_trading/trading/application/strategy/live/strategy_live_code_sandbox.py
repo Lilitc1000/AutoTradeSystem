@@ -111,6 +111,9 @@ class CodeSandboxMixin(_CodeSandboxBase):
                 quantity=(Decimal(action.quantity) if action.quantity is not None else None),
                 symbol=action.symbol,
                 error=action.error,
+                limit_price=action.limit_price,
+                ttl_bars=action.ttl_bars,
+                client_order_id=action.client_order_id,
             )
             for action in ctx.actions
         ]

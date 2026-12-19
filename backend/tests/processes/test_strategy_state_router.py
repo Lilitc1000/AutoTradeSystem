@@ -540,3 +540,110 @@ async def test_state_uses_runtime_config_universe_for_empty_instance(
 
     state = await strategies.instance_state(STRATEGY_ID, EMPTY_INSTANCE_ID, OWNER)
     assert set(state["symbols"]) == {"rb", "i"}
+
+
+async def test_resting_orders_api_lists_active_resting_only(monitor_db: Database) -> None:
+    """B-02 P2c：/resting-orders 只列活动 resting 字段，不含终态/普通 NEXT_OPEN。"""
+    await _seed_monitor(monitor_db)
+    now = datetime(2026, 11, 15, 10, 30, tzinfo=UTC)
+    async with monitor_db.session() as session:
+        session.add_all(
+            [
+                models.StrategyOrderIntent(
+                    intent_id="intent-rest-active",
+                    intent_key="key-rest-active",
+                    instance_id=INSTANCE_ID,
+                    account_id=None,
+                    rule_id="trend",
+                    symbol="rb",
+                    contract="rb2601",
+                    action="OPEN",
+                    direction="LONG",
+                    quantity_mode="FIXED",
+                    requested_lots=1,
+                    order_kind="RESTING_LIMIT",
+                    limit_price=Decimal("3490"),
+                    ttl_bars=2,
+                    ttl_remaining=1,
+                    client_order_id="L-1",
+                    status="EXECUTING",
+                    order_ids="ord-rest-1",
+                    bar_source="tq",
+                    signal_bar_close_ts=now,
+                    signal_bar_close=Decimal("3500"),
+                    signal_timeframe="3m",
+                    execution_timeframe="1m",
+                    execution_open_ts=now,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                models.StrategyOrderIntent(
+                    intent_id="intent-rest-terminal",
+                    intent_key="key-rest-terminal",
+                    instance_id=INSTANCE_ID,
+                    account_id=None,
+                    rule_id="trend",
+                    symbol="rb",
+                    contract="rb2601",
+                    action="OPEN",
+                    direction="LONG",
+                    quantity_mode="FIXED",
+                    requested_lots=1,
+                    order_kind="RESTING_LIMIT",
+                    limit_price=Decimal("3480"),
+                    ttl_bars=1,
+                    ttl_remaining=0,
+                    client_order_id="L-0",
+                    status="CANCELLED",
+                    cancel_reason="RESTING_TTL_EXPIRED",
+                    signal_bar_close_ts=now,
+                    signal_bar_close=Decimal("3500"),
+                    signal_timeframe="3m",
+                    execution_timeframe="1m",
+                    execution_open_ts=now,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                models.StrategyOrderIntent(
+                    intent_id="intent-next-open",
+                    intent_key="key-next-open",
+                    instance_id=INSTANCE_ID,
+                    account_id=None,
+                    rule_id="breakout",
+                    symbol="i",
+                    contract="i2601",
+                    action="OPEN",
+                    direction="LONG",
+                    quantity_mode="RISK",
+                    requested_lots=None,
+                    order_kind="NEXT_OPEN",
+                    status="PENDING",
+                    signal_bar_close_ts=now,
+                    signal_bar_close=Decimal("800"),
+                    signal_timeframe="3m",
+                    execution_timeframe="1m",
+                    execution_open_ts=now,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+
+    result = await strategies.instance_resting_orders(INSTANCE_ID, OWNER)
+    assert result["instance_id"] == INSTANCE_ID
+    assert result["strategy_id"] == STRATEGY_ID
+    assert result["count"] == 1
+    item = result["items"][0]
+    assert item["client_order_id"] == "L-1"
+    assert item["order_kind"] == "RESTING_LIMIT"
+    assert item["status"] == "EXECUTING"
+    assert item["limit_price"] == "3490"
+    assert item["ttl_bars"] == 2 and item["ttl_remaining"] == 1
+    assert item["order_ids"] == "ord-rest-1"
+    assert item["cancel_requested_at"] is None
+    assert item["created_at"].endswith("+08:00")
+
+    assert (await strategies.instance_resting_orders(INSTANCE_ID, OWNER, symbol="i"))["count"] == 0
+    with pytest.raises(HTTPException) as exc:
+        await strategies.instance_resting_orders(INSTANCE_ID, OTHER)
+    assert exc.value.status_code == 404

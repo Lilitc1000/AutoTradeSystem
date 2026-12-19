@@ -49,7 +49,7 @@
 
 - **研究知识库入口**：`docs/research/README.md`；2025 年完整记录见 `docs/research/2025-pdf-alignment-probe.md`；
   当前待办/阻塞只查 `docs/backlog.md` §5。研究脚本、原始报告/成交/权益不入库；知识、口径、全部尝试、聚合指标与限制必须入库。
-- **结构性补全路线图**：`docs/research/structural-completions-plan.md`（2026-12-19）；先做不改基础代码的 S-01/S-02 策略层假设，B-01 部分平仓、B-02 左侧 resting entry 等仅在明确预注册假设后启动；旧样本换月补全后 §7 亦五项全 FAIL（WM PF 1.051 / Box 0.984），不再把旧口径前段正收益当 edge。
+- **结构性补全路线图**：`docs/research/structural-completions-plan.md`（2026-12-19）；先做不改基础代码的 S-01/S-02 策略层假设；B-01 部分平仓 CODE + IR 基础已落地（2026-12-19，ctx.close(lots=N) / IR CLOSE.lots）；B-02 P1 CODE 回测 resting LIMIT 与 P2a/P2b LIVE/SIM resting 已落地（用户限价、TTL、撤单/outbox/换月/DRAINING；P2c 报告/API/UI 待做）；左侧假设须先预注册；旧样本换月补全后 §7 亦五项全 FAIL（WM PF 1.051 / Box 0.984），不再把旧口径前段正收益当 edge。
 - **2025 已排除路线（不要重复）**：S1 趋势回踩、S1-ATR、S2 W/M（日线过滤）、S3 突破，以及 PDF 对齐探针 v1（固定 2R+1R 保本）/
   v2（3.2R 上限+1R 保本+2.6R 后锁 +2R）的 WM/Box 机械实现。六组假设均未过 PF≥1.2；最接近的 v2 只有 PF 1.065/1.081，
   均值 t=+0.83/+0.93（p≈0.41/0.35）、PF 95%CI 跨 1；打平仅 0.79/1.03 跳/边；12 月占利润 79%，剔最大品种转负；

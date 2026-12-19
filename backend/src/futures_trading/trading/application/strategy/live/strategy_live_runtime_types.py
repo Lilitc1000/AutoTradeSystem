@@ -170,6 +170,15 @@ class LiveIntent:
     # CTP-C：本次评估所用 bar 的来源（LIVE=ctp/tq_fallback；SIM=tq）；
     # 迟到源不回改已落库 intent，故只在创建时写入。
     bar_source: str | None = None
+    # B-02 P2：resting LIMIT 生命周期。默认 NEXT_OPEN 保持旧意图语义；
+    # RESTING_LIMIT 的 limit_price/ttl_bars/ttl_remaining/client_order_id 必填，
+    # PENDING=未提交，EXECUTING=已挂/部分成交，终态复用 EXECUTED/CANCELLED/REJECTED。
+    order_kind: str = "NEXT_OPEN"
+    limit_price: Decimal | None = None
+    ttl_bars: int | None = None
+    ttl_remaining: int | None = None
+    client_order_id: str | None = None
+    cancel_requested_at: datetime | None = None
 
     @classmethod
     def from_ir(

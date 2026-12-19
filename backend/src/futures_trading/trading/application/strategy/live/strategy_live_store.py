@@ -141,6 +141,12 @@ async def persist_intents(
                             direction=item.direction,
                             quantity_mode=item.quantity_mode,
                             requested_lots=item.requested_lots,
+                            order_kind=item.order_kind,
+                            limit_price=item.limit_price,
+                            ttl_bars=item.ttl_bars,
+                            ttl_remaining=item.ttl_remaining,
+                            client_order_id=item.client_order_id,
+                            cancel_requested_at=_db_ts(item.cancel_requested_at),
                             stop_loss_price=item.stop_loss_price,
                             take_profit_price=item.take_profit_price,
                             signal_bar_close_ts=_db_required(item.signal_bar_close_ts),
@@ -170,7 +176,18 @@ async def persist_intents(
             inserted += 1
             continue
         if existing.status in INTENT_ACTIVE_STATUSES:
-            changed = item.status != existing.status or item.order_ids != existing.order_ids
+            changed = (
+                item.status != existing.status
+                or item.order_ids != existing.order_ids
+                or item.cancel_reason != existing.cancel_reason
+                or item.error_code != existing.error_code
+                or item.order_kind != existing.order_kind
+                or item.limit_price != existing.limit_price
+                or item.ttl_bars != existing.ttl_bars
+                or item.ttl_remaining != existing.ttl_remaining
+                or item.client_order_id != existing.client_order_id
+                or _db_ts(item.cancel_requested_at) != existing.cancel_requested_at
+            )
             # CTP-C：migration 前的活动行可能没有来源；只允许 NULL → 首次
             # 补写，已有非空 bar_source 不得被迟到源/重复快照改写。
             if existing.bar_source is None and item.bar_source is not None:
@@ -181,6 +198,12 @@ async def persist_intents(
                 existing.cancel_reason = item.cancel_reason
                 existing.error_code = item.error_code
                 existing.order_ids = item.order_ids
+                existing.order_kind = item.order_kind
+                existing.limit_price = item.limit_price
+                existing.ttl_bars = item.ttl_bars
+                existing.ttl_remaining = item.ttl_remaining
+                existing.client_order_id = item.client_order_id
+                existing.cancel_requested_at = _db_ts(item.cancel_requested_at)
                 existing.updated_at = _db_required(datetime.now())
                 updated += 1
                 continue

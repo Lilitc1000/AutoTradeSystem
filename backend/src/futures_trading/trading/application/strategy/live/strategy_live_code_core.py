@@ -153,6 +153,15 @@ class CodeLiveRuntime(
         return self._book.pending_intents
 
     @property
+    def order_view_intents(self) -> tuple[LiveIntent, ...]:
+        """``ctx.orders`` 可见：PENDING 与全部 resting（含已挂/UNKNOWN）。"""
+        return tuple(
+            intent
+            for intent in self._book.intents
+            if intent.status == "PENDING" or intent.order_kind == "RESTING_LIMIT"
+        )
+
+    @property
     def rejected_bar_counts(self) -> dict[str, int]:
         return dict(self._rejected_bars)
 
@@ -163,6 +172,14 @@ class CodeLiveRuntime(
     @property
     def released_ownership(self) -> tuple[OwnershipView, ...]:
         return self._book.released_ownership
+
+    def tick_resting(self, symbol: str, ts: datetime) -> bool:
+        """执行 bar 开始前扣 resting TTL；归零只写撤单请求，不伪造终态。"""
+        return self._book.tick_resting(symbol, ts)
+
+    @property
+    def resting_cancel_requests(self) -> tuple[LiveIntent, ...]:
+        return self._book.resting_cancel_requests()
 
     def drain_events(self) -> list[IrEvent]:
         events = self._events[self._event_cursor :]

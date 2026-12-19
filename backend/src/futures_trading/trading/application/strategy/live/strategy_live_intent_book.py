@@ -197,13 +197,17 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
         stop_loss_price: Decimal | None = None,
         take_profit_price: Decimal | None = None,
         bar_source: str | None = None,
+        order_kind: str = "NEXT_OPEN",
+        limit_price: Decimal | None = None,
+        ttl_bars: int | None = None,
+        client_order_id: str | None = None,
     ) -> LiveIntent:
         """创建 intent；``intent_key`` 重复直接返回既有记录（不重复发单）。
 
         ``bar_source`` 是产生该 intent 的 bar 来源（CTP-C），随 intent 落库；
         缺省 None 只服务回测/直接驱动，不改变原有幂等语义。
         """
-        key = _intent_key(
+        base_key = _intent_key(
             self.instance_id,
             rule_id,
             symbol,
@@ -211,6 +215,23 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
             direction,
             signal_bar_close_ts,
         )
+        if order_kind not in {"NEXT_OPEN", "RESTING_LIMIT"}:
+            raise ValueError(f"未知 order_kind: {order_kind!r}")
+        if order_kind == "RESTING_LIMIT":
+            if (
+                action != "OPEN"
+                or limit_price is None
+                or limit_price <= 0
+                or ttl_bars is None
+                or ttl_bars <= 0
+                or not client_order_id
+            ):
+                raise ValueError("RESTING_LIMIT 需要 OPEN/正 limit_price/正 ttl_bars/client_order_id")
+            import hashlib
+
+            key = hashlib.sha256(f"{base_key}|{client_order_id}".encode()).hexdigest()
+        else:
+            key = base_key
         existing = self._entries.get(key)
         if existing is not None:
             return existing.intent
@@ -241,6 +262,11 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
             stop_loss_price=stop_loss_price,
             take_profit_price=take_profit_price,
             bar_source=bar_source,
+            order_kind=order_kind,
+            limit_price=limit_price,
+            ttl_bars=ttl_bars,
+            ttl_remaining=ttl_bars if order_kind == "RESTING_LIMIT" else None,
+            client_order_id=client_order_id,
         )
         self._entries[key] = _BookEntry(intent=intent)
         self._active[(symbol, rule_id)] = key
@@ -263,7 +289,17 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                 "intent_key": key,
                 "execution_open_ts": execution_open_ts,
                 "execution_timeframe": self.execution_timeframe,
-                "execution_mode": "next_open",
+                "execution_mode": "resting_limit" if order_kind == "RESTING_LIMIT" else "next_open",
+                **(
+                    {
+                        "order_kind": order_kind,
+                        "limit_price": (str(limit_price) if limit_price is not None else None),
+                        "ttl_bars": ttl_bars,
+                        "client_order_id": client_order_id,
+                    }
+                    if order_kind == "RESTING_LIMIT"
+                    else {}
+                ),
             },
             reason=reason,
             intent=intent,
@@ -348,7 +384,11 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                     "action": intent.action,
                     "direction": intent.direction,
                     "quantity": str(intent.quantity),
-                    "limit_price": str(bar.open),
+                    "limit_price": str(
+                        intent.limit_price
+                        if intent.order_kind == "RESTING_LIMIT" and intent.limit_price is not None
+                        else bar.open
+                    ),
                     "execution_open_ts": bar.ts,
                     "execution_price_source": "execution_bar_open",
                     "intent_key": intent.intent_key,
@@ -379,6 +419,145 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                 continue
             reason = "EXECUTION_WINDOW_MISSED" if entry.handed_at is not None else "EXECUTION_BAR_MISSING"
             self.cancel(key, reason, event_ts)
+
+    # ---- B-02 P2b：resting LIMIT ----
+    def has_client_order_id(self, client_order_id: str) -> bool:
+        return any(entry.intent.client_order_id == client_order_id for entry in self._entries.values())
+
+    def resting_cancel_requests(self) -> tuple[LiveIntent, ...]:
+        """待向柜台发撤单的活动 resting（已设置 cancel_requested_at）。"""
+        return tuple(
+            entry.intent
+            for entry in self._entries.values()
+            if entry.intent.order_kind == "RESTING_LIMIT"
+            and entry.intent.status in {"EXECUTING", "UNKNOWN"}
+            and entry.intent.cancel_requested_at is not None
+        )
+
+    def request_resting_cancel(
+        self,
+        client_order_id: str | None,
+        *,
+        ts: datetime,
+        reason: str = "ACTION_CANCEL",
+    ) -> tuple[str, LiveIntent | None]:
+        """按 client id 请求撤单；PENDING 直接 CANCELLED，已挂单只标记请求。"""
+        if not client_order_id:
+            return "NOT_FOUND", None
+        target = next(
+            (entry.intent for entry in self._entries.values() if entry.intent.client_order_id == client_order_id),
+            None,
+        )
+        if target is None:
+            return "NOT_FOUND", None
+        if target.order_kind != "RESTING_LIMIT":
+            return "NOT_RESTING", target
+        if target.status == "PENDING":
+            return "CANCELLED", self.cancel(target.intent_key, reason, ts)
+        if target.status in {"EXECUTING", "UNKNOWN"}:
+            if target.cancel_requested_at is not None:
+                return "ALREADY_REQUESTED", target
+            updated = replace(target, cancel_requested_at=ts)
+            self._entries[target.intent_key] = replace(self._entries[target.intent_key], intent=updated)
+            self._touch(updated)
+            self._emit(
+                "RESTING_CANCEL_REQUESTED",
+                ts=ts,
+                bar_close_ts=ts,
+                symbol=updated.symbol,
+                rule_id=updated.rule_id,
+                timeframe=updated.signal_timeframe,
+                severity="WARNING",
+                payload={
+                    "client_order_id": client_order_id,
+                    "reason": reason,
+                    "order_ids": updated.order_ids,
+                    "ttl_remaining": updated.ttl_remaining,
+                },
+                reason=reason,
+                intent=updated,
+            )
+            return "CANCEL_REQUESTED", updated
+        return "TERMINAL", target
+
+    def tick_resting(self, symbol: str, ts: datetime) -> bool:
+        """执行 bar 开始前扣 TTL；归零只设 cancel_requested_at，不伪造终态。"""
+        changed = False
+        for entry in list(self._entries.values()):
+            intent = entry.intent
+            if intent.symbol != symbol or intent.order_kind != "RESTING_LIMIT":
+                continue
+            if intent.status not in {"EXECUTING", "UNKNOWN"} or intent.cancel_requested_at is not None:
+                continue
+            if intent.ttl_remaining is None or intent.execution_open_ts >= ts:
+                continue
+            remaining = max(0, intent.ttl_remaining - 1)
+            updated = replace(intent, ttl_remaining=remaining)
+            if remaining == 0:
+                updated = replace(updated, cancel_requested_at=ts)
+            self._entries[intent.intent_key] = replace(entry, intent=updated)
+            self._touch(updated)
+            changed = True
+            if remaining == 0:
+                self._emit(
+                    "RESTING_EXPIRED",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=updated.symbol,
+                    rule_id=updated.rule_id,
+                    timeframe=updated.signal_timeframe,
+                    severity="WARNING",
+                    payload={
+                        "client_order_id": updated.client_order_id,
+                        "ttl_bars": updated.ttl_bars,
+                        "order_ids": updated.order_ids,
+                    },
+                    reason="RESTING_TTL_EXPIRED",
+                    intent=updated,
+                )
+        return changed
+
+    def request_resting_cancel_scope(
+        self,
+        *,
+        ts: datetime,
+        reason: str,
+        symbols: set[str] | frozenset[str] | None = None,
+    ) -> bool:
+        """换月/DRAINING：取消范围内未提交 resting；已挂单写撤单请求。"""
+        changed = False
+        for entry in list(self._entries.values()):
+            intent = entry.intent
+            if intent.order_kind != "RESTING_LIMIT":
+                continue
+            if symbols is not None and intent.symbol not in symbols:
+                continue
+            if intent.status == "PENDING":
+                self.cancel(intent.intent_key, reason, ts)
+                changed = True
+                continue
+            if intent.status in {"EXECUTING", "UNKNOWN"} and intent.cancel_requested_at is None:
+                updated = replace(intent, cancel_requested_at=ts)
+                self._entries[intent.intent_key] = replace(entry, intent=updated)
+                self._touch(updated)
+                changed = True
+                self._emit(
+                    "RESTING_CANCEL_REQUESTED",
+                    ts=ts,
+                    bar_close_ts=ts,
+                    symbol=updated.symbol,
+                    rule_id=updated.rule_id,
+                    timeframe=updated.signal_timeframe,
+                    severity="WARNING",
+                    payload={
+                        "client_order_id": updated.client_order_id,
+                        "reason": reason,
+                        "order_ids": updated.order_ids,
+                    },
+                    reason=reason,
+                    intent=updated,
+                )
+        return changed
 
     # ---- 内部 ----
     def _set_status(

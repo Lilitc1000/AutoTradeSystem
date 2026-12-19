@@ -9,8 +9,8 @@
 1. **不要一上来做左侧交易/整套 v3。** 左侧入场需要对 CODE/回测/实盘/DB 的订单生命周期做跨层改造，成本最高；在还没有证明“结构性选择条件提高了净胜率”前先改它，等于用基础设施投入替代假设检验。
 2. **先做不需要改基础代码的结构性假设**：2R 压力位全仓止盈 → day/均线/量能过滤 → 新增形态（头肩/趋势线/三角形）→ 筹码/区间近似。每轮只动一个主变量，先预注册再跑，失败就记录，不再调 TP/SL/room/seed/品种。
 3. **只有某个已冻结的假设明确要求“跨 bar 挂单”或“部分退出”时，才启动基础代码**：
-   - 需要分批/减仓 → 先做 **B-01 部分平仓**（可复用已有 B-020 保护单缩量/后端部分平仓基础）；
-   - 有明确的左侧限价假设 → 做 **B-02 resting entry**，先限定 LIMIT + TTL + cancel，不把 STOP、改单、多腿 OCO 一次塞进来；
+   - 需要分批/减仓 → **B-01 部分平仓**（2026-12-19 第一版已落地 CODE `ctx.close(lots=N)` + IR `CLOSE.lots`；复用已有 B-020 保护单缩量/后端部分平仓基础）；
+   - 有明确的左侧限价假设 → **B-02 resting entry**：P1（CODE 回测 LIMIT + TTL + cancel + 观测）已落地；P2a（intent 持久化字段 + 恢复基础）与 P2b（LIVE/SIM 接线）已落地，P2c 事件时间线展示、活动 resting 只读 API 与实例面板 resting 列表已补，LIVE 报告/soak 待做；不把 STOP、改单、多腿 OCO 一次塞进来；
    - 加仓/单账户资金管理/30 品种 1m 单次/逐笔盘口分别作为独立能力，不能当第一批结构补全的前置条件。
 4. **数据与样本现状决定了验证顺序**：2025 和换月补全后的 2022-12～2024-10 都已经被看过；真正未看的是 **2024Q4**（2024-10-21～2024-12-31）和封存的 **2026**。任何新结构性探索在 2025/旧样本上都只能算探索性；2024Q4 只做预注册后的 sanity，2026 必须等用户单独授权。
 5. 旧样本换月补全后的结果反而是**更弱的 FAIL**（WM PF 1.0513/+166.6 万、Box PF 0.9836/-40.5 万；1 跳/边均负；2022-12～2023-07 前段由正转负）。因此结构性补全的定位是**继续检验“PDF 的选择条件是否产生净胜率优势”**，不是给一个已知 edge 补最后一块拼图。
@@ -43,8 +43,8 @@
 | S-02 | day/均线/量能过滤（OI 视数据可用性） | **否** | `ctx.bars(symbol, "day")` + 标准库；OI 不可全时段 | **P0 先做** |
 | S-03 | 新增形态：头肩/趋势线/三角形等 | **否** | 30m/5m OHLC + 标准库；需把“形状”写成固定算法，不能人工/模糊判断 | P1（一次一类） |
 | S-04 | 筹码密集区/30–35% 区间/盘口择优 | **否**（代理）/ 真要盘口则需基础+数据 | 1m 成交量价分布近似；无 L2；1m 部分品种 2024-03-18 才齐 | P1/P2 |
-| B-01 | 分批止盈/部分平仓 | **是** | `ctx.close` 无数量；CODE runtime 全平；后端 B-020 已有部分基础 | **需要策略假设后 P1** |
-| B-02 | 左侧限价/触价入场、TTL、撤单 | **是** | SDK 无价格/订单类型；回测仅 next_open；实盘无 resting 生命周期 | **有明确左侧假设后 P1/P2，工作量大** |
+| B-01 | 分批止盈/部分平仓 | **是** | **2026-12-19 第一版已落地（CODE + IR）**：`ctx.close(lots=N)`、回测/`LIVE`/`SIM`、保护单缩量；IR `CLOSE.lots` 可选部分平仓 | 已可用；策略层仍先测 S-01/S-02 |
+| B-02 | 左侧限价/触价入场、TTL、撤单 | **是** | **2026-12-19 P1 已落地（CODE 回测）**：`open_limit`/`cancel_order`、TTL、撤单、换月撤单、成交后保护单、`ctx.orders`/报告观测；**P2a 已落地**：`strategy_order_intents` resting 字段/迁移/持久化/恢复；**P2b 已落地**：LIVE/SIM 接受 resting、用户限价提交、TTL tick、CANCEL outbox、换月/DRAINING 撤单、`ctx.orders`；P2c 收尾待做（报告/API/UI/soak） | P1+P2a+P2b 可用；P2c 待后续 |
 | B-03 | 加仓/金字塔 | **是** | ownership `stack=false`；需账本、保证金、保护单、风控改造 | P2，暂缓 |
 | B-04 | 单账户 2M/10 仓、年度重置、60 万加金 | **是** | 当前 4×2M 近似；不是 edge，是资金管理/报告保真 | P2，有候选后再做 |
 | B-05 | 30 品种 × 1m 单次 | **否（语义）/**是（性能） | 1m 执行已支持；内存/样本长度超限 | P2，有 1m 假设后再做 |
@@ -88,7 +88,7 @@
 
 > 原则：这些是**能力建设**，不是策略结论的替代品。先有明确的预注册假设，再按最小切口实现；不要同时改 SDK、回测、实盘和 DB。
 
-### B-01 分批止盈/部分平仓（建议作为第一个基础代码能力）
+### B-01 分批止盈/部分平仓（2026-12-19 第一版已落地：CODE `ctx.close(lots=N)` + IR `CLOSE.lots`）
 
 **为什么需要**：`ctx.close` 无数量 → CODE runtime 的 CLOSE 全平；现有后端 B-020 的部分平仓后保护单数量联动只在手工/保护单路径，没有 CODE 的 SDK/回测入口。若 S-01/S-03 的假设需要“2R 先减 1/2、剩余移动止损”，就必须补。
 
@@ -100,6 +100,15 @@
 - 回测：回合统计要如实反映部分退出后的剩余仓位与后续保护单；不能把“减仓”记成新开仓或把保护单数量留大。
 - 测试矩阵：0/负数/超量/全平；减仓后保护单数量同步；部分成交/拒单；换月时“先撤挂单再平仓”的顺序；重启幂等；旧的全平路径与既有测试零回归。
 - 不作为 Wave 1 前提；先看 S-01 是否真的需要分批。若 PDF 的原文并没有明确分批、只是“2R 后看压力”，可以先只做 S-01，不急着改 B-01。
+
+**2026-12-19 已落地第一版（CODE；IR 随后补齐可选 `CLOSE.lots`）**：
+
+- SDK：`ctx.close(symbol, lots=N)`，`lots` 省略/None=全平；只接受正整数，`"risk"`/bool/小数/负数运行时与常量 AST 都拒绝；内部映射现有 `IntentAction.quantity`，worker payload 不需新增字段。
+- 回测：`Signal.close_lots` → `SignalPipeline._emit_close` 只平 N 手；超过可平返回 `REJECTED`（不截断）；SHFE 混合今昨的全平与部分平仓统一先平昨再平今；部分成交后本地 STOP_LOSS/TAKE_PROFIT 数量按剩余持仓缩量（只缩不增）。
+- LIVE/SIM：`ownership.remaining_qty` 校验：超过剩余量 → `INTENT_REJECTED:QUANTITY_EXCEEDS_POSITION`；部分平仓 intent `quantity_mode=FIXED`、`requested_lots=N`，恰好等于剩余量时 `ALL`；SHFE 使用既有 `split_close_plans_for_intent`，成交后由 B-020 缩保护单。PENDING 镜像保留 `close_lots`，执行时不退化为全平。
+- 测试：SDK 运行时/AST、回测（仓位/保护单缩量/超量拒绝）、live CODE（部分 intent/ownership/全部释放/超量拒绝）及 worker quantity 解析/ pending 保持。
+- **IR 部分平仓（2026-12-19 补齐）**：IR `CLOSE` 动作可选 `lots=正整数`（只平本规则 ownership 的指定手数；省略=全平；超 remaining_qty 写 `INTENT_REJECTED:QUANTITY_EXCEEDS_POSITION` 且不改变 ownership）；回测/实盘 IR 共用 `IrRuntime` 动作与 ownership 路径；不做反向开仓/加仓。
+- **未做/已知边界**：不支持加仓（`stack=false`）；SHFE 混合今昨的全平与部分平仓已统一为先平昨再平今（与实盘 `split_close_plans`、人工平仓、换月拆单一致），旧的全平先平今回测口径已移除；未改变部分成交/保护单的其他既有语义。
 
 ### B-02 左侧 resting entry（限价/触价入场 + TTL + 撤单）
 
@@ -118,6 +127,25 @@
 - 数据模型：`strategy_order_intents`/订单表需要 order_type、limit_price、expire、exchange_order_id、状态流转、撤单原因；migration + API/报告；审计/重启幂等。
 - 契约与测试：更新 `docs/features/strategy-ir-and-runtime.md` 的 INV-EX（保留既有 next_open 不变；新能力单独定义）；SDK AST/静态校验、dry-run、回测 fill matrix（未触价/跳空/恰好触价/TTL/撤单/换月/成交后保护/拒单/部分成交）、实盘仿真（不接真钱）通过前不对实盘开放；IR/PLAN 是否跟进单独决策。
 - **工作量判断：L（跨 SDK/runtime/回测/实盘/DB/测试/文档）**。不要把它当 Wave 1 的前置；只有预注册的 left-side 假设（例如头肩底右肩限价、TTL=2–3 根、跳空/成交保守假设）明确后才启动。
+
+**2026-12-19 P1 已落地（CODE 回测）；P2a/P2b 见下（LIVE/SIM 已接线）**：
+
+- SDK：`ctx.open_limit(symbol, direction, *, price, ttl_bars, lots="risk", stop_loss=None, take_profit=None, client_order_id=None, reason="") -> str`；`ctx.cancel_order(client_order_id)`。
+  `IntentAction` 增加 `OPEN_LIMIT` / `CANCEL_ORDER` 动作与 `limit_price`/`ttl_bars`/`client_order_id`；AST 校验常量参数；client_order_id ≤32、实例内不可复用。
+- 回测 `strategy_runtime_resting.py`（挂到 `StrategyRuntime`）：信号 bar 收盘后入队；**`on_bar` 必须在 `broker.on_bar` 之后才 flush 挂单**，多周期 `on_signal_bar` 挂单到下一执行 bar 才可成交（防同 bar 前视）；复用 `BacktestBroker` 的 LIMIT 撮合（买低≤limit、卖高≥limit，按限价成交；不假设排队/部分成交，跳空不改善，属保守假设）。
+  TTL 按执行 bar 数：`ttl_bars=1` 只在下一执行 bar 可成交，该 bar 收盘未成即撤；`ctx.cancel_order` 可在提交前后撤单（只影响本实例）；换月前清本品种旧 resting，再走既有 `cancel_pending`；成交后走既有 `_apply_fills → _protect_from_fill` 建保护单，B-01 部分平仓缩量继续适用。样本结束未成交的挂单由 TTL 到期/无后续 bar 自然留作未成交；`ctx.orders` 可查看排队/活动 resting 挂单（status=`PENDING_SUBMIT`/`RESTING`），报告 `config["resting"]` 记录 queued/submitted/filled/expired/cancelled/cancelled_by_roll/rejected/active_at_end。
+- LIVE/SIM：P1 阶段 worker/父进程已透传新字段，`_handle_requests` 曾显式 `RESTING_ENTRY_LIVE_UNSUPPORTED` 拒绝；**P2b 已替换为接受 OPEN_LIMIT/CANCEL_ORDER**（见下，扩展现有 intent 表，不建新表）。
+- 未做/边界：STOP/STOP_LIMIT、改单、多挂单、IR；历史已终态 resting 不保留在回测 `ctx.orders`（只显示当前活动/排队），回测报告只给生命周期计数不含逐笔 resting 时间线；不改变原有 `ctx.open`/next_open/全平/部分平仓/roll/B-020 语义；未启动策略回测、未读 2024Q4/2026。LIVE/SIM 见 P2b。
+
+**2026-12-19 P2a 已落地（持久化 + 恢复基础；LIVE/SIM 接线见 P2b）**：决策与契约见 `docs/research/b02-resting-entry-p2-adr.md`。
+- 扩展现有 `strategy_order_intents`（不另建新表）：迁移 `b1c2d3e4f5a6` 增加 `order_kind/limit_price/ttl_bars/ttl_remaining/client_order_id/cancel_requested_at` 与 CHECK、client id 部分唯一索引；`LiveIntent`/`persist_intents` 透传并在活动态更新、终态冻结；旧行默认 `NEXT_OPEN`。
+- 恢复：PENDING resting 走 `RESTART_DROPPED` 不复活；已挂/UNKNOWN 走既有订单投影判定并在活动单/缺投影时写 CANCEL outbox + UNKNOWN；已成交按既有 `_recover_ownership_delta` 重建 ownership；迁移降级在存在 resting 数据时 fail-closed。
+
+**2026-12-19 P2b 已落地（LIVE/SIM 接线；P2c 收尾待做）**：
+- `_handle_requests` 接受 `OPEN_LIMIT`（以 limit_price 为 sizing/保护价基准，client id 唯一、active/open/ownership/recovering/draining 校验不变）与 `CANCEL_ORDER`；PENDING 撤单直接终态，已挂/UNKNOWN 写 `cancel_requested_at`。
+- `LiveIntentBook` resting 创建/提交/续挂/TTL；`execution_window`/`_publish_live_intents` 用用户限价（非 bar.open/CTP 追价）；`tick_resting` 每根执行 bar 开始扣 TTL（首次提交 bar 不扣），归零写 `RESTING_EXPIRED`+cancel 请求但仍保持 EXECUTING 等订单终态。
+- 父进程 `_apply_resting_cancels` 将撤单请求写 `order_outbox` CANCEL（幂等；缺 orders 行/已终态保持活动并重试）；DRAINING/换月对活动 resting 写撤单请求；`ctx.orders` LIVE/SIM 返回 `OPEN_LIMIT` 及 limit/ttl/client/order_id。
+- P2c 进展：前端事件时间线已支持 `INTENT_EXECUTING`/`RESTING_CANCEL_REQUESTED`/`RESTING_EXPIRED` 标签/分类/筛选/摘要（现有 events API）；新增只读 `GET /api/strategies/instances/{instance_id}/resting-orders` 返回活动 resting（limit/ttl/remaining/client/order_ids/cancel_requested_at；owner/admin 鉴权）；`InstanceStatePanel` 新增“活动限价挂单”面板（随状态刷新/5s 轮询）；未做：LIVE 报告/soak；对账复核沿用既有 5s 监控/恢复链；部分成交/迟到成交/保护单沿用既有回报链路；TQ 回退且 CTP 报价不可用时仍按既有 OPEN 规则 fail-closed 取消本轮。
 
 ### B-03 加仓/金字塔：P2
 
@@ -161,6 +189,6 @@ ownership `stack=false`，同品种同方向已有活动仓位时不允许加仓
 
 ## 7. 本次范围
 
-- 本文件只做方案梳理和 backlog 对齐；**没有新增/修改策略代码、没有启动新的回测、没有读取 2026 或 2024Q4 数据**。
-- 代码侧待办只登记为 Q-04/B-01/B-02；不因当前方案提前改 SDK/回测/实盘。
+- 原方案梳理（2026-12-19）后，按用户指示先落地 **B-01 CODE 部分平仓第一版**（见 §4），随后落地 **B-02 P1 CODE 回测 resting LIMIT**、**B-01 IR 可选 `CLOSE.lots` 补齐**、**B-02 P1 回测观测（`ctx.orders` / 报告 `config["resting"]`）**、**B-02 P2a 持久化/恢复基础**与 **B-02 P2b LIVE/SIM 接线**；**未改 B-03/B-04/B-05，未启动策略回测，未读取 2026 或 2024Q4 数据**。
+- B-01 已覆盖 CODE 路径并补齐 IR 可选 `CLOSE.lots`；B-02 已覆盖 CODE 回测 P1（含观测）、P2a/P2b（intent 持久化/恢复 + LIVE/SIM 接线）与 P2c（事件时间线展示、活动 resting 只读 API、实例面板活动挂单列表）；P2c 其余（LIVE 报告、soak）待做；后续顺序见 §6。
 - 任何 S-xx 开始前，先写预注册并把本轮范围/门槛落在 `docs/research/` 下的新文档或本节补充；Q-02 的触发条件仍是用户明确选择继续 PDF 结构性探索。

@@ -69,6 +69,7 @@ class _StrategyBarsBase:
     _refresh_roll_gate: Callable[..., Coroutine[Any, Any, None]]
     _apply_live_execution_gate: Callable[..., Coroutine[Any, Any, bool]]
     _flush_live: Callable[..., Coroutine[Any, Any, set[str]]]
+    _apply_resting_cancels: Callable[..., Coroutine[Any, Any, None]]
     _publish_live_intents: Callable[..., Coroutine[Any, Any, None]]
 
 
@@ -295,7 +296,10 @@ class StrategyBarsMixin(_StrategyBarsBase):
         blocked_changed = False
         if live.environment == "LIVE" and runtime.set_bar_source_blocked(bar.symbol, None, ts=close_ts):
             blocked_changed = True
-        intents_before = [(intent.intent_key, intent.status) for intent in runtime.intents]
+        intents_before = [
+            (intent.intent_key, intent.status, intent.ttl_remaining, intent.cancel_requested_at, intent.order_ids)
+            for intent in runtime.intents
+        ]
         runtime.advance_to(close_ts)
         # 路 A（Q3③）：换月交易日首根 bar 到达时平移已注册指标窗口（空仓
         # 照做，与 roll_executor/门控无关）；必须在 register_bar 之前，触发
@@ -307,7 +311,13 @@ class StrategyBarsMixin(_StrategyBarsBase):
                 await self._flush_live(runtime, live)
             return
         handed: tuple[LiveIntent, ...] = ()
+        tick_changed = False
         if timeframe == live.execution_timeframe:
+            # B-02 P2b：执行 bar 开始先扣已挂 resting 的 TTL；归零只标撤单请求，
+            # 不把 EXECUTING 伪造成 CANCELLED。PENDING/首次提交当 bar 不扣。
+            tick = getattr(runtime, "tick_resting", None)
+            if callable(tick):
+                tick_changed = bool(tick(bar.symbol, bar.ts))
             # 换月期间（ownership.rolling_plan_id 非空）拒绝该
             # 品种的 OPEN/CLOSE，避免与移仓腿重复开/平（INV-ROLL-10）。
             await self._refresh_roll_gate(runtime, live)
@@ -320,9 +330,12 @@ class StrategyBarsMixin(_StrategyBarsBase):
         for rule_id in rule_ids:
             # C3：CODE 在 bwrap worker 内执行；IR 同方法内同步求值。
             await runtime.evaluate_signal_bar(bar, rule_id)
-        intents_after = [(intent.intent_key, intent.status) for intent in runtime.intents]
+        intents_after = [
+            (intent.intent_key, intent.status, intent.ttl_remaining, intent.cancel_requested_at, intent.order_ids)
+            for intent in runtime.intents
+        ]
         skipped: set[str] = set()
-        if handed or rule_ids or intents_after != intents_before or blocked_changed:
+        if handed or rule_ids or intents_after != intents_before or blocked_changed or tick_changed:
             skipped = await self._flush_live(runtime, live)
         if handed:
             # CTP-C：TQ 回退 bar 只决定信号/时点，普通开仓的执行价格必须取
@@ -348,6 +361,7 @@ class StrategyBarsMixin(_StrategyBarsBase):
                             continue
                         runtime.cancel_execution(intent.intent_key, BLOCK_QUOTE_UNAVAILABLE, ts=now)
                     await self._flush_live(runtime, live)
+                    await self._apply_resting_cancels(runtime, live)
                     with contextlib.suppress(Exception):
                         await log_message(
                             live.instance_id,
@@ -360,6 +374,7 @@ class StrategyBarsMixin(_StrategyBarsBase):
                 limit_price = ctp_price
             await self._ensure_account_unchanged(live.instance_id, live.owner_id, live.account_id)
             await self._publish_live_intents(runtime, live, handed, limit_price, skipped=skipped)
+        await self._apply_resting_cancels(runtime, live)
 
     def _load_live_roll_book(self) -> RollBook | None:
         """加载换月事件文件（进程内缓存一次；Q4：唯一事实源，因子不持久化）。"""

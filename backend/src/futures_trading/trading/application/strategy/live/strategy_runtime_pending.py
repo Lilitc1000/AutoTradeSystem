@@ -209,6 +209,7 @@ class PendingMixin(_PendingBase):
             take_profit=signal.take_profit,
             trailing_mode=signal.trailing_mode,
             trail_distance=signal.trail_distance,
+            close_lots=signal.close_lots,
             intent_hint=self._net_intent(signal.direction, signal.symbol, contract, signal_bar_close),
             # INV-82-15：沙箱镜像必须带上运行期账号，否则同进程下一根
             # final 执行时 None != runtime_account_id 会被误判为跨账号。
@@ -468,6 +469,7 @@ class PendingMixin(_PendingBase):
             take_profit=pending.take_profit,
             trailing_mode=pending.trailing_mode,
             trail_distance=pending.trail_distance,
+            close_lots=pending.close_lots,
         )
         atr = pending.atr14_at_signal
         atr_source = "SNAPSHOT"

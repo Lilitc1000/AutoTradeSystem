@@ -126,6 +126,11 @@ class OrderView:
     quantity: Decimal
     status: str
     reason: str | None = None
+    # CODE 回测 resting LIMIT（B-02 P1）扩展字段；LIVE/SIM 当前为 None。
+    limit_price: Decimal | None = None
+    ttl_bars: int | None = None
+    client_order_id: str | None = None
+    order_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,10 +149,15 @@ class IntentAction:
     # 由父进程注入，用户代码不能伪造归属。
     kind: str | None = None
     trigger_price: Decimal | None = None
+    # CLOSE：部分平仓手数（手；None=全平）；PROTECTIVE_UPDATE：保护单数量。
     quantity: int | None = None
     # 参数非法时也随动作回传原因：worker 不抛异常，避免清空同 bar 其它
     # 合法动作；父进程读到 error 后只拒绝本条。
     error: str | None = None
+    # B-02 P1（CODE 回测 resting LIMIT）：限价、有效执行 bar 数、幂等/撤单 ID。
+    limit_price: Decimal | None = None
+    ttl_bars: int | None = None
+    client_order_id: str | None = None
 
 
 class _RuntimeOps:
@@ -261,6 +271,8 @@ class CodeContext:
             "set_phase",
             "set_reason",
             "open",
+            "open_limit",
+            "cancel_order",
             "close",
             "cancel",
             "update_protective",
@@ -417,11 +429,87 @@ class CodeContext:
             )
         )
 
-    def close(self, symbol: str, *, scope: str = "rule", reason: str = "") -> None:
-        """声明平仓意图；只允许平本规则 ownership（scope 仅支持 rule）。"""
+    def open_limit(
+        self,
+        symbol: str,
+        direction: Direction | str,
+        *,
+        price: Decimal | int | float | str,
+        ttl_bars: int,
+        lots: str | int = "risk",
+        stop_loss: Decimal | None = None,
+        take_profit: Decimal | None = None,
+        client_order_id: str | None = None,
+        reason: str = "",
+    ) -> str:
+        """声明左侧 LIMIT 挂单意图（B-02 P1：仅 CODE 回测，LIVE/SIM 显式拒绝）。
+
+        - 挂单在信号 bar 收盘后提交，**下一根执行 bar 起**才可成交；
+        - ``price`` 为限价（信号复权空间，回测执行前换算回真实价）；
+        - ``ttl_bars`` 为正整数执行 bar 数：到期末成交即撤销；
+        - ``lots`` 与 ``ctx.open`` 同口径；``lots="risk"`` 同样必须给 ``stop_loss``；
+        - ``client_order_id`` 省略时由 SDK 生成并返回；后续可用
+          ``ctx.cancel_order(id)`` 撤单；重复 ID 在同一实例内拒绝；
+        - LIVE/SIM 当前不支持 resting entry，父进程会写
+          ``INTENT_REJECTED:RESTING_ENTRY_LIVE_UNSUPPORTED``，不会静默变成
+          next_open 市价单。
+        """
+        direction_text = _direction_text(direction)
+        _check_lots_value(lots)
+        limit_price = _coerce_price(price, "price")
+        if limit_price is None or limit_price <= 0:
+            raise ValidationError("open_limit 的 price 必须为正数")
+        _check_ttl_value(ttl_bars)
+        if client_order_id is None:
+            client_order_id = f"lim-{self.bar.ts.strftime('%Y%m%d%H%M')}-{symbol}-{len(self.actions) + 1}"
+        client_order_id = _check_client_order_id(client_order_id)
+        self.actions.append(
+            IntentAction(
+                action="OPEN_LIMIT",
+                symbol=symbol,
+                direction=direction_text,
+                reason=reason,
+                lots=lots,
+                stop_loss=_coerce_price(stop_loss, "stop_loss"),
+                take_profit=_coerce_price(take_profit, "take_profit"),
+                limit_price=limit_price,
+                ttl_bars=ttl_bars,
+                client_order_id=client_order_id,
+            )
+        )
+        return client_order_id
+
+    def cancel_order(self, client_order_id: str) -> None:
+        """声明撤销本实例的 resting 限价挂单（按 client_order_id 精确匹配）。"""
+        self.actions.append(
+            IntentAction(
+                action="CANCEL_ORDER",
+                symbol=self.symbol,
+                client_order_id=_check_client_order_id(client_order_id),
+                reason="cancel_limit",
+            )
+        )
+
+    def close(
+        self,
+        symbol: str,
+        *,
+        lots: int | None = None,
+        scope: str = "rule",
+        reason: str = "",
+    ) -> None:
+        """声明平仓意图；默认全平，``lots=正整数`` 时只平指定手数。
+
+        - 只允许平本规则 ownership（scope 仅支持 rule）；
+        - ``lots`` 省略/None = 全平；正整数 = 部分平仓。父进程会再校验
+          可平数量，超过可平手数整条拒绝（不静默缩到可平或全平）；
+        - 协议沿用现有 ``IntentAction.quantity``（worker 已透传），不新增
+          动作/字段；回测、SIM、LIVE 共用同一语义。
+        """
         if scope != "rule":
             raise ValidationError("close 只支持 scope='rule'")
-        self.actions.append(IntentAction(action="CLOSE", symbol=symbol, reason=reason))
+        _check_close_lots_value(lots)
+        self.actions.append(IntentAction(action="CLOSE", symbol=symbol, quantity=lots, reason=reason))
 
     def cancel(self, symbol: str, *, intent_id: str | None = None, scope: str = "rule") -> None:
         """取消本规则本 symbol 的 PENDING intent（可按 intent_id 精确取消）。"""
@@ -496,6 +584,30 @@ class CodeContext:
         object.__setattr__(self, "_state", dict(state))
         ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
         ops.save_state(dict(state))
+
+
+def _check_close_lots_value(lots: object) -> None:
+    """平仓 lots 只允许省略（全平）或正整数；不接受 "risk"/bool/小数/负数。"""
+    if lots is None:
+        return
+    if isinstance(lots, bool) or not isinstance(lots, int) or lots <= 0:
+        raise ValidationError("close 的 lots 只支持正整数或省略（全平）")
+
+
+def _check_ttl_value(ttl_bars: object) -> None:
+    """open_limit 的 ttl_bars 只接受正整数（执行 bar 数，不是墙钟）。"""
+    if isinstance(ttl_bars, bool) or not isinstance(ttl_bars, int) or ttl_bars <= 0:
+        raise ValidationError("open_limit 的 ttl_bars 必须为正整数")
+
+
+def _check_client_order_id(value: object) -> str:
+    """client_order_id 非空、≤32 字符；用于撤单与幂等。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError("client_order_id 必须为非空字符串")
+    text = value.strip()
+    if len(text) > 32:
+        raise ValidationError("client_order_id 长度不能超过 32")
+    return text
 
 
 def _check_lots_value(lots: object) -> None:
@@ -697,6 +809,54 @@ def _check_strategy_ast(tree: ast.AST) -> None:
                 raise SdkPrivateAccessError(f"第 {node.lineno} 行禁止使用 {func.attr!r} 动态读取属性")
             if isinstance(func, ast.Attribute) and func.attr == "open":
                 _check_open_lots_call(node)
+            if isinstance(func, ast.Attribute) and func.attr == "open_limit":
+                _check_open_limit_call(node)
+            if isinstance(func, ast.Attribute) and func.attr == "close":
+                _check_close_lots_call(node)
+
+
+def _check_open_limit_call(node: ast.Call) -> None:
+    """open_limit 常量参数检查：lots/stop 同 open；ttl/price/client id 非法即 422。"""
+    _check_open_lots_call(node)
+    for keyword in node.keywords:
+        value_node = keyword.value
+        if keyword.arg == "ttl_bars" and isinstance(value_node, ast.Constant):
+            value = value_node.value
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValidationError(f"第 {value_node.lineno} 行 open_limit 的 ttl_bars 必须为正整数")
+        if keyword.arg == "price" and isinstance(value_node, ast.Constant):
+            value = value_node.value
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                if not (isinstance(value, str) and value.strip()):
+                    raise ValidationError(f"第 {value_node.lineno} 行 open_limit 的 price 必须为正数")
+            elif value <= 0:
+                raise ValidationError(f"第 {value_node.lineno} 行 open_limit 的 price 必须为正数")
+        if keyword.arg == "client_order_id" and isinstance(value_node, ast.Constant):
+            value = value_node.value
+            if not isinstance(value, str) or not value.strip() or len(value.strip()) > 32:
+                raise ValidationError(f"第 {value_node.lineno} 行 client_order_id 必须为非空且不超过 32 字符")
+
+
+def _check_close_lots_call(node: ast.Call) -> None:
+    """``close`` 的 lots 常量只允许正整数/None；动态表达式由运行时校验。"""
+    lots_keyword = next((keyword for keyword in node.keywords if keyword.arg == "lots"), None)
+    if lots_keyword is None:
+        return
+    value_node = lots_keyword.value
+    if isinstance(value_node, ast.Constant):
+        value = value_node.value
+        if value is None:
+            return
+        valid = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        if not valid:
+            raise ValidationError(f"第 {value_node.lineno} 行 close 的 lots 只支持正整数或省略（全平）")
+    elif (
+        isinstance(value_node, ast.UnaryOp)
+        and isinstance(value_node.op, ast.USub)
+        and isinstance(value_node.operand, ast.Constant)
+        and isinstance(value_node.operand.value, int)
+    ):
+        raise ValidationError(f"第 {value_node.lineno} 行 close 的 lots 只支持正整数或省略（全平）")
 
 
 def _check_open_lots_call(node: ast.Call) -> None:

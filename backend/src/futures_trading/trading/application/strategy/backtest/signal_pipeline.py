@@ -246,17 +246,34 @@ class SignalPipeline:
         total_lots = today_lots + yesterday_lots
         if total_lots == ZERO:
             return SignalOutcome(signal, "IGNORED", "无可平持仓")
+        target_lots = total_lots
+        if signal.close_lots is not None:
+            close_lots = signal.close_lots
+            if close_lots <= 0:
+                return SignalOutcome(signal, "REJECTED", "部分平仓手数必须为正整数")
+            target_lots = Decimal(close_lots)
+            if target_lots > total_lots:
+                return SignalOutcome(
+                    signal,
+                    "REJECTED",
+                    f"部分平仓手数 {close_lots} 超过可平持仓 {total_lots}",
+                )
         close_price = Price(price) if price_type is PriceType.LIMIT else None
         order_ids: list[str] = []
         plans: list[tuple[Offset, Decimal]] = []
+        closed_today = Decimal("0")
+        closed_yesterday = Decimal("0")
         if is_shfe:
-            # 先平今后平昨（今仓是日内主体；平昨单不挤占今仓）
-            if today_lots > ZERO:
-                plans.append((Offset.CLOSE_TODAY, today_lots))
-            if yesterday_lots > ZERO:
-                plans.append((Offset.CLOSE_YESTERDAY, yesterday_lots))
+            # SHFE 混合今昨：全平与部分平仓一律先平昨再平今，与实盘
+            # split_close_plans_for_intent / 人工平仓 / 换月口径一致。
+            closed_yesterday = min(target_lots, yesterday_lots)
+            closed_today = target_lots - closed_yesterday
+            if closed_yesterday > ZERO:
+                plans.append((Offset.CLOSE_YESTERDAY, closed_yesterday))
+            if closed_today > ZERO:
+                plans.append((Offset.CLOSE_TODAY, closed_today))
         else:
-            plans.append((Offset.CLOSE, total_lots))
+            plans.append((Offset.CLOSE, target_lots))
         for offset, lots in plans:
             command = OrderCommand(
                 instance_id=signal.instance_id,
@@ -271,10 +288,14 @@ class SignalPipeline:
             )
             order = self._orders.submit(command)
             order_ids.append(order.order_id)
+        if signal.close_lots is None:
+            reason = f"平掉反向敞口（今{today_lots}/昨{yesterday_lots}）"
+        else:
+            reason = f"部分平仓 {target_lots}/{total_lots}（今{closed_today}/昨{closed_yesterday}）"
         return SignalOutcome(
             signal,
             "EXECUTED",
-            lots=int(total_lots),
-            reason=f"平掉反向敞口（今{today_lots}/昨{yesterday_lots}）",
+            lots=int(target_lots),
+            reason=reason,
             order_id=",".join(order_ids),
         )

@@ -122,6 +122,9 @@ class _SignalRequest:
         "quantity",
         "symbol",
         "error",
+        "limit_price",
+        "ttl_bars",
+        "client_order_id",
     )
 
     def __init__(
@@ -139,6 +142,9 @@ class _SignalRequest:
         quantity: Decimal | None = None,
         symbol: str | None = None,
         error: str | None = None,
+        limit_price: Decimal | None = None,
+        ttl_bars: int | None = None,
+        client_order_id: str | None = None,
     ) -> None:
         self.action = action
         self.direction = direction
@@ -152,6 +158,9 @@ class _SignalRequest:
         self.quantity = quantity
         self.symbol = symbol
         self.error = error
+        self.limit_price = limit_price
+        self.ttl_bars = ttl_bars
+        self.client_order_id = client_order_id
 
 
 def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
@@ -227,6 +236,38 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
             error = error or "PROTECTIVE_UPDATE 缺少合法 kind"
         if trigger_price is None and quantity is None:
             error = error or "PROTECTIVE_UPDATE 至少需要 trigger_price 或 quantity"
+    limit_price = decimal_field(item.get("limit_price"), "limit_price")
+    if limit_price is not None and limit_price <= 0:
+        error = error or "limit_price 必须为正"
+        limit_price = None
+    raw_ttl = item.get("ttl_bars")
+    ttl_bars: int | None = None
+    if raw_ttl not in (None, ""):
+        if isinstance(raw_ttl, bool):
+            error = error or "ttl_bars 必须为正整数"
+        elif isinstance(raw_ttl, int):
+            ttl_bars = raw_ttl
+        elif isinstance(raw_ttl, str) and raw_ttl.strip().isdigit():
+            ttl_bars = int(raw_ttl.strip())
+        else:
+            error = error or "ttl_bars 必须为正整数"
+        if ttl_bars is not None and ttl_bars <= 0:
+            error = error or "ttl_bars 必须为正整数"
+            ttl_bars = None
+    raw_client_id = item.get("client_order_id")
+    client_order_id = str(raw_client_id).strip() if raw_client_id not in (None, "") else None
+    if client_order_id is not None and len(client_order_id) > 32:
+        error = error or "client_order_id 长度不能超过 32"
+        client_order_id = None
+    if action == "OPEN_LIMIT":
+        if limit_price is None:
+            error = error or "OPEN_LIMIT 缺少合法 limit_price"
+        if ttl_bars is None:
+            error = error or "OPEN_LIMIT 缺少合法 ttl_bars"
+        if client_order_id is None:
+            error = error or "OPEN_LIMIT 缺少合法 client_order_id"
+    if action == "CANCEL_ORDER" and client_order_id is None:
+        error = error or "CANCEL_ORDER 缺少合法 client_order_id"
     return _SignalRequest(
         action=action,
         direction=(str(item["direction"]) if item.get("direction") is not None else None),
@@ -240,6 +281,9 @@ def _signal_request(item: Mapping[str, object]) -> _SignalRequest:
         quantity=quantity,
         symbol=symbol,
         error=error,
+        limit_price=limit_price,
+        ttl_bars=ttl_bars,
+        client_order_id=client_order_id,
     )
 
 

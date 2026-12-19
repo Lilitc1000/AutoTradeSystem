@@ -171,7 +171,7 @@ IR 不把周期写成固定角色，而是：
 |---|---|
 | INV-OWN-01 | 同 `(account_id, symbol)` 最多一条活动 ownership（`released_at IS NULL`）；ownership 记录 `rule_id/contract/direction/opened_qty/remaining_qty/acquired_at`。 |
 | INV-OWN-02 | 开仓成交后 ownership 归开仓规则；未平到 0 前其他规则不得对同品种新开/加仓（`stack=false`）；平到 0 才置 `released_at` 并释放。 |
-| INV-OWN-03 | IR 的 `CLOSE` 只能平本规则 ownership 的数量（`scope=rule`）；规则不得平其他规则持仓。平台手工平仓/保护单走独立通道，不受此限，但必须更新 ownership。 |
+| INV-OWN-03 | IR 的 `CLOSE` 只能平本规则 ownership 的数量（`scope=rule`）；可选 `lots` 为部分平仓，数量 ≤ remaining_qty，超过 fail-closed；规则不得平其他规则持仓。平台手工平仓/保护单走独立通道，不受此限，但必须更新 ownership。 |
 | INV-OWN-04 | 手工/外部平仓以柜台/成交回报为准：平到 0 → 释放 ownership + 事件；未到 0 → 保持归属，且其他规则不得新开。 |
 | INV-OWN-05 | `adopt_external=false`：启动/运行中发现同账号同品种已有非本实例持仓时，本实例不得开仓、不建立 ownership，写 `EXTERNAL_POSITION_BLOCKED`；不得静默接管。 |
 | INV-OWN-06 | ownership 必须带 `account_id` 并按账号隔离；账号切换后旧账号 retained 持仓的 ownership 不迁移到新账号，新账号规则不得读取/平掉旧账号持仓。 |
@@ -182,11 +182,11 @@ IR 不把周期写成固定角色，而是：
 
 | ID | 不变量 |
 |---|---|
-| INV-SDK-01 | SDK 只暴露声明式只读/意图 API：`bars()`、`indicator()`、`position()`、`orders()`、`state()`、`set_phase()`、`set_reason()`、`open()`、`close()`、`cancel()`；返回值必须不可变（frozen/只读视图）。 |
+| INV-SDK-01 | SDK 只暴露声明式只读/意图 API：`bars()`、`indicator()`、`position()`、`orders()`、`state()`、`set_phase()`、`set_reason()`、`open()`、`open_limit()`、`cancel_order()`、`close()`、`cancel()`、`update_protective()`；返回值必须不可变（frozen/只读视图）。 |
 | INV-SDK-02 | 自定义代码可实盘，但只能通过 `OrderIntent` 出口；禁止直接改持仓/账户、发网络请求、读写文件、访问 DB/Redis、创建子进程、动态导入。保存时静态校验 + 运行时沙箱双重 fail-closed。 |
 | INV-SDK-03 | SDK 代码必须在每实例 bwrap 沙箱 worker 内执行；父进程独占 DB/Redis/CTP/文件 IO；worker 不接收凭证/socket；崩溃退避沿用 4/8/16/30s。 |
 | INV-SDK-04 | 当前 SDK 禁止访问 `_` 开头的内部属性（`ctx._runtime` 等）；`Context` 不得持有可写 runtime 引用；静态校验命中即 422 `SDK_PRIVATE_ACCESS`，运行时命中即终止该实例并写事件。 |
-| INV-SDK-05 | `CODE` 只允许当前 SDK API（`open/close/cancel/set_phase/set_reason/state`），不得使用 `buy/sell/close` 路径。 |
+| INV-SDK-05 | `CODE` 只允许当前 SDK API（`open/open_limit/cancel_order/close/cancel/set_phase/set_reason/state`），不得使用 `buy/sell/close` 路径；`open_limit`/`cancel_order` 在 CODE 回测与 CODE LIVE/SIM（B-02 P2b）启用，IR 未支持 resting。 |
 | INV-SDK-06 | SDK 指标只读闭合 bar，缓存与 IR 指标同源同语义；不得访问未来 bar、不得直接读 Parquet/Redis、不得自行计算未闭合 bar。 |
 | INV-SDK-07 | 用户代码异常只影响当前 `(symbol, rule)` 或当前实例，不杀死 supervisor；连续异常达到阈值 → 实例 `STOPPED/RECOVERING`，写审计与 `STATE_INVALID`。 |
 
@@ -403,7 +403,7 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 | type | 字段 | 语义 |
 |---|---|---|
 | `OPEN` | `direction: LONG / SHORT`、`lots: 1..N / "risk"`、`stop: {kind: ATR / TICKS / PERCENT / FIXED, mult/value, period?, tf?}`、`take_profit: 同 stop 结构 + RR` | 产生开仓 OrderIntent；`lots="risk"` 走现有仓位计算（四层取小）；有 ownership/活动 OPEN intent 时拒绝。 |
-| `CLOSE` | `scope: "rule"`（v1 只允许） | 产生平仓 OrderIntent；数量 = 本规则 ownership.remaining_qty；无持仓 → NOOP+事件。 |
+| `CLOSE` | `scope: "rule"`（v1 只允许）；可选 `lots: 正整数` | 产生平仓 OrderIntent；数量 = 本规则 ownership.remaining_qty（省略 `lots`）或 `lots` 指定的部分手数；超过可平 → `INTENT_REJECTED:QUANTITY_EXCEEDS_POSITION`；无持仓 → NOOP+事件。 |
 | `CANCEL` | `scope: "rule"` | 取消本规则本品种的 PENDING intent。 |
 | `SET_PHASE` | `value: string` | 更新用户可见阶段；写 `PHASE_CHANGED` 事件，不产生交易。 |
 | `SET_REASON` | `value: string` | 设置后续 intent 的 reason（人类可读）；不产生交易。 |
@@ -628,7 +628,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 生命周期：
 
 1. `OPEN` intent 成交 → 创建 ownership（`rule_id`、`contract`、`direction`、`opened_qty=remaining_qty=成交量`、`account_id`）。
-2. 部分平仓（保护单/手工）→ 更新 `remaining_qty`；到 0 → `released_at` + `release_reason`。v1 `stack=false`，不允许加仓。
+2. 部分平仓（保护单/手工/**CODE `ctx.close(lots=N)`**）→ 更新 `remaining_qty`；到 0 → `released_at` + `release_reason`。v1 `stack=false`，不允许加仓。
 3. 平仓 intent 只能由 ownership 规则发起；数量 ≤ `remaining_qty`。
 4. 换月 → `contract` 更新；旧合约 intent 取消；写 `ROLL_OWNERSHIP_MOVED`。
 5. 手工/外部平仓 → 以成交/柜台为准更新；到 0 释放；未到 0 保持。
@@ -739,15 +739,21 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `ctx.bars(symbol, tf, n)` | 最近 n 根闭合 bar 只读列表 | `tf` 必须在 runtime_config evaluation 周期；不含 forming。 |
 | `ctx.indicator(name, symbol, tf, **params)` | `IndicatorValue {value, prev, bar_close_ts}` 或 `None` | 白名单指标；参数校验；None 表示数据不足（条件 UNKNOWN）；`tf` 必须在 runtime_config。 |
 | `ctx.position(symbol)` | `PositionView`（含 `ownership_rule` 只读字段） | frozen；不可写。 |
-| `ctx.orders(symbol=None)` | 未完成 intent/order 只读列表 | 不含其他账号/实例。 |
+| `ctx.orders(symbol=None)` | 未完成 intent/order 只读列表 | 不含其他账号/实例；CODE 回测还包含当前排队/活动 resting LIMIT（`PENDING_SUBMIT`/`RESTING`，带 `limit_price/ttl_bars/client_order_id/order_id`）。 |
 | `ctx.state(symbol=None)` | 当前 symbol/rule 的 state dict 副本 | 只读副本；修改需 `save_state`/`set_*`。 |
 | `ctx.set_phase(value, symbol=None)` | 写 phase + `PHASE_CHANGED` | 不改变状态机。 |
 | `ctx.set_reason(value, symbol=None)` | 设置后续 intent 原因 | 人类可读，长度上限。 |
 | `ctx.open(symbol, direction, *, lots="risk", stop_loss=None, take_profit=None, reason="")` | 创建 OrderIntent | 经 ownership/intent/风控；不直接下单。 |
-| `ctx.close(symbol, *, scope="rule", reason="")` | 创建平仓 OrderIntent | 只平本规则 ownership。 |
+| `ctx.open_limit(symbol, direction, *, price, ttl_bars, lots="risk", stop_loss=None, take_profit=None, client_order_id=None, reason="")` | 声明 CODE resting LIMIT 入场，返回 `client_order_id` | CODE 回测（P1）与 CODE LIVE/SIM（P2b）；信号 bar 不成交，下一执行 bar 起以**用户限价**挂 LIMIT；TTL 按执行 bar 数；不降级 next_open；STOP/改单/多挂单/IR 未支持。 |
+| `ctx.cancel_order(client_order_id)` | 撤销本实例的 resting 限价挂单 | 只影响本实例；回测按 client id 撤 broker 单；LIVE/SIM：PENDING 直接 CANCELLED，已挂单写 `cancel_requested_at`→CANCEL outbox，保持 EXECUTING 等订单终态；找不到/已终态记日志/事件不抛；需保留 `open_limit` 返回值或自行提供 ID。 |
+| `ctx.close(symbol, *, lots=None, scope="rule", reason="")` | 创建平仓 OrderIntent；`lots` 省略/None=全平，正整数=部分平仓 | 只平本规则 ownership；`lots` 超过可平手数 fail-closed；由 worker 现有 `quantity` 字段透传。 |
 | `ctx.cancel(symbol, *, intent_id=None, scope="rule")` | 取消 PENDING intent | 只能本规则本 symbol。 |
 
 - 所有交易 API 返回 intent 句柄（id/status），不返回订单/持仓可写对象。
+- **B-01 IR 部分平仓（2026-12-19）**：IR `CLOSE` 动作支持可选 `lots=正整数`（只平本规则 ownership 的指定手数；省略=全平；超过 remaining_qty 写 `INTENT_REJECTED:QUANTITY_EXCEEDS_POSITION`），与 CODE `ctx.close(lots=N)` 语义对齐；仍保持 `scope=rule` 与无 TTL 的既有 next_open 执行语义。
+- **B-02 P1 resting LIMIT（2026-12-19，CODE 回测）**：`ctx.open_limit`/`ctx.cancel_order` 进入回测 resting 管理器；信号 bar 不成交、下一执行 bar 起撮合，TTL 到期撤单、换月前撤旧合约挂单；`ctx.orders` 可看当前排队/活动 resting，报告 `config["resting"]` 给生命周期计数。
+- **B-02 P2a/P2b resting LIMIT（2026-12-19，LIVE/SIM）**：扩展 `strategy_order_intents`（`order_kind/limit_price/ttl_bars/ttl_remaining/client_order_id/cancel_requested_at`）；`OPEN_LIMIT` 以用户限价报送、首执行 bar 提交、TTL 每执行 bar 递减、到期/active `CANCEL_ORDER` 写 `order_outbox` CANCEL（不伪造终态）；DRAINING/换月撤单；PENDING 重启不复活，已挂/UNKNOWN 走现有恢复/对账；`ctx.orders` 含 `OPEN_LIMIT`。P2c（LIVE 报告/API/UI/soak）与 STOP/改单/多挂单未做。
+- **B-01 部分平仓（2026-12-19，CODE）**：`ctx.close(symbol, lots=N)` 仅平 N 手；SDK 写入现有 `IntentAction.quantity`（不新增协议字段/不迁移 DB），回测 `Signal.close_lots` → `SignalPipeline._emit_close` 按 N 手拆单并同步缩本地保护单；LIVE/SIM 在 ownership 剩余量内校验，超过则 `INTENT_REJECTED:QUANTITY_EXCEEDS_POSITION`，部分 intent 以 `quantity_mode=FIXED` 落库（恰好等于剩余量仍为 `ALL`）。保护单缩量沿用 B-020。IR 仍只走既有全平语义。
 - SDK 代码在每个 `(symbol, rule)` 的上下文中调用；`ctx.state` 不跨品种共享。
 - SDK 扩展点：`on_start/on_bar/on_intent_result/on_stop`；`on_bar` 只在 PLAN `timeframes.evaluation` 周期闭合时调用（与 IR 评估时点一致）。
 - `CODE` 中代码不能禁用 ownership/单根执行窗口/风控语义；不得把 `next_open` 改成 bar 收盘立即下单或跨 bar 等待。

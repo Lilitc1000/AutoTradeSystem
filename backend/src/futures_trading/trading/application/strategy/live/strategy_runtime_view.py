@@ -36,6 +36,8 @@ class _RuntimeView(Protocol):
 
     def positions(self) -> list[PositionView]: ...
 
+    def resting_order_views(self) -> list[OrderView]: ...
+
 
 class _BacktestCodeRuntimeView:
     """``StrategyRuntime`` 的 SDK 只读视图适配器（CODE 回测专用）。
@@ -101,9 +103,9 @@ class _BacktestCodeRuntimeView:
         return self._runtime.positions()
 
     def orders(self) -> list[OrderView]:
-        # 回测在信号 bar 直接提交 broker，下一根执行 bar 撮合；没有实盘
-        # ``strategy_order_intents`` 那样的活动 intent 队列。
-        return []
+        # 回测普通 next_open 意图不留在队列中；B-02 P1 的 resting LIMIT 挂单
+        # 仍在等触价/TTL，暴露给 ``ctx.orders`` 只读查看。
+        return self._runtime.resting_order_views()
 
     def state(self, symbol: str | None) -> Mapping[str, Any]:
         # 回测内核只有一份实例 state（无 per-rule 状态），symbol 仅由 SDK

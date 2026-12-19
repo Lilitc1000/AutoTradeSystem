@@ -60,6 +60,7 @@ class _SignalBase:
     _park_signal: Callable[[Bar, Signal, str], None]
     _atr: Callable[[str, int], Decimal]
     _protections: list[Any]
+    _queue_resting_actions: Callable[..., None]
 
 
 class SignalMixin(_SignalBase):
@@ -119,6 +120,9 @@ class SignalMixin(_SignalBase):
                 price_type=self.order_price_type,
             )
             outcomes.append(outcome)
+        # B-02 P1：OPEN_LIMIT / CANCEL_ORDER 不进普通 Signal 管线；入队后由
+        # on_bar（broker.on_bar 之后）/ on_signal_bar 的 flush 统一提交 LIMIT 单。
+        self._queue_resting_actions(ctx.actions, bar, raw_bar=raw_bar)
         return outcomes
 
     def _signals_from_actions(
@@ -161,9 +165,7 @@ class SignalMixin(_SignalBase):
                         ts=bar.ts,
                         reason=action.reason or f"user-{direction.value.lower()}",
                         lots=(
-                            action.lots
-                            if isinstance(action.lots, int) and not isinstance(action.lots, bool)
-                            else None
+                            action.lots if isinstance(action.lots, int) and not isinstance(action.lots, bool) else None
                         ),
                         stop_loss=_protection_price_to_raw(action.stop_loss, bar, raw_bar),
                         take_profit=_protection_price_to_raw(action.take_profit, bar, raw_bar),
@@ -174,6 +176,13 @@ class SignalMixin(_SignalBase):
                 position = self.position(action.symbol)
                 if position is None or position.is_flat:
                     continue
+                if action.error or (action.quantity is not None and action.quantity <= 0):
+                    self.log(
+                        f"回测忽略非法平仓动作 {action.symbol}: {action.error or action.quantity}",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    continue
                 direction = position.direction.opposite
                 signals.append(
                     Signal(
@@ -182,6 +191,7 @@ class SignalMixin(_SignalBase):
                         direction=direction,
                         ts=bar.ts,
                         reason=action.reason or f"user-{direction.value.lower()}",
+                        close_lots=action.quantity,
                     )
                 )
             elif action.action == "CANCEL":
@@ -217,8 +227,7 @@ class SignalMixin(_SignalBase):
                     if action.quantity is not None:
                         protection.quantity = Decimal(action.quantity)
                 self.log(
-                    f"回测保护单更新 {action.kind} {action.symbol} "
-                    f"trigger={trigger} qty={action.quantity}",
+                    f"回测保护单更新 {action.kind} {action.symbol} trigger={trigger} qty={action.quantity}",
                     "INFO",
                     bar.ts,
                 )

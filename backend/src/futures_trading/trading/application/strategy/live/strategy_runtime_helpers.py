@@ -135,6 +135,11 @@ def _pending_from_payload(payload: Mapping[str, Any]) -> _PendingSignal:
         trail_distance=(
             Decimal(str(payload["trail_distance"])) if payload.get("trail_distance") not in (None, "") else None
         ),
+        close_lots=(
+            int(payload["close_lots"])
+            if payload.get("close_lots") not in (None, "") and int(payload["close_lots"]) > 0
+            else None
+        ),
         intent_hint=str(payload.get("intent_hint") or "UNKNOWN").strip().upper(),
         account_id=int(payload["account_id"]) if payload.get("account_id") else None,
         strategy_version_pk=(int(payload["strategy_version_pk"]) if payload.get("strategy_version_pk") else None),

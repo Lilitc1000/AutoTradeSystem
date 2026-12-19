@@ -168,7 +168,7 @@ def _close_slices(
     *,
     shfe_like: bool,
 ) -> list[tuple[RollLeg, Offset, Decimal]] | None:
-    """按当前柜台今昨仓为重/未成交部分分配 offset（先平今）。
+    """按当前柜台今昨仓为重/未成交部分分配 offset（先平昨）。
 
     ``roll_legs`` 不存 offset（表结构），执行时按柜台最新今昨桶重建：
     部分成交/夜盘今昨翻转后仍落在真实可平桶上。桶不足返回 None → 转人工，
@@ -198,12 +198,12 @@ def _close_slices(
             # 柜台今昨仓不足以覆盖剩余平旧量：数据不一致，转人工（不超量）。
             return None
         available -= remaining
-        take_today = min(remaining, today)
-        if take_today > ZERO:
-            out.append((leg, Offset.CLOSE_TODAY, take_today))
-            today -= take_today
-        take_yesterday = remaining - take_today
+        take_yesterday = min(remaining, yesterday)
         if take_yesterday > ZERO:
             out.append((leg, Offset.CLOSE_YESTERDAY, take_yesterday))
             yesterday -= take_yesterday
+        take_today = remaining - take_yesterday
+        if take_today > ZERO:
+            out.append((leg, Offset.CLOSE_TODAY, take_today))
+            today -= take_today
     return out

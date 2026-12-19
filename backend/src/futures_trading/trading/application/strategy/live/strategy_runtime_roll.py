@@ -138,6 +138,9 @@ class RollMixin(_RollBase):
         missing_recorded = False
         old_key = _contract_key(old_contract)
         new_key = _contract_key(new_contract)
+        cancel_resting = getattr(self, "_cancel_resting_for_symbol", None)
+        if cancel_resting is not None:
+            cancel_resting(symbol, "ROLL")
         self.broker.cancel_pending(symbol)
         for position in list(self.instance.open_positions()):
             # 归一化比较，而不是原始字符串：事件侧 CZCE 大写(TA501)、
@@ -218,9 +221,7 @@ class RollMixin(_RollBase):
                                 direction=protection.direction,
                                 quantity=protection.quantity,
                                 kind=protection.kind,
-                                trigger=(
-                                    protection.trigger + gap if protection.trigger is not None else None
-                                ),
+                                trigger=(protection.trigger + gap if protection.trigger is not None else None),
                                 trailing_mode=protection.trailing_mode,
                                 trail_distance=protection.trail_distance,
                             )

@@ -146,11 +146,11 @@ class TestCreateAndReuse:
         assert plan.last_error == "QUOTE_UNAVAILABLE"
         legs = await _legs(service_db)
         assert [(leg.leg_type, leg.contract, leg.quantity, leg.leg_group) for leg in legs] == [
-            ("CLOSE_OLD", "rb2701", Decimal("2"), "STRATEGY"),
             ("CLOSE_OLD", "rb2701", Decimal("3"), "STRATEGY"),
+            ("CLOSE_OLD", "rb2701", Decimal("2"), "STRATEGY"),
             ("OPEN_NEW", "rb2705", Decimal("5"), "STRATEGY"),
         ]
-        assert [leg.seq for leg in legs] == [0, 1, 0]  # 先今仓 2 手、再昨仓 3 手、开新
+        assert [leg.seq for leg in legs] == [0, 1, 0]  # 先昨仓 3 手、再今仓 2 手、开新
         assert {leg.status for leg in legs} == {"PENDING"}
         audits = await _audits(service_db)
         assert [row.action for row in audits] == ["roll.detected", "roll.deferred"]
@@ -241,7 +241,7 @@ class TestPrecheckAndPolicy:
         assert len(await _risks(service_db, "ROLL_COST_UNKNOWN")) == 1
         # 只平/开已知均价部分，未知均价部分留在旧合约。
         legs = await _legs(service_db)
-        assert [leg.contract for leg in legs] == ["rb2701", "rb2701", "rb2705"]
+        assert [leg.contract for leg in legs] == ["rb2701", "rb2705"]
         assert sum(leg.quantity for leg in legs if leg.leg_type == "CLOSE_OLD") == Decimal("3")
 
     async def test_position_cap_reduces_open_and_writes_risk(self, service_db: Database) -> None:

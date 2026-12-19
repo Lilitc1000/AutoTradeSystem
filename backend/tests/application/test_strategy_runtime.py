@@ -459,3 +459,270 @@ class TestProvisionalFinal:
         runtime.on_bar(bar)
         runtime.on_bar(bar)
         assert [item["rule"] for item in runtime.drain_observations()] == [RISK_BAR_PROVISIONAL_FINAL]
+
+
+PARTIAL_CLOSE_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        position = ctx.position("rb")
+        if position is None:
+            ctx.open("rb", "LONG", lots=3, stop_loss=3400, take_profit=3600, reason="entry")
+        elif position.quantity > 1:
+            ctx.close("rb", lots=2, reason="partial")
+        else:
+            ctx.close("rb", reason="exit")
+"""
+
+OVERCLOSE_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        if ctx.position("rb") is None:
+            ctx.open("rb", "LONG", lots=3, stop_loss=3400, take_profit=3600, reason="entry")
+        else:
+            ctx.close("rb", lots=5, reason="too much")
+"""
+
+
+def test_partial_close_reduces_position_and_shrinks_local_protections() -> None:
+    """B-01：回测 ctx.close(lots=2) 只平 2 手，剩余仓位与本地保护单同步缩量。"""
+    runtime = _runtime(PARTIAL_CLOSE_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    first = runtime.on_bar(_bar("3510"))
+    assert first[0].status == "EXECUTED"
+    assert runtime.position("rb").quantity == Decimal("3")
+    assert sorted(p.quantity for p in runtime._protections) == [Decimal("3"), Decimal("3")]
+
+    runtime.drain_orders()
+    second = runtime.on_bar(_bar_at(datetime(2026, 1, 5, 9, 15, tzinfo=UTC), "3520"))
+    assert second[0].status == "EXECUTED"
+    assert second[0].lots == 2
+    assert runtime.position("rb").quantity == Decimal("1")
+    assert sorted(p.quantity for p in runtime._protections) == [Decimal("1"), Decimal("1")]
+
+    assert runtime.broker is not None
+    closes = [order for order in runtime.broker.orders.values() if order.offset is not Offset.OPEN]
+    assert len(closes) == 1
+    assert closes[0].quantity == Decimal("2")
+    assert closes[0].offset is Offset.CLOSE_TODAY  # rb 为 SHFE；今日开仓先平今
+    assert closes[0].direction is Direction.SHORT
+
+
+def test_partial_close_more_than_position_is_rejected_without_order() -> None:
+    """B-01：部分平仓手数超过可平量 fail-closed，不静默截断/全平。"""
+    runtime = _runtime(OVERCLOSE_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    first = runtime.on_bar(_bar("3510"))
+    assert first[0].status == "EXECUTED"
+    assert runtime.position("rb").quantity == Decimal("3")
+    runtime.drain_orders()
+
+    second = runtime.on_bar(_bar_at(datetime(2026, 1, 5, 9, 15, tzinfo=UTC), "3520"))
+    assert second and second[0].status == "REJECTED"
+    assert "超过可平" in (second[0].reason or "")
+    assert runtime.position("rb").quantity == Decimal("3")
+    assert runtime.broker is not None
+    assert [o for o in runtime.broker.orders.values() if o.offset is not Offset.OPEN] == []
+    assert sorted(p.quantity for p in runtime._protections) == [Decimal("3"), Decimal("3")]
+
+
+RESTING_LIMIT_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        state = ctx.state()
+        if not state.get("placed"):
+            cid = ctx.open_limit(
+                "rb", "LONG", price=3490, lots=1, stop_loss=3400, take_profit=3600,
+                ttl_bars=2, client_order_id="L-1", reason="left-entry",
+            )
+            ctx.save_state({**state, "placed": cid})
+"""
+
+RESTING_TTL1_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        state = ctx.state()
+        if not state.get("placed"):
+            ctx.open_limit("rb", "LONG", price=3400, lots=1, stop_loss=3300, ttl_bars=1, client_order_id="TTL-1")
+            ctx.save_state({**state, "placed": True})
+"""
+
+RESTING_CANCEL_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        state = ctx.state()
+        if not state.get("placed"):
+            ctx.open_limit("rb", "LONG", price=3400, lots=1, stop_loss=3300, ttl_bars=5, client_order_id="C-1")
+            ctx.save_state({**state, "placed": True})
+        elif not state.get("cancelled"):
+            ctx.cancel_order("C-1")
+            ctx.save_state({**state, "cancelled": True})
+"""
+
+
+def _next_bar(close: str = "3500") -> Bar:
+    return _bar_at(datetime(2026, 1, 5, 9, 15, tzinfo=UTC), close)
+
+
+def test_resting_limit_is_not_filled_on_signal_bar_and_fills_next_bar() -> None:
+    """B-02 P1：限价单在信号 bar 只入队/提交，绝不本 bar 成交；下一 bar 才可撮合。"""
+    runtime = _runtime(RESTING_LIMIT_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+
+    first = runtime.on_bar(_bar("3500"))
+    assert first and first[0].status == "EXECUTED"
+    assert runtime.position("rb") is None  # 信号 bar 未成交
+    assert runtime.broker is not None
+    orders = list(runtime.broker.orders.values())
+    assert len(orders) == 1 and orders[0].offset is Offset.OPEN
+    assert orders[0].limit_price == Decimal("3490")
+
+    runtime.on_bar(_next_bar("3500"))
+    assert runtime.position("rb") is not None
+    assert runtime.position("rb").quantity == Decimal("1")
+    assert runtime.broker.orders[orders[0].order_id].status.value == "FILLED"
+    # 成交后本地保护单按成交数量 1 创建
+    assert sorted(protection.quantity for protection in runtime._protections) == [Decimal("1"), Decimal("1")]
+    # TTL 已在成交后结束：不应再残留 resting 条目
+    assert runtime._resting_entries == []
+
+
+def test_resting_limit_ttl_expires_without_position_or_fees() -> None:
+    """B-02 P1：ttl_bars=1 的未触价挂单在下一执行 bar 后撤销，无仓位/无成交。"""
+    runtime = _runtime(RESTING_TTL1_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    runtime.on_bar(_bar("3500"))
+    assert runtime.broker is not None
+    order = next(iter(runtime.broker.orders.values()))
+    assert order.status.value == "SUBMITTED"
+
+    runtime.on_bar(_next_bar("3500"))
+    assert runtime.position("rb") is None
+    assert order.status.value == "CANCELLED"
+    assert runtime.broker.filled_orders() == []
+    assert runtime._resting_entries == []
+
+
+def test_resting_limit_cancel_order_cancels_submitted_order() -> None:
+    """B-02 P1：ctx.cancel_order(client_order_id) 撤销未成交限价单。"""
+    runtime = _runtime(RESTING_CANCEL_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    runtime.on_bar(_bar("3500"))
+    assert runtime.broker is not None
+    order = next(iter(runtime.broker.orders.values()))
+    assert order.status.value == "SUBMITTED"
+
+    runtime.on_bar(_next_bar("3500"))  # 先撤单，broker 本 bar 不应再成交
+    assert order.status.value == "CANCELLED"
+    assert runtime.position("rb") is None
+    assert runtime._resting_entries == []
+
+
+def test_resting_limit_multi_period_signal_then_execution_bar() -> None:
+    """B-02 P1：多周期 on_signal_bar 挂单，下一执行 bar 才成交（不本 bar 成交）。"""
+    runtime = _runtime(RESTING_LIMIT_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    first = runtime.on_signal_bar(_bar("3500"))
+    assert first and first[0].status == "EXECUTED"
+    assert runtime.position("rb") is None
+    assert runtime.broker is not None
+    runtime.on_execution_bar(_next_bar("3500"))
+    assert runtime.position("rb") is not None
+    assert runtime.position("rb").quantity == Decimal("1")
+
+
+def test_resting_limit_is_cancelled_before_roll_old_contract_bar() -> None:
+    """B-02 P1：换月前撤销旧合约 resting 挂单，避免旧单被新合约 bar 误撮合。"""
+    from futures_trading.trading.application.roll import RollEvent
+
+    runtime = _runtime(RESTING_LIMIT_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    runtime.on_bar(_bar("3500"))
+    assert runtime.broker is not None
+    order = next(iter(runtime.broker.orders.values()))
+    assert order.status.value == "SUBMITTED"
+    event = RollEvent(
+        symbol="rb",
+        ts=datetime(2026, 1, 5, 9, 5, tzinfo=UTC),
+        old_contract="rb2510",
+        new_contract="rb2601",
+        old_price=Decimal("3500"),
+        new_price=Decimal("3500"),
+    )
+    runtime.roll_position(event)
+    assert order.status.value == "CANCELLED"
+    assert runtime._resting_entries == []
+    assert runtime.position("rb") is None
+
+
+RESTING_VIEW_CODE = """
+from futures_trading.strategy_sdk import Strategy, Bar
+
+class Demo(Strategy):
+    def on_bar(self, ctx, bar: Bar) -> None:
+        state = ctx.state()
+        if not state.get("placed"):
+            ctx.open_limit(
+                "rb", "LONG", price=3490, lots=1, stop_loss=3400,
+                ttl_bars=2, client_order_id="V-1", reason="view",
+            )
+            ctx.save_state({**state, "placed": True})
+        elif "snap" not in state:
+            ctx.save_state(
+                {
+                    **state,
+                    "snap": [
+                        (o.client_order_id, o.status, str(o.limit_price), o.ttl_bars, bool(o.order_id))
+                        for o in ctx.orders("rb")
+                    ],
+                }
+            )
+"""
+
+
+def test_resting_limit_orders_view_and_lifecycle_stats() -> None:
+    """B-02 P1：ctx.orders 可见 resting 挂单；生命周期计数随成交更新。"""
+    runtime = _runtime(RESTING_VIEW_CODE)
+    runtime.preload({("rb", 15): [_bar("3500")]})
+    runtime.start()
+    runtime.on_bar(_bar("3500"))
+    views = runtime.resting_order_views()
+    assert len(views) == 1
+    view = views[0]
+    assert view.client_order_id == "V-1"
+    assert view.status == "RESTING"
+    assert view.limit_price == Decimal("3490")
+    assert view.ttl_bars == 2
+    assert view.order_id
+    assert runtime.resting_stats == {
+        "queued": 1,
+        "submitted": 1,
+        "filled": 0,
+        "expired": 0,
+        "cancelled": 0,
+        "cancelled_by_roll": 0,
+        "rejected": 0,
+        "active_at_end": 1,
+    }
+
+    runtime.on_bar(_next_bar("3500"))
+    assert runtime.state["snap"] == [("V-1", "RESTING", "3490", 2, True)]
+    stats = runtime.resting_stats
+    assert stats["filled"] == 1 and stats["active_at_end"] == 0
+    assert runtime.resting_order_views() == []

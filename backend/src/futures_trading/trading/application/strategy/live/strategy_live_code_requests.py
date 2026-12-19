@@ -129,10 +129,51 @@ class CodeRequestsMixin(_CodeRequestsBase):
                     reason=request.error,
                 )
                 continue
+            if request.action == "CANCEL_ORDER":
+                # B-02 P2b：按 client id 撤本实例 resting；PENDING 直接取消，
+                # 已挂单只标 cancel_requested_at，由父进程写 CANCEL outbox。
+                cancel_status, target = self._book.request_resting_cancel(
+                    request.client_order_id,
+                    ts=close_ts,
+                    reason="ACTION_CANCEL",
+                )
+                if target is None:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "CANCEL_ORDER",
+                            "error_code": "RESTING_ORDER_NOT_FOUND",
+                            "client_order_id": request.client_order_id,
+                        },
+                        reason="未找到本实例的 resting 挂单，忽略撤单",
+                    )
+                elif cancel_status in {"NOT_RESTING", "TERMINAL"}:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "CANCEL_ORDER",
+                            "error_code": "RESTING_ORDER_NOT_CANCELLABLE",
+                            "client_order_id": request.client_order_id,
+                        },
+                        reason="resting 挂单已终态或不是 resting LIMIT，忽略撤单",
+                    )
+                continue
             if request.action == "CANCEL":
                 self._cancel_request(symbol, rule_id, request.intent_id, close_ts)
                 continue
-            if request.action not in {"AUTO", "OPEN", "CLOSE"}:
+            if request.action not in {"AUTO", "OPEN", "CLOSE", "OPEN_LIMIT"}:
                 self._emit(
                     "INTENT_REJECTED",
                     ts=close_ts,
@@ -158,7 +199,7 @@ class CodeRequestsMixin(_CodeRequestsBase):
                     reason="外部持仓默认不接管（adopt_external=false），禁止新开仓",
                 )
                 continue
-            if request.action == "OPEN" or (request.action == "AUTO" and ownership is None):
+            if request.action in {"OPEN", "OPEN_LIMIT"} or (request.action == "AUTO" and ownership is None):
                 blocked = self._quote_block_reason(symbol, str(bar.contract or ""))
                 if blocked is not None:
                     self._emit(
@@ -226,14 +267,85 @@ class CodeRequestsMixin(_CodeRequestsBase):
                         reason=f"开仓方向非法：{request.direction!r}",
                     )
                     continue
+                is_resting = request.action == "OPEN_LIMIT"
+                if is_resting:
+                    if request.limit_price is None or request.limit_price <= 0:
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={"action": "OPEN_LIMIT", "error_code": "LIMIT_PRICE_INVALID"},
+                            reason="resting LIMIT 需要正的 limit_price",
+                        )
+                        continue
+                    if request.ttl_bars is None or request.ttl_bars <= 0:
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={"action": "OPEN_LIMIT", "error_code": "TTL_INVALID"},
+                            reason="resting LIMIT 需要正整数 ttl_bars",
+                        )
+                        continue
+                    if not request.client_order_id:
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={"action": "OPEN_LIMIT", "error_code": "CLIENT_ORDER_ID_MISSING"},
+                            reason="resting LIMIT 需要 client_order_id",
+                        )
+                        continue
+                    if self._book.has_client_order_id(request.client_order_id):
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={
+                                "action": "OPEN_LIMIT",
+                                "error_code": "CLIENT_ORDER_ID_DUPLICATE",
+                                "client_order_id": request.client_order_id,
+                            },
+                            reason="client_order_id 在本实例已使用，拒绝重复挂单",
+                        )
+                        continue
                 action = "OPEN"
                 direction = request.direction
-                resolved = self._resolve_open_quantity(request, symbol, rule_id, bar, direction, tf, close_ts)
+                resolved = self._resolve_open_quantity(
+                    request,
+                    symbol,
+                    rule_id,
+                    bar,
+                    direction,
+                    tf,
+                    close_ts,
+                    reference_price=request.limit_price if is_resting else None,
+                )
                 if resolved is None:
                     continue
                 quantity, quantity_mode, requested_lots = resolved
                 stop_loss_price = request.stop_loss
                 take_profit_price = request.take_profit
+                order_kind = "RESTING_LIMIT" if is_resting else "NEXT_OPEN"
+                limit_price = request.limit_price if is_resting else None
+                ttl_bars = request.ttl_bars if is_resting else None
+                client_order_id = request.client_order_id if is_resting else None
             else:
                 # CLOSE / AUTO(已有反向归属)：只平本规则 ownership。
                 if ownership is None or ownership.rule_id != rule_id:
@@ -263,11 +375,58 @@ class CodeRequestsMixin(_CodeRequestsBase):
                     continue
                 action = "CLOSE"
                 direction = ownership.direction
-                quantity = ownership.remaining_qty
-                quantity_mode = "ALL"
-                requested_lots = None
+                remaining = Decimal(ownership.remaining_qty)
+                if request.action == "CLOSE" and request.quantity is not None:
+                    # B-01：ctx.close(lots=N) 只平 N 手；超过当前归属剩余量
+                    # fail-closed，不静默截断/全平（与回测 SignalPipeline 同口径）。
+                    if request.quantity <= 0:
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={"action": "CLOSE", "error_code": "CLOSE_QUANTITY_INVALID"},
+                            reason="部分平仓手数必须为正整数",
+                        )
+                        continue
+                    if request.quantity > remaining:
+                        self._emit(
+                            "INTENT_REJECTED",
+                            ts=close_ts,
+                            bar_close_ts=close_ts,
+                            symbol=symbol,
+                            rule_id=rule_id,
+                            timeframe=tf,
+                            severity="WARNING",
+                            payload={
+                                "action": "CLOSE",
+                                "error_code": "QUANTITY_EXCEEDS_POSITION",
+                                "requested_lots": str(request.quantity),
+                                "remaining_qty": str(remaining),
+                            },
+                            reason=f"部分平仓 {request.quantity} 手超过当前可平 {remaining} 手",
+                        )
+                        continue
+                    quantity = request.quantity
+                    if quantity == remaining:
+                        quantity_mode = "ALL"
+                        requested_lots = None
+                    else:
+                        quantity_mode = "FIXED"
+                        requested_lots = int(quantity)
+                else:
+                    quantity = remaining
+                    quantity_mode = "ALL"
+                    requested_lots = None
                 stop_loss_price = None
                 take_profit_price = None
+                order_kind = "NEXT_OPEN"
+                limit_price = None
+                ttl_bars = None
+                client_order_id = None
             # 换月后新主力 bar 的 contract 与 ownership 不同：CLOSE 必须平
             # ownership 所在合约，否则会把旧仓归属错误消耗到新合约报单上。
             contract = (
@@ -380,6 +539,10 @@ class CodeRequestsMixin(_CodeRequestsBase):
                 stop_loss_price=stop_loss_price,
                 take_profit_price=take_profit_price,
                 bar_source=self._bar_sources.get((symbol, tf, bar.ts)),
+                order_kind=order_kind,
+                limit_price=limit_price,
+                ttl_bars=ttl_bars,
+                client_order_id=client_order_id,
             )
 
     def _resolve_open_quantity(
@@ -391,8 +554,10 @@ class CodeRequestsMixin(_CodeRequestsBase):
         direction: str,
         tf: str,
         close_ts: datetime,
+        *,
+        reference_price: Decimal | None = None,
     ) -> tuple[Decimal, str, int | None] | None:
-        """解析 CODE ``ctx.open`` 的 lots/保护价，返回 (手数, 模式, 固定手数)。
+        """解析 CODE ``ctx.open``/``ctx.open_limit`` 的 lots/保护价，返回 (手数, 模式, 固定手数)。
 
         - ``lots`` 为整数 → ``FIXED``；``"risk"`` → 用 ``stop_loss`` 距离与
           品种乘数按 ``initial_capital × risk_per_trade_pct`` 计算 ``RISK``；
@@ -401,7 +566,9 @@ class CodeRequestsMixin(_CodeRequestsBase):
         - 止损/止盈为绝对价格，方向必须优于信号收盘价，否则拒绝开仓，
           避免成交后保护单立即触发。
         """
-        close = Decimal(bar.close)
+        # resting LIMIT 用用户限价代替信号收盘价做保护价/风险预算 sizing；
+        # 避免限价远离收盘时仍按旧收盘价算手数或错误接受保护价。
+        close = Decimal(reference_price) if reference_price is not None else Decimal(bar.close)
 
         def reject(error_code: str, reason: str) -> None:
             self._emit(

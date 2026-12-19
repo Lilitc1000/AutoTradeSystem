@@ -43,6 +43,7 @@ from ._strategy_live_core_support import (
     _FakeBus,
     _FakeRuntime,
     _live,
+    _open_intent,
     _OrderBus,
     _payload,
     _record_rejections,
@@ -420,3 +421,44 @@ async def test_trade_fill_backfills_registered_order(
     await supervisor._consume_live_order_status(runtime, _live(), bus)
     assert runtime.order_fills == [("key-open-1", "si-live-loop-order-1", "0.4")]
     assert runtime.terminals == [("key-open-1", "FILLED", "si-live-loop-order-1")]
+
+
+async def test_resting_limit_publish_uses_user_limit_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-02 P2b：resting LIMIT 报单 payload 用 intent.limit_price，而非执行 bar 价/CTP 追价。"""
+    plans: list[LiveOutboxPlan | None] = []
+
+    async def spy_flush(
+        *_args: object,
+        outbox: LiveOutboxPlan | None = None,
+        **_kwargs: object,
+    ) -> None:
+        plans.append(outbox)
+
+    monkeypatch.setattr(
+        strategy_core.StrategySupervisor,
+        "_flush_live",
+        spy_flush,
+    )
+    resting = replace(
+        _open_intent(),
+        order_kind="RESTING_LIMIT",
+        limit_price=Decimal("3490"),
+        ttl_bars=2,
+        ttl_remaining=2,
+        client_order_id="L-1",
+    )
+    runtime = _FakeRuntime()
+    await strategy_core.StrategySupervisor()._publish_live_intents(
+        runtime,
+        _live(),
+        (resting,),
+        Decimal("3500"),
+    )
+    assert plans and plans[-1] is not None
+    assert len(plans[-1].legs) == 1
+    payload = plans[-1].legs[0].payload
+    assert payload["price_type"] == "LIMIT"
+    assert payload["limit_price"] == "3490"
+    assert runtime.cancelled == []

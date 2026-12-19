@@ -933,7 +933,25 @@ def _check_action(value: object, path: str, ctx: _RuleContext) -> dict[str, Any]
                 has_stop="stop" in obj,
             )
         return normalized
-    if action_type in ("CLOSE", "CANCEL"):
+    if action_type == "CLOSE":
+        obj = expect_object(
+            value,
+            path,
+            code="IR_INVALID",
+            allowed=frozenset({"type", "scope", "lots"}),
+        )
+        require_keys(obj, ("type", "scope"), path, code="IR_INVALID")
+        scope = expect_string(obj["scope"], json_pointer(path, "scope"), code="IR_INVALID")
+        if scope != "rule":
+            fail("IR_REFERENCE_UNKNOWN", "v1 只允许 scope=rule", json_pointer(path, "scope"))
+        normalized = {"type": "CLOSE", "scope": "rule"}
+        if "lots" in obj:
+            lots = obj["lots"]
+            if not is_int(lots) or int(lots) < 1:
+                fail("IR_INVALID", "CLOSE.lots 必须为正整数（省略=全平）", json_pointer(path, "lots"))
+            normalized["lots"] = int(lots)
+        return normalized
+    if action_type == "CANCEL":
         obj = expect_object(value, path, code="IR_INVALID", allowed=frozenset({"type", "scope"}))
         require_keys(obj, ("type", "scope"), path, code="IR_INVALID")
         scope = expect_string(obj["scope"], json_pointer(path, "scope"), code="IR_INVALID")

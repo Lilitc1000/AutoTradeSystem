@@ -39,6 +39,9 @@ class _CodeRuntimeView(Protocol):
     @property
     def pending_intents(self) -> tuple[LiveIntent, ...]: ...
 
+    @property
+    def order_view_intents(self) -> tuple[LiveIntent, ...]: ...
+
     def has_symbol(self, symbol: str) -> bool: ...
 
     def closed_bars(self, symbol: str, minutes: int) -> list[Bar]: ...
@@ -162,13 +165,21 @@ class _CodeContextAccess:
                 intent_id=intent.intent_id,
                 intent_key=intent.intent_key,
                 symbol=intent.symbol,
-                action=intent.action,
+                action="OPEN_LIMIT" if intent.order_kind == "RESTING_LIMIT" else intent.action,
                 direction=intent.direction,
                 quantity=intent.quantity,
                 status=intent.status,
                 reason=intent.reason,
+                limit_price=intent.limit_price,
+                ttl_bars=intent.ttl_bars,
+                client_order_id=intent.client_order_id,
+                order_id=(
+                    intent.order_ids.split(",")[0].strip()
+                    if isinstance(intent.order_ids, str) and intent.order_ids.strip()
+                    else None
+                ),
             )
-            for intent in self._runtime.pending_intents
+            for intent in self._runtime.order_view_intents
         ]
 
     def state(self, symbol: str | None) -> Mapping[str, object]:

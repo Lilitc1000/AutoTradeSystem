@@ -113,11 +113,34 @@ class IrActionsMixin(_IrActionsBase):
                 return True
             if self._cooldown_blocked(state, rule, symbol, "CLOSE"):
                 return True
+            quantity = ownership.remaining_qty
+            requested_lots = action.get("lots")
+            if requested_lots is not None:
+                requested = Decimal(str(requested_lots))
+                if requested > ownership.remaining_qty:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=event_ts,
+                        bar_close_ts=event_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": "CLOSE",
+                            "error_code": "QUANTITY_EXCEEDS_POSITION",
+                            "requested_lots": str(requested),
+                            "remaining_qty": str(ownership.remaining_qty),
+                        },
+                        reason=f"IR 部分平仓 {requested} 手超过当前可平 {ownership.remaining_qty} 手",
+                    )
+                    return True
+                quantity = requested
             self._supersede_rule_intent(symbol, rule_id, event_ts)
             self._create_intent(
                 action="CLOSE",
                 direction=ownership.direction,
-                quantity=ownership.remaining_qty,
+                quantity=quantity,
                 symbol=symbol,
                 rule_id=rule_id,
                 bar=bar,

@@ -26,6 +26,7 @@ from ..application.strategy import (
     get_instance_state,
     get_strategy,
     list_instance_events,
+    list_instance_resting_orders,
     list_instances,
     list_logs,
     list_strategies,
@@ -393,6 +394,24 @@ async def instance_events(
             event_type=event_type or None,
             limit=limit,
             since_seq=since_seq,
+            owner_id=user.id,
+            is_admin=_admin(user),
+        )
+    except ValidationError as exc:
+        raise _not_found() from exc
+
+
+@router.get("/instances/{instance_id}/resting-orders")
+async def instance_resting_orders(
+    instance_id: str,
+    user: CurrentUser,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """当前活动 resting LIMIT 挂单（PENDING/EXECUTING/UNKNOWN）；只读 DB 权威表。"""
+    try:
+        return await list_instance_resting_orders(
+            instance_id,
+            symbol=symbol or None,
             owner_id=user.id,
             is_admin=_admin(user),
         )

@@ -299,7 +299,7 @@ def _split_close_buckets(
     （设计 §2；与 ``application/projections.split_close_plans`` 同口径）。
 
     迁移量可能小于柜台净持仓（``COST_UNKNOWN`` 部分保留旧合约），
-    剩余桶选择属于实现裁决；本函数固定"先平今"。
+    剩余桶选择属于实现裁决；本函数固定"先平昨"（与策略/人工平仓一致）。
     """
     if planned < ZERO:
         return None
@@ -309,13 +309,13 @@ def _split_close_buckets(
         return None
     if not shfe_like:
         return (CloseLegPlan(ROLL_OFFSET_CLOSE, Quantity(planned)),)
-    close_today = min(today, planned)
-    close_yesterday = planned - close_today
+    close_yesterday = min(yesterday, planned)
+    close_today = planned - close_yesterday
     legs: list[CloseLegPlan] = []
-    if close_today > ZERO:
-        legs.append(CloseLegPlan(ROLL_OFFSET_CLOSE_TODAY, Quantity(close_today)))
     if close_yesterday > ZERO:
         legs.append(CloseLegPlan(ROLL_OFFSET_CLOSE_YESTERDAY, Quantity(close_yesterday)))
+    if close_today > ZERO:
+        legs.append(CloseLegPlan(ROLL_OFFSET_CLOSE_TODAY, Quantity(close_today)))
     return tuple(legs)
 
 

@@ -976,6 +976,8 @@ def _run_strategy_job(
     )
     if runtime.broker is not None:
         report.config["cost"] = runtime.broker.cost_summary(roll_cost=_roll_cost_from_trades(runtime.broker.trade_log))
+    # B-02 P1：resting LIMIT 生命周期可观测性（未触价/TTL/撤单/换月撤单/成交）。
+    report.config["resting"] = runtime.resting_stats
     return report
 
 

@@ -112,6 +112,7 @@ class _PendingSignal:
     take_profit: Decimal | None = None
     trailing_mode: str = "NONE"
     trail_distance: Decimal | None = None
+    close_lots: int | None = None
     intent_hint: str = "UNKNOWN"
     account_id: int | None = None
     strategy_version_pk: int | None = None
@@ -140,6 +141,7 @@ class _PendingSignal:
             "take_profit": str(self.take_profit) if self.take_profit is not None else None,
             "trailing_mode": self.trailing_mode,
             "trail_distance": (str(self.trail_distance) if self.trail_distance is not None else None),
+            "close_lots": self.close_lots,
             "account_id": self.account_id,
             "strategy_version_pk": self.strategy_version_pk,
             "created_at": self.created_at.isoformat() if self.created_at else None,

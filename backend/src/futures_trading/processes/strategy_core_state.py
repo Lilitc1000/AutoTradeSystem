@@ -107,6 +107,9 @@ class StrategyStateMixin(_StrategyStateBase):
                 # DRAINING 进入时 set_draining 会取消 PENDING OPEN，必须立即
                 # 落库终态/事件，不能等下一根 bar。
                 await self._flush_live(runtime, live)
+                apply_resting_cancels = getattr(self, "_apply_resting_cancels", None)
+                if apply_resting_cancels is not None:
+                    await apply_resting_cancels(runtime, live)
             now = loop.time()
             if runtime.recovering and now - last_recovery_check >= LIVE_RECOVERY_RETRY_SECONDS:
                 last_recovery_check = now
@@ -123,6 +126,12 @@ class StrategyStateMixin(_StrategyStateBase):
                     await heartbeat(live.instance_id)
             # CTP-C：LIVE 无任何 final 超过 N 个执行周期 → 暂停该品种新 OPEN。
             await self._watch_live_bar_sources(runtime, live)
+            # B-02 P2b：TTL 到期后若订单投影尚未就绪/当日最后一根 bar 已过，
+            # 仍由 5s 监控循环周期性重试写 CANCEL outbox；不能依赖下一根 bar。
+            apply_resting_cancels = getattr(self, "_apply_resting_cancels", None)
+            if apply_resting_cancels is not None:
+                with contextlib.suppress(Exception):
+                    await apply_resting_cancels(runtime, live)
             await asyncio.sleep(5)
 
     async def _converge_live_outbox_terminal(self, runtime: LiveRuntime, live: LiveInstance) -> list[dict[str, object]]:

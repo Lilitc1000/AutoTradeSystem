@@ -1133,3 +1133,98 @@ async def test_bar_source_is_persisted_and_value_bounded(db: Database) -> None:
     with pytest.raises(IntegrityError):
         async with db.session() as session:
             await persist_intents(session, [bad])
+
+
+async def test_resting_intent_fields_persist_update_and_terminal_freeze(db: Database) -> None:
+    """B-02 P2a：resting LIMIT 字段随 intent 落库/活动态更新，终态不被旧快照覆盖。"""
+    base = _pending_intent(rule_id="s1", intent_key="key-resting-store", instance_id="si-resting-store")
+    resting = replace(
+        base,
+        order_kind="RESTING_LIMIT",
+        limit_price=Decimal("3490"),
+        ttl_bars=2,
+        ttl_remaining=2,
+        client_order_id="L-1",
+    )
+    async with db.session() as session:
+        result = await persist_intents(session, [resting])
+    assert result["inserted"] == 1
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-resting-store")
+            )
+        ).scalar_one()
+        assert row.order_kind == "RESTING_LIMIT"
+        assert row.limit_price == Decimal("3490")
+        assert row.ttl_bars == 2 and row.ttl_remaining == 2
+        assert row.client_order_id == "L-1"
+        assert row.cancel_requested_at is None
+
+    running = replace(
+        resting,
+        status="EXECUTING",
+        order_ids="ord-resting-1",
+        ttl_remaining=1,
+        cancel_requested_at=datetime(2026, 1, 5, 9, 16),
+    )
+    async with db.session() as session:
+        result = await persist_intents(session, [running])
+    assert result["updated"] == 1
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-resting-store")
+            )
+        ).scalar_one()
+        assert row.status == "EXECUTING"
+        assert row.order_ids == "ord-resting-1"
+        assert row.ttl_remaining == 1
+        assert row.cancel_requested_at is not None
+
+    # 活动态相同快照幂等跳过；终态一旦写入，旧 EXECUTING 快照不得回写。
+    async with db.session() as session:
+        assert (await persist_intents(session, [running]))["skipped"] == 1
+    cancelled = replace(
+        running,
+        status="CANCELLED",
+        cancel_reason="TTL_EXPIRED",
+        ttl_remaining=0,
+    )
+    async with db.session() as session:
+        result = await persist_intents(session, [cancelled])
+    assert result["updated"] == 1
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-resting-store")
+            )
+        ).scalar_one()
+        assert row.status == "CANCELLED"
+        assert row.cancel_reason == "TTL_EXPIRED"
+        assert row.ttl_remaining == 0
+    async with db.session() as session:
+        assert (await persist_intents(session, [running]))["skipped"] == 1
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-resting-store")
+            )
+        ).scalar_one()
+        assert row.status == "CANCELLED"
+
+
+async def test_next_open_intent_defaults_to_next_open_kind(db: Database) -> None:
+    intent = _pending_intent(rule_id="s1", intent_key="key-next-open-kind", instance_id="si-next-open-kind")
+    async with db.session() as session:
+        await persist_intents(session, [intent])
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(StrategyOrderIntent).where(StrategyOrderIntent.intent_key == "key-next-open-kind")
+            )
+        ).scalar_one()
+        assert row.order_kind == "NEXT_OPEN"
+        assert row.limit_price is None
+        assert row.ttl_bars is None and row.ttl_remaining is None
+        assert row.client_order_id is None

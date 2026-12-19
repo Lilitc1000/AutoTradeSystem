@@ -68,6 +68,7 @@ from .strategy_runtime_helpers import (
 )
 from .strategy_runtime_observe import ObserveMixin
 from .strategy_runtime_pending import PendingMixin
+from .strategy_runtime_resting import RestingMixin
 from .strategy_runtime_roll import RollMixin
 from .strategy_runtime_signal import SignalMixin
 from .strategy_runtime_types import (
@@ -109,6 +110,7 @@ class StrategyRuntime(
     FillsMixin,
     BarsMixin,
     PendingMixin,
+    RestingMixin,
     RollMixin,
     IndicatorCacheMixin,
 ):
@@ -253,6 +255,19 @@ class StrategyRuntime(
         self.draining = bool(draining)
         self._pending_ops: list[dict[str, Any]] = []
         self._executed_pending_this_bar: list[tuple[str, Direction]] = []
+        # B-02 P1：回测 resting LIMIT 挂单队列/已提交条目（LIVE/SIM 不使用）。
+        self._resting_queue: list[Any] = []
+        self._resting_entries: list[Any] = []
+        self._resting_used_ids: set[str] = set()
+        self._resting_stats: dict[str, int] = {
+            "queued": 0,
+            "submitted": 0,
+            "filled": 0,
+            "expired": 0,
+            "cancelled": 0,
+            "cancelled_by_roll": 0,
+            "rejected": 0,
+        }
         self.load_pending(pending or [])
 
     # ---- 恢复/启动 ----
@@ -433,6 +448,8 @@ class StrategyRuntime(
             self.portfolio.equity = self.broker.equity(self._last_prices)
             self.portfolio.update_peak()
             self._process_protections(bar)
+            self._expire_resting(bar)
+            outcomes.extend(self._flush_resting_entries(bar))
         self.last_bar_ts = bar.ts
         return outcomes
 
@@ -450,6 +467,8 @@ class StrategyRuntime(
         self._append(bar)
         # 回测多周期由引擎在下一根 open 撮合，不进入实盘 PENDING 语义。
         outcomes = self._call_strategy(bar, park_untradable=False, raw_bar=raw_bar)
+        if not self.external_fills and self.broker is not None:
+            outcomes.extend(self._flush_resting_entries(bar))
         # B-6：on_signal_bar 后更新换月裁决缓存（不重放 on_bar、只读既有
         # 结论，INV-B6-2）；恢复路径走 _call_strategy 直调，不经过此处，
         # 恢复持仓的裁决保持缺失 → fail-closed。
@@ -467,6 +486,7 @@ class StrategyRuntime(
             self.portfolio.equity = self.broker.equity(self._last_prices)
             self.portfolio.update_peak()
             self._process_protections(bar)
+            self._expire_resting(bar)
         self.last_bar_ts = bar.ts
 
     def apply_fill(self, order: Any) -> None:
