@@ -119,6 +119,9 @@ def validate_universe(
     return {"mode": "symbols", "symbols": normalized}
 
 
+CODE_EXECUTION_TIMEFRAMES: tuple[str, ...] = EXECUTION_TIMEFRAMES + ("30m",)
+
+
 def validate_timeframes(
     value: object,
     path: str = "/timeframes",
@@ -126,21 +129,24 @@ def validate_timeframes(
     code: str = "PLAN_TIMEFRAME_INVALID",
     evaluation_code: str | None = None,
     execution_code: str | None = None,
+    execution_timeframes: tuple[str, ...] = EXECUTION_TIMEFRAMES,
 ) -> dict[str, Any]:
     """校验 timeframes：execution 白名单 + evaluation 非空 + execution ≤ min(evaluation)。
 
     IR 复用时 ``code=IR_INVALID``、``evaluation_code=IR_TIMEFRAME_UNSUPPORTED``、
     ``execution_code=IR_EXECUTION_TIMEFRAME_INVALID``（错误码按设计 §8.4）。
+    ``execution_timeframes`` 允许调用方放宽白名单：CODE custom_code 额外允许
+    30m（回测引擎已支持 30m/60m）；IR 与模板默认仍只到 15m。
     """
     eval_code = evaluation_code or code
     exec_code = execution_code or code
     obj = expect_object(value, path, code=code)
     require_keys(obj, ("execution", "evaluation"), path, code=code)
     execution = expect_string(obj.get("execution"), json_pointer(path, "execution"), code=code)
-    if execution not in EXECUTION_TIMEFRAMES:
+    if execution not in execution_timeframes:
         fail(
             exec_code,
-            f"执行周期 {execution!r} 不受支持，只允许 {', '.join(EXECUTION_TIMEFRAMES)}",
+            f"执行周期 {execution!r} 不受支持，只允许 {', '.join(execution_timeframes)}",
             json_pointer(path, "execution"),
         )
     raw_evaluation = expect_array(
@@ -216,7 +222,11 @@ def validate_plan(
         )
 
     universe = validate_universe(obj.get("universe"), "/universe")
-    timeframes = validate_timeframes(obj.get("timeframes"), "/timeframes")
+    timeframes = validate_timeframes(
+        obj.get("timeframes"),
+        "/timeframes",
+        execution_timeframes=CODE_EXECUTION_TIMEFRAMES if mode == "custom_code" else EXECUTION_TIMEFRAMES,
+    )
 
     raw_rules = expect_array(obj.get("rules"), "/rules", code="PLAN_INVALID", min_length=1, max_length=MAX_RULES)
     rules: list[dict[str, Any]] = []

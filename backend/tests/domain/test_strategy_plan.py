@@ -97,6 +97,19 @@ def test_universe_invalid(mutate: Any) -> None:
     assert exc.path is not None
 
 
+def test_code_plan_allows_30m_execution_with_30m_evaluation() -> None:
+    """CODE custom_code 可用 30m 执行（回测引擎已支持）；IR 仍受 15m 上限约束。"""
+    plan = _plan()
+    plan["timeframes"] = {"execution": "30m", "evaluation": ["30m", "day"]}
+    for rule in plan["rules"]:
+        rule["execution"]["timeframe"] = "30m"
+    result = validate_plan(plan, mode="custom_code")
+    assert result.normalized_plan["timeframes"]["execution"] == "30m"
+    with pytest.raises(StrategyContractViolation) as exc_info:
+        validate_plan(plan, mode="ir")
+    assert exc_info.value.code == "PLAN_TIMEFRAME_INVALID"
+
+
 @pytest.mark.parametrize(
     "mutate",
     [

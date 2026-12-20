@@ -128,7 +128,7 @@ IR 不把周期写成固定角色，而是：
 | INV-PLAN-01 | 所有新建策略版本（`IR`/`CODE`）必须有 `STRATEGY_PLAN`；缺失 422 `PLAN_MISSING`，不得以 IR/universe 字段隐式代替或自动补空。 |
 | INV-PLAN-02 | PLAN 顶层固定 `schema_version/universe/timeframes/rules`；`schema_version=1`，未知版本 422 `PLAN_SCHEMA_VERSION_UNSUPPORTED`。 |
 | INV-PLAN-03 | PLAN **不参与执行**：实例创建时把 PLAN/IR 的 universe/timeframes/execution 校验后复制为 `runtime_config` 快照；运行时、回测引擎、风控只读 `runtime_config`，不得在评估时解析 PLAN 产生信号/状态/订单。PLAN 与执行结果不一致时以 IR/代码执行路径为准，并写 `PLAN_DRIFT` 告警，不得反向修改执行。 |
-| INV-PLAN-04 | 保存时基本校验必过：`universe` 非空且 symbol 已注册；`timeframes.evaluation` 非空且周期受支持；`execution` ∈ `{1m,3m,5m,15m}` 且不大于 `min(evaluation)`；`rules` 非空、`rule.id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；每条 rule 的 `name/summary` 非空、`execution.timeframe` 与顶层一致、`mode` 仅 `next_open`。任一失败 422 `PLAN_INVALID`/`PLAN_DUPLICATE_RULE_ID`/`PLAN_TIMEFRAME_INVALID`，整体不写库。 |
+| INV-PLAN-04 | 保存时基本校验必过：`universe` 非空且 symbol 已注册；`timeframes.evaluation` 非空且周期受支持；`execution` ∈ `{1m,3m,5m,15m}`（IR/模板；CODE `custom_code` 额外允许 `30m`，用于 30m 执行研究）且不大于 `min(evaluation)`；`rules` 非空、`rule.id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；每条 rule 的 `name/summary` 非空、`execution.timeframe` 与顶层一致、`mode` 仅 `next_open`。任一失败 422 `PLAN_INVALID`/`PLAN_DUPLICATE_RULE_ID`/`PLAN_TIMEFRAME_INVALID`，整体不写库。 |
 | INV-PLAN-05 | PLAN 与执行路径必须一一对应：`IR` 的 PLAN rule id 集合 = IR rule id 集合，且 universe/timeframes/execution 完全一致；`CODE` 的 PLAN rule id 集合 = `code.entrypoints` key 集合。不一致 422 `PLAN_RULE_MISMATCH`，不得仅告警。 |
 | INV-PLAN-06 | PLAN 是版本不可变快照：写入后修改只能新增版本；实例创建时冻结 `plan_snapshot/plan_hash`；报告/监控读取快照，不回读当前策略名或最新 PLAN。 |
 | INV-PLAN-07 | PLAN 与 `PARAM_SCHEMA` 分工固定：PLAN 只描述策略结构、规则标识、人类可读摘要与执行周期；参数 key/类型/默认值/范围/label 只能由 `PARAM_SCHEMA` 定义，PLAN 不得定义参数类型或作为参数校验来源。 |
@@ -280,7 +280,7 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 基本校验（保存时，fail-closed）：
 
 1. `universe` 非空，symbol 均已注册且属于可用品种池；`timeframes.evaluation` 非空且周期受支持。
-2. `execution` ∈ `{1m,3m,5m,15m}` 且不大于 `min(evaluation)`。
+2. `execution` ∈ `{1m,3m,5m,15m}`（IR/模板；CODE `custom_code` 额外允许 `30m`，仍须不大于 `min(evaluation)`）。
 3. `rules` 非空、≤64；`id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；`name/summary` 非空。
 4. 每条 rule 的 `execution.timeframe` = 顶层 `execution`，`mode=next_open`。
 5. `IR`：PLAN 与 IR 的 rule id 集合、universe、timeframes 完全一致；`CODE`：PLAN rule id 集合 = `code.entrypoints` key 集合。
