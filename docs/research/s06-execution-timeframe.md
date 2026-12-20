@@ -81,12 +81,12 @@
 - 结果追加到本文档 §7（旧样本 + 2025 + 执行周期对比 + 旧样本通过/2025 失败原因分析）；同步 README、backlog、quant、synthesis、structural plan。
 
 
-## 7. 结果（旧样本 + 2025，2026-12-20，预注册提交 `7af3a78` 后执行；CODE PLAN 30m 支持 `e3d6d1d`）
+## 7. 结果（旧样本 + 2025，2026-12-20，预注册后执行；CODE PLAN 30m 支持 `d8063f6`）
 
 ### 7.0 运行、口径与基础设施说明
 
 - 32 个新回测全部 `SUCCEEDED`：`s06_exec30_{old,2025}_{wm,box}_B1..4` 16 批 + `s06b_exec30_{old,2025}_{wm,box}_B1..4` 16 批；全部 `execution_interval=30m`、`warmup_bars=120`、`roll_verified=roll_count`、`roll_unverified=0`。5m 对照复用已有 S-05/S-02/baseline（旧样本 8+8+8，2025 8+8+8）；原始产物 `m0/runs/s06*_exec30_*`，聚合 `m0/s06_analysis.json/.txt`。
-- **基础设施变更（`e3d6d1d`）**：原 STRATEGY_PLAN 契约只允许 execution ∈ {1m,3m,5m,15m}（≤min(evaluation)），而 CODE 回测任务已支持 30m。为执行本检验，仅对 CODE `custom_code` 放宽到 30m（IR/模板仍 1m–15m）；新增测试 `test_code_plan_allows_30m_execution_with_30m_evaluation`；策略 PLAN 的 timeframes 设为 `execution=30m, evaluation=["30m","day"]`。实际 CODE 任务的 `signal_intervals=["30m","5m","day"]`（S-06 的 5m 仅作 MACD 过滤辅助数据，S-06b 不使用 5m）；**5m 不参与执行/管理**；报告 `config.execution_interval=30m`、`signal_intervals` 如上——PLAN evaluation 未列 5m 辅助订阅，属本轮的契约限制披露；不改变任何入场/过滤/风控参数。
+- **基础设施变更（`d8063f6`）**：原 STRATEGY_PLAN 契约只允许 execution ∈ {1m,3m,5m,15m}（≤min(evaluation)），而 CODE 回测任务已支持 30m。为执行本检验，仅对 CODE `custom_code` 放宽到 30m（IR/模板仍 1m–15m）；新增测试 `test_code_plan_allows_30m_execution_with_30m_evaluation`；策略 PLAN 的 timeframes 设为 `execution=30m, evaluation=["30m","day"]`。实际 CODE 任务的 `signal_intervals=["30m","5m","day"]`（S-06 的 5m 仅作 MACD 过滤辅助数据，S-06b 不使用 5m）；**5m 不参与执行/管理**；报告 `config.execution_interval=30m`、`signal_intervals` 如上——PLAN evaluation 未列 5m 辅助订阅，属本轮的契约限制披露；不改变任何入场/过滤/风控参数。
 - 范围：旧样本 2022-12-05～2024-10-18、2025-01-01～2025-12-31；**未读 2024Q4/2026**；不调 day/MA/量能、pivot/ATR/区间、MACD 参数/收缩根数、执行周期（只 5m vs 30m）、品种/月份；未叠加 S-01/S-03/S-04；未跑随机对照。
 - 可观测性限制同前；DD/Sharpe 取各批报告 `max_drawdown_pct` 的最大值/`sharpe` 均值，仅辅助，不改变门槛；gross R 为代理。
 
