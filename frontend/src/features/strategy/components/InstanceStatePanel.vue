@@ -165,7 +165,8 @@ async function loadRestingOrders(instanceId: string) {
   try {
     const next = await strategiesApi.instanceRestingOrders(instanceId);
     if (seq !== _restingSeq) return;
-    restingOrders.value = next.items;
+    // API 未返回 items 时保持空数组，避免异步渲染读取 undefined.length。
+    restingOrders.value = Array.isArray(next?.items) ? next.items : [];
     restingError.value = null;
   } catch (e) {
     if (seq !== _restingSeq) return;
