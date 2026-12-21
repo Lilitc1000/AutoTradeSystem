@@ -464,7 +464,7 @@ class TestProvisionalFinal:
 PARTIAL_CLOSE_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class PartialCloseDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         position = ctx.position("rb")
         if position is None:
@@ -478,7 +478,7 @@ class Demo(Strategy):
 OVERCLOSE_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class OvercloseDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         if ctx.position("rb") is None:
             ctx.open("rb", "LONG", lots=3, stop_loss=3400, take_profit=3600, reason="entry")
@@ -534,7 +534,7 @@ def test_partial_close_more_than_position_is_rejected_without_order() -> None:
 RESTING_LIMIT_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class RestingLimitDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         state = ctx.state()
         if not state.get("placed"):
@@ -548,7 +548,7 @@ class Demo(Strategy):
 RESTING_TTL1_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class RestingTtl1Demo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         state = ctx.state()
         if not state.get("placed"):
@@ -559,7 +559,7 @@ class Demo(Strategy):
 RESTING_CANCEL_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class RestingCancelDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         state = ctx.state()
         if not state.get("placed"):
@@ -674,7 +674,7 @@ def test_resting_limit_is_cancelled_before_roll_old_contract_bar() -> None:
 RESTING_VIEW_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class RestingViewDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         state = ctx.state()
         if not state.get("placed"):

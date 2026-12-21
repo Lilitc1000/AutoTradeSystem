@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import update
@@ -42,6 +43,24 @@ from ._manual_close_runner_support import (
 )
 
 pytestmark = pytest.mark.db
+
+
+async def _complete_two_lot_flat_task(db: Database, account_id: str, ownership_pk: Any) -> tuple[int, Any]:
+    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
+    gateway = FakeGateway()
+    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
+    clock = FakeClock()
+
+    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
+
+    task = await _load_task(db, task_pk)
+    assert task.status == "COMPLETED"
+    assert task.result_remaining is not None
+    assert Decimal(task.result_remaining) == ZERO
+
+    row = await _load_ownership(db, ownership_pk)
+    return task_id, row
+
 
 TASK_CONTRACT = "rb2701"
 POSITION_ROWS = [
@@ -107,19 +126,7 @@ async def test_completed_flat_releases_ownership_and_audits(
     db = runner_db
     account_id = await _seed_account(db)
     ownership_pk = await _seed_ownership(db, account_id, remaining="2")
-    task_pk, task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
-    gateway = FakeGateway()
-    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
-    clock = FakeClock()
-
-    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
-
-    task = await _load_task(db, task_pk)
-    assert task.status == "COMPLETED"
-    assert task.result_remaining is not None
-    assert Decimal(task.result_remaining) == ZERO
-
-    row = await _load_ownership(db, ownership_pk)
+    task_id, row = await _complete_two_lot_flat_task(db, account_id, ownership_pk)
     assert row.released_at is not None
     assert row.release_reason == "FLAT"
     assert Decimal(row.remaining_qty) == ZERO
@@ -181,19 +188,7 @@ async def test_completed_does_not_release_other_contract(
         instance_id="si-other-contract",
         remaining="2",
     )
-    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
-    gateway = FakeGateway()
-    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
-    clock = FakeClock()
-
-    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
-
-    task = await _load_task(db, task_pk)
-    assert task.status == "COMPLETED"
-    assert task.result_remaining is not None
-    assert Decimal(task.result_remaining) == ZERO
-
-    row = await _load_ownership(db, other_contract_pk)
+    _task_id, row = await _complete_two_lot_flat_task(db, account_id, other_contract_pk)
     assert row.released_at is None
     assert row.release_reason is None
     assert Decimal(row.remaining_qty) == Decimal("2")
@@ -213,19 +208,7 @@ async def test_completed_does_not_release_other_direction(
         instance_id="si-other-direction",
         remaining="2",
     )
-    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
-    gateway = FakeGateway()
-    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
-    clock = FakeClock()
-
-    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
-
-    task = await _load_task(db, task_pk)
-    assert task.status == "COMPLETED"
-    assert task.result_remaining is not None
-    assert Decimal(task.result_remaining) == ZERO
-
-    row = await _load_ownership(db, other_direction_pk)
+    _task_id, row = await _complete_two_lot_flat_task(db, account_id, other_direction_pk)
     assert row.released_at is None
     assert row.release_reason is None
     assert Decimal(row.remaining_qty) == Decimal("2")
@@ -245,19 +228,7 @@ async def test_completed_does_not_release_rolling_ownership(
         remaining="2",
         rolling_plan_id="roll-0001",
     )
-    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
-    gateway = FakeGateway()
-    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
-    clock = FakeClock()
-
-    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
-
-    task = await _load_task(db, task_pk)
-    assert task.status == "COMPLETED"
-    assert task.result_remaining is not None
-    assert Decimal(task.result_remaining) == ZERO
-
-    row = await _load_ownership(db, rolling_pk)
+    _task_id, row = await _complete_two_lot_flat_task(db, account_id, rolling_pk)
     assert row.released_at is None
     assert row.release_reason is None
     assert row.rolling_plan_id == "roll-0001"
@@ -278,19 +249,7 @@ async def test_completed_skips_reserved_placeholder(
         remaining="0",
         reserved="2",
     )
-    task_pk, _task_id, _legs = await _make_task(db, account_id, legs=[("CLOSE_YESTERDAY", "2")])
-    gateway = FakeGateway()
-    executor = FakeExecutor(db, behavior="fill", gateway=gateway)
-    clock = FakeClock()
-
-    assert await _runner({account_id: FakeSession(executor, gateway)}, clock).run_once() == 1
-
-    task = await _load_task(db, task_pk)
-    assert task.status == "COMPLETED"
-    assert task.result_remaining is not None
-    assert Decimal(task.result_remaining) == ZERO
-
-    row = await _load_ownership(db, placeholder_pk)
+    _task_id, row = await _complete_two_lot_flat_task(db, account_id, placeholder_pk)
     assert row.released_at is None
     assert row.release_reason is None
     assert Decimal(row.remaining_qty) == ZERO

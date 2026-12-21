@@ -40,7 +40,7 @@ _RESTING_COLUMNS = {
 }
 
 
-async def _columns(url: str) -> dict[str, tuple[str, int | None, str, str | None]]:
+async def _resting_columns(url: str) -> dict[str, tuple[str, int | None, str, str | None]]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -60,7 +60,7 @@ async def _columns(url: str) -> dict[str, tuple[str, int | None, str, str | None
         await engine.dispose()
 
 
-async def _cleanup(url: str) -> None:
+async def _cleanup_resting(url: str) -> None:
     await _execute(
         url,
         (
@@ -103,27 +103,27 @@ async def _seed_resting(url: str, *, intent_key: str = INTENT_KEY) -> None:
 
 
 @pytest_asyncio.fixture
-async def alembic_env() -> AsyncIterator[str]:
+async def resting_alembic_env() -> AsyncIterator[str]:
     url = resolve_test_db_url()
     _alembic("upgrade", "head", url=url)
-    await _cleanup(url)
+    await _cleanup_resting(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
     _alembic("upgrade", "head", url=url)
-    await _cleanup(url)
+    await _cleanup_resting(url)
     try:
         yield url
     finally:
-        await _cleanup(url)
+        await _cleanup_resting(url)
         _alembic("upgrade", "head", url=url)
 
 
-async def test_upgrade_adds_resting_columns_and_defaults(alembic_env: str) -> None:
-    url = alembic_env
+async def test_upgrade_adds_resting_columns_and_defaults(resting_alembic_env: str) -> None:
+    url = resting_alembic_env
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
-    assert await _columns(url) == {}
+    assert await _resting_columns(url) == {}
 
     _alembic("upgrade", "head", url=url)
-    columns = await _columns(url)
+    columns = await _resting_columns(url)
     assert set(columns) == _RESTING_COLUMNS
     assert columns["order_kind"][0] == "character varying"
     assert columns["order_kind"][2] == "NO"
@@ -136,8 +136,8 @@ async def test_upgrade_adds_resting_columns_and_defaults(alembic_env: str) -> No
     assert columns["cancel_requested_at"][0] == "timestamp with time zone"
 
 
-async def test_resting_row_is_written_and_client_id_is_unique(alembic_env: str) -> None:
-    url = alembic_env
+async def test_resting_row_is_written_and_client_id_is_unique(resting_alembic_env: str) -> None:
+    url = resting_alembic_env
     await _seed_resting(url)
     assert (
         await _scalar(
@@ -154,8 +154,8 @@ async def test_resting_row_is_written_and_client_id_is_unique(alembic_env: str) 
         await _seed_resting(url, intent_key="p2-resting-migration-intent-2")
 
 
-async def test_resting_check_requires_limit_ttl_and_client_id(alembic_env: str) -> None:
-    url = alembic_env
+async def test_resting_check_requires_limit_ttl_and_client_id(resting_alembic_env: str) -> None:
+    url = resting_alembic_env
     with pytest.raises(IntegrityError):
         await _execute(
             url,
@@ -179,17 +179,17 @@ async def test_resting_check_requires_limit_ttl_and_client_id(alembic_env: str) 
         )
 
 
-async def test_downgrade_fails_closed_when_resting_data_exists(alembic_env: str) -> None:
-    url = alembic_env
+async def test_downgrade_fails_closed_when_resting_data_exists(resting_alembic_env: str) -> None:
+    url = resting_alembic_env
     await _seed_resting(url)
 
     proc = _alembic("downgrade", PREVIOUS_REVISION, url=url, check=False)
     assert proc.returncode != 0
     assert "downgrade 拒绝" in proc.stderr + proc.stdout
-    assert set(await _columns(url)) == _RESTING_COLUMNS
+    assert set(await _resting_columns(url)) == _RESTING_COLUMNS
 
-    await _cleanup(url)
+    await _cleanup_resting(url)
     _alembic("downgrade", PREVIOUS_REVISION, url=url)
-    assert await _columns(url) == {}
+    assert await _resting_columns(url) == {}
     _alembic("upgrade", NEW_REVISION, url=url)
-    assert set(await _columns(url)) == _RESTING_COLUMNS
+    assert set(await _resting_columns(url)) == _RESTING_COLUMNS

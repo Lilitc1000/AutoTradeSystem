@@ -130,7 +130,7 @@ def test_preload_warms_ctx_bars_without_calling_on_bar_or_trading() -> None:
     code = """
 from futures_trading.strategy_sdk import Strategy, Bar
 
-class Demo(Strategy):
+class WarmupDemo(Strategy):
     def on_bar(self, ctx, bar: Bar) -> None:
         state = dict(ctx.state())
         calls = int(state.get("calls", 0))

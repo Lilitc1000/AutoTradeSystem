@@ -318,7 +318,10 @@ async def test_upgrade_adds_contract_columns_backfills_legacy_and_archives_pendi
             """,
         )
     }
-    assert not {name for name in intent_columns if "ttl" in name or "expire" in name}
+    # B-02 P2 为 CODE resting LIMIT 在同一张表增加 ttl_bars/ttl_remaining；
+    # IR 契约仍拒绝 TTL（见 IR 校验），空列存在不代表 IR 允许。
+    assert {"ttl_bars", "ttl_remaining"} <= intent_columns
+    assert not {name for name in intent_columns if "expire" in name}
 
     indexes = {
         row.indexname

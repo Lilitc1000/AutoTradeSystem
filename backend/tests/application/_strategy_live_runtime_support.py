@@ -24,7 +24,7 @@ from tests.support.cost import legacy_cost_model
 BASE = datetime(2026, 1, 5, 9, 0)
 
 
-def _bar(
+def _live_bar(
     symbol: str,
     minutes: int,
     ts: datetime,
@@ -148,7 +148,7 @@ def _ir(
     }
 
 
-def _spec(
+def _live_spec(
     *,
     plan: dict[str, Any] | None = None,
     ir: dict[str, Any] | None = None,
@@ -172,7 +172,8 @@ def _spec(
 
 def _exec_bars(symbol: str = "rb", minutes: int = 1, count: int = 30) -> list[Bar]:
     return [
-        _bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index)) for index in range(count)
+        _live_bar(symbol, minutes, BASE + timedelta(minutes=minutes * index), str(3500 + index))
+        for index in range(count)
     ]
 
 
@@ -198,8 +199,8 @@ def _inject_ir_cost_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _ir_owned_runtime() -> IrLiveRuntime:
     """IR runtime：开 1 手建立 ownership（不依赖回放撮合）。"""
-    signal = _bar("rb", 15, BASE, "3500")
-    spec = _spec(ir=_ir(rules=[_rule(actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}])]))
+    signal = _live_bar("rb", 15, BASE, "3500")
+    spec = _live_spec(ir=_ir(rules=[_rule(actions=[{"type": "OPEN", "direction": "LONG", "lots": 1}])]))
     runtime = create_live_runtime(
         spec,
         bars={("rb", "15m"): [signal], ("rb", "1m"): _exec_bars(count=30)},
@@ -222,7 +223,7 @@ def _ir_owned_runtime() -> IrLiveRuntime:
 def _code_owned_runtime() -> CodeLiveRuntime:
     """CODE runtime：开 1 手建立 ownership（同 IR 口径）。"""
     runtime = _code_runtime_for_external_close()
-    signal = _bar("rb", 15, BASE, "3500")
+    signal = _live_bar("rb", 15, BASE, "3500")
     runtime.register_bar(signal)
     runtime.on_signal_bar(signal, "s1")
     intent = runtime.pending_intents[0]
@@ -238,7 +239,7 @@ def _code_owned_runtime() -> CodeLiveRuntime:
 
 
 def _code_runtime_for_external_close() -> CodeLiveRuntime:
-    spec = _spec(
+    spec = _live_spec(
         plan=_plan(source="custom_code"),
         kind="CODE",
         source_code=CODE_OPEN_SOURCE,
@@ -286,8 +287,8 @@ class _FakeSandbox:
 
 
 def _code_runtime() -> CodeLiveRuntime:
-    signal = _bar("rb", 15, BASE, "3500")
-    spec = _spec(
+    signal = _live_bar("rb", 15, BASE, "3500")
+    spec = _live_spec(
         plan=_plan(source="custom_code"),
         kind="CODE",
         source_code=CODE_REPLAY_SOURCE,
@@ -317,3 +318,8 @@ CODE_REPLAY_SOURCE = (
     "        else:\n"
     "            ctx.close(bar.symbol)\n"
 )
+
+
+# Tests import the short helper names from this shared support module.
+_bar = _live_bar
+_spec = _live_spec

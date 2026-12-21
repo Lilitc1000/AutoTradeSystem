@@ -966,8 +966,8 @@ class TestRepoAllowlist:
     def test_repo_allowlist_entries_are_exact_and_unique(self) -> None:
         entries = self._entries()
 
-        # 2026-11-09 收尾：只保留仍命中的 9 条（4 条 1m jump + 5 条 day OHLC）
-        assert len(entries) == 9
+        # 2026-12-19 补录后：13 条（历史 9 条 + 4 条 TDX 换行/真实极端行情 1m jump）
+        assert len(entries) == 13
         keys = [(e.layer, e.symbol, e.interval, e.kind, e.date, e.match) for e in entries]
         assert len(keys) == len(set(keys))
         assert all(e.date and e.match for e in entries)

@@ -235,6 +235,7 @@ files = [
   "trading/application/strategy/live/strategy_runtime_observation.py",
   "trading/application/strategy/live/strategy_runtime_observe.py",
   "trading/application/strategy/live/strategy_runtime_pending.py",
+  "trading/application/strategy/live/strategy_runtime_resting.py",
   "trading/application/strategy/live/strategy_runtime_roll.py",
   "trading/application/strategy/live/strategy_runtime_signal.py",
   "trading/application/strategy/live/strategy_runtime_state.py",

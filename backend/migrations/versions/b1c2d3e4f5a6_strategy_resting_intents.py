@@ -80,16 +80,31 @@ def _column_exists(bind: Connection, name: str) -> bool:
     )
 
 
-def _constraint_exists(bind: Connection, name: str) -> bool:
-    return bool(
+def _check_candidates(name: str) -> tuple[str, str]:
+    # Base naming_convention ``ck_%(table_name)s_%(constraint_name)s`` 会把
+    # 迁移里已带 ``ck_strategy_intents_`` 的名称再加一层表前缀；实际库中
+    # 是 ``ck_strategy_order_intents_<name>``。兼容手工/旧库未加前缀的形态。
+    return (name, f"ck_strategy_order_intents_{name}")
+
+
+def _existing_constraints(bind: Connection, name: str) -> list[str]:
+    raw, prefixed = _check_candidates(name)
+    rows = (
         bind.execute(
             sa.text(
-                "SELECT 1 FROM pg_constraint WHERE conrelid = CAST(:table AS regclass) "
-                "AND contype = 'c' AND conname = :name"
+                "SELECT conname FROM pg_constraint WHERE conrelid = CAST(:table AS regclass) "
+                "AND contype = 'c' AND conname IN (:raw, :prefixed)"
             ),
-            {"table": _TABLE, "name": name},
-        ).scalar()
+            {"table": _TABLE, "raw": raw, "prefixed": prefixed},
+        )
+        .scalars()
+        .all()
     )
+    return [str(x) for x in rows]
+
+
+def _constraint_exists(bind: Connection, name: str) -> bool:
+    return bool(_existing_constraints(bind, name))
 
 
 def _index_exists(bind: Connection, name: str) -> bool:
@@ -134,8 +149,10 @@ def downgrade() -> None:
     if _index_exists(bind, _CLIENT_INDEX):
         op.drop_index(_CLIENT_INDEX, table_name=_TABLE)
     for name, _expression in reversed(_CHECKS):
-        if _constraint_exists(bind, name):
-            op.drop_constraint(name, _TABLE, type_="check")
+        for actual_name in _existing_constraints(bind, name):
+            # 实际约束名已带 naming convention 前缀；不能再经 op.drop_constraint
+            # （会再次套 ck_<table>_ 前缀）。按真实 conname 直接 DROP。
+            bind.execute(sa.text(f'ALTER TABLE "{_TABLE}" DROP CONSTRAINT IF EXISTS "{actual_name}"'))
     for name, _column in reversed(_COLUMNS):
         if _column_exists(bind, name):
             op.drop_column(_TABLE, name)

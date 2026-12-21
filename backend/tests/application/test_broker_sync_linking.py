@@ -26,6 +26,26 @@ from tests.application._broker_sync_support import (
 pytestmark = pytest.mark.asyncio
 
 
+def _snapshot_without_front_session(order_ref: str) -> dict[str, object]:
+    return {
+        "positions": [],
+        "orders": [
+            _order_snapshot(
+                OrderRef=order_ref,
+                InstrumentID="hc2701",
+                VolumeTotalOriginal="1",
+                VolumeTraded="0",
+                OrderStatus="5",
+                OrderSubmitStatus="3",
+                FrontID="",
+                SessionID="",
+                **_insert_time_fields(),
+            )
+        ],
+        "trades": [],
+    }
+
+
 async def test_order_snapshot_links_unbound_manual_order_without_duplicate_row(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -322,24 +342,7 @@ async def test_historical_filled_order_is_not_linked_by_business_key(
         contract="hc2701",
     )
     stats = await apply_broker_snapshot(
-        {
-            "positions": [],
-            # 外部 hc 单第一次快照缺 FrontID/SessionID，只有 OrderRef
-            "orders": [
-                _order_snapshot(
-                    OrderRef="794360016",
-                    InstrumentID="hc2701",
-                    VolumeTotalOriginal="1",
-                    VolumeTraded="0",
-                    OrderStatus="5",
-                    OrderSubmitStatus="3",
-                    FrontID="",
-                    SessionID="",
-                    **_insert_time_fields(),
-                )
-            ],
-            "trades": [],
-        },
+        _snapshot_without_front_session("794360016"),
         account_id=account_id,
     )
     assert stats["skipped"] == 1
@@ -530,23 +533,7 @@ async def test_terminal_order_with_ref_is_not_backfilled_without_three_tuple(
         contract="hc2701",
     )
     stats = await apply_broker_snapshot(
-        {
-            "positions": [],
-            "orders": [
-                _order_snapshot(
-                    OrderRef="794360016",
-                    InstrumentID="hc2701",
-                    VolumeTotalOriginal="1",
-                    VolumeTraded="0",
-                    OrderStatus="5",
-                    OrderSubmitStatus="3",
-                    FrontID="",
-                    SessionID="",
-                    **_insert_time_fields(),
-                )
-            ],
-            "trades": [],
-        },
+        _snapshot_without_front_session("794360016"),
         account_id=account_id,
     )
     assert stats["skipped"] == 1
