@@ -281,9 +281,7 @@ class Demo(Strategy):
         (tmp_path / "roll_events.json").write_text(json.dumps(self._roll_payload()), encoding="utf-8")
         bars_by_interval = {"15m": self._bars(15, 4), "1m": self._bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(
-            backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval]
-        )
+        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval])
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         seen: list[RollEvent] = []
         self.adjust_modes: list[str] = []
@@ -397,9 +395,7 @@ class Demo(Strategy):
 
         bars_by_interval = {"15m": bars(15, 4), "1m": bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
-        monkeypatch.setattr(
-            backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval]
-        )
+        monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval])
         monkeypatch.setattr(backtest_service, "load_contract_map", lambda: None)
         spec = BacktestJobSpec.from_dict(
             {

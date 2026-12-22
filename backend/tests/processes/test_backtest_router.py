@@ -501,9 +501,7 @@ class TestRiskLimitsRequest:
         with pytest.raises(ValidationError, match="risk_limits.daily_loss_limit_pct"):
             spec.validate()
 
-    async def test_create_job_passes_risk_limits_to_spec(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_create_job_passes_risk_limits_to_spec(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         captured: dict[str, object] = {}
 

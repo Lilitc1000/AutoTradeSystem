@@ -46,7 +46,7 @@
     "eslint-plugin-boundaries": "^7.4.5",
     "eslint-plugin-vue": "^10.13.0",
     "jscpd": "^5.4.3",
-    "jsdom": "^25.0.1",
+    "jsdom": "^31.3.0",
     "knip": "^6.52.0",
     "madge": "^8.0.0",
     "prettier": "^3.10.3",

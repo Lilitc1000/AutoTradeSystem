@@ -364,7 +364,7 @@ PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 T
 | `backend/data/` | 否（gitignore） | 行情/备份/验收数据不随仓库走；从 `backend/data/backups` 或验收证据恢复，空环境按管道重新生成 |
 | `backend/data/trading_calendar.json` | 否 | 首次运行自动拉取/缓存；不可用时 fail-closed |
 | `backend/data/main_contract_history.json`、`roll_events*` | 否 | 由维护/换月脚本生成，按管道重建 |
-| `.venv/`、`frontend/node_modules/`、各 cache | 否 | `pip install -e "backend[dev]"` / `cd frontend && npm ci` 重建 |
+| `.venv/`、`frontend/node_modules/`、各 cache | 否 | `pip install -e backend && pip install --group backend/pyproject.toml:dev` / `cd frontend && npm ci` 重建 |
 | `.opencode/` | 否 | AI 工具本地薄壳，不影响项目运行；换工具按角色卡重建 |
 | `.devcontainer/logs/`、`backend/flow*` | 否 | 运行时产物，不迁移 |
 
