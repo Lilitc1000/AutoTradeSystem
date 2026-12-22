@@ -229,6 +229,34 @@ async def _insert_domain(
             )
 
         if with_archive_row:
+            # 只读归档表无 ORM 模型，create_all 不会建；fresh 测试库显式补最小表结构，
+            # 已迁移库上 IF NOT EXISTS 为空操作。
+            await session.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS strategy_pending_signals_archive (
+                        id SERIAL PRIMARY KEY,
+                        pending_id VARCHAR(64) NOT NULL UNIQUE,
+                        instance_id VARCHAR(64) NOT NULL,
+                        owner_id INTEGER,
+                        account_id INTEGER,
+                        strategy_version_pk INTEGER
+                            REFERENCES strategy_versions(id) ON DELETE SET NULL,
+                        signal_id VARCHAR(32) NOT NULL UNIQUE,
+                        symbol VARCHAR(32) NOT NULL,
+                        contract VARCHAR(32) NOT NULL,
+                        interval_minutes INTEGER NOT NULL,
+                        direction VARCHAR(8) NOT NULL,
+                        signal_ts TIMESTAMPTZ NOT NULL,
+                        signal_bar_close NUMERIC(20, 8) NOT NULL,
+                        gap_atr_mult NUMERIC(12, 8) NOT NULL,
+                        gap_pct NUMERIC(12, 8) NOT NULL,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        status VARCHAR(16) NOT NULL
+                    )
+                    """
+                )
+            )
             # 只读归档表无 ORM 模型，用原始 SQL 插入会被 SET NULL 的行。
             await session.execute(
                 text(

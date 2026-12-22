@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -270,6 +271,15 @@ class TestSandboxBoundary:
         assert argv.count("--bind") == 0
         assert "/workspace/backend/data" not in joined
         assert ".env" not in joined
+
+    def test_command_binds_isolated_python_runtime_prefix(self, tmp_path: Path) -> None:
+        runtime = tmp_path / "opt" / "hostedtoolcache" / "Python" / "3.12.16" / "x64"
+        py = runtime / "bin" / "python"
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+        argv = build_sandbox_command(python=str(py), worker_module="futures_trading.processes.live_sandbox_worker")
+        assert any(argv[i : i + 3] == ["--ro-bind", str(runtime), str(runtime)] for i in range(len(argv) - 2))
+        assert argv.count("--bind") == 0
 
     def test_default_limits(self) -> None:
         limits = SandboxLimits()

@@ -137,6 +137,31 @@ def sandbox_preexec(limits: SandboxLimits) -> Callable[[], None]:
     return apply
 
 
+def _python_runtime_prefixes(python: str) -> list[Path]:
+    """返回 interpreter 需要只读挂载的隔离运行时前缀（如 GitHub Actions /opt）。
+
+    /usr、/lib、/lib64 已由 bwrap 只读挂载；setup-python 等环境把 Python 装在
+    /opt/hostedtoolcache 下，不额外挂载会导致 bwrap execvp 找不到解释器。
+    仅挂载 executable 自身所属 prefix（含真实路径），不扩大宿主机可见范围。
+    """
+    prefixes: list[Path] = []
+    exe = Path(python)
+    candidates = [exe]
+    with contextlib.suppress(OSError):
+        candidates.append(exe.resolve())
+    for candidate in candidates:
+        if candidate.parent.name != "bin":
+            continue
+        prefix = candidate.parent.parent
+        if not prefix.is_absolute() or not prefix.exists() or prefix == Path("/"):
+            continue
+        if any(prefix == root or root in prefix.parents for root in (Path("/usr"), Path("/lib"), Path("/lib64"))):
+            continue
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return prefixes
+
+
 def build_sandbox_command(
     *,
     python: str | None = None,
@@ -172,6 +197,7 @@ def build_sandbox_command(
         "--ro-bind",
         "/lib64",
         "/lib64",
+        *[item for prefix in _python_runtime_prefixes(py) for item in ("--ro-bind", str(prefix), str(prefix))],
         "--dev",
         "/dev",
         "--proc",
