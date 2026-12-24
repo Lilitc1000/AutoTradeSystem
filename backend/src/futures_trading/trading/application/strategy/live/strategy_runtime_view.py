@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any, Protocol, cast
 
 from futures_trading.strategy_sdk import Bar, IndicatorValue, OrderView, PositionView
@@ -27,6 +28,9 @@ class _RuntimeView(Protocol):
     subscriptions: dict[tuple[str, int], str]
     bars: dict[tuple[str, int], list[Bar]]
     state: dict[str, Any]
+
+    @property
+    def equity(self) -> Decimal: ...
 
     def log(self, message: str, level: str = "INFO") -> None: ...
 
@@ -101,6 +105,10 @@ class _BacktestCodeRuntimeView:
 
     def positions(self) -> list[PositionView]:
         return self._runtime.positions()
+
+    @property
+    def equity(self) -> Decimal:
+        return Decimal(self._runtime.equity)
 
     def orders(self) -> list[OrderView]:
         # 回测普通 next_open 意图不留在队列中；B-02 P1 的 resting LIMIT 挂单

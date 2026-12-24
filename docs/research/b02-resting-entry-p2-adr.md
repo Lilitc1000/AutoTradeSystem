@@ -2,7 +2,7 @@
 
 - 日期：2026-12-19
 - 状态：**P2a（持久化 + 恢复基础）与 P2b（LIVE/SIM 接线）已落地**；P2c 已补事件时间线展示，其余收尾（独立报告/API/UI/soak）待做。LIVE/SIM 现可创建/提交/追踪 resting LIMIT。
-- 前置：`docs/research/structural-completions-plan.md` §4 B-02、B-02 P1 CODE 回测描述。
+- 前置：`docs/research/archive/structural-completions-plan.md` §4 B-02、B-02 P1 CODE 回测描述。
 
 ## 决策
 

@@ -1,7 +1,9 @@
 # 结构性补全路线图（2026-12-19）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 状态：**方案/执行中**（2026-12-20 用户确认先回测找策略）；S-01 已 FAIL（`s01-2r-pressure-tp.md` §7；WM PF 1.080、1 跳 0.998 仍略负、空头/早段负）；S-02 旧样本 near-miss FAIL（PF 1.217/1 跳 1.126，但 p=.068/CI 跨 1、2022-12 预热无交易、B2 负），S-02-A 2025 复现亦 FAIL（PF 1.110/1.140、净利下降、p=.43/.35、CI 跨 1、B2 再负）；均未读 2024Q4/2026、未调参。依据 2025 机械探针、2022-12～2024-10 旧样本（换月补全后 §7）以及对 CODE SDK/回测/实盘/数据库的代码核对整理。
-> 关联：`docs/research/2025-pdf-alignment-probe.md`、`docs/research/2022-2024-pdf-v2-robustness.md` §7、`docs/agents/quant.md`、`docs/backlog.md` §5 Q-01/Q-02/Q-04。
+> 关联：`docs/research/archive/2025-pdf-alignment-probe.md`、`docs/research/archive/2022-2024-pdf-v2-robustness.md` §7、`docs/agents/quant.md`、`docs/backlog.md` §5 Q-01/Q-02/Q-04。
 > 目标：把“若继续 PDF，就做结构性 v3”从一句愿望拆成**可逐项验证、可控成本、不会把基础代码和策略猜测混在一起**的执行顺序。
 
 ## 0. 先给结论
@@ -195,7 +197,7 @@ ownership `stack=false`，同品种同方向已有活动仓位时不允许加仓
 
 ## 2026-12-20 研究阶段结论（决策点）
 
-- 7 项预注册检验（S-01、S-02/S-02-A、S-03a/S-03b/S-03b-A/S-03c）全部无候选；旧样本唯一探索性正向 S-03b 在 2025 复现 FAIL；baseline WM 0 跳 PF 1.050 但 1 跳/边 0.972。完整总表、共同失败模式与限制见 `docs/research/strategy-search-synthesis-2026-12-20.md`。
+- 7 项预注册检验（S-01、S-02/S-02-A、S-03a/S-03b/S-03b-A/S-03c）全部无候选；旧样本唯一探索性正向 S-03b 在 2025 复现 FAIL；baseline WM 0 跳 PF 1.050 但 1 跳/边 0.972。完整总表、共同失败模式与限制见 `docs/research/archive/strategy-search-synthesis-2026-12-20.md`。
 - 按 §3/§5 的优先级（S-01/S-02 无增量则不先做最贵筹码/盘口代理），S-04 **未默认执行**；它是待决策选项，不是已完成事项。
 - 下一步需用户选择：**A 换 edge 来源/数据驱动发现（推荐）**、**B 做 S-04 筹码/区间代理（成本较高）**、**C 停止 PDF 机械复刻**、**D 先补 OI/1m/盘口等数据**。不继续调已失败形态参数。2024Q4/2026 继续未读。
 - S-04 数据支持审计（2026-12-20，`s04-data-support.md`）：支持 OHLCV volume-profile/区间代理版；1m/5m/30m 全 30 品种齐备从 2024-03-18 起（2025 全年齐备）；旧样本前段仅 19 品种全期、28 品种到 2024-03-13；OI 全 null、无逐笔/L2/盘口。若选 B，须明确是代理版并选择 2024-03-18～10-18 全 30 或固定 19 品种子集；未启动 S-04。

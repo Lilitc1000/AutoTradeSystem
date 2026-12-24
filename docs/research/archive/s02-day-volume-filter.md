@@ -1,8 +1,10 @@
 # S-02：日线趋势/均线/量能过滤（预注册）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 预注册日期：2026-12-20。性质：**旧样本探索性增量检验**，不是晋升测试，也不是参数搜索。
-> 触发：用户确认先以回测寻找策略；S-01 已按预注册跑完并 FAIL（`docs/research/s01-2r-pressure-tp.md` §7），按路线图下一步检验 S-02。
-> 关联：`docs/research/structural-completions-plan.md` §3 S-02、§5；`docs/research/2022-2024-pdf-v2-robustness.md` §7（baseline）；`docs/agents/quant.md`。
+> 触发：用户确认先以回测寻找策略；S-01 已按预注册跑完并 FAIL（已删除日志 `s01-2r-pressure-tp.md` §7，见 Git 历史），按路线图下一步检验 S-02。
+> 关联：`docs/research/archive/structural-completions-plan.md` §3 S-02、§5；`docs/research/archive/2022-2024-pdf-v2-robustness.md` §7（baseline）；`docs/agents/quant.md`。
 > 预注册文件提交后才启动正式回测；结果后只追加结果，不改规则/门槛。
 
 ## 1. 问题与主变量

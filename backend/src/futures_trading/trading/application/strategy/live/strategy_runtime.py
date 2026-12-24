@@ -36,11 +36,13 @@ from futures_trading.common.order_contract import Direction, PriceType
 # ``_is_month_contract`` 额外约束 3/4 位数字且月份 01-12。
 from .....common.contract_key import contract_key as _contract_key
 from .....common.instrument_registry import get_instrument
+from .....common.product_categories import category_of
 from .....common.types import ZERO, Money, Price, Quantity
 from .....strategy_sdk import (
     Bar,
     CodeContext,
     IndicatorValue,
+    IntentAction,
     LoadedStrategy,
     PositionView,
     load_strategy,
@@ -255,6 +257,15 @@ class StrategyRuntime(
         self.draining = bool(draining)
         self._pending_ops: list[dict[str, Any]] = []
         self._executed_pending_this_bar: list[tuple[str, Direction]] = []
+        # Research priority allocation: when non-None, _call_strategy only records
+        # (bar, raw_bar, actions, suppress, park) and on_signal_batch processes them.
+        self._defer_actions: list[tuple[Any, ...]] | None = None
+        # Single-account priority allocation: OPEN orders accepted at signal
+        # time fill at the next execution bar.  Count them as occupied slots /
+        # sectors until the broker marks them final; otherwise two signals on
+        # different bars before the same fill (e.g. Friday night -> Monday
+        # open) can both pass the sector/position cap.
+        self._pending_open_reservations: dict[str, dict[str, str]] = {}
         # B-02 P1：回测 resting LIMIT 挂单队列/已提交条目（LIVE/SIM 不使用）。
         self._resting_queue: list[Any] = []
         self._resting_entries: list[Any] = []
@@ -445,6 +456,7 @@ class StrategyRuntime(
         if not self.external_fills and self.broker is not None:
             filled = self.broker.on_bar(bar)
             self._apply_fills(filled)
+            self._reconcile_pending_open_reservations()
             self.portfolio.equity = self.broker.equity(self._last_prices)
             self.portfolio.update_peak()
             self._process_protections(bar)
@@ -474,6 +486,155 @@ class StrategyRuntime(
         # 恢复持仓的裁决保持缺失 → fail-closed。
         self._update_roll_verdict(bar, outcomes)
         self.last_bar_ts = bar.ts
+        return outcomes
+
+    @property
+    def priority_mode(self) -> bool:
+        """Single-account priority batch mode (research, BACKTEST only)."""
+        return (
+            self.mode is InstanceMode.BACKTEST
+            and self.broker is not None
+            and str(self.params.get("allocation_mode", "")) == "priority"
+        )
+
+    def _reconcile_pending_open_reservations(self) -> None:
+        if not self._pending_open_reservations:
+            return
+        broker = self.broker
+        if broker is None:
+            self._pending_open_reservations.clear()
+            return
+        orders = getattr(broker, "orders", {})
+        for order_id in list(self._pending_open_reservations):
+            order = orders.get(order_id)
+            if order is None or bool(getattr(order, "is_final", False)):
+                self._pending_open_reservations.pop(order_id, None)
+
+    def _reserved_open_symbols(self) -> list[tuple[str, str]]:
+        self._reconcile_pending_open_reservations()
+        return [(str(item["symbol"]), str(item["category"])) for item in self._pending_open_reservations.values()]
+
+    def on_signal_batch(self, batch: list[tuple[Bar, Bar | None]]) -> list[SignalOutcome]:
+        """Process all signal bars at one timestamp, then allocate OPEN intents.
+
+        Strategy callbacks run in the engine's normal order and emit actions;
+        actions are deferred until all callbacks at this timestamp have finished.
+        Non-OPEN actions run first (closes / protective updates / cancels), then
+        OPEN intents are sorted by descending ``priority`` and funded under the
+        account's max-position and market-center sector caps. Orders are
+        submitted in that sorted order, so the broker's sequential margin check
+        at the next execution bar funds the highest-priority signals first.
+        """
+        if not self.priority_mode:
+            out: list[SignalOutcome] = []
+            for bar, raw_bar in batch:
+                out.extend(self.on_signal_bar(bar, raw_bar=raw_bar))
+            return out
+        self._defer_actions = []
+        try:
+            for bar, raw_bar in batch:
+                # Same setup/side effects as normal on_signal_bar; _call_strategy
+                # sees _defer_actions and only records the emitted actions.
+                self.on_signal_bar(bar, raw_bar=raw_bar)
+            collected = list(self._defer_actions)
+        finally:
+            self._defer_actions = None
+        outcomes: list[SignalOutcome] = []
+        # 1) Non-OPEN actions first, in original bar/action order.
+        for bar, raw_bar, actions, suppress, park_untradable in collected:
+            non_open = [action for action in actions if action.action != "OPEN"]
+            if non_open:
+                outcomes.extend(
+                    self._apply_actions(
+                        non_open,
+                        bar,
+                        raw_bar=raw_bar,
+                        suppress=suppress,
+                        park_untradable=park_untradable,
+                    )
+                )
+        # 2) OPEN intents: descending priority, then symbol, then original order.
+        open_items: list[tuple[IntentAction, Bar, Bar | None, tuple[Any, ...]]] = []
+        for bar, raw_bar, actions, suppress, park_untradable in collected:
+            for action in actions:
+                if action.action == "OPEN":
+                    open_items.append((action, bar, raw_bar, (suppress, park_untradable)))
+        open_items.sort(
+            key=lambda item: (
+                -(float(item[0].priority) if item[0].priority is not None else 0.0),
+                str(item[0].symbol).lower(),
+            )
+        )
+        occupied = [p.symbol for p in self.positions()]
+        occupied_set = set(occupied)
+        category_counts: dict[str, int] = {}
+        for symbol in occupied:
+            cat = category_of(symbol)
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+        # Pending OPEN orders submitted at earlier signal timestamps (same
+        # account, not yet filled) already reserve a symbol slot and sector.
+        for pending_symbol, pending_category in self._reserved_open_symbols():
+            if pending_symbol not in occupied_set:
+                occupied.append(pending_symbol)
+                occupied_set.add(pending_symbol)
+                category_counts[pending_category] = category_counts.get(pending_category, 0) + 1
+        sector_cap = int(self.params.get("sector_cap", 0) or 0)
+        max_positions = int(self.params.get("max_positions", 0) or 0)
+        for action, bar, raw_bar, (suppress, park_untradable) in open_items:
+            symbol = action.symbol
+            if action.error:
+                outcomes.extend(
+                    self._apply_actions(
+                        [action], bar, raw_bar=raw_bar, suppress=suppress, park_untradable=park_untradable
+                    )
+                )
+                continue
+            category = category_of(symbol)
+            if symbol in occupied_set:
+                self.log(
+                    f"优先级分配跳过 {symbol}：已有持仓或待成交开仓",
+                    "INFO",
+                    bar.ts,
+                )
+                continue
+            if max_positions > 0 and len(occupied) >= max_positions:
+                self.log(
+                    f"优先级分配跳过 {symbol}：已达最大持仓品种数 {max_positions}",
+                    "INFO",
+                    bar.ts,
+                )
+                continue
+            if sector_cap > 0 and category_counts.get(category, 0) >= sector_cap:
+                self.log(
+                    f"优先级分配跳过 {symbol}：板块 {category} 已达上限 {sector_cap}",
+                    "INFO",
+                    bar.ts,
+                )
+                continue
+            result = self._apply_actions(
+                [action], bar, raw_bar=raw_bar, suppress=suppress, park_untradable=park_untradable
+            )
+            outcomes.extend(result)
+            if any(outcome.status == "EXECUTED" for outcome in result):
+                occupied.append(symbol)
+                occupied_set.add(symbol)
+                category_counts[category] = category_counts.get(category, 0) + 1
+                for outcome in result:
+                    if outcome.status == "EXECUTED" and outcome.order_id:
+                        self._pending_open_reservations[str(outcome.order_id)] = {
+                            "symbol": str(symbol),
+                            "category": str(category),
+                        }
+        # Update roll verdicts with the real outcomes for each signal bar.
+        for bar, _raw_bar, _actions, _suppress, _park_untradable in collected:
+            sub = [
+                outcome
+                for outcome in outcomes
+                if outcome.signal.symbol == bar.symbol and outcome.signal.ts == bar.ts
+            ]
+            self._update_roll_verdict(bar, sub)
+        if batch:
+            self.last_bar_ts = batch[-1][0].ts
         return outcomes
 
     def on_execution_bar(self, bar: Bar) -> None:

@@ -1,8 +1,10 @@
 # S-05：日线方向 + 30m 入场 + 5m 反向动能衰减过滤（预注册）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 预注册日期：2026-12-20。性质：**旧样本探索性增量检验**，不是晋升测试，也不是参数搜索。
 > 触发：此前 8 项预注册（S-01/S-02/S-02-A/S-03a/S-03b/S-03b-A/S-03c/S-04a）均无候选；用户提出“日线判方向、30m 入场、5m 判断反向走势动能衰减”的新组合，并要求检验“更大执行周期是否趋势更好”的直觉。
-> 关联：`docs/research/strategy-search-synthesis-2026-12-20.md`；`s02-day-volume-filter.md`；`s04a-volume-profile-pullback.md` §8；`structural-completions-plan.md` §5。
+> 关联：`docs/research/archive/strategy-search-synthesis-2026-12-20.md`；`s02-day-volume-filter.md`；`s04a-volume-profile-pullback.md` §8；`structural-completions-plan.md` §5。
 > 预注册提交后才启动正式回测；结果后只追加，不改规则/门槛。
 
 ## 1. 问题与主变量

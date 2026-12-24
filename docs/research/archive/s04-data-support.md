@@ -1,5 +1,7 @@
 # S-04 历史数据支持审计（2026-12-20）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 目的：回答“目前历史数据是否支持做 S-04（筹码密集区/30–35% 区间/盘口择优）”。
 > 范围：只读旧样本 `2022-12-05～2024-10-18` 与 `2025-01-01～2025-12-31`；**不读 2024Q4、2026**。数据根 `/workspace/backend/data/bars`（容器内），30 个宇宙品种（B1–B4）。
 > 方法：按 interval×period 过滤 parquet 后统计覆盖/字段/完整性；原始结果 `m0/s04_data_audit.json`、`m0/s04_data_audit.txt`；1m 全 30 品种窗口另见 `m0/s04_segment.json`。数字由实际文件统计，不引用旧文档估计。

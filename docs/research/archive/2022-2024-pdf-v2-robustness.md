@@ -1,9 +1,11 @@
 # 2022-12-05～2024-10-18 旧样本：冻结 PDF v2 探索性复核（预注册）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 状态：正式四批 8 个回测已完成（2026-12-19）；§6 为**旧 roll 口径**历史结果，§7 为**换月数据补全后**的复核结果，当前结论以 §7 为准（仍五项全 FAIL）。
 
 > 预注册日期：2026-12-19（提交本文件后启动正式四批运行）。性质：**探索性旧样本复核**，不是晋升测试，也不是新的参数搜索。2025 为原开发/检验段；2026 仍封存未触碰；2024Q4（2024-10-21 之后）不纳入本轮。
-> 前置背景：`docs/research/2025-pdf-alignment-probe.md`；研究纪律：`docs/agents/quant.md`；数据与回测能力见 `docs/agents/backend.md` 和历史回填口径。
+> 前置背景：`docs/research/archive/2025-pdf-alignment-probe.md`；研究纪律：`docs/agents/quant.md`；数据与回测能力见 `docs/agents/backend.md` 和历史回填口径。
 > 新增数据：TDX 1m 历史已安全补入 `backend/data/bars`，回测最早可加载 2022-12-05（19 个研究池品种；见 §2 数据边界）。
 
 ## 1. 假设与判读

@@ -1,5 +1,7 @@
 # 2025 M0 策略研究：PDF 形态系统对齐探针与随机基准
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 研究日期：2026-12-16 至 2026-12-17；开发/检验段：2025；2026 始终未触碰。
 > 当前待办/阻塞：`docs/backlog.md` §5；研究纪律与已排除路线：`docs/agents/quant.md`；功能行为：`docs/features/backtest.md`。
 > 本文档是项目内研究知识源：预注册口径、全部尝试、聚合指标、统计/成本/集中度与限制；原始脚本、底稿、运行报告/成交/权益不入库（留存研究环境）。

@@ -54,6 +54,8 @@ class MultiPeriodRuntime(Protocol):
 
     def on_signal_bar(self, bar: Bar, *, raw_bar: Bar | None = None) -> list[SignalOutcome]: ...
 
+    def on_signal_batch(self, batch: list[tuple[Bar, Bar | None]]) -> list[SignalOutcome]: ...
+
 
 @dataclass(frozen=True)
 class MultiPeriodBacktestConfig:
@@ -115,18 +117,26 @@ class MultiPeriodBacktestEngine:
         # ``signal_bars`` 的后复权形态，保持既有语义）。两者都按 contract_map
         # 打标签，但不互相转换价格。
         self.signal_bars_raw: dict[tuple[str, int], list[Bar]] = {}
+        # Share one mapped raw list when execution bars and signal bars come
+        # from the same loaded interval (e.g. 5m execution + 5m management).
+        mapped_raw_by_input: dict[int, list[Bar]] = {}
         for (symbol, minutes), bars in signal_bars.items():
             adjusted = roll_book.adjust_bars(bars, mode=roll_adjust) if roll_book else list(bars)
             self.signal_bars[(symbol, minutes)] = (
                 contract_map.apply_to_bars(adjusted, symbol) if contract_map else adjusted
             )
-            self.signal_bars_raw[(symbol, minutes)] = (
-                contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars)
-            )
-        self.execution_bars = {
-            symbol: (contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars))
-            for symbol, bars in execution_bars.items()
-        }
+            raw_mapped = mapped_raw_by_input.get(id(bars))
+            if raw_mapped is None:
+                raw_mapped = contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars)
+                mapped_raw_by_input[id(bars)] = raw_mapped
+            self.signal_bars_raw[(symbol, minutes)] = raw_mapped
+        self.execution_bars = {}
+        for symbol, bars in execution_bars.items():
+            mapped = mapped_raw_by_input.get(id(bars))
+            if mapped is None:
+                mapped = contract_map.apply_to_bars(bars, symbol) if contract_map else list(bars)
+                mapped_raw_by_input[id(bars)] = mapped
+            self.execution_bars[symbol] = mapped
         # INV-ADJ-1（fail-fast，路 A 设计 §1 Q2）：撮合/平旧价/权益只吃真实价。
         # signal_bars 走 adjust_bars（adj=True 合法），execution_bars 见 adj=True
         # 即拒绝，防止双序列在装配阶段就被混用。
@@ -193,6 +203,7 @@ class MultiPeriodBacktestEngine:
         roll_scheduler = EventClockScheduler()
         current_trading_day: date | None = None
 
+        priority_batch = bool(getattr(self.runtime, "priority_mode", False))
         for ts in timeline:
             # 交易日切换：今仓 → 昨仓（21:00 夜盘归下一交易日）。归属与经典
             # 回测/行情分桶同源，必须在撮合本事件 bar 之前完成。
@@ -257,6 +268,7 @@ class MultiPeriodBacktestEngine:
                     if self.roll_pause_bars:
                         paused[event.symbol] = self.roll_pause_bars
                     roll_index += 1
+            signal_batch_now: list[tuple[Bar, Bar | None]] = []
             for _order, kind, bar in sorted(events[ts], key=lambda item: (item[0], item[1])):
                 if kind == "exec":
                     self.runtime.on_execution_bar(bar)
@@ -266,8 +278,13 @@ class MultiPeriodBacktestEngine:
                         paused[symbol] -= 1
                     else:
                         raw_signal_bar = raw_signal_bars.get((symbol, bar.interval_minutes, ts))
-                        result.outcomes.extend(self.runtime.on_signal_bar(bar, raw_bar=raw_signal_bar))
+                        if priority_batch:
+                            signal_batch_now.append((bar, raw_signal_bar))
+                        else:
+                            result.outcomes.extend(self.runtime.on_signal_bar(bar, raw_bar=raw_signal_bar))
                 processed += 1
+            if signal_batch_now:
+                result.outcomes.extend(self.runtime.on_signal_batch(signal_batch_now))
             if on_event_complete is not None:
                 on_event_complete(ts)
             result.equity_curve.append((ts, Decimal(self.runtime.equity)))

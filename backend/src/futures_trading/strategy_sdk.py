@@ -158,6 +158,9 @@ class IntentAction:
     limit_price: Decimal | None = None
     ttl_bars: int | None = None
     client_order_id: str | None = None
+    # Research single-account allocation: higher priority is funded first when
+    # multiple OPEN intents compete at the same timestamp. None = 0 / neutral.
+    priority: float | None = None
 
 
 class _RuntimeOps:
@@ -181,6 +184,7 @@ class _RuntimeOps:
         "set_reason",
         "log",
         "save_state",
+        "equity",
     )
 
     bars: Callable[..., Any]
@@ -193,6 +197,7 @@ class _RuntimeOps:
     set_reason: Callable[..., Any]
     log: Callable[..., Any]
     save_state: Callable[..., Any]
+    equity: Callable[[], Any]
 
     def __init__(self, runtime: Any) -> None:
         def bars(symbol: str, timeframe: str, n: int) -> Any:
@@ -225,6 +230,14 @@ class _RuntimeOps:
         def save_state(state: dict[str, Any]) -> None:
             runtime.save_state(state)
 
+        def equity() -> Any:
+            value = getattr(runtime, "equity", None)
+            if callable(value):
+                value = value()
+            if value is None:
+                raise SdkPrivateAccessError("运行时未提供账户权益")
+            return value
+
         self.bars = bars
         self.indicator = indicator
         self.position = position
@@ -235,6 +248,7 @@ class _RuntimeOps:
         self.set_reason = set_reason
         self.log = log
         self.save_state = save_state
+        self.equity = equity
 
 
 class CodeContext:
@@ -268,6 +282,7 @@ class CodeContext:
             "positions",
             "orders",
             "state",
+            "equity",
             "set_phase",
             "set_reason",
             "open",
@@ -387,6 +402,12 @@ class CodeContext:
         raw = cast(Mapping[str, Any], ops.state(symbol))
         return MappingProxyType(dict(raw))
 
+    @property
+    def equity(self) -> Decimal:
+        """只读账户权益（含浮盈；回测=BacktestBroker.equity）。"""
+        ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
+        return Decimal(str(ops.equity()))
+
     # ---- 阶段/原因 ----
 
     def set_phase(self, value: str, symbol: str | None = None) -> None:
@@ -410,6 +431,7 @@ class CodeContext:
         stop_loss: Decimal | None = None,
         take_profit: Decimal | None = None,
         reason: str = "",
+        priority: float | None = None,
     ) -> None:
         """声明开仓意图；不直接下单，由父进程走 ownership/intent/风控。
 
@@ -417,6 +439,16 @@ class CodeContext:
         保存时由静态门禁拒绝，运行时也会在此显式拒绝，避免静默按 1 手执行。
         """
         _check_lots_value(lots)
+        priority_value: float | None = None
+        if priority is not None:
+            if isinstance(priority, bool):
+                raise ValidationError("priority 必须为有限数字")
+            try:
+                priority_value = float(priority)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("priority 必须为有限数字") from exc
+            if priority_value != priority_value or priority_value in (float("inf"), float("-inf")):
+                raise ValidationError("priority 必须为有限数字")
         self.actions.append(
             IntentAction(
                 action="OPEN",
@@ -426,6 +458,7 @@ class CodeContext:
                 lots=lots,
                 stop_loss=_coerce_price(stop_loss, "stop_loss"),
                 take_profit=_coerce_price(take_profit, "take_profit"),
+                priority=priority_value,
             )
         )
 

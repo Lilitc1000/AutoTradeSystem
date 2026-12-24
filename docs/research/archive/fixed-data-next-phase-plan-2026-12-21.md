@@ -1,5 +1,7 @@
 # 固定数据下的下一步：沿用还是换思路（2026-12-21）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 背景：用户明确只有此前下载的 TDX + TQ 免费数据，没有更好的数据源可换。S-01～S-09 已检验完；目前没有通过预注册的候选。本文件给出**有边界的下一步计划**，而不是无限调参。
 > 关联：`new-edge-sources-plan-2026-12-20.md`、`s07-daily-time-series-momentum.md`、`s08-carry-roll-yield.md`、`s09-cross-sectional-momentum-volatility.md`、`strategy-search-synthesis-2026-12-20.md` §11–§17。
 

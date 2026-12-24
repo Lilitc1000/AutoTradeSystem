@@ -1,5 +1,7 @@
 # 新 edge 来源研究：数据审计与候选方案（2026-12-20）
 
+> **历史归档（2026-12-24）**：本文属旧 4×2M / 30 品种 / 分段窗口口径，已被 `docs/research/realistic-single-account-protocol.md` 取代；不用于当前判读、门槛或基线。文中指向已删除研究日志的链接不再维护，请查 Git 历史（`git log -- docs/research`）；数据边界/方法教训仍可参考 `docs/research/archive/README.md`。
+
 > 状态：**数据审计 + 方案；尚未运行新的策略假设**。目的：从反复失败的 5m/30m 形态代理，转向低换手、有经济逻辑的日线/月频 edge 来源；先冻结数据可用性与检验协议，再逐项预注册。
 > 关联：`strategy-search-synthesis-2026-12-20.md` §5/§9；`s05-day-30m-5m-momentum-decay.md` §10；`s06-execution-timeframe.md` §8；`structural-completions-plan.md`。
 

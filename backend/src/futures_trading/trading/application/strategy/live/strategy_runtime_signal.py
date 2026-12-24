@@ -72,21 +72,38 @@ class SignalMixin(_SignalBase):
         park_untradable: bool = True,
         raw_bar: Bar | None = None,
     ) -> list[SignalOutcome]:
-        """调用策略并逐条处理信号。
-
-        - ``park_untradable``：final 时刻不可交易时冻结为 PENDING（A1-6b）；
-          回测多周期（``on_signal_bar``）传 False，保持既有撮合语义。
-        - ``suppress``：本根 bar 刚执行过的 (contract, direction)，对应新信号
-          标记 IGNORED，避免「在途未成交 + 本地持仓为空」双开（§1A.6 步骤 14）。
-        """
+        """调用策略并逐条处理信号；批量分配模式下仅收集动作，不立即报单。"""
         ctx = self._context(bar)
         try:
             self.strategy.on_bar(ctx, bar)
         except Exception as exc:
             raise StrategyRuntimeError(f"on_bar 异常：{type(exc).__name__}: {exc}") from exc
+        deferred = getattr(self, "_defer_actions", None)
+        if deferred is not None:
+            deferred.append((bar, raw_bar, list(ctx.actions), tuple(suppress), park_untradable))
+            return []
+        return self._apply_actions(
+            ctx.actions,
+            bar,
+            raw_bar=raw_bar,
+            suppress=suppress,
+            park_untradable=park_untradable,
+        )
+
+    def _apply_actions(
+        self,
+        actions: Iterable[IntentAction],
+        bar: Bar,
+        *,
+        raw_bar: Bar | None = None,
+        suppress: Iterable[tuple[str, Direction]] = (),
+        park_untradable: bool = True,
+    ) -> list[SignalOutcome]:
+        """把一/多条 SDK 动作转成信号并逐条进入 SignalPipeline。"""
+        action_list = list(actions)
         suppressed = list(suppress)
         outcomes: list[SignalOutcome] = []
-        for signal in self._signals_from_actions(ctx.actions, bar, raw_bar=raw_bar):
+        for signal in self._signals_from_actions(action_list, bar, raw_bar=raw_bar):
             contract = self._order_contract(signal, bar)
             if any(
                 signal.direction is direction and contract == pending_contract
@@ -122,7 +139,7 @@ class SignalMixin(_SignalBase):
             outcomes.append(outcome)
         # B-02 P1：OPEN_LIMIT / CANCEL_ORDER 不进普通 Signal 管线；入队后由
         # on_bar（broker.on_bar 之后）/ on_signal_bar 的 flush 统一提交 LIMIT 单。
-        self._queue_resting_actions(ctx.actions, bar, raw_bar=raw_bar)
+        self._queue_resting_actions(action_list, bar, raw_bar=raw_bar)
         return outcomes
 
     def _signals_from_actions(
