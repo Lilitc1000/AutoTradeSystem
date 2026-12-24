@@ -123,7 +123,7 @@ bash scripts/quality/ratchet.sh backend
 
 功能/领域行为契约入口：`docs/features/README.md`（按页面/领域索引；只写当前行为与契约，不写状态或历史）。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。涉及页面/业务域的任务，派发必须把对应 feature 契约列为必读；行为/边界/失败语义变化必须同批更新契约，回报写 `文档影响：updated/no-change`。
 
-策略研究知识入口：`docs/research/README.md`（研究结论与证据）；当前方法论见 `docs/research/realistic-single-account-protocol.md`（1M 单账户、40 个默认 RETAIL、market-center 同板块最多 1 品种；目标窗口 2022-12-05～2025-12-31 含 2024Q4，当前决策级主窗口 2024-11-11～2025-12-31；2024-11-11 前旧 l8/换月未通过暂不作判据，只作数据修复待办）；当前研究待办/阻塞只查 `docs/backlog.md §5`；研究纪律与已排除路线见 `docs/agents/quant.md`；旧 4×2M/30 品种/分段文档已归档或删除，见 `docs/research/archive/README.md` 与 Git 历史。研究结论不能只留在外部工作区或脚本里，必须提炼回写 `docs/research/` 与 backlog；研究脚本与原始运行产物按项目体量规则不入库，知识、口径、全部尝试与限制必须入库；新研究先预注册后回测，2026 未获授权不触碰。
+策略研究知识入口：`docs/research/README.md`（研究结论与证据）；当前方法论见 `docs/research/realistic-single-account-protocol.md`（1M 单账户、40 个默认 RETAIL、market-center 同板块最多 1 品种；目标窗口 2022-12-05～2025-12-31 含 2024Q4，当前决策级主窗口 2024-11-11～2025-12-31；2024-11-11 前旧 l8/换月未通过暂不作判据，只作数据修复待办）；当前研究待办/阻塞只查 `docs/backlog.md §5`；研究纪律与已排除路线见 `docs/agents/quant.md`；旧 4×2M/30 品种/分段文档已归档或删除，见 `docs/research/archive/README.md` 与 Git 历史。研究结论不能只留在外部工作区或脚本里，必须提炼回写 `docs/research/` 与 backlog；研究脚本与原始运行产物按项目体量规则不入库，知识、口径、全部尝试与限制必须入库；新研究先预注册后回测，2026 未获授权、不用于策略/绩效；审计脚本曾打印合约标签（未用于决策，后续须先截断）。
 
 ## 多 agent 工作流（本项目）
 

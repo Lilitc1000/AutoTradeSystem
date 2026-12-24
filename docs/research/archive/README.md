@@ -50,4 +50,4 @@ git show <commit>:docs/research/<name>.md
 - 本目录文档顶部均有“历史归档（2026-12-24）”横幅；引用时注明“历史口径/数据边界/方法教训”，不得作为当前预注册门槛、基线或结果。
 - 8 篇归档文档正文仍保留约 **36 处**对已删除日志的历史引用/裸文件名（`strategy-search-synthesis` 21、`structural-completions-plan` 8、`fixed-data-next-phase-plan` 3、`new-edge-sources-plan`/`s02`/`s04-data-support`/`s05` 各 1；完整的 `docs/research/<已删除>.md` 路径已替换为“已删除，见 Git 历史”说明，仅余裸文件名与历史叙述）；这些旧引用不再维护，按 Git 历史理解。
 - 当前研究应引用 `docs/research/realistic-single-account-protocol.md`、`docs/research/s05r-single-account-pilot.md` 与 `docs/research/archive/README.md`；旧数值只可出现在“历史/已排除路线”排雷说明中，且必须标明口径。
-- 2024-11-11 前旧 l8 段、旧 4×2M/8M/30 品种/分段结果不作为当前判据；当前决策级主窗口为 2024-11-11～2025-12-31（含 2024Q4 的 11–12 月与 2025），2026 封存未读。详见 protocol §2。
+- 2024-11-11 前旧 l8 段、旧 4×2M/8M/30 品种/分段结果不作为当前判据；当前决策级主窗口为 2024-11-11～2025-12-31（含 2024Q4 的 11–12 月与 2025），2026 未用于策略/绩效（审计曾打印合约标签、未用于决策）。详见 protocol §2。

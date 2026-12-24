@@ -182,7 +182,7 @@
 
 - **需求状态**：见 `current.md §0.3`；当前无需求级缺口，真实环境项按用户 PASS(SIM) 口径处理。
 - **当前阶段结论**：2026-12 五项收口批次 0～5 全部 DONE / PASS(SIM)；UI 文案清理完整 PASS（无 P0/P1，P2-19 DEFERRED）；B-018 / T3-SETTLE 按 PASS(SIM) 收口；无新增需求批次。
-- **策略研究状态（2026-12-24）**：用户已选定现实单账户口径（1M 单账户、40 个默认 RETAIL、market-center 同板块最多 1 品种；目标窗口 2022-12-05～2025-12-31 含 2024Q4，当前决策级主窗口 **2024-11-11～2025-12-31**（此前旧 l8 段/换月对齐未通过，仅作数据修复待办）；2026 仍封存）。旧 4×2M/30 品种/分段结论不作当前基线；当前**无候选可上线策略**，S-05R 多轮试点结果均为探索性 in-sample、非 OOS。详见 `docs/research/realistic-single-account-protocol.md`、`docs/research/s05r-single-account-pilot.md`、`docs/backlog.md` §5（Q-01/Q-03/Q-04）。
+- **策略研究状态（2026-12-24）**：用户已选定现实单账户口径（1M 单账户、40 个默认 RETAIL、market-center 同板块最多 1 品种；目标窗口 2022-12-05～2025-12-31 含 2024Q4，当前决策级主窗口 **2024-11-11～2025-12-31**（此前旧 l8 段/换月对齐未通过，仅作数据修复待办）；2026 未用于策略/绩效；审计曾打印合约标签、未用于决策）。旧 4×2M/30 品种/分段结论不作当前基线；当前**无候选可上线策略**；S-05R 多轮试点及 S-01/S-02/S-03/S-03b/S-03c/S-04a 旧候选新口径重跑均为探索性 in-sample、非 OOS，其中 Box 与 S-02 为下一轮独立预注册候选（未验证）。详见 `docs/research/realistic-single-account-protocol.md`、`docs/research/s05r-single-account-pilot.md`、`docs/backlog.md` §5（Q-01/Q-03/Q-04）。
 - **运行态/工程收口（2026-12-15）**：repair_worker 前置校验与日志收敛、tick 缺口清理、策略启动历史新鲜度门禁已落地；E-07 已解除、P1-3 已解除、REDIS-P1 DONE（证据/状态见 `backlog.md` 与 git）。
 - **当前遗留**：开放项、阻塞与触发条件以 `docs/backlog.md` 为准（含真实环境项、P2 优化与工程治理）；不自动复活已关闭项。新需求按 `current.md` 冻结号 + delta 流程另立。
 
