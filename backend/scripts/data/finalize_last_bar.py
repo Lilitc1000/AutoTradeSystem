@@ -70,6 +70,7 @@ from futures_trading.trading.infrastructure.market_data.contract_chain import (
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_SOURCE_TICK,
+    BAR_TQ_OVERWRITE,
     DATA_ROOT,
     append_bars,
     bar_source_at,
@@ -391,7 +392,7 @@ def finalize_target(
         "1m",
         skip_existing=True,
         source="tq",
-        overwrite_sources={BAR_SOURCE_TICK},
+        overwrite_sources=BAR_TQ_OVERWRITE,
     )
     written = source_reader(symbol, "1m", target_ts)
     if written is None or written == BAR_SOURCE_TICK:

@@ -425,3 +425,34 @@ class TestBuildSymbolAnchoredSeriesSelection:
         day8 = out[pd.to_datetime(out["ts"]) == pd.Timestamp("2026-01-08 09:00")]
         assert list(day8["contract"]) == ["ecl9"]
         assert stats["by_price"] == 1
+
+class TestMergeFillOnlySourcePrecedence:
+    """TDX 离线导入不得覆盖 TQ/CTP 同 ts 行，但可补缺/覆盖 legacy。"""
+
+    def test_protects_tq_ctp_and_replaces_legacy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        existing = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-11-09 09:00", "2026-11-10 09:00", "2026-11-11 09:00"]),
+                "close": [1.0, 2.0, 3.0],
+                "source": ["tq", "ctp", None],
+            }
+        )
+        new = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-11-09 09:00", "2026-11-10 09:00", "2026-11-11 09:00"]),
+                "close": [9.0, 9.0, 9.0],
+                "source": ["tdx", "tdx", "tdx"],
+            }
+        )
+        monkeypatch.setattr(import_tdx, "load_bars_df", lambda *_args, **_kwargs: existing)
+
+        combined, n_new, _n_added = import_tdx.merge_fill_only(new, "rb", "1m")
+
+        by_ts = combined.set_index("ts")
+        assert by_ts.loc[pd.Timestamp("2026-11-09 09:00"), "close"] == 1.0
+        assert by_ts.loc[pd.Timestamp("2026-11-09 09:00"), "source"] == "tq"
+        assert by_ts.loc[pd.Timestamp("2026-11-10 09:00"), "close"] == 2.0
+        assert by_ts.loc[pd.Timestamp("2026-11-10 09:00"), "source"] == "ctp"
+        assert by_ts.loc[pd.Timestamp("2026-11-11 09:00"), "close"] == 9.0
+        assert by_ts.loc[pd.Timestamp("2026-11-11 09:00"), "source"] == "tdx"
+        assert n_new == 3

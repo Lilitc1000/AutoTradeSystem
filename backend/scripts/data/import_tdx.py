@@ -52,6 +52,7 @@ from futures_trading.common.trading_calendar import (
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_COLUMNS,
     _path,
+    is_import_protected_source,
     load_bars_df,
     normalize_contract_label,
 )
@@ -583,9 +584,22 @@ def merge_fill_only(new: pd.DataFrame, symbol: str, interval: str) -> tuple[pd.D
     if existing is None or existing.empty:
         return new, len(new), 0
     existing["ts"] = pd.to_datetime(existing["ts"])
+    # 来源优先级 ctp > tq > tdx > legacy：已有 TQ/CTP 行不得被 TDX 覆盖。
+    # 其余（缺失/legacy/tdx/tick）仍由新 TDX 行补齐或替换。
+    new_df = new.copy()
+    if "source" in existing.columns:
+        protected = {
+            pd.Timestamp(ts)
+            for ts, src in zip(existing["ts"], existing["source"], strict=True)
+            if is_import_protected_source(src)
+        }
+        new_ts = pd.to_datetime(new_df["ts"])
+        new_df = new_df.loc[~new_ts.isin(protected)]
+    # 先放既有受保护行，再放允许覆盖的新行；未受保护旧行被新行替换。
     combined = (
-        pd.concat([new, existing], ignore_index=True)
-        .drop_duplicates(subset=["ts"], keep="first")  # new（L8）在前 → L8 优先
+        pd.concat([existing, new_df], ignore_index=True)
+        .sort_values("ts")
+        .drop_duplicates(subset=["ts"], keep="last")
         .sort_values("ts")
         .reset_index(drop=True)
     )

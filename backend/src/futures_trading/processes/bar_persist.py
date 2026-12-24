@@ -4,8 +4,8 @@ tq_stream 的行情主循环只做编排；本模块集中“落盘 + 事件 + d
 细节，避免主循环继续膨胀：
 
 - ``append_canonical_bars``：TQ/CTP 定稿同 ts 可覆盖 ``source=tick`` 行
-  （``overwrite_sources={'tick'}``），其余来源保持 skip_existing；覆盖后写
-  derived_dirty（1m 触发全派生重建，day 不写）。
+  （``overwrite_sources={tick,tdx,legacy}``；CTP 不被覆盖），其余来源保持
+  skip_existing；覆盖后写 derived_dirty（1m 触发全派生重建，day 不写）。
 - ``persist_tick_bar``：session 末根 tick 以 ``source=tick`` 落盘，自身
   skip_existing，不覆盖任何已有行；失败回调供上层发事件。
 - ``publish_bar_persist_failed``：落盘失败事件（不静默）。
@@ -20,6 +20,8 @@ from typing import Any
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_SOURCE_TICK,
+    BAR_SOURCE_TQ,
+    BAR_TQ_OVERWRITE,
     append_bars,
 )
 
@@ -69,12 +71,21 @@ def append_canonical_bars(
     publish: Publish,
     mark_derived_dirty: MarkDirty,
 ) -> int:
-    """落盘 canonical 定稿；只有定稿来源可覆盖磁盘上的 tick 行。
+    """落盘 canonical 定稿；TQ 可覆盖 tick/tdx/legacy，CTP 仅覆盖 tick。
 
-    覆盖与跳过都发事件；覆盖后按 interval 写 dirty（``1m`` 触发全派生，
-    day 不在修复链不写）。tick 自身（source=tick）不带 overwrite。
+    来源优先级 ctp > tq > tdx > legacy；TQ 定稿同 ts 覆盖旧 tdx/legacy/tick
+    以避免 TDX 先写锁死真实 TQ 行；ctp 不被 TQ 覆盖。覆盖与跳过都发事件；
+    覆盖后按 interval 写 dirty（``1m`` 触发全派生，day 不在修复链不写）。
+    tick 自身（source=tick）不带 overwrite。
     """
-    overwrite_sources = frozenset({BAR_SOURCE_TICK}) if source and source != BAR_SOURCE_TICK else frozenset()
+    if source == BAR_SOURCE_TQ:
+        # TQ 是实时/回补权威：同 ts 的 tdx/legacy/tick 均让位于 TQ 定稿；
+        # ctp 不在集合内，保持 CTP 更高优先级；tick 自身不覆盖任何来源。
+        overwrite_sources = BAR_TQ_OVERWRITE
+    elif source and source != BAR_SOURCE_TICK:
+        overwrite_sources = frozenset({BAR_SOURCE_TICK})
+    else:
+        overwrite_sources = frozenset()
 
     def on_skipped(stamps: list[datetime]) -> None:
         publish(

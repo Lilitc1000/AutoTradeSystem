@@ -44,7 +44,21 @@ CONTRACT_CANONICAL_CASE = "lower"
 # 末根 1m 及其派生桶），读端一律映射 provisional=True；定稿来源可覆盖 tick。
 BAR_SOURCE_LEGACY = "legacy"
 BAR_SOURCE_TICK = "tick"
+BAR_SOURCE_TQ = "tq"
+BAR_SOURCE_CTP = "ctp"
+BAR_SOURCE_TDX = "tdx"
 BAR_SOURCES = frozenset({"ctp", "tq", "tdx", BAR_SOURCE_TICK})
+# 来源优先级：ctp > tq > tdx > legacy。TDX/ExHq 离线导入不得覆盖已有 TQ/CTP
+# 行（同 ts 的 TQ 实时/回补是更高权威）；TQ 定稿可覆盖 tick/tdx/legacy，
+# 使 TDX 先落盘或 TQ 迟到时仍以 TQ 为准，避免按到达顺序混源。
+BAR_IMPORT_PROTECTED = frozenset({BAR_SOURCE_TQ, BAR_SOURCE_CTP})
+BAR_TQ_OVERWRITE = frozenset({BAR_SOURCE_TICK, BAR_SOURCE_TDX, BAR_SOURCE_LEGACY})
+BAR_OVERWRITE_ALLOWED = BAR_SOURCES | frozenset({BAR_SOURCE_LEGACY})
+
+
+def is_import_protected_source(value: object) -> bool:
+    """TDX/ExHq 离线导入是否不得覆盖该已有 source（tq/ctp）。"""
+    return normalize_bar_source(value) in BAR_IMPORT_PROTECTED
 BAR_COLUMNS = [
     "symbol",
     "interval_minutes",
@@ -498,11 +512,12 @@ def append_bars(
     新 ts：实时通道重放的历史 1m/聚合桶不得覆盖 backfill/build 已写的
     官方 K；同一批 ``new_bars`` 内同 ts 仍取后值（TQ 定稿覆盖 tick 末根）。
 
-    ``overwrite_sources``（tick 末根）是 ``skip_existing`` 的**唯一例外**：
-    已存在行只有 source 在该集合内时，才允许本次同 ts 行覆盖（用于 TQ/CTP
-    定稿覆盖 session 末根 tick 行）。默认空 = 旧行为不变；tick 自身写入
-    必须保持空集合，不得覆盖任何已有行。覆盖时 ``on_overwrote`` 回调被
-    覆盖的 ts，供上层写 derived_dirty。
+    ``overwrite_sources`` 是 ``skip_existing`` 的**唯一例外**：已存在行只有
+    source 在该集合内时，才允许本次同 ts 行覆盖。当前来源优先级
+    ``ctp > tq > tdx > legacy``：TQ 定稿用 ``BAR_TQ_OVERWRITE={tick,tdx,legacy}``
+    覆盖同 ts 的旧来源（不覆盖 ctp）；CTP 定稿可覆盖 tick；tick 自身写入必须
+    保持空集合，不得覆盖任何已有行。覆盖时 ``on_overwrote`` 回调被覆盖的 ts，
+    供上层写 derived_dirty。
 
     ``source``（CTP-B）只写入本次新增行（``ctp|tq|tdx|tick``）；非法值直接
     抛 ``ValueError``（编程错误，不静默混源）。已存在行与旧文件缺失列
@@ -522,9 +537,9 @@ def append_bars(
     if source is not None and source not in BAR_SOURCES:
         raise ValueError(f"非法 bar source={source!r}，只允许 {sorted(BAR_SOURCES)}")
     overwrite = set(overwrite_sources)
-    invalid_overwrite = overwrite - BAR_SOURCES
+    invalid_overwrite = overwrite - BAR_OVERWRITE_ALLOWED
     if invalid_overwrite:
-        raise ValueError(f"非法 overwrite_sources={sorted(invalid_overwrite)}，只允许 {sorted(BAR_SOURCES)}")
+        raise ValueError(f"非法 overwrite_sources={sorted(invalid_overwrite)}，只允许 {sorted(BAR_OVERWRITE_ALLOWED)}")
     try:
         fresh = bars_to_df(new_bars, source=source)
         path = _path(symbol, interval)

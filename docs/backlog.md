@@ -14,6 +14,8 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM 时验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-019 | CTP 行情 / CTP bar / 策略选源 / 保护单回退 | PARTIAL | backend/frontend/test | 真实 CTP 剩余项见 §1.4.1；代码/离线已完成，不使用 R1/MIG/E2E 冒充 T3 |
 | B-021 | SQL/业务日期统一 CST helper | OPEN(P2，非阻塞) | backend | 增量化新增 `now_cst`/`day_bounds_cst`/`trading_day_of`/`sql_cst_date` helper，只覆盖新代码与高风险日期查询；补 CST/UTC 跨日边界回归 |
+| B-022 | 2024-10-25～2025-12-31 真实段 TDX L8 换月/首根/标签统一 | OPEN | backend/data | 扩 TQ 日线到该段并按 TDX L8 日线指纹推断换月，替换 default40 事件、清洗首根、统一 `series/contract` 与来源；当前只修了 2022-12-05～2024-10-24 旧段与最近 TQ 窗口 |
+| B-023 | 最近 TQ 窗口回补接入维护定时 + 夜盘安全 | OPEN | backend/data | 将 `repair_tq_recent.py` 以有界窗口接入 maintenance（避开 TQ 限流/夜盘并发，保留 fresh 边界后实时行）；当前手动执行，旧段 12 个不可安全修复首根日待人工核验 |
 | F-100 | 部署安全基线 | DEFERRED（云部署前升 OPEN） | ops | 移除硬编码 `vscode:vscode`、root 密码登录、收敛 sudo、去掉 `privileged`、SSH 绑受控网段 |
 | F-103 | 云端口暴露公网 | DEFERRED（云部署前升 OPEN） | ops | 云部署时 5432/6379/8000/8673 只绑 127.0.0.1 或去掉 ports，仅受控反代 |
 

@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from futures_trading.common.market_data_dto import Bar
@@ -166,3 +167,43 @@ def test_publish_bar_persist_failed_publishes_observable_event() -> None:
     assert payload["interval"] == "1m"
     assert payload["source"] == "tick"
     assert "disk full" in payload["reason"]
+
+def test_tq_canonical_overwrites_tdx_and_legacy_but_not_ctp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TQ 实时定稿是 tdx/legacy 的更高权威：同 ts 可覆盖；CTP 不被 TQ 覆盖。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    parquet_store.append_bars([_persist_bar("2026-11-10T14:57:00", 3500)], "rb", "1m", source="tdx")
+    parquet_store.append_bars([_persist_bar("2026-11-10T14:58:00", 3501)], "rb", "1m", source=None)
+    parquet_store.append_bars([_persist_bar("2026-11-10T14:59:00", 3502)], "rb", "1m", source="ctp")
+    published, dirty, publish, mark_dirty = _capture_persist()
+
+    append_canonical_bars(
+        [
+            _persist_bar("2026-11-10T14:57:00", 3600),
+            _persist_bar("2026-11-10T14:58:00", 3601),
+            _persist_bar("2026-11-10T14:59:00", 3602),
+        ],
+        "rb",
+        "1m",
+        "tq",
+        publish=publish,
+        mark_derived_dirty=mark_dirty,
+    )
+
+    rows = parquet_store.load_bars_df("rb", "1m").set_index("ts")
+    assert rows.loc[pd.Timestamp("2026-11-10T14:57:00"), "close"] == 3600.0
+    assert rows.loc[pd.Timestamp("2026-11-10T14:58:00"), "close"] == 3601.0
+    assert rows.loc[pd.Timestamp("2026-11-10T14:57:00"), "source"] == "tq"
+    assert rows.loc[pd.Timestamp("2026-11-10T14:58:00"), "source"] == "tq"
+    # ctp 是更高优先级：TQ 不覆盖，也不触发覆盖 dirty。
+    assert rows.loc[pd.Timestamp("2026-11-10T14:59:00"), "close"] == 3502.0
+    assert rows.loc[pd.Timestamp("2026-11-10T14:59:00"), "source"] == "ctp"
+    assert [name for name, _ in published] == [
+        "md.bar.persist_skipped_existing",
+        "md.bar.tick_overwritten",
+    ]
+    assert dirty == [
+        ("rb", "1m", datetime(2026, 11, 10, 14, 57), "tick_overwritten"),
+        ("rb", "1m", datetime(2026, 11, 10, 14, 58), "tick_overwritten"),
+    ]

@@ -405,3 +405,59 @@ class TestBackfillDirty:
     def test_missing_client_is_failure_not_silent(self) -> None:
         df = pd.DataFrame({"ts": pd.to_datetime(["2026-12-10 14:59"])})
         assert fetch_exhq.mark_backfill_dirty(None, "ap", df) is False
+
+def test_merge_save_does_not_overwrite_tq_or_ctp_same_ts(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """来源优先级 ctp > tq > tdx > legacy：ExHq 同 ts 只覆盖 legacy/tdx，不覆盖 tq/ctp。"""
+    monkeypatch.setattr(fetch_exhq, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(fetch_exhq, "_today", lambda *_a, **_k: pd.Timestamp("2026-11-08"))
+    path = tmp_path / "bars" / "day" / "rb.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 11-04 tq / 11-05 ctp / 11-06 tdx / 11-07 legacy(None) 各有旧行。
+    old = pd.DataFrame(
+        {
+            "symbol": ["rb"] * 4,
+            "interval_minutes": [1440] * 4,
+            "ts": pd.to_datetime(["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07"]),
+            "open": [3000.0, 3001.0, 3002.0, 3003.0],
+            "high": [3010.0, 3011.0, 3012.0, 3013.0],
+            "low": [2990.0, 2991.0, 2992.0, 2993.0],
+            "close": [3005.0, 3006.0, 3007.0, 3008.0],
+            "volume": [10.0, 11.0, 12.0, 13.0],
+            "open_interest": [100.0, 101.0, 102.0, 103.0],
+            "series": ["kq.m@shfe.rb"] * 4,
+            "contract": ["rb2601"] * 4,
+            "source": ["tq", "ctp", "tdx", None],
+        }
+    )
+    old.to_parquet(path, index=False)
+    new = pd.DataFrame(
+        {
+            "symbol": ["rb"] * 4,
+            "interval_minutes": [1440] * 4,
+            "ts": pd.to_datetime(["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07"]),
+            "open": [3100.0, 3101.0, 3102.0, 3103.0],
+            "high": [3110.0, 3111.0, 3112.0, 3113.0],
+            "low": [3090.0, 3091.0, 3092.0, 3093.0],
+            "close": [3105.0, 3106.0, 3107.0, 3108.0],
+            "volume": [20.0, 21.0, 22.0, 23.0],
+            "open_interest": [200.0, 201.0, 202.0, 203.0],
+            "series": ["rbl8"] * 4,
+            "contract": ["rbl8"] * 4,
+            "source": ["tdx"] * 4,
+        }
+    )
+    fetch_exhq.merge_save(new, "rb", "day", replace=False)
+    out = pd.read_parquet(path).set_index(pd.to_datetime(pd.read_parquet(path)["ts"]))
+    # TQ/CTP 行保持原值/来源。
+    assert out.loc[pd.Timestamp("2026-11-04"), "close"] == 3005.0
+    assert out.loc[pd.Timestamp("2026-11-04"), "source"] == "tq"
+    assert out.loc[pd.Timestamp("2026-11-05"), "close"] == 3006.0
+    assert out.loc[pd.Timestamp("2026-11-05"), "source"] == "ctp"
+    # legacy/tdx 旧行可由 ExHq 覆盖并标 tdx。
+    assert out.loc[pd.Timestamp("2026-11-06"), "close"] == 3107.0
+    assert out.loc[pd.Timestamp("2026-11-06"), "source"] == "tdx"
+    assert out.loc[pd.Timestamp("2026-11-07"), "close"] == 3108.0
+    assert out.loc[pd.Timestamp("2026-11-07"), "source"] == "tdx"

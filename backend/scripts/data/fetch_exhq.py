@@ -52,6 +52,7 @@ from futures_trading.processes import derived_repair
 from futures_trading.trading.infrastructure.market_data.parquet_store import (
     BAR_COLUMNS,
     DATA_ROOT,
+    is_import_protected_source,
     load_bars_df,
     normalize_contract_label,
 )
@@ -281,9 +282,22 @@ def merge_save(
         if old is not None and not old.empty:
             old = old.copy()
             old["ts"] = pd.to_datetime(old["ts"])
+            # 来源优先级 ctp > tq > tdx > legacy：已有 TQ/CTP 行不得被 ExHq(TDX)
+            # 以同 ts 覆盖；TDX 只补缺失 ts 或覆盖 legacy/tdx/tick。
+            new_ts = pd.to_datetime(df["ts"])
+            if "source" in old.columns:
+                protected = {
+                    pd.Timestamp(ts)
+                    for ts, src in zip(old["ts"], old["source"], strict=True)
+                    if is_import_protected_source(src)
+                }
+            else:
+                protected = set()
+            incoming = df.loc[~new_ts.isin(protected)].copy()
+            incoming["source"] = "tdx"
             df = (
-                pd.concat([old, df], ignore_index=True)
-                .drop_duplicates(subset=["ts"], keep="last")  # 新拉取（ExHq）优先
+                pd.concat([old, incoming], ignore_index=True)
+                .drop_duplicates(subset=["ts"], keep="last")  # 仅非保护来源被新行覆盖
                 .sort_values("ts")
                 .reset_index(drop=True)
             )
