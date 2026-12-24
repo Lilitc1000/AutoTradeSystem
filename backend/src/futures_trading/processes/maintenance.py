@@ -101,6 +101,7 @@ from futures_trading.common.instrument_registry import (
 from futures_trading.common.trading_calendar import (
     TradingCalendarError,
     is_trading_day,
+    previous_trading_day,
 )
 from futures_trading.processes import (
     bar_series,
@@ -127,6 +128,11 @@ DEFAULT_RUN_AT = (16, 30)  # 每日 16:30
 RUN_AT_ENV = "ATS_MAINTENANCE_RUN_AT"
 FINALIZE_COMMAND = ["python3", "scripts/data/finalize_last_bar.py"]
 TQ_DAY_FALLBACK_COMMAND = ["python3", "scripts/data/backfill.py", "--tq-day-fallback-only", "--target-day"]
+# 最近 TQ 窗口修补（可选，compose 维护服务置 ATS_TQ_RECENT_REPAIR=1）：backfill/ExHq 后
+# 若最近交易日窗口仍有 tick/tdx/legacy/缺 source 行，用 TQ Kline 覆盖并重建派生；
+# --only-non-tq 在纯 TQ 时零 TQ 拉取；失败只告警不阻断 build（本地数据保留，下次重试）。
+TQ_RECENT_REPAIR_ENV = "ATS_TQ_RECENT_REPAIR"
+TQ_RECENT_REPAIR_COMMAND = ["python3", "scripts/data/repair_tq_recent.py", "--only-non-tq", "--start-day"]
 # 收盘后短窗口重试：11:30/15:00/15:15/23:00/01:00/02:30；+30s 首枪，失败按 2/5/10/20/30 分钟重试。
 CLOSE_RETRY_TIMES: tuple[tuple[int, int], ...] = ((11, 30), (15, 0), (15, 15), (23, 0), (1, 0), (2, 30))
 # 跨零点夜盘的收盘窗口：01:00/02:30 的 session anchor 是前一自然日（周五夜盘 → 周六 02:30）。
@@ -737,6 +743,31 @@ def _derived_consistency_gate(
     return True
 
 
+def run_tq_recent_repair(
+    runner: Callable[[list[str]], bool],
+    day: date,
+) -> bool | None:
+    """可选：修复最近 TQ 窗口的混源/tick 残留（env 开关，默认关闭）。
+
+    返回 None 表示未启用；False 表示已启用但修复失败（调用方只告警，不阻断
+    build）；Start-day 取 ``previous_trading_day(day)`` 覆盖前一交易日+当日。
+    """
+    if os.getenv(TQ_RECENT_REPAIR_ENV, "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    try:
+        start_day = previous_trading_day(day)
+    except (TradingCalendarError, ValueError, TypeError):
+        start_day = day - timedelta(days=4)
+    ok = runner([*TQ_RECENT_REPAIR_COMMAND, start_day.isoformat()])
+    if not ok:
+        logger.warning(
+            "tq_recent=FAIL（最近 TQ 窗口回补失败，不阻断 build；保留现有数据，下次维护重试）"
+        )
+    else:
+        logger.info("tq_recent=OK（最近 TQ 窗口无非 TQ 残留或已完成回补）")
+    return ok
+
+
 def run_finalize_once(runner: Callable[[list[str]], bool] = _run) -> bool:
     """执行一次无状态末根补拉；失败只返回 False（调用方决定是否阻断）。
 
@@ -888,6 +919,8 @@ def daily_maintenance(
     #      末根 1m，无状态、不落 pending；失败只日志，不阻断 build。
     #      日常末根由各收盘后短窗口重试补；这里是 16:30 兜底。
     results["finalize"] = run_finalize_once(runner)
+    # 4.6) 可选最近 TQ 窗口修补：必须在全量 build 之前，避免派生基于 TDX/tick 残留。
+    run_tq_recent_repair(runner, day)
     # 5) 大周期由 1m 本地聚合（3m/5m/15m/30m/60m/4h，按 session 边界，
     #    与实时 MultiIntervalAggregator 同口径）。全量 build 与逐品种修复共用
     #    全局构建锁：取锁 → 执行 → 释放；dirty repair 在其后另行取锁，不嵌套。

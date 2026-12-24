@@ -63,6 +63,34 @@ def test_all_steps_ok_runs_in_order() -> None:
     assert actions == ["pause", "resume"]
 
 
+def test_tq_recent_repair_disabled_by_default_and_enabled_by_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """最近 TQ 窗口修补默认关闭（旧测试零额外命令）；env=1 时在 build 前调用并取前一交易日。"""
+    runner = FakeRunner()
+    monkeypatch.delenv(maintenance.TQ_RECENT_REPAIR_ENV, raising=False)
+    assert maintenance.run_tq_recent_repair(runner, TRADING_DAY) is None
+    assert runner.calls == []
+
+    monkeypatch.setenv(maintenance.TQ_RECENT_REPAIR_ENV, "1")
+    assert maintenance.run_tq_recent_repair(runner, TRADING_DAY) is True
+    assert len(runner.calls) == 1
+    cmd = runner.calls[0]
+    assert cmd[:3] == ["python3", "scripts/data/repair_tq_recent.py", "--only-non-tq"]
+    assert cmd[cmd.index("--start-day") + 1] == "2026-11-05"
+
+
+def test_tq_recent_repair_failure_warns_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runner = FakeRunner({"repair_tq_recent.py": False})
+    monkeypatch.setenv(maintenance.TQ_RECENT_REPAIR_ENV, "1")
+    with caplog.at_level(logging.WARNING, logger="maintenance"):
+        assert maintenance.run_tq_recent_repair(runner, TRADING_DAY) is False
+    assert any("tq_recent=FAIL" in rec.getMessage() for rec in caplog.records)
+
+
 def test_backfill_failure_skips_build_and_lifecycle() -> None:
     runner = FakeRunner({"backfill.py": False})
     actions, control = _control()

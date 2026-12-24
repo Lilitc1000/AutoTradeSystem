@@ -69,6 +69,43 @@ def _contract_map() -> MainContractMap:
     return load_contract_map(DATA_ROOT / "main_contract_history.json")
 
 
+def find_non_tq_symbols(symbols: list[str], start_day: date, data_root: Path = DATA_ROOT) -> list[str]:
+    """扫描本地 1m：返回最近窗口（trading_day>=start_day）仍含非 tq 行的品种。
+
+    供 maintenance/调度做低成本前置过滤：纯 TQ 品种不拉 TQ K 线；只有
+    tick/tdx/legacy/缺 source 等残留才进入 repair。读取失败按无可修跳过。
+    """
+    out: list[str] = []
+    for symbol in symbols:
+        path = data_root / "bars" / "1m" / f"{symbol}.parquet"
+        if not path.exists():
+            continue
+        try:
+            df = pd.read_parquet(path, columns=["ts", "source"])
+        except (OSError, ValueError, KeyError):
+            continue
+        if df.empty:
+            continue
+        ts = pd.to_datetime(df["ts"])
+        eve = (ts.dt.hour >= 21).astype(int).astype(str)
+        keys = ts.dt.strftime("%Y-%m-%d") + "|" + eve
+        td_by: dict[str, date] = {}
+        for key in pd.unique(keys):
+            day_text, flag = str(key).split("|")
+            try:
+                td_by[str(key)] = trading_day_of(
+                    datetime.fromisoformat(day_text) + timedelta(hours=21 if flag == "1" else 9)
+                )
+            except (TypeError, ValueError, RuntimeError):
+                continue
+        td = keys.map(td_by)
+        sources = df["source"].where(df["source"].notna(), "legacy").astype(str).str.lower()
+        window = td.map(lambda d: d is not None and d >= start_day)
+        if bool((window & (sources != "tq")).any()):
+            out.append(symbol)
+    return out
+
+
 def _ts_naive(series: pd.Series) -> pd.Series:
     """TQ ns 纪元 → 北京时间 naive Timestamp Series。"""
     stamps = series.map(_to_beijing)
@@ -276,6 +313,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="用 TQ 1m 修复最近窗口并重建派生周期")
     parser.add_argument("--start-day", required=True, help="起始交易日 YYYY-MM-DD（该交易日起全部改由 TQ 权威）")
     parser.add_argument("--symbols", default="", help="逗号分隔品种；默认全部（跳过 NO_SOURCE）")
+    parser.add_argument(
+        "--only-non-tq",
+        action="store_true",
+        help="仅修复本地最近窗口仍含非 TQ 行（tick/tdx/legacy/缺 source）的品种；纯 TQ 时不连 TQ",
+    )
     parser.add_argument("--dry-run", action="store_true", help="只取数/校验，不写文件")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [repair_tq_recent] %(message)s")
@@ -286,6 +328,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     symbols = [s for s in args.symbols.split(",") if s] or sorted(known_symbols())
     symbols = [s for s in symbols if s.upper() not in NO_SOURCE_SYMBOLS]
+    if args.only_non_tq:
+        selected = find_non_tq_symbols(symbols, start_day)
+        if not selected:
+            logger.info("最近窗口（trading_day>=%s）无非 TQ 行，跳过 TQ 回补", start_day)
+            return 0
+        logger.info("仅修复含非 TQ 行的品种：%s", ",".join(selected))
+        symbols = selected
     user, password = _load_credentials()
     if not user or not password:
         logger.error("缺少 TQ 凭证（TQ_USER/TQ_PASS 或 .devcontainer/.env）")

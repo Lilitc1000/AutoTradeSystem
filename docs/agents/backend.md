@@ -421,6 +421,13 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （tq/tdx/legacy/tick），写纯 TQ 1m；保留 fresh 最新 ts 之后的既有行防止覆盖修复期间实时
   新 bar；每品种使用当前时刻取数；随后以首根 TQ 时间为 `replace_start` 调
   `build_intervals.build_symbol` 重建 3m/5m/15m/30m/60m/4h；写前备份/输出 manifest。
+  * `--only-non-tq`：先扫描本地最近窗口 1m，仅对仍含 tick/tdx/legacy/缺 source 的品种
+    拉 TQ；纯 TQ 时不连 TQ 直接退出（maintenance 低成本自动调用）。
+- maintenance 接入（2026-12-25）：`maintenance.py` 在 finalize 之后、全量 build 之前调用
+  `run_tq_recent_repair`（`--only-non-tq --start-day <previous_trading_day(day)>`）；
+  由 `ATS_TQ_RECENT_REPAIR=1` 开启（compose 的 maintenance 服务已配置；默认关闭，旧测试
+  零额外命令）。失败只 WARNING 不阻断 build（本地现有数据保留，下次维护重试）；已重建
+  maintenance 容器确认 env 与代码生效，手动 `--only-non-tq` 在当前纯 TQ 数据上零拉取跳过。
 - 新增 `backend/scripts/data/repair_tdx_history.py`：
   * `--events`：把 TDX L8 日线指纹候选事件写到 `roll_events_validated.json`（仅替换候选
     品种在指定交易日窗口内的事件，其余保留；写前备份并用 `RollBook.load_default` 复验）；
@@ -439,7 +446,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   NO_SOURCE）；修复脚本在夜盘运行中发现并修复了“固定启动 now 会丢失 fresh 边界后新 bar”的
   问题（改为每品种当前 now + 保留 fresh 最大 ts 之后既有行），随后全量复跑至收敛。复核：
   86 个有数据品种最近窗口 1m `bad_src=0`、`series/contract mismatch=0`、**1m 分钟缺口=0**；
-  修复后 repair_worker 不再持续报 `NEEDS_REBUILD`（最后一批告警 01:24:14）。
+  修复后 repair_worker 不再持续报 `NEEDS_REBUILD`（最后一批告警 01:24:14；02:31 ag/au/sc
+  收盘后已自动清 dirty，dirty_symbols=[]、1m/30m/60m/4h 全 tq）。maintenance 自动回补已通过
+  compose env 开启；`--only-non-tq` 扫描无残留时零 TQ 连接。
 - 旧段（2022-12-05～2024-10-24）：替换 390 条旧事件，写入 398 条 TDX 事件
   （`ok_tdx_l8_1m_first_bar` 339、`ok_tdx_daily_only` 59、`tdx_extra` 8）；首根清洗 20 个
   default 品种 74 个交易日 1m 首根 + 444 个派生首根；旧段另有 12 个不可安全修复日跳过。
@@ -477,13 +486,13 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （最近 TQ 窗口来源/缺口）、`repair_tdx_history ... --first-bars`（0 变更/48 skipped）。
 - 注意：`2026-12-25` 为当前日期；2026 数据未用于策略绩效/OOS，只用于行情链路审计。
 
-**仍未完成（见 backlog B-023/B-024/B-025）**：
-- `repair_tq_recent.py` 仍是手动/可调度脚本，未接入 maintenance 自动定时（B-023）；TQ 免费源
-  再次断线/迟到 final 时需人工或有界调度执行，脚本已具备保留实时新行的安全边界。
+**仍未完成（见 backlog B-024/B-025）**：
 - 48 个不可安全自动修复的第一根日（open/close 在日线范围外，含 RS/bb 等日线 high=low 异常）
   保留原值，需要更权威分钟/日线或人工核验（B-024）；2 个旧段 raw5m 边界差异同上。
 - 修复后尚未重跑研究策略绩效（S-02/Box 等）；本轮只完成数据层换月对齐/来源/标签/首根
   验收，绩效口径重跑另立任务以免把数据修复与策略结论混在一起（B-025）。
+- 自动回补为维护时点（16:30 + 收盘短窗口 finalize）兜底，不是盘中逐秒修复；TQ 免费源盘中
+  断线期间页面可能短暂显示 gap/陈旧 bar，收盘后由 finalize/maintenance 收敛。
 
 ## CTP / 交易（踩坑定论）
 

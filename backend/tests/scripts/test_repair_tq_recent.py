@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -85,6 +86,34 @@ def test_build_tq_window_marks_short_coverage() -> None:
     )
     assert stats2["window_short"] is True
     assert out2.empty
+
+
+def test_find_non_tq_symbols_selects_only_window_with_non_tq(tmp_path: Path) -> None:
+    root = tmp_path / "bars" / "1m"
+    root.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"ts": pd.Timestamp("2026-12-09 14:59"), "source": "tdx"},
+            {"ts": pd.Timestamp("2026-12-09 21:00"), "source": "tq"},
+            {"ts": pd.Timestamp("2026-12-10 09:00"), "source": "tick"},
+        ]
+    ).to_parquet(root / "rb.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"ts": pd.Timestamp("2026-12-09 21:00"), "source": "tq"},
+            {"ts": pd.Timestamp("2026-12-10 09:00"), "source": "tq"},
+        ]
+    ).to_parquet(root / "jm.parquet", index=False)
+    pd.DataFrame([{"ts": pd.Timestamp("2026-12-10 09:00"), "source": None}]).to_parquet(
+        root / "CF.parquet", index=False
+    )
+
+    selected = script.find_non_tq_symbols(
+        ["rb", "jm", "CF", "missing"], date(2026, 12, 10), data_root=tmp_path
+    )
+
+    # rb: 窗口内有 tick；CF: 窗口内缺 source 视为 legacy；jm 纯 tq 且窗口前 tdx 不算。
+    assert selected == ["rb", "CF"]
 
 
 def _rtq_fresh(ts: str, close: float, contract: str = "rb2701") -> dict[str, object]:
