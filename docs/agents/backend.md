@@ -390,7 +390,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - **CTP bar 源频道与选源（F-80 扩展，2026-11-22，永久口径）**：`md_gateway` 每账号 tick→1m/派生周期（`ctp_bar_aggregation.py`）发布 `md.bar.ctp.{symbol}` + MD 健康键，**不写 canonical/Parquet**；`tq_stream` 发 `md.bar.tq.{symbol}` 并由 `bar_canonical_arbiter.py` 仲裁 canonical（宽限内真实 CTP final > TQ > TDX，只补缺不覆盖，`source` 列，单 bar 单源不拼接，partial/provisional 不落盘）；LIVE 策略经 `strategy_live_bar_source.py` 只读本账号 CTP 源 bar，无 CTP final 时 TQ final 回退并落 `strategy_order_intents.bar_source=tq_fallback`，无可用 bar 该 `(symbol,timeframe)` 暂停新 OPEN（SIM 仍只 TQ）；保护单 MD/TD 健康独立，TD 不健康 CRITICAL 不报单，MD 不健康且 TQ 同合约新鲜 ≤5s 时仅 **reduce-only**，触发来源落 `protective_orders.trigger_quote_source/ts`。普通开仓/系统平仓仍只认 CTP。SimNow 仿真 bar `canonical_eligible=false` 不入正式历史；**不做交易资格表**。**CTP 末根由本地 `CtpMinuteAggregator.flush_due` 在段末闭合**（无 TQ/CTP finalizer），断线/重启 `reset()` 丢弃未闭合桶、零 tick 不产 final，均为 gap；CTP 历史缺口由 TQ/ExHq backfill 回补，不作为 CTP 实时 final。细节见 `system-trading.md`「CTP bar / 策略选源 / 保护单回退」、`system-trading.md`；真实 T3 待办 `backlog.md §1.4.1`
 - 列表批量行情（2026-11-18，已提交 `75e73a1`）：`tq_stream` 新增单频道 **`md.quotes.batch`**（`_batch_payload`/`QuoteBatchPublisher`）——每 `QUOTE_BATCH_INTERVAL_SECONDS=0.4`（注释口径 200–500ms）汇总全部注册品种一条消息，**内容与上次相同不重发**（收盘/休市/心跳不刷屏），启动 `force=True` 只发一次初值且仍去重；`wait_update(deadline=…)` 取 `min(loop_seconds, 0.4)`，但 1m 聚合/落盘慢路径仍按 1s/5s 节拍，避免 0.4s 唤醒放大 86 品种 pandas 解析。payload 每项为 tick 全字段 + `change/change_pct`（同源 `pre_settlement`）+ `quality/available/executable/live`；**TQ 永不 executable**。质量：**非交易时段（含午休/收盘后）`closed`**、盘中 60s 内 `display_only`、超 60s `stale`、无 last `unavailable`；订阅失败品种输出 `unavailable` 占位保集合稳定。`trading/router/stream.py` 用**精确白名单** `_ALLOWED_MARKET_CHANNELS` 放行（`md.quotes.batch.evil` 等 400 `CHANNEL_NOT_ALLOWED`），不是前缀匹配。
 
-### 最近行情的 TDX/TQ 混源、TQ 断线回补与历史换月修复（2026-12-25）
+### 最近行情 TDX/TQ 混源、TQ 回补与历史换月/标签修复（2026-12-25，含第 2 轮）
 
 **实证根因（不是单纯“免费 TQ 质量差”）**：
 1. `fetch_exhq.merge_save` 旧逻辑 `drop_duplicates(keep="last")`、`import_tdx.merge_fill_only`
@@ -402,58 +402,88 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
    tq_stream 对迟到 final 只写 gap/dirty 不落盘；backfill 只看目标日是否覆盖到 14:55，
    看不到中间分钟缺口；repair_worker 只重建派生、不写 1m；`source=tick` 暂行行若等不到
    TQ final 就永久残留，形成 `REBUILT → NEEDS_REBUILD` 循环。
-3. 2024-10-25～2025-12-31 研究段也不是纯真实合约段：5m 中 `series=*l8` 97.5%、
-   `legacy` 97.5%，`contract` 被 TQ 映射重写导致 97% 行 `contract != series`；后续修复
-   必须按 TDX L8 研究权威统一，不能把该段当真实合约段。
+3. 2024-10-25～2025-12-31 研究段并非纯真实合约段：5m 中 `series=*l8` 97.5%、
+   `legacy` 97.5%，`contract` 被 TQ 映射重写导致大量 `contract != series`；按
+   “真实合约段”直接跑 raw5m 会把 TDX L8 的合约切换误读为逐日真实换月。后续口径：
+   `series`=实际价格来源（`*l8` 或 legacy 具体合约），`contract`=当日 TDX 日线指纹
+   确认的底层合约（与 day 列/换月事件一致）。
 
-**本次代码修复（来源优先级 ctp > tq > tdx > legacy）**：
+**代码修复（来源优先级 ctp > tq > tdx > legacy）**：
 - `parquet_store`：新增 `BAR_TQ_OVERWRITE={tick,tdx,legacy}`、`BAR_IMPORT_PROTECTED={tq,ctp}`、
-  `is_import_protected_source`；`append_bars(overwrite_sources=...)` 允许 `legacy`（旧文件
-  缺 source 行规范化后即 legacy）。
-- `bar_persist.append_canonical_bars`：TQ 定稿可覆盖同 ts 的 tick/tdx/legacy（不再被
-  TDX/legacy 先写锁死），不覆盖 ctp；覆盖触发 `on_overwrote` → derived dirty。
-- `finalize_last_bar`：TQ final 同样可覆盖 tick/tdx/legacy。
+  `is_import_protected_source`；`append_bars(overwrite_sources=...)` 允许 `legacy`。
+- `bar_persist.append_canonical_bars`：TQ 定稿可覆盖同 ts 的 tick/tdx/legacy，不覆盖 ctp；
+  覆盖触发 `on_overwrote` → derived dirty。`finalize_last_bar` 的 TQ final 同样覆盖
+  tick/tdx/legacy。
 - `fetch_exhq.merge_save` / `import_tdx.merge_fill_only`：新 TDX 行只补缺失或覆盖
   legacy/tdx/tick，**绝不覆盖已有 tq/ctp 行**。
-- 新增 `backend/scripts/data/repair_tq_recent.py`：取 TQ `KQ.m` 1m 最近 10000 根 +
+- 新增 `backend/scripts/data/repair_tq_recent.py`：TQ `KQ.m` 1m 最近 10000 根 +
   `main_contract_history` 映射具体合约；删除窗口内（trading_day ≥ `--start-day`）所有旧行
-  （含 tq/tdx/legacy/tick），写纯 TQ 1m；保留 fresh 最新 ts 之后的既有行防止覆盖修复期间
-  实时新 bar；随后对每个品种以首根 TQ 时间为 `replace_start` 调 `build_intervals.build_symbol`
-  重建 3m/5m/15m/30m/60m/4h；写前备份 1m+派生、输出 manifest；默认不删旧段。
-- 新增 `backend/scripts/data/repair_tdx_history.py`：`--events` 把 TDX L8 日线指纹候选事件写到
-  `roll_events_validated.json`（仅替换候选品种在指定日期窗口内的事件，其余保留；写前备份并
-  用生产 `RollBook.load_default` 复验）；`--first-bars` 按日线 high/low 清洗各周期每日首根
-  极值：1m 首根越界 high/low 改为 `max(open,close)`/`min(open,close)`，派生首桶用清洗后的
-  1m 首桶重聚合 high/low；若 open/close 本身在日线范围外则不猜、列入 `skipped_unrepairable`。
-  默认 dry-run，`--apply` 才写；备份 + `audit.json`。
+  （tq/tdx/legacy/tick），写纯 TQ 1m；保留 fresh 最新 ts 之后的既有行防止覆盖修复期间实时
+  新 bar；每品种使用当前时刻取数；随后以首根 TQ 时间为 `replace_start` 调
+  `build_intervals.build_symbol` 重建 3m/5m/15m/30m/60m/4h；写前备份/输出 manifest。
+- 新增 `backend/scripts/data/repair_tdx_history.py`：
+  * `--events`：把 TDX L8 日线指纹候选事件写到 `roll_events_validated.json`（仅替换候选
+    品种在指定交易日窗口内的事件，其余保留；写前备份并用 `RollBook.load_default` 复验）；
+    validation 区分 `ok_tdx_l8_1m_first_bar`（首根 series=*l8 且 open=新合约 TQ open）、
+    `ok_tdx_contract_1m_first_bar`（首根 series=新具体合约且 open 匹配）、`ok_tdx_daily_only`。
+  * `--first-bars`：按日线 high/low 清洗各周期每日首根极值：1m 越界 high/low 改为
+    `max(open,close)`/`min(open,close)`；派生首桶用清洗后的 1m 首桶重聚合；open/close
+    本身在日线范围外的日不猜、列入 `skipped_unrepairable`。
+  * `--labels --inference`：按 TDX 推断的逐交易日底层合约校正 bars 的 `contract` 列；
+    `series` 保持实际价格来源；推断缺失日仅当 day.contract 为具体月份合约时回填
+    （SH 2025-08-20/21 回填 sh601）；不猜、不改 OHLCV/source。
+  全部默认 dry-run、`--apply` 才写；备份 + `audit.json`。
 
 **2026-12-25 已执行（生产数据；备份在 `backend/data/backups/`）**：
 - 最近 TQ 窗口：`repair_tq_recent.py --start-day 2026-12-10` 对 81 个有行情品种执行（跳过 5 个
-  NO_SOURCE）；复核 1m/5m/30m 在 2026-12-10（含 12-09 夜盘 21:00）起 `source=tq` 且
-  `series==contract` 均为具体合约；修复期间实时 tick 行由 TQ final 覆盖（覆盖逻辑已修）。
-  注意：脚本运行中若品种仍在夜盘，单品种 `now` 取当前时间且保留 fresh 边界后新行。
-- 旧段（2022-12-05～2024-10-24）换月事件：替换 390 条旧事件，写入 398 条 TDX 事件：
-  `ok_tdx_l8_1m_first_bar` 339、`ok_tdx_daily_only` 59（含 2 条 L7 1m）、`tdx_extra` 8；
-  非候选品种/2024-10-25 后事件原样保留；事件文件 86 symbols/2675 条。
-- 旧段首根清洗：20 个品种 74 个交易日 1m 首根 + 444 个派生首根重算；12 个交易日
-  （open/close 在日线范围外）跳过不写，列入 `skipped_unrepairable`；复跑 dry-run 为 0 变更、
-  12 skipped（幂等）。
-- 备份：`backups/tdx-history-20261225-010847/`（事件+首根，audit.json）、
-  `backups/tq-repair-20261225-004526/` 及后续 `tq-repair-*`（含 manifest.json）。
+  NO_SOURCE）；修复脚本在夜盘运行中发现并修复了“固定启动 now 会丢失 fresh 边界后新 bar”的
+  问题（改为每品种当前 now + 保留 fresh 最大 ts 之后既有行），随后全量复跑至收敛。复核：
+  86 个有数据品种最近窗口 1m `bad_src=0`、`series/contract mismatch=0`、**1m 分钟缺口=0**；
+  修复后 repair_worker 不再持续报 `NEEDS_REBUILD`（最后一批告警 01:24:14）。
+- 旧段（2022-12-05～2024-10-24）：替换 390 条旧事件，写入 398 条 TDX 事件
+  （`ok_tdx_l8_1m_first_bar` 339、`ok_tdx_daily_only` 59、`tdx_extra` 8）；首根清洗 20 个
+  default 品种 74 个交易日 1m 首根 + 444 个派生首根；旧段另有 12 个不可安全修复日跳过。
+- 真实段（2024-10-25～2025-12-31）：补齐 TQ 具体合约日线至 731 个合约（含真实段 335 个活跃
+  合约全量重拉），TDX L8 日线指纹推断得到 276 个换月；写入 276 条 TDX 事件
+  （208 条 `ok_tdx_contract_1m_first_bar`、68 条 `ok_tdx_l8_1m_first_bar`、5 条 extra：
+  SF 2025-11-14→17 两日回切、si 2025-05-20→21 两日回切、ag 2025-03-19 直接
+  ag2504→ag2506；TQ 两步 ag2504→ag2505→ag2506 中 2 条事件被 TDX 实际底层覆盖）；
+  替换 273 条旧 TQ 事件（含 2024-10-24 夜盘边界）。事件文件最终 86 symbols/2678 条，
+  `RollBook` 可解析、无重复 ts。
+- 真实段首根清洗：3 个品种（lc/ps/si）42 个交易日 1m 首根 + 252 个派生首根；5 个不可安全
+  修复日跳过（RS 4、bb 1）。
+- 全历史非 default 旧段补清洗：14 个品种 81 个交易日 1m 首根 + 480 个派生首根；合并后首根
+  清洗累计 1m 首根 197 日、派生首根 1176 个、**48 个不可安全修复日跳过保留原值**；最终
+  `--first-bars` dry-run 为 0 变更/48 skipped（幂等）。
+- 标签校正：对 default40 在 2022-12-05～2025-12-31 把 `contract` 改为 TDX 日线推断底层
+  合约（`series` 不动）；首轮 8,273,111 行/260 文件（1m 4,970,861、3m 1,657,777、5m 994,705、
+  15m 331,576、30m 173,240、60m 101,661、4h 43,291），SH 缺失推断 2 日回填再改 1,148 行/
+  7 文件；5m 复核 1,772,411 行中与推断不一致 0 行（SH 138 行由 day.contract 回填 sh601）。
+  2026 TQ 段未改动（rb/jm/CF 复核 source 全 tq、series==contract）。
+- 换月对齐复核：真实段 default40 的 5m `contract` 切换 276 个，与 276 条 TDX 验证事件
+  时间/old/new **276/276 完全一致**（此前按 TQ 映射会错位/漏换）；旧段 5m 切换 338/340
+  与验证事件一致，2 个边界差异（al 2023-08-25 23:05 首根、ss 2023-08-22 21:00）源于
+  旧 5m 在该处缺段/起点不同，raw5m 协议按实际 5m 首根取时属预期，已记录不伪造。
+- 备份/审计：`backups/tdx-history-20261225-010847`（旧事件+首根）、`-022225`（真实段
+  事件+首根）、`-022313`（首轮标签）、`-022913`（SH 回填）、`-023134`（旧非 default 首根）；
+  `backups/tq-repair-20261225-004526/004609/011346`（含 manifest.json）。
 
 **验收/测试**：
 - `pytest tests/processes/test_bar_persist.py tests/processes/test_fetch_exhq_script.py
   tests/scripts/test_import_tdx.py tests/infrastructure/test_parquet_store_tick.py
   tests/scripts/test_repair_tq_recent.py tests/scripts/test_repair_tdx_history.py -q`
-- 复核命令：`python3 scripts/data/repair_tq_recent.py --start-day 2026-12-10 --symbols rb --dry-run`
-  （manifest window/rows）；`repair_tdx_history.py ... --first-bars --symbols ...`（dry-run 应 0 变更）。
+- 复核脚本（m0）：`verify_full_repair.py`（事件/RollBook/raw5m/样例标签）、
+  `verify_full_repair2.py`（旧段 raw5m 与 5m 标签全量校验）、`audit_recent_gaps.py`
+  （最近 TQ 窗口来源/缺口）、`repair_tdx_history ... --first-bars`（0 变更/48 skipped）。
+- 注意：`2026-12-25` 为当前日期；2026 数据未用于策略绩效/OOS，只用于行情链路审计。
 
-**仍未完成（见 backlog B-022/B-023）**：
-- 2024-10-25～2025-12-31 真实段尚未按 TDX L8 做全量换月推断/首根清洗/contract-series 统一；
-  当前只修了旧段 2022-12-05～2024-10-24 与最近 TQ 窗口。
-- `repair_tq_recent.py` 目前为手动/可调度脚本，尚未接入 maintenance 定时（接入前注意 TQ 限流与
-  夜盘并发；脚本已做 fresh 边界后新行保留）。
-- 12 个旧段不可安全自动修复日保留原值，需人工/更权威数据核验。
+**仍未完成（见 backlog B-023/B-024/B-025）**：
+- `repair_tq_recent.py` 仍是手动/可调度脚本，未接入 maintenance 自动定时（B-023）；TQ 免费源
+  再次断线/迟到 final 时需人工或有界调度执行，脚本已具备保留实时新行的安全边界。
+- 48 个不可安全自动修复的第一根日（open/close 在日线范围外，含 RS/bb 等日线 high=low 异常）
+  保留原值，需要更权威分钟/日线或人工核验（B-024）；2 个旧段 raw5m 边界差异同上。
+- 修复后尚未重跑研究策略绩效（S-02/Box 等）；本轮只完成数据层换月对齐/来源/标签/首根
+  验收，绩效口径重跑另立任务以免把数据修复与策略结论混在一起（B-025）。
 
 ## CTP / 交易（踩坑定论）
 

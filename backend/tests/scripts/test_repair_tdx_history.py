@@ -44,6 +44,10 @@ def test_event_obj_maps_validations() -> None:
     assert l8["validation"] == "ok_tdx_l8_1m_first_bar"
     assert l8["old_price"] == "100.0" and l8["new_price"] == "110.0"
 
+    concrete = _rtd_event("2024-12-11T21:00:00", "AP501", "AP505")
+    concrete["first_bar_contract"] = "ap505"
+    assert script._event_obj(concrete)["validation"] == "ok_tdx_contract_1m_first_bar"
+
     l7 = _rtd_event("2023-06-27T09:00:00", "ss2307", "ss2308")
     l7["first_bar_contract"] = "ssl7"
     assert script._event_obj(l7)["validation"] == "ok_tdx_daily_only"
@@ -206,6 +210,83 @@ def test_clean_first_bars_clamps_1m_and_recomputes_derived_first_bucket(
     assert (tmp_path / "backup" / "bars" / "1m" / "rb.parquet").exists()
     assert pd.read_parquet(tmp_path / "backup" / "bars" / "1m" / "rb.parquet").iloc[0]["high"] == 120.0
     assert audit["counts"]["derived_bars_changed"] == 2
+
+
+def test_repair_contract_labels_rewrites_only_inferred_days_and_keeps_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(script, "DATA_ROOT", tmp_path)
+    for interval in ("day", "1m", "5m"):
+        (tmp_path / "bars" / interval).mkdir(parents=True, exist_ok=True)
+    # 2024-10-30 不在 inference.labels：用 day.contract 回填；2024-10-29 已在推断里。
+    pd.DataFrame([{"ts": pd.Timestamp("2024-10-30"), "contract": "rb2505"}]).to_parquet(
+        tmp_path / "bars" / "day" / "rb.parquet", index=False
+    )
+    pd.DataFrame(
+        [
+            {"ts": pd.Timestamp("2024-10-24 09:00"), "contract": "rbl8", "series": "rbl8", "open": 1.0},
+            {"ts": pd.Timestamp("2024-10-24 21:00"), "contract": "rbl8", "series": "rbl8", "open": 2.0},
+            {"ts": pd.Timestamp("2024-10-25 09:00"), "contract": "rbl8", "series": "rbl8", "open": 3.0},
+            {"ts": pd.Timestamp("2024-10-28 21:00"), "contract": "rb2505", "series": "rbl8", "open": 4.0},
+            {"ts": pd.Timestamp("2024-10-29 09:00"), "contract": "rbl8", "series": "rb2505", "open": 5.0},
+            {"ts": pd.Timestamp("2024-10-30 09:00"), "contract": "rbl8", "series": "rbl8", "open": 7.0},
+        ]
+    ).to_parquet(tmp_path / "bars" / "1m" / "rb.parquet", index=False)
+    pd.DataFrame(
+        [{"ts": pd.Timestamp("2024-10-29 09:05"), "contract": "rbl8", "series": "rbl8", "open": 6.0}]
+    ).to_parquet(tmp_path / "bars" / "5m" / "rb.parquet", index=False)
+    inference = tmp_path / "inference.json"
+    inference.write_text(
+        json.dumps(
+            {
+                "results": {
+                    "rb": {
+                        "labels": {
+                            "2024-10-24": "rb2410",
+                            "2024-10-25": "rb2501",
+                            "2024-10-28": "rb2501",
+                            "2024-10-29": "rb2505",
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    dry = script.repair_contract_labels(
+        inference,
+        start_day=date(2024, 10, 25),
+        end_day=date(2024, 10, 31),
+        apply=False,
+        backup_dir=tmp_path / "backup",
+        data_root=tmp_path,
+    )
+    assert dry["by_interval"] == {"1m": 4, "5m": 1}
+    assert dry["rows_changed"] == 5
+    assert dry["fallback_days"] == ["rb:2024-10-30=rb2505"]
+    # dry-run 不写：10-24 21:00（归属 10-25）仍是旧 contract。
+    assert pd.read_parquet(tmp_path / "bars" / "1m" / "rb.parquet").iloc[1]["contract"] == "rbl8"
+
+    out = script.repair_contract_labels(
+        inference,
+        start_day=date(2024, 10, 25),
+        end_day=date(2024, 10, 31),
+        apply=True,
+        backup_dir=tmp_path / "backup",
+        data_root=tmp_path,
+    )
+    one = pd.read_parquet(tmp_path / "bars" / "1m" / "rb.parquet")
+    five = pd.read_parquet(tmp_path / "bars" / "5m" / "rb.parquet")
+    # 10-24 日盘（归属 10-24）不在窗口，不改；10-24 夜盘归属 10-25，按推断改 rb2501。
+    assert one["contract"].tolist() == ["rbl8", "rb2501", "rb2501", "rb2505", "rb2505", "rb2505"]
+    assert one["series"].tolist() == ["rbl8", "rbl8", "rbl8", "rbl8", "rb2505", "rbl8"]
+    assert five.iloc[0]["contract"] == "rb2505"
+    assert out["by_interval"] == {"1m": 4, "5m": 1}
+    assert out["fallback_days"] == ["rb:2024-10-30=rb2505"]
+    assert (tmp_path / "backup" / "bars" / "1m" / "rb.parquet").exists()
+    # 备份保留原始 contract。
+    assert pd.read_parquet(tmp_path / "backup" / "bars" / "1m" / "rb.parquet").iloc[1]["contract"] == "rbl8"
 
 
 def test_clean_first_bars_skips_rows_with_open_close_outside_daily(

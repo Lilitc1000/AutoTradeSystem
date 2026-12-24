@@ -32,10 +32,11 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from futures_trading.common.errors import ValidationError
 from futures_trading.common.trading_calendar import trading_day_of
 from futures_trading.trading.application.roll.book import RollBook
-from futures_trading.trading.infrastructure.market_data.parquet_store import BAR_COLUMNS, DATA_ROOT
+from futures_trading.trading.infrastructure.market_data.parquet_store import (
+    BAR_COLUMNS,
+    DATA_ROOT,
+    normalize_contract_label,
+)
 
 logger = logging.getLogger("repair_tdx_history")
 
@@ -115,6 +120,14 @@ def _event_obj(rec: dict[str, Any]) -> dict[str, Any]:
     ):
         validation = "ok_tdx_l8_1m_first_bar"
         note = "TDX L8 daily underlying + 1m first bar open == new contract open"
+    elif (
+        ts_source == "tdx_1m_first_bar"
+        and rec.get("first_open_matches_new")
+        and first_contract
+        and first_contract == str(rec.get("new_contract") or "").lower()
+    ):
+        validation = "ok_tdx_contract_1m_first_bar"
+        note = "1m first-bar series == new concrete contract and open == new TQ open"
     elif ts_source == "tdx_1m_first_bar" and first_contract and "l7" in first_contract:
         validation = "ok_tdx_daily_only"
         note = "TDX L8 daily underlying; 1m is L7 not L8, no L8 minute validation"
@@ -438,12 +451,127 @@ def clean_first_bars(
     }
 
 
+LABEL_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "60m", "4h")
+
+
+def repair_contract_labels(
+    inference_path: Path,
+    *,
+    start_day: date,
+    end_day: date,
+    apply: bool,
+    backup_dir: Path,
+    data_root: Path = DATA_ROOT,
+) -> dict[str, Any]:
+    """把 TDX L8 推断的逐交易日底层合约写回 bars 的 ``contract`` 列。
+
+    ``series`` 保持真实价格来源（``*l8`` 或 legacy 具体合约），不动 OHLCV/source；
+    只把被 TQ 主力映射错误重写的 ``contract`` 校正为 TDX 日线指纹推断的当日
+    底层合约（与 day 列及 TDX 换月事件 old/new 一致），用于恢复换月/raw5m 口径。
+    逐日映射来自 TDX 日线推断（``results[symbol]["labels"]``）；推断缺失的交易日
+    保持原值不改，绝不猜。
+    """
+    raw = json.loads(inference_path.read_text(encoding="utf-8"))
+    results = raw.get("results", raw)
+    if not isinstance(results, dict):
+        raise ValueError("inference JSON 必须含 results 映射")
+    changes: list[dict[str, Any]] = []
+    by_interval: Counter[str] = Counter()
+    by_symbol: Counter[str] = Counter()
+    files_changed = 0
+    fallback_days: list[str] = []
+    concrete_re = re.compile(r"^[a-z]+\d{3,4}$")
+    for sym, info in results.items():
+        if not isinstance(info, dict):
+            continue
+        labels = {str(k): str(v) for k, v in (info.get("labels") or {}).items() if v}
+        # 推断缺失日（如 SH 2025-08-20/21：TDX L8 日线当日 OHLC 与 TQ 具体合约日线
+        # 不一致导致无匹配）用已修复的 day 文件 contract 回填；day.contract 是该日
+        # 实际底层合约，不新建/不猜，仅在确实缺失且为具体月份合约时采用。
+        day_path = data_root / "bars" / "day" / f"{sym}.parquet"
+        if day_path.exists():
+            day_df = pd.read_parquet(day_path, columns=["ts", "contract"])
+            for ts_value, c_value in zip(day_df["ts"], day_df["contract"], strict=True):
+                if c_value is None or (isinstance(c_value, float) and pd.isna(c_value)):
+                    continue
+                ds = str(pd.Timestamp(ts_value).date())
+                c_norm = normalize_contract_label(str(c_value))
+                if ds not in labels and concrete_re.match(c_norm):
+                    labels[ds] = c_norm
+                    fallback_days.append(f"{sym}:{ds}={c_norm}")
+        if not labels:
+            continue
+        for interval in LABEL_INTERVALS:
+            path = data_root / "bars" / interval / f"{sym}.parquet"
+            if not path.exists():
+                continue
+            df = pd.read_parquet(path)
+            if df.empty or "ts" not in df.columns or "contract" not in df.columns:
+                continue
+            ts = pd.to_datetime(df["ts"])
+            eve = (ts.dt.hour >= 21).astype(int).astype(str)
+            keys = ts.dt.strftime("%Y-%m-%d") + "|" + eve
+            td_by_key: dict[str, date] = {}
+            for key in pd.unique(keys):
+                day_text, flag = str(key).split("|")
+                probe = datetime.fromisoformat(day_text) + timedelta(hours=21 if flag == "1" else 9)
+                td_by_key[str(key)] = trading_day_of(probe)
+            td = keys.map(td_by_key)
+            targets = td.map(lambda d, _labels=labels: _labels.get(d.isoformat()) if d is not None else None)
+            target_norm = targets.map(lambda c: normalize_contract_label(str(c)) if c else None)
+            in_window = td.map(lambda d: d is not None and start_day <= d <= end_day)
+            old_norm = df["contract"].astype("string").fillna("").str.strip().str.lower()
+            filled_target = target_norm.fillna("")
+            mask = (
+                in_window.to_numpy()
+                & target_norm.notna().to_numpy()
+                & (old_norm != filled_target).to_numpy()
+            )
+            if not mask.any():
+                continue
+            n = int(mask.sum())
+            sample = df.loc[mask, ["ts", "contract"]].copy()
+            sample["target"] = target_norm[mask].to_numpy()
+            for row in sample.head(3).itertuples(index=False):
+                changes.append(
+                    {
+                        "symbol": sym,
+                        "interval": interval,
+                        "ts": str(row.ts),
+                        "old_contract": str(row.contract),
+                        "new_contract": str(row.target),
+                    }
+                )
+            by_interval[interval] += n
+            by_symbol[sym] += n
+            files_changed += 1
+            if apply:
+                _backup([path], backup_dir)
+                out = df.copy()
+                out.loc[mask, "contract"] = target_norm[mask].to_numpy()
+                _atomic_write_parquet(_ordered(out), path)
+    return {
+        "inference_path": str(inference_path),
+        "start_day": start_day.isoformat(),
+        "end_day": end_day.isoformat(),
+        "apply": apply,
+        "rows_changed": int(sum(by_interval.values())),
+        "files_changed": files_changed,
+        "by_interval": dict(by_interval),
+        "by_symbol": dict(by_symbol),
+        "fallback_days": fallback_days,
+        "sample_changes": changes[:60],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="TDX 历史换月事件写回 + 首根极值清洗")
+    parser = argparse.ArgumentParser(description="TDX 历史换月事件写回 + 首根极值清洗 + 标签校正")
     parser.add_argument("--start-day", required=True, help="起始交易日 YYYY-MM-DD")
     parser.add_argument("--end-day", required=True, help="结束交易日 YYYY-MM-DD")
     parser.add_argument("--events", default="", help="TDX 候选事件 JSON（按品种分组）；空则跳过事件写回")
     parser.add_argument("--first-bars", action="store_true", help="执行换月首根极值清洗")
+    parser.add_argument("--labels", action="store_true", help="按 TDX 日线推断逐交易日校正 bars.contract 标签")
+    parser.add_argument("--inference", default="", help="TDX 推断 JSON（--labels 必需，含 results[sym].labels）")
     parser.add_argument("--symbols", default="", help="首根清洗品种列表；默认全部有 1m/day 的品种")
     parser.add_argument("--skip-events", action="store_true", help="不写事件（仅干跑时也可用）")
     parser.add_argument("--apply", action="store_true", help="真正写盘；默认 dry-run")
@@ -484,6 +612,29 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("首根清洗失败：%s", exc)
             report["first_bars_error"] = f"{type(exc).__name__}: {exc}"
             rc = 1
+    if args.labels:
+        if not args.inference:
+            logger.error("--labels 需要 --inference 推断 JSON")
+            rc = 1
+        else:
+            try:
+                report["labels"] = repair_contract_labels(
+                    Path(args.inference),
+                    start_day=start_day,
+                    end_day=end_day,
+                    apply=args.apply,
+                    backup_dir=backup_dir,
+                )
+                logger.info(
+                    "labels: rows=%s files=%s by_interval=%s",
+                    report["labels"]["rows_changed"],
+                    report["labels"]["files_changed"],
+                    report["labels"]["by_interval"],
+                )
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, ValidationError) as exc:
+                logger.error("标签校正失败：%s", exc)
+                report["labels_error"] = f"{type(exc).__name__}: {exc}"
+                rc = 1
     if args.apply:
         backup_dir.mkdir(parents=True, exist_ok=True)
     report_path = backup_dir / "audit.json" if args.apply else Path("/tmp/tdx_history_audit.json")
