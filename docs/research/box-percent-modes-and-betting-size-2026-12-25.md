@@ -225,3 +225,46 @@ A1/A2 单因素及 A4–A7 的 `risk_percent/margin_percent` 比例会改变“�
 - bootstrap 为 213 回合 i.i.d./block20 重抽，忽略并发持仓相关性、保证金约束、整数手和换月成本时变，终值倍数仅是量级参考，不是可实现收益承诺；`net0/1/2` 成本敏感性见引擎表。
 - 2026 未运行/未读取绩效；B-024 48 个首根保留日边界在本轮全部臂同样存在；所有结果仍 in-sample，Box 的独立验证（Q-05）与 2026 授权状态不变。
 - 参考理论：Kelly (1956) “A New Interpretation of Information Rate”; Thorp (2008) “The Kelly Criterion in Blackjack, Sports Betting, and the Stock Market”; MacLean, Thorp & Ziemba (2011) “The Kelly Capital Growth Investment Criterion”。
+
+## 6. Q-06 修复与 v2 重测（预注册先行；2026-12-25）
+
+### 6.1 修复内容（新不可变版本 v2，v1 保留冻结）
+
+- 策略 `stg-a192b1d6f5dd` 新增 version 2（`current_version=2`，v1 仍可按 `strategy_version=1` 复现/查询）；
+  v2 code_hash `f2fa7f4af828ae9c336ee4300b3b47411a2ccd23e826ce6b77b6ed23af8c27d5`；
+  m0 源码 `probe_strategy_s05r3_q06fix.py`（由已保存 v1 代码精确打补丁，仅 Q-06 逻辑改动）。
+- 改动仅限 R 单位一致性：
+  1. `ctx.open` 后把入场风险预算写入状态：`mine["risk_budget"] = str(risk_budget)`；
+  2. 持仓管理中 `active_risk = Decimal(str(mine.get("risk_budget", risk_amount)))`（旧状态缺失时回退固定
+     `risk_amount`，向后兼容）；
+  3. 保本触发 `floating >= active_risk`、锁利触发 `floating >= active_risk*2.6`、+2R 触发价
+     `risk_price = active_risk/(qty*mult)` 全部改用该入场风险预算。
+- 不入场/退出/过滤/优先级/参数默认值/成本规则改动；`risk_mode=fixed` 时 `risk_budget == risk_amount`，
+  因此固定基线应与 v1 **完全一致**（用于回归验证）。`margin_mode=percent` 仍只决定手数、`risk_mode=percent`
+  决定入场风险预算与止损距离；等比缩放仍需用户同时按比例设置两者（不是本修复要改变的设计）。
+
+### 6.2 预注册重测矩阵（主窗口 2024-11-11～2025-12-31）
+
+| 重测 label | 对应 v1 臂 | v2 参数 | 目的 |
+|---|---|---|---|
+| `postrepair_q06fix_fixed_main` | `postrepair_box_main` | 固定 22k / 固定 200k（无风险 percent） | 回归：须与 v1 固定基线逐项一致；若不一致则停止并排查 |
+| `postrepair_q06fix_risk22_mfix` | `postrepair_pct_risk22_mfix` | percent 2.2% / fixed 200k | Q-06 修复后复测 |
+| `postrepair_q06fix_both_22_20` | `postrepair_pct_both_22_20` | percent 2.2% / percent 20% | 修复后主百分比候选复测 |
+| `postrepair_q06fix_both_10_20` | `postrepair_pct_both_10_20` | percent 1.0% / percent 20% | 修复后复测 |
+| `postrepair_q06fix_both_22_10` | `postrepair_pct_both_22_10` | percent 2.2% / percent 10% | 修复后复测 |
+| `postrepair_q06fix_both_22_30` | `postrepair_pct_both_22_30` | percent 2.2% / percent 30% | 修复后复测 |
+| `postrepair_q06fix_both_22_40` | `postrepair_pct_both_22_40` | percent 2.2% / percent 40% | 修复后复测（探针） |
+| `postrepair_q06fix_scale_025` | `postrepair_pct_scale_025` | percent 0.55% / percent 5% | 等比缩放复测 |
+| `postrepair_q06fix_scale_05` | `postrepair_pct_scale_05` | percent 1.10% / percent 10% | 等比缩放复测 |
+| `postrepair_q06fix_scale_15` | `postrepair_pct_scale_15` | percent 3.30% / percent 30% | 等比缩放复测 |
+| `postrepair_q06fix_scale_20` | `postrepair_pct_scale_20` | percent 4.40% / percent 40% | 等比缩放复测（探针） |
+
+- 全部候选固定 `strategy_version=2`、其余参数/数据/成本/窗口与 v1 臂逐项相同；`postrepair_pct_rfix_m20`
+  （`margin_mode=percent` 但 `risk_mode=fixed`）不在 Q-06 修改路径上，不重复跑，保留 v1 结果作对照
+  （固定基线回归若一致即证明 fixed-risk 路径未变）。
+- 判读：使用与 §2 相同的原 Box 主窗口门槛（1 跳净>0、PF≥1.20、2 跳净>0、DD≤25%、回合≥100、
+  剔除最大月+品种后 1 跳净>0、多空/H1/H2 均正），并逐臂比较 v2 vs v1 的同臂变化；不得因结果调参/改门槛。
+  若任一 v2 臂通过全部主窗口门槛，则按条件追加该臂的全修复窗口探索性扩展（label 加 `_full`）；否则不跑。
+- 仍 in-sample、非 OOS、非实盘就绪；2026 封存。全部 11 个 v2 回测（含固定回归）全部报告，无论好坏。
+- 产物：`m0/runs/postrepair_q06fix_*`、`m0/q06fix_arms_summary.json`；修复前后策略源码/diff 位于 m0，
+  不入库；研究文档提交本地、不 push。
