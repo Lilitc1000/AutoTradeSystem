@@ -13,6 +13,7 @@ import { cloneCondition, conditionToIr, makeGroup, type ConditionNode } from "./
 import { makeStage, ruleTimeframes, stageActions, type StageDraft } from "./strategy_ir_stage";
 import { STAGE_ACTION_LABEL, TIMEFRAME_LABEL, sortTimeframes, type IrCondition, type Timeframe } from "./strategy_ir_types";
 import { intValue } from "./strategy_ir_utils";
+import type { RollingUniversePolicy, StrategyUniverse } from "./rollingUniverse";
 
 export interface StrategyPlanRule {
   id: string;
@@ -24,14 +25,14 @@ export interface StrategyPlanRule {
 export interface StrategyPlan {
   schema_version: number;
   source: "form_generated" | "custom_code";
-  universe: { mode: "symbols"; symbols: string[] };
+  universe: StrategyUniverse;
   timeframes: { execution: string; evaluation: string[] };
   rules: StrategyPlanRule[];
 }
 
 export interface StrategyIr {
   schema_version: number;
-  universe: { mode: "symbols"; symbols: string[] };
+  universe: StrategyUniverse;
   timeframes: { execution: string; evaluation: string[] };
   rules: Record<string, unknown>[];
   position_policy: Record<string, unknown>;
@@ -40,6 +41,9 @@ export interface StrategyIr {
 export interface StrategyBuildInput {
   ruleName: string;
   universe: string[];
+  /** 品种来源：缺省/手动 = 静态品种列表；自动 = 自动跟踪 policy。 */
+  universeMode?: "manual" | "auto";
+  autoPolicy?: RollingUniversePolicy | null;
   trigger: string;
   context: string | null;
   execution: string;
@@ -50,6 +54,17 @@ export interface StrategyBuildResult {
   plan: StrategyPlan;
   ir: StrategyIr;
   ruleTimeframes: string[];
+}
+
+/** 自动跟踪 policy 浅拷贝（分组数组独立）；手动形态逐位保持原结构。 */
+function _cloneAutoPolicy(policy: RollingUniversePolicy): RollingUniversePolicy {
+  return { ...policy, eligibility_groups: [...policy.eligibility_groups] };
+}
+
+/** 草稿品种来源 → PLAN/IR 的 universe；自动来源不发送手动 symbols。 */
+function _resolveUniverse(input: { universe: string[]; universeMode?: "manual" | "auto"; autoPolicy?: RollingUniversePolicy | null }): StrategyUniverse {
+  if (input.universeMode === "auto" && input.autoPolicy) return _cloneAutoPolicy(input.autoPolicy);
+  return { mode: "symbols", symbols: [...input.universe] };
 }
 
 const DEFAULT_POSITION_POLICY: Record<string, unknown> = {
@@ -168,7 +183,7 @@ export function buildStrategyDraft(input: StrategyBuildInput): StrategyBuildResu
   const plan: StrategyPlan = {
     schema_version: 1,
     source: "form_generated",
-    universe: { mode: "symbols", symbols: [...input.universe] },
+    universe: _resolveUniverse(input),
     timeframes: { execution: input.execution, evaluation: timeframes },
     rules: [
       {
@@ -181,7 +196,7 @@ export function buildStrategyDraft(input: StrategyBuildInput): StrategyBuildResu
   };
   const ir: StrategyIr = {
     schema_version: 1,
-    universe: { mode: "symbols", symbols: [...input.universe] },
+    universe: _resolveUniverse(input),
     timeframes: { execution: input.execution, evaluation: timeframes },
     rules: [rule],
     position_policy: { ...DEFAULT_POSITION_POLICY },
@@ -207,6 +222,8 @@ export interface CustomPlanRuleDraft {
 
 export interface CustomDraftInput {
   universe: string[];
+  universeMode?: "manual" | "auto";
+  autoPolicy?: RollingUniversePolicy | null;
   execution: string;
   evaluation: string[];
   rules: CustomPlanRuleDraft[];
@@ -225,7 +242,7 @@ export function buildCustomPlan(input: CustomDraftInput): StrategyPlan {
   return {
     schema_version: 1,
     source: "custom_code",
-    universe: { mode: "symbols", symbols: [...input.universe] },
+    universe: _resolveUniverse(input),
     timeframes: { execution: input.execution, evaluation: sortTimeframes(input.evaluation) },
     rules: input.rules.map((rule) => ({
       id: rule.id.trim(),

@@ -80,7 +80,14 @@ class StrategyOrdersMixin(_StrategyOrdersBase):
 
         async with strategy_live_flush.database.session() as session:
             for intent in requests:
-                reason = "RESTING_TTL_EXPIRED" if intent.ttl_remaining == 0 else "ACTION_CANCEL"
+                # 滚动名单撤单必须写 UNIVERSE_* 原因（设计 §6）；其余保持既有 TTL/ACTION_CANCEL 语义。
+                request_reason = getattr(intent, "cancel_request_reason", None)
+                if intent.ttl_remaining == 0:
+                    reason = "RESTING_TTL_EXPIRED"
+                elif isinstance(request_reason, str) and request_reason.startswith("UNIVERSE_"):
+                    reason = request_reason
+                else:
+                    reason = "ACTION_CANCEL"
                 for order_id in split_order_ids(intent.order_ids):
                     try:
                         await enqueue_cancel(
@@ -124,6 +131,14 @@ class StrategyOrdersMixin(_StrategyOrdersBase):
         positions: list[DerivedPosition] = []
         snapshot_state = ""
         for intent in handed:
+            # 执行层（报单前）第二道滚动名单门禁：信号层被绕过/边界切换/迟到 intent
+            # 一律不得发 OPEN 报单；CLOSE/保护单不受影响。
+            if intent.action == "OPEN":
+                checker = getattr(runtime, "universe_open_denial_current", None)
+                denial = checker(intent.symbol) if callable(checker) else None
+                if denial is not None:
+                    runtime.cancel_execution(intent.intent_key, denial, ts=now)
+                    continue
             # resting LIMIT 必须使用用户限价（不是执行 bar open / CTP 追价）；
             # 普通 next_open/保护单仍按既有统一 limit_price 口径。
             order_limit = (

@@ -31,3 +31,6 @@ tests/persistence/test_alembic_helpers.py
 tests/persistence/test_order_outbox_migration.py
 tests/persistence/test_settlement_fetch_jobs_migration.py
 tests/persistence/test_settlement_fetch_job_profile_migration.py
+
+# Rolling Universe Batch A 迁移（建表/约束/索引/fail-closed 降级）
+tests/persistence/test_universe_migration.py

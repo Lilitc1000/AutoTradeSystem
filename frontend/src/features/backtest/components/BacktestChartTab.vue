@@ -17,6 +17,8 @@ defineProps<{
   error: string | null;
   loading: boolean;
   symbolOptions: { label: string; value: string }[];
+  /** 自动跟踪区间内无曾进入名单/成交品种时的专用空态；手动任务保持原空态。 */
+  emptyText?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -29,7 +31,15 @@ const emit = defineEmits<{
   <div class="chart-head">
     <span class="chart-note"> 买卖点按当前周期定位；买红、卖绿、平仓灰（平多/平空区分），文字白色。 </span>
     <n-space>
-      <n-select :value="symbol" :options="symbolOptions" size="tiny" style="width: 100px" @update:value="emit('symbol-change', $event)" />
+      <n-select
+        :value="symbol"
+        :options="symbolOptions"
+        :disabled="symbolOptions.length === 0"
+        size="tiny"
+        style="width: 100px"
+        data-testid="backtest-chart-symbol"
+        @update:value="emit('symbol-change', $event)"
+      />
       <n-select :value="interval" :options="CHART_INTERVAL_OPTIONS" size="tiny" style="width: 82px" @update:value="emit('interval-change', $event)" />
     </n-space>
   </div>
@@ -47,7 +57,7 @@ const emit = defineEmits<{
   <n-spin :show="loading">
     <div class="backtest-chart">
       <KLineChart v-if="bars.length" :bars="bars" :symbol="symbol" :interval="interval" :markers="markers" :focus-ts="focusTs" :initial-overlay="[]" />
-      <n-empty v-else description="当前周期暂无 K 线数据" class="chart-empty" />
+      <n-empty v-else :description="emptyText || '当前周期暂无 K 线数据'" class="chart-empty" data-testid="backtest-chart-empty" />
     </div>
   </n-spin>
 </template>

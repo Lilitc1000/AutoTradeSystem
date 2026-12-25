@@ -81,19 +81,20 @@ def test_executable_fields_are_rejected_at_top_and_rule() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("mutate", "expected_code"),
     [
-        lambda plan: plan["universe"].update(symbols=[]),
-        lambda plan: plan["universe"].update(symbols=["not-a-symbol"]),
-        lambda plan: plan["universe"].update(symbols=["JR"]),
-        lambda plan: plan["universe"].update(mode="group"),
+        (lambda plan: plan["universe"].update(symbols=[]), "PLAN_UNIVERSE_INVALID"),
+        (lambda plan: plan["universe"].update(symbols=["not-a-symbol"]), "PLAN_UNIVERSE_INVALID"),
+        (lambda plan: plan["universe"].update(symbols=["JR"]), "PLAN_UNIVERSE_INVALID"),
+        # INV-RU-01：非法 mode 属 universe policy 结构/枚举错误（新统一码）。
+        (lambda plan: plan["universe"].update(mode="group"), "UNIVERSE_POLICY_INVALID"),
     ],
 )
-def test_universe_invalid(mutate: Any) -> None:
+def test_universe_invalid(mutate: Any, expected_code: str) -> None:
     plan = _plan()
     mutate(plan)
     exc = _raises(plan)
-    assert exc.code == "PLAN_UNIVERSE_INVALID"
+    assert exc.code == expected_code
     assert exc.path is not None
 
 

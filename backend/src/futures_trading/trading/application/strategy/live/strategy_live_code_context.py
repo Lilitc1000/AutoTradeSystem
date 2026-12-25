@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from futures_trading.common.order_contract import Direction
 
 from .....common.errors import ValidationError
+from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
-from .....strategy_sdk import IndicatorValue, OrderView, PositionView
+from .....strategy_sdk import IndicatorValue, InstrumentView, MembershipView, OrderView, PositionView
 from ....domain.strategy_contract import timeframe_minutes
 from ....domain.strategy_ir.indicators import compute_indicator
 from .strategy_indicator_cache import IndicatorKey
@@ -29,6 +30,9 @@ class _CodeRuntimeView(Protocol):
 
     @property
     def evaluation_timeframes(self) -> tuple[str, ...]: ...
+
+    @property
+    def symbols(self) -> tuple[str, ...]: ...
 
     @property
     def watermark(self) -> datetime | None: ...
@@ -158,6 +162,46 @@ class _CodeContextAccess:
             )
             for symbol, ownership in self._runtime.ownership_view.items()
         ]
+
+    # ---- 滚动名单/品种元数据（static 默认：active=订阅集合，无 exit-only/staged） ----
+
+    def membership(self) -> MembershipView:
+        gate_membership = getattr(self._runtime, "gate_membership", None)
+        if callable(gate_membership) and getattr(self._runtime, "universe", None) is not None:
+            return cast("MembershipView", gate_membership())
+        active = frozenset(str(symbol) for symbol in self._runtime.symbols)
+        return MembershipView(active=active, exit_only=frozenset(), staged=frozenset(), entry_blocked=False)
+
+    def instruments(self) -> dict[str, InstrumentView]:
+        gate_instruments = getattr(self._runtime, "gate_instruments", None)
+        if callable(gate_instruments) and getattr(self._runtime, "universe", None) is not None:
+            return cast("dict[str, InstrumentView]", gate_instruments())
+        result: dict[str, InstrumentView] = {}
+        for symbol in self._runtime.symbols:
+            view = self.instrument(symbol)
+            if view is not None:
+                result[symbol] = view
+        return result
+
+    def instrument(self, symbol: str) -> InstrumentView | None:
+        gate_instruments = getattr(self._runtime, "gate_instruments", None)
+        if callable(gate_instruments) and getattr(self._runtime, "universe", None) is not None:
+            auto_views: dict[str, Any] = gate_instruments()
+            return cast("InstrumentView | None", auto_views.get(str(symbol)))
+        if symbol not in self._runtime.symbols:
+            return None
+        try:
+            instrument = get_instrument(symbol)
+        except KeyError:
+            return None
+        return InstrumentView(
+            symbol=instrument.symbol,
+            name=instrument.name,
+            exchange=instrument.exchange.value,
+            multiplier=instrument.multiplier,
+            tick_size=instrument.tick_size,
+            margin_rate=instrument.margin_rate,
+        )
 
     def orders(self) -> list[OrderView]:
         return [

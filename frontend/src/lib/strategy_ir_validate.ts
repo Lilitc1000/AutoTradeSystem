@@ -31,6 +31,8 @@ export interface DraftIssue {
 export interface StrategyNameInput {
   name: string;
   universe: string[];
+  /** 自动跟踪来源不要求手动品种；跟踪条件由向导字段校验。 */
+  universeMode?: "manual" | "auto";
 }
 
 export function validateBasics(input: StrategyNameInput): DraftIssue[] {
@@ -40,7 +42,7 @@ export function validateBasics(input: StrategyNameInput): DraftIssue[] {
   if (name.length > 40) {
     issues.push({ step: 1, field: "name", message: "策略名称不能超过 40 个字" });
   }
-  if (input.universe.length === 0) {
+  if (input.universeMode !== "auto" && input.universe.length === 0) {
     issues.push({ step: 1, field: "universe", message: "请至少选择一个品种" });
   }
   return issues;
@@ -75,7 +77,8 @@ function _conditionIssues(stage: StageDraft, index: number): DraftIssue[] {
 
 /** 常用策略向导校验（返回全部可定位问题，不只第一条）。 */
 export function validateStrategyDraft(input: StrategyBuildInput, strategyName = ""): DraftIssue[] {
-  const issues = strategyName ? validateBasics({ name: strategyName, universe: input.universe }) : [];
+  const auto = input.universeMode === "auto";
+  const issues = strategyName ? validateBasics({ name: strategyName, universe: input.universe, universeMode: auto ? "auto" : "manual" }) : [];
   if (!input.ruleName.trim()) {
     issues.push({ step: 2, field: "ruleName", message: "请填写规则名" });
   } else if (input.ruleName.trim().length > 40) {
@@ -189,7 +192,8 @@ export function validateStrategyDraft(input: StrategyBuildInput, strategyName = 
 }
 
 export function validateCustomDraft(input: CustomDraftInput, name: string): DraftIssue[] {
-  const issues = validateBasics({ name, universe: input.universe });
+  const auto = input.universeMode === "auto";
+  const issues = validateBasics({ name, universe: input.universe, universeMode: auto ? "auto" : "manual" });
   if (!input.evaluation.length) {
     issues.push({ step: 2, field: "evaluation", message: "请至少选择一个评估周期" });
   } else if (input.evaluation.some((tf) => !isTimeframe(tf))) {

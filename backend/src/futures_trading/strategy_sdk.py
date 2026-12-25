@@ -32,6 +32,8 @@ from futures_trading.common.order_contract import Direction
 
 from .common.errors import ValidationError
 from .common.market_data_dto import Bar
+from .strategy_sdk_views import InstrumentView as InstrumentView
+from .strategy_sdk_views import MembershipView as MembershipView
 from .trading.domain.model.position import Position
 from .trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS
 
@@ -185,6 +187,9 @@ class _RuntimeOps:
         "log",
         "save_state",
         "equity",
+        "membership",
+        "instrument",
+        "instruments",
     )
 
     bars: Callable[..., Any]
@@ -198,6 +203,9 @@ class _RuntimeOps:
     log: Callable[..., Any]
     save_state: Callable[..., Any]
     equity: Callable[[], Any]
+    membership: Callable[[], Any]
+    instrument: Callable[..., Any]
+    instruments: Callable[[], Any]
 
     def __init__(self, runtime: Any) -> None:
         def bars(symbol: str, timeframe: str, n: int) -> Any:
@@ -238,6 +246,32 @@ class _RuntimeOps:
                 raise SdkPrivateAccessError("运行时未提供账户权益")
             return value
 
+        def membership() -> Any:
+            method = getattr(runtime, "membership", None)
+            if callable(method):
+                return method()
+            raw_symbols = getattr(runtime, "symbols", None)
+            if callable(raw_symbols):
+                raw_symbols = raw_symbols()
+            try:
+                active = frozenset(str(item) for item in (raw_symbols or ()))
+            except TypeError:
+                active = frozenset()
+            return MembershipView(active=active)
+
+        def instruments() -> Any:
+            method = getattr(runtime, "instruments", None)
+            if callable(method):
+                return method()
+            raw = method if isinstance(method, Mapping) else {}
+            return {str(key): value for key, value in raw.items()}
+
+        def instrument(symbol: str) -> Any:
+            method = getattr(runtime, "instrument", None)
+            if callable(method):
+                return method(symbol)
+            return instruments().get(str(symbol))
+
         self.bars = bars
         self.indicator = indicator
         self.position = position
@@ -249,6 +283,9 @@ class _RuntimeOps:
         self.log = log
         self.save_state = save_state
         self.equity = equity
+        self.membership = membership
+        self.instrument = instrument
+        self.instruments = instruments
 
 
 class CodeContext:
@@ -283,6 +320,9 @@ class CodeContext:
             "orders",
             "state",
             "equity",
+            "membership",
+            "instrument",
+            "instruments",
             "set_phase",
             "set_reason",
             "open",
@@ -407,6 +447,24 @@ class CodeContext:
         """只读账户权益（含浮盈；回测=BacktestBroker.equity）。"""
         ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
         return Decimal(str(ops.equity()))
+
+    # ---- 滚动名单/品种元数据（只读） ----
+
+    def membership(self) -> MembershipView:
+        """当前生效/仅平仓/预置待生效名单与全局阻断标记（只读不可变视图）。"""
+        ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
+        return cast(MembershipView, ops.membership())
+
+    def instrument(self, symbol: str) -> InstrumentView | None:
+        """已订阅/已纳入品种的只读元数据；未知品种返回 None（不报错、不建仓）。"""
+        ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
+        return cast(InstrumentView | None, ops.instrument(str(symbol)))
+
+    def instruments(self) -> Mapping[str, InstrumentView]:
+        """当前 active ∪ exit-only ∪ staged 符号的全集元数据（只读 MappingProxy）。"""
+        ops = cast(_RuntimeOps, object.__getattribute__(self, "_ops"))
+        raw = cast(Mapping[str, InstrumentView], ops.instruments())
+        return MappingProxyType(dict(raw))
 
     # ---- 阶段/原因 ----
 
@@ -1030,8 +1088,10 @@ __all__ = [
     "Bar",
     "CodeContext",
     "IndicatorValue",
+    "InstrumentView",
     "IntentAction",
     "LoadedStrategy",
+    "MembershipView",
     "OrderView",
     "PositionView",
     "SdkPrivateAccessError",

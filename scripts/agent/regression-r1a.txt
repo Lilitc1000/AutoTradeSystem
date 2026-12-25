@@ -98,3 +98,14 @@ tests/application/test_strategy_live_runtime_b8c4.py
 tests/application/test_strategy_live_runtime_bwrap.py
 tests/processes/test_manual_close_runner_completion.py
 tests/processes/test_manual_close_runner_protective.py
+
+# Rolling Universe Batch A（domain policy / strict resolver / SDK + auto dry-run）
+tests/domain/test_universe_policy.py
+tests/application/test_universe_resolver.py
+tests/application/test_universe_sdk.py
+
+# Rolling Universe Batch B（auto 回测时间轴/流式重放/门禁/报告）
+tests/application/test_rolling_backtest.py
+
+# Rolling Universe Batch C（auto live 门禁/staging/E 首根/exit-only/陈旧 gate）
+tests/processes/test_universe_live_runtime.py

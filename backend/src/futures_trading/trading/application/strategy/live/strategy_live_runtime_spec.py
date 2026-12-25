@@ -15,6 +15,7 @@ from .....strategy_sdk import SdkPrivateAccessError, strategy_class_names, valid
 from ....domain.strategy_contract import StrategyContractViolation
 from ....domain.strategy_ir.validator import validate_ir
 from ....domain.strategy_plan.validator import validate_plan
+from ....domain.universe import LiveUniverse
 from .strategy_live_code_core import CodeLiveRuntime
 from .strategy_live_ir_core import IrLiveRuntime
 from .strategy_live_runtime_helpers import _entrypoint_map, _runtime_config_from_plan, _string_dict
@@ -274,13 +275,14 @@ def create_live_runtime(
     *,
     bars: Mapping[tuple[str, str], Sequence[Bar]] | None = None,
     instruments: Mapping[str, Instrument] | None = None,
+    universe: LiveUniverse | None = None,
 ) -> IrLiveRuntime | CodeLiveRuntime:
     """按 kind 构造 replay/sandbox 运行时；LEGACY 在此之前已被拒绝。"""
     bar_map = {key: list(value) for key, value in (bars or {}).items()}
     if spec.kind == LIVE_KIND_IR:
-        return IrLiveRuntime(spec, bars=bar_map, instruments=instruments)
+        return IrLiveRuntime(spec, bars=bar_map, instruments=instruments, universe=universe)
     if spec.kind == LIVE_KIND_CODE:
-        return CodeLiveRuntime(spec, bars=bar_map)
+        return CodeLiveRuntime(spec, bars=bar_map, universe=universe)
     raise StrategyContractViolation(
         "LIVE_RUNTIME_KIND_INVALID",
         f"未知的运行时 kind：{spec.kind!r}",

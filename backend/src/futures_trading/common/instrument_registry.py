@@ -18,6 +18,15 @@ from .instrument import ContractStatus, Exchange, Instrument
 # 取数与缺口/覆盖检查统一引用本常量，避免多处复制后口径漂移。
 NO_SOURCE_SYMBOLS = frozenset({"JR", "LR", "PM", "RI", "WH"})
 
+
+class InstrumentCatalogUnavailable(RuntimeError):
+    """严格目录不可用：文件缺失/不可读/解析失败/条目无法完整构建。
+
+    市场页旧行为（``_load_catalog`` 空表/内置兜底）保持不变；滚动名单自动跟踪
+    必须 fail-closed，禁止把空目录或仅内置表当完整目录评估。
+    """
+
+
 # symbol -> (name, exchange, multiplier, tick_size, margin_rate)
 _SPECS: dict[str, tuple[str, Exchange, Decimal, Decimal, Decimal]] = {
     "rb": ("螺纹钢", Exchange.SHFE, Decimal("10"), Decimal("1"), Decimal("0.12")),
@@ -57,6 +66,61 @@ def _load_catalog() -> dict[str, dict[str, str]]:
 
 
 _CATALOG: dict[str, dict[str, str]] = _load_catalog()
+
+
+def load_strict_catalog() -> dict[str, dict[str, str]]:
+    """严格读取并校验 ``instrument_catalog.json``（滚动名单专用入口）。
+
+    与 ``_load_catalog`` 不同：缺失/不可读/JSON 解析失败/空对象/条目结构或
+    数值非法均抛 ``InstrumentCatalogUnavailable``，绝不回退内置表或空目录。
+    只读校验，不改变市场页使用的进程级 ``_CATALOG`` 缓存。
+    """
+    path = Path(__file__).with_name("instrument_catalog.json")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InstrumentCatalogUnavailable(f"品种目录不可读：{path.name}（{type(exc).__name__}）") from exc
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise InstrumentCatalogUnavailable(f"品种目录解析失败：{path.name}（{exc}）") from exc
+    if not isinstance(raw, dict) or not raw:
+        raise InstrumentCatalogUnavailable("品种目录为空或不是 JSON 对象")
+    validated: dict[str, dict[str, str]] = {}
+    for symbol, item in raw.items():
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise InstrumentCatalogUnavailable("品种目录包含空/非法 symbol")
+        if not isinstance(item, dict):
+            raise InstrumentCatalogUnavailable(f"品种目录条目 {symbol} 不是对象")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise InstrumentCatalogUnavailable(f"品种目录条目 {symbol} 缺少 name")
+        exchange = str(item.get("exchange", "")).upper()
+        if exchange not in Exchange.__members__:
+            raise InstrumentCatalogUnavailable(f"品种目录条目 {symbol} 的 exchange 非法：{item.get('exchange')!r}")
+        for field_name in ("multiplier", "tick_size", "margin_rate"):
+            try:
+                number = Decimal(str(item.get(field_name)))
+            except (ArithmeticError, ValueError) as exc:
+                raise InstrumentCatalogUnavailable(
+                    f"品种目录条目 {symbol} 的 {field_name} 非法：{item.get(field_name)!r}"
+                ) from exc
+            if not number.is_finite() or number <= 0:
+                raise InstrumentCatalogUnavailable(
+                    f"品种目录条目 {symbol} 的 {field_name} 必须为正数：{item.get(field_name)!r}"
+                )
+        validated[symbol] = {str(key): value for key, value in item.items()}
+    # 内置表也必须可完整构建（乘数/最小变动/保证金率为正）。
+    for symbol, spec in _SPECS.items():
+        if not symbol or spec[2] <= 0 or spec[3] <= 0 or spec[4] <= 0:
+            raise InstrumentCatalogUnavailable(f"内置品种元数据非法：{symbol}")
+    return validated
+
+
+def strict_known_symbols(catalog: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """严格目录快照对应的品种并集（内置 + 已校验 catalog，排序去重）。"""
+    raw = load_strict_catalog() if catalog is None else catalog
+    return sorted(set(_SPECS) | set(raw))
 
 
 def _spec_of(symbol: str) -> tuple[str, Exchange, Decimal, Decimal, Decimal] | None:

@@ -193,7 +193,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
             for (symbol, timeframe), items in self._bars.items()
             if timeframe in self._evaluation_tfs
         ]
-        return {
+        payload: dict[str, object] = {
             "instance_id": self.spec.instance_id,
             "code": self.spec.code,
             "entrypoints": dict(self.spec.code_entrypoints),
@@ -203,6 +203,14 @@ class CodeSandboxMixin(_CodeSandboxBase):
             "evaluation_timeframes": list(self._evaluation_tfs),
             "history": history,
         }
+        # C 批：auto 的只读 membership/instruments 快照随 init 下发（static 语义等价旧默认）。
+        membership = getattr(self, "gate_membership", None)
+        instruments = getattr(self, "gate_instruments", None)
+        if callable(membership):
+            payload["universe"] = membership().to_payload()
+        if callable(instruments):
+            payload["instruments"] = {symbol: view.to_payload() for symbol, view in instruments().items()}
+        return payload
 
     async def evaluate_signal_bar(self, bar: Bar, rule_id: str) -> None:
         """生产 SIM：沙箱存在时在 bwrap worker 内执行；否则走父进程 replay 路径。"""
@@ -263,7 +271,7 @@ class CodeSandboxMixin(_CodeSandboxBase):
             }
             for intent in self._book.pending_intents
         ]
-        return {
+        context: dict[str, object] = {
             "positions": positions,
             "orders": orders,
             "state": dict(state),
@@ -276,6 +284,13 @@ class CodeSandboxMixin(_CodeSandboxBase):
             "equity": str(self.spec.initial_capital),
             "available_margin": str(self.spec.initial_capital),
         }
+        membership = getattr(self, "gate_membership", None)
+        instruments = getattr(self, "gate_instruments", None)
+        if callable(membership):
+            context["universe"] = membership().to_payload()
+        if callable(instruments):
+            context["instruments"] = {symbol: view.to_payload() for symbol, view in instruments().items()}
+        return context
 
     async def _apply_worker_result(
         self,

@@ -12,6 +12,7 @@ from typing import Any
 from .....common.errors import ValidationError
 from .....strategy_sdk import SdkPrivateAccessError, code_hash, strategy_class_names, validate_strategy_code
 from ....domain.strategy_contract import EXECUTION_TIMEFRAMES, SUPPORTED_TIMEFRAMES, timeframe_minutes
+from ....domain.universe import is_auto_universe
 from .. import default_strategies as default_strategies
 from ..live.strategy_ir_validate import validate_ir_payload, validate_plan_payload
 from .schema import StrategyContractError, merge_template_params, validate_schema_labels
@@ -309,13 +310,16 @@ def require_str(value: object, name: str) -> str:
 def plan_subscriptions(plan: dict[str, Any] | None) -> list[dict[str, str]]:
     """从 PLAN 推导实例订阅：universe.symbols × (evaluation ∪ execution)。
 
-    这是 IR/CODE 实例订阅的唯一来源（设计 §9.1）；前端不得写死 ``rb@15m``，
-    也不得按自己的周期集合提交不同订阅。PLAN 缺失/字段不完整返回空列表，
-    由调用方 fail-closed。
+    这是 IR/CODE static 实例订阅的唯一来源（设计 §9.1）；前端不得写死
+    ``rb@15m``，也不得按自己的周期集合提交不同订阅。auto_turnover 返回空
+    （成员/订阅由实例 universe state 维护）；static 仍由 PLAN symbols 推导。
+    PLAN 缺失/字段不完整返回空列表，由调用方 fail-closed。
     """
     if not isinstance(plan, dict):
         return []
     universe = plan.get("universe")
+    if is_auto_universe(universe):
+        return []
     symbols: list[str] = []
     if isinstance(universe, dict):
         raw_symbols = universe.get("symbols")
@@ -332,6 +336,19 @@ def plan_subscriptions(plan: dict[str, Any] | None) -> list[dict[str, str]]:
             intervals.append(execution)
     intervals = list(dict.fromkeys(intervals))
     return [{"symbol": symbol, "interval": interval} for symbol in dict.fromkeys(symbols) for interval in intervals]
+
+
+def plan_static_symbols(plan: dict[str, Any] | None) -> list[str]:
+    """从 PLAN 取 static universe.symbols；auto_turnover 返回空（成员在 state）。"""
+    if not isinstance(plan, dict):
+        return []
+    universe = plan.get("universe")
+    if is_auto_universe(universe) or not isinstance(universe, dict):
+        return []
+    raw_symbols = universe.get("symbols")
+    if not isinstance(raw_symbols, list):
+        return []
+    return [str(symbol) for symbol in raw_symbols if str(symbol).strip()]
 
 
 def subscription_set(items: list[dict[str, str]]) -> set[tuple[str, str]]:
@@ -369,6 +386,7 @@ __all__ = [
     "normalize_code_entrypoints",
     "normalize_strategy_mode",
     "parse_subscriptions",
+    "plan_static_symbols",
     "plan_subscriptions",
     "prepare_contract",
     "prepare_template_contract",

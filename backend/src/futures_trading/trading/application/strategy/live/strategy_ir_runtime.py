@@ -550,6 +550,52 @@ class IrRuntime(
             and all(profile.source is CostSource.BROKER_SETTLEMENT for profile in profiles),
         }
 
+    # ---- 滚动回测公开适配接口（exit-only 释放判据/持仓摘要/warmup 预登记） ----
+
+    def exit_only_release_reasons(self, symbol: str) -> tuple[str, ...]:
+        """exit-only 释放前需等待的本实例原因（归属/持仓/未决 intent/保护单/未决换月）。"""
+        reasons: list[str] = []
+        ownership = self._ownership.get(symbol)
+        if ownership is not None and ownership.remaining_qty > ZERO:
+            reasons.append("POSITION_OPEN")
+        if any(position.symbol == symbol and position.quantity > ZERO for position in self._positions.values()):
+            reasons.append("BROKER_POSITION_OPEN")
+        if any(intent.symbol == symbol and intent.status == "PENDING" for intent in self._pending.values()):
+            reasons.append("PENDING_INTENT")
+        if symbol in self._protections:
+            reasons.append("PROTECTIVE_ORDER")
+        if self._pending_rolls.get(symbol):
+            reasons.append("PENDING_ROLL")
+        return tuple(reasons)
+
+    def exit_only_position(self, symbol: str) -> dict[str, str] | None:
+        """当前活动归属的持仓摘要（direction/quantity/contract）；无持仓返回 None。"""
+        ownership = self._ownership.get(symbol)
+        if ownership is None or ownership.remaining_qty <= ZERO:
+            return None
+        return {
+            "direction": str(ownership.direction),
+            "quantity": str(ownership.remaining_qty),
+            "contract": str(ownership.contract),
+        }
+
+    def preload_warmup_bars(self, bars: Sequence[Bar]) -> int:
+        """滚动回测 warmup：只登记已闭合 bar 到指标缓存（不产生事件/订单/状态机）。
+
+        暂时不检查事件水位（warmup 早于回测起点）；不写 pending/ownership/成交，
+        不调用规则求值。返回实际登记根数。
+        """
+        saved = self._watermark
+        self._watermark = None
+        count = 0
+        try:
+            for bar in bars:
+                if bar.final is True and self.register_bar(bar):
+                    count += 1
+        finally:
+            self._watermark = saved
+        return count
+
     def finalize(self) -> None:
         """回测结束：所有未到执行窗口的 intent 一律取消（不跨 bar 保留）。"""
         for intent in list(self._pending.values()):

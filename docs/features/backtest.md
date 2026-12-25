@@ -56,6 +56,7 @@
 
 ## 已知限制/例外
 
+- **自动跟踪名单（Rolling Universe）A 批未接入回测/扫描**：`auto_turnover` 策略版本目前可以通过保存/校验/详情读取（PLAN 与 IR 的 `universe` 为 auto policy，`required_data=[]` 且 `dynamic_required_data=true`）；但 A 批**未实现 auto 回测与 `/scan` 的动态成员重建/流式 replay**，也未实现扫描对 auto 一律 422 的最终门禁细节；当前不要把 auto 策略当作可回测/可扫描。旧 static PLAN 的回测/报告/扫描行为与 hash 不变；后续 B 批接入时 auto 回测必须按交易日历逐日重建名单、不得回退默认40、不得把 `required_data=[]` 当无需数据。
 - **预热边界**：预热只取回测区间之前的真实历史；若 `start_date` 早于该周期数据起点（如旧样本 2022-12 的 day/30m 全品种覆盖不足），该周期仍会预热不足，不能补造；预热 bar 不参与撮合/权益/roll 事件计数；目前仅 CODE 回测支持，`/scan` 与 IR 不支持。
 - **回测规模/内存边界**：`Bar` 为 `slots=True`（降低单根内存）；CODE 回测/扫描沙箱上限 **3072MB**（容器内存 4GB）。当前实测 **30 品种全年 5m 单次可跑**、**8 品种全年 1m 可跑**；30 品种全年 1m 单次仍超出 3GB（分 4 批 1m 可行但未全量验证）。大样本建议按 8/8/8/6 分批；内存失败表现为沙箱 `MemoryError` → 任务 `FAILED`。
 - **任务列表只显示最近 50 条**：前端固定 `limit=50`，没有分页、搜索、按状态筛选或删除；更早任务无法从 UI 打开（`api/backtest.ts` 的 `runs(limit=50)`）。后端支持 `limit` 1–200，但页面未暴露。

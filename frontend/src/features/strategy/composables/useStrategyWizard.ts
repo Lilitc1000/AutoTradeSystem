@@ -14,6 +14,15 @@ import { computed, h, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { NTag, useMessage, type TreeSelectOption } from "naive-ui";
 import { StrategyApiError, strategiesApi, type StrategyDetail, type StrategyTemplate } from "../../../api/strategies";
+import {
+  ROLLING_FIELD_KEYS,
+  ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
+  rollingPlanPreviewText,
+  rollingPolicySummary,
+  type RollingUniversePolicy,
+  type UniverseSource,
+} from "../../../lib/rollingUniverse";
+import { useRollingUniverseDraft } from "./useRollingUniverseDraft";
 import { marketApi, type InstrumentItem, type LiquidityMeta, type RetailGrade } from "../../../api/market";
 import { errorText } from "../../../lib/errors";
 import {
@@ -79,6 +88,8 @@ const PRESET_LIST: PresetKind[] = ["single", "direction", "multi"];
 interface WizardBuildInput {
   ruleName: string;
   universe: string[];
+  universeMode: "manual" | "auto";
+  autoPolicy: RollingUniversePolicy | null;
   trigger: string;
   context: string | null;
   execution: string;
@@ -99,6 +110,16 @@ export function useStrategyWizard() {
   const showIssues = ref(false);
   const checking = ref(false);
   const checkState = ref<{ ok: boolean; text: string; warnings: string[] } | null>(null);
+
+  /* ---------------- 自动跟踪草稿与参考名单 ---------------- */
+  const rolling = useRollingUniverseDraft();
+  const isAutoUniverse = computed(() => rolling.source.value === "auto");
+
+  function setUniverseSource(value: UniverseSource): void {
+    if (rolling.source.value === value) return;
+    checkState.value = null;
+    rolling.setSource(value);
+  }
 
   /* ---------------- 品种树 ---------------- */
   const instruments = ref<InstrumentItem[]>([]);
@@ -168,6 +189,7 @@ export function useStrategyWizard() {
     return templates.value.find((item) => item.id === key) ?? null;
   });
   const isTemplate = computed(() => selectedTemplate.value !== null);
+  const templateAutoBlocked = computed(() => isTemplate.value && isAutoUniverse.value);
 
   const commonOptions = computed(() => [
     ...PRESET_LIST.map((value) => ({
@@ -285,14 +307,22 @@ export function useStrategyWizard() {
   /* ---------------- 校验 ---------------- */
   const customDraftInput = computed(() => ({
     universe: universe.value,
+    universeMode: rolling.source.value,
+    autoPolicy: rolling.validPolicy.value,
     execution: customExecution.value,
     evaluation: customEvaluation.value,
     rules: customRules.value,
   }));
 
+  /** 自动跟踪条件的字段级问题（步骤 1）；手动来源不产生。 */
+  function _rollingIssues(): DraftIssue[] {
+    if (!isAutoUniverse.value) return [];
+    return rolling.issues.value.map((item) => ({ step: 1 as const, field: item.field, message: item.message }));
+  }
+
   const issues = computed<DraftIssue[]>(() => {
     if (creationMode.value === "custom") {
-      const list = validateCustomDraft(customDraftInput.value, name.value);
+      const list = [..._rollingIssues(), ...validateCustomDraft(customDraftInput.value, name.value)];
       if (!customCode.value.trim()) {
         list.push({ step: 3, field: "code", message: "策略代码不能为空" });
       }
@@ -308,7 +338,8 @@ export function useStrategyWizard() {
       return list;
     }
     if (isTemplate.value) {
-      const list = validateBasics({ name: name.value, universe: universe.value });
+      const list = validateBasics({ name: name.value, universe: universe.value, universeMode: isAutoUniverse.value ? "auto" : "manual" });
+      if (isAutoUniverse.value) list.push(..._rollingIssues(), { step: 1, field: "universe_source", message: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT });
       // 模板创建由后端从模板自动生成 PLAN + entrypoints（kind=CODE），前端不提交 PLAN。
       if (templateMissing.value.length > 0) {
         list.push({ step: 1, message: "该模板有参数缺少显示名称，暂时无法创建" });
@@ -321,7 +352,7 @@ export function useStrategyWizard() {
       return list;
     }
     const input = buildInput();
-    return validateStrategyDraft(input, name.value);
+    return [..._rollingIssues(), ...validateStrategyDraft(input, name.value)];
   });
 
   function issuesFor(target: number): DraftIssue[] {
@@ -352,6 +383,8 @@ export function useStrategyWizard() {
     return {
       ruleName: ruleName.value,
       universe: universe.value,
+      universeMode: rolling.source.value,
+      autoPolicy: rolling.validPolicy.value,
       trigger: trigger.value,
       context: contextTf.value,
       execution: execution.value,
@@ -361,9 +394,22 @@ export function useStrategyWizard() {
 
   const built = computed(() => buildStrategyDraft(buildInput()));
   const chain = computed(() => strategyChain(buildInput()));
+  /** 确认页/计划预览的自动跟踪文案（含条件摘要）。 */
+  const autoPolicySummary = computed(() => (rolling.policy.value ? rollingPolicySummary(rolling.policy.value) : ""));
+  const autoPlanPreview = computed(() => {
+    const custom = creationMode.value === "custom";
+    return rollingPlanPreviewText(rolling.policy.value, {
+      evaluation: custom ? customEvaluation.value.join(" / ") || "未选择" : built.value.ruleTimeframes.join(" / "),
+      execution: custom ? customExecution.value : execution.value,
+      ruleCount: custom ? customRules.value.length : 1,
+    });
+  });
+
   const customPlan = computed(() =>
     buildCustomPlan({
       universe: universe.value,
+      universeMode: rolling.source.value,
+      autoPolicy: rolling.validPolicy.value,
       execution: customExecution.value,
       evaluation: customEvaluation.value,
       rules: customRules.value,
@@ -443,7 +489,10 @@ export function useStrategyWizard() {
   function _pathField(path: string | null): string | null {
     if (!path) return null;
     const pointer = path.startsWith("/") ? path : `/${path}`;
-    if (pointer === "/universe" || pointer === "/plan/universe") return "universe";
+    if (pointer.includes("/universe/window_trading_days")) return "window_trading_days";
+    if (pointer.includes("/universe/min_avg_turnover_yuan")) return "min_avg_turnover_yuan";
+    if (pointer.includes("/universe/eligibility_groups")) return "eligibility_groups";
+    if (pointer === "/universe" || pointer === "/plan/universe") return isAutoUniverse.value ? "universe_source" : "universe";
     if (pointer === "/name" || pointer === "/plan/name") return "name";
     if (pointer.includes("/timeframes/execution") || pointer.endsWith("/execution")) {
       return "execution";
@@ -499,6 +548,11 @@ export function useStrategyWizard() {
       if (first) await gotoIssue(first);
       return;
     }
+    if (isTemplate.value && isAutoUniverse.value) {
+      submitError.value = ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT;
+      await gotoIssue({ step: 1, field: "universe_source", message: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT });
+      return;
+    }
     submitting.value = true;
     try {
       let created: StrategyDetail;
@@ -535,7 +589,7 @@ export function useStrategyWizard() {
           mode: "IR",
           plan,
           ir: ir as unknown as Record<string, unknown>,
-          universe: universe.value,
+          universe: isAutoUniverse.value ? [] : universe.value,
         });
       }
       message.success("策略已创建，版本 1 已冻结");
@@ -543,6 +597,17 @@ export function useStrategyWizard() {
     } catch (e) {
       submitError.value = _friendlyError(e);
       if (e instanceof StrategyApiError) {
+        const rollingField = rolling.applyServerError(e);
+        if (rollingField) {
+          submitError.value = rolling.errors.value[rollingField] ?? "自动跟踪条件有误，请检查后重试。";
+          await gotoIssue({ step: 1, field: ROLLING_FIELD_KEYS[rollingField], message: submitError.value });
+          return;
+        }
+        if (isAutoUniverse.value && (Boolean(e.code?.startsWith("UNIVERSE_")) || (e.path ?? "").includes("/universe"))) {
+          submitError.value = "自动跟踪条件无效，请检查后重试。";
+          await gotoIssue({ step: 1, field: "universe_source", message: submitError.value });
+          return;
+        }
         const target = _pathStep(e.path);
         const field = _pathField(e.path);
         if (target) {
@@ -574,6 +639,13 @@ export function useStrategyWizard() {
     showIssues,
     checking,
     checkState,
+    rolling,
+    isAutoUniverse,
+    autoPolicySummary,
+    autoPlanPreview,
+    templateAutoBlocked,
+    setUniverseSource,
+    templateAutoUnsupportedText: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
     liquidityNotice,
     instrumentTree,
     renderInstrumentLabel,

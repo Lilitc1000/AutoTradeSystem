@@ -19,6 +19,10 @@ from futures_trading.trading.application.strategy.live import (
 )
 from futures_trading.trading.application.strategy.state import payload as strategy_state_payload
 from futures_trading.trading.application.strategy.state import service as strategy_state_service
+from futures_trading.trading.application.strategy.universe import instance as strategy_universe_instance
+from futures_trading.trading.application.strategy.universe import live_state as strategy_universe_live_state
+from futures_trading.trading.application.strategy.universe import preview as strategy_universe_preview
+from futures_trading.trading.application.strategy.universe import snapshots as strategy_universe_snapshots
 from futures_trading.trading.infrastructure.persistence import models
 
 CODE_CONTRACT_PLAN: dict[str, Any] = {
@@ -66,6 +70,10 @@ def patch_strategy_service_db(monkeypatch: Any, db: Any) -> None:
         strategy_version_service,
         quota_service,
         strategy_intent_service,
+        strategy_universe_instance,
+        strategy_universe_live_state,
+        strategy_universe_preview,
+        strategy_universe_snapshots,
     ):
         monkeypatch.setattr(module, "database", db)
 

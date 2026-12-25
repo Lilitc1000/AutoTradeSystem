@@ -457,7 +457,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
         if target.status in {"EXECUTING", "UNKNOWN"}:
             if target.cancel_requested_at is not None:
                 return "ALREADY_REQUESTED", target
-            updated = replace(target, cancel_requested_at=ts)
+            updated = replace(target, cancel_requested_at=ts, cancel_request_reason=reason)
             self._entries[target.intent_key] = replace(self._entries[target.intent_key], intent=updated)
             self._touch(updated)
             self._emit(
@@ -537,7 +537,7 @@ class LiveIntentBook(LiveIntentFillsMixin, LiveIntentOrdersMixin):
                 changed = True
                 continue
             if intent.status in {"EXECUTING", "UNKNOWN"} and intent.cancel_requested_at is None:
-                updated = replace(intent, cancel_requested_at=ts)
+                updated = replace(intent, cancel_requested_at=ts, cancel_request_reason=reason)
                 self._entries[intent.intent_key] = replace(entry, intent=updated)
                 self._touch(updated)
                 changed = True

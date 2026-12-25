@@ -13,7 +13,14 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Protocol, cast
 
-from futures_trading.strategy_sdk import Bar, IndicatorValue, OrderView, PositionView
+from futures_trading.strategy_sdk import (
+    Bar,
+    IndicatorValue,
+    InstrumentView,
+    MembershipView,
+    OrderView,
+    PositionView,
+)
 
 from ....domain.strategy_ir.indicators import compute_indicator
 from .strategy_indicator_cache import IndicatorCacheMixin
@@ -28,6 +35,7 @@ class _RuntimeView(Protocol):
     subscriptions: dict[tuple[str, int], str]
     bars: dict[tuple[str, int], list[Bar]]
     state: dict[str, Any]
+    instruments: dict[str, Any]
 
     @property
     def equity(self) -> Decimal: ...
@@ -109,6 +117,38 @@ class _BacktestCodeRuntimeView:
     @property
     def equity(self) -> Decimal:
         return Decimal(self._runtime.equity)
+
+    # ---- 滚动名单/品种元数据（CODE 回测 static 默认：active=订阅品种） ----
+
+    def membership(self) -> MembershipView:
+        return MembershipView(
+            active=frozenset(str(symbol) for symbol in self._runtime.instruments),
+            exit_only=frozenset(),
+            staged=frozenset(),
+            entry_blocked=False,
+        )
+
+    def instruments(self) -> dict[str, InstrumentView]:
+        result: dict[str, InstrumentView] = {}
+        for symbol in self._runtime.instruments:
+            view = self.instrument(symbol)
+            if view is not None:
+                result[symbol] = view
+        return result
+
+    def instrument(self, symbol: str) -> InstrumentView | None:
+        instrument = self._runtime.instruments.get(symbol)
+        if instrument is None:
+            return None
+        exchange = getattr(instrument.exchange, "value", instrument.exchange)
+        return InstrumentView(
+            symbol=instrument.symbol,
+            name=instrument.name,
+            exchange=exchange,
+            multiplier=instrument.multiplier,
+            tick_size=instrument.tick_size,
+            margin_rate=instrument.margin_rate,
+        )
 
     def orders(self) -> list[OrderView]:
         # 回测普通 next_open 意图不留在队列中；B-02 P1 的 resting LIMIT 挂单

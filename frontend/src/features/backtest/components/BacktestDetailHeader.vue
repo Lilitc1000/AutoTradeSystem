@@ -8,6 +8,7 @@
 import { NAlert, NButton, NTag, NTooltip } from "naive-ui";
 import type { BacktestReport, BacktestRunSummary, BacktestTrade } from "../../../api/backtest";
 import { errorText } from "../../../lib/errors";
+import { BACKTEST_TIMELINE_TOOLTIP } from "../../../lib/backtestUniverse";
 import { formatRunRange } from "../../../lib/backtest_display";
 import type { SelectedMeta } from "../lib/selected_meta";
 import { fmtNum, fmtTime, metricClass, strategyLabel } from "../lib/trade_display";
@@ -20,6 +21,11 @@ const props = defineProps<{
   /** 当前任务版本为 CODE 且用户是 admin 时显示扫描入口。 */
   canScan: boolean;
   running: boolean;
+  /** 自动跟踪任务/策略：头部品种范围显示统计摘要，不展开全部代码。 */
+  autoUniverse?: boolean;
+  autoSummaryText?: string;
+  /** 自动跟踪策略扫描禁用说明；非空时扫描按钮可见但禁用并常驻说明。 */
+  scanDisabledReason?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -50,8 +56,12 @@ function rollValueNeedsText(): boolean {
       <div class="strategy-meta num">
         <span class="meta-run" :title="run.run_id">{{ run.run_id }}</span>
         <span class="meta-dot">·</span>
-        <span class="meta-universe" :title="(run.universe || []).join(', ')">
-          {{ (run.universe || []).join(", ") || "-" }}
+        <span
+          class="meta-universe"
+          :title="props.autoUniverse ? BACKTEST_TIMELINE_TOOLTIP : (run.universe || []).join(', ')"
+          data-testid="backtest-universe-summary"
+        >
+          {{ props.autoUniverse ? props.autoSummaryText || "自动跟踪" : (run.universe || []).join(", ") || "-" }}
         </span>
         <span class="meta-dot">·</span>
         <span>v{{ run.param_version }}</span>
@@ -63,9 +73,21 @@ function rollValueNeedsText(): boolean {
       <n-tag v-if="running" size="small" :bordered="false" type="warning">{{ run.progress }}%</n-tag>
       <n-button v-if="report" size="small" @click="emit('export-report')">导出 JSON</n-button>
       <n-button v-if="allTrades.length" size="small" @click="emit('export-csv')">导出 CSV</n-button>
-      <n-button v-if="canScan" size="small" data-testid="backtest-scan" @click="emit('scan')">参数扫描</n-button>
+      <n-button
+        v-if="canScan"
+        size="small"
+        :disabled="Boolean(props.scanDisabledReason)"
+        :aria-describedby="props.scanDisabledReason ? 'backtest-scan-disabled-note' : undefined"
+        data-testid="backtest-scan"
+        @click="emit('scan')"
+      >
+        参数扫描
+      </n-button>
       <n-button v-if="running" size="small" type="error" data-testid="backtest-detail-cancel" @click="emit('cancel')">取消</n-button>
     </div>
+  </div>
+  <div v-if="props.scanDisabledReason" id="backtest-scan-disabled-note" class="scan-disabled-note" data-testid="scan-auto-disabled">
+    {{ props.scanDisabledReason }}
   </div>
 
   <n-alert v-if="run.error" type="error" :bordered="false" class="page-alert">{{ errorText(run.error) }}</n-alert>

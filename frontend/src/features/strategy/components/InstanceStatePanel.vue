@@ -13,7 +13,16 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import type { TradeAccountView } from "../../../api/accounts";
-import { strategiesApi, type InstanceStateResponse, type RestingOrderView, type StrategyInstance, type StrategyStateEvent } from "../../../api/strategies";
+import {
+  strategiesApi,
+  type InstanceStateResponse,
+  type InstanceUniverseResponse,
+  type RestingOrderView,
+  type StrategyInstance,
+  type StrategyStateEvent,
+} from "../../../api/strategies";
+import RollingUniverseMembers from "../../../components/RollingUniverseMembers.vue";
+import type { RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import { errorText } from "../../../lib/errors";
 import {
   buildMonitorRows,
@@ -40,12 +49,18 @@ const props = defineProps<{
   accounts: TradeAccountView[];
   /** 执行时点文案（来自 PLAN 快照；未声明时不伪造）。 */
   executionText?: string;
+  /** 自动跟踪实例名单状态（由监控页加载）；普通实例不传。 */
+  universes?: Record<string, InstanceUniverseResponse>;
+  universeLoading?: Record<string, boolean>;
+  universeErrors?: Record<string, string | null>;
+  universePolicy?: RollingUniversePolicy | null;
 }>();
 
 const emit = defineEmits<{
   start: [instance: StrategyInstance];
   stop: [instance: StrategyInstance];
   logs: [instance: StrategyInstance];
+  "refresh-universe": [instanceId: string];
 }>();
 
 const selectedInstanceId = ref<string>("");
@@ -68,6 +83,10 @@ const instanceOptions = computed(() =>
 );
 
 const selectedInstance = computed(() => props.instances.find((item) => item.instance_id === selectedInstanceId.value) ?? null);
+const selectedIsAuto = computed(() => selectedInstance.value?.universe_mode === "auto_turnover");
+const selectedUniverse = computed(() => props.universes?.[selectedInstanceId.value] ?? null);
+const selectedUniverseLoading = computed(() => props.universeLoading?.[selectedInstanceId.value] ?? false);
+const selectedUniverseError = computed(() => props.universeErrors?.[selectedInstanceId.value] ?? null);
 
 function accountName(accountId: number | null): string {
   if (accountId === null) return "未绑定账号";
@@ -469,6 +488,15 @@ const timelineDisabledReason = computed(() => {
           >
         </div>
         <div class="execution-line">执行时点：{{ executionText || "未声明" }}</div>
+
+        <rolling-universe-members
+          v-if="selectedIsAuto"
+          :universe="selectedUniverse"
+          :loading="selectedUniverseLoading"
+          :error="selectedUniverseError"
+          :fallback-policy="props.universePolicy ?? null"
+          @refresh="emit('refresh-universe', selectedInstance.instance_id)"
+        />
 
         <div class="resting-section" data-testid="monitor-resting-orders">
           <div class="resting-head">

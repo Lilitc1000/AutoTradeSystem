@@ -26,10 +26,11 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from futures_trading.common.instrument import Instrument, is_contract_of
-from futures_trading.common.order_contract import Direction, PriceType
+from futures_trading.common.order_contract import Direction, Offset, PriceType
+from futures_trading.common.risk_severity import RiskSeverity
 
 # 身份键与月份判定统一走 common.contract_key（与 signal_pipeline 共用同一份，
 # 禁止在各模块各复制一份）：``_contract_key`` 只做 strip+小写，
@@ -42,17 +43,21 @@ from .....strategy_sdk import (
     Bar,
     CodeContext,
     IndicatorValue,
+    InstrumentView,
     IntentAction,
     LoadedStrategy,
+    MembershipView,
     PositionView,
     load_strategy,
     position_view,
 )
 from ....domain.model.portfolio import Portfolio, PortfolioConstraints
 from ....domain.model.position import Fill, Position
+from ....domain.model.signal import Signal
 from ....domain.model.strategy import InstanceMode, StrategyInstance
 from ....domain.service.cost_model import CostModel
 from ....domain.service.risk_engine import RiskEngine, RiskLimits
+from ....domain.universe import GateState, UniverseGate
 from ....infrastructure.backtest.backtest_broker import BacktestBroker
 from ....infrastructure.messaging.bus_order_port import BusOrderPort
 from ...execution import trading_day_start
@@ -106,6 +111,24 @@ from .strategy_runtime_types import (
 from .strategy_runtime_view import _BacktestCodeRuntimeView
 
 
+class _GatedBacktestCodeRuntimeView(_BacktestCodeRuntimeView):
+    """auto_turnover CODE 回测 SDK 视图：membership/instrument(s) 按当根门禁状态。
+
+    static 计划仍走父类（active=订阅集合）保持逐位不变；本视图只在
+    ``universe_gate.is_auto`` 时由 ``_context`` 使用。用户代码拿不到 runtime，
+    只能读 ``ctx.membership()/instrument()/instruments()`` 的只读快照。
+    """
+
+    def membership(self) -> MembershipView:
+        return cast("MembershipView", cast("Any", self._runtime).gate_membership())
+
+    def instruments(self) -> dict[str, InstrumentView]:
+        return cast("dict[str, InstrumentView]", cast("Any", self._runtime).gate_instruments())
+
+    def instrument(self, symbol: str) -> InstrumentView | None:
+        return cast("InstrumentView | None", cast("Any", self._runtime).gate_instrument(str(symbol)))
+
+
 class StrategyRuntime(
     ObserveMixin,
     SignalMixin,
@@ -141,6 +164,7 @@ class StrategyRuntime(
         runtime_account_id: int | None = None,
         draining: bool = False,
         cost_model: CostModel | None = None,
+        universe_gate: UniverseGate | None = None,
     ) -> None:
         self.instance_id = instance_id
         self.loaded: LoadedStrategy = load_strategy(strategy_code)
@@ -161,6 +185,18 @@ class StrategyRuntime(
         self.instruments: dict[str, Instrument] = {}
         for symbol in symbols:
             self.instruments[symbol] = get_instrument(symbol)
+        # 滚动名单门禁：static 默认 active=订阅集合（旧行为不变）；auto 由调用方
+        # 注入按生效交易日的 timeline gate；成员集合只来自 gate，不从订阅反推。
+        self.universe_gate: UniverseGate = universe_gate or UniverseGate.static(symbols)
+        self._universe_state: GateState = self.universe_gate.initial_state()
+        self.universe_gate_stats: dict[str, int] = {
+            "rejected_opens": 0,
+            "cancelled_pending_opens": 0,
+            "cancelled_resting_opens": 0,
+            "cancelled_resting_orders": 0,
+            "cancelled_open_orders": 0,
+            "late_open_fills_exit_only": 0,
+        }
 
         capital = Money(Decimal(capital_slice))
         peak = Money(max(Decimal(slice_peak), Decimal(capital_slice)))
@@ -422,6 +458,7 @@ class StrategyRuntime(
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
             return []
+        self._sync_universe_state(bar)
         bar = self._normalize_contract(bar)
         self._maybe_roll_trading_day(bar.ts)
         self._executed_pending_this_bar = []
@@ -474,6 +511,7 @@ class StrategyRuntime(
         key = (bar.symbol, bar.interval_minutes)
         if key not in self.subscriptions:
             return []
+        self._sync_universe_state(bar)
         bar = self._normalize_contract(bar)
         self._maybe_roll_trading_day(bar.ts)
         self._append(bar)
@@ -637,6 +675,7 @@ class StrategyRuntime(
 
     def on_execution_bar(self, bar: Bar) -> None:
         """回测多周期：执行 bar 收盘 → 先撮合上一事件挂单，再记账。"""
+        self._sync_universe_state(bar)
         bar = self._normalize_contract(bar)
         self._append(bar)
         if not self.external_fills and self.broker is not None:
@@ -661,6 +700,296 @@ class StrategyRuntime(
         logs = self.logs
         self.logs = []
         return logs
+
+    # ---- 滚动名单门禁（auto_turnover CODE 回测适配；static 整段不生效） ----
+
+    def _sync_universe_state(self, bar: Bar) -> GateState:
+        """按 bar 所属交易日取门禁状态，并在首根前取消被拒品种的开仓待办。
+
+        只对 auto 生效：static 计划 state 恒为订阅集合，不取消任何既有行为。
+        取消发生在 ``_execute_pending`` / ``broker.on_bar`` 之前（T 首根前），
+        CLOSE 与保护单不受影响。
+        """
+        state = self.universe_gate.state_for_moment(bar.ts)
+        self._universe_state = state
+        if self.universe_gate.is_auto:
+            self._cancel_gated_opens_for_state(state, bar.ts)
+        return state
+
+    def _cancel_gated_opens_for_state(self, state: GateState, ts: datetime) -> None:
+        # 1) PENDING 信号（含不可交易时段 park 的意图）：只取消非 CLOSE 意图。
+        for pending in list(self.pending.values()):
+            if pending.status != "PENDING" or pending.intent_hint == "CLOSE":
+                continue
+            denial = state.open_denial(pending.symbol)
+            if denial is None:
+                continue
+            self.pending.pop(pending.pending_id, None)
+            self.universe_gate_stats["cancelled_pending_opens"] += 1
+            self._pending_ops.append(
+                {
+                    "op": "transition",
+                    "pending_id": pending.pending_id,
+                    "status": "CANCELLED",
+                    "reason": denial,
+                    "risk_rule": denial,
+                    "risk": {
+                        "rule": denial,
+                        "severity": RiskSeverity.MEDIUM,
+                        "detail": {
+                            "pending_id": pending.pending_id,
+                            "signal_id": pending.signal_id,
+                            "symbol": pending.symbol,
+                            "contract": pending.contract,
+                            "direction": pending.direction.value,
+                            "intent_hint": pending.intent_hint,
+                            "gate": "universe",
+                        },
+                    },
+                }
+            )
+            self.log(
+                f"滚动名单门禁取消开仓 PENDING {pending.symbol} pending={pending.pending_id} {denial}",
+                "WARNING",
+                ts,
+            )
+        # 2) resting LIMIT 入场：未提交队列 + 已提交挂单均撤；不触碰 CLOSE/保护单。
+        for entry in list(self._resting_queue):
+            if state.open_denial(entry.symbol) is None:
+                continue
+            self._resting_queue.remove(entry)
+            self._resting_stats["cancelled"] = self._resting_stats.get("cancelled", 0) + 1
+            self.universe_gate_stats["cancelled_resting_opens"] += 1
+            self.log(f"滚动名单门禁取消未提交限价挂单 {entry.symbol} id={entry.client_order_id}", "WARNING", ts)
+        broker_for_resting = self.broker
+        for entry in list(self._resting_entries):
+            if state.open_denial(entry.symbol) is None:
+                continue
+            order = broker_for_resting.orders.get(entry.order_id or "") if broker_for_resting is not None else None
+            if order is not None and not order.is_final and broker_for_resting is not None:
+                broker_for_resting.cancel(order.order_id)
+                self.universe_gate_stats["cancelled_resting_orders"] += 1
+            self._resting_entries.remove(entry)
+            self._resting_stats["cancelled"] = self._resting_stats.get("cancelled", 0) + 1
+            self.universe_gate_stats["cancelled_resting_opens"] += 1
+            self.log(
+                f"滚动名单门禁撤单限价入场 {entry.symbol} id={entry.client_order_id} order={entry.order_id}",
+                "WARNING",
+                ts,
+            )
+        # 3) 已提交未成交的 broker 开仓单（市价 next_open / 残余 LIMIT）：首根撮合前撤。
+        broker = self.broker
+        if broker is not None:
+            for order in list(broker.orders.values()):
+                if order.is_final or order.offset is not Offset.OPEN:
+                    continue
+                if state.open_denial(order.symbol) is None:
+                    continue
+                broker.cancel(order.order_id)
+                self.universe_gate_stats["cancelled_open_orders"] += 1
+                self.log(
+                    f"滚动名单门禁撤单开仓 order={order.order_id} {order.symbol} {order.direction.value}",
+                    "WARNING",
+                    ts,
+                )
+
+    def _gate_rejection_outcome(self, action: Any, bar: Bar, denial: str) -> SignalOutcome:
+        """信号→意图产生处拒绝 OPEN/OPEN_LIMIT（记 REJECTED/UNIVERSE_*）。"""
+        self.universe_gate_stats["rejected_opens"] += 1
+        symbol = str(getattr(action, "symbol", ""))
+        action_name = str(getattr(action, "action", "OPEN"))
+        try:
+            direction = Direction(str(getattr(action, "direction", "LONG")))
+        except ValueError:
+            direction = Direction.LONG
+        signal = Signal(
+            instance_id=self.instance_id,
+            symbol=symbol,
+            direction=direction,
+            ts=bar.ts,
+            reason=f"{denial}:{getattr(action, 'reason', None) or action_name}",
+        )
+        self.log(f"滚动名单门禁拒绝开仓 {symbol} action={action_name} reason={denial}", "WARNING", bar.ts)
+        return SignalOutcome(signal, "REJECTED", denial)
+
+    def _apply_actions(
+        self,
+        actions: Iterable[IntentAction],
+        bar: Bar,
+        *,
+        raw_bar: Bar | None = None,
+        suppress: Iterable[tuple[str, Direction]] = (),
+        park_untradable: bool = True,
+    ) -> list[SignalOutcome]:
+        """门禁第一层：auto 下在动作转 Signal / 入 resting 队列之前拒绝开仓类动作。"""
+        action_list = list(actions)
+        if not self.universe_gate.is_auto:
+            return super()._apply_actions(
+                action_list, bar, raw_bar=raw_bar, suppress=suppress, park_untradable=park_untradable
+            )
+        state = self._universe_state or self.universe_gate.state_for_moment(bar.ts)
+        allowed: list[IntentAction] = []
+        rejected: list[SignalOutcome] = []
+        for action in action_list:
+            if action.action in ("OPEN", "OPEN_LIMIT"):
+                denial = state.open_denial(str(action.symbol))
+                if denial is not None:
+                    rejected.append(self._gate_rejection_outcome(action, bar, denial))
+                    continue
+            allowed.append(action)
+        outcomes = super()._apply_actions(
+            allowed, bar, raw_bar=raw_bar, suppress=suppress, park_untradable=park_untradable
+        )
+        return rejected + outcomes
+
+    def _execute_pending_signal(self, pending: _PendingSignal, bar: Bar, first_price: Decimal) -> SignalOutcome | None:
+        """门禁第二层：PENDING 执行前复核净意图；非 CLOSE 且被拒则作废不下单。"""
+        if self.universe_gate.is_auto:
+            state = self._universe_state or self.universe_gate.state_for_moment(bar.ts)
+            denial = state.open_denial(pending.symbol)
+            if denial is not None:
+                intent = self._net_intent(pending.direction, pending.symbol, pending.contract, first_price)
+                if intent != "CLOSE":
+                    self.pending.pop(pending.pending_id, None)
+                    self.universe_gate_stats["cancelled_pending_opens"] += 1
+                    detail = {
+                        "pending_id": pending.pending_id,
+                        "signal_id": pending.signal_id,
+                        "symbol": pending.symbol,
+                        "contract": pending.contract,
+                        "direction": pending.direction.value,
+                        "intent_hint": pending.intent_hint,
+                        "recomputed_intent": intent,
+                        "first_price": str(first_price),
+                        "gate": "universe",
+                    }
+                    self._pending_ops.append(
+                        {
+                            "op": "transition",
+                            "pending_id": pending.pending_id,
+                            "status": "CANCELLED",
+                            "reason": denial,
+                            "risk_rule": denial,
+                            "risk": {
+                                "rule": denial,
+                                "severity": RiskSeverity.MEDIUM,
+                                "detail": detail,
+                            },
+                        }
+                    )
+                    self.log(
+                        f"滚动名单门禁拒绝执行开仓 PENDING {pending.symbol} pending={pending.pending_id} {denial}",
+                        "WARNING",
+                        bar.ts,
+                    )
+                    return None
+        return super()._execute_pending_signal(pending, bar, first_price)
+
+    def _apply_fills(self, filled: list[Any]) -> None:
+        """生效后迟到开仓成交：持仓保留（进入 exit-only），拒绝后续新开。"""
+        if self.universe_gate.is_auto:
+            state = self._universe_state
+            for order in filled:
+                if getattr(order, "offset", None) is not Offset.OPEN:
+                    continue
+                symbol = str(getattr(order, "symbol", ""))
+                if state.open_denial(symbol) is None:
+                    continue
+                self.universe_gate_stats["late_open_fills_exit_only"] += 1
+                self.log(
+                    f"生效后迟到开仓成交 {symbol} order={getattr(order, 'order_id', '')} → 仅平仓持有",
+                    "WARNING",
+                )
+        super()._apply_fills(filled)
+
+    # ---- SDK 只读视图（auto 回测按当前门禁状态；static 走旧视图） ----
+
+    def gate_membership(self) -> MembershipView:
+        state = self._universe_state or self.universe_gate.initial_state()
+        return MembershipView(
+            active=state.active,
+            exit_only=state.exit_only,
+            staged=state.staged,
+            entry_blocked=state.entry_blocked,
+            effective_trading_day=state.effective_trading_day,
+        )
+
+    def gate_instruments(self) -> dict[str, InstrumentView]:
+        state = self._universe_state or self.universe_gate.initial_state()
+        views: dict[str, InstrumentView] = {}
+        for symbol in sorted(state.subscribed_symbols):
+            view = self.gate_instrument(symbol)
+            if view is not None:
+                views[symbol] = view
+        return views
+
+    def gate_instrument(self, symbol: str) -> InstrumentView | None:
+        state = self._universe_state or self.universe_gate.initial_state()
+        if symbol not in state.subscribed_symbols:
+            return None
+        instrument = self.instruments.get(symbol)
+        if instrument is None:
+            return None
+        exchange = getattr(instrument.exchange, "value", instrument.exchange)
+        return InstrumentView(
+            symbol=instrument.symbol,
+            name=instrument.name,
+            exchange=exchange,
+            multiplier=instrument.multiplier,
+            tick_size=instrument.tick_size,
+            margin_rate=instrument.margin_rate,
+        )
+
+    # ---- 滚动回测公开适配接口（exit-only 释放判据/持仓摘要/重入清理） ----
+
+    def exit_only_release_reasons(self, symbol: str) -> tuple[str, ...]:
+        """exit-only 释放前需等待的本实例原因（持仓/意图/挂单/保护单/订单）。
+
+        只读；仅本实例 + 当前绑定账户范围（回测账户=实例），不把其他策略/手工
+        账户持仓当成本实例持仓，也不作为“已清仓”的替代证据。
+        """
+        reasons: list[str] = []
+        if self.position(symbol) is not None:
+            reasons.append("POSITION_OPEN")
+        if any(pending.status == "PENDING" and pending.symbol == symbol for pending in self.pending.values()):
+            reasons.append("PENDING_SIGNAL")
+        if any(entry.symbol == symbol for entry in self._resting_queue):
+            reasons.append("RESTING_QUEUE")
+        if any(entry.symbol == symbol for entry in self._resting_entries):
+            reasons.append("RESTING_ORDER")
+        if any(getattr(protection, "symbol", "") == symbol for protection in self._protections):
+            reasons.append("PROTECTIVE_ORDER")
+        broker = self.broker
+        if broker is not None:
+            if any(order.symbol == symbol and not order.is_final for order in broker.orders.values()):
+                reasons.append("PENDING_ORDER")
+            if any(
+                not position.is_flat() and self._symbol_of(position.contract) == symbol
+                for position in broker.positions.values()
+            ):
+                reasons.append("BROKER_POSITION_OPEN")
+        return tuple(reasons)
+
+    def exit_only_position(self, symbol: str) -> dict[str, str] | None:
+        """当前本实例该品种持仓摘要（direction/quantity/contract）；无持仓返回 None。"""
+        position = self.position(symbol)
+        if position is None:
+            return None
+        direction = getattr(position.direction, "value", position.direction)
+        return {
+            "direction": str(direction),
+            "quantity": str(position.quantity),
+            "contract": str(position.contract),
+        }
+
+    def reset_symbol_indicators(self, symbol: str) -> None:
+        """清空某品种指标缓存/增量状态（滚动重入时 warmup 重新预热；不影响其他品种）。"""
+        for key in [key for key in self._indicator_states if key[0] == symbol]:
+            self._indicator_states.pop(key, None)
+        for key in [key for key in self._indicator_prev if key[0] == symbol]:
+            self._indicator_prev.pop(key, None)
+        for key in [key for key in self._indicator_cache if key[0] == symbol]:
+            self._indicator_cache.pop(key, None)
 
     # ---- Context API ----
 
@@ -732,8 +1061,11 @@ class StrategyRuntime(
         runtime 只暴露只读视图与声明式动作；用户代码不可写 runtime，也拿不到
         ``self.bars`` / ``self.state`` 等同名可写属性。
         """
+        view: _BacktestCodeRuntimeView = (
+            _GatedBacktestCodeRuntimeView(self) if self.universe_gate.is_auto else _BacktestCodeRuntimeView(self)
+        )
         return CodeContext(
-            runtime=_BacktestCodeRuntimeView(self),
+            runtime=view,
             bar=bar,
             params=self.params,
             state=dict(self.state),

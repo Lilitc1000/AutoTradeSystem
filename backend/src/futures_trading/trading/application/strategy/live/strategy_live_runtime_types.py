@@ -179,6 +179,8 @@ class LiveIntent:
     ttl_remaining: int | None = None
     client_order_id: str | None = None
     cancel_requested_at: datetime | None = None
+    # C 批：撤单请求原因（resting 撤单 outbox 的 reason，如 UNIVERSE_REMOVED/UNIVERSE_ENTRY_BLOCKED）。
+    cancel_request_reason: str | None = None
 
     @classmethod
     def from_ir(

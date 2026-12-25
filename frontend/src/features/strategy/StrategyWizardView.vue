@@ -35,7 +35,10 @@ import {
 import CodeEditor from "./components/CodeEditor.vue";
 import ParamSchemaEditor from "./components/ParamSchemaEditor.vue";
 import StageChainEditor from "./components/StageChainEditor.vue";
+import StrategyAutoUniverseConfirm from "./components/StrategyAutoUniverseConfirm.vue";
+import StrategyAutoUniversePanel from "./components/StrategyAutoUniversePanel.vue";
 import StrategyParamForm from "./components/StrategyParamForm.vue";
+import { ROLLING_CODE_NOTE } from "../../lib/rollingUniverse";
 import { useStrategyWizard } from "./composables/useStrategyWizard";
 
 const {
@@ -49,6 +52,13 @@ const {
   showIssues,
   checking,
   checkState,
+  rolling,
+  isAutoUniverse,
+  autoPolicySummary,
+  autoPlanPreview,
+  templateAutoBlocked,
+  setUniverseSource,
+  templateAutoUnsupportedText,
   liquidityNotice,
   instrumentTree,
   renderInstrumentLabel,
@@ -105,6 +115,10 @@ const {
   TIMEFRAME_LABEL,
   conditionText,
 } = useStrategyWizard();
+
+function onSourceChange(value: string | number | null): void {
+  if (value === "manual" || value === "auto") setUniverseSource(value);
+}
 </script>
 
 <template>
@@ -196,7 +210,20 @@ const {
               </div>
             </n-form-item>
 
-            <n-form-item label="品种" required>
+            <n-form-item label="品种来源" required>
+              <div class="field-block" data-issue-field="universe_source">
+                <n-radio-group :value="rolling.source.value" size="small" data-testid="wizard-universe-source" @update:value="onSourceChange">
+                  <n-radio-button value="manual">手动选择</n-radio-button>
+                  <n-radio-button value="auto">自动跟踪</n-radio-button>
+                </n-radio-group>
+                <div class="field-hint">已选手动品种会保留；切回「手动选择」可继续使用。</div>
+                <n-alert v-if="templateAutoBlocked" type="warning" :bordered="false" class="liquidity-notice" data-testid="wizard-template-auto-unsupported">
+                  {{ templateAutoUnsupportedText }}
+                </n-alert>
+              </div>
+            </n-form-item>
+
+            <n-form-item v-if="!isAutoUniverse" label="品种" required>
               <div class="field-block" data-issue-field="universe">
                 <n-tree-select
                   v-model:value="universeKeys"
@@ -225,6 +252,20 @@ const {
                 </div>
               </div>
             </n-form-item>
+            <strategy-auto-universe-panel
+              v-else
+              :fields="rolling.fields"
+              :errors="rolling.errors.value"
+              :preview="rolling.preview.value"
+              :preview-loading="rolling.previewLoading.value"
+              :preview-error="rolling.previewError.value"
+              :preview-dirty="rolling.previewDirty.value"
+              :preview-expired="rolling.previewExpired.value"
+              @update:groups="rolling.setEligibilityGroups"
+              @update:window="rolling.setWindowTradingDays"
+              @update:turnover="rolling.setMinTurnoverYi"
+              @refresh-preview="rolling.refreshPreview"
+            />
           </n-form>
         </div>
 
@@ -240,7 +281,11 @@ const {
                 <span class="rule-label">说明</span><span>{{ selectedTemplate?.description || "—" }}</span>
               </div>
               <div class="rule-item">
-                <span class="rule-label">品种</span><span>{{ universeText }}</span>
+                <span class="rule-label">{{ isAutoUniverse ? "品种来源" : "品种" }}</span>
+                <span>{{ isAutoUniverse ? "自动跟踪" : universeText }}</span>
+              </div>
+              <div v-if="isAutoUniverse" class="rule-item">
+                <span class="rule-label">跟踪条件</span><span>{{ autoPolicySummary }}</span>
               </div>
             </div>
           </template>
@@ -306,6 +351,7 @@ const {
               建议在关键节点调用 <code>ctx.set_phase("阶段名")</code> 与 <code>ctx.set_reason("原因")</code>；
               未声明阶段时，监控页显示「未声明」，不展示时间线。策略动作统一进入风控校验。
             </div>
+            <div v-if="isAutoUniverse" class="field-hint code-hint" data-testid="wizard-code-auto-hint">{{ ROLLING_CODE_NOTE }}</div>
             <div class="condition-block" data-issue-field="params">
               <div class="section-label">参数定义</div>
               <param-schema-editor v-model="customDefinitions" />
@@ -365,7 +411,8 @@ const {
             </div>
             <div v-else class="chain-text">{{ chain.join(" → ") }}</div>
             <div v-if="!isTemplate" class="plan-preview num">
-              <template v-if="creationMode === 'custom'">
+              <template v-if="isAutoUniverse">{{ autoPlanPreview }}</template>
+              <template v-else-if="creationMode === 'custom'">
                 执行计划 · 自定义代码 · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }} → 执行 {{ customExecution }} · 规则
                 {{ customRules.length }} 条
               </template>
@@ -380,8 +427,18 @@ const {
               <span class="rule-label">策略名称</span><span>{{ name || "未填写" }}</span>
             </div>
             <div class="rule-item">
-              <span class="rule-label">品种</span><span class="num">{{ universeText }}</span>
+              <span class="rule-label">{{ isAutoUniverse ? "品种来源" : "品种" }}</span>
+              <span v-if="isAutoUniverse">自动跟踪</span>
+              <span v-else class="num">{{ universeText }}</span>
             </div>
+            <strategy-auto-universe-confirm
+              v-if="isAutoUniverse"
+              :policy="rolling.policy.value"
+              :preview="rolling.preview.value"
+              :loading="rolling.previewLoading.value"
+              :error="rolling.previewError.value"
+              :dirty="rolling.previewDirty.value"
+            />
             <div class="rule-item">
               <span class="rule-label">规则摘要</span>
               <span v-if="isTemplate">{{ selectedTemplate?.description || "模板内置" }}</span>

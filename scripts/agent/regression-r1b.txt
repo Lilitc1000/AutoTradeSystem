@@ -92,3 +92,13 @@ tests/processes/test_strategy_live_core_bwrap.py
 tests/processes/test_market_router_quote.py
 tests/processes/test_market_router_derived.py
 tests/processes/test_market_router_manual_view.py
+
+# Rolling Universe Batch A API（preview/catalog/snapshots/instance universe）
+tests/processes/test_universe_api.py
+
+# Rolling Universe Batch B API（auto 回测创建/扫描 422/逐日名单/run 派生字段/SDK）
+tests/processes/test_rolling_backtest_api.py
+tests/processes/test_rolling_sdk.py
+
+# Rolling Universe Batch C（维护 marker/协调器/预置/阻断恢复/初始种子/零成员/API）
+tests/processes/test_strategy_core_universe.py

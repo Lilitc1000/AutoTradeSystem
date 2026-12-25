@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -19,6 +19,9 @@ from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
+from ....domain.universe import (
+    LiveUniverse,
+)
 from ..backtest.ir_backtest import IrBacktestEngine, IrBacktestResult
 from .strategy_ir_helpers import _bar_close_ts
 from .strategy_ir_runtime import IrRuntime
@@ -49,9 +52,11 @@ from .strategy_live_runtime_types import (
     _ExternalCloseLedger,
     _OrderLegs,
 )
+from .strategy_live_universe import LiveUniverseGateMixin
 
 
 class IrLiveRuntime(
+    LiveUniverseGateMixin,
     IrGateMixin,
     IrSnapshotMixin,
     IrExecutionMixin,
@@ -67,19 +72,26 @@ class IrLiveRuntime(
         *,
         bars: Mapping[tuple[str, str], Sequence[Bar]],
         instruments: Mapping[str, Instrument] | None = None,
+        universe: LiveUniverse | None = None,
     ) -> None:
         if spec.ir is None:
             raise StrategyContractViolation("IR_INVALID", "IR 运行时缺少 IR 快照", instance_id=spec.instance_id)
-        symbols = _plan_symbols(spec.plan)
+        # auto：符号集合只来自 membership state / UniverseGate（不得回读 universe.symbols）；
+        # 传给共享 IrRuntime 的事件域用派生 symbols 副本（rules symbols=null 跑全集，
+        # 真正开仓仍由下面的门禁按 bar 交易日裁决）。static 逐位不变。
+        symbols = list(universe.subscribed) if universe is not None else _plan_symbols(spec.plan)
         resolved = (
             dict(instruments) if instruments is not None else {symbol: get_instrument(symbol) for symbol in symbols}
         )
+        runtime_ir = dict(spec.ir)
+        if universe is not None:
+            runtime_ir["universe"] = {"mode": "symbols", "symbols": symbols}
         # C5：历史/执行索引必须与入口 bar 同一时序口径（本地 naive），否则
         # restore/advance 时 aware 与 naive 比较直接 TypeError。
         normalized_bars = {key: [_local_bar(bar) for bar in value] for key, value in bars.items()}
         super().__init__(
             instance_id=spec.instance_id,
-            ir=spec.ir,
+            ir=runtime_ir,
             plan=spec.plan,
             bars=normalized_bars,
             instruments=resolved,
@@ -128,6 +140,72 @@ class IrLiveRuntime(
         # CTP-C：bar 源不可用按 symbol 阻断（与行情 (symbol,contract) 隔离）。
         self._bar_blocked: dict[str, str] = {}
         self._bar_blocked_detail: dict[str, str | None] = {}
+        # C 批：auto live 门禁（static=None，整段不生效）。
+        self._init_live_universe(universe)
+
+    # ---- C 批：滚动名单 live 门禁 ----
+    def prepare_universe_bar(self, bar: Bar) -> None:
+        """bar 到达先同步门禁状态：被拒品种的 PENDING OPEN 在首根前取消。"""
+        if self.universe is None:
+            return
+        state = self._universe_state_for(bar.ts)
+        self._universe_state = state
+        if state is None:
+            return
+        close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+        for intent in list(self._pending.values()):
+            if intent.status != "PENDING" or intent.action != "OPEN":
+                continue
+            denial = state.open_denial(intent.symbol)
+            if denial is not None:
+                self._cancel(intent, denial, close_ts)
+
+    def cancel_universe_opens(
+        self,
+        symbols: Iterable[str] | None,
+        *,
+        reason: str,
+        ts: datetime,
+    ) -> int:
+        """预置/阻断：取消范围（None=全部）内 PENDING OPEN；CLOSE/保护不受影响。"""
+        scope = None if symbols is None else {str(item) for item in symbols}
+        count = 0
+        for intent in list(self._pending.values()):
+            if intent.status != "PENDING" or intent.action != "OPEN":
+                continue
+            if scope is not None and intent.symbol not in scope:
+                continue
+            self._cancel(intent, reason, ts)
+            count += 1
+        return count
+
+    def drop_universe_symbol(self, symbol: str) -> None:
+        """exit-only 释放后原地丢弃该符号输入/状态（不重启、不影响其他 active）。"""
+        if self.universe is None:
+            return
+        self._symbols = [item for item in self._symbols if item != symbol]
+        for state_key in [item for item in self._states if item[0] == symbol]:
+            self._states.pop(state_key, None)
+        for decided_key in [item for item in self._decided if item[0] == symbol]:
+            self._decided.pop(decided_key, None)
+        for fingerprint_key in [item for item in self._decided_fingerprint if item[0] == symbol]:
+            self._decided_fingerprint.pop(fingerprint_key, None)
+        for closed_key in [item for item in self._closed if item[0] == symbol]:
+            self._closed.pop(closed_key, None)
+            self._closed_ts.pop(closed_key, None)
+        for series_key in [item for item in self._series if item[0] == symbol]:
+            self._series.pop(series_key, None)
+        for exec_key in [item for item in self._exec_bars if item == symbol]:
+            self._exec_bars.pop(exec_key, None)
+            self._exec_open_ts.pop(exec_key, None)
+            self._exec_close_ts.pop(exec_key, None)
+        self._last_prices.pop(symbol, None)
+        self._ownership.pop(symbol, None)
+        self._positions.pop(symbol, None)
+        self._protections.pop(symbol, None)
+        self._pending_rolls.pop(symbol, None)
+        for pending_key in [item for item in self._pending if item[0] == symbol]:
+            self._pending.pop(pending_key, None)
 
     # ---- 受控配置 ----
     def set_cost_model(self, cost_model: CostModel | None) -> None:
@@ -427,6 +505,20 @@ class IrLiveRuntime(
                     severity="WARNING",
                     payload={"action": "OPEN", "error_code": error_code},
                     reason=reason_text,
+                )
+                return True
+            denial = self.universe_open_denial(symbol, bar.ts)
+            if denial is not None:
+                self._emit(
+                    "INTENT_REJECTED",
+                    ts=event_ts,
+                    bar_close_ts=event_ts,
+                    symbol=symbol,
+                    rule_id=str(rule["id"]),
+                    timeframe=tf,
+                    severity="WARNING",
+                    payload={"action": "OPEN", "error_code": denial, "stage": "signal", "gate": "universe"},
+                    reason=f"滚动名单门禁：{denial}",
                 )
                 return True
             if symbol in self._external_positions and symbol not in self._ownership:

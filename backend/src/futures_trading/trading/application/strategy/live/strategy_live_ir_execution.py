@@ -12,7 +12,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .....common.market_data_dto import Bar
 from .....common.types import ZERO
@@ -68,6 +68,8 @@ class _IrExecutionBase:
     _series_key: Callable[..., tuple[str, str, str]]
     _quote_block_reason: Callable[..., str | None]
     _reject_bar: Callable[..., None]
+    universe: Any | None
+    universe_open_denial: Callable[..., str | None]
 
 
 class IrExecutionMixin(_IrExecutionBase):
@@ -220,6 +222,9 @@ class IrExecutionMixin(_IrExecutionBase):
         ):
             return "MARKET_ABNORMAL"
         if intent.action == "OPEN":
+            universe_denial = self.universe_open_denial(intent.symbol, bar.ts)
+            if universe_denial is not None:
+                return universe_denial
             blocked = self._quote_block_reason(intent.symbol, intent.contract)
             if blocked is not None:
                 return blocked

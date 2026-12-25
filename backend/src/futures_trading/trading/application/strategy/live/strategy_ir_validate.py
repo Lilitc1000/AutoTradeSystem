@@ -18,7 +18,7 @@ from typing import Any
 from .....common.instrument_registry import known_symbols
 from ....domain.strategy_contract import SUPPORTED_TIMEFRAMES
 from ....domain.strategy_ir.validator import validate_ir
-from ....domain.strategy_plan.validator import required_data, validate_plan
+from ....domain.strategy_plan.validator import dynamic_required_data, required_data, validate_plan
 
 DEFAULT_POSITION_POLICY: dict[str, Any] = {
     "ownership": "open_rule",
@@ -43,6 +43,9 @@ def validate_plan_payload(
         "plan_hash": result.plan_hash,
         "warnings": result.warnings,
         "required_data": result.required_data,
+        "universe_policy": result.universe_policy,
+        "policy_hash": result.policy_hash,
+        "dynamic_required_data": result.dynamic_required_data,
     }
 
 
@@ -65,6 +68,9 @@ def validate_ir_payload(
         "preset_ref": ir_result.preset_ref,
         "warnings": [*plan_result.warnings, *ir_result.warnings],
         "required_data": ir_result.required_data,
+        "universe_policy": plan_result.universe_policy,
+        "policy_hash": plan_result.policy_hash,
+        "dynamic_required_data": plan_result.dynamic_required_data,
     }
 
 
@@ -92,12 +98,24 @@ def expand_ir_payload(
         "compiled_hash": result.compiled_hash,
         "warnings": result.warnings,
         "required_data": result.required_data,
+        "universe_policy": result.universe_policy,
+        "policy_hash": result.policy_hash,
+        "dynamic_required_data": result.dynamic_required_data,
     }
 
 
 def required_strategy_data(plan: dict[str, Any]) -> list[dict[str, str]]:
-    """从规范化 PLAN 推导所需 ``(symbol,timeframe)`` 清单。"""
+    """从规范化 PLAN 推导所需 ``(symbol,timeframe)`` 清单。
+
+    auto_turnover 返回空列表；调用方必须同时检查 ``plan_requires_dynamic_data``，
+    不得把空列表当“无需数据”。
+    """
     return required_data(plan)
+
+
+def plan_requires_dynamic_data(plan: dict[str, Any]) -> bool:
+    """auto PLAN 所需数据为动态全量（required_data 为空不代表无需数据）。"""
+    return dynamic_required_data(plan)
 
 
 def missing_data_coverage(
@@ -146,6 +164,7 @@ __all__ = [
     "expand_ir_payload",
     "known_universe_symbols",
     "missing_data_coverage",
+    "plan_requires_dynamic_data",
     "required_strategy_data",
     "validate_ir_payload",
     "validate_plan_payload",

@@ -7,14 +7,20 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
-from .....strategy_sdk import CodeContext, IndicatorValue, Strategy
+from .....strategy_sdk import CodeContext, IndicatorValue, InstrumentView, MembershipView, Strategy
 from ....domain.strategy_contract import StrategyContractViolation
+from ....domain.universe import (
+    REASON_ENTRY_BLOCKED,
+    REASON_EXIT_ONLY,
+    LiveUniverse,
+)
 from .strategy_indicator_cache import IndicatorCacheMixin
 from .strategy_ir_types import IrEvent
 from .strategy_live_code_bars import CodeBarsMixin
@@ -35,9 +41,11 @@ from .strategy_live_runtime_types import (
     LiveRuntimeSpec,
     OwnershipView,
 )
+from .strategy_live_universe import LiveUniverseGateMixin
 
 
 class CodeLiveRuntime(
+    LiveUniverseGateMixin,
     IndicatorCacheMixin,
     CodeGateMixin,
     CodeBarsMixin,
@@ -58,13 +66,15 @@ class CodeLiveRuntime(
         spec: LiveRuntimeSpec,
         *,
         bars: Mapping[tuple[str, str], Sequence[Bar]],
+        universe: LiveUniverse | None = None,
     ) -> None:
         if spec.code is None:
             raise StrategyContractViolation("CODE_INVALID", "CODE 运行时缺少策略源码", instance_id=spec.instance_id)
         self.spec = spec
         # C5：执行窗口索引与入口 bar 必须同一时序口径（本地 naive）。
         self._bars = {key: [_local_bar(bar) for bar in value] for key, value in bars.items()}
-        self._symbols = _plan_symbols(spec.plan)
+        # auto：符号集合只来自 membership state / UniverseGate（不回读 universe.symbols）；static 不变。
+        self._symbols = list(universe.subscribed) if universe is not None else _plan_symbols(spec.plan)
         self._execution_tf = _runtime_text(spec.runtime_config, "execution_timeframe", "execution")
         self._evaluation_tfs = _runtime_list(spec.runtime_config, "evaluation_timeframes", "evaluation")
         execution_opens: dict[str, list[datetime]] = {}
@@ -121,6 +131,111 @@ class CodeLiveRuntime(
         self._bar_sources: OrderedDict[tuple[str, str, datetime], str] = OrderedDict()
         self._bar_blocked: dict[str, str] = {}
         self._bar_blocked_detail: dict[str, str | None] = {}
+        # C 批：auto live 门禁（static=None，整段不生效）。
+        self._init_live_universe(universe)
+
+    # ---- C 批：滚动名单 live 门禁 ----
+    def gate_membership(self) -> MembershipView:
+        state = self._universe_state or (self.universe.gate.initial_state() if self.universe is not None else None)
+        if state is None:
+            return MembershipView(active=frozenset(self._symbols))
+        return MembershipView(
+            active=state.active,
+            exit_only=state.exit_only,
+            staged=state.staged,
+            entry_blocked=state.entry_blocked,
+            effective_trading_day=state.effective_trading_day,
+        )
+
+    def gate_instruments(self) -> dict[str, Any]:
+        state = self._universe_state or (self.universe.gate.initial_state() if self.universe is not None else None)
+        symbols = sorted(state.subscribed_symbols) if state is not None else sorted(self._symbols)
+        views: dict[str, Any] = {}
+        for symbol in symbols:
+            try:
+                instrument = get_instrument(symbol)
+            except KeyError:
+                continue
+            views[symbol] = InstrumentView(
+                symbol=instrument.symbol,
+                name=instrument.name,
+                exchange=instrument.exchange.value,
+                multiplier=instrument.multiplier,
+                tick_size=instrument.tick_size,
+                margin_rate=instrument.margin_rate,
+            )
+        return views
+
+    def prepare_universe_bar(self, bar: Bar) -> None:
+        """bar 到达先同步门禁：被拒品种的 PENDING/resting OPEN 在首根前取消/撤单。"""
+        if self.universe is None:
+            return
+        state = self._universe_state_for(bar.ts)
+        self._universe_state = state
+        if state is None:
+            return
+        close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
+        for intent in list(self._book.pending_intents):
+            if intent.action != "OPEN":
+                continue
+            denial = state.open_denial(intent.symbol)
+            if denial is not None:
+                self._book.cancel(intent.intent_key, denial, close_ts)
+        denied: set[str] = set()
+        for intent in self.order_view_intents:
+            if intent.order_kind != "RESTING_LIMIT" or intent.action != "OPEN":
+                continue
+            if intent.status not in {"EXECUTING", "UNKNOWN"} or intent.cancel_requested_at is not None:
+                continue
+            if state.open_denial(intent.symbol) is not None:
+                denied.add(intent.symbol)
+        if denied:
+            reason = state.reason if state.entry_blocked else REASON_EXIT_ONLY
+            self._book.request_resting_cancel_scope(
+                ts=close_ts,
+                reason=reason or REASON_ENTRY_BLOCKED,
+                symbols=denied,
+            )
+
+    def cancel_universe_opens(
+        self,
+        symbols: Iterable[str] | None,
+        *,
+        reason: str,
+        ts: datetime,
+    ) -> int:
+        """预置/阻断：取消范围（None=全部）内 PENDING/resting OPEN；CLOSE/保护不动。"""
+        scope = None if symbols is None else {str(item) for item in symbols}
+        count = 0
+        for intent in list(self._book.pending_intents):
+            if intent.action != "OPEN":
+                continue
+            if scope is not None and intent.symbol not in scope:
+                continue
+            self._book.cancel(intent.intent_key, reason, ts)
+            count += 1
+        if self._book.request_resting_cancel_scope(ts=ts, reason=reason, symbols=scope):
+            count += 1
+        return count
+
+    def drop_universe_symbol(self, symbol: str) -> None:
+        """exit-only 释放后原地丢弃该符号输入/状态（worker 残留元数据下次重启清理）。"""
+        if self.universe is None:
+            return
+        self._symbols = [item for item in self._symbols if item != symbol]
+        for state_key in [item for item in self._states if item[0] == symbol]:
+            self._states.pop(state_key, None)
+        for decided_key in [item for item in self._decided if item[0] == symbol]:
+            self._decided.pop(decided_key, None)
+        for closed_key in [item for item in self._closed if item[0] == symbol]:
+            self._closed.pop(closed_key, None)
+        for indicator_key in [item for item in self._indicator_states if item[0] == symbol]:
+            self._indicator_states.pop(indicator_key, None)
+            self._indicator_prev.pop(indicator_key, None)
+            self._indicator_cache.pop(indicator_key, None)
+        for bar_key in [item for item in self._bars if item[0] == symbol]:
+            self._bars.pop(bar_key, None)
+        self._external_positions.discard(symbol)
 
     # ---- 受控配置 ----
     def set_sandbox_timeout(self, seconds: float) -> None:
@@ -193,6 +308,11 @@ class CodeLiveRuntime(
     def evaluation_timeframes(self) -> tuple[str, ...]:
         """实例评估周期（SDK Context 只读校验用）。"""
         return tuple(self._evaluation_tfs)
+
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        """当前参与本运行时的品种集合（static=PLAN universe；auto 由 B/C 批接线）。"""
+        return tuple(self._symbols)
 
     @property
     def watermark(self) -> datetime | None:

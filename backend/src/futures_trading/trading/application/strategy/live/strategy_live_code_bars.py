@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .....common.errors import ValidationError
 from .....common.market_data_dto import Bar
@@ -75,6 +75,9 @@ class CodeBarsMixin(_CodeBarsBase):
             return False
         if _TF_BY_MINUTES.get(bar.interval_minutes) is None:
             raise ValidationError(f"不支持的 bar 周期：{bar.interval_minutes} 分钟")
+        prepare = getattr(self, "prepare_universe_bar", None)
+        if callable(prepare):
+            prepare(bar)
         bars = self._closed.setdefault((bar.symbol, bar.interval_minutes), [])
         if bars and bar.ts <= bars[-1].ts:
             return False
@@ -195,6 +198,9 @@ class CodeBarsMixin(_CodeBarsBase):
         tf = _TF_BY_MINUTES.get(bar.interval_minutes)
         if tf != self._execution_tf or bar.symbol not in self._symbols:
             return ()
+        prepare = getattr(self, "prepare_universe_bar", None)
+        if callable(prepare):
+            prepare(bar)
         key = (bar.symbol, bar.ts)
         if key in self._live_exec_seen:
             return ()
@@ -219,6 +225,10 @@ class CodeBarsMixin(_CodeBarsBase):
         ):
             return "MARKET_ABNORMAL"
         if intent.action == "OPEN":
+            checker = getattr(self, "universe_open_denial", None)
+            universe_denial = cast("str | None", checker(intent.symbol, bar.ts)) if callable(checker) else None
+            if universe_denial is not None:
+                return universe_denial
             blocked = self._quote_block_reason(intent.symbol, intent.contract)
             if blocked is not None:
                 return blocked

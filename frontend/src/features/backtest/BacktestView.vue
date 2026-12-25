@@ -27,11 +27,13 @@ import BacktestRunList from "./components/BacktestRunList.vue";
 import BacktestTradesTable from "./components/BacktestTradesTable.vue";
 import ScanModal from "./ScanModal.vue";
 import BacktestTimeline from "../../components/BacktestTimeline.vue";
+import BacktestUniverseTimeline from "./components/BacktestUniverseTimeline.vue";
 import { useBacktestCreate } from "./composables/useBacktestCreate";
 import { useBacktestDetail } from "./composables/useBacktestDetail";
 import { useBacktestCompare } from "./composables/useBacktestCompare";
 import { useBacktestList } from "./composables/useBacktestList";
 import { isRunning } from "./lib/trade_display";
+import { ROLLING_SCAN_DISABLED_TEXT, staticUniverseSymbols } from "../../lib/rollingUniverse";
 import { useAuthStore } from "../../stores/auth";
 
 /** 列表/详情共用同一组件：`/backtest` 为列表页，`/backtest/:runId` 为详情页
@@ -71,8 +73,16 @@ const {
   equityEmptyText,
   equityNote,
   symbols,
+  chartEmptyText,
+  autoRun,
+  universeTimeline,
+  universeLoading,
+  universeError,
+  universeNotApplicable,
+  universeHeader,
   activeChartSymbol,
   scanKind,
+  scanAuto,
   scanStrategyVersion,
   scanParams,
   scanParamsSchema,
@@ -92,6 +102,7 @@ const {
   onChartIntervalChange,
   openTradeOnChart,
   startPolling,
+  retryUniverse,
 } = useBacktestDetail({ runId: toRef(props, "runId"), runs, isAdmin });
 
 const {
@@ -100,6 +111,9 @@ const {
   createError,
   createForm,
   createDateError,
+  autoMode,
+  autoPolicy,
+  autoDateMissing,
   strategies,
   strategiesLoading,
   strategiesError,
@@ -207,10 +221,12 @@ function exportTradesCsv() {
 
 /** 扫描入口：admin + 策略最新版本为 IR/CODE 且可运行（LEGACY 不扫描）。 */
 const canScan = computed(() => isAdmin.value && Boolean(report.value) && (scanKind.value === "IR" || scanKind.value === "CODE"));
+/** 自动跟踪策略扫描按钮可见但禁用，旁边常驻说明；不打开弹窗、不发请求。 */
+const scanDisabledReason = computed(() => (canScan.value && scanAuto.value ? ROLLING_SCAN_DISABLED_TEXT : null));
 
 function openScan() {
   // F-28：只对 admin 开放；普通用户不应看到入口（后端 POST /api/backtest/scan 仍以 403 兜底）。
-  if (!canScan.value || !run.value) return;
+  if (!canScan.value || scanDisabledReason.value || !run.value) return;
   scanOpen.value = true;
   // 品种树复用市场 instruments；未加载时打开弹窗即拉取，避免空白选择器。
   if (instruments.value.length === 0 && !instrumentsLoading.value) void loadInstruments();
@@ -235,7 +251,7 @@ const scanDefaults = computed(() => {
     strategyVersion: scanStrategyVersion.value ?? 0,
     /** 最新版本类型；IR 时弹窗隐藏复权、锁定 PLAN 品种/周期并强制 roll_adjust=none。 */
     strategyKind: scanKind.value,
-    symbols: isIr ? (plan?.universe?.symbols ?? []) : (run.value?.universe ?? []),
+    symbols: isIr ? staticUniverseSymbols(plan?.universe) : (run.value?.universe ?? []),
     signalInterval: isIr ? (planSignals[0] ?? codeSignalInterval) : codeSignalInterval,
     signalIntervals,
     executionInterval: isIr ? planExecution || codeExecutionInterval : codeExecutionInterval,
@@ -316,6 +332,9 @@ onMounted(async () => {
               :selected-meta="selectedMeta"
               :can-scan="canScan"
               :running="isRunning(run)"
+              :auto-universe="autoRun"
+              :auto-summary-text="universeHeader.text"
+              :scan-disabled-reason="scanDisabledReason"
               @export-report="exportReport"
               @export-csv="exportTradesCsv"
               @scan="openScan"
@@ -325,6 +344,16 @@ onMounted(async () => {
                 <BacktestCostBlock v-if="report" :cost="costReport" />
               </template>
             </BacktestDetailHeader>
+
+            <BacktestUniverseTimeline
+              v-if="autoRun"
+              :run="run"
+              :timeline="universeTimeline"
+              :loading="universeLoading"
+              :error="universeError"
+              :not-applicable="universeNotApplicable"
+              @retry="retryUniverse"
+            />
 
             <BacktestEquityChart :equity="equity" :empty-text="equityEmptyText" :note="equityNote" />
 
@@ -359,6 +388,7 @@ onMounted(async () => {
                   :error="chartError"
                   :loading="chartLoading"
                   :symbol-options="chartSymbolOptions"
+                  :empty-text="chartEmptyText"
                   @symbol-change="onChartSymbolChange"
                   @interval-change="onChartIntervalChange"
                 />
@@ -388,6 +418,9 @@ onMounted(async () => {
       :instruments-error="instrumentsError"
       :liquidity-meta="liquidityMeta"
       :create-date-error="createDateError"
+      :auto-mode="autoMode"
+      :auto-policy="autoPolicy"
+      :auto-date-missing="autoDateMissing"
       @update:show="createOpen = $event"
       @submit="submitCreate"
       @strategy-change="onStrategyChange"

@@ -27,6 +27,7 @@ from .strategy_core_gate import StrategyGateMixin
 from .strategy_core_lifecycle import StrategyLifecycleMixin
 from .strategy_core_orders import StrategyOrdersMixin
 from .strategy_core_state import StrategyStateMixin
+from .strategy_core_universe import StrategyUniverseMixin
 
 
 class StrategySupervisor(
@@ -35,6 +36,7 @@ class StrategySupervisor(
     StrategyGateMixin,
     StrategyOrdersMixin,
     StrategyStateMixin,
+    StrategyUniverseMixin,
     StrategyBindingMixin,
     ProcessBase,
 ):
@@ -63,6 +65,10 @@ class StrategySupervisor(
         self._live_roll_book: RollBook | None = None
         self._live_roll_book_loaded = False
         self._live_roll_adjusters: dict[str, dict[str, LiveRollAdjuster]] = {}
+        # C 批：auto 实例预置签名（pending/block 变化才重启，E 应用/释放原地生效）。
+        self._live_universe_signatures: dict[str, tuple[object, ...] | None] = {}
+        # auto 实例并发重启上限：同一实例连续重启过多时退避，交由重试机制。
+        self._live_universe_restart_budget: dict[str, int] = {}
 
 
 def main() -> None:

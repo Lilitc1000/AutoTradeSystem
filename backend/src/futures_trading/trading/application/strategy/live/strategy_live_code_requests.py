@@ -40,6 +40,7 @@ class _CodeRequestsBase:
     _quote_blocked_detail: dict[tuple[str, str], str | None]
     _emit: Callable[..., None]
     _quote_block_reason: Callable[..., str | None]
+    universe_open_denial: Callable[..., str | None]
 
     @property
     def live_mode(self) -> bool:
@@ -200,6 +201,26 @@ class CodeRequestsMixin(_CodeRequestsBase):
                 )
                 continue
             if request.action in {"OPEN", "OPEN_LIMIT"} or (request.action == "AUTO" and ownership is None):
+                # 滚动名单信号层门禁：exit-only/blocked/staged/非 active 一律拒绝新开；CLOSE/保护不经过此分支。
+                universe_denial = self.universe_open_denial(symbol, bar.ts)
+                if universe_denial is not None:
+                    self._emit(
+                        "INTENT_REJECTED",
+                        ts=close_ts,
+                        bar_close_ts=close_ts,
+                        symbol=symbol,
+                        rule_id=rule_id,
+                        timeframe=tf,
+                        severity="WARNING",
+                        payload={
+                            "action": request.action,
+                            "error_code": universe_denial,
+                            "stage": "signal",
+                            "gate": "universe",
+                        },
+                        reason=f"滚动名单门禁：{universe_denial}",
+                    )
+                    continue
                 blocked = self._quote_block_reason(symbol, str(bar.contract or ""))
                 if blocked is not None:
                     self._emit(

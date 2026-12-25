@@ -30,6 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from . import universe_models as _universe_models
 from .base import Base
 
 # 通用精度
@@ -1807,3 +1808,11 @@ class UserPreference(Base):
     )
 
     __table_args__ = (UniqueConstraint("user_id", "key", name="uq_user_preferences_user_key"),)
+
+
+# Rolling Universe ORM 模型拆到独立模块控制 models.py 行数；此处 re-export。
+UniverseSnapshot = _universe_models.UniverseSnapshot
+UniverseSnapshotItem = _universe_models.UniverseSnapshotItem
+StrategyInstanceUniverse = _universe_models.StrategyInstanceUniverse
+StrategyInstanceUniverseApplication = _universe_models.StrategyInstanceUniverseApplication
+StrategyInstanceUniverseRelease = _universe_models.StrategyInstanceUniverseRelease

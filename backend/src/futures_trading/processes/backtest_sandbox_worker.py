@@ -13,7 +13,11 @@ import sys
 from typing import Any, cast
 
 from ..common.trading_calendar import is_holiday_margin_day
-from ..trading.application.strategy.backtest.backtest_service import BacktestJobSpec, _run_strategy_job
+from ..trading.application.strategy.backtest.backtest_service import (
+    BacktestJobSpec,
+    _run_rolling_job,
+    _run_strategy_job,
+)
 from ..trading.application.strategy.backtest.scan import (
     ScanRequestError,
     execute_scan,
@@ -95,13 +99,24 @@ def main() -> None:
             return
         spec = BacktestJobSpec.from_dict(request)
         spec.validate()
-        report = _run_strategy_job(
-            run_id,
-            spec,
-            cost_model=_cost_model(request),
-            progress_callback=lambda pct: _send({"type": "progress", "pct": int(pct)}),
-            cancel_check=lambda: False,
-        )
+        if spec.universe_policy is not None:
+            # auto_turnover CODE：沙箱只读挂载，逐日 artifact 经 JSONL 回传父进程落盘。
+            report = _run_rolling_job(
+                run_id,
+                spec,
+                cost_model=_cost_model(request),
+                progress_callback=lambda pct: _send({"type": "progress", "pct": int(pct)}),
+                cancel_check=lambda: False,
+                artifact_sink=lambda payload: _send({"type": "universe_artifact", "payload": payload}),
+            )
+        else:
+            report = _run_strategy_job(
+                run_id,
+                spec,
+                cost_model=_cost_model(request),
+                progress_callback=lambda pct: _send({"type": "progress", "pct": int(pct)}),
+                cancel_check=lambda: False,
+            )
         _send({"type": "report", "report": _report_payload(report)})
     except ScanRequestError as exc:
         # 扫描预检/全部候选失败：回传结构化错误，父进程重建 code/status/context。

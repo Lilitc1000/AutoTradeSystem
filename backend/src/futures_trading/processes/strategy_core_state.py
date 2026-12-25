@@ -132,6 +132,11 @@ class StrategyStateMixin(_StrategyStateBase):
             if apply_resting_cancels is not None:
                 with contextlib.suppress(Exception):
                     await apply_resting_cancels(runtime, live)
+            # C 批：exit-only 释放判据（INV-RU-10）逐轮检查；可释放则事务更新订阅并原地丢弃状态。
+            release = getattr(self, "_release_exit_only", None)
+            if callable(release):
+                with contextlib.suppress(Exception):
+                    await release(runtime, live)
             await asyncio.sleep(5)
 
     async def _converge_live_outbox_terminal(self, runtime: LiveRuntime, live: LiveInstance) -> list[dict[str, object]]:

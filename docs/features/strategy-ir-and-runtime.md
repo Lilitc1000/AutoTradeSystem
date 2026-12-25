@@ -259,7 +259,7 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 |---|---|---|---|
 | `schema_version` | int | 是 | 固定 `1`；未知版本 `PLAN_SCHEMA_VERSION_UNSUPPORTED`。 |
 | `source` | string | 是 | `form_generated`（常用策略，后端生成）/ `custom_code`（用户声明）；只影响展示与审计，不影响执行。 |
-| `universe` | object | 是 | 与 IR 相同的 `symbols/group`；group 由后端解析并快照。 |
+| `universe` | object | 是 | `{"mode":"symbols","symbols":[...]}` 或 `{"mode":"auto_turnover",...}`（§16，自动跟踪品种范围）；两种形态严格互斥，未实现 `group`。 |
 | `timeframes` | object | 是 | `{execution, evaluation[]}`；`execution` 全策略唯一，`evaluation` 为该策略评估周期并集。 |
 | `rules` | array | 是 | 1..64 条；每条只有 `id/name/summary/execution`；**不得含 conditions/actions/state_machine/params**。 |
 | `rules[].id` | string | 是 | 与 IR rule id 或 CODE entrypoint key 一一对应；全局唯一。 |
@@ -279,11 +279,11 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 
 基本校验（保存时，fail-closed）：
 
-1. `universe` 非空，symbol 均已注册且属于可用品种池；`timeframes.evaluation` 非空且周期受支持。
+1. `universe` 为 `symbols`（非空、symbol 已注册且非 NO_SOURCE）或 `auto_turnover`（7 键 policy、缺省值规范化时物化、auto/static 严格互斥，见 §16）；`timeframes.evaluation` 非空且周期受支持。
 2. `execution` ∈ `{1m,3m,5m,15m}`（IR/模板；CODE `custom_code` 额外允许 `30m`，仍须不大于 `min(evaluation)`）。
 3. `rules` 非空、≤64；`id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；`name/summary` 非空。
 4. 每条 rule 的 `execution.timeframe` = 顶层 `execution`，`mode=next_open`。
-5. `IR`：PLAN 与 IR 的 rule id 集合、universe、timeframes 完全一致；`CODE`：PLAN rule id 集合 = `code.entrypoints` key 集合。
+5. `IR`：PLAN 与 IR 的 rule id 集合、universe、timeframes 完全一致（auto 的 universe 必须与 PLAN 规范化对象全字段相等）；`CODE`：PLAN rule id 集合 = `code.entrypoints` key 集合。
 6. PLAN 不得含可执行字段；不得以 PLAN 替代 `PARAM_SCHEMA` 做参数校验。
 
 ### 4.1 IR 顶层（仅 kind=IR）
@@ -292,7 +292,7 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 |---|---|---|---|
 | `schema_version` | int | 是 | 固定 `1`。 |
 | `meta` | object | 否 | `name/description/tags`；不参与交易语义。 |
-| `universe` | object/array | 是 | 必须与 PLAN 完全一致；`{"mode":"symbols","symbols":["rb","i"]}` 或 group。 |
+| `universe` | object/array | 是 | 必须与 PLAN 完全一致；`{"mode":"symbols","symbols":["rb","i"]}`（旧数组简写仅静态）或 `{"mode":"auto_turnover",...}`（§16）。 |
 | `timeframes` | object | 是 | 必须与 PLAN 完全一致；`{"execution":"1m","evaluation":["3m","15m","60m"]}`。 |
 | `params_schema` | object | 否 | 复用 R-24 `PARAM_SCHEMA`：`{key:{label,type,default,min,max,options,group,unit}}`。 |
 | `params` | object | 否 | 顶层参数值；规则可覆盖。 |
@@ -740,6 +740,9 @@ v1 预设清单（实现批可增，但必须有 version）：
 | `ctx.indicator(name, symbol, tf, **params)` | `IndicatorValue {value, prev, bar_close_ts}` 或 `None` | 白名单指标；参数校验；None 表示数据不足（条件 UNKNOWN）；`tf` 必须在 runtime_config。 |
 | `ctx.position(symbol)` | `PositionView`（含 `ownership_rule` 只读字段） | frozen；不可写。 |
 | `ctx.orders(symbol=None)` | 未完成 intent/order 只读列表 | 不含其他账号/实例；CODE 回测还包含当前排队/活动 resting LIMIT（`PENDING_SUBMIT`/`RESTING`，带 `limit_price/ttl_bars/client_order_id/order_id`）。 |
+| `ctx.membership()` | `MembershipView {active, exit_only, staged, entry_blocked, effective_trading_day}`（不可变 frozenset/bool/date） | 只读名单视图；static 默认 `active`=实例订阅品种、`exit_only/staged=∅`、`entry_blocked=false`；auto 由父进程注入冻结 membership state（B/C 批接线；A 批 dry-run 用合成样本）。 |
+| `ctx.instrument(symbol)` | `InstrumentView {symbol,name,exchange,multiplier,tick_size,margin_rate}` 或 `None` | 只读品种元数据；`Decimal` 金额/乘数；未知/未订阅返回 `None`（不抛错、不建仓）；来自当前 registry/目录（非 PIT，见 §16）。 |
+| `ctx.instruments()` | `Mapping[str,InstrumentView]`（只读 MappingProxy） | 当前 active ∪ exit-only ∪ staged 的元数据全集；static 默认=订阅品种；auto 需父进程注入，不完整时只含已知项。 |
 | `ctx.state(symbol=None)` | 当前 symbol/rule 的 state dict 副本 | 只读副本；修改需 `save_state`/`set_*`。 |
 | `ctx.set_phase(value, symbol=None)` | 写 phase + `PHASE_CHANGED` | 不改变状态机。 |
 | `ctx.set_reason(value, symbol=None)` | 设置后续 intent 原因 | 人类可读，长度上限。 |
@@ -858,9 +861,15 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 | 方法/路径 | 用途 | 关键契约 |
 |---|---|---|
-| `POST /api/strategies/plan/validate` | 校验 PLAN（IR/CODE 共用） | 200 `{valid, normalized_plan, plan_hash, warnings[]}`；422 `{code,message,path}`。 |
-| `POST /api/strategies/ir/validate` | 校验/编译 IR（并校验 PLAN 一致性） | 200 `{valid, normalized_ir, compiled_hash, plan_hash, warnings[]}`；422 `{code,message,path}`。 |
-| `POST /api/strategies/ir/expand` | 预设展开预览 | 200 `{normalized_ir, preset_ref, compiled_hash}`；只读，不写库。 |
+| `POST /api/strategies/plan/validate` | 校验 PLAN（IR/CODE 共用） | 200 `{valid, normalized_plan, plan_hash, warnings[], required_data[], universe_policy, policy_hash, dynamic_required_data}`；static 旧字段保持（`universe_policy=null`、`dynamic_required_data=false`）；422 `{code,message,path}`。 |
+| `POST /api/strategies/ir/validate` | 校验/编译 IR（并校验 PLAN 一致性） | 200 `{valid, normalized_plan, normalized_ir, compiled_hash, plan_hash, warnings[], required_data[], universe_policy, policy_hash, dynamic_required_data}`；auto 时 `required_data=[]` 但 `dynamic_required_data=true`；422 `{code,message,path}`。 |
+| `POST /api/strategies/ir/expand` | 预设展开预览 | 200 `{normalized_ir, preset_ref, compiled_hash, required_data[], universe_policy, policy_hash, dynamic_required_data}`；只读，不写库。 |
+| `GET /api/universe/catalog` | 自动跟踪元数据（任意登录用户） | 组枚举（`RETAIL/GATE_100K/GATE_500K`+不可选 `UNKNOWN`）、默认 policy、窗口/金额边界、资格映射生效日/来源；不返回 `default40`/默认池；§16。 |
+| `POST /api/universe/preview` | 自动跟踪参考名单预览 | 200 `{policy,policy_hash,as_of_trading_day,effective_trading_day,evaluated_at,catalog_digest,input_digest,snapshot_hash,source,members[],exclusions[],counts}`；`source=stored|computed`；不落库、无 owner/account 维度；§16。 |
+| `GET /api/universe/snapshots` | 快照历史（任意登录用户） | 过滤 `policy_hash/as_of/limit(1..200)`；项含 id/policy_hash/日期/member_count/candidate_count/digests/hash/evaluated_at；非法/不存在 404。 |
+| `GET /api/universe/snapshots/{id}` | 快照明细（任意登录用户） | 含 `policy/members/items/window_bars(bars)/scores/exclusions/counts`；非法/不存在 404。 |
+| `GET /api/strategies/instances/{id}/universe` | 实例当前/待生效/仅平仓/已释放状态 | owner/admin；static 或不存在无 row 的 static → 422 `UNIVERSE_NOT_APPLICABLE`；auto 读 DB state（A 批初始 empty/blocked），不实时算名单；§16。 |
+| `GET /api/strategies/instances/{id}/universe/history` | 实例 applications/releases 状态流水 | owner/admin；`limit` 1..200；static → 422 `UNIVERSE_NOT_APPLICABLE`。 |
 | `GET /api/strategies/instances/{id}/state` | 当前态 | 每 symbol/rule；字段级 `declared`；`source=redis / db`。 |
 | `GET /api/strategies/instances/{id}/events` | 状态历史 | `since_seq/limit/symbol/rule_id/event_type`；按 seq 升序；`has_more`。 |
 | `GET /api/strategies/instances/{id}/ownership` | 活动归属 | `account_id/symbol/contract/rule_id/direction/remaining_qty/acquired_at`。 |
@@ -877,7 +886,10 @@ v1 预设清单（实现批可增，但必须有 version）：
 `IR_TIMEFRAME_UNSUPPORTED`、`IR_EXECUTION_TIMEFRAME_INVALID`、`IR_PARAM_INVALID`、
 `IR_DATA_COVERAGE_MISSING`、`IR_POLICY_UNSUPPORTED`、`IR_SNAPSHOT_MISMATCH`、
 `SDK_PRIVATE_ACCESS`、`SDK_IMPORT_FORBIDDEN`、`INTENT_CONFLICT`、
-`LEGACY_STRATEGY_RETIRED`、`LEGACY_BACKTEST_READONLY`、`EXECUTION_CAPABILITY_UNAVAILABLE`。
+`LEGACY_STRATEGY_RETIRED`、`LEGACY_BACKTEST_READONLY`、`EXECUTION_CAPABILITY_UNAVAILABLE`、
+`UNIVERSE_POLICY_INVALID`、`UNIVERSE_GROUP_UNSUPPORTED`、`UNIVERSE_WINDOW_INVALID`、`UNIVERSE_THRESHOLD_INVALID`、
+`UNIVERSE_AS_OF_INVALID`、`UNIVERSE_DATA_NOT_READY`、`UNIVERSE_DATA_UNAVAILABLE`、`UNIVERSE_CATALOG_UNAVAILABLE`、
+`UNIVERSE_SUBSCRIPTIONS_DERIVED`、`UNIVERSE_NOT_APPLICABLE`、`UNIVERSE_SNAPSHOT_NOT_FOUND`（§16）。
 
 ### 8.5 回测时间线
 
@@ -1032,6 +1044,13 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 `backend/data/backtest/{run_id}/timeline.parquet` 列：`seq, ts, bar_close_ts, symbol, rule_id, timeframe, event_type, severity, machine_state, phase, intent_id, intent_status, reason, payload_json`。
 
+#### Rolling Universe 表（Batch A，§16）
+
+新增 `universe_snapshots` / `universe_snapshot_items` / `strategy_instance_universes` /
+`strategy_instance_universe_applications` / `strategy_instance_universe_releases` 五表
+（迁移 `f0a1b2c3d4e5`，down_revision `b1c2d3e4f5a6`）；字段/约束/幂等/降级规则见 §16.3。
+`strategy_instances` 列不变；`strategy_versions.plan` 与实例 `plan_snapshot` 原样承载 auto policy。
+
 ### 9.2 迁移步骤（建议顺序）
 
 **切换前（ops，非 migration）**：停止所有策略实例与 `strategy_core`（B8-E 后旧 `strategy_worker` 已删除）；确认无 RUNNING；备份 DB 与策略版本代码。此步是硬切换，不保留旧运行时在线。
@@ -1105,13 +1124,13 @@ v1 预设清单（实现批可增，但必须有 version）：
 `POST /api/strategies/plan/validate`：
 
 - 请求：`{plan, mode}`；`mode` 为 `ir|custom_code`，用于校验 PLAN 与 IR/entrypoint 的对应关系。
-- 成功：`{valid: true, normalized_plan, plan_hash, warnings[], required_data: [{symbol, timeframe}]}`。
+- 成功：`{valid: true, normalized_plan, plan_hash, warnings[], required_data: [{symbol, timeframe}], universe_policy, policy_hash, dynamic_required_data}`；auto 时 `required_data=[]`、`dynamic_required_data=true`、`universe_policy` 为规范化 policy。
 - 失败：422 `{code, message, path, context}`；`path` 为 JSON Pointer（如 `/rules/1/id`）。
 
 `POST /api/strategies/ir/validate`：
 
 - 请求：`{plan, ir, params_schema?}`；`plan` 必填，后端校验 PLAN↔IR 一致（rule id/universe/timeframes/execution）。
-- 成功：`{valid: true, normalized_plan, plan_hash, normalized_ir, compiled_hash, warnings[], required_data: [{symbol, timeframe}]}`。
+- 成功：`{valid: true, normalized_plan, plan_hash, normalized_ir, compiled_hash, warnings[], required_data: [{symbol, timeframe}], universe_policy, policy_hash, dynamic_required_data}`（同 §8.4）。
 - 失败：422 `{code, message, path, context}`；`path` 为 JSON Pointer（如 `/rules/0/conditions/args/1/left/tf`）。
 
 `POST /api/strategies/ir/expand`：
@@ -1123,9 +1142,9 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 `POST /api/strategies/{id}/instances`：
 
-- `IR`/`CODE` 版本：`subscriptions` 可省略，由服务端从 PLAN 推导（universe × (timeframes.evaluation ∪ execution)）；显式提供必须与推导一致，否则 422 `IR_SUBSCRIPTIONS_MISMATCH`。
-- 创建时写 `plan_snapshot/plan_hash/plan_schema_version/runtime_kind/runtime_config`（IR 另写 `ir_snapshot/compiled_hash`）；`runtime_config` 从 PLAN/IR 复制，运行时不再解析 PLAN。
-- `LEGACY` 版本不可创建实例，返回 422 `LEGACY_STRATEGY_RETIRED`。
+- `IR`/`CODE` 版本：static `subscriptions` 可省略，由服务端从 PLAN 推导（universe × (timeframes.evaluation ∪ execution)）；显式提供必须与推导一致，否则 422 `INSTANCE_SUBSCRIPTIONS_MISMATCH`。auto_turnover 实例：不接受客户端 subscriptions（非空 422 `UNIVERSE_SUBSCRIPTIONS_DERIVED`），成员由实例 universe state 维护；A 批创建时写空/blocked 初始 state（`UNIVERSE_SNAPSHOT_MISSING`、`initial_seed_allowed=true`），并返回 `universe_mode=auto_turnover`、`universe_status=BLOCKED`（§16）。
+- 创建时写 `plan_snapshot/plan_hash/plan_schema_version/runtime_kind/runtime_config`（IR 另写 `ir_snapshot/compiled_hash`）；`runtime_config` 从 PLAN/IR 复制，运行时不再解析 PLAN。auto 的 `runtime_config.universe={"mode":"auto_turnover","policy":{...}}`（无 `symbols`），static 字节级保持原状。
+- 配额：auto 实例不计“单实例订阅品种数”（动态成员不设 top-N；仍计实例数/其他配额）；static 按去重品种数校验。返回 `universe_mode`/`universe_status`（static 为 `symbols`/`null`；旧行可 `null`）。
 - 启动前检查数据覆盖；缺失 422 `IR_DATA_COVERAGE_MISSING`（列出 symbol/timeframe）。
 - 启动前检查 PLAN/IR hash 与快照一致；不一致 422 `PLAN_HASH_MISMATCH`/`IR_SNAPSHOT_MISMATCH`。
 - LIVE 实盘启动前检查 tick 执行能力门禁；未 PASS 返回 422 `EXECUTION_CAPABILITY_UNAVAILABLE`（见 INV-EX-09）；SIM 仅允许合成 tick 受控验证。
@@ -1326,6 +1345,90 @@ v1 预设清单（实现批可增，但必须有 version）：
 - migration：按现有 12 位 hash 命名，新增一条（或按批最多 2 条）；不得修改已执行 migration。
 - 生命周期：B8 验收闭环后，由 product 把永久教训沉淀到 `docs/agents/backend.md`/`frontend.md`/`architect.md` 的「重复劳动预警」与设计基线，然后删除本页与 `b8-execution.md`；git 历史保留。需求状态由 product 按 §16 回写 `current.md`。
 - 本页不写实现代码；实现中的技术细节（类名、函数拆分、SQL 细节）由实现角色裁决，但不得违反 §3 不变量与 §16 口径。
+
+## 16. Rolling Universe（自动跟踪品种范围）— 当前 Batch A 范围
+
+> 状态：Batch A 已实现 universe policy/IR 校验、strict resolver 与 preview、快照/实例状态持久化与只读 API、SDK 只读视图、auto dry-run 合成样本。**尚未实现**：每日收盘后评估/`cutoff` 预置/下一交易时段应用/`entry_blocked` 门禁/CLOSE-only 与订阅释放（B/C 批）、auto 回测/扫描（B 批）、`maintenance_finalized` marker 写入、auto 实例启动/恢复时加载真实名单（C 批）、前端。因此当前 auto 实例创建后为 `STOPPED` 且 universe 为初始 `BLOCKED`（`UNIVERSE_SNAPSHOT_MISSING`）；不能把 A 批理解为“自动跟踪已实盘生效”。
+
+### 16.1 universe policy（STRATEGY_PLAN / IR）
+
+`universe` 二选一，严格互斥（`mode` 必填，仅 `symbols|auto_turnover`）：
+
+```json
+{
+  "mode": "auto_turnover",
+  "eligibility_groups": ["RETAIL"],
+  "window_trading_days": 20,
+  "min_avg_turnover_yuan": 2000000000,
+  "evaluation": "after_close",
+  "effective": "next_trading_day_first_session",
+  "removed_policy": "exit_only"
+}
+```
+
+- auto 仅允许上述 7 键；缺省值在规范化时显式物化。`eligibility_groups` 非空、去重、按 `RETAIL → GATE_100K → GATE_500K` 规范化（`UNKNOWN` 不可选）；`window_trading_days` 1..250；`min_avg_turnover_yuan` 1..10^15；其余三字段仅接受示例枚举；bool/浮点/未知字段/越界一律 422。
+- static 固定 `{"mode":"symbols","symbols":[...]}`，禁止出现任何 auto 字段；static 的规范化、`plan_hash` 与静态回测/报告保持逐位不变。
+- 422 码：`UNIVERSE_POLICY_INVALID`（结构/未知字段/互斥/固定枚举）、`UNIVERSE_GROUP_UNSUPPORTED`、`UNIVERSE_WINDOW_INVALID`、`UNIVERSE_THRESHOLD_INVALID`。旧 `PLAN_UNIVERSE_INVALID`/`IR_REFERENCE_UNKNOWN` 保留给 static 符号/结构错误。
+- `policy_hash = sha256_hex(canon_json(normalized_universe))`；`plan_hash = sha256_hex(canon_json(normalized_plan))` 不变。`policy_hash` 进入快照身份；快照/应用 ID 不进入任何 plan hash。
+- IR：`universe` 必须与 PLAN 规范化后的对象**全字段相等**（不只是 symbols 集合）；不一致 422 `PLAN_RULE_MISMATCH`（path `/universe`）。auto 规则 `symbols: null` 表示动态全量（未来成员自动纳入）；显式列表可为任意已注册且有行情源品种（当前不是成员的由运行时门禁过滤；static 仍必须 ⊆ universe）。两者 `universe` 均通过同一规范化/码表。
+- `required_data(plan)`：auto 返回 `[]` 且 `dynamic_required_data(plan)=true`；校验响应带 `required_data`、`universe_policy`、`policy_hash`、`dynamic_required_data`；调用方不得把空 `required_data` 当“无需数据”。static 旧响应字段保持。
+- `RETAIL` 仅表示无交易所适当性门槛，不校验账户验资/权限；`GATE_100K/GATE_500K` 为交易所门槛组；`HIGH/MEDIUM/LOW`、`default_selected`、`default40` 只属于静态选择，绝不作为 auto 候选/回退/历史基准。
+
+### 16.2 strict resolver 与 preview
+
+- 实现位置：纯策略/窗口/排序/hash 在 `trading/domain/universe`；目录/日历/Parquet 编排在 `trading/application/strategy/universe/resolver.py`。市场页 `_avg_turnover_20d` 保持不变且不被调用；二者只共享 `close × volume × multiplier` 数学。
+- 窗口：`as_of` 必须是交易日；窗口恰为 `as_of` 及之前 N−1 个 `common.trading_calendar` 交易日；`effective_trading_day=next_trading_day(as_of)`；只读 `load_bars_range(symbol,"day", [window_start 00:00, as_of+1 00:00))`，按 `bar.ts.date()` 分桶，忽略窗口外/非交易日/未来行；**无 `tail(N)` 兜底**。
+- 原因码：`GROUP_NOT_SELECTED`/`GROUP_UNKNOWN`/`NO_SOURCE`/`NO_INSTRUMENT_METADATA`/`NO_DAY_DATA`/`INSUFFICIENT_HISTORY`/`MISSING_DAY_BAR`/`DUPLICATE_DAY_BAR`/`INVALID_DAY_BAR`/`THRESHOLD_NOT_MET`/`DATA_READ_ERROR`/`MEMBER`，每注册品种都有 item（`MEMBER/EXCLUDED/NOT_CANDIDATE` 与原因）。缺窗口开头连续日 → `INSUFFICIENT_HISTORY`；缺窗口中间/末尾日 → `MISSING_DAY_BAR`；`missing_days` 列出缺失日期。读文件失败单品种 `DATA_READ_ERROR`，不拖垮其他候选。
+- 评分只用窗口内合法 `close × volume × multiplier`；`volume=0` 合法（计 0）；`total_turnover_yuan >= threshold_yuan` 且 `threshold_yuan = min_avg_turnover_yuan × N` 为精确 `Decimal` 比较；`avg_turnover_yuan` 仅展示。不排名、无 top-N/最低人数；成员按 `total_turnover_yuan` 降序、同分 symbol 升序；`exclusions`/`scores`/`items` 按 symbol 升序。
+- `counts={registered,in_selected_groups,evaluated,members,excluded}`；`evaluated_count==0` 一律 503 `UNIVERSE_DATA_UNAVAILABLE`，**不落零成员快照**；至少一个候选完成完整窗口但全员低于阈值才是合法空 `members=[]`。
+- 严格目录：`common.instrument_registry.load_strict_catalog()` 校验 `instrument_catalog.json` 缺失/损坏/条目非法 → 503 `UNIVERSE_CATALOG_UNAVAILABLE`；不沿用市场页空表/仅内置回退。日历/数据根不可用 → 503 `UNIVERSE_DATA_UNAVAILABLE`；`as_of` 非交易日 → 422 `UNIVERSE_AS_OF_INVALID`。资格映射、注册表、乘数均为当前快照，**非 PIT**（见 16.7）。
+- digest：`catalog_digest` 覆盖注册品种/资格分组/乘数/资格映射元数据（含生效日）；`item.input_digest` 覆盖 catalog + 该品种窗口原始观察；`input_digest` 覆盖 catalog + 全部 item 输入；`snapshot_hash=sha256_hex({schema_version:1,policy_hash,as_of,effective,catalog_digest,input_digest,members,exclusions:[{symbol,code}],scores:[{symbol,total_turnover_yuan,observed_days}]})`，不含 `evaluated_at`；重算一致。快照行 save 完整 members（含分数/分组/窗口），明细落 items（含 `window_bars` 紧凑观察、`name`、原因、digest）。
+- `POST /api/universe/preview`：仅认证用户，无 owner/account 维度，不落库、不排期。`as_of_trading_day` 省略：最新 `DATA_ROOT/universe/maintenance_finalized.json` → 否则最新快照 `as_of` → 都没有 422 `UNIVERSE_DATA_NOT_READY`；显式日期必须为交易日且 ≤ 最新 finalized 日（无 marker 时以最新快照日为上界），否则 422 `UNIVERSE_AS_OF_INVALID`。同 `(policy_hash, as_of)` 已有快照直接回 `source="stored"`（不重算，保证预览=实际应用），否则 resolver 计算并回 `source="computed"`；`members/exclusions/counts` 与 §16.2 一致；金额/阈值为十进制字符串（`*_yuan`）。`counts.evaluated==0` → 503 `UNIVERSE_DATA_UNAVAILABLE`。当前 A 批只读 marker，**不写 marker**（C 批由 maintenance 写）。
+- 非 PIT 缺陷：资格映射生效日 2026-11-15、乘数来自当前目录/内置表、`known_symbols()` 为当前注册表；用当前三者回测历史带幸存者/资格/乘数偏差，v1 不建版本化 PIT 目录。
+
+### 16.3 持久化（A 批 schema）
+
+迁移 `backend/migrations/versions/f0a1b2c3d4e5_rolling_universe.py`（`down_revision=b1c2d3e4f5a6`；设计稿拟用 `c2d3e4f5a6b7` 但已被历史 CTP-D 迁移占用，复用会触发 Alembic revision 重复/环，故改用唯一新 ID，见提交回报）：
+
+| 表 | 关键列/约束 |
+|---|---|
+| `universe_snapshots` | `id`、`policy_hash`、`as_of_trading_day`、`effective_trading_day`、`policy`、`members`、`member_count`、`candidate_count`、`catalog_digest/input_digest/snapshot_hash`、`evaluated_at/created_at`；UNIQUE(policy_hash,as_of)、UNIQUE(snapshot_hash)；counts≥0；`ix_universe_snapshots_as_of`。 |
+| `universe_snapshot_items` | `snapshot_id` FK CASCADE→snapshots、`symbol`、`name`（展示名快照）、`eligibility_group`、`decision(MEMBER/EXCLUDED/NOT_CANDIDATE)`、`reason_code/reason_detail`、`multiplier`、`observed_days`、`total_turnover_yuan/avg_turnover_yuan`（text）、`threshold_yuan`（bigint）、`window_start/window_end`、`window_bars` JSONB、`input_digest`；UNIQUE(snapshot_id,symbol)。 |
+| `strategy_instance_universes` | `instance_id` PK/FK CASCADE→strategy_instances；`policy_hash/policy`、`current_application_id`、`staged_application_id`、`initialized_at`、`initial_seed_allowed`、`active_symbols/exit_only_symbols/staged_members/staged_removed`、`entry_blocked(+reason)`、`revision≥0`、`last_evaluated_for`、`updated_at`。 |
+| `strategy_instance_universe_applications` | `instance_id` FK CASCADE、`snapshot_id` FK **RESTRICT**→snapshots（nullable，全局失败可无快照）、`policy_hash`、`as_of/effective`、`status(PENDING/APPLIED/BLOCKED_GLOBAL/MISSED/CANCELLED/SUPERSEDED)`、`target_members/deferred_members/applied_active/applied_exit_only`、`reason/error`、`staged_at/applied_at/created_at`；UNIQUE(instance_id,effective_trading_day)；`ix_..._instance_status`。 |
+| `strategy_instance_universe_releases` | `instance_id` FK CASCADE、`symbol`、`removed_effective_day`、`released_at`、`reason`；UNIQUE(instance_id,symbol,removed_effective_day)；`ix_..._instance`。 |
+
+- 幂等/不可变：`ON CONFLICT(policy_hash,as_of) DO NOTHING` + 同事务 items；重复/并发生成只保留第一份且不改写既有 snapshot/items（`store_resolution` 返回 existing,created=false）。应用 `snapshot_id` 为 RESTRICT，删除实例不级联删除快照；application items 随 snapshot 级联。
+- 降级 fail-closed：任一上表存在数据即 `RuntimeError` 拒绝并保留表/版本；空表可 `downgrade -1` 后再次 `upgrade head`（可重入）。
+- `strategy_instances` 表不新增列（本功能列已存在）；版本/实例冻结 `plan/plan_hash` 不变；快照/应用 ID 不进入 plan hash。
+
+### 16.4 API 与实例状态
+
+- `GET /api/universe/catalog`、`POST /api/universe/preview`、`GET /api/universe/snapshots(+/id)`：全部经 `Depends(get_current_user)`；无 owner/account 过滤（公共行情）；非法/不存在快照或查询参数 404 `UNIVERSE_SNAPSHOT_NOT_FOUND`；列表 `limit` 1..200（默认 50）。
+- 实例端点：`GET /api/strategies/instances/{id}/universe`、`GET .../universe/history?limit=1..200`；owner/admin（越权/不存在 404）；static 实例（`plan_snapshot.universe.mode=symbols` 或旧行）→ 422 `UNIVERSE_NOT_APPLICABLE`。
+- auto 实例创建：`subscriptions` 省略/空列表；非空 → 422 `UNIVERSE_SUBSCRIPTIONS_DERIVED`；同事务写 `strategy_instance_universes` 初始行：空 active/exit-only/staged、`entry_blocked=true`、`entry_blocked_reason=UNIVERSE_SNAPSHOT_MISSING`、`initial_seed_allowed=true`、`revision=0`；返回 `universe_mode=auto_turnover`、`universe_status=BLOCKED`。`runtime_config={"universe":{"mode":"auto_turnover","policy":{...}}, "evaluation_timeframes":[...],"execution_timeframe":"...","mode":"next_open"}`，无 `symbols`；static 保持原状。auto 不计“单实例订阅品种数”配额（按 0 计），实例总数/其他配额照常校验。
+- 列表 `GET /api/strategies/instances` 每行新增 `universe_mode`（auto_turnover|symbols|null）与 `universe_status` 摘要（auto：`UNINITIALIZED`/`BLOCKED`/`STAGED`/`ACTIVE`/`EMPTY`；static/LEGACY 为 `null`）；`instance_brief` 基础默认 `universe_status=null`。
+- `/universe` 响应：`instance_id, universe_mode, policy, policy_hash, active[], exit_only[], staged[], entry_blocked, entry_blocked_reason, current, pending, released[], subscriptions[], revision, last_evaluated_for, initialized_at, initial_seed_allowed`；active/exit_only/staged/entered/removed/released 按 symbol 升序；`current/pending` 含 `id/status/snapshot_id/.../target_members/deferred_members/applied_active/applied_exit_only/members/scores/entered/removed` 与 snapshot digests（有快照时）。auto 无 state 行时返回一致空/blocked 默认（不写 DB）；不实时评估。`/history` 返回 `{instance_id, universe_mode, applications[], releases[], limit}`（applications 按生效日/id 倒序、releases 按 released_at 倒序/symbol）。当前无 C 批调度，正常新实例 `applications/releases` 为空；`current` 在无 application 时为 `null`。
+- 策略/版本/详情响应：新增强化字段 `universe_mode/universe_policy/policy_hash/dynamic_required_data`（static 为 `symbols/null/<hash>/false`；LEGACY 为 `null`），`plan` 原样带出；GET 策略详情/版本不变。创建/新版本校验响应字段同 §8.4/§10.1。
+
+### 16.5 SDK 与 dry-run
+
+- `strategy_sdk` 新增不可变只读视图：`MembershipView(active,exit_only,staged,entry_blocked,effective_trading_day)`、`InstrumentView(symbol,name,exchange,multiplier,tick_size,margin_rate)`（Decimal）与 `ctx.membership()`/`ctx.instrument(symbol)`/`ctx.instruments()`；`CodeContext._PUBLIC_API` 白名单同步。`instrument` 未知/未订阅返回 `None`，`instruments` 返回 MappingProxy；私有访问拦截/保存门禁不变。
+- static 默认（live parent、CODE 回测、sandbox worker）：`active`=实例订阅/PLAN 品种、`exit_only/staged=∅`、`entry_blocked=false`、`effective_trading_day=null`；元数据来自当前 registry/目录。worker 支持 init/context 可选注入 `universe`（active/exit_only/staged/entry_blocked/effective_trading_day）与 `instruments`（symbol→字段 map）；未注入走 static 默认。**A 批未把自动名单注入 live runtime/gate**（C 批）；在 C 完成前 auto 实例不会实际加载/交易成员。
+- auto dry-run：固定合成样本 `rb/i/TA` 全部标记 active（`minimal` 仅 `rb`），不读真实名单/DB/网络；仅内存中把运行时副本的 universe 设为合成 symbols，冻结 PLAN/IR/hash 不变；IR/CODE auto PLAN 均可通过 dry-run 契约校验。static dry-run 原有行为/样例不变。
+- 配额/安全：auto 不计动态订阅品种数；`final`/数据来源/沙箱/私有访问/零副作用边界不变。
+
+### 16.6 与 B/C 批的衔接（A 可依赖面）
+
+- B 批可复用：`domain.universe.evaluate_universe` / `window.build_trading_day_window` / `hash.*` / `policy.*`、`application.strategy.universe.resolver.resolve_universe|build_catalog_snapshot`、`snapshots.store_resolution|preview_from_snapshot`、`preview.read_finalized_marker`；auto `runtime_config` 无 symbols，回测/运行时应从 policy+membership 取数，不得回退 `symbols`/默认池。
+- C 批可依赖：`strategy_instance_universes/applications/releases` schema 与 `instance_universe_status` 状态语义、`create_instance_universe_state` 初始状态、`get_instance_universe`/`get_instance_universe_history` 响应字段；staging/`cutoff`/应用/释放需在同一状态机与 `revision` 上推进（A 未实现）。`maintenance` 需写 `DATA_ROOT/universe/maintenance_finalized.json`（`trading_day`）后 preview 默认日期才可用真实 finalized 日。
+
+### 16.7 已知限制/风险
+
+- **非 PIT**：当前资格映射/注册表/乘数用于历史会产生幸存者/资格/乘数偏差；不是产品保证。
+- A 批不包含：daily after-close 调度、cutoff 后不追补、21:00 首根应用、CLOSE-only/exit-only、订阅释放、blocked 全局失败重试、重启恢复、auto 回测/scan、前端；在 B/C/D 完成前不要对外宣称“自动跟踪已生效”。
+- `data/universe/maintenance_finalized.json` 的 writer 属 C 批；A 只定义读取/格式容错（损坏 fail-closed）。
+- 旧的 `PLAN_UNIVERSE_INVALID` 对非法 mode 改为 `UNIVERSE_POLICY_INVALID`（设计 §2 统一码）；合法 static 输入规范化/哈希逐位不变。
 
 ## 附录 A：IR 规则/预设展开片段（示意）
 

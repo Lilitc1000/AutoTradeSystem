@@ -7,6 +7,7 @@
 import { NButton, NCard, NCheckbox, NEmpty, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import type { BacktestRunSummary } from "../../../api/backtest";
 import { backtestStatusLabel } from "../../../lib/status_text";
+import { runUniverseRowText } from "../../../lib/backtestUniverse";
 import { formatRunRange } from "../../../lib/backtest_display";
 import { fmtTime, statusType, strategyLabel } from "../lib/trade_display";
 
@@ -81,7 +82,9 @@ const emit = defineEmits<{
           </span>
           <n-tag size="small" :bordered="false" :type="statusType(item.status)">{{ backtestStatusLabel(item.status) }}</n-tag>
         </div>
-        <div class="run-meta num">{{ (item.universe || []).join(", ") || "-" }} · {{ item.progress }}%</div>
+        <div class="run-meta num">
+          <span data-testid="backtest-run-universe">{{ runUniverseRowText(item) }}</span> · {{ item.progress }}%
+        </div>
         <div class="run-meta num" data-testid="backtest-run-range">区间 {{ formatRunRange(item.start_date, item.end_date) }}</div>
         <div class="run-foot">
           <span class="run-meta num run-id-line" :title="item.run_id"> {{ fmtTime(item.created_at) }} · {{ item.run_id }} </span>

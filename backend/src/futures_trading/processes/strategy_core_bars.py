@@ -290,6 +290,23 @@ class StrategyBarsMixin(_StrategyBarsBase):
         timeframe = _TF_BY_MINUTES.get(bar.interval_minutes)
         if timeframe is None:
             return
+        if live.universe is not None:
+            accepts = getattr(runtime, "accepts_symbol", None)
+            if callable(accepts) and not accepts(bar.symbol):
+                # 已释放 exit-only 的迟到 bar：原地丢弃输入（不重启、不影响其他符号）。
+                return
+            boundary_due = getattr(runtime, "universe_boundary_due", None)
+            if callable(boundary_due) and boundary_due(bar.ts):
+                apply_boundary = getattr(self, "_apply_live_universe_boundary", None)
+                if callable(apply_boundary):
+                    await apply_boundary(live, bar)
+                mark_applied = getattr(runtime, "mark_universe_boundary_applied", None)
+                if callable(mark_applied):
+                    mark_applied()
+            prepare = getattr(runtime, "prepare_universe_bar", None)
+            if callable(prepare):
+                # bar 所属交易日门禁：E 首根前切换状态并取消被拒品种 PENDING OPEN。
+                prepare(bar)
         close_ts = bar.ts + timedelta(minutes=bar.interval_minutes)
         # 来源只用于标注 intent/观测，不改变执行价格（执行仍走 CTP 报价）。
         runtime.note_bar_source(bar, source)

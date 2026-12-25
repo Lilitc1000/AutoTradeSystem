@@ -30,6 +30,7 @@ from .contract.dto import strategy_brief, strategy_dict
 from .contract.prepare import (
     PreparedContract,
     normalize_strategy_mode,
+    plan_static_symbols,
     prepare_contract,
     prepare_template_contract,
     require_str,
@@ -173,7 +174,7 @@ async def create_strategy(
     version_code = prepared.code
     version_code_hash = prepared.code_hash
     version_code_entrypoints = prepared.code_entrypoints
-    symbols = [str(symbol) for symbol in prepared.plan["universe"]["symbols"]]
+    symbols = plan_static_symbols(prepared.plan)
 
     # INV-B2-07：创建写库前执行真实 dry-run；失败不落库。放在事务外，
     # 避免 20s 沙箱预算期间持有任何 DB 锁。
@@ -331,7 +332,7 @@ async def seed_default_strategy(
         name=template.name,
         owner_id=owner_id,
         type="USER",
-        universe=list(prepared.plan["universe"]["symbols"]),
+        universe=plan_static_symbols(prepared.plan),
         code=prepared.code or template.code,
         params_schema=schema,
         current_version=1,

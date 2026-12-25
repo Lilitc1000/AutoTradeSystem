@@ -6,8 +6,9 @@ PLAN 是版本级展示/报告契约，**不参与执行**（INV-PLAN-03/07/08�
 - 顶层固定 ``schema_version/source/universe/timeframes/rules``，未知字段一律拒绝
   （additionalProperties=false），防止把 conditions/actions/state_machine/params
   误当 IR 执行；
-- ``universe`` 只接受 ``{"mode":"symbols","symbols":[...]}``（v1 不解析 group），
-  symbol 必须已注册且不是无行情源品种；
+- ``universe`` 接受 static ``{"mode":"symbols","symbols":[...]}``（symbol 必须
+  已注册且不是无行情源品种）或 auto ``{"mode":"auto_turnover",...}``（见
+  ``domain/universe/policy.py``；默认值显式物化、auto/static 严格互斥）；
 - ``execution`` ∈ {1m,3m,5m,15m} 且不大于 ``min(evaluation)``；
 - 规则 ``id`` 全局唯一并匹配 ``^[a-z][a-z0-9_]{1,63}$``，每条规则只允许
   ``id/name/summary/execution``；
@@ -40,6 +41,14 @@ from ..strategy_contract import (
     sha256_hex,
     timeframe_minutes,
 )
+from ..universe.policy import (
+    AUTO_ONLY_UNIVERSE_KEYS,
+    STATIC_UNIVERSE_KEYS,
+    UNIVERSE_MODE_AUTO_TURNOVER,
+    UNIVERSE_MODE_SYMBOLS,
+    is_auto_universe,
+    normalize_auto_universe,
+)
 
 PLAN_TOP_KEYS = frozenset({"schema_version", "source", "universe", "timeframes", "rules"})
 PLAN_RULE_KEYS = frozenset({"id", "name", "summary", "execution"})
@@ -60,6 +69,9 @@ class PlanValidation:
     plan_hash: str
     warnings: list[dict[str, Any]]
     required_data: list[dict[str, str]]
+    universe_policy: dict[str, Any] | None = None
+    policy_hash: str | None = None
+    dynamic_required_data: bool = False
 
     @property
     def rule_ids(self) -> list[str]:
@@ -86,19 +98,44 @@ def validate_universe(
     code: str = "PLAN_UNIVERSE_INVALID",
     symbol_code: str | None = None,
 ) -> dict[str, Any]:
-    """校验并规范化 universe；v1 只支持 symbols 模式（group 未实现）。
+    """校验并规范化 universe：static symbols 或 auto_turnover。
 
-    ``code`` 用于结构错误，``symbol_code`` 用于未知/无行情源品种（IR 复用本函数
-    时分别映射到 IR_INVALID / IR_REFERENCE_UNKNOWN）。
+    ``code`` 用于 static 结构错误，``symbol_code`` 用于 static 未知/无行情源品种
+    （IR 复用本函数时分别映射到 IR_INVALID / IR_REFERENCE_UNKNOWN）。auto policy
+    的结构/组/窗口/金额错误统一用设计 §2 的 ``UNIVERSE_*`` 码（与 PLAN/IR 无关）。
     """
     if isinstance(value, list):
-        raw: dict[str, Any] = {"mode": "symbols", "symbols": value}
+        raw: dict[str, Any] = {"mode": UNIVERSE_MODE_SYMBOLS, "symbols": value}
     else:
         raw = expect_object(value, path, code=code)
-        require_keys(raw, ("mode", "symbols"), path, code=code)
-    mode = expect_string(raw.get("mode"), json_pointer(path, "mode"), code=code)
-    if mode != "symbols":
-        fail(code, "v1 仅支持 universe.mode=symbols", json_pointer(path, "mode"))
+    mode = raw.get("mode")
+    if mode == UNIVERSE_MODE_AUTO_TURNOVER:
+        # auto 的 422 码固定为 UNIVERSE_POLICY_INVALID / GROUP / WINDOW / THRESHOLD。
+        return normalize_auto_universe(raw, path)
+    if mode != UNIVERSE_MODE_SYMBOLS:
+        fail(
+            "UNIVERSE_POLICY_INVALID",
+            "universe.mode 只允许 symbols 或 auto_turnover",
+            json_pointer(path, "mode"),
+            mode=mode,
+        )
+    # static：严格禁止任何 auto 字段（互斥）与未知字段；合法输入规范化/哈希不变。
+    auto_fields = sorted(set(raw) & AUTO_ONLY_UNIVERSE_KEYS)
+    if auto_fields:
+        fail(
+            "UNIVERSE_POLICY_INVALID",
+            f"symbols 模式禁止 auto 字段：{', '.join(auto_fields)}",
+            json_pointer(path, auto_fields[0]),
+            extra=auto_fields,
+        )
+    extra = sorted(set(raw) - STATIC_UNIVERSE_KEYS)
+    if extra:
+        fail(
+            "UNIVERSE_POLICY_INVALID",
+            f"symbols 模式不支持字段：{', '.join(extra)}",
+            json_pointer(path, extra[0]),
+            extra=extra,
+        )
     symbols = expect_array(
         raw.get("symbols"),
         json_pointer(path, "symbols"),
@@ -310,11 +347,15 @@ def validate_plan(
         "rules": rules,
     }
     _check_entrypoints(rules, mode=mode, entrypoints=entrypoints, warnings=warnings)
+    auto_policy = dict(universe) if is_auto_universe(universe) else None
     return PlanValidation(
         normalized_plan=normalized,
         plan_hash=sha256_hex(normalized),
         warnings=warnings,
         required_data=required_data(normalized),
+        universe_policy=auto_policy,
+        policy_hash=sha256_hex(universe),
+        dynamic_required_data=auto_policy is not None,
     )
 
 
@@ -350,8 +391,20 @@ def _check_entrypoints(
         )
 
 
+def dynamic_required_data(plan: dict[str, Any]) -> bool:
+    """auto PLAN 的 required_data 为空但语义是动态全量，调用方不得当“无需数据”。"""
+    universe = plan.get("universe") if isinstance(plan, dict) else None
+    return is_auto_universe(universe)
+
+
 def required_data(plan: dict[str, Any]) -> list[dict[str, str]]:
-    """PLAN 所需数据 = universe × (evaluation ∪ execution)，顺序稳定。"""
+    """PLAN 所需数据 = universe × (evaluation ∪ execution)，顺序稳定。
+
+    auto_turnover 返回 ``[]``，同时 ``dynamic_required_data(plan)`` 为真；调用方
+    必须按动态全量处理（不得把空列表当无需行情）。
+    """
+    if dynamic_required_data(plan):
+        return []
     symbols = [str(item) for item in plan["universe"]["symbols"]]
     timeframes = list(plan["timeframes"]["evaluation"])
     execution = str(plan["timeframes"]["execution"])
@@ -372,6 +425,7 @@ __all__ = [
     "PLAN_TOP_KEYS",
     "PlanValidation",
     "StrategyContractViolation",
+    "dynamic_required_data",
     "normalize_symbol",
     "plan_rule_ids",
     "required_data",

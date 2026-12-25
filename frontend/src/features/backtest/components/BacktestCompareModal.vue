@@ -4,6 +4,7 @@
 import { computed } from "vue";
 import { NAlert, NEmpty, NModal, NSpin } from "naive-ui";
 import type { BacktestReport, BacktestRunSummary } from "../../../api/backtest";
+import { runUniverseRowText } from "../../../lib/backtestUniverse";
 import { strategyLabel } from "../lib/trade_display";
 
 const props = defineProps<{
@@ -31,6 +32,10 @@ const compareRows = computed(() => {
     values: rows.map((row) => (reportValueMissing(row.report, key) ? "-" : `${val(row.report, key)}${suffix}`)),
   });
   return [
+    {
+      label: "品种",
+      values: rows.map((row) => runUniverseRowText(row.run, row.report)),
+    },
     metricRow("总收益", "total_return_pct", "%"),
     metricRow("最大回撤", "max_drawdown_pct", "%"),
     metricRow("夏普", "sharpe"),

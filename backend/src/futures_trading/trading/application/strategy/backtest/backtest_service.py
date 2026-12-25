@@ -22,9 +22,12 @@ import redis as redis_sync
 import redis.asyncio as redis_async
 from sqlalchemy import delete, select
 
+from .....common import instrument_eligibility
 from .....common.beijing_time import to_cst
 from .....common.errors import ValidationError
+from .....common.instrument_registry import NO_SOURCE_SYMBOLS as _NO_SOURCE_SYMBOLS
 from .....common.instrument_registry import get_instrument
+from .....common.instrument_registry import known_symbols as _known_symbols
 from .....common.market_data_dto import Bar
 from .....common.settings import settings
 from .....common.trading_calendar import ensure_cache_readable, trading_day_of
@@ -35,6 +38,7 @@ from ....domain.service.risk_engine import RiskLimits
 from ....domain.strategy_contract import StrategyContractViolation
 from ....domain.strategy_ir.validator import validate_ir
 from ....domain.strategy_plan.validator import validate_plan
+from ....domain.universe import UniverseError, auto_universe_policy, normalize_auto_universe
 from ....infrastructure.backtest.backtest_store import save_equity_curve
 from ....infrastructure.backtest.timeline_store import delete_timeline, save_timeline
 from ....infrastructure.market_data.contract_chain import load_contract_map
@@ -49,6 +53,8 @@ from ..live.strategy_ir_validate import available_data_symbols, missing_data_cov
 from ..live.strategy_runtime import ROLL_ORDER_ID_PREFIXES, StrategyRuntime
 from .engine import BacktestCancelled
 from .ir_backtest import IrBacktestConfig, IrBacktestEngine, build_ir_report
+from .rolling_backtest import run_rolling_backtest_job
+from .rolling_store import delete_universe_timeline, save_universe_timeline
 from .runner import BacktestReport
 from .strategy_backtest import MultiPeriodBacktestConfig, MultiPeriodBacktestEngine, build_strategy_report
 
@@ -132,11 +138,32 @@ class BacktestJobSpec:
     # 预热：start_date 前额外加载 N 根已闭合 bar 到 ctx.bars/history，不触发
     # on_bar、不参与撮合/权益；默认 0 保持旧任务逐位复现。仅 CODE 回测生效。
     warmup_bars: int = 0
+    # 滚动名单（auto_turnover）：版本 plan 冻结的规范化 policy；static/旧快照 None。
+    # auto 时 symbols 必须为空，回测品种由 worker 解析时间轴得到（不是请求输入）。
+    universe_policy: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
+        raw_plan = raw.get("plan") if isinstance(raw.get("plan"), dict) else None
+        raw_policy = raw.get("universe_policy")
+        auto_policy: dict[str, Any] | None
+        if raw_policy is not None:
+            # 非法 auto policy 保留稳定 UNIVERSE_* 码（路由映射 422），不静默回退 static。
+            auto_policy = normalize_auto_universe(raw_policy, path="/universe_policy")
+        elif raw_plan is not None and auto_universe_policy(raw_plan) is not None:
+            # 旧/直连调用只带 PLAN 时从冻结 plan 推导 auto policy（static plan 结果 None）。
+            auto_policy = normalize_auto_universe(auto_universe_policy(raw_plan), path="/plan/universe")
+        else:
+            auto_policy = None
         symbols = tuple(dict.fromkeys(str(symbol) for symbol in (raw.get("symbols") or [])))
-        if not symbols:
+        if auto_policy is not None:
+            if symbols:
+                raise UniverseError(
+                    "UNIVERSE_SYMBOLS_FORBIDDEN",
+                    "自动跟踪回测不接受客户端品种列表（symbols 必须省略或为空）",
+                    context={"symbols": list(symbols)},
+                )
+        elif not symbols:
             raise ValidationError("回测品种不能为空")
         roll_adjust = validate_roll_adjust(raw.get("roll_adjust") or DEFAULT_ROLL_ADJUST)
         kind = raw.get("strategy_kind")
@@ -170,12 +197,13 @@ class BacktestJobSpec:
                 end_date=_parse_optional_date(raw.get("end_date"), "end_date"),
                 roll_adjust=roll_adjust,
                 warmup_bars=int(raw.get("warmup_bars") or 0),
+                universe_policy=auto_policy,
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "symbols": list(self.symbols),
             "interval": self.interval,
             "params": dict(self.params),
@@ -203,6 +231,10 @@ class BacktestJobSpec:
             "roll_adjust": self.roll_adjust,
             "warmup_bars": self.warmup_bars,
         }
+        # static 请求快照字节级保持原样（不追加 universe_policy 键）；auto 才写。
+        if self.universe_policy is not None:
+            data["universe_policy"] = dict(self.universe_policy)
+        return data
 
     def interval_minutes(self) -> int:
         try:
@@ -214,11 +246,44 @@ class BacktestJobSpec:
         """创建/执行任务时校验：参数有效、数据覆盖、快照 hash 一致。"""
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValidationError("起始日期不能晚于结束日期")
+        if self.universe_policy is not None:
+            try:
+                normalized_policy = normalize_auto_universe(self.universe_policy, path="/universe_policy")
+            except UniverseError:
+                raise
+            if normalized_policy != self.universe_policy:
+                raise UniverseError(
+                    "UNIVERSE_POLICY_INVALID",
+                    "universe_policy 必须是已规范化的 auto policy",
+                    path="/universe_policy",
+                )
+            if self.start_date is None or self.end_date is None:
+                raise UniverseError(
+                    "ROLLING_BACKTEST_RANGE_REQUIRED",
+                    "自动跟踪回测必须指定 start_date 和 end_date",
+                    path="/start_date",
+                )
+            if self.symbols:
+                raise UniverseError(
+                    "UNIVERSE_SYMBOLS_FORBIDDEN",
+                    "自动跟踪回测不接受客户端品种列表（symbols 必须省略或为空）",
+                    context={"symbols": list(self.symbols)},
+                )
+            if self.plan is not None:
+                plan_auto = auto_universe_policy(self.plan)
+                if plan_auto is not None and plan_auto != self.universe_policy:
+                    raise StrategyContractViolation(
+                        "UNIVERSE_POLICY_INVALID",
+                        "回测请求的跟踪条件与版本冻结 PLAN 不一致",
+                        path="/universe_policy",
+                        expected=plan_auto,
+                        actual=self.universe_policy,
+                    )
         if self.warmup_bars < 0 or self.warmup_bars > 1000:
             raise ValidationError("warmup_bars 必须在 0～1000 之间")
         if self.warmup_bars > 0 and self.start_date is None:
             raise ValidationError("warmup_bars 需要同时指定 start_date（预热只取 start_date 前历史）")
-        if self.warmup_bars > 0 and self.strategy_kind == "IR":
+        if self.warmup_bars > 0 and self.strategy_kind == "IR" and self.universe_policy is None:
             raise ValidationError("warmup_bars 仅支持 CODE 回测；IR 通过自身评估周期处理历史")
         if self.initial_capital <= 0:
             raise ValidationError("初始资金必须为正")
@@ -298,15 +363,34 @@ class BacktestJobSpec:
                 actual=self.compiled_hash,
             )
         plan = plan_result.normalized_plan
-        planned_symbols = [str(symbol) for symbol in plan["universe"]["symbols"]]
-        if list(self.symbols) != planned_symbols:
-            raise StrategyContractViolation(
-                "IR_INVALID",
-                "IR 回测品种必须与 PLAN universe 完全一致",
-                path="/symbols",
-                expected=planned_symbols,
-                actual=list(self.symbols),
-            )
+        auto = self.universe_policy is not None
+        planned_symbols: list[str] = []
+        if auto:
+            plan_auto = auto_universe_policy(plan)
+            if plan_auto != self.universe_policy:
+                raise StrategyContractViolation(
+                    "UNIVERSE_POLICY_INVALID",
+                    "IR 回测跟踪条件必须与 PLAN universe 完全一致",
+                    path="/universe_policy",
+                    expected=plan_auto,
+                    actual=self.universe_policy,
+                )
+            if list(self.symbols):
+                raise UniverseError(
+                    "UNIVERSE_SYMBOLS_FORBIDDEN",
+                    "自动跟踪回测不接受客户端品种列表（symbols 必须省略或为空）",
+                    context={"symbols": list(self.symbols)},
+                )
+        else:
+            planned_symbols = [str(symbol) for symbol in plan["universe"]["symbols"]]
+            if list(self.symbols) != planned_symbols:
+                raise StrategyContractViolation(
+                    "IR_INVALID",
+                    "IR 回测品种必须与 PLAN universe 完全一致",
+                    path="/symbols",
+                    expected=planned_symbols,
+                    actual=list(self.symbols),
+                )
         planned_intervals = {str(tf) for tf in plan["timeframes"]["evaluation"]}
         if set(self.signal_intervals) != planned_intervals:
             raise StrategyContractViolation(
@@ -324,25 +408,36 @@ class BacktestJobSpec:
                 expected=plan["timeframes"]["execution"],
                 actual=self.execution_interval,
             )
-        required = ir_result.required_data
-        timeframes = {item["timeframe"] for item in required}
-        available = available_data_symbols(timeframes)
-        missing = missing_data_coverage(required, available)
-        if missing:
-            raise StrategyContractViolation(
-                "IR_DATA_COVERAGE_MISSING",
-                "IR 回测所需行情缺失，不允许静默换周期",
-                missing=missing,
-            )
-        for symbol in planned_symbols:
-            try:
-                get_instrument(symbol)
-            except KeyError as exc:
+        if auto:
+            # auto：required_data 为空是“动态全量”语义（dynamic_required_data=True），
+            # 不得当“无需数据”；日线严格窗口由 worker 时间轴逐日评估，分钟数据
+            # 只对曾 active/exit-only 的品种惰性加载，缺失按无 bar 处理（数据不足排除）。
+            if ir_result.dynamic_required_data is not True:
                 raise StrategyContractViolation(
-                    "IR_REFERENCE_UNKNOWN",
-                    f"未注册品种：{symbol}",
-                    symbol=symbol,
-                ) from exc
+                    "IR_INVALID",
+                    "auto_turnover IR 必须声明动态数据（dynamic_required_data=true）",
+                    path="/universe",
+                )
+        else:
+            required = ir_result.required_data
+            timeframes = {item["timeframe"] for item in required}
+            available = available_data_symbols(timeframes)
+            missing = missing_data_coverage(required, available)
+            if missing:
+                raise StrategyContractViolation(
+                    "IR_DATA_COVERAGE_MISSING",
+                    "IR 回测所需行情缺失，不允许静默换周期",
+                    missing=missing,
+                )
+            for symbol in planned_symbols:
+                try:
+                    get_instrument(symbol)
+                except KeyError as exc:
+                    raise StrategyContractViolation(
+                        "IR_REFERENCE_UNKNOWN",
+                        f"未注册品种：{symbol}",
+                        symbol=symbol,
+                    ) from exc
 
 
 def _range_label(start: date | None, end: date | None) -> str:
@@ -708,11 +803,34 @@ async def recover_pending_not_queued(
     return requeue
 
 
+def _rolling_cost_symbols(policy: Mapping[str, Any]) -> list[str]:
+    """auto 回测成本模型需要覆盖的候选品种：当前注册表 ∩ 所选准入分组（无行情源除外）。
+
+    与日线评估的候选集合同口径；不依赖 catalog 文件（catalog 缺失由时间轴按
+    全局失败日 degraded 处理）。任一候选缺成本 profile 仍 fail-closed（任务 FAILED）。
+    """
+    selected = {str(group) for group in (policy.get("eligibility_groups") or [])}
+    no_source = {str(symbol).upper() for symbol in _NO_SOURCE_SYMBOLS}
+    symbols: list[str] = []
+    for symbol in _known_symbols():
+        if symbol.upper() in no_source:
+            continue
+        group = instrument_eligibility.public_eligibility_group(
+            instrument_eligibility.classify_exchange_eligibility(symbol)
+        )
+        if group in selected:
+            symbols.append(symbol)
+    return symbols
+
+
 async def build_job_cost_model(raw: dict[str, Any]) -> CostModel:
     """worker 侧（async）为 IR/CODE 回测构建 CostModel；缺 profile 直接 FAILED。"""
     spec = BacktestJobSpec.from_dict(raw)
+    symbols = list(spec.symbols)
+    if spec.universe_policy is not None:
+        symbols = _rolling_cost_symbols(spec.universe_policy)
     return await build_backtest_cost_model(
-        list(spec.symbols),
+        symbols,
         spec.end_date or date.today(),
         start=spec.start_date,
     )
@@ -742,7 +860,20 @@ def run_job(
         return bool(client.exists(cancel_key))
 
     try:
-        if spec.strategy_kind == "IR":
+        if spec.universe_policy is not None:
+            # auto_turnover：先清旧 artifact/时间线，本次失败不留脏产物。
+            delete_universe_timeline(run_id)
+            if spec.strategy_kind == "IR":
+                delete_timeline(run_id)
+            report = _run_rolling_job(
+                run_id,
+                spec,
+                cost_model=cost_model,
+                progress_callback=on_progress,
+                cancel_check=is_cancelled,
+                artifact_sink=lambda payload: save_universe_timeline(run_id, payload),
+            )
+        elif spec.strategy_kind == "IR":
             # 重跑/重排前清理上次时间线；本次失败也不留下旧任务的脏时间线。
             delete_timeline(run_id)
             report = _run_ir_job(
@@ -895,6 +1026,57 @@ def _run_ir_job(
             roll_adjust_requested=spec.roll_adjust,
         ),
         result=result,
+    )
+
+
+def _run_rolling_job(
+    run_id: str,
+    spec: BacktestJobSpec,
+    *,
+    cost_model: CostModel | None = None,
+    progress_callback: Callable[[int], None],
+    cancel_check: Callable[[], bool],
+    artifact_sink: Callable[[dict[str, Any]], object] | None = None,
+) -> BacktestReport:
+    """auto_turnover 回测（IR/CODE）：共享时间轴/惰性重放/门禁，报告附 universe 摘要。
+
+    ``artifact_sink``：父进程直接执行时写 ``data/backtest/{run_id}/``；CODE 在
+    bwrap 沙箱执行时由沙箱 worker 注入“经 stdout 回传父进程落盘”的 sink。
+    """
+    spec.validate()
+    if spec.universe_policy is None:
+        raise ValidationError("缺少 auto_turnover universe_policy，拒绝走滚动回测路径")
+    try:
+        contract_map = load_contract_map()
+    except ValidationError:
+        contract_map = None
+    if spec.strategy_kind == "IR":
+        return run_rolling_backtest_job(
+            run_id,
+            spec,
+            cost_model=cost_model,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            artifact_sink=artifact_sink,
+            roll_book=_load_scoped_roll_book(spec),
+            contract_map=contract_map,
+        )
+    if str(spec.params.get("roll_source", "") or "") == "raw_5m":
+        # raw_5m 研究路径需要为全部候选预加载 5m 历史（与滚动流式边界冲突）；
+        # auto 回测不静默退化为全候选加载，显式失败并提示使用默认主连数据源。
+        raise ValidationError("自动跟踪回测暂不支持 params.roll_source=raw_5m（全候选加载与流式边界冲突）")
+    roll_book = _load_scoped_roll_book(spec)
+    warmup_roll_book = RollBook.load_default(DATA_ROOT).within(None, spec.end_date)
+    return run_rolling_backtest_job(
+        run_id,
+        spec,
+        cost_model=cost_model,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+        artifact_sink=artifact_sink,
+        roll_book=roll_book,
+        warmup_roll_book=warmup_roll_book,
+        contract_map=contract_map,
     )
 
 
@@ -1202,6 +1384,11 @@ def run_sandboxed_strategy_job(run_id: str, raw: dict[str, Any]) -> BacktestRepo
                 value = message.get("report")
                 if isinstance(value, dict):
                     report_payload = value
+            elif kind == "universe_artifact":
+                # auto CODE：沙箱只读挂载，逐日名单 artifact 由父进程原子落盘。
+                value = message.get("payload")
+                if isinstance(value, dict):
+                    save_universe_timeline(run_id, value)
         code = proc.wait()
         if code != 0 or report_payload is None:
             raise ValidationError(f"回测沙箱未返回报告（exit={code}）")

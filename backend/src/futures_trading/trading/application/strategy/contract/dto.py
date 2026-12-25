@@ -9,6 +9,14 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from ....domain.universe import (
+    auto_universe_policy,
+    dynamic_required_data_for_plan,
+    instance_universe_mode,
+    is_auto_universe,
+    plan_universe_mode,
+    universe_policy_hash,
+)
 from ....infrastructure.persistence.models import Strategy, StrategyInstance, StrategyVersion
 from ...risk_protection import describe_risk
 from ..state.dto import instance_universe, rule_action_types
@@ -56,27 +64,21 @@ def runtime_config_from_version(
 ) -> dict[str, Any]:
     """从 PLAN 复制执行调度快照（``runtime_config``）。
 
-    运行时只读此列，不再解析 PLAN（INV-PLAN-03）。PLAN 缺字段时用实例订阅兜底；
-    IR/CODE 版本保存时已校验 PLAN，正常路径不会走到兜底。LEGACY 不写快照。
+    运行时只读此列，不再解析 PLAN（INV-PLAN-03）。static 的
+    ``universe/timeframes/mode`` 字节级保持原状；auto_turnover 写
+    ``universe={"mode":"auto_turnover","policy":{...}}``，不写 symbols，
+    成员只来自实例 universe membership state/UniverseGate（B/C 批接线）。
     """
     plan = version.plan if version is not None and isinstance(version.plan, dict) else {}
     universe = plan.get("universe")
-    symbols: list[str] = []
-    if isinstance(universe, dict):
-        raw_symbols = universe.get("symbols")
-        if isinstance(raw_symbols, list):
-            symbols = [str(symbol) for symbol in raw_symbols]
-    if not symbols:
-        symbols = list(dict.fromkeys(item["symbol"] for item in subscriptions))
-
     raw_timeframes = plan.get("timeframes")
     timeframes: dict[str, Any] = raw_timeframes if isinstance(raw_timeframes, dict) else {}
     evaluation = [str(tf) for tf in (timeframes.get("evaluation") or []) if isinstance(tf, str)]
-    if not evaluation:
-        evaluation = list(dict.fromkeys(item["interval"] for item in subscriptions))
-    execution = timeframes.get("execution")
     raw_rules = plan.get("rules")
     plan_rules: list[Any] = raw_rules if isinstance(raw_rules, list) else []
+    execution = timeframes.get("execution")
+    if not evaluation and not is_auto_universe(universe):
+        evaluation = list(dict.fromkeys(item["interval"] for item in subscriptions))
     if not isinstance(execution, str) or not execution:
         first_rule = plan_rules[0] if plan_rules and isinstance(plan_rules[0], dict) else {}
         execution_obj = first_rule.get("execution")
@@ -90,6 +92,21 @@ def runtime_config_from_version(
         execution_obj = plan_rules[0].get("execution")
         if isinstance(execution_obj, dict) and isinstance(execution_obj.get("mode"), str):
             mode = str(execution_obj["mode"])
+    if is_auto_universe(universe):
+        policy = dict(universe) if isinstance(universe, dict) else {}
+        return {
+            "universe": {"mode": "auto_turnover", "policy": policy},
+            "evaluation_timeframes": evaluation,
+            "execution_timeframe": execution,
+            "mode": mode,
+        }
+    symbols: list[str] = []
+    if isinstance(universe, dict):
+        raw_symbols = universe.get("symbols")
+        if isinstance(raw_symbols, list):
+            symbols = [str(symbol) for symbol in raw_symbols]
+    if not symbols:
+        symbols = list(dict.fromkeys(item["symbol"] for item in subscriptions))
     return {
         "universe": {"mode": "symbols", "symbols": symbols},
         "evaluation_timeframes": evaluation,
@@ -176,6 +193,25 @@ def rule_summaries(
     return summaries, chains
 
 
+def _plan_universe_fields(plan: dict[str, Any] | None) -> dict[str, Any]:
+    """策略/版本响应中带出的 auto policy 派生字段；static 旧字段不变。"""
+    if not isinstance(plan, dict) or not isinstance(plan.get("universe"), dict):
+        return {
+            "universe_mode": None,
+            "universe_policy": None,
+            "policy_hash": None,
+            "dynamic_required_data": False,
+        }
+    universe = plan["universe"]
+    auto = auto_universe_policy(plan)
+    return {
+        "universe_mode": plan_universe_mode(plan),
+        "universe_policy": auto,
+        "policy_hash": universe_policy_hash(universe),
+        "dynamic_required_data": dynamic_required_data_for_plan(plan),
+    }
+
+
 def strategy_dict(
     row: Strategy,
     versions: list[StrategyVersion],
@@ -207,6 +243,7 @@ def strategy_dict(
     data["plan"] = current.plan if current else None
     data["plan_schema_version"] = current.plan_schema_version if current else None
     data["plan_hash"] = current.plan_hash if current else None
+    data.update(_plan_universe_fields(current.plan if current else None))
     data["ir"] = current.ir if current else None
     data["ir_schema_version"] = current.ir_schema_version if current else None
     data["compiled_hash"] = current.compiled_hash if current else None
@@ -235,6 +272,7 @@ def strategy_dict(
                 "plan": version.plan,
                 "plan_schema_version": version.plan_schema_version,
                 "plan_hash": version.plan_hash,
+                **_plan_universe_fields(version.plan),
                 "plan_source": plan_source(version),
                 "ir": version.ir,
                 "ir_schema_version": version.ir_schema_version,
@@ -277,6 +315,9 @@ def instance_brief(row: StrategyInstance) -> dict[str, Any]:
         "runtime_kind": row.runtime_kind,
         "runtime_config": row.runtime_config,
         "universe": instance_universe(row),
+        "universe_mode": instance_universe_mode(plan_snapshot, row.runtime_config),
+        # 列表/创建入口按 DB 实际 universe state 填充摘要；基础 brief 默认 None。
+        "universe_status": None,
         "plan_source": plan_snapshot.get("source"),
         "last_event_seq": int(row.last_event_seq or 0),
         "capital_slice": fmt_decimal(row.capital_slice),

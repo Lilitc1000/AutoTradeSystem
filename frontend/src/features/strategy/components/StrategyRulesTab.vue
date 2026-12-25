@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /** 策略详情「规则」tab：只读执行链路、规则卡、IR 条件/动作/状态机表格。 */
 import { NAlert, NTag } from "naive-ui";
-import type { StrategyDetail, StrategyKind, StrategyRuleSummary } from "../../../api/strategies";
+import type { StrategyDetail, StrategyKind, StrategyRuleSummary, StrategyVersion } from "../../../api/strategies";
 import { irStateTransitions } from "../../../lib/strategy_ir";
+import StrategyAutoUniverseCard from "./StrategyAutoUniverseCard.vue";
 import {
   actionLabels,
   executionModeLabel,
@@ -22,6 +23,8 @@ const props = defineProps<{
   ruleCards: StrategyRuleSummary[];
   ruleChain: string[];
   planSource: string;
+  /** 当前查看版本；缺省回退详情当前版本，用于只读品种范围块。 */
+  selectedVersion?: StrategyVersion | null;
 }>();
 
 function ruleOf(ruleId: string): Record<string, unknown> | null {
@@ -31,6 +34,7 @@ function ruleOf(ruleId: string): Record<string, unknown> | null {
 
 <template>
   <div class="rules-tab" data-testid="strategy-rules">
+    <strategy-auto-universe-card :detail="props.detail" :version="props.selectedVersion" />
     <n-alert v-if="props.ruleCards.length === 0" type="info" :bordered="false" data-testid="strategy-rules-empty">
       该版本未声明执行计划规则（历史版本只读）。新版本必须同时提供执行计划与规则/代码。
     </n-alert>

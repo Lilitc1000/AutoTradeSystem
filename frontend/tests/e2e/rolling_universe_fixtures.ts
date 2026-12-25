@@ -1,0 +1,380 @@
+/** 自动跟踪品种范围 E2E 共享夹具：真实浏览器 + 仅业务接口 route mock。
+ *  与单测共用纯数据实例名单夹具；这里补充策略详情、回测任务与逐日名单样例。
+ */
+import type { RollingUniversePolicy } from "../../src/lib/rollingUniverse";
+import { ruUniverseFixture } from "../helpers/rolling_universe_fixtures";
+
+export const RU_E2E_POLICY: RollingUniversePolicy = {
+  mode: "auto_turnover",
+  eligibility_groups: ["RETAIL", "GATE_100K"],
+  window_trading_days: 20,
+  min_avg_turnover_yuan: 2_000_000_000,
+  evaluation: "after_close",
+  effective: "next_trading_day_first_session",
+  removed_policy: "exit_only",
+};
+
+export const RU_E2E_INSTRUMENTS = {
+  instruments: [
+    { symbol: "rb", name: "螺纹钢", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+    { symbol: "i", name: "铁矿石", exchange: "DCE", liquidity_group: "GATE_100K", default_selected: false },
+    { symbol: "hc", name: "热轧卷板", exchange: "SHFE", liquidity_group: "RETAIL", default_selected: true },
+  ],
+  liquidity_meta: { stale: false, default_symbols: ["rb", "hc"] },
+};
+
+export const RU_E2E_TEMPLATES = {
+  templates: [
+    {
+      key: "e2e_trend_template",
+      name: "E2E 趋势模板",
+      description: "内置趋势规则，由服务端生成执行计划",
+      params_schema: {},
+      default_params: {},
+    },
+  ],
+};
+
+export function ruE2ePreview(policy: Record<string, unknown>): Record<string, unknown> {
+  const groups = (policy.eligibility_groups as string[] | undefined) ?? ["RETAIL"];
+  const gate = groups.includes("GATE_100K");
+  const members = gate
+    ? [
+        { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
+        { symbol: "i", name: "铁矿石", group: "GATE_100K", avg_turnover_yuan: "123456000000" },
+      ]
+    : [
+        { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
+        { symbol: "hc", name: "热轧卷板", group: "RETAIL", avg_turnover_yuan: "30000000000" },
+      ];
+  return {
+    policy,
+    policy_hash: "c".repeat(64),
+    as_of_trading_day: "2026-12-25",
+    effective_trading_day: "2026-12-28",
+    evaluated_at: "2026-12-25T14:02:11",
+    source: "computed",
+    members,
+    exclusions: [{ symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" }],
+    counts: { registered: 4, evaluated: 3, members: members.length, excluded: 1 },
+  };
+}
+
+export function ruE2eAutoDetail(options: { strategyId?: string; policy?: Record<string, unknown> } = {}): Record<string, unknown> {
+  const strategyId = options.strategyId ?? "e2e-auto-strat";
+  const policy = options.policy ?? { ...RU_E2E_POLICY };
+  const rules = [
+    {
+      id: "main",
+      name: "主规则",
+      summary: "15m 均线上穿开多",
+      enabled: true,
+      execution: { timeframe: "1m", mode: "next_open" },
+      evaluate_on: ["15m"],
+      timeframes: ["15m"],
+      symbols: null,
+      actions: ["OPEN"],
+      state_count: null,
+      chain: null,
+    },
+  ];
+  const autoPlan = {
+    schema_version: 1,
+    source: "form_generated",
+    universe: policy,
+    timeframes: { execution: "1m", evaluation: ["15m"] },
+    rules: [{ id: "main", name: "主规则", summary: "15m 均线上穿开多", execution: { timeframe: "1m", mode: "next_open" } }],
+  };
+  const manualPlan = { ...autoPlan, universe: { mode: "symbols", symbols: ["rb"] } };
+  const baseVersion = {
+    kind: "IR",
+    params: {},
+    code: "",
+    code_hash: null,
+    params_schema: {},
+    ir: { schema_version: 1, rules: [] },
+    ir_schema_version: 1,
+    compiled_hash: "2222222222222222",
+    plan_schema_version: 1,
+    plan_source: "form_generated",
+    runnable: true,
+    rules,
+    rule_chain: ["主规则"],
+  };
+  const manualVersion = {
+    ...baseVersion,
+    version: 1,
+    plan: manualPlan,
+    plan_hash: "1111111111111111",
+    changelog: "初始手动版本",
+    created_at: "2026-11-15T09:00:00",
+    universe_mode: "symbols",
+    universe_policy: null,
+  };
+  const autoVersion = {
+    ...baseVersion,
+    version: 2,
+    plan: autoPlan,
+    plan_hash: "3333333333333333",
+    policy_hash: "4444444444444444",
+    dynamic_required_data: true,
+    changelog: "切换自动跟踪",
+    created_at: "2026-12-20T09:00:00",
+    universe_mode: "auto_turnover",
+    universe_policy: policy,
+  };
+  return {
+    id: 42,
+    strategy_id: strategyId,
+    name: "E2E 自动跟踪策略",
+    type: "USER",
+    owner_id: 1,
+    owner_username: "e2e_admin",
+    universe: [],
+    status: "ACTIVE",
+    created_at: "2026-11-15T09:00:00",
+    current_version: 2,
+    kind: "IR",
+    runnable: true,
+    universe_mode: "auto_turnover",
+    universe_policy: policy,
+    policy_hash: "4444444444444444",
+    dynamic_required_data: true,
+    plan: autoPlan,
+    plan_schema_version: 1,
+    plan_hash: "3333333333333333",
+    plan_source: "form_generated",
+    ir: { schema_version: 1, rules: [] },
+    ir_schema_version: 1,
+    compiled_hash: "2222222222222222",
+    versions: [manualVersion, autoVersion],
+    rules,
+    rule_chain: ["主规则"],
+    code: "",
+    params_schema: {},
+    code_entrypoints: {},
+    risk_limits: { max_symbol_margin_pct: "0.30", max_total_margin_pct: "0.90" },
+    risk_source: "version",
+    risk_editable: true,
+  };
+}
+
+export const RU_E2E_BRIEF = {
+  id: 42,
+  strategy_id: "e2e-auto-strat",
+  name: "E2E 自动跟踪策略",
+  type: "USER",
+  universe: [],
+  status: "ACTIVE",
+  created_at: "2026-12-20T09:00:00",
+  current_version: 2,
+  kind: "IR",
+  runnable: true,
+};
+
+export const RU_E2E_INSTANCE = {
+  instance_id: "inst-auto",
+  strategy_pk: 42,
+  strategy_version_pk: 2,
+  param_version: 2,
+  account_id: null,
+  execution_environment: null,
+  bound_at: null,
+  status: "RUNNING",
+  subscriptions: [
+    { symbol: "rb", interval: "15m" },
+    { symbol: "hc", interval: "15m" },
+  ],
+  capital_slice: "1000000",
+  slice_peak: "0",
+  daily_pnl: "0",
+  state: {},
+  last_bar_ts: null,
+  last_heartbeat_at: null,
+  last_error: null,
+  created_at: "2026-12-20T09:00:00",
+  updated_at: "2026-12-26T09:00:00",
+  universe_mode: "auto_turnover",
+  universe_status: "ACTIVE",
+};
+
+export function ruE2eUniverse(): Record<string, unknown> {
+  return ruUniverseFixture(RU_E2E_POLICY) as unknown as Record<string, unknown>;
+}
+
+export const RU_E2E_RUN = {
+  run_id: "run-e2e-auto",
+  owner_id: 1,
+  strategy_id: "e2e-auto-strat",
+  strategy_name: "E2E 自动跟踪回测",
+  param_version: 2,
+  universe: ["rb", "hc", "i"],
+  interval_minutes: 1,
+  status: "SUCCEEDED",
+  progress: 100,
+  retry_count: 0,
+  error: null,
+  created_at: "2026-12-01T02:00:00",
+  start_date: "2025-11-03",
+  end_date: "2025-11-06",
+  started_at: "2026-12-01T02:00:00",
+  finished_at: "2026-12-01T02:05:00",
+  universe_mode: "auto_turnover",
+  universe_policy: RU_E2E_POLICY,
+  universe_summary: { member_union_count: 3, adjustment_count: 2 },
+};
+
+export const RU_E2E_REPORT = {
+  run_id: RU_E2E_RUN.run_id,
+  config: {
+    strategy_type: "USER",
+    strategy_name: "E2E 自动跟踪回测",
+    signal_intervals: ["15m"],
+    execution_interval: "1m",
+    roll_adjust: "none",
+    roll_count: 0,
+    universe_policy: RU_E2E_POLICY,
+  },
+  metrics: {
+    total_return_pct: "8.12",
+    max_drawdown_pct: "2.35",
+    sharpe: "1.42",
+    win_rate_pct: "58",
+    trade_count: 0,
+    roll_count: 0,
+  },
+  signal_stats: {},
+};
+
+export const RU_E2E_TIMELINE = {
+  schema_version: 1,
+  run_id: RU_E2E_RUN.run_id,
+  universe_policy: RU_E2E_POLICY,
+  policy_hash: "c".repeat(64),
+  range: { start_date: "2025-11-03", end_date: "2025-11-06" },
+  timeline_hash: "d".repeat(64),
+  summary: {
+    policy_hash: "c".repeat(64),
+    timeline_hash: "d".repeat(64),
+    member_union: ["rb", "hc", "i"],
+    member_union_count: 3,
+    adjustment_count: 2,
+    degraded_days: ["2025-11-06"],
+    blocked_windows: [],
+    evaluated_days: 3,
+    trading_day_count: 4,
+    gate: { "100k_units": 2, "50k_units": 1 },
+  },
+  days: [
+    {
+      effective_trading_day: "2025-11-03",
+      as_of_trading_day: "2025-10-31",
+      entry_blocked: false,
+      degraded: false,
+      reason: null,
+      reason_message: null,
+      entered: [],
+      removed: [],
+      exit_only_reasons: {},
+      members: [
+        {
+          symbol: "rb",
+          name: "螺纹钢",
+          group: "RETAIL",
+          group_label: "散户可做",
+          avg_turnover_yuan: "4489000000",
+          total_turnover_yuan: "89780000000",
+          observed_days: 20,
+        },
+        {
+          symbol: "hc",
+          name: "热轧卷板",
+          group: "RETAIL",
+          group_label: "散户可做",
+          avg_turnover_yuan: "30000000000",
+          total_turnover_yuan: "600000000000",
+          observed_days: 20,
+        },
+      ],
+      scores: [],
+    },
+    {
+      effective_trading_day: "2025-11-04",
+      as_of_trading_day: "2025-11-03",
+      entry_blocked: false,
+      degraded: false,
+      reason: null,
+      reason_message: null,
+      entered: ["i"],
+      removed: ["hc"],
+      exit_only_reasons: { hc: "本次评估未再符合条件" },
+      members: [
+        {
+          symbol: "rb",
+          name: "螺纹钢",
+          group: "RETAIL",
+          group_label: "散户可做",
+          avg_turnover_yuan: "4489000000",
+          total_turnover_yuan: "89780000000",
+          observed_days: 20,
+        },
+        {
+          symbol: "i",
+          name: "铁矿石",
+          group: "GATE_100K",
+          group_label: "10 万门槛",
+          avg_turnover_yuan: "123456000000",
+          total_turnover_yuan: "2469120000000",
+          observed_days: 20,
+        },
+      ],
+      scores: [],
+    },
+    {
+      effective_trading_day: "2025-11-05",
+      as_of_trading_day: "2025-11-04",
+      entry_blocked: false,
+      degraded: false,
+      reason: null,
+      reason_message: null,
+      entered: [],
+      removed: ["rb"],
+      exit_only_reasons: { rb: "本次评估未再符合条件" },
+      members: [
+        {
+          symbol: "i",
+          name: "铁矿石",
+          group: "GATE_100K",
+          group_label: "10 万门槛",
+          avg_turnover_yuan: "123456000000",
+          total_turnover_yuan: "2469120000000",
+          observed_days: 20,
+        },
+      ],
+      scores: [],
+    },
+    {
+      effective_trading_day: "2025-11-06",
+      as_of_trading_day: "2025-11-05",
+      entry_blocked: true,
+      degraded: true,
+      reason: "UNIVERSE_DATA_UNAVAILABLE",
+      reason_message: "日线行情不可用",
+      entered: [],
+      removed: [],
+      exit_only_reasons: {},
+      members: [
+        {
+          symbol: "i",
+          name: "铁矿石",
+          group: "GATE_100K",
+          group_label: "10 万门槛",
+          avg_turnover_yuan: "123456000000",
+          total_turnover_yuan: "2469120000000",
+          observed_days: 20,
+        },
+      ],
+      scores: [],
+    },
+  ],
+};

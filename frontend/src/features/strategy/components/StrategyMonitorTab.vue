@@ -3,10 +3,13 @@
  *
  *  不 import store/API：滚月计划通过 props 回调注入，账号绑定用纯函数。
  */
+import { computed } from "vue";
 import { NButton, NDivider, NEmpty, NSpace, NTag } from "naive-ui";
 import type { TradeAccountView } from "../../../api/accounts";
 import type { RollPlanView } from "../../../api/rolls";
-import type { StrategyDetail, StrategyInstance } from "../../../api/strategies";
+import type { InstanceUniverseResponse, StrategyDetail, StrategyInstance } from "../../../api/strategies";
+import { buildInstanceUniverseView, instanceRowSummaryText, policyForVersion } from "../../../lib/instanceUniverse";
+import type { RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import { humanizePendingText, strategyInstanceStatusLabel } from "../../../lib/status_text";
 import { rollsPath } from "../../../lib/roll_marks";
 import { boundAccountDisplay } from "../../../lib/strategyBinding";
@@ -23,6 +26,9 @@ const props = defineProps<{
   busyInstance: string | null;
   busy: string;
   legacy: boolean;
+  universes?: Record<string, InstanceUniverseResponse>;
+  universeLoading?: Record<string, boolean>;
+  universeErrors?: Record<string, string | null>;
   rollPlanOf: (inst: StrategyInstance) => RollPlanView | null;
 }>();
 
@@ -31,7 +37,16 @@ const emit = defineEmits<{
   start: [inst: StrategyInstance];
   stop: [inst: StrategyInstance];
   logs: [inst: StrategyInstance];
+  "refresh-universe": [instanceId: string];
 }>();
+
+const autoPolicy = computed<RollingUniversePolicy | null>(() => policyForVersion(props.detail));
+
+function universeSummary(inst: StrategyInstance): string {
+  if (inst.universe_mode !== "auto_turnover") return subscriptionsText(inst);
+  const view = props.universes?.[inst.instance_id];
+  return instanceRowSummaryText(view ? buildInstanceUniverseView(view, autoPolicy.value) : null);
+}
 
 function planOf(inst: StrategyInstance): RollPlanView | null {
   return props.rollPlanOf(inst);
@@ -68,7 +83,7 @@ function binding(inst: StrategyInstance) {
       </div>
       <div class="instance-meta">
         <span>v{{ inst.param_version }}</span>
-        <span>{{ subscriptionsText(inst) }}</span>
+        <span :data-testid="inst.universe_mode === 'auto_turnover' ? 'instance-universe-summary' : undefined">{{ universeSummary(inst) }}</span>
         <span class="num">资金 {{ inst.capital_slice }}</span>
         <span class="num">{{ frozenRiskText(inst) }}</span>
         <span>最近 K 线 {{ fmtTime(inst.last_bar_ts) }}</span>
@@ -103,9 +118,14 @@ function binding(inst: StrategyInstance) {
     :instances="props.strategyInstances"
     :accounts="props.accounts"
     :execution-text="props.executionText"
+    :universes="props.universes"
+    :universe-loading="props.universeLoading"
+    :universe-errors="props.universeErrors"
+    :universe-policy="autoPolicy"
     @start="(inst: StrategyInstance) => emit('start', inst)"
     @stop="(inst: StrategyInstance) => emit('stop', inst)"
     @logs="(inst: StrategyInstance) => emit('logs', inst)"
+    @refresh-universe="(id: string) => emit('refresh-universe', id)"
   />
 </template>
 

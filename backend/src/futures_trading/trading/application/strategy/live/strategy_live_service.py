@@ -13,14 +13,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
 
 from .....common.errors import ValidationError
 from ....domain.strategy_contract import StrategyContractViolation, timeframe_minutes
+from ....domain.universe import LiveUniverse, instance_universe_mode
 from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import StrategyInstance, StrategyVersion
+from ..universe.live_state import load_live_universe
 from .strategy_live_runtime import LiveRuntimeSpec, load_live_spec_from_snapshot
 
 RUNTIME_ENV_SIM = "SIM"
@@ -45,6 +48,8 @@ class LiveInstance:
     evaluation_timeframes: tuple[str, ...]
     execution_timeframe: str
     capital_slice: Decimal
+    # auto_turnover：GateState 帧（当前 + 已预置 E）与订阅全集；static 为 None。
+    universe: LiveUniverse | None = None
 
     @property
     def is_sim(self) -> bool:
@@ -88,10 +93,24 @@ async def load_live_instance(instance_id: str) -> LiveInstance | None:
         if instance.account_id is None:
             raise ValidationError(f"实例 {instance_id} 缺少启动绑定的交易账号，拒绝启动")
         config = spec.runtime_config
-        symbols = _symbols(config, spec)
+        auto_mode = instance_universe_mode(instance.plan_snapshot, instance.runtime_config) == "auto_turnover"
+        universe: LiveUniverse | None = None
+        if auto_mode:
+            # auto 符号集合只能来自实例 membership state / UniverseGate（不得回读 universe.symbols
+            # 或订阅反推）；运行期 0 成员/0 订阅合法（启动 RUNNING 但不消费 bar）。
+            universe = await load_live_universe(instance_id, now=datetime.now())
+            if universe is None:
+                raise StrategyContractViolation(
+                    "UNIVERSE_STATE_MISSING",
+                    "auto 实例缺少跟踪名单状态行（strategy_instance_universes），拒绝启动",
+                    instance_id=instance_id,
+                )
+            symbols = list(universe.subscribed)
+        else:
+            symbols = _symbols(config, spec)
         evaluation = _timeframes(config, "evaluation_timeframes", "evaluation")
         execution = _timeframe(config, "execution_timeframe", "execution")
-        if not symbols or not evaluation or execution is None:
+        if (not symbols and not auto_mode) or not evaluation or execution is None:
             raise ValidationError(f"实例 {instance_id} 的 runtime_config 缺少品种/评估周期/执行周期")
         for tf in evaluation:
             if timeframe_minutes(tf) < timeframe_minutes(execution):
@@ -113,6 +132,7 @@ async def load_live_instance(instance_id: str) -> LiveInstance | None:
             evaluation_timeframes=tuple(evaluation),
             execution_timeframe=execution,
             capital_slice=Decimal(instance.capital_slice),
+            universe=universe,
         )
 
 

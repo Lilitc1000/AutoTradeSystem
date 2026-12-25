@@ -26,11 +26,15 @@ from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import Price, Quantity
 from ....domain.strategy_contract import timeframe_minutes
+from ....domain.universe import is_auto_universe
 from ..live.strategy_live_runtime import LiveRuntimeSpec
 from ..live.strategy_live_runtime_helpers import _plan_symbols, _runtime_list, _runtime_text
 
 DRY_RUN_SAMPLE_UNAVAILABLE = "DRY_RUN_SAMPLE_UNAVAILABLE"
 SAMPLE_PROFILES: tuple[str, ...] = ("default", "minimal")
+# auto_turnover 的 R-09 dry-run 固定合成样本（标记 active；不读真实名单/DB/网络）。
+AUTO_SYNTHETIC_SYMBOLS: tuple[str, ...] = ("rb", "i", "TA")
+AUTO_SYMBOL_LIMIT = len(AUTO_SYNTHETIC_SYMBOLS)
 # 固定起始时间（本地 naive）。样例只要求确定性，不要求落在真实交易日历窗口；
 # 运行时按 naive 本地时间比较（C5 口径）。
 SAMPLE_START = datetime(2026, 1, 5, 9, 0)
@@ -38,8 +42,11 @@ DEFAULT_SYMBOL_LIMIT = 2
 DEFAULT_EVALUATION_LIMIT = 2
 DEFAULT_BARS_PER_SERIES = 24
 MINIMAL_BARS_PER_SERIES = 1
-# 上界：2 品种 ×（2 评估 + 1 执行）× 24 根；dry-run 编排用它做有界检查。
-MAX_SAMPLE_BARS = DEFAULT_SYMBOL_LIMIT * (DEFAULT_EVALUATION_LIMIT + 1) * DEFAULT_BARS_PER_SERIES
+# 上界：max(static 2 品种, auto 3 个合成品种) ×（2 评估 + 1 执行）× 24 根；
+# dry-run 编排用它做有界检查（auto 固定 rb/i/TA 全部 active）。
+MAX_SAMPLE_BARS = (
+    max(DEFAULT_SYMBOL_LIMIT, AUTO_SYMBOL_LIMIT) * (DEFAULT_EVALUATION_LIMIT + 1) * DEFAULT_BARS_PER_SERIES
+)
 
 
 class DryRunSampleError(Exception):
@@ -82,7 +89,10 @@ def build_dry_run_sample(
     if token not in SAMPLE_PROFILES:
         raise DryRunSampleError(f"不支持的样例 profile {profile!r}（只允许 default/minimal）")
 
-    symbols = _plan_symbols(spec.plan)
+    auto_plan = is_auto_universe(spec.plan.get("universe"))
+    # auto 没有 universe.symbols；R-09 固定合成样本 rb/i/TA 并标记 active，绝不使用
+    # 真实当前名单/默认池/DB/网络；static 仍取 PLAN symbols（旧行为不变）。
+    symbols = list(AUTO_SYNTHETIC_SYMBOLS) if auto_plan else _plan_symbols(spec.plan)
     if not symbols:
         raise DryRunSampleError("PLAN universe 为空，无法构造 dry-run 样例")
     try:
@@ -96,7 +106,7 @@ def build_dry_run_sample(
         chosen_timeframes = _dedupe((execution,))
         bar_count_per_series = MINIMAL_BARS_PER_SERIES
     else:
-        chosen_symbols = symbols[:DEFAULT_SYMBOL_LIMIT]
+        chosen_symbols = symbols[: AUTO_SYMBOL_LIMIT if auto_plan else DEFAULT_SYMBOL_LIMIT]
         chosen_timeframes = _dedupe((*evaluation[:DEFAULT_EVALUATION_LIMIT], execution))
         bar_count_per_series = DEFAULT_BARS_PER_SERIES
 

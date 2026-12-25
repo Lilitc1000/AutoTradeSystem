@@ -8,6 +8,7 @@
 
 import type { StrategyDetail, StrategyDryRunDraftInput, StrategyVersion, StrategyVersionPayload } from "../../../api/strategies";
 import { riskPayload, validateRiskForm, type RiskFormValue } from "../../../lib/risk_limits";
+import { isAutoUniverse, staticUniverseSymbols } from "../../../lib/rollingUniverse";
 import type { StrategyPlan } from "../../../lib/strategy_ir";
 
 export type StrategyEditorTab = "rules" | "params" | "code" | "monitor" | "backtest";
@@ -191,9 +192,11 @@ export function instancePlanOf(detail: StrategyDetail | null, version: StrategyV
   return version?.plan ?? fallback ?? detail?.plan ?? null;
 }
 
-/** 实例订阅可选品种：PLAN universe 优先后端详情 universe，去重去空。 */
+/** 实例订阅可选品种：手动 PLAN universe 优先后端详情 universe；自动跟踪不提供手动订阅品种。 */
 export function instanceSymbolsOf(plan: StrategyPlan | null, detail: StrategyDetail | null): string[] {
-  const symbols = plan?.universe?.symbols ?? detail?.universe ?? [];
+  if (plan && isAutoUniverse(plan.universe)) return [];
+  const fromPlan = staticUniverseSymbols(plan?.universe);
+  const symbols = fromPlan.length ? fromPlan : (detail?.universe ?? []);
   return [...new Set(symbols.filter(Boolean))];
 }
 

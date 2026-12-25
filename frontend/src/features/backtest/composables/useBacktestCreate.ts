@@ -11,7 +11,10 @@ import { useMessage } from "naive-ui";
 import { backtestApi, type BacktestJobPayload, type RollAdjustMode } from "../../../api/backtest";
 import { marketApi, type InstrumentItem, type LiquidityMeta } from "../../../api/market";
 import { strategiesApi, type StrategyBrief, type StrategyDetail, type StrategyVersion } from "../../../api/strategies";
+import { backtestAutoCreateErrorText } from "../../../lib/backtestUniverse";
 import { errorText } from "../../../lib/errors";
+import { policyForVersion } from "../../../lib/instanceUniverse";
+import { autoPolicyOfPlan, type RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import { defaultStrategyId } from "../../../lib/strategy_display";
 import { defaultLiquiditySymbols, symbolsFromTreeKeys, treeKeysFromSymbols } from "../../../lib/instrumentGroups";
 import { buildParamFields, buildParamValues, validateParamValues, type ParamField } from "../../../lib/paramsSchema";
@@ -65,6 +68,18 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
     if (current) return current;
     return [...versions].filter((item) => item.runnable !== false).sort((a, b) => b.version - a.version)[0] ?? null;
   });
+
+  /** 当前回测所选版本的自动跟踪条件；手动版本/旧响应为 null。 */
+  const autoPolicy = computed<RollingUniversePolicy | null>(() => {
+    const version = selectedVersion.value;
+    const fromVersion = policyForVersion(version);
+    if (fromVersion) return fromVersion;
+    if (version && strategyDetail.value?.current_version === version.version) return autoPolicyOfPlan(strategyDetail.value?.plan);
+    return null;
+  });
+  const autoMode = computed(() => autoPolicy.value !== null || selectedVersion.value?.universe_mode === "auto_turnover");
+  /** 自动跟踪回测必须选齐起止日期（首次生效日与区间边界明确）。 */
+  const autoDateMissing = computed(() => autoMode.value && (!createForm.startDate || !createForm.endDate));
 
   /** 参数表单只按最新版本的 schema 渲染（不展示 JSON 文本域）。 */
   const createFields = computed<ParamField[]>(() => {
@@ -189,16 +204,24 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
   }
 
   function validateCreate(): string | null {
-    const symbolList = symbolsFromTreeKeys(createForm.symbolKeys);
-    if (symbolList.length === 0) return "请至少选择一个品种";
+    if (autoMode.value) {
+      if (!createForm.startDate || !createForm.endDate) return "请选择回测起止日期。";
+      const autoDateError = validateDateRange(createForm.startDate, createForm.endDate);
+      if (autoDateError) return autoDateError;
+    } else {
+      const symbolList = symbolsFromTreeKeys(createForm.symbolKeys);
+      if (symbolList.length === 0) return "请至少选择一个品种";
+    }
     const capital = Number(createForm.capital);
     if (!Number.isFinite(capital) || capital <= 0) return "初始资金必须大于 0";
     const risk = Number(createForm.riskPct);
     if (!Number.isFinite(risk) || risk <= 0 || risk > 1) return "单笔风险比例需在 0~1 之间";
     const stop = Number(createForm.stopMultiplier);
     if (!Number.isFinite(stop) || stop <= 0) return "止损倍数必须大于 0";
-    const dateError = validateDateRange(createForm.startDate, createForm.endDate);
-    if (dateError) return dateError;
+    if (!autoMode.value) {
+      const dateError = validateDateRange(createForm.startDate, createForm.endDate);
+      if (dateError) return dateError;
+    }
     if (!createForm.strategyId) return "请先在策略库创建策略，再提交回测";
     if (strategyDetail.value && (strategyDetail.value.runnable === false || strategyDetail.value.kind === "LEGACY")) {
       return "历史策略，需迁移后运行，不能创建回测";
@@ -223,12 +246,13 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
     try {
       const params = buildParamValues(createFields.value, selectedVersion.value?.params, createForm.paramValues);
       const payload: BacktestJobPayload = {
-        symbols: symbolsFromTreeKeys(createForm.symbolKeys),
+        // 自动跟踪回测不发送客户端品种；手动回测保持显式 symbols 列表。
+        ...(autoMode.value ? {} : { symbols: symbolsFromTreeKeys(createForm.symbolKeys) }),
         initial_capital: createForm.capital,
         params,
         risk_per_trade_pct: createForm.riskPct,
         stop_multiplier: createForm.stopMultiplier,
-        // R-11.3：始终显式发送；null 表示沿用全部历史（后端按可选日期解析）。
+        // 手动：始终显式发送，null 表示沿用全部历史；自动：起止日期已校验必填。
         start_date: createForm.startDate || null,
         end_date: createForm.endDate || null,
         // R-24：回测新建只使用用户策略（默认副本也是普通策略）。
@@ -244,7 +268,7 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
       await options.refreshRuns();
       void router.push({ name: "backtest-detail", params: { runId: result.run_id } });
     } catch (e) {
-      createError.value = errorText(e, "回测任务提交失败");
+      createError.value = backtestAutoCreateErrorText(e, autoMode.value) ?? errorText(e, "回测任务提交失败");
     } finally {
       creating.value = false;
     }
@@ -256,6 +280,9 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
     createError,
     createForm,
     createDateError,
+    autoMode,
+    autoPolicy,
+    autoDateMissing,
     strategies,
     strategiesLoading,
     strategiesError,

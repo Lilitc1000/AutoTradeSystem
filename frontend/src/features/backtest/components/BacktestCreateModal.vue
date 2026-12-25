@@ -11,6 +11,7 @@ import type { SelectOption, TreeSelectOption } from "naive-ui";
 import type { InstrumentItem, LiquidityMeta, RetailGrade } from "../../../api/market";
 import type { StrategyBrief } from "../../../api/strategies";
 import { buildInstrumentTree, buildLiquidityNotice, type InstrumentTreeNode } from "../../../lib/instrumentGroups";
+import { ROLLING_BACKTEST_CREATE_HINT_1, ROLLING_BACKTEST_CREATE_HINT_2, rollingPolicySummary, type RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import type { ParamField } from "../../../lib/paramsSchema";
 import type { BacktestCreateForm } from "../lib/create_form";
 import { EXECUTION_INTERVAL_OPTIONS, ROLL_ADJUST_SELECT_OPTIONS, SIGNAL_INTERVAL_OPTIONS } from "../lib/create_form";
@@ -31,6 +32,9 @@ const props = defineProps<{
   instrumentsError: string | null;
   liquidityMeta: LiquidityMeta | null;
   createDateError: string | null;
+  autoMode: boolean;
+  autoPolicy: RollingUniversePolicy | null;
+  autoDateMissing: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -51,6 +55,7 @@ function patchForm(patch: Partial<BacktestCreateForm>) {
 
 const liquidityNotice = computed(() => buildLiquidityNotice(props.liquidityMeta));
 const instrumentTree = computed<TreeSelectOption[]>(() => buildInstrumentTree(props.instruments) as unknown as TreeSelectOption[]);
+const autoSummary = computed(() => (props.autoPolicy ? rollingPolicySummary(props.autoPolicy) : "按生效名单自动维护"));
 
 /** 散户评级徽标配色：高=成功、中=警告、低=默认；UNKNOWN 不出徽标。 */
 function gradeTagType(grade: RetailGrade): "success" | "warning" | "default" {
@@ -106,7 +111,14 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
         还没有可用的用户策略，请先到「策略库」新建策略（新用户的默认策略会出现在列表中）。
       </n-alert>
 
-      <n-form-item label="品种" required>
+      <n-form-item v-if="autoMode" label="品种范围" required>
+        <div class="auto-universe-card" data-testid="backtest-auto-universe">
+          <div class="auto-universe-title">自动跟踪（{{ autoSummary }}）</div>
+          <div class="field-hint">{{ ROLLING_BACKTEST_CREATE_HINT_1 }}</div>
+          <div class="field-hint">{{ ROLLING_BACKTEST_CREATE_HINT_2 }}</div>
+        </div>
+      </n-form-item>
+      <n-form-item v-else label="品种" required>
         <div class="field-block">
           <n-tree-select
             :value="form.symbolKeys"
@@ -165,7 +177,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
         </div>
       </n-form-item>
 
-      <n-form-item label="回测区间（可选）">
+      <n-form-item :label="autoMode ? '回测区间（必填）' : '回测区间（可选）'" :required="autoMode">
         <div class="field-block">
           <div class="date-range">
             <n-date-picker
@@ -193,6 +205,8 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
           <div v-if="createDateError" class="field-error" data-testid="backtest-date-error">
             {{ createDateError }}
           </div>
+          <div v-else-if="autoMode && autoDateMissing" class="field-error" data-testid="backtest-auto-date-hint">请选择回测起止日期。</div>
+          <div v-else-if="autoMode" class="field-hint">自动跟踪回测必须填写起止日期；按自然日含起止，格式 YYYY-MM-DD。</div>
           <div v-else class="field-hint">不填则回测全部历史；按自然日含起止，格式 YYYY-MM-DD。</div>
         </div>
       </n-form-item>
@@ -228,7 +242,7 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
           size="small"
           type="primary"
           :loading="creating"
-          :disabled="!form.strategyId || strategiesLoading"
+          :disabled="!form.strategyId || strategiesLoading || autoDateMissing"
           data-testid="backtest-create-submit"
           @click="emit('submit')"
         >
@@ -283,5 +297,22 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.auto-universe-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+}
+.auto-universe-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary);
+  word-break: break-word;
 }
 </style>

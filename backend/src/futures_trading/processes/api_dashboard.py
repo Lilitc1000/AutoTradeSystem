@@ -51,6 +51,8 @@ from ..trading.router.rolls import router as rolls_router
 from ..trading.router.strategies import router as strategies_router
 from ..trading.router.stream import router as stream_router
 from ..trading.router.trading import router as trading_router
+from ..trading.router.universe import instance_router as universe_instance_router
+from ..trading.router.universe import router as universe_router
 from ..trading.router.users import router as users_router
 
 # 被监控的 worker 进程（写 Redis 心跳）。api_dashboard 自身不在列——
@@ -106,6 +108,9 @@ app.include_router(market_router, dependencies=[Depends(get_current_user)])
 app.include_router(preferences_router, dependencies=[Depends(get_current_user)])
 app.include_router(stream_router, dependencies=[Depends(get_current_user)])
 app.include_router(strategies_router, dependencies=[Depends(get_current_user)])
+# 滚动品种范围：/api/universe/* + /api/strategies/instances/{id}/universe*（统一鉴权）。
+app.include_router(universe_router, dependencies=[Depends(get_current_user)])
+app.include_router(universe_instance_router, dependencies=[Depends(get_current_user)])
 app.include_router(protective_orders_router, dependencies=[Depends(get_current_user)])
 # 换月计划列表/详情/手工创建（dry_run）/人工干预；不直接下单。
 app.include_router(rolls_router, dependencies=[Depends(get_current_user)])

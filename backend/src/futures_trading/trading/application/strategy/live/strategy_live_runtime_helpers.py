@@ -18,6 +18,7 @@ from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import ZERO, Price
 from ....domain.strategy_contract import StrategyContractViolation, timeframe_minutes
+from ....domain.universe import auto_runtime_config_for_plan, is_auto_universe
 from ..backtest.ir_backtest import IrBacktestResult
 from .strategy_ir_types import IrOwnership
 from .strategy_live_runtime_types import (
@@ -375,8 +376,13 @@ def _build_code_events(
 
 
 def _runtime_config_from_plan(plan: Mapping[str, object]) -> dict[str, object]:
-    """从已校验 PLAN 复制执行调度快照（与 strategy_service 同口径）。"""
+    """从已校验 PLAN 复制执行调度快照（与 strategy_service 同口径）。
+
+    auto_turnover：无 symbols 的 auto policy 调度快照；static：字节级保持原状。
+    """
     universe = plan.get("universe")
+    if is_auto_universe(universe):
+        return dict(auto_runtime_config_for_plan(plan))
     symbols = (
         [str(symbol) for symbol in universe["symbols"]]
         if isinstance(universe, dict) and isinstance(universe.get("symbols"), list)

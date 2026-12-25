@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import copy
 import shutil
 from typing import Any
 
@@ -231,3 +232,59 @@ async def test_bwrap_unavailable_fails_closed_without_parent_exec(
     assert result.code == STRATEGY_DRY_RUN_UNAVAILABLE
     assert result.layers[LAYER_SANDBOX].ok is False
     assert LAYER_SIMULATION not in result.layers
+
+
+AUTO_SDK_CODE = (
+    "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar\n"
+    "\n"
+    "class S(Strategy):\n"
+    "    def on_start(self, ctx: CodeContext) -> None:\n"
+    "        m = ctx.membership()\n"
+    "        ctx.log('auto-start:' + ','.join(sorted(m.active)) + ':' + str(m.entry_blocked))\n"
+    "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:\n"
+    "        m = ctx.membership()\n"
+    "        inst = ctx.instrument(bar.symbol)\n"
+    "        ctx.log(\n"
+    "            'auto-bar:' + bar.symbol + ':' + ','.join(sorted(m.active))\n"
+    "            + ':' + (inst.name if inst is not None else 'none')\n"
+    "        )\n"
+)
+
+
+@REQUIRES_BWRAP
+@pytest.mark.asyncio
+async def test_auto_universe_code_dry_run_uses_synthetic_active_membership() -> None:
+    """auto PLAN/CODE 通过 dry-run：固定合成 rb/i/TA 标记 active，不改冻结 PLAN。"""
+    plan = _plan()
+    plan["universe"] = {
+        "mode": "auto_turnover",
+        "eligibility_groups": ["RETAIL"],
+        "window_trading_days": 20,
+        "min_avg_turnover_yuan": 2_000_000_000,
+    }
+    snapshot = copy.deepcopy(plan)
+    result = await run_dry_run(
+        kind="CODE",
+        plan=plan,
+        source_code=AUTO_SDK_CODE,
+        code_entrypoints={"s1": "S"},
+        params_schema={},
+        params={},
+        sample_profile="default",
+        limits=DryRunLimits(total_seconds=30, event_seconds=5),
+    )
+    assert result.ok is True, [error.message for error in result.errors]
+    assert result.sample is not None
+    assert result.sample["symbols"] == ["rb", "i", "TA"]
+    logs = [item["message"] for item in result.logs]
+    assert any("auto-start:TA,i,rb:False" in message for message in logs), logs
+    for symbol in ("rb", "i", "TA"):
+        matched = [
+            message
+            for message in logs
+            if message.startswith(f"auto-bar:{symbol}:TA,i,rb:") and not message.endswith(":none")
+        ]
+        assert matched, logs
+    # 冻结输入未变：仍是 auto policy（不是合成 symbols）。
+    assert plan == snapshot
+    assert plan["universe"]["mode"] == "auto_turnover"

@@ -9,6 +9,11 @@
 import { LONG_REQUEST_TIMEOUT_MS } from "./client";
 import { createApiRequester, queryString } from "./request";
 import type { StrategyPlan } from "../lib/strategy_ir";
+import type { InstanceUniverseResponse } from "../lib/instanceUniverse";
+import type { RollingPreviewResponse, RollingUniversePolicy } from "../lib/rollingUniverse";
+
+export type { InstanceUniverseResponse } from "../lib/instanceUniverse";
+export type { RollingPreviewResponse, RollingUniversePolicy } from "../lib/rollingUniverse";
 
 /** 共享 PLAN 类型：生成逻辑与契约类型单一来源（lib/strategy_ir 为纯函数层）。 */
 export type { StrategyPlan, StrategyPlanRule } from "../lib/strategy_ir";
@@ -107,6 +112,11 @@ export interface StrategyVersion {
   runnable?: boolean;
   rules?: StrategyRuleSummary[];
   rule_chain?: string[];
+  /** 版本级品种来源：auto_turnover 表示自动跟踪；旧响应/手动为 symbols 或缺失。 */
+  universe_mode?: "symbols" | "auto_turnover" | string | null;
+  universe_policy?: RollingUniversePolicy | null;
+  policy_hash?: string | null;
+  dynamic_required_data?: boolean;
 }
 
 /** §8.2.2：生效上限；null = 显式关闭该维度。 */
@@ -139,6 +149,11 @@ export interface StrategyDetail extends StrategyBrief {
   runnable?: boolean;
   rules?: StrategyRuleSummary[];
   rule_chain?: string[];
+  /** 当前版本品种来源与冻结的自动跟踪条件；手动/旧响应缺省。 */
+  universe_mode?: "symbols" | "auto_turnover" | string | null;
+  universe_policy?: RollingUniversePolicy | null;
+  policy_hash?: string | null;
+  dynamic_required_data?: boolean;
 }
 
 export interface StrategyInstance {
@@ -162,6 +177,11 @@ export interface StrategyInstance {
   last_bar_ts: string | null;
   last_heartbeat_at: string | null;
   last_error: string | null;
+  /** 品种来源：auto_turnover 时由实例跟踪名单维护订阅；旧响应缺省按手动处理。 */
+  universe_mode?: "symbols" | "auto_turnover" | string | null;
+  /** 实例名单摘要状态（自动跟踪实例由后端派生）。 */
+  universe_status?: string | null;
+  runtime_config?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -581,6 +601,14 @@ const req = createApiRequester("/api/strategies", {
   },
 });
 
+/** 公共跟踪名单预览/目录：与策略域共用错误解析（detail 结构化，供页面按 code 映射）。 */
+const universeReq = createApiRequester("/api/universe", {
+  parseError: (path) => (status, text) => {
+    const parsed = _errorMessage(text, status, `/api/universe${path}`);
+    return new StrategyApiError(parsed.message, status, parsed.code, parsed.context, parsed.pointer);
+  },
+});
+
 export const strategiesApi = {
   list: (options?: StrategyListOptions) =>
     req<{ strategies: StrategyBrief[] }>(
@@ -678,6 +706,12 @@ export const strategiesApi = {
       timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   instances: () => req<{ instances: StrategyInstance[] }>("GET", "/instances"),
+  /** 自动跟踪参考名单预览（只读、不落库）；取消/卸载时由调用方 abort。 */
+  universePreview: (policy: RollingUniversePolicy, options: { signal?: AbortSignal } = {}) =>
+    universeReq<RollingPreviewResponse>("POST", "/preview", { policy }, { signal: options.signal }),
+  /** 实例跟踪名单状态（active/exit_only/staged/pending/released）；只信接口，不由订阅推导。 */
+  instanceUniverse: (instanceId: string, signal?: AbortSignal) =>
+    req<InstanceUniverseResponse>("GET", `/instances/${encodeURIComponent(instanceId)}/universe`, undefined, { signal }),
   /** 实例当前态（每品种/规则的 phase/reason/持仓；缺失字段 declared=false）。 */
   instanceState: (strategyId: string, instanceId: string, symbol?: string, signal?: AbortSignal) => {
     return req<InstanceStateResponse>(

@@ -7,8 +7,17 @@
 import { computed, reactive, ref, type ComputedRef, type Ref } from "vue";
 import type { MessageApi } from "naive-ui";
 import { ApiAbortError } from "../../../api/client";
-import { strategiesApi, type StrategyDetail, type StrategyInstance, type StrategyLogItem, type StrategyVersion } from "../../../api/strategies";
+import {
+  strategiesApi,
+  type InstanceUniverseResponse,
+  type StrategyDetail,
+  type StrategyInstance,
+  type StrategyLogItem,
+  type StrategyVersion,
+} from "../../../api/strategies";
 import { errorText } from "../../../lib/errors";
+import { buildInstanceUniverseView, modalCurrentMembersText, policyForVersion, type InstanceUniverseView } from "../../../lib/instanceUniverse";
+import { autoPolicyOfPlan, type RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import { isDryRunFailure, operationErrorMessage } from "../../../lib/strategy_dry_run";
 import { isActiveInstanceStatus } from "../../../lib/strategy_display";
 import { TIMEFRAME_LABEL } from "../../../lib/strategy_ir";
@@ -39,6 +48,8 @@ export interface StrategyInstancesOptions {
   refreshInstances: () => Promise<void>;
   refreshDetailOnly: () => Promise<void>;
   requestStopInstance: (inst: StrategyInstance) => void;
+  /** 已有自动跟踪实例的名单状态；用于弹窗“当前生效名单”摘要（取不到时显示启动说明）。 */
+  instanceUniverses?: Ref<Record<string, InstanceUniverseResponse>>;
   dryRun: {
     invalidateDryRun: () => void;
     showMutationDryRunFailure: (error: unknown) => void;
@@ -76,6 +87,26 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
       value,
     })),
   );
+  /** 选中版本的自动跟踪条件；手动版本为 null。 */
+  const instanceAutoPolicy = computed<RollingUniversePolicy | null>(() => autoPolicyOfPlan(instancePlan.value) ?? policyForVersion(instanceVersion.value));
+  const instanceAutoMode = computed(() => instanceAutoPolicy.value !== null || instanceVersion.value?.universe_mode === "auto_turnover");
+  const instanceCycleText = computed(() => {
+    const plan = instancePlan.value;
+    const evaluation = plan?.timeframes?.evaluation?.length ? plan.timeframes.evaluation : instanceIntervals.value;
+    const execution = plan?.timeframes?.execution || instanceIntervals.value[instanceIntervals.value.length - 1] || "";
+    const evalText = evaluation.length ? `评估 ${evaluation.join(" / ")}` : "评估未记录";
+    const execText = execution ? `执行 ${execution}` : "执行未记录";
+    return `${evalText} · ${execText}`;
+  });
+  const instanceCurrentMembersText = computed(() => {
+    const policy = instanceAutoPolicy.value;
+    if (!policy) return "";
+    const views: Record<string, InstanceUniverseView> = {};
+    for (const [instanceId, raw] of Object.entries(options.instanceUniverses?.value ?? {})) {
+      views[instanceId] = buildInstanceUniverseView(raw, policy);
+    }
+    return modalCurrentMembersText(options.strategyInstances.value, views, policy);
+  });
 
   function prefillSubscriptions() {
     instanceSubscriptions.value = prefillSubscriptionRows(instanceSymbols.value, instanceIntervals.value);
@@ -103,6 +134,7 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
   function onInstanceVersionChange(value: string | number | null) {
     if (typeof value !== "number") return;
     instanceForm.version = value;
+    instanceError.value = null;
     prefillSubscriptions();
   }
 
@@ -127,7 +159,8 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
   async function submitInstance() {
     if (!options.detail.value || instanceBusy.value) return;
     instanceError.value = null;
-    const subError = validateSubscriptionRows(instanceSubscriptions.value);
+    const auto = instanceAutoMode.value;
+    const subError = auto ? null : validateSubscriptionRows(instanceSubscriptions.value);
     if (subError) {
       instanceError.value = subError;
       return;
@@ -136,14 +169,18 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
     try {
       const capital = Number(instanceForm.capital);
       if (!Number.isFinite(capital) || capital <= 0) throw new Error("资金切片必须为正数");
-      await strategiesApi.createInstance(options.detail.value.strategy_id, {
-        version: instanceForm.version,
-        subscriptions: instanceSubscriptions.value.map((row) => ({
-          symbol: row.symbol,
-          interval: row.interval,
-        })),
-        capital_slice: String(capital),
-      });
+      const base = { version: instanceForm.version, capital_slice: String(capital) };
+      // 自动跟踪实例订阅由生效名单派生：不提交/不携带手动订阅集合；手动版本保持原载荷。
+      const payload = auto
+        ? base
+        : {
+            ...base,
+            subscriptions: instanceSubscriptions.value.map((row) => ({
+              symbol: row.symbol,
+              interval: row.interval,
+            })),
+          };
+      await strategiesApi.createInstance(options.detail.value.strategy_id, payload);
       instanceOpen.value = false;
       options.editorTab.value = "monitor";
       options.message.success("实例已创建，当前为已停止状态；启动后绑定当前激活交易账号");
@@ -299,6 +336,10 @@ export function useStrategyInstances(options: StrategyInstancesOptions) {
     instanceSubscriptions,
     instanceError,
     instanceBusy,
+    instanceAutoMode,
+    instanceAutoPolicy,
+    instanceCycleText,
+    instanceCurrentMembersText,
     versionOptions,
     instanceVersion,
     instancePlan,

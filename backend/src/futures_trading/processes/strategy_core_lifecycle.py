@@ -13,6 +13,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from ..common.errors import ValidationError
@@ -86,6 +87,17 @@ class _StrategyLifecycleBase:
     _consume_live_order_status: Callable[..., Coroutine[Any, Any, None]]
     _monitor_live: Callable[..., Coroutine[Any, Any, None]]
     _drop_flush_lock: Callable[..., None]
+    _live_universe_signatures: dict[str, tuple[object, ...] | None]
+    _live_universe_restart_budget: dict[str, int]
+    _run_universe_coordinator: Callable[[], Coroutine[Any, Any, None]]
+    _universe_signature: Callable[[str], Coroutine[Any, Any, tuple[object, ...] | None]]
+    _universe_needs_restart: Callable[[tuple[object, ...] | None, tuple[object, ...] | None], bool]
+    _load_live_history_with_failures: Callable[[LiveInstance], tuple[dict[tuple[str, str], list[Bar]], set[str]]]
+    _prepare_live_universe: Callable[
+        [LiveInstance, dict[tuple[str, str], list[Bar]], set[str]],
+        Coroutine[Any, Any, tuple[LiveInstance, dict[tuple[str, str], list[Bar]]]],
+    ]
+    _apply_resting_cancels: Callable[..., Coroutine[Any, Any, None]]
 
 
 class StrategyLifecycleMixin(_StrategyLifecycleBase):
@@ -109,6 +121,7 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
     async def _run(self) -> None:
         self.logger.info("策略 supervisor 就绪（--from-db，多实例）")
         rollover_task = asyncio.create_task(self._rollover_loop(), name="day-roll")
+        universe_task = asyncio.create_task(self._run_universe_coordinator(), name="universe-coordinator")
         tasks: dict[str, asyncio.Task] = {}
         failures: dict[str, int] = {}
         retry_at: dict[str, float] = {}
@@ -130,6 +143,42 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                         failures.pop(instance_id, None)
                         retry_at.pop(instance_id, None)
                         self._live_history_stale_log.pop(instance_id, None)
+                        self._live_universe_signatures.pop(instance_id, None)
+                        self._live_universe_restart_budget.pop(instance_id, None)
+                # C 批：检测 pending/block 签名变化 → 取消旧任务（优雅 flush 后在 finally 退出），
+                # 下一轮从 DB 重载 runtime_config + universe state（预置新符号/解除预置）。
+                for instance_id in active_ids:
+                    existing = tasks.get(instance_id)
+                    try:
+                        signature = await self._universe_signature(instance_id)
+                    except Exception:
+                        self.logger.exception("实例 %s 跟踪名单签名读取失败（本轮不触发重启）", instance_id)
+                        signature = None
+                    recorded = self._live_universe_signatures.get(instance_id)
+                    if recorded is not None and recorded == signature:
+                        self._live_universe_restart_budget.pop(instance_id, None)
+                    if (
+                        existing is not None
+                        and not existing.done()
+                        and recorded is not None
+                        and self._universe_needs_restart(recorded, signature)
+                    ):
+                        budget = self._live_universe_restart_budget.get(instance_id, 0)
+                        if budget < 6:
+                            self._live_universe_restart_budget[instance_id] = budget + 1
+                            self.logger.info(
+                                "实例 %s 跟踪名单预置/阻断状态变化，重启任务以重新加载名单与订阅（第 %d 次）",
+                                instance_id,
+                                budget + 1,
+                            )
+                            existing.cancel()
+                            tasks.pop(instance_id, None)
+                            failures.pop(instance_id, None)
+                            retry_at.pop(instance_id, None)
+                            # 等旧任务优雅 flush/退出（上限 10s）再重建，避免同实例双 runtime 并发写。
+                            with contextlib.suppress(Exception):
+                                await asyncio.wait({existing}, timeout=10.0)
+                    self._live_universe_signatures[instance_id] = signature
                 for instance_id in active_ids:
                     existing = tasks.get(instance_id)
                     if existing is not None:
@@ -149,8 +198,11 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
             if tasks:
                 await asyncio.gather(*tasks.values(), return_exceptions=True)
             rollover_task.cancel()
+            universe_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await rollover_task
+            with contextlib.suppress(asyncio.CancelledError):
+                await universe_task
 
     async def _enforce_active_permissions(self) -> None:
         """F-87 巡检：活动实例 owner 失权（含 DB 直改）→ 走唯一写点停实例。
@@ -407,12 +459,32 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
             # 启动预热磁盘派生历史前先做新鲜度门禁；未修复一致直接抛
             # HistoryStaleError，不加载历史、不创建 runtime、不进入 RUNNING。
             await self._assert_live_history_fresh(live)
-            history = self._load_live_history(live)
+            history, failed_symbols = self._load_live_history_with_failures(live)
+            # auto 预置：新增符号历史/元数据失败仅 deferred 该符号；成功则 cutoff 前确认 staged
+            # （cutoff 后未确认 → 抛错不进入 RUNNING，绝不拿旧名单/未确认预置在 E 开仓）。
+            live, history = await self._prepare_live_universe(live, history, failed_symbols)
             self._prepare_live_roll_adjustment(live, history)
-            runtime = create_live_runtime(live.spec, bars=history)
+            runtime = create_live_runtime(live.spec, bars=history, universe=live.universe)
             runtime.enable_live()
             runtime.set_external_positions(external_positions or set())
             runtime.seed_history(history)
+            # 已确定移除的符号：预置成功即取消 PENDING OPEN、对 resting OPEN 写 CANCEL outbox
+            # （不等 21:00 竞态）；全局 blocked 则取消全部 PENDING/resting OPEN，CLOSE/保护不动。
+            live_universe = live.universe
+            if live_universe is not None:
+                preload_ts = datetime.now()
+                if live_universe.block_now:
+                    runtime.cancel_universe_opens(
+                        None,
+                        reason=live_universe.block_reason or "UNIVERSE_ENTRY_BLOCKED",
+                        ts=preload_ts,
+                    )
+                elif live_universe.pending_removed:
+                    runtime.cancel_universe_opens(
+                        live_universe.pending_removed,
+                        reason="UNIVERSE_REMOVED",
+                        ts=preload_ts,
+                    )
             # 先收敛活动 intent（PENDING 不复活；EXECUTING/UNKNOWN
             # 查订单/撤单/收敛），再加载状态/ownership；恢复保护期由
             # 对账结论决定，不无条件解除。
@@ -474,6 +546,10 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                 # 绝不在父进程补执行用户代码。
                 await runtime.start_code_sandbox()
             await self._flush_live(runtime, live)
+            if live.universe is not None:
+                # 预取消的 resting OPEN 立即写 CANCEL outbox；CLOSE/保护订单不受影响。
+                with contextlib.suppress(Exception):
+                    await self._apply_resting_cancels(runtime, live)
             self.logger.info(
                 "策略实例 %s 进入 live runtime（%s/%s，品种=%s）",
                 live.instance_id,
@@ -526,6 +602,12 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                         await self._stop_private_access(live, str(task_error), owner_id=owner_id)
                         return
                     raise task_error
+        except asyncio.CancelledError:
+            # 预置触发优雅重启：先 flush 当前状态/ownership/outbox 再退出，下一任务从 DB 重载。
+            if runtime is not None:
+                with contextlib.suppress(Exception):
+                    await self._flush_live(runtime, live)
+            raise
         finally:
             if runtime is not None:
                 await runtime.stop_code_sandbox()

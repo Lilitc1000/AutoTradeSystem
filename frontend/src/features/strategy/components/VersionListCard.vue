@@ -2,6 +2,7 @@
 /** 策略详情左栏「历史版本」卡：列表、高亮、代码预览、切换/删除与运行中提示。 */
 import { NAlert, NButton, NCard, NEmpty, NTag } from "naive-ui";
 import type { StrategyVersion } from "../../../api/strategies";
+import { isAutoVersion } from "../../../lib/instanceUniverse";
 import { fmtTime, kindLabel } from "../lib/detail_display";
 
 defineProps<{
@@ -36,6 +37,7 @@ const emit = defineEmits<{
           <n-tag v-if="version.version === currentVersion" size="tiny" type="success" :bordered="false"> 当前 </n-tag>
           <n-tag v-if="version.version === selectedVersion" size="tiny" :bordered="false">查看中</n-tag>
           <n-tag size="tiny" :bordered="false" type="default">{{ kindLabel(version.kind) }}</n-tag>
+          <n-tag v-if="isAutoVersion(version)" size="tiny" :bordered="false" type="info" data-testid="version-auto-tag">自动跟踪</n-tag>
           <n-button size="tiny" text type="primary" class="version-code-btn" data-testid="version-code-preview" @click.stop="emit('preview', version)">
             代码
           </n-button>

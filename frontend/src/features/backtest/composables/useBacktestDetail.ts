@@ -10,13 +10,16 @@ import { backtestApi, type BacktestReport, type BacktestRunSummary, type Backtes
 import { marketApi, type BarRow } from "../../../api/market";
 import type { StrategyStateEvent, StrategyKind, StrategyPlan, StrategyVersion } from "../../../api/strategies";
 import { strategiesApi } from "../../../api/strategies";
+import { BACKTEST_AUTO_EMPTY_CHART_TEXT, backtestUniverseHeader, chartSymbolUnion, runUniverseAuto, runUniversePolicy } from "../../../lib/backtestUniverse";
 import { errorText } from "../../../lib/errors";
 import { focusAround } from "../../../lib/kline_window";
+import { isAutoPlan } from "../../../lib/rollingUniverse";
 import { alignTradeTsToBar, locateTradeBar } from "../../../lib/trade_markers";
 import { buildTradeMarkers } from "../lib/markers";
 import { reportCost, rollSourceLabel } from "../lib/cost_display";
 import { buildSelectedMeta } from "../lib/selected_meta";
 import { CHART_INTERVAL_OPTIONS, fmtTime, isRunning } from "../lib/trade_display";
+import { useBacktestUniverse } from "./useBacktestUniverse";
 
 export function useBacktestDetail(options: {
   runId: Ref<string | undefined>;
@@ -39,6 +42,14 @@ export function useBacktestDetail(options: {
   const detailTab = ref("trades");
   const chartLoading = ref(false);
   const chartError = ref<string | null>(null);
+  const {
+    timeline: universeTimeline,
+    loading: universeLoading,
+    error: universeError,
+    notApplicable: universeNotApplicable,
+    load: loadUniverseTimeline,
+    reset: resetUniverseTimeline,
+  } = useBacktestUniverse();
   /** 成交行点击后要定位的成交（品种 + 时间）；只在当前图表品种一致时生效。 */
   const tradeFocus = ref<{ symbol: string; ts: string } | null>(null);
   let _detailSeq = 0;
@@ -76,10 +87,18 @@ export function useBacktestDetail(options: {
       `执行周期 ${selectedMeta.value.reportMeta.timeframe.executionText} · 信号周期 ${selectedMeta.value.reportMeta.timeframe.signalIntervalsText} · 换月 ${selectedMeta.value.reportMeta.roll.shortText}`,
   );
 
+  /** 自动跟踪任务：详情/过滤/扫描禁用/头部摘要均按显式模式字段判断；旧任务按手动。 */
+  const autoRun = computed(() => runUniverseAuto(run.value, report.value));
+  const autoPolicy = computed(() => runUniversePolicy(run.value, report.value));
+  const universeHeader = computed(() => backtestUniverseHeader(run.value, universeTimeline.value, report.value));
+
+  /** 图表品种：自动任务取“曾进入名单 ∪ 实际成交”；集合为空时不回退默认品种。 */
   const symbols = computed(() => {
+    if (autoRun.value) return chartSymbolUnion(universeTimeline.value, allTrades.value);
     const universe = run.value?.universe ?? [];
     return universe.length ? universe : ["rb"];
   });
+  const chartEmptyText = computed<string | null>(() => (autoRun.value && symbols.value.length === 0 ? BACKTEST_AUTO_EMPTY_CHART_TEXT : null));
 
   /** 图表实际显示品种：历史任务 universe 为空时 chartSymbol 可能尚未赋值，
    *  必须回退到当前显示的 symbols[0]。否则标记过滤条件为空，所有品种成交都会
@@ -96,6 +115,8 @@ export function useBacktestDetail(options: {
   /** IR 扫描固定使用最新版本 PLAN 的品种/周期；CODE 不需要。 */
   const scanPlan = ref<StrategyPlan | null>(null);
   let _scanSeq = 0;
+  /** 自动跟踪策略/任务不提供参数扫描（按钮由视图禁用并常驻说明）。 */
+  const scanAuto = computed(() => autoRun.value || isAutoPlan(scanPlan.value));
 
   function _resetScanKind() {
     _scanSeq += 1;
@@ -192,6 +213,7 @@ export function useBacktestDetail(options: {
     _tradeSeq += 1;
     _chartSeq += 1;
     _resetScanKind();
+    resetUniverseTimeline();
     run.value = null;
     report.value = null;
     allTrades.value = [];
@@ -210,6 +232,7 @@ export function useBacktestDetail(options: {
     const currentRunId = runId.value;
     const seq = ++_detailSeq;
     _resetScanKind();
+    resetUniverseTimeline();
     detailLoading.value = true;
     detailError.value = null;
     chartError.value = null;
@@ -255,15 +278,27 @@ export function useBacktestDetail(options: {
       // 报告已落定后再判定扫描资格；不阻塞详情首屏。
       void _resolveScanKind(runResp);
 
-      const universe = runResp.universe ?? [];
-      if (universe.length && !universe.includes(chartSymbol.value)) {
-        chartSymbol.value = universe[0];
-      } else if (!universe.length && !chartSymbol.value) {
-        // 历史任务无 universe：图表/标记按 symbols[0] 回退，下拉也同步选中，
-        // 避免图表已画 rb 而下拉仍为空。
-        chartSymbol.value = symbols.value[0] ?? "";
+      const runAuto = runUniverseAuto(runResp, report.value);
+      if (runAuto && !["PENDING", "RUNNING", "FAILED"].includes(String(runResp.status ?? ""))) {
+        await loadUniverseTimeline(currentRunId, { fallbackPolicy: runUniversePolicy(runResp, report.value) });
+        if (seq !== _detailSeq) return;
       }
-      if (detailTab.value === "chart") await loadChart();
+      if (runAuto) {
+        const autoSymbols = chartSymbolUnion(universeTimeline.value, allTrades.value);
+        if (!autoSymbols.includes(chartSymbol.value)) chartSymbol.value = autoSymbols[0] ?? "";
+        if (autoSymbols.length === 0) bars.value = [];
+        if (detailTab.value === "chart" && activeChartSymbol.value) await loadChart();
+      } else {
+        const universe = runResp.universe ?? [];
+        if (universe.length && !universe.includes(chartSymbol.value)) {
+          chartSymbol.value = universe[0];
+        } else if (!universe.length && !chartSymbol.value) {
+          // 历史任务无 universe：图表/标记按 symbols[0] 回退，下拉也同步选中，
+          // 避免图表已画 rb 而下拉仍为空。
+          chartSymbol.value = symbols.value[0] ?? "";
+        }
+        if (detailTab.value === "chart") await loadChart();
+      }
     } catch (e) {
       if (seq !== _detailSeq) return;
       detailError.value = errorText(e, "回测详情加载失败");
@@ -409,6 +444,18 @@ export function useBacktestDetail(options: {
     pollTimer = null;
   }
 
+  /** 逐日名单加载失败后重试；成功后同步图表品种并集与当前 K 线。 */
+  async function retryUniverse(): Promise<void> {
+    if (!run.value) return;
+    const currentRunId = run.value.run_id;
+    await loadUniverseTimeline(currentRunId, { fallbackPolicy: runUniversePolicy(run.value, report.value) });
+    if (!run.value || run.value.run_id !== currentRunId) return;
+    const autoSymbols = chartSymbolUnion(universeTimeline.value, allTrades.value);
+    if (!autoSymbols.includes(chartSymbol.value)) chartSymbol.value = autoSymbols[0] ?? "";
+    if (autoSymbols.length === 0) bars.value = [];
+    if (detailTab.value === "chart" && activeChartSymbol.value) await loadChart();
+  }
+
   onBeforeUnmount(stopPolling);
 
   /** 路由参数是详情选择的唯一入口：push 后（或直接打开详情 URL）加载对应任务；
@@ -455,8 +502,17 @@ export function useBacktestDetail(options: {
     equityEmptyText,
     equityNote,
     symbols,
+    chartEmptyText,
+    autoRun,
+    autoPolicy,
+    universeTimeline,
+    universeLoading,
+    universeError,
+    universeNotApplicable,
+    universeHeader,
     activeChartSymbol,
     scanKind,
+    scanAuto,
     scanStrategyVersion,
     scanParams,
     scanParamsSchema,
@@ -479,5 +535,6 @@ export function useBacktestDetail(options: {
     openTradeOnChart,
     startPolling,
     stopPolling,
+    retryUniverse,
   };
 }

@@ -9,8 +9,9 @@
 
 ### 策略/IR/CODE 运行时行为
 
-- **创建/版本**：`POST /api/strategies` 支持 `mode=IR`（`STRATEGY_PLAN`+`ir`）与 `mode=CODE`（`STRATEGY_PLAN`+`source_code`+`entrypoints`），PLAN 必填；`POST /api/strategies/plan/validate`、`/ir/validate` 返回 `valid/normalized/hash`；`kind=LEGACY` 历史版本只读，启动/重跑回测 422 `LEGACY_BACKTEST_READONLY`。
-- **运行**：`strategy_core` 只路由 `IR`/`CODE` 到 live runtime；`LEGACY`/NULL 一律 `LEGACY_STRATEGY_RETIRED`（实例 STOPPED + 审计 + RiskEvent）。IR 在父进程按冻结快照求值；CODE 每实例一个 bwrap `live_sandbox_worker`（SDK v2，只读/意图 API，私有属性防护）。
+- **创建/版本**：`POST /api/strategies` 支持 `mode=IR`（`STRATEGY_PLAN`+`ir`）与 `mode=CODE`（`STRATEGY_PLAN`+`source_code`+`entrypoints`），PLAN 必填；`POST /api/strategies/plan/validate`、`/ir/validate` 返回 `valid/normalized/hash`，并新增 `universe_policy/policy_hash/dynamic_required_data`（static 旧字段保持）；`universe` 可为 static `symbols` 或 auto `auto_turnover` policy（§16 of `strategy-ir-and-runtime.md`）；`kind=LEGACY` 历史版本只读，启动/重跑回测 422 `LEGACY_BACKTEST_READONLY`。
+- **运行**：`strategy_core` 只路由 `IR`/`CODE` 到 live runtime；`LEGACY`/NULL 一律 `LEGACY_STRATEGY_RETIRED`（实例 STOPPED + 审计 + RiskEvent）。IR 在父进程按冻结快照求值；CODE 每实例一个 bwrap `live_sandbox_worker`（SDK v2，只读/意图 API，私有属性防护）。SDK 本轮新增只读 `ctx.membership()/instrument()/instruments()`（static 默认 active=订阅品种、exit-only/staged 空、blocked=false）。
+- **自动跟踪名单（Rolling Universe，Batch A 当前状态）**：支持 auto_turnover PLAN/IR 校验与保存、`GET /api/universe/catalog`、`POST /api/universe/preview`、`GET /api/universe/snapshots(+/id)`；auto 实例创建不接受客户端 subscriptions（非空 422 `UNIVERSE_SUBSCRIPTIONS_DERIVED`），写最小 `strategy_instance_universes` 状态（空 active、`entry_blocked=true/UNIVERSE_SNAPSHOT_MISSING`、revision=0），`universe_mode=auto_turnover`、`universe_status=BLOCKED`；`runtime_config.universe={"mode":"auto_turnover","policy":{...}}` 无 symbols；auto 不计订阅品种配额。`GET /api/strategies/instances/{id}/universe(+/history)` 只读 DB 状态；static 实例 422 `UNIVERSE_NOT_APPLICABLE`。**A 批尚未实现每日调度/收盘后评估/21:00 门禁/exit-only/订阅释放/自动名单注入 live runtime**，因此 auto 实例目前不能视为已实盘生效，也不回落默认40。
 - **执行/归属**：`next_open` 单根执行窗口、无 TTL；`strategy_order_intents` 取消/UNKNOWN、`strategy_position_ownership` 归属；同账号/品种并发开仓只允许一个 ownership，另一个在发单前 `OWNERSHIP_CONFLICT` 阻断；SIM 重启做 ownership↔柜台对账（差异注入已验证）。
 - **可观测**：`GET /api/strategies/instances/{id}/state|events|ownership`；`/api/backtest/runs/{id}/timeline`；前端 `InstanceStatePanel`/`ConditionTreeEditor`/`StageChainEditor`/`BacktestTimeline`；未声明字段 `null`+`declared=false`。
 - **回测**：`kind=IR` 走 `IrBacktestEngine`，报告含 `rules/timeframes/execution_mode/execution_check/lookahead_check/timeline`；`CODE` 仍走回测沙箱；内置策略报告映射（R-11.12）未变。
@@ -32,8 +33,8 @@
 - 新建策略：`POST /api/strategies`；常用策略只提交 `strategy_template_key`（服务端注入模板 code/schema/default_params，前端不可伪造 code）；自定义策略提交 `code` + `params_schema`（`PARAM_SCHEMA` 结构化生成）；服务端 `validate_strategy_code` 做语法/导入白名单校验，写入策略与版本 1（changelog「初始版本」），状态 `READY`；缺 label 的 schema 返回 422 `PARAM_SCHEMA_LABEL_REQUIRED`。
 - 新版本：`POST /api/strategies/{strategy_id}/versions`；只增不改，同时更新策略当前 `code`/`params_schema`。
 - 版本指针（`current_version`，永久口径）：它是策略的“默认版本指针”，只用于详情展示与新建实例/回测的默认版本；**实例版本在创建时由 `strategy_version_pk` 固定**，重启沿用，不自动跟随 `current_version`。切换 `PUT /api/strategies/{id}/current-version` 在有实例 `STARTING/RECOVERING/RUNNING` 时 409 `INSTANCE_RUNNING`，成功同步顶层 `code`/`params_schema` 并写审计 `strategy.version.switch`；不改运行中实例。删除版本受实例/回测引用保护（`VERSION_IN_USE`/`VERSION_IN_BACKTEST`/`VERSION_IS_CURRENT`/`LAST_VERSION`），删除策略禁止依赖 ORM 级联（`STRATEGY_HAS_INSTANCES`/`STRATEGY_IN_BACKTEST`）。
-- 实例列表：`GET /api/strategies/instances`；返回 `instance_id`/`strategy_pk`/`param_version`/`status`/`subscriptions`/`capital_slice`/`last_bar_ts`/`last_heartbeat_at`/`last_error` 等；实例启动时绑定当前激活交易账号，由账号环境决定仿真/实盘，不再由用户选择模式。
-- 新建实例：`POST /api/strategies/{strategy_id}/instances`；实例初始状态 `STOPPED`，版本必须存在，订阅格式 `symbol@interval`，`capital_slice` 必须为正。
+- 实例列表：`GET /api/strategies/instances`；返回 `instance_id`/`strategy_pk`/`param_version`/`status`/`subscriptions`/`capital_slice`/`last_bar_ts`/`last_heartbeat_at`/`last_error` 等，并新增 `universe_mode`（`auto_turnover|symbols|null`）与 `universe_status` 摘要（auto：`UNINITIALIZED/BLOCKED/STAGED/ACTIVE/EMPTY`；static/LEGACY 为 `null`）；实例启动时绑定当前激活交易账号，由账号环境决定仿真/实盘，不再由用户选择模式。
+- 新建实例：`POST /api/strategies/{strategy_id}/instances`；实例初始状态 `STOPPED`，版本必须存在，static 订阅格式 `symbol@interval`，`capital_slice` 必须为正；auto 实例不收客户端订阅并返回 `universe_mode/universe_status`（见上）。
 - 启动/停止：`POST /api/strategies/instances/{instance_id}/start|stop`（详情页支持批量）；启动只置 `STARTING`，实际执行由 supervisor 在 2s 巡检窗口内拉起；停止立即置 `STOPPED`，supervisor 下一轮取消沙箱任务。无激活账号时允许创建 STOPPED 实例，但启动被拒。
 - 日志：`GET /api/strategies/instances/{instance_id}/logs?limit=200`；后端按 `ts desc` 返回最近记录（最多 500 条），前端原序展示（最新在上）。
 - 权限与配额：普通用户创建策略/版本/实例受 `quota_service.py` 配额（策略数、单策略版本数、实例数、实盘实例数、订阅品种数）约束；绑定实盘账号的实例还需 `live_enabled`；管理员绕过配额。表单内错误用中文文案展示，不显示 API 原文。
@@ -71,6 +72,7 @@
 - **弹窗内错误**：新建/保存/删除/日志失败在弹窗或表单内显示中文错误，不再被页面顶部 alert 的遮罩挡住。
 - **策略列表状态不是运行状态**：列表 tag 使用策略状态（`READY`/中文），实例运行状态在「运行实例」区展示。
 - **实例信息展示有限**：实例行显示版本、订阅、资金、最近 bar、状态（中文）、`last_error`；`last_heartbeat_at`/`daily_pnl`/`slice_peak` 未展示。
+- **自动跟踪名单 A 批限制**：`auto_turnover` 当前只到校验/预览/快照持久化/实例初始状态/SDK 只读视图与 dry-run 合成样本；每日收盘后评估、cutoff 预置、21:00 生效门禁、CLOSE-only/订阅释放、auto 回测/scan、live 名单注入与前端均未实现（B/C/D 批）。自动预览使用当前资格映射/注册表/乘数，非 PIT，历史结论有偏差；stored/computed 与 `snapshot_hash`/digests 见 `strategy-ir-and-runtime.md §16`。
 - **管理员归属**：管理员默认按“我的/指定用户/全部”筛选；列表不显示 owner 名称时仍难以从行内区分归属。
 - **R-10 默认开启**：单品种 30%/总持仓 90%，策略版本可覆盖；手工单不受 R-10 限制；超限拒绝并写审计。默认值变更需重新评估（product 决策）。
 - **运行中切换账号会停实例**：这是设计行为（避免旧持仓订单发到新账号），不是缺陷；页面不主动提示，需刷新后从 `STOPPED`/`last_error` 与审计中确认（`backend/.../strategy_core.py:220-235`、`backend.md` 预警表）。

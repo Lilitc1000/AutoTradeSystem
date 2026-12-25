@@ -27,6 +27,7 @@ from ..application.strategy.backtest.backtest_service import (
     read_progress,
     request_cancel,
 )
+from ..application.strategy.backtest.rolling_store import load_universe_timeline
 from ..application.strategy.backtest.scan import (
     ScanRequestError,
     normalize_scan,
@@ -35,6 +36,7 @@ from ..application.strategy.backtest.scan_dispatch import submit_scan
 from ..application.strategy.backtest.scan_ir import normalize_ir_scan
 from ..domain.service.cost_model import cost_model_to_snapshot
 from ..domain.strategy_contract import StrategyContractViolation
+from ..domain.universe import UniverseError, auto_universe_policy
 from ..infrastructure.backtest.backtest_store import load_equity_curve
 from ..infrastructure.backtest.timeline_store import load_timeline
 from ..infrastructure.persistence.database import database
@@ -59,7 +61,9 @@ class RiskLimitsRequest(BaseModel):
 class JobRequest(BaseModel):
     """创建回测任务请求。"""
 
-    symbols: list[str] = Field(min_length=1)
+    # 手动策略仍要求非空（BacktestJobSpec.from_dict 校验，保持原 422）；
+    # auto_turnover 必须省略/为空，客户端传 symbols 一律 422 UNIVERSE_SYMBOLS_FORBIDDEN。
+    symbols: list[str] = Field(default_factory=list)
     interval: str = "day"
     params: dict[str, Any] = Field(default_factory=dict)
     risk_per_trade_pct: Decimal = Decimal("0.01")
@@ -93,7 +97,9 @@ class ScanRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    symbols: list[str] = Field(min_length=1)
+    # auto 策略 scan 一律 422 UNIVERSE_SCAN_UNSUPPORTED（即使省略 symbols）；
+    # static 仍由 normalize_scan 校验非空（保持旧 422 口径）。
+    symbols: list[str] = Field(default_factory=list)
     signal_intervals: list[str] = Field(default_factory=list)
     execution_interval: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
@@ -181,6 +187,28 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
         raw["strategy_name"] = strategy.get("name", "")
         raw["strategy_version"] = version["version"]
         raw["params"] = req.params or version.get("params") or {}
+        version_plan = version.get("plan") if isinstance(version.get("plan"), dict) else None
+        auto_policy = auto_universe_policy(version_plan)
+        if auto_policy is not None:
+            # auto_turnover：品种由 worker 解析时间轴得到，客户端 symbols 禁传；
+            # 起止日期必填（首次生效日/初始名单边界），warmup 允许 IR/CODE。
+            if req.symbols:
+                raise _error(
+                    422,
+                    "UNIVERSE_SYMBOLS_FORBIDDEN",
+                    "自动跟踪回测不接受客户端品种列表（symbols 必须省略或为空）",
+                    strategy_id=strategy_id,
+                    symbols=list(req.symbols),
+                )
+            if req.start_date is None or req.end_date is None:
+                raise _error(
+                    422,
+                    "ROLLING_BACKTEST_RANGE_REQUIRED",
+                    "自动跟踪回测必须指定 start_date 和 end_date",
+                    strategy_id=strategy_id,
+                )
+            raw["universe_policy"] = auto_policy
+            raw["symbols"] = []
         if kind == "IR":
             # IR 的 universe/timeframes/execution 以冻结快照为准（INV-PLAN-03）；
             # 请求里的 symbols/signal_intervals 不允许改写执行调度。
@@ -215,6 +243,11 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
         run_id = await create_run(spec, owner_id=user.id, enforce_quota=not _is_admin(user))
     except StrategyContractViolation as exc:
         raise _error(exc.status_code, exc.code, exc.message, path=exc.path, **exc.context) from exc
+    except UniverseError as exc:
+        context = dict(exc.context)
+        if exc.path is not None:
+            context["path"] = exc.path
+        raise _error(exc.status_code, exc.code, exc.message, **context) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -253,6 +286,16 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
                 strategy_id=strategy.get("strategy_id"),
                 strategy_version=version.get("version"),
                 kind=kind,
+            )
+        version_plan = version.get("plan") if isinstance(version.get("plan"), dict) else None
+        if auto_universe_policy(version_plan) is not None:
+            # 自动跟踪策略不提供参数扫描（即使请求带 symbols）；不启动候选、不落库。
+            raise _error(
+                422,
+                "UNIVERSE_SCAN_UNSUPPORTED",
+                "自动跟踪策略暂不支持参数扫描；请改用回测或选择手动选择品种的策略",
+                strategy_id=strategy.get("strategy_id"),
+                strategy_version=version.get("version"),
             )
         raw = req.model_dump(mode="json")
         raw["strategy_id"] = str(strategy["strategy_id"])
@@ -348,6 +391,44 @@ async def get_run(run_id: str, user: CurrentUser) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail=f"回测任务 {run_id} 不存在")
         progress = await read_progress(run.run_id, run.progress) if run.status == "RUNNING" else run.progress
         return _run_summary(run, progress)
+
+
+@router.get("/runs/{run_id}/universe")
+async def get_run_universe(run_id: str, user: CurrentUser) -> dict[str, Any]:
+    """auto_turnover 回测逐日名单 artifact（policy/hash + 每日成员/分数/原因/变更）。
+
+    读取 ``data/backtest/{run_id}/universe_timeline.json.gz``：
+    - 任务不存在/不可见 → 404（不泄露存在性）；
+    - static/旧报告（无 auto universe policy）→ 422 ``UNIVERSE_NOT_APPLICABLE``；
+    - auto 但 artifact 缺失/损坏/尚未生成 → 404 ``UNIVERSE_TIMELINE_NOT_FOUND``，不伪造。
+    """
+    async with database.session() as session:
+        run = (await session.execute(select(BacktestRun).where(BacktestRun.run_id == run_id))).scalar_one_or_none()
+        if run is None or not _can_see(run, user):
+            raise _error(404, "BACKTEST_RUN_NOT_FOUND", f"回测任务 {run_id} 不存在", run_id=run_id)
+        request: dict[str, Any] = run.request if isinstance(run.request, dict) else {}
+        report_payload: dict[str, Any] = run.report if isinstance(run.report, dict) else {}
+        raw_config = report_payload.get("config")
+        config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+        is_auto = isinstance(request.get("universe_policy"), dict) or isinstance(config.get("universe_policy"), dict)
+        if not is_auto:
+            raise _error(
+                422,
+                "UNIVERSE_NOT_APPLICABLE",
+                "该回测不是自动跟踪回测（static 或旧报告没有逐日跟踪名单）",
+                run_id=run_id,
+            )
+        run_status = run.status
+    payload = load_universe_timeline(run_id)
+    if payload is None:
+        raise _error(
+            404,
+            "UNIVERSE_TIMELINE_NOT_FOUND",
+            f"回测任务 {run_id} 的逐日名单产物不存在（任务状态 {run_status}）",
+            run_id=run_id,
+            status=run_status,
+        )
+    return payload
 
 
 @router.get("/runs/{run_id}/trades")
@@ -499,7 +580,7 @@ def _trade_dict(t: BacktestTrade) -> dict[str, Any]:
 def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
     request = run.request if isinstance(run.request, dict) else {}
     strategy_name = request.get("strategy_name") or None
-    return {
+    data = {
         "run_id": run.run_id,
         "owner_id": run.owner_id,
         "strategy_id": run.strategy_id,
@@ -517,6 +598,90 @@ def _run_summary(run: BacktestRun, progress: int) -> dict[str, Any]:
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
     }
+    data.update(_run_universe_fields(run, request))
+    return data
+
+
+def _run_universe_fields(run: BacktestRun, request: dict[str, Any]) -> dict[str, Any]:
+    """列表/详情派生字段：universe_mode / universe_policy / universe_summary。
+
+    - static/旧行：``mode=symbols``、policy/summary=None（不补造自动跟踪字段）；
+    - auto 待跑/运行中：``universe_summary={"state":"GENERATING","ready":False,...}``；
+    - auto 成功：摘要取报告 ``config.universe``（不含逐日全量）；
+    - auto 失败/取消且未产报告：``state=UNAVAILABLE``（不是 0 成员）。
+    """
+    report_payload: dict[str, Any] = run.report if isinstance(run.report, dict) else {}
+    raw_config = report_payload.get("config")
+    config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+    raw_policy = request.get("universe_policy")
+    report_policy = config.get("universe_policy")
+    policy: dict[str, Any] | None = None
+    if isinstance(raw_policy, dict):
+        policy = dict(raw_policy)
+    elif isinstance(report_policy, dict):
+        policy = dict(report_policy)
+    if policy is None:
+        return {"universe_mode": "symbols", "universe_policy": None, "universe_summary": None}
+    universe_cfg = config.get("universe")
+    summary: dict[str, Any]
+    if isinstance(universe_cfg, dict) and "timeline_hash" in universe_cfg and "policy_hash" in universe_cfg:
+        summary = _universe_summary_view(universe_cfg)
+    elif run.status in ("PENDING", "RUNNING"):
+        summary = {
+            "state": "GENERATING",
+            "ready": False,
+            "label": "名单生成中",
+            "member_union_count": None,
+            "adjustment_count": None,
+        }
+    else:
+        summary = {
+            "state": "UNAVAILABLE",
+            "ready": False,
+            "label": "名单未生成",
+            "member_union_count": None,
+            "adjustment_count": None,
+            "error": run.error,
+        }
+    return {"universe_mode": "auto_turnover", "universe_policy": policy, "universe_summary": summary}
+
+
+def _universe_summary_view(cfg: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "policy_hash",
+        "catalog_digest",
+        "catalog_digests",
+        "timeline_hash",
+        "start_date",
+        "end_date",
+        "member_union",
+        "member_union_count",
+        "candidate_union_count",
+        "adjustment_count",
+        "blocked_windows",
+        "degraded_days",
+        "zero_member_days",
+        "evaluated_days",
+        "trading_day_count",
+        "warmup",
+        "gate",
+        "exit_only_held_at_end",
+        "exit_only_released",
+        "memory",
+        "non_pit",
+        "non_pit_note",
+        "artifact",
+    )
+    view = {key: cfg[key] for key in keys if key in cfg}
+    raw_blocked = cfg.get("blocked_windows")
+    blocked: list[Any] = raw_blocked if isinstance(raw_blocked, list) else []
+    view["blocked_day_count"] = sum(int(item.get("trading_day_count", 0)) for item in blocked if isinstance(item, dict))
+    raw_degraded = cfg.get("degraded_days")
+    degraded: list[Any] = raw_degraded if isinstance(raw_degraded, list) else []
+    view["degraded_day_count"] = len(degraded)
+    view["ready"] = True
+    view["state"] = "READY"
+    return view
 
 
 __all__ = ["router"]

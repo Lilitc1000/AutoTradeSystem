@@ -33,13 +33,16 @@ from typing import Any
 
 from futures_trading.common.order_contract import Direction
 
+from ..common.instrument_registry import get_instrument
 from ..common.market_data_dto import Bar as DomainBar
 from ..platform.sandbox_protocol import bar_from_payload
 from ..strategy_sdk import (
     Bar,
     CodeContext,
     IndicatorValue,
+    InstrumentView,
     IntentAction,
+    MembershipView,
     OrderView,
     PositionView,
     SdkPrivateAccessError,
@@ -49,6 +52,30 @@ from ..strategy_sdk import (
 )
 from ..trading.domain.strategy_contract import timeframe_minutes
 from ..trading.domain.strategy_ir.indicators import SUPPORTED_INDICATORS, compute_indicator
+
+
+def _static_membership(symbols: Sequence[str]) -> MembershipView:
+    """static 默认：active=本 worker 的订阅/PLAN 品种，无 exit-only/staged。"""
+    return MembershipView(active=frozenset(str(symbol) for symbol in symbols))
+
+
+def _static_instruments(symbols: Sequence[str]) -> dict[str, InstrumentView]:
+    """static 默认元数据：只读当前品种目录，缺失仅跳过（不伪造/不阻断启动）。"""
+    result: dict[str, InstrumentView] = {}
+    for symbol in symbols:
+        try:
+            instrument = get_instrument(str(symbol))
+        except KeyError:
+            continue
+        result[str(symbol)] = InstrumentView(
+            symbol=instrument.symbol,
+            name=instrument.name,
+            exchange=instrument.exchange.value,
+            multiplier=instrument.multiplier,
+            tick_size=instrument.tick_size,
+            margin_rate=instrument.margin_rate,
+        )
+    return result
 
 
 class _Capture(io.TextIOBase):
@@ -216,6 +243,31 @@ class _WorkerAccess:
                 continue
         return result
 
+    # ---- 滚动名单/品种元数据（父进程 payload 优先；缺省 static 默认） ----
+
+    def membership(self) -> MembershipView:
+        raw = self._context.get("universe")
+        if isinstance(raw, Mapping):
+            return MembershipView.from_payload(raw, fallback_active=self._worker.symbols)
+        return self._worker.membership
+
+    def instruments(self) -> dict[str, InstrumentView]:
+        raw = self._context.get("instruments")
+        if isinstance(raw, Mapping):
+            parsed: dict[str, InstrumentView] = {}
+            for symbol, payload in raw.items():
+                if not isinstance(payload, Mapping):
+                    continue
+                try:
+                    parsed[str(symbol)] = InstrumentView.from_payload(payload)
+                except (KeyError, TypeError, ValueError):
+                    continue
+            return parsed
+        return self._worker.instruments
+
+    def instrument(self, symbol: str) -> InstrumentView | None:
+        return self.instruments().get(str(symbol))
+
     def state(self, symbol: str | None) -> Mapping[str, object]:
         if symbol is not None and symbol != self._symbol:
             raise ValueError("SDK 不能跨品种读取 state")
@@ -265,6 +317,24 @@ class LiveCodeWorker:
         self.params: dict[str, object] = dict(raw_params) if isinstance(raw_params, dict) else {}
         raw_symbols = init.get("symbols")
         self.symbols = [str(item) for item in raw_symbols] if isinstance(raw_symbols, list) else []
+        raw_universe = init.get("universe")
+        if isinstance(raw_universe, Mapping):
+            self.membership = MembershipView.from_payload(raw_universe, fallback_active=self.symbols)
+        else:
+            self.membership = _static_membership(self.symbols)
+        raw_instruments = init.get("instruments")
+        if isinstance(raw_instruments, Mapping):
+            parsed_instruments: dict[str, InstrumentView] = {}
+            for symbol, payload in raw_instruments.items():
+                if not isinstance(payload, Mapping):
+                    continue
+                try:
+                    parsed_instruments[str(symbol)] = InstrumentView.from_payload(payload)
+                except (KeyError, TypeError, ValueError):
+                    continue
+            self.instruments = parsed_instruments
+        else:
+            self.instruments = _static_instruments(self.symbols)
         raw_tfs = init.get("evaluation_timeframes")
         self.evaluation_timeframes = [str(item) for item in raw_tfs] if isinstance(raw_tfs, list) else []
         self.states: dict[tuple[str, str], dict[str, object]] = {}

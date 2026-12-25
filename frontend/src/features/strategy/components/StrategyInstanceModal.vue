@@ -1,7 +1,14 @@
 <script setup lang="ts">
-/** 策略详情「新建运行实例」弹窗：版本、结构化订阅（品种+周期）与资金切片。 */
+/** 新建运行实例弹窗：版本、资金切片与按版本品种来源切换的只读/可编辑订阅区。
+ *
+ *  - 手动版本：保留可编辑「品种 + 周期」订阅草稿与校验，行为不变；
+ *  - 自动跟踪版本：隐藏可编辑订阅，只读显示品种来源、条件摘要、周期与当前生效名单；
+ *    提交只带版本与资金切片（订阅由后端按生效名单维护）。切换版本时清理旧错误。
+ */
 import { NAlert, NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, type SelectOption } from "naive-ui";
+import type { RollingUniversePolicy } from "../../../lib/rollingUniverse";
 import type { SubscriptionDraft } from "../lib/detail_form";
+import StrategyInstanceAutoScope from "./StrategyInstanceAutoScope.vue";
 
 defineProps<{
   show: boolean;
@@ -14,6 +21,10 @@ defineProps<{
   intervalOptions: SelectOption[];
   error: string | null;
   pageBusy: string;
+  auto: boolean;
+  autoPolicy: RollingUniversePolicy | null;
+  cycleText: string;
+  currentMembersText: string;
 }>();
 
 const emit = defineEmits<{
@@ -37,6 +48,7 @@ const emit = defineEmits<{
     :mask-closable="!busy"
     :close-on-esc="!busy"
     :closable="!busy"
+    data-testid="strategy-instance-modal"
     @update:show="(value: boolean) => emit('update:show', value)"
     @after-leave="emit('closed')"
   >
@@ -46,10 +58,12 @@ const emit = defineEmits<{
           :value="version"
           :options="versionOptions"
           :disabled="busy"
+          data-testid="instance-version-select"
           @update:value="(value: string | number | null) => emit('update:version', value)"
         />
       </n-form-item>
-      <n-form-item label="订阅（品种 + 周期，来自执行计划）">
+
+      <n-form-item v-if="!auto" label="订阅（品种 + 周期，来自执行计划）">
         <div class="subscription-block">
           <div
             v-for="(row, index) in subscriptions"
@@ -83,6 +97,11 @@ const emit = defineEmits<{
           </div>
         </div>
       </n-form-item>
+
+      <n-form-item v-else label="品种与周期（来自执行计划）">
+        <strategy-instance-auto-scope :policy="autoPolicy" :cycle-text="cycleText" :current-members-text="currentMembersText" />
+      </n-form-item>
+
       <n-form-item label="资金切片">
         <n-input :value="capital" :disabled="busy" placeholder="1000000" @update:value="(value: string) => emit('update:capital', value)" />
       </n-form-item>
@@ -96,7 +115,9 @@ const emit = defineEmits<{
     <template #footer>
       <n-space justify="end">
         <n-button size="small" :disabled="busy" @click="emit('update:show', false)">取消</n-button>
-        <n-button size="small" type="primary" :loading="busy" :disabled="busy || pageBusy !== ''" @click="emit('submit')"> 创建实例 </n-button>
+        <n-button size="small" type="primary" :loading="busy" :disabled="busy || pageBusy !== ''" data-testid="instance-submit" @click="emit('submit')">
+          创建实例
+        </n-button>
       </n-space>
     </template>
   </n-modal>
@@ -130,5 +151,16 @@ const emit = defineEmits<{
 }
 .form-alert {
   margin-top: 8px;
+}
+@media (max-width: 760px) {
+  .sub-symbol,
+  .sub-interval {
+    width: auto;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .subscription-row {
+    flex-wrap: wrap;
+  }
 }
 </style>

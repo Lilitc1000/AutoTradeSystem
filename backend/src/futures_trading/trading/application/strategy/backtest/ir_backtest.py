@@ -57,6 +57,9 @@ class IrBacktestConfig:
     # 不得静默把请求的 ratio/difference 当成已生效。
     roll_adjust: str = "none"
     roll_adjust_requested: str = "ratio"
+    # auto_turnover：IR universe 无静态 symbols；报告 universe 展示候选并集（仅审计）。
+    # static 保持 None，报告 universe 仍从 IR universe.symbols 读取（逐位不变）。
+    runtime_symbols: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -343,7 +346,12 @@ def build_ir_report(
     # IR schema 保证 universe/symbols 存在；沿用 timeframes 的收窄方式，
     # 用 cast 让 mypy 看到 dict/list 结构，不改变运行时取值与缺失时的 KeyError。
     universe = cast("dict[str, object]", ir["universe"])
-    universe_symbols = cast("list[object]", universe["symbols"])
+    raw_universe_symbols = universe.get("symbols")
+    universe_symbols: list[str] = (
+        [str(symbol) for symbol in raw_universe_symbols]
+        if isinstance(raw_universe_symbols, list)
+        else [str(symbol) for symbol in (config.runtime_symbols or ())]
+    )
     config_payload: dict[str, object] = {
         "strategy_type": "USER",
         "kind": "IR",

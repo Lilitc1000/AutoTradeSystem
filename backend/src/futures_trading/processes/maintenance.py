@@ -109,6 +109,7 @@ from futures_trading.processes import (
     derived_consistency,
     derived_repair,
 )
+from futures_trading.trading.application.strategy.universe.marker import write_maintenance_marker
 from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     bucket_start,
     expected_minutes,
@@ -857,6 +858,7 @@ def daily_maintenance(
     redis_client: Any | None = None,
     build_lock_client: Any | None = None,
     build_lock_wait_seconds: float = derived_repair.GLOBAL_BUILD_LOCK_WAIT_SECONDS,
+    universe_marker_path: Path | None = None,
 ) -> bool:
     """执行一次每日维护；runner/control/today/roll_detect 可注入以便单测替换。
 
@@ -1048,6 +1050,18 @@ def daily_maintenance(
     )
     # 8) 数据质量自动校验（不依赖人工复查——问题清单进日志）
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
+    # 滚动名单维护水位：core finalize/build + 内容门禁后数据已 final，即使 verify 失败也写
+    # marker（verify_ok 记录真实结果）；仅原子写 marker，不改变 bar finalize/维护结论。
+    try:
+        write_maintenance_marker(
+            day,
+            verify_ok=bool(results.get("verify", False)),
+            path=universe_marker_path,
+            data_root=DATA_ROOT,
+        )
+        logger.info("universe_marker=OK date=%s verify_ok=%s", day.isoformat(), bool(results.get("verify", False)))
+    except Exception:
+        logger.exception("universe_marker=FAIL（不改变维护结论）")
     _log_summary(results)
     # finalize 是兜底补拉：失败不改变核心维护结论（仍由 integrity 门禁暴露缺失）。
     # verify 失败仍让维护返回 FAIL（不假绿），但不再阻断 roll_detect：

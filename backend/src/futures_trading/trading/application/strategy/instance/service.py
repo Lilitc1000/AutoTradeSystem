@@ -14,13 +14,28 @@ from typing import Any
 from sqlalchemy import delete, func, select
 
 from .....common.errors import ValidationError
+from ....domain.universe import (
+    auto_universe_policy,
+    instance_universe_mode,
+)
 from ....infrastructure.persistence.database import database
-from ....infrastructure.persistence.models import AuditLog, StrategyInstance, StrategyLog, StrategyVersion
+from ....infrastructure.persistence.models import (
+    AuditLog,
+    StrategyInstance,
+    StrategyInstanceUniverse,
+    StrategyLog,
+    StrategyVersion,
+)
 from ...account import ensure_instance_create
 from ..contract.dto import instance_brief, instance_dict, runtime_config_from_version, strategy_version_run_mode
 from ..contract.prepare import parse_subscriptions, plan_subscriptions, subscription_set
 from ..contract.schema import StrategyContractError
 from ..live.strategy_runtime_state import delete_runtime_state
+from ..universe import (
+    create_instance_universe_state,
+    instance_universe_status,
+    load_instance_universe_states,
+)
 from .query import (
     ONLINE_STATUSES,
     _ensure_access,
@@ -81,35 +96,54 @@ async def create_instance(
                 version=version,
                 kind=str(strategy_version.kind or "LEGACY"),
             )
+        auto_policy = auto_universe_policy(strategy_version.plan)
+        is_auto = instance_universe_mode(strategy_version.plan, None) == "auto_turnover"
         expected_subs = plan_subscriptions(strategy_version.plan)
-        if not expected_subs:
-            raise StrategyContractError(
-                422,
-                "PLAN_INVALID",
-                "策略 PLAN 缺少 universe/timeframes，无法推导实例订阅",
-                strategy_id=strategy_id,
-                version=version,
-            )
-        if subscriptions:
-            subs = parse_subscriptions(subscriptions)
-            if subscription_set(subs) != subscription_set(expected_subs):
+        if is_auto:
+            # auto 实例的行情需求由实例 universe state（active/exit-only/staged）维护；
+            # 客户端不得提交/覆写订阅，否则会绕过名单门禁。空列表/省略按“无”处理。
+            if subscriptions:
                 raise StrategyContractError(
                     422,
-                    "INSTANCE_SUBSCRIPTIONS_MISMATCH",
-                    "实例订阅必须与 PLAN 的 universe × (evaluation ∪ execution) 一致",
+                    "UNIVERSE_SUBSCRIPTIONS_DERIVED",
+                    "自动跟踪实例的订阅由跟踪名单派生，不接受客户端 subscriptions",
                     path="/subscriptions",
-                    expected=expected_subs,
-                    actual=subs,
+                    instance_mode="auto_turnover",
                 )
+            sub_rows: list[dict[str, str]] = []
         else:
-            subs = expected_subs
-        universe = list(dict.fromkeys(item["symbol"] for item in subs))
+            if not expected_subs:
+                raise StrategyContractError(
+                    422,
+                    "PLAN_INVALID",
+                    "策略 PLAN 缺少 universe/timeframes，无法推导实例订阅",
+                    strategy_id=strategy_id,
+                    version=version,
+                )
+            if subscriptions:
+                subs = parse_subscriptions(subscriptions)
+                if subscription_set(subs) != subscription_set(expected_subs):
+                    raise StrategyContractError(
+                        422,
+                        "INSTANCE_SUBSCRIPTIONS_MISMATCH",
+                        "实例订阅必须与 PLAN 的 universe × (evaluation ∪ execution) 一致",
+                        path="/subscriptions",
+                        expected=expected_subs,
+                        actual=subs,
+                    )
+            else:
+                subs = expected_subs
+            sub_rows = subs
+        subs = sub_rows
+        universe = list(dict.fromkeys(item["symbol"] for item in subs)) if not is_auto else []
         if strategy.owner_id is not None and not is_admin:
             await ensure_instance_create(
                 session,
                 strategy.owner_id,
                 # 配额按去重品种计数：同品种多周期只占一个品种额度。
-                symbols=len(universe),
+                # auto 的成员动态增长且无 top-N，按既定决策不计“订阅品种数”配额；
+                # 实例数/其他配额仍正常校验（动态成员数通过 /universe 暴露）。
+                symbols=0 if is_auto else len(universe),
             )
         duplicate = await _find_recent_duplicate_instance(
             session,
@@ -121,7 +155,11 @@ async def create_instance(
             now=datetime.now(UTC),
         )
         if duplicate is not None:
-            return instance_dict(duplicate, strategy, strategy_version, params)
+            data = instance_dict(duplicate, strategy, strategy_version, params)
+            if is_auto:
+                dup_state = await session.get(StrategyInstanceUniverse, duplicate.instance_id)
+                data["universe_status"] = instance_universe_status("auto_turnover", dup_state)
+            return data
         strategy.universe = list(dict.fromkeys([*strategy.universe, *universe]))
         instance = StrategyInstance(
             instance_id=f"si-{uuid.uuid4().hex[:12]}",
@@ -150,7 +188,25 @@ async def create_instance(
         )
         session.add(instance)
         await session.flush()
-        return instance_dict(instance, strategy, strategy_version, params)
+        if is_auto:
+            if auto_policy is None:
+                raise StrategyContractError(
+                    422,
+                    "UNIVERSE_POLICY_INVALID",
+                    "auto 实例缺少规范化 universe policy，拒绝创建",
+                    strategy_id=strategy_id,
+                    version=version,
+                )
+            await create_instance_universe_state(
+                session,
+                instance_id=instance.instance_id,
+                policy=auto_policy,
+            )
+        data = instance_dict(instance, strategy, strategy_version, params)
+        if is_auto:
+            state = await session.get(StrategyInstanceUniverse, instance.instance_id)
+            data["universe_status"] = instance_universe_status("auto_turnover", state)
+        return data
 
 
 async def list_instances(*, owner_id: int | None = None, is_admin: bool = True) -> list[dict[str, Any]]:
@@ -158,8 +214,15 @@ async def list_instances(*, owner_id: int | None = None, is_admin: bool = True) 
         stmt = select(StrategyInstance).order_by(StrategyInstance.created_at.desc())
         if not is_admin:
             stmt = stmt.where(StrategyInstance.owner_id == owner_id)
-        rows = (await session.execute(stmt)).scalars().all()
-        return [instance_brief(row) for row in rows]
+        rows = list((await session.execute(stmt)).scalars().all())
+        states = await load_instance_universe_states(session, [row.instance_id for row in rows])
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            brief = instance_brief(row)
+            mode = brief.get("universe_mode")
+            brief["universe_status"] = instance_universe_status(mode, states.get(row.instance_id))
+            result.append(brief)
+        return result
 
 
 async def delete_instance(

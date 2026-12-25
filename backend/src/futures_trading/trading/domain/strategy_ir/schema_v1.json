@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://autotrade.local/schemas/strategy_ir_v1.json",
   "title": "Strategy IR v1",
-  "$comment": "契约文档；运行时校验真相源是 domain/strategy_ir/validator.py。条件树只允许 AND/OR/NOT/CMP，无 eval/TTL。",
+  "$comment": "契约文档；运行时校验真相源是 domain/strategy_ir/validator.py。universe 必须与 PLAN 规范化对象完全一致（auto policy 全字段相等）。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -39,26 +39,81 @@
       }
     },
     "universe": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "mode",
-        "symbols"
-      ],
-      "properties": {
-        "mode": {
-          "const": "symbols"
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "symbols"
+          ],
+          "properties": {
+            "mode": {
+              "const": "symbols"
+            },
+            "symbols": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         },
-        "symbols": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "auto_turnover"
+            },
+            "eligibility_groups": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "RETAIL",
+                  "GATE_100K",
+                  "GATE_500K"
+                ]
+              },
+              "default": [
+                "RETAIL"
+              ]
+            },
+            "window_trading_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 250,
+              "default": 20
+            },
+            "min_avg_turnover_yuan": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000000000,
+              "default": 2000000000
+            },
+            "evaluation": {
+              "const": "after_close",
+              "default": "after_close"
+            },
+            "effective": {
+              "const": "next_trading_day_first_session",
+              "default": "next_trading_day_first_session"
+            },
+            "removed_policy": {
+              "const": "exit_only",
+              "default": "exit_only"
+            }
           }
         }
-      }
+      ]
     },
     "timeframes": {
       "type": "object",

@@ -4,6 +4,10 @@
 
 import { createApiRequester, queryString } from "./request";
 import type { StrategyStateEvent } from "./strategies";
+import type { RollingUniversePolicy } from "../lib/rollingUniverse";
+import type { BacktestUniverseSummary } from "../lib/backtestUniverse";
+
+export type { BacktestUniverseSummary } from "../lib/backtestUniverse";
 
 export interface BacktestRunSummary {
   run_id: string;
@@ -25,6 +29,10 @@ export interface BacktestRunSummary {
   end_date: string | null;
   started_at: string | null;
   finished_at: string | null;
+  /** 自动跟踪派生摘要；旧任务缺省按手动任务原样显示。 */
+  universe_mode?: "symbols" | "auto_turnover" | string | null;
+  universe_policy?: RollingUniversePolicy | null;
+  universe_summary?: BacktestUniverseSummary | null;
 }
 
 /** 逐笔费用构成（成本设计 §7 契约）。
@@ -155,7 +163,14 @@ export interface BacktestReport {
     }[];
     /** W-RC-C15：成本快照；旧任务无此字段。 */
     cost?: BacktestCost;
+    /** 自动跟踪策略冻结的跟踪条件与摘要；旧任务/手动无此字段。 */
+    universe_policy?: RollingUniversePolicy | null;
+    universe?: Record<string, unknown> | null;
   };
+  /** 自动跟踪报告摘要（旧报告缺省）。 */
+  universe_policy?: RollingUniversePolicy | null;
+  universe_summary?: BacktestUniverseSummary | null;
+  universe?: Record<string, unknown> | null;
   metrics: Record<string, string | number>;
   signal_stats: Record<string, number>;
   equity_points?: number;
@@ -164,7 +179,8 @@ export interface BacktestReport {
 }
 
 export interface BacktestJobPayload {
-  symbols: string[];
+  /** 自动跟踪回测不发送客户端品种（必须省略）；手动回测保持显式列表。 */
+  symbols?: string[];
   interval?: string;
   strategy_id?: string;
   strategy_version?: number;
@@ -203,8 +219,60 @@ export interface EquityPoint {
   equity: string;
 }
 
+/** 回测逐日名单原始响应；字段由后端契约定义，展示前经 lib/backtestUniverse 规整。 */
+export type BacktestUniverseResponse = Record<string, unknown>;
+
+/** 回测结构化错误：保留状态与 code 供自动跟踪失败文案映射；message 为后端中文提示。 */
+export class BacktestApiError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+  readonly context: Record<string, unknown> | null;
+  readonly path: string | null;
+
+  constructor(message: string, status: number, code: string | null = null, context: Record<string, unknown> | null = null, path: string | null = null) {
+    super(message);
+    this.name = "BacktestApiError";
+    this.status = status;
+    this.code = code;
+    this.context = context;
+    this.path = path;
+  }
+}
+
+function _backtestError(path: string, status: number, text: string): BacktestApiError {
+  const fallback = `API ${path} -> ${status}: ${text.slice(0, 300)}`;
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    const detail = body.detail;
+    if (typeof detail === "string") return new BacktestApiError(detail, status, null, null, path);
+    if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+      const structured = detail as { code?: unknown; message?: unknown; context?: unknown; path?: unknown };
+      return new BacktestApiError(
+        typeof structured.message === "string" ? structured.message : fallback,
+        status,
+        typeof structured.code === "string" ? structured.code : null,
+        structured.context && typeof structured.context === "object" ? (structured.context as Record<string, unknown>) : null,
+        typeof structured.path === "string" ? structured.path : path,
+      );
+    }
+    if (Array.isArray(detail)) {
+      const parts = detail
+        .map((item) => (item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string" ? (item as { msg: string }).msg : null))
+        .filter((item): item is string => item !== null);
+      return new BacktestApiError(parts.join("；") || fallback, status, null, null, path);
+    }
+  } catch {
+    // 非 JSON 响应保留模板，交 errorText 做中文兜底。
+  }
+  return new BacktestApiError(fallback, status, null, null, path);
+}
+
 /** 回测域 request：字符串 detail 直出，其余保留原文模板供 errorText 解析。 */
 const req = createApiRequester("/api/backtest", { detail: "string", limit: 300 });
+/** 新建任务/逐日名单使用结构化错误（保留 code，便于自动跟踪失败文案映射与 404/422 区分）。 */
+const structuredReq = createApiRequester("/api/backtest", {
+  parseError: (path) => (status, text) => _backtestError(path, status, text),
+});
 
 export const backtestApi = {
   runs: (query: BacktestRunQuery = {}) =>
@@ -216,7 +284,7 @@ export const backtestApi = {
         owner_id: query.owner_id ?? undefined,
       })}`,
     ),
-  create: (payload: BacktestJobPayload) => req<{ run_id: string; status: string }>("POST", "/jobs", payload),
+  create: (payload: BacktestJobPayload) => structuredReq<{ run_id: string; status: string }>("POST", "/jobs", payload),
   run: (runId: string) => req<BacktestRunSummary>("GET", `/runs/${encodeURIComponent(runId)}`),
   cancel: (runId: string) => req<{ run_id: string; status: string }>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
   /** 交易明细分页（limit 上限 500）。 */
@@ -232,6 +300,8 @@ export const backtestApi = {
     }>("GET", `/reports/${encodeURIComponent(runId)}`),
   equity: (runId: string, maxPoints = 2000) =>
     req<{ run_id: string; points: EquityPoint[] }>("GET", `/runs/${encodeURIComponent(runId)}/equity${queryString({ max_points: maxPoints })}`),
+  /** 自动跟踪逐日名单；静态/旧报告 422，未记录/缺失 404（UI 显式“不适用”，不补造）。 */
+  universe: (runId: string) => structuredReq<BacktestUniverseResponse>("GET", `/runs/${encodeURIComponent(runId)}/universe`),
   /** 状态时间线分页；旧报告无文件时返回空集合（不报错）。 */
   timeline: (runId: string, query: BacktestTimelineQuery = {}) =>
     req<BacktestTimelineResponse>(

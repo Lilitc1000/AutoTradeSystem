@@ -14,6 +14,7 @@
 - **数据质量**：`maintenance` 在 backfill + build 之后执行**末根/末桶完整性门禁**（1m 末根与 3m/5m/15m/30m/60m/4h 最后桶缺失即 FAIL，跳过 lifecycle/verify，fail-closed），链路末尾再执行 `verify_data.py --cross`；`verify` 失败仍使维护返回 FAIL（问题清单进日志，不假绿），但不再阻断换月检测（`roll_map` 刷新成功时继续；映射/validated 不可用仍 fail-closed 不判定）。换月检测按事件所属交易日归属（21:00 夜盘归下一交易日），`normal` 建计划、`replay` 只写观察/审计不写 `RiskEvent` 不建计划；`roll.checked` 水位保证同日同模式幂等，但文件级 validated 不可用、可恢复前置观察或候选创建失败时不写完成水位（允许同日修复后重判）；检测异常不影响核心维护返回。
 - **回测**：`POST /api/backtest/jobs` 只写 `PENDING` 并入 Redis 队列；`backtest_worker` 取任务、执行状态机、写 `backtest_runs`/`backtest_trades`，权益曲线落 `backend/data/backtest/{run_id}/equity.parquet`。内置策略在 worker 进程内执行；用户策略回测走 `run_sandboxed_strategy_job`（bwrap，只读行情，2048MB 上限）。
 - **策略运行时**：`strategy_core --from-db` 是 supervisor，每 2 秒巡检活动实例，为每个实例拉起一个 bwrap worker；实例绑定不可变策略版本、订阅、模式、资金切片与运行期交易账号。用户代码只允许标准库 + `futures_trading.strategy_sdk`。
+- **滚动品种范围（Rolling Universe，Batch A 接口基础）**：新增只读参考名单链路：`POST /api/universe/preview` 按冻结的 auto policy 在严格 N 个交易日窗口上读取 `bars/day` 日线（`load_bars_range`，只按 `bar.ts.date()` 分桶、忽略窗口外/非交易日/未来行），`close × volume × multiplier` 精确 Decimal 合计 ≥ `min_avg_turnover_yuan × N` 才入选；缺失/重复/坏值/无行情源/无元数据按品种给原因，`evaluated_count=0` 是 503 全局失败，不是空名单。`GET /api/universe/catalog` 返回组/边界/资格来源；`GET /api/universe/snapshots(+/id)` 只读历史；`GET /api/strategies/instances/{id}/universe(+/history)` 读实例 DB 状态。固定读取 `DATA_ROOT/universe/maintenance_finalized.json` 作为默认 finalized 日（A 批只读 marker，writer 属 C 批）。**A 批不含每日调度、21:00 门禁、订阅释放、auto 回测/scan 或前端**；auto 实例创建后是 `STOPPED` + universe `BLOCKED(UNIVERSE_SNAPSHOT_MISSING)`，不回落默认40/静态池。市场页 `_avg_turnover_20d` 保持原展示口径不变，resolver 不调用它；两者只共享成交额数学。
 - **多用户边界**：策略/版本/实例/回测任务均按 `owner_id` 过滤；`quota_service` 用 per-user PostgreSQL advisory lock 做配额原子校验；沙箱内无 DB/Redis/CTP 凭据、无网络、只读源码。
 - **综合 soak 未执行**：B-005 当前 DEFERRED（触发=代码冻结）；多实例长稳、崩溃恢复、内存/心跳暂无 soak 证据。
 
@@ -26,6 +27,8 @@
 
 ## 已知限制/例外
 
+- **Rolling Universe 非 PIT + A 批未生效**：当前资格分组映射（生效日 2026-11-15）、合约乘数（当前 `instrument_catalog.json`/内置表）与注册表（当前 `known_symbols()`）都是当前快照；用它们回测历史会带幸存者/资格/乘数偏差，v1 无版本化 PIT 目录。auto 目前仅完成策略/IR 校验、严格 resolver/preview、快照与实例状态持久化/只读 API、SDK 只读视图与 dry-run 合成样本；**未实现**调度/边界应用/exit-only/订阅释放（B/C）、auto 回测/scan（B）、真实名单初始化与 gate（C），不能把 auto 实例视为已生效交易。未来实际生效后订阅数可变且无 top-N，A 批按既定决策让 auto 不占“单实例订阅品种数”配额（实例数/其他配额仍计）。
+- **严格目录失败只影响 Rolling Universe**：`common.instrument_registry.load_strict_catalog()` 对缺失/损坏目录 fail-closed（resolver → 503 `UNIVERSE_CATALOG_UNAVAILABLE`）；市场页旧 `_load_catalog()` 空表/内置兜底行为不变。`instrument_catalog.json` 合法但某品种缺元数据时 resolver 仅该品种 `NO_INSTRUMENT_METADATA` 排除，不拖垮全局。
 - **P1-2 12 个夜盘品种未来时间戳/重复（数据侧，P1）**：2026-11-05 的 1m 数据在 18:38 时点已包含 21:41–23:58 的未来行，涉及 `ad/ag/al/ao/au/cu/ni/pb/sc/sn/ss/zn`；实测行数 ad 130、ag/au/sc 24、al/ao/cu/ni/sn/ss/zn 114、pb 115。部分品种与 11-04 同时刻夜盘 OHLCV 完全一致（al 51、cu 34、ni 10、sn 1、zn 41 根），其余不完全一致。`build_intervals.py` 会把这些行聚合到 5m/15m/60m/4h；`verify_data.py` 没有未来时间检查，不会报出。回测/策略预热会原样读入，相关时段指标不可信。修复前不据此判回测或策略代码失败。
 - **P2-1 verify_data 失败（数据侧，P2）**：最近一次维护（11-05 16:32）退出码 1；日志显示 `day/sn` high<max(open,close) 3 根、`day/wr` high<max(open,close) 2 根、`day/wr` low>min(open,close) 4 根。`maintenance.py` 只把子进程 stdout 末 3 行写日志，完整问题清单需手动执行 `python3 scripts/data/verify_data.py --cross`；校验失败仍使维护返回 FAIL，但不再阻断换月检测（映射正常时），也不会自动修复。
 - **B-005 综合 soak 已重定义并 DEFERRED（触发=W-MA-F+代码冻结，范围 backlog §1.1）（TODO）**：要求代码冻结后覆盖多实例/沙箱、worker 崩溃恢复、网关重启对账、日切/结算、心跳/内存；当前没有执行记录和证据，不能与 B-004 互相替代。

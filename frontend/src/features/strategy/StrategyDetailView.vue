@@ -28,6 +28,8 @@ import StrategyCodePreviewModal from "./components/StrategyCodePreviewModal.vue"
 import StrategyConfirmModal from "./components/StrategyConfirmModal.vue";
 import "./strategy_detail.css";
 import { planSourceText } from "../../lib/strategy_ir";
+import { autoStrategySummaryText, buildInstanceUniverseView } from "../../lib/instanceUniverse";
+import { isAutoPlan } from "../../lib/rollingUniverse";
 import { fmtTime, kindLabel as kindLabelOf, ownerText as ownerTextOf, runTagType } from "./lib/detail_display";
 import type { StrategyBusyState } from "./lib/detail_form";
 import { runStateLabel } from "../../lib/strategy_display";
@@ -39,6 +41,7 @@ import { useStrategyDetailData } from "./composables/useStrategyDetailData";
 import { useStrategyDryRun } from "./composables/useStrategyDryRun";
 import { useStrategyEditor } from "./composables/useStrategyEditor";
 import { useStrategyInstances } from "./composables/useStrategyInstances";
+import { useStrategyUniverseMonitor } from "./composables/useStrategyUniverseMonitor";
 import { useStrategyVersionActions } from "./composables/useStrategyVersionActions";
 import { useStrategyBacktestRuns } from "./composables/useStrategyBacktestRuns";
 
@@ -88,6 +91,14 @@ const {
   onDetailApplied: () => editorApi.loadEditor(),
   onInvalidateDryRun: () => dryRunApi.invalidateDryRun(),
 });
+
+const {
+  universes: instanceUniverses,
+  loading: instanceUniverseLoading,
+  errors: instanceUniverseErrors,
+  refreshInstance: refreshInstanceUniverse,
+  reset: resetUniverseMonitor,
+} = useStrategyUniverseMonitor(strategyInstances);
 
 dryRunApi = useStrategyDryRun({
   busy,
@@ -168,6 +179,7 @@ instancesApi = useStrategyInstances({
   refreshDetailOnly,
   requestStopInstance,
   dryRun: dryRunApi,
+  instanceUniverses,
 });
 const {
   busyInstance,
@@ -176,6 +188,10 @@ const {
   instanceSubscriptions,
   instanceError,
   instanceBusy,
+  instanceAutoMode,
+  instanceAutoPolicy,
+  instanceCycleText,
+  instanceCurrentMembersText,
   versionOptions,
   instanceSymbolOptions,
   instanceIntervalOptions,
@@ -217,6 +233,18 @@ function onEditorTabChange(value: string | number) {
 
 const kindLabel = computed(() => kindLabelOf(kind.value));
 const planSource = computed(() => planSourceText(detail.value?.plan_source));
+/** 策略头部摘要：自动跟踪显示评估时点或当前生效数，不拼接全部生效/订阅品种。 */
+const isAutoStrategy = computed(() => detail.value?.universe_mode === "auto_turnover" || isAutoPlan(detail.value?.plan));
+const headerSummaryText = computed(() => {
+  if (!isAutoStrategy.value) return summaryText.value;
+  return autoStrategySummaryText(
+    strategyInstances.value.map((inst) => {
+      const raw = instanceUniverses.value[inst.instance_id];
+      return raw ? buildInstanceUniverseView(raw, null) : null;
+    }),
+    strategyInstances.value.length > 0,
+  );
+});
 const ruleChain = computed(() => {
   const chain = detail.value?.rule_chain ?? [];
   if (chain.length) return chain;
@@ -280,6 +308,7 @@ onUnmounted(() => {
 watch(strategyId, () => {
   // 切换策略立即作废旧请求并清空旧详情，避免 A 的详情在 B 页面继续显示。
   resetState();
+  resetUniverseMonitor();
   invalidateDryRun();
   codePreviewVersion.value = null;
   formError.value = null;
@@ -300,7 +329,7 @@ watch(strategyId, () => {
             <n-tag size="tiny" :bordered="false" :type="legacy ? 'default' : 'info'" data-testid="strategy-kind">
               {{ kindLabel }}
             </n-tag>
-            {{ detail?.strategy_id ?? strategyId }} · {{ summaryText }}
+            {{ detail?.strategy_id ?? strategyId }} · {{ headerSummaryText }}
             <template v-if="ownerText"> · 归属：{{ ownerText }}</template>
             <template v-if="detail?.updated_at"> · 更新于 {{ fmtTime(detail.updated_at) }} </template>
             <template v-if="detail?.plan_source"> · {{ planSource }}</template>
@@ -356,7 +385,14 @@ watch(strategyId, () => {
           @clear-form-error="formError = null"
         >
           <template #rules>
-            <strategy-rules-tab :detail="detail" :kind="kind" :rule-cards="ruleCards" :rule-chain="ruleChain" :plan-source="planSource" />
+            <strategy-rules-tab
+              :detail="detail"
+              :kind="kind"
+              :rule-cards="ruleCards"
+              :rule-chain="ruleChain"
+              :plan-source="planSource"
+              :selected-version="selected"
+            />
           </template>
           <template #params>
             <strategy-params-tab
@@ -381,8 +417,12 @@ watch(strategyId, () => {
               :busy-instance="busyInstance"
               :busy="busy"
               :legacy="legacy"
+              :universes="instanceUniverses"
+              :universe-loading="instanceUniverseLoading"
+              :universe-errors="instanceUniverseErrors"
               :roll-plan-of="instanceRollPlan"
               @toggle="requestToggleInstance"
+              @refresh-universe="refreshInstanceUniverse"
               @start="startInstance"
               @stop="requestStopInstance"
               @logs="openLogs"
@@ -440,6 +480,10 @@ watch(strategyId, () => {
       :busy="instanceBusy"
       :version="instanceForm.version"
       :capital="instanceForm.capital"
+      :auto="instanceAutoMode"
+      :auto-policy="instanceAutoPolicy"
+      :cycle-text="instanceCycleText"
+      :current-members-text="instanceCurrentMembersText"
       :version-options="versionOptions"
       :subscriptions="instanceSubscriptions"
       :symbol-options="instanceSymbolOptions"

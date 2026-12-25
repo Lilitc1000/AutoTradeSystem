@@ -56,7 +56,13 @@ from ..strategy_contract import (
     sha256_hex,
     timeframe_minutes,
 )
-from ..strategy_plan.validator import required_data, validate_timeframes, validate_universe
+from ..strategy_plan.validator import (
+    normalize_symbol,
+    required_data,
+    validate_timeframes,
+    validate_universe,
+)
+from ..universe.policy import is_auto_universe
 from .presets import expand_stage
 
 IR_TOP_KEYS = frozenset(
@@ -124,6 +130,9 @@ class IrValidation:
     warnings: list[dict[str, Any]]
     required_data: list[dict[str, str]]
     preset_ref: dict[str, Any] | None = None
+    universe_policy: dict[str, Any] | None = None
+    policy_hash: str | None = None
+    dynamic_required_data: bool = False
 
     @property
     def rule_ids(self) -> list[str]:
@@ -211,7 +220,7 @@ def validate_ir(
         normalized, used_params = _validate_rule(
             raw_rule,
             index=index,
-            universe_symbols=universe["symbols"],
+            universe=universe,
             top_timeframes=timeframes,
             params_schema=schema,
             top_params=top_params,
@@ -270,6 +279,7 @@ def validate_ir(
         _check_plan_consistency(normalized_ir, plan)
         plan_hash = sha256_hex(plan)
 
+    auto_policy = dict(universe) if is_auto_universe(universe) else None
     return IrValidation(
         normalized_ir=normalized_ir,
         compiled_hash=sha256_hex(normalized_ir),
@@ -277,6 +287,9 @@ def validate_ir(
         warnings=warnings,
         required_data=_required_data(normalized_ir),
         preset_ref=preset_ref,
+        universe_policy=auto_policy,
+        policy_hash=sha256_hex(universe),
+        dynamic_required_data=auto_policy is not None,
     )
 
 
@@ -476,7 +489,7 @@ def _validate_rule(
     raw: object,
     *,
     index: int,
-    universe_symbols: list[str],
+    universe: dict[str, Any],
     top_timeframes: dict[str, Any],
     params_schema: dict[str, Any],
     top_params: dict[str, Any],
@@ -546,7 +559,7 @@ def _validate_rule(
             extra=sorted(used - declared, key=timeframe_minutes),
         )
 
-    symbols = _rule_symbols(obj.get("symbols"), json_pointer(path, "symbols"), universe_symbols)
+    symbols = _rule_symbols(obj.get("symbols"), json_pointer(path, "symbols"), universe)
     normalized: dict[str, Any] = {
         "id": rule_id,
         "enabled": enabled,
@@ -594,23 +607,36 @@ def _timeframe_list(
     return result
 
 
-def _rule_symbols(value: object, path: str, universe_symbols: list[str]) -> list[str] | None:
+def _rule_symbols(value: object, path: str, universe: dict[str, Any]) -> list[str] | None:
+    """规则级 symbols：null=继承动态/静态 universe；显式列表必须合法。
+
+    - static universe：显式列表必须 ⊆ universe（保持既有语义）；
+    - auto_turnover：``symbols: null`` 表示动态全量（未来成员自动纳入）；显式列表
+      可为任意已注册且有行情源的品种（未来成员不在列表时规则自然只跑其子集，
+      当前不在成员集合的品种由运行时门禁过滤）。
+    """
     if value is None:
         return None
     items = expect_array(value, path, code="IR_INVALID", min_length=1)
-    known = {symbol.lower(): symbol for symbol in universe_symbols}
+    dynamic = is_auto_universe(universe)
+    known = {symbol.lower(): symbol for symbol in universe.get("symbols", [])} if not dynamic else {}
     result: list[str] = []
     for index, item in enumerate(items):
-        if not isinstance(item, str) or not item.strip():
-            fail("IR_INVALID", "规则品种必须是非空字符串", json_pointer(path, index))
-        canonical = known.get(item.strip().lower())
-        if canonical is None:
-            fail(
-                "IR_REFERENCE_UNKNOWN",
-                f"规则品种 {item!r} 不在 universe 中",
-                json_pointer(path, index),
-                symbol=item,
-            )
+        item_path = json_pointer(path, index)
+        canonical: str | None
+        if dynamic:
+            canonical = normalize_symbol(item, item_path, code="IR_REFERENCE_UNKNOWN")
+        else:
+            if not isinstance(item, str) or not item.strip():
+                fail("IR_INVALID", "规则品种必须是非空字符串", item_path)
+            canonical = known.get(item.strip().lower())
+            if canonical is None:
+                fail(
+                    "IR_REFERENCE_UNKNOWN",
+                    f"规则品种 {item!r} 不在 universe 中",
+                    item_path,
+                    symbol=item,
+                )
         if canonical not in result:
             result.append(canonical)
     return result
@@ -1114,16 +1140,29 @@ def _check_plan_consistency(ir: dict[str, Any], plan: dict[str, Any]) -> None:
             missing=sorted(plan_ids - ir_ids),
             extra=sorted(ir_ids - plan_ids),
         )
-    plan_symbols = {str(symbol).lower() for symbol in plan["universe"]["symbols"]}
-    ir_symbols = {str(symbol).lower() for symbol in ir["universe"]["symbols"]}
-    if plan_symbols != ir_symbols:
-        fail(
-            "PLAN_RULE_MISMATCH",
-            "IR universe 必须与 PLAN 完全一致",
-            "/universe",
-            plan=sorted(plan_symbols),
-            ir=sorted(ir_symbols),
-        )
+    plan_universe = plan["universe"]
+    ir_universe = ir["universe"]
+    if is_auto_universe(plan_universe) or is_auto_universe(ir_universe):
+        # auto policy：必须与 PLAN 规范化后的对象完全相等（不只是 symbols 集合）。
+        if plan_universe != ir_universe:
+            fail(
+                "PLAN_RULE_MISMATCH",
+                "IR universe 必须与 PLAN 规范化后的 auto policy 完全一致",
+                "/universe",
+                plan=plan_universe,
+                ir=ir_universe,
+            )
+    else:
+        plan_symbols = {str(symbol).lower() for symbol in plan_universe["symbols"]}
+        ir_symbols = {str(symbol).lower() for symbol in ir_universe["symbols"]}
+        if plan_symbols != ir_symbols:
+            fail(
+                "PLAN_RULE_MISMATCH",
+                "IR universe 必须与 PLAN 完全一致",
+                "/universe",
+                plan=sorted(plan_symbols),
+                ir=sorted(ir_symbols),
+            )
     plan_timeframes = set(plan["timeframes"]["evaluation"])
     ir_timeframes = set(ir["timeframes"]["evaluation"])
     if plan_timeframes != ir_timeframes:

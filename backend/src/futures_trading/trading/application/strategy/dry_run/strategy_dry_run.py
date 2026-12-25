@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -44,6 +45,7 @@ from .....platform.sandbox import SandboxError, SandboxUnavailable
 from .....strategy_sdk import SdkPrivateAccessError
 from ....domain.service.cost_model import CostModel
 from ....domain.strategy_contract import StrategyContractViolation
+from ....domain.universe import auto_runtime_config_for_plan, is_auto_universe
 from ..live.strategy_live_runtime import (
     LIVE_KIND_CODE,
     CodeLiveRuntime,
@@ -391,6 +393,25 @@ class _DryRunCodeRuntime(CodeLiveRuntime):
         del requests, symbol, rule_id, bar, close_ts
 
 
+def _dry_run_runtime_spec(spec: LiveRuntimeSpec, sample: DryRunSample) -> LiveRuntimeSpec:
+    """auto dry-run 的运行时副本：只把合成样本标记为 active symbols。
+
+    - 仅修改内存副本，冻结的 PLAN/IR hash 与持久化快照不受影响；
+    - CODE 的 worker 默认 membership 由运行时 symbols 推导，因此合成样本
+      在 ``ctx.membership()`` 中表现为 active（exit_only/staged 为空）；
+    - IR 运行时需要 universe.symbols 驱动事件索引，同样用合成样本副本。
+    """
+    if not is_auto_universe(spec.plan.get("universe")):
+        return spec
+    synthetic = {"mode": "symbols", "symbols": list(sample.symbols)}
+    runtime_plan = copy.deepcopy(spec.plan)
+    runtime_plan["universe"] = dict(synthetic)
+    runtime_ir = copy.deepcopy(spec.ir) if isinstance(spec.ir, dict) else None
+    if runtime_ir is not None:
+        runtime_ir["universe"] = dict(synthetic)
+    return replace(spec, plan=runtime_plan, ir=runtime_ir)
+
+
 class _DryRunRunner:
     """一次 dry-run 的状态容器；失败即停，所有结果只留内存。"""
 
@@ -443,6 +464,7 @@ class _DryRunRunner:
         self.logs: list[dict[str, str]] = []
         self.sample: DryRunSample | None = None
         self.spec: LiveRuntimeSpec | None = None
+        self.runtime_spec: LiveRuntimeSpec | None = None
         self.risk: _DryRunRiskConfig | None = None
         self.runtime: IrLiveRuntime | CodeLiveRuntime | None = None
         self.current_layer = LAYER_STATIC
@@ -568,12 +590,16 @@ class _DryRunRunner:
     def _runtime_layer(self) -> bool:
         assert self.spec is not None and self.sample is not None
         try:
+            # auto PLAN 的 universe 是 policy 对象；dry-run 仅用固定合成样本
+            # rb/i/TA 标记 active 构造运行时副本，不改动冻结的 PLAN/IR 快照/hash。
+            runtime_spec = _dry_run_runtime_spec(self.spec, self.sample)
+            self.runtime_spec = runtime_spec
             runtime: IrLiveRuntime | CodeLiveRuntime
-            if self.spec.kind == LIVE_KIND_CODE:
+            if runtime_spec.kind == LIVE_KIND_CODE:
                 # D3：dry-run 子类只清空 worker 初始 history，其余驱动全复用父类。
-                runtime = _DryRunCodeRuntime(self.spec, bars=self.sample.bars)
+                runtime = _DryRunCodeRuntime(runtime_spec, bars=self.sample.bars)
             else:
-                runtime = create_live_runtime(self.spec, bars=self.sample.bars)
+                runtime = create_live_runtime(runtime_spec, bars=self.sample.bars)
         except KeyError as exc:
             self.top_code = DRY_RUN_SAMPLE_UNAVAILABLE
             self._add_error(
@@ -716,9 +742,10 @@ class _DryRunRunner:
         assert self.spec is not None and self.sample is not None
         if not runtime.sandbox_active:
             raise SandboxUnavailable("CODE dry-run 未启动 bwrap，禁止父进程回放用户代码")
+        runtime_spec = self.runtime_spec if self.runtime_spec is not None else self.spec
         events = _build_code_events(
             self.sample.bars,
-            _plan_symbols(self.spec.plan),
+            _plan_symbols(runtime_spec.plan),
             _runtime_list(self.spec.runtime_config, "evaluation_timeframes", "evaluation"),
             _runtime_text(self.spec.runtime_config, "execution_timeframe", "execution"),
             tuple(self.spec.code_entrypoints),
@@ -1046,24 +1073,29 @@ class _DryRunRunner:
                     DRY_RUN_INPUT_CONFLICT,
                     "instance 与 version 必须同时提供",
                 )
-            return load_live_spec_from_snapshot(instance=self.instance, version=self.version)
-        return load_live_spec(
-            instance_id=self.instance_id or "dry-run",
-            kind=self.kind,
-            plan=self.plan,
-            ir=self.ir,
-            source_code=self.source_code,
-            code_entrypoints=self.code_entrypoints,
-            params_schema=self.params_schema,
-            params=self.params,
-            runtime_config=self.runtime_config,
-            expected_plan_hash=self.expected_plan_hash,
-            expected_compiled_hash=self.expected_compiled_hash,
-            expected_code_hash=self.expected_code_hash,
-            account_id=self.account_id,
-            initial_capital=self.initial_capital,
-            risk_per_trade_pct=self.risk_per_trade_pct,
-        )
+            spec = load_live_spec_from_snapshot(instance=self.instance, version=self.version)
+        else:
+            spec = load_live_spec(
+                instance_id=self.instance_id or "dry-run",
+                kind=self.kind,
+                plan=self.plan,
+                ir=self.ir,
+                source_code=self.source_code,
+                code_entrypoints=self.code_entrypoints,
+                params_schema=self.params_schema,
+                params=self.params,
+                runtime_config=self.runtime_config,
+                expected_plan_hash=self.expected_plan_hash,
+                expected_compiled_hash=self.expected_compiled_hash,
+                expected_code_hash=self.expected_code_hash,
+                account_id=self.account_id,
+                initial_capital=self.initial_capital,
+                risk_per_trade_pct=self.risk_per_trade_pct,
+            )
+        if self.runtime_config is None and is_auto_universe(spec.plan.get("universe")):
+            # 草稿/版本未带 runtime_config：auto 也必须是“无 symbols”的调度快照。
+            spec = replace(spec, runtime_config=auto_runtime_config_for_plan(spec.plan))
+        return spec
 
     def _build_actions(self) -> tuple[DryRunAction, ...]:
         runtime = self.runtime
