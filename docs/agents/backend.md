@@ -493,8 +493,9 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （al3/ao1/br1/eg1/sn1/ss3/zn2）需权威分钟/日线或人工核验；非 default40 36 日
   （pb22/RS9/sc2/IF1/IH1/bb1）不在研究池。2 个旧段 raw5m 首根边界同上。
 - `verify_data --cross`（default40，2026-12-25 13:45）：400 组合通过，仅 4 条既有换月跳变豁免
-  （lh/SA/CJ/si）；全量 850 组合另发现 `ec` 2026-12-25 09:00 跳变未豁免（14 处 vs 既有 13 处），
-  由 B-026 OPEN 单独跟进，与本轮历史修复无关。
+  （lh/SA/CJ/si）；全量 850 组合更新 `ec` 精确证据（2026-12-25 09:00 同合约 TQ 跳变，14 处 vs
+  既有 13 处，疑换月/主力映射或源口径切换，非 OHLC 损坏）后：13 问题全部命中已知豁免、新问题 0、
+  exit 0；`data_quality_exceptions.json` 该条已附前收/TQ 快照/当日连续性证据并待映射刷新复核。
 - 修复后策略已重验（2026-12-25）：Box 主窗口/全修复窗口/随机对照通过，为下一轮独立验证候选；
   S-02-causal 主窗口过但全修复窗口 FAIL 不晋级；WM 基线 DD 不达标；全部 in-sample、非 OOS，2026 封存。
 - 自动回补为维护时点（16:30 + 收盘短窗口 finalize）兜底，不是盘中逐秒修复；TQ 免费源盘中
