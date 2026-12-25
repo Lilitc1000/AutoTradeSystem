@@ -49,6 +49,7 @@
 | `strategy-revalidation-post-repair-2026-12-25.md` | **2026-12-25 修复后策略重验（预注册+结果）**：B-024 不可恢复边界；主窗口/全修复窗口的 WM/Box/S-02-causal/S-02静态对照；随机对照；Box 晋级下一轮独立验证、S-02 主窗口候选但全窗口不稳 |
 | `box-percent-modes-and-betting-size-2026-12-25.md` | **Box 百分比风险/保证金实测与正期望下注研究（v1 预注册+结果，v2 Q-06 修复重测 §7）**：v1 11 臂受 Q-06（percent 风险 BE/trail 固定 22k）污染；v2 固定基线逐笔/权益完全一致；v2 `risk22_mfix`/`scale_025`/`scale_05` 过主窗口门槛但不全面优于固定基线（主候选仍固定 22k/200k Box），双百分比/高杠杆 DD>25% 仍不过；scale_05 全窗口低回撤变体正向、A1 全窗弱于基线；Kelly f*≈9.25%、全 Kelly DD78.75%/ruin13.76%、马丁不建议；Q-06 已修复关闭；非 OOS |
 | `pit-universe-reconstruction-2026-12-25.md` | **PIT 时点品种池重建与 Box 品种池选择偏差审计（结果已追加）**：default40=RETAIL 20日均成交额前40；PIT 2024-11-08 与 current 重叠37/40（剔 PL/bz/ps，纳 pb/jd/cs），2022-12-02 仅33/40；主窗口 PIT Box 1跳 +84.70万/PF1.336/DD23.05%（current +102.36万/PF1.431/DD20.62%，-17.2%）但仍过原全门槛；全窗口 PIT exit137 OOM 无报告；残余注册库幸存者/滚动/退市未解（Q-07）；非 OOS |
+| `broad-retail-universe-probe-2026-12-26.md` | **宽基 RETAIL 品种池与低流动性硬编码边界研究（预注册先行，结果待追加）**：RETAIL 59（54 有日线/5 无）；as-of 2024-11-08 可评分45；按1亿元日均成交额边界设 PIT42（剔 rr/wr/bb，纳 fb/CY）、PIT45（全45）、CUR50（当前宽基，含未来上市品种仅参考）；预注册 Box 主窗口三臂对比 current40/PIT40；非 OOS |
 | `s05r-single-account-pilot.md` | **S-05R 现实单账户试点**：多轮试点/对照、2025 与连续窗口探索性结果、换月错位与旧 S-05 假盈利复核、S7 三模式对照（未改进；基线改因果流动性）、当前证据边界与下一步；不是 OOS |
 | `b02-resting-entry-p2-adr.md` | B-02 P2 ADR（现行已落地能力）：扩展现有 `strategy_order_intents`；resting 字段/约束、TTL/撤单/换月/重启语义；P2a/P2b/P2c 已落地部分 |
 | `archive/README.md` | 历史归档索引与保留理由、已删除日志清单、Git 取回方法、引用纪律 |
