@@ -132,9 +132,12 @@
   真实环境依赖不得硬塞隔离栈；标签约定与命令细节以 `docs/agents/test.md` 为准。
   E2E 保持批次门禁/T3 手动 lane，不接入基础 CI `.github/workflows/ci.yml`。
 - **门禁分层（fail-closed）**：`pre-commit` 只查 staged 命中文件，必需工具/脚本缺失或检查失败一律非 0
-  （UNC/跨文件系统直接失败并提示用 WSL git）；`pre-push` 为本地完整门禁（后端全量 pytest 强制
-  `DATABASE_URL` 指向 `*_test` 测试库、校验 `REDIS_URL`、拦截 `warnings summary`（`-o addopts='' -q`）+
-  `mypy --warn-unused-ignores src` + `ratchet.sh backend`；前端 `ratchet.sh frontend` + `npm run quality` +
+  （UNC/跨文件系统直接失败并提示用 WSL git），后端同时跑 `ruff check` + `ruff format --check`（版本须匹配
+  `backend/pyproject.toml` 固定的 `ruff==0.17.8`）；`pre-push` 为本地完整门禁（后端先跑 CI 等价的
+  `ruff check backend/`、`ruff check scripts/quality .devcontainer --config backend/pyproject.toml`、
+  `ruff format --check backend/`，再跑全量 pytest 强制 `DATABASE_URL` 指向 `*_test` 测试库、校验
+  `REDIS_URL`、拦截 `warnings summary`（`-o addopts='' -q`）+ `mypy --warn-unused-ignores src` +
+  `ratchet.sh backend`；前端 `ratchet.sh frontend` + `npm run quality` +
   `npx vue-tsc -b` + `npm test` + `npm run build`），容器/测试库/依赖缺失非 0 并给出修复提示；
   CI `.github/workflows/ci.yml` 为权威（backend/frontend ratchet、build、frontend 与 root lockfile
   `npm audit` 目标 0；workflow/服务 `TZ=Asia/Shanghai`，backend job 带 postgres/redis services 并注入

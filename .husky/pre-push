@@ -3,7 +3,8 @@
 #
 # 为什么放 pre-push 而不是 pre-commit：全量 pytest/Vitest 较慢，放提交时会太吵；
 # 推送是代码离开本机的最后关口，必须跑完整本地门禁。
-# 后端：全量 pytest（强制 *_test 测试库 URL 与 REDIS_URL，拦截 warnings summary）、
+# 后端：CI 等价 Ruff（版本校验 + ruff check backend/ + scripts/quality/.devcontainer + ruff format --check backend/）、
+#       全量 pytest（强制 *_test 测试库 URL 与 REDIS_URL，拦截 warnings summary）、
 #       mypy --warn-unused-ignores src、ratchet.sh backend；
 # 前端：ratchet.sh frontend、npm run quality、npx vue-tsc -b、npm test、npm run build。
 # 网络型 npm audit 只在 CI 权威执行（避免离线推送被阻塞）；E2E 保持批次门禁/T3 lane。
@@ -38,6 +39,20 @@ fail_msg() {
     status=1
 }
 
+RUFF_PIN="$(sed -n 's/^[[:space:]]*"ruff==\([^"]*\)".*/\1/p' backend/pyproject.toml | head -n 1)"
+ruff_version_ok() {
+    local got="$1"
+    if [ -z "$RUFF_PIN" ]; then
+        fail_msg "backend/pyproject.toml dev 组未固定 ruff==<版本>，无法保证与 CI 等价格式检查"
+        return 1
+    fi
+    if [ "$got" != "$RUFF_PIN" ]; then
+        fail_msg "ruff 版本不一致：本地=${got:-未安装}，pyproject 固定=$RUFF_PIN；请安装 ruff==$RUFF_PIN 并重建/刷新 devcontainer 后重试"
+        return 1
+    fi
+    return 0
+}
+
 PYTEST_LOG_DIR="${ATS_AGENT_LOG_DIR:-/tmp/ats-agent}"
 if ! mkdir -p "$PYTEST_LOG_DIR"; then
     echo "[gate][error] 无法创建日志目录 $PYTEST_LOG_DIR（权限问题请修复该目录归属后重试）" >&2
@@ -69,7 +84,20 @@ if container_running; then
 
     # 后端环境预检：缺工具立即报错并跳过后续后端命令，避免一连串难懂的失败。
     if docker exec -w /workspace/backend "$CONTAINER" sh -lc \
-        'python3 -c "import pytest, mypy" >/dev/null 2>&1 && command -v vulture >/dev/null 2>&1 && command -v lint-imports >/dev/null 2>&1'; then
+        'python3 -c "import pytest, mypy" >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 2>&1 && command -v vulture >/dev/null 2>&1 && command -v lint-imports >/dev/null 2>&1'; then
+        ruff_got="$(docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff --version 2>/dev/null | awk '{print $2}' || true)"
+        if ruff_version_ok "$ruff_got"; then
+            echo "[gate] 后端 Ruff（容器内，CI 等价：check + format --check）..."
+            if ! docker exec -w /workspace "$CONTAINER" python3 -m ruff check backend/; then
+                fail_msg "后端 ruff check 失败：按上方输出修复；容器内可先执行 python3 -m ruff check --fix backend/ 或手工修复后重试"
+            fi
+            if ! docker exec -w /workspace "$CONTAINER" python3 -m ruff check scripts/quality .devcontainer --config backend/pyproject.toml; then
+                fail_msg "后端 ruff check（scripts/quality/.devcontainer）失败：按上方输出修复后重试"
+            fi
+            if ! docker exec -w /workspace "$CONTAINER" python3 -m ruff format --check backend/; then
+                fail_msg "后端 ruff format --check 失败：容器内执行 python3 -m ruff format backend/ 后重试"
+            fi
+        fi
         echo "[gate] 后端全量测试（容器内 pytest，强制 *_test 库与 Redis 环境）..."
         backend_pytest_rc=0
         docker exec -w /workspace "$CONTAINER" bash -c '
@@ -109,7 +137,7 @@ if container_running; then
             fail_msg "后端质量 ratchet 失败：按上方输出修复；不得更新 baseline 掩盖上升"
         fi
     else
-        fail_msg "容器内缺少后端门禁依赖（pytest/mypy/vulture/lint-imports）：请安装 backend[dev] 或按 docs/agents/ops.md 重建 devcontainer-app:latest"
+        fail_msg "容器内缺少后端门禁依赖（pytest/mypy/ruff/vulture/lint-imports）：请安装 backend[dev]（ruff==$RUFF_PIN）或按 docs/agents/ops.md 重建 devcontainer-app:latest"
     fi
 
     # 前端依赖预检：ratchet/quality/type/test/build 所需本地工具。
@@ -161,6 +189,40 @@ else
     if [ -z "$backend_python" ]; then
         fail_msg "未找到可运行 pytest 的后端 Python 环境：请启动 devcontainer-app-1，或在 backend 安装开发依赖（python3 -m venv .venv && backend/.venv/bin/pip install -e 'backend[dev]'）"
     else
+        ruff_kind=""
+        ruff_bin=""
+        if [ -x "$ROOT/backend/.venv/bin/ruff" ]; then
+            ruff_kind="path"
+            ruff_bin="$ROOT/backend/.venv/bin/ruff"
+        elif command -v ruff >/dev/null 2>&1; then
+            ruff_kind="cmd"
+        elif command -v python3 >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 2>&1; then
+            ruff_kind="py"
+        else
+            fail_msg "无 ruff 环境（容器未运行且本机未装）：请启动 devcontainer-app-1，或安装 backend 开发依赖（pip install -e \"backend[dev]\"，ruff==$RUFF_PIN）"
+        fi
+        ruff_run() {
+            case "$ruff_kind" in
+                path) (cd "$ROOT" && "$ruff_bin" "$@") ;;
+                cmd) (cd "$ROOT" && ruff "$@") ;;
+                py) (cd "$ROOT" && python3 -m ruff "$@") ;;
+            esac
+        }
+        if [ -n "$ruff_kind" ]; then
+            ruff_got="$(ruff_run --version 2>/dev/null | awk '{print $2}' || true)"
+            if ruff_version_ok "$ruff_got"; then
+                echo "[gate] 后端 Ruff（本机，CI 等价：check + format --check）..."
+                if ! ruff_run check backend/; then
+                    fail_msg "后端 ruff check 失败：按上方输出修复后重试"
+                fi
+                if ! ruff_run check scripts/quality .devcontainer --config backend/pyproject.toml; then
+                    fail_msg "后端 ruff check（scripts/quality/.devcontainer）失败：按上方输出修复后重试"
+                fi
+                if ! ruff_run format --check backend/; then
+                    fail_msg "后端 ruff format --check 失败：执行 backend/.venv/bin/ruff format backend/ 后重试"
+                fi
+            fi
+        fi
         echo "[gate] 后端全量测试（本机 pytest，强制 *_test 库与 Redis 环境）..."
         backend_pytest_rc=0
         (

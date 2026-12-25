@@ -160,8 +160,8 @@
    - **存量轨**：baseline 只减不增，不要求一次清零；
    - **新增/被改轨**：新文件与 diff 触碰到的文件适用更严格规则（见 §3.3）。
 3. **门禁分层**：
-   - `pre-commit`：只检查 staged 命中文件（快，容器优先），工具/脚本缺失或检查失败一律非 0（UNC/跨文件系统直接失败）；
-   - `pre-push`：本地完整门禁（容器优先/本机兜底）：后端 pytest（强制 `DATABASE_URL` 为 `*_test` 测试库、校验 `REDIS_URL`、拦截 `warnings summary`，`-o addopts='' -q`）+ `mypy --warn-unused-ignores src` + `ratchet.sh backend`，前端 `ratchet.sh frontend` + quality + `vue-tsc` + test + build；缺测试库/Redis/工具/容器/依赖同样非 0；UNC/跨文件系统直接失败；
+   - `pre-commit`：只检查 staged 命中文件（快，容器优先）：后端 `ruff check` + `ruff format --check`（版本须与 `backend/pyproject.toml` 固定的 `ruff==0.17.8` 一致）+ `mypy`，前端 `vue-tsc`/Prettier 等；工具/脚本缺失或检查失败一律非 0（UNC/跨文件系统直接失败）；
+   - `pre-push`：本地完整门禁（容器优先/本机兜底）：后端与 CI 等价的 `ruff check backend/`、`ruff check scripts/quality .devcontainer --config backend/pyproject.toml`、`ruff format --check backend/`（先校验 ruff 版本）+ 全量 pytest（强制 `DATABASE_URL` 为 `*_test` 测试库、校验 `REDIS_URL`、拦截 `warnings summary`，`-o addopts='' -q`）+ `mypy --warn-unused-ignores src` + `ratchet.sh backend`，前端 `ratchet.sh frontend` + quality + `vue-tsc` + test + build；缺测试库/Redis/工具/容器/依赖同样非 0；UNC/跨文件系统直接失败；
    - CI（`.github/workflows/ci.yml`）：权威全量检查 + baseline 比对，含 backend/frontend ratchet、前端 build 与 frontend/root lockfile `npm audit`；backend job 提供 postgres/redis services 并注入 `*_test` 库与 Redis 环境，真实运行连库用例；workflow/服务统一 `TZ=Asia/Shanghai`，pytest 前断言 PostgreSQL 会话时区并拦截 `warnings summary`；网络审计只在此权威执行。E2E 保持批次门禁/T3 手动 lane，不在基础 CI。
 4. **fail-closed**：工具缺失、baseline 损坏、指标上升一律失败；禁止静默跳过或把空 baseline 当通过。
 
@@ -292,10 +292,10 @@ scripts/quality/
 
 **接入点：**
 
-- `.husky/pre-commit`：ruff/mypy（`--warn-unused-ignores`）/vue-tsc/Prettier + noqa/typeignore/suppression/docs（按 staged 路径触发）+ naming_comments（backend/frontend staged）；工具/脚本缺失或检查失败一律非 0 并输出修复提示（UNC/跨文件系统直接失败），不静默跳过；
+- `.husky/pre-commit`：ruff check + `ruff format --check`（版本须与 `backend/pyproject.toml` 固定的 `ruff==0.17.8` 一致）/mypy（`--warn-unused-ignores`）/vue-tsc/Prettier + noqa/typeignore/suppression/docs（按 staged 路径触发）+ naming_comments（backend/frontend staged）；工具/脚本缺失或检查失败一律非 0 并输出修复提示（UNC/跨文件系统直接失败），不静默跳过；
 - `.github/workflows/ci.yml`：workflow 顶层 `TZ=Asia/Shanghai`（postgres/redis service 同步 `TZ`）；backend job 跑 ruff、`bash scripts/quality/ratchet.sh backend`（duplication 依赖 frontend `npm ci` 提供的 `frontend/node_modules/.bin/jscpd`）、`mypy --warn-unused-ignores src`，配置 postgres/redis services 与 `ATS_TEST_DATABASE_URL`/`DATABASE_URL`（均为 `*_test`）/ `REDIS_URL`，pytest 前用 asyncpg 执行 `ALTER DATABASE ... SET timezone='Asia/Shanghai'` 并以新会话断言时区，避免连库/Redis 用例静默 skip；pytest 捕获日志并拦截 `warnings summary`；frontend job 跑 `bash scripts/quality/ratchet.sh frontend`、`npm run quality`、`npx vue-tsc -b`、`npm test`、`npm run build`、frontend `npm audit` 与 root lockfile `npm audit --package-lock-only`。E2E 不在基础 CI（见 §3.1）；
 - `scripts/README.md` 登记 `scripts/quality/`；
-- `backend/pyproject.toml` dev 组加 `vulture`、`import-linter`；
+- `backend/pyproject.toml` dev 组加 `vulture`、`import-linter`，并固定 `ruff==0.17.8`；`.husky/pre-commit` 与 `.husky/pre-push` 同时校验本地 ruff 版本并要求与 CI 等价（2026-12-25 修复：此前只跑 `ruff check`、未跑 `ruff format --check backend/`，且容器 ruff 0.17.6 与 CI 0.17.8 漂移，导致 CI run 4～8 连续卡在 backend Ruff check）；
 - `frontend/package.json` 加 `lint`/`quality` scripts 与 devDeps；
 - root `package.json` 加 `jscpd` 与 `quality:duplication`（跨端）。
 

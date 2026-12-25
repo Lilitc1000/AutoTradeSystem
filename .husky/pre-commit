@@ -3,6 +3,8 @@
 #
 # 设计原则：只检查 staged 命中路径（快）；任何必需工具/脚本缺失或检查失败都必须非 0，
 # 输出可操作的修复提示。全量门禁在 pre-push 与 CI 执行，不得用 warn 跳过冒充通过。
+# 后端 ruff 固定版本与 backend/pyproject.toml 对齐；ruff check 与 ruff format --check 同时执行
+# （2026-12-25 修复本地只跑 check 导致 CI format --check 失败的缺口）。
 
 set -u
 
@@ -23,6 +25,20 @@ container_running() {
     docker info >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"
 }
 
+RUFF_PIN="$(sed -n 's/^[[:space:]]*"ruff==\([^"]*\)".*/\1/p' backend/pyproject.toml | head -n 1)"
+ruff_version_ok() {
+    local got="$1"
+    if [ -z "$RUFF_PIN" ]; then
+        echo "[gate][error] backend/pyproject.toml dev 组未固定 ruff==<版本>，无法保证与 CI 等价格式检查；门禁 fail-closed。" >&2
+        return 1
+    fi
+    if [ "$got" != "$RUFF_PIN" ]; then
+        echo "[gate][error] ruff 版本不一致：本地=${got:-未安装}，pyproject 固定=$RUFF_PIN；请安装 ruff==$RUFF_PIN（容器内执行 python3 -m pip install --force-reinstall ruff==$RUFF_PIN）后重试。" >&2
+        return 1
+    fi
+    return 0
+}
+
 if ! staged_files=$(git diff --cached --name-only --diff-filter=ACM); then
     echo "[gate][error] 无法读取 git 暂存区（git diff --cached 失败），pre-commit 门禁 fail-closed（不要 --no-verify）。" >&2
     exit 1
@@ -38,18 +54,38 @@ frontend_naming_files=$(printf '%s\n' "$staged_files" | grep -E '^frontend/(src|
 status=0
 
 if [ -n "$backend_files" ]; then
-    echo "[gate] ruff check（backend, $(echo "$backend_files" | wc -l) 个文件）"
+    echo "[gate] ruff check + format --check（backend, $(echo "$backend_files" | wc -l) 个文件）"
+    ruff_got=""
+    if container_running; then
+        ruff_got="$(docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff --version 2>/dev/null | awk '{print $2}' || true)"
+    elif command -v ruff >/dev/null 2>&1; then
+        ruff_got="$(ruff --version 2>/dev/null | awk '{print $2}' || true)"
+    elif python3 -c 'import ruff' 2>/dev/null; then
+        ruff_got="$(python3 -m ruff --version 2>/dev/null | awk '{print $2}' || true)"
+    fi
+    if ! ruff_version_ok "$ruff_got"; then
+        status=1
+    fi
     if container_running; then
         # docker.exe 不支持 UNC 工作目录（Windows git 通道实踩）——先切本地盘
         case "$PWD" in //*) cd /tmp 2>/dev/null || cd / ;; esac
         if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff check src tests scripts migrations --no-cache; then
-            echo "[gate][error] 容器内 ruff 检查失败或工具缺失。修复上方错误；若镜像缺 ruff 请重建 devcontainer-app:latest（不要 --no-verify）。" >&2
+            echo "[gate][error] 容器内 ruff check 失败或工具缺失。修复上方错误；若镜像缺 ruff 请重建 devcontainer-app:latest（不要 --no-verify）。" >&2
+            status=1
+        fi
+        echo "[gate] ruff format --check（backend）"
+        if ! docker exec -w /workspace/backend "$CONTAINER" python3 -m ruff format --check src tests scripts migrations; then
+            echo "[gate][error] 容器内 ruff format --check 失败：执行 docker exec -w /workspace/backend $CONTAINER python3 -m ruff format src tests scripts migrations 后重试（不要 --no-verify）。" >&2
             status=1
         fi
     elif command -v ruff >/dev/null 2>&1; then
         (cd backend && ruff check src tests scripts migrations --no-cache) || status=1
+        echo "[gate] ruff format --check（backend）"
+        (cd backend && ruff format --check src tests scripts migrations) || status=1
     elif python3 -c 'import ruff' 2>/dev/null; then
         (cd backend && python3 -m ruff check src tests scripts migrations --no-cache) || status=1
+        echo "[gate] ruff format --check（backend）"
+        (cd backend && python3 -m ruff format --check src tests scripts migrations) || status=1
     else
         echo "[gate][error] 无 ruff 环境（容器未运行且本机未装）。请启动 devcontainer-app-1，或安装 backend 开发依赖（pip install -e \"backend[dev]\"）；门禁 fail-closed。" >&2
         status=1
