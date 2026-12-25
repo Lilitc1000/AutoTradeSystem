@@ -15,7 +15,7 @@
 
 | 层 | 回答的问题 | 本文位置 | 真相源 |
 |---|---|---|---|
-| L1 需求源 | 用户到底要什么、哪版口径 | §1 | `backlog.md §3/§4`、`docs/features/README.md`、`product.md` 用户偏好、本轮用户冻结原话 |
+| L1 需求源 | 用户到底要什么、哪版口径 | §1 | git 历史需求源记录、`docs/features/README.md`、`product.md` 用户偏好、本轮用户冻结原话 |
 | L2 页面/旅程 | 用户在哪个页面、从哪进、达成什么 | §2 | `page-actions.md §1-§15`、`router.ts` |
 | L3 动作 | 用户能点/输/拖什么，触发什么 API | §3 | `page-actions.md` 的 `*-ACT-*`（直接引用，不重编） |
 | L4 语义契约 | 每个显示字段/金额/周期/分类从哪来、什么格式、空值/异常怎么显示 | §4 | 代码 + API 响应 + DB 列 |
@@ -66,8 +66,8 @@
 
 | 源 ID | 用户原话 / 需求摘要 | 冻结口径 | 来源与版本 | 处理 |
 |---|---|---|---|---|
-| `SRC-R11` | 「任务列表→详情；交易明细**拆交易列表 + K 线/副图买卖点**；买红卖绿平灰文字白；平多/平空区分」 | 列表与详情分离；明细拆两页；颜色/平多平空按约定 | `backlog.md §4` R-11（CONFIRMED）；`docs/features/README.md`；W12-C1 `7210f1d` | 拆为 R-11.1～R-11.12；**2026-11-15：R-11.1/2/4/6 已 VD，其余见 §6** |
-| `SRC-R17` | 「右侧改交易账号按日权益曲线 + 12 项指标卡（悬浮说明/公式）；指标后端算；默认第一笔成交、可选日期范围；手动文件导入必做」 | 12 指标 + 日期范围 + 文件导入；「每日自动生成并导入」可做则做 | `backlog.md §4` R-17（CONFIRMED）；`docs/features/README.md`；W12-C1 | 拆为 R-17.1～R-17.6；**2026-11-15：R-17.1/17.2 已 VD，其余见 §7** |
+| `SRC-R11` | 「任务列表→详情；交易明细**拆交易列表 + K 线/副图买卖点**；买红卖绿平灰文字白；平多/平空区分」 | 列表与详情分离；明细拆两页；颜色/平多平空按约定 | 历史 R-11 需求源（CONFIRMED，git 历史）；`docs/features/README.md`；W12-C1 `7210f1d` | 拆为 R-11.1～R-11.12；**2026-11-15：R-11.1/2/4/6 已 VD，其余见 §6** |
+| `SRC-R17` | 「右侧改交易账号按日权益曲线 + 12 项指标卡（悬浮说明/公式）；指标后端算；默认第一笔成交、可选日期范围；手动文件导入必做」 | 12 指标 + 日期范围 + 文件导入；「每日自动生成并导入」可做则做 | 历史 R-17 需求源（CONFIRMED，git 历史）；`docs/features/README.md`；W12-C1 | 拆为 R-17.1～R-17.6；**2026-11-15：R-17.1/17.2 已 VD，其余见 §7** |
 | `SRC-U15` | 布局/留白/副图统一 | U-15 全局布局规范 | `docs/agents/ui.md`「全局布局规范」；`2a15cb7` | 口径不变；成交量副图仍缺口（P-08） |
 | `SRC-S11` | 删除用户/账号需二次确认 + 影响说明 | 破坏性操作确认 + 级联说明 | `docs/features/README.md` S-11 | 状态见 §8.4（P-06/P-07） |
 | `SRC-R10` | 策略单品种/总持仓保证金占比并纳入风控 | 默认 30%/90%，版本可覆盖；手工单不适用、平仓/保护单豁免、缺失数据 fail-closed | `system-trading.md`「R-10 策略级保证金风控（永久口径）」；C2 `e0cf3d1`（原 `wave-12-scene.md §8.2` 已随文档收口删除，git 历史保留） | 口径不变，状态见 §8.1 |
@@ -78,7 +78,7 @@
 | `SRC-1114-MTF` | 「一个策略多规则 context→trigger，可同时 15m→3m、1h→15m；每周期独立指标/ATR；只用闭合 bar；同品种持仓归属开仓规则，平仓到 0 才释放；默认不反手/不叠加/不接管外部持仓」 | 原多周期多规则 + 持仓归属 + 默认保守开关；**配置形态（context→trigger 二段式）已由 `SRC-1115-STRATIR` 替代** | 用户原话（2026-11-14） | 实质验收语义仍由 R-23.1～R-23.8 承接；二段式配置形态标 `SUPERSEDED` |
 | `SRC-1115-STRATIR` | 「重写 B8 设计，以 STRATEGY_PLAN + Strategy IR v1 / CODE 替代旧 context→trigger 二段式；取消 TTL 与兼容层；自定义代码必填 PLAN；实盘 next_open 以 tick 压测为能力门禁」 | **STRATEGY_PLAN + IR/CODE + 单根执行窗口 + 无兼容层** | 用户指令（2026-11-15） | 冻结为 R-23.1～R-23.8；设计页 `docs/features/strategy-ir-and-runtime.md` |
 | `SRC-0914` | 回测报告周期/换月显示 `-`；结算总盈亏缺失；默认策略改普通用户副本 | 以 R-11.12/R-17.1/R-22 子项为验收粒度，不做场景 DONE 覆盖 | 本轮对话原话（无独立文档） | 由 SRC-1114-* 细化；旧「六档 + HIGH/MEDIUM」口径已作废 |
-| `SRC-1201-WB` | 「新建交易工作台：持仓/挂单/委托/成交/保护单 Tab，默认持仓，每 Tab 分页，成交按时间范围筛选；行右侧图标看详情，持仓行跳品种；挂单可撤单/改价，委托只读；保护单独立 Tab 且为唯一管理入口，旧 `/protective-orders` 直接删除、侧栏入口删除；K 线定位改为工作台内抽屉，关闭回到原 Tab/分页/筛选并高亮原行，同 bar 成交聚合标记」 | 工作台信息架构 + 工作台内 K 线抽屉；保护单唯一入口；旧入口硬删除（不重定向） | 用户 2026-12-01 确认（Phase 0 盘点） | 冻结为 R-26；实现批次与验收见 `backlog.md §1.8` |
+| `SRC-1201-WB` | 「新建交易工作台：持仓/挂单/委托/成交/保护单 Tab，默认持仓，每 Tab 分页，成交按时间范围筛选；行右侧图标看详情，持仓行跳品种；挂单可撤单/改价，委托只读；保护单独立 Tab 且为唯一管理入口，旧 `/protective-orders` 直接删除、侧栏入口删除；K 线定位改为工作台内抽屉，关闭回到原 Tab/分页/筛选并高亮原行，同 bar 成交聚合标记」 | 工作台信息架构 + 工作台内 K 线抽屉；保护单唯一入口；旧入口硬删除（不重定向） | 用户 2026-12-01 确认（Phase 0 盘点） | 冻结为 R-26；实现批次与验收见 `backend/data/acceptance/20261202/r26-batch1-ui/` 与 git 历史 |
 
 ---
 
@@ -91,7 +91,7 @@
 | 结算工作台 | `/settlements` | 侧栏「结算」（仅 admin） | 看记录、看权益/指标、导入结算单 | 进入 → 「权益」Tab（日期范围 + 指标 + 曲线）/「结算记录」Tab（列表 + 详情/对账）→ 导入弹窗 | `SETTLE-ACT-01`～`16` |
 | 策略库 | `/strategies` | 侧栏「策略库」 | 管理用户策略与实例（含默认副本） | 进入 → 列表 → 详情；新建时选「常用策略 / 自定义策略」 | `STRAT-ACT-01`～`16` |
 | 回测新建/扫描弹窗 | `/backtest` 内 `n-modal` | 「新建回测」/「参数扫描」 | 选品种/周期/参数 | 弹窗 → 表单（品种三组 + 周期规则）→ 提交 | `BT-ACT-03`、`BT-ACT-25`～`50` |
-| 交易工作台（R-26） | `/dashboard`（**方案 A：就地升级**——原 HomeView 页面路径保留为工作台；**不新增 `/trading`、不做重定向**） | 侧栏沿用总览/交易工作台入口 | 在一页内看持仓/挂单/委托/成交/保护单并完成管理 | 进入 → 默认「持仓」Tab → 分页/筛选（成交默认今日）→ 行右侧图标看详情 / 持仓行跳品种 / 挂单撤单改价 / 委托只读 / 保护单 Tab 可新建 / 成交行 K 线图标开抽屉定位（抽屉内保护线只读）→ 关闭抽屉回原 Tab/分页/筛选并高亮原行 | R-26（见 `backlog.md §1.8`） |
+| 交易工作台（R-26） | `/dashboard`（**方案 A：就地升级**——原 HomeView 页面路径保留为工作台；**不新增 `/trading`、不做重定向**） | 侧栏沿用总览/交易工作台入口 | 在一页内看持仓/挂单/委托/成交/保护单并完成管理 | 进入 → 默认「持仓」Tab → 分页/筛选（成交默认今日）→ 行右侧图标看详情 / 持仓行跳品种 / 挂单撤单改价 / 委托只读 / 保护单 Tab 可新建 / 成交行 K 线图标开抽屉定位（抽屉内保护线只读）→ 关闭抽屉回原 Tab/分页/筛选并高亮原行 | R-26（验收见 `backend/data/acceptance/20261202/r26-batch1-ui/` 与 git 历史） |
 
 
 
@@ -395,7 +395,7 @@
 | R-06 | 成交详情 + K 线标记可点 | T3 | VERIFIED_DONE | 配对聚合非目标 |
 | R-07 | 数量 −10/−5/+5/+10 | T2-REAL | VERIFIED_DONE | 无 |
 | R-08 | 保护单手动更新止损，策略侧同理 | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 4 完成（2026-12-05）**：SDK v2 `ctx.update_protective`（仅记录 `PROTECTIVE_UPDATE` 意图），父进程注入 `spec.instance_id/account_id` 调专用 `update_strategy_protective_order`——只更新**本实例创建且 ARMED** 的保护单触发价/数量；定位键 `(instance_id, account_id, ownership.contract, symbol, kind)` 唯一（0 张 NOT_FOUND、多张 AMBIGUOUS 均 fail-closed）、数量 ≤ 父单剩余、tick/边界与人工同口径、旧 trailing 拒绝、不同步 CTP（本地条件单）；`audit_log(protective.update, source=strategy, before/after)` 同事务 + 拒绝 `RiskEvent P1/P0` + `INTENT_REJECTED` 不中断整根 bar + 同值幂等 `changed=false`；**删除 `allow_strategy_managed` 布尔旁路**（人工 API 对策略单仍 409 `PROTECTIVE_STRATEGY_MANAGED`）。dry-run 对 `PROTECTIVE_UPDATE` no-op 零副作用。证据：`r0f` **4274 passed**、定向 **192 passed**、E12-4-05 = 真实测试 PG 集成 + 真实浏览器 E2E（mock API）；**非真实 T3/CTP**（`202612/batch4/`、`20261205/e12-4-05-strategy-protective-sim/`） |
-| R-09 | 列表/详情分离、编辑器、运行检查、多品种多周期 | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 2 完成（2026-12-03）**：列表/详情分离、CodeMirror 编辑器与结构化参数已由 R-01/R-03 完成；**R-09 核心新增分层沙箱 dry-run**——保存/启动策略触发运行检查：① 最小启动层（代码加载、语法/import 白名单/敏感名/入口映射、真实 bwrap worker、无网络/无凭证/只读源码/超时）；② 短样例模拟层（多品种/多周期样例 bar + fake broker，覆盖异常/intent 合法性/基本 ownership/风控/超时）；**零副作用**（不写 `trade.order`/`strategy_order_intents`/订单/持仓/保护单、不连真实 CTP/行情），**失败 fail-closed、拒绝保存/启动、不得启动 LIVE**；`strategy_validation` 独立进程（无 DB/CTP、不读 `.env`、只挂 backend、validation ACL 不能访问 trade key），API 不加 cap、不回退本地执行；`VALIDATION_REDIS_URL` **必填 fail-closed（不回退 `REDIS_URL`）**。证据：`r0f` **3994 passed**、真实部署栈 API→validation dry-run **200 PASS**（API 无 bwrap 权限、validation 有 bwrap）、定向 E2E 7 passed、7 张截图复审 0 P0/P1。多品种/多周期**实盘运行时**由 R-23 承接（已 VD），本批不重做执行链路。**不要求真实 T3**；原残余一般项 `VALIDATION_REDIS_URL` 设计页回退表述已于 2026-12-03 统一为必填 fail-closed（见 `backlog.md §1.9 B2-DOC-P2 CLOSED`） |
+| R-09 | 列表/详情分离、编辑器、运行检查、多品种多周期 | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 2 完成（2026-12-03）**：列表/详情分离、CodeMirror 编辑器与结构化参数已由 R-01/R-03 完成；**R-09 核心新增分层沙箱 dry-run**——保存/启动策略触发运行检查：① 最小启动层（代码加载、语法/import 白名单/敏感名/入口映射、真实 bwrap worker、无网络/无凭证/只读源码/超时）；② 短样例模拟层（多品种/多周期样例 bar + fake broker，覆盖异常/intent 合法性/基本 ownership/风控/超时）；**零副作用**（不写 `trade.order`/`strategy_order_intents`/订单/持仓/保护单、不连真实 CTP/行情），**失败 fail-closed、拒绝保存/启动、不得启动 LIVE**；`strategy_validation` 独立进程（无 DB/CTP、不读 `.env`、只挂 backend、validation ACL 不能访问 trade key），API 不加 cap、不回退本地执行；`VALIDATION_REDIS_URL` **必填 fail-closed（不回退 `REDIS_URL`）**。证据：`r0f` **3994 passed**、真实部署栈 API→validation dry-run **200 PASS**（API 无 bwrap 权限、validation 有 bwrap）、定向 E2E 7 passed、7 张截图复审 0 P0/P1。多品种/多周期**实盘运行时**由 R-23 承接（已 VD），本批不重做执行链路。**不要求真实 T3**；原残余一般项 `VALIDATION_REDIS_URL` 设计页回退表述已于 2026-12-03 统一为必填 fail-closed（已收口（历史验收见 git/`backend/data/acceptance/20261202/batch2-strategy-editor/`）） |
 | R-10 | 策略保证金占比风控 | T2-MOCK | VERIFIED_DONE | 保证金率为注册表估算 |
 | R-12 | OCO 成组改价、K 线拖线 | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 4 完成（2026-12-05）**：OCO 成组改价只走表单 `PATCH /api/protective-orders/oco/{group}`（整组事务、任一失败整体回滚、旧值保留、表单读回），K 线拖线只 `PATCH /{id}` 被拖单腿（兄弟腿不变、无成组拖线、抽屉零 PATCH；原 P-05「拖线只改单腿」是设计选择、非缺陷），唯一入口仍工作台保护单 Tab（`/protective-orders` 404、无第二页/隐藏入口）；补齐 mock `protectivePatchCalls/ocoPatchCalls` 计数与目标 id 网络断言。证据：受影响 E2E **31 passed**（`protective_order_workflow` 16 + `trading_desk_kline_drawer` 5 + `trading_desk_protective` 7 + `trading_desk` 3）、`vue-tsc` 0、`r0f` 4274 passed；**PASS(SIM)，非真实 T3**（`202612/batch4/`） |
 | R-13 | 用户/账号显示与 active 唯一 | T2-MOCK | VERIFIED_DONE | 删除确认另见 S-11 |
@@ -411,7 +411,7 @@
 | R-23.1～R-23.8 | PLAN/IR 编译、多周期多品种运行时、执行语义、ownership、SDK v2、可观测性、迁移/退役、回测样例 | — | **8 VD / 0 PARTIAL** | **R-23.1～R-23.8 全部 `VERIFIED_DONE`**（R-23.1/R-23.5/R-23.7/R-23.8 见 `b8f/f01`、`f03`、`f02`；R-23.5 为真实 bwrap + T3 总线零发布 4 passed；R-23.6 为 P-31 修复 + 真实浏览器 + Vitest；**R-23.2/R-23.3/R-23.4 按用户 2026-11-25 裁定以 PASS(SIM) 计**）；逐项见 §7.1.4；不得用提交/production health 冒充 LEGACY 证据（该证据已由 f03 补齐） |
 | R-24 | 新建策略双入口 | T2-REAL | VERIFIED_DONE | 无（B7.2 常用/自定义双入口、CodeMirror6、`PARAM_SCHEMA`、无 JSON；P-29 关闭） |
 | R-25 | 账号认证开关 `auth_required`（默认 true；false 允许 AppID/AuthCode 为空，空值不加密/不回显；编辑省略不改、false→true 缺值 422；不按 BrokerID 猜测） | T2-REAL | VERIFIED_DONE | `fa9d25f` 后端/迁移/单测 + 真实 API 创建 NSight 1458；前端开关/联动/标签已提交 `e1108e2`，**真实浏览器 E2E 2 passed + Vitest `accounts_auth_required.spec.ts`**（临时账号 false 创建、编辑回显、false→true 前端拦截 0 PUT、真实后端 422 中文且不写库、SimNow 默认 true、恢复原 active）；替代 F-115 AuthCode 必填子项（accounts.md 同步） |
-| R-26 | 交易工作台（持仓/挂单/委托/成交/保护单 Tab；分页；成交时间筛选；行详情；挂单撤改；委托只读；保护单唯一入口；工作台内 K 线抽屉） | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 1 + 尾项完成**：`/dashboard` 就地升级五 Tab、每 Tab 分页、成交时间筛选（默认今日）、行右侧详情、持仓行跳品种、挂单撤改（二次确认）、委托只读、保护单 Tab（唯一入口，可新建/编辑/撤销/OCO 成组改价）、工作台内 K 线抽屉（默认周期 **`day`**、与详情页共享 `ats.market.interval.v1`（含 4h、非法值降级 day）、同 bar 聚合、保护线只读、关闭回原 Tab/页码/筛选并高亮原行）；旧 `/trading`、`/protective-orders` 已 404，HomeView/ProtectiveOrdersView/OpenOrdersCard 删除、旧测试迁移。**证据**：`vue-tsc -b` 0 error、全量 Vitest **100 files/1032 tests**、定向 E2E **25 passed**（drawer 4 + protective/workflow 21）、后端保护单定向 **50 passed**、`r0f` **3912 passed（332s）**；reviewer 通过（无严重，周期 fallback/可用集合一般项已修）。**F-116/F-117 已 CLOSED**（`kind` 服务端全量、OCO 按组读取跨页可改价、半组 fail-closed）；**UI 审（真实 Chromium 截图）复审通过**：初次 4 条 P1 已修复、复验 0 P0/P1，残余 5 条 P2 仅记录（证据 `backend/data/acceptance/20261202/r26-batch1-ui/`，脚本 `scripts/test/ui_audit.sh`，见 `backlog.md §1.8`）。**不要求真实 T3**。 |
+| R-26 | 交易工作台（持仓/挂单/委托/成交/保护单 Tab；分页；成交时间筛选；行详情；挂单撤改；委托只读；保护单唯一入口；工作台内 K 线抽屉） | T2-REAL | **VERIFIED_DONE（PASS(SIM)）** | **批次 1 + 尾项完成**：`/dashboard` 就地升级五 Tab、每 Tab 分页、成交时间筛选（默认今日）、行右侧详情、持仓行跳品种、挂单撤改（二次确认）、委托只读、保护单 Tab（唯一入口，可新建/编辑/撤销/OCO 成组改价）、工作台内 K 线抽屉（默认周期 **`day`**、与详情页共享 `ats.market.interval.v1`（含 4h、非法值降级 day）、同 bar 聚合、保护线只读、关闭回原 Tab/页码/筛选并高亮原行）；旧 `/trading`、`/protective-orders` 已 404，HomeView/ProtectiveOrdersView/OpenOrdersCard 删除、旧测试迁移。**证据**：`vue-tsc -b` 0 error、全量 Vitest **100 files/1032 tests**、定向 E2E **25 passed**（drawer 4 + protective/workflow 21）、后端保护单定向 **50 passed**、`r0f` **3912 passed（332s）**；reviewer 通过（无严重，周期 fallback/可用集合一般项已修）。**F-116/F-117 已 CLOSED**（`kind` 服务端全量、OCO 按组读取跨页可改价、半组 fail-closed）；**UI 审（真实 Chromium 截图）复审通过**：初次 4 条 P1 已修复、复验 0 P0/P1，残余 5 条 P2 仅记录（证据 `backend/data/acceptance/20261202/r26-batch1-ui/`，脚本 `scripts/test/ui_audit.sh`，见 `backend/data/acceptance/20261202/r26-batch1-ui/` 与 git 历史）。**不要求真实 T3**。 |
 
 ### 8.2 U 组
 

@@ -104,7 +104,7 @@ w(x)=clip(x,p01,p99); z(x)=clip((w(x)−μ)/σ,−3,+3)·sign
   换月事件、`contract` 标签（`series` 保留实际价格来源）与可安全修复的首根极值；旧段 raw5m 338/340
   切换与验证事件一致、真实段 276/276；最近 TQ 窗口已纯 TQ 并接入 maintenance 自动兜底。提交
   `aaa5d3f`/`ab735ce`/`bab17eb` 已推送；策略研究提交仅本地、不 push。
-- **B-024 确认不可恢复**：48 个首根日（default40 内 12 日：al3/ao1/br1/eg1/sn1/ss3/zn2；非 default
+- **B-024 确认不可恢复（backlog EXEMPT，非 DONE）**：48 个首根日（default40 内 12 日：al3/ao1/br1/eg1/sn1/ss3/zn2；非 default
   36 日：pb22/RS9/sc2/IF1/IH1/bb1）在当前 TDX 本地 + TQ 免费接口下无法安全还原：前者 open/close
   已在日线范围外，TQ 免费 1m 仅最近 10000 根且日线无分钟级；后者不在 default40 且部分日线 high=low
   本身异常。保留原值、不剔除、不 clamp；研究结果须标注该边界。

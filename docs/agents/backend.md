@@ -486,11 +486,17 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   （最近 TQ 窗口来源/缺口）、`repair_tdx_history ... --first-bars`（0 变更/48 skipped）。
 - 注意：`2026-12-25` 为当前日期；2026 数据未用于策略绩效/OOS，只用于行情链路审计。
 
-**仍未完成（见 backlog B-024/B-025）**：
+**已知数据边界（B-024 EXEMPT；策略重验见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`）**：
 - 48 个不可安全自动修复的第一根日（open/close 在日线范围外，含 RS/bb 等日线 high=low 异常）
-  保留原值，需要更权威分钟/日线或人工核验（B-024）；2 个旧段 raw5m 边界差异同上。
-- 修复后尚未重跑研究策略绩效（S-02/Box 等）；本轮只完成数据层换月对齐/来源/标签/首根
-  验收，绩效口径重跑另立任务以免把数据修复与策略结论混在一起（B-025）。
+  保留原值；B-024 已记 backlog **EXEMPT（数据源不可得）**，不按 DONE 移出、不写入
+  `verify_data` 例外配置（该配置只匹配 verify_data 精确问题；default40 已通过）。default40 内 12 日
+  （al3/ao1/br1/eg1/sn1/ss3/zn2）需权威分钟/日线或人工核验；非 default40 36 日
+  （pb22/RS9/sc2/IF1/IH1/bb1）不在研究池。2 个旧段 raw5m 首根边界同上。
+- `verify_data --cross`（default40，2026-12-25 13:45）：400 组合通过，仅 4 条既有换月跳变豁免
+  （lh/SA/CJ/si）；全量 850 组合另发现 `ec` 2026-12-25 09:00 跳变未豁免（14 处 vs 既有 13 处），
+  由 B-026 OPEN 单独跟进，与本轮历史修复无关。
+- 修复后策略已重验（2026-12-25）：Box 主窗口/全修复窗口/随机对照通过，为下一轮独立验证候选；
+  S-02-causal 主窗口过但全修复窗口 FAIL 不晋级；WM 基线 DD 不达标；全部 in-sample、非 OOS，2026 封存。
 - 自动回补为维护时点（16:30 + 收盘短窗口 finalize）兜底，不是盘中逐秒修复；TQ 免费源盘中
   断线期间页面可能短暂显示 gap/陈旧 bar，收盘后由 finalize/maintenance 收敛。
 

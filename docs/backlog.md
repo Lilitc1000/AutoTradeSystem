@@ -14,6 +14,8 @@
 | B-008 | 云端权限与配置验证 | BLOCKED | ops | 有云 VM 时验证 bwrap `SYS_ADMIN+seccomp=unconfined`；单实盘 2C8G 优先 |
 | B-019 | CTP 行情 / CTP bar / 策略选源 / 保护单回退 | PARTIAL | backend/frontend/test | 真实 CTP 剩余项见 §1.4.1；代码/离线已完成，不使用 R1/MIG/E2E 冒充 T3 |
 | B-021 | SQL/业务日期统一 CST helper | OPEN(P2，非阻塞) | backend | 增量化新增 `now_cst`/`day_bounds_cst`/`trading_day_of`/`sql_cst_date` helper，只覆盖新代码与高风险日期查询；补 CST/UTC 跨日边界回归 |
+| B-024 | 48 个首根不可安全修复日 + 2 个旧 raw5m 首根边界 | EXEMPT（数据源不可得） | backend/data（研究侧 quant 披露） | 原因：当前只有 TDX 本地 day/1m 与 TQ 免费接口；default40 内 12 日（al3/ao1/br1/eg1/sn1/ss3/zn2）首根 open/close 在日线范围外，TQ 免费 1m 仅最近 10000 根且无历史 tick/分钟源，无法安全还原；非 default40 36 日（pb22/RS9/sc2/IF1/IH1/bb1）不在研究池且部分日线 high=low。处置：保留原值、不 clamp/不伪造、不剔除样本，研究披露；2 个旧段 raw5m 边界（al 2023-08-25 23:05、ss 2023-08-22 21:00）为旧 5m 缺段/实际首根差异，按 raw5m 协议取实际首根、不伪造。复核条件：获得权威历史分钟/tick/日线或付费 TQ 全历史后，用 `repair_tdx_history.py --first-bars`/`--events` 复跑并更新清单；证据 `docs/research/strategy-revalidation-post-repair-2026-12-25.md` §1/§6、`backups/tdx-history-*`。**不写入 `data_quality_exceptions.json`**（该配置仅匹配 `verify_data` 的精确问题；48 日属跨周期/日线口径限制，`verify_data` default40 已通过）。 |
+| B-026 | ec 2026-12-25 1m 跳变新增未豁免（全量 verify_data 1 条新问题） | OPEN | backend/data | `verify_data --cross --as-of 2026-12-25 13:45` 全量 850 组合：13 问题、12 已知豁免、1 新问题 `bars/1m/ec` 跳变 14 处（既有豁免 match 为 13 处）；新增为 2026-12-25 09:00 ec2701 TQ 同合约 3769.5→2485.0（-34.0%，成交量 2144）。需先核对真实极端行情/源错误，再决定更新精确豁免证据或修数据；default40 研究池不受影响（同日 `--symbols default40 --cross` 通过，仅 4 条既有换月跳变豁免）；2026 不用于策略/绩效。 |
 | F-100 | 部署安全基线 | DEFERRED（云部署前升 OPEN） | ops | 移除硬编码 `vscode:vscode`、root 密码登录、收敛 sudo、去掉 `privileged`、SSH 绑受控网段 |
 | F-103 | 云端口暴露公网 | DEFERRED（云部署前升 OPEN） | ops | 云部署时 5432/6379/8000/8673 只绑 127.0.0.1 或去掉 ports，仅受控反代 |
 
@@ -61,22 +63,6 @@
 |---|---|---|---|---|
 | OUTBOX-DEPLOY | 硬切后下一交易时段手动 OPEN/amend 复测与收口 | PARTIAL | ops/test | 下一开盘复测手动 OPEN/amend；真实 T3 证据归档后移出本表 |
 
-### 1.8 R-26 交易工作台
-
-已收口（PASS(SIM)），无待办；残余 P2 见 §2。验收证据 `backend/data/acceptance/20261202/r26-batch1-ui/`，历史执行清单查 git。
-
-### 1.9 批次 2 策略编辑器
-
-已收口（PASS(SIM)），无待办；验收证据 `backend/data/acceptance/20261202/batch2-strategy-editor/`，历史执行清单查 git。
-
-### 1.10 批次 3 回测多周期
-
-已收口（PASS(SIM)），无待办；验收证据 `backend/data/acceptance/202612/batch3/`，历史执行清单查 git。
-
-### 1.11 S10 IR 参数扫描
-
-已收口（VERIFIED_DONE），无待办；验收证据 `backend/data/acceptance/20261210/s10/e2e-real/`，历史执行清单查 git。
-
 ## 2. P2 优化 / 观察项
 
 | ID | 项 | 状态 | owner | 触发 / 下一步 |
@@ -96,33 +82,14 @@
 | P2-OBS-08 | S3 760 资金表头贴右缘（数值完整） | ACCEPTED | test/ui | 可选项，不阻塞 PASS |
 | P2-OBS-09 | S3b 日期面板 popper 未入近景截图 | ACCEPTED | test/ui | locale 已有断言；可选项，不阻塞 PASS |
 
-## 2A. UI 文案清理
-
-状态：**2026-12-14 完整 PASS，无 P0/P1**。文案规范唯一真相源为 `docs/agents/product.md`「用户可见文案规范」；执行清单与历史明细已从本表清理，验收证据见 `backend/data/acceptance/20261214/ui-pass-closure/`。当前无 OPEN 文案阻塞；P2-19 DEFERRED 见 §2。
-
-## 3. UX 摩擦日志
-
-> 记录格式：现象用用户原话级描述（不需要术语），"翻译"列由 agent 补（违反的体验原则 + 正确范式）。
-> 同类摩擦重复出现 → 提炼为 UX 规范条款（`docs/agents/ui.md` / `workflow.md` 规范提炼流程）；已关闭/已提炼的摩擦项移出本日志，历史查 git。
-
-当前无 OPEN 摩擦项。
-
-## 4. 需求变更批次历史
-
-需求变更与批次实现历史已清理；当前需求状态见 `docs/features/requirements/current.md`，历史提交与验收查 git / `backend/data/acceptance/`。当前无待办项。
-
-### 4.1 需求实施批次
-
-无待办；历史批次（已 DONE/已收口）不在此维护。
-
 ## 5. 策略研究
 
-> 当前研究方法论见 `docs/research/realistic-single-account-protocol.md`，现实试点见 `docs/research/s05r-single-account-pilot.md`；研究纪律/已排除路线见 `docs/agents/quant.md`；旧文档归档见 `docs/research/archive/README.md`。当前口径：1M 单账户、40 个默认 RETAIL、同板块最多 1 品种；目标窗口 2022-12-05～2025-12-31（含 2024Q4），当前决策级主窗口 **2024-11-11～2025-12-31**（此前旧 l8/换月未通过，仅作数据修复待办）；2026 未用于策略/绩效（审计曾打印合约标签、未用于决策）。当前无候选可上线策略；S-05R 结果均为探索性、in-sample、非 OOS。
+> 当前研究方法论见 `docs/research/realistic-single-account-protocol.md`，修复后重验见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`，研究纪律/已排除路线见 `docs/agents/quant.md`；旧文档归档见 `docs/research/archive/README.md`。当前口径：1M 单账户、40 个默认 RETAIL、同板块最多 1 品种；数据修复后旧段 2022-12-05～2024-10-24 已按 TDX L8 统一换月/标签/首根（48 个首根日见 B-024 EXEMPT），当前决策级主窗口仍为 **2024-11-11～2025-12-31**，全修复窗口 2022-12-05～2025-12-31 仅作预注册探索性扩展；2026 未用于策略/绩效（审计曾打印合约标签、未用于决策）。当前无实盘就绪候选；**Box 为下一轮独立验证候选**，S-02-causal 主窗口过但全修复窗口 FAIL；全部结果 in-sample、非 OOS。
 
 | ID | 项 | 状态 | owner | 触发 / 下一步 |
 |---|---|---|---|---|
-| Q-01 | 可上线策略 edge 缺口 | OPEN | quant/product | 用户 2026-12-24 采用现实单账户口径；S-05R 已多轮试点（2025 与连续窗口 2024-11-11～2025-12-31），结果详见 `s05r-single-account-pilot.md`；均为探索性 in-sample、非 OOS，当前无候选。2025 S7 三模式对照未改进：因果流动性 `priority_mode=liquidity` 与 R2 静态基线几乎相同（net0 69.1 vs 69.4 万、PF 1.274 vs 1.276、DD 26.3% vs 26.6%、Sharpe 1.61 vs 1.60；1 跳 PF 1.184/净 49.15 万），`veto_liquidity` 仅 net0 46.4 万/PF 1.216/DD 35.6%/Sharpe 1.22（1 跳 PF 1.129/净 29.33 万）、`s7_rank` 48.3 万/PF 1.226/DD 34.5%/Sharpe 1.28；**当前基线改为因果流动性（无 S7），S7 仅保留探索性对照/未来独立预注册，不再默认/推荐**。旧 4×2M/8M/30 品种/分段结论不作基线：旧 S-05 正收益含 7 笔同时间戳换月异常净 144.0 万 = 旧 S-05 净收益 49.24%，剔除后 PF 1.408→1.207；新连续窗口（validated 换月源）也复现 SH +12.14 万假盈利。另补跑旧候选 S-05 Box（旧文档既有变体；因果流动性基线、固定 22k/200k、1M/40 默认、raw-5m、无 S7）：连续 2024-11-11～2025-12-31 0 跳净 +105.49 万/PF 1.479、1 跳 +86.38 万/PF 1.369、2 跳 +67.27 万/PF 1.271、最大回撤 18.85%、Sharpe 2.00；剔除最集中月与品种后 1 跳仍 +38.22 万，多空/H1/H2 均正。但这是同一数据上的单次补跑（未预注册、未在 Box 上重复资金/S7 对照），列为下一轮首要独立预注册候选，不是已验证 alpha/OOS。 旧候选新口径探索性重跑（S-01/S-02/S-03/S-03b/S-03c/S-04a，连续 2024-11-11～2025-12-31，机械适配40默认/同板块1/固定22k/200k/raw-5m/快照流动性priority，规则参数未改）：S-02 名义最强（1跳净+103.68万/PF1.316、2跳+79.52万/PF1.230、DD16.9%、Sharpe2.22；剔除集中月/品种后1跳仍+41.54万；多空/H1/H2均正）；S-01 0跳+112.80万但1跳+67.77万/2跳+22.75万，剔除集中月/品种后1跳-1.28万、H2为负；S-03/S-03b/S-03c/S-04a 均FAIL（0跳PF0.742/0.598/0.869/0.944，净-63.17/-57.72/-48.48/-16.03万）。S-02与Box并列下一轮独立预注册候选；这些是探索性补跑，不是预注册/OOS，旧结果仅历史。 下一步：按 protocol 完成预注册/资金对照/成本与集中度稳健性/独立验证；不调参；2022-12-05～2024-11-11 旧 l8 段待换月修复后另立预注册；2026 需用户单独授权。 |
-| Q-05 | 修复后重验：Box 候选推进 / S-02 全窗口失败 / B-024 边界 | OPEN | quant | 2026-12-25 预注册重验（见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`）：主窗口 Box 1 跳 +102.36 万/PF1.431/DD20.62% 全门槛+随机对照通过；S-02-causal 主窗口 +108.40 万但全修复窗口 -25.74 万/DD55.5%/拒单267 不晋级；Box 全窗口 +151.33 万/PF1.275/DD29.69%、旧段+57.24/真实段+94.09、拒单2。B-024 48 个首根日确认 TDX+TQ 免费源不可恢复、保留原值（default40 内 12 日）。下一步：Box 冻结规则做独立数据/纸面或用户另行授权的 OOS；不在本轮调参；2026 封存。 |
+| Q-01 | 可上线策略 edge 缺口 | OPEN | quant/product | 当前无实盘就绪候选；2026-12-25 修复后预注册重验（`strategy-revalidation-post-repair-2026-12-25.md`）：主窗口 Box 1 跳 +102.36 万/PF1.431/DD20.62% 全门槛+随机对照通过、全修复窗口 +151.33 万/PF1.275/DD29.69% 正向；S-02-causal 主窗口 +108.40 万但全修复窗口 -25.74 万/DD55.5%/拒单 267 FAIL 不晋级；WM 基线 DD29.73% 不达标。Box 仅进入独立验证（见 Q-05），不是上线结论；2026 封存、需用户另行授权。 |
+| Q-05 | Box 独立验证与下一步（S-02 全窗口失败、B-024 EXEMPT 边界） | OPEN | quant | 2026-12-25 预注册重验：见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`。Box 主窗口/全修复窗口/随机对照通过，唯一进入下一轮独立验证的候选；S-02-causal 主窗口过但全窗口 FAIL 不晋级；B-024 48 个首根日按 EXEMPT 保留原值并披露。下一步：冻结 Box 规则，做纸面/仿真或用户另行授权的独立 OOS；不调参；旧段 48 日边界不剔除。 |
 | Q-03 | 2026 最终 OOS | DEFERRED | quant | 触发=当前现实口径候选通过预注册门槛与独立验证 + 用户单独授权；2024Q4 已纳入当前窗口（不再 sanity/不读）；2026 不用于策略/绩效/OOS；审计曾打印合约标签（未用于决策），后续审计须先截断。 |
 | Q-04 | 现实单账户试点所需能力/资源 | OPEN | backend/architect/quant | 触发=S-05R 预注册/对照运行暴露的阻塞；当前关注 raw_5m 换月事件源与真实合约对齐、单账户共享现金/保证金与同 bar 因果流动性优先级分配（当前基线 `priority_mode=liquidity`，无 S7；S7 veto/rank 仅探索性对照，2025 对照未改进）、待成交开仓预留品种/板块/仓数、固定/百分比风险与保证金、40 品种连续窗口的内存/耗时与拒单披露；已落地历史（B-01/B-02/warmup 等）见 archive `structural-completions-plan.md` 与 features/backend，以代码/测试/运行证据为准。 |
 
