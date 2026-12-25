@@ -492,10 +492,19 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `verify_data` 例外配置（该配置只匹配 verify_data 精确问题；default40 已通过）。default40 内 12 日
   （al3/ao1/br1/eg1/sn1/ss3/zn2）需权威分钟/日线或人工核验；非 default40 36 日
   （pb22/RS9/sc2/IF1/IH1/bb1）不在研究池。2 个旧段 raw5m 首根边界同上。
-- `verify_data --cross`（default40，2026-12-25 13:45）：400 组合通过，仅 4 条既有换月跳变豁免
-  （lh/SA/CJ/si）；全量 850 组合更新 `ec` 精确证据（2026-12-25 09:00 同合约 TQ 跳变，14 处 vs
-  既有 13 处，疑换月/主力映射或源口径切换，非 OHLC 损坏）后：13 问题全部命中已知豁免、新问题 0、
-  exit 0；`data_quality_exceptions.json` 该条已附前收/TQ 快照/当日连续性证据并待映射刷新复核。
+- **2026-12-25 ec 主连换月根因与修复**：TQ KQ.m 主连 12-25 由 `ec2701` 切至 `ec2703`
+  （真实换月价差：旧主昨收 3769.5、新主开盘 2485.0；`ec2701` 当日仍独立交易约 3765.5，
+  `ec2703` 前收 2422.5）。`tq_stream` 长连接里 `KQ.m quote.underlying_symbol` 换月后仍滞留在
+  初始 `ec2701`，导致 12-25 的 1m/派生、`md:last.contract` 错标 `ec2701`（价格本身是 KQ.m/ec2703
+  连续价，非价格错误）。修复：`tq_stream` 启动/每 60s 用 `api.query_symbol_info` 刷新
+  `KQ.m → 当前具体合约` 缓存，`_contract_for`/`md:last`/`md.quotes.batch` 使用刷新值；
+  `main_contract_history` 已刷新（12-25 ec2703），补建并验证 roll 事件 ec2701→ec2703
+  （old=3810/new=2485）；12-25 ec 1m～day 标签重标为 ec2703，`md:last:ec.contract=INE.ec2703`；
+  `data_quality_exceptions.json` 的 ec jump 14 处按换月证据登记（非价格错误）。
+  重启期间 `_seed_symbol` 会为空 5m 桶写 `KQ.m@...` 连续标签（本次 81 品种，多数被实时 final
+  覆盖，余 36 行已按 mapping 重标具体合约并备份）；已登记 B-027 跟进 seed 写当日新桶的标签。
+- `verify_data --cross`（2026-12-25 15:00 后）：default40 400 组合通过（4 条既有换月豁免
+  lh/SA/CJ/si）；全量 850 组合 13 问题全部命中已知豁免（含 ec 14 处换月跳变）、新问题 0、exit 0。
 - 修复后策略已重验（2026-12-25）：Box 主窗口/全修复窗口/随机对照通过，为下一轮独立验证候选；
   S-02-causal 主窗口过但全修复窗口 FAIL 不晋级；WM 基线 DD 不达标；全部 in-sample、非 OOS，2026 封存。
 - 自动回补为维护时点（16:30 + 收盘短窗口 finalize）兜底，不是盘中逐秒修复；TQ 免费源盘中

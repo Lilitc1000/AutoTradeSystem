@@ -76,6 +76,10 @@ class TestBatchPayload:
         assert entry["change"] == 10.0
         assert entry["change_pct"] == 0.29
 
+    def test_contract_for_overrides_stale_quote_underlying(self) -> None:
+        entry = _batch_payload({"ec": _quote()}, now=NOW, contract_for=lambda _s: "ec2703")["quotes"]["ec"]
+        assert entry["contract"] == "ec2703"
+
     def test_missing_pre_settlement_has_no_change(self) -> None:
         entry = _batch_payload({"rb": _quote(pre_settlement=None)}, now=NOW)["quotes"]["rb"]
         assert entry["change"] is None

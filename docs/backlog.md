@@ -15,6 +15,7 @@
 | B-019 | CTP 行情 / CTP bar / 策略选源 / 保护单回退 | PARTIAL | backend/frontend/test | 真实 CTP 剩余项见 §1.4.1；代码/离线已完成，不使用 R1/MIG/E2E 冒充 T3 |
 | B-021 | SQL/业务日期统一 CST helper | OPEN(P2，非阻塞) | backend | 增量化新增 `now_cst`/`day_bounds_cst`/`trading_day_of`/`sql_cst_date` helper，只覆盖新代码与高风险日期查询；补 CST/UTC 跨日边界回归 |
 | B-024 | 48 个首根不可安全修复日 + 2 个旧 raw5m 首根边界 | EXEMPT（数据源不可得） | backend/data（研究侧 quant 披露） | 原因：当前只有 TDX 本地 day/1m 与 TQ 免费接口；default40 内 12 日（al3/ao1/br1/eg1/sn1/ss3/zn2）首根 open/close 在日线范围外，TQ 免费 1m 仅最近 10000 根且无历史 tick/分钟源，无法安全还原；非 default40 36 日（pb22/RS9/sc2/IF1/IH1/bb1）不在研究池且部分日线 high=low。处置：保留原值、不 clamp/不伪造、不剔除样本，研究披露；2 个旧段 raw5m 边界（al 2023-08-25 23:05、ss 2023-08-22 21:00）为旧 5m 缺段/实际首根差异，按 raw5m 协议取实际首根、不伪造。复核条件：获得权威历史分钟/tick/日线或付费 TQ 全历史后，用 `repair_tdx_history.py --first-bars`/`--events` 复跑并更新清单；证据 `docs/research/strategy-revalidation-post-repair-2026-12-25.md` §1/§6、`backups/tdx-history-*`。**不写入 `data_quality_exceptions.json`**（该配置仅匹配 `verify_data` 的精确问题；48 日属跨周期/日线口径限制，`verify_data` default40 已通过）。 |
+| B-027 | tq_stream 盘中重启 seed 5m 桶写入 kq.m@ 标签 | OPEN | backend/data | 2026-12-25 修复 ec 换月后重启 tq_stream：startup `_seed_symbol` 对空 5m 桶写 `KQ.m@...` 连续标签（81 品种；多数随后被实时 final 覆盖，余 36 行已按 mapping 重标具体合约并备份 `seed-label-repair-20261225-150930`）。需让当日 seed 新桶使用刷新后的具体合约或由 maintenance 重标/门禁兜底，避免 `kq.m@...` 进入 canonical bars/派生；不阻塞本轮 ec 修复。 |
 | F-100 | 部署安全基线 | DEFERRED（云部署前升 OPEN） | ops | 移除硬编码 `vscode:vscode`、root 密码登录、收敛 sudo、去掉 `privileged`、SSH 绑受控网段 |
 | F-103 | 云端口暴露公网 | DEFERRED（云部署前升 OPEN） | ops | 云部署时 5432/6379/8000/8673 只绑 127.0.0.1 或去掉 ports，仅受控反代 |
 

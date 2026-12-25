@@ -64,6 +64,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -218,6 +219,59 @@ def _resolve_contract(symbol: str, quote: Any) -> str:
     if raw:
         return raw.split(".")[-1] if "." in raw else raw
     return _configured_main_contract(symbol)
+
+
+MAIN_CONTRACT_REFRESH_SECONDS = 60.0
+
+
+def _contracts_from_symbol_info(rows: Any) -> dict[str, str]:
+    """从 ``query_symbol_info`` 返回表解析 ``KQ.m@EXCH.sym`` → 当前具体合约。
+
+    TQSDK 长连接里 KQ.m 的 ``quote.underlying_symbol`` 在主力切换后可能仍是旧值
+    （2026-12-25 ec2701→ec2703 实测；新会话/query_symbol_info 已返回 ec2703），
+    因此主连合约必须周期用 symbol_info 刷新，不能只信长连接 quote 的初始字段。
+    """
+    try:
+        records = rows.to_dict("records")
+    except (AttributeError, TypeError, ValueError):
+        return {}
+    if not isinstance(records, list):
+        return {}
+    out: dict[str, str] = {}
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        instrument = str(row.get("instrument_id") or "").strip()
+        underlying = str(row.get("underlying_symbol") or "").strip()
+        if not instrument.upper().startswith("KQ.M@") or "." not in underlying:
+            continue
+        symbol = instrument.split("@", 1)[1].split(".", 1)[-1].strip().lower()
+        contract = underlying.split(".")[-1].strip().lower()
+        if symbol and contract and contract != "nan":
+            out[symbol] = contract
+    return out
+
+
+def _refresh_main_contracts(api: Any, symbols: list[str], cache: dict[str, str]) -> None:
+    """用 TQ 当前 symbol_info 刷新 KQ.m → 具体主力映射；失败保留旧缓存。"""
+    wanted = [s for s in dict.fromkeys(symbols) if s]
+    if not wanted or api is None:
+        return
+    rows: Any = None
+    with suppress(Exception):
+        rows = _with_retry(
+            partial(api.query_symbol_info, [_tq_symbol(s) for s in wanted]),
+            what="主连合约刷新",
+        )
+    if rows is None:
+        logger.warning("主连合约刷新失败（保留旧合约，下轮再试）")
+        return
+    updates = _contracts_from_symbol_info(rows)
+    for symbol, contract in updates.items():
+        old = cache.get(symbol)
+        if old and old != contract:
+            logger.info("主力合约刷新 %s: %s -> %s", symbol, old, contract)
+        cache[symbol] = contract
 
 
 def _normalize_intervals(intervals: list[str]) -> list[str]:
@@ -636,8 +690,13 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             tq_bar.ts.isoformat(),
         )
 
+    main_contracts: dict[str, str] = {}
+
     def _contract_for(symbol: str) -> str:
-        """当前具体合约：quote 的 underlying_symbol；订阅失败回退主力或空串。"""
+        """当前具体合约：优先周期刷新缓存；未命中再退回 quote/本地主力配置。"""
+        cached = main_contracts.get(symbol)
+        if cached:
+            return cached
         return _resolve_contract(symbol, quotes.get(symbol))
 
     # CTP-B：canonical 仲裁。CTP 源频道由 md_gateway 发布，tq_stream 用独立
@@ -836,6 +895,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         if gap_end <= latest:
             _clear_data_gap(symbol, "1m", reason="restart_reconciled")
 
+    contract_refresh = {"last": 0.0}
+
     def _resubscribe() -> None:
         """重建订阅（pause 后 api 已关闭，重新订阅 quote + 1m）。"""
         wanted = list(dict.fromkeys([*symbols, *quotes, *(s for s, _ in klines)]))
@@ -847,6 +908,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         quotes.update(new_quotes)
         klines.clear()
         klines.update(new_klines)
+        _refresh_main_contracts(api, wanted, main_contracts)
+        contract_refresh["last"] = time.time()
         logger.info("重新订阅完成：%d quote + %d 1m", len(quotes), len(klines))
         for symbol, _interval in klines:
             _check_gap(symbol)
@@ -862,6 +925,10 @@ def run(symbols: list[str], intervals: list[str]) -> int:
         "tq_stream 就绪：%d 品种 × 1 周期（1m；3m/5m/15m/30m/60m/4h/day 本地聚合）",
         len(klines),
     )
+
+    # 种子/启动链路之前先取一次当前主连映射；长连接 quote 的 underlying 可能滞后。
+    _refresh_main_contracts(api, list(symbols), main_contracts)
+    contract_refresh["last"] = time.time()
 
     last_closed_ts: dict[tuple[str, str], str] = {}
     last_forming_ts: dict[tuple[str, str], str] = {}
@@ -939,7 +1006,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
     try:
         # 启动即推初值（is_changing 只捕捉变化——不推初值则休市时段前端无行情）
         for symbol, quote in quotes.items():
-            payload = _quote_payload(quote, symbol)
+            payload = _quote_payload(quote, symbol, contract=_contract_for(symbol))
             publish(f"md.tick.{symbol}", payload)
             r.set(
                 channel(f"md:last:{symbol}"),
@@ -950,7 +1017,9 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             # seed 不计入 tick 覆盖，单条启动快照不得产生可发布 final。
             _feed_forming_tick(symbol, quote, seed=True)
         # 启动初值批量：列表页订阅后立即有完整 86 品种快照（不必等下一次变化）
-        batch_publisher.maybe_publish(quotes, now=datetime.now(), symbols=symbols, force=True)
+        batch_publisher.maybe_publish(
+            quotes, now=datetime.now(), symbols=symbols, force=True, contract_for=_contract_for
+        )
         last_push = time.time()
         last_slow = 0.0
         last_subscribe_retry = 0.0
@@ -1008,6 +1077,8 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                             _seed_symbol(symbol)
                             failed_quotes.discard(symbol)
                             failed_klines.discard(symbol)
+                            main_contracts.pop(symbol, None)
+                            _refresh_main_contracts(api, [symbol], main_contracts)
                             added += 1
                         if added:
                             logger.info("按需订阅完成：%s（%d 个品种）", ",".join(wanted), added)
@@ -1021,6 +1092,9 @@ def run(symbols: list[str], intervals: list[str]) -> int:
             api.wait_update(deadline=time.time() + wake_seconds)
             now = time.time()
             now_dt = datetime.now()
+            if now - contract_refresh["last"] >= MAIN_CONTRACT_REFRESH_SECONDS:
+                contract_refresh["last"] = now
+                _refresh_main_contracts(api, list(quotes), main_contracts)
             force = now - last_push >= 30
             slow_due = now - last_slow >= loop_seconds
             # CTP-B：先消费 CTP 源 bar + 到期 TQ 宽限（两者都可能产出 canonical），
@@ -1066,7 +1140,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                 if changing:
                     tick_changed = True
                 if changing or force:
-                    payload = _quote_payload(quote, symbol)
+                    payload = _quote_payload(quote, symbol, contract=_contract_for(symbol))
                     publish(f"md.tick.{symbol}", payload)
                     r.set(
                         channel(f"md:last:{symbol}"),
@@ -1080,7 +1154,9 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         pending_tick_closed.append(closed)
             # 1b) 全品种汇总 → 单条 md.quotes.batch：列表页不必订阅 86 个
             #     md.tick；详情页仍用 md.tick.{symbol}（不变）。内容无变化不发。
-            batch_publisher.maybe_publish(quotes, now=now_dt, symbols=symbols)
+            batch_publisher.maybe_publish(
+                quotes, now=now_dt, symbols=symbols, contract_for=_contract_for
+            )
             # 慢路径（1m 检测/大周期聚合/落盘/forming）按原节拍或行情变化触发：
             # 0.4s 唤醒只服务批量行情，不放大 86 品种的 pandas 行解析成本。
             if not (slow_due or tick_changed or force):

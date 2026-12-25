@@ -41,7 +41,7 @@ def _opt(value: Any) -> str | None:
     return str(value)
 
 
-def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
+def _quote_payload(quote: Any, symbol: str, *, contract: str | None = None) -> dict[str, Any]:
     """TQSDK quote → tick payload（与 CTP 的 tick_to_payload 约定一致）。
 
     前端消费约定：last/bid1/ask1/pre_close/open/high/low/avg 为标量字符串；
@@ -87,7 +87,7 @@ def _quote_payload(quote: Any, symbol: str) -> dict[str, Any]:
         # md:last 语义收敛为 TQ-only；source 供读端/前端区分来源。
         "source": "tq",
         "depth_levels": min(len(bids), len(asks)),
-        "contract": getattr(quote, "underlying_symbol", "") or symbol,
+        "contract": contract or getattr(quote, "underlying_symbol", "") or symbol,
     }
 
 
@@ -151,13 +151,16 @@ def _quote_quality(symbol: str, payload: Mapping[str, Any], now: datetime) -> Qu
     return QuoteQuality.DISPLAY_ONLY
 
 
-def _batch_quote_entry(symbol: str, quote: Any, now: datetime) -> dict[str, Any]:
+def _batch_quote_entry(
+    symbol: str, quote: Any, now: datetime, *, contract_for: Callable[[str], str] | None = None
+) -> dict[str, Any]:
     """单个品种的批量行情项：tick 全字段 + 涨跌 + 质量。
 
     ``quote is None``（订阅失败品种）仍输出一条 ``unavailable`` 占位，
     保证列表页的品种集合稳定（与 REST 批量行情同口径：不静默丢品种）。
     """
-    payload = _quote_payload(quote, symbol)
+    resolved_contract = contract_for(symbol) if contract_for is not None and quote is not None else None
+    payload = _quote_payload(quote, symbol, contract=resolved_contract)
     if quote is None:
         payload["contract"] = ""
     change, change_pct = _quote_change(payload.get("last"), payload.get("pre_settlement"))
@@ -181,6 +184,7 @@ def _batch_payload(
     *,
     now: datetime,
     symbols: Sequence[str] | None = None,
+    contract_for: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """全品种行情汇总 payload（``md.quotes.batch`` 单条频道）。
 
@@ -189,7 +193,9 @@ def _batch_payload(
     ``datetime.now()``，否则每次节拍都变化，内容去重永远失效）。
     """
     codes = list(dict.fromkeys([*(symbols or ()), *quotes]))
-    items = {symbol: _batch_quote_entry(symbol, quotes.get(symbol), now) for symbol in codes}
+    items = {
+        symbol: _batch_quote_entry(symbol, quotes.get(symbol), now, contract_for=contract_for) for symbol in codes
+    }
     latest_ts = max((str(item.get("ts") or "") for item in items.values()), default="")
     return {
         "type": "quotes.batch",
@@ -228,13 +234,14 @@ class QuoteBatchPublisher:
         now: datetime,
         symbols: Sequence[str] | None = None,
         force: bool = False,
+        contract_for: Callable[[str], str] | None = None,
     ) -> bool:
         """到达节拍且有内容变化时发布一次；返回是否真的发出。"""
         moment = self._clock()
         if not force and self._last_at is not None and moment - self._last_at < self._interval:
             return False
         self._last_at = moment
-        batch = _batch_payload(quotes, now=now, symbols=symbols)
+        batch = _batch_payload(quotes, now=now, symbols=symbols, contract_for=contract_for)
         if batch["quotes"] == self._last_quotes:
             return False
         self._last_quotes = batch["quotes"]

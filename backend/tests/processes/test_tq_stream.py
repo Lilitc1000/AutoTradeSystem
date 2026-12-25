@@ -41,6 +41,8 @@ from futures_trading.processes.tq_persist import (
 from futures_trading.processes.tq_quote import _quote_payload
 from futures_trading.processes.tq_stream import (
     _configured_main_contract,
+    _contracts_from_symbol_info,
+    _refresh_main_contracts,
     _resolve_contract,
     _tq_symbol,
 )
@@ -524,6 +526,11 @@ class TestQuotePayloadFieldMapping:
         assert payload["bids"] == [["12676.0", "3"]]
         assert payload["asks"] == [["12678.0", "5"]]
 
+    def test_contract_override_replaces_stale_underlying_symbol(self) -> None:
+        payload = _quote_payload(_quote(underlying_symbol="INE.ec2701"), "ec", contract="ec2703")
+        assert payload["contract"] == "ec2703"
+        assert payload["symbol"] == "ec"
+
     def test_tqsdk_quote_class_still_exposes_mapped_fields(self) -> None:
         """TQSDK 升级若改名，此锚点立即失败（F-71 根因防回归）。"""
         objs = pytest.importorskip("tqsdk.objs")
@@ -659,6 +666,41 @@ class TestContractFallback:
         config.write_text('{"contracts": {"rb": "rb9999"}}', encoding="utf-8")
         self._isolate_config(monkeypatch, config)
         assert _resolve_contract("rb", None) == ""
+
+
+class TestMainContractRefresh:
+    """长连接 KQ.m quote.underlying 滞后的主连刷新（2026-12-25 ec 故障回归）。"""
+
+    def test_refreshes_stale_contract_from_symbol_info(self) -> None:
+        rows = pd.DataFrame(
+            [
+                {"instrument_id": "KQ.m@INE.ec", "underlying_symbol": "INE.ec2703"},
+                {"instrument_id": "KQ.m@SHFE.rb", "underlying_symbol": "SHFE.rb2705"},
+            ]
+        )
+        cache = {"ec": "ec2701", "rb": "rb2705"}
+        api = SimpleNamespace(query_symbol_info=lambda _symbols: rows)
+        _refresh_main_contracts(api, ["ec", "rb"], cache)
+        assert cache == {"ec": "ec2703", "rb": "rb2705"}
+
+    def test_query_failure_keeps_existing_contract_cache(self) -> None:
+        def _rtq_raise(_symbols: list[str]) -> pd.DataFrame:
+            raise RuntimeError("tq timeout")
+
+        api = SimpleNamespace(query_symbol_info=_rtq_raise)
+        cache = {"ec": "ec2701"}
+        _refresh_main_contracts(api, ["ec"], cache)
+        assert cache["ec"] == "ec2701"
+
+    def test_contracts_from_symbol_info_ignores_malformed_rows(self) -> None:
+        rows = pd.DataFrame(
+            [
+                {"instrument_id": "KQ.m@INE.ec", "underlying_symbol": "INE.ec2703"},
+                {"instrument_id": "INE.ec2701", "underlying_symbol": "INE.ec2701"},
+                {"instrument_id": "KQ.m@INE.ec", "underlying_symbol": None},
+            ]
+        )
+        assert _contracts_from_symbol_info(rows) == {"ec": "ec2703"}
 
 
 def _seed_bar(ts: str, close: float, *, interval_minutes: int = 1) -> Bar:
