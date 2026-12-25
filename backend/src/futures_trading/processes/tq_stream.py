@@ -63,8 +63,9 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -76,6 +77,7 @@ from futures_trading.common.instrument_registry import get_instrument, known_sym
 from futures_trading.common.market_data_dto import Bar
 from futures_trading.common.settings import persist_bars_enabled
 from futures_trading.common.tq_credentials import load_tq_credentials
+from futures_trading.common.trading_calendar import TradingCalendarError
 from futures_trading.processes.bar_persist import (
     append_canonical_bars,
     persist_tick_bar,
@@ -127,6 +129,7 @@ from futures_trading.trading.infrastructure.market_data.bar_aggregation import (
     MultiIntervalAggregator,
     expected_minutes,
     interval_name,
+    trading_day_start,
 )
 from futures_trading.trading.infrastructure.market_data.bar_aggregator import (
     BarAggregator,
@@ -272,6 +275,30 @@ def _refresh_main_contracts(api: Any, symbols: list[str], cache: dict[str, str])
         if old and old != contract:
             logger.info("主力合约刷新 %s: %s -> %s", symbol, old, contract)
         cache[symbol] = contract
+
+
+def _concretize_seed_contracts(bars: Sequence[Bar], *, contract: str, now: datetime | None = None) -> list[Bar]:
+    """启动 seed 的当日桶使用刷新后的具体合约，历史桶保留 KQ.m 连续标签。
+
+    ``_seed_symbol`` 的 TQ 200 根来自主连序列，历史桶可能跨换月，故保留
+    ``KQ.m@...`` 原标签；但当日缺失桶只出现在当前主力，写成刷新后的具体合约，
+    避免盘中重启时把 ``KQ.m@...`` 污染进 canonical bars。日历不可用/合约缺失时
+    原样保留（fail-closed，不猜）。
+    """
+    if not contract or not bars:
+        return list(bars)
+    try:
+        current_td = trading_day_start(now or datetime.now())
+    except TradingCalendarError:
+        return list(bars)
+    out: list[Bar] = []
+    for bar in bars:
+        try:
+            same_day = trading_day_start(bar.ts) == current_td
+        except TradingCalendarError:
+            same_day = False
+        out.append(replace(bar, contract=contract) if same_day else bar)
+    return out
 
 
 def _normalize_intervals(intervals: list[str]) -> list[str]:
@@ -842,6 +869,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         len(grouped_bars) - len(writable),
                     )
                 if writable:
+                    writable = _concretize_seed_contracts(writable, contract=_contract_for(symbol))
                     # skip_existing：磁盘已有官方 K 的 ts 一律保留，seed 只补空白
                     append_bars(writable, symbol, name, skip_existing=True, source="tq")
         logger.info(

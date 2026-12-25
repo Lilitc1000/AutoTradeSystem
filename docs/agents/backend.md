@@ -501,8 +501,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `main_contract_history` 已刷新（12-25 ec2703），补建并验证 roll 事件 ec2701→ec2703
   （old=3810/new=2485）；12-25 ec 1m～day 标签重标为 ec2703，`md:last:ec.contract=INE.ec2703`；
   `data_quality_exceptions.json` 的 ec jump 14 处按换月证据登记（非价格错误）。
-  重启期间 `_seed_symbol` 会为空 5m 桶写 `KQ.m@...` 连续标签（本次 81 品种，多数被实时 final
-  覆盖，余 36 行已按 mapping 重标具体合约并备份）；已登记 B-027 跟进 seed 写当日新桶的标签。
+  重启期间 `_seed_symbol` 曾为空 5m 桶写 `KQ.m@...` 连续标签（本次 81 品种，多数被实时 final
+  覆盖，余 36 行已按 mapping 重标具体合约并备份 `seed-label-repair-20261225-150930`）；已修复：
+  `_concretize_seed_contracts` 对当日 seed 新桶使用刷新后的具体合约、历史桶保留 KQ.m 标签，
+  补单测覆盖（B-027 关闭移出）。
 - `verify_data --cross`（2026-12-25 15:00 后）：default40 400 组合通过（4 条既有换月豁免
   lh/SA/CJ/si）；全量 850 组合 13 问题全部命中已知豁免（含 ec 14 处换月跳变）、新问题 0、exit 0。
 - 修复后策略已重验（2026-12-25）：Box 主窗口/全修复窗口/随机对照通过，为下一轮独立验证候选；

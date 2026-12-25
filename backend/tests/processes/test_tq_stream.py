@@ -40,6 +40,7 @@ from futures_trading.processes.tq_persist import (
 )
 from futures_trading.processes.tq_quote import _quote_payload
 from futures_trading.processes.tq_stream import (
+    _concretize_seed_contracts,
     _configured_main_contract,
     _contracts_from_symbol_info,
     _refresh_main_contracts,
@@ -864,6 +865,22 @@ class TestSeedKeepsTqSourceLabel:
     def test_seed_date_mapping_removed(self) -> None:
         assert not hasattr(tq_stream, "_map_seed_contracts")
         assert not hasattr(tq_stream, "_load_seed_contract_map")
+
+
+class TestSeedCurrentDayContract:
+    """B-027：启动 seed 当日桶使用刷新后的具体合约，历史桶保留 KQ.m 标签。"""
+
+    def test_current_day_seed_uses_concrete_contract(self) -> None:
+        today_bar = replace(_seed_bar("2026-12-25T14:50:00", 2368.5, interval_minutes=5), contract="KQ.m@INE.ec")
+        old_bar = replace(_seed_bar("2026-12-24T14:50:00", 3769.5, interval_minutes=5), contract="KQ.m@INE.ec")
+        out = _concretize_seed_contracts(
+            [today_bar, old_bar], contract="ec2703", now=datetime(2026, 12, 25, 14, 55)
+        )
+        assert [bar.contract for bar in out] == ["ec2703", "KQ.m@INE.ec"]
+
+    def test_empty_contract_keeps_seed_labels_unchanged(self) -> None:
+        bar = replace(_seed_bar("2026-12-25T14:50:00", 2368.5, interval_minutes=5), contract="KQ.m@INE.ec")
+        assert _concretize_seed_contracts([bar], contract="", now=datetime(2026, 12, 25, 14, 55)) == [bar]
 
 
 class TestTqSourceChannel:
