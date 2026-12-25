@@ -500,13 +500,18 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   `KQ.m → 当前具体合约` 缓存，`_contract_for`/`md:last`/`md.quotes.batch` 使用刷新值；
   `main_contract_history` 已刷新（12-25 ec2703），补建并验证 roll 事件 ec2701→ec2703
   （old=3810/new=2485）；12-25 ec 1m～day 标签重标为 ec2703，`md:last:ec.contract=INE.ec2703`；
-  `data_quality_exceptions.json` 的 ec jump 14 处按换月证据登记（非价格错误）。
+  `verify_data` 改为换月感知：相邻 bar `contract` 变化且 bar 交易日为已验证换月事件日/次一交易日
+  时该跳变不计为可疑（不再依赖逐条豁免）；ec 12-25 由规则跳过，仅保留同合约/旧 L8 的 3 处
+  精确豁免（`ec match 3 处`）；CJ/SA/lh/si 及 jd 2025-06-11 旧豁免删除，jd 2024-04-11 旧 L8
+  同标签跳空保留 1 处；`data_quality_exceptions.json` 13→9 条。
   重启期间 `_seed_symbol` 曾为空 5m 桶写 `KQ.m@...` 连续标签（本次 81 品种，多数被实时 final
   覆盖，余 36 行已按 mapping 重标具体合约并备份 `seed-label-repair-20261225-150930`）；已修复：
   `_concretize_seed_contracts` 对当日 seed 新桶使用刷新后的具体合约、历史桶保留 KQ.m 标签，
   补单测覆盖（B-027 关闭移出）。
-- `verify_data --cross`（2026-12-25 15:00 后）：default40 400 组合通过（4 条既有换月豁免
-  lh/SA/CJ/si）；全量 850 组合 13 问题全部命中已知豁免（含 ec 14 处换月跳变）、新问题 0、exit 0。
+- `verify_data --cross`（2026-12-25 15:00 后，换月感知规则）：default40 400 组合问题 0、exit 0；
+  全量 850 组合 9 问题全部命中已知豁免（5 条历史 OHLC + RS/bb 源缺失 2 条 + ec/jd 旧 L8 同合约
+  跳变 4 条）、新问题 0、exit 0。已知换月边界由规则识别，不再养豁免条目；豁免仅保留数据缺失/
+  旧 L8 标签/真实极端等同合约不可自动判定项。
 - 修复后策略已重验（2026-12-25）：Box 主窗口/全修复窗口/随机对照通过，为下一轮独立验证候选；
   S-02-causal 主窗口过但全修复窗口 FAIL 不晋级；WM 基线 DD 不达标；全部 in-sample、非 OOS，2026 封存。
 - 自动回补为维护时点（16:30 + 收盘短窗口 finalize）兜底，不是盘中逐秒修复；TQ 免费源盘中

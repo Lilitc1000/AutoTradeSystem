@@ -18,7 +18,9 @@ from scripts.data.verify_data import (
     Issue,
     Report,
     _check_future,
+    _check_jumps,
     _check_ohlc,
+    _load_roll_jump_days,
     classify_issues,
     load_exceptions,
 )
@@ -478,6 +480,53 @@ class TestJumpTimeSpan:
 
         assert len(rep.issues) == 1
         assert "价格跳变 >20% 1 处" in rep.issues[0]
+
+    def test_contract_roll_gap_on_verified_roll_day_is_skipped(self) -> None:
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2026-12-24 14:59", "2026-12-25 09:00"]),
+                "close": [3769.5, 2485.0],
+                "contract": ["ec2701", "ec2703"],
+            }
+        )
+        rep = Report()
+        _check_jumps(rep, "ec", "1m", df, roll_days=frozenset({date(2026, 12, 25)}))
+        assert rep.issues == []
+
+    def test_same_contract_extreme_jump_still_reported_with_roll_days(self) -> None:
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2024-01-02 14:59", "2024-01-03 09:00"]),
+                "close": [1924.8, 2353.9],
+                "contract": ["ecl8", "ecl8"],
+            }
+        )
+        rep = Report()
+        _check_jumps(rep, "ec", "1m", df, roll_days=frozenset({date(2024, 1, 3)}))
+        assert len(rep.issues) == 1
+        assert "价格跳变 >20% 1 处" in rep.issues[0]
+
+    def test_contract_change_outside_roll_day_still_reported(self) -> None:
+        df = pd.DataFrame(
+            {
+                "ts": pd.to_datetime(["2024-11-14 14:59", "2024-11-15 09:00"]),
+                "close": [4936.0, 5943.0],
+                "contract": ["RS411", "RS507"],
+            }
+        )
+        rep = Report()
+        _check_jumps(rep, "RS", "1m", df, roll_days=frozenset({date(2024, 11, 7), date(2024, 11, 8)}))
+        assert len(rep.issues) == 1
+        assert "价格跳变 >20% 1 处" in rep.issues[0]
+
+    def test_load_roll_jump_days_includes_event_and_next_trading_day(self, tmp_path: Path) -> None:
+        path = tmp_path / "roll.json"
+        path.write_text(json.dumps({"ec": [{"ts": "2026-11-10T09:00:00"}]}), encoding="utf-8")
+        days = _load_roll_jump_days(path)
+        assert days["ec"] == frozenset({date(2026, 11, 10), date(2026, 11, 11)})
+
+    def test_load_roll_jump_days_missing_file_is_empty(self, tmp_path: Path) -> None:
+        assert _load_roll_jump_days(tmp_path / "missing.json") == {}
 
 
 class TestL7JumpSkip:
@@ -966,8 +1015,10 @@ class TestRepoAllowlist:
     def test_repo_allowlist_entries_are_exact_and_unique(self) -> None:
         entries = self._entries()
 
-        # 2026-12-19 补录后：13 条（历史 9 条 + 4 条 TDX 换行/真实极端行情 1m jump）
-        assert len(entries) == 13
+        # 2026-12-25：换月-aware 跳变规则后，CJ/SA/lh/si、jd 2025-06-11 及 ec 12-25 由规则跳过；
+        # 仅保留历史 OHLC 5 条 + RS/bb 数据缺失/断档 2 条 + ec 同合约旧 L8 3 跳 1 条 +
+        # jd 2024-04-11 旧 L8 同标签跳空 1 条 = 9 条
+        assert len(entries) == 9
         keys = [(e.layer, e.symbol, e.interval, e.kind, e.date, e.match) for e in entries]
         assert len(keys) == len(set(keys))
         assert all(e.date and e.match for e in entries)

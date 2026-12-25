@@ -34,7 +34,7 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -46,7 +46,9 @@ from futures_trading.common.instrument_registry import (
 )
 from futures_trading.common.trading_calendar import (
     DEFAULT_CLOSE_TIME,
+    TradingCalendarError,
     is_trading_day,
+    trading_day_of,
 )
 from futures_trading.trading.infrastructure.market_data.parquet_store import DATA_ROOT, load_bars_df
 from futures_trading.trading.infrastructure.trading_sessions import CFFEX
@@ -104,6 +106,56 @@ KINDS = frozenset(
 SOURCES = frozenset({"tdx", "kq", "source_missing", "roll", "aggregation"})
 # 例外配置：入库文件（非 data/），路径相对 backend/；可用 --exceptions 覆盖
 EXCEPTIONS_PATH = Path(__file__).resolve().parents[2] / "config" / "data_quality_exceptions.json"
+
+
+def _next_trading_day(day: date) -> date | None:
+    """下一交易日（最多向后找 20 天；日历异常返回 None，fail-closed 不豁免）。"""
+    cursor = day + timedelta(days=1)
+    try:
+        for _ in range(20):
+            if is_trading_day(cursor):
+                return cursor
+            cursor += timedelta(days=1)
+    except TradingCalendarError:
+        return None
+    return None
+
+
+def _load_roll_jump_days(path: Path | None = None) -> dict[str, frozenset[date]]:
+    """从已验证换月事件构造“合约切换日/次一交易日”集合。
+
+    ``_check_jumps`` 对相邻 bar 的 ``contract`` 变化且 bar 落在这些日期的跳变
+    不再报“可疑跳变”（真实换月价差，非同一合约价格错误）；未带合约变化、
+    或者虽跨合约但落在缺数断档（如 RS 2024-11-15）的跳变仍正常上报/走豁免。
+    文件缺失/损坏返回空映射（不豁免任何跳变）。
+    """
+    file = Path(path) if path is not None else DATA_ROOT / "roll_events_validated.json"
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, frozenset[date]] = {}
+    for symbol, events in raw.items():
+        if not isinstance(events, list):
+            continue
+        days: set[date] = set()
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            try:
+                event_dt = datetime.fromisoformat(str(event.get("ts") or ""))
+                event_day = trading_day_of(event_dt)
+            except (ValueError, TradingCalendarError):
+                continue
+            days.add(event_day)
+            next_day = _next_trading_day(event_day)
+            if next_day is not None:
+                days.add(next_day)
+        if days:
+            out[str(symbol)] = frozenset(days)
+    return out
 ENTRY_REQUIRED_FIELDS = (
     "layer",
     "symbol",
@@ -358,7 +410,15 @@ def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int, *
         )
 
 
-def _check_jumps(rep: Report, sym: str, iv: str, df: pd.DataFrame, *, layer: str = "") -> None:
+def _check_jumps(
+    rep: Report,
+    sym: str,
+    iv: str,
+    df: pd.DataFrame,
+    *,
+    layer: str = "",
+    roll_days: frozenset[date] | None = None,
+) -> None:
     # L7 是次主力连续（KQ.i），换月换约跳空是预期形态，不是数据缺陷——
     # 整层跳过跳变检查；OHLC/未来日期/间隔缺口等真实检查照常执行。
     if layer == LAYER_L7:
@@ -375,6 +435,29 @@ def _check_jumps(rep: Report, sym: str, iv: str, df: pd.DataFrame, *, layer: str
         ts = pd.to_datetime(df["ts"], errors="coerce")
         gap_min = ts.diff().dt.total_seconds() / 60
         jumps &= gap_min <= INTERVAL_MIN[iv] * 1.5
+    # 已确认换月：相邻 bar 合约变化且 bar 在验证换月日/次一交易日 → 换月价差，
+    # 属已知合约切换而非同合约异常；只在有 contract 列且事件与合约变化同时成立时豁免。
+    if roll_days and "contract" in df.columns and "ts" in df.columns and len(df) == len(jumps):
+        contracts = df["contract"].astype(str).str.strip().str.lower()
+        prev_contracts = contracts.shift(1, fill_value="")
+        valid = contracts.ne("") & contracts.ne("nan") & prev_contracts.ne("") & prev_contracts.ne("nan")
+        contract_changed = valid & contracts.ne(prev_contracts)
+        if bool(contract_changed.any()):
+            # 只对实际发生 contract 变化的相邻行查交易日（换月次数很少），避免
+            # 对几十万根 1m 逐行查日历拖慢 verify_data。
+            ts_series = pd.to_datetime(df["ts"], errors="coerce")
+            in_roll_days = pd.Series(False, index=df.index)
+            for idx in contract_changed[contract_changed].index:
+                value = ts_series.loc[idx]
+                if pd.isna(value):
+                    continue
+                try:
+                    bar_day = trading_day_of(value.to_pydatetime())
+                except TradingCalendarError:
+                    continue
+                if bar_day in roll_days:
+                    in_roll_days.loc[idx] = True
+            jumps &= ~(contract_changed & in_roll_days)
     if bool(jumps.any()):
         rep.add(
             f"{_label(layer, iv, sym)}: 价格跳变 >20% {int(jumps.sum())} 处（换约/异常？）",
@@ -433,6 +516,7 @@ def verify_symbol(
     layer: str = LAYER_BARS,
     *,
     as_of: datetime | None = None,
+    roll_days_by_symbol: dict[str, frozenset[date]] | None = None,
 ) -> None:
     # 非交易日（周末/法定节假日）没有“今日日盘”，跳过今日覆盖检查；
     # 盘中（收盘前）实时数据尚未完整，同样跳过，不计 issue。
@@ -468,7 +552,14 @@ def verify_symbol(
         _check_ohlc(rep, symbol, iv, df, layer=layer)
         _check_future(rep, symbol, iv, df, today, layer=layer)
         _check_gaps(rep, symbol, iv, df, expect, layer=layer)
-        _check_jumps(rep, symbol, iv, df, layer=layer)
+        _check_jumps(
+            rep,
+            symbol,
+            iv,
+            df,
+            layer=layer,
+            roll_days=roll_days_by_symbol.get(symbol) if roll_days_by_symbol else None,
+        )
         # 今日覆盖：大周期为**起点标注**（label=left），末根 bin 只需覆盖 15:00
         # 收盘即可——如 5m 末根 14:55（覆盖 14:55~15:00）为正常形态。
         # 只认**今日日盘** bar（自然日 == today 且 08:00~20:59）：周六凌晨的夜盘
@@ -762,12 +853,21 @@ def main() -> int:
 
     symbols = [s for s in args.symbols.split(",") if s] or known_symbols()
     rep = Report()
+    roll_days_by_symbol = {} if args.future_only else _load_roll_jump_days()
     for sym in symbols:
         for layer in LAYERS:
             if args.future_only:
                 verify_future_symbol(sym, rep, today, layer)
             else:
-                verify_symbol(sym, rep, today, args.cross, layer, as_of=as_of)
+                verify_symbol(
+                    sym,
+                    rep,
+                    today,
+                    args.cross,
+                    layer,
+                    as_of=as_of,
+                    roll_days_by_symbol=roll_days_by_symbol,
+                )
 
     verdict = classify_issues(rep.records, entries)
     mode = "未来日期" if args.future_only else "数据质量"
