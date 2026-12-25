@@ -193,9 +193,7 @@ def _batch_payload(
     ``datetime.now()``，否则每次节拍都变化，内容去重永远失效）。
     """
     codes = list(dict.fromkeys([*(symbols or ()), *quotes]))
-    items = {
-        symbol: _batch_quote_entry(symbol, quotes.get(symbol), now, contract_for=contract_for) for symbol in codes
-    }
+    items = {symbol: _batch_quote_entry(symbol, quotes.get(symbol), now, contract_for=contract_for) for symbol in codes}
     latest_ts = max((str(item.get("ts") or "") for item in items.values()), default="")
     return {
         "type": "quotes.batch",

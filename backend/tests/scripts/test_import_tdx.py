@@ -426,6 +426,7 @@ class TestBuildSymbolAnchoredSeriesSelection:
         assert list(day8["contract"]) == ["ecl9"]
         assert stats["by_price"] == 1
 
+
 class TestMergeFillOnlySourcePrecedence:
     """TDX 离线导入不得覆盖 TQ/CTP 同 ts 行，但可补缺/覆盖 legacy。"""
 

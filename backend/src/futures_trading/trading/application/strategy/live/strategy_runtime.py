@@ -628,9 +628,7 @@ class StrategyRuntime(
         # Update roll verdicts with the real outcomes for each signal bar.
         for bar, _raw_bar, _actions, _suppress, _park_untradable in collected:
             sub = [
-                outcome
-                for outcome in outcomes
-                if outcome.signal.symbol == bar.symbol and outcome.signal.ts == bar.ts
+                outcome for outcome in outcomes if outcome.signal.symbol == bar.symbol and outcome.signal.ts == bar.ts
             ]
             self._update_roll_verdict(bar, sub)
         if batch:

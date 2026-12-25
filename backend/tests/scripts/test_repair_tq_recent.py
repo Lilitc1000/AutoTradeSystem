@@ -108,9 +108,7 @@ def test_find_non_tq_symbols_selects_only_window_with_non_tq(tmp_path: Path) -> 
         root / "CF.parquet", index=False
     )
 
-    selected = script.find_non_tq_symbols(
-        ["rb", "jm", "CF", "missing"], date(2026, 12, 10), data_root=tmp_path
-    )
+    selected = script.find_non_tq_symbols(["rb", "jm", "CF", "missing"], date(2026, 12, 10), data_root=tmp_path)
 
     # rb: 窗口内有 tick；CF: 窗口内缺 source 视为 legacy；jm 纯 tq 且窗口前 tdx 不算。
     assert selected == ["rb", "CF"]

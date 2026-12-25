@@ -1182,9 +1182,7 @@ def run(symbols: list[str], intervals: list[str]) -> int:
                         pending_tick_closed.append(closed)
             # 1b) 全品种汇总 → 单条 md.quotes.batch：列表页不必订阅 86 个
             #     md.tick；详情页仍用 md.tick.{symbol}（不变）。内容无变化不发。
-            batch_publisher.maybe_publish(
-                quotes, now=now_dt, symbols=symbols, contract_for=_contract_for
-            )
+            batch_publisher.maybe_publish(quotes, now=now_dt, symbols=symbols, contract_for=_contract_for)
             # 慢路径（1m 检测/大周期聚合/落盘/forming）按原节拍或行情变化触发：
             # 0.4s 唤醒只服务批量行情，不放大 86 品种的 pandas 行解析成本。
             if not (slow_due or tick_changed or force):

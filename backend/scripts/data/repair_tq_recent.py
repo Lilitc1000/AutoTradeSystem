@@ -227,11 +227,13 @@ def merge_repaired_1m(existing: pd.DataFrame | None, fresh: pd.DataFrame, *, sta
     keep = existing.copy()
     keep["ts"] = pd.to_datetime(keep["ts"])
     fresh_max = pd.Timestamp(fresh["ts"].max()) if not fresh.empty else None
+
     def _keep(value: object) -> bool:
         ts = pd.Timestamp(value)
         if trading_day_of(ts.to_pydatetime()) < start_day:
             return True
         return fresh_max is not None and ts > fresh_max
+
     mask = keep["ts"].map(_keep)
     kept = keep.loc[mask.to_numpy()].copy()
     for col in cols:

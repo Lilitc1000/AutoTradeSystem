@@ -145,12 +145,34 @@ def test_clean_first_bars_clamps_1m_and_recomputes_derived_first_bucket(
     for sub in ("day", "1m", "5m", "30m"):
         (tmp_path / "bars" / sub).mkdir(parents=True, exist_ok=True)
     days = [
-        {"symbol": "rb", "interval_minutes": 1440, "ts": pd.Timestamp("2023-01-04"), "open": 95.0,
-         "high": 100.0, "low": 90.0, "close": 99.0, "volume": 2.0, "open_interest": 1.0, "series": "rbl8",
-         "contract": "rbl8", "source": "tdx"},
-        {"symbol": "rb", "interval_minutes": 1440, "ts": pd.Timestamp("2023-01-05"), "open": 95.0,
-         "high": 100.0, "low": 90.0, "close": 99.0, "volume": 2.0, "open_interest": 1.0, "series": "rbl8",
-         "contract": "rbl8", "source": "tdx"},
+        {
+            "symbol": "rb",
+            "interval_minutes": 1440,
+            "ts": pd.Timestamp("2023-01-04"),
+            "open": 95.0,
+            "high": 100.0,
+            "low": 90.0,
+            "close": 99.0,
+            "volume": 2.0,
+            "open_interest": 1.0,
+            "series": "rbl8",
+            "contract": "rbl8",
+            "source": "tdx",
+        },
+        {
+            "symbol": "rb",
+            "interval_minutes": 1440,
+            "ts": pd.Timestamp("2023-01-05"),
+            "open": 95.0,
+            "high": 100.0,
+            "low": 90.0,
+            "close": 99.0,
+            "volume": 2.0,
+            "open_interest": 1.0,
+            "series": "rbl8",
+            "contract": "rbl8",
+            "source": "tdx",
+        },
     ]
     pd.DataFrame(days).to_parquet(tmp_path / "bars" / "day" / "rb.parquet", index=False)
     one = pd.DataFrame(
@@ -297,9 +319,20 @@ def test_clean_first_bars_skips_rows_with_open_close_outside_daily(
     (tmp_path / "bars" / "1m").mkdir(parents=True)
     pd.DataFrame(
         [
-            {"symbol": "al", "interval_minutes": 1440, "ts": pd.Timestamp("2023-08-01"), "open": 18500.0,
-             "high": 18695.0, "low": 18460.0, "close": 18500.0, "volume": 2.0, "open_interest": 1.0,
-             "series": "all8", "contract": "all8", "source": "tdx"}
+            {
+                "symbol": "al",
+                "interval_minutes": 1440,
+                "ts": pd.Timestamp("2023-08-01"),
+                "open": 18500.0,
+                "high": 18695.0,
+                "low": 18460.0,
+                "close": 18500.0,
+                "volume": 2.0,
+                "open_interest": 1.0,
+                "series": "all8",
+                "contract": "all8",
+                "source": "tdx",
+            }
         ]
     ).to_parquet(tmp_path / "bars" / "day" / "al.parquet", index=False)
     pd.DataFrame([_rtd_bar("al", 1, "2023-07-31 21:00", 18420.0, 18460.0, 18420.0, 18460.0)]).to_parquet(

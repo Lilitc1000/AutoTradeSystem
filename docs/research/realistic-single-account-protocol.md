@@ -103,7 +103,7 @@ w(x)=clip(x,p01,p99); z(x)=clip((w(x)−μ)/σ,−3,+3)·sign
 - 数据修复：旧段 2022-12-05～2024-10-24 与真实段 2024-10-25～2025-12-31 已按 TDX L8 日线指纹统一
   换月事件、`contract` 标签（`series` 保留实际价格来源）与可安全修复的首根极值；旧段 raw5m 338/340
   切换与验证事件一致、真实段 276/276；最近 TQ 窗口已纯 TQ 并接入 maintenance 自动兜底。提交
-  `aaa5d3f`/`ab735ce`/`bab17eb` 已推送；策略研究提交仅本地、不 push。
+  `471884d`/`6ecff2e`/`ce622b3`（提交信息重写后的哈希）及后续策略研究/验证提交已随 dev 推送。
 - **B-024 确认不可恢复（backlog EXEMPT，非 DONE）**：48 个首根日（default40 内 12 日：al3/ao1/br1/eg1/sn1/ss3/zn2；非 default
   36 日：pb22/RS9/sc2/IF1/IH1/bb1）在当前 TDX 本地 + TQ 免费接口下无法安全还原：前者 open/close
   已在日线范围外，TQ 免费 1m 仅最近 10000 根且日线无分钟级；后者不在 default40 且部分日线 high=low

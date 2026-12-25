@@ -59,6 +59,8 @@ BAR_OVERWRITE_ALLOWED = BAR_SOURCES | frozenset({BAR_SOURCE_LEGACY})
 def is_import_protected_source(value: object) -> bool:
     """TDX/ExHq 离线导入是否不得覆盖该已有 source（tq/ctp）。"""
     return normalize_bar_source(value) in BAR_IMPORT_PROTECTED
+
+
 BAR_COLUMNS = [
     "symbol",
     "interval_minutes",

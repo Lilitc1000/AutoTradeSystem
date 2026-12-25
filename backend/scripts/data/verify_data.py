@@ -156,6 +156,8 @@ def _load_roll_jump_days(path: Path | None = None) -> dict[str, frozenset[date]]
         if days:
             out[str(symbol)] = frozenset(days)
     return out
+
+
 ENTRY_REQUIRED_FIELDS = (
     "layer",
     "symbol",

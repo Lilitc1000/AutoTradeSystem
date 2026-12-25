@@ -522,11 +522,7 @@ def repair_contract_labels(
             in_window = td.map(lambda d: d is not None and start_day <= d <= end_day)
             old_norm = df["contract"].astype("string").fillna("").str.strip().str.lower()
             filled_target = target_norm.fillna("")
-            mask = (
-                in_window.to_numpy()
-                & target_norm.notna().to_numpy()
-                & (old_norm != filled_target).to_numpy()
-            )
+            mask = in_window.to_numpy() & target_norm.notna().to_numpy() & (old_norm != filled_target).to_numpy()
             if not mask.any():
                 continue
             n = int(mask.sum())

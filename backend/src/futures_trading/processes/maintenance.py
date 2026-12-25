@@ -760,9 +760,7 @@ def run_tq_recent_repair(
         start_day = day - timedelta(days=4)
     ok = runner([*TQ_RECENT_REPAIR_COMMAND, start_day.isoformat()])
     if not ok:
-        logger.warning(
-            "tq_recent=FAIL（最近 TQ 窗口回补失败，不阻断 build；保留现有数据，下次维护重试）"
-        )
+        logger.warning("tq_recent=FAIL（最近 TQ 窗口回补失败，不阻断 build；保留现有数据，下次维护重试）")
     else:
         logger.info("tq_recent=OK（最近 TQ 窗口无非 TQ 残留或已完成回补）")
     return ok

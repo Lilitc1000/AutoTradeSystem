@@ -406,9 +406,8 @@ class TestBackfillDirty:
         df = pd.DataFrame({"ts": pd.to_datetime(["2026-12-10 14:59"])})
         assert fetch_exhq.mark_backfill_dirty(None, "ap", df) is False
 
-def test_merge_save_does_not_overwrite_tq_or_ctp_same_ts(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+
+def test_merge_save_does_not_overwrite_tq_or_ctp_same_ts(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """来源优先级 ctp > tq > tdx > legacy：ExHq 同 ts 只覆盖 legacy/tdx，不覆盖 tq/ctp。"""
     monkeypatch.setattr(fetch_exhq, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)

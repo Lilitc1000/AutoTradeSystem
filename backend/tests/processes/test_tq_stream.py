@@ -873,9 +873,7 @@ class TestSeedCurrentDayContract:
     def test_current_day_seed_uses_concrete_contract(self) -> None:
         today_bar = replace(_seed_bar("2026-12-25T14:50:00", 2368.5, interval_minutes=5), contract="KQ.m@INE.ec")
         old_bar = replace(_seed_bar("2026-12-24T14:50:00", 3769.5, interval_minutes=5), contract="KQ.m@INE.ec")
-        out = _concretize_seed_contracts(
-            [today_bar, old_bar], contract="ec2703", now=datetime(2026, 12, 25, 14, 55)
-        )
+        out = _concretize_seed_contracts([today_bar, old_bar], contract="ec2703", now=datetime(2026, 12, 25, 14, 55))
         assert [bar.contract for bar in out] == ["ec2703", "KQ.m@INE.ec"]
 
     def test_empty_contract_keeps_seed_labels_unchanged(self) -> None:

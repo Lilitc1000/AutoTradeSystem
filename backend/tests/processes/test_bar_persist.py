@@ -168,9 +168,8 @@ def test_publish_bar_persist_failed_publishes_observable_event() -> None:
     assert payload["source"] == "tick"
     assert "disk full" in payload["reason"]
 
-def test_tq_canonical_overwrites_tdx_and_legacy_but_not_ctp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+
+def test_tq_canonical_overwrites_tdx_and_legacy_but_not_ctp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """TQ 实时定稿是 tdx/legacy 的更高权威：同 ts 可覆盖；CTP 不被 TQ 覆盖。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
     parquet_store.append_bars([_persist_bar("2026-11-10T14:57:00", 3500)], "rb", "1m", source="tdx")
