@@ -41,6 +41,7 @@
 | `realistic-single-account-protocol.md` | **当前方法论权威（v1，2026-12-24）**：用户硬约束、40 RETAIL 与板块映射、raw-5m 换月修复、当前决策级主窗口 2024-11-11～2025-12-31、因果流动性优先级基线（S7 veto/rank 仅探索性对照）、固定与百分比风险/保证金、待成交预留、资金对照设计、报告与判读门槛 |
 | `strategy-revalidation-post-repair-2026-12-25.md` | **2026-12-25 修复后策略重验（预注册+结果）**：B-024 不可恢复边界；主窗口/全修复窗口的 WM/Box/S-02-causal/S-02静态对照；随机对照；Box 晋级下一轮独立验证、S-02 主窗口候选但全窗口不稳 |
 | `box-percent-modes-and-betting-size-2026-12-25.md` | **Box 百分比风险/保证金实测与正期望下注研究（v1 预注册+结果，v2 Q-06 修复重测 §7）**：v1 11 臂受 Q-06（percent 风险 BE/trail 固定 22k）污染；v2 固定基线逐笔/权益完全一致；v2 `risk22_mfix`/`scale_025`/`scale_05` 过主窗口门槛但不全面优于固定基线（主候选仍固定 22k/200k Box），双百分比/高杠杆 DD>25% 仍不过；scale_05 全窗口低回撤变体正向、A1 全窗弱于基线；Kelly f*≈9.25%、全 Kelly DD78.75%/ruin13.76%、马丁不建议；Q-06 已修复关闭；非 OOS |
+| `pit-universe-reconstruction-2026-12-25.md` | **PIT 时点品种池重建与 Box 品种池选择偏差审计（预注册先行，结果待追加）**：现行 default40=RETAIL(NO_GATE) 按最近20日成交额 close×volume×multiplier 前40；只用截至 as-of 数据重建：2024-11-08 PIT40 与 current 重叠37/40（剔 PL/bz/ps，纳 pb/jd/cs），2022-12-02 仅重叠33/40；预注册用 PIT universe 跑 Box 主/全窗口量化选择偏差；非 OOS |
 | `s05r-single-account-pilot.md` | **S-05R 现实单账户试点**：多轮试点/对照、2025 与连续窗口探索性结果、换月错位与旧 S-05 假盈利复核、S7 三模式对照（未改进；基线改因果流动性）、当前证据边界与下一步；不是 OOS |
 | `b02-resting-entry-p2-adr.md` | B-02 P2 ADR（现行已落地能力）：扩展现有 `strategy_order_intents`；resting 字段/约束、TTL/撤单/换月/重启语义；P2a/P2b/P2c 已落地部分 |
 | `archive/README.md` | 历史归档索引与保留理由、已删除日志清单、Git 取回方法、引用纪律 |
