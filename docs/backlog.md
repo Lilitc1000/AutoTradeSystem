@@ -83,13 +83,14 @@
 
 ## 5. 策略研究
 
-> 当前研究方法论见 `docs/research/realistic-single-account-protocol.md`，修复后重验见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`，研究纪律/已排除路线见 `docs/agents/quant.md`；旧文档归档见 `docs/research/archive/README.md`。当前口径：1M 单账户、40 个默认 RETAIL、同板块最多 1 品种；数据修复后旧段 2022-12-05～2024-10-24 已按 TDX L8 统一换月/标签/首根（48 个首根日见 B-024 EXEMPT），当前决策级主窗口仍为 **2024-11-11～2025-12-31**，全修复窗口 2022-12-05～2025-12-31 仅作预注册探索性扩展；2026 未用于策略/绩效（审计曾打印合约标签、未用于决策）。当前无实盘就绪候选；**Box 为下一轮独立验证候选**，S-02-causal 主窗口过但全修复窗口 FAIL；全部结果 in-sample、非 OOS。
+> 当前研究方法论见 `docs/research/realistic-single-account-protocol.md`，修复后重验见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`，研究纪律/已排除路线见 `docs/agents/quant.md`；旧文档归档见 `docs/research/archive/README.md`。当前口径：1M 单账户、40 个默认 RETAIL、同板块最多 1 品种；数据修复后旧段 2022-12-05～2024-10-24 已按 TDX L8 统一换月/标签/首根（48 个首根日见 B-024 EXEMPT），当前决策级主窗口仍为 **2024-11-11～2025-12-31**，全修复窗口 2022-12-05～2025-12-31 仅作预注册探索性扩展；2026 未用于策略/绩效（审计曾打印合约标签、未用于决策）。当前无实盘就绪候选；**Box 为下一轮独立验证候选**，S-02-causal 主窗口过但全修复窗口 FAIL；2026-12-25 百分比/缩放 11 臂全部未过原门槛，仍只有固定 22k/200k Box 通过；全部结果 in-sample、非 OOS。
 
 | ID | 项 | 状态 | owner | 触发 / 下一步 |
 |---|---|---|---|---|
 | Q-01 | 可上线策略 edge 缺口 | OPEN | quant/product | 当前无实盘就绪候选；2026-12-25 修复后预注册重验（`strategy-revalidation-post-repair-2026-12-25.md`）：主窗口 Box 1 跳 +102.36 万/PF1.431/DD20.62% 全门槛+随机对照通过、全修复窗口 +151.33 万/PF1.275/DD29.69% 正向；S-02-causal 主窗口 +108.40 万但全修复窗口 -25.74 万/DD55.5%/拒单 267 FAIL 不晋级；WM 基线 DD29.73% 不达标。Box 仅进入独立验证（见 Q-05），不是上线结论；2026 封存、需用户另行授权。 |
 | Q-05 | Box 独立验证与下一步（S-02 全窗口失败、B-024 EXEMPT 边界） | OPEN | quant | 2026-12-25 预注册重验：见 `docs/research/strategy-revalidation-post-repair-2026-12-25.md`。Box 主窗口/全修复窗口/随机对照通过，唯一进入下一轮独立验证的候选；S-02-causal 主窗口过但全窗口 FAIL 不晋级；B-024 48 个首根日按 EXEMPT 保留原值并披露。下一步：冻结 Box 规则，做纸面/仿真或用户另行授权的独立 OOS；不调参；旧段 48 日边界不剔除。 |
 | Q-03 | 2026 最终 OOS | DEFERRED | quant | 触发=当前现实口径候选通过预注册门槛与独立验证 + 用户单独授权；2024Q4 已纳入当前窗口（不再 sanity/不读）；2026 不用于策略/绩效/OOS；审计曾打印合约标签（未用于决策），后续审计须先截断。 |
+| Q-06 | S-05R3 percent 风险 R 单位/仓位实现债 | OPEN | quant/backend | 2026-12-25 实测暴露：`risk_mode=percent` 时 `risk_budget` 随权益确定止损距离，但保本/锁利门槛仍比较固定 `risk_amount=22000`；同时 `margin_mode=percent` 改手数、`risk_mode=percent` 改止损距离，percent 模式不是纯仓位缩放。本轮 11 个百分比/缩放臂均未过主窗口门槛，固定 22k/200k 仍是唯一通过 Box 基线。触发/下一步：若未来启用百分比风险，另立新策略版本统一以入场 R/风险预算记 BE/trail、并保持风险与保证金同比例缩放；先预注册，再独立验证；不改当前冻结 Box。详见 `docs/research/box-percent-modes-and-betting-size-2026-12-25.md` |
 | Q-04 | 现实单账户试点所需能力/资源 | OPEN | backend/architect/quant | 触发=S-05R 预注册/对照运行暴露的阻塞；当前关注 raw_5m 换月事件源与真实合约对齐、单账户共享现金/保证金与同 bar 因果流动性优先级分配（当前基线 `priority_mode=liquidity`，无 S7；S7 veto/rank 仅探索性对照，2025 对照未改进）、待成交开仓预留品种/板块/仓数、固定/百分比风险与保证金、40 品种连续窗口的内存/耗时与拒单披露；已落地历史（B-01/B-02/warmup 等）见 archive `structural-completions-plan.md` 与 features/backend，以代码/测试/运行证据为准。 |
 
 ## 6. 工程治理
