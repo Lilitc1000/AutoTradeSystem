@@ -347,7 +347,10 @@ describe("实例监控 · 自动跟踪只读跟踪名单", () => {
     expect(ruMonByTestId("instance-universe-active-rb")?.textContent).toContain("生效中");
     expect(ruMonByTestId("instance-universe-active-rb")?.textContent).toContain("44.89");
     expect(ruMonByTestId("instance-universe-active-i")?.textContent).toContain("1,234.56");
-    expect(ruMonByTestId("instance-universe-exit-only")?.textContent).toContain("仅平仓（退出中）");
+    const exitOnlyGroup = ruMonByTestId("instance-universe-exit-only")?.textContent ?? "";
+    expect(exitOnlyGroup).toContain("仅平仓");
+    expect(exitOnlyGroup).toContain("退出中");
+    expect(exitOnlyGroup).not.toContain("仅平仓（退出中）");
     expect(ruMonByTestId("instance-universe-exit-only-j")?.textContent).toContain("焦炭");
     expect(ruMonByTestId("instance-universe-pending")?.textContent).toContain("下一交易日生效（2026-12-30）");
     expect(ruMonByTestId("instance-universe-pending-entered")?.textContent).toContain("新纳入 1 个：hc");

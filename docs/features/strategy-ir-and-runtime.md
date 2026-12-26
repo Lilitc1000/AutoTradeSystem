@@ -1460,7 +1460,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 - **模板 R-22**：每用户同一 `source_template_key` 最多一份副本（含 seed 默认副本），已有副本时模板 auto 创建仍 409 `TEMPLATE_INSTANCE_EXISTS`；R-22 副本唯一规则保持不变。模板 auto 仅通过顶层 `universe_policy`（不接受 `auto_universe` 别名，`null`/缺省按 static，非模板请求带该字段 422 `UNIVERSE_POLICY_INVALID`）。`POST /api/strategies/{id}/versions` 未新增 `universe_policy`，给自动策略保存新版本仍走既有 `plan + (ir|code)`，auto policy 写在 `plan.universe`。
 - **扫描/回测限制**：auto 禁用 `/scan`（422）；auto 回测必须显式起止日期、不接受客户端 `symbols`；auto CODE `roll_source=raw_5m` 不支持（任务 FAILED）；流式内存预算超限为显式 `FAILED ROLLING_BACKTEST_MEMORY_LIMIT`，不静默降级；预热不足按真实可用根数记录、不补造。
 - **调度边界**：评估基于维护 marker 的 final 日线；无 marker/未 final/错过 20:30 不追补、不盘中重选；16:35 是目标而非单独硬保证（20:30 为硬截止）。新实例首次启动可用当日已存快照作初始名单（初始化捷径）；首应用/首次失败后关闭。
-- **验收边界**：自动跟踪基础设施已实现；定向单测/组件测试/mock E2E 与全量 R0f 通过，开发库迁移与真实 API preview/自动回测 smoke 的当前证据见 `docs/backlog.md §5` Q-09。**真实 UI 后端联调、模板真实 E2E、真实 CTP 端到端、独立 review 复审、UI 截图签收与部署验证尚未完成**；当前真实浏览器 E2E 仅使用 mock 业务接口；smoke 只验证链路，不构成策略/OOS/实盘绩效结论。2026 数据封存：验证/研究用回测 `end_date ≤ 2025-12-31`，当前数据/参考名单预览可用当前日期；该约束不是产品日期控件硬编码。
+- **验收边界**：自动跟踪基础设施已实现；定向单测/组件测试/mock E2E、后端全量 R0f（4972 passed）与开发库迁移/真实 API preview/自动回测 smoke 的当前证据见 `docs/backlog.md §5` Q-09；独立 reviewer 复审 P0=0/P1=0、可验收（原 P2-1..P2-5 关闭；残留 P2-A/P2-B/进程级 recovery 接线测试缺口见 Q-09），UI 最终签收通过（真实浏览器 + mock 业务接口；剩余 P2 仅 760 表格横滚提示/断言）。**真实 UI + 真实后端全链路 E2E、模板真实 E2E、真实 CTP 端到端、完整 `test.sh mig`、部署验证/独立纸面尚未完成**；当前 UI E2E 仅使用 mock 业务接口；smoke 只验证链路，不构成策略/OOS/实盘绩效结论。2026 数据封存：验证/研究用回测 `end_date ≤ 2025-12-31`，当前数据/参考名单预览可用当前日期；该约束不是产品日期控件硬编码。
 - **市场页旧行为不变**：`_avg_turnover_20d` 仍仅用于市场页展示与静态分组默认勾选；resolver/回测/实盘不调用它，也不回退 `default40`/静态默认池。static/LEGACY 的规范化、hash、回测、报告、扫描、UI 与既有报告字段不变；旧报告缺字段不补。
 - **配额**：auto 不计“单实例订阅品种数”配额（动态成员无 top-N），实例数/其他配额照常校验；`DRAINING`/用户 stop 仍走原有全实例退出语义，全局失败只禁新开、不清仓、不停实例。
 

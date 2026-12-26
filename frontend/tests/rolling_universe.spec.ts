@@ -310,6 +310,8 @@ describe("参考名单卡渲染（共享组件）", () => {
     expect(wrapper.get('[data-testid="rolling-preview-empty"]').text()).toContain("当前条件下没有符合条件的品种。");
     expect(wrapper.text()).toContain("仍可创建自动跟踪策略；名单为空时不会新开仓。");
     expect(wrapper.find('[data-testid="rolling-preview-table"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="rolling-preview-summary"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("共 0 个品种符合条件");
   });
 
   it("尚未生成：说明创建后首次评估成功才生成，并可点更新参考名单", async () => {
@@ -521,8 +523,9 @@ describe("实例监控「跟踪名单」卡渲染（共享组件）", () => {
     expect(rb.text()).toContain("生效中");
     expect(wrapper.get('[data-testid="instance-universe-active-table"]').text()).toContain("最近 20 个交易日日均成交额（亿元）");
     const exit = wrapper.get('[data-testid="instance-universe-exit-only"]');
-    expect(exit.text()).toContain("仅平仓（退出中）");
     expect(exit.text()).toContain("仅平仓");
+    expect(exit.text()).toContain("退出中");
+    expect(exit.text()).not.toContain("仅平仓（退出中）");
     expect(exit.text()).toContain("不再新开仓");
     expect(exit.text()).toContain("退出中：等待持仓退出与未完成订单结束。");
     expect(exit.text()).toContain("焦炭");

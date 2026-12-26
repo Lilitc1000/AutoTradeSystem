@@ -214,7 +214,7 @@ function onSourceChange(value: string | number | null): void {
                   <n-radio-button value="manual">手动选择</n-radio-button>
                   <n-radio-button value="auto">自动跟踪</n-radio-button>
                 </n-radio-group>
-                <div class="field-hint">已选手动品种会保留；切回「手动选择」可继续使用。</div>
+                <div v-if="isAutoUniverse" class="field-hint">已选手动品种会保留；切回「手动选择」可继续使用。</div>
               </div>
             </n-form-item>
 

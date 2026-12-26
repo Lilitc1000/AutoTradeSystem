@@ -133,6 +133,7 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     await expect(page.getByTestId("wizard-auto-universe")).toBeVisible();
     await expect(page.getByTestId("rolling-preview-member-rb")).toBeVisible();
     await expect(page.getByTestId("rolling-preview-summary")).toContainText("共 2 个品种符合条件，按最近 20 个交易日日均成交额从高到低排列。");
+    await expect(page.getByText("已选手动品种会保留；切回「手动选择」可继续使用。")).toBeVisible();
     await expect(page.getByTestId("rolling-preview-member-rb")).toContainText("44.89");
     await expect(page.getByTestId("rolling-group-RETAIL")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("rolling-group-GATE_100K")).toHaveAttribute("aria-checked", "false");
@@ -154,6 +155,7 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     await sourceGroup.locator(".n-radio-button").filter({ hasText: "手动选择" }).click();
     await expect(page.getByTestId("wizard-instruments")).toBeVisible();
     await expect(page.getByTestId("wizard-auto-universe")).toHaveCount(0);
+    await expect(page.getByText("已选手动品种会保留；切回「手动选择」可继续使用。")).toHaveCount(0);
     await ruWizardShotAt(page, "wizard-manual-restored-900", { width: 900, height: 900 });
     await sourceGroup.locator(".n-radio-button").filter({ hasText: "自动跟踪" }).click();
     await expect(page.getByTestId("rolling-preview-member-rb")).toBeVisible();
@@ -356,6 +358,7 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
         await ruE2eOpenWizard(page, `E2E 预览 ${scenario.mode} ${viewport.label}`);
         await ruE2eSelectAuto(page);
         await expect(page.getByTestId(scenario.testId)).toBeVisible();
+        if (scenario.mode === "empty") await expect(page.getByTestId("rolling-preview-summary")).toHaveCount(0);
         await ruWizardShot(page, `${scenario.name}-${viewport.label}`);
       }
     }

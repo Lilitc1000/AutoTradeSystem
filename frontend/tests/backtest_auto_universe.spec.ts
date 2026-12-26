@@ -596,7 +596,7 @@ describe("新建回测 · 自动跟踪", () => {
     await ruBtWait();
 
     expect(ruBtByTestId("backtest-auto-universe")?.textContent).toContain("自动跟踪（散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元）");
-    expect(ruBtByTestId("backtest-auto-universe")?.textContent).toContain("回测区间内按每个交易日收盘后评估的名单逐日运行；不适用手动品种树。");
+    expect(ruBtByTestId("backtest-auto-universe")?.textContent).toContain("回测区间内按每个交易日收盘后评估的名单逐日运行；无需再选择手动品种。");
     expect(ruBtByTestId("backtest-auto-universe")?.textContent).toContain("名单由历史数据逐日重建，以报告中的逐日名单为准。");
     expect(ruBtByTestId("backtest-instrument-select")).toBeNull();
     expect(ruBtText()).toContain("回测区间（必填）");

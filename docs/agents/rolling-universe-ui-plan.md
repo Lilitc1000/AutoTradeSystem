@@ -1,6 +1,6 @@
 # 自动跟踪品种范围（rolling universe）UI/UX 设计方案
 
-> 状态：设计待审（ui，2026-12-26）。范围：新建策略向导、策略详情/实例、实例监控、回测创建/列表/详情/扫描的品种范围 UI。依据：`docs/agents/ui.md`、`docs/agents/product.md`「用户可见文案规范」、`docs/features/{strategies,backtest,market}.md` 与前端现有实现。**引号内为可直接实现的用户可见文案**；内部键名、接口字段名只出现在实现小节，不上屏。新增术语须先由 product 入表。
+> 状态：已评审实现 + 复审通过，UI 签收通过（`7b15d4d` 重拍后亮色三张 + 5 项 P2 复核），实际迁移 `f0a1b2c3d4e5`；项目期设计页保留（2026-12-26）。范围：新建策略向导、策略详情/实例、实例监控、回测创建/列表/详情/扫描的品种范围 UI。依据：`docs/agents/ui.md`、`docs/agents/product.md`「用户可见文案规范」、`docs/features/{strategies,backtest,market}.md` 与前端现有实现。**引号内为可直接实现的用户可见文案**；内部键名、接口字段名只出现在实现小节，不上屏。新增术语须先由 product 入表。
 
 ## 1. 体验主线与术语
 

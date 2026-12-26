@@ -84,7 +84,7 @@ test.describe("自动跟踪品种范围 · 策略详情与实例监控", () => {
     await expect(page.getByTestId("strategy-auto-gate-warning")).toContainText("所选分组包含门槛品种，请先确认账号可以交易。");
     await expect(page.getByTestId("version-auto-tag")).toContainText("自动跟踪");
     await expect(autoBlock.locator("input, textarea, button")).toHaveCount(0);
-    await ruE2eShotBoth(page, "strategy-auto-rules");
+    await ruE2eShotBoth(page, "strategy-auto-rules", { tall: true });
 
     // 监控页：实例行摘要 + 只读名单分桶、折叠的已移出。
     await ruE2eOpenMonitorTab(page);
@@ -98,15 +98,18 @@ test.describe("自动跟踪品种范围 · 策略详情与实例监控", () => {
     await expect(page.getByTestId("instance-universe-active-i")).toContainText("1,234.56");
     await expect(page.getByTestId("instance-universe-exit-only-j")).toContainText("焦炭");
     await expect(page.getByTestId("instance-universe-exit-only-j")).toContainText("仅平仓");
+    const exitOnlyGroup = page.getByTestId("instance-universe-exit-only").locator(".ru-sub-title");
+    await expect(exitOnlyGroup).toContainText("退出中");
+    await expect(exitOnlyGroup).not.toContainText("仅平仓（退出中）");
     await expect(page.getByTestId("instance-universe-pending")).toContainText("下一交易日生效（2026-12-30）");
     await expect(page.getByTestId("instance-universe-pending-entered")).toContainText("新纳入 1 个：hc");
     await expect(page.getByTestId("instance-universe-pending-removed")).toContainText("移出 1 个：j（移出后仅平仓）");
     await expect(page.getByTestId("instance-universe-released-list")).toHaveCount(0);
-    await ruE2eShotBoth(page, "monitor-universe-current-pending");
-    await ruE2eThemeShots(page, "monitor-universe");
+    await ruE2eShotBoth(page, "monitor-universe-current-pending", { tall: true });
+    await ruE2eThemeShots(page, "monitor-universe", { tall: true });
     await page.getByTestId("instance-universe-released-toggle").click();
     await expect(page.getByTestId("instance-universe-released-ap")).toContainText("已移出 · 订阅已释放（2026-12-30 14:52）");
-    await ruE2eShotBoth(page, "monitor-universe-exit-released");
+    await ruE2eShotBoth(page, "monitor-universe-exit-released", { tall: true });
 
     // 新建实例：自动版本只读范围、当前名单提示；提交仅版本 + 资金切片。
     await page.getByRole("button", { name: "新建实例" }).click();
@@ -143,19 +146,19 @@ test.describe("自动跟踪品种范围 · 策略详情与实例监控", () => {
       await ruE2eOpenAutoDetail(page);
       await ruE2eOpenMonitorTab(page);
       await expect(page.getByTestId("instance-universe-blocked")).toBeVisible();
-      await ruE2eShot(page, `monitor-universe-blocked-${viewport.label}`);
+      await ruE2eShot(page, `monitor-universe-blocked-${viewport.label}`, { tall: true });
 
       await ruE2eInstallDetailMocks(page, { universe: ruE2eEmptyUniverse() });
       await ruE2eOpenAutoDetail(page);
       await ruE2eOpenMonitorTab(page);
       await expect(page.getByTestId("instance-universe-empty")).toBeVisible();
-      await ruE2eShot(page, `monitor-universe-empty-${viewport.label}`);
+      await ruE2eShot(page, `monitor-universe-empty-${viewport.label}`, { tall: true });
 
       await ruE2eInstallDetailMocks(page, { universeError: true });
       await ruE2eOpenAutoDetail(page);
       await ruE2eOpenMonitorTab(page);
       await expect(page.getByTestId("instance-universe-error")).toBeVisible();
-      await ruE2eShot(page, `monitor-universe-error-${viewport.label}`);
+      await ruE2eShot(page, `monitor-universe-error-${viewport.label}`, { tall: true });
     }
   });
 });

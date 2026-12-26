@@ -1,6 +1,6 @@
 # Rolling Universe（自动跟踪品种范围）设计页
 
-> 状态：architect 设计待审，2026-12-26；实现前按批拆读。范围：daily after-close 评估、下一交易日起生效、IR/CODE、回测、实盘、前端与迁移。**不改任何既有 plan hash、静态报告与交易退出语义。** 用户可见术语以 `docs/agents/rolling-universe-ui-plan.md` 为准（“自动跟踪 / 准入分组 / 参考名单 / 当前生效名单 / 仅平仓”）；本文的 `RETAIL`、`auto_turnover`、`snapshot` 等仅是内部契约。
+> 状态：已评审实现 + 复审通过（reviewer P0=0/P1=0，原 P2-1..P2-5 关闭；残留 P2-A/P2-B 见 `docs/backlog.md` Q-09），实际迁移 `f0a1b2c3d4e5`，UI 签收通过（2026-12-26）；项目期设计页保留。范围：daily after-close 评估、下一交易日起生效、IR/CODE、回测、实盘、前端与迁移。**不改任何既有 plan hash、静态报告与交易退出语义。** 用户可见术语以 `docs/agents/rolling-universe-ui-plan.md` 为准（“自动跟踪 / 准入分组 / 参考名单 / 当前生效名单 / 仅平仓”）；本文的 `RETAIL`、`auto_turnover`、`snapshot` 等仅是内部契约。
 
 ## 0. 目标与对 PRD 的技术修正
 

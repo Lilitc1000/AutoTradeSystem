@@ -130,7 +130,7 @@ export const MONITOR_COPY = {
   currentTag: "当前生效名单",
   activeTag: "生效中",
   exitOnlyTag: "仅平仓",
-  exitOnlyTitle: "仅平仓（退出中）",
+  exitOnlyTitle: "退出中",
   exitOnlyHint: "不再新开仓，尚未成交的开仓信号会被取消或阻断；已有持仓按策略退出，平仓与保护单不受影响。清仓且无未完成订单后自动释放订阅。",
   exitOnlyProgress: "退出中：等待持仓退出与未完成订单结束。",
   exitOnlyDefaultReason: "本次评估未再符合条件。",

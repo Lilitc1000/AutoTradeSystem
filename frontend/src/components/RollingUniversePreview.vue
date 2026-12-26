@@ -57,7 +57,7 @@ const showExpired = computed(() => state.value === "expired");
 const showDirty = computed(() => props.dirty && Boolean(props.preview));
 const showOldResult = computed(() => props.preview !== null && ["ready", "empty", "dirty", "expired", "refreshing", "error_stale"].includes(state.value));
 const showStaleResultLabel = computed(() => state.value === "error_stale");
-const showOldSummary = computed(() => showOldResult.value && !showStaleResultLabel.value);
+const showOldSummary = computed(() => showOldResult.value && !showStaleResultLabel.value && members.value.length > 0);
 const showEmpty = computed(() => showOldResult.value && members.value.length === 0);
 const showTable = computed(() => showOldResult.value && members.value.length > 0);
 </script>

@@ -23,6 +23,8 @@ export const RU_E2E_AUDIT_VIEWPORTS = [
 interface ShotOptions {
   /** 长页用“加高视口”截图，避免 fullPage 对 sticky 顶栏/底栏产生重复或中段遮挡。 */
   tall?: boolean;
+  /** 是否整页截图（默认 true）；false 仅截当前视口，用于“扫描禁用”等聚焦态。 */
+  fullPage?: boolean;
 }
 
 export async function ruE2eShot(page: Page, name: string, options: ShotOptions = {}): Promise<void> {
@@ -39,8 +41,13 @@ export async function ruE2eShot(page: Page, name: string, options: ShotOptions =
       if (settled > height) await page.setViewportSize({ width: before.width, height: settled });
     }
   }
+  // 先回到页首：避免点击/滚动后 fullPage 在滚动偏移处重绘 sticky 顶栏/底栏。
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(260);
-  await page.screenshot({ path: `${RU_E2E_SHOT_DIR}/${name}.png`, fullPage: !options.tall });
+  await page.screenshot({
+    path: `${RU_E2E_SHOT_DIR}/${name}.png`,
+    fullPage: options.tall ? false : (options.fullPage ?? true),
+  });
   if (resized && before) await page.setViewportSize(before);
 }
 
@@ -64,13 +71,18 @@ export async function ruE2eShotAt(page: Page, name: string, size: { width: numbe
 }
 
 /** 切换明暗主题（顶部主题开关：当前主题文案点击后切到另一主题）。 */
-export async function ruE2eSetTheme(page: Page, theme: "dark" | "light"): Promise<void> {
+async function ruE2eSetTheme(page: Page, theme: "dark" | "light"): Promise<void> {
   const html = page.locator("html");
   if ((await html.getAttribute("data-theme")) === theme) return;
   const current = await html.getAttribute("data-theme");
   const label = current === "light" ? "亮色" : "暗色";
   await page.locator(".topbar").getByText(label, { exact: true }).click();
   await expect(html).toHaveAttribute("data-theme", theme);
+  // Naive UI 控件颜色有 0.3s 过渡；截图前等双 rAF + 稳定窗，避免截到暗→亮中间态。
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  await page.waitForTimeout(900);
 }
 
 /** 新增面板暗/亮主题各一张 1440 截图；拍完恢复原主题/视口。 */

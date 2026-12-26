@@ -97,7 +97,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     const modal = page.getByTestId("backtest-create-modal");
     await expect(modal).toBeVisible();
     await expect(modal.getByTestId("backtest-auto-universe")).toContainText("自动跟踪（散户可做、10 万门槛");
-    await expect(modal.getByTestId("backtest-auto-universe")).toContainText("回测区间内按每个交易日收盘后评估的名单逐日运行；不适用手动品种树。");
+    await expect(modal.getByTestId("backtest-auto-universe")).toContainText("回测区间内按每个交易日收盘后评估的名单逐日运行；无需再选择手动品种。");
     await expect(modal.getByTestId("backtest-auto-date-hint")).toHaveText("请选择回测起止日期。");
     await expect(modal.getByTestId("backtest-instrument-select")).toHaveCount(0);
     await expect(modal.getByTestId("backtest-create-submit")).toBeDisabled();
@@ -134,9 +134,9 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     const timeline = page.getByTestId("backtest-universe-timeline");
     await expect(timeline).toBeVisible();
     await expect(timeline).toContainText("按回测区间内的历史数据逐日评估；以下名单与当前条件试算结果可能不同。");
-    await ruE2eShotBoth(page, "backtest-timeline-adjusted");
-    await ruE2eShotAt(page, "backtest-timeline-adjusted-900", { width: 900, height: 900 });
-    await ruE2eThemeShots(page, "backtest-timeline");
+    await ruE2eShotBoth(page, "backtest-timeline-adjusted", { tall: true });
+    await ruE2eShotAt(page, "backtest-timeline-adjusted-900", { width: 900, height: 900 }, { tall: true });
+    await ruE2eThemeShots(page, "backtest-timeline", { tall: true });
 
     // 默认只看有调整日：无调整的 11-03 隐藏。
     await expect(page.getByTestId("backtest-universe-day-2025-11-03")).toHaveCount(0);
@@ -144,7 +144,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     await expect(page.getByTestId("backtest-universe-day-2025-11-05")).toBeVisible();
     await page.getByTestId("backtest-universe-only-adjusted").click();
     await expect(page.getByTestId("backtest-universe-day-2025-11-03")).toBeVisible();
-    await ruE2eShotBoth(page, "backtest-timeline-all");
+    await ruE2eShotBoth(page, "backtest-timeline-all", { tall: true });
 
     await page.getByTestId("backtest-universe-toggle-2025-11-04").click();
     const members = page.getByTestId("backtest-universe-members-2025-11-04");
@@ -160,14 +160,21 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     await expect(timeline).toContainText("评估未生效：当日不开新仓，沿用上一份生效名单。");
     await expect(timeline).toContainText("存在评估未生效或数据不足的交易日：已按“不开新仓/沿用上一份名单”口径展示。");
     await expect(timeline).toContainText("移出仅表示不再新开仓，不表示真实持仓已经退出。");
-    await ruE2eShotBoth(page, "backtest-timeline-expanded-exit-only");
-    await ruE2eShotBoth(page, "backtest-timeline-blocked");
+    await ruE2eShotBoth(page, "backtest-timeline-expanded-exit-only", { tall: true });
 
+    // blocked 独立状态：折叠成员展开行、保留全量日期，突出 11-06 评估未生效行。
+    await page.getByTestId("backtest-universe-toggle-2025-11-04").click();
+    await expect(members).toHaveCount(0);
+    await ruE2eShotBoth(page, "backtest-timeline-blocked", { tall: true });
+
+    // 扫描禁用独立状态：恢复默认“仅看调整日”并截当前视口顶部（参数扫描按钮 + 常驻说明）。
+    await page.getByTestId("backtest-universe-only-adjusted").click();
+    await expect(page.getByTestId("backtest-universe-day-2025-11-06")).toHaveCount(0);
     const scan = page.getByTestId("backtest-scan");
     await expect(scan).toBeVisible();
     await expect(scan).toBeDisabled();
     await expect(page.getByTestId("scan-auto-disabled")).toHaveText("自动跟踪策略暂不支持参数扫描。可改用回测，或选择「手动选择」品种的策略。");
-    await ruE2eShotBoth(page, "backtest-scan-disabled");
+    await ruE2eShotBoth(page, "backtest-scan-disabled", { fullPage: false });
     await scan.evaluate((element) => (element as HTMLButtonElement).click());
     await page.waitForTimeout(250);
     await expect(page.getByTestId("backtest-scan-modal")).toHaveCount(0);
@@ -189,7 +196,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto("/backtest/run-e2e-auto");
       await expect(page.getByTestId("backtest-universe-all-empty")).toBeVisible();
-      await ruE2eShot(page, `backtest-timeline-empty-${viewport.label}`);
+      await ruE2eShot(page, `backtest-timeline-empty-${viewport.label}`, { tall: true });
     }
   });
 });
