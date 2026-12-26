@@ -739,7 +739,7 @@ def _interval_name(minutes: int) -> str:
     # 必须返回 STRATEGY_PLAN/Parquet 的标准周期标签（60m/4h/day），
     # 不能返回 "1h" 等别名：策略常写 ``ctx.bars(symbol, ctx.interval)``，
     # 而 evaluation_timeframes 保存的是 "60m"，别名会触发
-    # "周期 '1h' 不在评估周期内"（默认模板 dry-run 曾因此保存失败）。
+    # "周期 '1h' 不在评估周期内"（默认策略 dry-run 曾因此保存失败）。
     if minutes == 1440:
         return "day"
     if minutes == 240:

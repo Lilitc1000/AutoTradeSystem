@@ -101,14 +101,14 @@ function renderInstrumentLabel({ option }: { option: TreeSelectOption }) {
           :value="form.strategyId || null"
           :options="strategyOptions"
           :loading="strategiesLoading"
-          placeholder="选择用户策略（默认策略在策略库中可编辑）"
+          placeholder="选择用户策略"
           data-testid="backtest-strategy-select"
           @update:value="emit('strategy-change', $event)"
         />
       </n-form-item>
       <n-alert v-if="strategiesError" type="warning" :bordered="false" class="page-alert">{{ strategiesError }}</n-alert>
       <n-alert v-else-if="!strategiesLoading && strategies.length === 0" type="warning" :bordered="false" class="page-alert" data-testid="backtest-no-strategy">
-        还没有可用的用户策略，请先到「策略库」新建策略（新用户的默认策略会出现在列表中）。
+        还没有可用的用户策略，请先到「策略库」新建策略。
       </n-alert>
 
       <n-form-item v-if="autoMode" label="品种范围" required>

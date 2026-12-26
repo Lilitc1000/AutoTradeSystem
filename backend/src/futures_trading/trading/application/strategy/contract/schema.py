@@ -1,6 +1,6 @@
 """策略契约 schema 校验纯函数。
 
-从 ``strategy_service`` 下沉的契约错误、参数 schema 校验与模板参数合并；
+从 ``strategy_service`` 下沉的契约错误与参数 schema 校验；
 零 I/O、零 DB/Redis 访问，供契约准备与创建/版本用例共用。
 """
 
@@ -10,7 +10,6 @@ import copy
 from typing import Any
 
 from .....common.errors import ValidationError
-from .. import default_strategies as default_strategies
 
 # R-10：``params.risk`` 由后端保留（§8.2.2）。策略代码/前端 schema 不得定义该键；
 # 保存时覆盖并审计，避免用户 schema 与风控校验口径漂移。
@@ -135,7 +134,7 @@ def param_bound(field: dict[str, Any], primary: str, alias: str) -> Any:
 
 
 def param_value_error(field: dict[str, Any], value: Any) -> str | None:
-    """按模板 schema 校验单个参数值；返回中文原因，``None`` = 通过。"""
+    """按参数 schema 校验单个参数值；返回中文原因，``None`` = 通过。"""
     kind = param_type(field)
     if kind == "int":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -164,60 +163,11 @@ def param_value_error(field: dict[str, Any], value: Any) -> str | None:
     return None
 
 
-def merge_template_params(
-    template: default_strategies.StrategyTemplate,
-    params: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """模板默认参数 + 表单参数，并按模板 schema 校验。
-
-    - 拒绝模板 schema 外的键（``risk`` 为系统保留例外，交由 ``parse_risk_config``）；
-    - 缺失字段回落 schema ``default``；无默认且 ``required`` 的字段必须由用户提交；
-    - 校验 ``type``（int/float/bool/enum/string）、``min``/``max``；
-    - 任一非法抛 422，策略与版本都不落库。
-    """
-    merged = {**template.default_params, **dict(params or {})}
-    schema = template.params_schema
-    allowed = set(schema) | {"risk"}
-    unknown = sorted(str(key) for key in merged if key not in allowed)
-    if unknown:
-        raise StrategyContractError(
-            422,
-            "PARAM_UNKNOWN_KEY",
-            "参数包含模板未定义的键",
-            fields=unknown,
-        )
-    for key, field in schema.items():
-        if key not in merged and isinstance(field, dict) and "default" in field:
-            merged[key] = field["default"]
-    invalid: dict[str, str] = {}
-    for key, field in schema.items():
-        if not isinstance(field, dict):
-            continue
-        if key not in merged:
-            if field.get("required") is True:
-                invalid[key] = "缺少必填参数"
-            continue
-        reason = param_value_error(field, merged[key])
-        if reason is not None:
-            invalid[key] = reason
-    if invalid:
-        raise StrategyContractError(
-            422,
-            "PARAM_INVALID",
-            "参数值不符合模板定义",
-            fields=sorted(invalid),
-            reasons=invalid,
-            template_key=template.key,
-        )
-    return merged
-
-
 __all__ = [
     "RISK_PARAMS_SCHEMA",
     "StrategyContractError",
     "enum_token",
     "enum_values",
-    "merge_template_params",
     "param_bound",
     "param_type",
     "param_value_error",

@@ -42,33 +42,9 @@ export interface StrategyBrief {
   instance_summary?: InstanceSummary;
   /** C10：以最新版本创建时间派生。 */
   updated_at?: string;
-  /** R-22/R-24：来自常用策略模板的默认副本；直接创建的自定义策略为 null。 */
-  source_template_key?: string | null;
   /** 可运行性提示；列表接口当前不一定返回，页面按需拉详情补齐。 */
   kind?: StrategyKind;
   runnable?: boolean;
-}
-
-/** R-24：常用策略模板（`GET /api/strategies/templates`）。
- *  模板是后端单一真相源（INV-B7-S06）：前端不内置模板 code/schema/清单，
- *  响应也不包含 code，创建时由服务端注入。
- *  后端注册表字段名为 `key`（`default_strategies.public_dict`）；这里归一化为
- *  `id` 供选择器使用，同时保留 `key` 以对接任务契约里的 `id` 写法。 */
-export interface StrategyTemplate {
-  id: string;
-  key?: string;
-  name: string;
-  description: string;
-  params_schema: Record<string, unknown>;
-  default_params: Record<string, unknown>;
-}
-
-interface StrategyTemplateRaw {
-  key?: string;
-  name?: string;
-  description?: string;
-  params_schema?: Record<string, unknown>;
-  default_params?: Record<string, unknown>;
 }
 
 /** 版本类型；LEGACY 只读（不可创建实例/回测/启动）。 */
@@ -215,16 +191,6 @@ export interface StrategyCodeCreatePayload {
   entrypoints: Record<string, string>;
   source_code: string;
   params_schema: Record<string, unknown>;
-  params: Record<string, unknown>;
-}
-
-/** 常用模板创建：沿用 R-24；后端为模板注入 code 并按表单自动生成 PLAN（kind=CODE）。
- *  自动跟踪模板：universe 为空，额外提交 universe_policy；静态模板保持手动 universe。 */
-export interface StrategyTemplateCreatePayload {
-  template_key: string;
-  name: string;
-  universe: string[];
-  universe_policy?: RollingUniversePolicy;
   params: Record<string, unknown>;
 }
 
@@ -620,25 +586,6 @@ export const strategiesApi = {
         owner_id: options?.owner_id ?? undefined,
       }),
     ),
-  /** R-24：常用策略清单只来自后端 `{templates}`；把后端 `key` 归一化为 `id`。 */
-  templates: async (): Promise<StrategyTemplate[]> => {
-    const resp = await req<{ templates: StrategyTemplateRaw[] }>("GET", "/templates");
-    const raw = resp.templates;
-    const out: StrategyTemplate[] = [];
-    for (const item of raw) {
-      const id = String(item.key ?? "").trim();
-      if (!id) continue;
-      out.push({
-        id,
-        ...(item.key ? { key: item.key } : {}),
-        name: item.name || id,
-        description: item.description ?? "",
-        params_schema: item.params_schema ?? {},
-        default_params: item.default_params ?? {},
-      });
-    }
-    return out;
-  },
   get: (strategyId: string) => req<StrategyDetail>("GET", `/${encodeURIComponent(strategyId)}`),
   /** IR 创建（PLAN 必填，前端构造结构化 IR）。 */
   createIr: (payload: StrategyIrCreatePayload) => req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
@@ -658,8 +605,6 @@ export const strategiesApi = {
       },
       { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
-  /** R-24：常用策略创建（服务端注入模板 code/schema，并按表单生成 PLAN）。 */
-  createFromTemplate: (payload: StrategyTemplateCreatePayload) => req<StrategyDetail>("POST", "", payload, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** PLAN 校验（不写库）；CODE 可传 entrypoints 校验 key 集合一致。 */
   planValidate: (plan: StrategyPlan, mode: "ir" | "custom_code", entrypoints?: Record<string, string>) =>
     req<PlanValidateResponse>("POST", "/plan/validate", { plan, mode, ...(entrypoints ? { entrypoints } : {}) }, { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),

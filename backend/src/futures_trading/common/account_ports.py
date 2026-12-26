@@ -167,7 +167,7 @@ class AccountLifecyclePort(Protocol):
         *,
         actor_name: str = "system",
     ) -> dict[str, Any] | None:
-        """在用户创建事务内复制默认策略模板。"""
+        """在用户创建事务内创建新用户默认策略（普通 CODE）。"""
         ...
 
 

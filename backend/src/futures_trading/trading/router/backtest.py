@@ -18,7 +18,7 @@ from ...common.errors import ValidationError
 from ..application.account import get_quota
 from ..application.roll import DEFAULT_ROLL_ADJUST
 from ..application.settlement import CostProfileError
-from ..application.strategy import get_default_strategy, get_strategy, record_audit
+from ..application.strategy import get_strategy, record_audit
 from ..application.strategy.backtest.backtest_service import (
     BacktestJobSpec,
     build_job_cost_model,
@@ -134,17 +134,10 @@ def _error(status_code: int, code: str, message: str, **context: object) -> HTTP
 
 
 async def _requested_strategy(user: CurrentUser, strategy_id: str | None) -> dict[str, Any]:
-    """显式 strategy_id 或当前用户默认 CODE 策略；都没有则 422。"""
-    if strategy_id:
-        return await get_strategy(strategy_id, owner_id=user.id, is_admin=_is_admin(user))
-    default = await get_default_strategy(owner_id=user.id)
-    if default is None:
-        raise _error(
-            422,
-            "STRATEGY_REQUIRED",
-            "请选择策略；当前用户没有默认策略",
-        )
-    return cast(dict[str, Any], default)
+    """必须显式指定 strategy_id；缺失一律 422 STRATEGY_REQUIRED。"""
+    if not strategy_id:
+        raise _error(422, "STRATEGY_REQUIRED", "请选择策略（strategy_id 必填）")
+    return await get_strategy(strategy_id, owner_id=user.id, is_admin=_is_admin(user))
 
 
 def _requested_version(strategy: dict[str, Any], requested: int | None) -> dict[str, Any]:
@@ -271,7 +264,7 @@ async def create_scan(req: ScanRequest, user: CurrentUser) -> dict[str, Any]:
     ``StrategyRuntime`` 跑候选；IR 在 ``backtest_worker`` 内直接跑
     ``IrBacktestEngine``（不执行用户代码、不建沙箱）。IR 的品种/周期以版本
     PLAN 冻结快照为准，请求与 PLAN 不一致 422；LEGACY/NULL 只读 422。
-    未传 ``strategy_id`` 时使用当前用户默认策略。日期范围与回测任务共用语义
+    必须显式传 ``strategy_id``（缺失 422 `STRATEGY_REQUIRED`）。日期范围与回测任务共用语义
     （自然日含起止，空 = 全部历史）；候选线性执行，单候选失败进 ``failures``，
     0 成功才 422。扫描不建任务、不写 DB、不占每日配额。
     """

@@ -99,21 +99,6 @@ const strategyLabelsFetch = createFetchStub([
     if (url.includes("/api/strategies/instances")) {
       return Promise.resolve(jsonResponse({ instances: [INSTANCE] }));
     }
-    if (url.includes("/api/strategies/templates")) {
-      return Promise.resolve(
-        jsonResponse({
-          templates: [
-            {
-              id: "DEFAULT_TREND_ATR",
-              name: "常用趋势策略",
-              description: "默认趋势模板",
-              params_schema: { fast: { type: "int", default: 10, label: "快线周期" } },
-              default_params: { fast: 10 },
-            },
-          ],
-        }),
-      );
-    }
     if (url.includes("/api/strategies/strat-1")) return Promise.resolve(jsonResponse(DETAIL));
     if (url.includes("/api/strategies")) {
       return Promise.resolve(jsonResponse({ strategies: [BRIEF] }));

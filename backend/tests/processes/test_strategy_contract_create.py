@@ -1,7 +1,7 @@
 """策略创建/版本 PLAN+IR/CODE 契约（路由级）。
 
 覆盖：
-- IR / CODE / 模板创建与新版；自动 plan_hash/compiled_hash/code_hash 与 kind；
+- IR / CODE 创建与新版；自动 plan_hash/compiled_hash/code_hash 与 kind；
 - 详情/版本返回规则链；
 - PLAN 缺失、IR+code 混用、校验失败、legacy 拒绝、权限 404；
 - F-102 幂等（创建与追加版本）。
@@ -18,7 +18,6 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from futures_trading.common.security import hash_password
-from futures_trading.trading.application.strategy import default_strategies as default_strategies
 from futures_trading.trading.domain.strategy_ir.validator import validate_ir
 from futures_trading.trading.domain.strategy_plan.validator import validate_plan
 from futures_trading.trading.infrastructure.persistence import models
@@ -476,33 +475,6 @@ async def test_add_ir_version_is_idempotent(contract_db: Database) -> None:
     assert first["current_version"] == 2
     assert second["current_version"] == 2
     assert await _version_count(contract_db, strategy_id) == 2
-
-
-async def test_template_creation_generates_plan(contract_db: Database) -> None:
-    admin = await _seed_user(contract_db, "template-admin")
-    result = await strategies.create(
-        strategies.StrategyCreate(
-            name="模板策略",
-            template_key=default_strategies.DEFAULT_TEMPLATE_KEY,
-            universe=["rb"],
-            params={"fast_window": 8},
-        ),
-        admin,
-    )
-    template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
-    assert template is not None
-    assert result["kind"] == "CODE"
-    assert result["runnable"] is True
-    assert result["plan_source"] == "form_generated"
-    assert result["plan_hash"]
-    assert result["rules"][0]["id"] == "default_trend_atr"
-    assert result["code"] == template.code
-    assert result["versions"][0]["kind"] == "CODE"
-    assert result["versions"][0]["params"]["fast_window"] == 8
-    stored = (await _versions(contract_db, str(result["strategy_id"])))[0]
-    assert stored.plan is not None
-    assert stored.plan["rules"][0]["id"] == "default_trend_atr"
-    assert stored.ir is None
 
 
 async def test_plan_missing_is_rejected_before_persist(contract_db: Database) -> None:

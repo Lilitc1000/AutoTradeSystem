@@ -44,7 +44,6 @@ export const STRATEGY = {
   status: "ACTIVE",
   created_at: "2026-11-13T00:00:00",
   current_version: 1,
-  source_template_key: "DEFAULT_TREND_ATR",
 };
 
 export const DETAIL = {

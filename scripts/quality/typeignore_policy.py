@@ -117,7 +117,11 @@ def _list_py_files(dirs: tuple[str, ...], *, staged: bool) -> list[str]:
     if not staged:
         untracked = _git(["ls-files", "--others", "--exclude-standard", "--", *dirs]).stdout.splitlines()
         files.extend(untracked)
-    return sorted({path for path in files if path.endswith(".py")})
+    unique = sorted({path for path in files if path.endswith(".py")})
+    if not staged:
+        # 工作区中已删除、索引里尚未移除的文件没有源码可读；删除不会新增 type: ignore。
+        unique = [path for path in unique if (REPO_ROOT / path).is_file()]
+    return unique
 
 
 def _read_source(relpath: str, *, staged: bool) -> str:

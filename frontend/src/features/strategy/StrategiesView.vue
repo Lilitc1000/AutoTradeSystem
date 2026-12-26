@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 策略库列表（S-08/R-22/R-24）：策略名、品种/周期摘要、运行状态、更新时间、启停、详情。
+/** 策略库列表（S-08/R-24）：策略名、品种/周期摘要、运行状态、更新时间、启停、详情。
  *
  *  列表/详情分离：本页只负责列表 + 新建策略，详情在 `StrategyDetailView.vue`
  *  （`/strategies/:strategyId`）。
@@ -7,7 +7,7 @@
  *  - admin 默认只看自己的策略，可切换“全部/指定用户”（C10 scope/owner_id）；
  *  - 列表启停调用 C15 批量端点；无实例时禁用并提示；
  *  - 新建策略改为全页三步向导 `/strategies/new`，本页只保留入口；
- *  - R-22 默认策略是后端 seed 的普通用户策略（`source_template_key`），列表标「默认」。
+ *  - 新用户默认策略是普通用户策略，与其它策略同形展示（无默认 tag/来源标记）。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -263,7 +263,6 @@ function onAccountChanged() {
             <div class="strategy-name-cell">
               <div class="strategy-name-line">
                 <span class="strategy-name">{{ item.name || item.strategy_id }}</span>
-                <n-tag v-if="item.source_template_key" size="tiny" :bordered="false" type="info" data-testid="strategy-default-tag"> 默认 </n-tag>
               </div>
               <div class="strategy-id num">{{ item.strategy_id }} · {{ strategyTypeLabel(item.type) }}</div>
             </div>

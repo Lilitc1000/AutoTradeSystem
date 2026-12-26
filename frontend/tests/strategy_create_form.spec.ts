@@ -1,6 +1,6 @@
 /** 策略库「新建策略」入口改为全页向导 `/strategies/new`。
  *
- *  旧 820px 弹窗（模板 + 自定义双入口）已被向导替换，创建交互见
+ *  旧 820px 弹窗（常用策略 + 自定义双入口）已被向导替换，创建交互见
  *  `tests/strategy_wizard.spec.ts`；本文件只保留入口跳转与默认策略选择纯函数。
  */
 
@@ -32,7 +32,6 @@ const BRIEF: StrategyBrief = {
   status: "ACTIVE",
   created_at: "2026-11-15T00:00:00",
   current_version: 1,
-  source_template_key: "DEFAULT_TREND_ATR",
 };
 
 const CUSTOM: StrategyBrief = {
@@ -40,7 +39,6 @@ const CUSTOM: StrategyBrief = {
   id: 2,
   strategy_id: "strat-2",
   name: "自定义策略",
-  source_template_key: null,
 };
 
 const strategyCreateFormFetch = createFetchStub([
@@ -96,10 +94,10 @@ describe("新建策略入口", () => {
   });
 });
 
-describe("回测默认策略选择（R-22）", () => {
-  it("优先默认副本，其次第一条；空列表返回空串", () => {
+describe("回测默认策略选择（普通用户策略）", () => {
+  it("选择第一条用户策略；空列表返回空串", () => {
     expect(defaultStrategyId([BRIEF])).toBe("strat-1");
-    expect(defaultStrategyId([CUSTOM, BRIEF])).toBe("strat-1");
+    expect(defaultStrategyId([CUSTOM, BRIEF])).toBe("strat-2");
     expect(defaultStrategyId([CUSTOM])).toBe("strat-2");
     expect(defaultStrategyId([])).toBe("");
     expect(defaultStrategyId(null)).toBe("");

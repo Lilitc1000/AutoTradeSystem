@@ -36,7 +36,6 @@ def strategy_brief(row: Strategy) -> dict[str, Any]:
         "type": row.type,
         "universe": row.universe,
         "status": row.status,
-        "source_template_key": row.source_template_key,
         "created_at": row.created_at.isoformat(),
     }
 

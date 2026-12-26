@@ -100,14 +100,12 @@ test.describe("新建策略向导（真实后端）", () => {
     await expect(options.filter({ hasText: "模板" })).toHaveCount(0);
   });
 
-  test("默认种子策略作为普通策略展示：列表带默认标记，无模板入口", async ({ page }) => {
+  test("默认种子策略作为普通策略展示：无默认标记、无模板入口", async ({ page }) => {
     await login(page);
     await page.goto("/strategies");
-    const defaultTag = page.getByTestId("strategy-default-tag").first();
-    await expect(defaultTag).toBeVisible();
-    await expect(defaultTag).toHaveText("默认");
-    const row = page.getByTestId("strategy-item").filter({ has: defaultTag });
-    await expect(row).toContainText("默认趋势策略");
+    const row = page.getByTestId("strategy-item").filter({ hasText: "默认趋势策略" }).first();
+    await expect(row).toBeVisible();
+    await expect(page.getByTestId("strategy-default-tag")).toHaveCount(0);
     await expect(row).not.toContainText("模板");
   });
 });

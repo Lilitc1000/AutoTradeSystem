@@ -11,7 +11,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, text
 
-from futures_trading.trading.application.strategy import default_strategies
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
     AuditLog,
@@ -33,8 +32,6 @@ from futures_trading.trading.infrastructure.persistence.models import (
 from scripts.dev import reset_strategy_domain as script
 
 pytestmark = pytest.mark.asyncio
-
-TEMPLATE_KEY = default_strategies.DEFAULT_TEMPLATE_KEY
 
 
 @dataclass(frozen=True)
@@ -391,7 +388,8 @@ async def test_apply_clears_domain_and_reseeds_active_users_as_code(
     assert strategy.owner_id == seeded.alice_id
     assert strategy.strategy_id != seeded.legacy_strategy_id
     assert strategy.current_version == 1
-    assert strategy.source_template_key == TEMPLATE_KEY
+    assert strategy.name == "默认趋势策略"
+    assert not hasattr(strategy, "source_template_key")
 
     versions = await _reset_strategy_versions(db)
     assert len(versions) == 1

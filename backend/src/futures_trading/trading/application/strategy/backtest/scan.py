@@ -1,6 +1,6 @@
 """参数扫描服务（CODE 策略）：多信号周期 × 参数网格 × 单执行周期。
 
-- 扫描对象是用户/默认 **CODE** 策略版本（``strategy_id + strategy_version``）；
+- 扫描对象是用户的 **CODE** 策略版本（``strategy_id + strategy_version``）；
   请求只接受 ``signal_intervals``（1..4，去重后按分钟升序）与单值
   ``execution_interval``。IR 版本由 ``scan_ir`` 在同结构/同响应契约下执行，
   本模块只负责 CODE；CODE 候选在 bwrap 内执行，IR 候选不走沙箱。

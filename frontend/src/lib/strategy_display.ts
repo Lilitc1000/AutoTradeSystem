@@ -65,11 +65,8 @@ export function instancesOf(instances: StrategyInstance[] | null | undefined, st
   return (instances ?? []).filter((item) => item.strategy_pk === strategyPk);
 }
 
-/** R-22/R-24：回测新建默认选中的用户策略。
- *  优先本人默认副本（`source_template_key` 非空），否则第一条用户策略；
+/** 回测新建默认选中的用户策略：普通列表的第一条（不按来源/默认标记区分）；
  *  列表为空时返回空串，页面提示先到策略库创建。 */
 export function defaultStrategyId(strategies: StrategyBrief[] | null | undefined): string {
-  const list = strategies ?? [];
-  const seeded = list.find((item) => Boolean(item.source_template_key));
-  return (seeded ?? list[0])?.strategy_id ?? "";
+  return (strategies ?? [])[0]?.strategy_id ?? "";
 }

@@ -173,7 +173,7 @@ def validate_timeframes(
     IR 复用时 ``code=IR_INVALID``、``evaluation_code=IR_TIMEFRAME_UNSUPPORTED``、
     ``execution_code=IR_EXECUTION_TIMEFRAME_INVALID``（错误码按设计 §8.4）。
     ``execution_timeframes`` 允许调用方放宽白名单：CODE custom_code 额外允许
-    30m（回测引擎已支持 30m/60m）；IR 与模板默认仍只到 15m。
+    30m（回测引擎已支持 30m/60m）；IR 默认仍只到 15m。
     """
     eval_code = evaluation_code or code
     exec_code = execution_code or code

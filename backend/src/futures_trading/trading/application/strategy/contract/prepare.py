@@ -1,7 +1,7 @@
 """策略契约准备纯函数。
 
-从 ``strategy_service`` 下沉 PLAN/IR/CODE 契约校验与模板契约生成；只做
-纯计算与校验，不写库、不生成 id，失败统一抛 ``StrategyContractError``。
+从 ``strategy_service`` 下沉 PLAN/IR/CODE 契约校验与新用户默认种子契约构造；
+只做纯计算与校验，不写库、不生成 id，失败统一抛 ``StrategyContractError``。
 """
 
 from __future__ import annotations
@@ -11,18 +11,12 @@ from typing import Any
 
 from .....common.errors import ValidationError
 from .....strategy_sdk import SdkPrivateAccessError, code_hash, strategy_class_names, validate_strategy_code
-from ....domain.strategy_contract import (
-    EXECUTION_TIMEFRAMES,
-    SUPPORTED_TIMEFRAMES,
-    StrategyContractViolation,
-    timeframe_minutes,
-)
-from ....domain.universe import is_auto_universe, normalize_auto_universe
+from ....domain.universe import is_auto_universe
 from .. import default_strategies as default_strategies
 from ..live.strategy_ir_validate import validate_ir_payload, validate_plan_payload
-from .schema import StrategyContractError, merge_template_params, validate_schema_labels
+from .schema import StrategyContractError, validate_schema_labels
 
-CONTRACT_MODES = ("IR", "CODE", "TEMPLATE", "LEGACY")
+CONTRACT_MODES = ("IR", "CODE", "LEGACY")
 
 
 @dataclass(frozen=True)
@@ -60,8 +54,6 @@ def normalize_strategy_mode(raw: object) -> str | None:
         return "IR"
     if lowered in ("code", "custom_code", "custom"):
         return "CODE"
-    if lowered == "template":
-        return "TEMPLATE"
     if lowered == "legacy":
         return "LEGACY"
     raise StrategyContractError(
@@ -216,133 +208,43 @@ def prepare_contract(
     raise StrategyContractError(422, "INVALID_STRATEGY_MODE", "只支持 IR 或 CODE 契约", mode=kind)
 
 
-def strategy_class_name(source_code: str) -> str | None:
-    """从源码 AST 找唯一策略入口类名（模板创建自动生成 code.entrypoints）。
+def prepare_default_strategy_contract() -> PreparedContract:
+    """构造新用户默认 seed 的普通 CODE 策略契约（内部常量，不经公开 API 暴露）。
 
-    只读 AST、不执行用户/模板代码；找不到或存在多个 ``Strategy`` 子类返回
-    ``None``，模板必须显式声明单一入口，禁止按声明顺序猜测。
+    与自定义 CODE 策略同形：``source=custom_code``、单条规则与对应 entrypoint，
+    code / 参数 schema / 默认参数 / 默认品种与周期来自 ``default_strategies``；
+    仅由 ``seed_default_strategy`` 在用户创建事务内调用。
     """
-    names = strategy_class_names(source_code)
-    return next(iter(names)) if len(names) == 1 else None
-
-
-def template_execution_timeframe(evaluation: list[str]) -> str:
-    """模板执行周期：不超过最短评估周期的最大合法执行周期。"""
-    shortest = min(evaluation, key=timeframe_minutes)
-    candidates = [
-        timeframe for timeframe in EXECUTION_TIMEFRAMES if timeframe_minutes(timeframe) <= timeframe_minutes(shortest)
-    ]
-    if not candidates:
-        raise StrategyContractError(
-            422,
-            "PLAN_TIMEFRAME_INVALID",
-            "模板支持的评估周期无法匹配执行周期",
-            path="/timeframes/execution",
-            evaluation=evaluation,
-        )
-    return candidates[-1]
-
-
-def normalize_template_universe_policy(value: object) -> dict[str, Any]:
-    """模板创建请求里的 auto policy 规范化；错误路径指向 ``/universe_policy``。
-
-    domain 的 ``normalize_auto_universe`` 抛 ``StrategyContractViolation``；
-    这里转成应用契约错误，保留原 code / path / context，供路由统一 422。
-    """
-    try:
-        return normalize_auto_universe(value, path="/universe_policy")
-    except StrategyContractViolation as exc:
-        raise StrategyContractError(
-            422,
-            exc.code,
-            exc.message,
-            path=exc.path,
-            **exc.context,
-        ) from exc
-
-
-def template_plan(
-    template: default_strategies.StrategyTemplate,
-    universe: list[str] | None,
-    universe_policy: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """常用模板 → STRATEGY_PLAN（source=form_generated，规则与模板一一对应）。
-
-    ``universe_policy`` 提供时生成 auto_turnover PLAN（与手选 ``universe``
-    严格互斥）；否则保持原 static symbols 生成逻辑与输出。
-    """
-    evaluation = [timeframe for timeframe in template.supported_intervals if timeframe in SUPPORTED_TIMEFRAMES]
-    if not evaluation:
-        raise StrategyContractError(
-            422,
-            "PLAN_TIMEFRAME_INVALID",
-            "模板未声明可用的评估周期",
-            path="/timeframes/evaluation",
-            template_key=template.key,
-        )
-    evaluation = list(dict.fromkeys(evaluation))
-    execution = template_execution_timeframe(evaluation)
-    universe_payload: dict[str, Any]
-    if universe_policy is not None:
-        if universe:
-            raise StrategyContractError(
-                422,
-                "UNIVERSE_TEMPLATE_CONFLICT",
-                "模板自动跟踪不能同时提交手选 universe；请仅提交 universe_policy",
-                path="/universe",
-                template_key=template.key,
-            )
-        universe_payload = normalize_template_universe_policy(universe_policy)
-    else:
-        symbols = list(dict.fromkeys(universe or list(template.default_universe)))
-        universe_payload = {"mode": "symbols", "symbols": symbols}
-    return {
+    execution = default_strategies.DEFAULT_STRATEGY_EXECUTION_INTERVAL
+    plan = {
         "schema_version": 1,
-        "source": "form_generated",
-        "universe": universe_payload,
-        "timeframes": {"execution": execution, "evaluation": evaluation},
+        "source": "custom_code",
+        "universe": {
+            "mode": "symbols",
+            "symbols": list(default_strategies.DEFAULT_STRATEGY_UNIVERSE),
+        },
+        "timeframes": {
+            "execution": execution,
+            "evaluation": list(default_strategies.DEFAULT_STRATEGY_INTERVALS),
+        },
         "rules": [
             {
-                "id": template.key.strip().lower(),
-                "name": template.name,
-                "summary": template.description or template.name,
+                "id": default_strategies.DEFAULT_STRATEGY_RULE_ID,
+                "name": default_strategies.DEFAULT_STRATEGY_NAME,
+                "summary": default_strategies.DEFAULT_STRATEGY_SUMMARY,
                 "execution": {"timeframe": execution, "mode": "next_open"},
             }
         ],
     }
-
-
-def prepare_template_contract(
-    template: default_strategies.StrategyTemplate,
-    *,
-    universe: list[str] | None,
-    params: dict[str, Any] | None,
-    universe_policy: dict[str, Any] | None = None,
-) -> PreparedContract:
-    """模板创建自动生成 PLAN + entrypoints（kind=CODE）。
-
-    ``universe_policy`` 非空时生成 auto_turnover PLAN；为空时 static 模板行为
-    与 payload 不变（默认品种仍来自模板）。参数/规则/时间周期始终由模板生成。
-    """
-    merged = merge_template_params(template, params)
-    plan = template_plan(template, universe, universe_policy=universe_policy)
-    entrypoint = strategy_class_name(template.code)
-    if entrypoint is None:
-        raise StrategyContractError(
-            422,
-            "CODE_INVALID",
-            "模板代码缺少 Strategy 入口类",
-            path="/source_code",
-            template_key=template.key,
-        )
-    rule_id = str(plan["rules"][0]["id"])
     return prepare_contract(
         kind="CODE",
         plan=plan,
-        source_code=template.code,
-        entrypoints={rule_id: entrypoint},
-        params_schema=template.params_schema,
-        params=merged,
+        source_code=default_strategies.TREND_ATR_CODE,
+        entrypoints={
+            default_strategies.DEFAULT_STRATEGY_RULE_ID: default_strategies.DEFAULT_STRATEGY_ENTRYPOINT,
+        },
+        params_schema=default_strategies.TREND_ATR_PARAMS_SCHEMA,
+        params=default_strategies.TREND_ATR_DEFAULT_PARAMS,
     )
 
 
@@ -431,15 +333,11 @@ __all__ = [
     "PreparedContract",
     "normalize_code_entrypoints",
     "normalize_strategy_mode",
-    "normalize_template_universe_policy",
     "parse_subscriptions",
     "plan_static_symbols",
     "plan_subscriptions",
     "prepare_contract",
-    "prepare_template_contract",
+    "prepare_default_strategy_contract",
     "require_str",
-    "strategy_class_name",
     "subscription_set",
-    "template_execution_timeframe",
-    "template_plan",
 ]

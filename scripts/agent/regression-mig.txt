@@ -16,6 +16,7 @@ tests/persistence/test_strategy_current_version_migration.py
 tests/persistence/test_strategy_instance_account_migration.py
 tests/persistence/test_strategy_mode_migration.py
 tests/persistence/test_default_strategy_migration.py
+tests/persistence/test_drop_template_key_migration.py
 tests/persistence/test_strategy_ir_migration.py
 tests/persistence/test_strategy_state_event_severity_migration.py
 tests/persistence/test_auth_required_migration.py

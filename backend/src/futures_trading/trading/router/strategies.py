@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...common.errors import ValidationError
 from ..application.risk_protection import RiskConfigError
@@ -40,7 +40,6 @@ from ..application.strategy import (
     stop_strategy_instances,
     switch_current_version,
 )
-from ..application.strategy.default_strategies import list_template_payloads
 from ..application.strategy.dry_run.gate import (
     StrategyDryRunError,
     execute_dry_run,
@@ -59,15 +58,15 @@ router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
 class StrategyCreate(BaseModel):
-    """新建策略：契约（IR/CODE）与模板入口二选一。
+    """新建策略：契约模式二选一（IR / CODE）。
 
     - ``mode=IR``：``plan + ir``；``mode=CODE``（``custom_code`` 别名）：
       ``plan + source_code + code.entrypoints``；
-    - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
-    - ``template_key + universe_policy``：模板生成 auto_turnover PLAN；
-      ``universe_policy`` 仅模板创建可用，且不得同时提交非空 ``universe``；
-    - 新策略必须 IR/CODE；无 PLAN 或 LEGACY 请求一律 422。
+    - 新策略必须 IR/CODE；无 PLAN 或 LEGACY 请求一律 422；
+    - 未知字段一律 422，不保留模板创建等已下线入口。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=64)
     mode: str | None = Field(default=None, max_length=32)
@@ -76,10 +75,8 @@ class StrategyCreate(BaseModel):
     source_code: str | None = None
     # CODE 只承载入口映射 ``{entrypoints: {rule_id: class_name}}``。
     code: dict[str, Any] | None = None
-    template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
     universe: list[str] = Field(default_factory=list)
-    universe_policy: dict[str, Any] | None = None
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -272,10 +269,7 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
         result = await create_strategy(
             name=payload.name,
             code=payload.code,
-            template_key=payload.template_key,
             params_schema=payload.params_schema,
-            universe=payload.universe,
-            universe_policy=payload.universe_policy,
             params=payload.params,
             mode=payload.mode,
             plan=payload.plan,
@@ -437,12 +431,6 @@ async def remove_instance(instance_id: str, user: CurrentUser) -> dict[str, Any]
         raise _contract_error(exc) from exc
     except ValidationError as exc:
         raise _not_found() from exc
-
-
-@router.get("/templates")
-async def templates(_user: CurrentUser) -> dict[str, Any]:
-    """R-24：常用策略模板元数据（不含 code；登录即可读）。"""
-    return {"templates": list_template_payloads()}
 
 
 @router.get("/{strategy_id}/instances/{instance_id}/state")

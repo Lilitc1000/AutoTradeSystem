@@ -117,7 +117,8 @@ class TestBootstrap:
             )
         assert user.default_strategy_seeded_at is not None
         assert len(copies) == 1
-        assert copies[0].source_template_key == "DEFAULT_TREND_ATR"
+        assert copies[0].name == "默认趋势策略"
+        assert not hasattr(copies[0], "source_template_key")
 
     async def test_second_bootstrap_rejected(self, seeded_db: Database) -> None:
         response = Response()
@@ -177,7 +178,7 @@ class TestBootstrap:
         assert [row.action for row in rows] == ["auth.bootstrap", "strategy.seed_default"]
         assert rows[0].actor == "system"
         assert rows[0].detail["username"] == "boss"
-        assert rows[1].detail["template_key"] == "DEFAULT_TREND_ATR"
+        assert set(rows[1].detail) == {"strategy_id", "owner_id"}
         _assert_no_secret(rows[0].detail, password)
 
 

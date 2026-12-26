@@ -238,7 +238,6 @@ const ruBtFetch = createFetchStub([
   ({ pathname, method, init }) => {
     if (pathname === "/api/market/instruments") return Promise.resolve(jsonResponse(INSTRUMENTS));
     if (pathname === "/api/users") return Promise.resolve(jsonResponse({ users: [] }));
-    if (pathname === "/api/strategies/templates") return Promise.resolve(jsonResponse({ templates: [] }));
     if (pathname === "/api/strategies/strat-auto" && method === "GET") {
       return Promise.resolve(ruBtAutoDetail ? jsonResponse(ruBtAutoDetail) : jsonResponse({ detail: "not found" }, 404));
     }

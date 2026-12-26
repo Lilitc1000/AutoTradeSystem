@@ -1,4 +1,4 @@
-"""开发期策略域重置脚本（dev-only）：清空策略/回测历史并按当前默认模板重新 seed。
+"""开发期策略域重置脚本（dev-only）：清空策略/回测历史并按当前默认定义重新 seed。
 
 删除范围（全部行，不做 owner/时间过滤）：
 ``strategies`` / ``strategy_versions`` / ``strategy_instances`` /
@@ -11,7 +11,7 @@
 重置后：
 - 清空全部 ``web_users.default_strategy_seeded_at``；
 - 对每个 ``status=active`` 用户调用真实 ``seed_default_strategy``，按当前默认
-  模板重新生成普通 CODE 策略（不复制旧模板字段、不复活历史 LEGACY 版本）。
+  seed 定义重新生成普通 CODE 策略（不带来源字段、不复活历史 LEGACY 版本）。
 
 安全边界：
 - 默认 dry-run，只打印计数；``--apply`` 才写库；
@@ -316,7 +316,7 @@ async def reset_strategy_domain(
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="清空策略域历史并按当前默认模板重新 seed active 用户")
+    parser = argparse.ArgumentParser(description="清空策略域历史并按当前默认定义重新 seed active 用户")
     parser.add_argument(
         "--apply",
         action="store_true",

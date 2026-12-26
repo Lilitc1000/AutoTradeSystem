@@ -47,11 +47,11 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
   /** 逆序时即时提示；提交时 validateCreate 也会再拦一次（按钮 disabled 不阻止回显）。 */
   const createDateError = computed(() => validateDateRange(createForm.startDate, createForm.endDate));
 
-  /** R-22/R-24：策略下拉只列本人用户策略（默认副本就是普通策略）；
+  /** 策略下拉只列本人用户策略（普通策略，无来源/默认标记）；
    *  参数与版本统一取策略最新版本，不提供其他入口。 */
   const strategyOptions = computed(() =>
     strategies.value.map((item) => ({
-      label: item.source_template_key ? `${item.name || item.strategy_id}（默认）` : item.name || item.strategy_id,
+      label: item.name || item.strategy_id,
       value: item.strategy_id,
     })),
   );
@@ -147,7 +147,7 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
     createError.value = null;
     createOpen.value = true;
     if (strategies.value.length === 0 && !strategiesLoading.value) await loadStrategies();
-    // R-22：默认选中本人默认副本；没有副本时退回第一条用户策略。
+    // 默认选中用户策略列表的第一条；不按来源或所谓默认标记区分。
     // 不 await 详情：品种加载与弹窗交互不能被策略详情请求阻塞（F-101 同源）。
     const initialStrategy = defaultStrategyId(strategies.value);
     if (initialStrategy) void onStrategyChange(initialStrategy);
@@ -255,7 +255,7 @@ export function useBacktestCreate(options: { refreshRuns: (query?: { silent?: bo
         // 手动：始终显式发送，null 表示沿用全部历史；自动：起止日期已校验必填。
         start_date: createForm.startDate || null,
         end_date: createForm.endDate || null,
-        // R-24：回测新建只使用用户策略（默认副本也是普通策略）。
+        // 回测新建只使用用户策略；显式提交 strategy_id，不隐式回落。
         strategy_id: createForm.strategyId,
         strategy_version: createForm.version ?? undefined,
         signal_intervals: createForm.signalIntervals,

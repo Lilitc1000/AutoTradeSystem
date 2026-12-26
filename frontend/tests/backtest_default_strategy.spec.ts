@@ -1,8 +1,8 @@
-/** R-24/R-22 回测新建只使用用户策略（组件级定向测试）。
+/** 回测新建只使用用户策略（组件级定向测试）。
  *
  *  覆盖：
  *  - 策略下拉不再提供「内置趋势策略（TREND_ATR）」；
- *  - 打开弹窗默认选中本人默认副本（`source_template_key`），并加载其最新版本；
+ *  - 打开弹窗默认选中第一条用户策略并加载其最新版本（不按来源/默认标记区分）；
  *  - 无用户策略时显示提示且提交按钮禁用。
  */
 
@@ -49,7 +49,6 @@ const SEEDED = {
   status: "ACTIVE",
   created_at: "2026-11-15T00:00:00",
   current_version: 3,
-  source_template_key: "DEFAULT_TREND_ATR",
 };
 
 const CUSTOM = {
@@ -61,7 +60,6 @@ const CUSTOM = {
   status: "ACTIVE",
   created_at: "2026-11-15T00:00:00",
   current_version: 1,
-  source_template_key: null,
 };
 
 function detail(item: StrategyBrief, version: number) {
@@ -142,19 +140,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("回测新建策略来源（R-24）", () => {
-  it("默认选中默认副本，不回显历史版本下拉", async () => {
+describe("回测新建策略来源（普通用户策略）", () => {
+  it("默认选中第一条用户策略，不回显历史版本下拉", async () => {
     strategies = [CUSTOM, SEEDED];
     const wrapper = await mountCreate();
 
     const strategySelect = selectByTestId(wrapper, "backtest-strategy-select");
-    expect(strategySelect.props("value")).toBe("strat-default");
+    expect(strategySelect.props("value")).toBe("strat-custom");
     // 回测固定使用策略最新版本，不再让用户选择历史版本。
     expect(document.querySelector('[data-testid="backtest-version-select"]')).toBeNull();
 
     const optionLabels = (strategySelect.props("options") as { label: string }[]).map((item) => item.label);
     expect(optionLabels.some((label) => label.includes("内置趋势策略"))).toBe(false);
-    expect(optionLabels.some((label) => label.includes("默认"))).toBe(true);
+    expect(optionLabels).toEqual(["自定义策略", "默认趋势策略"]);
   });
 
   it("无用户策略时提示先创建，提交按钮禁用", async () => {

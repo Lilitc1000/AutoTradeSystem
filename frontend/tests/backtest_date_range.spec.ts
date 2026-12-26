@@ -28,9 +28,6 @@ const backtestDateRangeFetch = createFetchStub([
       method,
       body: init?.body ? JSON.parse(String(init.body)) : null,
     });
-    if (url.includes("/api/strategies/templates")) {
-      return Promise.resolve(jsonResponse({ templates: [] }));
-    }
     if (/\/api\/strategies\/strat-1$/.test(url)) return Promise.resolve(jsonResponse(DETAIL));
     if (url.includes("/api/strategies")) {
       return Promise.resolve(jsonResponse({ strategies: [STRATEGY] }));

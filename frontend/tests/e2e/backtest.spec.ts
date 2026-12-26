@@ -9,13 +9,24 @@ const USERNAME = process.env.E2E_USERNAME;
 const PASSWORD = process.env.E2E_PASSWORD;
 
 async function createRun(page: Page): Promise<string> {
+  // 模板移除后 backtest 必须显式 strategy_id：取当前 E2E 用户的普通种子策略。
+  const listResp = await page.request.get("/api/strategies");
+  const list = (await listResp.json()) as { strategies?: Array<{ strategy_id: string }> };
+  const strategy = list.strategies?.[0];
+  expect(strategy?.strategy_id).toBeTruthy();
+  const detailResp = await page.request.get(`/api/strategies/${strategy!.strategy_id}`);
+  const detail = (await detailResp.json()) as {
+    current_version?: number | null;
+    versions?: Array<{ version: number }>;
+  };
+  const version = detail.current_version ?? detail.versions?.[0]?.version ?? 1;
   const resp = await page.request.post("/api/backtest/jobs", {
     data: {
       symbols: ["rb"],
       interval: "day",
       initial_capital: "1000000",
-      strategy_id: null,
-      strategy_version: null,
+      strategy_id: strategy!.strategy_id,
+      strategy_version: version,
       signal_intervals: ["day"],
       execution_interval: "60m",
     },
@@ -163,7 +174,7 @@ test("回测：创建 → 列表/报告/权益/K 线 → 对比/导出/参数扫
 
   await page.getByRole("button", { name: "新建回测" }).click();
   await expect(page.getByRole("heading", { name: "新建回测", exact: true })).toBeVisible();
-  // R-24/R-22：回测新建只使用用户策略，默认选中本人默认副本；不再提供内置趋势策略入口。
+  // 回测新建只使用用户策略，默认选中第一条用户策略；不再提供内置趋势策略入口。
   const strategySelect = page.getByTestId("backtest-strategy-select");
   await expect(strategySelect).toBeVisible();
   await expect(strategySelect).not.toContainText("内置趋势策略（TREND_ATR）");

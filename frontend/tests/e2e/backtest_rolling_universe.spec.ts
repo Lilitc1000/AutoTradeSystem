@@ -42,7 +42,6 @@ async function ruE2eInstallBacktestMocks(page: Page, options: BacktestMockOption
   const runs = options.runs ?? [RU_E2E_RUN, RU_E2E_MANUAL_RUN, RU_E2E_LEGACY_RUN];
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, username: "e2e_admin", role: "admin", live_enabled: false } }));
   await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: RU_E2E_INSTRUMENTS }));
-  await page.route(/\/api\/strategies\/templates(\?.*)?$/, (route) => route.fulfill({ json: { templates: [] } }));
   await page.route(/\/api\/users(\?.*)?$/, (route) => route.fulfill({ json: { users: [] } }));
   await page.route(/\/api\/accounts(\?.*)?$/, (route) => route.fulfill({ json: { accounts: [] } }));
   await page.route(/\/api\/strategies(\?.*)?$/, (route) => {

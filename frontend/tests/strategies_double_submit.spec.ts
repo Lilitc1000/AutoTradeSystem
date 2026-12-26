@@ -101,21 +101,6 @@ const strategiesDoubleSubmitFetch = createFetchStub([
     if (url.includes("/api/strategies/instances")) {
       return Promise.resolve(jsonResponse({ instances: [] }));
     }
-    if (url.includes("/api/strategies/templates")) {
-      return Promise.resolve(
-        jsonResponse({
-          templates: [
-            {
-              id: "DEFAULT_TREND_ATR",
-              name: "常用趋势策略",
-              description: "默认模板",
-              params_schema: {},
-              default_params: {},
-            },
-          ],
-        }),
-      );
-    }
     if (url.includes("/api/strategies/strat-1")) {
       return Promise.resolve(jsonResponse(DETAIL));
     }

@@ -32,7 +32,7 @@ from .contract.prepare import (
     normalize_strategy_mode,
     plan_static_symbols,
     prepare_contract,
-    prepare_template_contract,
+    prepare_default_strategy_contract,
     require_str,
 )
 from .contract.schema import StrategyContractError, reserve_risk_schema
@@ -49,19 +49,12 @@ from .instance.query import (
     _strategy_updated_at,
 )
 
-# R-22：seed 副本的版本 changelog 标记；seed 副本不占用 F-102 新建重复窗口
-# （否则「常用策略」默认名/默认代码会命中刚刚 seed 的副本并错误返回旧参数）。
-SEED_COPY_CHANGELOG = "默认模板副本"
-
 
 async def create_strategy(
     *,
     name: str,
     code: dict[str, Any] | None = None,
-    template_key: str | None = None,
     params_schema: dict[str, Any] | None = None,
-    universe: list[str] | None = None,
-    universe_policy: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     mode: str | None = None,
     plan: dict[str, Any] | None = None,
@@ -77,15 +70,11 @@ async def create_strategy(
     契约优先：
     - ``mode=IR``：必须 ``plan + ir``，写 ``kind=IR`` 与自动 hash；
     - ``mode=CODE``（接受前端 ``custom_code``）：必须 ``plan + source_code +
-      code.entrypoints``，写 ``kind=CODE``；
-    - ``template_key`` / ``mode=TEMPLATE``：服务端从模板自动生成 PLAN 与
-      entrypoints（``kind=CODE``），前端不提交 PLAN；可额外带
-      ``universe_policy`` 生成 auto_turnover PLAN（不得同时给非空 universe）。
+      code.entrypoints``，写 ``kind=CODE``。
     新建策略必须是 IR/CODE；LEGACY 显式请求或无 PLAN 入参一律 422，
     任何契约失败都在写库前拒绝。
     """
     name = require_str(name, "策略名称")
-    template_key = str(template_key or "").strip() or None
     mode_token = normalize_strategy_mode(mode)
     if mode_token == "LEGACY":
         raise StrategyContractError(
@@ -105,64 +94,8 @@ async def create_strategy(
         # 只有 plan 时按 IR 处理并报明确的缺 IR 错误。
         contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
 
-    uses_template = template_key is not None or contract_mode == "TEMPLATE"
-    if universe_policy is not None and not uses_template:
-        raise StrategyContractError(
-            422,
-            "UNIVERSE_POLICY_INVALID",
-            "universe_policy 仅支持 template_key 创建；IR/CODE 请在 plan.universe 中提供",
-            path="/universe_policy",
-        )
-
     prepared: PreparedContract
-    source_template_key: str | None = None
-    if template_key is not None and contract_mode in ("IR", "CODE"):
-        raise StrategyContractError(
-            422,
-            "TEMPLATE_CODE_CONFLICT",
-            "模板创建不能同时指定 IR/CODE 契约模式",
-            template_key=template_key,
-        )
-    if template_key is not None or contract_mode == "TEMPLATE":
-        if source_code is not None or plan is not None or ir is not None or bool(code):
-            raise StrategyContractError(
-                422,
-                "TEMPLATE_CODE_CONFLICT",
-                "使用模板创建时不能同时提交策略代码或 PLAN/IR",
-                template_key=template_key,
-            )
-        if template_key is None:
-            raise StrategyContractError(422, "TEMPLATE_NOT_FOUND", "策略模板不存在", template_key=None)
-        template = default_strategies.get_template(template_key)
-        if template is None:
-            raise StrategyContractError(
-                422,
-                "TEMPLATE_NOT_FOUND",
-                "策略模板不存在",
-                template_key=template_key,
-            )
-        if not template.enabled:
-            raise StrategyContractError(
-                422,
-                "TEMPLATE_DISABLED",
-                "策略模板已禁用",
-                template_key=template_key,
-            )
-        prepared = prepare_template_contract(
-            template,
-            universe=universe,
-            params=params,
-            universe_policy=universe_policy,
-        )
-        source_template_key = template.key
-    elif contract_mode in ("IR", "CODE"):
-        if template_key is not None:
-            raise StrategyContractError(
-                422,
-                "TEMPLATE_CODE_CONFLICT",
-                "模板创建不能同时提交 PLAN/IR 契约",
-                template_key=template_key,
-            )
+    if contract_mode in ("IR", "CODE"):
         prepared = prepare_contract(
             kind=contract_mode,
             plan=plan,
@@ -223,33 +156,12 @@ async def create_strategy(
                 .scalars()
                 .all()
             )
-            seeded_copy = any(version.changelog == SEED_COPY_CHANGELOG for version in versions)
-            if not seeded_copy:
-                return strategy_dict(
-                    duplicate,
-                    list(versions),
-                    risk_editable=not await _has_active_instances(session, duplicate.id),
-                    owner_username=await _owner_username(session, duplicate.owner_id),
-                )
-        if source_template_key is not None and owner_id is not None:
-            # R-22：同一用户同一模板最多一份副本；seed 副本也占用该约束。
-            existing = (
-                await session.execute(
-                    select(Strategy.id)
-                    .where(
-                        Strategy.owner_id == owner_id,
-                        Strategy.source_template_key == source_template_key,
-                    )
-                    .limit(1)
-                )
-            ).first()
-            if existing is not None:
-                raise StrategyContractError(
-                    409,
-                    "TEMPLATE_INSTANCE_EXISTS",
-                    "你已有该模板策略，请直接编辑或另建自定义策略",
-                    template_key=source_template_key,
-                )
+            return strategy_dict(
+                duplicate,
+                list(versions),
+                risk_editable=not await _has_active_instances(session, duplicate.id),
+                owner_username=await _owner_username(session, duplicate.owner_id),
+            )
         strategy = Strategy(
             strategy_id=strategy_id,
             name=name,
@@ -260,7 +172,6 @@ async def create_strategy(
             params_schema=schema,
             current_version=1,
             status="READY",
-            source_template_key=source_template_key,
         )
         session.add(strategy)
         await session.flush()
@@ -306,54 +217,31 @@ async def seed_default_strategy(
     *,
     actor_name: str = "system",
 ) -> dict[str, Any] | None:
-    """在用户创建事务内复制默认策略模板（R-22）。
+    """在用户创建事务内生成一份普通 CODE 默认策略。
 
-    幂等双保险：
-    1. ``(owner_id, source_template_key)`` 部分唯一索引；
-    2. ``web_users.default_strategy_seeded_at`` 审计标记——已 seed 的用户
-       即使副本被删除也不会重建（本函数返回 None）。
-    调用方必须把本函数与用户插入放在同一事务；抛错即整体回滚。
+    新用户默认策略与其它新建 CODE 策略同形：普通 ``type=USER`` 策略 + 版本 1
+    （``kind=CODE``、``changelog="初始版本"``），没有模板来源/标记或单副本约束。
+    幂等：``web_users.default_strategy_seeded_at`` 为已 seed 标记，已标记直接返回
+    ``None``（用户删除后也不会重建）。调用方必须把本函数与用户插入放在同一事务；
+    抛错即整体回滚。
     """
-    template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
-    if template is None or not template.enabled:
-        # 模板注册表缺失/禁用属于启动配置错误：用户创建返回 5xx 并整体回滚。
-        raise RuntimeError(
-            f"默认策略模板不可用，用户创建已回滚（template_key={default_strategies.DEFAULT_TEMPLATE_KEY}）"
-        )
     owner_id = int(user.id)
-    # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额（R-22）。
-    await lock_user_quota(session, owner_id)
-    existing = (
-        await session.execute(
-            select(Strategy)
-            .where(
-                Strategy.owner_id == owner_id,
-                Strategy.source_template_key == template.key,
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if existing is not None:
-        if user.default_strategy_seeded_at is None:
-            user.default_strategy_seeded_at = datetime.now(UTC)
-        return strategy_brief(existing)
     if user.default_strategy_seeded_at is not None:
-        # 已 seed 过但副本被用户删除：禁止 lazy seed / 重建（INV-B7-S05）。
         return None
-    # 默认副本是普通 CODE 策略（不是只读 LEGACY）：新用户可直接回测/扫描。
-    prepared = prepare_template_contract(template, universe=None, params=None)
+    # 与配额/重复提交共用 per-user advisory lock；seed 不检查配额。
+    await lock_user_quota(session, owner_id)
+    prepared = prepare_default_strategy_contract()
     schema, _ = reserve_risk_schema(prepared.params_schema)
     strategy = Strategy(
         strategy_id=f"stg-{uuid.uuid4().hex[:12]}",
-        name=template.name,
+        name=default_strategies.DEFAULT_STRATEGY_NAME,
         owner_id=owner_id,
         type="USER",
         universe=plan_static_symbols(prepared.plan),
-        code=prepared.code or template.code,
+        code=prepared.code or "",
         params_schema=schema,
         current_version=1,
         status="READY",
-        source_template_key=template.key,
     )
     session.add(strategy)
     await session.flush()
@@ -365,7 +253,7 @@ async def seed_default_strategy(
             code=prepared.code,
             code_hash=prepared.code_hash,
             params_schema=schema,
-            changelog=SEED_COPY_CHANGELOG,
+            changelog="初始版本",
             kind=prepared.kind,
             plan=prepared.plan,
             plan_schema_version=prepared.plan_schema_version,
@@ -377,11 +265,7 @@ async def seed_default_strategy(
         AuditLog(
             action="strategy.seed_default",
             actor=actor_name,
-            detail={
-                "strategy_id": strategy.strategy_id,
-                "owner_id": owner_id,
-                "template_key": template.key,
-            },
+            detail={"strategy_id": strategy.strategy_id, "owner_id": owner_id},
         )
     )
     await session.flush()
@@ -410,25 +294,6 @@ async def list_strategies(*, owner_id: int | None = None, all_owners: bool = Fal
             data["updated_at"] = (updated.get(row.id) or row.created_at).isoformat()
             out.append(data)
         return out
-
-
-async def get_default_strategy(*, owner_id: int) -> dict[str, Any] | None:
-    """用户默认策略（seed 的模板副本）；无副本返回 None。"""
-    async with database.session() as session:
-        row = (
-            await session.execute(
-                select(Strategy)
-                .where(
-                    Strategy.owner_id == owner_id,
-                    Strategy.source_template_key == default_strategies.DEFAULT_TEMPLATE_KEY,
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if row is None:
-            return None
-        strategy_id = row.strategy_id
-    return await get_strategy(strategy_id, owner_id=owner_id, is_admin=False)
 
 
 async def get_strategy(strategy_id: str, *, owner_id: int | None = None, is_admin: bool = True) -> dict[str, Any]:
@@ -463,7 +328,7 @@ async def delete_strategy(
 ) -> dict[str, Any]:
     """C14：显式检查实例/进行中回测后删除策略与版本（禁止依赖 ORM 级联删实例）。
 
-    策略删除要求实例数为 0；R-22 起只有 PENDING/RUNNING 回测阻塞删除，
+    策略删除要求实例数为 0；只有 PENDING/RUNNING 回测阻塞删除，
     COMPLETED/SUCCEEDED/FAILED/CANCELLED 等历史回测不阻塞——回测报告已保存
     策略名与参数快照，删除策略不影响历史报告可读性。
     ``strategy_logs`` 只按 ``instance_id`` 关联，因此新日志已在实例删除时清理，

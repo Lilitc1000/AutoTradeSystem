@@ -157,8 +157,8 @@ async def main() -> None:
             user.password_hash = hash_password(password)
             user.role = "admin"
             action = "updated"
-        # B7 / R-22 INV-S08：E2E 账号与 create_user/bootstrap 共用同一 seed 服务；
-        # 已 seed 且副本被删除时不会重建（seed 函数内保证）。
+        # E2E 账号与 create_user/bootstrap 共用同一 seed 服务；
+        # 已 seed 且默认策略被删除时不会重建（seed 函数内保证）。
         await seed_default_strategy(session, user, actor_name=username)
     print(f"E2E user {action}: {username}")
 

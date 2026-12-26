@@ -370,8 +370,8 @@ class TestCodeOpenLotsAndProtection:
         ]
         assert rejected
 
-    def test_default_template_still_creates_and_runs(self) -> None:
-        """默认模板（SMA 金叉 + ATR 止损）在 SDK v2 下仍可创建/运行。"""
+    def test_default_strategy_code_still_creates_and_runs(self) -> None:
+        """新用户默认 seed 的策略代码（SMA 金叉 + ATR 止损）在 SDK v2 下仍可运行。"""
         from futures_trading.trading.application.strategy.default_strategies import (
             TREND_ATR_CODE,
         )
@@ -401,7 +401,7 @@ class TestCodeOpenLotsAndProtection:
         assert isinstance(runtime, CodeLiveRuntime)
         result = runtime.replay()
         opens = [intent for intent in result.intents if intent.action == "OPEN"]
-        assert opens, "默认模板应产生开仓 intent"
+        assert opens, "默认策略应产生开仓 intent"
         assert opens[0].stop_loss_price is not None
         assert opens[0].quantity > 0
 

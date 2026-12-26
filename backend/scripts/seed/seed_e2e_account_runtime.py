@@ -161,7 +161,7 @@ async def _strategy_pk(session, owner_id: int) -> int:
         .first()
     )
     if pk is None:
-        raise SystemExit("缺少默认策略副本（seed_e2e_user/seed 用户应已创建）")
+        raise SystemExit("缺少默认策略（seed_e2e_user/seed 用户应已创建）")
     return int(pk)
 
 

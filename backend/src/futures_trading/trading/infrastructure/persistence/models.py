@@ -199,23 +199,10 @@ class Strategy(Base):
     # 历史行由 migration 回填 MAX(version)，新建策略在 create_strategy 写首版。
     current_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
-    # R-22：来源模板 key（seed 与常用策略创建写入；直接创建为 NULL）。
-    # 部分唯一索引保证同一用户同一模板最多一份副本（删除后可主动再建）。
-    source_template_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     versions: Mapped[list[StrategyVersion]] = relationship(
         back_populates="strategy", cascade="all, delete-orphan", order_by="StrategyVersion.version"
-    )
-
-    __table_args__ = (
-        Index(
-            "uq_strategies_owner_template_key",
-            "owner_id",
-            "source_template_key",
-            unique=True,
-            postgresql_where=text("source_template_key IS NOT NULL"),
-        ),
     )
 
 

@@ -41,19 +41,13 @@ type PreviewMode = "ready" | "empty" | "error" | "not_ready" | "stale" | "deferr
 interface WizardMockState {
   previewBodies: { policy: Record<string, unknown> }[];
   createBodies: Record<string, unknown>[];
-  templateRequests: string[];
   previewMode: PreviewMode;
   resolvePreview: (() => Promise<void>) | null;
 }
 
 async function ruE2eInstallWizardMocks(page: Page): Promise<WizardMockState> {
-  const state: WizardMockState = { previewBodies: [], createBodies: [], templateRequests: [], previewMode: "ready", resolvePreview: null };
+  const state: WizardMockState = { previewBodies: [], createBodies: [], previewMode: "ready", resolvePreview: null };
   await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: RU_E2E_INSTRUMENTS }));
-  // 向导不应再请求模板接口；若回归则记录请求供用例断言，同时返回空清单避免误走真实数据。
-  await page.route("**/api/strategies/templates**", (route) => {
-    state.templateRequests.push(route.request().url());
-    return route.fulfill({ json: { templates: [] } });
-  });
   await page.route("**/api/universe/preview", async (route) => {
     const body = route.request().postDataJSON() as { policy: Record<string, unknown> };
     state.previewBodies.push(body);
@@ -123,7 +117,7 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
 
   test("常用策略来源仅三种预设：不展示模板选项，也不请求模板接口", async ({ page }) => {
     await login(page);
-    const state = await ruE2eInstallWizardMocks(page);
+    await ruE2eInstallWizardMocks(page);
     await ruE2eOpenWizard(page, "E2E 常用预设来源");
 
     await expect(page.getByText("常用策略来源")).toBeVisible();
@@ -139,7 +133,6 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     await options.filter({ hasText: "预设 · 方向+触发" }).click();
     await expect(sourceSelect).toContainText("预设 · 方向+触发");
     await expect(page.getByTestId("wizard-preset-direction")).toHaveClass(/active/);
-    expect(state.templateRequests).toHaveLength(0);
   });
 
   test("自动来源切换、参考名单校验刷新、确认摘要与提交自动计划（无 symbols）", async ({ page }) => {
@@ -237,7 +230,6 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     await expect(page).toHaveURL(/\/strategies\/e2e-auto-strat$/);
     await expect(page.getByTestId("strategy-auto-universe")).toBeVisible();
     await expect(page.getByTestId("version-auto-tag")).toContainText("自动跟踪");
-    expect(state.templateRequests).toHaveLength(0);
   });
 
   test("UI 截图：自动条件/加载/参考名单/旧结果/权限提示/校验错误（1440/760）", async ({ page }) => {

@@ -90,7 +90,6 @@ test.describe("F-102 双击只产生一次写请求", () => {
         },
       }),
     );
-    await page.route(/\/api\/strategies\/templates$/, (route) => route.fulfill({ json: { templates: [] } }));
     await page.route(/\/api\/strategies\/ir\/validate$/, (route) =>
       route.fulfill({
         json: {

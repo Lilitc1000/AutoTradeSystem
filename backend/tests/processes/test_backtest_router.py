@@ -53,11 +53,15 @@ def _wire(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:
     monkeypatch.setattr(backtest_service, "database", db)
     patch_strategy_service_db(monkeypatch, db)
 
-    async def _default(*, owner_id: int) -> dict[str, Any]:
-        del owner_id
+
+def _use_fake_strategy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """让显式 strategy_id 解析到内存 CODE 快照（不落库）。"""
+
+    async def _fake_get(strategy_id: str, **_kwargs: Any) -> dict[str, Any]:
+        assert strategy_id == "stg-default"
         return _code_strategy()
 
-    monkeypatch.setattr(backtest, "get_default_strategy", _default)
+    monkeypatch.setattr(backtest, "get_strategy", _fake_get)
 
 
 async def _list(
@@ -373,6 +377,16 @@ class TestCreateJobDefaultVersion:
         )
         return _user(user_id), strategy["strategy_id"]
 
+    async def test_missing_strategy_id_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+        _wire(monkeypatch, db)
+        with pytest.raises(HTTPException) as exc:
+            await backtest.create_job(
+                backtest.JobRequest(symbols=["rb"], signal_intervals=["15m"]),
+                _user(8101),
+            )
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "STRATEGY_REQUIRED"
+
     async def test_missing_version_uses_current_version(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
         user, strategy_id = await self._seed_strategy(db)
@@ -437,15 +451,12 @@ class TestCreateJobDateRange:
             backtest.JobRequest(symbols=["rb"], start_date="2026-13-01")
 
     async def test_start_after_end_is_422(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def _default(*, owner_id: int) -> dict[str, Any]:
-            del owner_id
-            return _code_strategy()
-
-        monkeypatch.setattr(backtest, "get_default_strategy", _default)
+        _use_fake_strategy(monkeypatch)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_job(
                 backtest.JobRequest(
                     symbols=["rb"],
+                    strategy_id="stg-default",
                     signal_intervals=["15m"],
                     start_date=date(2026, 1, 10),
                     end_date=date(2026, 1, 5),
@@ -516,9 +527,11 @@ class TestRiskLimitsRequest:
         monkeypatch.setattr(backtest, "create_run", _fake_create)
         monkeypatch.setattr(backtest, "enqueue", _noop)
         monkeypatch.setattr(backtest, "record_audit", _noop)
+        _use_fake_strategy(monkeypatch)
         result = await backtest.create_job(
             backtest.JobRequest(
                 symbols=["rb"],
+                strategy_id="stg-default",
                 signal_intervals=["15m"],
                 risk_limits={
                     "daily_loss_limit_pct": "1.0",
@@ -580,9 +593,12 @@ class TestCreateJobRollAdjust:
         monkeypatch.setattr(backtest, "create_run", _fake_create)
         monkeypatch.setattr(backtest, "enqueue", _noop)
         monkeypatch.setattr(backtest, "record_audit", _noop)
+        _use_fake_strategy(monkeypatch)
 
         result = await backtest.create_job(
-            backtest.JobRequest(symbols=["rb"], signal_intervals=["15m"], roll_adjust="none"),
+            backtest.JobRequest(
+                symbols=["rb"], strategy_id="stg-default", signal_intervals=["15m"], roll_adjust="none"
+            ),
             _user(8101),
         )
         assert result["run_id"] == "bt-roll-adjust"
@@ -591,7 +607,7 @@ class TestCreateJobRollAdjust:
 
 
 def _scan_request(**overrides: Any) -> backtest.ScanRequest:
-    """扫描契约：多信号周期 + 单执行周期；策略可从请求或默认策略解析。"""
+    """扫描契约：多信号周期 + 单执行周期；strategy_id 必须显式传入。"""
     payload: dict[str, Any] = {
         "symbols": ["rb"],
         "signal_intervals": ["day"],
@@ -603,7 +619,7 @@ def _scan_request(**overrides: Any) -> backtest.ScanRequest:
 
 
 def _code_strategy() -> dict[str, Any]:
-    """默认/显式 CODE 策略的版本快照（供路由测试，不入库）。"""
+    """测试用 CODE 策略版本快照（供路由测试，不入库）。"""
     plan = {
         "schema_version": 1,
         "source": "form_generated",
@@ -636,7 +652,6 @@ def _code_strategy() -> dict[str, Any]:
         "name": "默认策略",
         "current_version": 1,
         "versions": [version],
-        "source_template_key": "DEFAULT_TREND_ATR",
     }
 
 
@@ -744,27 +759,8 @@ class TestScanStrategyDispatch:
         assert exc.value.status_code == 422
         assert exc.value.detail["code"] == "LEGACY_BACKTEST_READONLY"
 
-    async def test_default_strategy_used_when_absent(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_missing_strategy_id_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         _wire(monkeypatch, db)
-        captured = await self._wire_scan(monkeypatch)
-
-        async def _default(*, owner_id: int) -> dict[str, Any]:
-            del owner_id
-            return _code_strategy()
-
-        monkeypatch.setattr(backtest, "get_default_strategy", _default)
-        result = await backtest.create_scan(_scan_request(), _user(8301, "admin"))
-        assert captured["raw"]["strategy_id"] == "stg-default"
-        assert result["strategy_id"] == "stg-default"
-
-    async def test_no_default_strategy_is_422(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-        _wire(monkeypatch, db)
-
-        async def _none(*, owner_id: int) -> None:
-            del owner_id
-            return None
-
-        monkeypatch.setattr(backtest, "get_default_strategy", _none)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(_scan_request(), _user(8301, "admin"))
         assert exc.value.status_code == 422
@@ -773,10 +769,7 @@ class TestScanStrategyDispatch:
     async def test_structure_error_precedes_cost_model(self, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
         """设计 §5.1：结构/周期预检先于成本模型构建。"""
         _wire(monkeypatch, db)
-
-        async def _default(*, owner_id: int) -> dict[str, Any]:
-            del owner_id
-            return _code_strategy()
+        _use_fake_strategy(monkeypatch)
 
         called = False
 
@@ -785,11 +778,10 @@ class TestScanStrategyDispatch:
             called = True
             raise AssertionError("非法请求不应构建成本模型")
 
-        monkeypatch.setattr(backtest, "get_default_strategy", _default)
         monkeypatch.setattr(backtest, "build_job_cost_model", _should_not_build)
         with pytest.raises(HTTPException) as exc:
             await backtest.create_scan(
-                _scan_request(signal_intervals=["15m"], execution_interval="2h"),
+                _scan_request(strategy_id="stg-default", signal_intervals=["15m"], execution_interval="2h"),
                 _user(8301, "admin"),
             )
         assert exc.value.detail["code"] == "SCAN_EXECUTION_INTERVAL_INVALID"
