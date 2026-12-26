@@ -16,7 +16,7 @@ test("IR 规则页展示条件/状态机/下一根开盘", async ({ page }) => {
   await login(page);
 
   await page.goto(`/strategies/${STRATEGY_ID}`);
-  await expect(page.getByTestId("strategy-kind")).toContainText("IR");
+  await expect(page.getByTestId("strategy-kind")).toContainText("规则策略");
   const rules = page.getByTestId("strategy-rules");
   await expect(rules).toBeVisible();
   const card = page.getByTestId("rule-card-s1");

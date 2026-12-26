@@ -314,6 +314,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 期货通缓存（`D:\new_tdxqh\vipdoc\ds`）会滚动淘汰旧数据，盘后须及时合并进 `D:\ds`（merge_exec2.py 幂等）
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
 - 换月：canonical 事实表为 `roll_events_validated.json`（`canonical-mainmap-20261226`，schema_version=2；覆盖 2022-12-05～2026-12-28 全 1m 历史，TQ 主力映射 `main_contract_history` 切换 + 交易日首根 1m bar，1798 条 `main_contract_schedule`，独立审计 0 errors，详见 Q-10；旧 raw5m 事件/结果已替换、不可比）；旧 TQ 日线事件由 `build_roll_events.py` 生成，`roll_events.json` 仅 maintenance TQ staging、不读（validated 缺失也不回落 legacy）；**事件 `ts` 锚点 = 换月交易日可交易首根**——有夜盘品种前一日 21:00、无夜盘商品 09:00、CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）09:30；09:25 集合竞价**不生成事件**，复用旧 CFFEX 09:00/09:25 ts 时自动纠正为 09:30。历史 184 条 CFFEX 事件已于 2026-12-06 迁移为 09:30（备份 `data/backups/roll/cffex-0930-*`）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python。**2026-12-19 换月补全**：`fetch_contract_map.py --days` 默认从 800 提到 1500（`refresh_roll_data.py` 显式同传，常量同源 `contract_map_io.DEFAULT_HISTORY_DAYS`），映射/事件覆盖 2020-10→2026-12；节假日前夜无夜盘时事件锚点改为 roll_date 09:00/09:30（已修 16 条新事件并通过 15m/3m 校验；已有事件会复用旧 ts，后续新建事件仍按前一日 21:00 规则，需按无夜盘判定或复核）。旧 30 品种研究池 857 条事件全部 verified（历史口径）；旧样本换月感知复核见 `docs/research/archive/2022-2024-pdf-v2-robustness.md §7`；当前现实口径统一读 canonical `roll_events_validated.json`（TQ 主力映射 + 1m 首根；`roll_source="raw_5m"` 仅历史别名；旧 raw5m 协议/结果不可比、须重跑/重注册）
+- 换月计划异常/触发（Q-11）：迁移 `d9e0f1a2b3c4`（down_revision `b0c1d2e3f4a5`）为 `roll_plans` 增 `abnormal_reason` nullable，`trigger_source` 约束增 `live_preopen`；盘前正常计划 `live_preopen`/`abnormal_reason=null`，首段后 grace 补检 `PREOPEN_LATE_AFTER_FIRST_BAR`，16:30 normal 新建（非复用 preopen）`PREOPEN_MISSED_FALLBACK`，复用已有 preopen 计划不重标；API 返回 `abnormal_reason`，换月列表「异常」标签/详情中文原因；触发标签 `validated_event`→「盘后补检换月」、`live_preopen`→「盘前主力检测」。
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
 - **历史 1m 安全回填口径（2026-12-19）**：TDX 历史补全只允许向既有 `bars/1m` 与派生周期的**首根之前**补新 ts，既有行必须逐值不变；`import_tdx.py` 默认 `merge_fill_only` 是新行优先覆盖同 ts，不得直接用于“不得覆盖既有行情”的回填。本次复用 `build_symbol_anchored` + `build_intervals` 同口径聚合，先只读审计，再只写早于既有首根的缺失行（1m 新增 9,274,796 行/派生 6,181,663 行，既有 86 文件×8 周期逐值保持不变，备份 `backend/data/backups/tdx-history-20261219/bars_before`）。
   - TDX L8 历史起点因品种而异：旧 30 品种研究池（历史口径）中 2022-12-05 起仅 19 个（+si 2022-12-22 共 20）；2023-07-21/28 起 23 个，2023-08 起 26 个，2023-09-15 起 27 个；au/ag/sc 分钟历史仅从 2024-03-13/18 起，**全 30 品种 1m 自 2024-03-18 才齐**。
@@ -333,10 +334,10 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   交易日历不可用（无缓存且刷新失败）fail-closed 跳过当天（K-04）。交易日流程：pause tq_stream →
   `scripts/data/backfill.py --with-secondary`（只补 day/1m + 次主连 L7 的 1m，子进程
   `fetch_exhq.py --only-today`）→ resume → `verify_data.py --future-only` 门禁（未来日期即中止后续）
-  → **换月映射刷新 `refresh_roll_data.py`**（backfill/future 之后、build/contract_labels 之前；
+  → **换月映射刷新 `refresh_roll_data.py --no-validated-write`**（backfill/future 之后、build/contract_labels 之前；TQ 只更新 `roll_events.json` staging，`validate=SKIP`、不写 validated；
   `should_refresh_roll_map` 按“映射最新 < 当前交易日”即刷新，缺失/损坏立即刷新，不再只周一/落后>3 天；
   凭证判定与环境变量/`.devcontainer/.env` 统一，需要刷新但无凭证 → `roll_map=FAIL`（不 SKIP）；
-  刷新失败或本次新增/变更事件 `validate_unverified>0` → `roll_map=FAIL`/`roll_validate=FAIL`，
+  refresh 失败（`roll_map`/`roll_events`）→ `roll_map=FAIL`/`roll_events=FAIL`，
   build/dirty repair 可继续但 **fail-closed 跳过 contract_labels/integrity/lifecycle/verify 与换月检测**，
   避免用旧映射修标签/判定；刷新成功后在 finalize/build 前调用
   `backfill.py --tq-day-fallback-only --target-day <day>` 复查残留 day 缺口，失败只日志）→
@@ -352,11 +353,11 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   的空值属无证据历史，跳过不猜、不算失败；apply 后仍“来源已知 + contract 非空 + series 空”即非零退出
   → 维护 `series=FAIL` 并跳过 lifecycle/verify）
   → **末根/末桶完整性门禁 `_integrity_gate`**（1m 末根与全部分钟周期最后桶缺失即 FAIL，跳过 lifecycle/verify）
-  → `lifecycle.py --interval min1 --days 7 --apply` → `verify_data.py --cross`；
+  → `lifecycle.py --interval min1 --days 7 --apply` → **canonical 重建 `scripts/data/rebuild_roll_events_canonical.py --apply`**（结果键 `roll_canonical`；refresh 不再写 validated；安全门：映射品种缺 1m 或旧 canonical 有事件而本次无映射/事件默认 fail-closed、显式 `--allow-prune` 才清理；临时文件+`os.replace`，失败旧 validated/meta 保留；失败即 core fail 并跳过 roll_detect）→ `verify_data.py --cross`；
   backfill 或 future 门禁失败会跳过 build/lifecycle，integrity 失败会跳过 lifecycle/verify，
   不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合。
   `verify_data.py --cross` 失败（含单品种 day 缺口）仍使维护返回 FAIL（不假绿），但**不再
-  阻断换月检测**（roll_map 刷新成功时继续 `roll_detect`）；映射刷新/validated 不可用仍
+  阻断换月检测**（roll_map 刷新与 roll_canonical 重建均成功时继续 `roll_detect`）；映射刷新或 canonical 重建失败仍
   fail-closed 不判定；roll_detect 异常只记日志/写 P1，不影响核心维护返回
 - **收盘后短窗口末根补拉**（maintenance 进程内，与 16:30 共用调度循环，不新增容器）：收盘时点
   `11:30/15:00/15:15/23:00/01:00/02:30` 后 **+30s 首次**执行 `finalize_last_bar.py`；失败/仍有

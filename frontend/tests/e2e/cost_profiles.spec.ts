@@ -409,7 +409,7 @@ test.describe("成本配置页：空态与错误态", () => {
 
     await expect(page.getByTestId("cost-empty")).toBeVisible();
     await expect(page.getByTestId("cost-empty")).toContainText("还没有任何品种的成本配置");
-    await expect(page.getByTestId("cost-empty")).toContainText("将阻断");
+    await expect(page.getByTestId("cost-empty")).toContainText("会被阻断");
     await expect(page.getByTestId("cost-partial-warning")).toContainText("尚未配置成本版本");
     await expect(page.getByTestId("cost-row")).toHaveCount(0);
     await expect(page.getByTestId("cost-summary")).toContainText("未配置 4");

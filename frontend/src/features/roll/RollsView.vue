@@ -15,6 +15,7 @@
 import { NAlert, NButton, NCard, NCheckbox, NDrawer, NDrawerContent, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NSpin, NTag } from "naive-ui";
 import OrderConfirmModal from "../../components/OrderConfirmModal.vue";
 import { severityLabel } from "../../lib/status_text";
+import { abnormalReasonLabel } from "./lib/roll_display";
 import { useRollsPage } from "./composables/useRollsPage";
 
 const {
@@ -220,7 +221,19 @@ const {
                     {{ statusLabel(row.status) }}
                   </n-tag>
                 </td>
-                <td class="dim">{{ triggerLabel(row.trigger_source) }}</td>
+                <td class="dim">
+                  {{ triggerLabel(row.trigger_source) }}
+                  <n-tag
+                    v-if="row.abnormal_reason"
+                    size="tiny"
+                    :bordered="false"
+                    type="warning"
+                    :title="abnormalReasonLabel(row.abnormal_reason)"
+                    data-testid="rolls-abnormal-tag"
+                  >
+                    异常
+                  </n-tag>
+                </td>
                 <td class="dim num">{{ formatTime(row.detected_at) }}</td>
                 <td class="dim num">{{ formatTime(row.target_exec_bar_ts) }}</td>
                 <td class="error-cell" :title="row.last_error ?? undefined">
@@ -281,6 +294,9 @@ const {
                 </n-tag>
                 <n-tag size="small" :bordered="false">
                   {{ triggerLabel(detail.trigger_source) }}
+                </n-tag>
+                <n-tag v-if="detail.abnormal_reason" size="small" :bordered="false" type="warning" data-testid="rolls-detail-abnormal-tag">
+                  异常：{{ abnormalReasonLabel(detail.abnormal_reason) }}
                 </n-tag>
               </div>
 

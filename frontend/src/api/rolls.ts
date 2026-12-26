@@ -76,6 +76,8 @@ export interface RollPlanView {
   new_contract: string;
   direction: RollDirection;
   trigger_source: string;
+  /** 盘前漏检/首段后补检异常标记；正常盘前计划为 null。 */
+  abnormal_reason?: string | null;
   status: RollPlanStatus;
   ownership_kind: "STRATEGY" | "MANUAL" | "MIXED";
   planned_qty: string;

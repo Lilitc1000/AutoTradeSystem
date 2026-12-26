@@ -187,7 +187,7 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
     const bound = page.locator(".instance-row").filter({ hasText: "bound-1" });
     await bound.getByRole("button", { name: "日志" }).click();
     const modal = page.locator(".n-modal").filter({ hasText: "运行日志" });
-    await expect(modal.getByText("待执行信号 信号已取消")).toBeVisible();
+    await expect(modal.getByText("待执行信号已取消")).toBeVisible();
     await expect(modal.getByText(/PENDING/)).toHaveCount(0);
   });
 
@@ -242,7 +242,7 @@ test.describe("策略库：实例绑定账号（B-016）", () => {
 
     await openInstancesTab(page);
     const bound = page.locator(".instance-row").filter({ hasText: "bound-1" });
-    await expect(bound.getByTestId("instance-rolling-tag")).toHaveText("ROLLING");
+    await expect(bound.getByTestId("instance-rolling-tag")).toHaveText("换月中");
     await expect(bound.getByTestId("instance-roll-link")).toHaveText("最近移仓计划");
 
     await bound.getByTestId("instance-roll-link").click();

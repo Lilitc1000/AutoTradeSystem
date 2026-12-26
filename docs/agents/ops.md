@@ -199,92 +199,67 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
    不清 `1m` 主历史**（模块 docstring 的「tick/1m 清理」是旧描述）
 7. **策略实例**：strategy_core supervisor 状态；worker 崩溃退避 4/8/16/30s 属设计行为；
    单 worker 内存上限 512MB
-8. **换月映射新鲜度**：`backend/data/main_contract_history.json` 的最新日期是否覆盖当前交易日；
-   先看 maintenance 日志的 `roll_map=OK/SKIP/FAIL`、`validate=OK/SKIP/FAIL` 与
-   `roll_validate=OK/FAIL`（F-94 已自动刷新；映射刷新失败或本次新增事件未验证都会阻断
-   contract_labels/roll_detect）；
-   自动刷新失败或需立即刷新时，按下方「换月映射维护」手工兜底处理
+8. **换月映射新鲜度**：`backend/data/main_contract_history.json` 最新日期是否覆盖当前交易日；
+   先看 maintenance 日志 `roll_map=OK/SKIP/FAIL`、`roll_events=OK/FAIL`、`validate=SKIP`（`--no-validated-write`）
+   与 `roll_canonical=OK/FAIL`；映射刷新失败会阻断 contract_labels/roll_detect，canonical 重建失败会使 core 失败并
+   跳过 roll_detect。另看换月列表/详情「异常」标签与 trade_gateway 日志「盘前换月检测有事件但未建计划…observations=」告警；
+   自动刷新失败、canonical 重建失败或需立即刷新时，按下方「换月映射维护」手工兜底处理
 
-## 换月映射维护（自动刷新 + 手工兜底，owner=ops）
+## 换月映射维护（自动刷新 + canonical 重建 + 手工兜底，owner=ops）
 
-换月映射由 maintenance 自动刷新（F-94）：**在 backfill/future 门禁通过后、build/contract_labels/
-consistency 之前**调用 `scripts/data/refresh_roll_data.py`，保证后续 contract 标签用当天新映射修复。
-`processes/maintenance.py` docstring 与本 SOP 一致。
+换月映射由 maintenance 自动刷新（F-94）：在 backfill/future 门禁通过后、build/contract_labels/consistency 之前调用
+`scripts/data/refresh_roll_data.py --no-validated-write`；并在 lifecycle 之后、最终 verify 之前执行
+`rebuild_roll_events_canonical.py --apply`（结果键 `roll_canonical`）。TQ 事件只作 `roll_events.json` staging，不再直接写
+`roll_events_validated.json`，避免整品种 TQ 事件列表覆盖 canonical。
 
 - 触发条件（任一，满足即刷新）：
   - 映射最新日期 < **当前交易日**（每个交易日 16:30 都刷新到当天；不再只周一/落后>3 天）；
-  - 映射文件缺失/不可读（立即刷新）。
+  - 映射文件缺失/不可读（立即刷新）；
   - 环境变量 `ATS_AUTO_ROLL_MAP=0`（false/no/off）可禁用自动刷新（默认启用）。
-- 自动步骤（`refresh_roll_data.py` 编排；在 maintenance 中位于 build 之前）：
-  1. `fetch_contract_map.py` 刷新 tqsdk KQ.m 主力映射 → `main_contract_history.json`
-     （与旧映射**增量合并**，旧品种/日期保留；需 `TQ_USER`/`TQ_PASS`；**需要刷新但无凭证**
-     时 `roll_map=FAIL`，不 SKIP）；
-  2. `build_roll_events.py --symbols all` 用 **TQ 具体合约日线 open** 增量补充换月事件 →
-     `roll_events.json`（先读旧文件再合并，缺日线/缺日历的品种保留旧事件并记入
-     `skipped`，汇总行带 `roll_events_skipped=N`，不用 OK 掩盖；L7/L8 仅离线校验，
-     不在生产主路径）；
-  3. `validate_roll_events.py --symbols <changed_symbols> --merge-validated` 只校验本次
-     新增/变更品种并合并进 `roll_events_validated.json`（回测优先加载；需 TQ 凭证；
-     **有变更但无凭证**时 `validate=SKIP` 且 `roll_validate=FAIL`，不静默放行）。**不再自动全量
-     `--no-resume`**：真实全量会超时，导致新增换月永远进不了
-     validated；全量模式仅保留给手工兜底。**旧历史 unverified 不重评**：只检查本次
-     changed/added 事件；本次仍有未验证时记 `roll_validate=FAIL`。
-- 凭证判定：环境变量 `TQ_USER`/`TQ_PASS` 优先，缺省读 `.devcontainer/.env`（与
-  `build_roll_events.py` 同源，只读不打印）；编排会把读到的凭证注入子进程 env，
-  避免“编排判无凭证、子脚本却能读 .env”的分裂。有 `.env` 凭证的正常场景不得误判为 FAIL。
-- 失败语义：任一步失败都保留旧文件、不清空/不覆盖半成品；validate 失败或本次新增/变更
-  事件未验证都会恢复调用前的 validated 内容（tmp + 原子替换），`roll_events.json`
-  全程只读；失败不会静默当成功。maintenance 通过 `--status-json` 透传真实子状态，日志为
-  `roll_map=... roll_events=... validate=... roll_validate=... [roll_events_skipped=N]
-  [validate_unverified=N]`（内部 SKIP 不记成 OK）。**刷新失败或 roll_validate=FAIL 时
-  fail-closed**：build/dirty repair 可继续，但跳过 contract_labels/integrity/lifecycle/
-  verify 与换月检测，维护返回失败；不得用旧映射修标签或做换月判定。
+- 自动步骤：
+  1. `refresh_roll_data.py --status-json ... --no-validated-write`：`fetch_contract_map.py` 刷新 TQ KQ.m 主力映射 →
+     `main_contract_history.json`（增量合并）；`build_roll_events.py --symbols all` 用 TQ 具体合约日线 open 增量补充 staging
+     `roll_events.json`；validate 跳过（`validate=SKIP`），**不写 validated**。需要刷新但无凭证 → `roll_map=FAIL`；凭证只从 env /
+     `.devcontainer/.env` 只读注入，不打印。
+  2. maintenance 在 `lifecycle.py --interval min1 --days 7 --apply` 之后、`verify_data.py --cross` 之前执行
+     `python3 scripts/data/rebuild_roll_events_canonical.py --apply`（结果键 `roll_canonical`）：由 `main_contract_history` + 全部 1m
+     重建 canonical（`canonical-mainmap-20261226`，2022-12-05～2026-12-28，1798 条 `main_contract_schedule`，86 个有 1m 品种 / 85 有事件，
+     独立审计 0 errors）。
+- 失败/安全门：
+  - refresh 失败（`roll_map=FAIL` 或 `roll_events=FAIL`）→ 保留旧文件并 fail-closed 跳过 contract_labels/integrity/lifecycle/verify 与 roll_detect；
+  - canonical 重建失败（映射品种缺 1m、旧 canonical 有事件而本次无映射/无事件、脚本异常）→ core 失败并跳过 roll_detect；
+    安全门默认 fail-closed 拒绝写盘，只有显式 `--allow-prune` 才允许清理旧 canonical 品种；写入用临时文件 + `os.replace`，
+    失败时旧 `roll_events_validated.json`/`roll_events_meta.json` 原样保留；
+  - `verify_data.py --cross` 失败仍使维护返回 FAIL（不假绿），但不再阻断 roll_detect（roll_map 刷新与 roll_canonical 重建均成功时）；
+    roll_detect 异常只记日志/写 P1，不影响核心维护返回。
+  - 日志关键键：`roll_map=... roll_events=... validate=SKIP ... roll_canonical=OK/FAIL`。
+- 手工兜底（自动刷新失败、需立即刷新或 canonical 重建失败；仅修事实表/映射，不直接建计划）：
+  - **保留 16:30 自动移仓与兜底，不转人工、不关闭**。正常 preopen 漏检由 16:30 normal 自动兜底并标
+    `PREOPEN_MISSED_FALLBACK`，无需人工建计划。
+  - 执行前按「备份与恢复」门禁备份 `main_contract_history.json`、`roll_events.json`、`roll_events_validated.json`、`roll_events_meta.json`
+    并记录 SHA256；重建脚本 `--apply` 也会写前备份到 `backend/data/backups/roll/...`。
+  - 命令（容器内，backend 目录；fetch 需 `TQ_USER`/`TQ_PASS`）：
 
-### 手工兜底
+    ```bash
+    PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 1500
+    PYTHONPATH=src python3 scripts/data/refresh_roll_data.py --force-map --no-validated-write
+    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py            # dry-run：看 coverage/audit
+    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py --apply    # 写 validated+meta（先备份）
+    ```
 
-适用：自动刷新失败、需立即刷新、或回测报告 `roll_mapping_exceptions` 非空 /
-`roll_unverified > 0` / 换月当日异常跳变。
-
-- 维护对象：`backend/data/main_contract_history.json`（tqsdk KQ.m 主力映射）、
-  `backend/data/roll_events.json`（TQ 具体合约日线 open 换月事件；L7/L8 仅作
-  离线校验/补数据）；若存在 `roll_events_validated.json`（回测优先加载），同批核对并纳入备份。
-- 执行前：按「备份与恢复」门禁备份现有 JSON（三个，validated 可选；不可逆覆盖写），记录 SHA256：
-
-```bash
-cd /workspace/backend
-TS=$(date +%Y%m%d-%H%M%S); BK=data/backups/roll-mapping-$TS
-mkdir -p "$BK" && cp -p data/main_contract_history.json data/roll_events.json "$BK"/
-[ -f data/roll_events_validated.json ] && cp -p data/roll_events_validated.json "$BK"/
-sha256sum "$BK"/*.json | tee "$BK"/SHA256SUMS
-```
-
-- 执行（容器内，backend 目录；fetch 需 `TQ_USER`/`TQ_PASS` 已注入）：
-
-```bash
-PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 1500
-PYTHONPATH=src python3 scripts/data/build_roll_events.py   # TQ 具体合约日线 open（默认 --symbols all 全量）
-PYTHONPATH=src python3 scripts/data/validate_roll_events.py --no-resume  # 需 TQ 凭证；可 --symbols 分批
-```
-
-  也可直接跑编排（手工触发一次完整自动流程）：
-  `PYTHONPATH=src python3 scripts/data/refresh_roll_data.py [--force-map] [--dry-run]`。
-  `fetch_contract_map.py` 默认 `--days 1500`（约 6 年；2026-12 时覆盖到 2020-10），`refresh_roll_data.py` 也会显式传同一常量；
-  **勿退回 800**：800 个交易日会把映射截到 2023-07 前后，2022-12→2023-07 的换月事件全部缺失（2026-12-19 已实测并补全，旧样本按新口径重跑见研究文档 §7）。
-
-  注意：fetch 默认**增量合并**（旧品种/日期保留，损坏旧文件时 fail-closed 不覆盖）；
-  build 先读旧文件再合并，缺 TQ 日线/缺交易日的品种保留旧事件；
-  分批 validate 可省略 `--no-resume`（未点名品种沿用旧结果），但一旦 roll_events 有
-  新增事件，**全量重校验必须加 `--no-resume`**，否则新增事件会被旧 validated 覆盖。
-
-- 执行后证据（落 `/tmp/ats-agent/` 或 `backend/data/acceptance/<日期>/roll-mapping/`）：
-  1. 命令与退出码、备份目录 + SHA256；
-  2. 映射最新日期 = 当前交易日或最近已收盘交易日：
-     `python3 -c 'import json;m=json.load(open("data/main_contract_history.json"));print({k:max(v) for k,v in m.items()})'`；
-  3. `roll_events.json` 品种数/事件数不少于备份：
-     `python3 -c 'import json;d=json.load(open("data/roll_events.json"));print(len(d), sum(len(v) for v in d.values()))'`；
-  4. 异常品种按 10~15 品种分批跑 `scripts/data/validate_roll_events.py`，重跑回测确认
-     `roll_mapping_exceptions` 清零或已在 `backend/config/roll_mapping_overrides.json` 显式登记。
-- 回滚：用备份覆盖三个 JSON（含 validated 变体）；已在跑的回测任务不会重读文件，需重新提交。
+    `--allow-prune` 仅在确认要清理“旧 canonical 有事件、本次无映射/1m 事件”的品种时加；默认 fail-closed。
+  - 执行后证据：命令退出码、备份目录+SHA256；`roll_events_meta.json`（schema_version/version/coverage/audit：0 errors）；
+    `roll_events_validated.json` 事件数/品种数与备份对比；maintenance 日志 `roll_canonical=OK`；重启/重载 `maintenance` 确认下轮自动流程。
+    回滚：用备份覆盖 validated/meta（或整个 roll 备份目录）；已在跑的回测不重读文件，需重新提交。
+- 换月异常 / 盘前告警排查（Q-11）：
+  - 列表/详情「异常」标签：`PREOPEN_MISSED_FALLBACK`=「盘前漏检，16:30 盘后补检（晚于首段）」；
+    `PREOPEN_LATE_AFTER_FIRST_BAR`=「首段后补检（晚于首段）」；触发标签 `live_preopen`=「盘前主力检测」、
+    `validated_event`=「盘后补检换月」。正常盘前计划 `abnormal_reason=null`；16:30 复用 preopen 计划不重标。
+  - trade_gateway 日志 `盘前换月检测有事件但未建计划（检查 TQ 快照/CTP 对账/账号就绪）：events=... observations=...`：
+    依次查 TQ 实时主力快照、CTP 对账/账号/会话就绪、是否处于首段前 35min 至首段后 5min（本地小时 8/9/20/21）、
+    长假后首日首段是否按 gap 2/4+ 取日盘 09:00/CFFEX 09:30（不是前一夜 21:00）；正常仅在无快照/旧映射缺失/非首段时跳过，
+    漏检由 16:30 normal 自动兜底并标异常。
+  - 真实 TQ/CTP T3 未做；不得因看到 16:30 兜底计划/异常标签就宣称 live 与回测同刻。
 
 ## 容量规划
 

@@ -319,6 +319,41 @@ test.describe("换月计划页", () => {
     expect(errors).toEqual([]);
   });
 
+  test("盘前计划与盘后漏检兜底计划显式区分并标异常", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await login(page);
+    await installAccountMock(page);
+    await installRollsMock(
+      page,
+      baseState([
+        mockPlan({
+          plan_id: "roll-e2e-preopen",
+          status: "WAITING_EXEC_BAR",
+          trigger_source: "live_preopen",
+          abnormal_reason: null,
+        }),
+        mockPlan({
+          plan_id: "roll-e2e-fallback",
+          status: "WAITING_EXEC_BAR",
+          trigger_source: "validated_event",
+          abnormal_reason: "PREOPEN_MISSED_FALLBACK",
+        }),
+      ]),
+    );
+    await page.goto("/rolls");
+
+    await expect(page.getByTestId("rolls-row")).toHaveCount(2);
+    await expect(page.getByText("盘前主力检测")).toBeVisible();
+    await expect(page.getByText("盘后补检换月")).toBeVisible();
+    const abnormalTag = page.getByTestId("rolls-abnormal-tag");
+    await expect(abnormalTag).toHaveCount(1);
+    await expect(abnormalTag).toHaveAttribute("title", "盘前漏检，16:30 盘后补检（晚于首段）");
+
+    await page.getByTestId("rolls-row").filter({ hasText: "盘后补检换月" }).getByTestId("rolls-detail").click();
+    await expect(page.getByTestId("rolls-detail-abnormal-tag")).toContainText("异常：盘前漏检，16:30 盘后补检（晚于首段）");
+    expect(errors).toEqual([]);
+  });
+
   test("加载失败时保留错误态，不冒充空态", async ({ page }) => {
     const errors = collectPageErrors(page);
     await login(page);

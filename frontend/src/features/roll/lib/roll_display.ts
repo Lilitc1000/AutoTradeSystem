@@ -53,9 +53,14 @@ const LEG_GROUP_LABELS: Record<string, string> = {
   MANUAL: "手工/系统外仓",
 };
 const TRIGGER_LABELS: Record<string, string> = {
-  validated_event: "16:30 换月事件",
+  validated_event: "盘后补检换月",
+  live_preopen: "盘前主力检测",
   manual: "手工创建",
   backtest: "回测",
+};
+const ABNORMAL_REASON_LABELS: Record<string, string> = {
+  PREOPEN_MISSED_FALLBACK: "盘前漏检，16:30 盘后补检（晚于首段）",
+  PREOPEN_LATE_AFTER_FIRST_BAR: "首段后补检（晚于首段）",
 };
 const OWNERSHIP_LABELS: Record<string, string> = {
   STRATEGY: "策略",
@@ -151,6 +156,11 @@ export function directionLabel(direction: string): string {
 
 export function triggerLabel(trigger: string): string {
   return TRIGGER_LABELS[trigger] ?? trigger;
+}
+
+/** 异常标记文案：盘前漏检/晚检必须显式展示，不冒充正常换月。 */
+export function abnormalReasonLabel(reason: string): string {
+  return ABNORMAL_REASON_LABELS[reason] ?? reason;
 }
 
 export function ownershipLabel(kind: string): string {
