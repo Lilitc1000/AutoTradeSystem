@@ -59,6 +59,61 @@ from .strategy_core_types import (
 )
 
 
+def _scan_live_history_freshness(live: LiveInstance) -> tuple[set[str], list[str], str | None]:
+    """同步扫描 live 相关 dirty：返回 ``(stale_symbols, failure_messages, read_error)``。
+
+    ``_assert_live_history_fresh``（static/旧路径，整实例 fail-closed）与
+    ``_live_history_freshness``（auto 分类：staged defer / 既有成员 blocked）共用同一口径。
+    """
+    timeframes = set(live.evaluation_timeframes) | {live.execution_timeframe}
+    allowed_derived = {timeframe for timeframe in timeframes if timeframe in DERIVED_INTERVALS}
+    symbols = set(live.symbols)
+    stale: set[str] = set()
+    messages: list[str] = []
+    try:
+        entries = read_dirty_entries_strict()
+    except Exception as exc:
+        logging.getLogger(__name__).exception("读取历史脏标记失败，无法确认历史新鲜度")
+        return set(symbols), [], str(exc)
+    relevant: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        symbol = str(entry.get("symbol") or "").strip()
+        interval = str(entry.get("late_interval") or "").strip()
+        if symbol not in symbols:
+            continue
+        if interval != "1m" and interval not in timeframes:
+            continue
+        relevant.setdefault(symbol, []).append(entry)
+    for symbol in sorted(relevant):
+        symbol_entries = relevant[symbol]
+        affected: set[str] = set()
+        for entry in symbol_entries:
+            interval = str(entry.get("late_interval") or "").strip()
+            if interval == "1m":
+                affected.update(allowed_derived)
+            elif interval in DERIVED_INTERVALS:
+                affected.add(interval)
+        scope = ",".join(sorted(affected)) or "无派生周期"
+        try:
+            issues = entries_consistency_issues(
+                symbol,
+                symbol_entries,
+                allowed_intervals=timeframes,
+                now=datetime.now(),
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).exception("历史派生一致性校验异常 symbol=%s timeframe=%s", symbol, scope)
+            stale.add(symbol)
+            messages.append(f"历史派生一致性校验异常，拒绝启动预热（symbol={symbol} timeframe={scope}）：{exc}")
+            continue
+        if issues:
+            stale.add(symbol)
+            messages.append(
+                f"历史派生尚未修复一致，拒绝启动预热（symbol={symbol} timeframe={scope} 首个不一致：{issues[0]}）"
+            )
+    return stale, messages, None
+
+
 class _StrategyBarsBase:
     logger: logging.Logger
     _live_bar_selectors: dict[str, LiveBarSelector]
@@ -85,52 +140,16 @@ class StrategyBarsMixin(_StrategyBarsBase):
         并由外层受 ``HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS`` 总超时兜底。
         """
         timeframes = set(live.evaluation_timeframes) | {live.execution_timeframe}
-        allowed_derived = {timeframe for timeframe in timeframes if timeframe in DERIVED_INTERVALS}
-        symbols = set(live.symbols)
-        scope_desc = f"symbols={','.join(sorted(symbols))} timeframes={','.join(sorted(timeframes))}"
+        scope_desc = f"symbols={','.join(sorted(live.symbols))} timeframes={','.join(sorted(timeframes))}"
 
         def check() -> None:
-            try:
-                entries = read_dirty_entries_strict()
-            except Exception as exc:
+            _stale, messages, read_error = _scan_live_history_freshness(live)
+            if read_error is not None:
                 raise HistoryStaleError(
-                    f"读取历史脏标记失败，无法确认历史新鲜度，拒绝启动预热（{scope_desc}）：{exc}"
-                ) from exc
-            relevant: dict[str, list[dict[str, Any]]] = {}
-            for entry in entries:
-                symbol = str(entry.get("symbol") or "").strip()
-                interval = str(entry.get("late_interval") or "").strip()
-                if symbol not in symbols:
-                    continue
-                if interval != "1m" and interval not in timeframes:
-                    continue
-                relevant.setdefault(symbol, []).append(entry)
-            for symbol in sorted(relevant):
-                symbol_entries = relevant[symbol]
-                affected: set[str] = set()
-                for entry in symbol_entries:
-                    interval = str(entry.get("late_interval") or "").strip()
-                    if interval == "1m":
-                        affected.update(allowed_derived)
-                    elif interval in DERIVED_INTERVALS:
-                        affected.add(interval)
-                scope = ",".join(sorted(affected)) or "无派生周期"
-                try:
-                    issues = entries_consistency_issues(
-                        symbol,
-                        symbol_entries,
-                        allowed_intervals=timeframes,
-                        now=datetime.now(),
-                    )
-                except Exception as exc:
-                    raise HistoryStaleError(
-                        f"历史派生一致性校验异常，拒绝启动预热（symbol={symbol} timeframe={scope}）：{exc}"
-                    ) from exc
-                if issues:
-                    raise HistoryStaleError(
-                        f"历史派生尚未修复一致，拒绝启动预热（symbol={symbol} timeframe={scope} "
-                        f"首个不一致：{issues[0]}）"
-                    )
+                    f"读取历史脏标记失败，无法确认历史新鲜度，拒绝启动预热（{scope_desc}）：{read_error}"
+                )
+            if messages:
+                raise HistoryStaleError(messages[0])
 
         try:
             await asyncio.wait_for(
@@ -141,6 +160,28 @@ class StrategyBarsMixin(_StrategyBarsBase):
             raise HistoryStaleError(
                 f"校验历史脏标记超时（>{HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS:.1f}s），拒绝启动预热（{scope_desc}）"
             ) from exc
+
+    async def _live_history_freshness(self, live: LiveInstance) -> tuple[set[str], bool]:
+        """auto 启动的新鲜度分类（不整实例抛错）：返回 ``(stale_symbols, unreadable)``。
+
+        - 读取脏标记失败/超时 → ``(set(live.symbols), True)``：既有成员按数据失败阻断实例，
+          staged 新成员仅 defer 该 symbol；
+        - 单 symbol 脏/校验异常 → 该 symbol 计入 stale，其它 symbol 继续分类。
+        """
+
+        def check() -> tuple[set[str], bool]:
+            stale, _messages, read_error = _scan_live_history_freshness(live)
+            if read_error is not None:
+                return set(live.symbols), True
+            return stale, False
+
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(check),
+                timeout=HISTORY_FRESHNESS_READ_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            return set(live.symbols), True
 
     @staticmethod
     def _load_live_history(live: LiveInstance) -> dict[tuple[str, str], list[Bar]]:
@@ -295,14 +336,10 @@ class StrategyBarsMixin(_StrategyBarsBase):
             if callable(accepts) and not accepts(bar.symbol):
                 # 已释放 exit-only 的迟到 bar：原地丢弃输入（不重启、不影响其他符号）。
                 return
-            boundary_due = getattr(runtime, "universe_boundary_due", None)
-            if callable(boundary_due) and boundary_due(bar.ts):
-                apply_boundary = getattr(self, "_apply_live_universe_boundary", None)
-                if callable(apply_boundary):
-                    await apply_boundary(live, bar)
-                mark_applied = getattr(runtime, "mark_universe_boundary_applied", None)
-                if callable(mark_applied):
-                    mark_applied()
+            ensure_boundary = getattr(self, "_ensure_universe_boundary", None)
+            if callable(ensure_boundary):
+                # 只有 DB apply 成功才标记已应用；失败保留 due，下一根 bar/协调器重试。
+                await ensure_boundary(runtime, live, bar)
             prepare = getattr(runtime, "prepare_universe_bar", None)
             if callable(prepare):
                 # bar 所属交易日门禁：E 首根前切换状态并取消被拒品种 PENDING OPEN。

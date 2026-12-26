@@ -13,7 +13,6 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
-from datetime import datetime
 from typing import Any
 
 from ..common.errors import ValidationError
@@ -95,6 +94,10 @@ class _StrategyLifecycleBase:
     _load_live_history_with_failures: Callable[[LiveInstance], tuple[dict[tuple[str, str], list[Bar]], set[str]]]
     _prepare_live_universe: Callable[
         [LiveInstance, dict[tuple[str, str], list[Bar]], set[str]],
+        Coroutine[Any, Any, tuple[LiveInstance, dict[tuple[str, str], list[Bar]]]],
+    ]
+    _prepare_auto_live_start: Callable[
+        [LiveInstance],
         Coroutine[Any, Any, tuple[LiveInstance, dict[tuple[str, str], list[Bar]]]],
     ]
     _apply_resting_cancels: Callable[..., Coroutine[Any, Any, None]]
@@ -458,33 +461,30 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
         try:
             # 启动预热磁盘派生历史前先做新鲜度门禁；未修复一致直接抛
             # HistoryStaleError，不加载历史、不创建 runtime、不进入 RUNNING。
-            await self._assert_live_history_fresh(live)
-            history, failed_symbols = self._load_live_history_with_failures(live)
-            # auto 预置：新增符号历史/元数据失败仅 deferred 该符号；成功则 cutoff 前确认 staged
-            # （cutoff 后未确认 → 抛错不进入 RUNNING，绝不拿旧名单/未确认预置在 E 开仓）。
-            live, history = await self._prepare_live_universe(live, history, failed_symbols)
+            if live.universe is None:
+                # static：保持既有整实例 fail-closed 新鲜度门禁与加载路径。
+                await self._assert_live_history_fresh(live)
+                history = self._load_live_history(live)
+            else:
+                # auto：既有成员数据失败→blocked（只减仓）；staged 失败→仅 defer 该 symbol；
+                # 成功则 cutoff 前确认 staged（cutoff 后未确认 → 抛错不进入 RUNNING）。
+                live, history = await self._prepare_auto_live_start(live)
             self._prepare_live_roll_adjustment(live, history)
             runtime = create_live_runtime(live.spec, bars=history, universe=live.universe)
             runtime.enable_live()
             runtime.set_external_positions(external_positions or set())
             runtime.seed_history(history)
-            # 已确定移除的符号：预置成功即取消 PENDING OPEN、对 resting OPEN 写 CANCEL outbox
-            # （不等 21:00 竞态）；全局 blocked 则取消全部 PENDING/resting OPEN，CLOSE/保护不动。
+            # 恢复取消：新 runtime 的 intents 为空（restore_snapshot 不复活 PENDING），
+            # 真实取消由下面的 recover_instance_intents 完成：按 gate 把已移除品种的
+            # PENDING/resting OPEN 取消理由记为 UNIVERSE_REMOVED（全局 blocked 记
+            # UNIVERSE_ENTRY_BLOCKED），CLOSE/保护 intent 不受影响。
             live_universe = live.universe
-            if live_universe is not None:
-                preload_ts = datetime.now()
-                if live_universe.block_now:
-                    runtime.cancel_universe_opens(
-                        None,
-                        reason=live_universe.block_reason or "UNIVERSE_ENTRY_BLOCKED",
-                        ts=preload_ts,
-                    )
-                elif live_universe.pending_removed:
-                    runtime.cancel_universe_opens(
-                        live_universe.pending_removed,
-                        reason="UNIVERSE_REMOVED",
-                        ts=preload_ts,
-                    )
+            universe_removed = (
+                frozenset(live_universe.pending_removed)
+                if live_universe is not None and live_universe.pending_status == "PENDING"
+                else frozenset()
+            )
+            universe_block_all = bool(live_universe.block_now) if live_universe is not None else False
             # 先收敛活动 intent（PENDING 不复活；EXECUTING/UNKNOWN
             # 查订单/撤单/收敛），再加载状态/ownership；恢复保护期由
             # 对账结论决定，不无条件解除。
@@ -493,6 +493,8 @@ class StrategyLifecycleMixin(_StrategyLifecycleBase):
                     session,
                     instance_id=live.instance_id,
                     account_id=live.account_id,
+                    universe_removed=universe_removed,
+                    universe_block_all=universe_block_all,
                 )
                 snapshot = await load_runtime_snapshot(
                     session,

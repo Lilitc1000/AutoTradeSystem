@@ -44,7 +44,7 @@ HIGH_THRESHOLD_HASH = universe_policy_hash(HIGH_THRESHOLD_POLICY)
 AUTO_CODE = (
     "from futures_trading.strategy_sdk import Strategy, CodeContext, Bar\n"
     "\n"
-    "class Demo(Strategy):\n"
+    "class UniverseLiveDemo(Strategy):\n"
     "    def on_bar(self, ctx: CodeContext, bar: Bar) -> None:\n"
     "        ctx.open(bar.symbol, 'LONG', lots=1)\n"
     "\n"
@@ -128,7 +128,7 @@ async def create_auto_code_instance(
         mode="CODE",
         plan=auto_code_plan(policy),
         source_code=source_code or AUTO_CODE,
-        code={"entrypoints": {"demo": "Demo"}},
+        code={"entrypoints": {"demo": "UniverseLiveDemo"}},
         owner_id=int(user.id),
         is_admin=False,
     )

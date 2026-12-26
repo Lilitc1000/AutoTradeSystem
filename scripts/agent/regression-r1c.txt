@@ -32,3 +32,4 @@ tests/infrastructure/test_ctp_adapters_account_query.py
 
 # Rolling Universe Batch C（exit-only 释放/CTP 持久订阅 demand）
 tests/infrastructure/test_ctp_universe_demand.py
+tests/infrastructure/test_ctp_universe_release.py

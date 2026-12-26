@@ -579,6 +579,30 @@ class IrRuntime(
             "contract": str(ownership.contract),
         }
 
+    def reset_symbol_indicators(self, symbol: str) -> None:
+        """滚动回测重入：清空该品种已闭合/形成中 bar 与指标序列，供 warmup 重新预热。
+
+        新流只从重入生效日开始读取；若保留退出前的 ``_closed/_series``，指标会把
+        停读期间的空档当作连续历史（或缺失 warmup），导致重入后的指标/信号错误。
+        只清理行情/指标缓存；规则状态机、归属、持仓、pending、保护单与全局事件
+        水位均不在此重置。
+        """
+        for closed_key in [key for key in self._closed if key[0] == symbol]:
+            self._closed.pop(closed_key, None)
+        for closed_ts_key in [key for key in self._closed_ts if key[0] == symbol]:
+            self._closed_ts.pop(closed_ts_key, None)
+        for forming_key in [key for key in self._forming if key[0] == symbol]:
+            self._forming.pop(forming_key, None)
+        for series_key in [key for key in self._series if key[0] == symbol]:
+            self._series.pop(series_key, None)
+        for (sym, tf), specs in self._indicator_specs.items():
+            if sym != symbol:
+                continue
+            for name, params in specs:
+                self._series[self._series_key(symbol, tf, name, params)] = _IndicatorSeries(
+                    name, params, timeframe_minutes(tf)
+                )
+
     def preload_warmup_bars(self, bars: Sequence[Bar]) -> int:
         """滚动回测 warmup：只登记已闭合 bar 到指标缓存（不产生事件/订单/状态机）。
 

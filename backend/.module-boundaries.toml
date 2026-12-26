@@ -253,6 +253,7 @@ files = [
   "trading/application/strategy/universe/catalog.py",
   "trading/application/strategy/universe/instance.py",
   "trading/application/strategy/universe/live_state.py",
+  "trading/application/strategy/universe/existing_failure.py",
   "trading/application/strategy/universe/marker.py",
   "trading/application/strategy/universe/preview.py",
   "trading/application/strategy/universe/resolver.py",

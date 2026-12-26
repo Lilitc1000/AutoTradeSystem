@@ -33,7 +33,8 @@ from .....common.trading_calendar import trading_day_of
 from .rolling_plan import DEFAULT_CHUNK_DAYS, RollingTimeline, RollingTimelineDay, bars_per_day
 
 BarLoader = Callable[[str, str, datetime, datetime], Sequence[Bar]]
-WarmupCallback = Callable[[str, str, tuple[Bar, ...]], None]
+WarmupCallback = Callable[[str, str, tuple[Bar, ...]], int | None]
+ReactivateCallback = Callable[[str], None]
 PreviousTradingDay = Callable[[date], date]
 
 # 预热回看缓冲（自然日）：覆盖周末/节假日，按最后 N 根截断。
@@ -59,8 +60,20 @@ def first_session_start(
 
 
 def range_end_exclusive(end_date: date) -> datetime:
-    """区间末日之后（不含末日 21:00 起的下一交易日 night）。"""
-    return datetime.combine(end_date + timedelta(days=1), time.min)
+    """回测区间右端点（不含）：下一交易日首段起点（含夜盘归属边界）。
+
+    事件严格限定 ``trading_day_of(bar.ts) <= end_date``。期货夜盘从上一交易日
+    21:00 开始且归属下一交易日：若简单取 ``end_date + 1 天 00:00``，会把
+    ``end_date``（如周五）21:00 起归属下一交易日的夜盘 bar 读入并被午夜截断。
+    正确右端点是下一交易日首段起点，等价于 <= end_date 的最后一个交易日
+    21:00（通常为 ``end_date`` 当日 21:00；end_date 为周末/节假日时为其前一
+    交易日 21:00）。用 is_trading_day/previous_trading_day 计算，避免为跨年
+    末日额外查询下一年日历覆盖。
+    """
+    last_session_day = (
+        end_date if trading_calendar.is_trading_day(end_date) else trading_calendar.previous_trading_day(end_date)
+    )
+    return datetime.combine(last_session_day, time(21, 0))
 
 
 class LazyBarIterator:
@@ -156,6 +169,7 @@ class RollingReplaySource:
         intervals: Sequence[str],
         load_bars: BarLoader,
         on_warmup: WarmupCallback | None = None,
+        on_reactivate: ReactivateCallback | None = None,
         warmup_bars: int = 0,
         warmup_intervals: Sequence[str] | None = None,
         chunk_days: int = DEFAULT_CHUNK_DAYS,
@@ -166,6 +180,7 @@ class RollingReplaySource:
         self.intervals = tuple(dict.fromkeys(str(interval) for interval in intervals))
         self.load_bars = load_bars
         self.on_warmup = on_warmup
+        self.on_reactivate = on_reactivate
         self.warmup_bars = max(0, int(warmup_bars))
         self.warmup_intervals = (
             None if warmup_intervals is None else frozenset(str(interval) for interval in warmup_intervals)
@@ -216,13 +231,23 @@ class RollingReplaySource:
         before.sort(key=lambda item: item.ts)
         return tuple(before[-self.warmup_bars :])
 
-    def _create_streams(self, symbol: str, day: date) -> None:
+    def _create_streams(self, symbol: str, day: date, *, reactivated: bool = False) -> None:
         first_dt = self._first_session(day)
         self.streamed_symbols.add(symbol)
+        if reactivated and self.on_reactivate is not None:
+            # 曾在 exit-only 清仓后停止读流，本次重新纳入 active：先清掉该品种
+            # 旧缓存（IR closed/series、CODE 指标状态），避免断档历史污染新决策。
+            self.on_reactivate(symbol)
         for interval in self.intervals:
             minutes = 1 if interval == "day" else _interval_to_minutes(interval)
             wants_warmup = self.warmup_intervals is None or interval in self.warmup_intervals
             warmup = self._warmup_bars_for(symbol, interval, day, first_dt) if wants_warmup else ()
+            actual = len(warmup)
+            if self.on_warmup is not None and warmup:
+                result = self.on_warmup(symbol, interval, warmup)
+                # 回调可返回实际登记根数（映射/过滤后）；未返回则沿用原始 warmup 根数。
+                if isinstance(result, int):
+                    actual = result
             if self.warmup_bars > 0 and wants_warmup:
                 self.warmup_records.append(
                     {
@@ -230,11 +255,9 @@ class RollingReplaySource:
                         "timeframe": interval,
                         "activation_day": day.isoformat(),
                         "expected": self.warmup_bars,
-                        "actual": len(warmup),
+                        "actual": actual,
                     }
                 )
-            if self.on_warmup is not None and warmup:
-                self.on_warmup(symbol, interval, warmup)
             iterator = LazyBarIterator(
                 symbol,
                 interval,
@@ -269,7 +292,8 @@ class RollingReplaySource:
             if any(stream.symbol == symbol and not stream.stopped for stream in self._streams.values()):
                 continue
             # 首次进入 active，或 exit-only 释放后重新纳入：新建流并重新预热。
-            self._create_streams(symbol, row.effective_trading_day)
+            reactivated = any(stream.symbol == symbol and stream.stopped for stream in self._streams.values())
+            self._create_streams(symbol, row.effective_trading_day, reactivated=reactivated)
 
     def _enter_days_through(self, target_day: date) -> bool:
         entered = False
@@ -333,6 +357,7 @@ def _interval_to_minutes(interval: str) -> int:
 __all__ = [
     "BarLoader",
     "LazyBarIterator",
+    "ReactivateCallback",
     "ReplayGroup",
     "RollingReplaySource",
     "WarmupCallback",

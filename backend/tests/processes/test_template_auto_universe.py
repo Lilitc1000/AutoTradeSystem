@@ -26,7 +26,7 @@ pytestmark = pytest.mark.asyncio
 TEMPLATE_AUTO_CODE = """
 from futures_trading.strategy_sdk import Strategy, CodeContext, Bar
 
-class Demo(Strategy):
+class TemplateAutoDemo(Strategy):
     name = "demo"
     supported_intervals = ("15m",)
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:

@@ -47,6 +47,7 @@ from ..trading.application.strategy.live.strategy_runtime import HISTORY_LIMIT
 from ..trading.application.strategy.universe import marker as universe_marker
 from ..trading.application.strategy.universe import resolver as universe_resolver
 from ..trading.application.strategy.universe import snapshots as snapshot_store
+from ..trading.application.strategy.universe.existing_failure import block_existing_member_failure
 from ..trading.application.strategy.universe.live_state import (
     ACTIVE_UNIVERSE_STATUSES,
     REASON_DATA_UNAVAILABLE,
@@ -511,7 +512,12 @@ class UniverseCoordinator:
                     )
                 return "none"
             # 3) cutoff 已到（或边界已过）：未确认预置的 PENDING 转 MISSED；无/失败 → BLOCKED_GLOBAL
-            if app is not None and app.status == "PENDING" and app.staged_at is not None and app.staged_at < cutoff:
+            if (
+                app is not None
+                and app.status == "PENDING"
+                and app.staged_at is not None
+                and (db_local(app.staged_at) or cutoff) < cutoff
+            ):
                 return "none"
             if (
                 app is not None
@@ -727,6 +733,53 @@ class StrategyUniverseMixin(_StrategyUniverseBase):
             return old[2] != new[2] or old_blocked != new_blocked
         return True
 
+    async def _prepare_auto_live_start(
+        self, live: LiveInstance
+    ) -> tuple[LiveInstance, dict[tuple[str, str], list[Any]]]:
+        """auto 启动预置分类：既有成员数据失败→blocked（只减仓）；staged 失败→仅 defer 该 symbol。
+
+        freshness/stale、history 加载失败、instrument 缺失统一按 ``staged`` 与
+        ``active ∪ exit-only`` 分类。既有成员任一失败即全局数据失败：保留订阅、退出/保护、
+        取消既有 PENDING 预置、阻断全部新开并告警；新增 staged 失败只从本次 target 移除，
+        不拖垮整个实例。
+        """
+        universe = live.universe
+        if universe is None:
+            return live, {}
+        freshness = getattr(self, "_live_history_freshness", None)
+        if callable(freshness):
+            stale, unreadable = await freshness(live)
+        else:
+            stale, unreadable = set(), False
+        history, failed = self._load_live_history_with_failures(live)
+        staged = set(universe.staged)
+        existing = set(live.symbols) - staged
+        instrument_failed: set[str] = set()
+        for symbol in live.symbols:
+            try:
+                get_instrument(symbol)
+            except KeyError:
+                instrument_failed.add(symbol)
+        fresh_failed = set(live.symbols) if unreadable else set(stale)
+        failed_all = fresh_failed | set(failed) | instrument_failed
+        existing_failures = existing & failed_all
+        if existing_failures:
+            blocked = await block_existing_member_failure(
+                live.instance_id, symbols=sorted(existing_failures), now=datetime.now()
+            )
+            if blocked is not None:
+                live = dataclass_replace(live, universe=blocked, symbols=tuple(blocked.subscribed))
+            kept = set(live.symbols)
+            history = {key: value for key, value in history.items() if key[0] in kept}
+            self.logger.error(
+                "实例 %s 既有品种历史/新鲜度失败，已阻断全部新开仓（保留退出/保护）：%s",
+                live.instance_id,
+                ",".join(sorted(existing_failures)),
+            )
+            return live, history
+        staged_failures = staged & failed_all
+        return await self._prepare_live_universe(live, history, staged_failures)
+
     async def _prepare_live_universe(
         self,
         live: LiveInstance,
@@ -773,22 +826,37 @@ class StrategyUniverseMixin(_StrategyUniverseBase):
                 live = dataclass_replace(live, universe=universe, symbols=tuple(universe.subscribed))
         return live, history
 
-    async def _apply_live_universe_boundary(self, live: LiveInstance, bar: Any) -> None:
-        """bar 到达前的 E 边界应用（幂等 CAS）：让 DB 状态追上运行中的 gate 切换。"""
+    async def _apply_live_universe_boundary(self, live: LiveInstance, bar: Any) -> bool:
+        """bar 到达前的 E 边界应用（幂等 CAS）：返回 True 表示 DB 已追上（含无需应用）。"""
         universe = live.universe
         if universe is None:
-            return
+            return True
         try:
             day = trading_day_of(bar.ts)
         except TradingCalendarError:
-            return
+            return False
         pending_day = universe.pending_effective_day
         if pending_day is None or day < pending_day:
-            return
+            return True
         try:
             await apply_due_universe(live.instance_id, now=datetime.now(), trading_day=day)
         except Exception:
-            self.logger.exception("实例 %s 到期名单应用失败（将重试）", live.instance_id)
+            self.logger.exception("实例 %s 到期名单应用失败（下一根 bar/协调器重试）", live.instance_id)
+            return False
+        return True
+
+    async def _ensure_universe_boundary(self, runtime: LiveRuntime, live: LiveInstance, bar: Any) -> bool:
+        """E 边界到期且 DB apply 成功后才标记已应用；失败保留 due，下一根 bar 重试。"""
+        due = getattr(runtime, "universe_boundary_due", None)
+        if not callable(due) or not due(bar.ts):
+            return True
+        applied = await self._apply_live_universe_boundary(live, bar)
+        if not applied:
+            return False
+        mark = getattr(runtime, "mark_universe_boundary_applied", None)
+        if callable(mark):
+            mark()
+        return True
 
     def _load_live_history_with_failures(self, live: LiveInstance) -> tuple[dict[tuple[str, str], list[Any]], set[str]]:
         """加载历史并返回失败符号集合（仅 auto 预置判定用；static 行为不变）。"""

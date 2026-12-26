@@ -1,8 +1,91 @@
 /** 自动跟踪品种范围 E2E 共享夹具：真实浏览器 + 仅业务接口 route mock。
  *  与单测共用纯数据实例名单夹具；这里补充策略详情、回测任务与逐日名单样例。
  */
+import { mkdirSync } from "node:fs";
+import { expect, type Page } from "@playwright/test";
 import type { RollingUniversePolicy } from "../../src/lib/rollingUniverse";
 import { ruUniverseFixture } from "../helpers/rolling_universe_fixtures";
+
+/** UI 审计截图：仅当 UI_SHOT_DIR 存在时写入该目录；未设置时全部为 no-op。 */
+const RU_E2E_SHOT_DIR = process.env.UI_SHOT_DIR?.trim() || null;
+
+export const RU_E2E_VIEWPORTS = [
+  { label: "1440", width: 1440, height: 900 },
+  { label: "760", width: 760, height: 900 },
+] as const;
+
+export const RU_E2E_AUDIT_VIEWPORTS = [
+  { label: "1440", width: 1440, height: 900 },
+  { label: "900", width: 900, height: 900 },
+  { label: "760", width: 760, height: 900 },
+] as const;
+
+interface ShotOptions {
+  /** 长页用“加高视口”截图，避免 fullPage 对 sticky 顶栏/底栏产生重复或中段遮挡。 */
+  tall?: boolean;
+}
+
+export async function ruE2eShot(page: Page, name: string, options: ShotOptions = {}): Promise<void> {
+  if (!RU_E2E_SHOT_DIR) return;
+  mkdirSync(RU_E2E_SHOT_DIR, { recursive: true });
+  const before = page.viewportSize();
+  let resized = false;
+  if (options.tall && before) {
+    const height = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, window.innerHeight));
+    if (height > before.height) {
+      await page.setViewportSize({ width: before.width, height });
+      resized = true;
+      const settled = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, window.innerHeight));
+      if (settled > height) await page.setViewportSize({ width: before.width, height: settled });
+    }
+  }
+  await page.waitForTimeout(260);
+  await page.screenshot({ path: `${RU_E2E_SHOT_DIR}/${name}.png`, fullPage: !options.tall });
+  if (resized && before) await page.setViewportSize(before);
+}
+
+/** 同一状态按 1440 / 760 各拍一张，拍完恢复原视口（不干扰后续交互）。 */
+export async function ruE2eShotBoth(page: Page, base: string, options: ShotOptions = {}): Promise<void> {
+  if (!RU_E2E_SHOT_DIR) return;
+  const before = page.viewportSize();
+  for (const viewport of RU_E2E_VIEWPORTS) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await ruE2eShot(page, `${base}-${viewport.label}`, options);
+  }
+  if (before) await page.setViewportSize(before);
+}
+
+export async function ruE2eShotAt(page: Page, name: string, size: { width: number; height: number }, options: ShotOptions = {}): Promise<void> {
+  if (!RU_E2E_SHOT_DIR) return;
+  const before = page.viewportSize();
+  await page.setViewportSize(size);
+  await ruE2eShot(page, name, options);
+  if (before) await page.setViewportSize(before);
+}
+
+/** 切换明暗主题（顶部主题开关：当前主题文案点击后切到另一主题）。 */
+export async function ruE2eSetTheme(page: Page, theme: "dark" | "light"): Promise<void> {
+  const html = page.locator("html");
+  if ((await html.getAttribute("data-theme")) === theme) return;
+  const current = await html.getAttribute("data-theme");
+  const label = current === "light" ? "亮色" : "暗色";
+  await page.locator(".topbar").getByText(label, { exact: true }).click();
+  await expect(html).toHaveAttribute("data-theme", theme);
+}
+
+/** 新增面板暗/亮主题各一张 1440 截图；拍完恢复原主题/视口。 */
+export async function ruE2eThemeShots(page: Page, base: string, options: ShotOptions = {}): Promise<void> {
+  if (!RU_E2E_SHOT_DIR) return;
+  const before = page.viewportSize();
+  const original = await page.locator("html").getAttribute("data-theme");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const theme of ["dark", "light"] as const) {
+    await ruE2eSetTheme(page, theme);
+    await ruE2eShot(page, `${base}-theme-${theme}-1440`, options);
+  }
+  if (original === "dark" || original === "light") await ruE2eSetTheme(page, original);
+  if (before) await page.setViewportSize(before);
+}
 
 export const RU_E2E_POLICY: RollingUniversePolicy = {
   mode: "auto_turnover",
@@ -35,10 +118,10 @@ export const RU_E2E_TEMPLATES = {
   ],
 };
 
-export function ruE2ePreview(policy: Record<string, unknown>): Record<string, unknown> {
+export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?: boolean; stale?: boolean } = {}): Record<string, unknown> {
   const groups = (policy.eligibility_groups as string[] | undefined) ?? ["RETAIL"];
   const gate = groups.includes("GATE_100K");
-  const members = gate
+  const baseMembers = gate
     ? [
         { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
         { symbol: "i", name: "铁矿石", group: "GATE_100K", avg_turnover_yuan: "123456000000" },
@@ -47,6 +130,8 @@ export function ruE2ePreview(policy: Record<string, unknown>): Record<string, un
         { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
         { symbol: "hc", name: "热轧卷板", group: "RETAIL", avg_turnover_yuan: "30000000000" },
       ];
+  const members = options.empty ? [] : baseMembers;
+  const exclusions = options.empty ? [] : [{ symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" }];
   return {
     policy,
     policy_hash: "c".repeat(64),
@@ -55,8 +140,9 @@ export function ruE2ePreview(policy: Record<string, unknown>): Record<string, un
     evaluated_at: "2026-12-25T14:02:11",
     source: "computed",
     members,
-    exclusions: [{ symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" }],
-    counts: { registered: 4, evaluated: 3, members: members.length, excluded: 1 },
+    exclusions,
+    counts: { registered: 4, evaluated: options.empty ? 2 : 3, members: members.length, excluded: exclusions.length },
+    ...(options.stale ? { stale: true } : {}),
   };
 }
 
@@ -378,3 +464,82 @@ export const RU_E2E_TIMELINE = {
     },
   ],
 };
+
+export const RU_E2E_MANUAL_RUN = {
+  run_id: "run-e2e-manual",
+  owner_id: 1,
+  strategy_id: "e2e-manual-strat",
+  strategy_name: "E2E 手动回测",
+  param_version: 1,
+  universe: ["rb", "i"],
+  interval_minutes: 15,
+  status: "SUCCEEDED",
+  progress: 100,
+  retry_count: 0,
+  error: null,
+  created_at: "2026-12-01T01:00:00",
+  start_date: "2025-11-03",
+  end_date: "2025-11-06",
+  started_at: "2026-12-01T01:00:00",
+  finished_at: "2026-12-01T01:03:00",
+};
+
+export const RU_E2E_LEGACY_RUN = {
+  ...RU_E2E_MANUAL_RUN,
+  run_id: "run-e2e-legacy",
+  strategy_id: "TREND_ATR",
+  strategy_name: null,
+  universe: [],
+};
+
+export const RU_E2E_EMPTY_TIMELINE = {
+  schema_version: 1,
+  run_id: RU_E2E_RUN.run_id,
+  universe_policy: RU_E2E_POLICY,
+  policy_hash: "c".repeat(64),
+  range: { start_date: "2025-11-03", end_date: "2025-11-06" },
+  timeline_hash: "e".repeat(64),
+  summary: {
+    policy_hash: "c".repeat(64),
+    timeline_hash: "e".repeat(64),
+    member_union: [],
+    member_union_count: 0,
+    adjustment_count: 0,
+    degraded_days: [],
+    blocked_windows: [],
+    evaluated_days: 0,
+    trading_day_count: 4,
+  },
+  days: [],
+};
+
+/** 评估未生效（全阻断）：保留上一份生效名单与仅平仓，不提供待生效。 */
+export function ruE2eBlockedUniverse(): Record<string, unknown> {
+  return {
+    ...ruE2eUniverse(),
+    entry_blocked: true,
+    entry_blocked_reason: "UNIVERSE_DATA_UNAVAILABLE",
+    pending: null,
+    staged: [],
+  };
+}
+
+/** 合法空名单：有生效名单但零成员，不伪造“已释放”。 */
+export function ruE2eEmptyUniverse(): Record<string, unknown> {
+  const universe = ruE2eUniverse() as Record<string, unknown> & { current?: Record<string, unknown> };
+  return {
+    ...universe,
+    active: [],
+    exit_only: [],
+    staged: [],
+    pending: null,
+    released: [],
+    current: {
+      ...(universe.current ?? {}),
+      applied_active: [],
+      applied_exit_only: [],
+      exit_only_reasons: {},
+      members: [],
+    },
+  };
+}

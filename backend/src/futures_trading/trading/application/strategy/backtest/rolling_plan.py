@@ -33,6 +33,7 @@ from .....common.trading_calendar import TradingCalendarError
 from ....domain.strategy_contract import sha256_hex
 from ....domain.universe import (
     DECISION_NOT_CANDIDATE,
+    REASON_NO_INSTRUMENT_METADATA,
     GateState,
     UniverseError,
     UniverseGate,
@@ -340,8 +341,14 @@ def build_rolling_timeline(
             if resolution.catalog_digest:
                 catalog_digests.add(resolution.catalog_digest)
             for item in resolution.items:
-                if item.decision != DECISION_NOT_CANDIDATE:
-                    candidate_union.add(str(item.symbol))
+                if item.decision == DECISION_NOT_CANDIDATE:
+                    continue
+                # 元数据缺失的 EXCLUDED（NO_INSTRUMENT_METADATA）不是可运行候选：
+                # 纳入候选并集会让 IR/CODE runtime 构造 get_instrument 抛 KeyError
+                # 使整任务 FAILED；直接从候选并集排除（报告/评分仍保留该 exclusions）。
+                if str(getattr(item, "reason_code", "")) == REASON_NO_INSTRUMENT_METADATA:
+                    continue
+                candidate_union.add(str(item.symbol))
             prev_active = set(previous_state.active)  # already includes new; compute diff from prior day below
             del prev_active
             # 变更 = 上一生效日 active 与今日 active 的差异（用上一日 day 记录计算）。

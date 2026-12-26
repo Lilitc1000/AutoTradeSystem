@@ -329,9 +329,9 @@ def run_rolling_code(
     warmup_book = warmup_roll_book if warmup_roll_book is not None else book
     warmed_symbols: set[str] = set()
 
-    def on_warmup(symbol: str, interval: str, raw_bars: tuple[Bar, ...]) -> None:
+    def on_warmup(symbol: str, interval: str, raw_bars: tuple[Bar, ...]) -> int:
         if interval not in signal_set or not raw_bars:
-            return
+            return 0
         mapped = _warmup_map_code(
             raw_bars,
             symbol=symbol,
@@ -340,11 +340,12 @@ def run_rolling_code(
             roll_adjust=spec.roll_adjust,
         )
         if not mapped:
-            return
+            return 0
         if symbol in warmed_symbols:
             runtime.reset_symbol_indicators(symbol)
         warmed_symbols.add(symbol)
         runtime.preload({(symbol, _interval_minutes(interval)): mapped})
+        return len(mapped)
 
     source = RollingReplaySource(
         timeline,
@@ -818,23 +819,24 @@ def run_rolling_ir(
         universe_gate=timeline.gate,
         next_execution_open=next_exec_open,
     )
-    warmed_symbols: set[str] = set()
 
-    def on_warmup(symbol: str, _interval: str, raw_bars: tuple[Bar, ...]) -> None:
-        if symbol in warmed_symbols or not raw_bars:
-            return
+    def on_warmup(symbol: str, _interval: str, raw_bars: tuple[Bar, ...]) -> int:
+        if not raw_bars:
+            return 0
         mapped = [_map_raw(bar, symbol, contract_map) for bar in raw_bars]
         mapped = [bar for bar in mapped if _is_ir_bar_final(bar)]
         if not mapped:
-            return
-        warmed_symbols.add(symbol)
-        runtime.preload_warmup_bars(mapped)
+            return 0
+        # 返回实际登记根数（供 warmup 统计按实际 preload 记录）；重入时
+        # on_reactivate 已先清空旧 closed/series，这里把 warmup 真正预加载。
+        return runtime.preload_warmup_bars(mapped)
 
     source = RollingReplaySource(
         timeline,
         intervals=all_intervals,
         load_bars=load_bars,
         on_warmup=on_warmup,
+        on_reactivate=runtime.reset_symbol_indicators,
         warmup_bars=spec.warmup_bars,
         chunk_days=chunk_days,
         previous_trading_day=previous_trading_day,

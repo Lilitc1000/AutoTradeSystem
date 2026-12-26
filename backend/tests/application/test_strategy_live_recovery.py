@@ -895,3 +895,85 @@ async def test_recovery_executing_resting_with_active_order_cancels_and_stays_un
         assert row.status == "UNKNOWN"
         assert row.ttl_remaining == 2
         assert row.cancel_reason is None
+
+
+async def test_recovery_universe_removed_open_uses_unique_cancel_reason(recovery_db) -> None:
+    """滚动名单重启恢复时，已移出品种的 OPEN 统一用 UNIVERSE_REMOVED（PENDING 与撤单 outbox）。"""
+    async with recovery_db.session() as session:
+        session.add(_intent(intent_id="u-removed", status="PENDING", symbol="i", contract="i2701"))
+        session.add(_intent(intent_id="u-keep", status="PENDING"))
+        session.add(
+            _intent(
+                intent_id="u-rest-active",
+                status="EXECUTING",
+                order_ids="o-u-rest",
+                symbol="cu",
+                contract="cu2701",
+            )
+        )
+        session.add(_intent(intent_id="u-close", status="PENDING", action="CLOSE", symbol="i", contract="i2701"))
+        session.add(_order_row(order_id="o-u-rest", status="PARTIAL", filled="1"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            universe_removed=frozenset({"i", "cu"}),
+        )
+    assert report.cancelled_pending == 3
+    assert report.unknown == 1
+    async with recovery_db.session() as session:
+        rows = {
+            row.intent_id: row
+            for row in (
+                await session.execute(
+                    select(StrategyOrderIntent).where(
+                        StrategyOrderIntent.intent_id.in_(("u-removed", "u-keep", "u-rest-active", "u-close"))
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        assert rows["u-removed"].status == "CANCELLED"
+        assert rows["u-removed"].cancel_reason == "UNIVERSE_REMOVED"
+        assert rows["u-keep"].cancel_reason == recovery.RESTART_DROP_REASON
+        # CLOSE 不属于被移除品种的新开仓：仍走恢复丢弃原因。
+        assert rows["u-close"].cancel_reason == recovery.RESTART_DROP_REASON
+        assert rows["u-rest-active"].status == "UNKNOWN"
+        cancel_rows = (
+            (await session.execute(select(OrderOutbox).where(OrderOutbox.target_order_id == "o-u-rest")))
+            .scalars()
+            .all()
+        )
+        assert len(cancel_rows) == 1
+        assert cancel_rows[0].command_type == "CANCEL"
+        assert cancel_rows[0].payload["reason"] == "UNIVERSE_REMOVED"
+
+
+async def test_recovery_universe_block_all_marks_open_entry_blocked(recovery_db) -> None:
+    """全局 blocked 时恢复把 OPEN（含其它品种）取消原因记为 UNIVERSE_ENTRY_BLOCKED。"""
+    async with recovery_db.session() as session:
+        session.add(_intent(intent_id="b-open", status="PENDING", symbol="rb"))
+        session.add(_intent(intent_id="b-close", status="PENDING", action="CLOSE", symbol="rb"))
+    async with recovery_db.session() as session:
+        report = await recover_instance_intents(
+            session,
+            instance_id="si-recovery",
+            account_id=7,
+            universe_block_all=True,
+        )
+    assert report.cancelled_pending == 2
+    async with recovery_db.session() as session:
+        rows = {
+            row.intent_id: row
+            for row in (
+                await session.execute(
+                    select(StrategyOrderIntent).where(StrategyOrderIntent.intent_id.in_(("b-open", "b-close")))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        assert rows["b-open"].cancel_reason == "UNIVERSE_ENTRY_BLOCKED"
+        assert rows["b-close"].cancel_reason == recovery.RESTART_DROP_REASON

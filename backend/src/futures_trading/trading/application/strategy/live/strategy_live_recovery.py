@@ -242,11 +242,18 @@ async def recover_instance_intents(
     *,
     instance_id: str,
     account_id: int | None,
+    universe_removed: frozenset[str] = frozenset(),
+    universe_block_all: bool = False,
 ) -> IntentRecoveryReport:
     """收敛实例的活动 intent；调用方负责提交事务。
 
     恢复撤单永远写 CANCEL outbox（与 intent 收敛同事务）；写失败会让整个
     恢复事务回滚，intent 保持 UNKNOWN（阻止重复下单），由 30s 复核重试。
+
+    ``universe_removed`` / ``universe_block_all``（滚动名单 live 重启）：已移出
+    品种（或全局阻断）的 OPEN intent 在恢复收敛时使用唯一可审计的取消原因
+    ``UNIVERSE_REMOVED`` / ``UNIVERSE_ENTRY_BLOCKED``（PENDING 与活动订单撤单
+    outbox 一致）；CLOSE/保护 intent 仍用既有恢复原因。
     """
     rows = list(
         (
@@ -270,6 +277,17 @@ async def recover_instance_intents(
     # C5：timestamptz 列统一写 aware UTC；naive datetime.now() 会被 asyncpg
     # 当成 UTC，造成 8 小时偏移。
     now = datetime.now(UTC)
+    removed_symbols = {str(item) for item in universe_removed}
+
+    def _universe_cancel_reason(row: StrategyOrderIntent) -> str | None:
+        if str(row.action or "").upper() != "OPEN":
+            return None
+        if universe_block_all:
+            return "UNIVERSE_ENTRY_BLOCKED"
+        if str(row.symbol or "") in removed_symbols:
+            return "UNIVERSE_REMOVED"
+        return None
+
     cancelled_pending = executed = cancelled = rejected = unknown = 0
     pending_outbox_ids: list[str] = []
     cancel_requests: list[str] = []
@@ -307,10 +325,16 @@ async def recover_instance_intents(
             )
             continue
         if row.status == "PENDING":
-            # 未下发柜台的意图绝不复活；与实例停止同语义（RESTART_DROPPED）。
+            # 未下发柜台的意图绝不复活；与实例停止同语义（RESTART_DROPPED）；
+            # 滚动名单移除/全局阻断的 OPEN 用 UNIVERSE_* 唯一原因（可审计）。
+            universe_reason = _universe_cancel_reason(row)
             row.status = "CANCELLED"
-            row.cancel_reason = RESTART_DROP_REASON
-            row.reason = "实例重启：未执行的 PENDING intent 不复活"
+            row.cancel_reason = universe_reason or RESTART_DROP_REASON
+            row.reason = (
+                "滚动名单：品种已移出或全局阻断，未执行的 PENDING OPEN 取消"
+                if universe_reason
+                else "实例重启：未执行的 PENDING intent 不复活"
+            )
             row.updated_at = now
             cancelled_pending += 1
             pending_outbox_ids.append(row.intent_id)
@@ -321,7 +345,8 @@ async def recover_instance_intents(
                     "intent_id": row.intent_id,
                     "intent_key": row.intent_key,
                     "status": "CANCELLED",
-                    "cancel_reason": RESTART_DROP_REASON,
+                    "cancel_reason": row.cancel_reason,
+                    "universe_cancel_reason": universe_reason,
                 },
             )
             continue
@@ -357,8 +382,12 @@ async def recover_instance_intents(
             order_ids=order_ids,
             orders=order_states,
         )
+        universe_reason = _universe_cancel_reason(row)
         row.status = decision.status
-        row.cancel_reason = decision.cancel_reason
+        if universe_reason and decision.status == "CANCELLED":
+            row.cancel_reason = universe_reason
+        else:
+            row.cancel_reason = decision.cancel_reason
         row.reason = decision.reason
         row.updated_at = now
         # C5 P0：成交后重启时 runtime 内存归属已丢失，必须按订单累计成交
@@ -388,7 +417,7 @@ async def recover_instance_intents(
                     target_order_id=order_id,
                     account_id=account_id,
                     actor="system",
-                    reason=RESTART_RECOVERY_REASON,
+                    reason=universe_reason or RESTART_RECOVERY_REASON,
                 )
             except CancelTargetUnavailableError as exc:
                 # 恢复读到的活动订单在此刻已终态/无可撤量：订单账本权威，
@@ -405,6 +434,8 @@ async def recover_instance_intents(
             "action": row.action,
             "status": decision.status,
             "reason": decision.reason,
+            "cancel_reason": row.cancel_reason,
+            "universe_cancel_reason": universe_reason,
             "cancel_orders": list(decision.cancel_orders),
         }
         details.append(detail)

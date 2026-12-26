@@ -230,6 +230,20 @@ async def test_after_close_stages_then_applies_at_first_session_boundary(cdb: An
     app = (await _apps(cdb, iid))[0]
     assert app.staged_at is not None
 
+    # DB staged_at 为 aware UTC，cutoff/now 为本地 naive；比较须 db_local，不得 TypeError。
+    outcome = await coordinator._reconcile_evaluation(
+        iid,
+        snapshot=None,
+        failure=None,
+        as_of=AS_OF,
+        effective=EFFECTIVE,
+        cutoff=datetime(2026, 1, 9, 20, 30),
+        boundary=datetime(2026, 1, 9, 21, 0),
+        now=datetime(2026, 1, 9, 20, 40),
+    )
+    assert outcome == "none"
+    assert (await _apps(cdb, iid))[0].status == "PENDING"
+
     # 21:00 前（边界前）不应用：trading_day_of 仍是 D。
     assert await live_state.apply_due_universe(iid, now=datetime(2026, 1, 9, 20, 45)) is False
 

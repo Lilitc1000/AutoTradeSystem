@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -292,6 +293,10 @@ def build_live_universe(
                 )
 
     staged_list = sorted(staged)
+    if current is not None and current_day is not None and staged_list:
+        # 当前帧（E 前）携带待生效 staged：SDK membership().staged / instruments 可见；
+        # 已生效的 E 帧 staged 为空（staged 已成为 active），边界语义不变。
+        frames[current_day] = replace(frames[current_day], staged=frozenset(staged_list))
     subscribed = sorted(active_set | exit_set | staged)
     gate = UniverseGate(frames) if frames else UniverseGate({})
     return LiveUniverse(
@@ -308,6 +313,40 @@ def build_live_universe(
         exit_only=frozenset(exit_only),
         staged=frozenset(staged_list),
     )
+
+
+def pending_addition_symbols(
+    state: StrategyInstanceUniverse,
+    applications: Sequence[StrategyInstanceUniverseApplication],
+) -> set[str]:
+    """PENDING 目标里尚未在 active/exit-only 的成员（提前订阅/当前帧 staged 集合）。"""
+    pending = _pending_application(state, applications)
+    if pending is None or pending.status != "PENDING":
+        return set()
+    active = set(_sorted_symbols(state.active_symbols))
+    exit_only = set(_sorted_symbols(state.exit_only_symbols))
+    return set(_sorted_symbols(pending.target_members)) - active - exit_only
+
+
+def current_exit_only_start_day(
+    applications: Sequence[StrategyInstanceUniverseApplication],
+    symbol: str,
+    fallback_day: date,
+) -> date:
+    """该 symbol 当前 exit-only 状态的最初移出生效日（供 release 幂等键/审计）。"""
+    ordered = sorted(
+        [app for app in applications if app.status == "APPLIED"],
+        key=lambda app: (app.effective_trading_day, int(app.id)),
+    )
+    start: date | None = None
+    for app in ordered:
+        active = symbol in set(_sorted_symbols(app.applied_active))
+        exit_only = symbol in set(_sorted_symbols(app.applied_exit_only))
+        if active:
+            start = None
+        elif exit_only and start is None:
+            start = app.effective_trading_day
+    return start or fallback_day
 
 
 async def load_live_universe(instance_id: str, *, now: datetime | None = None) -> LiveUniverse | None:
@@ -840,6 +879,17 @@ async def exit_only_release_blockers(
 ) -> list[str]:
     """本实例 + 当前绑定 account 的该 symbol 释放阻塞项；任一未知抛异常由调用方保留。"""
     reasons: list[str] = []
+    # 待生效目标重新纳入该 symbol：不得释放/丢弃运行态，否则 E 首根起缺 bar/指标预热。
+    state = await session.get(StrategyInstanceUniverse, instance_id)
+    if state is not None:
+        applications = await load_applications(session, instance_id)
+        pending = _pending_application(state, applications)
+        if (
+            pending is not None
+            and pending.status == "PENDING"
+            and symbol in set(_sorted_symbols(pending.target_members))
+        ):
+            reasons.append("PENDING_REENTRY")
     account_clause = (
         or_(StrategyPositionOwnership.account_id == int(account_id), StrategyPositionOwnership.account_id.is_(None))
         if account_id is not None
@@ -953,7 +1003,8 @@ async def release_exit_only_symbols(
             fallback_day = trading_calendar.trading_day_of(moment)
         except TradingCalendarError:
             fallback_day = moment.date()
-        removed_day = current.effective_trading_day if current is not None else fallback_day
+        current_day = current.effective_trading_day if current is not None else fallback_day
+        pending_additions = pending_addition_symbols(state, apps)
         remaining = list(exit_only)
         for symbol in exit_only:
             try:
@@ -965,6 +1016,7 @@ async def release_exit_only_symbols(
                 continue
             if blockers:
                 continue
+            removed_day = current_exit_only_start_day(apps, symbol, current_day)
             stmt = (
                 pg_insert(StrategyInstanceUniverseRelease)
                 .values(
@@ -993,7 +1045,7 @@ async def release_exit_only_symbols(
             _sync_subscriptions(
                 session,
                 instance,
-                set(_sorted_symbols(state.active_symbols)) | set(remaining),
+                set(_sorted_symbols(state.active_symbols)) | set(remaining) | pending_additions,
             )
             symbols = [row["symbol"] for row in released]
             detail = {
@@ -1002,7 +1054,8 @@ async def release_exit_only_symbols(
                 "application_id": int(state.current_application_id)
                 if state.current_application_id is not None
                 else None,
-                "effective_trading_day": removed_day.isoformat(),
+                "effective_trading_day": str(released[0]["removed_effective_day"]),
+                "removed_effective_days": {str(row["symbol"]): str(row["removed_effective_day"]) for row in released},
                 "symbols": symbols,
                 "revision": int(state.revision),
             }
@@ -1028,6 +1081,7 @@ __all__ = [
     "apply_application_locked",
     "apply_due_universe",
     "build_live_universe",
+    "current_exit_only_start_day",
     "db_local",
     "confirm_staged",
     "defer_pending_symbols",
@@ -1038,6 +1092,7 @@ __all__ = [
     "load_live_universe",
     "load_universe_signature",
     "mark_application_blocked_locked",
+    "pending_addition_symbols",
     "release_exit_only_symbols",
     "restore_initial_seed",
     "staging_cutoff",

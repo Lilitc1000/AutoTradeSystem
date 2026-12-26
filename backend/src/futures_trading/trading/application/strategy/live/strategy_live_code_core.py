@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -196,27 +196,6 @@ class CodeLiveRuntime(
                 reason=reason or REASON_ENTRY_BLOCKED,
                 symbols=denied,
             )
-
-    def cancel_universe_opens(
-        self,
-        symbols: Iterable[str] | None,
-        *,
-        reason: str,
-        ts: datetime,
-    ) -> int:
-        """预置/阻断：取消范围（None=全部）内 PENDING/resting OPEN；CLOSE/保护不动。"""
-        scope = None if symbols is None else {str(item) for item in symbols}
-        count = 0
-        for intent in list(self._book.pending_intents):
-            if intent.action != "OPEN":
-                continue
-            if scope is not None and intent.symbol not in scope:
-                continue
-            self._book.cancel(intent.intent_key, reason, ts)
-            count += 1
-        if self._book.request_resting_cancel_scope(ts=ts, reason=reason, symbols=scope):
-            count += 1
-        return count
 
     def drop_universe_symbol(self, symbol: str) -> None:
         """exit-only 释放后原地丢弃该符号输入/状态（worker 残留元数据下次重启清理）。"""

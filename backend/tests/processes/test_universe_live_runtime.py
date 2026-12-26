@@ -143,7 +143,7 @@ async def test_ir_live_gate_staged_exit_only_then_switch_at_e_first_bar() -> Non
     assert runtime.universe_open_denial("rb", stale.ts) == "UNIVERSE_ENTRY_BLOCKED"
 
 
-async def test_ir_live_pending_open_cancelled_for_removed_before_cutoff() -> None:
+async def test_ir_live_boundary_cancels_pending_open_for_removed_symbol() -> None:
     frames = {
         D: GateState(active={"rb", "i"}, effective_trading_day=D),
         E: GateState(active={"rb"}, exit_only={"i"}, effective_trading_day=E),
@@ -157,13 +157,13 @@ async def test_ir_live_pending_open_cancelled_for_removed_before_cutoff() -> Non
         await runtime.evaluate_signal_bar(signal, "s1")
     assert {intent.symbol for intent in runtime.pending_intents} == {"i", "rb"}
 
-    # 预置成功即取消已确定移除的 PENDING OPEN（不等 21:00）；未移除品种不受影响。
-    cancelled = runtime.cancel_universe_opens(["i"], reason="UNIVERSE_REMOVED", ts=datetime(2026, 1, 9, 16, 40))
-    assert cancelled == 1
+    # E 首根前（周五 21:00 夜盘归 E）切帧：已移出品种 PENDING OPEN 以 gate 原因取消，未移出保留。
+    e_signal = bar("rb", 15, datetime(2026, 1, 9, 21, 0), "3500")
+    runtime.prepare_universe_bar(e_signal)
     statuses = {intent.symbol: intent.status for intent in runtime.intents}
     assert statuses["i"] == "CANCELLED" and statuses["rb"] == "PENDING"
     events = [event for event in runtime.drain_events() if event.event_type == "INTENT_CANCELLED"]
-    assert events and events[0].payload.get("cancel_reason") == "UNIVERSE_REMOVED"
+    assert events and events[0].payload.get("cancel_reason") == "UNIVERSE_EXIT_ONLY"
 
     # 释放后原地丢弃该 symbol：输入/状态移除，其他 active 不受影响。
     runtime.drop_universe_symbol("i")
@@ -234,7 +234,7 @@ async def test_code_live_sdk_membership_instruments_exit_only_and_close() -> Non
     assert set(runtime.gate_instruments()) == {"rb", "i"}
 
 
-async def test_code_live_removed_resting_and_pending_opens_cancel_scope() -> None:
+async def test_code_live_boundary_cancels_pending_open_for_removed_symbol() -> None:
     frames = {
         D: GateState(active={"rb"}, effective_trading_day=D),
         E: GateState(active=set(), exit_only={"rb"}, effective_trading_day=E),
@@ -245,15 +245,43 @@ async def test_code_live_removed_resting_and_pending_opens_cancel_scope() -> Non
     runtime.register_bar(signal)
     await runtime.evaluate_signal_bar(signal, "demo")
     assert runtime.pending_intents and runtime.pending_intents[0].symbol == "rb"
-    cancelled = runtime.cancel_universe_opens(["rb"], reason="UNIVERSE_REMOVED", ts=datetime(2026, 1, 9, 16, 40))
-    assert cancelled == 1
+
+    # E 首根前切帧：removed 品种 PENDING OPEN 取消（唯一 gate 原因），不再开出。
+    e_bar = bar("rb", 15, datetime(2026, 1, 9, 21, 0), "3550")
+    runtime.prepare_universe_bar(e_bar)
     assert runtime.pending_intents == ()
     events = [event for event in runtime.drain_events() if event.event_type == "INTENT_CANCELLED"]
-    assert events and events[0].payload.get("cancel_reason") == "UNIVERSE_REMOVED"
+    assert events and events[0].payload.get("cancel_reason") == "UNIVERSE_EXIT_ONLY"
     # E 帧生效：rb 已 exit-only，不再允许开仓（即使有迟到信号）。
-    e_bar = bar("rb", 15, datetime(2026, 1, 9, 21, 0), "3550")
     runtime.note_bar_source(e_bar, "tq")
     runtime.register_bar(e_bar)
     await runtime.evaluate_signal_bar(e_bar, "demo")
     assert ("rb", "UNIVERSE_EXIT_ONLY") in _rejected(runtime)
     assert runtime.pending_intents == ()
+
+
+async def test_code_live_current_frame_staged_visible_in_sdk_and_clears_at_e() -> None:
+    frames = {
+        D: GateState(active={"rb"}, exit_only={"i"}, staged={"cu"}, effective_trading_day=D),
+        E: GateState(active={"rb", "cu"}, exit_only={"i"}, effective_trading_day=E),
+    }
+    runtime = _auto_code_runtime(_universe(frames, pending_status="PENDING"))
+    init = runtime._sandbox_init_payload()
+    assert init["universe"]["active"] == ["rb"]
+    assert init["universe"]["exit_only"] == ["i"]
+    assert init["universe"]["staged"] == ["cu"]
+    assert set(init["symbols"]) == {"rb", "i", "cu"}
+    assert {"rb", "i", "cu"} <= set(init["instruments"])
+    membership = runtime.gate_membership()
+    assert membership.active == frozenset({"rb"})
+    assert membership.exit_only == frozenset({"i"})
+    assert membership.staged == frozenset({"cu"})
+    assert {"rb", "i", "cu"} <= set(runtime.gate_instruments())
+
+    # E 首根后：staged 清空、cu 变 active，instrument 仍可解析。
+    e_bar = bar("rb", 15, datetime(2026, 1, 9, 21, 0), "3500")
+    runtime.prepare_universe_bar(e_bar)
+    after = runtime.gate_membership()
+    assert after.staged == frozenset()
+    assert after.active == frozenset({"rb", "cu"})
+    assert {"rb", "i", "cu"} <= set(runtime.gate_instruments())

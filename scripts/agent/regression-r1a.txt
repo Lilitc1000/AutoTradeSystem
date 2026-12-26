@@ -106,6 +106,7 @@ tests/application/test_universe_sdk.py
 
 # Rolling Universe Batch B（auto 回测时间轴/流式重放/门禁/报告）
 tests/application/test_rolling_backtest.py
+tests/application/test_rolling_review_fixes.py
 
 # Rolling Universe Batch C（auto live 门禁/staging/E 首根/exit-only/陈旧 gate）
 tests/processes/test_universe_live_runtime.py

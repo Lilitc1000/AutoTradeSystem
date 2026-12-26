@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -159,25 +159,6 @@ class IrLiveRuntime(
             denial = state.open_denial(intent.symbol)
             if denial is not None:
                 self._cancel(intent, denial, close_ts)
-
-    def cancel_universe_opens(
-        self,
-        symbols: Iterable[str] | None,
-        *,
-        reason: str,
-        ts: datetime,
-    ) -> int:
-        """预置/阻断：取消范围（None=全部）内 PENDING OPEN；CLOSE/保护不受影响。"""
-        scope = None if symbols is None else {str(item) for item in symbols}
-        count = 0
-        for intent in list(self._pending.values()):
-            if intent.status != "PENDING" or intent.action != "OPEN":
-                continue
-            if scope is not None and intent.symbol not in scope:
-                continue
-            self._cancel(intent, reason, ts)
-            count += 1
-        return count
 
     def drop_universe_symbol(self, symbol: str) -> None:
         """exit-only 释放后原地丢弃该符号输入/状态（不重启、不影响其他 active）。"""

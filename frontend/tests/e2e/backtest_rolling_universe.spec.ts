@@ -3,18 +3,43 @@
  *  覆盖：列表自动摘要、新建回测隐藏品种树/起止必填/无 symbols 载荷、
  *  详情头部摘要与逐日名单（默认仅看调整日、展开成员、移出仅平仓、数据不足提示）、
  *  自动策略扫描按钮禁用并常驻说明。
+ *  UI 审计截图仅在 UI_SHOT_DIR 存在时写入（1440/760 关键状态 + 暗/亮主题）。
  */
 import { expect, test, type Page } from "@playwright/test";
 import { login } from "./e2e_helpers";
-import { RU_E2E_BRIEF, RU_E2E_INSTRUMENTS, RU_E2E_REPORT, RU_E2E_RUN, RU_E2E_TIMELINE, ruE2eAutoDetail } from "./rolling_universe_fixtures";
+import {
+  RU_E2E_BRIEF,
+  RU_E2E_EMPTY_TIMELINE,
+  RU_E2E_INSTRUMENTS,
+  RU_E2E_LEGACY_RUN,
+  RU_E2E_MANUAL_RUN,
+  RU_E2E_REPORT,
+  RU_E2E_RUN,
+  RU_E2E_TIMELINE,
+  RU_E2E_VIEWPORTS,
+  ruE2eAutoDetail,
+  ruE2eShot,
+  ruE2eShotAt,
+  ruE2eShotBoth,
+  ruE2eThemeShots,
+} from "./rolling_universe_fixtures";
 
 interface BacktestMockState {
   jobBodies: Record<string, unknown>[];
   scanCalls: number;
 }
 
-async function ruE2eInstallBacktestMocks(page: Page): Promise<BacktestMockState> {
+interface BacktestMockOptions {
+  timeline?: Record<string, unknown>;
+  run?: Record<string, unknown>;
+  runs?: Record<string, unknown>[];
+}
+
+async function ruE2eInstallBacktestMocks(page: Page, options: BacktestMockOptions = {}): Promise<BacktestMockState> {
   const state: BacktestMockState = { jobBodies: [], scanCalls: 0 };
+  const timeline = options.timeline ?? RU_E2E_TIMELINE;
+  const run = options.run ?? RU_E2E_RUN;
+  const runs = options.runs ?? [RU_E2E_RUN, RU_E2E_MANUAL_RUN, RU_E2E_LEGACY_RUN];
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { id: 1, username: "e2e_admin", role: "admin", live_enabled: false } }));
   await page.route("**/api/market/instruments**", (route) => route.fulfill({ json: RU_E2E_INSTRUMENTS }));
   await page.route(/\/api\/strategies\/templates(\?.*)?$/, (route) => route.fulfill({ json: { templates: [] } }));
@@ -25,9 +50,9 @@ async function ruE2eInstallBacktestMocks(page: Page): Promise<BacktestMockState>
     return route.continue();
   });
   await page.route(/\/api\/strategies\/e2e-auto-strat$/, (route) => route.fulfill({ json: ruE2eAutoDetail() }));
-  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) => route.fulfill({ json: { runs: [RU_E2E_RUN] } }));
-  await page.route(/\/api\/backtest\/runs\/run-e2e-auto$/, (route) => route.fulfill({ json: RU_E2E_RUN }));
-  await page.route(/\/api\/backtest\/runs\/run-e2e-auto\/universe$/, (route) => route.fulfill({ json: RU_E2E_TIMELINE }));
+  await page.route(/\/api\/backtest\/runs(\?.*)?$/, (route) => route.fulfill({ json: { runs } }));
+  await page.route(/\/api\/backtest\/runs\/run-e2e-auto$/, (route) => route.fulfill({ json: run }));
+  await page.route(/\/api\/backtest\/runs\/run-e2e-auto\/universe$/, (route) => route.fulfill({ json: timeline }));
   await page.route(/\/api\/backtest\/runs\/run-e2e-auto\/trades/, (route) => route.fulfill({ json: { run_id: RU_E2E_RUN.run_id, total: 0, trades: [] } }));
   await page.route(/\/api\/backtest\/runs\/run-e2e-auto\/equity/, (route) => route.fulfill({ json: { run_id: RU_E2E_RUN.run_id, points: [] } }));
   await page.route(/\/api\/backtest\/reports\/run-e2e-auto$/, (route) =>
@@ -66,6 +91,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     const row = page.getByTestId("backtest-run-row").filter({ hasText: "run-e2e-auto" });
     await expect(row).toBeVisible();
     await expect(row.getByTestId("backtest-run-universe")).toHaveText("自动跟踪 · 3 个品种 · 2 次调整");
+    await ruE2eShotBoth(page, "backtest-list-auto-manual");
 
     await page.getByTestId("backtest-create").click();
     const modal = page.getByTestId("backtest-create-modal");
@@ -75,6 +101,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     await expect(modal.getByTestId("backtest-auto-date-hint")).toHaveText("请选择回测起止日期。");
     await expect(modal.getByTestId("backtest-instrument-select")).toHaveCount(0);
     await expect(modal.getByTestId("backtest-create-submit")).toBeDisabled();
+    await ruE2eShotBoth(page, "backtest-auto-create");
     await modal.getByTestId("backtest-create-submit").click({ force: true });
     await page.waitForTimeout(200);
     expect(state.jobBodies).toHaveLength(0);
@@ -107,6 +134,9 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     const timeline = page.getByTestId("backtest-universe-timeline");
     await expect(timeline).toBeVisible();
     await expect(timeline).toContainText("按回测区间内的历史数据逐日评估；以下名单与当前条件试算结果可能不同。");
+    await ruE2eShotBoth(page, "backtest-timeline-adjusted");
+    await ruE2eShotAt(page, "backtest-timeline-adjusted-900", { width: 900, height: 900 });
+    await ruE2eThemeShots(page, "backtest-timeline");
 
     // 默认只看有调整日：无调整的 11-03 隐藏。
     await expect(page.getByTestId("backtest-universe-day-2025-11-03")).toHaveCount(0);
@@ -114,6 +144,7 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     await expect(page.getByTestId("backtest-universe-day-2025-11-05")).toBeVisible();
     await page.getByTestId("backtest-universe-only-adjusted").click();
     await expect(page.getByTestId("backtest-universe-day-2025-11-03")).toBeVisible();
+    await ruE2eShotBoth(page, "backtest-timeline-all");
 
     await page.getByTestId("backtest-universe-toggle-2025-11-04").click();
     const members = page.getByTestId("backtest-universe-members-2025-11-04");
@@ -129,14 +160,36 @@ test.describe("自动跟踪品种范围 · 回测", () => {
     await expect(timeline).toContainText("评估未生效：当日不开新仓，沿用上一份生效名单。");
     await expect(timeline).toContainText("存在评估未生效或数据不足的交易日：已按“不开新仓/沿用上一份名单”口径展示。");
     await expect(timeline).toContainText("移出仅表示不再新开仓，不表示真实持仓已经退出。");
+    await ruE2eShotBoth(page, "backtest-timeline-expanded-exit-only");
+    await ruE2eShotBoth(page, "backtest-timeline-blocked");
 
     const scan = page.getByTestId("backtest-scan");
     await expect(scan).toBeVisible();
     await expect(scan).toBeDisabled();
     await expect(page.getByTestId("scan-auto-disabled")).toHaveText("自动跟踪策略暂不支持参数扫描。可改用回测，或选择「手动选择」品种的策略。");
+    await ruE2eShotBoth(page, "backtest-scan-disabled");
     await scan.evaluate((element) => (element as HTMLButtonElement).click());
     await page.waitForTimeout(250);
     await expect(page.getByTestId("backtest-scan-modal")).toHaveCount(0);
     expect(state.scanCalls).toBe(0);
+  });
+
+  test("UI 截图：逐日名单为空（1440/760）", async ({ page }) => {
+    test.skip(!process.env.UI_SHOT_DIR, "仅 UI 审计截图任务运行");
+    test.setTimeout(90_000);
+    await login(page);
+    await ruE2eInstallBacktestMocks(page, {
+      timeline: RU_E2E_EMPTY_TIMELINE,
+      run: {
+        ...RU_E2E_RUN,
+        universe_summary: { state: "READY", ready: true, member_union_count: 0, adjustment_count: 0 },
+      },
+    });
+    for (const viewport of RU_E2E_VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto("/backtest/run-e2e-auto");
+      await expect(page.getByTestId("backtest-universe-all-empty")).toBeVisible();
+      await ruE2eShot(page, `backtest-timeline-empty-${viewport.label}`);
+    }
   });
 });

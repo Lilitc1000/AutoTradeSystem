@@ -189,11 +189,20 @@ class StrategyStateMixin(_StrategyStateBase):
         事件由 runtime 产生）。
         """
         try:
+            universe = live.universe
+            removed_symbols = (
+                frozenset(universe.pending_removed)
+                if universe is not None and universe.pending_status == "PENDING"
+                else frozenset()
+            )
+            block_all = bool(universe.block_now) if universe is not None else False
             async with database.session() as session:
                 report = await recover_instance_intents(
                     session,
                     instance_id=live.instance_id,
                     account_id=live.account_id,
+                    universe_removed=removed_symbols,
+                    universe_block_all=block_all,
                 )
             diffs = await self._recovery_ownership_diffs(live)
         except Exception as exc:  # noqa: BLE001 - 恢复复核失败保持只减仓
