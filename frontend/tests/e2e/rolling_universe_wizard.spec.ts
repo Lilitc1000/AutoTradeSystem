@@ -36,7 +36,7 @@ async function ruWizardThemeShots(page: Page, base: string): Promise<void> {
   await ruE2eBaseThemeShots(page, base, { tall: true });
 }
 
-type PreviewMode = "ready" | "empty" | "error" | "not_ready" | "stale" | "deferred";
+type PreviewMode = "ready" | "quota" | "empty" | "error" | "not_ready" | "stale" | "deferred";
 
 interface WizardMockState {
   previewBodies: { policy: Record<string, unknown> }[];
@@ -66,6 +66,7 @@ async function ruE2eInstallWizardMocks(page: Page): Promise<WizardMockState> {
     if (state.previewMode === "not_ready") {
       return route.fulfill({ status: 422, json: { detail: { code: "UNIVERSE_DATA_NOT_READY", message: "尚无 finalized 行情日或历史快照" } } });
     }
+    if (state.previewMode === "quota") return route.fulfill({ json: ruE2ePreview(body.policy, { quota: true }) });
     if (state.previewMode === "empty") return route.fulfill({ json: ruE2ePreview(body.policy, { empty: true }) });
     if (state.previewMode === "stale") return route.fulfill({ json: ruE2ePreview(body.policy, { stale: true }) });
     return route.fulfill({ json: ruE2ePreview(body.policy) });
@@ -272,6 +273,28 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
       await expect(page.getByTestId("rolling-window-error")).toBeVisible();
       await expect(page.getByTestId("rolling-groups-error")).toBeVisible();
       await ruWizardShot(page, `wizard-auto-validation-errors-${viewport.label}`);
+    }
+  });
+
+  test("UI 截图：参考名单配额截取摘要（1440/760，含暗/亮主题）", async ({ page }) => {
+    test.skip(!process.env.UI_SHOT_DIR, "仅 UI 审计截图任务运行");
+    test.setTimeout(150_000);
+    await login(page);
+    const state = await ruE2eInstallWizardMocks(page);
+    state.previewMode = "quota";
+    for (const viewport of RU_E2E_VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await ruE2eOpenWizard(page, `E2E 配额截取 ${viewport.label}`);
+      await ruE2eSelectAuto(page);
+      const summary = page.getByTestId("rolling-preview-summary");
+      await expect(summary).toHaveText("共 12 个品种符合条件；受单实例订阅品种数配额上限 10 个限制，按最近 20 个交易日日均成交额从高到低保留前 10 个。");
+      // 截取后仅展示前 10 个成员；合格总数 12 只用于摘要，不把截取后的名单说成全部合格。
+      await expect(page.locator('[data-testid^="rolling-preview-member-"]')).toHaveCount(10);
+      await expect(page.getByTestId("rolling-preview-member-i")).toContainText("1,234.56");
+      await expect(page.getByTestId("rolling-preview-member-ag")).toContainText("6.52");
+      await expect(page.getByTestId("rolling-preview-member-au")).toHaveCount(0);
+      await ruWizardShot(page, `wizard-auto-quota-${viewport.label}`);
+      if (viewport.label === "1440") await ruWizardThemeShots(page, "wizard-auto-quota");
     }
   });
 

@@ -298,6 +298,24 @@ def build_live_universe(
         # 当前帧（E 前）携带待生效 staged：SDK membership().staged / instruments 可见；
         # 已生效的 E 帧 staged 为空（staged 已成为 active），边界语义不变。
         frames[current_day] = replace(frames[current_day], staged=frozenset(staged_list))
+    elif current is None and staged_list and pending_day is not None:
+        # 新实例尚无当前生效帧（current is None）：E 前另建预置帧承载 staged，
+        # SDK 初始 membership/instruments 可见待纳入成员，active 不提前变成未来 target；
+        # effective_trading_day=None 表示尚无生效名单（E 首根起按 E 帧生效）。
+        try:
+            pre_pending_day = trading_calendar.previous_trading_day(pending_day)
+        except TradingCalendarError:
+            pre_pending_day = pending_day - timedelta(days=1)
+        frames[pre_pending_day] = GateState(
+            active=frozenset(active),
+            exit_only=frozenset(exit_only),
+            entry_blocked=blocked_now,
+            effective_trading_day=None,
+            degraded=blocked_now,
+            reason=block_reason if blocked_now else None,
+            staged=frozenset(staged_list),
+            exit_only_reasons=reasons,
+        )
     subscribed = sorted(active_set | exit_set | staged)
     gate = UniverseGate(frames) if frames else UniverseGate({})
     return LiveUniverse(

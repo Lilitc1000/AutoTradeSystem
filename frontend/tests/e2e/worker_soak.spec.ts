@@ -427,6 +427,18 @@ test.describe("最终主线程 soak：列表↔详情 + Worker 实际使用 @rea
     expect(symbol).not.toBe("");
     summary.symbol = symbol;
     summary.listCount = await page.locator('[data-testid="market-card"]').count();
+
+    // @real-feed 前提：Worker 只处理列表的真实 `md.quotes.batch` 帧；隔离栈不启动
+    // tq_stream/md_gateway，非交易时段也没有真实批量帧，post/responses 必然为 0。
+    // 先探测单品种快照 live；没有实时行情时整条 soak 明确 skip，避免把“无行情”
+    // 误报成 Worker 缺陷，也不让静态页面跑完 11 分钟后冒充真实行情 soak 通过。
+    const probeResp = await page.request.get(`/api/market/quote?symbol=${symbol}`);
+    const quoteProbe = probeResp.ok() ? ((await probeResp.json()) as { live?: boolean; last?: string; source?: string; quality?: string }) : null;
+    const liveQuote = quoteProbe?.live === true && Number(quoteProbe?.last) > 0;
+    test.skip(
+      !liveQuote,
+      `无实时行情（live=${String(quoteProbe?.live ?? false)}, source=${quoteProbe?.source ?? "none"}, quality=${quoteProbe?.quality ?? "none"}）：跳过依赖真实批量帧的 Worker soak；请在交易时段用真实行情栈运行`,
+    );
     if (EVID_DIR) await page.screenshot({ path: `${EVID_DIR}/list-baseline.png` });
 
     const cdp = (await context.newCDPSession(page)) as unknown as LooseCdp;

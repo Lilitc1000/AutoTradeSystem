@@ -144,13 +144,18 @@ async def test_auto_start_staged_dirty_defers_only_new_symbol(
         "entries_consistency_issues",
         lambda symbol, _entries, **_kwargs: ["cu dirty"] if symbol == "cu" else [],
     )
-    monkeypatch.setattr(core_universe, "load_bars", lambda _symbol, _timeframe: [])
+
+    def _healthy_history(symbol: str, timeframe: str) -> list[Any]:
+        minutes = 15 if timeframe == "15m" else 1
+        return [bar(symbol, minutes, datetime(2026, 1, 12, 10, 0), "3500")]
+
+    monkeypatch.setattr(core_universe, "load_bars", _healthy_history)
     host = _UniverseTestHost()
     prepared, history = await host._prepare_auto_live_start(live)
     assert prepared.universe is not None
     assert prepared.universe.staged == frozenset()
     assert set(prepared.symbols) == {"rb"}
-    assert history == {}
+    assert set(history) == {("rb", "1m"), ("rb", "15m")}
     state = await _state(auto_start_db, iid)
     assert state.active_symbols == ["rb"] and state.exit_only_symbols == []
     assert state.entry_blocked is False and state.staged_members == []
@@ -188,10 +193,11 @@ async def test_auto_start_existing_exit_only_history_failure_blocks_all_new_open
     monkeypatch.setattr(core_bars, "read_dirty_entries_strict", lambda: [])
     monkeypatch.setattr(core_bars, "entries_consistency_issues", lambda *_args, **_kwargs: [])
 
-    def _load_fail_for_exit_only(symbol: str, _timeframe: str) -> list[Any]:
+    def _load_fail_for_exit_only(symbol: str, timeframe: str) -> list[Any]:
         if symbol == "i":
             raise OSError("history disk down")
-        return []
+        minutes = 15 if timeframe == "15m" else 1
+        return [bar(symbol, minutes, datetime(2026, 1, 12, 10, 0), "3500")]
 
     monkeypatch.setattr(core_universe, "load_bars", _load_fail_for_exit_only)
     host = _UniverseTestHost()
@@ -199,7 +205,7 @@ async def test_auto_start_existing_exit_only_history_failure_blocks_all_new_open
     assert prepared.universe is not None and prepared.universe.block_now is True
     assert prepared.universe.block_reason == "UNIVERSE_DATA_UNAVAILABLE"
     assert set(prepared.symbols) == {"i", "rb"}
-    assert history == {}
+    assert set(history) == {("rb", "1m"), ("rb", "15m")}
     state = await _state(auto_start_db, iid)
     assert state.entry_blocked is True and state.entry_blocked_reason == "UNIVERSE_DATA_UNAVAILABLE"
     assert state.active_symbols == ["rb"] and state.exit_only_symbols == ["i"]

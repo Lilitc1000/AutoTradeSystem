@@ -211,39 +211,63 @@ test.describe("S-02 行情详情 @real-feed", () => {
     const card = page.locator(".market-card").first();
     await expect(card.locator(".mc-symbol")).toHaveText(SYMBOL);
 
-    // 列表轮询 5s：每次 poll 重新取当前快照，只要求同量级（盘中价格每 tick 会变，
-    // 不能与某一瞬间的快照比相等）。
-    // 运行态后端未部署 source/quality 时，快照没有来源 → 页面按「静态历史」显示 --，
-    // 不得用 last/日线收盘冒充实时；部署后正常比较实时价。
+    // 先探测是否真有盘中实时快照：非交易时段/隔离栈无实时源时，后端可能返回不可用项，
+    // 或 source=parquet-day、quality=stale、live=false 的日线回落。这些都不是 F-18 的
+    // “盘中实时价”，必须明确 skip：不能把日线回落与日线收盘互比后假装通过，也不能让
+    // 页面匹配轮询在无 last 时超时误报失败。
+    type QuoteProbe = { last?: string; source?: string; quality?: string; live?: boolean };
     let liveLast: number | null = null;
     let hasSource = false;
+    let isLiveSnapshot = false;
+    let probe: QuoteProbe | null = null;
+    const probeDeadline = Date.now() + 15_000;
+    while (Date.now() < probeDeadline) {
+      const resp = await page.request.get(`/api/market/quotes?symbols=${SYMBOL}`);
+      if (resp.ok()) {
+        const body = (await resp.json()) as { quotes: Record<string, QuoteProbe> };
+        probe = body.quotes?.[SYMBOL] ?? null;
+        const parsedLast = Number(probe?.last);
+        if (probe?.last && Number.isFinite(parsedLast) && parsedLast > 0) {
+          liveLast = parsedLast;
+          hasSource = Boolean(probe.source) && Boolean(probe.quality);
+          isLiveSnapshot = probe.live === true && probe.source !== "parquet-day";
+          break;
+        }
+      }
+      await page.waitForTimeout(500);
+    }
+
+    test.skip(liveLast === null, "无实时快照（非交易时段或实时行情不可用）");
+    if (!hasSource) {
+      // 旧后端没有 source/quality：页面必须显示 --，不得用 last/日线收盘冒充实时。
+      await expect(card.locator(".mc-price")).toContainText("--");
+      test.skip(true, "运行态后端未提供 source/quality（F80-B 未部署）：页面按静态历史显示 --");
+    }
+    test.skip(
+      !isLiveSnapshot,
+      `批量快照非实时（source=${probe?.source ?? "none"}, quality=${probe?.quality ?? "none"}, live=${String(probe?.live ?? false)}）：非交易时段/实时行情未就绪，跳过 F-18 盘中价对比`,
+    );
+
+    // 列表轮询 5s：每次 poll 重新取当前快照，只要求同量级（盘中价格每 tick 会变，
+    // 不能与某一瞬间的快照比相等）。
     await expect
       .poll(
         async () => {
           const resp = await page.request.get(`/api/market/quotes?symbols=${SYMBOL}`);
           if (!resp.ok()) return false;
-          const body = (await resp.json()) as {
-            quotes: Record<string, { last?: string; source?: string; quality?: string }>;
-          };
+          const body = (await resp.json()) as { quotes: Record<string, QuoteProbe> };
           const quote = body.quotes?.[SYMBOL];
-          if (!quote?.last) return false;
-          liveLast = Number(quote.last);
-          hasSource = Boolean(quote.source) && Boolean(quote.quality);
+          const last = Number(quote?.last);
+          if (quote?.live !== true || !Number.isFinite(last) || last <= 0) return false;
           const text = await card.locator(".mc-price").innerText();
-          if (!hasSource) {
-            // 无来源快照 → 页面必须显示 --（历史数据不得伪装实时）
-            return text.includes("--");
-          }
           const shown = Number(text.replace(/,/g, "").split(/\s/)[0]);
           if (!Number.isFinite(shown)) return false;
+          liveLast = last;
           return Math.abs(shown - liveLast) <= Math.max(liveLast * 0.005, 1);
         },
         { timeout: 15_000, intervals: [500, 1000, 2000] },
       )
       .toBe(true);
-
-    test.skip(liveLast === null, "无实时快照（非交易时段）");
-    test.skip(!hasSource, "运行态后端未提供 source/quality（F80-B 未部署）：页面按静态历史显示 --");
     // 日线收盘与盘中实时价明显不同时，卡片必须展示实时价（F-18 回归点）
     if (dailyClose !== null && Math.abs(liveLast! - dailyClose) > Math.abs(liveLast!) * 0.005) {
       const text = await card.locator(".mc-price").innerText();

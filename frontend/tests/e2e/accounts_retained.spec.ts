@@ -114,6 +114,9 @@ test.describe("账号页：运行态与切换预检（W-MA-E 真实后端）", (
 
     const rows = await listAccounts(page);
     const target = rows.find((row) => row.name.startsWith(CAPACITY_PREFIX));
+    // 容量夹具只由定向运行 W-MA-E 或 run_e2e.sh 两阶段全量的第 2 阶段播种；
+    // 显式传 `npx playwright test` 走单阶段全量（如同时跑 @real-feed）时不应误报失败。
+    test.skip(!target, "容量夹具未播种（E2E_WMAE_CAPACITY=0）：请定向运行 accounts_retained.spec.ts，或使用无参数 run_e2e.sh 的两阶段全量");
     expect(target, "容量夹具必须由 run_e2e.sh 播种").toBeTruthy();
     const preflightResp = await page.request.get(`/api/accounts/${target!.id}/switch-preflight`);
     expect(preflightResp.ok()).toBeTruthy();
@@ -183,8 +186,8 @@ test.describe("账号页：运行态与切换预检（W-MA-E 真实后端）", (
     const modal = page.locator(".n-modal").filter({ hasText: "切换交易账号" });
     await expect(modal).toBeVisible();
     await expect(modal.getByTestId("account-switch-policy")).toContainText("旧账号有敞口时继续在线保护");
-    await expect(modal.getByTestId("account-switch-policy")).toContainText("OPEN 待执行信号会被取消");
-    await expect(modal.getByTestId("account-switch-policy")).toContainText("CLOSE 减仓信号与保护单保留");
+    await expect(modal.getByTestId("account-switch-policy")).toContainText("旧账号未执行的开仓待执行信号会被取消");
+    await expect(modal.getByTestId("account-switch-policy")).toContainText("平仓/减仓信号与保护单保留");
     await expect(modal.getByTestId("account-switch-capacity")).toContainText(`切换后预计占用 ${preflight.projected_md_sessions} 个账号行情会话：容量充足`);
 
     const retained = modal.getByTestId("account-switch-retained");

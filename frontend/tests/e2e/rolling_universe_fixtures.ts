@@ -118,7 +118,24 @@ export const RU_E2E_INSTRUMENTS = {
   liquidity_meta: { stale: false, default_symbols: ["rb", "hc"] },
 };
 
-export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?: boolean; stale?: boolean } = {}): Record<string, unknown> {
+/** 配额截取场景的原始合格名单（12 个，按日均成交额从高到低）；预览按单实例上限 10 截取前 10 个。 */
+const RU_E2E_MEMBER_LIMIT = 10;
+const RU_E2E_QUOTA_MEMBERS = [
+  { symbol: "i", name: "铁矿石", avg_turnover_yuan: "123456000000" },
+  { symbol: "hc", name: "热轧卷板", avg_turnover_yuan: "30000000000" },
+  { symbol: "cu", name: "沪铜", avg_turnover_yuan: "8205000000" },
+  { symbol: "rb", name: "螺纹钢", avg_turnover_yuan: "4489000000" },
+  { symbol: "al", name: "沪铝", avg_turnover_yuan: "3152000000" },
+  { symbol: "zn", name: "沪锌", avg_turnover_yuan: "1804000000" },
+  { symbol: "jm", name: "焦煤", avg_turnover_yuan: "963000000" },
+  { symbol: "ni", name: "沪镍", avg_turnover_yuan: "887000000" },
+  { symbol: "sn", name: "沪锡", avg_turnover_yuan: "765000000" },
+  { symbol: "ag", name: "沪银", avg_turnover_yuan: "652000000" },
+  { symbol: "au", name: "沪金", avg_turnover_yuan: "589000000" },
+  { symbol: "cf", name: "棉花", avg_turnover_yuan: "421000000" },
+] as const;
+
+export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?: boolean; stale?: boolean; quota?: boolean } = {}): Record<string, unknown> {
   const groups = (policy.eligibility_groups as string[] | undefined) ?? ["RETAIL"];
   const gate = groups.includes("GATE_100K");
   const baseMembers = gate
@@ -130,8 +147,22 @@ export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?:
         { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
         { symbol: "hc", name: "热轧卷板", group: "RETAIL", avg_turnover_yuan: "30000000000" },
       ];
-  const members = options.empty ? [] : baseMembers;
-  const exclusions = options.empty ? [] : [{ symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" }];
+  const quotaMembers = RU_E2E_QUOTA_MEMBERS.map((item, index) => ({
+    ...item,
+    group: gate && index % 4 === 0 ? "GATE_100K" : "RETAIL",
+  }));
+  // 合格总数（未受配额限制）与当前用户单实例上限；默认仅 2 个合格时不触发截取摘要。
+  const qualifiedMembers = options.empty ? [] : options.quota ? quotaMembers : baseMembers;
+  // 真实后端按配额截取 preview.members，counts 与 qualified_member_count 保留全量。
+  const members = options.quota ? qualifiedMembers.slice(0, RU_E2E_MEMBER_LIMIT) : qualifiedMembers;
+  const exclusions = options.empty
+    ? []
+    : options.quota
+      ? [
+          { symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" },
+          { symbol: "ru", name: "橡胶", reason_code: "INSUFFICIENT_HISTORY" },
+        ]
+      : [{ symbol: "j", name: "焦炭", reason_code: "INSUFFICIENT_HISTORY" }];
   return {
     policy,
     policy_hash: "c".repeat(64),
@@ -141,7 +172,14 @@ export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?:
     source: "computed",
     members,
     exclusions,
-    counts: { registered: 4, evaluated: options.empty ? 2 : 3, members: members.length, excluded: exclusions.length },
+    counts: {
+      registered: options.quota ? 16 : 4,
+      evaluated: options.quota ? 14 : options.empty ? 2 : 3,
+      members: qualifiedMembers.length,
+      excluded: exclusions.length,
+    },
+    member_limit: RU_E2E_MEMBER_LIMIT,
+    qualified_member_count: qualifiedMembers.length,
     ...(options.stale ? { stale: true } : {}),
   };
 }

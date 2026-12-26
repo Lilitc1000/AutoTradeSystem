@@ -201,8 +201,12 @@ test.describe("来源与新鲜度", () => {
     await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect(page.getByTestId("position-source")).toContainText("本地投影");
     await expect(page.getByTestId("position-source")).not.toContainText("CTP 柜台快照");
-    await expect(page.getByTestId("summary-source")).toContainText("本地估算");
+    // 资金只有柜台 Balance / 结算单才可用；LOCAL 日切仅策略切片，不能冒充账户总权益。
+    await expect(page.getByTestId("summary-source")).toContainText("资金不可用");
+    await expect(page.getByTestId("summary-source")).toContainText("非柜台权威");
     await expect(page.getByTestId("summary-source")).not.toContainText("柜台资金快照");
+    await expect(page.getByTestId("funds-unavailable")).toContainText("柜台资金不可用");
+    await expect(page.getByTestId("summary-equity")).toHaveText("--");
   });
 });
 

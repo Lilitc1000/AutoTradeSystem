@@ -876,8 +876,18 @@ class StrategyUniverseMixin(_StrategyUniverseBase):
                     logger.exception("加载历史失败 %s %s", symbol, timeframe)
                     failed.add(symbol)
                     break
-                if bars:
-                    history[(symbol, timeframe)] = list(bars[-HISTORY_LIMIT:])
+                # 既有/待纳入成员所需 timeframe：文件缺失（load_bars→None）或文件存在
+                # 但为空（→[]）都按历史失败分类（既有成员全局阻断、staged 仅 defer）；
+                # 异常路径同上。static/非 auto 路径不经过本函数（合法空历史口径不变）。
+                if bars is None:
+                    logger.warning("历史数据文件缺失 %s %s", symbol, timeframe)
+                    failed.add(symbol)
+                    break
+                if not bars:
+                    logger.warning("历史数据为空 %s %s", symbol, timeframe)
+                    failed.add(symbol)
+                    break
+                history[(symbol, timeframe)] = list(bars[-HISTORY_LIMIT:])
         return history, failed
 
     async def _release_exit_only(self, runtime: LiveRuntime, live: LiveInstance) -> None:
