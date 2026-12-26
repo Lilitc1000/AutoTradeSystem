@@ -58,6 +58,8 @@ def test_all_steps_ok_runs_in_order() -> None:
         "scripts/data/verify_data.py",
     ]
     assert "--future-only" in steps[1]
+    roll_step = next(step for step in steps if "rebuild_roll_events_canonical.py" in step)
+    assert "--apply" in roll_step and "--preserve-before 2026-01-01" in roll_step
     assert "--tq-day-fallback-only" in steps[2]
     assert "finalize_last_bar.py" in steps[3]
     assert "--cross" in steps[-1]

@@ -157,6 +157,8 @@ DERIVED_CONSISTENCY_REPORT_DIR = DATA_ROOT / "acceptance" / "20261211" / "derive
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
+# 历史 TDX 推断换月保留到 2025-12-31；2026 起才允许用 TQ mainmap 增量维护（用户口径）。
+ROLL_HISTORY_CUTOVER = "2026-01-01"
 
 
 def _env_switch(name: str) -> bool:
@@ -1050,9 +1052,17 @@ def daily_maintenance(
     results["lifecycle"] = runner(
         ["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"]
     )
-    # 8) canonical 换月事实表重建（mainmap + 最新 1m；覆盖全历史，确保 maintenance
-    #    的 TQ staging 绝不直接写 validated）。失败则 core_ok=False，跳过 roll_detect。
-    results["roll_canonical"] = runner(["python3", "scripts/data/rebuild_roll_events_canonical.py", "--apply"])
+    # 8) canonical 换月事实表维护：历史（<2026-01-01）保留 TDX 推断事件，仅 2026+ 用
+    #    TQ mainmap 重建；TQ staging 绝不直接写 validated。失败则 core_ok=False，跳过 roll_detect。
+    results["roll_canonical"] = runner(
+        [
+            "python3",
+            "scripts/data/rebuild_roll_events_canonical.py",
+            "--apply",
+            "--preserve-before",
+            ROLL_HISTORY_CUTOVER,
+        ]
+    )
     # 9) 数据质量自动校验（不依赖人工复查——问题清单进日志）
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
     # 滚动名单维护水位：core finalize/build + 内容门禁后数据已 final，即使 verify 失败也写

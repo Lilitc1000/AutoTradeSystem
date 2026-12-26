@@ -4,17 +4,20 @@
 @since 2026-12-26
 @doc backend/scripts/README.md
 
-离线重建换月事实表（唯一、版本化、覆盖全部 1m 历史）：
+离线重建换月事实表（唯一、版本化，支持“历史 TDX 推断 + 近期 TQ 主映射”）：
 
-- 事实来源改为 **TQ 主力连续映射** ``main_contract_history.json``（KQ.m 每个
-  交易日对应的真实主力合约）：主映射在交易日 D 从旧合约切到新合约，即
-  D 交易日首根 bar 需要换月。该映射是主流行情软件/主连的前瞻事实，不再用
-  1m/5m 的 ``contract`` 标签事后反推换月（旧做法只覆盖真实标签段）。
+- **历史段（maintenance 传 ``--preserve-before 2026-01-01`` 保留）**：TDX raw 数据 +
+  TQ 具体合约日线指纹推断的 L8/L9 底层合约（default40 研究窗口
+  `source=tdx_l8_inferred`）；不能用 TQ mainmap 重写历史 TDX 换月。历史段由既有
+  canonical 原样保留，避免每日维护覆盖。
+- **近期段（cutoff 之后）**：事实来源为 **TQ 主力连续映射**
+  ``main_contract_history.json``（KQ.m 每个交易日对应的真实主力合约）：
+  主映射在交易日 D 从旧合约切到新合约，即 D 交易日首根 bar 需要换月。
 - 对每个有 1m 历史的品种，取 **第一根 1m bar 所属交易日** 到 **最后一根** 为
   覆盖区间；事件 ``ts`` 取该交易日**第一根 1m bar 的实际时间**（自动处理
   夜盘 21:00、日盘 09:00、CFFEX 09:30、以及节假日前夜无夜盘），
   ``old_price`` / ``new_price`` 取事件前一根 1m close / 事件首根 1m open。
-- 区间内每个主映射切换都生成事件（合约大小写沿用映射/交易所口径）；无法
+- 近期段区间内每个主映射切换都生成事件（合约大小写沿用映射/交易所口径）；无法
   映射到 1m bar 的切换记审计不猜。窗口外旧事件不保留，避免残留旧 TQ/TDX
   口径混入唯一事实表。
 - 写前备份 ``roll_events_validated.json`` + ``roll_events_meta.json``；
@@ -185,6 +188,32 @@ def _build_symbol(
     }
 
 
+def _event_trading_day(event: dict[str, Any]) -> date:
+    return trading_day_of(datetime.fromisoformat(str(event["ts"])[:19]))
+
+
+def _merge_preserved_history(
+    previous: dict[str, list[dict[str, Any]]],
+    fresh: dict[str, list[dict[str, Any]]],
+    cutoff: date,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int], dict[str, int]]:
+    """保留历史 TDX 推断事件，仅用 mainmap 重建 cutoff 起的近期事件。"""
+    merged: dict[str, list[dict[str, Any]]] = {}
+    history_sources: dict[str, int] = {}
+    recent_sources: dict[str, int] = {}
+    for symbol in sorted(set(previous) | set(fresh)):
+        old = [event for event in previous.get(symbol, []) if _event_trading_day(event) < cutoff]
+        new = [event for event in fresh.get(symbol, []) if _event_trading_day(event) >= cutoff]
+        merged[symbol] = sorted(old + new, key=lambda event: str(event["ts"]))
+        for event in old:
+            source = str(event.get("source", "?"))
+            history_sources[source] = history_sources.get(source, 0) + 1
+        for event in new:
+            source = str(event.get("source", "?"))
+            recent_sources[source] = recent_sources.get(source, 0) + 1
+    return merged, history_sources, recent_sources
+
+
 def build(start_day: date | None, end_day: date | None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     mapping = _load_mapping()
     symbols = sorted(set(mapping) | {path.stem for path in (DATA_ROOT / "bars" / "1m").glob("*.parquet")})
@@ -264,7 +293,7 @@ def build(start_day: date | None, end_day: date | None) -> tuple[dict[str, list[
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="离线重建唯一版本化换月事件事实表（main_contract_history + 1m）")
+    parser = argparse.ArgumentParser(description="离线重建唯一版本化换月事件事实表（历史 TDX 推断保留 + 近期 mainmap）")
     parser.add_argument("--start-day", default="", help="可选；默认每品种 1m 首交易日")
     parser.add_argument("--end-day", default="", help="可选；默认每品种 1m 末交易日")
     parser.add_argument("--apply", action="store_true", help="写入 validated + meta；默认只 dry-run 打印摘要")
@@ -273,21 +302,15 @@ def main() -> int:
         action="store_true",
         help="允许删除旧 canonical 中有事件、本次因映射/1m 缺失而不再生成的品种（默认 fail-closed）",
     )
+    parser.add_argument(
+        "--preserve-before",
+        default="",
+        help="保留旧 canonical 该日期前的历史事件；仅用 mainmap 重建该日期起事件；留空全量",
+    )
     args = parser.parse_args()
     start_day = date.fromisoformat(args.start_day) if args.start_day else None
     end_day = date.fromisoformat(args.end_day) if args.end_day else None
     merged, meta = build(start_day, end_day)
-    print(json.dumps({k: v for k, v in meta.items() if k not in {"coverage"}}, ensure_ascii=False, indent=2))
-    print(
-        "symbols:",
-        meta["coverage"]["symbols_with_1m_history"],
-        "events:",
-        meta["coverage"]["events"],
-        "first:",
-        meta["coverage"]["first_trading_day"],
-        "last:",
-        meta["coverage"]["last_trading_day"],
-    )
     # maintenance 每日重建的安全门：映射品种缺 1m、或旧 canonical 的品种本次无映射
     # 时拒绝写盘（旧 validated/meta 原样保留），避免全量重建把既有事件静默删掉。
     missing_1m = list(meta["audit"]["symbols_missing_1m"])
@@ -302,6 +325,38 @@ def main() -> int:
                 previous = loaded
         except (OSError, json.JSONDecodeError):
             previous = {}
+    if args.preserve_before:
+        cutoff = date.fromisoformat(args.preserve_before)
+        merged, history_sources, recent_sources = _merge_preserved_history(previous, merged, cutoff)
+        meta["version"] = "canonical-tdx-history-20261227"
+        meta["history_cutover"] = cutoff.isoformat()
+        meta["rule"] = (
+            "trading_day < history_cutover: preserved historical TDX-inferred events "
+            "(TDX raw data + TQ daily specific-contract fingerprint; source=tdx_l8_inferred "
+            "for default40 research universe, legacy tq_daily for other symbols); "
+            "trading_day >= history_cutover: TQ KQ.m main_contract_history switch; "
+            "ts = first 1m bar of roll trading day; old_price = previous 1m close; "
+            "new_price = first 1m open"
+        )
+        meta["history_sources"] = history_sources
+        meta["recent_sources"] = recent_sources
+        meta["coverage"]["events"] = sum(len(rows) for rows in merged.values())
+        for symbol, cov in meta["coverage"].get("symbols", {}).items():
+            if symbol in merged:
+                cov["events"] = len(merged[symbol])
+        meta["audit"]["history_events_preserved"] = sum(history_sources.values())
+        meta["audit"]["recent_events_mainmap"] = sum(recent_sources.values())
+    print(json.dumps({k: v for k, v in meta.items() if k not in {"coverage"}}, ensure_ascii=False, indent=2))
+    print(
+        "symbols:",
+        meta["coverage"]["symbols_with_1m_history"],
+        "events:",
+        meta["coverage"]["events"],
+        "first:",
+        meta["coverage"]["first_trading_day"],
+        "last:",
+        meta["coverage"]["last_trading_day"],
+    )
     pruned = sorted(s for s, rows in previous.items() if rows and s not in merged)
     if pruned and not args.allow_prune:
         print(f"[拒绝写盘原因] 旧 canonical 以下品种本次无映射/1m 事件（默认 fail-closed）：{pruned}")
@@ -311,7 +366,8 @@ def main() -> int:
         print("DRY-RUN：未写文件（加 --apply 才写入）")
         return 0
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = BACKUP_DIR / f"canonical-mainmap-{stamp}"
+    backup_prefix = "canonical-tdx-history" if args.preserve_before else "canonical-mainmap"
+    backup = BACKUP_DIR / f"{backup_prefix}-{stamp}"
     backup.mkdir(parents=True, exist_ok=True)
     for name in (EVENT_FILE, META_FILE):
         source = DATA_ROOT / name

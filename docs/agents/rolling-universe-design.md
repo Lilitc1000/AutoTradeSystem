@@ -4,7 +4,7 @@
 
 > 2026-12-26 模板特性决策：前端新建向导不暴露模板选择/模板 auto 入口；「常用策略来源」仅三种预设；模板 API/`template_key`/`source_template_key`/同模板单副本 409 已彻底移除，仅保留内部新用户默认 seed（普通 CODE 策略，无默认 tag/来源标记）；见 `docs/agents/rolling-universe-ui-plan.md` 文首注记。
 
-> 2026-12-26 换月口径：canonical 事实表已切换为 TQ 主力映射 + 1m 首根（`canonical-mainmap-20261226`，覆盖 2022-12-05～2026-12-28，1798 条 `main_contract_schedule`）；实盘新增首段前 preopen 检测（主路径）、16:30 normal 兜底；回测按事件交易日首根，实盘/回测是否同刻待真实 T3。详见 Q-10/Q-11。
+> 2026-12-27 换月口径纠正：canonical `roll_events_validated.json` 历史 2022-12-05～2025-12-31 恢复为 TDX 推断（TDX raw + TQ 日线指纹；default40 `tdx_l8_inferred` 674 + 其它历史 `tq_daily` 1479），仅 2026+ 用 TQ mainmap（520）；共 2673 条/86 品种。旧 mainmap 全历史 1798 条作废。实盘新增首段前 preopen 检测（主路径）、16:30 normal 兜底；回测按事件交易日首根，实盘/回测是否同刻待真实 T3。详见 Q-10/Q-11。
 
 ## 0. 目标与对 PRD 的技术修正
 

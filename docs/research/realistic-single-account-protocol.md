@@ -4,7 +4,7 @@
 > 本文替代旧“4×2M 批次 / 8M 汇总 / 30 固定品种 / 2024-10-18 分段”的当前口径；旧结果只作历史，不再作门槛、基线或实盘预期。
 > 2026 数据未获授权，不用于任何策略、回测、排序、绩效或 OOS 评估。严格“零接触”未完全做到：换月审计脚本曾未先截断而打印 2026 原始合约标签/切换清单（未看价格绩效、未用于任何决策）；后续审计必须先按 2025-12-31 截断。2024Q4 已按用户要求纳入连续窗口，不再是 holdout/sanity 段。
 
-> **2026-12-26 换月定义切换（取代 §2.2 raw5m 协议）**：canonical 事实表已切换为 TQ 主力映射 `main_contract_history` + 1m 首根（`canonical-mainmap-20261226`，覆盖 2022-12-05～2026-12-28、1798 条 `main_contract_schedule`；详见 Q-10）。旧 raw-5m 协议与全部旧数字/基线不可比，须按新 canonical 重跑并重新预注册；本文 §2.2 及旧结果仅作历史记录。
+> **2026-12-27 换月口径纠正（取代 2026-12-26 mainmap 注记与 §2.2 raw5m）**：canonical `roll_events_validated.json` 历史 2022-12-05～2025-12-31 恢复为 TDX 推断（TDX raw 数据 + TQ 日线具体合约指纹；default40 `tdx_l8_inferred` 674 条 + 其它历史 `tq_daily` 1479 条），仅 2026+ 用 TQ `main_contract_history`（520 条）；共 2673 条。历史换月必须按 TDX 推断，TQ mainmap 不得重写历史；旧 mainmap 全历史 1798 条与旧 raw5m 结果均仅历史/不可比，当前重验见 `docs/research/canonical-tdx-history-revalidation-2026-12-27.md`。
 
 ## 1. 用户确认的硬约束
 
@@ -37,7 +37,7 @@
 
 ### 2.2 决策级修复
 
-> 本节 raw5m 协议已被 2026-12-26 mainmap canonical 取代（见文首注记与 Q-10）；下列步骤/数字仅历史记录。
+> 本节 raw5m 协议为历史记录；当前 canonical 采用 TDX 推断历史（TDX raw + TQ 日线指纹）+ 2026+ mainmap（见文首注记与 Q-10）。
 
 1. **换月事件源**：现实回测使用 `roll_source="raw_5m"`（`run_s05r2.py`/`run_s05r3.py` 默认）。从原始 5m 真实合约切换生成事件：`ts` = 新合约第一根 5m bar 时间，`old_price` = 旧合约最后一根 close，`new_price` = 新合约第一根 open；跳过滤 `l8/l9` 伪合约。前缀 45 天只为 warmup 的复权对齐使用；引擎执行只接收窗口内事件。
 2. **待成交预留**：单账户优先级分配把已提交、尚未到下一执行 bar 成交的开仓单计入占用品种/板块（`_pending_open_reservations`），直到 broker 标记 final；否则周五夜盘不同 signal 批次的两张同板块单会在周一 09:00 同时成交（2025 raw-5m 试点曾出现 SF+rb 同为黑色的重叠；修复后为 0）。

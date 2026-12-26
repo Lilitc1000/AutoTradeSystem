@@ -209,7 +209,7 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 
 换月映射由 maintenance 自动刷新（F-94）：在 backfill/future 门禁通过后、build/contract_labels/consistency 之前调用
 `scripts/data/refresh_roll_data.py --no-validated-write`；并在 lifecycle 之后、最终 verify 之前执行
-`rebuild_roll_events_canonical.py --apply`（结果键 `roll_canonical`）。TQ 事件只作 `roll_events.json` staging，不再直接写
+`rebuild_roll_events_canonical.py --apply --preserve-before 2026-01-01`（结果键 `roll_canonical`）：历史 TDX 推断保留、仅 2026+ 用 mainmap。TQ 事件只作 `roll_events.json` staging，不再直接写
 `roll_events_validated.json`，避免整品种 TQ 事件列表覆盖 canonical。
 
 - 触发条件（任一，满足即刷新）：
@@ -222,9 +222,9 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
      `roll_events.json`；validate 跳过（`validate=SKIP`），**不写 validated**。需要刷新但无凭证 → `roll_map=FAIL`；凭证只从 env /
      `.devcontainer/.env` 只读注入，不打印。
   2. maintenance 在 `lifecycle.py --interval min1 --days 7 --apply` 之后、`verify_data.py --cross` 之前执行
-     `python3 scripts/data/rebuild_roll_events_canonical.py --apply`（结果键 `roll_canonical`）：由 `main_contract_history` + 全部 1m
-     重建 canonical（`canonical-mainmap-20261226`，2022-12-05～2026-12-28，1798 条 `main_contract_schedule`，86 个有 1m 品种 / 85 有事件，
-     独立审计 0 errors）。
+     `python3 scripts/data/rebuild_roll_events_canonical.py --apply --preserve-before 2026-01-01`（结果键 `roll_canonical`）：
+     历史 2022-12-05～2025-12-31 保留 TDX 推断事件（不重写），仅 2026+ 由 `main_contract_history` + 1m 重建；结果 canonical
+     `canonical-tdx-history-20261227`（2673 条/86 品种：历史 TDX 推断 2153 + 2026 mainmap 520；历史 default40 `tdx_l8_inferred` 674、其它 `tq_daily` 1479）。
 - 失败/安全门：
   - refresh 失败（`roll_map=FAIL` 或 `roll_events=FAIL`）→ 保留旧文件并 fail-closed 跳过 contract_labels/integrity/lifecycle/verify 与 roll_detect；
   - canonical 重建失败（映射品种缺 1m、旧 canonical 有事件而本次无映射/无事件、脚本异常）→ core 失败并跳过 roll_detect；
@@ -243,8 +243,8 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
     ```bash
     PYTHONPATH=src python3 scripts/data/fetch_contract_map.py --days 1500
     PYTHONPATH=src python3 scripts/data/refresh_roll_data.py --force-map --no-validated-write
-    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py            # dry-run：看 coverage/audit
-    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py --apply    # 写 validated+meta（先备份）
+    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py --preserve-before 2026-01-01            # dry-run：保留历史 TDX、仅重建 2026+
+    PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py --apply --preserve-before 2026-01-01    # 写 validated+meta（先备份）
     ```
 
     `--allow-prune` 仅在确认要清理“旧 canonical 有事件、本次无映射/1m 事件”的品种时加；默认 fail-closed。

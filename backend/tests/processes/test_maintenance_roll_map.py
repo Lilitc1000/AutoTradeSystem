@@ -373,6 +373,7 @@ class TestCanonicalRollRebuild:
             i for i, step in enumerate(steps) if "scripts/data/rebuild_roll_events_canonical.py" in step
         )
         assert "--apply" in steps[canonical_index]
+        assert "--preserve-before 2026-01-01" in steps[canonical_index]
         verify_indices = [i for i, step in enumerate(steps) if "scripts/data/verify_data.py" in step]
         assert lifecycle_index < canonical_index < verify_indices[-1]
 
