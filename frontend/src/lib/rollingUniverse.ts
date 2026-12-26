@@ -49,7 +49,8 @@ export const ROLLING_EVALUATION_NOTES: readonly string[] = [
 export const ROLLING_PERMISSION_PREFIX = "自动跟踪只按行情数据筛选，不校验当前交易账号的交易权限。";
 export const ROLLING_PERMISSION_GATE_NOTE = "所选分组包含门槛品种，请先确认账号可以交易。";
 export const ROLLING_PERMISSION_NOTE = `${ROLLING_PERMISSION_PREFIX}${ROLLING_PERMISSION_GATE_NOTE}`;
-export const ROLLING_CONDITION_HINT = "所选分组内，所有已注册且有完整行情数据的品种都参与筛选，不限制品种数量。";
+export const ROLLING_CONDITION_HINT =
+  "所选分组内，所有已注册且有完整行情数据的品种都参与筛选；实际运行名单受单实例最大订阅品种数配额限制，按日均成交额从高到低保留前 N 个。";
 export const ROLLING_FROZEN_NOTE = "跟踪条件随策略版本冻结，在此只读。";
 export const ROLLING_MODAL_SUBSCRIPTION_HINT = "启动后按每日生效名单订阅；移出品种仅允许平仓，清仓且无未完成订单后自动释放订阅。";
 export const ROLLING_MODAL_CURRENT_FALLBACK = "启动后按生效名单订阅；尚无生效名单时不会开仓。";
@@ -347,6 +348,10 @@ export interface RollingPreviewResponse {
   members?: RollingPreviewMember[];
   exclusions?: RollingPreviewExclusion[];
   counts?: RollingPreviewCounts;
+  /** 当前用户的单实例订阅品种数配额上限；members 已按排名截取前 N 个。 */
+  member_limit?: number | null;
+  /** 截取前符合全部跟踪条件的品种数（未受配额限制的原始合格数）。 */
+  qualified_member_count?: number | null;
   /** 可选的新鲜度标记；后端未返回时由页面加载日期推断是否跨日过期。 */
   stale?: boolean;
   expired?: boolean;
@@ -418,6 +423,11 @@ export function previewUpdatedTime(value: string | null | undefined): string | n
 export function previewSummaryText(preview: RollingPreviewResponse, fallbackWindow = ROLLING_DEFAULT_WINDOW_DAYS): string {
   const count = previewMembers(preview).length;
   const days = previewWindowDays(preview, fallbackWindow);
+  const qualified = asNumber(preview.qualified_member_count) ?? count;
+  const limit = asNumber(preview.member_limit);
+  if (limit !== null && qualified > count) {
+    return `共 ${qualified} 个品种符合条件；受单实例订阅品种数配额上限 ${limit} 个限制，按最近 ${days} 个交易日日均成交额从高到低保留前 ${count} 个。`;
+  }
   return `共 ${count} 个品种符合条件，按最近 ${days} 个交易日日均成交额从高到低排列。`;
 }
 

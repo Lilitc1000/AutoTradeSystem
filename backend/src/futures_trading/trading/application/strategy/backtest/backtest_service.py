@@ -101,6 +101,21 @@ def _parse_optional_date(value: object, field: str) -> date | None:
         raise ValidationError(f"{field} 日期格式非法，应为 YYYY-MM-DD") from exc
 
 
+def _parse_optional_member_limit(value: object) -> int | None:
+    """解析 auto 回测冻结的成员数上限；None 表示旧任务/无上限。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValidationError("member_limit 必须是非负整数")
+    try:
+        parsed = int(str(value))
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("member_limit 必须是非负整数") from exc
+    if parsed < 0:
+        raise ValidationError("member_limit 必须是非负整数")
+    return parsed
+
+
 @dataclass(frozen=True)
 class BacktestJobSpec:
     """一次回测请求的不可变快照。"""
@@ -141,6 +156,9 @@ class BacktestJobSpec:
     # 滚动名单（auto_turnover）：版本 plan 冻结的规范化 policy；static/旧快照 None。
     # auto 时 symbols 必须为空，回测品种由 worker 解析时间轴得到（不是请求输入）。
     universe_policy: dict[str, Any] | None = None
+    # auto：创建任务时按策略 owner 的 max_symbols_per_instance 冻结的成员上限；
+    # None 表示无上限（旧任务/直接调用）。backtest 按该上限截取每日前 N 个成员。
+    member_limit: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BacktestJobSpec:
@@ -198,6 +216,7 @@ class BacktestJobSpec:
                 roll_adjust=roll_adjust,
                 warmup_bars=int(raw.get("warmup_bars") or 0),
                 universe_policy=auto_policy,
+                member_limit=_parse_optional_member_limit(raw.get("member_limit")),
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ValidationError(f"回测参数格式错误：{exc}") from exc
@@ -234,6 +253,8 @@ class BacktestJobSpec:
         # static 请求快照字节级保持原样（不追加 universe_policy 键）；auto 才写。
         if self.universe_policy is not None:
             data["universe_policy"] = dict(self.universe_policy)
+        if self.universe_policy is not None and self.member_limit is not None:
+            data["member_limit"] = int(self.member_limit)
         return data
 
     def interval_minutes(self) -> int:
@@ -269,6 +290,8 @@ class BacktestJobSpec:
                     "自动跟踪回测不接受客户端品种列表（symbols 必须省略或为空）",
                     context={"symbols": list(self.symbols)},
                 )
+            if self.member_limit is not None and self.member_limit < 0:
+                raise ValidationError("member_limit 必须是非负整数")
             if self.plan is not None:
                 plan_auto = auto_universe_policy(self.plan)
                 if plan_auto is not None and plan_auto != self.universe_policy:

@@ -55,6 +55,7 @@ from ....infrastructure.persistence.models import (
     StrategyPositionOwnership,
 )
 from ..live.strategy_live_bar_payload import _symbol_from_contract
+from .member_limit import auto_member_limit, limit_member_symbols
 from .snapshots import get_snapshot_by_policy_as_of
 
 logger = logging.getLogger("futures_trading.trading.application.strategy.universe.live_state")
@@ -768,6 +769,7 @@ async def restore_initial_seed(
             return False
         if state.current_application_id is not None or not bool(state.initial_seed_allowed):
             return False
+        member_limit = await auto_member_limit(instance.owner_id)
         apps = await load_applications(session, instance_id)
         today_apps = [app for app in apps if app.effective_trading_day == day]
         for existing in today_apps:
@@ -845,7 +847,8 @@ async def restore_initial_seed(
         row = await get_snapshot_by_policy_as_of(session, state.policy_hash, previous)
         if row is None or row.effective_trading_day != day:
             return False
-        members = _sorted_symbols([item.get("symbol") for item in (row.members or []) if isinstance(item, dict)])
+        ranked_members = [item for item in (row.members or []) if isinstance(item, dict)]
+        members = _sorted_symbols(limit_member_symbols(ranked_members, member_limit))
         app = StrategyInstanceUniverseApplication(
             instance_id=instance_id,
             snapshot_id=int(row.id),

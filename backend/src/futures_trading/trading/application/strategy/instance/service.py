@@ -141,8 +141,9 @@ async def create_instance(
                 session,
                 strategy.owner_id,
                 # 配额按去重品种计数：同品种多周期只占一个品种额度。
-                # auto 的成员动态增长且无 top-N，按既定决策不计“订阅品种数”配额；
-                # 实例数/其他配额仍正常校验（动态成员数通过 /universe 暴露）。
+                # auto 成员动态变化，创建时无法按静态订阅清单校验；实际生效名单在
+                # 评估/回测/初始种子时按用户 max_symbols_per_instance 取前 N 名截取，
+                # 创建时计 0 个静态订阅，仍照常校验实例数等其他配额。
                 symbols=0 if is_auto else len(universe),
             )
         duplicate = await _find_recent_duplicate_instance(

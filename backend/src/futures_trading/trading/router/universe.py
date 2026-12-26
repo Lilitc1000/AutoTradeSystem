@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ...common.errors import ValidationError
+from ..application.account import get_quota
 from ..application.strategy.contract.schema import StrategyContractError
 from ..application.strategy.universe import (
     catalog_payload,
@@ -83,12 +84,21 @@ async def universe_catalog(_user: CurrentUser) -> dict[str, Any]:
 
 
 @router.post("/preview")
-async def universe_preview(payload: UniversePreviewIn, _user: CurrentUser) -> dict[str, Any]:
-    """严格参考名单预览：stored/computed、不落库、无账号维度。"""
+async def universe_preview(payload: UniversePreviewIn, user: CurrentUser) -> dict[str, Any]:
+    """严格参考名单预览：stored/computed、不落库、无账号维度。
+
+    响应按当前用户的“单实例最大订阅品种数”配额截取前 N 个（管理员同样适用）；
+    快照仍保存全量合格成员。
+    """
     if payload.policy is None:
         raise _error(422, "UNIVERSE_POLICY_INVALID", "缺少自动跟踪 universe policy", path="/policy")
     try:
-        return await preview_universe(policy=payload.policy, as_of_trading_day=payload.as_of_trading_day)
+        quota = await get_quota(int(user.id))
+        return await preview_universe(
+            policy=payload.policy,
+            as_of_trading_day=payload.as_of_trading_day,
+            member_limit=max(0, int(quota["max_symbols_per_instance"])),
+        )
     except StrategyContractViolation as exc:
         raise _contract_violation(exc) from exc
     except UniverseError as exc:

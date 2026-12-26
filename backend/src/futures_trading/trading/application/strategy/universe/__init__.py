@@ -25,6 +25,7 @@ from .instance import (
     instance_universe_status,
     load_instance_universe_states,
 )
+from .member_limit import auto_member_limit, limit_member_dicts, limit_member_symbols
 from .preview import MARKER_RELATIVE_PATH, preview_universe, read_finalized_marker
 from .resolver import (
     build_catalog_snapshot,
@@ -43,6 +44,7 @@ from .snapshots import (
 
 __all__ = [
     "APPLICATION_STATUSES",
+    "auto_member_limit",
     "MARKER_RELATIVE_PATH",
     "STATUS_ACTIVE",
     "STATUS_BLOCKED",
@@ -59,6 +61,8 @@ __all__ = [
     "get_snapshot_detail",
     "instance_universe_status",
     "latest_snapshot_as_of",
+    "limit_member_dicts",
+    "limit_member_symbols",
     "list_snapshots",
     "load_instance_universe_states",
     "load_strict_catalog",

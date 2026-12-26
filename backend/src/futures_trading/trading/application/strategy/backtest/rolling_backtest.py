@@ -1064,6 +1064,7 @@ def run_rolling_backtest_job(
         catalog=catalog,
         bars_loader=day_bars_loader,
         previous_trading_day=previous_trading_day,
+        member_limit=getattr(spec, "member_limit", None),
     )
     if spec.strategy_kind == "IR":
         ir = spec.ir or {}

@@ -278,7 +278,7 @@ describe("向导自动跟踪：来源切换与参考名单", () => {
 
     expect(ruBodyText()).toContain("自动跟踪条件");
     expect(ruBodyText()).toContain("已选手动品种会保留；切回「手动选择」可继续使用。");
-    expect(ruBodyText()).toContain("所选分组内，所有已注册且有完整行情数据的品种都参与筛选，不限制品种数量。");
+    expect(ruBodyText()).toContain("所选分组内，所有已注册且有完整行情数据的品种都参与筛选；实际运行名单受单实例最大订阅品种数配额限制");
     expect(ruBodyText()).toContain("每日收盘后评估，下一交易日开始生效（含夜盘；周五夜盘归下一交易日）。");
     expect(ruBodyText()).toContain("共 2 个品种符合条件，按最近 20 个交易日日均成交额从高到低排列。");
     expect(ruByTestId("rolling-preview-member-rb")?.textContent).toContain("44.89");

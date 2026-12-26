@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from ...common.errors import ValidationError
+from ..application.account import get_quota
 from ..application.roll import DEFAULT_ROLL_ADJUST
 from ..application.settlement import CostProfileError
 from ..application.strategy import get_default_strategy, get_strategy, record_audit
@@ -209,6 +210,8 @@ async def create_job(req: JobRequest, user: CurrentUser) -> dict[str, object]:
                 )
             raw["universe_policy"] = auto_policy
             raw["symbols"] = []
+            quota = await get_quota(int(user.id))
+            raw["member_limit"] = max(0, int(quota["max_symbols_per_instance"]))
         if kind == "IR":
             # IR 的 universe/timeframes/execution 以冻结快照为准（INV-PLAN-03）；
             # 请求里的 symbols/signal_intervals 不允许改写执行调度。

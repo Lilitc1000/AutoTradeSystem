@@ -27,6 +27,7 @@ from ....infrastructure.market_data import parquet_store
 from ....infrastructure.persistence.database import database
 from . import resolver as universe_resolver
 from . import snapshots as snapshot_store
+from .member_limit import limit_member_dicts
 
 MARKER_RELATIVE_PATH = Path("universe") / "maintenance_finalized.json"
 
@@ -78,12 +79,27 @@ def _parse_as_of(value: str | None) -> date | None:
         ) from exc
 
 
+def _apply_member_limit(payload: dict[str, Any], member_limit: int | None) -> dict[str, Any]:
+    """快照/评估保存全量合格成员；预览按当前用户配额展示实际可运行的前 N 个。"""
+    full_members = payload.get("members")
+    rows = full_members if isinstance(full_members, list) else []
+    payload["members"] = limit_member_dicts(rows, member_limit)
+    payload["member_limit"] = member_limit
+    payload["qualified_member_count"] = len(rows)
+    return payload
+
+
 async def preview_universe(
     *,
     policy: object,
     as_of_trading_day: str | None = None,
+    member_limit: int | None = None,
 ) -> dict[str, Any]:
-    """预览自动跟踪参考名单；不落库、不排期、不返回 owner/account 字段。"""
+    """预览自动跟踪参考名单；不落库、不排期、不返回 owner/account 字段。
+
+    ``member_limit`` 是当前用户的“单实例最大订阅品种数”配额（None 不截取）；
+    快照仍保存全部合格成员，只截取预览响应，且不会因配额差异写不同快照。
+    """
     normalized = normalize_auto_universe(policy, path="/policy")
     if not is_auto_universe(normalized):
         raise UniverseError("UNIVERSE_POLICY_INVALID", "只有 auto_turnover policy 可以预览", path="/policy")
@@ -131,11 +147,11 @@ async def preview_universe(
         existing = await snapshot_store.get_snapshot_by_policy_as_of(session, policy_hash, as_of)
         if existing is not None:
             items = await snapshot_store.load_snapshot_items(session, int(existing.id))
-            return snapshot_store.preview_from_snapshot(existing, items)
+            return _apply_member_limit(snapshot_store.preview_from_snapshot(existing, items), member_limit)
 
     # 未命中既有快照：shared resolver 计算（不落库）。
     resolution = universe_resolver.resolve_universe(normalized, as_of, data_root=root)
-    return resolution.to_preview_dict(source="computed")
+    return _apply_member_limit(resolution.to_preview_dict(source="computed"), member_limit)
 
 
-__all__ = ["MARKER_RELATIVE_PATH", "preview_universe", "read_finalized_marker"]
+__all__ = ["MARKER_RELATIVE_PATH", "_apply_member_limit", "preview_universe", "read_finalized_marker"]

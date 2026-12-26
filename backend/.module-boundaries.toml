@@ -255,6 +255,7 @@ files = [
   "trading/application/strategy/universe/live_state.py",
   "trading/application/strategy/universe/existing_failure.py",
   "trading/application/strategy/universe/marker.py",
+  "trading/application/strategy/universe/member_limit.py",
   "trading/application/strategy/universe/preview.py",
   "trading/application/strategy/universe/resolver.py",
   "trading/application/strategy/universe/snapshots.py",

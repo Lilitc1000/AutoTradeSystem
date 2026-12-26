@@ -43,7 +43,7 @@ from ....domain.universe import (
     normalize_auto_universe,
     universe_policy_hash,
 )
-from ..universe import resolve_universe
+from ..universe import limit_member_dicts, resolve_universe
 
 DEFAULT_MEMORY_BUDGET_MB = 1536
 MEMORY_BUDGET_ENV = "ATS_ROLLING_BACKTEST_BUDGET_MB"
@@ -150,6 +150,7 @@ class RollingTimeline:
     blocked_windows: tuple[dict[str, Any], ...]
     adjustment_count: int
     evaluated_days: int
+    member_limit: int | None = None
     timeline_hash: str = field(default="")
 
     @property
@@ -185,6 +186,7 @@ class RollingTimeline:
         return {
             "mode": "auto_turnover",
             "policy_hash": self.policy_hash,
+            "member_limit": self.member_limit,
             "catalog_digest": self.catalog_digest,
             "catalog_digests": list(self.catalog_digests),
             "timeline_hash": self.timeline_hash,
@@ -269,6 +271,7 @@ def build_rolling_timeline(
     bars_loader: Any = None,
     is_trading_day: Callable[[date], bool] = trading_calendar.is_trading_day,
     previous_trading_day: Callable[[date], date] = trading_calendar.previous_trading_day,
+    member_limit: int | None = None,
 ) -> RollingTimeline:
     """逐交易日重建 auto 名单时间轴；全局失败日 degraded 并阻断次日开仓。
 
@@ -327,14 +330,26 @@ def build_rolling_timeline(
             failure = exc
 
         if resolution is not None:
-            members_sorted = tuple(sorted(str(item["symbol"]) for item in resolution.members))
+            full_members = [dict(item) for item in resolution.members]
+            member_payload = limit_member_dicts(full_members, member_limit)
+            capped_symbols = {str(item.get("symbol")) for item in member_payload}
+            scores_payload = (
+                tuple(dict(item) for item in resolution.scores if str(item.get("symbol")) in capped_symbols)
+                if member_limit is not None
+                else tuple(dict(item) for item in resolution.scores)
+            )
+            counts_payload = dict(resolution.counts)
+            if member_limit is not None:
+                counts_payload["members"] = len(member_payload)
+                counts_payload["qualified_members"] = len(full_members)
+            members_sorted = tuple(sorted(capped_symbols))
             state = GateState.evaluated(previous_state, members_sorted, day)
             previous_state = state
             evaluated_days += 1
             last_success_as_of = as_of
-            last_members = {str(item["symbol"]): dict(item) for item in resolution.members}
-            last_scores = {str(item["symbol"]): dict(item) for item in resolution.scores}
-            last_counts = dict(resolution.counts)
+            last_members = {str(item["symbol"]): dict(item) for item in member_payload}
+            last_scores = {str(item["symbol"]): dict(item) for item in scores_payload}
+            last_counts = dict(counts_payload)
             last_snapshot_hash = resolution.snapshot_hash
             last_catalog_digest = resolution.catalog_digest
             last_input_digest = resolution.input_digest
@@ -370,10 +385,10 @@ def build_rolling_timeline(
                     entered=entered,
                     removed=removed,
                     exit_only_reasons=dict(state.exit_only_reasons),
-                    members=tuple(dict(item) for item in resolution.members),
-                    scores=tuple(dict(item) for item in resolution.scores),
+                    members=tuple(member_payload),
+                    scores=scores_payload,
                     exclusions=tuple(dict(item) for item in resolution.exclusions),
-                    counts=dict(resolution.counts),
+                    counts=counts_payload,
                     snapshot_hash=resolution.snapshot_hash,
                     catalog_digest=resolution.catalog_digest,
                     input_digest=resolution.input_digest,
@@ -460,6 +475,7 @@ def build_rolling_timeline(
         blocked_windows=blocked_windows,
         adjustment_count=adjustment_count,
         evaluated_days=evaluated_days,
+        member_limit=member_limit,
     )
     timeline_hash = sha256_hex(timeline.timeline_core())
     return RollingTimeline(
@@ -477,6 +493,7 @@ def build_rolling_timeline(
         blocked_windows=timeline.blocked_windows,
         adjustment_count=timeline.adjustment_count,
         evaluated_days=timeline.evaluated_days,
+        member_limit=timeline.member_limit,
         timeline_hash=timeline_hash,
     )
 

@@ -200,6 +200,11 @@ describe("参考名单预览状态与文案", () => {
     expect(previewConfirmText(RU_PREVIEW, { loading: false, error: null, dirty: false })).toBe("2 个（截至 2026-12-25，仅供参考，以生效名单为准）");
   });
 
+  it("配额截取：摘要说明合格总数与配额上限，不把截取后的名单说成全部合格", () => {
+    const capped = { ...RU_PREVIEW, members: RU_PREVIEW.members.slice(0, 1), member_limit: 1, qualified_member_count: 2 };
+    expect(previewSummaryText(capped)).toBe("共 2 个品种符合条件；受单实例订阅品种数配额上限 1 个限制，按最近 20 个交易日日均成交额从高到低保留前 1 个。");
+  });
+
   it("确认页摘要：加载/失败/条件已修改时明说暂未取得，不把旧预览当最新", () => {
     expect(previewConfirmText(null, { loading: true, error: null, dirty: false })).toBe("暂未取得参考名单，不影响创建");
     expect(previewConfirmText(RU_PREVIEW, { loading: false, error: { kind: "unavailable" }, dirty: false })).toBe("暂未取得参考名单，不影响创建");

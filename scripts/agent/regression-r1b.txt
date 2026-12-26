@@ -103,6 +103,7 @@ tests/processes/test_rolling_sdk.py
 # Rolling Universe Batch C（维护 marker/协调器/预置/阻断恢复/初始种子/零成员/API）
 tests/processes/test_strategy_core_universe.py
 tests/processes/test_strategy_core_auto_start.py
+tests/processes/test_universe_quota_limit.py
 
 # 模板 + universe_policy 自动跟踪创建与真实 dry-run
 tests/processes/test_template_auto_universe.py

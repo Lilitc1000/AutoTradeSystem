@@ -23,7 +23,7 @@
 | INV-RU-01 | auto 与 symbols 两种 universe 严格互斥；auto 禁 `symbols`，static 禁 auto 字段；所有 auto 默认值在规范化时显式物化；未知字段/非法枚举/越界一律 422 且不落库。 |
 | INV-RU-02 | 严格窗口：`as_of` 必须是交易日；窗口恰为 `as_of` 及之前 `N-1` 个交易日历交易日；每交易日恰有一根 final day bar；缺失、重复、非正 close、负 volume、非法乘数均给出符号级原因；禁止 `tail(N)` 兜底。 |
 | INV-RU-03 | 评分只用窗口内原始 `close × volume × multiplier`；volume=0 是合法的 0 成交额；`total_turnover_yuan >= threshold_yuan × N` 为精确 Decimal 比较；`avg_turnover_yuan` 仅展示，不用于判定。 |
-| INV-RU-04 | 成员 = 所选组、注册、非 NO_SOURCE、数据完整且达阈值的全部品种；无 top-N、无排名门槛、无最低人数；UNKNOWN 永不入选；合法零成员 = 至少一个候选完成完整窗口评分且全部低于阈值，`evaluated_count==0` 是全局数据失败而非零成员。 |
+| INV-RU-04 | 成员 = 所选组、注册、非 NO_SOURCE、数据完整且达阈值的全部品种；无 top-N、无排名门槛、无最低人数；UNKNOWN 永不入选；合法零成员 = 至少一个候选完成完整窗口评分且全部低于阈值，`evaluated_count==0` 是全局数据失败而非零成员。快照/合格集合口径不变；生效名单的配额上限见 §10.1（用户 2026-12-26 决策）。 |
 | INV-RU-05 | 单品种数据/元数据错误只排除该品种；全局错误（日历/数据根/资格目录不可用、所有候选读失败或无候选完成窗口=`evaluated_count==0`、持久化失败）保留上一份成员并阻断该实例全部新开仓；不回落任何默认池。 |
 | INV-RU-06 | 同一 `(policy_hash, as_of_trading_day)` 至多一份快照；重复评估返回既有快照；有效日固定 `next_trading_day(as_of)`；快照一旦写入不可变，后到数据/补数不回写。 |
 | INV-RU-07 | 只追加新版本；auto policy 写入 `strategy_versions.plan` 与实例 `plan_snapshot`；`plan_hash = sha256(canon_json(normalized_plan))`；static plan 的规范化、hash、静态回测/报告逐位不变；快照/应用 ID 不进入任何 plan hash。 |
@@ -183,10 +183,10 @@ Preview：`POST /api/universe/preview` 仅对认证用户开放，无 owner/acco
 
 ## 10. 非目标与待用户决定
 
-**非目标**：账户验资/交易权限校验；top-N/排名门槛；盘中重选；自动清仓或替代策略退出；错过后补录入场；`/scan` auto；PIT 注册表/资格/乘数历史；把 2026 封存硬编码进产品；默认池/default40 fallback；自动改写存量 CODE/静态计划；对已成交订单保证撤单；tick/盘中成交额预测；手工单滚入 universe；新监控服务。
+**非目标**：账户验资/交易权限校验；top-N/排名门槛（配额上限不是策略筛选门槛，见 §10.1）；盘中重选；自动清仓或替代策略退出；错过后补录入场；`/scan` auto；PIT 注册表/资格/乘数历史；把 2026 封存硬编码进产品；默认池/default40 fallback；自动改写存量 CODE/静态计划；对已成交订单保证撤单；tick/盘中成交额预测；手工单滚入 universe；新监控服务。
 
 **需用户/产品确认（最少）**：
-1. **配额**：auto 成员动态增长且无 top-N，建议 auto 实例不计“订阅品种数”配额、仍计实例数/账号限额，并暴露成员数；否则应在超配额时阻断新纳入（会破坏无 top-N）。请选。
+1. **配额（已被用户 2026-12-26 决策取代）**：原建议 auto 实例不计“订阅品种数”配额、仍计实例数/账号限额；**用户已决定**将既有“单实例最大订阅品种数”`max_symbols_per_instance`（默认 10）应用到自动跟踪——快照仍保存全量合格成员，预览/自动回测/实盘生效名单按统计窗口（默认 20 日）日均成交额排名（`total_turnover_yuan` 降序、同额 symbol 升序）取前 N；0 允许空名单；管理员同样受自动上限；其他配额不变。实现契约见 `docs/features/strategy-ir-and-runtime.md §16`；此项不再待决。
 2. **PIT 口径**：是否接受 v1 回测用当前注册表/资格映射/乘数并标注偏差；若研究要求严格 PIT，需另立版本化目录需求。
 3. **新实例初始化**：建议允许“E=当日”的最近快照在启动时作为初始名单（可在盘中启动），无可用快照则空/阻断；若要求必须从下一交易日边界才开始，需改。
 4. **新版本编辑体验**：API/版本模型支持新版本修改跟踪条件；是否 v1 在详情页开放编辑，还是仅新建策略/新建版本向导（UI 计划只覆盖向导）需确认。
@@ -224,4 +224,4 @@ Preview：`POST /api/universe/preview` 仅对认证用户开放，无 owner/acco
 | W-RU-16 | 数据/研究核对（T3，人工证据）：preview `as_of=2024-11-08` 默认 policy；与 quant 冻结 PIT40 清单比对，记录是否一致；只记录/调查数据差异，**不得调阈值/窗口找回收益**；验证性回测一律 `end_date<=2025-12-31`。 |
 | W-RU-17 | 交付门禁：`bash scripts/agent/test.sh r0f` 一次；`bash scripts/agent/test.sh mig` 一次（A 批迁移门禁运行；若后续批次未改 `migrations/**`/persistence 则复用证据，有改才重跑）；`python3 scripts/quality/domain_registry.py check`、`python3 scripts/quality/module_boundaries.py check`、`cd backend && PYTHONPATH=src lint-imports`、`bash scripts/quality/ratchet.sh backend`；static 回归（plan hash/报告/旧前端）0 failed；`docs/features/{strategies,backtest,system-data-strategy,strategy-ir-and-runtime}.md` 与 product 术语已同批更新；证据落 `backend/data/acceptance/<YYYYMMDD>/rolling-universe-ui/`。 |
 
-**主要风险**：资格映射/注册表非 PIT 导致历史结论偏差；协调器/重启/通知竞态导致 21:00 抢跑或旧名单开仓；订阅释放判据过松或过严；流式回测改动面大于快照 API；配额缺失导致无上限订阅。以上分别由 §0.3、C 批 staging+gate、INV-RU-10/11、B 批专项验收、§10.1 约束。
+**主要风险**：资格映射/注册表非 PIT 导致历史结论偏差；协调器/重启/通知竞态导致 21:00 抢跑或旧名单开仓；订阅释放判据过松或过严；流式回测改动面大于快照 API；配额缺失导致无上限订阅（已由 §10.1 的 2026-12-26 决策覆盖：自动名单受 `max_symbols_per_instance` 上限）。以上分别由 §0.3、C 批 staging+gate、INV-RU-10/11、B 批专项验收、§10.1 约束。

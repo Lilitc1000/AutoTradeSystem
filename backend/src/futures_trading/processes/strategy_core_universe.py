@@ -72,6 +72,7 @@ from ..trading.application.strategy.universe.live_state import (
     staging_cutoff,
     to_utc,
 )
+from ..trading.application.strategy.universe.member_limit import auto_member_limit, limit_member_symbols
 from ..trading.domain.universe import (
     REASON_SNAPSHOT_MISSING,
     auto_universe_policy,
@@ -387,6 +388,7 @@ class UniverseCoordinator:
             apps = await load_applications(session, instance_id)
             app = next((row for row in apps if row.effective_trading_day == effective), None)
             state.last_evaluated_for = as_of
+            member_limit = await auto_member_limit(instance.owner_id)
             # 1) 已 APPLIED 的 E：无需重写（同一 E 只应用一次）
             if app is not None and app.status == "APPLIED":
                 return "none"
@@ -400,9 +402,8 @@ class UniverseCoordinator:
                 return "none"
             if now < cutoff and now < boundary:
                 if snapshot is not None:
-                    members = _sorted_symbols(
-                        [item.get("symbol") for item in (snapshot.members or []) if isinstance(item, dict)]
-                    )
+                    ranked_members = [item for item in (snapshot.members or []) if isinstance(item, dict)]
+                    members = _sorted_symbols(limit_member_symbols(ranked_members, member_limit))
                     if app is None:
                         app = StrategyInstanceUniverseApplication(
                             instance_id=instance_id,
