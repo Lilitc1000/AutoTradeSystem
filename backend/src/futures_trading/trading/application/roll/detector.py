@@ -2,7 +2,8 @@
 
 边界（设计 §4/§5/§14.1）：
 - **只读**：不建计划、不发单、不改保护单/ownership；计划落库在 ``service``。
-- 事件源唯一：``data/roll_events_validated.json``；只接受 ``verified=true`` 且
+- 事件源唯一：canonical ``data/roll_events_validated.json``（离线重建，附
+  ``roll_events_meta.json``）；只接受 ``verified=true`` 且
   ``validation`` 以 ``ok`` 开头的事件（数据中同时存在 ``ok`` 与 ``ok_tqsdk``，
   二者都是校验通过；``price_mismatch`` 等一律不判定）。
 - 文件按 symbol 存事件数组、**没有显式去抖标记**：本模块按

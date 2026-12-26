@@ -13,7 +13,7 @@ from ...roll import RollEvent
 class LiveRollAdjuster:
     """实盘指标窗口的后复权维护器（路 A Q3③/Q4，INV-ADJ-2/3/4）。
 
-    - 因子不持久化（Q4）：``roll_events_validated.json`` 是唯一事实源，
+    - 因子不持久化（Q4）：canonical ``roll_events_validated.json`` 是唯一事实源，
       seed 历史按事件全量重算（等价于从头 adjust），之后在换月交易日的
       首根 bar 到达时对已注册窗口做**增量平移**（差分 += gap / ratio ×
       factor），空仓照做；roll_executor / 换月门控不参与触发。

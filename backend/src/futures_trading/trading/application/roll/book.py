@@ -41,8 +41,9 @@ ROLL_VERDICT_MAX_LAG = 3
 ROLL_ADJUST_MODES: tuple[str, ...] = ("difference", "ratio", "none")
 DEFAULT_ROLL_ADJUST: Literal["ratio"] = "ratio"
 
-# 换月事件文件优先级：validated（TQ 校验后）优先，缺失回落原始事件。
-# 回测/扫描/实盘复权/行情标记四处共用，禁止再各自拼文件名。
+# 换月事实表：validated 文件名承载离线重建的 canonical 事件（raw 5m 实际切换；
+# 2026-12-26 起真实段版本化重建），优先级最高；缺失才回落 legacy 原始事件。
+# 回测/扫描/实盘复权/行情标记四处共用，禁止再各自拼文件名或现场造第二套事件。
 ROLL_EVENTS_VALIDATED_FILENAME = "roll_events_validated.json"
 ROLL_EVENTS_FILENAME = "roll_events.json"
 
@@ -56,8 +57,11 @@ def validate_roll_adjust(value: object) -> str:
 
 
 def resolve_roll_events_path(data_root: str | Path | None = None) -> Path:
-    """换月事件文件路径：``roll_events_validated.json`` 优先，缺失回落原文件。
+    """换月事件文件路径：canonical ``roll_events_validated.json`` 优先，缺失回落 legacy。
 
+    canonical 由 ``scripts/data/rebuild_roll_events_canonical.py`` 离线重建
+    （真实段取 raw 5m 实际合约切换，附 ``roll_events_meta.json`` 版本/审计）；
+    ``roll_events.json`` 仅为 maintenance TQ staging / legacy 旧输入，不应优先于 canonical。
     只负责路径选择，不读取/校验内容；调用方用 ``RollBook.load`` 区分
     “文件缺失”（source_present=False）与“文件损坏”（ValidationError）。
     ``data_root`` 显式传入便于测试注入，缺省为生产 ``DATA_ROOT``。

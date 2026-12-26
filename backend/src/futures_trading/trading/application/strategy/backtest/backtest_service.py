@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -30,7 +29,7 @@ from .....common.instrument_registry import get_instrument
 from .....common.instrument_registry import known_symbols as _known_symbols
 from .....common.market_data_dto import Bar
 from .....common.settings import settings
-from .....common.trading_calendar import ensure_cache_readable, trading_day_of
+from .....common.trading_calendar import ensure_cache_readable
 from .....platform.sandbox import SandboxLimits, build_sandbox_command, sandbox_preexec
 from .....strategy_sdk import load_strategy, validate_strategy_code
 from ....domain.service.cost_model import CostModel
@@ -46,7 +45,7 @@ from ....infrastructure.market_data.parquet_store import DATA_ROOT, list_symbols
 from ....infrastructure.persistence.database import database
 from ....infrastructure.persistence.models import BacktestRun, BacktestTrade
 from ...account import ensure_backtest_create
-from ...roll import DEFAULT_ROLL_ADJUST, RollBook, RollEvent, validate_roll_adjust
+from ...roll import DEFAULT_ROLL_ADJUST, RollBook, validate_roll_adjust
 from ...settlement import build_backtest_cost_model
 from ..live.strategy_ir_runtime import IrRuntime
 from ..live.strategy_ir_validate import available_data_symbols, missing_data_coverage
@@ -1084,10 +1083,8 @@ def _run_rolling_job(
             roll_book=_load_scoped_roll_book(spec),
             contract_map=contract_map,
         )
-    if str(spec.params.get("roll_source", "") or "") == "raw_5m":
-        # raw_5m 研究路径需要为全部候选预加载 5m 历史（与滚动流式边界冲突）；
-        # auto 回测不静默退化为全候选加载，显式失败并提示使用默认主连数据源。
-        raise ValidationError("自动跟踪回测暂不支持 params.roll_source=raw_5m（全候选加载与流式边界冲突）")
+    # 自动跟踪与静态回测统一读取同一 canonical 换月事实表（roll_events_validated）；
+    # roll_source 不再触发第二套事件构造，raw_5m 保留为历史别名。
     roll_book = _load_scoped_roll_book(spec)
     warmup_roll_book = RollBook.load_default(DATA_ROOT).within(None, spec.end_date)
     return run_rolling_backtest_job(
@@ -1114,78 +1111,6 @@ def _load_scoped_roll_book(spec: BacktestJobSpec) -> RollBook:
     # R-11.3：限定日期区间时只保留区间内换月，避免历史换月在首根 bar 被批量
     # 执行并 pause，同时让 roll_count/roll_events 统计与回测区间一致。
     return roll_book.within(spec.start_date, spec.end_date)
-
-
-_REAL_MONTH_CONTRACT_RE = re.compile(r"^[a-z]+\d{3,4}$")
-
-
-def _build_raw_5m_roll_books(
-    symbols: Sequence[str],
-    spec: BacktestJobSpec,
-) -> tuple[RollBook, RollBook]:
-    """Research protocol: align roll execution with actual raw 5m contract switches.
-
-    Validated roll events use the exchange/TQ roll trading day (often a night
-    session one trading day before the raw 5m continuous label switches).  Some
-    events are 24-75h earlier than the first raw 5m bar with the new contract,
-    which makes a new-contract position fill/close at the old contract's price
-    (the "7 old-sample fake trades" and the SH 2024-12 anomaly).
-
-    For the real-contract data phase (default-40 5m bars from 2024-10-25 on),
-    build roll events directly from the actual 5m contract switch:
-      ts = first bar of new contract
-      old_contract/new_contract = raw labels
-      old_price = last old-contract bar close; new_price = first new bar open
-    Pseudo contracts (l8/l9) are ignored; l8-phase history is not used for the
-    realistic window.  Returns (scoped_book, full_book_for_warmup).
-    """
-    start = spec.start_date or date(1970, 1, 1)
-    end = spec.end_date or date(2100, 12, 31)
-    prelook = start - timedelta(days=45)
-    pre_start = datetime.combine(prelook, time.min)
-    end_dt = datetime.combine(end + timedelta(days=1), time.min)
-    full_events: dict[str, list[RollEvent]] = {}
-    for symbol in symbols:
-        try:
-            bars = load_bars(symbol, "5m", start=pre_start, end=end_dt) or []
-        except ValidationError:
-            bars = []
-        if len(bars) < 2:
-            continue
-        evs: list[RollEvent] = []
-        for prev_bar, bar in zip(bars, bars[1:], strict=False):
-            if bar.ts < pre_start or bar.ts > end_dt:
-                continue
-            if bar.ts <= pre_start:
-                continue
-            old_c = str(getattr(prev_bar, "contract", "") or "").lower()
-            new_c = str(getattr(bar, "contract", "") or "").lower()
-            if not old_c or not new_c or old_c == new_c:
-                continue
-            if not (_REAL_MONTH_CONTRACT_RE.match(old_c) and _REAL_MONTH_CONTRACT_RE.match(new_c)):
-                continue
-            evs.append(
-                RollEvent(
-                    symbol=symbol,
-                    ts=bar.ts,
-                    old_contract=old_c,
-                    new_contract=new_c,
-                    old_price=Decimal(str(prev_bar.close)),
-                    new_price=Decimal(str(bar.open)),
-                    source="raw_5m_switch",
-                    verified=True,
-                    validation="ok_raw_5m_switch",
-                )
-            )
-        if evs:
-            full_events[symbol] = evs
-    full = RollBook(full_events, source_present=True)
-    scoped: dict[str, list[RollEvent]] = {}
-    for symbol, evs in full_events.items():
-        sel = [e for e in evs if start <= trading_day_of(e.ts) <= end]
-        if sel:
-            scoped[symbol] = sel
-    return RollBook(scoped, source_present=True), full
 
 
 def _roll_cost_from_trades(trades: list[dict[str, Any]]) -> Decimal:
@@ -1249,12 +1174,8 @@ def _run_strategy_job(
     for symbol in spec.symbols:
         execution_bars[symbol] = _cached_range_bars(symbol, spec.execution_interval)
 
-    raw_5m_rolls = str(spec.params.get("roll_source", "") or "") == "raw_5m"
-    warmup_aligned_book: RollBook | None = None
-    if raw_5m_rolls:
-        roll_book, warmup_aligned_book = _build_raw_5m_roll_books(spec.symbols, spec)
-    else:
-        roll_book = _load_scoped_roll_book(spec)
+    # 所有回测统一读取同一 canonical 换月事实表；不再按 roll_source 现场构造 raw5m。
+    roll_book = _load_scoped_roll_book(spec)
     try:
         contract_map = load_contract_map()
     except ValidationError:
@@ -1282,11 +1203,7 @@ def _run_strategy_job(
     if spec.warmup_bars > 0:
         # 预热复权必须覆盖 start_date 前发生的换月；只作用于 preload bars，
         # 不进入引擎的 roll_book（引擎 roll 事件仍严格限定在回测区间内）。
-        warmup_roll_book = (
-            warmup_aligned_book
-            if warmup_aligned_book is not None
-            else RollBook.load_default(DATA_ROOT).within(None, spec.end_date)
-        )
+        warmup_roll_book = RollBook.load_default(DATA_ROOT).within(None, spec.end_date)
         warmup_map: dict[tuple[str, int], list[Bar]] = {}
         for symbol, interval in subscriptions:
             warmup = _load_warmup_bars(
