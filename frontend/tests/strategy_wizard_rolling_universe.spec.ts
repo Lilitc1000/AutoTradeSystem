@@ -1,6 +1,7 @@
 /** 新建策略向导 · 自动跟踪品种来源：
  *  来源切换保留手动草稿、条件校验与权限提示、参考名单加载/空/未生成/失败/旧结果/刷新、
- *  确认摘要与 IR/CODE 自动计划提交、模板自动来源阻断、服务端字段错误回填。
+ *  确认摘要与 IR/CODE 自动计划提交、服务端字段错误回填；
+ *  常用策略来源仅三种预设，不展示模板选项、不请求模板接口。
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
@@ -53,22 +54,14 @@ const RU_INSTRUMENTS = [
   },
 ];
 
-const RU_TEMPLATE = {
-  key: "DEFAULT_TREND_ATR",
-  name: "默认趋势 ATR",
-  description: "模板内置 15m 趋势规则",
-  params_schema: {},
-  default_params: {},
-};
-
 const RU_READY_MEMBERS = [
   { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
   { symbol: "i", name: "铁矿石", group: "GATE_100K", avg_turnover_yuan: "123456000000" },
 ];
 
+let ruWizardRequestedUrls: string[] = [];
 let ruWizardPreviewBodies: Record<string, unknown>[] = [];
 let ruWizardCreateBodies: Record<string, unknown>[] = [];
-let ruWizardTemplates: Record<string, unknown>[] = [RU_TEMPLATE];
 let ruWizardPreviewMode: "ready" | "empty" | "not_ready" | "error" | "deferred" = "ready";
 let ruWizardPreviewResolvers: Array<(response: Response) => void> = [];
 let ruWizardValidateResponse: Response | null = null;
@@ -88,52 +81,52 @@ function ruPreviewResponse(policy: Record<string, unknown>, members: typeof RU_R
   });
 }
 
-const ruWizardFetch = createFetchStub([
-  ({ pathname, method, init }) => {
-    if (pathname === "/api/market/instruments") {
-      return Promise.resolve(jsonResponse({ instruments: RU_INSTRUMENTS, liquidity_meta: { default_symbols: ["rb"] } }));
-    }
-    if (pathname === "/api/strategies/templates") {
-      return Promise.resolve(jsonResponse({ templates: ruWizardTemplates }));
-    }
-    if (method === "POST" && pathname === "/api/universe/preview") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { policy?: Record<string, unknown> };
-      ruWizardPreviewBodies.push(body);
-      if (ruWizardPreviewMode === "deferred") {
-        return new Promise<Response>((resolve) => ruWizardPreviewResolvers.push(resolve));
+const ruWizardFetch = createFetchStub(
+  [
+    ({ pathname, method, init }) => {
+      if (pathname === "/api/market/instruments") {
+        return Promise.resolve(jsonResponse({ instruments: RU_INSTRUMENTS, liquidity_meta: { default_symbols: ["rb"] } }));
       }
-      if (ruWizardPreviewMode === "not_ready") {
-        return Promise.resolve(jsonResponse({ detail: { code: "UNIVERSE_DATA_NOT_READY", message: "尚无 finalized 行情日或历史快照" } }, 422));
+      if (method === "POST" && pathname === "/api/universe/preview") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { policy?: Record<string, unknown> };
+        ruWizardPreviewBodies.push(body);
+        if (ruWizardPreviewMode === "deferred") {
+          return new Promise<Response>((resolve) => ruWizardPreviewResolvers.push(resolve));
+        }
+        if (ruWizardPreviewMode === "not_ready") {
+          return Promise.resolve(jsonResponse({ detail: { code: "UNIVERSE_DATA_NOT_READY", message: "尚无 finalized 行情日或历史快照" } }, 422));
+        }
+        if (ruWizardPreviewMode === "error") {
+          return Promise.resolve(jsonResponse({ detail: { code: "UNIVERSE_DATA_UNAVAILABLE", message: "行情数据不可用" } }, 503));
+        }
+        const policy = body.policy ?? {};
+        if (ruWizardPreviewMode === "empty") return Promise.resolve(ruPreviewResponse(policy, []));
+        return Promise.resolve(ruPreviewResponse(policy));
       }
-      if (ruWizardPreviewMode === "error") {
-        return Promise.resolve(jsonResponse({ detail: { code: "UNIVERSE_DATA_UNAVAILABLE", message: "行情数据不可用" } }, 503));
+      if (pathname === "/api/strategies/ir/validate" || pathname === "/api/strategies/plan/validate") {
+        if (ruWizardValidateResponse) return Promise.resolve(ruWizardValidateResponse.clone());
+        return Promise.resolve(
+          jsonResponse({
+            valid: true,
+            normalized_plan: {},
+            plan_hash: "abcdef1234567890",
+            normalized_ir: {},
+            compiled_hash: "1234567890abcdef",
+            warnings: [],
+          }),
+        );
       }
-      const policy = body.policy ?? {};
-      if (ruWizardPreviewMode === "empty") return Promise.resolve(ruPreviewResponse(policy, []));
-      return Promise.resolve(ruPreviewResponse(policy));
-    }
-    if (pathname === "/api/strategies/ir/validate" || pathname === "/api/strategies/plan/validate") {
-      if (ruWizardValidateResponse) return Promise.resolve(ruWizardValidateResponse.clone());
-      return Promise.resolve(
-        jsonResponse({
-          valid: true,
-          normalized_plan: {},
-          plan_hash: "abcdef1234567890",
-          normalized_ir: {},
-          compiled_hash: "1234567890abcdef",
-          warnings: [],
-        }),
-      );
-    }
-    if (method === "POST" && pathname === "/api/strategies") {
-      ruWizardCreateBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      if (ruWizardCreateResponse) return Promise.resolve(ruWizardCreateResponse.clone());
-      return Promise.resolve(jsonResponse({ strategy_id: "strat-auto" }));
-    }
-    if (pathname === "/api/accounts") return Promise.resolve(jsonResponse({ accounts: [] }));
-    return undefined;
-  },
-]);
+      if (method === "POST" && pathname === "/api/strategies") {
+        ruWizardCreateBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (ruWizardCreateResponse) return Promise.resolve(ruWizardCreateResponse.clone());
+        return Promise.resolve(jsonResponse({ strategy_id: "strat-auto" }));
+      }
+      if (pathname === "/api/accounts") return Promise.resolve(jsonResponse({ accounts: [] }));
+      return undefined;
+    },
+  ],
+  { onRequest: ({ url }) => ruWizardRequestedUrls.push(url) },
+);
 
 class RuResizeObserver {
   observe(): void {}
@@ -219,19 +212,25 @@ async function ruEnterAuto(): Promise<void> {
   await ruSettle();
 }
 
-function ruWizardVm(wrapper: ReturnType<typeof mount>): { universeKeys: string[]; commonSource: string; rolling: { source: { value: string } } } {
+function ruWizardVm(wrapper: ReturnType<typeof mount>): {
+  universeKeys: string[];
+  commonSource: string;
+  commonOptions: Array<{ label: string; value: string }>;
+  rolling: { source: { value: string } };
+} {
   return wrapper.findComponent(StrategyWizardView).vm as unknown as {
     universeKeys: string[];
     commonSource: string;
+    commonOptions: Array<{ label: string; value: string }>;
     rolling: { source: { value: string } };
   };
 }
 
 beforeEach(() => {
   ruWizardRouter.push.mockReset();
+  ruWizardRequestedUrls = [];
   ruWizardPreviewBodies = [];
   ruWizardCreateBodies = [];
-  ruWizardTemplates = [RU_TEMPLATE];
   ruWizardPreviewMode = "ready";
   ruWizardPreviewResolvers = [];
   ruWizardValidateResponse = null;
@@ -258,6 +257,34 @@ afterEach(() => {
 });
 
 describe("向导自动跟踪：来源切换与参考名单", () => {
+  it("常用策略来源仅三种预设：不展示模板选项，也不请求模板接口", async () => {
+    const wrapper = await ruOpenWizard();
+    const vm = ruWizardVm(wrapper);
+    expect(vm.commonOptions).toEqual([
+      { label: "预设 · 单周期", value: "single" },
+      { label: "预设 · 方向+触发", value: "direction" },
+      { label: "预设 · 多阶段", value: "multi" },
+    ]);
+    expect(ruBodyText()).toContain("常用策略来源");
+    expect(ruBodyText()).not.toContain("模板");
+    expect(ruWizardRequestedUrls.some((url) => url.includes("/api/strategies/templates"))).toBe(false);
+
+    ruClick("wizard-preset-direction");
+    await ruSettle();
+    expect(ruByTestId("wizard-preset-direction")?.classList.contains("active")).toBe(true);
+    expect(vm.commonSource).toBe("direction");
+
+    ruClick("wizard-preset-multi");
+    await ruSettle();
+    expect(ruByTestId("wizard-preset-multi")?.classList.contains("active")).toBe(true);
+    expect(vm.commonSource).toBe("multi");
+
+    ruClick("wizard-preset-single");
+    await ruSettle();
+    expect(ruByTestId("wizard-preset-single")?.classList.contains("active")).toBe(true);
+    expect(vm.commonSource).toBe("single");
+  });
+
   it("默认手动选择；切到自动跟踪隐藏品种树、保留手动勾选，并按默认条件加载参考名单", async () => {
     const wrapper = await ruOpenWizard();
     const vm = ruWizardVm(wrapper);
@@ -500,62 +527,8 @@ describe("向导自动跟踪：确认页与提交载荷", () => {
     expect(body).not.toHaveProperty("ir");
   });
 
-  it("模板 + 自动跟踪：不再阻断，提交 universe_policy + 空 universe，不提交 plan/手动 symbols", async () => {
-    const wrapper = await ruOpenWizard();
-    const vm = ruWizardVm(wrapper);
-    vm.commonSource = "template:DEFAULT_TREND_ATR";
-    await ruSettle();
-
-    await ruEnterAuto();
-    expect(ruByTestId("rolling-universe-fields")).not.toBeNull();
-    expect(ruWizardPreviewBodies).toHaveLength(1);
-
-    ruClick("wizard-next");
-    await ruSettle();
-    expect(ruByTestId("stage-chain")).toBeNull();
-    expect(ruBodyText()).toContain("模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。");
-    expect(ruBodyText()).toContain("默认趋势 ATR");
-    expect(ruBodyText()).toContain("品种来源");
-    expect(ruBodyText()).toContain("自动跟踪");
-    expect(ruBodyText()).toContain("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元");
-
-    ruClick("wizard-next");
-    await ruSettle();
-
-    expect(ruByTestId("wizard-confirm-tracking")?.textContent).toContain("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元");
-    expect(ruByTestId("wizard-confirm-evaluation")?.textContent).toContain("每日收盘后评估，下一交易日开始生效");
-    expect(ruByTestId("wizard-confirm-reference")?.textContent).toContain("2 个（截至 2026-12-25，仅供参考，以生效名单为准）");
-
-    ruClick("wizard-submit");
-    await ruSettle();
-    await ruSettle();
-
-    expect(ruWizardCreateBodies).toHaveLength(1);
-    const body = ruWizardCreateBodies[0];
-    expect(body).toMatchObject({ template_key: "DEFAULT_TREND_ATR", name: "自动跟踪测试策略", universe: [], params: {} });
-    expect(body.universe_policy).toEqual({
-      mode: "auto_turnover",
-      eligibility_groups: ["RETAIL"],
-      window_trading_days: 20,
-      min_avg_turnover_yuan: 2_000_000_000,
-      evaluation: "after_close",
-      effective: "next_trading_day_first_session",
-      removed_policy: "exit_only",
-    });
-    expect(body).not.toHaveProperty("plan");
-    expect(body).not.toHaveProperty("mode");
-    expect(body).not.toHaveProperty("ir");
-    expect(body).not.toHaveProperty("source_code");
-    expect(body).not.toHaveProperty("code");
-    expect(JSON.stringify(body)).not.toContain('"symbols"');
-    expect(ruWizardRouter.push).toHaveBeenCalledWith("/strategies/strat-auto");
-  });
-
-  it("模板 + 自动跟踪：/universe_policy/... 字段错误回填第 1 步；generic policy 错误回第 1 步；修正后可再提交", async () => {
-    const wrapper = await ruOpenWizard();
-    const vm = ruWizardVm(wrapper);
-    vm.commonSource = "template:DEFAULT_TREND_ATR";
-    await ruSettle();
+  it("自动计划提交：/universe_policy/... 字段错误回填第 1 步；generic universe 错误回第 1 步；修正后可再提交", async () => {
+    await ruOpenWizard();
     await ruEnterAuto();
     ruClick("wizard-next");
     await ruSettle();
@@ -607,42 +580,12 @@ describe("向导自动跟踪：确认页与提交载荷", () => {
     await ruSettle();
     await ruSettle();
     expect(ruWizardCreateBodies).toHaveLength(3);
-    expect((ruWizardCreateBodies[2].universe_policy as { window_trading_days: number }).window_trading_days).toBe(21);
-    expect(ruWizardCreateBodies[2].universe).toEqual([]);
+    const body = ruWizardCreateBodies[2];
+    expect(body.mode).toBe("IR");
+    expect(body.universe).toEqual([]);
+    expect((body.plan as { universe: { window_trading_days: number } }).universe.window_trading_days).toBe(21);
+    expect(body).not.toHaveProperty("template_key");
     expect(ruWizardRouter.push).toHaveBeenCalledTimes(1);
-  });
-
-  it("模板 + 自动跟踪：同模板单副本 409 按后端中文错误正常显示，不误判为字段错误", async () => {
-    const wrapper = await ruOpenWizard();
-    const vm = ruWizardVm(wrapper);
-    vm.commonSource = "template:DEFAULT_TREND_ATR";
-    await ruSettle();
-    await ruEnterAuto();
-    ruClick("wizard-next");
-    await ruSettle();
-    ruClick("wizard-next");
-    await ruSettle();
-
-    ruWizardCreateResponse = jsonResponse(
-      {
-        detail: {
-          code: "TEMPLATE_INSTANCE_EXISTS",
-          message: "你已有该模板策略，请直接编辑或另建自定义策略",
-          context: { template_key: "DEFAULT_TREND_ATR" },
-        },
-      },
-      409,
-    );
-    ruClick("wizard-submit");
-    await ruSettle();
-    await ruSettle();
-
-    expect(ruWizardCreateBodies).toHaveLength(1);
-    expect(ruByTestId("wizard-submit-error")?.textContent).toContain("你已有该模板策略，请直接编辑或另建自定义策略");
-    expect(ruBodyText()).not.toContain("自动跟踪条件无效");
-    expect(ruByTestId("rolling-window-error")).toBeNull();
-    expect(ruByTestId("wizard-submit")).not.toBeNull();
-    expect(ruWizardRouter.push).not.toHaveBeenCalled();
   });
 
   it("服务端字段错误映射回对应条件字段并阻断提交；修改字段后清除错误可再次提交", async () => {

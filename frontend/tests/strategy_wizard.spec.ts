@@ -48,60 +48,53 @@ const INSTRUMENT = {
 };
 
 let postCount = 0;
+const requestedUrls: string[] = [];
 const createBodies: Record<string, unknown>[] = [];
 
-const TEMPLATE = {
-  key: "DEFAULT_TREND_ATR",
-  name: "默认趋势 ATR",
-  description: "模板内置 15m 趋势规则",
-  params_schema: {},
-  default_params: {},
-};
-
-const strategyWizardFetch = createFetchStub([
-  ({ url, method, init }) => {
-    if (url.includes("/api/market/instruments")) {
-      return Promise.resolve(
-        jsonResponse({
-          instruments: [INSTRUMENT],
-          liquidity_meta: { default_symbols: ["rb"] },
-        }),
-      );
-    }
-    if (url.includes("/api/strategies/templates")) {
-      return Promise.resolve(jsonResponse({ templates: [TEMPLATE] }));
-    }
-    if (url.includes("/api/strategies/ir/validate")) {
-      return Promise.resolve(
-        jsonResponse({
-          valid: true,
-          normalized_plan: {},
-          plan_hash: "abcdef1234567890",
-          normalized_ir: {},
-          compiled_hash: "1234567890abcdef",
-          warnings: [],
-        }),
-      );
-    }
-    if (url.includes("/api/strategies/plan/validate")) {
-      return Promise.resolve(
-        jsonResponse({
-          valid: true,
-          normalized_plan: {},
-          plan_hash: "abcdef1234567890",
-          warnings: [],
-        }),
-      );
-    }
-    if (method === "POST" && /\/api\/strategies$/.test(url)) {
-      postCount += 1;
-      createBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      return Promise.resolve(jsonResponse({ strategy_id: "strat-new" }));
-    }
-    if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
-    return undefined;
-  },
-]);
+const strategyWizardFetch = createFetchStub(
+  [
+    ({ url, method, init }) => {
+      if (url.includes("/api/market/instruments")) {
+        return Promise.resolve(
+          jsonResponse({
+            instruments: [INSTRUMENT],
+            liquidity_meta: { default_symbols: ["rb"] },
+          }),
+        );
+      }
+      if (url.includes("/api/strategies/ir/validate")) {
+        return Promise.resolve(
+          jsonResponse({
+            valid: true,
+            normalized_plan: {},
+            plan_hash: "abcdef1234567890",
+            normalized_ir: {},
+            compiled_hash: "1234567890abcdef",
+            warnings: [],
+          }),
+        );
+      }
+      if (url.includes("/api/strategies/plan/validate")) {
+        return Promise.resolve(
+          jsonResponse({
+            valid: true,
+            normalized_plan: {},
+            plan_hash: "abcdef1234567890",
+            warnings: [],
+          }),
+        );
+      }
+      if (method === "POST" && /\/api\/strategies$/.test(url)) {
+        postCount += 1;
+        createBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ strategy_id: "strat-new" }));
+      }
+      if (url.includes("/api/accounts")) return Promise.resolve(jsonResponse({ accounts: [] }));
+      return undefined;
+    },
+  ],
+  { onRequest: ({ url }) => requestedUrls.push(url) },
+);
 
 let wrappers: ReturnType<typeof mount>[] = [];
 
@@ -150,6 +143,7 @@ function bodyText(): string {
 beforeEach(() => {
   push.mockReset();
   postCount = 0;
+  requestedUrls.length = 0;
   createBodies.length = 0;
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   // n-select 虚拟列表在 jsdom 下需要 matchMedia。
@@ -203,6 +197,37 @@ describe("新建策略向导", () => {
     expect(byTestId("wizard-instruments")).not.toBeNull();
     const textareas = Array.from(document.querySelectorAll("textarea"));
     expect(textareas.every((item) => !item.value.includes("{"))).toBe(true);
+  });
+
+  it("常用策略来源仅提供三种预设：不展示模板选项，也不请求模板接口", async () => {
+    const wrapper = await fillStep1AndReturn();
+    const wizard = wrapper.findComponent(StrategyWizardView);
+    const vm = wizard.vm as unknown as {
+      commonOptions: Array<{ label: string; value: string }>;
+      commonSource: string;
+    };
+    expect(vm.commonOptions).toEqual([
+      { label: "预设 · 单周期", value: "single" },
+      { label: "预设 · 方向+触发", value: "direction" },
+      { label: "预设 · 多阶段", value: "multi" },
+    ]);
+    expect(byTestId("wizard-common-source")).not.toBeNull();
+    expect(bodyText()).toContain("常用策略来源");
+    expect(bodyText()).not.toContain("模板");
+    expect(requestedUrls.some((url) => url.includes("/api/strategies/templates"))).toBe(false);
+
+    for (const [value, label] of [
+      ["direction", "方向+触发"],
+      ["multi", "多阶段"],
+      ["single", "单周期"],
+    ] as const) {
+      click(`wizard-preset-${value}`);
+      await flushPromises();
+      const card = byTestId(`wizard-preset-${value}`);
+      expect(card?.classList.contains("active")).toBe(true);
+      expect(card?.textContent).toContain(label);
+      expect(vm.commonSource).toBe(value);
+    }
   });
 
   it("Step 2 显示条件树与线性阶段链，执行时点文案可见", async () => {
@@ -355,20 +380,14 @@ describe("新建策略向导", () => {
     expect(body).not.toHaveProperty("ir");
   });
 
-  it("模板解除阻断：提交 template_key，由后端自动生成 PLAN", async () => {
-    const wrapper = mountWizard();
-    await flushPromises();
-    await flushPromises();
-    setInput("wizard-name", "模板 B8 策略");
-
-    // 直接切到模板来源：jsdom 下 Naive select 的虚拟列表交互不可靠，
-    // 这里只验证模板分支的校验/提交契约。
+  it("旧模板来源值不生效：不请求模板接口，仍以预设 IR 创建且不提交模板字段", async () => {
+    const wrapper = await fillStep1AndReturn();
     const wizard = wrapper.findComponent(StrategyWizardView);
     const vm = wizard.vm as unknown as { commonSource: string };
     vm.commonSource = "template:DEFAULT_TREND_ATR";
     await flushPromises();
 
-    expect(bodyText()).not.toContain("暂不允许提交模板策略");
+    expect(bodyText()).not.toContain("模板");
     click("wizard-next");
     await flushPromises();
     click("wizard-next");
@@ -379,11 +398,10 @@ describe("新建策略向导", () => {
 
     expect(createBodies).toHaveLength(1);
     const body = createBodies[0];
-    expect(body).toMatchObject({ template_key: "DEFAULT_TREND_ATR", name: "模板 B8 策略" });
-    // 静态模板保持原 payload：手动 universe，不出现 universe_policy。
-    expect(body.universe).toEqual(["rb"]);
-    expect(body).not.toHaveProperty("universe_policy");
-    expect(body).not.toHaveProperty("plan");
-    expect(body).not.toHaveProperty("mode");
+    expect(body.mode).toBe("IR");
+    expect(body.plan).toMatchObject({ schema_version: 1, source: "form_generated" });
+    expect(body).not.toHaveProperty("template_key");
+    expect(body).not.toHaveProperty("params");
+    expect(requestedUrls.some((url) => url.includes("/api/strategies/templates"))).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 /** 新建策略向导的状态与提交编排（页面壳只保留步骤布局）。
  *
- *  职责：三步向导的品种树/模板/预设/自定义代码状态、校验与提交全部在此；
- *  常用策略生成 PLAN + IR，自定义策略生成 CODE + PLAN 元数据，模板由服务端生成。
+ *  职责：三步向导的品种树/预设/自定义代码状态、校验与提交全部在此；
+ *  常用策略只提供三种内置预设（生成 PLAN + IR），自定义策略生成 CODE + PLAN 元数据。
  *
  *  关键约束：
  *  - 保存前先调用 /plan/validate 或 /ir/validate；失败保留输入并显示中文错误；
@@ -13,14 +13,8 @@
 import { computed, h, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { NTag, useMessage, type TreeSelectOption } from "naive-ui";
-import { StrategyApiError, strategiesApi, type StrategyDetail, type StrategyTemplate } from "../../../api/strategies";
-import {
-  ROLLING_FIELD_KEYS,
-  rollingPlanPreviewText,
-  rollingPolicySummary,
-  type RollingUniversePolicy,
-  type UniverseSource,
-} from "../../../lib/rollingUniverse";
+import { StrategyApiError, strategiesApi, type StrategyDetail } from "../../../api/strategies";
+import { ROLLING_FIELD_KEYS, rollingPlanPreviewText, type RollingUniversePolicy, type UniverseSource } from "../../../lib/rollingUniverse";
 import { useRollingUniverseDraft } from "./useRollingUniverseDraft";
 import { marketApi, type InstrumentItem, type LiquidityMeta, type RetailGrade } from "../../../api/market";
 import { errorText } from "../../../lib/errors";
@@ -32,14 +26,7 @@ import {
   treeKeysFromSymbols,
   type InstrumentTreeNode,
 } from "../../../lib/instrumentGroups";
-import {
-  buildParamFields,
-  buildParamSchema,
-  buildParamValues,
-  missingParamLabels,
-  validateParamValues,
-  type ParamDefinitionDraft,
-} from "../../../lib/paramsSchema";
+import { buildParamFields, buildParamSchema, buildParamValues, validateParamValues, type ParamDefinitionDraft } from "../../../lib/paramsSchema";
 import {
   EXECUTION_TIMEFRAMES,
   PRESET_LABEL,
@@ -56,7 +43,6 @@ import {
   retargetConditionTf,
   strategyChain,
   timeframeOptions,
-  validateBasics,
   validateCustomDraft,
   validateStrategyDraft,
   type CustomPlanRuleDraft,
@@ -101,7 +87,7 @@ export function useStrategyWizard() {
 
   const step = ref(1);
   const creationMode = ref<"common" | "custom">("common");
-  /** 常用策略来源：三种预设或后端模板（`template:<key>`）。 */
+  /** 常用策略来源：仅三种内置预设。 */
   const commonSource = ref<string>("single");
   const name = ref("");
   const submitting = ref(false);
@@ -163,43 +149,13 @@ export function useStrategyWizard() {
 
   const universe = computed(() => symbolsFromTreeKeys(universeKeys.value));
 
-  /* ---------------- 常用模板 ---------------- */
-  const templates = ref<StrategyTemplate[]>([]);
-  const templatesLoading = ref(false);
-  const templatesError = ref<string | null>(null);
-  const templateValues = ref<Record<string, unknown>>({});
+  /* ---------------- 常用策略来源 ---------------- */
+  const commonOptions = PRESET_LIST.map((value) => ({
+    label: `预设 · ${PRESET_LABEL[value]}`,
+    value,
+  }));
 
-  async function loadTemplates() {
-    if (templatesLoading.value || templates.value.length) return;
-    templatesLoading.value = true;
-    templatesError.value = null;
-    try {
-      templates.value = await strategiesApi.templates();
-    } catch (e) {
-      templatesError.value = errorText(e, "常用模板加载失败");
-    } finally {
-      templatesLoading.value = false;
-    }
-  }
-
-  const selectedTemplate = computed(() => {
-    const key = commonSource.value.replace(/^template:/, "");
-    if (!commonSource.value.startsWith("template:")) return null;
-    return templates.value.find((item) => item.id === key) ?? null;
-  });
-  const isTemplate = computed(() => selectedTemplate.value !== null);
-
-  const commonOptions = computed(() => [
-    ...PRESET_LIST.map((value) => ({
-      label: `预设 · ${PRESET_LABEL[value]}`,
-      value,
-    })),
-    ...templates.value.map((item) => ({
-      label: `模板 · ${item.name || item.id}`,
-      value: `template:${item.id}`,
-    })),
-  ]);
-
+  /** 旧值/非法值一律回退为单周期预设。 */
   const preset = computed<PresetKind>(() => (PRESET_LIST.includes(commonSource.value as PresetKind) ? (commonSource.value as PresetKind) : "single"));
 
   /* ---------------- 规则与阶段 ---------------- */
@@ -228,13 +184,6 @@ export function useStrategyWizard() {
     checkState.value = null;
     if (PRESET_LIST.includes(value as PresetKind)) {
       applyPreset(value as PresetKind);
-      return;
-    }
-    const template = selectedTemplate.value;
-    if (template) {
-      if (!name.value.trim()) name.value = template.name || template.id;
-      templateValues.value = { ...(template.default_params ?? {}) };
-      void loadTemplates();
     }
   });
 
@@ -243,7 +192,7 @@ export function useStrategyWizard() {
    * 变更后同步改写，避免条件行周期下拉出现空白或与新周期不一致。
    */
   function _retargetStages(from: string | null, to: string) {
-    if (!from || from === to || creationMode.value !== "common" || isTemplate.value) return;
+    if (!from || from === to || creationMode.value !== "common") return;
     stages.value = stages.value.map((stage) => ({
       ...stage,
       condition: retargetConditionTf(stage.condition, from, to),
@@ -257,7 +206,7 @@ export function useStrategyWizard() {
 
   watch(contextTf, (next, previous) => {
     checkState.value = null;
-    if (creationMode.value !== "common" || isTemplate.value) return;
+    if (creationMode.value !== "common") return;
     if (previous && next) {
       _retargetStages(previous, next);
       return;
@@ -276,13 +225,6 @@ export function useStrategyWizard() {
 
   const customSchema = computed(() => buildParamSchema(customDefinitions.value));
   const customFields = computed(() => (customSchema.value.error ? [] : buildParamFields(customSchema.value.schema)));
-
-  const templateFields = computed(() => buildParamFields(selectedTemplate.value?.params_schema ?? {}));
-  const templateMissing = computed(() => missingParamLabels(selectedTemplate.value?.params_schema ?? {}));
-
-  function onTemplateValue(key: string, value: unknown) {
-    templateValues.value = { ...templateValues.value, [key]: value };
-  }
 
   function onCustomValue(key: string, value: unknown) {
     customValues.value = { ...customValues.value, [key]: value };
@@ -335,21 +277,6 @@ export function useStrategyWizard() {
       }
       return list;
     }
-    if (isTemplate.value) {
-      const list = validateBasics({ name: name.value, universe: universe.value, universeMode: isAutoUniverse.value ? "auto" : "manual" });
-      if (isAutoUniverse.value) list.push(..._rollingIssues());
-      // 模板创建由后端从模板自动生成 PLAN + entrypoints（kind=CODE），前端不提交 PLAN；
-      // 自动来源只额外提交 universe_policy，由后端生成 auto_turnover PLAN。
-      if (templateMissing.value.length > 0) {
-        list.push({ step: 1, message: "该模板有参数缺少显示名称，暂时无法创建" });
-      }
-      if (templateFields.value.length) {
-        const values = buildParamValues(templateFields.value, selectedTemplate.value?.default_params, templateValues.value);
-        const error = validateParamValues(templateFields.value, values);
-        if (error) list.push({ step: 3, field: "params", message: error });
-      }
-      return list;
-    }
     const input = buildInput();
     return [..._rollingIssues(), ...validateStrategyDraft(input, name.value)];
   });
@@ -393,8 +320,6 @@ export function useStrategyWizard() {
 
   const built = computed(() => buildStrategyDraft(buildInput()));
   const chain = computed(() => strategyChain(buildInput()));
-  /** 确认页/计划预览的自动跟踪文案（含条件摘要）。 */
-  const autoPolicySummary = computed(() => (rolling.policy.value ? rollingPolicySummary(rolling.policy.value) : ""));
   const autoPlanPreview = computed(() => {
     const custom = creationMode.value === "custom";
     return rollingPlanPreviewText(rolling.policy.value, {
@@ -523,15 +448,13 @@ export function useStrategyWizard() {
           text: `执行计划校验通过（版本指纹 ${result.plan_hash.slice(0, 12)}）`,
           warnings: (result.warnings ?? []).map((item) => item.message ?? "").filter(Boolean),
         };
-      } else if (!isTemplate.value) {
+      } else {
         const result = await strategiesApi.irValidate(built.value.plan, built.value.ir as unknown as Record<string, unknown>);
         checkState.value = {
           ok: true,
           text: `执行计划与规则校验通过（规则指纹 ${result.compiled_hash.slice(0, 12)}）`,
           warnings: (result.warnings ?? []).map((item) => item.message ?? "").filter(Boolean),
         };
-      } else {
-        checkState.value = { ok: true, text: "模板策略由服务端校验，可直接创建。", warnings: [] };
       }
     } catch (e) {
       checkState.value = { ok: false, text: _friendlyError(e), warnings: [] };
@@ -564,20 +487,6 @@ export function useStrategyWizard() {
           entrypoints,
           source_code: customCode.value,
           params_schema: customSchema.value.schema,
-          params,
-        });
-      } else if (isTemplate.value) {
-        const template = selectedTemplate.value;
-        if (!template) throw new Error("请选择常用模板");
-        const params = buildParamValues(templateFields.value, template.default_params, templateValues.value);
-        const autoPolicy = isAutoUniverse.value ? rolling.validPolicy.value : null;
-        if (isAutoUniverse.value && autoPolicy === null) throw new Error("请先完善自动跟踪条件");
-        created = await strategiesApi.createFromTemplate({
-          template_key: template.id,
-          name: name.value.trim(),
-          // 自动跟踪模板：只提交 universe_policy + 空 universe（不带手动 symbols）；
-          // 静态模板保持原 payload（手动 universe，不出现 universe_policy）。
-          ...(autoPolicy ? { universe: [], universe_policy: autoPolicy } : { universe: universe.value }),
           params,
         });
       } else {
@@ -624,9 +533,7 @@ export function useStrategyWizard() {
     }
   }
 
-  onMounted(async () => {
-    await Promise.all([loadInstruments(), loadTemplates()]);
-  });
+  onMounted(loadInstruments);
 
   return {
     router,
@@ -641,7 +548,6 @@ export function useStrategyWizard() {
     checkState,
     rolling,
     isAutoUniverse,
-    autoPolicySummary,
     autoPlanPreview,
     setUniverseSource,
     liquidityNotice,
@@ -651,11 +557,6 @@ export function useStrategyWizard() {
     instrumentsError,
     universeKeys,
     loadInstruments,
-    templatesLoading,
-    templatesError,
-    loadTemplates,
-    selectedTemplate,
-    isTemplate,
     commonOptions,
     PRESET_LIST,
     preset,
@@ -677,9 +578,6 @@ export function useStrategyWizard() {
     customRules,
     customSchema,
     customFields,
-    templateFields,
-    templateValues,
-    onTemplateValue,
     onCustomValue,
     addCustomRule,
     updateCustomRule,

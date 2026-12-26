@@ -2,8 +2,7 @@
 /** 新建策略向导 `/strategies/new`：全页三步，替代旧 820px 弹窗。
  *
  *  ① 类型与品种 → ② 规则与阶段 → ③ 参数与确认
- *  - 常用策略：单周期 / 方向+触发 / 多阶段（表单生成 PLAN + IR）；也保留后端
- *    常用模板入口（模板 code 由服务端注入，本页不编辑规则）；
+ *  - 常用策略：单周期 / 方向+触发 / 多阶段三种预设（表单生成 PLAN + IR）；
  *  - 自定义策略：CodeMirror + PARAM_SCHEMA 定义行 + 必填 STRATEGY_PLAN 元数据，
  *    全程无 JSON 文本域；
  *  - 阶段链是线性 phase 链（无画布）；条件树 AND/OR/NOT 前端只构造结构，
@@ -54,7 +53,6 @@ const {
   checkState,
   rolling,
   isAutoUniverse,
-  autoPolicySummary,
   autoPlanPreview,
   setUniverseSource,
   liquidityNotice,
@@ -64,11 +62,6 @@ const {
   instrumentsError,
   universeKeys,
   loadInstruments,
-  templatesLoading,
-  templatesError,
-  loadTemplates,
-  selectedTemplate,
-  isTemplate,
   commonOptions,
   PRESET_LIST,
   preset,
@@ -85,13 +78,10 @@ const {
   customCode,
   customDefinitions,
   customValues,
-  templateValues,
   customExecution,
   customEvaluation,
   customRules,
   customFields,
-  templateFields,
-  onTemplateValue,
   onCustomValue,
   addCustomRule,
   updateCustomRule,
@@ -170,15 +160,9 @@ function onSourceChange(value: string | number | null): void {
 
             <template v-if="creationMode === 'common'">
               <n-form-item label="常用策略来源">
-                <n-select v-model:value="commonSource" :options="commonOptions" :loading="templatesLoading" data-testid="wizard-common-source" />
+                <n-select v-model:value="commonSource" :options="commonOptions" data-testid="wizard-common-source" />
               </n-form-item>
-              <n-alert v-if="templatesError" type="warning" :bordered="false" class="page-alert">
-                <div class="alert-row">
-                  <span>{{ templatesError }}</span>
-                  <n-button size="tiny" tertiary @click="loadTemplates">重试</n-button>
-                </div>
-              </n-alert>
-              <div v-if="!isTemplate" class="preset-grid">
+              <div class="preset-grid">
                 <button
                   v-for="item in PRESET_LIST"
                   :key="item"
@@ -192,12 +176,6 @@ function onSourceChange(value: string | number | null): void {
                   <span class="preset-desc">{{ presetDescription(item) }}</span>
                 </button>
               </div>
-              <div v-else class="template-note">
-                {{ selectedTemplate?.description || "模板策略由服务端内置规则与执行计划。" }}
-              </div>
-              <n-alert v-if="isTemplate" type="info" :bordered="false" class="page-alert">
-                模板策略由系统自动生成执行计划与代码入口（代码策略），无需在此填写规则或执行计划。
-              </n-alert>
             </template>
             <div v-else class="mode-hint">自定义策略使用代码编辑器编辑代码，并必须填写执行计划元数据；不提供规则/条件/状态机表单。</div>
 
@@ -266,26 +244,7 @@ function onSourceChange(value: string | number | null): void {
 
         <!-- ② 规则与阶段 -->
         <div v-else-if="step === 2" class="step-body">
-          <template v-if="isTemplate">
-            <n-alert type="info" :bordered="false" class="page-alert"> 模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。 </n-alert>
-            <div class="rule-grid">
-              <div class="rule-item">
-                <span class="rule-label">模板</span><span>{{ selectedTemplate?.name }}</span>
-              </div>
-              <div class="rule-item">
-                <span class="rule-label">说明</span><span>{{ selectedTemplate?.description || "—" }}</span>
-              </div>
-              <div class="rule-item">
-                <span class="rule-label">{{ isAutoUniverse ? "品种来源" : "品种" }}</span>
-                <span>{{ isAutoUniverse ? "自动跟踪" : universeText }}</span>
-              </div>
-              <div v-if="isAutoUniverse" class="rule-item">
-                <span class="rule-label">跟踪条件</span><span>{{ autoPolicySummary }}</span>
-              </div>
-            </div>
-          </template>
-
-          <template v-else-if="creationMode === 'custom'">
+          <template v-if="creationMode === 'custom'">
             <div class="rule-grid">
               <label class="rule-item" data-issue-field="evaluation">
                 <span class="rule-label">评估周期（可多选）</span>
@@ -400,12 +359,11 @@ function onSourceChange(value: string | number | null): void {
         <div v-else class="step-body">
           <div class="confirm-chain">
             <div class="section-label">执行链路（只读）</div>
-            <div v-if="isTemplate" class="chain-text">{{ selectedTemplate?.name }} · 模板内置规则</div>
-            <div v-else-if="creationMode === 'custom'" class="chain-text">
+            <div v-if="creationMode === 'custom'" class="chain-text">
               {{ customRules.map((rule) => rule.id).join(" / ") }} → {{ TIMEFRAME_LABEL[customExecution] }} 下一根开盘执行
             </div>
             <div v-else class="chain-text">{{ chain.join(" → ") }}</div>
-            <div v-if="!isTemplate" class="plan-preview num">
+            <div class="plan-preview num">
               <template v-if="isAutoUniverse">{{ autoPlanPreview }}</template>
               <template v-else-if="creationMode === 'custom'">
                 执行计划 · 自定义代码 · 品种 {{ universeText }} · 评估 {{ customEvaluation.join(" / ") || "未选择" }} → 执行 {{ customExecution }} · 规则
@@ -436,8 +394,7 @@ function onSourceChange(value: string | number | null): void {
             />
             <div class="rule-item">
               <span class="rule-label">规则摘要</span>
-              <span v-if="isTemplate">{{ selectedTemplate?.description || "模板内置" }}</span>
-              <span v-else-if="creationMode === 'custom'">{{ customRules.length }} 条执行计划规则</span>
+              <span v-if="creationMode === 'custom'">{{ customRules.length }} 条执行计划规则</span>
               <span v-else>
                 {{ ruleName }} ·
                 {{ stages.map((stage) => `${stage.name}（${STAGE_ACTION_LABEL[stage.action]}）`).join(" → ") }}
@@ -445,15 +402,11 @@ function onSourceChange(value: string | number | null): void {
             </div>
             <div class="rule-item">
               <span class="rule-label">执行方式</span>
-              <span v-if="!isTemplate">
-                {{ TIMEFRAME_LABEL[creationMode === "custom" ? customExecution : execution] }}
-                下一根开盘
-              </span>
-              <span v-else>模板内置</span>
+              <span>{{ TIMEFRAME_LABEL[creationMode === "custom" ? customExecution : execution] }} 下一根开盘</span>
             </div>
           </div>
 
-          <template v-if="!isTemplate && creationMode !== 'custom'">
+          <template v-if="creationMode !== 'custom'">
             <div class="condition-block">
               <div class="section-label">阶段条件预览</div>
               <div v-for="(stage, index) in stages" :key="stage.id" class="condition-row">
@@ -463,15 +416,9 @@ function onSourceChange(value: string | number | null): void {
             </div>
           </template>
 
-          <template v-if="creationMode === 'common' && !isTemplate">
+          <template v-if="creationMode === 'common'">
             <div class="section-label param-title">参数</div>
             <div class="param-empty">该策略使用固定指标参数，无额外参数需要填写。</div>
-          </template>
-
-          <template v-if="isTemplate">
-            <div class="section-label param-title">参数（只显示显示名称）</div>
-            <strategy-param-form v-if="templateFields.length" :fields="templateFields" :values="templateValues" @change="onTemplateValue" />
-            <div v-else class="param-empty">该模板无需填写参数。</div>
           </template>
 
           <template v-if="creationMode === 'custom'">

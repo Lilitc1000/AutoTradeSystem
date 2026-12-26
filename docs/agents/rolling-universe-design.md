@@ -2,6 +2,8 @@
 
 > 状态：已评审实现 + 复审通过（reviewer P0=0/P1=0，原 P2-1..P2-5 关闭；残留 P2-A/P2-B 见 `docs/backlog.md` Q-09），实际迁移 `f0a1b2c3d4e5`，UI 签收通过（2026-12-26）；项目期设计页保留。范围：daily after-close 评估、下一交易日起生效、IR/CODE、回测、实盘、前端与迁移。**不改任何既有 plan hash、静态报告与交易退出语义。** 用户可见术语以 `docs/agents/rolling-universe-ui-plan.md` 为准（“自动跟踪 / 准入分组 / 参考名单 / 当前生效名单 / 仅平仓”）；本文的 `RETAIL`、`auto_turnover`、`snapshot` 等仅是内部契约。
 
+> 2026-12-26 模板入口决策：前端新建向导不再暴露模板选择/模板 auto 入口；「常用策略来源」仅三种预设，模板仅用于新用户默认 seed 副本（R-22/R-24 内部）与后端兼容 API；见 `docs/agents/rolling-universe-ui-plan.md` 文首注记。
+
 ## 0. 目标与对 PRD 的技术修正
 
 目标：按冻结在策略版本中的规则，每日收盘后对当前注册品种做严格窗口评估，生成不可变成员快照；次日首段起纳入/移出，移出只禁新开仓，清仓且无未终态单后释放订阅；全链路可审计、可恢复、无默认名单回退。
@@ -110,7 +112,7 @@ Preview：`POST /api/universe/preview` 仅对认证用户开放，无 owner/acco
 - `ctx.membership() -> MembershipView(active:frozenset[str], exit_only:frozenset[str], staged:frozenset[str], entry_blocked:bool, effective_trading_day:date|None)`；
 - `ctx.instrument(symbol) -> InstrumentView|None`（`symbol,name,exchange,multiplier,tick_size,margin_rate` 均为不可变/Decimal 字符串语义）；
 - `ctx.instruments() -> Mapping[str, InstrumentView]`（当前已订阅的 active/exit-only/staged 符号全集）。
-父进程在每次 bar 的 worker context 中写入 `universe` 与 `instruments`，worker 只读缓存；`on_start` 使用初始快照；不暴露 DB/文件/日历时钟。static 计划下 `active`=订阅集合、`staged/exit_only=∅`、`entry_blocked=false`，不改变旧行为。**既有 CODE 不自动适配**：写死的 `INSTRUMENTS` 不因新成员变化；旧 static 版本继续原样运行；要自动跟踪须新建版本并改为 `ctx.instrument(...)`/`ctx.membership()`，不在父进程注入或改写用户模块。父进程门禁是最终权威，SDK 只是让正确代码知道边界。回测与 live 适配器实现同一接口；auto 的 R-09 dry-run 使用固定合成样本（如 `rb/i/TA`，标记 active）而非真实名单，不连线、不产生交易、不视为兜底（A 批 `dry_run/{gate,dry_run_samples,strategy_dry_run}.py`）。模板/自定义 CODE 的 auto 计划仍走同一 PLAN 校验与 entrypoint 对应。
+父进程在每次 bar 的 worker context 中写入 `universe` 与 `instruments`，worker 只读缓存；`on_start` 使用初始快照；不暴露 DB/文件/日历时钟。static 计划下 `active`=订阅集合、`staged/exit_only=∅`、`entry_blocked=false`，不改变旧行为。**既有 CODE 不自动适配**：写死的 `INSTRUMENTS` 不因新成员变化；旧 static 版本继续原样运行；要自动跟踪须新建版本并改为 `ctx.instrument(...)`/`ctx.membership()`，不在父进程注入或改写用户模块。父进程门禁是最终权威，SDK 只是让正确代码知道边界。回测与 live 适配器实现同一接口；auto 的 R-09 dry-run 使用固定合成样本（如 `rb/i/TA`，标记 active）而非真实名单，不连线、不产生交易、不视为兜底（A 批 `dry_run/{gate,dry_run_samples,strategy_dry_run}.py`）。模板/自定义 CODE 的 auto 计划仍走同一 PLAN 校验与 entrypoint 对应（模板入口已按用户 2026-12-26 决策从前端移除；模板 auto 仅后端兼容/seed 内部）。
 
 **报告与失败。** `report.config.universe_policy`、`universe.policy_hash/catalog_digest/timeline_hash/member_union_count/adjustment_count/blocked_windows/degraded_days`；逐日完整成员（含分数、原因、变更）写 `backend/data/backtest/{run_id}/universe_timeline.json.gz`，`GET /api/backtest/runs/{run_id}/universe` 读取，缺失返回 404 不伪造；旧报告/static 不产生该字段。`POST /api/backtest/jobs` 对 auto：`symbols` 必须省略/空（否则 422 `UNIVERSE_SYMBOLS_FORBIDDEN`），`start_date/end_date` 必填（422 `ROLLING_BACKTEST_RANGE_REQUIRED`）；server 从版本冻结 plan 取 policy；`BacktestJobSpec` 新增 `universe_policy: dict|None`（auto 规范化值，static None；`from_dict` 旧快照默认 None/static），auto 时 `symbols=()` 合法且不进入请求快照；`BacktestRun.universe` 创建时写 `[]`、worker 解析后写候选并集（仅展示/审计，不是输入）；worker 解析后把候选/成员集合写入报告，不把客户端品种当输入。static 请求校验/报告保持现状；IR static `symbols==plan.symbols` 断言仅对 static 生效。`/api/backtest/scan` 在版本为 auto 时 422 `UNIVERSE_SCAN_UNSUPPORTED`，不启动候选。数据加载失败：单品种缺失=排除；日历缺失/无法确定交易日=任务 `FAILED`；单日 `evaluated_count==0`=degraded+次日 blocked，不把回测结果伪装成零成员；全区间无任一成功评估=任务 `FAILED` `UNIVERSE_NO_EVALUABLE_DAY`。2026 封存仅约束验收/研究运行（见 §0.7）。
 
@@ -159,7 +161,7 @@ Preview：`POST /api/universe/preview` 仅对认证用户开放，无 owner/acco
 
 使用 `rolling-universe-ui-plan.md` 的文案与布局，以下为需后端保证的字段与交互：
 
-- **向导**：品种来源二选一（手选/自动跟踪）；选中自动时隐藏品种树和 default40，只显示准入分组（默认仅散户可做，选门槛组显示“不校验账号权限”警告）、窗口、门槛（亿元两位→整数元）、只读评估/生效说明、参考名单。参考名单只展示 `members` 与可折叠数据不足；空名单可创建；加载失败/未就绪仍可创建，但不得把旧数据标成最新；切换手动恢复旧勾选。模板/CODE 也走同一提交；自动不发送 `symbols`/手选订阅。
+- **向导**：品种来源二选一（手选/自动跟踪）；选中自动时隐藏品种树和 default40，只显示准入分组（默认仅散户可做，选门槛组显示“不校验账号权限”警告）、窗口、门槛（亿元两位→整数元）、只读评估/生效说明、参考名单。参考名单只展示 `members` 与可折叠数据不足；空名单可创建；加载失败/未就绪仍可创建，但不得把旧数据标成最新；切换手动恢复旧勾选。模板/CODE 也走同一提交；自动不发送 `symbols`/手选订阅。（历史设计：模板入口已按用户 2026-12-26 决策移除，当前仅 seed/兼容 API；见 UI plan 文首注记。）
 - **策略详情/实例弹窗**：只读显示 policy；运行中/自动版本无手动订阅编辑；新建实例只提交版本+资金切片（不提交订阅）；切换手动/自动版本时切回原可编辑区。
 - **监控**：新增“跟踪名单”只读卡，分别显示当前生效（分数/分组/生效日/数据截至）、待生效（新增/移出/生效日）、仅平仓（原因、退出中）、已移出已释放（`released_at`）、全局失败阻断（保持旧名单、暂停全部新开）、无名单/零成员（合法空态）、加载失败。不得根据列表空自行推断“已释放”；以 `released[]` 为准。`subscriptions` 是行情需求（含 staged 新成员、保留 exit-only 至释放），不是生效名单；UI 以 `/universe` 的 active/exit_only/staged/released 为准。订阅列原样保留但 auto 改为摘要。
 - **回测**：自动版本隐藏/禁用品种树，切换策略时按 `current_version` 的 universe mode 重渲染；起止日期必填；列表/详情显示“自动跟踪 · 成员并集数 · 调整次数”，待运行显示“名单生成中”，不显示 `-` 当空；详情新增“跟踪名单”逐日区块（有调整/全部切换、展开成员与分数、移出标“仅平仓”、零成员日显式文案、blocked/degraded 提示），数据来自 `/runs/{id}/universe`，图表品种取“曾进入 ∪ 实际成交”；旧报告/static 不显示新术语。扫描按钮对 auto 可见但禁用+常驻说明，不弹窗不发请求；手动扫描不变。

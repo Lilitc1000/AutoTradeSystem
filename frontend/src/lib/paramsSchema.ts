@@ -2,13 +2,12 @@
  *
  *  schema 来源：
  *  - `GET /api/strategies/{id}` 的 `versions[].params_schema`（回测/详情参数表单）；
- *  - `GET /api/strategies/templates`（常用策略模板表单）；
  *  - 自定义策略的「参数定义行」→ `buildParamSchema()`（R-24，仍不出现 JSON 文本域）。
  *  本文件只做纯转换/校验，不依赖 Vue/DOM，可直接单测。
  *
  *  schema 写法：对象描述
  *  `{ type, default, label, min, max, step, options, description }`；
- *  写入端（模板/自定义策略定义行）只产对象描述，非对象项忽略。
+ *  自定义策略定义行只产对象描述，非对象项忽略。
  */
 
 export type ParamFieldType = "int" | "float" | "bool" | "string" | "enum";
@@ -303,16 +302,4 @@ export function buildParamSchema(definitions: ParamDefinitionDraft[]): ParamSche
     schema[key] = entry;
   }
   return { schema, error: null };
-}
-
-/** 新建路径（常用模板）要求每个参数都有非空 label/title（INV-B7-C03）。
- *  历史策略仍允许回退 key；模板缺 label 时前端禁用创建并提示，避免 DOM 暴露内部 key。 */
-export function missingParamLabels(schema: Record<string, unknown> | null | undefined): string[] {
-  const missing: string[] = [];
-  for (const [key, raw] of Object.entries(schema ?? {})) {
-    if (key === "risk") continue;
-    const label = _isPlainObject(raw) ? (raw.label ?? raw.title) : null;
-    if (typeof label !== "string" || !label.trim()) missing.push(key);
-  }
-  return missing;
 }

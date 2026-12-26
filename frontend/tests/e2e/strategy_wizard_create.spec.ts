@@ -1,9 +1,9 @@
-/** 新建策略向导（真实后端契约）：常用预设 / 自定义代码 / 常用模板。
+/** 新建策略向导（真实后端契约）：常用预设 / 自定义代码；来源不提供模板选项。
  *
  *  不 mock 策略 API；走真实 `POST /api/strategies`：
  *  - 常用预设：mode=IR + plan + ir；
  *  - 自定义：mode=CODE + plan + source_code + code.entrypoints；
- *  - 模板：template_key，由后端自动生成 PLAN（kind=CODE，plan_source=form_generated）。
+ *  - 常用策略来源仅三种预设，不展示模板选项；默认种子策略作为普通策略在列表展示。
  *
  *  每个用例结束按 URL 中的 strategy_id 调 DELETE 清理，避免污染开发库；
  *  创建后不启动实例，删除不会被实例/回测阻塞。
@@ -47,19 +47,6 @@ test.describe("新建策略向导（真实后端）", () => {
     expect(resp.status(), `删除测试策略 ${strategyId}`).toBeLessThan(300);
   }
 
-  /** seed_e2e_user 会为用户播种一份默认模板副本；同模板只能有一份，先删掉它。 */
-  async function removeSeededTemplateCopy(page: Page): Promise<void> {
-    const resp = await page.request.get("/api/strategies");
-    expect(resp.ok()).toBeTruthy();
-    const body = (await resp.json()) as {
-      strategies: { strategy_id: string; source_template_key?: string | null }[];
-    };
-    for (const item of body.strategies.filter((row) => row.source_template_key)) {
-      const del = await page.request.delete(`/api/strategies/${encodeURIComponent(item.strategy_id)}`);
-      expect(del.status(), `删除 seed 模板副本 ${item.strategy_id}`).toBeLessThan(300);
-    }
-  }
-
   test("常用预设：创建 IR 策略并显示 PLAN/规则", async ({ page }) => {
     await login(page);
     const name = `E2E 常用预设 ${Date.now()}`;
@@ -98,25 +85,29 @@ test.describe("新建策略向导（真实后端）", () => {
     }
   });
 
-  test("常用模板：解除阻断，后端自动生成 PLAN", async ({ page }) => {
+  test("常用策略来源仅三种预设：不展示模板选项", async ({ page }) => {
     await login(page);
-    const name = `E2E 模板 ${Date.now()}`;
-    await removeSeededTemplateCopy(page);
-    await openWizard(page, name);
+    await openWizard(page, `E2E 常用来源 ${Date.now()}`);
 
+    await expect(page.getByText("常用策略来源")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("模板");
     await page.getByTestId("wizard-common-source").locator(".n-base-selection").click();
-    const option = page.locator(".n-base-select-option").filter({ hasText: "模板 ·" }).first();
-    await expect(option).toBeVisible();
-    await option.click();
-    await expect(page.getByText("模板策略由服务端自动生成")).toBeVisible();
+    const options = page.locator(".n-base-select-option");
+    await expect(options).toHaveCount(3);
+    await expect(options.filter({ hasText: "预设 · 单周期" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "预设 · 方向+触发" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "预设 · 多阶段" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "模板" })).toHaveCount(0);
+  });
 
-    const id = await submitAndGetId(page);
-    try {
-      await expect(page.getByTestId("strategy-kind")).toContainText("代码策略");
-      await expect(page.getByText(/执行计划 v1/)).toBeVisible();
-      await expect(page.getByTestId("strategy-rules").getByText("表单生成")).toBeVisible();
-    } finally {
-      await cleanup(page, id);
-    }
+  test("默认种子策略作为普通策略展示：列表带默认标记，无模板入口", async ({ page }) => {
+    await login(page);
+    await page.goto("/strategies");
+    const defaultTag = page.getByTestId("strategy-default-tag").first();
+    await expect(defaultTag).toBeVisible();
+    await expect(defaultTag).toHaveText("默认");
+    const row = page.getByTestId("strategy-item").filter({ has: defaultTag });
+    await expect(row).toContainText("默认趋势策略");
+    await expect(row).not.toContainText("模板");
   });
 });

@@ -35,7 +35,7 @@ export interface StrategyNameInput {
   universeMode?: "manual" | "auto";
 }
 
-export function validateBasics(input: StrategyNameInput): DraftIssue[] {
+function validateBasics(input: StrategyNameInput): DraftIssue[] {
   const issues: DraftIssue[] = [];
   const name = input.name.trim();
   if (!name) issues.push({ step: 1, field: "name", message: "请填写策略名称" });

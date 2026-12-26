@@ -118,18 +118,6 @@ export const RU_E2E_INSTRUMENTS = {
   liquidity_meta: { stale: false, default_symbols: ["rb", "hc"] },
 };
 
-export const RU_E2E_TEMPLATES = {
-  templates: [
-    {
-      key: "e2e_trend_template",
-      name: "E2E 趋势模板",
-      description: "内置趋势规则，由服务端生成执行计划",
-      params_schema: {},
-      default_params: {},
-    },
-  ],
-};
-
 export function ruE2ePreview(policy: Record<string, unknown>, options: { empty?: boolean; stale?: boolean } = {}): Record<string, unknown> {
   const groups = (policy.eligibility_groups as string[] | undefined) ?? ["RETAIL"];
   const gate = groups.includes("GATE_100K");

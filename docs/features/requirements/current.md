@@ -133,7 +133,7 @@
 | R-23.6 可观测性（状态事件/时间线） | `STRAT-ACT-12`（实例监控）、回测详情时间线（无 ACT） | **`VERIFIED_DONE`（B8-B/C/D + B8-F-03 + 本轮 P-31 修复）**：state/events/ownership API 与回测 timeline 真实（1540/476/2646 条）；真实浏览器规则页 + 实例状态面板 2 passed（`20261118/b8f/f03`）；**规则卡动作改用 `irActionLabels` 回查完整 IR（`irRuleActions` 遍历 `state.on[].actions`），真实浏览器 wizard/IR 规则卡断言 `开多（按风险）` 且无 `undefined`，Vitest 25 passed；未声明字段由 Vitest 覆盖；P-31 关闭；**前端修复与测试仍在工作区未提交** |
 | R-23.7 数据模型/迁移/版本兼容/旧运行时退役 | 无页面动作（后端/迁移/运维） | **`VERIFIED_DONE`（B8-A/E + B8-F-03）**：四表/新列/旧 pending 归档/旧运行时删除/LEGACY 只读；LEGACY 实例启动真实 422 `LEGACY_STRATEGY_RETIRED`，supervisor 实际拒绝并写 `strategy.live_rejected` + `risk_events P1`；首 IR SIM 实例 STARTING→RUNNING（`20261118/b8f/f03`） |
 | R-23.8 回测/验收样例（15m→3m、1h→15m、多品种、lookahead） | `BT-ACT-28/29/30/44` | **`VERIFIED_DONE`（B8-B/D + B8-F-02）**：真实回测 A rb 15m→3m（lookahead 19254 PASS、execution 288 PASS、timeline 1540/302 成交）、B rb 60m→15m（lookahead 6018 PASS、timeline 476/92）、C rb+IF 双品种 15m→3m（lookahead 32808 PASS、IF 事件 1106、timeline 2646/518）；`next_open` 09:30 信号→09:33 执行 bar open 成交（`20261118/b8f/f02`） |
-| R-24 新建策略双入口 | `STRAT-ACT-01`（新建） | **已实现（B7.2）**：常用策略只表单（服务端注入模板 code/schema）/ 自定义策略 CodeMirror6 + `PARAM_SCHEMA` 结构化参数；label 中文、无 JSON 输入 |
+| R-24 新建策略双入口 | `STRAT-ACT-01`（新建） | **已实现（B7.2）**：常用策略只表单 / 自定义策略 CodeMirror6 + `PARAM_SCHEMA` 结构化参数；label 中文、无 JSON 输入（2026-12-26 模板入口收敛：常用策略改为三种预设，服务端模板仅 seed/兼容 API，见 §7.1.5 注记） |
 | R-25 账号认证开关（`auth_required`） | `ACCT-ACT-*`（创建/编辑账号表单，已提交 `e1108e2`） | **`VERIFIED_DONE`（`fa9d25f` 后端 + `e1108e2` 前端）**：默认 true；false 可空 AppID/AuthCode、空值不加密不回显、CTP 仍发空认证；编辑省略不改、`false→true` 缺值 422。前端开关/联动/卡片标签已提交；**真实浏览器 E2E 2 passed**（临时账号 false 创建、编辑回显、`false→true` 前端中文拦截 0 PUT、真实后端 422 中文且不写库、SimNow 默认 true、恢复原 active）+ Vitest `accounts_auth_required.spec.ts`；**E2E 用例文件 `frontend/tests/e2e/accounts.spec.ts` 仍在工作区未提交** |
 
 ---
@@ -184,7 +184,7 @@
 | 显示项 | 来源 API / DB | 格式 | 空值 / 异常口径 | 现状 |
 |---|---|---|---|---|
 | 默认策略副本 | `GET /api/strategies` → `type=USER`、`source_template_key=DEFAULT_TREND_ATR`；`web_users.default_strategy_seeded_at` | 列表「默认」tag；详情参数中文 label | 用户创建时 seed；seed 失败整体回滚（fail-closed）；删除后 `default_strategy_seeded_at` 不重置、副本 0 | **已实现**；b72 真实 API + 真实 Chromium |
-| 常用策略模板 | `GET /api/strategies/templates`（不返回 code） | 模板 key/name/description/参数 schema/默认参数/默认品种/支持周期 | 未登录 401；模板不可用 → 422，禁止回退前端内置模板 | **已实现**；常用创建由服务端注入 code/schema |
+| 常用策略模板 | `GET /api/strategies/templates`（不返回 code） | 模板 key/name/description/参数 schema/默认参数/默认品种/支持周期 | 未登录 401；模板不可用 → 422，禁止回退前端内置模板 | **已实现（后端内部/兼容）**；仅 seed 默认副本/后端兼容 API 使用；前端向导不再暴露模板（见 R-24 注记） |
 | 自定义策略参数 | `PARAM_SCHEMA`（前端 `ParamSchemaEditor` + `paramsSchema.ts`） | 表单显示 `label`/`title`，不显示字段 key；类型 int/float/bool/string | 缺 label → 422 `PARAM_SCHEMA_LABEL_REQUIRED`（中文「参数定义缺少显示名称」）；新建路径无 JSON textarea | **已实现**；CodeMirror6 真实 `.cm-editor` |
 | 删除阻塞 | `DELETE /api/strategies/{id}` | 中文 409 提示 | 仅 `PENDING`/`RUNNING` 回测阻塞（`STRATEGY_IN_BACKTEST`）；实例阻塞（`STRATEGY_HAS_INSTANCES`）；历史 `SUCCEEDED/COMPLETED` 不阻塞 | **已实现**；历史回测保留策略名称快照 |
 | 回测策略下拉 | `GET /api/strategies` | 默认选中用户默认副本并标「默认」 | 无用户策略 → 提示且提交禁用；不再出现「内置趋势策略（TREND_ATR）」 | **已实现**；b72 真实浏览器 |
@@ -368,6 +368,8 @@
 | 决策/门禁状态（2026-11-18 更新） | `D-B8-01` **已 PASS**：`20261116/tick-load`（1/10/86 品种 5–10min）与 `20261116/tick-long`（86×30min：129007 tick、p95 1003ms、dropped 0、RSS 峰值 242.6MB、重连 0）均 PASS；**LIVE 能力门禁默认值已于 2026-11-24 改为 `PASS`，并重载 api_dashboard/strategy_core**；但无真实实盘账号，真实 LIVE `next_open` 未验，不得宣称实盘 `next_open` 已可用。`D-B8-02` **已执行**：`d8f5f8c` 完成旧运行时退役与生产切换；**B8-F-03 已补 LEGACY 真实拒绝/首实例运行证据，R-23.7 升 VD**。**B8-F-04：LIVE 能力门禁默认值已由用户 2026-11-24 改为 `PASS`（`.env` 不再依赖显式项；显式空/FAIL 仍可阻断），已重载 api_dashboard/strategy_core；但无真实实盘账号，真实 LIVE 段仍 BLOCKED(EXTERNAL)。因此 R-23.3 保持 `PARTIAL`，SIM 段证据有效、不判代码失败。** R-23.2 断线/缺口注入 3 用例仅补证据、不升级；**R-23.5 已由 `TestRealBwrapZeroTradeOrderBus` 4 个 T3 总线用例升 VD**。**2026-11-20 追加**：R-23.4 手工平到 0 与外部持仓不接管 **T3 PASS**（`20261120/r234-limited`、`20261120/r234-external`）；**2026-11-21 追加**：换月已实现并提交（`46e2bdf`/`258154f`/`8a1c39a`，stash 已重放并 drop），后端部署 SIM、迁移 `c7d8e9f0a1b2`，但**换月真实 T3 未验（W-RC-R20～R28 待交易时段）**、账号隔离 **BLOCKED**，R-23.4 仍 `PARTIAL`；R-23.2 真实网络断线 **BLOCKED**（隔离栈不能注入真实断线）。**不得把子场景 PASS 或「已提交/已部署」当整项 VD，也不得把换月 T1/开发门禁当 T3 PASS。** |
 
 ### 7.1.5 R-24 新建策略双入口（常用策略 / 自定义策略）
+
+> 2026-12-26 模板入口决策：前端新建向导不再暴露模板选择/模板来源；「常用策略来源」仅三种预设（单周期 / 方向+触发 / 多阶段），模板仅用于新用户默认 seed 副本（R-22/R-24 内部）与后端兼容 API。本节下表的“服务端注入模板 code/schema”“常用策略清单来自后端”为历史 B7.2 验收记录；当前 UI 行为见 `docs/features/strategies.md`。
 
 | 项 | 内容 |
 |---|---|

@@ -52,7 +52,7 @@ export type {
   StrategyPlanRule,
 } from "./strategy_ir_build";
 
-export { validateBasics, validateCustomDraft, validateStrategyDraft } from "./strategy_ir_validate";
+export { validateCustomDraft, validateStrategyDraft } from "./strategy_ir_validate";
 export type { DraftIssue, StrategyNameInput } from "./strategy_ir_validate";
 
 export { cooldownText, irActionLabels, irActionText, irConditionText, irRuleActions, irStateTransitions, planSourceText } from "./strategy_ir_display";
