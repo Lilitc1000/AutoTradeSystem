@@ -6,19 +6,23 @@
 ## 1. 修复内容与口径（Q-10）
 
 - **历史（2022-12-05～2025-12-31）恢复 TDX 推断换月**：TDX raw 数据（1m/5m 及日线指纹）+ **TQ 具体合约日线**推断 TDX L8/L9 实际底层合约；default40 研究池 `source=tdx_l8_inferred`（674 条），其它品种历史沿用既有 `tq_daily`（1479 条）。TQ 日线只用于**推断实际合约**，不用于重写历史 TDX 换月。
-- **仅 2026-01-01 起**由 TQ `main_contract_history`（KQ.m 主力映射）维护 `main_contract_schedule`（520 条）；TQ mainmap 不重写历史 TDX 换月。
-- 当前 canonical：`backend/data/roll_events_validated.json` + `roll_events_meta.json`，`version=canonical-tdx-history-20261227`、schema_version=2，**2673 条/86 品种**：历史 2153（`tdx_l8_inferred` 674 + `tq_daily` 1479）+ 2026 mainmap 520。
+- **2026-01-01～2026-12-09（TQ 1m 未覆盖）改为 TDX L8/L9 指纹推断**：沿用历史方法——TDX 日线 OHLCV/volume 对 TQ 具体合约日线指纹匹配 → 每日实际底层合约 → 相邻日 contract 变化得 switch，事件按历史规则生成（`source=tdx_l8_inferred`；`ts`=roll 交易日首根 1m、`old/new_price`=TQ 日线 d1 open）。指纹候选 **513 条**（default40 212、非 default40 301；validation：288 `ok_tdx_contract_1m_first_bar` + 126 `ok_tdx_l8_1m_first_bar` + 25 `ok_tdx_daily_only`；default40 141/62/9）。其中非 default40 的 bb/fb/op/rr/wr 有 **74 条 L8 底层振荡事件**（bb17/fb24/op6/rr24/wr3）被剔除，canonical 采用 **稳定子集 439 条**（default40 212、非 default40 227）。JR/LR/PM/RI/WH 无 TQ 具体合约日线，跳过。旧 490 条 forward-fill（含 49 条 `kq.m@` 伪事件）已全部替换。
+- **2026-12-10 起（TQ 1m 覆盖全 86 品种：46 品种 2026-12-09 夜盘 21:00 起、27 品种 12-10 日盘起，按交易日 12-10 起算）**：TQ `main_contract_history`（KQ.m 主力映射）维护 `main_contract_schedule`，共 **53 条**；另有 4 条 JR/PM/RI/WH 2026-12-14 事件因当根 bar 仍为旧合约（新合约无 bar）被过滤并记入 meta `audit.recent_events_dropped_bar_mismatch`。TQ mainmap 不重写 2026-12-10 之前或历史 TDX 换月。
+- 当前 canonical：`backend/data/roll_events_validated.json` + `roll_events_meta.json`，`version=canonical-tdx-history-20261227`、schema_version=2，**2645 条/86 品种**：历史 2153（`tdx_l8_inferred` 674 + `tq_daily` 1479）+ 2026 前段 TDX L8 指纹 439（default40 212）+ 2026-12-10+ mainmap 53。
 - 恢复来源：`backend/data/backups/roll/canonical-20261226-174652/roll_events_validated.json`（2026-12-25 TDX 推断链路产物）；恢复后历史（<2026）逐事件与备份一致；2026 条目按 2026-12-27 canonical 规则重建。
-- 维护保护：`rebuild_roll_events_canonical.py --apply --preserve-before 2026-01-01`（保留历史 TDX、仅重建 2026+）；maintenance 已接入该参数；新增 `_merge_preserved_history` 单测。这样不会又被 TQ mainmap 全历史覆盖。
+- 维护保护：`rebuild_roll_events_canonical.py --apply --preserve-before 2026-12-10`（保留历史 TDX、仅重建 2026-12-10 起）；maintenance 已接入该参数；新增 `_merge_preserved_history` 与 `_filter_recent_event_bar_mismatch` 单测。这样不会又被 TQ mainmap 全历史覆盖。
 
 ## 2. canonical 数据审计
 
-- 独立计数：2673 事件；历史 2153 = `tdx_l8_inferred` 674 + `tq_daily` 1479；2026+ 520 = `main_contract_schedule`；`RollBook.load_default` 可加载。
+- 独立计数：2645 事件；历史 2153 = `tdx_l8_inferred` 674 + `tq_daily` 1479；2026 前段 439 = `tdx_l8_inferred`（稳定子集，含 default40 212）；2026-12-10+ 53 = `main_contract_schedule`；`RollBook.load_default` 可加载。
 - default40 研究池（旧报告 39 个有事件品种）：
   - **主窗 272 事件**：全部 `tdx_l8_inferred`，事件当根 1m bar 的 `contract` 与 `new_contract` **100% 匹配**（大小写不敏感），无缺失；
   - **全窗 615 个有 bar 事件**：全部匹配；另有 57 条早期事件因品种本地 1m 未覆盖而缺 bar（回测按数据区间过滤）。
 - 旧 raw5m 报告（`postrepair_*`）与当前 TDX 推断事件**不是同一套事件**：主窗 272 中仅 220 完全相同（52 条不同）；旧 raw5m 仅作历史参考。
-- 当前 2026+ 主映射 520 条不进入 2022-12-05～2025-12-31 回溯窗口。
+- 2026 前段 439 条 `tdx_l8_inferred`：validation 288 `ok_tdx_contract_1m_first_bar` + 126 `ok_tdx_l8_1m_first_bar` + 25 `ok_tdx_daily_only`（default40 141/62/9）；roll_date==trading_day(ts) 439/439、无重复/乱序。候选 513 条含的 74 条非 default40 振荡已剔除；旧 490 forward-fill 的 49 条 `kq.m@` 伪事件已去除。2026-12-10 起 53 条 mainmap：53/53 匹配（4 条被过滤）。历史 2153 条与备份逐事件一致。
+- 指纹数据覆盖：TDX 2026 日线 21,070 行 → 20,094 日有标签（exact 19,104 / relaxed 963 / price_only 27；unmatched 975，其中 901 来自 5 个无 TQ 日线品种；ambiguous 1：bb 2026-04-27）；default40 仅 6 个单日未匹配，未改变任何 switch 日期；2026 推断的 2025-12 标签与历史 v2 **920/920** 一致；历史 default40 用同法对备份 674 条 `tdx_l8_inferred` **674/674** 完全一致。
+- 本地 TQ 1m `source=tq` 覆盖起点：46 品种 2026-12-09（夜盘 21:00，属交易日 12-10）、27 品种 2026-12-10 日盘；10 品种更早（11-23/24 等），1 品种 2026-01-16 特例；全局 cutover=2026-12-10 可保证全部 86 品种进入 TQ 1m 覆盖。
+- 当前 2026-12-10 起主映射 53 条不进入 2022-12-05～2025-12-31 回溯窗口。
 
 ## 3. 运行口径
 
@@ -90,6 +94,6 @@
 
 1. **Box default40**：主窗 10/10 + 随机对照 PASS；全窗探索性 +152.50万/1跳 PF1.272、DD29.80%、去集中 +79.16万、旧/真实段均正。仍是唯一完成主窗门槛+随机对照的候选，可进入下一轮独立验证；不是实盘就绪/OOS。
 2. **其它主窗**：PIT40/PIT42/PIT45/CUR50/WM/S02c/S02ref 主窗均 10/10 PASS，但只有 Box 有随机对照；PIT/宽基/ WM /S02c 只能记“主窗门槛通过、随机对照待补”，S02ref 为静态前视仅历史对照。收益最高仍为 Box（+120.80万）；扩池/PIT 未超过 Box，“扩池不增益”方向仍成立。
-3. **修复效果**：历史 TDX 推断事件在 default40 主窗 272/272、全窗 615/615 有 bar 事件中与当根 1m bar 合约 100% 匹配；TQ mainmap 只保留 2026+，维护带 `--preserve-before 2026-01-01`，不会再覆盖历史。旧 mainmap 全历史结果和旧 raw5m 结果都仅历史。
-4. **边界**：in-sample、非 OOS、2026 封存；历史非 default40 品种事件仍为旧 `tq_daily`（未逐一做 TDX 指纹）；PIT/宽基/WM 全窗与所有非 Box 随机对照未运行（资源/时间盒；PIT40 full 旧 6GiB 仍 MemoryError，本轮未重试）；旧段仍有 B-024 首根日等已知限制；全窗 DD29.80% 仅风险披露。
-5. 维护/测试：`rebuild_roll_events_canonical.py --preserve-before 2026-01-01` + `_merge_preserved_history` 单测；R0f 4991 passed（448.93s）；roll/canonical/maintenance 定向测试通过；backend ratchet 全绿。
+3. **修复效果**：历史 TDX 推断事件在 default40 主窗 272/272、全窗 615/615 有 bar 事件中与当根 1m bar 合约 100% 匹配；2026 前段 439 条 TDX L8/L9 指纹事件（候选 513 剔除 74 条非 default40 振荡）按历史 validation 规则审计；历史同法 674/674 与备份一致；TQ mainmap 只保留 2026-12-10 起（53 条，过滤 4 条无新合约 bar），维护带 `--preserve-before 2026-12-10`，不会再覆盖 TDX 历史。旧 mainmap 全历史结果和旧 raw5m 结果都仅历史。
+4. **边界**：in-sample、非 OOS、2026 封存；历史（≤2025）非 default40 品种事件仍为旧 `tq_daily`（未逐一做 TDX 指纹），2026 前段用 TDX L8/L9 指纹推断（稳定子集 439；非 default40 振荡/无 TQ 日线品种见 §1–§2）；PIT/宽基/WM 全窗与所有非 Box 随机对照未运行（资源/时间盒；PIT40 full 旧 6GiB 仍 MemoryError，本轮未重试）；旧段仍有 B-024 首根日等已知限制；全窗 DD29.80% 仅风险披露。
+5. 维护/测试：`rebuild_roll_events_canonical.py --preserve-before 2026-12-10` + `_merge_preserved_history` / `_filter_recent_event_bar_mismatch`；R0f 4992 passed（408.12s）；roll/canonical/maintenance/scripts 定向测试通过；backend ratchet 全绿；数据替换用只读预演+m0 审计脚本（`m0/runs/tdx_2026_fp_*`）。

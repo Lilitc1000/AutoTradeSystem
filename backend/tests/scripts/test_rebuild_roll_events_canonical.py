@@ -46,3 +46,32 @@ def test_merge_preserved_history_keeps_tdx_before_cutoff_and_uses_fresh_after() 
     assert merged["ag"][0]["source"] == "main_contract_schedule"
     assert history_sources == {"tdx_l8_inferred": 2}
     assert recent_sources == {"main_contract_schedule": 2}
+
+
+def test_filter_recent_event_bar_mismatch_keeps_history_and_valid_recent(monkeypatch) -> None:
+    bars = {
+        "rb": (
+            ["2025-12-30T09:00:00", "2025-12-31T09:00:00", "2026-12-10T09:00:00"],
+            ["100", "100", "100"],
+            ["100", "100", "100"],
+            ["rb2601", "rb2605", "rb2610"],
+        )
+    }
+    monkeypatch.setattr(script, "_load_1m", lambda symbol: bars[symbol])
+    events = {
+        "rb": [
+            _ev("2025-12-30T09:00:00", "rb2601", "rb2605", "tdx_label_inferred"),
+            _ev("2026-12-10T09:00:00", "rb2605", "rb2610", "main_contract_schedule"),
+            _ev("2026-12-11T09:00:00", "rb2610", "rb2701", "main_contract_schedule"),
+        ]
+    }
+    merged, dropped = script._filter_recent_event_bar_mismatch(events, date(2026, 12, 10))
+    assert [e["ts"] for e in merged["rb"]] == ["2025-12-30T09:00:00", "2026-12-10T09:00:00"]
+    assert dropped == [
+        {
+            "symbol": "rb",
+            "ts": "2026-12-11T09:00:00",
+            "new_contract": "rb2701",
+            "bar_contract": "",
+        }
+    ]

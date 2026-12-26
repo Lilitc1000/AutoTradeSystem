@@ -157,8 +157,8 @@ DERIVED_CONSISTENCY_REPORT_DIR = DATA_ROOT / "acceptance" / "20261211" / "derive
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
-# 历史 TDX 推断换月保留到 2025-12-31；2026 起才允许用 TQ mainmap 增量维护（用户口径）。
-ROLL_HISTORY_CUTOVER = "2026-01-01"
+# 历史 TDX 推断换月保留到 2026-12-09（TQ 1m 从 2026-12-10 起覆盖全 86 品种）；2026-12-10 起用 TQ mainmap 维护近期。
+ROLL_HISTORY_CUTOVER = "2026-12-10"
 
 
 def _env_switch(name: str) -> bool:
@@ -1052,7 +1052,7 @@ def daily_maintenance(
     results["lifecycle"] = runner(
         ["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"]
     )
-    # 8) canonical 换月事实表维护：历史（<2026-01-01）保留 TDX 推断事件，仅 2026+ 用
+    # 8) canonical 换月事实表维护：历史（<2026-12-10）保留 TDX 推断事件，仅 2026-12-10 起用
     #    TQ mainmap 重建；TQ staging 绝不直接写 validated。失败则 core_ok=False，跳过 roll_detect。
     results["roll_canonical"] = runner(
         [

@@ -6,7 +6,7 @@
 
 离线重建换月事实表（唯一、版本化，支持“历史 TDX 推断 + 近期 TQ 主映射”）：
 
-- **历史段（maintenance 传 ``--preserve-before 2026-01-01`` 保留）**：TDX raw 数据 +
+- **历史段（maintenance 传 ``--preserve-before 2026-12-10`` 保留）**：TDX raw 数据 +
   TQ 具体合约日线指纹推断的 L8/L9 底层合约（default40 研究窗口
   `source=tdx_l8_inferred`）；不能用 TQ mainmap 重写历史 TDX 换月。历史段由既有
   canonical 原样保留，避免每日维护覆盖。
@@ -214,6 +214,40 @@ def _merge_preserved_history(
     return merged, history_sources, recent_sources
 
 
+def _filter_recent_event_bar_mismatch(
+    merged: dict[str, list[dict[str, Any]]],
+    cutoff: date,
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, str]]]:
+    """近期事件必须满足事件当根 1m bar 的合约就是 new_contract（避免缺新合约价格）。"""
+    dropped: list[dict[str, str]] = []
+    for symbol, events in merged.items():
+        loaded = _load_1m(symbol)
+        if loaded is None:
+            continue
+        ts_values, _opens, _closes, labels = loaded
+        tmap = {str(ts_values[index])[:19]: index for index in range(len(ts_values))}
+        keep: list[dict[str, Any]] = []
+        for event in events:
+            if _event_trading_day(event) < cutoff:
+                keep.append(event)
+                continue
+            index = tmap.get(str(event["ts"])[:19])
+            raw_label = None if index is None else str(labels[index])
+            if index is None or raw_label.lower() != str(event["new_contract"]).lower():
+                dropped.append(
+                    {
+                        "symbol": symbol,
+                        "ts": str(event["ts"]),
+                        "new_contract": str(event["new_contract"]),
+                        "bar_contract": "" if raw_label is None else raw_label,
+                    }
+                )
+                continue
+            keep.append(event)
+        merged[symbol] = keep
+    return merged, dropped
+
+
 def build(start_day: date | None, end_day: date | None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     mapping = _load_mapping()
     symbols = sorted(set(mapping) | {path.stem for path in (DATA_ROOT / "bars" / "1m").glob("*.parquet")})
@@ -328,6 +362,15 @@ def main() -> int:
     if args.preserve_before:
         cutoff = date.fromisoformat(args.preserve_before)
         merged, history_sources, recent_sources = _merge_preserved_history(previous, merged, cutoff)
+        merged, dropped_recent = _filter_recent_event_bar_mismatch(merged, cutoff)
+        if dropped_recent:
+            meta["audit"]["recent_events_dropped_bar_mismatch"] = dropped_recent
+        recent_sources = {}
+        for _symbol, _rows in merged.items():
+            for _event in _rows:
+                if _event_trading_day(_event) >= cutoff:
+                    _source = str(_event.get("source", "?"))
+                    recent_sources[_source] = recent_sources.get(_source, 0) + 1
         meta["version"] = "canonical-tdx-history-20261227"
         meta["history_cutover"] = cutoff.isoformat()
         meta["rule"] = (
