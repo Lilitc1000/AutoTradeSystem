@@ -61,6 +61,7 @@ async def create_strategy(
     template_key: str | None = None,
     params_schema: dict[str, Any] | None = None,
     universe: list[str] | None = None,
+    universe_policy: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     mode: str | None = None,
     plan: dict[str, Any] | None = None,
@@ -78,7 +79,8 @@ async def create_strategy(
     - ``mode=CODE``（接受前端 ``custom_code``）：必须 ``plan + source_code +
       code.entrypoints``，写 ``kind=CODE``；
     - ``template_key`` / ``mode=TEMPLATE``：服务端从模板自动生成 PLAN 与
-      entrypoints（``kind=CODE``），前端不提交 PLAN。
+      entrypoints（``kind=CODE``），前端不提交 PLAN；可额外带
+      ``universe_policy`` 生成 auto_turnover PLAN（不得同时给非空 universe）。
     新建策略必须是 IR/CODE；LEGACY 显式请求或无 PLAN 入参一律 422，
     任何契约失败都在写库前拒绝。
     """
@@ -102,6 +104,15 @@ async def create_strategy(
         # 未显式传 mode 时按入参推断：有 IR 走 IR，有代码/入口走 CODE，
         # 只有 plan 时按 IR 处理并报明确的缺 IR 错误。
         contract_mode = "CODE" if ir is None and (source or bool(code)) else "IR"
+
+    uses_template = template_key is not None or contract_mode == "TEMPLATE"
+    if universe_policy is not None and not uses_template:
+        raise StrategyContractError(
+            422,
+            "UNIVERSE_POLICY_INVALID",
+            "universe_policy 仅支持 template_key 创建；IR/CODE 请在 plan.universe 中提供",
+            path="/universe_policy",
+        )
 
     prepared: PreparedContract
     source_template_key: str | None = None
@@ -137,7 +148,12 @@ async def create_strategy(
                 "策略模板已禁用",
                 template_key=template_key,
             )
-        prepared = prepare_template_contract(template, universe=universe, params=params)
+        prepared = prepare_template_contract(
+            template,
+            universe=universe,
+            params=params,
+            universe_policy=universe_policy,
+        )
         source_template_key = template.key
     elif contract_mode in ("IR", "CODE"):
         if template_key is not None:

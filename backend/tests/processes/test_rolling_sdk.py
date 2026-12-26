@@ -68,7 +68,7 @@ class Probe(Strategy):
 """
 
 
-def _bar(symbol: str, ts: datetime, *, minutes: int = 15) -> Bar:
+def _sdk_bar(symbol: str, ts: datetime, *, minutes: int = 15) -> Bar:
     price = Decimal("1000")
     return Bar(
         symbol=symbol,
@@ -123,10 +123,10 @@ class TestSdkMembershipInAutoBacktest:
         runtime = _probe_runtime(gate)
         runtime.start()
         # 当根 bar 所属交易日（含夜盘归属）决定成员/元数据；staged 只读展示但不等于 active。
-        runtime.on_bar(_bar("rb", datetime.combine(day1, time(9, 0))))
-        runtime.on_bar(_bar("hc", datetime.combine(day1, time(9, 0))))
-        runtime.on_bar(_bar("zn", datetime.combine(day1, time(9, 0))))
-        runtime.on_bar(_bar("rb", datetime.combine(day2, time(9, 0))))
+        runtime.on_bar(_sdk_bar("rb", datetime.combine(day1, time(9, 0))))
+        runtime.on_bar(_sdk_bar("hc", datetime.combine(day1, time(9, 0))))
+        runtime.on_bar(_sdk_bar("zn", datetime.combine(day1, time(9, 0))))
+        runtime.on_bar(_sdk_bar("rb", datetime.combine(day2, time(9, 0))))
         rows = runtime.state["rows"]
         start = rows[0]
         assert start["tag"] == "start"
@@ -166,8 +166,8 @@ class TestSdkMembershipInAutoBacktest:
         )
         runtime = _probe_runtime(gate)
         runtime.start()
-        runtime.on_bar(_bar("zn", datetime.combine(day1, time(9, 0))))
-        runtime.on_bar(_bar("zn", datetime.combine(day2, time(9, 0))))
+        runtime.on_bar(_sdk_bar("zn", datetime.combine(day1, time(9, 0))))
+        runtime.on_bar(_sdk_bar("zn", datetime.combine(day2, time(9, 0))))
         rows = {row["tag"]: row for row in runtime.state["rows"]}
         staged_row = rows["zn@2025-12-08T09:00:00"]
         assert staged_row["staged"] == ["zn"] and staged_row["active"] == ["rb"]
@@ -180,8 +180,8 @@ class TestSdkMembershipInAutoBacktest:
         runtime = _probe_runtime(None, subscriptions=("rb", "hc"))
         assert runtime.universe_gate.is_auto is False
         runtime.start()
-        runtime.on_bar(_bar("rb", datetime(2025, 12, 8, 9, 0)))
-        runtime.on_bar(_bar("hc", datetime(2025, 12, 8, 9, 0)))
+        runtime.on_bar(_sdk_bar("rb", datetime(2025, 12, 8, 9, 0)))
+        runtime.on_bar(_sdk_bar("hc", datetime(2025, 12, 8, 9, 0)))
         rows = runtime.state["rows"]
         assert all(row["active"] == ["hc", "rb"] for row in rows)
         assert all(row["exit_only"] == [] and row["staged"] == [] for row in rows)

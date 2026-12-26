@@ -64,6 +64,8 @@ class StrategyCreate(BaseModel):
     - ``mode=IR``：``plan + ir``；``mode=CODE``（``custom_code`` 别名）：
       ``plan + source_code + code.entrypoints``；
     - ``template_key``：服务端从模板自动生成 PLAN，前端不提交 PLAN；
+    - ``template_key + universe_policy``：模板生成 auto_turnover PLAN；
+      ``universe_policy`` 仅模板创建可用，且不得同时提交非空 ``universe``；
     - 新策略必须 IR/CODE；无 PLAN 或 LEGACY 请求一律 422。
     """
 
@@ -77,6 +79,7 @@ class StrategyCreate(BaseModel):
     template_key: str | None = Field(default=None, max_length=64)
     params_schema: dict[str, Any] = Field(default_factory=dict)
     universe: list[str] = Field(default_factory=list)
+    universe_policy: dict[str, Any] | None = None
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -272,6 +275,7 @@ async def create(payload: StrategyCreate, user: CurrentUser) -> dict[str, Any]:
             template_key=payload.template_key,
             params_schema=payload.params_schema,
             universe=payload.universe,
+            universe_policy=payload.universe_policy,
             params=payload.params,
             mode=payload.mode,
             plan=payload.plan,

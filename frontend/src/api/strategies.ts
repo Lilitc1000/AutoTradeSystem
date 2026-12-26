@@ -218,11 +218,13 @@ export interface StrategyCodeCreatePayload {
   params: Record<string, unknown>;
 }
 
-/** 常用模板创建：沿用 R-24；后端为模板注入 code 并按表单自动生成 PLAN（kind=CODE）。 */
+/** 常用模板创建：沿用 R-24；后端为模板注入 code 并按表单自动生成 PLAN（kind=CODE）。
+ *  自动跟踪模板：universe 为空，额外提交 universe_policy；静态模板保持手动 universe。 */
 export interface StrategyTemplateCreatePayload {
   template_key: string;
   name: string;
   universe: string[];
+  universe_policy?: RollingUniversePolicy;
   params: Record<string, unknown>;
 }
 

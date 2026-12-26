@@ -57,7 +57,7 @@ from tests.support.rolling import (
 COST_SYMBOLS = ("rb", "hc", "zn", "cu", "al")
 
 
-def _ts(value: Any) -> datetime:
+def _as_dt(value: Any) -> datetime:
     return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
 
 
@@ -79,6 +79,41 @@ def _cost() -> Any:
     return legacy_cost_model(symbols=COST_SYMBOLS)
 
 
+def _run_case(
+    tmp_path: Path,
+    spec: Any,
+    *,
+    feeder: MinuteFeeder | None,
+    run_id: str,
+    budget_mb: float | None = None,
+) -> tuple[Any, dict[str, Any], MinuteFeeder]:
+    timeline, catalog = synthetic_timeline(tmp_path)
+    feeder = feeder or MinuteFeeder()
+
+    def _resolve(policy: Any, as_of: date, **kwargs: Any) -> UniverseResolution:
+        from futures_trading.trading.application.strategy.universe import resolve_universe
+
+        return resolve_universe(policy, as_of, **kwargs)
+
+    artifact: dict[str, Any] = {}
+    extra: dict[str, Any] = {"budget_mb": budget_mb} if budget_mb is not None else {}
+    report = run_rolling_backtest_job(
+        run_id,
+        spec,
+        cost_model=_cost(),
+        load_bars=feeder,
+        roll_book=RollBook({}, source_present=False),
+        contract_map=None,
+        resolve=_resolve,
+        data_root=tmp_path,
+        catalog=catalog,
+        day_bars_loader=day_bars_loader,
+        artifact_sink=artifact.update,
+        **extra,
+    )
+    return report, artifact, feeder
+
+
 def _run_code(
     tmp_path: Path,
     code: str,
@@ -88,64 +123,19 @@ def _run_code(
     run_id: str = "bt-rolling-code",
     budget_mb: float | None = 1536.0,
 ) -> tuple[Any, dict[str, Any], MinuteFeeder]:
-    timeline, catalog = synthetic_timeline(tmp_path)
-    feeder = feeder or MinuteFeeder()
     spec = make_code_spec(code, warmup_bars=warmup_bars)
-
-    def _resolve(policy: Any, as_of: date, **kwargs: Any) -> UniverseResolution:
-        from futures_trading.trading.application.strategy.universe import resolve_universe
-
-        return resolve_universe(policy, as_of, **kwargs)
-
-    artifact: dict[str, Any] = {}
-    report = run_rolling_backtest_job(
-        run_id,
-        spec,
-        cost_model=_cost(),
-        load_bars=feeder,
-        roll_book=RollBook({}, source_present=False),
-        contract_map=None,
-        resolve=_resolve,
-        data_root=tmp_path,
-        catalog=catalog,
-        day_bars_loader=day_bars_loader,
-        artifact_sink=artifact.update,
-        budget_mb=budget_mb,
-    )
-    return report, artifact, feeder
+    return _run_case(tmp_path, spec, feeder=feeder, run_id=run_id, budget_mb=budget_mb)
 
 
-def _run_ir(
+def _run_ir_case(
     tmp_path: Path,
     *,
     warmup_bars: int = 0,
     feeder: MinuteFeeder | None = None,
     run_id: str = "bt-rolling-ir",
 ) -> tuple[Any, dict[str, Any], MinuteFeeder]:
-    timeline, catalog = synthetic_timeline(tmp_path)
-    feeder = feeder or MinuteFeeder()
     spec = make_ir_spec(warmup_bars=warmup_bars)
-
-    def _resolve(policy: Any, as_of: date, **kwargs: Any) -> UniverseResolution:
-        from futures_trading.trading.application.strategy.universe import resolve_universe
-
-        return resolve_universe(policy, as_of, **kwargs)
-
-    artifact: dict[str, Any] = {}
-    report = run_rolling_backtest_job(
-        run_id,
-        spec,
-        cost_model=_cost(),
-        load_bars=feeder,
-        roll_book=RollBook({}, source_present=False),
-        contract_map=None,
-        resolve=_resolve,
-        data_root=tmp_path,
-        catalog=catalog,
-        day_bars_loader=day_bars_loader,
-        artifact_sink=artifact.update,
-    )
-    return report, artifact, feeder
+    return _run_case(tmp_path, spec, feeder=feeder, run_id=run_id)
 
 
 # ------------------------------------------------------------------ W-RU-06 时间轴
@@ -336,22 +326,22 @@ class TestRollingCodeGate:
         # hc 仅在 Dec15 生效后平仓一次；cu 在 Dec18 移出后平仓
         hc_closes = [trade for trade in trades if trade["symbol"] == "hc" and trade["offset"] != "OPEN"]
         assert len(hc_closes) == 1
-        assert trading_day_of(_ts(hc_closes[0]["ts"])) == date(2025, 12, 15)
+        assert trading_day_of(_as_dt(hc_closes[0]["ts"])) == date(2025, 12, 15)
         zn_closes = [trade for trade in trades if trade["symbol"] == "zn" and trade["offset"] != "OPEN"]
         assert len(zn_closes) == 1
-        assert trading_day_of(_ts(zn_closes[0]["ts"])) == date(2025, 12, 15)
+        assert trading_day_of(_as_dt(zn_closes[0]["ts"])) == date(2025, 12, 15)
         cu_closes = [trade for trade in trades if trade["symbol"] == "cu" and trade["offset"] != "OPEN"]
         assert len(cu_closes) == 1
-        assert trading_day_of(_ts(cu_closes[0]["ts"])) == date(2025, 12, 18)
+        assert trading_day_of(_as_dt(cu_closes[0]["ts"])) == date(2025, 12, 18)
         # 零成员日 rb 进入 exit-only：允许平仓；次日 Dec19 重新纳入后再开仓
         rb_closes = [trade for trade in trades if trade["symbol"] == "rb" and trade["offset"] != "OPEN"]
-        assert any(trading_day_of(_ts(trade["ts"])) == date(2025, 12, 18) for trade in rb_closes)
+        assert any(trading_day_of(_as_dt(trade["ts"])) == date(2025, 12, 18) for trade in rb_closes)
         rb_opens = [trade for trade in trades if trade["symbol"] == "rb" and trade["offset"] == "OPEN"]
-        assert any(trading_day_of(_ts(trade["ts"])) == date(2025, 12, 19) for trade in rb_opens)
+        assert any(trading_day_of(_as_dt(trade["ts"])) == date(2025, 12, 19) for trade in rb_opens)
         # 夜盘归属：首笔成交在周五 Dec5 21:15（属于生效日 Dec8 的首段），先于 Dec8 日盘
-        first_trade = min(trades, key=lambda row: _ts(row["ts"]))
-        assert _ts(first_trade["ts"]) == datetime(2025, 12, 5, 21, 15)
-        assert trading_day_of(_ts(first_trade["ts"])) == date(2025, 12, 8)
+        first_trade = min(trades, key=lambda row: _as_dt(row["ts"]))
+        assert _as_dt(first_trade["ts"]) == datetime(2025, 12, 5, 21, 15)
+        assert trading_day_of(_as_dt(first_trade["ts"])) == date(2025, 12, 8)
         # warmup：仅预热不产生成交；报告记录期望/实际根数
         warmup = universe["warmup"]
         assert warmup["requested_bars"] == 2
@@ -360,13 +350,13 @@ class TestRollingCodeGate:
         assert any(row["symbol"] == "rb" and row["activation_day"] == "2025-12-19" for row in warmup["entries"])
         assert all(row["actual"] == 2 for row in warmup["entries"])
         for trade in trades:
-            assert _ts(trade["ts"]) >= datetime(2025, 12, 5, 21, 15)
+            assert _as_dt(trade["ts"]) >= datetime(2025, 12, 5, 21, 15)
 
     def test_warmup_bars_feed_history_but_do_not_trigger_on_bar(self, tmp_path: Path) -> None:
         with_warmup, _artifact, _feeder = _run_code(tmp_path, CODE_WARMUP_DEPENDENT, warmup_bars=2, run_id="bt-warm")
         without, _artifact2, _feeder2 = _run_code(tmp_path, CODE_WARMUP_DEPENDENT, warmup_bars=0, run_id="bt-nowarm")
-        first_with = min(_ts(trade["ts"]) for trade in with_warmup.trades if trade["symbol"] == "hc")
-        first_without = min(_ts(trade["ts"]) for trade in without.trades if trade["symbol"] == "hc")
+        first_with = min(_as_dt(trade["ts"]) for trade in with_warmup.trades if trade["symbol"] == "hc")
+        first_without = min(_as_dt(trade["ts"]) for trade in without.trades if trade["symbol"] == "hc")
         # warmup=2：首根信号 bar（Dec5 21:00 夜盘）历史=2 warmup+当根=3 → 即时开仓，下一根 21:15 成交
         assert first_with == datetime(2025, 12, 5, 21, 15)
         # warmup=0：需等第 3 根事件 bar（Dec8 09:00）才满 3 根 → 下一根 09:15 成交
@@ -461,7 +451,7 @@ def timeline_candidates(artifact: dict[str, Any]) -> list[str]:
 
 class TestRollingIrGate:
     def test_ir_exit_only_close_allowed_pending_cancelled_and_held(self, tmp_path: Path) -> None:
-        report, artifact, feeder = _run_ir(tmp_path)
+        report, artifact, feeder = _run_ir_case(tmp_path)
         universe = report.config["universe"]
         assert report.config["universe_policy"] == POLICY
         assert universe["timeline_hash"] == artifact["timeline_hash"]
@@ -480,7 +470,7 @@ class TestRollingIrGate:
         # cu：Dec11 开多；Dec18 移出后 close=300 触发 LONG->FLAT：exit-only 下 CLOSE 放行并释放
         cu_trades = [trade for trade in trades if trade["symbol"] == "cu"]
         assert [trade["offset"] for trade in cu_trades] == ["OPEN", "CLOSE"]
-        assert trading_day_of(_ts(cu_trades[1]["ts"])) == date(2025, 12, 18)
+        assert trading_day_of(_as_dt(cu_trades[1]["ts"])) == date(2025, 12, 18)
         assert "cu" in {row["symbol"] for row in universe["exit_only_released"]}
         assert "cu" not in held
 
@@ -549,7 +539,7 @@ class TestRollingIrGate:
         # DEC18 零成员日 rb 仅平仓（无新开仓成交）；Dec19 rb 重回 active 但已持多仓不重复开
         rb_opens = [trade for trade in trades if trade["symbol"] == "rb" and trade["offset"] == "OPEN"]
         assert len(rb_opens) == 1
-        assert trading_day_of(_ts(rb_opens[0]["ts"])) == date(2025, 12, 8)
+        assert trading_day_of(_as_dt(rb_opens[0]["ts"])) == date(2025, 12, 8)
         assert "rb" not in held  # 末日 Dec19 rb active，不属于 exit-only held
         # 报告口径：IR 静态字段与 auto 摘要共存；lookahead PASS
         assert report.config["lookahead_check"]["status"] == "PASS"
@@ -558,7 +548,7 @@ class TestRollingIrGate:
         assert "non_pit_note" in universe
 
     def test_ir_warmup_registered_but_never_emits(self, tmp_path: Path) -> None:
-        report, artifact, _feeder = _run_ir(tmp_path, warmup_bars=1, run_id="bt-ir-warm")
+        report, artifact, _feeder = _run_ir_case(tmp_path, warmup_bars=1, run_id="bt-ir-warm")
         universe = report.config["universe"]
         warmup = universe["warmup"]
         assert report.config["warmup_bars"] == 1
@@ -569,7 +559,7 @@ class TestRollingIrGate:
         events = _ir_events(report)
         assert events
         assert min(event["ts"] for event in events) >= datetime(2025, 12, 5, 21, 15)
-        assert min(_ts(trade["ts"]) for trade in report.trades) >= datetime(2025, 12, 5, 21, 15)
+        assert min(_as_dt(trade["ts"]) for trade in report.trades) >= datetime(2025, 12, 5, 21, 15)
         assert artifact["days"][0]["active"] == ["hc", "rb", "zn"]
 
 
@@ -711,7 +701,7 @@ def build_catalog_snapshot_cached() -> Any:
     return build_catalog_snapshot()
 
 
-class _FakeRedis:
+class _AutoRunRedis:
     def __init__(self) -> None:
         self.values: dict[str, Any] = {}
 
@@ -731,7 +721,7 @@ class TestRunJobAutoDispatch:
         events: list[tuple[str, Any]] = []
         saved_artifacts: list[tuple[str, dict[str, Any]]] = []
         saved_timeline: list[tuple[str, list[dict[str, Any]]]] = []
-        fake_redis = _FakeRedis()
+        fake_redis = _AutoRunRedis()
         monkeypatch.setattr(backtest_service.redis_sync, "from_url", lambda *_a, **_k: fake_redis)
         monkeypatch.setattr(
             backtest_service,
@@ -793,7 +783,7 @@ class TestRunJobAutoDispatch:
     def test_auto_failure_leaves_no_artifact_or_timeline(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = make_code_spec(CODE_HARDCODED_RB)
         events: list[tuple[str, Any]] = []
-        fake_redis = _FakeRedis()
+        fake_redis = _AutoRunRedis()
         monkeypatch.setattr(backtest_service.redis_sync, "from_url", lambda *_a, **_k: fake_redis)
         monkeypatch.setattr(
             backtest_service,

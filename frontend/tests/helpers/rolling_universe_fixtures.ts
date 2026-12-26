@@ -22,6 +22,7 @@ export function ruUniverseFixture(policy: RollingUniversePolicy = DEFAULT_ROLLIN
       applied_at: "2026-12-26T14:02:11",
       applied_active: ["rb", "i"],
       applied_exit_only: ["j"],
+      exit_only_reasons: { j: "UNIVERSE_REMOVED" },
       members: [
         { symbol: "rb", name: "螺纹钢", group: "RETAIL", avg_turnover_yuan: "4489000000" },
         { symbol: "i", name: "铁矿石", group: "GATE_100K", avg_turnover_yuan: "123456000000" },

@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.db]
 AUTO_CODE = """
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingApiDemo(Strategy):
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         pass
 """
@@ -45,11 +45,11 @@ AUTO_CODE_PLAN: dict[str, Any] = {
 }
 
 
-def _user(user_id: int, role: str = "user") -> SimpleNamespace:
+def _rolling_user(user_id: int, role: str = "user") -> SimpleNamespace:
     return SimpleNamespace(id=user_id, username=f"u{user_id}", role=role, live_enabled=False)
 
 
-async def _seed_user(db: Database, uid: int, role: str = "user") -> SimpleNamespace:
+async def _seed_rolling_user(db: Database, uid: int, role: str = "user") -> SimpleNamespace:
     async with db.session() as session:
         user = models.WebUser(
             id=uid,
@@ -60,7 +60,7 @@ async def _seed_user(db: Database, uid: int, role: str = "user") -> SimpleNamesp
         )
         session.add(user)
         await session.flush()
-    return _user(uid, role)
+    return _rolling_user(uid, role)
 
 
 async def _seed_auto_code(_db: Database, uid: int, name: str = "auto-code") -> tuple[str, dict[str, Any]]:
@@ -69,7 +69,7 @@ async def _seed_auto_code(_db: Database, uid: int, name: str = "auto-code") -> t
         mode="CODE",
         plan=copy.deepcopy(AUTO_CODE_PLAN),
         source_code=AUTO_CODE,
-        code={"entrypoints": {"demo": "Demo"}},
+        code={"entrypoints": {"demo": "RollingApiDemo"}},
         owner_id=uid,
         is_admin=False,
     )
@@ -92,7 +92,7 @@ async def _seed_auto_ir(_db: Database, uid: int, name: str = "auto-ir") -> tuple
 def wired(db: Database, monkeypatch: pytest.MonkeyPatch) -> Database:
     monkeypatch.setattr(backtest, "database", db)
     monkeypatch.setattr(backtest, "read_progress", _no_progress)
-    monkeypatch.setattr(backtest, "record_audit", _noop_audit)
+    monkeypatch.setattr(backtest, "record_audit", _noop_backtest_audit)
     monkeypatch.setattr(backtest, "enqueue", _noop_enqueue)
     from tests.support.strategy_db import patch_strategy_service_db
 
@@ -104,7 +104,7 @@ async def _no_progress(*_args: Any, **_kwargs: Any) -> int:
     return 0
 
 
-async def _noop_audit(*_args: Any, **_kwargs: Any) -> None:
+async def _noop_backtest_audit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
@@ -116,7 +116,7 @@ class TestCreateAutoJob:
     async def test_code_job_validation_and_frozen_policy(
         self, wired: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        user = await _seed_user(wired, 9101)
+        user = await _seed_rolling_user(wired, 9101)
         strategy_id, _strategy = await _seed_auto_code(wired, 9101)
         captured: dict[str, Any] = {}
 
@@ -185,7 +185,7 @@ class TestCreateAutoJob:
         assert payload["plan"] is None and payload["strategy_code"] == AUTO_CODE
 
     async def test_ir_job_validation_and_frozen_plan(self, wired: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-        user = await _seed_user(wired, 9102)
+        user = await _seed_rolling_user(wired, 9102)
         strategy_id, _strategy = await _seed_auto_ir(wired, 9102)
         captured: dict[str, Any] = {}
 
@@ -285,7 +285,7 @@ class TestAutoScan422:
     async def test_auto_code_and_ir_scan_are_422_even_with_symbols(
         self, wired: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        admin = await _seed_user(wired, 9103, role="admin")
+        admin = await _seed_rolling_user(wired, 9103, role="admin")
         code_sid, _ = await _seed_auto_code(wired, 9103, name="auto-scan-code")
         ir_sid, _ = await _seed_auto_ir(wired, 9103, name="auto-scan-ir")
 
@@ -483,7 +483,7 @@ class TestRunDerivedFieldsAndUniverseEndpoint:
         self, wired: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         uid = 9110
-        user = await _seed_user(wired, uid)
+        user = await _seed_rolling_user(wired, uid)
         await self._seed_runs(wired, uid, monkeypatch, tmp_path)
         listing = await backtest.list_runs(user, limit=20, scope="mine", owner_id=None)
         rows = {row["run_id"]: row for row in listing["runs"]}
@@ -530,8 +530,8 @@ class TestRunDerivedFieldsAndUniverseEndpoint:
         self, wired: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         uid = 9111
-        user = await _seed_user(wired, uid)
-        other = await _seed_user(wired, 9112)
+        user = await _seed_rolling_user(wired, uid)
+        other = await _seed_rolling_user(wired, 9112)
         seeded = await self._seed_runs(wired, uid, monkeypatch, tmp_path)
         # auto 完成：读取 artifact（gzip 逐日名单）
         payload = await backtest.get_run_universe("bt-auto-done", user)

@@ -58,7 +58,6 @@ export const ROLLING_CODE_NOTE = "自动跟踪由运行环境按生效名单调�
 export const ROLLING_BACKTEST_CREATE_HINT_1 = "回测区间内按每个交易日收盘后评估的名单逐日运行；不适用手动品种树。";
 export const ROLLING_BACKTEST_CREATE_HINT_2 = "名单由历史数据逐日重建，以报告中的逐日名单为准。";
 export const ROLLING_BACKTEST_DETAIL_TOOLTIP = "按回测区间历史数据逐日评估，不代表当前自动跟踪名单。";
-export const ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT = "当前版本模板暂不支持自动跟踪；请改用常用预设或自定义策略，或切回「手动选择」。";
 export const ROLLING_FIELD_KEYS = {
   eligibilityGroups: "eligibility_groups",
   windowTradingDays: "window_trading_days",

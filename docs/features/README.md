@@ -15,7 +15,7 @@
 | 文档 | 覆盖范围 |
 |---|---|
 | `accounts.md` | `/accounts` 交易账号、连接测试、切换预检、CTP 服务窗口、认证开关 |
-| `backtest.md` | `/backtest` 回测任务/详情、区间、换月、扫描、报告 meta、慢执行 |
+| `backtest.md` | `/backtest` 回测任务/详情、区间、换月、扫描、报告 meta、慢执行、自动跟踪逐日名单 |
 | `dashboard.md` | `/dashboard` 交易工作台五 Tab、K 线抽屉、保护单唯一入口 |
 | `global-shell.md` | 全局外壳、导航、错误路由、响应式外壳 |
 | `login.md` | `/login` 登录与会话 |
@@ -25,14 +25,16 @@
 | `protective-orders.md` | 保护单管理、OCO、触发/来源/归零 sweep |
 | `settlements.md` | `/settlements` 权益/结算记录、导入、自动拉取、详情/导出 |
 | `setup.md` | `/setup` 首启初始化 |
-| `strategies.md` | `/strategies` 策略/版本/实例、向导、运行检查 |
+| `strategies.md` | `/strategies` 策略/版本/实例、向导、运行检查、自动跟踪配置/监控 |
 | `users.md` | `/users` 用户管理、配额、级联/审计 |
 | `system-trading.md` | 跨页面交易链路：执行行情源、多账号在线、RollPlan、CostProfile、R-10、amend、outbox |
 | `system-account-ops.md` | 无独立页面的账户/鉴权/运维系统行为 |
 | `system-data-strategy.md` | 无独立页面的数据与策略系统行为 |
-| `strategy-ir-and-runtime.md` | `STRATEGY_PLAN` / IR / CODE 的详细领域契约（schema/运行时/执行/API/失败路径） |
+| `strategy-ir-and-runtime.md` | `STRATEGY_PLAN` / IR / CODE 的详细领域契约（schema/运行时/执行/API/失败路径）；§16 Rolling Universe（自动跟踪 policy/resolver/回测/实盘调度/SDK） |
 
 `inventory.md`（旧功能基线台账）与 `ir-scan.md`（S10 过程/验收页）已清理删除；其中永久规则已由上述文档承接，历史查 git。不再创建“总台账”或过期的验收清单。
+
+自动跟踪品种范围（Rolling Universe）没有独立页面：用户可见契约见 `strategies.md` 与 `backtest.md`，后台进程见 `system-data-strategy.md`，字段/状态/失败矩阵见 `strategy-ir-and-runtime.md §16`；剩余验收/部署见 `docs/backlog.md §5` Q-09。
 
 ## feature 文档模板
 

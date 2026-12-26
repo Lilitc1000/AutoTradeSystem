@@ -20,7 +20,6 @@ import {
   ROLLING_FROZEN_NOTE,
   ROLLING_CODE_NOTE,
   ROLLING_EVALUATION_NOTE,
-  ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
   buildRollingPolicyFromFields,
   defaultRollingUniverseFields,
   formatTurnoverYi,
@@ -250,7 +249,6 @@ describe("参考名单预览状态与文案", () => {
       ROLLING_SCAN_DISABLED_TEXT,
       ROLLING_FROZEN_NOTE,
       ROLLING_CODE_NOTE,
-      ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
       rollingPolicySummary(DEFAULT_ROLLING_POLICY),
       rollingPolicySummary({ ...DEFAULT_ROLLING_POLICY, eligibility_groups: ["RETAIL", "GATE_100K", "GATE_500K"] }),
       previewSummaryText(RU_PREVIEW),
@@ -386,15 +384,28 @@ describe("实例跟踪名单分桶与监控摘要", () => {
     expect(pendingTitle(null)).toBe("下一交易日生效");
   });
 
-  it("仅平仓原因优先取后端 exit_only_reasons；数据类原因用专项说明，缺失回退默认", () => {
+  it("仅平仓原因优先取 current.exit_only_reasons；数据类原因用专项说明，缺失回退默认", () => {
     const raw = {
       ...RU_RAW_UNIVERSE,
-      pending: { ...RU_RAW_UNIVERSE.pending!, exit_only_reasons: { j: "INSUFFICIENT_HISTORY" } },
+      current: { ...RU_RAW_UNIVERSE.current!, exit_only_reasons: { j: "INSUFFICIENT_HISTORY" } },
+      pending: { ...RU_RAW_UNIVERSE.pending!, exit_only_reasons: { j: "UNIVERSE_REMOVED" } },
     };
     const view = buildInstanceUniverseView(raw);
     expect(view.exitOnly[0].reasonText).toBe("行情数据不足，本次移出。");
-    const noReasons = buildInstanceUniverseView({ ...raw, pending: { ...RU_RAW_UNIVERSE.pending!, exit_only_reasons: null } });
+    // current 缺原因时可回退 pending；两者都缺回退默认说明，不显示内部码。
+    const fallbackPending = buildInstanceUniverseView({
+      ...raw,
+      current: { ...RU_RAW_UNIVERSE.current!, exit_only_reasons: {} },
+      pending: { ...RU_RAW_UNIVERSE.pending!, exit_only_reasons: { j: "NO_DAY_DATA" } },
+    });
+    expect(fallbackPending.exitOnly[0].reasonText).toBe("行情数据不足，本次移出。");
+    const noReasons = buildInstanceUniverseView({
+      ...raw,
+      current: { ...RU_RAW_UNIVERSE.current!, exit_only_reasons: {} },
+      pending: { ...RU_RAW_UNIVERSE.pending!, exit_only_reasons: null },
+    });
     expect(noReasons.exitOnly[0].reasonText).toBe("本次评估未再符合条件。");
+    expect(noReasons.exitOnly[0].reasonText).not.toContain("UNIVERSE_REMOVED");
   });
 
   it("列表为空不推导已释放；只有 released[] 才是订阅释放确认", () => {

@@ -58,7 +58,7 @@ const RU_BT_AUTO_RUN: BacktestRunSummary = {
   finished_at: null,
   universe_mode: "auto_turnover",
   universe_policy: DEFAULT_ROLLING_POLICY,
-  universe_summary: { member_union_count: 3, adjustment_count: 2 },
+  universe_summary: { state: "READY", ready: true, member_union_count: 3, adjustment_count: 2 },
 };
 
 const RU_BT_PENDING_RUN: BacktestRunSummary = {
@@ -66,7 +66,7 @@ const RU_BT_PENDING_RUN: BacktestRunSummary = {
   run_id: "run-pending",
   status: "PENDING",
   progress: 0,
-  universe_summary: null,
+  universe_summary: { state: "GENERATING", ready: false, label: "名单生成中", member_union_count: null, adjustment_count: null },
   start_date: null,
   end_date: null,
 };
@@ -77,7 +77,14 @@ const RU_BT_FAILED_RUN: BacktestRunSummary = {
   status: "FAILED",
   progress: 40,
   error: "backtest failed",
-  universe_summary: null,
+  universe_summary: {
+    state: "UNAVAILABLE",
+    ready: false,
+    label: "名单未生成",
+    member_union_count: null,
+    adjustment_count: null,
+    error: "backtest failed",
+  },
 };
 
 const RU_BT_MANUAL_RUN: BacktestRunSummary = {
@@ -476,8 +483,12 @@ describe("回测自动跟踪纯函数", () => {
 
     expect(backtestUniverseHeader(RU_BT_AUTO_RUN, null).text).toBe("自动跟踪 · 3 个品种 · 2 次调整");
     expect(backtestUniverseHeader({ ...RU_BT_AUTO_RUN, universe_summary: null }, timeline).text).toBe("自动跟踪 · 3 个品种 · 2 次调整");
+    // 后端实际派生摘要：PENDING/RUNNING=GENERATING，失败/取消=UNAVAILABLE（都不是 0 个品种）。
+    expect(RU_BT_PENDING_RUN.universe_summary).toMatchObject({ state: "GENERATING", ready: false, member_union_count: null });
+    expect(RU_BT_FAILED_RUN.universe_summary).toMatchObject({ state: "UNAVAILABLE", ready: false, member_union_count: null });
     expect(backtestUniverseHeader(RU_BT_PENDING_RUN, null).text).toBe("自动跟踪 · 名单生成中");
     expect(backtestUniverseHeader(RU_BT_FAILED_RUN, null).text).toBe("自动跟踪");
+    expect(backtestUniverseHeader({ ...RU_BT_AUTO_RUN, status: "CANCELLED", universe_summary: RU_BT_FAILED_RUN.universe_summary }, null).text).toBe("自动跟踪");
     expect(backtestUniverseHeader({ ...RU_BT_AUTO_RUN, universe_summary: null }, null).text).toBe("自动跟踪");
     expect(runUniverseRowText(RU_BT_AUTO_RUN)).toBe("自动跟踪 · 3 个品种 · 2 次调整");
     expect(runUniverseRowText(RU_BT_PENDING_RUN)).toBe("自动跟踪 · 名单生成中");

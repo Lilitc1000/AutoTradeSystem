@@ -22,13 +22,27 @@ import {
   type RollingUniversePolicy,
 } from "./rollingUniverse";
 
+/** run.universe_summary / report.config.universe 的实际摘要形状（旧字段保持可选）。
+ *  - READY：计数 + 并集 + degraded/blocked 统计；
+ *  - GENERATING（PENDING/RUNNING）/ UNAVAILABLE（失败/取消）：计数为 null，靠 state/status 兜底文案。 */
 export interface BacktestUniverseSummary {
-  member_union_count?: number | null;
-  adjustment_count?: number | null;
+  state?: "READY" | "GENERATING" | "UNAVAILABLE" | string | null;
+  ready?: boolean | null;
+  label?: string | null;
+  error?: string | null;
+  policy_hash?: string | null;
   timeline_hash?: string | null;
   member_union?: string[] | null;
+  member_union_count?: number | null;
+  candidate_union_count?: number | null;
+  adjustment_count?: number | null;
   blocked_windows?: unknown;
+  blocked_day_count?: number | null;
   degraded_days?: unknown;
+  degraded_day_count?: number | null;
+  zero_member_days?: string[] | null;
+  evaluated_days?: number | null;
+  trading_day_count?: number | null;
 }
 
 /** 运行中/待运行提示（列表、取消、对比共用）。 */

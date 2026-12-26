@@ -288,3 +288,47 @@ async def test_auto_universe_code_dry_run_uses_synthetic_active_membership() -> 
     # 冻结输入未变：仍是 auto policy（不是合成 symbols）。
     assert plan == snapshot
     assert plan["universe"]["mode"] == "auto_turnover"
+
+
+@REQUIRES_BWRAP
+@pytest.mark.asyncio
+async def test_template_auto_universe_dry_run_passes_with_synthetic_members() -> None:
+    """模板 + universe_policy 生成的 auto PLAN 能走真实 dry-run（CODE）。"""
+    from futures_trading.trading.application.strategy import default_strategies
+    from futures_trading.trading.application.strategy.contract.prepare import prepare_template_contract
+
+    template = default_strategies.get_template(default_strategies.DEFAULT_TEMPLATE_KEY)
+    assert template is not None
+    policy = {
+        "mode": "auto_turnover",
+        "eligibility_groups": ["RETAIL", "GATE_100K"],
+        "window_trading_days": 20,
+        "min_avg_turnover_yuan": 2_000_000_000,
+        "evaluation": "after_close",
+        "effective": "next_trading_day_first_session",
+        "removed_policy": "exit_only",
+    }
+    prepared = prepare_template_contract(
+        template,
+        universe=None,
+        params={"fast_window": 8},
+        universe_policy=policy,
+    )
+    assert prepared.kind == "CODE"
+    assert prepared.plan["universe"] == policy
+    assert "symbols" not in prepared.plan["universe"]
+    assert prepared.params["fast_window"] == 8 and prepared.params["slow_window"] == 34
+    result = await run_dry_run(
+        kind=prepared.kind,
+        plan=prepared.plan,
+        source_code=prepared.code or "",
+        code_entrypoints=prepared.code_entrypoints,
+        params_schema=prepared.params_schema,
+        params=prepared.params,
+        sample_profile="default",
+        limits=DryRunLimits(total_seconds=30, event_seconds=5),
+    )
+    assert result.ok is True, result.errors
+    assert result.sample is not None
+    assert result.sample["symbols"] == ["rb", "i", "TA"]
+    assert result.sample["timeframes"] == ["15m", "60m"]

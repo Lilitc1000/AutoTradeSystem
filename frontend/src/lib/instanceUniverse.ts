@@ -249,11 +249,13 @@ export function buildInstanceUniverseView(
   const metaFor = (symbol: string): InstanceUniverseMemberRaw | undefined => currentMeta.get(symbol) ?? pendingMeta.get(symbol);
   const activeSet = new Set(activeSymbols);
   const active: InstanceUniverseMemberView[] = activeSymbols.map((symbol) => _memberView(symbol, metaFor(symbol)));
+  // 当前“仅平仓”是 current 应用的结果，原因优先取 current.exit_only_reasons；
+  // pending 的 exit_only_reasons 属于尚未生效的移出（仍在 active 中），只作回退。
   const exitOnlyReasonCode = (symbol: string): string | null => {
-    const fromPending = pendingRaw?.exit_only_reasons?.[symbol];
-    if (typeof fromPending === "string" && fromPending.trim()) return fromPending;
     const fromCurrent = universe.current?.exit_only_reasons?.[symbol];
-    return typeof fromCurrent === "string" && fromCurrent.trim() ? fromCurrent : null;
+    if (typeof fromCurrent === "string" && fromCurrent.trim()) return fromCurrent;
+    const fromPending = pendingRaw?.exit_only_reasons?.[symbol];
+    return typeof fromPending === "string" && fromPending.trim() ? fromPending : null;
   };
   const exitOnly: InstanceUniverseExitOnlyView[] = exitOnlySymbols.map((symbol) => ({
     ..._memberView(symbol, metaFor(symbol)),

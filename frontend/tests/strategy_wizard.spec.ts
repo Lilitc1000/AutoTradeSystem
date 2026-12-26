@@ -380,6 +380,9 @@ describe("新建策略向导", () => {
     expect(createBodies).toHaveLength(1);
     const body = createBodies[0];
     expect(body).toMatchObject({ template_key: "DEFAULT_TREND_ATR", name: "模板 B8 策略" });
+    // 静态模板保持原 payload：手动 universe，不出现 universe_policy。
+    expect(body.universe).toEqual(["rb"]);
+    expect(body).not.toHaveProperty("universe_policy");
     expect(body).not.toHaveProperty("plan");
     expect(body).not.toHaveProperty("mode");
   });

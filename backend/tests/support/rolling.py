@@ -139,7 +139,7 @@ def _close_for(symbol: str, ts: datetime) -> Decimal:
     return Decimal("1000")
 
 
-def _bar(symbol: str, ts: datetime, *, interval_minutes: int = 15) -> Bar:
+def _rolling_bar(symbol: str, ts: datetime, *, interval_minutes: int = 15) -> Bar:
     close = _close_for(symbol, ts)
     return Bar(
         symbol=symbol,
@@ -167,11 +167,11 @@ def synthetic_15m_bars() -> dict[str, list[Bar]]:
                     # （仅 hc 留此 gap：供 CODE 市价开仓单跨生效日被撤测试；zn 保留 14:45）
                     continue
                 ts = datetime.combine(day, time(minute // 60, minute % 60))
-                rows.append(_bar(symbol, ts))
+                rows.append(_rolling_bar(symbol, ts))
         for day in TRADING_DAYS:
             prev = previous_trading_day(day)
             for hour, minute in ((21, 0), (21, 15)):
-                rows.append(_bar(symbol, datetime.combine(prev, time(hour, minute))))
+                rows.append(_rolling_bar(symbol, datetime.combine(prev, time(hour, minute))))
         rows.sort(key=lambda item: item.ts)
         bars[symbol] = rows
     return bars
@@ -199,7 +199,7 @@ class MinuteFeeder:
 CODE_MEMBERSHIP = '''
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingMembershipCode(Strategy):
     """正确使用新 SDK：只交易 active，exit-only 只平仓。"""
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         sym = bar.symbol
@@ -218,7 +218,7 @@ class Demo(Strategy):
 CODE_HARDCODED_RB = '''
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingHardcodedCode(Strategy):
     """旧式硬编码 INSTRUMENTS：每根 bar 都尝试开多 rb（不看 membership）。
     自动跟踪下仍只会交易 rb（新成员 cu/zn/al 不被它交易），且 rb 移出后父进程
     门禁在 signal→intent 处拒绝其 OPEN（REJECTED/UNIVERSE_EXIT_ONLY）。"""
@@ -231,7 +231,7 @@ class Demo(Strategy):
 CODE_OPEN_NO_CLOSE = '''
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingOpenHoldCode(Strategy):
     """无视 membership 的旧式策略：每根 bar 都尝试开多，从不平仓。
     active 且已持多仓时由管线按同向净敞口忽略（IGNORED）；移出后（exit-only）父进程
     门禁在信号→intent 处直接拒绝（REJECTED/UNIVERSE_EXIT_ONLY），不得加仓/重开。"""
@@ -242,7 +242,7 @@ class Demo(Strategy):
 CODE_WARMUP_DEPENDENT = '''
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingWarmupCode(Strategy):
     """需要 2 根 warmup + 当根共 3 根历史才开仓：验证 warmup 已预热且本身不产生 on_bar 决策。"""
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         if ctx.position(bar.symbol) is None and len(ctx.bars(bar.symbol, "15m", 10)) >= 3:
@@ -252,7 +252,7 @@ class Demo(Strategy):
 CODE_OPEN_LIMIT = '''
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingRestingLimitCode(Strategy):
     """hc 上一笔远离市价的 resting LIMIT 入场，移出生效后应被撤销。"""
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
         if bar.symbol == "hc" and ctx.position("hc") is None and not ctx.state().get("sent"):
@@ -264,7 +264,7 @@ CODE_LAST_BAR_PENDING_OPEN = '''
 from datetime import datetime
 from futures_trading.strategy_sdk import Strategy, Bar, CodeContext
 
-class Demo(Strategy):
+class RollingLastBarPendingCode(Strategy):
     """hc Dec12 14:30 信号提交市价开仓单；下一执行 bar 是 Dec15 首根（夜盘）。
     生效日 T 首根前应撤单，绝不成交（迟到的 broker 挂单不得开仓）。"""
     def on_bar(self, ctx: CodeContext, bar: Bar) -> None:
@@ -282,7 +282,7 @@ class Demo(Strategy):
 # ------------------------------------------------------------------ IR plan/ir
 
 
-def _cmp(op: str, value: object) -> dict[str, Any]:
+def _rolling_cmp(op: str, value: object) -> dict[str, Any]:
     return {
         "op": "CMP",
         "left": {"kind": "BAR_FIELD", "field": "close", "tf": "15m"},
@@ -331,7 +331,7 @@ def ir_payload() -> dict[str, Any]:
                 "symbols": ["rb", "hc", "cu"],
                 "timeframes": ["15m"],
                 "evaluate_on": ["15m"],
-                "conditions": _cmp("GT", 500),
+                "conditions": _rolling_cmp("GT", 500),
                 "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                 "execution": {"mode": "next_open"},
                 "state_machine": {
@@ -341,7 +341,7 @@ def ir_payload() -> dict[str, Any]:
                             "on": [
                                 {
                                     "to": "LONG",
-                                    "when": _cmp("GT", 500),
+                                    "when": _rolling_cmp("GT", 500),
                                     "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                                 }
                             ]
@@ -350,12 +350,12 @@ def ir_payload() -> dict[str, Any]:
                             "on": [
                                 {
                                     "to": "FLAT",
-                                    "when": _cmp("LT", 400),
+                                    "when": _rolling_cmp("LT", 400),
                                     "actions": [{"type": "CLOSE", "scope": "rule"}],
                                 },
                                 {
                                     "to": "LONG",
-                                    "when": _cmp("GT", 500),
+                                    "when": _rolling_cmp("GT", 500),
                                     "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                                 },
                             ]
@@ -370,7 +370,7 @@ def ir_payload() -> dict[str, Any]:
                 "symbols": ["zn"],
                 "timeframes": ["15m"],
                 "evaluate_on": ["15m"],
-                "conditions": _cmp("LTE", 800),
+                "conditions": _rolling_cmp("LTE", 800),
                 "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                 "execution": {"mode": "next_open"},
                 "cooldown": {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},
@@ -381,7 +381,7 @@ def ir_payload() -> dict[str, Any]:
                 "symbols": ["al"],
                 "timeframes": ["15m"],
                 "evaluate_on": ["15m"],
-                "conditions": _cmp("EQ", 777),
+                "conditions": _rolling_cmp("EQ", 777),
                 "actions": [{"type": "OPEN", "direction": "LONG", "lots": 1}],
                 "execution": {"mode": "next_open"},
                 "cooldown": {"after_open_bars": 0, "after_close_bars": 0, "scope": "entry"},

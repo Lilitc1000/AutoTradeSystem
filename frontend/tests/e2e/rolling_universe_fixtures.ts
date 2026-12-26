@@ -221,7 +221,7 @@ export const RU_E2E_RUN = {
   finished_at: "2026-12-01T02:05:00",
   universe_mode: "auto_turnover",
   universe_policy: RU_E2E_POLICY,
-  universe_summary: { member_union_count: 3, adjustment_count: 2 },
+  universe_summary: { state: "READY", ready: true, member_union_count: 3, adjustment_count: 2 },
 };
 
 export const RU_E2E_REPORT = {

@@ -172,6 +172,52 @@ def _final_state(timeline: RollingTimeline) -> GateState:
 # ------------------------------------------------------------------ CODE 执行器
 
 
+def _collect_final_exit_only_holdings(
+    timeline: RollingTimeline,
+    runtime: StrategyRuntime | IrRuntime,
+    released_now: set[str],
+    released_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """区间结束：未平仓的 exit-only 品种记 exit_only_held_at_end；已空仓的记释放。
+
+    CODE/IR 共用：只读取 runtime 公开的 ``exit_only_release_reasons`` /
+    ``exit_only_position``（不触碰私有容器）；会就地更新 ``released_now`` 与
+    ``released_rows``（新释放品种追加 FLAT_NO_ORDERS 行）。
+    """
+    final_state = _final_state(timeline)
+    for symbol in list(released_now):
+        if symbol in final_state.active or symbol not in final_state.exit_only:
+            released_now.discard(symbol)
+    held_rows: list[dict[str, Any]] = []
+    for symbol in sorted(final_state.exit_only - released_now):
+        reasons = list(runtime.exit_only_release_reasons(symbol))
+        position = runtime.exit_only_position(symbol)
+        row: dict[str, Any] = {
+            "symbol": symbol,
+            "reasons": reasons,
+            "exit_only_reason": final_state.exit_only_reason(symbol),
+            "effective_trading_day": final_state.effective_trading_day.isoformat()
+            if final_state.effective_trading_day
+            else None,
+        }
+        if position is not None:
+            row["position"] = position
+        if reasons:
+            held_rows.append(row)
+        else:
+            released_now.add(symbol)
+            released_rows.append(
+                {
+                    "symbol": symbol,
+                    "effective_trading_day": final_state.effective_trading_day.isoformat()
+                    if final_state.effective_trading_day
+                    else None,
+                    "reason": "FLAT_NO_ORDERS",
+                }
+            )
+    return held_rows
+
+
 def run_rolling_code(
     run_id: str,
     spec: Any,
@@ -416,37 +462,7 @@ def run_rolling_code(
             )
 
     # 区间结束：未平仓的 exit-only 品种记 exit_only_held_at_end；已空仓的记释放。
-    final_state = _final_state(timeline)
-    for symbol in list(released_now):
-        if symbol in final_state.active or symbol not in final_state.exit_only:
-            released_now.discard(symbol)
-    held_rows: list[dict[str, Any]] = []
-    for symbol in sorted(final_state.exit_only - released_now):
-        reasons = list(runtime.exit_only_release_reasons(symbol))
-        position = runtime.exit_only_position(symbol)
-        row: dict[str, Any] = {
-            "symbol": symbol,
-            "reasons": reasons,
-            "exit_only_reason": final_state.exit_only_reason(symbol),
-            "effective_trading_day": final_state.effective_trading_day.isoformat()
-            if final_state.effective_trading_day
-            else None,
-        }
-        if position is not None:
-            row["position"] = position
-        if reasons:
-            held_rows.append(row)
-        else:
-            released_now.add(symbol)
-            released_rows.append(
-                {
-                    "symbol": symbol,
-                    "effective_trading_day": final_state.effective_trading_day.isoformat()
-                    if final_state.effective_trading_day
-                    else None,
-                    "reason": "FLAT_NO_ORDERS",
-                }
-            )
+    held_rows = _collect_final_exit_only_holdings(timeline, runtime, released_now, released_rows)
     progress.finish()
 
     result = BacktestResult(
@@ -902,37 +918,7 @@ def run_rolling_ir(
             )
 
     runtime.finalize()
-    final_state = _final_state(timeline)
-    for symbol in list(released_now):
-        if symbol in final_state.active or symbol not in final_state.exit_only:
-            released_now.discard(symbol)
-    held_rows: list[dict[str, Any]] = []
-    for symbol in sorted(final_state.exit_only - released_now):
-        reasons = list(runtime.exit_only_release_reasons(symbol))
-        position = runtime.exit_only_position(symbol)
-        row: dict[str, Any] = {
-            "symbol": symbol,
-            "reasons": reasons,
-            "exit_only_reason": final_state.exit_only_reason(symbol),
-            "effective_trading_day": final_state.effective_trading_day.isoformat()
-            if final_state.effective_trading_day
-            else None,
-        }
-        if position is not None:
-            row["position"] = position
-        if reasons:
-            held_rows.append(row)
-        else:
-            released_now.add(symbol)
-            released_rows.append(
-                {
-                    "symbol": symbol,
-                    "effective_trading_day": final_state.effective_trading_day.isoformat()
-                    if final_state.effective_trading_day
-                    else None,
-                    "reason": "FLAT_NO_ORDERS",
-                }
-            )
+    held_rows = _collect_final_exit_only_holdings(timeline, runtime, released_now, released_rows)
     progress.finish()
 
     result = IrBacktestResult()

@@ -9,7 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import StrategyWizardView from "../src/features/strategy/StrategyWizardView.vue";
 import { useAuthStore } from "../src/stores/auth";
-import { DEFAULT_ROLLING_POLICY, ROLLING_CODE_NOTE, ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT } from "../src/lib/rollingUniverse";
+import { DEFAULT_ROLLING_POLICY, ROLLING_CODE_NOTE } from "../src/lib/rollingUniverse";
 import { createFetchStub, jsonResponse } from "./helpers/http";
 
 const ruWizardRouter = { push: vi.fn() };
@@ -72,6 +72,7 @@ let ruWizardTemplates: Record<string, unknown>[] = [RU_TEMPLATE];
 let ruWizardPreviewMode: "ready" | "empty" | "not_ready" | "error" | "deferred" = "ready";
 let ruWizardPreviewResolvers: Array<(response: Response) => void> = [];
 let ruWizardValidateResponse: Response | null = null;
+let ruWizardCreateResponse: Response | null = null;
 
 function ruPreviewResponse(policy: Record<string, unknown>, members: typeof RU_READY_MEMBERS = RU_READY_MEMBERS): Response {
   return jsonResponse({
@@ -126,6 +127,7 @@ const ruWizardFetch = createFetchStub([
     }
     if (method === "POST" && pathname === "/api/strategies") {
       ruWizardCreateBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      if (ruWizardCreateResponse) return Promise.resolve(ruWizardCreateResponse.clone());
       return Promise.resolve(jsonResponse({ strategy_id: "strat-auto" }));
     }
     if (pathname === "/api/accounts") return Promise.resolve(jsonResponse({ accounts: [] }));
@@ -233,6 +235,7 @@ beforeEach(() => {
   ruWizardPreviewMode = "ready";
   ruWizardPreviewResolvers = [];
   ruWizardValidateResponse = null;
+  ruWizardCreateResponse = null;
   vi.stubGlobal("ResizeObserver", RuResizeObserver);
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: false,
@@ -495,31 +498,149 @@ describe("向导自动跟踪：确认页与提交载荷", () => {
     expect(body).not.toHaveProperty("ir");
   });
 
-  it("模板 + 自动跟踪：明确提示暂不支持并阻断下一步，切回手动后模板流程恢复", async () => {
+  it("模板 + 自动跟踪：不再阻断，提交 universe_policy + 空 universe，不提交 plan/手动 symbols", async () => {
     const wrapper = await ruOpenWizard();
     const vm = ruWizardVm(wrapper);
     vm.commonSource = "template:DEFAULT_TREND_ATR";
     await ruSettle();
 
     await ruEnterAuto();
-    const warning = ruByTestId("wizard-template-auto-unsupported");
-    expect(warning?.textContent).toContain(ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT);
     expect(ruByTestId("rolling-universe-fields")).not.toBeNull();
     expect(ruWizardPreviewBodies).toHaveLength(1);
 
     ruClick("wizard-next");
     await ruSettle();
     expect(ruByTestId("stage-chain")).toBeNull();
-    expect(ruByTestId("wizard-issue-summary")?.textContent).toContain(ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT);
-    expect(ruWizardCreateBodies).toHaveLength(0);
-
-    ruClickRadio("手动选择");
-    await ruSettle();
-    expect(ruByTestId("wizard-template-auto-unsupported")).toBeNull();
-    ruClick("wizard-next");
-    await ruSettle();
     expect(ruBodyText()).toContain("模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。");
     expect(ruBodyText()).toContain("默认趋势 ATR");
+    expect(ruBodyText()).toContain("品种来源");
+    expect(ruBodyText()).toContain("自动跟踪");
+    expect(ruBodyText()).toContain("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元");
+
+    ruClick("wizard-next");
+    await ruSettle();
+
+    expect(ruByTestId("wizard-confirm-tracking")?.textContent).toContain("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元");
+    expect(ruByTestId("wizard-confirm-evaluation")?.textContent).toContain("每日收盘后评估，下一交易日开始生效");
+    expect(ruByTestId("wizard-confirm-reference")?.textContent).toContain("2 个（截至 2026-12-25，仅供参考，以生效名单为准）");
+
+    ruClick("wizard-submit");
+    await ruSettle();
+    await ruSettle();
+
+    expect(ruWizardCreateBodies).toHaveLength(1);
+    const body = ruWizardCreateBodies[0];
+    expect(body).toMatchObject({ template_key: "DEFAULT_TREND_ATR", name: "自动跟踪测试策略", universe: [], params: {} });
+    expect(body.universe_policy).toEqual({
+      mode: "auto_turnover",
+      eligibility_groups: ["RETAIL"],
+      window_trading_days: 20,
+      min_avg_turnover_yuan: 2_000_000_000,
+      evaluation: "after_close",
+      effective: "next_trading_day_first_session",
+      removed_policy: "exit_only",
+    });
+    expect(body).not.toHaveProperty("plan");
+    expect(body).not.toHaveProperty("mode");
+    expect(body).not.toHaveProperty("ir");
+    expect(body).not.toHaveProperty("source_code");
+    expect(body).not.toHaveProperty("code");
+    expect(JSON.stringify(body)).not.toContain('"symbols"');
+    expect(ruWizardRouter.push).toHaveBeenCalledWith("/strategies/strat-auto");
+  });
+
+  it("模板 + 自动跟踪：/universe_policy/... 字段错误回填第 1 步；generic policy 错误回第 1 步；修正后可再提交", async () => {
+    const wrapper = await ruOpenWizard();
+    const vm = ruWizardVm(wrapper);
+    vm.commonSource = "template:DEFAULT_TREND_ATR";
+    await ruSettle();
+    await ruEnterAuto();
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-next");
+    await ruSettle();
+
+    ruWizardCreateResponse = jsonResponse(
+      {
+        detail: {
+          code: "UNIVERSE_WINDOW_INVALID",
+          message: "window_trading_days 必须在 1..250 区间",
+          path: "/universe_policy/window_trading_days",
+          context: { value: 300 },
+        },
+      },
+      422,
+    );
+    ruClick("wizard-submit");
+    await ruSettle();
+    await ruSettle();
+    expect(ruWizardCreateBodies).toHaveLength(1);
+    expect(ruByTestId("rolling-window-error")?.textContent).toBe("统计窗口超出支持范围，请调整为 1–250 个交易日。");
+    expect(ruByTestId("wizard-submit-error")?.textContent).toContain("统计窗口超出支持范围");
+    expect(ruByTestId("rolling-universe-fields")).not.toBeNull();
+    expect(ruByTestId("wizard-submit")).toBeNull();
+
+    ruSetInput("rolling-window-days", "21");
+    await flushPromises();
+    expect(ruByTestId("rolling-window-error")).toBeNull();
+    ruWizardCreateResponse = jsonResponse({ detail: { code: "UNIVERSE_POLICY_INVALID", message: "universe_policy 结构非法", path: "/universe_policy" } }, 422);
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-submit");
+    await ruSettle();
+    await ruSettle();
+    expect(ruWizardCreateBodies).toHaveLength(2);
+    expect(ruByTestId("wizard-submit-error")?.textContent).toBe("自动跟踪条件无效，请检查后重试。");
+    expect(ruByTestId("rolling-universe-fields")).not.toBeNull();
+    expect(ruByTestId("rolling-window-days")).not.toBeNull();
+
+    ruWizardCreateResponse = null;
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-submit");
+    await ruSettle();
+    await ruSettle();
+    expect(ruWizardCreateBodies).toHaveLength(3);
+    expect((ruWizardCreateBodies[2].universe_policy as { window_trading_days: number }).window_trading_days).toBe(21);
+    expect(ruWizardCreateBodies[2].universe).toEqual([]);
+    expect(ruWizardRouter.push).toHaveBeenCalledTimes(1);
+  });
+
+  it("模板 + 自动跟踪：同模板单副本 409 按后端中文错误正常显示，不误判为字段错误", async () => {
+    const wrapper = await ruOpenWizard();
+    const vm = ruWizardVm(wrapper);
+    vm.commonSource = "template:DEFAULT_TREND_ATR";
+    await ruSettle();
+    await ruEnterAuto();
+    ruClick("wizard-next");
+    await ruSettle();
+    ruClick("wizard-next");
+    await ruSettle();
+
+    ruWizardCreateResponse = jsonResponse(
+      {
+        detail: {
+          code: "TEMPLATE_INSTANCE_EXISTS",
+          message: "你已有该模板策略，请直接编辑或另建自定义策略",
+          context: { template_key: "DEFAULT_TREND_ATR" },
+        },
+      },
+      409,
+    );
+    ruClick("wizard-submit");
+    await ruSettle();
+    await ruSettle();
+
+    expect(ruWizardCreateBodies).toHaveLength(1);
+    expect(ruByTestId("wizard-submit-error")?.textContent).toContain("你已有该模板策略，请直接编辑或另建自定义策略");
+    expect(ruBodyText()).not.toContain("自动跟踪条件无效");
+    expect(ruByTestId("rolling-window-error")).toBeNull();
+    expect(ruByTestId("wizard-submit")).not.toBeNull();
+    expect(ruWizardRouter.push).not.toHaveBeenCalled();
   });
 
   it("服务端字段错误映射回对应条件字段并阻断提交；修改字段后清除错误可再次提交", async () => {

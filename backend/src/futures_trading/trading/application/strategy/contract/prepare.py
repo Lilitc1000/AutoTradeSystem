@@ -11,8 +11,13 @@ from typing import Any
 
 from .....common.errors import ValidationError
 from .....strategy_sdk import SdkPrivateAccessError, code_hash, strategy_class_names, validate_strategy_code
-from ....domain.strategy_contract import EXECUTION_TIMEFRAMES, SUPPORTED_TIMEFRAMES, timeframe_minutes
-from ....domain.universe import is_auto_universe
+from ....domain.strategy_contract import (
+    EXECUTION_TIMEFRAMES,
+    SUPPORTED_TIMEFRAMES,
+    StrategyContractViolation,
+    timeframe_minutes,
+)
+from ....domain.universe import is_auto_universe, normalize_auto_universe
 from .. import default_strategies as default_strategies
 from ..live.strategy_ir_validate import validate_ir_payload, validate_plan_payload
 from .schema import StrategyContractError, merge_template_params, validate_schema_labels
@@ -238,11 +243,34 @@ def template_execution_timeframe(evaluation: list[str]) -> str:
     return candidates[-1]
 
 
+def normalize_template_universe_policy(value: object) -> dict[str, Any]:
+    """模板创建请求里的 auto policy 规范化；错误路径指向 ``/universe_policy``。
+
+    domain 的 ``normalize_auto_universe`` 抛 ``StrategyContractViolation``；
+    这里转成应用契约错误，保留原 code / path / context，供路由统一 422。
+    """
+    try:
+        return normalize_auto_universe(value, path="/universe_policy")
+    except StrategyContractViolation as exc:
+        raise StrategyContractError(
+            422,
+            exc.code,
+            exc.message,
+            path=exc.path,
+            **exc.context,
+        ) from exc
+
+
 def template_plan(
     template: default_strategies.StrategyTemplate,
     universe: list[str] | None,
+    universe_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """常用模板 → STRATEGY_PLAN（source=form_generated，规则与模板一一对应）。"""
+    """常用模板 → STRATEGY_PLAN（source=form_generated，规则与模板一一对应）。
+
+    ``universe_policy`` 提供时生成 auto_turnover PLAN（与手选 ``universe``
+    严格互斥）；否则保持原 static symbols 生成逻辑与输出。
+    """
     evaluation = [timeframe for timeframe in template.supported_intervals if timeframe in SUPPORTED_TIMEFRAMES]
     if not evaluation:
         raise StrategyContractError(
@@ -254,11 +282,24 @@ def template_plan(
         )
     evaluation = list(dict.fromkeys(evaluation))
     execution = template_execution_timeframe(evaluation)
-    symbols = list(dict.fromkeys(universe or list(template.default_universe)))
+    universe_payload: dict[str, Any]
+    if universe_policy is not None:
+        if universe:
+            raise StrategyContractError(
+                422,
+                "UNIVERSE_TEMPLATE_CONFLICT",
+                "模板自动跟踪不能同时提交手选 universe；请仅提交 universe_policy",
+                path="/universe",
+                template_key=template.key,
+            )
+        universe_payload = normalize_template_universe_policy(universe_policy)
+    else:
+        symbols = list(dict.fromkeys(universe or list(template.default_universe)))
+        universe_payload = {"mode": "symbols", "symbols": symbols}
     return {
         "schema_version": 1,
         "source": "form_generated",
-        "universe": {"mode": "symbols", "symbols": symbols},
+        "universe": universe_payload,
         "timeframes": {"execution": execution, "evaluation": evaluation},
         "rules": [
             {
@@ -276,10 +317,15 @@ def prepare_template_contract(
     *,
     universe: list[str] | None,
     params: dict[str, Any] | None,
+    universe_policy: dict[str, Any] | None = None,
 ) -> PreparedContract:
-    """模板创建自动生成 PLAN + entrypoints（kind=CODE）。"""
+    """模板创建自动生成 PLAN + entrypoints（kind=CODE）。
+
+    ``universe_policy`` 非空时生成 auto_turnover PLAN；为空时 static 模板行为
+    与 payload 不变（默认品种仍来自模板）。参数/规则/时间周期始终由模板生成。
+    """
     merged = merge_template_params(template, params)
-    plan = template_plan(template, universe)
+    plan = template_plan(template, universe, universe_policy=universe_policy)
     entrypoint = strategy_class_name(template.code)
     if entrypoint is None:
         raise StrategyContractError(
@@ -385,6 +431,7 @@ __all__ = [
     "PreparedContract",
     "normalize_code_entrypoints",
     "normalize_strategy_mode",
+    "normalize_template_universe_policy",
     "parse_subscriptions",
     "plan_static_symbols",
     "plan_subscriptions",

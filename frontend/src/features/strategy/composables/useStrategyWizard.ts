@@ -16,7 +16,6 @@ import { NTag, useMessage, type TreeSelectOption } from "naive-ui";
 import { StrategyApiError, strategiesApi, type StrategyDetail, type StrategyTemplate } from "../../../api/strategies";
 import {
   ROLLING_FIELD_KEYS,
-  ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
   rollingPlanPreviewText,
   rollingPolicySummary,
   type RollingUniversePolicy,
@@ -189,7 +188,6 @@ export function useStrategyWizard() {
     return templates.value.find((item) => item.id === key) ?? null;
   });
   const isTemplate = computed(() => selectedTemplate.value !== null);
-  const templateAutoBlocked = computed(() => isTemplate.value && isAutoUniverse.value);
 
   const commonOptions = computed(() => [
     ...PRESET_LIST.map((value) => ({
@@ -339,8 +337,9 @@ export function useStrategyWizard() {
     }
     if (isTemplate.value) {
       const list = validateBasics({ name: name.value, universe: universe.value, universeMode: isAutoUniverse.value ? "auto" : "manual" });
-      if (isAutoUniverse.value) list.push(..._rollingIssues(), { step: 1, field: "universe_source", message: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT });
-      // 模板创建由后端从模板自动生成 PLAN + entrypoints（kind=CODE），前端不提交 PLAN。
+      if (isAutoUniverse.value) list.push(..._rollingIssues());
+      // 模板创建由后端从模板自动生成 PLAN + entrypoints（kind=CODE），前端不提交 PLAN；
+      // 自动来源只额外提交 universe_policy，由后端生成 auto_turnover PLAN。
       if (templateMissing.value.length > 0) {
         list.push({ step: 1, message: "该模板有参数缺少显示名称，暂时无法创建" });
       }
@@ -492,7 +491,9 @@ export function useStrategyWizard() {
     if (pointer.includes("/universe/window_trading_days")) return "window_trading_days";
     if (pointer.includes("/universe/min_avg_turnover_yuan")) return "min_avg_turnover_yuan";
     if (pointer.includes("/universe/eligibility_groups")) return "eligibility_groups";
-    if (pointer === "/universe" || pointer === "/plan/universe") return isAutoUniverse.value ? "universe_source" : "universe";
+    if (pointer === "/universe" || pointer === "/plan/universe" || pointer === "/universe_policy") {
+      return isAutoUniverse.value ? "universe_source" : "universe";
+    }
     if (pointer === "/name" || pointer === "/plan/name") return "name";
     if (pointer.includes("/timeframes/execution") || pointer.endsWith("/execution")) {
       return "execution";
@@ -548,11 +549,6 @@ export function useStrategyWizard() {
       if (first) await gotoIssue(first);
       return;
     }
-    if (isTemplate.value && isAutoUniverse.value) {
-      submitError.value = ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT;
-      await gotoIssue({ step: 1, field: "universe_source", message: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT });
-      return;
-    }
     submitting.value = true;
     try {
       let created: StrategyDetail;
@@ -574,10 +570,14 @@ export function useStrategyWizard() {
         const template = selectedTemplate.value;
         if (!template) throw new Error("请选择常用模板");
         const params = buildParamValues(templateFields.value, template.default_params, templateValues.value);
+        const autoPolicy = isAutoUniverse.value ? rolling.validPolicy.value : null;
+        if (isAutoUniverse.value && autoPolicy === null) throw new Error("请先完善自动跟踪条件");
         created = await strategiesApi.createFromTemplate({
           template_key: template.id,
           name: name.value.trim(),
-          universe: universe.value,
+          // 自动跟踪模板：只提交 universe_policy + 空 universe（不带手动 symbols）；
+          // 静态模板保持原 payload（手动 universe，不出现 universe_policy）。
+          ...(autoPolicy ? { universe: [], universe_policy: autoPolicy } : { universe: universe.value }),
           params,
         });
       } else {
@@ -643,9 +643,7 @@ export function useStrategyWizard() {
     isAutoUniverse,
     autoPolicySummary,
     autoPlanPreview,
-    templateAutoBlocked,
     setUniverseSource,
-    templateAutoUnsupportedText: ROLLING_TEMPLATE_AUTO_UNSUPPORTED_TEXT,
     liquidityNotice,
     instrumentTree,
     renderInstrumentLabel,

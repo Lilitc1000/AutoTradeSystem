@@ -25,14 +25,24 @@ async function ruE2eInstallWizardMocks(page: Page): Promise<WizardMockState> {
   await page.route(/\/api\/strategies\/(ir|plan)\/validate$/, (route) =>
     route.fulfill({ json: { valid: true, normalized_plan: {}, normalized_ir: {}, plan_hash: "abc123", compiled_hash: "def456", warnings: [] } }),
   );
+  const bodyPolicy = (body: Record<string, unknown> | undefined): Record<string, unknown> => {
+    const plan = body?.plan as { universe?: Record<string, unknown> } | undefined;
+    return (body?.universe_policy as Record<string, unknown> | undefined) ?? plan?.universe ?? { ...RU_E2E_POLICY };
+  };
   await page.route(/\/api\/strategies$/, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     const body = route.request().postDataJSON() as Record<string, unknown>;
     state.createBodies.push(body);
-    const plan = body.plan as { universe: Record<string, unknown> };
-    return route.fulfill({ json: ruE2eAutoDetail({ strategyId: "e2e-auto-strat", policy: plan.universe }) });
+    return route.fulfill({ json: ruE2eAutoDetail({ strategyId: "e2e-auto-strat", policy: bodyPolicy(body) }) });
   });
-  await page.route(/\/api\/strategies\/e2e-auto-strat$/, (route) => route.fulfill({ json: ruE2eAutoDetail({ strategyId: "e2e-auto-strat" }) }));
+  await page.route(/\/api\/strategies\/e2e-auto-strat$/, (route) =>
+    route.fulfill({
+      json: ruE2eAutoDetail({
+        strategyId: "e2e-auto-strat",
+        policy: bodyPolicy(state.createBodies[state.createBodies.length - 1]),
+      }),
+    }),
+  );
   await page.route(/\/api\/strategies\/instances$/, (route) => route.fulfill({ json: { instances: [] } }));
   await page.route(/\/api\/accounts(\?.*)?$/, (route) => route.fulfill({ json: { accounts: [] } }));
   return state;
@@ -137,7 +147,7 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     await expect(page.getByTestId("version-auto-tag")).toContainText("自动跟踪");
   });
 
-  test("模板 + 自动跟踪：明确提示暂不支持、阻断下一步且不发创建请求；切回手动恢复模板流程", async ({ page }) => {
+  test("模板 + 自动跟踪：提交 template_key + universe_policy + 空 universe，成功创建（不再阻断）", async ({ page }) => {
     await login(page);
     const state = await ruE2eInstallWizardMocks(page);
     await ruE2eOpenWizard(page, "E2E 模板自动来源");
@@ -151,18 +161,70 @@ test.describe("自动跟踪品种范围 · 新建策略向导", () => {
     const sourceGroup = page.getByTestId("wizard-universe-source");
     await sourceGroup.locator(".n-radio-button").filter({ hasText: "自动跟踪" }).click();
     await expect(page.getByTestId("rolling-preview-member-rb")).toBeVisible();
-    await expect(page.getByTestId("wizard-template-auto-unsupported")).toContainText("当前版本模板暂不支持自动跟踪");
+    await expect(page.getByTestId("rolling-preview-summary")).toContainText("共 2 个品种符合条件");
+    await expect(page.getByTestId("rolling-universe-fields")).toBeVisible();
 
-    await page.getByTestId("wizard-next").click();
-    await expect(page.getByTestId("wizard-issue-summary")).toContainText("当前版本模板暂不支持自动跟踪");
-    await expect(page.getByTestId("wizard-auto-universe")).toBeVisible();
-    expect(state.createBodies).toHaveLength(0);
-
-    await sourceGroup.locator(".n-radio-button").filter({ hasText: "手动选择" }).click();
-    await expect(page.getByTestId("wizard-template-auto-unsupported")).toHaveCount(0);
     await page.getByTestId("wizard-next").click();
     await expect(page.getByText("模板策略已内置规则与执行方式，本页不编辑阶段链；参数在下一步填写。")).toBeVisible();
-    await expect(page.getByText("E2E 趋势模板")).toBeVisible();
-    expect(state.createBodies).toHaveLength(0);
+    await expect(page.getByText("E2E 趋势模板").first()).toBeVisible();
+    await expect(page.getByText("品种来源")).toBeVisible();
+    await expect(page.getByText("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元").first()).toBeVisible();
+
+    await page.getByTestId("wizard-next").click();
+    await expect(page.getByTestId("wizard-confirm-tracking")).toContainText("散户可做 · 最近 20 个交易日日均成交额 ≥ 20 亿元");
+    await expect(page.getByTestId("wizard-confirm-reference")).toContainText("2 个（截至 2026-12-25，仅供参考，以生效名单为准）");
+
+    await page.getByTestId("wizard-submit").click();
+    await expect.poll(() => state.createBodies.length).toBe(1);
+    const body = state.createBodies[0];
+    expect(body).toMatchObject({ template_key: "e2e_trend_template", name: "E2E 模板自动来源", universe: [], params: {} });
+    expect(body.universe_policy).toEqual({ ...RU_E2E_POLICY, eligibility_groups: ["RETAIL"] });
+    expect(body).not.toHaveProperty("plan");
+    expect(body).not.toHaveProperty("mode");
+    expect(body).not.toHaveProperty("ir");
+    expect(body).not.toHaveProperty("source_code");
+    expect(JSON.stringify(body)).not.toContain('"symbols"');
+    await expect(page).toHaveURL(/\/strategies\/e2e-auto-strat$/);
+    await expect(page.getByTestId("strategy-auto-universe")).toBeVisible();
+    await expect(page.getByTestId("strategy-auto-gate-warning")).toHaveCount(0);
+  });
+
+  test("模板 + 自动跟踪：同模板单副本 409 按后端中文错误显示，不误报为自动条件错误", async ({ page }) => {
+    await login(page);
+    await ruE2eInstallWizardMocks(page);
+    let submitted = 0;
+    await page.route(/\/api\/strategies$/, (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      submitted += 1;
+      return route.fulfill({
+        status: 409,
+        json: {
+          detail: {
+            code: "TEMPLATE_INSTANCE_EXISTS",
+            message: "你已有该模板策略，请直接编辑或另建自定义策略",
+            context: { template_key: "e2e_trend_template" },
+          },
+        },
+      });
+    });
+    await ruE2eOpenWizard(page, "E2E 模板重复副本");
+
+    await page.getByTestId("wizard-common-source").locator(".n-base-selection").click();
+    const templateOption = page.locator(".n-base-select-option").filter({ hasText: "E2E 趋势模板" }).first();
+    await expect(templateOption).toBeVisible();
+    await templateOption.click();
+    await page.getByTestId("wizard-universe-source").locator(".n-radio-button").filter({ hasText: "自动跟踪" }).click();
+    await expect(page.getByTestId("rolling-preview-member-rb")).toBeVisible();
+
+    await page.getByTestId("wizard-next").click();
+    await page.getByTestId("wizard-next").click();
+    await expect(page.getByTestId("wizard-submit")).toBeVisible();
+    await page.getByTestId("wizard-submit").click();
+
+    await expect(page.getByTestId("wizard-submit-error")).toContainText("你已有该模板策略，请直接编辑或另建自定义策略");
+    await expect(page.getByTestId("wizard-submit")).toBeVisible();
+    await expect(page.getByText("自动跟踪条件无效")).toHaveCount(0);
+    expect(submitted).toBe(1);
+    await expect(page).toHaveURL(/\/strategies\/new$/);
   });
 });

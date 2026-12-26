@@ -56,9 +56,7 @@ const {
   isAutoUniverse,
   autoPolicySummary,
   autoPlanPreview,
-  templateAutoBlocked,
   setUniverseSource,
-  templateAutoUnsupportedText,
   liquidityNotice,
   instrumentTree,
   renderInstrumentLabel,
@@ -217,9 +215,6 @@ function onSourceChange(value: string | number | null): void {
                   <n-radio-button value="auto">自动跟踪</n-radio-button>
                 </n-radio-group>
                 <div class="field-hint">已选手动品种会保留；切回「手动选择」可继续使用。</div>
-                <n-alert v-if="templateAutoBlocked" type="warning" :bordered="false" class="liquidity-notice" data-testid="wizard-template-auto-unsupported">
-                  {{ templateAutoUnsupportedText }}
-                </n-alert>
               </div>
             </n-form-item>
 
