@@ -35,6 +35,7 @@ ROLL_STATUS_MANUAL_REQUIRED = "MANUAL_REQUIRED"
 
 # trigger_source（设计 §6.1）
 ROLL_TRIGGER_VALIDATED_EVENT = "validated_event"
+ROLL_TRIGGER_LIVE_PREOPEN = "live_preopen"
 ROLL_TRIGGER_MANUAL = "manual"
 ROLL_TRIGGER_BACKTEST = "backtest"
 

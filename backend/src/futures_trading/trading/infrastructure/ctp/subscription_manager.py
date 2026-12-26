@@ -845,6 +845,11 @@ def _configured_main_contract(symbol: str) -> str:
     return contract
 
 
+def live_main_contract(symbol: str) -> str:
+    """只读 TQ 快照里的真实主力合约（不回退本地配置）；盘前换月检测用。"""
+    return _tq_snapshot_main_contract(symbol) or ""
+
+
 def _default_main_contract(symbol: str) -> str:
     """品种 → 当前主力合约：TQ 快照优先，本地配置兜底（与 REST/trade_gateway 同口径）。
 

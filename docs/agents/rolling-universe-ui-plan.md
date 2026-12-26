@@ -2,7 +2,7 @@
 
 > 状态：已评审实现 + 复审通过，UI 签收通过（`7b15d4d` 重拍后亮色三张 + 5 项 P2 复核），实际迁移 `f0a1b2c3d4e5`；项目期设计页保留（2026-12-26）。范围：新建策略向导、策略详情/实例、实例监控、回测创建/列表/详情/扫描的品种范围 UI。依据：`docs/agents/ui.md`、`docs/agents/product.md`「用户可见文案规范」、`docs/features/{strategies,backtest,market}.md` 与前端现有实现。**引号内为可直接实现的用户可见文案**；内部键名、接口字段名只出现在实现小节，不上屏。新增术语须先由 product 入表。
 
-> 2026-12-26 模板入口决策：前端新建向导不再暴露模板选择或模板 auto 入口；「常用策略来源」仅保留三种预设（单周期 / 方向+触发 / 多阶段），模板仅用于新用户默认 seed 副本（R-22/R-24 内部）与后端兼容 API。本页涉及“模板作为向导来源”“模板 auto 可提交/模板创建携带自动条件”的段落均为历史设计记录，不在当前 UI 范围。
+> 2026-12-26 模板特性决策：前端新建向导不再暴露模板选择或模板 auto 入口；「常用策略来源」仅保留三种预设（单周期 / 方向+触发 / 多阶段）；模板 API/`template_key`/`source_template_key`/同模板单副本 409 已彻底移除，仅保留内部新用户默认 seed（普通 CODE 策略，无默认 tag/来源标记）。本页涉及“模板作为向导来源”“模板 auto 可提交/模板创建携带自动条件”的段落均为历史设计记录，不在当前 UI 范围。
 
 ## 1. 体验主线与术语
 
@@ -36,7 +36,7 @@
 在「策略名称」下先放「品种来源」单选（`n-radio-group`，`手动选择` / `自动跟踪`），再按选择渲染内容：
 
 - **手动选择**：现有 `n-tree-select` 与提示原样保留（含“默认勾选常用评级，可手动调整”与流动性过期提示）。
-- **自动跟踪**：隐藏树，显示「自动跟踪条件」、只读「评估与生效」说明与「参考名单」。三种创建方式（常用策略/模板、自定义代码、表单生成）都显示该开关；模板与代码策略同样可自动跟踪。**（历史设计；模板入口已按用户 2026-12-26 决策移除，当前仅三种预设与自定义代码，见文首注记。）**
+- **自动跟踪**：隐藏树，显示「自动跟踪条件」、只读「评估与生效」说明与「参考名单」。常用策略（三预设）/自定义代码/IR 表单都显示该开关，均可自动跟踪。**（历史设计：模板入口与模板 auto API 已按用户 2026-12-26 决策彻底移除，当前仅三预设与自定义代码，见文首注记。）**
 
 **切换与保留**：手动→自动不清空已选品种；自动→手动恢复原勾选与提示。切换不弹确认框，提示一句：“已选手动品种会保留；切回「手动选择」可继续使用。” 自动条件在切换中保留。两种来源的草稿只在当前页面内存活，刷新不保存；提交时只发送所选来源。默认选择手动，避免改变存量流程与默认勾选口径。**自动模式不读取、不沿用默认勾选品种，也不在评估失败或名单为空时回退到它们。**
 
@@ -175,7 +175,7 @@
 **strategy feature**（以下路径相对 `frontend/src/features/strategy/`）
 
 - `composables/useRollingUniverseDraft.ts`（新）：自动草稿默认值、与手动 `universeKeys` 互不清空、预览请求序号/取消、dirty 状态；避免继续膨胀 `useStrategyWizard.ts`。
-- `StrategyWizardView.vue`、`composables/useStrategyWizard.ts`：来源切换、字段/确认摘要、提交载荷（模板创建也必须携带自动条件）。**（历史设计：模板创建/auto 入口已按用户 2026-12-26 决策移除，当前前端不再提交模板。）**
+- `StrategyWizardView.vue`、`composables/useStrategyWizard.ts`：来源切换、字段/确认摘要、提交载荷（IR/CODE 均可携带自动条件）。**（历史设计：模板创建/auto 入口及 API 已按用户 2026-12-26 决策彻底移除。）**
 - `StrategyDetailView.vue`、`components/StrategyRulesTab.vue`、`lib/detail_display.ts`：只读跟踪条件、按模式生成摘要/标签、不拼接全部品种。
 - `components/StrategyInstanceModal.vue`、`composables/useStrategyInstances.ts`：自动版只读订阅区与创建载荷；手动版不变。
 - `components/StrategyMonitorTab.vue`、`composables/useStrategyInstances.ts`（以及实例 state 轮询入口）：加载/轮询名单状态、失败重试、渲染 `RollingUniverseMembers`。
@@ -187,11 +187,11 @@
 - `components/BacktestUniverseTimeline.vue`（新）、`composables/useBacktestDetail.ts`、`reportMeta.ts`、`api/backtest.ts`：逐日名单区块、图表品种并集、零成员空态、历史字段兜底。
 - 不新增跨 feature 依赖边；无新顶层目录则无需改 `frontend_boundaries.json`。注意体量 ratchet：新逻辑进新文件，不堆进 `ScanModal.vue`、`useStrategyWizard.ts`、`BacktestView.vue`。所有新 `.vue/.ts` 加中文头注释，无兼容 shim。
 
-**数据依赖（需 architect/backend 确认，前端不猜）**：① 策略版本中包含品种来源与跟踪条件；模板创建可接收条件（历史/后端兼容；前端向导不再提交模板）；② 预览接口返回数据截至日、计算时间、下一生效交易日、成员（含分组、窗口日均成交额）与数据不足排除项；③ 实例名单状态返回生效名单及生效日/数据截至日、待生效差异、仅平仓及退出进度、已释放时间、全局失败与零成员/无生效名单的区分；④ 回测任务返回模式标记与逐日（或可无损还原逐日的）名单/变更记录；⑤ 错误返回可映射的中文原因，至少区分历史数据不足、日历/数据不可用与参数非法。缺字段一律显式“不适用/不可用”，不能补零或回退。
+**数据依赖（需 architect/backend 确认，前端不猜）**：① 策略版本中包含品种来源与跟踪条件（仅 IR/CODE 的 `plan.universe`；模板 API 已移除）；② 预览接口返回数据截至日、计算时间、下一生效交易日、成员（含分组、窗口日均成交额）与数据不足排除项；③ 实例名单状态返回生效名单及生效日/数据截至日、待生效差异、仅平仓及退出进度、已释放时间、全局失败与零成员/无生效名单的区分；④ 回测任务返回模式标记与逐日（或可无损还原逐日的）名单/变更记录；⑤ 错误返回可映射的中文原因，至少区分历史数据不足、日历/数据不可用与参数非法。缺字段一律显式“不适用/不可用”，不能补零或回退。
 
 ## 7. 测试、UI 审计与文档
 
-- 单测：`frontend/tests/rolling_universe.spec.ts`（术语/金额/摘要/状态映射、无内部键泄漏）、`strategy_wizard_rolling_universe.spec.ts`（来源切换保留、校验、IR/CODE 载荷；模板入口已移除）、`strategy_auto_universe_monitor.spec.ts`（生效/待生效/仅平仓/释放/失败/空/零成员/旧字段）、`backtest_auto_universe.spec.ts`（创建隐藏树、列表/详情/时间线、扫描禁用、旧报告）；补 `strategy_create_form.spec.ts`、`backtest_scan.spec.ts` 的回归用例。E2E 用页面语义命名：`rolling_universe_wizard.spec.ts`、`rolling_universe_monitor.spec.ts`、`backtest_rolling_universe.spec.ts`（不得带批次号前缀；容器内 `bash scripts/test/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`）。`data-testid` 用 kebab-case（如 `wizard-universe-source`、`rolling-universe-preview`、`instance-universe-card`、`backtest-universe-timeline`、`scan-auto-disabled`）。
+- 单测：`frontend/tests/rolling_universe.spec.ts`（术语/金额/摘要/状态映射、无内部键泄漏）、`strategy_wizard_rolling_universe.spec.ts`（来源切换保留、校验、IR/CODE 载荷；模板 API/入口已移除）、`strategy_auto_universe_monitor.spec.ts`（生效/待生效/仅平仓/释放/失败/空/零成员/旧字段）、`backtest_auto_universe.spec.ts`（创建隐藏树、列表/详情/时间线、扫描禁用、旧报告）；补 `strategy_create_form.spec.ts`、`backtest_scan.spec.ts` 的回归用例。E2E 用页面语义命名：`rolling_universe_wizard.spec.ts`、`rolling_universe_monitor.spec.ts`、`backtest_rolling_universe.spec.ts`（不得带批次号前缀；容器内 `bash scripts/test/run_e2e.sh npx playwright test tests/e2e/<spec>.ts`）。`data-testid` 用 kebab-case（如 `wizard-universe-source`、`rolling-universe-preview`、`instance-universe-card`、`backtest-universe-timeline`、`scan-auto-disabled`）。
 - 体验走查（ui 出清单、test 执行）：手动选择→自动→改条件→预览更新/过期→确认创建；自动版本切回手动草稿仍在；预览失败仍能创建；自动实例创建（无订阅编辑）并启动；评估失败时监控阻断与恢复后状态；仅平仓→已释放订阅；零成员；回测自动策略创建→详情逐日名单→扫描禁用；旧回测详情不出现新术语；参考名单/空/错误状态键盘与窄屏可达。
 - 验收边界：验证/验收用回测的结束日期不超过 2025-12-31；参考名单与当前数据预览可用当前日期；不得为通过验收改阈值或名单，也不得把研究封存日期硬编码进产品日期控件。
 - 文档：`docs/agents/product.md` 先把 §1 术语与内部禁用词入表（并确认“退出中（仅平仓）”与既有“退出中（保护执行）”的区分）；`docs/features/strategies.md` 更新向导/详情/实例/监控；`docs/features/backtest.md` 更新自动回测、逐日名单、扫描禁用与历史报告；`docs/features/market.md` 仅在分组说明变化时同步；`docs/agents/ui.md` 登记本页文案/截图矩阵引用。`frontend.md` 若有新测试/E2E 规则再同步。
@@ -201,7 +201,7 @@
 1. **存量手动策略能否原地改为自动跟踪**：建议 v1 仅“新建策略向导”可选自动跟踪，存量手动策略保持手动（计划哈希不变）；要自动跟踪须新建策略。若用户期望在原策略上改，需新增“带新跟踪条件的新版本”流程与 UI，属于范围变更。
 2. **启用时点门槛**：建议参考名单不可用不阻止创建，首次成功评估后才生成生效名单、之前不开仓；若产品要求名单未就绪则拒绝创建，需要不同的错误态与后端校验。
 3. **自动跟踪回测是否强制起止日期**：建议强制（首次生效日与区间清晰）；若允许留空“全部历史”，需要明确定义初始生效日并在 UI/报告展示。
-4. **常用策略模板/代码策略（历史设计，已按用户 2026-12-26 决策收敛）**：模板 auto 入口已从前端移除，模板仅 seed/后端兼容 API；不再占默认用户路径。自定义代码的“写死品种不覆盖跟踪条件”仍必须有运行时适配器保证，否则不得使用该文案。
+4. **自定义代码/IR 策略（历史设计，已按用户 2026-12-26 决策收敛）**：模板 API/入口及模板 auto 已彻底移除，仅保留内部新用户默认 seed（普通 CODE 策略）；不再占默认用户路径。自定义代码的“写死品种不覆盖跟踪条件”仍必须有运行时适配器保证，否则不得使用该文案。
 5. **保存新版本时是否允许修改跟踪条件**：建议 v1 沿用当前版本条件、只读；改条件需新建策略。若允许修改，需要版本级条件编辑入口与明确回显，本文未设计该入口。
 6. **术语确认**：`品种来源`、`自动跟踪`、`跟踪条件`、`跟踪名单`、`准入分组`、`参考名单`、`当前生效名单`、`待生效名单`、`仅平仓`、`退出中（仅平仓）`、`订阅已释放`、`评估未生效` 需 product 入表后再实现；尤其是“退出中”已有“退出中（保护执行）”译名，必须带限定语区分。
 7. **默认来源**：建议保持“手动选择”为默认，避免存量向导默认勾选与心理模型突变；自动跟踪为显式选择。

@@ -15,7 +15,8 @@
   不中止整轮检测。
 - 检测水位/幂等（设计页 D2）：``run_detection`` 以 ``audit_log`` 的
   ``roll.checked``（normal 用 ``roll:checked:{day}``，replay 用
-  ``roll:checked:{day}:replay``）作为入口水位；同一模式重复调用直接返回，
+  ``roll:checked:{day}:replay``，preopen 用 ``roll:checked:{day}:preopen``）
+  作为入口水位；同一模式重复调用直接返回，
   观察/风险/计划各自保留原有 dedup。``mode="replay"`` 只写观察/审计、不创建
   计划（历史缺水位补判入口；当前不自动扫描历史日、不写生产 DB）。
 
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -60,6 +62,7 @@ from ...domain.roll_policy import (
     ROLL_LEG_TYPE_PROTECTIVE_CANCEL,
     ROLL_LEG_TYPE_PROTECTIVE_REBUILD,
     ROLL_STATUS_MANUAL_REQUIRED,
+    ROLL_TRIGGER_LIVE_PREOPEN,
     ROLL_TRIGGER_MANUAL,
     ROLL_TRIGGER_VALIDATED_EVENT,
     CloseLegPlan,
@@ -90,6 +93,7 @@ from .detector import (
     DetectionReport,
     RollCandidate,
     RollObservation,
+    ValidatedRollEvent,
     detect,
     evaluate_manual_candidate,
 )
@@ -104,11 +108,15 @@ AUDIT_OBSERVED = "roll.observed"
 AUDIT_DEFERRED = "roll.deferred"
 AUDIT_MANUAL_REQUIRED = "roll.manual_required"
 AUDIT_CHECKED = "roll.checked"
+# 异常标记：正常盘前计划为空；盘前漏检后 16:30 补检 / 首段后 grace 补检需显式标记。
+ABNORMAL_PREOPEN_MISSED_FALLBACK = "PREOPEN_MISSED_FALLBACK"
+ABNORMAL_PREOPEN_LATE = "PREOPEN_LATE_AFTER_FIRST_BAR"
 
 # 检测模式：normal 建计划；replay 只写观察/审计、不创建计划。
 MODE_NORMAL = "normal"
 MODE_REPLAY = "replay"
-DETECTION_MODES = (MODE_NORMAL, MODE_REPLAY)
+MODE_PREOPEN = "preopen"
+DETECTION_MODES = (MODE_NORMAL, MODE_REPLAY, MODE_PREOPEN)
 OBS_REPLAY_ONLY = "REPLAY_ONLY"
 
 # 风险事件（设计 §12；ROLL_DETECTION_FAILED 用于维护流程异常）。
@@ -424,16 +432,31 @@ def _evaluate_candidate(candidate: RollCandidate) -> CandidateEvaluation:
     )
 
 
+def _detection_trigger_source(mode: str) -> str:
+    return ROLL_TRIGGER_LIVE_PREOPEN if mode == MODE_PREOPEN else ROLL_TRIGGER_VALIDATED_EVENT
+
+
+def _detection_abnormal_reason(mode: str, event_ts: datetime, moment: datetime) -> str | None:
+    """返回自动检测计划的异常标记；盘前按期前/首段前建计划返回空。"""
+    if mode == MODE_NORMAL:
+        return ABNORMAL_PREOPEN_MISSED_FALLBACK
+    if mode == MODE_PREOPEN and moment >= event_ts:
+        return ABNORMAL_PREOPEN_LATE
+    return None
+
+
 async def create_or_reuse_plan(
     candidate: RollCandidate,
     *,
     now: datetime | None = None,
     trigger_source: str = ROLL_TRIGGER_VALIDATED_EVENT,
+    abnormal_reason: str | None = None,
     actor: str = "system",
 ) -> PlanOutcome:
     """创建或复用计划；只落状态与腿，不发单（INV-ROLL-2/12/21）。
 
-    ``trigger_source`` 区分自动检测（validated_event）与手工/运维入口（manual）。
+    ``trigger_source`` 区分盘前实时检测（live_preopen）、盘后补检（validated_event）
+    与手工/运维入口（manual）；``abnormal_reason`` 仅在新计划创建时落库，复用不改写。
     """
     moment = now or now_cst()
     evaluation = _evaluate_candidate(candidate)
@@ -470,6 +493,7 @@ async def create_or_reuse_plan(
             new_contract=candidate.new_contract,
             direction=candidate.direction.value,
             trigger_source=trigger_source,
+            abnormal_reason=abnormal_reason,
             status=status,
             ownership_kind=_ownership_kind(decision),
             planned_qty=Decimal(decision.planned_qty),
@@ -529,6 +553,7 @@ async def create_or_reuse_plan(
             reduced_qty=str(decision.reduced_qty),
             blocked_reasons=list(reasons),
             trigger_source=trigger_source,
+            abnormal_reason=abnormal_reason,
             deferred=decision.deferred,
             executable=decision.executable,
         )
@@ -637,6 +662,7 @@ def _plan_view(
         "new_contract": plan.new_contract,
         "direction": plan.direction,
         "trigger_source": plan.trigger_source,
+        "abnormal_reason": plan.abnormal_reason,
         "status": plan.status,
         "ownership_kind": plan.ownership_kind,
         "planned_qty": str(plan.planned_qty),
@@ -1099,9 +1125,13 @@ async def record_detection_failure(day: date, error: str) -> None:
 
 
 def _checked_dedup_key(day: date, mode: str) -> str:
-    """检测水位 dedup_key；replay 独立水位，避免历史补判抑制当日 normal 检测。"""
+    """检测水位 dedup_key；replay/preopen 独立水位，互不抑制 normal 检测。"""
     base = f"roll:checked:{day.isoformat()}"
-    return f"{base}:replay" if mode == MODE_REPLAY else base
+    if mode == MODE_REPLAY:
+        return f"{base}:replay"
+    if mode == MODE_PREOPEN:
+        return f"{base}:preopen"
+    return base
 
 
 async def _has_checked_watermark(day: date, mode: str) -> bool:
@@ -1131,11 +1161,13 @@ async def run_detection(
     refresh_ok: bool = True,
     event_path: str | None = None,
     mode: str = MODE_NORMAL,
+    events: Sequence[ValidatedRollEvent] | None = None,
 ) -> dict[str, Any]:
-    """维护入口：刷新成功后检测并落计划；刷新失败只写 P1，不判定。
+    """检测并落计划入口；``mode=normal``（16:30 维护）或 ``preopen``（首段前 live）。
 
-    ``mode="replay"`` 只写观察/审计、不创建计划（历史缺水位补判入口，当前不
-    自动扫描历史日）；同一 day/mode 已存在 ``roll.checked`` 水位时直接跳过（幂等）。
+    ``mode="replay"`` 只写观察/审计、不创建计划；``events`` 显式传入时用于
+    盘前实时事件，不读 validated 文件；同一 day/mode 已存在 ``roll.checked``
+    水位时直接跳过（幂等）。``preopen`` 与 ``normal`` 水位独立，16:30 仍可兜底。
     """
     if mode not in DETECTION_MODES:
         raise ValidationError(f"未知换月检测模式 {mode!r}（只允许 {','.join(DETECTION_MODES)}）")
@@ -1161,7 +1193,7 @@ async def run_detection(
         logger.info("换月检测跳过（day=%s mode=%s 已有水位，幂等）", day.isoformat(), mode)
         return summary
 
-    report: DetectionReport = await detect(day, event_path=event_path)
+    report: DetectionReport = await detect(day, event_path=event_path, events=events)
     summary["events"] = report.events_considered
     # 文件级 validated 不可用不算完成；单行/单 symbol 脏事件不阻断其它品种。
     watermark_ok = not any(err.startswith(("validated_missing:", "validated_invalid:")) for err in report.event_errors)
@@ -1193,10 +1225,17 @@ async def run_detection(
             )
             summary["observations"] += 1
     else:
+        detection_moment = now_cst()
+        mode_trigger = _detection_trigger_source(mode)
         for candidate in report.candidates:
+            abnormal_reason = _detection_abnormal_reason(mode, candidate.event_ts, detection_moment)
             # 单账号/品种异常不得中止整轮：记录失败事件后继续其它候选。
             try:
-                outcome = await create_or_reuse_plan(candidate)
+                outcome = await create_or_reuse_plan(
+                    candidate,
+                    trigger_source=mode_trigger,
+                    abnormal_reason=abnormal_reason,
+                )
             except Exception as exc:  # noqa: BLE001 - 隔离单候选异常，继续检测
                 summary["failed"] += 1
                 await record_plan_failure(candidate, str(exc), day=day)
@@ -1222,6 +1261,8 @@ async def run_detection(
 
 
 __all__ = [
+    "ABNORMAL_PREOPEN_LATE",
+    "ABNORMAL_PREOPEN_MISSED_FALLBACK",
     "AUDIT_CHECKED",
     "AUDIT_DEFERRED",
     "AUDIT_DETECTED",
@@ -1230,6 +1271,7 @@ __all__ = [
     "AUDIT_PRECHECK_BLOCKED",
     "DETECTION_MODES",
     "MODE_NORMAL",
+    "MODE_PREOPEN",
     "MODE_REPLAY",
     "OBS_REPLAY_ONLY",
     "PlanOutcome",

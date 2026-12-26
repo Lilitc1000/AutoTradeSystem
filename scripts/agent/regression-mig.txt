@@ -8,6 +8,7 @@ tests/persistence/test_ctp_session_profile_migration.py
 tests/persistence/test_ctp_session_profile_day_only_migration.py
 tests/persistence/test_manual_close_migration.py
 tests/persistence/test_roll_plans_migration.py
+tests/persistence/test_roll_plan_abnormal_reason_migration.py
 tests/persistence/test_null_account_partial_unique_migration.py
 tests/persistence/test_drop_trades_legacy_trade_id_migration.py
 tests/persistence/test_order_amend_intents_migration.py

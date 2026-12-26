@@ -54,6 +54,7 @@ def test_all_steps_ok_runs_in_order() -> None:
         "scripts/data/repair_bar_contract_labels.py",
         "scripts/data/repair_bar_series.py",
         "scripts/data/lifecycle.py",
+        "scripts/data/rebuild_roll_events_canonical.py",
         "scripts/data/verify_data.py",
     ]
     assert "--future-only" in steps[1]

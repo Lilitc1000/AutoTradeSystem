@@ -229,9 +229,11 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     返回 ``True`` 表示刷新成功或无需刷新（沿用旧 validated，由 detector 只判定
     当日事件；旧历史 unverified 不重评）。
 
-    refresh_roll_data.py 内部继续执行 TQ 日线换月事件与 validate；无凭证/校验失败时
-    编排自身保留旧 `roll_events.json`/`roll_events_validated.json`。仅凭退出码会
-    把内部 `roll_map=SKIP` 误报成 OK，因此通过 `--status-json` 读取并透传各子步骤
+    refresh_roll_data.py 内部继续执行 TQ 日线换月事件与 validate；传
+    ``--no-validated-write`` 后不写 validated（canonical 由后续独立重建步骤写），
+    避免 TQ 事件整品种覆盖 canonical。无凭证/校验失败时编排自身保留旧
+    `roll_events.json`/`roll_events_validated.json`。仅凭退出码会把内部
+    `roll_map=SKIP` 误报成 OK，因此通过 `--status-json` 读取并透传各子步骤
     真实状态；`validate_unverified>0` 也视为硬失败（子进程可能退出 0）。
     本进程不读取 TQ 凭证。
     """
@@ -245,7 +247,7 @@ def _refresh_roll_map(runner: Callable[[list[str]], bool], today: date) -> bool:
     status_path.unlink(missing_ok=True)
     status: dict[str, object] = {}
     try:
-        ok = runner(["python3", ROLL_MAP_SCRIPT, "--status-json", str(status_path)])
+        ok = runner(["python3", ROLL_MAP_SCRIPT, "--status-json", str(status_path), "--no-validated-write"])
         status = _read_refresh_status(status_path)
     finally:
         status_path.unlink(missing_ok=True)
@@ -1048,7 +1050,10 @@ def daily_maintenance(
     results["lifecycle"] = runner(
         ["python3", "scripts/data/lifecycle.py", "--interval", "min1", "--days", "7", "--apply"]
     )
-    # 8) 数据质量自动校验（不依赖人工复查——问题清单进日志）
+    # 8) canonical 换月事实表重建（mainmap + 最新 1m；覆盖全历史，确保 maintenance
+    #    的 TQ staging 绝不直接写 validated）。失败则 core_ok=False，跳过 roll_detect。
+    results["roll_canonical"] = runner(["python3", "scripts/data/rebuild_roll_events_canonical.py", "--apply"])
+    # 9) 数据质量自动校验（不依赖人工复查——问题清单进日志）
     results["verify"] = runner(["python3", "scripts/data/verify_data.py", "--cross"])
     # 滚动名单维护水位：core finalize/build + 内容门禁后数据已 final，即使 verify 失败也写
     # marker（verify_ok 记录真实结果）；仅原子写 marker，不改变 bar finalize/维护结论。

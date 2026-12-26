@@ -1,4 +1,4 @@
-"""换月检测：读 16:30 validated 事件 → 按账号评估可计划性。
+"""换月检测：读 canonical 或首段前实时事件 → 按账号评估可计划性。
 
 边界（设计 §4/§5/§14.1）：
 - **只读**：不建计划、不发单、不改保护单/ownership；计划落库在 ``service``。
@@ -10,7 +10,8 @@
   ``(symbol, old, new, ts)`` 去重；同品种同日出现多条矛盾 ``(old,new)`` 时
   不猜，只写观察/风险并由 service 转人工（设计 §4.2）。
 - 事件窗口：按**交易日**归属 ``event_trading_day(event.event_ts) == day``
-  （``day`` 即 maintenance 的最近已收盘交易日；21:00 夜盘归下一交易日）。
+  （``day`` 是待检测的换月交易日；21:00 夜盘归下一交易日）。16:30 normal 用
+  validated 事件，首段前 preopen 用主映射/实时快照事件，共用本检测。
   旧事件不每日重评——否则账号仓位变化后旧事件会作用于新开仓；判定失败当日不补判历史事件。
 - 主力一致性（设计 §4.1）：每条 verified 事件建计划前必须与轻量主力解析器
   （TQ 快照 → ``data/main_contracts.json``，与 ``application.market_data.resolve``
@@ -781,10 +782,18 @@ async def detect(
     day: date,
     *,
     event_path: str | Path | None = None,
+    events: Sequence[ValidatedRollEvent] | None = None,
 ) -> DetectionReport:
-    """执行一次检测（只读）。``day`` 为 maintenance 判定日。"""
-    events, event_errors = load_validated_events(event_path)
-    window = _latest_events(events, day)
+    """执行一次检测（只读）。``day`` 为维护判定日或盘前实时事件日。
+
+    ``events`` 显式传入时用于盘前 live 事件，不读 validated 文件；缺省仍读
+    canonical ``roll_events_validated.json``。
+    """
+    if events is None:
+        loaded, event_errors = load_validated_events(event_path)
+    else:
+        loaded, event_errors = list(events), ()
+    window = _latest_events(loaded, day)
     conflicts = _conflicted_symbols(window)
     main_contracts: dict[str, str] = {}
     accounts, accounts_error = await _runtime_accounts()

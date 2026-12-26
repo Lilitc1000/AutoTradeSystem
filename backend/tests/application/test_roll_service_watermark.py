@@ -174,12 +174,12 @@ class TestWatermarkIncomplete:
         real_create = service.create_or_reuse_plan
         attempts = 0
 
-        async def _flaky_create(item: RollCandidate):
+        async def _flaky_create(item: RollCandidate, **kwargs: Any):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
                 raise RuntimeError("transient create failure")
-            return await real_create(item)
+            return await real_create(item, **kwargs)
 
         _wm_install_detect(monkeypatch, [report, report])
         monkeypatch.setattr(service, "create_or_reuse_plan", _flaky_create)

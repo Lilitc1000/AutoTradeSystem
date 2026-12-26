@@ -260,7 +260,8 @@ async def test_downgrade_fail_closed_with_snapshot_row_then_empty_drop_and_recre
     url = resolve_test_db_url()
     await _ru_mig_insert_snapshot(url)
 
-    blocked = _alembic("downgrade", "-1", url=url)
+    # 显式降到本迁移的上一 revision：head 之后新增迁移时，"-1" 只会降最新迁移。
+    blocked = _alembic("downgrade", _PREVIOUS_REVISION, url=url)
     assert blocked.returncode != 0
     assert (
         "Rolling Universe" in f"{blocked.stdout}\n{blocked.stderr}" or "拒绝" in f"{blocked.stdout}\n{blocked.stderr}"
@@ -273,7 +274,7 @@ async def test_downgrade_fail_closed_with_snapshot_row_then_empty_drop_and_recre
     assert int(rows[0][0]) == 1
 
     await _execute(url, "DELETE FROM universe_snapshots")
-    _alembic_ok("downgrade", "-1", url=url)
+    _alembic_ok("downgrade", _PREVIOUS_REVISION, url=url)
     assert await _ru_mig_current_revision(url) == _PREVIOUS_REVISION
     for table in _TABLES:
         assert await _ru_mig_table_exists(url, table) is False

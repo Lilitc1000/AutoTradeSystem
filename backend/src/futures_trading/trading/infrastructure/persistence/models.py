@@ -1157,6 +1157,7 @@ class RollPlan(Base):
     new_contract: Mapped[str] = mapped_column(String(32), nullable=False)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     trigger_source: Mapped[str] = mapped_column(String(24), nullable=False)
+    abnormal_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="DETECTED", index=True)
     ownership_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     planned_qty: Mapped[Decimal] = mapped_column(QTY, nullable=False, default=Decimal("0"))
@@ -1186,7 +1187,7 @@ class RollPlan(Base):
     __table_args__ = (
         CheckConstraint(f"status IN ({_sql_in(ROLL_PLAN_STATUSES)})", name="status"),
         CheckConstraint(
-            "trigger_source IN ('validated_event', 'manual', 'backtest')",
+            "trigger_source IN ('validated_event', 'live_preopen', 'manual', 'backtest')",
             name="trigger_source",
         ),
         CheckConstraint(

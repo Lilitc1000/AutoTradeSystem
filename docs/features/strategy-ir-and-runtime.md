@@ -128,7 +128,7 @@ IR 不把周期写成固定角色，而是：
 | INV-PLAN-01 | 所有新建策略版本（`IR`/`CODE`）必须有 `STRATEGY_PLAN`；缺失 422 `PLAN_MISSING`，不得以 IR/universe 字段隐式代替或自动补空。 |
 | INV-PLAN-02 | PLAN 顶层固定 `schema_version/universe/timeframes/rules`；`schema_version=1`，未知版本 422 `PLAN_SCHEMA_VERSION_UNSUPPORTED`。 |
 | INV-PLAN-03 | PLAN **不参与执行**：实例创建时把 PLAN/IR 的 universe/timeframes/execution 校验后复制为 `runtime_config` 快照；运行时、回测引擎、风控只读 `runtime_config`，不得在评估时解析 PLAN 产生信号/状态/订单。PLAN 与执行结果不一致时以 IR/代码执行路径为准，并写 `PLAN_DRIFT` 告警，不得反向修改执行。 |
-| INV-PLAN-04 | 保存时基本校验必过：`universe` 非空且 symbol 已注册；`timeframes.evaluation` 非空且周期受支持；`execution` ∈ `{1m,3m,5m,15m}`（IR/模板；CODE `custom_code` 额外允许 `30m`，用于 30m 执行研究）且不大于 `min(evaluation)`；`rules` 非空、`rule.id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；每条 rule 的 `name/summary` 非空、`execution.timeframe` 与顶层一致、`mode` 仅 `next_open`。任一失败 422 `PLAN_INVALID`/`PLAN_DUPLICATE_RULE_ID`/`PLAN_TIMEFRAME_INVALID`，整体不写库。 |
+| INV-PLAN-04 | 保存时基本校验必过：`universe` 非空且 symbol 已注册；`timeframes.evaluation` 非空且周期受支持；`execution` ∈ `{1m,3m,5m,15m}`（IR；CODE `custom_code` 额外允许 `30m`，用于 30m 执行研究）且不大于 `min(evaluation)`；`rules` 非空、`rule.id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；每条 rule 的 `name/summary` 非空、`execution.timeframe` 与顶层一致、`mode` 仅 `next_open`。任一失败 422 `PLAN_INVALID`/`PLAN_DUPLICATE_RULE_ID`/`PLAN_TIMEFRAME_INVALID`，整体不写库。 |
 | INV-PLAN-05 | PLAN 与执行路径必须一一对应：`IR` 的 PLAN rule id 集合 = IR rule id 集合，且 universe/timeframes/execution 完全一致；`CODE` 的 PLAN rule id 集合 = `code.entrypoints` key 集合。不一致 422 `PLAN_RULE_MISMATCH`，不得仅告警。 |
 | INV-PLAN-06 | PLAN 是版本不可变快照：写入后修改只能新增版本；实例创建时冻结 `plan_snapshot/plan_hash`；报告/监控读取快照，不回读当前策略名或最新 PLAN。 |
 | INV-PLAN-07 | PLAN 与 `PARAM_SCHEMA` 分工固定：PLAN 只描述策略结构、规则标识、人类可读摘要与执行周期；参数 key/类型/默认值/范围/label 只能由 `PARAM_SCHEMA` 定义，PLAN 不得定义参数类型或作为参数校验来源。 |
@@ -280,7 +280,7 @@ PLAN 是版本级独立契约，**不是 IR 的子对象**，也不参与信号/
 基本校验（保存时，fail-closed）：
 
 1. `universe` 为 `symbols`（非空、symbol 已注册且非 NO_SOURCE）或 `auto_turnover`（7 键 policy、缺省值规范化时物化、auto/static 严格互斥，见 §16）；`timeframes.evaluation` 非空且周期受支持。
-2. `execution` ∈ `{1m,3m,5m,15m}`（IR/模板；CODE `custom_code` 额外允许 `30m`，仍须不大于 `min(evaluation)`）。
+2. `execution` ∈ `{1m,3m,5m,15m}`（IR；CODE `custom_code` 额外允许 `30m`，仍须不大于 `min(evaluation)`）。
 3. `rules` 非空、≤64；`id` 唯一且匹配 `^[a-z][a-z0-9_]{1,63}$`；`name/summary` 非空。
 4. 每条 rule 的 `execution.timeframe` = 顶层 `execution`，`mode=next_open`。
 5. `IR`：PLAN 与 IR 的 rule id 集合、universe、timeframes 完全一致（auto 的 universe 必须与 PLAN 规范化对象全字段相等）；`CODE`：PLAN rule id 集合 = `code.entrypoints` key 集合。
@@ -889,7 +889,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 `LEGACY_STRATEGY_RETIRED`、`LEGACY_BACKTEST_READONLY`、`EXECUTION_CAPABILITY_UNAVAILABLE`、
 `UNIVERSE_POLICY_INVALID`、`UNIVERSE_GROUP_UNSUPPORTED`、`UNIVERSE_WINDOW_INVALID`、`UNIVERSE_THRESHOLD_INVALID`、
 `UNIVERSE_AS_OF_INVALID`、`UNIVERSE_DATA_NOT_READY`、`UNIVERSE_DATA_UNAVAILABLE`、`UNIVERSE_CATALOG_UNAVAILABLE`、
-`UNIVERSE_SUBSCRIPTIONS_DERIVED`、`UNIVERSE_NOT_APPLICABLE`、`UNIVERSE_SNAPSHOT_NOT_FOUND`、`UNIVERSE_TEMPLATE_CONFLICT`（§16）。
+`UNIVERSE_SUBSCRIPTIONS_DERIVED`、`UNIVERSE_NOT_APPLICABLE`、`UNIVERSE_SNAPSHOT_NOT_FOUND`（§16）。
 
 ### 8.5 回测时间线
 
@@ -1114,16 +1114,11 @@ v1 预设清单（实现批可增，但必须有 version）：
 }
 ```
 
-- `mode`：`template`（后端模板兼容分支，原 R-24 模板表单；**前端新建向导已移除模板入口、不再调用**）/`ir`（常用策略预设表单生成 IR）/`custom_code`（自定义代码）。`template` 写 `kind=CODE`（模板生成 PLAN + code/entrypoints）；`ir` 写 `kind=IR`；`custom_code` 写 `kind=CODE`。
+- `mode`：`ir`（常用策略预设表单生成 IR）/`custom_code`（自定义代码）。`ir` 写 `kind=IR`；`custom_code` 写 `kind=CODE`。`mode=template` 已移除，422 `INVALID_STRATEGY_MODE`；`StrategyCreate`（`extra="forbid"`）拒绝未知字段（含已移除的 `template_key`/顶层 `universe_policy`，422）。
 - `IR`：`plan` 必填（可由表单自动生成后提交）；`ir` 必填；`code` 必须为空。后端校验 PLAN 与 IR 一致后编译。
 - `CODE`：`plan` 必填（用户声明，`source=custom_code`）；`code.entrypoints` 必填且 key 集合 = PLAN rule id；无 IR。
-- `template_key`（后端模板兼容/内部 seed 路径，无 `mode` 或 `mode=TEMPLATE`；**非前端新建入口**）：服务端从模板生成 `kind=CODE` 的 PLAN/code/entrypoints。请求可选 `universe_policy`（auto_turnover policy，字段同 `plan.universe`）：
-  - 提供时生成 `plan.source=form_generated`、`plan.universe=<规范化 auto policy>`、无 `symbols`；模板的规则 id/名称/周期/默认参数/源码仍由模板生成；`params` 可覆盖模板默认值。
-  - **自动模式不得同时提交手选品种**：`universe` 必须省略或 `[]`；非空 → 422 `UNIVERSE_TEMPLATE_CONFLICT`（path `/universe`）。`plan/ir/code/source_code` 与模板同传仍是既有 422 `TEMPLATE_CODE_CONFLICT`（即使同时带 `universe_policy`）。
-  - `universe_policy` 缺省/`null` 时 static 模板行为与 payload 不变（`universe` 缺省仍用模板 `default_universe`；显式列表仍规范化）；不会生成 auto 标记。
-  - `universe_policy` 只允许模板创建；`mode=IR/CODE` 或自定义 CODE 请求顶层带该字段 → 422 `UNIVERSE_POLICY_INVALID`（path `/universe_policy`），IR/CODE 的 auto policy 只能写在 `plan.universe`。
-  - 响应除既有字段外带 `universe_mode=auto_turnover`、`universe_policy`、`policy_hash`、`dynamic_required_data=true`（`plan`/版本行同带）；`universe=[]`（auto 无静态品种）；static 响应保持 `universe_mode=symbols`、`universe_policy=null`、`dynamic_required_data=false`。写入前仍走 `validate_plan_payload`（mode=custom_code + entrypoints）与真实 dry-run（合成 `rb/i/TA` 标记 active）；生成后的自动 PLAN 送 `POST /api/strategies/plan/validate` 时返回 `required_data=[]`、`dynamic_required_data=true` 与相同 `policy_hash`/`plan_hash`。
-  - 自动 policy 的 422 码/path 与 §16.1 相同，但请求字段路径为 `/universe_policy/...`（如 window 越界 → `UNIVERSE_WINDOW_INVALID` / `/universe_policy/window_trading_days`；缺 `mode` → `UNIVERSE_POLICY_INVALID` / `/universe_policy/mode`）。
+- 品种来源以 `plan.universe` 为准（static `symbols` 或 auto_turnover policy，§16.1）；auto policy 只能写在 `plan.universe`，顶层 `universe_policy` 不再接受。
+- 模板创建/`template_key`/`source_template_key` 与同模板单副本 409 已移除（§16.8）；新用户默认策略由内部 seed 生成普通 CODE 策略（`default_strategies.py` + `prepare_default_strategy_contract`），无模板语义。
 - 返回：`strategy_id/version/kind/plan_hash/plan/ir_schema_version/compiled_hash/normalized_ir(仅 IR)`；auto 另带 `universe_mode/universe_policy/policy_hash/dynamic_required_data`。
 - `POST /api/strategies/{id}/versions` 同样接受 `plan + (ir|code)`；`LEGACY` 版本不能作为新版本基底。
 - 任何 `kind=LEGACY` 创建请求返回 422 `LEGACY_STRATEGY_RETIRED`。
@@ -1355,7 +1350,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 ## 16. Rolling Universe（自动跟踪品种范围）— 当前行为契约
 
-> 范围：policy/hash、strict resolver/preview、快照与实例状态、SDK 只读视图、auto dry-run 合成样本（§16.1–16.5）；自动回测/逐日门禁、实盘调度/预置/边界应用/exit-only/订阅释放与前端接入（§16.6）；已知限制/风险（§16.7）；模板自动跟踪（§16.8，仅后端兼容/seed 内部，非前端入口）。用户可见行为见 `strategies.md`/`backtest.md`，后台进程见 `system-data-strategy.md`；剩余验收/部署项统一见 `docs/backlog.md §5` Q-09。旧 static `symbols` 计划的规范化/hash/回测/报告/扫描及 LEGACY 只读路径逐位不变。
+> 范围：policy/hash、strict resolver/preview、快照与实例状态、SDK 只读视图、auto dry-run 合成样本（§16.1–16.5）；自动回测/逐日门禁、实盘调度/预置/边界应用/exit-only/订阅释放与前端接入（§16.6）；已知限制/风险（§16.7）；模板特性移除记录（§16.8）。用户可见行为见 `strategies.md`/`backtest.md`，后台进程见 `system-data-strategy.md`；剩余验收/部署项统一见 `docs/backlog.md §5` Q-09。旧 static `symbols` 计划的规范化/hash/回测/报告/扫描及 LEGACY 只读路径逐位不变。
 
 ### 16.1 universe policy（STRATEGY_PLAN / IR）
 
@@ -1432,12 +1427,12 @@ v1 预设清单（实现批可增，但必须有 version）：
 - `backtest/rolling_plan.build_rolling_timeline` 对区间内每个交易日 T 以 `as_of=previous_trading_day(T)` 调共享 strict resolver，生成 T 的 `active/exit_only/entry_blocked`；评估成功日 `APPLIED`，全局失败日 `DEGRADED`（沿用上一份成员/仅平仓，并置 `entry_blocked=true`；该日不开新仓，下一成功评估日恢复，连续失败则继续阻断）；合法零成员日为空 active；全区间无任一成功评估 → 任务 `FAILED UNIVERSE_NO_EVALUABLE_DAY`；日历异常 → `FAILED`。区间右端点按最后一个交易日 21:00 截断（仅 `trading_day_of(bar.ts) <= end_date` 的 bar，`end_date` 为周末/节假日时取其前一交易日 21:00）；元数据缺失（`NO_INSTRUMENT_METADATA`）的排除项不入 `candidate_union`（仍保留 exclusions/评分），避免 runtime 元数据构造失败。逐日 `active/members` 按 `member_limit` 取排名前 N（0 → 空名单）；`member_limit` 非 None 时 `counts.members` 为截取后数、`counts.qualified_members` 为全量合格数，`scores` 只含截取成员（`exclusions` 仍全量）；旧任务/无上限时 counts 保持原值；`member_union` 按截取后统计，`candidate_union` 仍全量。`timeline_hash` 覆盖逐日核心内容，重跑可复现。换月事件统一读 canonical `roll_events_validated.json`（Q-10；`roll_source` 仅兼容别名），详见 `backtest.md`。
 - `rolling_replay.RollingReplaySource` 只为曾 active/仅平仓的品种惰性加载分钟数据：active 前加载 warmup 入指标缓存（不调规则/不产信号）；重入（exit-only 清仓后再次纳入）先清空该品种 closed/series/指标缓存再重新预热，`warmup.actual` 记录映射/过滤后实际登记根数；移出后继续喂 bar 直到本实例清仓且无活动/未知订单/intent 再停止该品种流；**不造全候选并集×全区间事件**；warmup 不进入 signal/execution 时间轴。峰值并发 × 窗口估算常驻，预算 `ATS_ROLLING_BACKTEST_BUDGET_MB` 默认 **1536 MB**，超预算直接 `FAILED ROLLING_BACKTEST_MEMORY_LIMIT`，不依赖 OOM、不静默回退全量加载。auto 的 IR/CODE 均允许 `warmup_bars`（0..1000，需 `start_date`）；static IR 仍拒绝 `warmup_bars>0`。
 - 门禁分层：IR 在信号→intent 与执行/撮合前、CODE 在动作→Signal 与 PENDING/resting 执行前拒绝被阻断/仅平仓品种的开仓（OPEN/OPEN_LIMIT/加仓/反手）；T 首根前取消被拒品种的 PENDING OPEN、对 resting OPEN 撤单；CLOSE/部分平仓/保护单放行；迟到开仓成交只形成仅平仓持仓；区间末仍未清完的仅平仓持仓记 `exit_only_held_at_end`，不伪造成交。回测无真实订阅，不执行释放。
-- auto 回测请求：必须显式 `start_date`/`end_date`（422 `ROLLING_BACKTEST_RANGE_REQUIRED`）、客户端 `symbols` 必须省略/为空（422 `UNIVERSE_SYMBOLS_FORBIDDEN`）；auto 一律禁用 `/scan`（422 `UNIVERSE_SCAN_UNSUPPORTED`，即使带 symbols）；所有 auto（IR/CODE）回测统一读 canonical `roll_events_validated.json`（与 static 回测、`/scan`、预热同一表）；`params.roll_source`（含 `raw_5m`）仅兼容别名，不再切换事件表或拒绝；回测按 TradingDayFirstBarScheduler 在事件交易日首根执行，实盘执行时点晚一交易日（见 Q-11）。任务创建时把创建者当前 `max_symbols_per_instance` 冻结为请求 `member_limit`（0 允许空名单，旧任务缺字段=None 无上限）；配额后改不影响已创建任务。
+- auto 回测请求：必须显式 `start_date`/`end_date`（422 `ROLLING_BACKTEST_RANGE_REQUIRED`）、客户端 `symbols` 必须省略/为空（422 `UNIVERSE_SYMBOLS_FORBIDDEN`）；auto 一律禁用 `/scan`（422 `UNIVERSE_SCAN_UNSUPPORTED`，即使带 symbols）；所有 auto（IR/CODE）回测统一读 canonical `roll_events_validated.json`（与 static 回测、`/scan`、预热同一表）；`params.roll_source`（含 `raw_5m`）仅兼容别名，不再切换事件表或拒绝；回测按 TradingDayFirstBarScheduler 在事件交易日首根执行，实盘 preopen 主路径目标首根、16:30 兜底仍可能晚一交易日（见 Q-11）。任务创建时把创建者当前 `max_symbols_per_instance` 冻结为请求 `member_limit`（0 允许空名单，旧任务缺字段=None 无上限）；配额后改不影响已创建任务。
 - 报告 `config.universe` 只存摘要（policy/hash/member_limit/catalog_digest(s)/timeline_hash/成员并集/候选并集/调整次数/zero_member_days/blocked_windows/degraded_days/evaluated_days/warmup/gate/exit_only_held_at_end/exit_only_released/memory/non_pit_note；旧任务缺 `member_limit` 不补）；逐日完整名单写 `{DATA_ROOT}/backtest/{run_id}/universe_timeline.json.gz`，`GET /api/backtest/runs/{run_id}/universe` 读取（static/旧报告 422 `UNIVERSE_NOT_APPLICABLE`，artifact 缺失/损坏 404 `UNIVERSE_TIMELINE_NOT_FOUND`，不伪造）。`GET /api/backtest/runs` / `GET /api/backtest/runs/{run_id}` 派生 `universe_mode/universe_policy/universe_summary`：待跑/运行中 `GENERATING`、失败/取消且无报告 `UNAVAILABLE`；旧行/static 不补字段。报告/artifact 使用当前注册表/资格映射/乘数，`non_pit=true` 并带 `non_pit_note` 警示。
 
 **换月事件事实源（Q-10）**
 
-- 所有回测（auto IR/CODE、static、`/scan`）与预热统一读 canonical `roll_events_validated.json`（meta version `canonical-raw5m-20261226`；真实段 2024-10-25～2025-12-31 内 545 条 `raw_5m_switch` 替换 559 条旧事件；default40 276 条与 54 个 RETAIL 候选 362 条审计 0 mismatch/0 missing/0 extra、窗口内非 raw5m 0）；`roll_source` 仅兼容别名，不再现场构造 raw5m；`roll_events.json` 仅 maintenance TQ staging；canonical 缺失也不回落 legacy。真实段外旧 validated 事件保留并披露（非 default40 旧段未重做 TDX L8 推断；2026 实盘 TQ 段仍用 TQ）；回测按事件交易日首根，实盘 16:30 检测→下一时段执行晚一交易日（Q-11）。
+- 所有回测（auto IR/CODE、static、`/scan`）与预热统一读 canonical `roll_events_validated.json`（version `canonical-mainmap-20261226`，schema_version=2；覆盖 86 个有 1m 历史品种、2022-12-05～2026-12-28：1798 条 `main_contract_schedule`（pre-2024-10-25 727、2024-10-25～2025-12-31 551、2026 520），85/86 品种有事件；独立审计 0 errors；raw1m 标签一致 1038/1798=57.7% 为有意口径切换）。事件 `ts`=交易日首根 1m bar（自动适配夜盘/日盘/CFFEX/无夜盘），`old/new` 来自 TQ 主力映射 `main_contract_history`；`roll_source` 仅兼容别名，不再现场构造 raw5m；`roll_events.json` 仅 maintenance TQ staging、resolver 不读，缺 validated 不回落 legacy；不再保留 1m 覆盖外旧事件；旧 raw5m 定义/结果不可比、须重跑/重新预注册。回测按 TradingDayFirstBarScheduler 在事件交易日 D 首根；实盘盘前 preopen 主路径目标 D 首根、16:30 normal 兜底仍可能晚一交易日，真实 T3 未做（Q-11）。
 
 **实盘调度、预置与恢复**
 
@@ -1453,7 +1448,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 **前端接入（向导/详情/实例/监控/回测）**
 
-- 向导：品种来源二选一（手动/自动），自动隐藏品种树与默认勾选、只读跟踪条件 + 评估说明 + 参考名单；切换保留手动草稿；自动不发 `symbols`；**前端新建向导已按用户决策移除模板来源/模板加载/模板分支与 `createFromTemplate` 调用；「常用策略来源」仅三种预设（单周期/方向+触发/多阶段），与自定义策略同一来源开关；模板 auto 仅后端兼容 API（`template_key + universe_policy`，§16.8），不是 UI 入口**。参考名单失败/未就绪仍可创建，但不得把旧数据标成最新。
+- 向导：品种来源二选一（手动/自动），自动隐藏品种树与默认勾选、只读跟踪条件 + 评估说明 + 参考名单；切换保留手动草稿；自动不发 `symbols`；**前端新建向导仅三种预设（单周期/方向+触发/多阶段）与自定义策略；模板来源/模板 API/`createFromTemplate` 与模板 auto 已彻底移除（§16.8），auto 只能写在 `plan.universe`**。参考名单失败/未就绪仍可创建，但不得把旧数据标成最新。
 - 详情/实例弹窗：自动版本只读展示跟踪条件与评估说明，无原地编辑；实例弹窗隐藏可编辑订阅，只读品种来源/周期/当前生效名单摘要，只提交版本与资金切片；手动版弹窗不变。
 - 监控：只读「跟踪名单」卡展示当前生效/待生效/仅平仓（退出中）/已移出·订阅已释放/评估未生效/合法空名单/加载失败；以 `/universe` 的 active/exit_only/staged/released 为准，不按订阅或空列表推断释放；`subscriptions` 仅作行情需求摘要。
 - 回测：自动版本新建弹窗隐藏品种树并要求起止日期；列表/详情摘要「自动跟踪 · 成员并集数 · 调整次数」；详情「跟踪名单」逐日区块、零成员/blocked/degraded 文案、图表品种取曾进入 ∪ 实际成交；扫描按钮禁用 + 常驻说明；旧报告/static 不显示新术语、不补字段。
@@ -1462,45 +1457,23 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 - **非 PIT**：资格映射（生效日 2026-11-15）、合约乘数、注册表均为当前快照；用其回测/预览历史存在幸存者/资格/乘数偏差，v1 不提供版本化 PIT 目录，不构成 PIT 历史结论。
 - **CODE 写死品种不自动迁移**：既有 CODE 中写死的符号清单/判断（如 `INSTRUMENTS` 等常量）不会因自动跟踪而扩展；父进程 gate 是最终权威（越权开仓仍被拒）。要交易新纳入品种，需新建版本并改用 `ctx.membership()/ctx.instrument()/ctx.instruments()`；不从父进程注入/改写用户模块。`ctx.instruments()` 元数据来自当前目录，不完整时只含已知项。
-- **模板 R-22（仅后端兼容 API）**：前端向导不暴露模板选择，R-22 409 仅在通过兼容 `template_key` API（可带 `universe_policy`）创建且已有同模板副本时出现；每用户同一 `source_template_key` 最多一份副本（含默认 seed 副本），副本唯一规则保持不变。模板 auto 仅通过顶层 `universe_policy`（不接受 `auto_universe` 别名，`null`/缺省按 static，非模板请求带该字段 422 `UNIVERSE_POLICY_INVALID`）。`POST /api/strategies/{id}/versions` 未新增 `universe_policy`，给自动策略保存新版本仍走既有 `plan + (ir|code)`，auto policy 写在 `plan.universe`。
-- **扫描/回测限制**：auto 禁用 `/scan`（422）；auto 回测必须显式起止日期、不接受客户端 `symbols`；换月事件统一读 canonical `roll_events_validated.json`（`roll_source=raw_5m` 仅兼容别名），真实段外旧段（非 default40 未重做 TDX L8 推断）与 2026 实盘 TQ 段保留披露；流式内存预算超限为显式 `FAILED ROLLING_BACKTEST_MEMORY_LIMIT`，不静默降级；预热不足按真实可用根数记录、不补造。
+- **模板特性已移除（2026-12-26）**：`GET /api/strategies/templates`、`template_key`/`mode=TEMPLATE`/顶层 `universe_policy`、`source_template_key` 列与 `(owner_id, source_template_key)` 部分唯一索引、`TEMPLATE_*` 错误码与同模板单副本 409 均已删除（迁移 `b0c1d2e3f4a5` 删列/索引并保留所有既有策略为普通策略）。新用户仅由内部 seed 创建一份普通 CODE 策略（`source=custom_code`、`changelog=初始版本`，无来源/默认标记、无特殊单副本/删除规则；`web_users.default_strategy_seeded_at` 仅作幂等标记）；回测/扫描必须显式 `strategy_id`（缺失 422 `STRATEGY_REQUIRED`）。自动策略保存新版本走既有 `plan + (ir|code)`，auto policy 写在 `plan.universe`。
+- **扫描/回测限制**：auto 禁用 `/scan`（422）；auto 回测必须显式起止日期、不接受客户端 `symbols`；换月事件统一读 canonical `roll_events_validated.json`（`canonical-mainmap-20261226`；`roll_source=raw_5m` 仅历史别名），旧 raw5m 定义/结果不可比、须重跑/重注册；流式内存预算超限为显式 `FAILED ROLLING_BACKTEST_MEMORY_LIMIT`，不静默降级；预热不足按真实可用根数记录、不补造。
 - **调度边界**：评估基于维护 marker 的 final 日线；无 marker/未 final/错过 20:30 不追补、不盘中重选；16:35 是目标而非单独硬保证（20:30 为硬截止）。新实例首次启动可用当日已存快照作初始名单（初始化捷径）；首应用/首次失败后关闭。
-- **换月时点差异（Q-11，待决）**：回测按 `TradingDayFirstBarScheduler` 在事件交易日 D 首根（夜盘 D-1 21:00、日盘 D 09:00/09:30）执行；实盘在 D 16:30 才按 validated 建 `RollPlan`，`_next_exec_bar` 取下一可交易时段（夜盘 D 21:00、日盘 D+1 09:00/09:30）→ 晚一个交易日，D 开盘前不知道 D 换月。PIT40 真实段 299 条 canonical 事件中 242 条 ts=21:00（约 81%）、57 条 ts=09:00；dev DB `roll_plans` 仅 2 条测试/手工，无真实 T3；未决前不得宣称回测/实盘换月同刻。
-- **验收边界**：自动跟踪基础设施已实现；定向单测/组件测试/mock E2E、后端全量 R0f（4978 passed；2026-12-26 配额变更后）与开发库迁移/真实 API preview/自动回测 smoke 的当前证据见 `docs/backlog.md §5` Q-09；独立 reviewer 复审 P0=0/P1=0、可验收（原 P2-1..P2-5 关闭；残留 P2-A/P2-B/进程级 recovery 接线测试缺口见 Q-09），UI 最终签收通过（真实浏览器 + mock 业务接口；剩余 P2 仅 760 表格横滚提示/断言）。**真实 UI + 真实后端全链路 E2E、seed 默认副本/模板兼容路径真实 E2E（前端向导不暴露模板）、真实 CTP 端到端、完整 `test.sh mig`、部署验证/独立纸面尚未完成**；当前 UI E2E 仅使用 mock 业务接口；smoke 只验证链路，不构成策略/OOS/实盘绩效结论。2026 数据封存：验证/研究用回测 `end_date ≤ 2025-12-31`，当前数据/参考名单预览可用当前日期；该约束不是产品日期控件硬编码。自动名单配额上限规则（2026-12-26）已过新增/受影响定向测试、后端全量 R0f、前端全量 Vitest 与真实 API 预览/短窗回测；新增前端配额文案/摘要仅单测/typecheck，未重拍 UI 审计截图；见 Q-09。换月 canonical 重建（Q-10）已落地并有 default40/54 候选审计、`test_roll_canonical.py` 1 passed 与受影响 rolling 定向 34 passed；真实短窗 raw5m auto 回测 `bt-5deda18fe1a7` SUCCEEDED（15 日、member_limit=10）。真实段外旧段与 2026 实盘 TQ 段仍保留；实盘/回测换月时点差异 Q-11 未决。
+- **换月时点差异（Q-11，已实现盘前 primary + 待真实 T3）**：回测按 `TradingDayFirstBarScheduler` 在事件交易日 D 首根执行；实盘新增 `roll/preopen.py`（`trade_gateway._roll_once` 每 30s）：首根前 35 分钟内（仅本地 8/9/20 时；覆盖夜盘 21:00、日盘 09:00、CFFEX 09:30）比较 history 上一交易日主力 vs 目标日显式映射或 TQ 实时快照主力（不回退配置/规则），差异生成 `ok_live_main_contract` 事件 → `run_detection(mode='preopen')` 在首根前建计划，执行器按目标首根执行；`roll:checked:{day}:preopen` 独立水位；16:30 normal 兜底仍可能晚一交易日；无 TQ 快照/旧映射缺失/非首段跳过。真实 T3 未做，未验证前不得宣称实盘/回测已同刻验证。旧 raw5m 299/242/57 时点统计随口径切换作废。
+- **验收边界**：自动跟踪基础设施已实现；定向单测/组件测试/mock E2E、后端全量 R0f（4976 passed/394.76s；2026-12-26 模板移除+mainmap+preopen 后）与开发库迁移/真实 API preview/自动回测 smoke 的当前证据见 `docs/backlog.md §5` Q-09；独立 reviewer 复审 P0=0/P1=0、可验收（原 P2-1..P2-5 关闭；残留 P2-A/P2-B/进程级 recovery 接线测试缺口见 Q-09），UI 最终签收通过（真实浏览器 + mock 业务接口；剩余 P2 仅 760 表格横滚提示/断言）。**真实 UI + 真实后端全链路 E2E、seed 默认策略真实 E2E（模板 API/入口已移除）、真实 CTP 端到端、完整 `test.sh mig`、部署验证/独立纸面尚未完成**；当前 UI E2E 仅使用 mock 业务接口；smoke 只验证链路，不构成策略/OOS/实盘绩效结论。2026 数据封存：验证/研究用回测 `end_date ≤ 2025-12-31`，当前数据/参考名单预览可用当前日期；该约束不是产品日期控件硬编码。自动名单配额上限规则（2026-12-26）已过新增/受影响定向测试、后端全量 R0f、前端全量 Vitest 与真实 API 预览/短窗回测；新增前端配额文案/摘要仅单测/typecheck，未重拍 UI 审计截图；见 Q-09。换月 canonical 已切换为 mainmap+1m（`canonical-mainmap-20261226`，1798 条 `main_contract_schedule`、独立审计 0 errors；新增 `test_roll_preopen.py` 7 passed、roll/rolling 定向 116 passed）；旧 raw5m 结果（含 `bt-5deda18fe1a7`）不可比，须重跑/重注册；实盘 preopen 主路径 + 16:30 兜底，真实 T3 未做；后端全量 R0f 4976 passed（394.76s）；迁移定向 5 passed、backend ratchet 全绿。
 - **市场页旧行为不变**：`_avg_turnover_20d` 仍仅用于市场页展示与静态分组默认勾选；resolver/回测/实盘不调用它，也不回退 `default40`/静态默认池。static/LEGACY 的规范化、hash、回测、报告、扫描、UI 与既有报告字段不变；旧报告缺字段不补。
 - **配额上限**：自动名单受用户「单实例最大订阅品种数」`max_symbols_per_instance`（默认 10；0 允许空名单）上限；快照仍保存全量合格成员，预览/自动回测/实盘生效名单按 `total_turnover_yuan` 降序、同额 symbol 升序取前 N。**管理员同样受自动上限约束**（与 static 管理员豁免不同），其他配额不变；实例创建不按动态订阅数校验该配额。已 APPLIED/已确认预置 PENDING 不改写，配额变更下一次评估生效；既有 active 超出进入 exit-only，exit-only 可暂时使订阅数 >N。`DRAINING`/用户 stop 仍走原有全实例退出语义，全局失败只禁新开、不清仓、不停实例。
 
-### 16.8 模板创建自动跟踪（`template_key + universe_policy`，后端兼容/非 UI 入口）
+### 16.8 模板特性移除记录
 
-> **入口限定（用户 2026-12-26 决策）**：前端新建向导已移除模板来源选项、模板加载、模板分支与 `createFromTemplate` 调用；「常用策略来源」仅保留三种预设（单周期 / 方向+触发 / 多阶段）。模板仅用于新用户默认 seed 副本（R-22/R-24 内部）与后端兼容 API；本节为后端兼容契约，不是当前 UI 入口。
+> 用户 2026-12-26 决策：模板只是新用户首次创建时默认策略的来源，不应保留公开模板/兼容 API、来源字段或特殊标记；它生成的策略就是普通策略，与其它新建策略同形。
 
-常用模板（`GET /api/strategies/templates`，当前 `DEFAULT_TREND_ATR`）为**后端兼容/seed 内部能力**（非前端新建主路径）；`POST /api/strategies` 在既有模板 payload 上新增可选顶层字段 `universe_policy`（与前端口径 `RollingUniversePolicy` 同名同构）：
-
-```json
-{
-  "name": "我的自动趋势",
-  "template_key": "DEFAULT_TREND_ATR",
-  "params": {"fast_window": 8, "slow_window": 34, "atr_window": 18, "stop_multiplier": 2},
-  "universe_policy": {
-    "mode": "auto_turnover",
-    "eligibility_groups": ["RETAIL", "GATE_100K"],
-    "window_trading_days": 20,
-    "min_avg_turnover_yuan": 2000000000,
-    "evaluation": "after_close",
-    "effective": "next_trading_day_first_session",
-    "removed_policy": "exit_only"
-  }
-}
-```
-
-- `universe` 省略或 `[]`；非空 → 422 `UNIVERSE_TEMPLATE_CONFLICT`（path `/universe`）。`universe_policy` 可只传 `mode=auto_turnover` + 需要覆盖的条件，其余缺省在规范化时物化（分组顺序按 `RETAIL→GATE_100K→GATE_500K`）；错误码/字段路径：`UNIVERSE_POLICY_INVALID`、`UNIVERSE_GROUP_UNSUPPORTED`、`UNIVERSE_WINDOW_INVALID`、`UNIVERSE_THRESHOLD_INVALID`，path 前缀 `/universe_policy`（如 `/universe_policy/window_trading_days`）。`undefined`/`null` 一律按 static。
-- 服务端生成 `kind=CODE` 版本：`source=form_generated`、`plan.universe=<规范化 7 键 policy>`（无 symbols）、`plan.rules=[{id: template.key.lower(), name, summary, execution:{timeframe, mode:"next_open"}}]`、`plan.timeframes={execution: template_execution_timeframe(evaluation), evaluation: [...]}`（与 static 模板完全相同）；`code`/entrypoints/`params_schema` 来自模板，`params` 先按模板默认值合并再按规则校验（含 `risk` 保留键）。模板只提供静态默认品种 `default_universe` 给手动模式；自动模式**不**读取/回退它。
-- 返回值/落库：`plan` 与版本快照实际保存 auto policy；`plan_hash`/`policy_hash` 由规范化 PLAN/policy 计算；`universe=[]`；`universe_mode=auto_turnover`、`universe_policy`、`policy_hash`、`dynamic_required_data=true`；`source_template_key=template.key`。`GET /api/strategies/{id}`、版本列表、实例创建/回测/监控据此识别 auto；不依赖响应标记。
-- 写库前校验链：`prepare_template_contract` → `validate_plan_payload(plan, mode="custom_code", entrypoints=...)` → `ensure_prepared_dry_run`（真实 validation worker；auto 使用合成 `rb/i/TA` 的 bwrap CODE dry-run，失败 fail-closed；不改冻结 PLAN/hash）。`POST /api/strategies/plan/validate` 对生成后的 auto PLAN（`mode=custom_code` + entrypoints）返回 `required_data=[]`、`dynamic_required_data=true` 及相同 `plan_hash/policy_hash`；`POST /api/strategies/dry-run` 草稿走同一 auto dry-run 机制。
-- 冲突与隔离：`template_key` 与 `plan/ir/code/source_code` 同传 → 既有 422 `TEMPLATE_CODE_CONFLICT`；`universe_policy` 与 `mode=IR/CODE`（非模板）同传 → 422 `UNIVERSE_POLICY_INVALID`（path `/universe_policy`）；模板 `universe_policy` 与 `mode=IR/CODE` 同传优先 `TEMPLATE_CODE_CONFLICT`。任何失败都不写策略/版本（不消耗配额/不触发唯一索引）。
-- 静态模板不变：不带 `universe_policy` 或传 `null` 时的 payload、生成 PLAN（`symbols`）、默认品种、参数/规则/周期、响应字段与存量行为全部保持逐位不变。
-- 模板 auto 生成后走与 IR/CODE auto 相同的实例/回测/调度链路：创建 auto 实例不接受 subscriptions（422 `UNIVERSE_SUBSCRIPTIONS_DERIVED`），初始 universe state 为空/blocked，启动后由 universe 协调器按维护 marker 评估/应用；回测按逐日重建；扫描禁用。**模板 auto 仅由后端兼容 API（`template_key + universe_policy`）创建；前端向导不暴露模板选择、不提交 `template_key`**；兼容调用已有同模板副本时仍返回 409 `TEMPLATE_INSTANCE_EXISTS`。模板 auto 生成后的预览/实例/回测同样按当前用户或实例 owner 的 `max_symbols_per_instance` 截取自动名单（管理员同样；0 允许空名单）；模板只决定代码/规则，不绕过自动配额，也不改变快照全量合格口径。
-- 顶层 `universe_policy` 仅适用于模板创建 `POST /api/strategies`；`POST /api/strategies/{id}/versions` 不接受顶层 `universe_policy`，给自动策略保存新版本仍走既有 `plan + (ir|code)` 契约（auto policy 写在 `plan.universe`）。
+- 已删除：`GET /api/strategies/templates`、`POST /api/strategies` 的 `template_key`/`mode=TEMPLATE`/顶层 `universe_policy` 分支、`TEMPLATE_CODE_CONFLICT`/`TEMPLATE_NOT_FOUND`/`TEMPLATE_DISABLED`/`TEMPLATE_INSTANCE_EXISTS`/`UNIVERSE_TEMPLATE_CONFLICT` 等错误码、`source_template_key` 列与 `(owner_id, source_template_key)` 部分唯一索引、模板注册表/启动校验/模板参数合并与 `prepare_template_contract`。`StrategyCreate` 采用 `extra="forbid"`，未知字段（含 `template_key`/`universe_policy`）422；`mode=template` 422 `INVALID_STRATEGY_MODE`。
+- 新用户默认策略：只保留内部 seed 定义（`default_strategies.py` 的源码/schema/默认参数/默认品种/周期常量 + `prepare_default_strategy_contract`）。用户创建/bootstrap/E2E seed 时由 `seed_default_strategy` 在同一事务内生成普通 `kind=CODE` 策略：`plan.source=custom_code`、`changelog=初始版本`、无来源字段/模板标记/默认 tag/单副本/特殊删除规则；`web_users.default_strategy_seeded_at` 仅作幂等标记（已 seed 后删除不重建）。
+- 既有默认策略/模板副本：迁移 `b0c1d2e3f4a5` 仅删除列/索引并保留全部策略与版本，成为普通策略。
+- 自动跟踪：仅通过 IR/CODE 的 `plan.universe` 创建/保存（§16.1）；顶层 `universe_policy` 不再接受。模板 auto 相关契约、错误码与测试已移除。
+- 回测/扫描：必须显式传 `strategy_id`；缺失 422 `STRATEGY_REQUIRED`，不再回退任何「默认策略」。前端新建回测默认选中用户策略列表第一条（不按来源/默认标记区分）。
 
 ## 附录 A：IR 规则/预设展开片段（示意）
 

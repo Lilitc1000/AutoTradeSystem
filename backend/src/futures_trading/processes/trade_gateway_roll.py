@@ -1,8 +1,9 @@
 """trade_gateway 换月 mixin：低频换月循环、账号 profile 与唯一报单出口。
 
-从 ``processes/trade_gateway.py`` 拆出（LF7-F）。只迁移定义，方法体逐字
-保留：只推进已落库非终态计划、权限/行情/R-10/幂等占位门控、换月报单异常
-撤回、保护单价差迁移的交易所范围兜底。不定义 ``__init__``/``super()``。
+从 ``processes/trade_gateway.py`` 拆出（LF7-F）。只推进已落库非终态计划、
+权限/行情/R-10/幂等占位门控、换月报单异常撤回、保护单价差迁移的交易所
+范围兜底。每轮先执行首段前实时检测（preopen），再推进已有计划；16:30
+maintenance normal 检测作为漏检兜底。不定义 ``__init__``/``super()``。
 """
 
 from __future__ import annotations
@@ -83,8 +84,26 @@ class RollMixin(_RollBase):
             RollAccountState,
             RollExecutionDeps,
             run_once,
+            run_preopen_detection,
         )
 
+        preopen = await run_preopen_detection()
+        if preopen.get("events"):
+            self.logger.info(
+                "盘前换月检测：events=%s planned=%s reused=%s manual=%s failed=%s observations=%s",
+                preopen.get("events"),
+                preopen.get("planned"),
+                preopen.get("reused"),
+                preopen.get("manual"),
+                preopen.get("failed"),
+                preopen.get("observations"),
+            )
+            if not preopen.get("planned") and not preopen.get("reused") and not preopen.get("manual"):
+                self.logger.warning(
+                    "盘前换月检测有事件但未建计划（检查 TQ 快照/CTP 对账/账号就绪）：events=%s observations=%s",
+                    preopen.get("events"),
+                    preopen.get("observations"),
+                )
         profiles = await self._account_profiles(list(sessions))
         accounts: dict[int, RollAccountState] = {}
         for account_id, session in sessions.items():

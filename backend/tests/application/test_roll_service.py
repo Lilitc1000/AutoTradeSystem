@@ -156,6 +156,23 @@ class TestCreateAndReuse:
         assert [row.action for row in audits] == ["roll.detected", "roll.deferred"]
         assert await _risks(service_db) == []
 
+    async def test_preopen_plan_persists_trigger_and_abnormal_reason(self, service_db: Database) -> None:
+        owner_id, account_id = await _seed_account(service_db, username="plan-abnormal")
+        candidate = make_candidate(account_id=account_id, owner_id=owner_id)
+
+        outcome = await service.create_or_reuse_plan(
+            candidate,
+            trigger_source="live_preopen",
+            abnormal_reason=service.ABNORMAL_PREOPEN_LATE,
+        )
+        assert outcome.reused is False
+        plan = (await _plans(service_db))[0]
+        assert plan.trigger_source == "live_preopen"
+        assert plan.abnormal_reason == service.ABNORMAL_PREOPEN_LATE
+        detail = (await _audits(service_db, service.AUDIT_DETECTED))[0].detail
+        assert detail["trigger_source"] == "live_preopen"
+        assert detail["abnormal_reason"] == service.ABNORMAL_PREOPEN_LATE
+
     async def test_repeated_detection_reuses_plan_and_audit_once(self, service_db: Database) -> None:
         owner_id, account_id = await _seed_account(service_db, username="plan-reuse")
         candidate = make_candidate(account_id=account_id, owner_id=owner_id)
@@ -471,10 +488,10 @@ class TestCandidateIsolation:
 
         real_create = service.create_or_reuse_plan
 
-        async def _create(candidate: RollCandidate):
+        async def _create(candidate: RollCandidate, **kwargs: Any):
             if candidate.account_id == account_a:
                 raise RuntimeError("candidate boom")
-            return await real_create(candidate)
+            return await real_create(candidate, **kwargs)
 
         monkeypatch.setattr(service, "detect", _fake_detect)
         monkeypatch.setattr(service, "create_or_reuse_plan", _create)

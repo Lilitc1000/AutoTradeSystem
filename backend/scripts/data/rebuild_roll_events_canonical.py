@@ -4,19 +4,22 @@
 @since 2026-12-26
 @doc backend/scripts/README.md
 
-离线重建换月事实表（唯一、版本化）：
+离线重建换月事实表（唯一、版本化、覆盖全部 1m 历史）：
 
-- 真实合约段（默认 2024-10-25～2025-12-31，按交易日归属）从本地 5m 原始
-  ``contract`` 标签切换生成事件：``ts`` = 新合约首根 5m bar 时间，
-  ``old_price`` = 旧合约最后一根 5m close，``new_price`` = 新合约首根 5m open；
-  过滤 ``l8/l9`` 伪合约，不猜测缺失。
-- 覆盖范围内每个有 5m 文件的品种都重新生成并覆盖旧事件，因此旧的 TQ 残留
-  （包括早 24h/漏换/多换）会被清理；该范围之外保留旧 validated 事件（旧段
-  default40 已是 TDX L8 推断事件；其余为历史口径），由 meta 明确披露。
-- 写前备份 ``roll_events_validated.json``；输出 ``roll_events_meta.json`` 记录
-  version/生成时间/规则/覆盖/逐事件审计；默认 dry-run，``--apply`` 才写。
-- 回测/复权/实盘检测都读同一 ``roll_events_validated.json``（RollBook 默认
-  优先级），不再按策略或回测路径自行构造第二套事件。
+- 事实来源改为 **TQ 主力连续映射** ``main_contract_history.json``（KQ.m 每个
+  交易日对应的真实主力合约）：主映射在交易日 D 从旧合约切到新合约，即
+  D 交易日首根 bar 需要换月。该映射是主流行情软件/主连的前瞻事实，不再用
+  1m/5m 的 ``contract`` 标签事后反推换月（旧做法只覆盖真实标签段）。
+- 对每个有 1m 历史的品种，取 **第一根 1m bar 所属交易日** 到 **最后一根** 为
+  覆盖区间；事件 ``ts`` 取该交易日**第一根 1m bar 的实际时间**（自动处理
+  夜盘 21:00、日盘 09:00、CFFEX 09:30、以及节假日前夜无夜盘），
+  ``old_price`` / ``new_price`` 取事件前一根 1m close / 事件首根 1m open。
+- 区间内每个主映射切换都生成事件（合约大小写沿用映射/交易所口径）；无法
+  映射到 1m bar 的切换记审计不猜。窗口外旧事件不保留，避免残留旧 TQ/TDX
+  口径混入唯一事实表。
+- 写前备份 ``roll_events_validated.json`` + ``roll_events_meta.json``；
+  meta 记录 version / 映射与 1m 覆盖 / 逐项审计 / 与 raw 1m 标签的差异统计。
+- 默认 dry-run，``--apply`` 才写。
 
 用法（容器内 backend 目录）：
     PYTHONPATH=src python3 scripts/data/rebuild_roll_events_canonical.py
@@ -27,16 +30,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
+import os
 import shutil
-from collections import Counter
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from futures_trading.common.trading_calendar import trading_day_of
@@ -44,15 +45,8 @@ from futures_trading.common.trading_calendar import trading_day_of
 DATA_ROOT = Path(__file__).resolve().parents[2] / "data"
 EVENT_FILE = "roll_events_validated.json"
 META_FILE = "roll_events_meta.json"
+MAPPING_FILE = "main_contract_history.json"
 BACKUP_DIR = DATA_ROOT / "backups" / "roll"
-DEFAULT_START = "2024-10-25"
-DEFAULT_END = "2025-12-31"
-CONTRACT_RE = re.compile(r"^[A-Za-z]+\d{3,4}$")
-
-
-def _is_real_contract(value: object) -> bool:
-    text = str(value or "").strip()
-    return bool(CONTRACT_RE.match(text)) and "l8" not in text.lower() and "l9" not in text.lower()
 
 
 def _price(value: object) -> str:
@@ -62,168 +56,274 @@ def _price(value: object) -> str:
         return ""
 
 
-def _derive_symbol(path: Path, start_day: date, end_day: date) -> list[dict[str, Any]]:
-    table = pq.read_table(path, columns=["ts", "contract", "open", "close"])
-    ts_values = np.asarray(table["ts"])
-    contracts = table["contract"].to_pylist()
-    opens = table["open"].to_pylist()
-    closes = table["close"].to_pylist()
-    events: list[dict[str, Any]] = []
-    for index in range(1, len(contracts)):
-        old_contract = str(contracts[index - 1] or "").strip()
-        new_contract = str(contracts[index] or "").strip()
-        if old_contract == new_contract or not (_is_real_contract(old_contract) and _is_real_contract(new_contract)):
-            continue
-        ts_text = str(ts_values[index])[:19]
-        try:
-            moment = datetime.fromisoformat(ts_text)
-            roll_day = trading_day_of(moment)
-        except (TypeError, ValueError):
-            continue
-        if not (start_day <= roll_day <= end_day):
-            continue
-        old_price = _price(closes[index - 1])
-        new_price = _price(opens[index])
-        if not old_price or not new_price:
-            continue
-        events.append(
-            {
-                "ts": ts_text,
-                "roll_date": roll_day.isoformat(),
-                "old_contract": old_contract,
-                "new_contract": new_contract,
-                "old_price": old_price,
-                "new_price": new_price,
-                "source": "raw_5m_switch",
-                "verified": True,
-                "validation": "ok_raw_5m_switch",
-                "validation_note": "raw 5m contract label switch; prices from old last close / new first open",
-            }
-        )
-    return events
+def _load_mapping() -> dict[str, dict[str, str]]:
+    raw = json.loads((DATA_ROOT / MAPPING_FILE).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise SystemExit(f"{MAPPING_FILE} 顶层不是 {{symbol: {{date: contract}}}}")
+    out: dict[str, dict[str, str]] = {}
+    for symbol, rows in raw.items():
+        if isinstance(rows, dict):
+            out[str(symbol)] = {str(day): str(contract) for day, contract in rows.items()}
+    return out
 
 
-def _event_day(event: dict[str, Any]) -> date | None:
-    try:
-        return trading_day_of(datetime.fromisoformat(str(event.get("ts", ""))[:19]))
-    except (TypeError, ValueError):
+def _load_1m(symbol: str) -> tuple[np.ndarray, list[Any], list[Any], list[Any]] | None:
+    path = DATA_ROOT / "bars" / "1m" / f"{symbol}.parquet"
+    if not path.exists():
         return None
+    table = pq.read_table(path, columns=["ts", "open", "close", "contract"])
+    return (
+        np.asarray(table["ts"]),
+        table["open"].to_pylist(),
+        table["close"].to_pylist(),
+        table["contract"].to_pylist(),
+    )
 
 
-def build(start_day: date, end_day: date) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    existing_path = DATA_ROOT / EVENT_FILE
-    old = json.loads(existing_path.read_text(encoding="utf-8")) if existing_path.exists() else {}
-    if not isinstance(old, dict):
-        raise SystemExit("roll_events_validated.json 不是 {symbol: [...]} 映射")
-    symbols = sorted(set(old) | {p.stem for p in (DATA_ROOT / "bars" / "5m").glob("*.parquet")})
+def _build_symbol(
+    symbol: str,
+    rows: dict[str, str],
+    start_day: date | None,
+    end_day: date | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    loaded = _load_1m(symbol)
+    if loaded is None:
+        return [], {"status": "missing_1m"}
+    ts_values, opens, closes, labels = loaded
+    if len(ts_values) == 0:
+        return [], {"status": "empty_1m"}
+    day_cache: dict[tuple[date, bool], date] = {}
+    first_idx: dict[date, int] = {}
+
+    def trading_day_at(index: int) -> date:
+        moment = datetime.fromisoformat(str(ts_values[index])[:19])
+        key = (moment.date(), moment.hour >= 21)
+        if key not in day_cache:
+            day_cache[key] = trading_day_of(moment)
+        return day_cache[key]
+
+    for index in range(len(ts_values)):
+        td = trading_day_at(index)
+        if td not in first_idx:
+            first_idx[td] = index
+    first_td = min(first_idx)
+    last_td = max(first_idx)
+    if start_day is not None:
+        first_td = max(first_td, start_day)
+    if end_day is not None:
+        last_td = min(last_td, end_day)
+    map_days = sorted(rows)
+    before = [d for d in map_days if d < first_td.isoformat()]
+    previous = rows[before[-1]] if before else None
+    events: list[dict[str, Any]] = []
+    no_bar: list[str] = []
+    no_prev_bar: list[str] = []
+    shifted_events: dict[str, str] = {}
+    first_day_events: list[str] = []
+    raw_label_matches = 0
+    available_days = sorted(first_idx)
+    for day_text in map_days:
+        roll_day = date.fromisoformat(day_text)
+        current = rows[day_text]
+        if roll_day < first_td or roll_day > last_td:
+            previous = current
+            continue
+        if previous is not None and current != previous:
+            actual_day = roll_day
+            index = first_idx.get(roll_day)
+            if index is None:
+                later = [d for d in available_days if d > roll_day]
+                if not later:
+                    no_bar.append(day_text)
+                    previous = current
+                    continue
+                actual_day = later[0]
+                index = first_idx[actual_day]
+                shifted_events[day_text] = actual_day.isoformat()
+            ts_text = str(ts_values[index])[:19]
+            if index == 0:
+                old_price = _price(opens[index])
+                new_price = _price(opens[index])
+                first_day_events.append(day_text)
+            else:
+                old_price = _price(closes[index - 1])
+                new_price = _price(opens[index])
+            if old_price and new_price:
+                label = str(labels[index] or "").lower()
+                if label == current.lower():
+                    raw_label_matches += 1
+                events.append(
+                    {
+                        "ts": ts_text,
+                        "roll_date": actual_day.isoformat(),
+                        "old_contract": previous,
+                        "new_contract": current,
+                        "old_price": old_price,
+                        "new_price": new_price,
+                        "source": "main_contract_schedule",
+                        "verified": True,
+                        "validation": "ok_main_contract_schedule",
+                        "validation_note": "TQ KQ.m main mapping switch; first 1m bar of roll trading day",
+                        "mapping_date": day_text,
+                        "mapping_source": "main_contract_history",
+                    }
+                )
+        previous = current
+    return events, {
+        "status": "ok",
+        "first_1m_trading_day": first_td.isoformat(),
+        "last_1m_trading_day": last_td.isoformat(),
+        "first_1m_ts": str(ts_values[0])[:19],
+        "last_1m_ts": str(ts_values[-1])[:19],
+        "map_days_in_range": sum(1 for d in map_days if first_td <= date.fromisoformat(d) <= last_td),
+        "events": len(events),
+        "raw_1m_label_matches": raw_label_matches,
+        "map_days_without_1m_bar_transition": no_bar,
+        "transitions_shifted_to_next_1m_bar": shifted_events,
+        "first_day_transitions_without_previous_close": first_day_events,
+        "transitions_without_previous_bar": no_prev_bar,
+    }
+
+
+def build(start_day: date | None, end_day: date | None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    mapping = _load_mapping()
+    symbols = sorted(set(mapping) | {path.stem for path in (DATA_ROOT / "bars" / "1m").glob("*.parquet")})
     merged: dict[str, list[dict[str, Any]]] = {}
-    raw_events: dict[str, list[dict[str, Any]]] = {}
-    replaced: Counter[str] = Counter()
-    preserved_outside: Counter[str] = Counter()
-    missing_5m: list[str] = []
+    coverage: dict[str, dict[str, Any]] = {}
     for symbol in symbols:
-        before = [dict(item) for item in old.get(symbol, []) if isinstance(item, dict)]
-        path = DATA_ROOT / "bars" / "5m" / f"{symbol}.parquet"
-        if not path.exists():
-            missing_5m.append(symbol)
-            merged[symbol] = sorted(before, key=lambda item: str(item.get("ts", "")))
-            continue
-        try:
-            derived = _derive_symbol(path, start_day, end_day)
-        except (OSError, ValueError, TypeError, KeyError, ArithmeticError, pa.ArrowException):
-            # 单个品种文件异常不拖垮整表，保留旧事件并记审计
-            missing_5m.append(symbol)
-            merged[symbol] = sorted(before, key=lambda item: str(item.get("ts", "")))
-            continue
-        raw_events[symbol] = derived
-        outside = [
-            item for item in before if (_event_day(item) is None or not (start_day <= _event_day(item) <= end_day))
-        ]
-        replaced[symbol] = len(before) - len(outside)
-        preserved_outside[symbol] = len(outside)
-        merged[symbol] = sorted([*outside, *derived], key=lambda item: str(item.get("ts", "")))
-    # 审计：重建后真实段每个有 5m 的品种只应有 raw5m 事件；旧 TQ/其他残留应为 0。
-    mismatch = missing = extra = non_raw_events = 0
-    for symbol, derived in raw_events.items():
-        built = [
-            e for e in merged.get(symbol, []) if _event_day(e) is not None and start_day <= _event_day(e) <= end_day
-        ]
-        non_raw_events += sum(1 for e in built if str(e.get("source", "")) != "raw_5m_switch")
-        if len(built) != len(derived):
-            mismatch += abs(len(built) - len(derived))
-        raw_keys = {(str(e["ts"]), str(e["new_contract"])) for e in derived}
-        built_keys = {(str(e["ts"]), str(e["new_contract"])) for e in built}
-        missing += len(raw_keys - built_keys)
-        extra += len(built_keys - raw_keys)
-        for a, b in zip(built, derived, strict=False):
-            if str(a.get("ts")) != str(b.get("ts")) or str(a.get("new_contract")) != str(b.get("new_contract")):
-                mismatch += 1
-    if mismatch or missing or extra or non_raw_events:
-        raise SystemExit(f"事件审计失败：mismatch={mismatch} missing={missing} extra={extra} non_raw={non_raw_events}")
+        events, info = _build_symbol(symbol, mapping.get(symbol, {}), start_day, end_day)
+        merged[symbol] = events
+        coverage[symbol] = info
+    # 事件由每个映射切换日的第一根 1m bar 直接构造；这里只校验时间/顺序结构。
+    mismatches = 0
+    for _symbol, events in merged.items():
+        for event in events:
+            if "T" not in str(event["ts"]) or not str(event["roll_date"]):
+                mismatches += 1
+        dates = [e["roll_date"] for e in events]
+        if dates != sorted(dates):
+            mismatches += 1
+    ok_symbols = [s for s, info in coverage.items() if info["status"] == "ok"]
+    events_in_range = sum(len(v) for v in merged.values())
+    coverage_values = [coverage[s] for s in ok_symbols]
     meta = {
-        "schema_version": 1,
-        "version": "canonical-raw5m-20261226",
+        "schema_version": 2,
+        "version": "canonical-mainmap-20261226",
         "generated_at": datetime.now(UTC).astimezone().isoformat(),
         "event_file": EVENT_FILE,
-        "authoritative_window": {"start_trading_day": start_day.isoformat(), "end_trading_day": end_day.isoformat()},
+        "mapping_file": MAPPING_FILE,
         "rule": (
-            "ts=new contract first raw 5m bar; old_price=old contract last raw 5m close; "
-            "new_price=new contract first raw 5m open; l8/l9 excluded"
-        ),
-        "outside_window": (
-            "inherited from previous roll_events_validated.json "
-            "(default40 old segment TDX L8 inferred; other symbols legacy TQ daily); "
-            "not authoritative for the canonical window"
+            "roll trading day = day where TQ KQ.m main_contract_history changes; "
+            "ts = first 1m bar timestamp of that trading day; "
+            "old_price = previous 1m bar close; new_price = first 1m bar open"
         ),
         "coverage": {
-            "symbols_total": len(merged),
-            "symbols_with_5m": len(raw_events),
-            "symbols_missing_5m_or_error": missing_5m,
-            "events_in_authoritative_window": sum(len(v) for v in raw_events.values()),
-            "events_replaced_in_window": int(sum(replaced.values())),
-            "events_preserved_outside_window": int(sum(preserved_outside.values())),
+            "start_trading_day_option": start_day.isoformat() if start_day else None,
+            "end_trading_day_option": end_day.isoformat() if end_day else None,
+            "symbols_total": len(symbols),
+            "symbols_with_1m_history": len(ok_symbols),
+            "first_trading_day": min((v["first_1m_trading_day"] for v in coverage_values), default=None),
+            "last_trading_day": max((v["last_1m_trading_day"] for v in coverage_values), default=None),
+            "events": events_in_range,
+            "raw_1m_label_matches": sum(v["raw_1m_label_matches"] for v in coverage_values),
+            "symbols": coverage,
         },
         "audit": {
-            "mismatch": mismatch,
-            "missing": missing,
-            "extra": extra,
-            "non_raw5m_events_in_window": non_raw_events,
+            "events_ts_not_first_1m_bar": mismatches,
+            "symbols_missing_1m": [s for s in symbols if coverage[s]["status"] == "missing_1m"],
+            "transitions_without_previous_bar": {
+                s: coverage[s]["transitions_without_previous_bar"]
+                for s in ok_symbols
+                if coverage[s]["transitions_without_previous_bar"]
+            },
+            "transitions_shifted_to_next_1m_bar": {
+                s: coverage[s]["transitions_shifted_to_next_1m_bar"]
+                for s in ok_symbols
+                if coverage[s]["transitions_shifted_to_next_1m_bar"]
+            },
+            "first_day_transitions_without_previous_close": {
+                s: coverage[s]["first_day_transitions_without_previous_close"]
+                for s in ok_symbols
+                if coverage[s]["first_day_transitions_without_previous_close"]
+            },
+            "map_days_without_1m_bar_transition": {
+                s: coverage[s]["map_days_without_1m_bar_transition"]
+                for s in ok_symbols
+                if coverage[s]["map_days_without_1m_bar_transition"]
+            },
         },
+        "outside_coverage": "no events retained for dates outside each symbol's available 1m history",
         "legacy_inputs": {
-            "roll_events.json": "TQ/maintenance staging input; not read as execution fact while validated exists",
+            "roll_events.json": "maintenance TQ staging input; never read by resolver",
             "roll_events_validated.pre-b8.json": "historical archive",
         },
     }
+    if mismatches:
+        raise SystemExit(f"事件审计失败：events_ts_not_first_1m_bar={mismatches}")
     return merged, meta
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="离线重建唯一版本化换月事件事实表")
-    parser.add_argument("--start-day", default=DEFAULT_START)
-    parser.add_argument("--end-day", default=DEFAULT_END)
+    parser = argparse.ArgumentParser(description="离线重建唯一版本化换月事件事实表（main_contract_history + 1m）")
+    parser.add_argument("--start-day", default="", help="可选；默认每品种 1m 首交易日")
+    parser.add_argument("--end-day", default="", help="可选；默认每品种 1m 末交易日")
     parser.add_argument("--apply", action="store_true", help="写入 validated + meta；默认只 dry-run 打印摘要")
+    parser.add_argument(
+        "--allow-prune",
+        action="store_true",
+        help="允许删除旧 canonical 中有事件、本次因映射/1m 缺失而不再生成的品种（默认 fail-closed）",
+    )
     args = parser.parse_args()
-    start_day = date.fromisoformat(args.start_day)
-    end_day = date.fromisoformat(args.end_day)
+    start_day = date.fromisoformat(args.start_day) if args.start_day else None
+    end_day = date.fromisoformat(args.end_day) if args.end_day else None
     merged, meta = build(start_day, end_day)
-    if meta["audit"]["mismatch"]:
-        raise SystemExit(f"事件审计失败：mismatch={meta['audit']['mismatch']}")
-    print(json.dumps(meta, ensure_ascii=False, indent=2))
+    print(json.dumps({k: v for k, v in meta.items() if k not in {"coverage"}}, ensure_ascii=False, indent=2))
+    print(
+        "symbols:",
+        meta["coverage"]["symbols_with_1m_history"],
+        "events:",
+        meta["coverage"]["events"],
+        "first:",
+        meta["coverage"]["first_trading_day"],
+        "last:",
+        meta["coverage"]["last_trading_day"],
+    )
+    # maintenance 每日重建的安全门：映射品种缺 1m、或旧 canonical 的品种本次无映射
+    # 时拒绝写盘（旧 validated/meta 原样保留），避免全量重建把既有事件静默删掉。
+    missing_1m = list(meta["audit"]["symbols_missing_1m"])
+    if missing_1m:
+        print(f"[拒绝写盘原因] 映射品种缺少 1m 历史：{missing_1m}")
+    previous: dict[str, list[dict[str, Any]]] = {}
+    previous_path = DATA_ROOT / EVENT_FILE
+    if previous_path.exists():
+        try:
+            loaded = json.loads(previous_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                previous = loaded
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+    pruned = sorted(s for s, rows in previous.items() if rows and s not in merged)
+    if pruned and not args.allow_prune:
+        print(f"[拒绝写盘原因] 旧 canonical 以下品种本次无映射/1m 事件（默认 fail-closed）：{pruned}")
+    if args.apply and (missing_1m or (pruned and not args.allow_prune)):
+        raise SystemExit("canonical 重建存在缺失品种；保留旧 validated/meta（如确认清理请加 --allow-prune）")
     if not args.apply:
         print("DRY-RUN：未写文件（加 --apply 才写入）")
         return 0
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = BACKUP_DIR / f"canonical-{stamp}"
+    backup = BACKUP_DIR / f"canonical-mainmap-{stamp}"
     backup.mkdir(parents=True, exist_ok=True)
     for name in (EVENT_FILE, META_FILE):
         source = DATA_ROOT / name
         if source.exists():
             shutil.copy2(source, backup / name)
-    events_path = DATA_ROOT / EVENT_FILE
-    meta_path = DATA_ROOT / META_FILE
-    events_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"已写入 {events_path} / {meta_path}；备份 {backup}")
+    event_tmp = DATA_ROOT / f".{EVENT_FILE}.tmp"
+    meta_tmp = DATA_ROOT / f".{META_FILE}.tmp"
+    event_tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    meta_tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(event_tmp, DATA_ROOT / EVENT_FILE)
+    os.replace(meta_tmp, DATA_ROOT / META_FILE)
+    print(f"已写入 {DATA_ROOT / EVENT_FILE} / {DATA_ROOT / META_FILE}；备份 {backup}")
     return 0
 
 

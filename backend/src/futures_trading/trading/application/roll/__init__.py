@@ -4,6 +4,7 @@
 
 - ``book``：换月事件、事件文件路径、主连归一与后复权（原 ``roll.py``）；
 - ``detector``：只读换月候选检测（原 ``roll_detector.py``）；
+- ``preopen``：首段前用主映射/实时主力快照生成事件并调用检测；
 - ``events``：审计/风险事件幂等写入 helper（``service``/``executor`` 共用）；
 - ``execution``：回测/实盘共用的换月调度与撮合（原 ``roll_execution.py``）；
 - ``executor``：实盘换月计划执行与保护单迁移（原 ``roll_executor.py``）；
@@ -107,6 +108,7 @@ from .executor_types import (
     RollOrderBlocked,
     order_signal_id,
 )
+from .preopen import build_preopen_events, run_preopen_detection
 from .service import (
     AUDIT_DEFERRED,
     AUDIT_DETECTED,
@@ -257,6 +259,8 @@ __all__ = [
     "roll_cost",
     "roll_status_from_handled",
     "run_detection",
+    "run_preopen_detection",
+    "build_preopen_events",
     "run_once",
     "validate_roll_adjust",
 ]

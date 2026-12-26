@@ -323,6 +323,7 @@ def refresh(
     runner: Callable[[list[str]], bool] | None = None,
     credentials: bool | None = None,
     status_path: Path | None = None,
+    write_validated: bool = True,
 ) -> dict[str, str]:
     """执行一次映射刷新编排；返回各步骤状态（OK/SKIP/FAIL）。"""
     day = today or datetime.now().date()
@@ -409,6 +410,11 @@ def refresh(
         if dry_run:
             status["validate"] = "SKIP"
             print("[跳过] dry-run 不写 validated 文件，保留旧结果", flush=True)
+        elif not write_validated:
+            # maintenance 走 canonical 重建（mainmap+1m）写 validated；此处绝不把
+            # TQ 旧事件列表合并进 canonical，避免整品种列表被覆盖回旧口径。
+            status["validate"] = "SKIP"
+            print("[跳过] --no-validated-write：validated 由 canonical 重建步骤负责", flush=True)
         elif status["roll_events"] != "OK":
             status["validate"] = "SKIP"
             print("[跳过] roll_events 未成功更新，保留旧 validated 文件", flush=True)
@@ -522,6 +528,11 @@ def main() -> int:
     parser.add_argument("--force-map", action="store_true", help="强制刷新 TQ 映射（忽略年龄）")
     parser.add_argument("--dry-run", action="store_true", help="不写任何文件（fetch/build 仍取数校验；validate 跳过）")
     parser.add_argument("--status-json", default="", help="把各步骤状态写入该 JSON（供 maintenance 解析）")
+    parser.add_argument(
+        "--no-validated-write",
+        action="store_true",
+        help="不写 roll_events_validated.json（maintenance 的 canonical 重建步骤负责写）",
+    )
     args = parser.parse_args()
 
     status = refresh(
@@ -532,6 +543,7 @@ def main() -> int:
         force_map=args.force_map,
         max_age_days=args.max_age_days,
         status_path=Path(args.status_json) if args.status_json else None,
+        write_validated=not args.no_validated_write,
     )
     return 1 if "FAIL" in status.values() else 0
 

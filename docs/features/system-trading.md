@@ -21,7 +21,7 @@
 10. 手续费：`commission_source` 现状与 `B-003 EXEMPT` 的限制。
 11. 执行行情源（F-80）：TQ/CTP 分源、账号级 CTP 快照、`quote_unavailable` fail-closed、快照 TTL 14 天与 `closed` 收盘语义、动态订阅（含 MANUAL_VIEW 短租）与账号 **CTP 服务窗口** profile（`trade_accounts.ctp_session_profile`，同管行情+交易连接）。CTP 不发布 canonical `md.bar.{symbol}`，2026-11-22 起另发布源频道 `md.bar.ctp.{symbol}`；canonical 仍由 tq_stream 仲裁发布，bar 唯一 canonical 写者仍是 tq_stream。永久规则见 `system-trading.md / accounts.md`；旧临时设计页 `f80-md-last-authority-design.md` 已删除。
 12. 多账号在线执行（W-MA）：active + retained 并存、DRAINING 实例、retained 会话 OPEN 门控与只减仓放行、`md_gateway` 多账号行情会话。永久口径见本文「多账号在线执行（W-MA）」，行情分源永久口径见 `system-trading.md / accounts.md`。
-13. 自动移仓（RollPlan）：16:30 validated 事件判定、下一可交易 bar 执行、先平旧后开新、保护单价差迁移、系统外仓均价纳入。永久口径见本文「自动移仓」；真实 T3 待办见 `backlog.md §1.4`。
+13. 自动移仓（RollPlan）：盘前 preopen 实时主力检测为主、16:30 validated 兜底，目标交易日首根 1m bar 执行、先平旧后开新、保护单价差迁移、系统外仓均价纳入。永久口径见本文「自动移仓」；真实 T3 待办见 `backlog.md §1.4`，换月时点见 Q-11。
 14. 交易成本模型（CostProfile）：版本化费率/保证金/滑点，回测与实盘共用 `CostModel` 单一出口。永久口径见本文「交易成本模型」；真实结算单校准待办见 `backlog.md §1.4`。
 15. R-10 策略级保证金风控：策略实例 OPEN 前按单品种/总持仓保证金占比硬校验，超限或数据不可用 fail-closed。永久口径见本文「R-10 策略级保证金风控（永久口径）」，真实柜台保证金率接入为 DEFERRED（`backlog.md §6.1`）。
 16. 挂单 amend（改价/改量）：两段式“撤单确认后重下剩余量”与撤单失败语义。永久口径见本文「挂单 amend 与撤单失败语义（永久口径）」；失败文案已按 `P2-18` 收口，当前待办见 `backlog.md §2`。
@@ -95,18 +95,18 @@
 
 ### 自动移仓
 
-> 永久口径（原设计页已删除）。实现：`46e2bdf`（后端）/`258154f`（前端 `/rolls`）/`8a1c39a`（换月后 CLOSE 按 ownership 合约报单）；迁移 `c7d8e9f0a1b2`。真实 T3 未验，待办见 `backlog.md §1.4`。
+> 永久口径（原设计页已删除）。实现：`46e2bdf`（后端）/`258154f`（前端 `/rolls`）/`8a1c39a`（换月后 CLOSE 按 ownership 合约报单）；迁移 `c7d8e9f0a1b2`。真实 T3 未验，换月时点见 Q-11，待办见 `backlog.md §1.4`。
 
-- **触发唯一**：事件源为 16:30 maintenance 刷新/校验后的 canonical `roll_events_validated`（`verified=true`、`validation` 以 `ok` 开头、按 `event_trading_day(ts)==D` 取最近已收盘交易日 D 的事件；真实段 2024-10-25～2025-12-31 为 `raw_5m_switch`，见 Q-10），且与 `main_contract_service.resolve(symbol)` 一致。未验证/文件缺失/校验失败/矛盾 → 不生成计划，写 HIGH `ROLL_VALIDATED_UNAVAILABLE`；盘中采样只作校验与观测，不触发；`roll_events.json` 仅作 maintenance TQ staging 输入，不作执行事实（validated 缺失也不回落 legacy TQ 原始事件）。**`ts` 语义**：`ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30），仅用于价格校验与前端标记，**不代表执行/成交时刻**；回测按事件所属交易日首根 bar 执行，实盘执行时点不是事件首根（见下「已知时点差异」），两者都不得按 `bar.contract` 变化或 `ts` 当根触发（会产生约等于价差的单根假浮亏）。
-- **时序**：16:30 只判定并建 `RollPlan`（`WAITING_EXEC_BAR`），**不在收盘后立即下单**；实盘执行在 16:30 检测后的第一个可交易时段（`_next_exec_bar`：夜盘品种为 D 21:00，日盘品种为 D+1 09:00/09:30）的 1m final bar `open`；实盘成交允许晚于该 bar，但不市价追单、不补历史 bar。执行窗口由 `trading_calendar` + 品种 session + 账号 `ctp_session_profile` 决定。
-- **已知时点差异（Q-11，待决）**：live 在事件交易日 D 的 16:30（日盘收盘后）才按 validated 中 `event_trading_day==D` 建计划，`_next_exec_bar` 取下一可交易时段（夜盘 D 21:00、日盘 D+1 09:00/09:30）→ 实际执行落在 **D+1 交易日首段**；回测按 `TradingDayFirstBarScheduler` 在 **D 交易日首根**（事件 ts：夜盘 D-1 21:00、日盘 D 09:00/09:30）执行 → **live 比回测晚一个交易日**，且 D 开盘前不知道 D 换月。历史数据（PIT40 真实段 2024-10-25～2025-12-31，299 条 canonical 事件）：242 条 ts=21:00（约 81%）、57 条 ts=09:00；dev DB `roll_plans` 仅 2 条测试/手工计划，无真实 T3 证据。待决议，未决前不得宣称回测/实盘同源同刻；详见 `backlog.md §5` Q-11。
+- **事实源与触发**：canonical 事件源为 `roll_events_validated.json`（`canonical-mainmap-20261226`、schema_version=2；TQ 主力映射 `main_contract_history` 切换 + 交易日首根 1m bar；覆盖 2022-12-05～2026-12-28、1798 条 `main_contract_schedule`、85/86 品种、独立审计 0 errors，见 Q-10）；`roll_events.json` 仅 maintenance TQ staging、不作执行事实，`roll_source` 仅历史别名。**`ts` 语义**：`ts` 是**该交易日第一根 1m bar**（夜盘 = 前一自然日 21:00、无夜盘 = 09:00、CFFEX = 09:30；自动适配），仅用于锚点/价格校验/前端标记，**不代表实际成交时刻**；回测按事件所属交易日首根 bar 执行，实盘 preopen 目标首根（见下）；都不得按 `bar.contract` 变化或 `ts` 当根触发。未验证/缺失/校验失败/矛盾 → 不生成计划（normal 写 HIGH `ROLL_VALIDATED_UNAVAILABLE`）；盘中采样只作校验与观测，不触发。
+- **盘前实时检测（preopen，主路径）**：`trade_gateway._roll_once` 每 30s（默认换月循环）调用 `run_preopen_detection`；仅在距下一根可交易 1m bar ≤35 分钟（`PREOPEN_LOOKAHEAD=35min`；仅本地小时 8/9/20，覆盖夜盘 21:00、日盘 09:00、CFFEX 09:30 首段）时，对每个品种取「history 上一交易日主力」vs「目标日显式映射（若有）否则只读 TQ 实时快照主力（不回退配置/规则）」；不同且合约有效 → 生成 `ok_live_main_contract` 事件 → `run_detection(mode='preopen', events=...)` 在首根 bar 前建 `RollPlan`（`WAITING_EXEC_BAR`）；执行器沿用目标首根 bar 逻辑（`_next_exec_bar`），按首根 1m `open` 执行。水位 `roll:checked:{day}:preopen` 与 normal 独立。无 TQ 快照/旧映射缺失/品种不是首段（如夜盘品种日盘 09:00 不是首段）→ 跳过，不猜。
+- **16:30 normal 兜底与时点差异（Q-11，已实现盘前 primary + 待真实 T3）**：16:30 maintenance `normal` 检测保留为兜底（仍按 canonical 读取）；若 preopen 已建/复用计划则幂等复用；若 preopen 漏检（无快照/无旧映射等），normal 仍可能在 D 收盘后建计划，由 `_next_exec_bar` 在下一时段（夜盘 D 21:00、日盘 D+1 09:00/09:30）执行 → **仍可能晚一个交易日**。回测按事件交易日 D 首根执行；preopen 主路径以 D 首根为执行目标（对齐回测目标首根），但真实 TQ/CTP T3 未做，未验证前不得宣称实盘/回测已同刻验证；旧 raw5m 299/242/57 时点统计随口径切换作废。详见 `backlog.md §5` Q-11。
 - **强制顺序**：等执行 bar → 撤旧保护 → 平旧 → 开新 → 重建保护 → ownership 迁移 → `COMPLETED`。旧腿未全部成交（或未确认撤单）前禁止开新；任何时刻该品种同向净敞口不得超过移仓前。终态仅 `COMPLETED`/`MANUAL_REQUIRED`/`CANCELLED`。
 - **归属**：策略仓按活动 `strategy_position_ownership.remaining_qty` 精确搬迁并更新同一行；平旧成交**不递减** `remaining_qty`（记 `closed_for_roll_qty`），开新成交后 `contract=new`、`remaining_qty=策略组实际开新量`。手工仓/系统外仓统一按非策略账号仓搬迁，**不创建 ownership**。系统外仓以 `broker_positions` 的合约/方向/数量/**柜台均价**识别：有均价按 `BROKER_AVG` 纳入，均价缺失标 `COST_UNKNOWN` 不自动迁移并转人工；外部终端保护单系统不可见，不迁移、只 HIGH 告警/人工，不得声称已迁移。
 - **超限缩量**：旧仓全平，新仓 ≤ 策略单品种上限，差额记 `ROLL_REDUCED_BY_POSITION_LIMIT`；不把剩余留在旧合约、不超限补开。
 - **保护单**：按**价差**迁移，`新触发价 = 新仓成交均价 + (旧触发价 − 旧仓开仓基准价)`（旧基准价优先柜台均价）；OCO 整组同成同败；tick 未对齐/越过允许范围/基准价缺失 → 不迁移、恢复旧单并 `MANUAL_REQUIRED`；开新后保护重建失败 = 裸仓 CRITICAL `ROLL_PROTECTIVE_REBUILD_FAILED` 并暂停该实例新开仓。
 - **retained 账号不自动移仓**（开新会被 Router 拒绝），写 HIGH `ROLL_RETAINED_SKIPPED`，只允许人工平旧。
 - **失败与幂等**：拒单/部分成交/断线/对账未过复用普通开/平仓风险处理，有限重试后转人工或停实例；幂等键由 `plan_id` 派生；重启从 DB + 柜台快照重建、先对账，无法判定转 `MANUAL_REQUIRED`。策略门控：`rolling_plan_id` 非空期间该实例对该品种 OPEN/CLOSE 意图返回 `ROLL_IN_PROGRESS`。
-- **同源口径与成本（不含同刻保证）**：回测与实盘共用 domain `RollPolicy` 的**数量/方向、价差保护单、超限缩量**等规则；不表示换月执行时点同刻——回测按事件交易日首根、实盘 16:30 检测后下一时段（见上 Q-11）。平旧/开新按 `CostProfile` 计费，报告/计划单列 `roll_cost`。所有回测（内置含 `/scan`、用户策略、自动 IR/CODE 与预热）统一读 canonical `roll_events_validated.json`（`_load_scoped_roll_book`，按区间裁剪；`roll_source` 仅兼容别名，不再现场构造 raw5m）；`roll_cost` 只含两腿手续费，换月基差由真实平/开进 PnL、不单列。
+- **同源口径与成本（同目标首根，非 T3 同刻保证）**：回测与实盘共用 domain `RollPolicy` 的**数量/方向、价差保护单、超限缩量**等规则；盘前 preopen 主路径以事件交易日首根为目标，回测亦按事件交易日首根（Q-11；16:30 兜底仍可能晚一交易日、真实 T3 未做，不宣称已同刻验证）。平旧/开新按 `CostProfile` 计费，报告/计划单列 `roll_cost`。所有回测（内置含 `/scan`、用户策略、自动 IR/CODE 与预热）统一读 canonical `roll_events_validated.json`（`_load_scoped_roll_book`，按区间裁剪；`roll_source` 仅兼容别名，旧 raw5m 定义与结果不可比）；`roll_cost` 只含两腿手续费，换月基差由真实平/开进 PnL、不单列。
 - **接口/表**：`roll_plans`/`roll_legs`、`protective_orders.roll_plan_id/roll_source_protective_id`、`strategy_position_ownership.rolling_plan_id`/`closed_for_roll_qty`；`GET/POST /api/rolls` 与 `retry`/`manual-resolve`/`cancel`，`dry_run` 只返回预检。
 
 ### 交易成本模型

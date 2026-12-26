@@ -349,3 +349,50 @@ class TestRollMapStatusHardGate:
         text = "\n".join(rec.getMessage() for rec in caplog.records)
         assert "roll_validate=FAIL" in text
         assert "validate_unverified=1" in text
+
+
+class TestCanonicalRollRebuild:
+    """maintenance 每日以 mainmap+1m 重建 canonical；TQ refresh 不再直接写 validated。"""
+
+    def test_refresh_skips_validated_write_and_canonical_runs_before_final_verify(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", tmp_path / "missing.json")
+        runner = FakeRunner()
+        _, control = _control()
+
+        assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
+
+        steps = runner.steps
+        refresh_index = next(i for i, step in enumerate(steps) if "refresh_roll_data.py" in step)
+        assert "--no-validated-write" in steps[refresh_index]
+        lifecycle_index = next(i for i, step in enumerate(steps) if "scripts/data/lifecycle.py" in step)
+        canonical_index = next(
+            i for i, step in enumerate(steps) if "scripts/data/rebuild_roll_events_canonical.py" in step
+        )
+        assert "--apply" in steps[canonical_index]
+        verify_indices = [i for i, step in enumerate(steps) if "scripts/data/verify_data.py" in step]
+        assert lifecycle_index < canonical_index < verify_indices[-1]
+
+    def test_canonical_failure_blocks_roll_detect(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(maintenance, "ROLL_MAP_PATH", tmp_path / "missing.json")
+        runner = FakeRunner({"rebuild_roll_events_canonical.py": False})
+        _, control = _control()
+        detect_calls: list[tuple[date, bool]] = []
+
+        ok = maintenance.daily_maintenance(
+            runner=runner,
+            control=control,
+            today=TRADING_DAY,
+            roll_detect=lambda day, refresh_ok: detect_calls.append((day, refresh_ok)),
+        )
+
+        assert ok is False
+        assert detect_calls == []
+        assert any("rebuild_roll_events_canonical.py" in step for step in runner.steps)

@@ -313,11 +313,11 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   - `.day`（32B）：`i4 日期(YYYYMMDD)` + `f4 OHLC` + `f4 成交额` + `i4 成交量` + `i4 保留`
 - 期货通缓存（`D:\new_tdxqh\vipdoc\ds`）会滚动淘汰旧数据，盘后须及时合并进 `D:\ds`（merge_exec2.py 幂等）
 - 主力连续：以 L8（主连）为准 ≡ tqsdk KQ.m；不能按日选成交量最大拼主力（AP 假跳变 13.7%）；day 锚定拼接保证分钟/日线对应
-- 换月：canonical 事实表为 `roll_events_validated.json`（真实段 2024-10-25～2025-12-31 由 `rebuild_roll_events_canonical.py` 从 raw 5m 实际合约切换生成，version/审计见 Q-10；真实段外旧事件保留披露）；旧 TQ 日线事件由 `build_roll_events.py` 生成，`roll_events.json` 仅 maintenance TQ staging、不作执行事实（validated 缺失也不回落 legacy）；**事件 `ts` 锚点 = 换月交易日可交易首根**——有夜盘品种前一日 21:00、无夜盘商品 09:00、CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）09:30；09:25 集合竞价**不生成事件**，复用旧 CFFEX 09:00/09:25 ts 时自动纠正为 09:30。历史 184 条 CFFEX 事件已于 2026-12-06 迁移为 09:30（备份 `data/backups/roll/cffex-0930-*`）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python。**2026-12-19 换月补全**：`fetch_contract_map.py --days` 默认从 800 提到 1500（`refresh_roll_data.py` 显式同传，常量同源 `contract_map_io.DEFAULT_HISTORY_DAYS`），映射/事件覆盖 2020-10→2026-12；节假日前夜无夜盘时事件锚点改为 roll_date 09:00/09:30（已修 16 条新事件并通过 15m/3m 校验；已有事件会复用旧 ts，后续新建事件仍按前一日 21:00 规则，需按无夜盘判定或复核）。旧 30 品种研究池 857 条事件全部 verified（历史口径）；旧样本换月感知复核见 `docs/research/archive/2022-2024-pdf-v2-robustness.md §7`；当前现实口径统一读 canonical `roll_events_validated.json`（真实段为 raw 5m 实际合约切换；`roll_source="raw_5m"` 仅兼容别名，2024-11-11 前旧 l8 段待修，见 `docs/research/realistic-single-account-protocol.md` §2）
+- 换月：canonical 事实表为 `roll_events_validated.json`（`canonical-mainmap-20261226`，schema_version=2；覆盖 2022-12-05～2026-12-28 全 1m 历史，TQ 主力映射 `main_contract_history` 切换 + 交易日首根 1m bar，1798 条 `main_contract_schedule`，独立审计 0 errors，详见 Q-10；旧 raw5m 事件/结果已替换、不可比）；旧 TQ 日线事件由 `build_roll_events.py` 生成，`roll_events.json` 仅 maintenance TQ staging、不读（validated 缺失也不回落 legacy）；**事件 `ts` 锚点 = 换月交易日可交易首根**——有夜盘品种前一日 21:00、无夜盘商品 09:00、CFFEX 金融（IF/IH/IC/IM/T/TF/TS/TL）09:30；09:25 集合竞价**不生成事件**，复用旧 CFFEX 09:00/09:25 ts 时自动纠正为 09:30。历史 184 条 CFFEX 事件已于 2026-12-06 迁移为 09:30（备份 `data/backups/roll/cffex-0930-*`）；mapping 例外走 `backend/config/roll_mapping_overrides.json` 显式配置，不写死 Python。**2026-12-19 换月补全**：`fetch_contract_map.py --days` 默认从 800 提到 1500（`refresh_roll_data.py` 显式同传，常量同源 `contract_map_io.DEFAULT_HISTORY_DAYS`），映射/事件覆盖 2020-10→2026-12；节假日前夜无夜盘时事件锚点改为 roll_date 09:00/09:30（已修 16 条新事件并通过 15m/3m 校验；已有事件会复用旧 ts，后续新建事件仍按前一日 21:00 规则，需按无夜盘判定或复核）。旧 30 品种研究池 857 条事件全部 verified（历史口径）；旧样本换月感知复核见 `docs/research/archive/2022-2024-pdf-v2-robustness.md §7`；当前现实口径统一读 canonical `roll_events_validated.json`（TQ 主力映射 + 1m 首根；`roll_source="raw_5m"` 仅历史别名；旧 raw5m 协议/结果不可比、须重跑/重注册）
 - 覆盖率限制（**不可修**）：bb/wr/RS/fb 分钟缺失；日线高低价约 2.3% 品种·日未被覆盖；2024-10-25 等缺口
 - **历史 1m 安全回填口径（2026-12-19）**：TDX 历史补全只允许向既有 `bars/1m` 与派生周期的**首根之前**补新 ts，既有行必须逐值不变；`import_tdx.py` 默认 `merge_fill_only` 是新行优先覆盖同 ts，不得直接用于“不得覆盖既有行情”的回填。本次复用 `build_symbol_anchored` + `build_intervals` 同口径聚合，先只读审计，再只写早于既有首根的缺失行（1m 新增 9,274,796 行/派生 6,181,663 行，既有 86 文件×8 周期逐值保持不变，备份 `backend/data/backups/tdx-history-20261219/bars_before`）。
   - TDX L8 历史起点因品种而异：旧 30 品种研究池（历史口径）中 2022-12-05 起仅 19 个（+si 2022-12-22 共 20）；2023-07-21/28 起 23 个，2023-08 起 26 个，2023-09-15 起 27 个；au/ag/sc 分钟历史仅从 2024-03-13/18 起，**全 30 品种 1m 自 2024-03-18 才齐**。
-  - **2026-12-19 换月补全后（历史口径；2026-12-26 canonical 重建后真实段 545 条 raw_5m_switch 已替换，总条数以文件/`roll_events_meta.json` 为准，见 Q-10）**：`main_contract_history` 86 品种覆盖 2020-10-19→2026-12-21（1500 交易日，旧 834 天/2023-07-13 起），`roll_events_validated` 2659 条（旧 1630 + 新增 1029，旧事件/验证状态全保留；旧 30 品种研究池 857 条全 verified，2022-12-05～2023-07-13 研究池 71 条全 verified（历史口径））；新增 1029 中 992 verified / 37 unverified（36 price_mismatch 主要为 RS/fb/wr/bb/JR/PM 等低流动/老合约，1 条 LR missing_contract_3m），旧有 1630 条及状态 100% 保留；73 个切换因 TQ 无具体合约日线未生成（JR/RI/PM/LR/WH 等无源或极低流动品种，研究池无遗漏）。2022-12-05→2023-07-12 现已可按真实主力映射/验证换月事件执行；旧样本 §6 是旧 roll 口径历史记录，换月感知复核见 §7。
+  - **2026-12-19 换月补全后（历史口径；2026-12-26 mainmap canonical 重建后已替换为 1798 条 `main_contract_schedule`，覆盖 2022-12-05～2026-12-28，总条数以文件/`roll_events_meta.json` 为准，见 Q-10）**：`main_contract_history` 86 品种覆盖 2020-10-19→2026-12-21（1500 交易日，旧 834 天/2023-07-13 起），`roll_events_validated` 2659 条（旧 1630 + 新增 1029，旧事件/验证状态全保留；旧 30 品种研究池 857 条全 verified，2022-12-05～2023-07-13 研究池 71 条全 verified（历史口径））；新增 1029 中 992 verified / 37 unverified（36 price_mismatch 主要为 RS/fb/wr/bb/JR/PM 等低流动/老合约，1 条 LR missing_contract_3m），旧有 1630 条及状态 100% 保留；73 个切换因 TQ 无具体合约日线未生成（JR/RI/PM/LR/WH 等无源或极低流动品种，研究池无遗漏）。2022-12-05→2023-07-12 现已可按真实主力映射/验证换月事件执行；旧样本 §6 是旧 roll 口径历史记录，换月感知复核见 §7。
   - 历史回填缺失（`al` 14 天、`bb` 7、`pb` 9、`RS` 64、`sc` 2、`ss` 20、`wr` 12；目标区间 2022-12-05→2024-10-18）均为 TDX L8/L9 源缺失、只有 L7（次主连）不匹配日线，按 day 锚定原则留空不伪造；历史 >20% 跳变均为换月/真实极端行情（CJ/SA/ec/jd/lh/si 及既有 RS/bb），证据见 `backend/config/data_quality_exceptions.json`。
 - **source 写入**：`fetch_exhq.fetch_one` 新拉取行显式 `source="tdx"`、`fetch_tq.fetch_one` 显式 `source="tq"`；合并只让新行带来源，既有行的 `tq/ctp/tdx/legacy(空)` 原样保留。历史大面积为空 `source` 按 legacy 读取，无重拉比对证据不得批量改或伪造。
 - **day 缺口 TQ 定向回退**：`backfill.py` 仍先 ExHq 批量；`find_day_gaps` 仅查目标交易日 day，残留缺口交 `scripts/data/tq_day_backfill.py`：KQ.m 只取数并 `wait_update` 等待首帧（受单品种超时保护）；`contract/series` 必须来自 `MainContractMap.has_mapping(symbol, target_day)` 的目标日显式具体月份合约（缺失/非具体合约不写），只写缺失目标日、`append_bars(skip_existing=True, source="tq")` 不覆盖已有行/不碰 1m/派生，TQ 日线按 CST 交易日过滤；单品种 45s 超时、连续 2 次超时熔断、整批 300s 预算，意外异常在最外层边界收敛为 deferred，不拖垮 maintenance/tq_stream。`maintenance` 在 `_refresh_roll_map` 成功后、finalize/build 前再调用 `backfill.py --tq-day-fallback-only --target-day <day>` 复查残留 day 缺口（失败只日志）。不做 day 缺失 H/L 主观阈值分级；`verify_data` 仍对缺失 day 报非零。
@@ -548,9 +548,12 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - `futures_trading.strategy_sdk.Strategy + Context`：用户代码只允许标准库 + SDK 导入
 - 实例 = 策略版本 + 订阅（symbol@interval）+ 环境 + 资金切片；**B8-E 起只允许 IR/CODE**；
   LEGACY/NULL 历史行只读（不可创建实例/启动/重跑回测）
-- **默认策略 = seed 的普通 CODE 用户策略副本**：可像普通策略一样编辑；`seed_default_strategy`
-  以 `web_users.default_strategy_seeded_at` + `(owner_id, source_template_key)` 唯一约束保证
-  每用户只 seed 一次，副本被移除后不 lazy 重建（INV-B7-S05）
+- **新用户默认策略 = seed 的普通 CODE 用户策略**：内部 seed 常量只在用户创建时生成一份普通
+  `kind=CODE` 策略（`source=custom_code`、`changelog=初始版本`），与自定义策略同形，可编辑/删除/回测/运行；
+  无模板 API/`template_key`/`source_template_key`/默认 tag/单副本 409。`seed_default_strategy` 以
+  `web_users.default_strategy_seeded_at` 保证每用户只 seed 一次，策略被移除后不 lazy 重建（INV-B7-S05）
+- **回测/扫描必须显式 `strategy_id`**：不再回退所谓默认策略；缺失 422 `STRATEGY_REQUIRED`（`router/backtest.py::_requested_strategy`）；
+  前端只负责默认选中用户策略列表第一条
 - **新建回测/扫描未显式指定版本时统一取策略 `current_version`**（`router/backtest.py::_requested_version`），
   不按请求参数或历史版本回退
 - `strategy_core --from-db` 是 supervisor：只加载 IR/CODE live 实例（`strategy_live_service`），
@@ -600,7 +603,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - **周期标签口径（`ctx.interval`/`Bar.interval`，2026-12-05，永久口径）**：返回 STRATEGY_PLAN/Parquet
   标准标签 `1m/3m/5m/15m/30m/60m/4h/day`——**60 分钟必须返回 `60m`，不得返回 `1h` 别名**
   （`_interval_name`）。策略常写 `ctx.bars(symbol, ctx.interval)`/`history(symbol, ctx.interval)`，
-  返回 `1h` 会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。扫描/报告周期 meta 同口径。
+  返回 `1h` 会触发「周期 '1h' 不在评估周期内」（默认策略 dry-run 曾因此保存失败）。扫描/报告周期 meta 同口径。
 - **保护价全链路**：`IntentAction.stop_loss/take_profit` → `strategy_order_intents`
   的 `stop_loss_price/take_profit_price` 列（迁移 `c3f4a5b6c7d8`，`Numeric(20,8)`，Downgrade 时
   存在非 NULL 行 fail-closed，F-108）→ 父进程 `build_order_payload` 写入 `OrderCommand` →
@@ -862,7 +865,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 CODE 沙箱 worker 会/应该自己发布 `trade.order` | worker 只回传 `actions` 声明，没有总线/凭证通道；父进程 `_consume_live_bars` 落库后才发单（断言见 `test_strategy_live_core.py`） | 2026-11-17 |
 | 以为保存时静态校验已彻底拦住私有访问 | 运行时还有第二道防线：`private_access=true` → 实例 STOPPED + RiskEvent CRITICAL + STATE_INVALID + 删除运行态，**不重启**；新增 SDK 能力时两边都要维护 | 2026-11-17 |
 | 以为 state API 的 `symbols` 来自 DB | 顶层元数据取 DB，`symbols` 优先 Redis（`source=redis`）；miss/损坏/异常才回源 DB（`source=db`），Redis 仅是缓存 | 2026-11-17 |
-| 以为默认模板只在 `default_strategies.py` | 迁移 `b7d2e3f4a5b6` 内嵌的 seed 模板 `_TEMPLATE_CODE` 也要同步当前 SDK；否则 downgrade→upgrade 重放时 seed 出 `ctx.buy/sell` 副本，`test_default_strategy_migration` 红 | 2026-11-17 |
+| 以为默认策略源码只在 `default_strategies.py` | 历史迁移 `b7d2e3f4a5b6` 内嵌的 `_TEMPLATE_CODE` 是旧快照，降级→升级重放时仍会用它 seed 历史副本，须保持当前 SDK 可运行（`test_default_strategy_migration` 只验证历史 revision）；当前新用户 seed 用 `TREND_ATR_CODE`，来源列/索引已由 `b0c1d2e3f4a5` 删除 | 2026-12-26 |
 | 以为 `ctx.open` 不写 lots 就是 1 手 | 默认 `lots="risk"`，必须同时给 `stop_loss`，否则保存 422；固定手数要显式 `lots=N` | 2026-11-17 |
 | 以为 `"{0.__class__}".format(ctx)` 能读私有属性 | `format/format_map` 调用已被策略 SDK 静态门禁拒绝（422 `SDK_PRIVATE_ACCESS`） | 2026-11-17 |
 | 以为 LIVE 需要另写一套 runtime/gateway | SIM/LIVE 共用 `_run_live_loop` + runtime + OrderCommand + trade_gateway；差异只在 `strategy_live_gate`（启动权限/能力、执行前行情/对账门禁），不得在运行时写 SIM 专属分支 | 2026-11-17 |
@@ -875,7 +878,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 | 以为 `_advance` 的 deadline 分支总能兜底 | `_maybe_complete` 抛错会整段跳出 `_advance`，30 分钟 deadline 永远执行不到；且 `_defer` 把 `next_retry` 截断到 deadline → 过点后零退避热重试、永不转 MANUAL_REQUIRED。异常分支必须显式 `_escalate_deadline()` | 2026-11-26 |
 | 以为 `roll_events.ts` 是换月时刻 | `ts` 是**换月交易日首根锚点**（有夜盘品种 = 前一自然日 21:00；无夜盘商品 = 09:00；金融 CFFEX = 09:30，09:25 集合竞价不生成；复用旧 CFFEX 09:00/09:25 ts 会纠正为 09:30），**仅用于价格校验与前端标记，不代表执行/成交时刻**。回测/实盘执行按 `trading_day_of(bar.ts)==trading_day_of(event.ts)` 取交易日首根 bar；按 `ts` 当根触发会差约 12 小时并产生约等于价差的单根假浮亏。触发条件只认交易日比较，不认 `bar.contract` 变化 | 2026-12-06 |
 | 以为 `runtime_kind IS NULL` 还能回退其它 supervisor | B8-E 起 IR/CODE 之外（含 NULL）一律 `LEGACY_STRATEGY_RETIRED` 停止实例；live 只走 `_run_live_instance` 路径，LEGACY 不可启动/回测 | 2026-11-18 |
-| 以为 `ctx.interval` 会返回 `1h` | 返回 STRATEGY_PLAN/Parquet 标准标签，**60 分钟是 `60m` 不是 `1h`**（`_interval_name`）；策略写 `ctx.bars(symbol, ctx.interval)` 时别名会触发「周期 '1h' 不在评估周期内」（默认模板 dry-run 曾因此保存失败）。改周期显示/扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day` | 2026-12-05 |
+| 以为 `ctx.interval` 会返回 `1h` | 返回 STRATEGY_PLAN/Parquet 标准标签，**60 分钟是 `60m` 不是 `1h`**（`_interval_name`）；策略写 `ctx.bars(symbol, ctx.interval)` 时别名会触发「周期 '1h' 不在评估周期内」（默认策略 dry-run 曾因此保存失败）。改周期显示/扫描/报告统一 `1m/3m/5m/15m/30m/60m/4h/day` | 2026-12-05 |
 | 给策略加保护单更新能力时想复用 `allow_strategy_managed` 布尔旁路 | 布尔旁路无实例/账号边界，策略可改任意策略单；必须用专用 `update_strategy_protective_order`（父进程注入 `spec.instance_id/account_id`、定位 `(instance,account,contract,symbol,kind)` 唯一、只 ARM/数量≤父单剩余、审计同事务），**不提供 `allow_strategy_managed`**，人工 API 对策略单仍 409 | 2026-12-05 |
 | 以为 dry-run 自动能跑任何新 SDK 动作 | 新增 `PROTECTIVE_UPDATE` 后 dry-run 复用 live runtime 会 await 真实 service/DB，无账号即 `NO_ACCOUNT` FAIL（含该动作的 CODE 策略保存/启动被阻断）且 validation 进程尝试连 DB。`strategy_dry_run._DryRunCodeRuntime` 必须对 `PROTECTIVE_UPDATE` 做 no-op（不访问 DB/不写 protective/audit/risk/不因无账号 FAIL），并补「含 update_protective 的 dry-run 零副作用」用例 | 2026-12-05 |
 | 给保护单缩量宽限用 `updated_at` 判断“新单/刚扩量” | 不行：trailing/策略高频改价会持续刷新 `updated_at`，部分平仓后保护单会被永久续期而不缩。只认 `created_at`（30s，缺失 fail-closed）；成交扩量单独写 Redis `{prefix}:protective:qty_expanded:<id>`（仅数量扩大、TTL=30+30s、读失败整批 deferred）。见 `protective_order_service._protective_order_within_new_order_grace` | 2026-12-06 |

@@ -71,6 +71,7 @@ def _refresh(
     credentials: bool = True,
     force_map: bool = False,
     dry_run: bool = False,
+    write_validated: bool = True,
 ) -> dict[str, str]:
     return script.refresh(
         map_path=map_path,
@@ -81,6 +82,7 @@ def _refresh(
         today=TODAY,
         runner=runner,
         credentials=credentials,
+        write_validated=write_validated,
     )
 
 
@@ -628,3 +630,18 @@ def test_validate_skipped_counts_symbols_missing_from_events(tmp_path: Path) -> 
     assert data["validate_skipped"] == 1
     assert data["validate_unverified"] == 1
     assert not validated.exists()
+
+
+def test_no_validated_write_skips_tq_validate_and_keeps_existing(tmp_path: Path) -> None:
+    """maintenance 模式：TQ 增量不得覆盖 canonical validated；由独立重建步骤写入。"""
+    map_path = tmp_path / "main_contract_history.json"
+    _write_map(map_path, TODAY.isoformat())
+    validated = tmp_path / "roll_events_validated.json"
+    validated.write_text('{"rb": [{"source": "main_contract_schedule"}]}', encoding="utf-8")
+    runner = FakeRunner()
+
+    status = _refresh(map_path, runner, write_validated=False)
+
+    assert status == {"roll_map": "SKIP", "roll_events": "OK", "validate": "SKIP"}
+    assert not any("validate_roll_events.py" in step for step in runner.steps)
+    assert json.loads(validated.read_text(encoding="utf-8")) == {"rb": [{"source": "main_contract_schedule"}]}
