@@ -59,23 +59,22 @@ class TestValidateRollAdjust:
 
 
 class TestResolveRollEventsPath:
-    def test_prefers_validated_when_both_exist(self, tmp_path: Path) -> None:
+    def test_uses_validated_when_both_exist(self, tmp_path: Path) -> None:
         validated = tmp_path / ROLL_EVENTS_VALIDATED_FILENAME
         _write(validated, {})
         _write(tmp_path / ROLL_EVENTS_FILENAME, {})
         assert resolve_roll_events_path(tmp_path) == validated
 
-    def test_falls_back_when_validated_missing(self, tmp_path: Path) -> None:
-        fallback = tmp_path / ROLL_EVENTS_FILENAME
-        _write(fallback, {})
-        assert resolve_roll_events_path(tmp_path) == fallback
+    def test_missing_validated_does_not_fall_back_to_legacy(self, tmp_path: Path) -> None:
+        _write(tmp_path / ROLL_EVENTS_FILENAME, {})
+        assert resolve_roll_events_path(tmp_path) == tmp_path / ROLL_EVENTS_VALIDATED_FILENAME
 
-    def test_returns_fallback_when_none_exist(self, tmp_path: Path) -> None:
-        assert resolve_roll_events_path(tmp_path) == tmp_path / ROLL_EVENTS_FILENAME
+    def test_returns_validated_path_when_none_exist(self, tmp_path: Path) -> None:
+        assert resolve_roll_events_path(tmp_path) == tmp_path / ROLL_EVENTS_VALIDATED_FILENAME
 
 
 class TestRollBookLoadDefault:
-    def test_loads_validated_before_fallback(self, tmp_path: Path) -> None:
+    def test_loads_only_validated_and_ignores_legacy(self, tmp_path: Path) -> None:
         _write(tmp_path / ROLL_EVENTS_VALIDATED_FILENAME, {"rb": [_event()]})
         _write(tmp_path / ROLL_EVENTS_FILENAME, {"hc": [_event()]})
 
@@ -83,6 +82,14 @@ class TestRollBookLoadDefault:
 
         assert book.source_present is True
         assert book.has_symbol("rb")
+        assert not book.has_symbol("hc")
+
+    def test_missing_validated_does_not_read_legacy(self, tmp_path: Path) -> None:
+        _write(tmp_path / ROLL_EVENTS_FILENAME, {"hc": [_event()]})
+
+        book = RollBook.load_default(tmp_path)
+
+        assert book.source_present is False
         assert not book.has_symbol("hc")
 
     def test_missing_files_is_empty_not_invalid(self, tmp_path: Path) -> None:

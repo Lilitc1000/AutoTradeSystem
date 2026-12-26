@@ -278,7 +278,7 @@ class Demo(Strategy):
         end: str | None = None,
         roll_adjust: str = "ratio",
     ) -> tuple[BacktestReport, list[RollEvent]]:
-        (tmp_path / "roll_events.json").write_text(json.dumps(self._roll_payload()), encoding="utf-8")
+        (tmp_path / "roll_events_validated.json").write_text(json.dumps(self._roll_payload()), encoding="utf-8")
         bars_by_interval = {"15m": self._bars(15, 4), "1m": self._bars(1, 60)}
         monkeypatch.setattr(backtest_service, "DATA_ROOT", tmp_path)
         monkeypatch.setattr(backtest_service, "load_bars", lambda _symbol, interval, **_kw: bars_by_interval[interval])
@@ -375,7 +375,7 @@ class Demo(Strategy):
         payload = self._roll_payload()
         # 首根 15m 信号下一根 bar 才建仓，换月挪到 09:40 确保已有持仓。
         payload["rb"][1]["ts"] = "2026-01-05T09:40:00+00:00"
-        (tmp_path / "roll_events.json").write_text(json.dumps(payload), encoding="utf-8")
+        (tmp_path / "roll_events_validated.json").write_text(json.dumps(payload), encoding="utf-8")
 
         def bars(interval: int, count: int) -> list[Bar]:
             return [

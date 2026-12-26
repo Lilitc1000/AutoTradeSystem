@@ -42,9 +42,10 @@ ROLL_ADJUST_MODES: tuple[str, ...] = ("difference", "ratio", "none")
 DEFAULT_ROLL_ADJUST: Literal["ratio"] = "ratio"
 
 # 换月事实表：validated 文件名承载离线重建的 canonical 事件（raw 5m 实际切换；
-# 2026-12-26 起真实段版本化重建），优先级最高；缺失才回落 legacy 原始事件。
+# 2026-12-26 起真实段版本化重建），是唯一读取入口；缺失也不回落 legacy TQ 原始事件。
 # 回测/扫描/实盘复权/行情标记四处共用，禁止再各自拼文件名或现场造第二套事件。
 ROLL_EVENTS_VALIDATED_FILENAME = "roll_events_validated.json"
+# 仅 maintenance TQ staging/旧数据文件名；resolve_roll_events_path 不再返回它。
 ROLL_EVENTS_FILENAME = "roll_events.json"
 
 
@@ -57,18 +58,19 @@ def validate_roll_adjust(value: object) -> str:
 
 
 def resolve_roll_events_path(data_root: str | Path | None = None) -> Path:
-    """换月事件文件路径：canonical ``roll_events_validated.json`` 优先，缺失回落 legacy。
+    """换月事件文件路径：只返回 canonical ``roll_events_validated.json``。
 
     canonical 由 ``scripts/data/rebuild_roll_events_canonical.py`` 离线重建
-    （真实段取 raw 5m 实际合约切换，附 ``roll_events_meta.json`` 版本/审计）；
-    ``roll_events.json`` 仅为 maintenance TQ staging / legacy 旧输入，不应优先于 canonical。
+    （真实段取 raw 5m 实际合约切换，附 ``roll_events_meta.json`` 版本/审计）。
+    ``roll_events.json`` 仅为 maintenance TQ staging / legacy 旧输入；任何调用方
+    都不得在 canonical 缺失时回落它（缺失由 ``RollBook.load`` 返回空书/
+    ``source_present=False``，或由调用方 fail-closed）。
     只负责路径选择，不读取/校验内容；调用方用 ``RollBook.load`` 区分
     “文件缺失”（source_present=False）与“文件损坏”（ValidationError）。
     ``data_root`` 显式传入便于测试注入，缺省为生产 ``DATA_ROOT``。
     """
     root = Path(data_root) if data_root is not None else DATA_ROOT
-    validated = root / ROLL_EVENTS_VALIDATED_FILENAME
-    return validated if validated.exists() else root / ROLL_EVENTS_FILENAME
+    return root / ROLL_EVENTS_VALIDATED_FILENAME
 
 
 @dataclass(frozen=True)
@@ -211,10 +213,10 @@ class RollBook:
 
     @classmethod
     def load_default(cls, data_root: str | Path | None = None) -> RollBook:
-        """按统一优先级加载换月事件（validated 优先，缺失回落原文件）。
+        """只加载 canonical 换月事实表（``roll_events_validated.json``）。
 
         文件缺失仍返回 ``source_present=False`` 的空 book（数据缺省），
-        文件损坏抛 ``ValidationError``（调用方决定是否 fail-closed）。
+        不回退 legacy TQ 原始事件；文件损坏抛 ``ValidationError``（调用方决定是否 fail-closed）。
         """
         return cls.load(resolve_roll_events_path(data_root))
 

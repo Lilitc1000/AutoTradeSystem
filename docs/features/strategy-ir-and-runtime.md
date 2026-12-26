@@ -1437,7 +1437,7 @@ v1 预设清单（实现批可增，但必须有 version）：
 
 **换月事件事实源（Q-10）**
 
-- 所有回测（auto IR/CODE、static、`/scan`）与预热统一读 canonical `roll_events_validated.json`（meta version `canonical-raw5m-20261226`；真实段 2024-10-25～2025-12-31 内 545 条 `raw_5m_switch` 替换 559 条旧事件；default40 276 条与 54 个 RETAIL 候选 362 条审计 0 mismatch/0 missing/0 extra、窗口内非 raw5m 0）；`roll_source` 仅兼容别名，不再现场构造 raw5m；`roll_events.json` 仅 maintenance TQ staging。真实段外旧 validated 事件保留并披露（非 default40 旧段未重做 TDX L8 推断；2026 实盘 TQ 段仍用 TQ）；回测按事件交易日首根，实盘 16:30 检测→下一时段执行晚一交易日（Q-11）。
+- 所有回测（auto IR/CODE、static、`/scan`）与预热统一读 canonical `roll_events_validated.json`（meta version `canonical-raw5m-20261226`；真实段 2024-10-25～2025-12-31 内 545 条 `raw_5m_switch` 替换 559 条旧事件；default40 276 条与 54 个 RETAIL 候选 362 条审计 0 mismatch/0 missing/0 extra、窗口内非 raw5m 0）；`roll_source` 仅兼容别名，不再现场构造 raw5m；`roll_events.json` 仅 maintenance TQ staging；canonical 缺失也不回落 legacy。真实段外旧 validated 事件保留并披露（非 default40 旧段未重做 TDX L8 推断；2026 实盘 TQ 段仍用 TQ）；回测按事件交易日首根，实盘 16:30 检测→下一时段执行晚一交易日（Q-11）。
 
 **实盘调度、预置与恢复**
 
