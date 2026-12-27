@@ -46,7 +46,8 @@ canonical b 的源码级标注：`source=tdx_l8_inferred`（T1/T2；窗口前另
 | default40 Box 主窗 | 0 / 272 | 0 | 纯 TDX |
 | auto 四臂主窗 | 0 / 303（cap40/uncapped） | 0 | 纯 TDX |
 | auto q10 主窗 | 0 / 145 | 0 | 纯 TDX（但 member_limit=10，门槛结果见验证评审文档） |
-| auto cap40 全窗 | 待补 | 待补 | 待补 |
+| auto cap40 全窗 | 0 / 766 | 0 | 纯 TDX（member_limit=40，无 legacy；OOS 前探索性） |
+| 2026 OOS 静态 Box / auto Box | 0 / 241；0 / 282 | 0 | 纯 TDX；2026 无 accepted legacy |
 
 说明：`roll_tq_daily` 是报告配置字段（已过滤到回测区间后的 legacy 事件计数）；同一品种的 legacy 事件如不在区间内则不计。
 
