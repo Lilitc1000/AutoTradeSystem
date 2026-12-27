@@ -9,6 +9,8 @@
 
 > **2026 前段指纹推断与振荡剔除**：2026-01-01～12-09 用 TDX L8/L9 指纹推断（TDX 日线 OHLCV/volume 对 TQ 具体合约日线）；候选 513 条，其中非 default40 的 bb/fb/op/rr/wr 有 74 条 L8 底层振荡事件被剔除，canonical 采用稳定子集 439 条（default40 212、非 default40 227）；JR/LR/PM/RI/WH 无 TQ 具体合约日线跳过。旧 490 条 forward-fill（含 49 条 `kq.m@` 伪事件）已全部替换。
 
+> **2026-12-27 全窗口补跑**：7 个原未跑全窗臂全部完成（PIT40 full 经沙箱 `RLIMIT_AS=9216`+10GiB 重试成功）；探索性无门槛：PIT42/CUR50/PIT45 1跳 +178.92/+165.45/+132.84万，WM +92.80、S02c +72.36、PIT40 +49.36、S02ref +8.32万；全窗 DD 30.5%～54.9%，仅风险披露；PIT42/45/CUR50 有 universe look-ahead；非 Box 随机对照仍未跑。详见 `full-window-reruns-2026-12-27.md`。
+
 > **（历史/已作废）2026-12-26 换月口径切换**：canonical 事实表已从 raw5m 标签重建切换为 TQ 主力映射 `main_contract_history` + 1m 首根（`canonical-mainmap-20261226`，覆盖 2022-12-05～2026-12-28、1798 条 `main_contract_schedule`；详见 Q-10）。这是有意的定义切换：旧 raw5m 口径的全部研究数字/基线（含下文 Box、S-02 等）与 `roll_source="raw_5m"` 协议均不可比，须按新 canonical 重跑并重新预注册；新结果出现前不得沿用旧数字作当前判据/OOS/基线。新 canonical 重验结果见 `canonical-mainmap-revalidation-2026-12-26.md`；旧 raw5m 数字全部仅历史、不可比。
 > **（历史/已作废）2026-12-27 mainmap 重验结果**：`canonical-mainmap-revalidation-2026-12-26.md`（预注册+结果，in-sample/非OOS）——Box 主窗仍过 10/10+随机对照（1跳 +92.90万/PF1.336/DD22.47%/228回合），但较旧 -9.2%、统计不显著，全窗 DD39.72%/ag占60.1%/去集中+2.20万 → 仅“待独立验证的主窗候选”；**PIT40/PIT42 主窗转 FAIL**（DD25.34%，PIT42 月集中53.1%），PIT45/CUR50 FAIL；WM 主窗 FAIL、全窗明确失败（2跳负/DD72.85%/拒单317）；S-02c/S-02ref 主窗转 FAIL（PF1 1.150/DD28.77%）。PIT40 全窗两次资源失败（exit137/MemoryError），S02c 全窗取消、S02ref 全窗未跑；旧 raw5m 全部数字仅历史、不可比。
 > **2026-12-27 复核暂停**：事件日新合约价格覆盖仅 799/1798（753 条无新合约 raw bar、196+50 条延后出现）；上条 mainmap 重验结果为“raw 主连近似”暂定结果，暂缓定稿；详见 `canonical-mainmap-revalidation-2026-12-26.md` §14。
@@ -56,11 +58,21 @@
 - **证据边界**：S-05R 已多轮试点并已有 2025 与连续窗口结果，但均为**探索性、样本内（in-sample）、非 OOS**，不得称 OOS/实盘就绪；任何候选晋级需预注册门槛、成本后稳健性、集中度/方向/板块检查与独立验证（2026 需用户另行授权）。
 - **旧口径结论**：旧 4×2M/8M、30 品种固定池、2022-12～2024-10 旧样本与 2025 分段数值**全部不再是当前判据、基线或门槛**；只在 `archive/` 作为数据事实/方法教训/规则来源保留，或由 Git 历史追溯。
 
+## 术语：臂 / PIT / 策略记录
+
+- **臂（arm）**：实验设计里的一个比较组；本库指同一 canonical、窗口、资金/成本/风控口径下的一重独立回测配置。**run** 是某一臂的一次具体执行（同一臂可重跑多次，如 PIT40 full 的 8GiB 失败 run 与 10GiB 成功 run）。
+- **PIT = Point-In-Time（时点一致）品种池**：是构造品种池的方法/口径，不是入场 alpha 策略。
+- **PIT40/PIT42/PIT45/CUR50 臂**在 ATS 里确实是**独立策略记录**（策略绑定品种列表），但复用了 S05R3/Box 的入场与风控模板，只替换 PIT 品种池/快照；研究上属于**品种池审计臂**，不是新的独立 alpha 策略，也不另计为“新发现策略”。
+- **PIT40 main**（`stg-094718504d1f`，as-of 2024-11-08 PIT_MAIN，40 品种）与 **PIT40 full**（`stg-94988f1d3b7c`，as-of 2022-12-02 PIT_FULL，40 品种）是不同快照的两条策略记录，不是同一品种池；全窗对照不可直接当作“同品种集延长”。
+- **WM / Box** 共用同一策略记录 `stg-a192b1d6f5dd`，仅 `entry_mode=wm` / `box` 不同；**S02c / S02ref** 是不同策略实现（因果版/参考版），不是品种池臂。
+- PIT42/PIT45/CUR50 全窗的固定品种集为事后快照，覆盖 2022–2024 存在 universe look-ahead，仅探索性披露。
+
 ## 当前文档
 
 | 文档 | 内容 |
 |---|---|
 | `canonical-tdx-history-revalidation-2026-12-27.md` | **换月历史恢复 TDX 推断后重验（2026-12-27）**：历史 2022-12-05～2025-12-31 用 TDX 推断（TDX raw + TQ 日线指纹；default40 `tdx_l8_inferred` 674 + 其它历史 `tq_daily` 1479），仅 2026-12-10 起 TQ mainmap（53）；2026 前段 TDX L8 指纹（439）；current canonical `canonical-tdx-history-20261227`（2645 条/86 品种；default40 主窗 272/272、全窗 615/615 有 bar 事件 contract 匹配）。Box 主窗 1跳 +120.80万/PF1.515/DD22.19%/Sharpe2.58（10/10 + 随机3seeds PASS）；全窗探索性 +152.50万/PF1.272/DD29.80%/去集中+79.16万；PIT40/PIT42/PIT45/CUR50/WM/S02c/S02ref 主窗均 10/10 PASS（分别 +92.64/+95.37/+75.26/+81.90/+83.75/+113.12/+114.83万，随机对照未跑、仅 Box 有）；mainmap 全历史与旧 raw5m 均仅历史。in-sample、非 OOS、2026 封存。 |
+| `full-window-reruns-2026-12-27.md` | **TDX canonical 全窗口补跑与 PIT40 内存测试（2026-12-27）**：7 个原未跑全窗臂全部完成（PIT40 full 经 10GiB+RLIMIT_AS=9216 重试成功）；全窗探索性无门槛，7 臂 DD 30.5%～54.9%；PIT42/45/CUR50 存在 universe look-ahead；非 Box 随机对照未跑；含 PIT40 OOM 根因（RLIMIT_AS 6GiB）与实测内存峰值。 |
 | `realistic-single-account-protocol.md` | **当前方法论权威（v1，2026-12-24）**：用户硬约束、40 RETAIL 与板块映射、raw-5m 换月修复、当前决策级主窗口 2024-11-11～2025-12-31、因果流动性优先级基线（S7 veto/rank 仅探索性对照）、固定与百分比风险/保证金、待成交预留、资金对照设计、报告与判读门槛 |
 | `strategy-revalidation-post-repair-2026-12-25.md` | **2026-12-25 修复后策略重验（预注册+结果）**：B-024 不可恢复边界；主窗口/全修复窗口的 WM/Box/S-02-causal/S-02静态对照；随机对照；Box 晋级下一轮独立验证、S-02 主窗口候选但全窗口不稳 **（旧 raw5m 口径，数字已作废；新 canonical 结果见 `canonical-mainmap-revalidation-2026-12-26.md`）** |
 | `canonical-mainmap-revalidation-2026-12-26.md` | **（历史/已作废：事件日新合约价格覆盖不足）换月 canonical 事实源切换后的策略重验（2026-12-26）**：Box 主窗仍过 10/10+随机对照（1 跳 +92.90万/PF1.336/DD22.47%/228 回合）；PIT40/PIT42 转 FAIL（DD25.34%，PIT42 月集中53.1%），PIT45/CUR50 仍 FAIL；WM 主窗 DD27.47% FAIL，S02c/S02ref 主窗转 FAIL（PF1 1.150/DD28.77%）；全窗 Box 0/1/2 仍正但 DD39.72%、ag 占60.1%、去集中仅+2.20万，WM 全窗明确失败（2跳负/DD72.85%/拒单317）；PIT 全窗两次 OOM/MemoryError 无报告；旧 raw5m 数字全部作废/仅历史，in-sample、非 OOS。 |

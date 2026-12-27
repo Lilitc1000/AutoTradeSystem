@@ -225,6 +225,10 @@ pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
      `python3 scripts/data/rebuild_roll_events_canonical.py --apply --preserve-before 2026-12-10`（结果键 `roll_canonical`）：
      历史 2022-12-05～2025-12-31 保留 TDX 推断事件（不重写），仅 2026-12-10 起 由 `main_contract_history` + 1m 重建；结果 canonical
      `canonical-tdx-history-20261227`（2645 条/86 品种：历史 TDX 推断 2153 + 2026-12-10+ mainmap 53 + 2026 前段 TDX L8 指纹 439；历史 default40 `tdx_l8_inferred` 674、其它 `tq_daily` 1479）。
+
+**大回测沙箱内存两层限制（2026-12-27）**：worker 容器 memory 与沙箱 `RLIMIT_AS` 是独立两层；`backtest_service.py` 读 `ATS_BACKTEST_SANDBOX_MEMORY_MB`（默认 6144MiB）设置 RLIMIT_AS。PIT40 全窗在 8GiB 容器 + 默认 6GiB AS 下仍 `MemoryError`（RSS 平台 4.84GiB，cgroup 未 OOM）；仅调容器无效。临时测试用 worker 10GiB + `ATS_BACKTEST_SANDBOX_MEMORY_MB=9216`（并临时停 8 个非必要容器）后成功，峰值 4.82GiB；测试期间临时停用的 8 个服务已重启。**随后为后续测试，已将该 dev 环境的 worker 持久配置为容器 10GiB + `ATS_BACKTEST_SANDBOX_MEMORY_MB=9216`**：写入本地 gitignored `.devcontainer/.env`（`BACKTEST_WORKER_MEM=10g`、`ATS_BACKTEST_SANDBOX_MEMORY_MB=9216`）并重建 worker（memory=10GiB、memory+swap=20GiB）。日常只跑主窗/小回测可改回 4GiB + 默认 6144；跑全窗/宽基必须同时改两层（仅调容器内存无效）；本轮实测最高峰值 5.32GiB（PIT45 full），成功验证配置为 10GiB + 9216（8GiB 容器 + 9216 按峰值应够，但未单独实测）。详见 `docs/research/full-window-reruns-2026-12-27.md` §4。
+
+**回测内存 ≠ 实盘内存（容量口径）**：全窗回测的 4.6–5.3GiB 峰值来自一次加载 2022–2025 全窗、40–50 品种的历史 bars + 回测状态 + 报告（batch 研究负载）；`ATS_BACKTEST_SANDBOX_MEMORY_MB` 只由 `backtest_service` 读取，**不约束实盘 `strategy_core`**。实盘策略进程只保留当前订阅的滚动窗口、持仓与委托状态，不载入全窗历史和回测报告。当前 dev 空闲观测：`strategy_core`≈158MiB、`trade_gateway`≈176MiB、`tq_stream`≈551MiB、`app`≈520MiB（仅空闲、非峰值）。**不要用 10GiB 回测 cap 或“16GB 起步”推导实盘单策略节点**；应按实盘/纸面运行的 RSS 峰值实测容量，并建议回测研究节点与实盘节点分离；若同一台机器还要跑全窗回测，才需要为 backtest worker 留出相应的内存上限。
 - 失败/安全门：
   - refresh 失败（`roll_map=FAIL` 或 `roll_events=FAIL`）→ 保留旧文件并 fail-closed 跳过 contract_labels/integrity/lifecycle/verify 与 roll_detect；
   - canonical 重建失败（映射品种缺 1m、旧 canonical 有事件而本次无映射/无事件、脚本异常）→ core 失败并跳过 roll_detect；
