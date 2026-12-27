@@ -1,5 +1,7 @@
 # TDX canonical 全窗口补跑与 PIT40 内存测试（2026-12-27）
 
+> **2026-12-27 后续（最新）**：本文全窗数字基于旧 `canonical-tdx-history-20261227` 与窗口前混合口径；新 canonical b/统一 TDX 预热后的 PIT40/42/45/CUR50 全窗结果见 `prewindow-tdx-unification-rerun-2026-12-27.md`，旧全窗数字仅历史、不可直接对比。
+
 > 性质：**in-sample、非 OOS、2026 封存**；全窗（2022-12-05～2025-12-31）为探索性，**不设预注册 10 项门槛、不设 25% 回撤门槛**，仅风险披露；预注册主窗（2024-11-11～2025-12-31）结果见 `canonical-tdx-history-revalidation-2026-12-27.md`，未被本轮覆盖。
 >
 > 本轮补齐上一轮未运行的 **7 个全窗臂**：PIT40 full（旧 OOM 臂）、WM、S02c、S02ref、PIT42 broad、PIT45 broad、CUR50 broad。

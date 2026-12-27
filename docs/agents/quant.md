@@ -47,7 +47,10 @@
 
 ## 研究资产与已归档结论（先读）
 
-> **2026-12-27 换月口径纠正（重要）**：2026-12-26 的 TQ mainmap 全历史方案作废（1798 事件仅 799 条当根 1m bar 为新合约；见 mainmap 重验文档 §14）。历史 2022-12-05～2025-12-31 恢复 **TDX 推断** canonical：TDX raw 数据 + TQ 日线具体合约指纹推断 L8/L9 底层合约（default40 `tdx_l8_inferred` 674 + 其它历史 `tq_daily` 1479），仅 2026-12-10 起用 TQ mainmap（53）；2026 前段 TDX L8 指纹（439）；当前 `canonical-tdx-history-20261227`，2645 条/86 品种；详见 Q-10。旧 raw5m 与旧 mainmap 全历史结果均仅历史、不可作当前判据。
+> **2026-12-27 换月口径纠正（重要）**：2026-12-26 的 TQ mainmap 全历史方案作废（1798 事件仅 799 条当根 1m bar 为新合约；见 mainmap 重验文档 §14）。历史 2022-12-05～2025-12-31 恢复 **TDX 推断** canonical：TDX raw 数据 + TQ 日线具体合约指纹推断 L8/L9 底层合约（default40 `tdx_l8_inferred` 674 + 其它历史 `tq_daily` 1479），仅 2026-12-10 起用 TQ mainmap（53）；2026 前段 TDX L8 指纹（439）；当前 `canonical-tdx-history-20261227b`，2021 条/86 品种（2026-12-27 最新；见 prewindow 文档）；详见 Q-10。旧 raw5m 与旧 mainmap 全历史结果均仅历史、不可作当前判据。
+
+> **2026-12-27 最新（active，替代下方 2645 条口径）**：`canonical-tdx-history-20261227b`（2021 条/86 品种）：窗口内 TDX 1259 + legacy tq_daily 106；窗口前 2022-06-10～2022-12-02 仅保留每品种最近 120 根 TDX L8/L9 日线（7545 行）并重建 TDX daily-only 换月 164 条；2026 前段 439；近期 53。旧窗口前 775 条事件/混用 kq.m 日线已删除、仅历史。静态 PIT40/42/45/CUR50 主窗全部 PASS 且改善；全窗全部走弱（仅探索性）；auto 四臂 cap40/uncapped 主窗 Box 改善、WM 仍 FAIL（long 负）、S02c/S02ref 略降仍 PASS；default40 Box 主窗逐笔一致。维护 verify/rebuild/128 tests 通过。详见 `docs/research/prewindow-tdx-unification-rerun-2026-12-27.md`。
+
 > **2026-12-27 TDX canonical 重跑**：见 `docs/research/canonical-tdx-history-revalidation-2026-12-27.md`（当前结果以该文档为准；旧 mainmap 重验数字 +92.90 等全部作废；旧 raw5m 900 万等也仅历史）。
 > （历史记录）2026-12-27 复核暂停：事件日新合约价格覆盖仅 799/1798，导致 mainmap 全历史重验作废，已由 Q-10 修复为 TDX 历史 + 2026 mainmap。
 
@@ -135,7 +138,8 @@
 - 统计显著性：回合均值 t 检验 + bootstrap 95%CI（净收益/PF）；CI 跨 0/1 不得称 edge
 - 成本现实性：至少 0/1/2 跳/边连续压力，报告**打平成本（跳/边）**与 PF=1.2 是否可达；基线 0 滑点不等于可实盘
 - 集中度：分月/分半段、逐品种（剔最大品种/正收益品种数）、多空方向；单月或单品种贡献 >50% 必须降级结论
-- 数据/换月审计：确认 TQ 主力映射切换与 canonical 事件对齐（`canonical-tdx-history-20261227`，2645 条/86 品种：历史 TDX 推断 2153 + 2026-12-10+ mainmap 53 + 2026 前段 TDX L8 指纹 439；Q-10；旧 mainmap 全历史与旧 raw5m 结果均仅历史、不可比）；l8 伪连续/错位事件不得用于当前判据
+- 数据/换月审计：确认 TQ 主力映射切换与 canonical 事件对齐（`canonical-tdx-history-20261227b`，2021 条/86 品种：预热 TDX daily-only 164 + 窗口内 TDX 1259 + accepted legacy `tq_daily` 106 + 2026 前段 TDX 439 + 2026-12-10 起 mainmap 53；Q-10；旧 mainmap 全历史与旧 raw5m 结果均仅历史、不可比）；l8 伪连续/错位事件不得用于当前判据；106 legacy 已按用户决定接受为永久 fallback（`data-roll-residual-acceptance-2026-12-27.md`）
+- **非 default40 历史 TDX 指纹补做（2026-12-27，已切 canonical b；106 legacy 接受）**：窗口内 704 条 tq_daily 中接受 34 品种 585 条（1m确认552/585=94.4%）；IC/RS/bb/rr/wr/PM/RI/WH 106 条按用户决定接受为永久 `legacy_tq_unresolved` fallback；窗口前 775 条已删除并统一为最近 120 根 TDX L8/L9 预热 + 164 条 daily-only 事件；active=`canonical-tdx-history-20261227b`（2021 条）。详见 `docs/research/prewindow-tdx-unification-rerun-2026-12-27.md`、`docs/research/data-roll-residual-acceptance-2026-12-27.md`。
 - **rolling 自动跟踪无成员上限补测（2026-12-27）**：quota临时200（>合格41等价无上限；adjustment17/maxactive41），主窗1跳 Box +99.93/PF1.381/DD19.29/10项、WM +69.15/1.224/18.80/9项、S02c +101.69/1.317/16.23/10项、S02ref +103.35/1.324/17.81/10项；相对cap40无上限并非更好（Box/S02c/S02ref更低，WM+4.11万但仍9项）；in-sample，full/随机/OOS 未做。详见 audit §7。
 - **rolling 自动跟踪首次有效回测（2026-12-27）**：修复 rolling 回测 entry 复权价错配与 priority batch 缺失后，主窗 auto Box/S02c/S02ref 10/10 PASS（1跳 +116.33/+125.15/+126.81万，PF1.455/1.405/1.414，DD17.2%/16.2%/17.8%），auto WM 9/10（+65.04万，LONG -0.14万）；RETAIL 20d≥20亿、member_limit40、初始=PIT_MAIN40；in-sample，full/随机/OOS 未做，Q-09 仍 OPEN。详见 `docs/research/rolling-universe-auto-backtest-audit-2026-12-27.md`。
 - **全窗补跑（2026-12-27）**：7 个原未跑全窗臂全部完成（PIT40 full 经 `RLIMIT_AS=9216`+10GiB 重试成功；根因沙箱默认 6GiB AS，不是容器 OOM）。全窗探索性无门槛，1跳 PF/净：PIT42 broad 1.315/+178.92万、CUR50 1.281/+165.45万、PIT45 1.222/+132.84万、WM 1.135/+92.80万、S02c 1.087/+72.36万、PIT40 full 1.084/+49.36万、S02ref 1.011/+8.32万；全部 DD 30.5%～54.9% 仅风险披露；PIT42/45/CUR50 有 universe look-ahead，不可与 PIT40 full 直接并列。非 Box 随机对照仍未跑；详见 `docs/research/full-window-reruns-2026-12-27.md`。

@@ -1,5 +1,7 @@
 # 自动跟踪品种池策略回测审计（2026-12-27）
 
+> **2026-12-27 后续（最新）**：本文 auto 主窗数字基于旧 `canonical-tdx-history-20261227`；切到 `canonical-tdx-history-20261227b` 并统一窗口前 TDX 预热后，auto 四臂 cap40/uncapped 已重跑，最新结果见 `prewindow-tdx-unification-rerun-2026-12-27.md`。本文旧数字仅历史对照。
+
 > 性质：首次对“自动跟踪品种池（rolling universe）+ 既有策略”做正式回测补跑；**in-sample、非 OOS、2026 封存**；主窗 2024-11-11～2025-12-31。首轮 auto 结果被 rolling 回测引擎异常阻断（§4，不能当策略绩效）；**异常已修复并重跑，修复后的有效结果见 §6**。
 
 ## 1. 之前有没有测过

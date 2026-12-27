@@ -371,12 +371,14 @@ def main() -> int:
                 if _event_trading_day(_event) >= cutoff:
                     _source = str(_event.get("source", "?"))
                     recent_sources[_source] = recent_sources.get(_source, 0) + 1
-        meta["version"] = "canonical-tdx-history-20261227"
+        meta["version"] = "canonical-tdx-history-20261227b"
         meta["history_cutover"] = cutoff.isoformat()
         meta["rule"] = (
             "trading_day < history_cutover: preserved historical TDX-inferred events "
-            "(TDX raw data + TQ daily specific-contract fingerprint; source=tdx_l8_inferred "
-            "for default40 research universe, legacy tq_daily for other symbols); "
+            "(TDX raw daily + TQ daily specific-contract fingerprint; in-window 2022-12-05..2025-12-31 "
+            "accepted 1m-confirmed or daily-only TDX L8/L9 switches, non-default unresolved legacy tq_daily retained; "
+            "pre-window warmup events 2022-06-10..2022-12-02 are TDX L8 daily-only fingerprint, no 1m available; "
+            "events before warmup cutoff are excluded, and only TDX L8/L9 daily bars before 2022-12-05 are kept); "
             "trading_day >= history_cutover: TQ KQ.m main_contract_history switch; "
             "ts = first 1m bar of roll trading day; old_price = previous 1m close; "
             "new_price = first 1m open"

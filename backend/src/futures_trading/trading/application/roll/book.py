@@ -42,10 +42,12 @@ ROLL_ADJUST_MODES: tuple[str, ...] = ("difference", "ratio", "none")
 DEFAULT_ROLL_ADJUST: Literal["ratio"] = "ratio"
 
 # 换月事实表：validated 文件名承载离线重建的 canonical 事件，是唯一读取入口；
-# 2026-12-27 起 canonical-tdx-history-20261227：历史 2022-12-05..2025-12-31 为
-# TDX 推断（TDX raw + TQ 日线指纹；default40 tdx_l8_inferred + 其它历史 tq_daily），
-# 2026-12-10 起 为 TQ main_contract_history（main_contract_schedule）。TQ mainmap 不得
-# 重写历史 TDX 换月；缺失也不回落 legacy TQ 原始事件。
+# 2026-12-27 起 canonical-tdx-history-20261227b：历史 2022-12-05..2025-12-31 以
+# TDX 日线 + TQ 具体合约日线指纹推断（非 default40 已升级 585 条；106 条未解决保留
+# legacy tq_daily）；2022-06-10..2022-12-02 仅保留 TDX L8/L9 预热日线及 daily-only
+# 指纹换月（无 1m）；窗口前更早的混合日线与事件已删除。2026-12-10 起为 TQ
+# main_contract_history（main_contract_schedule）。TQ mainmap 不得重写历史 TDX
+# 换月；缺失也不回落 legacy TQ 原始事件。
 # 回测/扫描/实盘复权/行情标记四处共用，禁止再各自拼文件名或现场造第二套事件。
 ROLL_EVENTS_VALIDATED_FILENAME = "roll_events_validated.json"
 # 仅 maintenance TQ staging/旧数据文件名；resolve_roll_events_path 不再返回它。
