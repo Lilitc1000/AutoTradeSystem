@@ -32,6 +32,7 @@ from .....common import trading_calendar
 from .....common.errors import ValidationError
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
+from .....common.order_contract import PriceType
 from .....common.trading_calendar import trading_day_of
 from .....common.types import ZERO
 from .....strategy_sdk import load_strategy
@@ -326,6 +327,12 @@ def run_rolling_code(
         cost_model=cost_model,
         universe_gate=timeline.gate,
     )
+    # 与 static MultiPeriodBacktestEngine 对齐：回测撮合按下一根执行 bar 的
+    # 真实开盘价，而不是信号 bar 的复权限价。缺省 order_price_type=LIMIT 会
+    # 把复权信号价带入撮合（auto 回测 entry 被未来换月因子放大）。
+    if not getattr(runtime, "preserve_order_price_type", False):
+        runtime.order_price_type = PriceType.MARKET
+    priority_batch = bool(getattr(runtime, "priority_mode", False))
     warmup_book = warmup_roll_book if warmup_roll_book is not None else book
     warmed_symbols: set[str] = set()
 
@@ -435,11 +442,24 @@ def run_rolling_code(
                 signal_items.append((symbol, minutes, signal_bar, raw_mapped))
         for _symbol, exec_bar in exec_items:
             runtime.on_execution_bar(exec_bar)
-        for symbol, _minutes_value, signal_bar, raw_mapped in signal_items:
-            if paused.get(symbol, 0) > 0:
-                paused[symbol] -= 1
-                continue
-            outcomes.extend(runtime.on_signal_bar(signal_bar, raw_bar=raw_mapped))
+        if priority_batch:
+            # 与 static MultiPeriodBacktestEngine 对齐：同一时间戳先收集全部
+            # 未暂停信号，再走 on_signal_batch 的 priority/板块/资金排序分配；
+            # 逐个 on_signal_bar 会绕过分配器（sector_cap 失效、先到先得）。
+            signal_batch_now: list[tuple[Bar, Bar | None]] = []
+            for symbol, _minutes_value, signal_bar, raw_mapped in signal_items:
+                if paused.get(symbol, 0) > 0:
+                    paused[symbol] -= 1
+                    continue
+                signal_batch_now.append((signal_bar, raw_mapped))
+            if signal_batch_now:
+                outcomes.extend(runtime.on_signal_batch(signal_batch_now))
+        else:
+            for symbol, _minutes_value, signal_bar, raw_mapped in signal_items:
+                if paused.get(symbol, 0) > 0:
+                    paused[symbol] -= 1
+                    continue
+                outcomes.extend(runtime.on_signal_bar(signal_bar, raw_bar=raw_mapped))
 
         equity_curve.append((ts, Decimal(runtime.equity)))
 

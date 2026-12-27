@@ -122,8 +122,13 @@ def _run_code(
     feeder: MinuteFeeder | None = None,
     run_id: str = "bt-rolling-code",
     budget_mb: float | None = 1536.0,
+    params: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any], MinuteFeeder]:
     spec = make_code_spec(code, warmup_bars=warmup_bars)
+    if params is not None:
+        from dataclasses import replace
+
+        spec = replace(spec, params=dict(params))
     return _run_case(tmp_path, spec, feeder=feeder, run_id=run_id, budget_mb=budget_mb)
 
 
@@ -840,3 +845,58 @@ def test_next_exec_open_provider_strict_and_immediate_1m() -> None:
     assert p1("rb", base + timedelta(minutes=2), "1m") == base + timedelta(minutes=2)
     assert p1("rb", base + timedelta(minutes=2), "1m") == base + timedelta(minutes=2)
     assert p1("rb", base + timedelta(minutes=3), "1m") == base + timedelta(minutes=3)
+
+
+def test_rolling_code_market_fill_uses_next_raw_open(tmp_path: Path) -> None:
+    """回归：rolling CODE 回测买单必须按下一根 raw 执行 bar 开盘价成交（MARKET），
+    不得走默认 LIMIT 把复权信号 bar 的 close 当成成交价。"""
+    from dataclasses import replace
+
+    from futures_trading.common.types import Price
+    from tests.support.rolling import synthetic_15m_bars
+
+    bars = synthetic_15m_bars()
+    rb = list(bars["rb"])
+    sig_ts = datetime(2025, 12, 5, 21, 0)
+    fill_ts = datetime(2025, 12, 5, 21, 15)
+    idx = next(i for i, bar in enumerate(rb) if bar.ts == sig_ts)
+    assert rb[idx + 1].ts == fill_ts
+    # 信号 bar close 仍为 1000；下一执行 bar open 抬到 1005，用来区分 MARKET 与 LIMIT。
+    rb[idx + 1] = replace(
+        rb[idx + 1],
+        open=Price(Decimal("1005")),
+        high=Price(Decimal("1008")),
+        low=Price(Decimal("1000")),
+        close=Price(Decimal("1004")),
+    )
+    bars["rb"] = rb
+    report, _artifact, _feeder = _run_code(
+        tmp_path,
+        CODE_OPEN_NO_CLOSE,
+        feeder=MinuteFeeder(bars),
+        run_id="bt-market-fill",
+    )
+    rb_opens = [
+        t for t in report.trades if t.get("symbol") == "rb" and t.get("offset") == "OPEN" and _as_dt(t["ts"]) == fill_ts
+    ]
+    assert rb_opens, report.trades[:4]
+    # 旧实现（LIMIT）会在信号 bar close=1000 成交；MARKET 应为下一根 open=1005。
+    assert Decimal(str(rb_opens[0]["price"])) >= Decimal("1004")
+
+
+def test_rolling_code_priority_batch_enforces_sector_cap(tmp_path: Path) -> None:
+    """回归：priority 模式必须走 runtime.on_signal_batch，同时间戳开仓按板块 cap=1 分配；
+    逐个 on_signal_bar 会同时开 rb+hc+zn（旧 bug）。"""
+    report, _artifact, _feeder = _run_code(
+        tmp_path,
+        CODE_OPEN_NO_CLOSE,
+        run_id="bt-priority-batch",
+        params={"allocation_mode": "priority", "sector_cap": 1, "max_positions": 0},
+    )
+    first_day_opens = [
+        t for t in report.trades if t.get("offset") == "OPEN" and _as_dt(t["ts"]) < datetime(2025, 12, 8, 15, 0)
+    ]
+    opened = {str(t["symbol"]) for t in first_day_opens}
+    # 黑色系 rb/hc 同板块，sector_cap=1 下最多开一个；有色 zn 可独立开。
+    assert not {"rb", "hc"} <= opened, opened
+    assert len(first_day_opens) <= 2, first_day_opens
