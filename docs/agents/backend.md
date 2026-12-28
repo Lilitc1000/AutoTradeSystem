@@ -356,6 +356,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
   → `lifecycle.py --interval min1 --days 7 --apply` → **canonical 重建 `scripts/data/rebuild_roll_events_canonical.py --apply`**（结果键 `roll_canonical`；refresh 不再写 validated；安全门：映射品种缺 1m 或旧 canonical 有事件而本次无映射/事件默认 fail-closed、显式 `--allow-prune` 才清理；临时文件+`os.replace`，失败旧 validated/meta 保留；失败即 core fail 并跳过 roll_detect）→ `verify_data.py --cross`；
   backfill 或 future 门禁失败会跳过 build/lifecycle，integrity 失败会跳过 lifecycle/verify，
   不继续在异常数据上派生/清理；day 由 backfill 真实日线提供，不由 build 聚合。
+  `verify_data.py --cross` 另核对历史 day 覆盖（2026-12-28，Q-12）：主层 5m/1m 有 bar 的已收盘交易日若缺 day，报新问题 `day_coverage`（L7/NO_SOURCE 跳过；today 仍由收盘覆盖检查负责）。
   `verify_data.py --cross` 失败（含单品种 day 缺口）仍使维护返回 FAIL（不假绿），但**不再
   阻断换月检测**（roll_map 刷新与 roll_canonical 重建均成功时继续 `roll_detect`）；映射刷新或 canonical 重建失败仍
   fail-closed 不判定；roll_detect 异常只记日志/写 P1，不影响核心维护返回

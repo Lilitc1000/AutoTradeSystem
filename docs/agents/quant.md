@@ -51,7 +51,9 @@
 
 > **2026-12-27 最新（active，替代下方 2645 条口径）**：`canonical-tdx-history-20261227b`（2021 条/86 品种）：窗口内 TDX 1259 + legacy tq_daily 106；窗口前 2022-06-10～2022-12-02 仅保留每品种最近 120 根 TDX L8/L9 日线（7545 行）并重建 TDX daily-only 换月 164 条；2026 前段 439；近期 53。旧窗口前 775 条事件/混用 kq.m 日线已删除、仅历史。静态 PIT40/42/45/CUR50 主窗全部 PASS 且改善；全窗全部走弱（仅探索性）；auto 四臂 cap40/uncapped 主窗 Box 改善、WM 仍 FAIL（long 负）、S02c/S02ref 略降仍 PASS；default40 Box 主窗逐笔一致。维护 verify/rebuild/128 tests 通过。详见 `docs/research/prewindow-tdx-unification-rerun-2026-12-27.md`。
 
-> **2026-12-28 最新（验证与晋级/2026 OOS）**：用户授权 2026 最终 OOS、并决定 auto quota=40。预注册 `358bc82` 后：静态 Box OOS **FAIL**（4/10；+18.71万/PF1.046/DD53.11%）；auto Box cap40 OOS **FAIL**（6/10；+31.41万/PF1.078/DD48.11%）；两者均空头负、去集中负、Q2 大亏 → **不晋级、不进实盘；2026 OOS 已消耗不再调参**。auto q10 四臂全 FAIL；cap40 Box/S02c/S02ref 主窗 PASS（Box 随机 PASS、全窗 +168.13万探索性；S02c/S02ref 全窗/随机未跑；WM 淘汰）。OOS 发现 2026-11-12 day 全缺/1m 21 品种缺，auto universe 20 日 DEGRADED；day 经 TQ fallback 补 81，1m 缺口仍在（Q-12）。详见 `validation-promotion-review-2026-12-27.md`、`oos-2026-box-final-2026-12-28.md`。
+> **2026-12-28 最新（验证与晋级/2026 OOS）**：用户授权 2026 最终 OOS、并决定 auto quota=40。预注册 `358bc82` 后：静态 Box OOS **FAIL**（4/10；+18.71万/PF1.046/DD53.11%）；auto Box cap40 OOS **FAIL**（6/10；+31.41万/PF1.078/DD48.11%）；两者均空头负、去集中负、Q2 大亏 → **不晋级、不进实盘；2026 OOS 已消耗不再调参**。auto q10 四臂全 FAIL；cap40 Box/S02c/S02ref 主窗 PASS（Box 随机 PASS、全窗 +168.13万探索性；S02c/S02ref 全窗/随机未跑；WM 淘汰）。OOS 发现 2026-11-12 day 全缺/1m 21 活跃品种缺，auto universe 20 日 DEGRADED；day 经 TQ fallback 补 81，21 品种 1m/5m/30m 等已从本地 TDX 原始 minline 补 4,800 根（仅插 11-12；历史恢复；verify 0 新问题），仅 5 NO_SOURCE 无源；Q-12 审计盲区已修（verify_data 历史 day 覆盖门禁，2026-12-28）；日线 OI-only 方案见 Q-13。详见 `validation-promotion-review-2026-12-27.md`、`oos-2026-box-final-2026-12-28.md`。
+
+> **2026-12-28 盘中补充**：今日开盘换月检查 0 事件（TQ 实时主力 86/86 = 12-25 映射；无 roll_plans/orders/roll 错误）；Q-12 历史 day 覆盖门禁已修并过 180 tests；日线 OI 覆盖仅 9.47%，TQ 具体合约可补但需 OI-only/校验（Q-13），不建议全量 TQ 替换。详见 `docs/research/open-roll-and-day-oi-audit-2026-12-28.md`。
 
 
 > **2026-12-27 TDX canonical 重跑**：见 `docs/research/canonical-tdx-history-revalidation-2026-12-27.md`（当前结果以该文档为准；旧 mainmap 重验数字 +92.90 等全部作废；旧 raw5m 900 万等也仅历史）。

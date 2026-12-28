@@ -1078,3 +1078,103 @@ class TestRepoAllowlist:
         assert verdict.known == []
         assert len(verdict.new_issues) == 1
         assert verdict.new_issues[0][1] == expired
+
+
+class TestHistoricalDayCoverage:
+    """Q-12：历史某交易日 5m/1m 有数据但主层 day 整日缺失，必须报 day_coverage。"""
+
+    @staticmethod
+    def _day(days: list[str]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "ts": pd.to_datetime([f"{d} 00:00" for d in days]),
+                "open": [100.0] * len(days),
+                "high": [101.0] * len(days),
+                "low": [99.0] * len(days),
+                "close": [100.5] * len(days),
+                "volume": [10.0] * len(days),
+            }
+        )
+
+    @staticmethod
+    def _minute(days: list[str]) -> pd.DataFrame:
+        return pd.DataFrame({"ts": pd.to_datetime([f"{d} 09:00" for d in days])})
+
+    def test_missing_historical_day_with_minute_data_is_reported(self) -> None:
+        rep = Report()
+        verify_data._check_day_coverage(
+            rep,
+            "rb",
+            "day",
+            self._day(["2026-11-11", "2026-11-13"]),
+            self._minute(["2026-11-11", "2026-11-12", "2026-11-13"]),
+            "2026-11-13",
+            layer=verify_data.LAYER_BARS,
+        )
+        assert len(rep.records) == 1
+        assert rep.records[0].kind == verify_data.KIND_DAY_COVERAGE
+        assert rep.records[0].date == "2026-11-12"
+        assert "2026-11-12" in rep.records[0].message
+
+    def test_missing_today_is_left_to_close_coverage_check(self) -> None:
+        rep = Report()
+        verify_data._check_day_coverage(
+            rep,
+            "rb",
+            "day",
+            self._day(["2026-11-11"]),
+            self._minute(["2026-11-11", "2026-11-12"]),
+            "2026-11-12",
+            layer=verify_data.LAYER_BARS,
+        )
+        assert rep.issues == []
+
+    def test_complete_day_coverage_passes(self) -> None:
+        rep = Report()
+        verify_data._check_day_coverage(
+            rep,
+            "rb",
+            "day",
+            self._day(["2026-11-11", "2026-11-12", "2026-11-13"]),
+            self._minute(["2026-11-11", "2026-11-12", "2026-11-13"]),
+            "2026-11-13",
+            layer=verify_data.LAYER_BARS,
+        )
+        assert rep.issues == []
+
+    def test_l7_and_no_source_are_skipped(self) -> None:
+        rep = Report()
+        kwargs = dict(
+            iv="day",
+            day_df=self._day(["2026-11-11"]),
+            minute_df=self._minute(["2026-11-11", "2026-11-12"]),
+            today="2026-11-13",
+            layer=verify_data.LAYER_BARS,
+        )
+        verify_data._check_day_coverage(rep, "rb", **{**kwargs, "layer": verify_data.LAYER_L7})
+        verify_data._check_day_coverage(rep, "JR", **kwargs)
+        assert rep.issues == []
+
+    def test_verify_symbol_raises_historical_day_gap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        day = self._day(["2026-11-11", "2026-11-13"])
+        minute = self._minute(["2026-11-11", "2026-11-12", "2026-11-13"])
+
+        def fake_load(_layer: str, _symbol: str, interval: str) -> pd.DataFrame | None:
+            if interval == "day":
+                return day
+            if interval == "5m":
+                return minute
+            return None
+
+        monkeypatch.setattr(verify_data, "INTERVAL_MIN", {"day": 1440})
+        monkeypatch.setattr(verify_data, "_load_layer_df", fake_load)
+        rep = Report()
+        verify_data.verify_symbol(
+            "rb",
+            rep,
+            "2026-11-13",
+            check_cross=False,
+            as_of=datetime(2026, 11, 13, 17, 0),
+        )
+        assert any(issue.kind == verify_data.KIND_DAY_COVERAGE for issue in rep.records)
+        assert any(issue.date == "2026-11-12" for issue in rep.records)

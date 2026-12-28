@@ -6,8 +6,10 @@
    high >= low、volume >= 0、价格 > 0；
 2. **时间间隔**：盘中时段内相邻 bar 间隔应为周期整数倍（排除休市/夜盘边界）；
 3. **覆盖完整性**：今日数据应到收盘（日盘 15:00）——**仅目标日收盘后检查**
-   （盘中实时数据尚未完整，跳过以免把正常积累当成缺失）；NO_SOURCE 品种
-   （无 ExHq/tqsdk 数据源、长期停更）跳过 day 覆盖检查，其余真实问题照常上报；
+   （盘中实时数据尚未完整，跳过以免把正常积累当成缺失）；另核对历史已收盘
+   交易日：只要 5m/1m 有 bar，主层 day 必须有当日 bar（Q-12 的 day 整日缺失
+   门禁）；NO_SOURCE 品种（无 ExHq/tqsdk 数据源、长期停更）跳过 day 覆盖检查，
+   其余真实问题照常上报；
 4. **跨周期一致性**：5m 聚合出的 15m/30m/60m 与 parquet 中对应周期抽样比对
    （容差 1e-6）——证明 resample 可靠；
 5. **价格连续性**：相邻 bar 无异常跳变（|涨跌幅| > 20% 视为可疑，期货涨跌停约
@@ -82,6 +84,7 @@ KIND_FUTURE = "future"
 KIND_GAP = "gap"
 KIND_JUMP = "jump"
 KIND_INCOMPLETE_CLOSE = "incomplete_close"
+KIND_DAY_COVERAGE = "day_coverage"
 KIND_CROSS_MISMATCH = "cross_mismatch"
 KINDS = frozenset(
     {
@@ -98,6 +101,7 @@ KINDS = frozenset(
         KIND_GAP,
         KIND_JUMP,
         KIND_INCOMPLETE_CLOSE,
+        KIND_DAY_COVERAGE,
         KIND_CROSS_MISMATCH,
     }
 )
@@ -385,6 +389,78 @@ def _check_ohlc(rep: Report, sym: str, iv: str, df: pd.DataFrame, *, layer: str 
             )
 
 
+_TRADING_DAY_CACHE: dict[pd.Timestamp, date | None] = {}
+
+
+def _minute_trading_days(minute_df: pd.DataFrame, today: date) -> set[date]:
+    """从分钟线推导已收盘的交易日集合（仅用于历史日线覆盖核对）。
+
+    5m/1m 的 ts 是自然时间，夜盘归属要按 ``trading_day_of`` 映射；同一时刻在
+    all-symbol 校验中反复出现，缓存映射避免几十万次日历查询。
+    """
+    if "ts" not in minute_df.columns:
+        return set()
+    ts = pd.to_datetime(minute_df["ts"], errors="coerce").dropna()
+    days: set[date] = set()
+    for value in pd.unique(ts):
+        key = pd.Timestamp(value)
+        if key in _TRADING_DAY_CACHE:
+            day = _TRADING_DAY_CACHE[key]
+        else:
+            try:
+                day = trading_day_of(key.to_pydatetime())
+            except (TradingCalendarError, ValueError, KeyError):
+                day = None
+            _TRADING_DAY_CACHE[key] = day
+        if day is not None and day < today:
+            days.add(day)
+    return days
+
+
+def _check_day_coverage(
+    rep: Report,
+    sym: str,
+    iv: str,
+    day_df: pd.DataFrame,
+    minute_df: pd.DataFrame | None,
+    today: str,
+    *,
+    layer: str = "",
+) -> None:
+    """历史日线覆盖门禁：分钟线证明开过市的交易日，主层 day 必须存在。
+
+    原来的 day 覆盖只检查 ``today``（且仅在收盘后）；若缺口发生在 11-12、而
+    当天未跑维护/运行在缺口前，之后的 verify 不会再发现，形成 Q-12 的“历史
+    day 整日缺失但 5m/1m 有数据”审计盲区。这里按 5m（缺失时回退 1m）推导
+    交易日，只要求 ``< today`` 的已收盘交易日（today 仍由既有收盘覆盖检查负责），
+    并跳过 L7（离线次主连，不保证逐日同步）与 NO_SOURCE 品种。
+    """
+    if layer != LAYER_BARS or iv != "day":
+        return
+    if sym.upper() in NO_SOURCE or minute_df is None or minute_df.empty:
+        return
+    if "ts" not in day_df.columns or "ts" not in minute_df.columns:
+        return
+    day_ts = pd.to_datetime(day_df["ts"], errors="coerce").dropna()
+    if day_ts.empty:
+        return
+    target = pd.Timestamp(today).date()
+    day_dates = set(day_ts.dt.date)
+    missing = sorted(day for day in _minute_trading_days(minute_df, target) if day not in day_dates)
+    if missing:
+        preview = "、".join(str(day) for day in missing[:5])
+        more = f" 等 {len(missing)} 日" if len(missing) > 5 else ""
+        rep.add(
+            f"{_label(layer, iv, sym)}: 历史日线覆盖缺失 {len(missing)} 个交易日"
+            f"（5m/1m 有数据但 day 无 bar；{preview}{more}）",
+            layer=layer,
+            symbol=sym,
+            interval=iv,
+            kind=KIND_DAY_COVERAGE,
+            date=str(missing[0]),
+        )
+
+
 def _check_gaps(rep: Report, sym: str, iv: str, df: pd.DataFrame, expect: int, *, layer: str = "") -> None:
     if iv == "day" or "ts" not in df.columns:
         return
@@ -562,6 +638,13 @@ def verify_symbol(
             layer=layer,
             roll_days=roll_days_by_symbol.get(symbol) if roll_days_by_symbol else None,
         )
+        if iv == "day" and layer == LAYER_BARS and symbol.upper() not in NO_SOURCE:
+            # 历史 day 整日缺失（分钟线仍在）是 Q-12 暴露的门禁盲区；today 的
+            # 日线覆盖仍由下方收盘覆盖检查负责，这里只核对 < today 的已收盘日。
+            minute_df = _load_layer_df(layer, symbol, "5m")
+            if minute_df is None or minute_df.empty:
+                minute_df = _load_layer_df(layer, symbol, "1m")
+            _check_day_coverage(rep, symbol, iv, df, minute_df, today, layer=layer)
         # 今日覆盖：大周期为**起点标注**（label=left），末根 bin 只需覆盖 15:00
         # 收盘即可——如 5m 末根 14:55（覆盖 14:55~15:00）为正常形态。
         # 只认**今日日盘** bar（自然日 == today 且 08:00~20:59）：周六凌晨的夜盘
