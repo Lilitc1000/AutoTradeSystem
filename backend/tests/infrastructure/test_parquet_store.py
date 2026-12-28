@@ -71,6 +71,38 @@ def test_skip_existing_all_duplicates_is_noop(tmp_path: Path, monkeypatch: pytes
     assert _read(tmp_path)["close"].tolist() == [3500.0]
 
 
+def test_append_bars_heals_string_timestamp_column(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """历史修复脚本把 ts 写成字符串时，append_bars 仍应归一 datetime 后追加。"""
+    monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)
+    path = tmp_path / "bars" / "5m" / "rb.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {
+                "symbol": "rb",
+                "interval_minutes": 5,
+                "ts": "2026-11-10 09:00:00",
+                "open": 3500.0,
+                "high": 3500.0,
+                "low": 3500.0,
+                "close": 3500.0,
+                "volume": 10.0,
+                "open_interest": 1000.0,
+                "series": "rb2701",
+                "contract": "rb2701",
+                "source": "tq",
+            }
+        ]
+    ).to_parquet(path, index=False)
+
+    added = parquet_store.append_bars([_bar("2026-11-10T09:05:00", 3505)], "rb", "5m", source="tq")
+
+    assert added == 1
+    rows = _read(tmp_path)
+    assert rows["close"].tolist() == [3500.0, 3505.0]
+    assert pd.api.types.is_datetime64_any_dtype(rows["ts"])
+
+
 def test_last_wins_within_same_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """TQ 定稿覆盖 tick 末根：同一批同 ts 仍取后值。"""
     monkeypatch.setattr(parquet_store, "DATA_ROOT", tmp_path)

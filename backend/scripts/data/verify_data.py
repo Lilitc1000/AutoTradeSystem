@@ -73,6 +73,7 @@ SETTLEMENT_BREAKS = {120, 360}
 # 问题类别（kind）：豁免条目必须精确到其中之一，不允许用大类掩盖多个问题
 KIND_MISSING_DATA = "missing_data"
 KIND_MISSING_TS = "missing_ts"
+KIND_TS_DTYPE = "ts_dtype"
 KIND_OHLC_MISSING_COLUMN = "ohlc_missing_column"
 KIND_OHLC_NULL = "ohlc_null"
 KIND_OHLC_HIGH_LOW = "ohlc_high_low"
@@ -90,6 +91,7 @@ KINDS = frozenset(
     {
         KIND_MISSING_DATA,
         KIND_MISSING_TS,
+        KIND_TS_DTYPE,
         KIND_OHLC_MISSING_COLUMN,
         KIND_OHLC_NULL,
         KIND_OHLC_HIGH_LOW,
@@ -618,6 +620,17 @@ def verify_symbol(
         rep.checked += 1
         # 统一列存在性/numeric 归一后再分发（F-93）：缺 close/ts、close 全 null
         # 的坏文件只入 Report，不能 KeyError/TypeError 中止整个脚本
+        if "ts" in df.columns and not pd.api.types.is_datetime64_any_dtype(df["ts"]):
+            # 独立修复脚本把 ts 写成字符串时，所有读端仍可能 to_datetime 通过，
+            # 但 append_bars 的 Timestamp/str 混排会崩；在源头门禁直接报出（Q-15）。
+            rep.add(
+                f"{_label(layer, iv, symbol)}: ts 列不是时间类型（dtype={df['ts'].dtype}）",
+                layer=layer,
+                symbol=symbol,
+                interval=iv,
+                kind=KIND_TS_DTYPE,
+                date=_first_date(df),
+            )
         df = _normalize_frame(df)
         if "ts" not in df.columns:
             rep.add(

@@ -550,6 +550,11 @@ def append_bars(
         with _file_lock(path):
             if path.exists():
                 existing = pd.read_parquet(path)
+                if "ts" in existing.columns:
+                    # 读-改-写必须先把 ts 归一为 datetime：独立修复脚本若把 ts
+                    # 写成字符串（Q-15），后续与 fresh datetime concat 会混合
+                    # Timestamp/str，sort_values 抛 TypeError 导致整段实时落盘失败。
+                    existing["ts"] = pd.to_datetime(existing["ts"])
                 if skip_existing and "ts" in existing.columns:
                     # parquet 的 ts dtype 可能是 us/ns，统一转换后比较
                     existing_ts = pd.to_datetime(existing["ts"])

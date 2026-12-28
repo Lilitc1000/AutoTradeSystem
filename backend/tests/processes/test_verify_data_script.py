@@ -115,6 +115,17 @@ def test_verify_symbol_all_null_close_object_not_raised(
     assert any("NaN/None" in m for m in rep.issues)
 
 
+def test_verify_symbol_string_ts_dtype_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Q-15：ts 被写成字符串时必须在 verify 源头报出，而非只靠下游 to_datetime。"""
+    df = _rows()
+    df["ts"] = df["ts"].astype(str)
+    rep = _verify_with_frame(monkeypatch, df)
+    assert any(issue.kind == verify_data.KIND_TS_DTYPE for issue in rep.records)
+    assert any("ts 列不是时间类型" in m for m in rep.issues)
+
+
 class TestFutureDates:
     def test_future_day_bar_is_reported(self) -> None:
         """F-90：ts.date() > today 的 bar 必须报未来日期。"""

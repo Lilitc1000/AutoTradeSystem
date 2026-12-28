@@ -53,6 +53,8 @@
 
 > **2026-12-28 最新（验证与晋级/2026 OOS）**：用户授权 2026 最终 OOS、并决定 auto quota=40。预注册 `358bc82` 后：静态 Box OOS **FAIL**（4/10；+18.71万/PF1.046/DD53.11%）；auto Box cap40 OOS **FAIL**（6/10；+31.41万/PF1.078/DD48.11%）；两者均空头负、去集中负、Q2 大亏 → **不晋级、不进实盘；2026 OOS 已消耗不再调参**。auto q10 四臂全 FAIL；cap40 Box/S02c/S02ref 主窗 PASS（Box 随机 PASS、全窗 +168.13万探索性；S02c/S02ref 全窗/随机未跑；WM 淘汰）。OOS 发现 2026-11-12 day 全缺/1m 21 活跃品种缺，auto universe 20 日 DEGRADED；day 经 TQ fallback 补 81，21 品种 1m/5m/30m 等已从本地 TDX 原始 minline 补 4,800 根（仅插 11-12；历史恢复；verify 0 新问题），仅 5 NO_SOURCE 无源；Q-12 审计盲区已修（verify_data 历史 day 覆盖门禁，2026-12-28）；日线 OI-only 方案见 Q-13。详见 `validation-promotion-review-2026-12-27.md`、`oos-2026-box-final-2026-12-28.md`。
 
+> **2026-12-28 日线数据更新（18:46 首次 + 20:05/21:05 二次+主映射纠正）**：`day-enriched-20261228`：OI 8,168→85,439（99.98%），补 77,271 行；L 系列 16,914→14，contract 改 16,900 行（仅 L→具体；二次不改具体 contract）；OHLCV/series/source/已有 OI 未动。剩余缺 OI 14 行（全 L；Q-14 EXEMPT）；1,044 行 OI 按 `main_contract_history` 主映射补齐但本地 OHLCV 仍是 TDX 旧价（价格/OI 口径差异需注意）；212 行既有 contract≠map、6 行既有 OI 与 TQ 差异未动。**OHLCV 未变、2026 OOS 未重跑**。另 17:13 maintenance integrity=FAIL 已查明：上一轮 11-12 手工修复脚本把 21 品种 1m ts 写成字符串→tq_stream 09:01 起 4,832 次 append 失败→今日 1m/派生缺失；19:31 已用 TQ 修复 21 品种、verify 全过，并加 append_bars/verify ts_dtype 防复发（Q-15 关闭，详见 incident-2026-12-28-1m-ts-dtype.md）。详见 `docs/research/day-contract-oi-enrichment-2026-12-28.md`。
+
 > **2026-12-28 盘中补充**：今日开盘换月检查 0 事件（TQ 实时主力 86/86 = 12-25 映射；无 roll_plans/orders/roll 错误）；Q-12 历史 day 覆盖门禁已修并过 180 tests；日线 OI 覆盖仅 9.47%，TQ 具体合约可补但需 OI-only/校验（Q-13），不建议全量 TQ 替换。详见 `docs/research/open-roll-and-day-oi-audit-2026-12-28.md`。
 
 
