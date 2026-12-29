@@ -35,7 +35,8 @@ import argparse
 import json
 import os
 import shutil
-from datetime import UTC, date, datetime
+from bisect import bisect_left
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,7 @@ EVENT_FILE = "roll_events_validated.json"
 META_FILE = "roll_events_meta.json"
 MAPPING_FILE = "main_contract_history.json"
 BACKUP_DIR = DATA_ROOT / "backups" / "roll"
+HISTORY_CUTOVER = date(2026, 12, 10)
 
 
 def _price(value: object) -> str:
@@ -248,6 +250,58 @@ def _filter_recent_event_bar_mismatch(
     return merged, dropped
 
 
+def _audit_preserved_history_against_1m(
+    merged: dict[str, list[dict[str, Any]]],
+    cutoff: date,
+) -> dict[str, Any]:
+    """历史段（<cutoff）保留事件必须与现有 TDX 1m 首根标签一致。
+
+    2022-12-05 起有 1m 的历史事件：事件后最近一根 1m（3 天内）的 contract 必须
+    等于 new_contract；无近邻 1m（预热/daily-only）计入 no_bar，不猜。与
+    canonical 的 1m 实盘切换口径保持一致，避免历史事件被 TQ mainmap 或旧数据
+    反向覆盖后静默漂移。
+    """
+    checked = matched = no_bar = 0
+    mismatches: list[dict[str, str]] = []
+    for symbol, events in merged.items():
+        history = [event for event in events if _event_trading_day(event) < cutoff]
+        if not history:
+            continue
+        loaded = _load_1m(symbol)
+        if loaded is None:
+            no_bar += len(history)
+            continue
+        ts_values, _opens, _closes, labels = loaded
+        times = [str(value)[:19] for value in ts_values]
+        for event in history:
+            event_ts = str(event["ts"])[:19]
+            index = bisect_left(times, event_ts)
+            limit = (datetime.fromisoformat(event_ts) + timedelta(days=3)).isoformat(timespec="seconds")
+            if index >= len(times) or times[index] > limit:
+                no_bar += 1
+                continue
+            checked += 1
+            raw = str(labels[index] or "")
+            if raw.lower() == str(event["new_contract"]).lower():
+                matched += 1
+            else:
+                mismatches.append(
+                    {
+                        "symbol": symbol,
+                        "ts": event_ts,
+                        "new_contract": str(event["new_contract"]),
+                        "bar_ts": times[index],
+                        "bar_contract": raw,
+                    }
+                )
+    return {
+        "checked": checked,
+        "matched": matched,
+        "no_bar": no_bar,
+        "mismatches": mismatches,
+    }
+
+
 def build(start_day: date | None, end_day: date | None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     mapping = _load_mapping()
     symbols = sorted(set(mapping) | {path.stem for path in (DATA_ROOT / "bars" / "1m").glob("*.parquet")})
@@ -337,6 +391,11 @@ def main() -> int:
         help="允许删除旧 canonical 中有事件、本次因映射/1m 缺失而不再生成的品种（默认 fail-closed）",
     )
     parser.add_argument(
+        "--allow-full-history-rebuild",
+        action="store_true",
+        help="仅人工应急：允许 --apply 不带 --preserve-before，用 TQ mainmap 全量重写历史 TDX 事件（默认拒绝）",
+    )
+    parser.add_argument(
         "--preserve-before",
         default="",
         help="保留旧 canonical 该日期前的历史事件；仅用 mainmap 重建该日期起事件；留空全量",
@@ -359,10 +418,14 @@ def main() -> int:
                 previous = loaded
         except (OSError, json.JSONDecodeError):
             previous = {}
+    history_mismatches: list[dict[str, str]] = []
     if args.preserve_before:
         cutoff = date.fromisoformat(args.preserve_before)
         merged, history_sources, recent_sources = _merge_preserved_history(previous, merged, cutoff)
         merged, dropped_recent = _filter_recent_event_bar_mismatch(merged, cutoff)
+        history_audit = _audit_preserved_history_against_1m(merged, cutoff)
+        meta["audit"]["history_1m_audit"] = history_audit
+        history_mismatches = history_audit["mismatches"]
         if dropped_recent:
             meta["audit"]["recent_events_dropped_bar_mismatch"] = dropped_recent
         recent_sources = {}
@@ -405,8 +468,24 @@ def main() -> int:
     pruned = sorted(s for s, rows in previous.items() if rows and s not in merged)
     if pruned and not args.allow_prune:
         print(f"[拒绝写盘原因] 旧 canonical 以下品种本次无映射/1m 事件（默认 fail-closed）：{pruned}")
-    if args.apply and (missing_1m or (pruned and not args.allow_prune)):
-        raise SystemExit("canonical 重建存在缺失品种；保留旧 validated/meta（如确认清理请加 --allow-prune）")
+    historical_events = sum(
+        1 for rows in previous.values() for event in rows if _event_trading_day(event) < HISTORY_CUTOVER
+    )
+    if args.apply and not args.preserve_before and not args.allow_full_history_rebuild and historical_events:
+        raise SystemExit(
+            f"[拒绝写盘] 未提供 --preserve-before：旧 canonical 有 {historical_events} 条历史 TDX 事件，"
+            "全量重建会用 TQ mainmap 覆盖历史；请用 --preserve-before 2026-12-10，"
+            "确需全量重建请显式加 --allow-full-history-rebuild"
+        )
+    if history_mismatches:
+        print(
+            f"[拒绝写盘原因] 历史段保留事件与现有 TDX 1m 标签不一致 {len(history_mismatches)} 条："
+            f"{history_mismatches[:5]}"
+        )
+    if args.apply and (missing_1m or (pruned and not args.allow_prune) or history_mismatches):
+        raise SystemExit(
+            "canonical 重建存在缺失品种/历史事件与1m不一致；保留旧 validated/meta（缺失品种确认清理请加 --allow-prune）"
+        )
     if not args.apply:
         print("DRY-RUN：未写文件（加 --apply 才写入）")
         return 0

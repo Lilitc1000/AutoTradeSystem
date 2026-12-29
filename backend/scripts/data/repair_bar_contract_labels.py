@@ -35,6 +35,11 @@ maintenance 每日在 build 之后调用 ``--days 7 --apply``；apply 后仍有
 mismatch 或 blocked（当日映射缺失）时维护记 FAIL 并跳过 lifecycle/verify；
 dry-run 只报告不失败，便于先确认影响面。
 
+**历史段保护（2026-12-10 起才是 TQ mainmap 权威）**：历史 TDX 段
+（<2026-12-10）的换月/合约标签来自 TDX L8/L9+1m，不能用 TQ mainmap 重写。
+``--apply`` 且窗口起始早于 2026-12-10 时默认拒绝；仅人工应急可显式加
+``--allow-pre-cutover``。maintenance 的最近 7 天窗口正常不会触及历史段。
+
 @stability: oneoff（标签修复；build_intervals 入口修复后由 maintenance 门禁兜底）
 """
 
@@ -85,6 +90,8 @@ DEFAULT_BACKUP_SUBDIR = Path("backups") / "contract-labels"
 DEFAULT_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "60m", "4h", "day", "min1")
 DEFAULT_DAYS = 7
 SAMPLE_LIMIT = 20
+# 2026-12-10 起 TQ mainmap 才是权威；之前历史 TDX 段禁止用 TQ 映射覆盖。
+TQ_HISTORY_CUTOVER = date(2026, 12, 10)
 
 
 def _load_mapping(path: Path) -> dict[str, dict[str, str]]:
@@ -348,6 +355,11 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         default="",
         help="主力映射 JSON（默认 <data-root>/main_contract_history.json）",
     )
+    parser.add_argument(
+        "--allow-pre-cutover",
+        action="store_true",
+        help="仅人工应急：允许 apply 改动 <2026-12-10 的历史 TDX 合约标签（正常维护不用）",
+    )
     args = parser.parse_args(argv)
 
     if args.rollback is not None:
@@ -358,6 +370,14 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         parser.error("--apply 与 --dry-run 互斥")
 
     start, end = resolve_window(args, parser, today, default_days=DEFAULT_DAYS)
+    if args.apply and start < TQ_HISTORY_CUTOVER and not args.allow_pre_cutover:
+        print(
+            f"[拒绝] apply 窗口起始 {start} 早于历史/ TQ 切分点 {TQ_HISTORY_CUTOVER}："
+            "历史 TDX 段不能用 TQ mainmap 覆盖；请把窗口移到 2026-12-10 起，"
+            "确需人工应急请显式加 --allow-pre-cutover",
+            flush=True,
+        )
+        return 2
     intervals = resolve_intervals(args, DEFAULT_INTERVALS)
     data_root = Path(args.data_root)
     mapping_path = Path(args.mapping) if args.mapping else data_root / "main_contract_history.json"

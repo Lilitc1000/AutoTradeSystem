@@ -17,7 +17,7 @@ import pytest
 
 from scripts.data import repair_bar_contract_labels as script
 
-TODAY = date(2026, 12, 11)
+TODAY = date(2026, 12, 29)
 
 
 def _write_label_bars(
@@ -50,10 +50,10 @@ def _label_rows() -> list[dict[str, object]]:
         }
         for index, (ts, series, contract) in enumerate(
             [
-                ("2026-12-06 21:00", "rbl8", "rbl8"),  # 夜盘归 12-07 交易日
-                ("2026-12-07 09:00", "rb2612", "rb2612"),
-                ("2026-12-08 09:00", "rb2705", "rb2701"),
-                ("2026-12-08 09:01", "rb2705", "rb2705"),
+                ("2026-12-22 21:00", "rbl8", "rbl8"),  # 夜盘归 12-23 交易日
+                ("2026-12-23 09:00", "rb2612", "rb2612"),
+                ("2026-12-24 09:00", "rb2705", "rb2701"),
+                ("2026-12-24 09:01", "rb2705", "rb2705"),
             ]
         )
     ]
@@ -68,7 +68,7 @@ def _root(tmp_path: Path) -> Path:
     root = tmp_path / "data"
     _write_mapping(
         root,
-        {"rb": {"2026-12-07": "RB2701", "2026-12-08": "RB2705"}},
+        {"rb": {"2026-12-23": "RB2701", "2026-12-24": "RB2705"}},
     )
     _write_label_bars(root, "1m", _label_rows())
     _write_label_bars(root, "15m", _label_rows())
@@ -79,7 +79,7 @@ def test_dry_run_reports_without_writing(tmp_path: Path, capsys: pytest.CaptureF
     root = _root(tmp_path)
     before = (root / "bars/1m/rb.parquet").read_bytes()
 
-    code = script.main(["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb"])
+    code = script.main(["--data-root", str(root), "--start", "2026-12-23", "--end", "2026-12-24", "--symbols", "rb"])
 
     assert code == 0
     assert (root / "bars/1m/rb.parquet").read_bytes() == before
@@ -98,9 +98,9 @@ def test_apply_only_changes_contract_and_keeps_other_columns(tmp_path: Path) -> 
             "--data-root",
             str(root),
             "--start",
-            "2026-12-07",
+            "2026-12-23",
             "--end",
-            "2026-12-08",
+            "2026-12-24",
             "--symbols",
             "rb",
             "--apply",
@@ -125,9 +125,9 @@ def test_apply_is_idempotent(tmp_path: Path, capsys: pytest.CaptureFixture[str])
         "--data-root",
         str(root),
         "--start",
-        "2026-12-07",
+        "2026-12-23",
         "--end",
-        "2026-12-08",
+        "2026-12-24",
         "--symbols",
         "rb",
     ]
@@ -143,7 +143,90 @@ def test_apply_is_idempotent(tmp_path: Path, capsys: pytest.CaptureFixture[str])
 def test_missing_mapping_is_blocked_and_apply_fails_closed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """映射缺失的 blocked 行不计 mismatch，但 apply 必须非零退出并列出 symbol/day。"""
     root = _root(tmp_path)
-    _write_mapping(root, {"rb": {"2026-12-07": "RB2701"}})  # 缺 12-08
+    _write_mapping(root, {"rb": {"2026-12-23": "RB2701"}})  # 缺 12-24
+
+    code = script.main(
+        [
+            "--data-root",
+            str(root),
+            "--start",
+            "2026-12-23",
+            "--end",
+            "2026-12-24",
+            "--symbols",
+            "rb",
+            "--apply",
+        ]
+    )
+
+    assert code == 4
+    after = pd.read_parquet(root / "bars/1m/rb.parquet")
+    # 12-08 两行映射缺失：blocked、原值保留；12-07 两行修正
+    assert after["contract"].tolist() == ["rb2701", "rb2701", "rb2701", "rb2705"]
+    captured = capsys.readouterr()
+    assert "blocked=2" in captured.out
+    assert "rb@2026-12-24" in captured.err
+    assert "blocked" in captured.err
+
+
+def test_dry_run_with_blocked_rows_still_reports_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """dry-run 只报告 blocked，不因映射缺失失败（确认影响面后再 apply）。"""
+    root = _root(tmp_path)
+    _write_mapping(root, {"rb": {"2026-12-23": "RB2701"}})
+
+    code = script.main(
+        [
+            "--data-root",
+            str(root),
+            "--start",
+            "2026-12-23",
+            "--end",
+            "2026-12-24",
+            "--symbols",
+            "rb",
+        ]
+    )
+
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "blocked_rows=4" in output
+    assert "rb@2026-12-24" in output
+
+
+def test_apply_manifest_rollback_restores_bytes(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    original = (root / "bars/1m/rb.parquet").read_bytes()
+
+    assert (
+        script.main(
+            [
+                "--data-root",
+                str(root),
+                "--start",
+                "2026-12-23",
+                "--end",
+                "2026-12-24",
+                "--symbols",
+                "rb",
+                "--apply",
+            ]
+        )
+        == 0
+    )
+    manifest = next((root / "backups/contract-labels").glob("*/manifest.json"))
+    assert (root / "bars/1m/rb.parquet").read_bytes() != original
+
+    assert script.main(["--rollback", str(manifest)]) == 0
+
+    assert (root / "bars/1m/rb.parquet").read_bytes() == original
+
+
+def test_apply_pre_cutover_is_refused_without_override(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """历史 TDX 段（<2026-12-10）禁止用 TQ mainmap apply；需显式应急开关。"""
+    root = _root(tmp_path)
+    before = (root / "bars/1m/rb.parquet").read_bytes()
 
     code = script.main(
         [
@@ -159,68 +242,10 @@ def test_missing_mapping_is_blocked_and_apply_fails_closed(tmp_path: Path, capsy
         ]
     )
 
-    assert code == 4
-    after = pd.read_parquet(root / "bars/1m/rb.parquet")
-    # 12-08 两行映射缺失：blocked、原值保留；12-07 两行修正
-    assert after["contract"].tolist() == ["rb2701", "rb2701", "rb2701", "rb2705"]
-    captured = capsys.readouterr()
-    assert "blocked=2" in captured.out
-    assert "rb@2026-12-08" in captured.err
-    assert "blocked" in captured.err
-
-
-def test_dry_run_with_blocked_rows_still_reports_without_failing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """dry-run 只报告 blocked，不因映射缺失失败（确认影响面后再 apply）。"""
-    root = _root(tmp_path)
-    _write_mapping(root, {"rb": {"2026-12-07": "RB2701"}})
-
-    code = script.main(
-        [
-            "--data-root",
-            str(root),
-            "--start",
-            "2026-12-07",
-            "--end",
-            "2026-12-08",
-            "--symbols",
-            "rb",
-        ]
-    )
-
-    assert code == 0
+    assert code == 2
     output = capsys.readouterr().out
-    assert "blocked_rows=4" in output
-    assert "rb@2026-12-08" in output
-
-
-def test_apply_manifest_rollback_restores_bytes(tmp_path: Path) -> None:
-    root = _root(tmp_path)
-    original = (root / "bars/1m/rb.parquet").read_bytes()
-
-    assert (
-        script.main(
-            [
-                "--data-root",
-                str(root),
-                "--start",
-                "2026-12-07",
-                "--end",
-                "2026-12-08",
-                "--symbols",
-                "rb",
-                "--apply",
-            ]
-        )
-        == 0
-    )
-    manifest = next((root / "backups/contract-labels").glob("*/manifest.json"))
-    assert (root / "bars/1m/rb.parquet").read_bytes() != original
-
-    assert script.main(["--rollback", str(manifest)]) == 0
-
-    assert (root / "bars/1m/rb.parquet").read_bytes() == original
+    assert "历史" in output and "--allow-pre-cutover" in output
+    assert (root / "bars/1m/rb.parquet").read_bytes() == before
 
 
 def test_days_window_defaults_to_recent_days(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -245,9 +270,9 @@ def test_days_and_explicit_window_are_mutually_exclusive(tmp_path: Path) -> None
                 "--days",
                 "7",
                 "--start",
-                "2026-12-07",
+                "2026-12-23",
                 "--end",
-                "2026-12-08",
+                "2026-12-24",
             ]
         )
 
@@ -269,7 +294,7 @@ def test_default_symbols_skip_no_mapping_without_failing(tmp_path: Path, capsys:
 def test_no_source_symbol_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """显式传入 NO_SOURCE 品种也应跳过，不读/不改它的文件。"""
     root = tmp_path / "data"
-    _write_mapping(root, {"JR": {"2026-12-07": "JR2701"}})
+    _write_mapping(root, {"JR": {"2026-12-23": "JR2701"}})
     path = _write_label_bars(root, "1m", _label_rows(), symbol="JR")
     before = path.read_bytes()
 
@@ -301,6 +326,6 @@ def test_apply_reports_mismatch_after_when_write_does_not_converge(
 
 def test_unknown_symbol_mapping_fails_closed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _root(tmp_path)
-    code = script.main(["--data-root", str(root), "--start", "2026-12-07", "--end", "2026-12-08", "--symbols", "rb,hc"])
+    code = script.main(["--data-root", str(root), "--start", "2026-12-23", "--end", "2026-12-24", "--symbols", "rb,hc"])
     assert code == 2
     assert "映射文件无这些品种" in capsys.readouterr().out

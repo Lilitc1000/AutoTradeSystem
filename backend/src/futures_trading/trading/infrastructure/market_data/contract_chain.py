@@ -102,10 +102,21 @@ class MainContractMap:
         return [day for index, day in enumerate(days) if index == 0 or rows[day] != rows[days[index - 1]]]
 
     def apply_to_bars(self, bars: list[Bar], symbol: str | None = None) -> list[Bar]:
-        """给 bars 打上映射后的真实合约（价格不动，仅合约标签）。"""
+        """给 bars 打上映射后的真实合约（价格不动，仅合约标签）。
+
+        已有同品种具体合约标签的 bar 保留原标签，不再用 TQ 主力映射覆盖。
+        历史段（2026-12-10 之前）canonical 换月按 TDX L8/L9 的实际切换，
+        TQ mainmap 可能与它差一个交易日；若强行覆盖，会把旧合约的 bar
+        标成新合约（如 eb 2026-01-21 日盘/夜盘）。main map 只用于补齐
+        连续码/空标签等无法落到具体合约的 bar。
+        """
         result: list[Bar] = []
         for bar in bars:
             target_symbol = symbol or bar.symbol
+            current = str(getattr(bar, "contract", "") or "").strip()
+            if current and _CONTRACT_RE.match(current) and is_contract_of(target_symbol, current):
+                result.append(bar)
+                continue
             contract = self.contract_for(target_symbol, bar.ts)
             result.append(replace(bar, contract=contract) if contract else bar)
         return result

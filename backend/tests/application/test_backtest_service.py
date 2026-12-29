@@ -540,6 +540,38 @@ class TestContractMap:
         )
         assert mapping.contract_for("rb", datetime(2026, 1, 10, 2, 30)) == "rb2615"
 
+    def test_apply_to_bars_preserves_concrete_contract_and_maps_generic(self) -> None:
+        """已带具体合约的 bar 不被 TQ 主力映射覆盖；仅连续码/空标签补 map。"""
+        from datetime import datetime
+
+        from futures_trading.common.market_data_dto import Bar
+        from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
+
+        mapping = MainContractMap(
+            {
+                "eb": {
+                    "2026-01-20": "eb2602",
+                    "2026-01-21": "eb2603",
+                }
+            }
+        )
+
+        def _bar(contract: str) -> Bar:
+            return Bar(
+                symbol="eb",
+                interval_minutes=1,
+                ts=datetime(2026, 1, 21, 9, 0),
+                open=7300,
+                high=7310,
+                low=7290,
+                close=7305,
+                volume=100,
+                contract=contract,
+            )
+
+        mapped = mapping.apply_to_bars([_bar("eb2602"), _bar("ebl8"), _bar("")], "eb")
+        assert [b.contract for b in mapped] == ["eb2602", "eb2603", "eb2603"]
+
     def test_no_mapping_returns_none_and_strict_coverage(self) -> None:
         from futures_trading.trading.infrastructure.market_data.contract_chain import MainContractMap
 

@@ -75,3 +75,36 @@ def test_filter_recent_event_bar_mismatch_keeps_history_and_valid_recent(monkeyp
             "bar_contract": "",
         }
     ]
+
+
+def test_audit_preserved_history_against_1m(monkeypatch) -> None:
+    bars = {
+        "rb": (
+            ["2025-12-30T09:00:00"],
+            ["100"],
+            ["100"],
+            ["rb2605"],
+        ),
+        "au": (
+            ["2024-12-02T21:00:00"],
+            ["500"],
+            ["500"],
+            ["au2502"],
+        ),
+    }
+    monkeypatch.setattr(script, "_load_1m", lambda symbol: bars.get(symbol))
+    events = {
+        "rb": [
+            _ev("2025-12-30T09:00:00", "rb2601", "rb2605", "tdx_l8_inferred"),
+            _ev("2026-01-05T09:00:00", "rb2605", "rb2610", "main_contract_schedule"),
+        ],
+        "au": [
+            _ev("2024-12-02T21:00:00", "au2412", "au2502", "tdx_l8_inferred"),
+            _ev("2024-12-03T21:00:00", "au2502", "au2504", "tdx_l8_inferred"),
+        ],
+    }
+    audit = script._audit_preserved_history_against_1m(events, date(2026, 1, 1))
+    assert audit["checked"] == 2
+    assert audit["matched"] == 2
+    assert audit["no_bar"] == 1
+    assert audit["mismatches"] == []

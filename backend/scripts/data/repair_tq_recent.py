@@ -328,6 +328,12 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         logger.error("非法 --start-day=%r（需要 YYYY-MM-DD）", args.start_day)
         return 2
+    if start_day < date(2026, 12, 10):
+        logger.error(
+            "拒绝修复：--start-day=%s 早于历史/TQ 切分点 2026-12-10；历史 TDX 段不得用 TQ 1m/主映射覆盖",
+            start_day,
+        )
+        return 2
     symbols = [s for s in args.symbols.split(",") if s] or sorted(known_symbols())
     symbols = [s for s in symbols if s.upper() not in NO_SOURCE_SYMBOLS]
     if args.only_non_tq:

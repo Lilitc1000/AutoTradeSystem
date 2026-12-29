@@ -156,3 +156,8 @@ def test_merge_repaired_1m_drops_whole_start_trading_day_including_night() -> No
     assert combined["close"].tolist() == [100.0, 201.0, 202.0, 900.0]
     # 旧段 12-09 日盘行保留原标签与来源。
     assert combined["contract"].iloc[0] == "rbl8"
+
+
+def test_main_refuses_start_before_history_cutover() -> None:
+    """TQ recent repair 只能用于 2026-12-10 起的近期窗口，历史 TDX 段拒绝。"""
+    assert script.main(["--start-day", "2026-12-09"]) == 2
