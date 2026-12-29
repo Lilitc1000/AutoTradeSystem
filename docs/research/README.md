@@ -1,5 +1,14 @@
 # 策略研究知识库
 
+> **2026-12-29 14:45 薄品种零成交历史全部补齐**：JR/PM/RI/WH 补2022-12-05~2025-12-04零成交2,894天×225根=651,150根（有量18天留空：JR4/WH14），并补全8/13部分日+500根、day早期kq.m→具体；派生重建；按mainmap补38条历史事件（总2092）；历史审计1786/1786/0 mismatch；链bad1仅a；近邻next=new1843/no1m248+1；内部缺口7品种79天=原61+JR4+WH14；verify --cross全过。见postfix §8.5。
+
+
+> **2026-12-29 14:20 薄品种零成交历史1m补齐**：JR/PM/RI/WH 的2026-04/08换月日day vol/OI=0，属零成交；已补2025-12-05～2026-08-12全部166日/品种零成交1m（225根/日 flat前收、volume0，共149,400根，source=legacy），派生重建，补9条历史事件；总事件2058、历史审计1752/1752/0 mismatch、链审计bad1仅a、近邻next=new1809/no1m248+1、缺口仍5品种61天；verify --cross全过。更早JR4日/WH14日有量无1m不可合成，保留。见postfix §8.4。
+
+
+> **2026-12-29 14:05 薄品种主连对齐**：JR/PM/RI/WH 2026-12-14按TQ mainmap应为*705（本地TQ1m标签滞后到12/15 14:58）；1m各399根共1,596根contract/series改*705，派生3m-4h重建，canonical新增4条12/14 09:25 roll事件（总2049/recent57）；近期1m/day vs map mismatch1596→0；`verify --cross`全过；链断4/2049=a+PM/RI/WH（其1m前历史事件缺失，未伪造）。见postfix §8.3。
+
+
 > **2026-12-29 14:00 来源策略/同类路径审计**：历史<2026-12-10以TDX L8/L9+1m实际标签为准，>=2026-12-10新数据/换月走TQ mainmap；回测/扫描/warmup/roll.apply_contracts 全部经已修 apply_to_bars，无第二条TQ覆盖历史路径。canonical rebuild 增加历史1m审计（1740/1740匹配、0不一致、no_bar252；2045事件）并拒绝无preserve全量覆盖；repair_bar_contract_labels/repair_tq_recent 增加历史段apply护栏；测试35+16+6+108 passed，verify --cross全过。近期JR/PM/RI/WH 12-14 mainmap与TQ1m标签差已由canonical过滤、引擎保留bar标签。见postfix §8。
 
 
