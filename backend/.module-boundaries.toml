@@ -124,7 +124,9 @@ files = [
 files = [
   "trading/application/execution/broker_position_snapshot.py",
   "trading/application/execution/broker_sync.py",
+  "trading/application/execution/contract_master.py",
   "trading/application/execution/executor.py",
+  "trading/application/execution/executor_guard.py",
   "trading/application/execution/fill_writer.py",
   "trading/application/execution/legacy_repair.py",
   "trading/application/execution/lock_guard.py",
@@ -154,6 +156,11 @@ files = [
   "trading/application/execution/reconcile_status_store.py",
   "trading/application/execution/reconciliation.py",
   "trading/application/execution/reconciliation_service.py",
+  "trading/application/execution/trade_guard.py",
+  "trading/application/execution/trade_guard_policy.py",
+  "trading/application/execution/trade_guard_cancel.py",
+  "trading/application/execution/trade_guard_admin.py",
+  "trading/application/execution/trade_guard_acks.py",
 ]
 
 [domains.strategy]

@@ -296,7 +296,13 @@ async def consume_cancel_outbox(
     # 能到这里的行 target_order_id 必然非空（load_cancel_target 已按目标行命中）。
     assert row.target_order_id is not None
     try:
-        result = await router.cancel(row.target_order_id, int(row.account_id), actor=actor, reason=reason)
+        result = await router.cancel(
+            row.target_order_id,
+            int(row.account_id),
+            actor=actor,
+            reason=reason,
+            attempt_key=str(row.idempotency_key),
+        )
     except Exception as exc:  # noqa: BLE001 - 会话/账号/resync/网络一律暂态
         logger.warning(
             "撤单 outbox 路由异常（暂态，保持 PUBLISHED 等重发）outbox_id=%s target_order_id=%s: %s",

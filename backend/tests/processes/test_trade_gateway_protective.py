@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -212,6 +213,49 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "FILLED"
     assert row.executed_order_id == "protective-po-w1-09"
+
+
+async def test_protective_mid_chase_guard_block_rearms_actual_remaining(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1：追价中途被 guard 阻断时保留已提交部分成交，按实际剩余量 rearm。"""
+    patch_protective_database(monkeypatch, db)
+    patch_gateway_db(monkeypatch, db)
+    owner_id, account_id = await _seed_protective(db, quantity="2")
+
+    class _BlockedPartialExecutor(_ScriptedExecutor):
+        async def execute_attempt(self, command: Any, tick: Any = None, *, attempt_key: str) -> Any:
+            del attempt_key
+            result = await self.execute(command, tick)
+            return replace(
+                result,
+                blocked_code="TRADE_GUARD_HALT_ALL",
+                blocked_message="交易保护：全部报单已暂停（HALT_ALL），仅允许撤单",
+            )
+
+    executor = _BlockedPartialExecutor(["1"], db=db)
+    session = GatewaySession(
+        account_id=account_id,
+        owner_id=owner_id,
+        user_id="u",
+        gateway=_ProtectiveGateway(),
+        executor=executor,
+        reconciled=False,
+        resync_complete=True,
+        active=True,
+    )
+    async with protective_gateway(monkeypatch, account_id) as gateway:
+        await gateway._check_protectives({account_id: session})
+        async with db.session() as db_session:
+            row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
+        assert row.status == "ARMED"
+        assert row.quantity == Decimal("1")
+        assert "部分成交" in str(row.error)
+
+    events = await _fetch_risk_events(db, "PROTECTIVE_TRIGGER_BLOCKED")
+    assert len(events) == 1
+    assert events[0].severity == RiskSeverity.CRITICAL
+    assert events[0].detail["submitted"] == "1"
 
 
 async def test_protective_plan_failure_keeps_remaining_armed_and_records_error(

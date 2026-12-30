@@ -5,6 +5,8 @@ import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NConfigProvider, NMessageProvider, NSpace, NTag } from "naive-ui";
 import AccountSwitcher from "./components/AccountSwitcher.vue";
+import OrderStatusNotifier from "./components/OrderStatusNotifier.vue";
+import TradeGuardBar from "./components/TradeGuardBar.vue";
 import { APP_DATE_LOCALE, APP_LOCALE } from "./lib/naive_locale";
 import { useAccountStore } from "./stores/account";
 import { useAuthStore } from "./stores/auth";
@@ -80,6 +82,8 @@ async function logout() {
 <template>
   <n-config-provider :theme="theme.naiveTheme()" :locale="APP_LOCALE" :date-locale="APP_DATE_LOCALE">
     <n-message-provider>
+      <!-- 手工报单异步拒单回显（renderless）：必须在 NMessageProvider 内。 -->
+      <OrderStatusNotifier />
       <div v-if="isAuthPage" class="auth-area">
         <router-view />
       </div>
@@ -99,7 +103,10 @@ async function logout() {
         </aside>
         <div class="main">
           <header class="topbar">
-            <h1 class="page-title">{{ pageTitle }}</h1>
+            <div class="topbar-left">
+              <h1 class="page-title">{{ pageTitle }}</h1>
+              <TradeGuardBar />
+            </div>
             <n-space align="center" :size="12">
               <AccountSwitcher />
               <n-button v-if="ownerScope.viewingOther" size="tiny" type="warning" tertiary data-testid="owner-scope-readonly" @click="ownerScope.select(null)">
@@ -220,6 +227,12 @@ async function logout() {
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
 .page-title {
   margin: 0;
   font-size: 15px;
@@ -249,6 +262,9 @@ async function logout() {
 @media (max-width: 760px) {
   .topbar {
     padding: 0 12px;
+  }
+  .topbar-left {
+    gap: 8px;
   }
   .page-title {
     flex-shrink: 0;

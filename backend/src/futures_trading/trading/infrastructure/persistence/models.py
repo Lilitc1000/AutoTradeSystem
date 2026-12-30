@@ -30,6 +30,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from . import contract_master_models as _contract_master_models
+from . import trade_guard_models as _trade_guard_models
 from . import universe_models as _universe_models
 from .base import Base
 
@@ -1804,3 +1806,10 @@ UniverseSnapshotItem = _universe_models.UniverseSnapshotItem
 StrategyInstanceUniverse = _universe_models.StrategyInstanceUniverse
 StrategyInstanceUniverseApplication = _universe_models.StrategyInstanceUniverseApplication
 StrategyInstanceUniverseRelease = _universe_models.StrategyInstanceUniverseRelease
+
+# Trade Guard ORM 模型拆到独立模块控制 models.py 行数；此处 re-export。
+AccountTradeGuard = _trade_guard_models.AccountTradeGuard
+TradeControl = _trade_guard_models.TradeControl
+TradeOrderAttempt = _trade_guard_models.TradeOrderAttempt
+TradeGuardEventAck = _trade_guard_models.TradeGuardEventAck
+ContractMaster = _contract_master_models.ContractMaster

@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable, Coroutine
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from ..common.instrument import SHFE_LIKE_EXCHANGES
 from ..common.instrument_registry import get_instrument
@@ -21,6 +22,7 @@ from ..common.order_contract import Direction, Offset, PriceType
 from ..common.order_dto import OrderCommand
 from ..common.risk_severity import RiskSeverity
 from ..common.types import Quantity
+from ..trading.application.execution import TradeGuardBlocked
 from ..trading.application.risk_protection import (
     mark_triggered_result,
     protective_closed_quantity,
@@ -123,6 +125,7 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
             errors: list[str] = []
             submitted = 0
             all_rejected = True
+            guard_block: TradeGuardBlocked | None = None
             for offset, lots in plans:
                 command = OrderCommand(
                     instance_id=row.instance_id or "protective",
@@ -139,7 +142,30 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                 )
                 try:
                     # tick 使用触发判断时的快照：执行链路据此走 LIMIT 追价。
-                    result = await session.executor.execute(command, tick=tick)
+                    # 保护单重复触发沿用 signal_id；显式 attempt_key 区分每次真实尝试。
+                    execute_attempt = getattr(session.executor, "execute_attempt", None)
+                    if callable(execute_attempt):
+                        result = await execute_attempt(
+                            command,
+                            tick=tick,
+                            attempt_key=f"protective:{row.protective_id}:{uuid4().hex[:12]}",
+                        )
+                    else:
+                        result = await session.executor.execute(command, tick=tick)
+                except TradeGuardBlocked as exc:
+                    # 交易保护阻断：不继续后续计划；若一笔都未提交，保持 ARMED
+                    # 并 CRITICAL 告警，绝不静默撤销保护单或取消 OCO。
+                    guard_block = exc
+                    errors.append(f"{offset.value}: {exc}")
+                    all_rejected = False
+                    self.logger.error(
+                        "保护单 %s 分批执行被交易保护拦截（%s，%s 手）：%s",
+                        row.protective_id,
+                        offset.value,
+                        lots,
+                        exc,
+                    )
+                    break
                 except Exception as exc:  # noqa: BLE001 - 分批失败单独记录，继续下一批
                     errors.append(f"{offset.value}: {exc}")
                     all_rejected = False
@@ -151,12 +177,62 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                         exc,
                     )
                     continue
+                blocked_code = getattr(result, "blocked_code", None)
+                if blocked_code:
+                    # 追价中途被 guard 阻断：execute_attempt 已带出部分成交，
+                    # 必须计入 submitted/filled 并按实际成交量处理剩余仓位。
+                    guard_block = TradeGuardBlocked(
+                        blocked_code,
+                        getattr(result, "blocked_message", "") or blocked_code,
+                    )
+                    submitted += 1
+                    filled += Decimal(str(result.filled))
+                    errors.append(f"{offset.value}: {guard_block}")
+                    all_rejected = False
+                    self.logger.error(
+                        "保护单 %s 分批执行中途被交易保护拦截（%s，已提交部分成交 %s 手）：%s",
+                        row.protective_id,
+                        offset.value,
+                        result.filled,
+                        guard_block,
+                    )
+                    break
                 submitted += 1
                 filled += Decimal(str(result.filled))
                 if not bool(getattr(result, "rejected", False)):
                     all_rejected = False
                 if not result.completed:
                     errors.append(f"{offset.value}: 未完全成交（剩余 {result.remaining} 手）")
+            if guard_block is not None:
+                await self._persist_risk_event(
+                    "PROTECTIVE_TRIGGER_BLOCKED",
+                    {
+                        "protective_id": row.protective_id,
+                        "account_id": row.account_id,
+                        "contract": row.contract,
+                        "target": target,
+                        "code": guard_block.code,
+                        "message": guard_block.message,
+                        "submitted": submitted,
+                    },
+                    severity=RiskSeverity.CRITICAL,
+                    instance_id=row.instance_id,
+                )
+                if submitted == 0:
+                    # 仅 HALT_ALL/阈值/校验等在提交前阻断时：保持 ARMED（不取消 OCO），
+                    # 待保护解除后由既有触发循环重试；绝不以“未成交”撤掉保护。
+                    await rearm_protective(
+                        row.id,
+                        quantity=target if target > 0 else original,
+                        error=f"交易保护拦截（{guard_block.code}）：{guard_block.message}",
+                    )
+                    self.logger.error(
+                        "保护单 %s 触发被交易保护拦截（%s），保持 ARMED，不撤销 OCO：%s",
+                        row.protective_id,
+                        guard_block.code,
+                        guard_block.message,
+                    )
+                    return
             # 等待成交投影覆盖执行器报告的本单成交量；仍不足说明投影
             # 不完整，不能用持仓差补齐，也不自动 rearm（避免重复平仓）。
             closed_after = await self._wait_protective_closed_quantity(

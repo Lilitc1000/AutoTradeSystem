@@ -20,6 +20,8 @@ from .ctp_adapter_types import SETTLEMENT_QUERY_TIMEOUT_SECONDS, _ctp_trading_da
 from .worker import (
     ACCOUNT,
     ACCOUNT_DONE,
+    INSTRUMENT_SNAPSHOT,
+    INSTRUMENT_SNAPSHOT_DONE,
     ORDER_SNAPSHOT,
     ORDER_SNAPSHOT_DONE,
     POSITION,
@@ -144,6 +146,15 @@ class CtpTradeQueryMixin:
         rows = self._query("query_position", POSITION, POSITION_DONE)
         self._positions = list(rows)
         return list(rows)
+
+    def instrument_snapshot(self, *, timeout: float = 15.0) -> list[dict[str, Any]]:
+        """查询柜台全量合约主数据（ReqQryInstrument，独立查询队列，同步）。"""
+        return self._query(
+            "query_instruments",
+            INSTRUMENT_SNAPSHOT,
+            INSTRUMENT_SNAPSHOT_DONE,
+            timeout=timeout,
+        )
 
     def _reconciliation_snapshot_sync(self) -> dict[str, Any]:
         """同步查询柜台委托/成交/持仓 + 资金 TradingDay（供对账与重启同步复用）。

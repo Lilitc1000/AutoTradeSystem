@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Coroutine
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from ..common.risk_severity import RiskSeverity
 from ..trading.application.execution.outbox_consumer_support import FINISHED_ORDER_STATUSES
@@ -260,14 +261,26 @@ class ProtectiveRecoveryMixin(_ProtectiveRecoveryBase):
             return False, f"残留活动订单查询失败: {exc}"
         if not residual:
             return True, ""
+        guarded_cancel = getattr(session.executor, "cancel_guarded", None)
         cancel = getattr(session.executor, "cancel", None)
-        if cancel is None:
+        if not callable(guarded_cancel) and not callable(cancel):
             return False, f"执行器不支持撤单，残留活动订单 {len(residual)} 笔"
         for order in residual:
             if not order.order_ref:
                 return False, f"残留订单 {order.order_id} 缺少 OrderRef，无法撤单"
             try:
-                cancel(order.order_id)
+                if callable(guarded_cancel):
+                    await guarded_cancel(
+                        order.order_id,
+                        attempt_key=f"protective_recovery:{order.order_id}:{uuid4().hex[:12]}",
+                        source="protective_recovery",
+                        actor="trade_gateway",
+                        reason="protective_rearm_residual_cancel",
+                    )
+                else:
+                    if not callable(cancel):
+                        return False, f"执行器不支持撤单，残留活动订单 {len(residual)} 笔"
+                    cancel(order.order_id)
             except Exception as exc:  # noqa: BLE001 - 撤单失败即不能确认
                 return False, f"撤单失败 {order.order_id}: {exc}"
         pending = {str(order.order_id) for order in residual}

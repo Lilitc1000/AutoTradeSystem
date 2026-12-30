@@ -295,6 +295,10 @@ async def test_outbox_account_mismatch_rejects_without_execution(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "ACCOUNT_MISMATCH"
+    payload = [item for channel, item in bus.published if channel == STATUS_CHANNEL][-1]
+    assert payload["status"] == payload["outbox_status"] == "REJECTED"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "ACCOUNT_MISMATCH"
+    assert payload["msg"] == "拒绝执行：指令账号与 outbox 行不一致"
 
 
 async def test_expired_outbox_message_rejects_without_execution(
@@ -318,6 +322,11 @@ async def test_expired_outbox_message_rejects_without_execution(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "ORDER_EXPIRED"
+    payload = [item for channel, item in bus.published if channel == STATUS_CHANNEL][-1]
+    assert payload["status"] == payload["outbox_status"] == "REJECTED"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "ORDER_EXPIRED"
+    assert payload["msg"] == "拒绝执行：指令已过期"
+    assert payload["error"] == "指令已超过 expires_at"
 
 
 async def test_business_quote_rejection_writes_terminal_reject(
@@ -350,6 +359,11 @@ async def test_business_quote_rejection_writes_terminal_reject(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == outbox_consumer_support.QUOTE_UNAVAILABLE
+    payload = [item for channel, item in bus.published if channel == STATUS_CHANNEL][-1]
+    assert payload["status"] == "ERROR"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "QUOTE_UNAVAILABLE"
+    assert payload["msg"] == "no quote"
+    assert payload["error"] == "no quote"
 
 
 async def test_exit_not_ready_keeps_published_without_terminal_state(
@@ -488,6 +502,12 @@ async def test_execution_error_before_submit_rejects_outbox(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_REJECTED
     assert stored.result_code == "EXECUTION_FAILED_BEFORE_SUBMIT"
+    payload = [item for channel, item in bus.published if channel == STATUS_CHANNEL][-1]
+    assert payload["status"] == "ERROR"
+    assert payload["outbox_status"] == "REJECTED"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "EXECUTION_FAILED_BEFORE_SUBMIT"
+    assert "报单执行失败" in payload["msg"] and "boom" in payload["msg"]
+    assert payload["error"] == "boom"
     async with db.session() as session:
         order = (await session.execute(select(Order))).scalars().one()
     assert order.status == "REJECTED"
@@ -513,6 +533,11 @@ async def test_execution_error_after_submit_acks_outbox(
     stored = await _load(db, row.outbox_id)
     assert stored.status == outbox.STATUS_ACKED
     assert stored.result_code == "EXECUTION_ERROR_SUBMITTED"
+    payload = [item for channel, item in bus.published if channel == STATUS_CHANNEL][-1]
+    assert payload["status"] == "ERROR"
+    assert payload["outbox_status"] == "ACKED"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "EXECUTION_ERROR_SUBMITTED"
+    assert "结果待确认" in payload["msg"] and "boom" in payload["msg"]
 
 
 async def test_ack_write_failure_keeps_published_and_does_not_rollback(

@@ -15,7 +15,7 @@
 - 环境纠正：`POST /api/accounts/{id}/correct-environment`；仅 admin，需填写原因；账号有绑定实例时后端 409，无绑定实例才允许改；写 `account.environment_changed` 审计（`account_service.py`）。
 - 删除：`DELETE /api/accounts/{id}`；删除账号会级联删除其保护单，并把历史订单/成交/结算/日切的 `account_id` 置空（保留行但失去账号归属）。
 - 激活：`POST /api/accounts/{id}/activate`；页面先调只读 `POST /api/accounts/{id}/switch-preflight`，有活动实例时需显式 `stop_instances=true`；同一 owner 其他账号原子置为未激活；成功后广播账号变更给 trade_gateway。
-- 连接测试：`POST /api/accounts/{id}/test`；起一次性 td worker，等待认证/登录/结算单确认全过（约 5–25 秒），结果写回 `last_test_*`。
+- 连接测试：`POST /api/accounts/{id}/test`；起一次性 td worker，等待认证/登录/结算单确认全过（约 5–25 秒），结果写回 `last_test_*`。td worker 必须同时收到独立的查询响应队列 `query_q`（与实时回报队列分开）；缺少该通道会 fail-closed 报“worker 提前退出”，父进程不得把缺队列当作凭证/柜台失败或改走实时回报队列。连接测试仅证明认证/登录/结算单确认链路，不等于当前交易时段可报单。
 - 前端共享状态：`tradeAccounts` store 与顶栏 `AccountSwitcher` 共用账号列表；账号页增删改后调用 `store.load()` 同步顶栏。
 - 本页不直接读写 Redis；激活账号通过 `activate` 广播给 trade_gateway，由网关重连后刷新交易快照。
 
@@ -23,6 +23,7 @@
 
 - 顶栏 `AccountSwitcher` 切换账号后，账号页“使用中/未激活”标签实时跟随，无需刷新。
 - 激活账号是 `/dashboard`、`/market/:symbol`、`/protective-orders` 等交易页面的账号上下文；无激活账号时这些页面进入空态或禁用下单。
+- 顶栏“交易保护”按当前激活账号加载配置/模式/计数；切换账号时立即清空旧账号状态后重新拉取，两账号的阈值、控制模式、程序化实盘确认与未读风险互不复用（见 `global-shell.md` 与 `system-trading.md`）。
 - 激活成功后 trade_gateway 自动重连；连接测试与生产交易使用同一 CTP 代码路径。
 
 ## 已知限制/例外

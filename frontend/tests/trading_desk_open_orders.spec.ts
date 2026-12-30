@@ -11,38 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Order } from "../src/api/types";
 import OpenOrdersTab from "../src/features/trading-desk/components/OpenOrdersTab.vue";
 import { jsonResponse } from "./helpers/http";
-
-class ResizeObserverStub {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
-function order(overrides: Partial<Order> = {}): Order {
-  return {
-    id: 1,
-    order_id: "o-1",
-    instance_id: "manual",
-    signal_id: null,
-    contract: "rb2701",
-    symbol: "rb",
-    direction: "LONG",
-    offset: "OPEN",
-    quantity: "1",
-    price_type: "LIMIT",
-    limit_price: "3000",
-    status: "SUBMITTED",
-    filled_quantity: "0",
-    avg_fill_price: null,
-    reject_reason: null,
-    broker_insert_time: "09:30:00",
-    broker_trading_day: "20261114",
-    local_received_at: "2026-11-14T01:02:03",
-    created_at: "2026-11-14T01:02:03",
-    updated_at: "2026-11-14T01:02:03",
-    ...overrides,
-  };
-}
+import { ResizeObserverStub, openOrderFixture } from "./helpers/open_orders";
 
 let ordersPayload: Order[] = [];
 let requests: string[] = [];
@@ -81,7 +50,7 @@ async function mountTab(readOnly: boolean) {
 }
 
 beforeEach(() => {
-  ordersPayload = [order()];
+  ordersPayload = [openOrderFixture()];
   requests = [];
 });
 
@@ -104,7 +73,7 @@ describe("挂单 Tab 时间展示", () => {
 
   it("柜台时间字段缺失显示未知；本地接收时间仍可用", async () => {
     ordersPayload = [
-      order({
+      openOrderFixture({
         id: 2,
         order_id: "o-2",
         broker_insert_time: null,

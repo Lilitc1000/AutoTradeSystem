@@ -46,6 +46,8 @@ POSITION = "position"  # 持仓快照（子→父，查询响应）
 POSITION_DONE = "position_done"
 ORDER_SNAPSHOT = "order_snapshot"
 ORDER_SNAPSHOT_DONE = "order_snapshot_done"
+INSTRUMENT_SNAPSHOT = "instrument_snapshot"
+INSTRUMENT_SNAPSHOT_DONE = "instrument_snapshot_done"
 TRADE_SNAPSHOT = "trade_snapshot"
 TRADE_SNAPSHOT_DONE = "trade_snapshot_done"
 QUERY_ERROR = "query_error"  # 柜台查询错误（后续会扩展错误码语义）
@@ -201,6 +203,25 @@ def _snapshot(field: Any, fields: tuple[str, ...] = _FIELDS) -> dict[str, Any]:
     return out
 
 
+_INSTRUMENT_FIELDS = (
+    "InstrumentID",
+    "ExchangeID",
+    "ProductID",
+    "ProductClass",
+    "InstrumentName",
+    "OpenDate",
+    "ExpireDate",
+    "InstLifePhase",
+    "IsTrading",
+    "PriceTick",
+    "VolumeMultiple",
+    "MaxLimitOrderVolume",
+    "MinLimitOrderVolume",
+    "LongMarginRatio",
+    "ShortMarginRatio",
+)
+
+
 _ORDER_FIELDS = (
     "OrderRef",
     "InstrumentID",
@@ -305,6 +326,7 @@ def _handle_cmd(
     qry_order_field: Any,
     qry_trade_field: Any,
     qry_settlement_field: Any = None,
+    qry_instrument_field: Any = None,
 ) -> None:
     """执行父进程下发的指令（submit/cancel/query_*）。
 
@@ -335,6 +357,10 @@ def _handle_cmd(
         api.ReqQryOrder(qry_order_field, state["req_id"])
     elif action == "query_trade":
         api.ReqQryTrade(qry_trade_field, state["req_id"])
+    elif action == "query_instruments":
+        if qry_instrument_field is None:
+            raise RuntimeError("缺少合约查询 field（worker 未初始化）")
+        api.ReqQryInstrument(qry_instrument_field, state["req_id"])
     elif action == "query_settlement":
         # 只读正式结算单查询。TradingDay 为空=柜台最近一份；
         # 父进程（trade_gateway 只读通道）负责按 job 目标日校验内容日期。
@@ -427,6 +453,7 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: An
     from openctp_ctp.thosttraderapi import (
         CThostFtdcInputOrderActionField,
         CThostFtdcInputOrderField,
+        CThostFtdcQryInstrumentField,
         CThostFtdcQryInvestorPositionField,
         CThostFtdcQryOrderField,
         CThostFtdcQrySettlementInfoField,
@@ -469,6 +496,8 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: An
     qry_settlement_field = CThostFtdcQrySettlementInfoField()
     qry_settlement_field.BrokerID = config.broker_id
     qry_settlement_field.InvestorID = config.user_id
+    # 全量合约主数据查询：空 InstrumentID/ExchangeID/ProductID = 所有合约。
+    qry_instrument_field = CThostFtdcQryInstrumentField()
 
     api: Any = None
 
@@ -648,6 +677,21 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: An
             if bIsLast:
                 query_target.put({"type": TRADE_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)})
 
+        def OnRspQryInstrument(self, pInstrument: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
+            """合约主数据查询：逐条回传快照，bIsLast 发完成标记（独立 query_q）。"""
+            if _put_query_error(pRspInfo, nRequestID):
+                return
+            if pInstrument is not None:
+                query_target.put(
+                    {
+                        "type": INSTRUMENT_SNAPSHOT,
+                        "request_id": _request_id(nRequestID),
+                        "data": _snapshot(pInstrument, _INSTRUMENT_FIELDS),
+                    }
+                )
+            if bIsLast:
+                query_target.put({"type": INSTRUMENT_SNAPSHOT_DONE, "request_id": _request_id(nRequestID)})
+
         def OnRspQryInvestorPosition(self, pPosition: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool) -> None:
             if _put_query_error(pRspInfo, nRequestID):
                 return
@@ -762,6 +806,7 @@ def _run_td(q: Any, cmd_q: Any, config: Any, lifetime: float | None, query_q: An
                 qry_order_field,
                 qry_trade_field,
                 qry_settlement_field,
+                qry_instrument_field,
             )
     finally:
         stop.set()  # F-114：通知 watchdog 退出（lifetime/信号/认证失败均适用）

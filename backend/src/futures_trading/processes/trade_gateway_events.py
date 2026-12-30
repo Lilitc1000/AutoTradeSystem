@@ -2,7 +2,8 @@
 
 从 ``processes/trade_gateway.py`` 拆出（LF7-E）。只迁移定义，方法体逐字
 保留：订单生命周期投影队列消费、活动订单三件套恢复、超量/撤单审计、
-风险事件落库与同一 key 日志限频。不定义 ``__init__``/``super()``。
+风险事件落库与同一 key 日志限频、真实柜台拒单回执与风险/审计。不定义
+``__init__``/``super()``。
 """
 
 from __future__ import annotations
@@ -13,9 +14,11 @@ import time
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..common.risk_severity import RiskSeverity
-from ..trading.application.execution.order_projection import persist_order_record
+from ..trading.application.execution import order_projection
+from ..trading.application.execution.outbox_consumer_support import safe_publish_status
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import AuditLog, Order, RiskEvent
 from .trade_gateway_helpers import PROTECTIVE_LOG_INTERVAL_SECONDS
@@ -23,10 +26,20 @@ from .trade_gateway_support import GatewaySession
 
 logger = logging.getLogger(__package__ + ".trade_gateway")
 
+BROKER_REJECTED_RULE = "BROKER_REJECTED"
+BROKER_REJECTED_AUDIT_ACTION = "order.broker_rejected"
+BROKER_REJECTED_ERROR_CODE = "BROKER_REJECTED"
+# 柜台拒单原因前缀：OnRtnOrder/快照占位与报单错误回调（本地原因不在此列）。
+_CTP_REJECT_PREFIXES = ("CTP 拒单", "CTP 报单错误")
+# 订单投影/通知/风险落库的预期失败类别：数据库、查询/通知超时与字段解析。
+_REJECT_EVENT_FAILURES = (KeyError, OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError)
+
 
 class _EventsBase:
     logger: logging.Logger
     _stopping: bool
+    _bus: Any
+    _broker_reject_notified: set[str]
     _order_record_queue: asyncio.Queue[dict[str, Any]] | None
     _log_throttled_at: dict[str, float]
 
@@ -131,10 +144,99 @@ class EventsMixin(_EventsBase):
             return
         while not self._stopping:
             record = await queue.get()
-            try:
-                await persist_order_record(record)
-            except Exception as exc:  # noqa: BLE001 - 单条失败不拖垮出口
-                self.logger.warning("订单投影落库失败 order_id=%s: %s", record.get("order_id"), exc)
+            await self._process_order_record(record)
+
+    async def _process_order_record(self, record: dict[str, Any]) -> None:
+        """单条订单记录：先落投影，成功后再识别真实柜台拒单（互不阻断）。"""
+        try:
+            await order_projection.persist_order_record(record)
+        except _REJECT_EVENT_FAILURES as exc:
+            self.logger.warning("订单投影落库失败 order_id=%s: %s", record.get("order_id"), exc)
+            return
+        try:
+            await self._notify_broker_reject(record)
+        except _REJECT_EVENT_FAILURES as exc:
+            self.logger.warning("柜台拒单通知处理失败 order_id=%s: %s", record.get("order_id"), exc)
+
+    async def _notify_broker_reject(self, record: dict[str, Any]) -> None:
+        """真实柜台拒单 → 账号作用域回执 + BROKER_REJECTED 风险/审计。
+
+        以落库后的订单行为准（有 order_ref 或明确 CTP 拒单原因）；本地
+        reservation/guard 拒绝不重复提示。同 order_id 只通知一次；风险/审计
+        落库失败只告警，不得阻断状态发布。
+        """
+        if str(record.get("status") or "").upper() != "REJECTED":
+            return
+        order_id = str(record.get("order_id") or "").strip()
+        if not order_id:
+            return
+        async with database.session() as db_session:
+            row = (await db_session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
+        if row is None or str(row.status or "").upper() != "REJECTED":
+            return
+        if order_id in self._broker_reject_notified:
+            return
+        reason = str(row.reject_reason or record.get("reject_reason") or "").strip()
+        order_ref = str(row.order_ref or record.get("order_ref") or "").strip()
+        if reason == order_projection.RESERVATION_REASON or reason.startswith(
+            order_projection.RESERVATION_REJECTED_PREFIX
+        ):
+            return
+        if not order_ref and not reason.startswith(_CTP_REJECT_PREFIXES):
+            return
+        self._broker_reject_notified.add(order_id)
+
+        msg = f"柜台拒绝报单：{reason or '柜台未提供原因'}；请核对限价/交易时段/资金/持仓后重新下单"
+        account_id = int(row.account_id) if row.account_id is not None else None
+        detail = {
+            "account_id": account_id,
+            "order_id": row.order_id,
+            "instance_id": row.instance_id,
+            "signal_id": row.signal_id,
+            "contract": row.contract,
+            "order_ref": order_ref or None,
+            "reject_reason": reason or None,
+        }
+        try:
+            await self._persist_broker_reject_events(row, detail)
+        except _REJECT_EVENT_FAILURES as exc:
+            self.logger.warning("柜台拒单风险/审计落库失败 order_id=%s: %s", order_id, exc)
+
+        payload: dict[str, Any] = {
+            "status": "REJECTED",
+            "error_code": BROKER_REJECTED_ERROR_CODE,
+            "code": BROKER_REJECTED_ERROR_CODE,
+            "result_code": BROKER_REJECTED_ERROR_CODE,
+            "instance_id": row.instance_id,
+            "signal_id": row.signal_id,
+            "account_id": account_id,
+            "contract": row.contract,
+            "order_id": row.order_id,
+            "msg": msg,
+            "error": msg,
+            "reject_reason": reason or None,
+        }
+        self.logger.warning("真实柜台拒单 order_id=%s account_id=%s", row.order_id, account_id)
+        await safe_publish_status(self._bus, payload, self.logger)
+
+    async def _persist_broker_reject_events(self, row: Order, detail: dict[str, Any]) -> None:
+        """同一事务写 BROKER_REJECTED 风险事件与 order.broker_rejected 审计。"""
+        async with database.session() as db_session:
+            db_session.add(
+                RiskEvent(
+                    rule=BROKER_REJECTED_RULE,
+                    severity=RiskSeverity.HIGH,
+                    instance_id=row.instance_id or None,
+                    detail=detail,
+                )
+            )
+            db_session.add(
+                AuditLog(
+                    action=BROKER_REJECTED_AUDIT_ACTION,
+                    actor="trade_gateway",
+                    detail=detail,
+                )
+            )
 
     async def _refresh_session_orders(self, session: GatewaySession) -> None:
         """从 PG 恢复该账号活动订单的三件套映射（撤单前不再依赖纯内存）。"""

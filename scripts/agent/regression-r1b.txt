@@ -109,3 +109,11 @@ tests/processes/test_universe_quota_limit.py
 
 # 模板 + universe_policy 自动跟踪创建与真实 dry-run
 tests/processes/test_strategy_dry_run_bwrap.py
+tests/processes/test_trade_guard_api.py
+tests/processes/test_trade_guard_execution.py
+
+# 真实柜台拒单回执 / BROKER_REJECTED 风险与审计
+tests/processes/test_trade_gateway_broker_reject.py
+# CTP 合约查询与 gateway 合约主数据刷新
+tests/infrastructure/test_ctp_instrument_query.py
+tests/processes/test_trade_gateway_contract_master.py

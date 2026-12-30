@@ -110,3 +110,7 @@ tests/application/test_rolling_review_fixes.py
 
 # Rolling Universe Batch C（auto live 门禁/staging/E 首根/exit-only/陈旧 gate）
 tests/processes/test_universe_live_runtime.py
+tests/application/test_trade_guard.py
+# 权威合约主数据（CTP/TQ 合并、校验与同步 CLI）
+tests/application/test_contract_master.py
+tests/scripts/test_sync_contract_master.py

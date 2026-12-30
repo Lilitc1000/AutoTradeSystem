@@ -15,10 +15,17 @@ from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from ..common.account_environment import ENVIRONMENT_LIVE, ENVIRONMENT_SIM
 from ..common.market_data_dto import Tick
 from ..trading.application.execution import reconcile_status_store
 from ..trading.application.execution.broker_sync import apply_broker_snapshot
+from ..trading.application.execution.contract_master import (
+    SOURCE_CTP,
+    parse_ctp_instrument_row,
+    upsert_contract_masters,
+)
 from ..trading.application.execution.reconcile_status import (
     PREFLIGHT_RETRY_SECONDS,
     ReconcileFailureClass,
@@ -26,6 +33,7 @@ from ..trading.application.execution.reconcile_status import (
 )
 from ..trading.infrastructure.market_data.quote_reader import QuotePurpose, QuoteSnapshotReader
 from ..trading.infrastructure.messaging.bus import MessageBus
+from ..trading.infrastructure.persistence.database import database
 from .trade_gateway_helpers import (
     _current_main_contract,
     _resync_retry_delay,
@@ -183,7 +191,7 @@ class SessionResyncMixin(_SessionResyncBase):
         if existing is not None:
             # 旧任务已结束但回调尚未清理：先移除，避免覆盖新任务
             self._resync_tasks.pop(account_id, None)
-        task = asyncio.create_task(self._delayed_resync(session, delay), name=f"resync-{account_id}")
+        task = asyncio.create_task(self._delayed_resync(session, delay, sessions), name=f"resync-{account_id}")
         self._resync_tasks[account_id] = task
 
         def _on_resync_done(
@@ -195,10 +203,15 @@ class SessionResyncMixin(_SessionResyncBase):
 
         task.add_done_callback(_on_resync_done)
 
-    async def _delayed_resync(self, session: GatewaySession, delay: float) -> bool:
+    async def _delayed_resync(
+        self,
+        session: GatewaySession,
+        delay: float,
+        sessions: dict[int, GatewaySession] | None = None,
+    ) -> bool:
         if delay > 0:
             await asyncio.sleep(delay)
-        return await self._resync_session(session)
+        return await self._resync_session(session, sessions=sessions)
 
     async def _cancel_resync_tasks(self) -> None:
         """统一取消 resync 任务并清理 pending/retries（P2 退出清理）。"""
@@ -263,7 +276,36 @@ class SessionResyncMixin(_SessionResyncBase):
             reconcile_status_store.rewrite_reconcile_schedule(account_id, retry_delay_seconds=retry_delay_seconds)
         )
 
-    async def _resync_session(self, session: GatewaySession) -> bool:
+    async def _refresh_contract_master(self, session: GatewaySession) -> None:
+        """柜台 resync 后刷新 CTP 合约主数据；失败只告警，保留旧主数据且不阻断交易。"""
+        snapshot = getattr(session.gateway, "instrument_snapshot", None)
+        if not callable(snapshot):
+            return
+        try:
+            rows = await asyncio.to_thread(snapshot)
+            records = [
+                record
+                for row in rows
+                if isinstance(row, dict) and (record := parse_ctp_instrument_row(row)) is not None
+            ]
+            if not records:
+                self.logger.warning("账号 %s 柜台合约主数据为空，保留旧主数据", session.account_id)
+                return
+            count = await upsert_contract_masters(database, records, source=SOURCE_CTP)
+            self.logger.info("账号 %s 柜台合约主数据刷新：%d 条（source=%s）", session.account_id, count, SOURCE_CTP)
+        except (OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError) as exc:
+            self.logger.warning(
+                "账号 %s 柜台合约主数据刷新失败（保留旧主数据，不阻断交易）: %s",
+                session.account_id,
+                exc,
+            )
+
+    async def _resync_session(
+        self,
+        session: GatewaySession,
+        *,
+        sessions: dict[int, GatewaySession] | None = None,
+    ) -> bool:
         """重启同步：fail-closed → 三类查询 → 应用修复 → 重新对账。
 
         返回 True 表示本地投影已补齐（对账差异不算同步失败）；False 表示
@@ -280,6 +322,13 @@ class SessionResyncMixin(_SessionResyncBase):
             session.resync_failed_since = time.monotonic()
         gateway = session.gateway
         target_epoch = int(getattr(gateway, "session_epoch", session.epoch))
+
+        def _still_current() -> bool:
+            """会话 epoch 未推进且（若传入 sessions）该 session 仍是当前注册会话。"""
+            if int(getattr(gateway, "session_epoch", target_epoch)) != target_epoch:
+                return False
+            return sessions is None or sessions.get(session.account_id) is session
+
         # Redis 恢复后，resync 立即补写 pending（不等下一轮对账）。
         await reconcile_status_store.flush_pending_reconcile_status()
         self.logger.warning("账号 %s 会话重建（epoch=%s），开始柜台修复同步", session.account_id, target_epoch)
@@ -302,15 +351,15 @@ class SessionResyncMixin(_SessionResyncBase):
             )
             self.logger.warning("账号 %s 重启同步失败，继续阻断报单: %s", session.account_id, exc)
             return False
-        if int(getattr(gateway, "session_epoch", target_epoch)) != target_epoch:
-            # 同步期间又重启/断线：本轮快照可能过期，作废等待下一次 READY
+        if not _still_current():
+            # 同步期间又重启/断线或会话被替换：本轮快照可能过期，作废等待下一次 READY
             session.reconciled = False
             session.resync_complete = False
             self.logger.warning(
                 "账号 %s 同步期间会话再次变化（epoch=%s→%s），本轮作废",
                 session.account_id,
                 target_epoch,
-                gateway.session_epoch,
+                getattr(gateway, "session_epoch", "?"),
             )
             return False
         # 快照已对应新会话：先对齐 epoch，再从 resync 路径对账；
@@ -318,12 +367,27 @@ class SessionResyncMixin(_SessionResyncBase):
         session.epoch = target_epoch
         # d. 同步完成后重新对账，只有对账通过才恢复 reconciled=True
         await self._reconcile_session(session, from_resync=True, backfill_stats=stats)
-        if int(getattr(gateway, "session_epoch", target_epoch)) != target_epoch:
+        if not _still_current():
             session.reconciled = False
             session.resync_complete = False
             return False
         # 订单/成交/持仓已补拉并应用修复。reconciled 仍可能为 False
         # （对账差异），但本地投影已可信——保护单必须继续生效。
+        # 合约主数据在 resync 成功路径刷新；失败只告警，保留旧主数据、不阻断交易。
+        await self._refresh_contract_master(session)
+        # 合约刷新最长 15s，期间可能断线/重连（epoch 变化）或会话被替换/关闭；
+        # 必须再次复核，否则旧任务会把 resync_complete 重新置 True 并对已变化
+        # 会话恢复保护单，与新 resync 重叠。已变化则保持 fail-closed 交由新任务接管。
+        if not _still_current():
+            session.reconciled = False
+            session.resync_complete = False
+            self.logger.warning(
+                "账号 %s 合约主数据刷新期间会话变化或已关闭（epoch=%s→%s），本轮作废，不恢复保护单",
+                session.account_id,
+                target_epoch,
+                getattr(gateway, "session_epoch", "?"),
+            )
+            return False
         session.resync_complete = True
         session.resync_failed_since = None
         session.next_resync_wait_log_at = 0.0

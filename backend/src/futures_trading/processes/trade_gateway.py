@@ -107,6 +107,8 @@ class TradeGateway(
         self._requested_symbols: set[str] = set()
         self._bus: MessageBus | None = None
         self._order_record_queue: asyncio.Queue[dict[str, Any]] | None = None
+        # 已处理过的真实柜台拒单 order_id（同进程去重，重启后可重发一次）。
+        self._broker_reject_notified: set[str] = set()
         self._resync_tasks: dict[int, asyncio.Task] = {}
         # resync 失败/作废的退避重试状态。
         # - pending：同步期间又收到 READY，旧任务作废后必须立即重跑；

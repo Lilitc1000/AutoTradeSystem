@@ -1,0 +1,289 @@
+.tg-root {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.tg-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: var(--transition);
+  white-space: nowrap;
+}
+.tg-trigger:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.tg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--flat);
+  flex-shrink: 0;
+}
+.tg-trigger-active .tg-dot {
+  background: var(--success);
+}
+.tg-trigger-suspended .tg-dot {
+  background: var(--warn);
+}
+.tg-trigger-halted .tg-dot {
+  background: var(--error);
+}
+.tg-trigger-active {
+  color: var(--text-secondary);
+}
+.tg-trigger-suspended {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.tg-trigger-halted {
+  border-color: var(--error);
+  color: var(--error);
+}
+.tg-trigger-mode {
+  font-weight: 600;
+}
+.tg-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--error);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+.tg-panel {
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.tg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tg-head-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.tg-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.tg-env {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.tg-account {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.tg-error {
+  margin-top: 8px;
+}
+.tg-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.tg-loading,
+.tg-empty {
+  padding: 16px 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.tg-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.tg-mode-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tg-mode-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tg-mode-caption {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.tg-mode-detail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.tg-sep {
+  color: var(--text-tertiary);
+}
+.tg-approval-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.tg-label {
+  color: var(--text-secondary);
+}
+.tg-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+.tg-note-warning {
+  color: var(--warn);
+}
+.tg-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tg-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.tg-section-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.tg-unread {
+  font-weight: 400;
+  color: var(--error);
+}
+.tg-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tg-count {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+}
+.tg-count-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-bottom: 2px;
+}
+.tg-count-value {
+  font-size: 16px;
+  font-weight: 600;
+}
+.tg-threshold-list {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+.tg-empty-line {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  padding: 2px 0;
+}
+.tg-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tg-event {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+}
+.tg-event-new {
+  border-color: var(--error);
+}
+.tg-event-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.tg-new-tag {
+  font-size: 11px;
+  color: var(--error);
+  font-weight: 600;
+}
+.tg-event-time {
+  margin-left: auto;
+  font-size: 11px;
+}
+.tg-event-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.tg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.tg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.tg-updated {
+  font-size: 11px;
+}
+@media (max-width: 1000px) {
+  .tg-trigger-label {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .tg-trigger-mode {
+    display: none;
+  }
+  .tg-trigger {
+    padding: 0 5px;
+  }
+}
+.tg-ack-error {
+  margin: 6px 0;
+}

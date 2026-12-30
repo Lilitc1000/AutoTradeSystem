@@ -10,6 +10,7 @@
 - 非登录/首启页由 `App.vue` 渲染统一外壳：左侧固定侧栏（品牌“ATS 交易工作台”、导航、底部“AutoTradeSystem · P1”）+ 右侧主区（sticky 顶栏 + 内容区）。布局令牌、断点、内容区占满与留白规则统一见 `docs/agents/ui.md`「全局布局规范（U-15）」，**本文件不复述具体数值**；外壳代码 `App.vue:137,215,231,240`，令牌定义 `styles/theme.css:26-28`。
 - `/login`、`/setup` 不套外壳：`isAuthPage` 按 `route.name` 判断，直接渲染 `router-view`（`App.vue:22、74-76`）。
 - 顶栏标题由 `route.name` 映射 `TITLES`：`dashboard/trading` → 总览、`market` → 行情中心、`symbol` → 行情详情、`strategies` → 策略库、`protective-orders` → 保护单、`backtest` → 回测、`settlements` → 结算、`manual` → 行情中心、`accounts` → 交易账号、`users` → 用户管理、`password` → 修改密码；未命中回退“ATS 交易工作台”（`App.vue:42-57`）。
+- 顶栏左侧标题旁内嵌 `TradeGuardBar`（交易保护状态/未读徽标入口），不占侧栏导航、不新增路由；仅本人活跃账号且未处于 owner 只读查看时渲染。右侧五项保持为交易账号切换器、主题切换标签、当前用户名、改密按钮、退出按钮。
 - 顶栏右侧固定五项：交易账号切换器、主题切换标签、当前用户名、改密按钮、退出按钮（`App.vue:92-103`）。
 - 侧栏导航为静态数组：总览 `/`、行情中心 `/market`、策略库 `/strategies`、保护单 `/protective-orders`、回测 `/backtest`、交易账号 `/accounts`；管理员追加结算 `/settlements`、用户 `/users`（`App.vue:24-40`）。`/password` 只从顶栏进入，不在侧栏。
 - 当前路由高亮使用 `router-link` 的 `active-class="active"`，激活样式为 `--accent-soft` 背景 + `--accent` 文字（`App.vue:84、158-177`）。`/` 是重定向路由，`/market/:symbol` 与 `/market` 是两条独立路由记录，二者是否保持高亮见走查第 2 条。
@@ -22,6 +23,13 @@
 - 切换流程：`onSwitch` 先置 `switching` 防重入，随后立即 `accountStore.reset()` + `tradingStore.reset()`（清空旧账号数据），调用 `POST /api/accounts/{id}/activate`；成功后 `store.load()` 并派发 `trade-account-changed` 事件 + success toast“已切换激活交易账号（交易网关将自动重连）”；失败时 `message.error(e.message)`，再次 `store.load()` 并派发事件；`finally` 解除 loading（`AccountSwitcher.vue:24-44`）。
 - 切换后页面数据如何恢复由各页面监听 `trade-account-changed` 实现，详见 `dashboard.md` 第 13 条、`accounts.md` 第 14 条、`market-symbol.md` 第 16 条等；本节只核对切换器控件本身的状态。
 - 账号激活状态由后端 `is_active` 保存，刷新页面后重新拉取列表得到同一激活账号；切换器本身不额外持久化选择（`stores/tradeAccounts.ts:18-29`）。
+
+### 交易保护入口（顶栏内嵌）
+
+- 常驻入口显示“交易保护”和当前模式（正常/暂停新开仓/全部暂停），有未读风险时显示徽标；点击打开弹层，不跳转路由。弹层展示当前账号、全局/账号/生效模式、程序化实盘确认、对账/会话状态、报单撤单计数、重复报单窗口、阈值摘要与近期风险事件；提供“暂停新开仓”“全部暂停”“恢复”“设置”；管理员可见全局作用域和程序化实盘确认维护。普通用户只能操作本人账号，owner 只读查看他人时入口整体隐藏。
+- 主动预警：组件定时轮询 `/api/trade-guard/status?account_id=`；新风险事件按 id 去重后 toast + 顶栏常驻徽标，首屏已有事件只进徽标不重复弹。账号切换（`activeId`）或 owner 只读作用域变化时同步清空旧状态/旧风险/弹层与未读，再按新账号加载；旧响应由请求序号和账号双重丢弃，避免“新账号名 + 旧账号状态/旧告警”。
+- 控制/设置弹窗：原因必填（控制）、全部暂停二次确认并明确“阻止开仓/平仓/保护单新报单，不自动平仓/撤单，撤单仍允许”；阈值前端校验正整数、告警 ≤ 拦截，最终以服务端校验为准；错误在弹窗内可读展示，提交中禁止重复提交/关闭。保存阈值与程序化确认分两步（先配置后审批），部分失败提示已保存部分。完整规则与 API 见 `system-trading.md`「交易保护（Trade Guard）」。
+- 不提供原始日志/独立合规中心；不改变现有路由表、侧栏和 owner 只读语义。“全部标为已读”由 `POST /api/trade-guard/ack` 持久化到当前登录用户（`trade_guard_event_acks`），刷新、切号或重新登录后已读事件不再变未读；只有之后新产生且未确认的事件才提示/进徽标。ack 失败时保留未读并在弹层内显示错误。已读状态按用户与账号隔离，不改 `risk_events` 原始行。
 
 ### 主题与色板
 

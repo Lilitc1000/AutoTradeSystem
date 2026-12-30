@@ -206,6 +206,7 @@ class _AccountRouter:
         *,
         actor: str = "",
         reason: str | None = None,
+        attempt_key: str | None = None,
     ) -> dict[str, Any]:
         """按订单账号路由撤单：只调 ExecutionService.cancel → 三件套撤单。"""
         async with database.session() as db_session:
@@ -232,7 +233,20 @@ class _AccountRouter:
         # 撤单前从 DB 恢复该账号活动订单三件套（重启后仍能撤单）。
         if self._refresh is not None:
             await self._refresh(session)
-        session.executor.cancel(order_id)
+        # 真实撤单必须先记录 CANCEL 尝试（guard 永不阻断；记录失败也放行）。
+        # 同步 ExecutionService.cancel 保持现有签名；真实执行器提供异步 cancel_guarded。
+        guarded_cancel = getattr(session.executor, "cancel_guarded", None)
+        if callable(guarded_cancel):
+            await guarded_cancel(
+                order_id,
+                attempt_key=attempt_key,
+                account_id=target,
+                source="outbox_cancel",
+                actor=actor,
+                reason=reason,
+            )
+        else:
+            session.executor.cancel(order_id)
         return {
             "status": "CANCEL_REQUESTED",
             "already_terminal": False,

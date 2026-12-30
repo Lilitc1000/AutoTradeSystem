@@ -34,6 +34,8 @@ from ....common.order_dto import OrderCommand
 from ....common.types import ZERO, Price, Quantity
 from ...domain.model.order import Order, OrderStatus
 from ...domain.ports import OrderPort
+from .executor_guard import GuardedExecutionMixin
+from .trade_guard_policy import TradeGuardBlocked, TradeGuardPort
 
 __all__ = ["ExecutionConfig", "ExecutionResult", "ExecutionService"]
 
@@ -76,6 +78,10 @@ class ExecutionResult:
     # 只有柜台明确拒单（订单终态 REJECTED 且零成交）才允许调用方
     # 把保护单置 REJECTED；撤单未确认/超时/网络异常一律为 False。
     rejected: bool = False
+    # 保护单追价中途被 Trade Guard 阻断：保留已提交轮次的 filled/attempts，
+    # 并带出稳定错误（仅 execute_attempt 部分结果路径使用；首轮被阻断仍抛异常）。
+    blocked_code: str | None = None
+    blocked_message: str | None = None
 
     @property
     def fill_ratio(self) -> Decimal:
@@ -85,7 +91,7 @@ class ExecutionResult:
         return Decimal(self.filled) / Decimal(self.requested)
 
 
-class ExecutionService:
+class ExecutionService(GuardedExecutionMixin):
     """追单执行器。
 
     tick_provider：``(contract, account_id) -> Tick | None``，返回该账号该合约
@@ -102,6 +108,7 @@ class ExecutionService:
         *,
         overfill_sink: Callable[[dict[str, Any]], None] | None = None,
         cancel_marker: Callable[[str], Awaitable[None]] | None = None,
+        trade_guard: TradeGuardPort | None = None,
     ) -> None:
         self.orders = order_port
         self.ticks = tick_provider
@@ -114,26 +121,13 @@ class ExecutionService:
         # 才能区分“执行器撤单可重试”与“用户/外部撤单不重报”。标记落库由
         # 装配层注入（trade_gateway），回测/单测默认不写任何 DB。
         self._cancel_marker = cancel_marker
+        # Trade Guard（可选）：实盘会话注入；同步路径注入时 fail-closed。
+        self._trade_guard = trade_guard
         # F-82：记录“已真正交给 OrderPort 提交”的幂等键。出口占位行只有在
         # 未提交柜台时才允许置 REJECTED；已提交但执行期异常的订单必须保持
         # PENDING 等投影/对账，绝不能误判为废单。有界防常驻进程内存增长。
         self._submitted_keys: set[str] = set()
         self._submitted_queue: deque[str] = deque(maxlen=5000)
-
-    # ---- 提交记账（F-82 出口占位终态判定）----
-
-    def _remember_submit(self, command: OrderCommand) -> None:
-        key = command.idempotency_key
-        if key in self._submitted_keys:
-            return
-        if self._submitted_queue.maxlen and len(self._submitted_queue) >= self._submitted_queue.maxlen:
-            self._submitted_keys.discard(self._submitted_queue[0])
-        self._submitted_queue.append(key)
-        self._submitted_keys.add(key)
-
-    def has_submitted(self, idempotency_key: str) -> bool:
-        """该幂等键是否已提交给 OrderPort（区分 submit 前/后的异常）。"""
-        return idempotency_key in self._submitted_keys
 
     # ---- 价格计算 ----
 
@@ -194,10 +188,9 @@ class ExecutionService:
         self._wait_fill_sync(order, self.config.timeout_seconds)
         return order, self._resting_result(command, order)
 
-    async def _submit_resting_limit(self, command: OrderCommand) -> ExecutionResult:
-        """异步入口的 LIMIT 原价提交（不追价、不撤单）。"""
-        order = self.orders.submit(command)
-        self._remember_submit(command)
+    async def _submit_resting_limit(self, command: OrderCommand, *, attempt_key: str | None = None) -> ExecutionResult:
+        """异步入口的 LIMIT 原价提交（不追价、不撤单）；提交前过 guard。"""
+        order = await self._async_submit(command, attempt_key=attempt_key)
         await self._wait_fill(order, self.config.timeout_seconds)
         return self._resting_result(command, order)
 
@@ -329,10 +322,13 @@ class ExecutionService:
         "对手价 ± N tick 限价 + 未成交撤单重发"；用户显式 LIMIT 则原价
         提交一次、保留挂单，绝不追价（P0）。
         """
+        self._reject_guarded_sync("报单")
         order, _result = self._execute_sync(command)
         return order
 
     def cancel(self, order_id: str) -> Order:
+        """同步撤单；注入 guard 时 fail-closed（真实路径改走 cancel_guarded）。"""
+        self._reject_guarded_sync("撤单")
         return self.orders.cancel(order_id)
 
     def query(self, order_id: str) -> Order | None:
@@ -342,6 +338,7 @@ class ExecutionService:
 
     def execute_sync(self, command: OrderCommand) -> ExecutionResult:
         """同步版追单执行（与 execute 等价，供同步调用方用）。"""
+        self._reject_guarded_sync("报单")
         _order, result = self._execute_sync(command)
         return result
 
@@ -494,15 +491,43 @@ class ExecutionService:
 
     async def execute(self, command: OrderCommand, tick: Tick | None = None) -> ExecutionResult:
         """执行指令，返回成交结果（尽量把 requested 全部成交）。"""
+        return await self._execute_async(command, tick=tick, attempt_key=None)
+
+    async def execute_attempt(
+        self, command: OrderCommand, tick: Tick | None = None, *, attempt_key: str
+    ) -> ExecutionResult:
+        """带显式 attempt_key 的异步执行（保护单重复触发用；其余走 execute）。
+
+        每轮提交使用独立的 ``{attempt_key}:rN`` 键（首轮 ``:r1`` 仍幂等）；
+        若中途轮次被 Trade Guard 阻断且此前已有提交，返回已提交轮次的部分
+        ExecutionResult（带 blocked_code/blocked_message），不丢弃部分成交。
+        """
+        if not attempt_key:
+            raise ValueError("attempt_key 不能为空")
+        return await self._execute_async(command, tick=tick, attempt_key=attempt_key)
+
+    @staticmethod
+    def _round_attempt_key(attempt_key: str | None, attempt: int) -> str | None:
+        """显式 attempt_key 按轮次派生（首轮 :r1 稳定幂等）；默认路径沿用幂等键。"""
+        return f"{attempt_key}:r{attempt}" if attempt_key else None
+
+    async def _execute_async(
+        self,
+        command: OrderCommand,
+        *,
+        tick: Tick | None,
+        attempt_key: str | None,
+    ) -> ExecutionResult:
         # LIMIT + 用户限价原价提交；只有 MARKET 语义才追价。
+        first_attempt_key = self._round_attempt_key(attempt_key, 1)
         if self._is_resting_limit(command):
-            return await self._submit_resting_limit(command)
+            return await self._submit_resting_limit(command, attempt_key=first_attempt_key)
         if tick is None:
             tick = self.ticks(command.contract, command.account_id)
         reference = self._reference_price(command.direction, tick)
         if reference is None:
             # 无行情：无法定价，直接按原指令提交一次（限价/市价由指令决定）
-            return await self._submit_once(command)
+            return await self._submit_once(command, attempt_key=first_attempt_key)
 
         requested = Decimal(command.quantity)
         attempts = 0
@@ -527,8 +552,16 @@ class ExecutionService:
                 # 落在同一 order_id；后续轮次才换新 round_id（多轮各自独立）。
                 round_id=command.round_id if attempt == 1 else f"{execution_id}-{attempt}",
             )
-            order = self.orders.submit(round_command)
-            self._remember_submit(round_command)
+            round_attempt_key = self._round_attempt_key(attempt_key, attempt)
+            try:
+                order = await self._async_submit(round_command, attempt_key=round_attempt_key)
+            except TradeGuardBlocked as exc:
+                # 保护单显式 attempt 路径：中途被阻断时保留已提交轮次的真实结果，
+                # 避免调用方按 0 成交把剩余量重挂成全量。首轮被阻断仍向上抛出。
+                if attempt_key is None or not round_orders:
+                    raise
+                partial = self._summarize_rounds(command, round_orders, requested, len(round_orders), execution_id)
+                return replace(partial, blocked_code=exc.code, blocked_message=exc.message)
             round_orders.append(order)
             logger.info(
                 "追价提交 execution_id=%s attempt=%d resubmit=%s order_id=%s "
@@ -558,15 +591,16 @@ class ExecutionService:
             )
             # 未成交/未终结则撤单，并等到终态/撤单确认后再重发；
             # 确认不了就停止（宁可少开，不让迟到成交叠加成超量）。
-            if not await self._cancel_and_wait(order, execution_id=execution_id, attempt=attempt):
+            if not await self._cancel_and_wait(
+                order, execution_id=execution_id, attempt=attempt, account_id=command.account_id
+            ):
                 break
 
         return self._summarize_rounds(command, round_orders, requested, attempts, execution_id)
 
-    async def _submit_once(self, command: OrderCommand) -> ExecutionResult:
-        """无行情回落：原样提交一次并等待成交。"""
-        order = self.orders.submit(command)
-        self._remember_submit(command)
+    async def _submit_once(self, command: OrderCommand, *, attempt_key: str | None = None) -> ExecutionResult:
+        """无行情回落：原样提交一次并等待成交（提交前过 guard）。"""
+        order = await self._async_submit(command, attempt_key=attempt_key)
         filled = await self._wait_fill(order, self.config.timeout_seconds)
         remaining = Decimal(command.quantity) - filled
         avg = Decimal(order.avg_fill_price) if (filled > ZERO and order.avg_fill_price) else None
@@ -610,7 +644,9 @@ class ExecutionService:
         except Exception:
             logger.exception("执行器撤单标记写入失败 order_id=%s", order_id)
 
-    async def _cancel_and_wait(self, order: Order, *, execution_id: str = "", attempt: int = 0) -> bool:
+    async def _cancel_and_wait(
+        self, order: Order, *, execution_id: str = "", attempt: int = 0, account_id: int | None = None
+    ) -> bool:
         """撤单并等待终态/撤单确认；返回 False 表示不能安全重发。
 
         INV-F10-24：进入时订单已终态 CANCELLED 只可能是任务之外的外部撤单
@@ -650,9 +686,25 @@ class ExecutionService:
             current.filled_quantity,
             self.config.cancel_confirm_seconds,
         )
+        cancel_attempt_id: str | None = None
+        if self._trade_guard is not None:
+            try:
+                cancel_attempt_id = await self._trade_guard.before_cancel(
+                    order.order_id,
+                    attempt_key=f"chase:{execution_id}:{order.order_id}:{attempt}",
+                    account_id=account_id,
+                    source="chase",
+                    actor="execution_service",
+                    reason="unfilled_after_wait",
+                )
+            except Exception:
+                logger.exception("交易保护撤单前置钩子异常，继续撤单 order_id=%s", order.order_id)
         try:
             self.orders.cancel(order.order_id)
         except Exception as exc:  # noqa: BLE001 - 撤单失败不得继续追单
+            await self._guard_mark(
+                cancel_attempt_id, submitted=False, error=f"{type(exc).__name__}: {exc}", action="CANCEL"
+            )
             logger.warning(
                 "撤单失败，停止追单 reason=cancel_error execution_id=%s attempt=%d order_id=%s error=%s",
                 execution_id,
@@ -661,6 +713,7 @@ class ExecutionService:
                 exc,
             )
             return False
+        await self._guard_mark(cancel_attempt_id, submitted=True, action="CANCEL")
         # 投影滞后保护：外部撤单可能先于本次请求在本地投影生效，此时
         # ``cancel()`` 只是空转。请求后订单仍非终态才确认撤单由本次执行器
         # 发起并写标记；直接终态则不得写 ``order.cancel.executor``。

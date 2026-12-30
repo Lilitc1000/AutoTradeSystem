@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,7 +15,7 @@ import pytest_asyncio
 import tqsdk  # noqa: F401 - import tqsdk 触发其 logging 初始化副作用，见下方说明
 
 from futures_trading.common.instrument import Exchange, Instrument
-from futures_trading.trading.infrastructure.persistence import models as _models  # noqa: F401 - 导入 models 以注册全部表到 Base.metadata，供建表使用
+from futures_trading.trading.infrastructure.persistence import models as _models
 from futures_trading.trading.infrastructure.persistence.base import Base
 from futures_trading.trading.infrastructure.persistence.database import Database
 
@@ -279,6 +279,39 @@ def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001 - pyte
     asyncio.run(_init())
 
 
+# 测试用默认合约主数据：TradeGuard 对最终 OrderCommand 做挂牌/到期/限价校验，
+# 现有定向测试的 rb2701/hc2701/TA512 等需要主数据存在；生产绝不因表空而跳过校验。
+_DEFAULT_TEST_CONTRACTS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("rb", "rb2701", "SHFE", "螺纹钢", "1", "10"),
+    ("hc", "hc2701", "SHFE", "热轧卷板", "1", "10"),
+    ("rb", "rb2510", "SHFE", "螺纹钢", "1", "10"),
+    ("TA", "TA512", "CZCE", "精对苯二甲酸", "2", "5"),
+)
+
+
+async def _seed_default_contract_masters(database: Database) -> None:
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        for symbol, contract, exchange, name, tick, multiplier in _DEFAULT_TEST_CONTRACTS:
+            session.add(
+                _models.ContractMaster(
+                    exchange=exchange,
+                    contract=contract,
+                    symbol=symbol,
+                    name=name,
+                    tick_size=Decimal(tick),
+                    multiplier=Decimal(multiplier),
+                    open_date=date(2020, 1, 1),
+                    expire_date=date(2099, 12, 31),
+                    life_phase="TRADING",
+                    is_trading=True,
+                    source="TEST",
+                    source_ts=now,
+                    updated_at=now,
+                )
+            )
+
+
 @pytest_asyncio.fixture
 async def db() -> Database:
     """真实 PostgreSQL（ATS_TEST_DATABASE_URL 或 DATABASE_URL 设置时可用）。
@@ -292,6 +325,7 @@ async def db() -> Database:
     from sqlalchemy import text
 
     database = Database(url)
+    await _seed_default_contract_masters(database)
     try:
         yield database
     finally:

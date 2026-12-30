@@ -35,6 +35,7 @@ from ...common.order_dto import OrderCommand
 from ...common.settings import settings
 from ...common.types import Price, Quantity
 from ..application.account import effective_environment, environment_warning
+from ..application.execution import TradeGuardBlocked, TradeGuardService
 from ..application.execution import order_outbox as outbox_service
 from ..application.execution.lock_guard import (
     LockedPositionError,
@@ -283,6 +284,14 @@ async def place_manual_order(payload: ManualOrderIn, user: CurrentUser) -> dict[
                 ),
             )
         )
+
+    # 交易保护预检（不写 attempt、不计阈值）：快速 409/422 中文错误；
+    # 最终权威判决仍在真实出口（outbox → ExecutionService → guard）。
+    for _offset, _lots, command in commands:
+        try:
+            await TradeGuardService(db=database).precheck_order(command)
+        except TradeGuardBlocked as exc:
+            raise HTTPException(status_code=exc.http_status, detail=exc.to_detail()) from exc
 
     audit_detail: dict[str, Any] = {
         "contract": payload.contract,

@@ -111,6 +111,7 @@ def _install_fake_trader(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "CThostFtdcInputOrderActionField",
         "CThostFtdcInputOrderField",
+        "CThostFtdcQryInstrumentField",
         "CThostFtdcQryInvestorPositionField",
         "CThostFtdcQryOrderField",
         "CThostFtdcQrySettlementInfoField",

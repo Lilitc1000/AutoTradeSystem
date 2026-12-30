@@ -261,6 +261,10 @@ def test_missing_schema_columns_lists_every_absence() -> None:
     assert "trades.order_pk" in missing
     assert "trade_accounts.user_id" in missing
     assert "trade_accounts.id" not in missing
+    assert "trade_guard_event_acks.user_id" in missing
+    assert "trade_guard_event_acks.acknowledged_at" in missing
+    assert "contract_masters.contract" in missing
+    assert "contract_masters.expire_date" in missing
 
 
 async def test_startup_preflight_classifies_db_and_redis_failures(

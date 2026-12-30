@@ -286,7 +286,8 @@ def _patch_window_gateway(
         created.append(item)
         return item
 
-    async def skip_resync(_session: Any) -> bool:
+    async def skip_resync(_session: Any, *, sessions: Any = None) -> bool:
+        del sessions
         return True
 
     monkeypatch.setattr(adapters_module, "CtpTradeGateway", factory)

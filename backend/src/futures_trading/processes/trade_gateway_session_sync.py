@@ -58,7 +58,7 @@ class SessionSyncMixin(_SessionSyncBase):
         tick_provider: Callable[[str, int | None], Tick | None],
         bus: MessageBus,
     ) -> None:
-        from ..trading.application.execution import ExecutionService  # noqa: PLC0415 - 建会话时延迟导入 ExecutionService，避免顶层依赖应用层
+        from ..trading.application.execution import ExecutionService, TradeGuardService  # noqa: PLC0415 - 建会话时延迟导入应用层
         from ..trading.infrastructure.ctp.adapters import CtpConfig, CtpTradeGateway  # noqa: PLC0415 - 延迟导入 CTP 适配器，避免网关顶层加载 CTP SDK
 
         self._runtime_snapshot = None
@@ -105,6 +105,11 @@ class SessionSyncMixin(_SessionSyncBase):
                         await session.gateway.stop()
                     sessions.pop(account_id, None)
                     self._account_environments.pop(account_id, None)
+                    await self._audit_account_runtime(
+                        account_id,
+                        "trade_gateway.session_closed",
+                        {"source": "trade_gateway", "reason": "drain_complete"},
+                    )
                     # P2：账号移除后清理 resync 重试/待处理状态，避免残留。
                     self._resync_pending.discard(account_id)
                     self._resync_retries.pop(account_id, None)
@@ -163,6 +168,11 @@ class SessionSyncMixin(_SessionSyncBase):
                 if stale_session is not None:
                     with contextlib.suppress(Exception):
                         await stale_session.gateway.stop()
+                    await self._audit_account_runtime(
+                        account_id,
+                        "trade_gateway.session_closed",
+                        {"source": "trade_gateway", "reason": "ctp_window_closed", "profile": profile.value},
+                    )
                     self._account_environments.pop(account_id, None)
                     self._resync_pending.discard(account_id)
                     self._resync_retries.pop(account_id, None)
@@ -253,6 +263,8 @@ class SessionSyncMixin(_SessionSyncBase):
                     # INV-F10-24：执行器自身追价撤单必须与用户/外部撤单可辨识，
                     # 人工平仓 runner 据此决定零成交 CANCELLED 是否允许重试。
                     cancel_marker=self._record_executor_cancel,
+                    # 真实 CTP 出口统一注入交易保护（DB 权威，短事务，不跨 CTP 持锁）。
+                    trade_guard=TradeGuardService(db=database),
                 ),
                 active=is_active,
                 retained=not is_active,
@@ -262,10 +274,15 @@ class SessionSyncMixin(_SessionSyncBase):
                 epoch=0,
             )
             sessions[account_id] = session
+            await self._audit_account_runtime(
+                account_id,
+                "trade_gateway.session_connected",
+                {"source": "trade_gateway", "active": is_active, "retained": not is_active},
+            )
             # 网关进程重启也属于「重启」：首次连接同样先查柜台
             # （ReqQryOrder+ReqQryTrade+ReqQryInvestorPosition）、应用订单/成交
             # 快照，再对账；否则停机期间的外部成交永远补不进本地。
-            if not await self._resync_session(session):
+            if not await self._resync_session(session, sessions=sessions):
                 # 失败不永久停在 False；由 _resync_tasks/周期同步退避重试。
                 self._schedule_resync(account_id, sessions, delay=2.0)
             self.logger.info(

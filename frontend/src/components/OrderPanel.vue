@@ -13,7 +13,7 @@
  *  手动开仓/平仓都必须显式携带当前激活 account_id；无账号时禁用并提示，
  *  不再依赖后端“当前用户激活账号”的隐式推断。
  */
-import { onBeforeUnmount, computed, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, computed, ref, watch } from "vue";
 import { NAlert, NButton, NCard, NInputNumber, NSelect, NTag, useMessage } from "naive-ui";
 import ErrorNotice from "./ErrorNotice.vue";
 import OrderConfirmModal from "./OrderConfirmModal.vue";
@@ -25,6 +25,13 @@ import { placeManualOrder } from "../api/manual_order";
 import type { ManualOrderIn } from "../api/manual_order";
 import { closeTaskApi, trackCloseTask, type CloseTaskTracker } from "../api/manual_close";
 import { errorText } from "../lib/errors";
+import { guardOnlyErrorText, tradeGuardErrorText } from "./tradeGuard/view";
+import {
+  MANUAL_ORDER_STATUS_ERROR_EVENT,
+  MANUAL_ORDER_SUBMITTED_EVENT,
+  type ManualOrderStatusErrorDetail,
+  type ManualOrderSubmittedDetail,
+} from "./orderStatusNotice";
 import {
   CLOSE_SUBMITTED_TOAST_MS,
   CLOSE_TOAST_DURATION_MS,
@@ -106,6 +113,8 @@ const quantity = ref(1);
 const submitting = ref(false);
 const errorMsg = ref<string | null>(null);
 const resultMsg = ref<string | null>(null);
+/** 最近一次开仓受理返回的 signal_id：用于匹配 gateway 异步拒单并撤回“已提交”提示。 */
+const lastSubmittedSignalId = ref<string | null>(null);
 /** F-10：client_request_id 在打开确认框时生成，提交时原样携带（双击/网络重试幂等）。
  *  F-109：payload 也在打开确认框时冻结——确认框摘要与最终提交必须同源，
  *  行情/数量在弹窗期间变化不得让摘要落后于实际 payload。 */
@@ -142,7 +151,25 @@ const _closeTrackers = new Set<CloseTaskTracker>();
 /** 上下文 epoch：组件卸载（SymbolView 切账号会重建面板）后在途 create 不得再挂 tracker/弹旧 toast。 */
 let _closeEpoch = 0;
 
+/** 手工报单异步拒单（由 OrderStatusNotifier 派发）：只接受与当前最近一次受理匹配的 signal_id。 */
+function _onManualOrderStatusError(event: Event): void {
+  const detail = (event as CustomEvent<ManualOrderStatusErrorDetail>).detail;
+  if (!detail || typeof detail.signal_id !== "string") return;
+  if (detail.signal_id !== lastSubmittedSignalId.value) return;
+  const accountId = submitAccountId.value;
+  if (accountId !== null && detail.account_id !== accountId) return;
+  const messageText =
+    typeof detail.message === "string" && detail.message.trim() !== "" ? detail.message.trim() : "报单已被网关拒绝，请到挂单/委托列表核对后重试";
+  resultMsg.value = null;
+  errorMsg.value = messageText;
+}
+
+onMounted(() => {
+  window.addEventListener(MANUAL_ORDER_STATUS_ERROR_EVENT, _onManualOrderStatusError);
+});
+
 onBeforeUnmount(() => {
+  window.removeEventListener(MANUAL_ORDER_STATUS_ERROR_EVENT, _onManualOrderStatusError);
   _closeEpoch += 1;
   for (const tracker of _closeTrackers) tracker.stop();
   _closeTrackers.clear();
@@ -426,13 +453,23 @@ async function _submitOpen(payload: Omit<ManualOrderIn, "account_id">) {
       account_id: accountId,
     });
     const plans = (result.plans as { offset: string; quantity: string }[] | undefined) ?? [];
+    const signalId = typeof result.signal_id === "string" && result.signal_id.trim() !== "" ? result.signal_id.trim() : null;
+    lastSubmittedSignalId.value = signalId;
     resultMsg.value = plans.length > 1 ? `已拆单提交：${plans.map((p) => `${p.offset}×${p.quantity}`).join(" + ")}` : "已提交，执行结果见成交回流";
     // 成功才关闭；失败保留弹窗，错误显示在弹窗内（V20）
     pending.value = null;
     confirmError.value = null;
+    // 受理成功仅代表已入队；通知 Notifier 短时监听该 signal_id 的异步拒单，拒单时撤回成功提示。
+    if (signalId !== null) {
+      window.dispatchEvent(
+        new CustomEvent<ManualOrderSubmittedDetail>(MANUAL_ORDER_SUBMITTED_EVENT, {
+          detail: { account_id: accountId, signal_id: signalId, contract: payload.contract },
+        }),
+      );
+    }
   } catch (e) {
-    // S-12：中文主文案 + 下一步；API 原文只作调试，不展示
-    confirmError.value = errorText(e);
+    // S-12：中文主文案 + 下一步；交易保护错误带模式/阈值恢复指引；API 原文只作调试，不展示。
+    confirmError.value = tradeGuardErrorText(e);
   } finally {
     submitting.value = false;
   }
@@ -497,6 +534,12 @@ async function _submitCloseAsync(action: OrderAction, requestId: string | null, 
   } catch (e) {
     // 旧上下文的失败不再打扰新账号。
     if (epoch !== _closeEpoch) return;
+    // 交易保护阻断（如全部暂停/频率拦截）：显示可读原因与恢复指引，不套用通用“剩余 -- 手”文案。
+    const guardText = guardOnlyErrorText(e);
+    if (guardText !== null) {
+      message.error(`${contract} 平仓失败：${guardText}`, { duration: CLOSE_TOAST_DURATION_MS });
+      return;
+    }
     const toast = closeErrorToast(e, contract);
     if (toast.type === "warning") {
       message.warning(toast.text, { duration: CLOSE_TOAST_DURATION_MS });

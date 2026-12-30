@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeManualOrder } from "../src/api/manual_order";
+import { tradeGuardErrorText } from "../src/components/tradeGuard/view";
 
 const payload = {
   account_id: 9,
@@ -42,5 +43,34 @@ describe("placeManualOrder", () => {
     );
 
     await expect(placeManualOrder(payload)).rejects.toThrow("交易账号 9 不存在");
+  });
+});
+
+describe("placeManualOrder 交易保护结构化错误", () => {
+  it("保留 code/message 供展示层翻译为中文与恢复指引，不出现 [object Object]", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: { code: "TRADE_GUARD_HALT_ALL", message: "交易保护：已全部暂停，禁止新报单" } }), {
+            status: 409,
+          }),
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await placeManualOrder(payload);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const raw = (caught as Error).message;
+    expect(raw).toContain("TRADE_GUARD_HALT_ALL");
+    expect(raw).not.toContain("[object Object]");
+    const readable = tradeGuardErrorText(caught);
+    expect(readable).toContain("交易保护：已全部暂停，禁止新报单");
+    expect(readable).toContain("顶栏「交易保护」");
+    expect(readable).not.toContain("API /api");
   });
 });

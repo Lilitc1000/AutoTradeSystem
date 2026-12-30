@@ -86,7 +86,9 @@ class _FakeCancelRouter:
         *,
         actor: str = "",
         reason: str | None = None,
+        attempt_key: str | None = None,
     ) -> dict[str, Any]:
+        del attempt_key
         self.calls.append((order_id, account_id, actor, reason))
         if self._error is not None:
             raise self._error

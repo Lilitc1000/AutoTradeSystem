@@ -23,6 +23,27 @@
 from __future__ import annotations
 
 from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # 运行时仍走 __getattr__ 懒加载；这里仅给静态类型检查器提供真实类型。
+    from .contract_master import (
+        SOURCE_CTP,
+        SOURCE_TQ,
+        ContractMasterInput,
+        map_ctp_life_phase,
+        parse_ctp_instrument_row,
+        upsert_contract_masters,
+        validate_contract_master,
+    )
+    from .trade_guard import TradeGuardService
+    from .trade_guard_admin import TradeGuardAdminService, TradeGuardSelectionError
+    from .trade_guard_policy import (
+        VALID_MODES,
+        TradeGuardBlocked,
+        TradeGuardConfigError,
+        TradeGuardPort,
+    )
 
 from ....common.broker_snapshot import (
     BROKER_SNAPSHOT_CORRUPT,
@@ -292,6 +313,9 @@ __all__ = [
     "COMMAND_ORDER",
     "COMMAND_TYPE_MISMATCH",
     "ConvergeProtectivesFn",
+    "ContractMasterInput",
+    "SOURCE_CTP",
+    "SOURCE_TQ",
     "CreateCloseTaskRequest",
     "DEFAULT_LIST_LIMIT",
     "DUPLICATE_ORDER_AUDIT_ACTION",
@@ -391,7 +415,14 @@ __all__ = [
     "TERMINAL_ORDER_STATUSES",
     "TERMINAL_STATUSES",
     "TERMINAL_TASK_STATUSES",
+    "TradeGuardAdminService",
+    "TradeGuardBlocked",
+    "TradeGuardConfigError",
+    "TradeGuardPort",
+    "TradeGuardSelectionError",
+    "TradeGuardService",
     "TradePnl",
+    "VALID_MODES",
     "account_ids_for_owner",
     "account_positions",
     "apply_broker_snapshot",
@@ -423,6 +454,10 @@ __all__ = [
     "consume_cancel_outbox",
     "consume_cancels",
     "consume_orders",
+    "map_ctp_life_phase",
+    "parse_ctp_instrument_row",
+    "upsert_contract_masters",
+    "validate_contract_master",
     "consume_outbox_order",
     "create_close_task",
     "deny_order_by_margin",
@@ -563,6 +598,20 @@ _LAZY_IMPORTS: dict[str, str] = {
     "STRATEGY_OUTBOX_SOURCE": ".outbox_order_execution",
     "consume_outbox_order": ".outbox_order_execution",
     "record_intent_not_active": ".outbox_order_execution",
+    "ContractMasterInput": ".contract_master",
+    "SOURCE_CTP": ".contract_master",
+    "SOURCE_TQ": ".contract_master",
+    "map_ctp_life_phase": ".contract_master",
+    "parse_ctp_instrument_row": ".contract_master",
+    "upsert_contract_masters": ".contract_master",
+    "validate_contract_master": ".contract_master",
+    "TradeGuardAdminService": ".trade_guard_admin",
+    "TradeGuardBlocked": ".trade_guard_policy",
+    "TradeGuardConfigError": ".trade_guard_policy",
+    "TradeGuardPort": ".trade_guard_policy",
+    "TradeGuardSelectionError": ".trade_guard_admin",
+    "TradeGuardService": ".trade_guard",
+    "VALID_MODES": ".trade_guard_policy",
 }
 
 

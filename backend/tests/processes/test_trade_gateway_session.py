@@ -622,7 +622,8 @@ async def test_cancel_resync_tasks_clears_pending_and_retries(
     """P2：退出时统一取消 resync 任务并清空 pending/retries。"""
     gateway = TradeGateway([], dry_run=True)
 
-    async def never(_session: GatewaySession) -> bool:
+    async def never(_session: GatewaySession, *, sessions: Any = None) -> bool:
+        del sessions
         await asyncio.sleep(3600)
         return True
 

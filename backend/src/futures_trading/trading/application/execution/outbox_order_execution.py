@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from futures_trading.common.risk_severity import RiskSeverity
 
@@ -51,9 +52,37 @@ from .outbox_consumer_support import (
     safe_publish_status,
     write_outbox_state,
 )
+from .trade_guard import TradeGuardBlocked
 
 # 权限校验里的基础设施暂态：不写 outbox 终态，等 dispatcher 重发。
 _OUTBOX_TRANSIENT_PERMISSION_CODES = frozenset({"PERMISSION_DB_UNAVAILABLE"})
+
+# 终态老行重放/异常回执的默认可读中文（行上有 last_error 时优先用它）。
+_ERROR_CODE_MESSAGES: dict[str, str] = {
+    "ACCOUNT_MISMATCH": "拒绝执行：指令账号与 outbox 行不一致",
+    "ORDER_EXPIRED": "拒绝执行：指令已过期",
+    "INTENT_NOT_ACTIVE": "拒绝执行：策略意图已取消/失效",
+    "EXECUTION_FAILED_BEFORE_SUBMIT": "报单执行失败，未提交柜台，请查看订单状态",
+    "EXECUTION_ERROR_SUBMITTED": "报单已提交但执行异常，结果待确认，请勿重复下单",
+}
+
+
+def _readable_error_message(code: str, detail: str | None) -> str:
+    """异常回执可读中文：优先使用行上 last_error；否则按稳定码给默认文案。"""
+    text = str(detail or "").strip()
+    if text:
+        if code == "EXECUTION_FAILED_BEFORE_SUBMIT" and "报单" not in text:
+            return f"报单执行失败：{text}"
+        if code == "EXECUTION_ERROR_SUBMITTED" and "报单" not in text:
+            return f"报单已提交但执行异常，结果待确认：{text}"
+        return text
+    return _ERROR_CODE_MESSAGES.get(code, f"报单未成功（{code}），请查看订单状态")
+
+
+def _error_status_fields(code: str, *, msg: str, error: str | None = None) -> dict[str, Any]:
+    """统一错误回执字段：error_code 为主；保留 code/result_code 供既有消费方读取。"""
+    return {"error_code": code, "code": code, "result_code": code, "msg": msg, "error": error or msg}
+
 
 # （INV-O2-7）：策略单执行前的 intent 活动门控。outbox ``signal_id`` 即
 # ``strategy_order_intents.intent_id``（``build_order_payload`` 同源）。
@@ -132,7 +161,16 @@ async def consume_outbox_order(
             row.status,
             row.result_code,
         )
-        await safe_publish_status(bus, _outbox_status_payload(row, command), logger)
+        payload = _outbox_status_payload(row, command)
+        if str(row.status).upper() in {"REJECTED", "DEAD", "EXPIRED"}:
+            code = str(row.result_code or row.status)
+            detail = str(row.last_error or "")
+            msg = _readable_error_message(code, detail)
+            payload = {
+                **payload,
+                **_error_status_fields(code, msg=msg, error=detail or msg),
+            }
+        await safe_publish_status(bus, payload, logger)
         return
 
     # INV-O7/O14：payload.account_id 必须等于行 account_id；不一致绝不执行。
@@ -155,9 +193,12 @@ async def consume_outbox_order(
             {
                 **_outbox_status_payload(row, command),
                 "outbox_status": "REJECTED",
-                "result_code": "ACCOUNT_MISMATCH",
                 "status": "REJECTED",
-                "msg": "拒绝执行：指令账号与 outbox 行不一致",
+                **_error_status_fields(
+                    "ACCOUNT_MISMATCH",
+                    msg="拒绝执行：指令账号与 outbox 行不一致",
+                    error="指令账号与 outbox 行不一致",
+                ),
             },
             logger,
         )
@@ -182,9 +223,12 @@ async def consume_outbox_order(
             {
                 **_outbox_status_payload(row, command),
                 "outbox_status": "REJECTED",
-                "result_code": "ORDER_EXPIRED",
                 "status": "REJECTED",
-                "msg": "拒绝执行：指令已过期",
+                **_error_status_fields(
+                    "ORDER_EXPIRED",
+                    msg="拒绝执行：指令已过期",
+                    error="指令已超过 expires_at",
+                ),
             },
             logger,
         )
@@ -217,9 +261,12 @@ async def consume_outbox_order(
                 {
                     **_outbox_status_payload(row, command),
                     "outbox_status": "REJECTED",
-                    "result_code": OUTBOX_INTENT_NOT_ACTIVE,
                     "status": "REJECTED",
-                    "msg": "拒绝执行：策略意图已取消/失效",
+                    **_error_status_fields(
+                        OUTBOX_INTENT_NOT_ACTIVE,
+                        msg="拒绝执行：策略意图已取消/失效",
+                        error="关联策略 intent 不存在或已非活动",
+                    ),
                 },
                 logger,
             )
@@ -423,6 +470,53 @@ async def consume_outbox_order(
         if prepare is not None:
             await prepare(command.symbol, command.account_id)
         result = await executor.execute(command)
+    except TradeGuardBlocked as guard_exc:
+        # 交易保护拒绝：不重试；未提交 → 占位/outbox REJECTED；追价中途被阻断
+        # 已有轮次提交 → outbox ACKED（保留部分成交/活动单），同时回 ERROR。
+        logger.warning(
+            "交易保护拒绝报单 outbox_id=%s code=%s: %s",
+            row.outbox_id,
+            guard_exc.code,
+            guard_exc.message,
+        )
+        probe = getattr(executor, "has_submitted", None)
+        submitted = bool(probe(command)) if callable(probe) else False
+        if reserve is not None and reject is not None:
+            await reject(command, str(guard_exc), submitted)
+        if submitted:
+            await write_outbox_state(
+                row.outbox_id,
+                mark_outbox_ack,
+                logger=logger,
+                result_code=guard_exc.code,
+            )
+            outbox_status = "ACKED"
+            status = "ERROR"
+        else:
+            await write_outbox_state(
+                row.outbox_id,
+                mark_outbox_reject,
+                logger=logger,
+                result_code=guard_exc.code,
+                error=str(guard_exc)[:500],
+            )
+            outbox_status = "REJECTED"
+            status = "REJECTED"
+        await safe_publish_status(
+            bus,
+            {
+                **_outbox_status_payload(row, command),
+                "outbox_status": outbox_status,
+                "status": status,
+                **_error_status_fields(
+                    guard_exc.code,
+                    msg=guard_exc.message,
+                    error=guard_exc.message,
+                ),
+            },
+            logger,
+        )
+        return
     except Exception as exc:
         logger.exception("outbox 指令执行异常 outbox_id=%s: %s", row.outbox_id, exc)
         probe = getattr(executor, "has_submitted", None)
@@ -436,28 +530,32 @@ async def consume_outbox_order(
                     row.outbox_id,
                     reject_exc,
                 )
+        detail = str(exc).strip() or "未知错误"
+        execution_code = "EXECUTION_ERROR_SUBMITTED" if submitted else "EXECUTION_FAILED_BEFORE_SUBMIT"
         if submitted:
             await write_outbox_state(
                 row.outbox_id,
                 mark_outbox_ack,
                 logger=logger,
-                result_code="EXECUTION_ERROR_SUBMITTED",
+                result_code=execution_code,
             )
+            msg = f"报单已提交但执行异常，结果待确认：{detail}"
         else:
             await write_outbox_state(
                 row.outbox_id,
                 mark_outbox_reject,
                 logger=logger,
-                result_code="EXECUTION_FAILED_BEFORE_SUBMIT",
-                error=str(exc)[:500],
+                result_code=execution_code,
+                error=detail[:500],
             )
+            msg = f"报单执行失败：{detail}"
         await safe_publish_status(
             bus,
             {
                 **_outbox_status_payload(row, command),
                 "outbox_status": "ACKED" if submitted else "REJECTED",
                 "status": "ERROR",
-                "msg": str(exc),
+                **_error_status_fields(execution_code, msg=msg, error=detail[:500]),
             },
             logger,
         )

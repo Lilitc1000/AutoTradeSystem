@@ -16,6 +16,7 @@ import { buildAmendPayload } from "../../../lib/order";
 import { orderDirectionLabel, orderOffsetLabel, orderStatusLabel } from "../../../lib/status_text";
 import { PAGE_SIZE_OPTIONS } from "../../../shared/composables/usePagedList";
 import OrderDetailModal from "./OrderDetailModal.vue";
+import OpenOrdersBatchActions from "./OpenOrdersBatchActions.vue";
 import { useOrderTabList } from "../composables/useOrderTabList";
 import { buildOrderBaseColumns, buildOrderDetailColumn } from "../lib/order_table";
 
@@ -29,15 +30,34 @@ const props = defineProps<{
 
 const message = useMessage();
 const contractFilter = ref("");
-const { list, hasScope, scopeKey, bind, ensureLoaded, applyFilter } = useOrderTabList({
+/** 已按回车应用的合约筛选：批量撤单范围必须以它为准，不能把未应用的输入当成筛选。 */
+const appliedContract = ref("");
+/** 勾选的 order_id（当前页）；order_id 是字符串，可直接作为 Naive DataTable row-key。 */
+const checkedKeys = ref<string[]>([]);
+const selectedOrders = computed(() => list.rows.value.filter((row) => checkedKeys.value.includes(row.order_id)));
+const selectedIds = computed(() => selectedOrders.value.map((row) => row.order_id));
+const batchDisabled = computed(() => list.loading.value || !list.loaded.value || list.error.value !== null);
+
+const { list, hasScope, scopeKey, bind, ensureLoaded } = useOrderTabList({
   accountId: () => props.accountId,
   ownerId: () => props.ownerId,
   active: () => props.active,
   filters: () => ({
     open: true,
-    contract: contractFilter.value.trim() || null,
+    contract: appliedContract.value || null,
   }),
 });
+
+function applyFilter(): void {
+  appliedContract.value = contractFilter.value.trim();
+  void list.reload();
+}
+
+/** 批量撤单完成：成功清选择；无论成功失败都静默刷新，失败时选择按当前行收敛。 */
+function onBatchDone(ok: boolean): void {
+  if (ok) checkedKeys.value = [];
+  void list.load({ silent: true });
+}
 
 watch(
   () => props.active,
@@ -279,6 +299,8 @@ watch(
   () => {
     // 账号/owner 切换：筛选清空、分页由 bind 回到第 1 页；同 scope 内保留页码。
     contractFilter.value = "";
+    appliedContract.value = "";
+    checkedKeys.value = [];
     detailOpen.value = false;
     detailOrder.value = null;
     _abortPending();
@@ -286,6 +308,18 @@ watch(
     ensureLoaded();
   },
   { immediate: true },
+);
+
+// 页码/每页条数/已应用筛选变化时清空勾选；列表刷新后只保留仍存在的行。
+watch([() => list.page.value, () => list.limit.value, appliedContract], () => {
+  checkedKeys.value = [];
+});
+watch(
+  () => list.rows.value,
+  (rows) => {
+    const ids = new Set(rows.map((row) => row.order_id));
+    checkedKeys.value = checkedKeys.value.filter((id) => ids.has(id));
+  },
 );
 
 onUnmounted(() => {
@@ -296,7 +330,9 @@ const columns = computed<DataTableColumns<Order>>(() => {
   const base = buildOrderBaseColumns({ statusType: _statusType });
   const detailColumn = buildOrderDetailColumn("order-detail-", openDetail);
   if (props.readOnly) return [...base, detailColumn];
+  const selectionColumn: DataTableColumns<Order>[number] = { type: "selection", width: 40 };
   return [
+    selectionColumn,
     ...base,
     {
       title: "操作",
@@ -351,8 +387,20 @@ const columns = computed<DataTableColumns<Order>>(() => {
           @keyup.enter="applyFilter"
         />
         <n-button size="small" tertiary :loading="list.loading.value" data-testid="open-orders-refresh" @click="list.load()"> 刷新挂单 </n-button>
+        <OpenOrdersBatchActions
+          :account-id="accountId"
+          :read-only="readOnly"
+          :selected-ids="selectedIds"
+          :selected-orders="selectedOrders"
+          :contract-filter="appliedContract"
+          :total="list.total.value"
+          :disabled="batchDisabled"
+          @done="onBatchDone"
+        />
       </div>
-      <span class="total-hint num" data-testid="open-orders-total">共 {{ list.total.value }} 条</span>
+      <span class="total-hint num" data-testid="open-orders-total">
+        <template v-if="!readOnly && selectedIds.length > 0">已选 {{ selectedIds.length }} 笔 · </template>共 {{ list.total.value }} 条
+      </span>
     </div>
 
     <n-alert v-if="list.error.value" type="error" closable class="tab-alert" data-testid="open-orders-error">
@@ -373,7 +421,17 @@ const columns = computed<DataTableColumns<Order>>(() => {
       <n-empty v-else-if="list.error.value && !list.hasData.value" description="挂单数据加载失败，请重试" data-testid="open-orders-error-empty" />
       <n-empty v-else-if="!list.loaded.value" description="挂单加载中…" data-testid="open-orders-loading" />
       <n-empty v-else-if="list.total.value === 0" description="暂无挂单" data-testid="open-orders-empty" />
-      <n-data-table v-else :columns="columns" :data="list.rows.value" :bordered="false" size="small" :scroll-x="1040" :style="{ minHeight: '80px' }" />
+      <n-data-table
+        v-else
+        :columns="columns"
+        :data="list.rows.value"
+        :row-key="(row: Order) => row.order_id"
+        v-model:checked-row-keys="checkedKeys"
+        :bordered="false"
+        size="small"
+        :scroll-x="1080"
+        :style="{ minHeight: '80px' }"
+      />
     </n-spin>
 
     <div v-if="hasScope && list.total.value > 0" class="tab-pager">

@@ -218,6 +218,7 @@ async def _seed_manual_account(db: Database) -> tuple[int, models.WebUser]:
             owner_id=user.id,
             name="p0-1",
             broker_id="9999",
+            environment="SIM",  # 测试用仿真账号：LIVE/UNKNOWN 未审批会按契约阻断开仓
             user_id=f"p0-1-{user.id}",
             encrypted_password="x",
             app_id="",

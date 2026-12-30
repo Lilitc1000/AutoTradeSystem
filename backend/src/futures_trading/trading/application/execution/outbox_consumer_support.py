@@ -50,6 +50,7 @@ class CancelRouterLike(Protocol):
         *,
         actor: str = "",
         reason: str | None = None,
+        attempt_key: str | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -219,6 +220,8 @@ async def deny_order_by_permission(
     except Exception as exc:  # noqa: BLE001 - 拒绝结果优先，审计失败只告警
         logger.warning("权限拒绝事件落库失败 instance_id=%s: %s", command.instance_id, exc)
     # 回执失败只影响通知，不得让权限拒绝分支抛出并拖垮消费循环。
+    reason_text = str(denial.reason or "").strip()
+    msg = f"拒绝报单: 权限已撤销（{reason_text}）" if reason_text else "拒绝报单: 权限已撤销"
     await safe_publish_status(
         bus,
         {
@@ -227,8 +230,13 @@ async def deny_order_by_permission(
             "instance_id": command.instance_id,
             "signal_id": command.signal_id,
             "account_id": command.account_id,
+            "idempotency_key": command.idempotency_key,
             "status": "ERROR",
-            "msg": f"拒绝报单: 权限已撤销（{denial.reason}）",
+            "error_code": denial.reason_code,
+            "code": denial.reason_code,
+            "result_code": denial.reason_code,
+            "msg": msg,
+            "error": reason_text or msg,
         },
         logger,
     )
@@ -290,9 +298,12 @@ async def deny_order_by_margin(
                 "idempotency_key": command.idempotency_key,
                 "status": "ERROR",
                 "error_code": denial.error_code,
+                "code": denial.error_code,
+                "result_code": denial.error_code,
                 "risk_rule": denial.error_code,
                 "risk_detail": detail,
-                "msg": denial.message,
+                "msg": denial.message or "风控拒绝报单",
+                "error": denial.message or "风控拒绝报单",
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环
@@ -351,9 +362,12 @@ async def deny_order_by_quote(
                 "idempotency_key": command.idempotency_key,
                 "status": "ERROR",
                 "error_code": denial.reason_code,
+                "code": denial.reason_code,
+                "result_code": denial.reason_code,
                 "risk_rule": denial.reason_code,
                 "risk_detail": detail,
-                "msg": denial.message,
+                "msg": denial.message or "执行行情不可用，拒绝报单",
+                "error": denial.message or "执行行情不可用，拒绝报单",
             },
         )
     except Exception as exc:  # noqa: BLE001 - 发布失败不得退出订单消费循环

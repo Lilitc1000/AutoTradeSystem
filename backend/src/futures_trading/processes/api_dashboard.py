@@ -49,6 +49,7 @@ from ..trading.router.protective_orders import router as protective_orders_route
 from ..trading.router.rolls import router as rolls_router
 from ..trading.router.strategies import router as strategies_router
 from ..trading.router.stream import router as stream_router
+from ..trading.router.trade_guard import router as trade_guard_router
 from ..trading.router.trading import router as trading_router
 from ..trading.router.universe import instance_router as universe_instance_router
 from ..trading.router.universe import router as universe_router
@@ -99,6 +100,7 @@ app.include_router(manual_order_router, dependencies=[Depends(get_current_user)]
 # F-10 A：任务创建/内部查询/取消；不接入用户 UI。
 app.include_router(close_tasks_router, dependencies=[Depends(get_current_user)])
 app.include_router(trading_router, dependencies=[Depends(get_current_user)])
+app.include_router(trade_guard_router, dependencies=[Depends(get_current_user)])
 # order_outbox 只读观测（summary/list admin、detail owner/admin）。
 app.include_router(outbox_router, dependencies=[Depends(get_current_user)])
 app.include_router(market_router, dependencies=[Depends(get_current_user)])
