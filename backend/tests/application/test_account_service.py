@@ -565,7 +565,13 @@ class TestConnectionProbe:
         _install_fake_mp(monkeypatch)
 
         def fake_runner(  # noqa: PLR0913 - 对齐真 worker 签名
-            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+            q: Any,
+            cmd_q: Any,
+            config: Any,
+            contracts: list[str],
+            lifetime: Any,
+            mode: str,
+            query_q: Any = None,
         ) -> None:
             import queue as _queue
 
@@ -585,6 +591,58 @@ class TestConnectionProbe:
         assert listed[0]["last_test_ok"] is True
         assert listed[0]["last_test_msg"]
 
+    async def test_probe_passes_independent_query_q_and_only_ready_succeeds(
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """td 探针必须传独立 query_q（第 7 参）；非 READY 事件不判成功。"""
+        monkeypatch.setattr(account_service_module, "database", db)
+        _install_fake_mp(monkeypatch)
+        seen: list[dict[str, Any]] = []
+
+        def _runner(events: list[dict[str, Any]]) -> Any:
+            def runner(
+                q: Any,
+                cmd_q: Any,
+                config: Any,
+                contracts: list[str],
+                lifetime: Any,
+                mode: str,
+                query_q: Any = None,
+            ) -> None:
+                import queue as _queue
+
+                seen.append({"q": q, "cmd_q": cmd_q, "query_q": query_q, "mode": mode})
+                for event in events:
+                    q.put(event)
+                try:
+                    while True:
+                        cmd_q.get(timeout=0.1)
+                except _queue.Empty:
+                    return
+
+            return runner
+
+        # 第一探针：只收到非 READY 事件 → 必须失败；但仍必须传 query_q。
+        service = AccountService(worker_runner=_runner([{"type": "order", "status": "SUBMITTED"}]))
+        created = await service.create_account(_payload(trade_front="tcp://182.254.243.31:40001"))
+        failed = await service.test_connection(created["id"])
+        assert failed["ok"] is False
+        first = seen[-1]
+        assert first["mode"] == "td"
+        assert first["query_q"] is not None
+        assert first["query_q"] is not first["q"]
+        assert first["query_q"] is not first["cmd_q"]
+
+        # 第二探针：READY → 成功（仍走独立 query_q）。
+        service2 = AccountService(worker_runner=_runner([{"type": "ready", "front_id": 1, "session_id": 2}]))
+        ok = await service2.test_connection(created["id"])
+        assert ok["ok"] is True
+        second = seen[-1]
+        assert second["query_q"] is not None
+        assert second["query_q"] is not second["q"]
+        assert second["query_q"] is not second["cmd_q"]
+        assert second["query_q"] is not first["query_q"]
+
     async def test_probe_still_runs_with_empty_auth_when_disabled(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -594,7 +652,13 @@ class TestConnectionProbe:
         captured: dict[str, Any] = {}
 
         def fake_runner(  # noqa: PLR0913 - 对齐真 worker 签名
-            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+            q: Any,
+            cmd_q: Any,
+            config: Any,
+            contracts: list[str],
+            lifetime: Any,
+            mode: str,
+            query_q: Any = None,
         ) -> None:
             import queue as _queue
 
@@ -619,7 +683,13 @@ class TestConnectionProbe:
         _install_fake_mp(monkeypatch)
 
         def dead_runner(  # noqa: PLR0913 - 对齐真 worker 签名
-            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+            q: Any,
+            cmd_q: Any,
+            config: Any,
+            contracts: list[str],
+            lifetime: Any,
+            mode: str,
+            query_q: Any = None,
         ) -> None:
             return  # 模拟崩溃/凭证错误
 
@@ -639,7 +709,13 @@ class TestConnectionProbe:
         _install_fake_mp(monkeypatch)
 
         def dead_runner(  # noqa: PLR0913 - 对齐真 worker 签名
-            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+            q: Any,
+            cmd_q: Any,
+            config: Any,
+            contracts: list[str],
+            lifetime: Any,
+            mode: str,
+            query_q: Any = None,
         ) -> None:
             return
 
@@ -656,7 +732,13 @@ class TestConnectionProbe:
         _install_fake_mp(monkeypatch)
 
         def slow_runner(  # noqa: PLR0913 - 对齐真 worker 签名
-            q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str
+            q: Any,
+            cmd_q: Any,
+            config: Any,
+            contracts: list[str],
+            lifetime: Any,
+            mode: str,
+            query_q: Any = None,
         ) -> None:
             import time as _time
 

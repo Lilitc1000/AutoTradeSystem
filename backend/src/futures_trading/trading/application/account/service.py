@@ -1444,9 +1444,11 @@ class AccountService:
         ctx = multiprocessing.get_context("spawn")
         q: Any = ctx.Queue()
         cmd_q: Any = ctx.Queue()
+        # td worker 的查询响应必须走独立子→父队列（与实时回报 q 分离）。
+        query_q: Any = ctx.Queue()
         worker = ctx.Process(
             target=runner,
-            args=(q, cmd_q, ctp_config, [], _TEST_LIFETIME, "td"),
+            args=(q, cmd_q, ctp_config, [], _TEST_LIFETIME, "td", query_q),
             name="ctp-account-probe",
             daemon=True,
         )
