@@ -94,6 +94,72 @@ def test_tq_recent_repair_failure_warns_without_blocking(
     assert any("tq_recent=FAIL" in rec.getMessage() for rec in caplog.records)
 
 
+def test_tq_contract_master_sync_enabled_by_default_and_env_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TQ 合约主数据同步默认启用；ATS_AUTO_CONTRACT_MASTER=0 时零调用。"""
+    monkeypatch.delenv(maintenance.CONTRACT_MASTER_SYNC_ENV, raising=False)
+    runner = FakeRunner()
+    assert maintenance.run_tq_contract_master_sync(runner) is True
+    assert runner.calls == [["python3", "scripts/data/sync_contract_master.py", "--batch-size", "100"]]
+
+    monkeypatch.setenv(maintenance.CONTRACT_MASTER_SYNC_ENV, "0")
+    disabled_runner = FakeRunner()
+    assert maintenance.run_tq_contract_master_sync(disabled_runner) is None
+    assert disabled_runner.calls == []
+
+
+def test_tq_contract_master_sync_failure_and_runner_error_only_warn(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv(maintenance.CONTRACT_MASTER_SYNC_ENV, raising=False)
+    runner = FakeRunner({"sync_contract_master.py": False})
+    with caplog.at_level(logging.WARNING, logger="maintenance"):
+        assert maintenance.run_tq_contract_master_sync(runner) is False
+    assert any(
+        "contract_master_tq=FAIL" in rec.getMessage() and "保留旧主数据" in rec.getMessage() for rec in caplog.records
+    )
+
+    def broken(_cmd: list[str]) -> bool:
+        raise RuntimeError("sync subprocess unavailable")
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="maintenance"):
+        assert maintenance.run_tq_contract_master_sync(broken) is False
+    assert any("contract_master_tq=FAIL" in rec.getMessage() for rec in caplog.records)
+
+
+def test_tq_contract_master_sync_runs_after_backfill_in_pause_and_failure_does_not_block(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """自动同步在暂停窗口、backfill 之后执行；失败只告警，后续 build/verify 照常。"""
+    monkeypatch.delenv(maintenance.CONTRACT_MASTER_SYNC_ENV, raising=False)
+    runner = FakeRunner({"sync_contract_master.py": False})
+    actions, control = _control()
+    with caplog.at_level(logging.WARNING, logger="maintenance"):
+        assert maintenance.daily_maintenance(runner=runner, control=control, today=TRADING_DAY) is True
+    steps = runner.steps
+    backfill_index = next(i for i, step in enumerate(steps) if "scripts/data/backfill.py --with-secondary" in step)
+    sync_index = next(i for i, step in enumerate(steps) if "sync_contract_master.py" in step)
+    assert sync_index == backfill_index + 1
+    assert actions == ["pause", "resume"]
+    assert any("contract_master_tq=FAIL" in rec.getMessage() for rec in caplog.records)
+    assert any("build_intervals.py" in step for step in steps)
+    assert any("verify_data.py --cross" in step for step in steps)
+    assert not any("每日维护失败" in rec.getMessage() for rec in caplog.records)
+
+
+def test_tq_contract_master_sync_skipped_on_non_trading_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(maintenance.CONTRACT_MASTER_SYNC_ENV, raising=False)
+    runner = FakeRunner()
+    actions, control = _control()
+    assert maintenance.daily_maintenance(runner=runner, control=control, today=date(2026, 11, 7)) is True
+    assert runner.calls == []
+    assert actions == []
+
+
 def test_backfill_failure_skips_build_and_lifecycle() -> None:
     runner = FakeRunner({"backfill.py": False})
     actions, control = _control()

@@ -133,6 +133,7 @@ describe("交易保护错误文案", () => {
       ["CONTRACT_NOT_YET_LISTED", "该合约尚未到上市日", "上市后再交易"],
       ["CONTRACT_EXPIRED", "该合约已到期", "换月到未到期合约"],
       ["LIMIT_PRICE_OUT_OF_BOUNDS", "限价超出合约涨跌停范围", "调整限价"],
+      ["CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS", "报单手数超出合约允许范围", "调整后重试"],
       ["CONTRACT_MASTER_UNAVAILABLE", "合约主数据暂不可用，无法校验", "刷新合约主数据"],
     ];
     for (const [code, title, hint] of cases) {

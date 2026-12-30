@@ -173,7 +173,7 @@ feature map 与允许的存量公开边冻结在 `scripts/quality/baseline/front
    `.ts`/`.vue` `<script>` 中文串中的 P0 禁用词及裸 `PLAN/IR/CODE`；口径见
    `docs/agents/product.md`「用户可见文案规范」，命中即失败。
 7. **后端稳定错误码映射必须与实现同步**：`errorText`/交易保护错误表只列后端实际抛出的 `code`，改名或删除时同批清理死映射并补单测；不要凭界面文案猜 code（例如实际是 `ORDER_DAY_BLOCKED`/`DUPLICATE_ORDER_BLOCKED`，不是 `ORDER_DAILY_LIMIT_BLOCKED`）。错误要给出可读中文与下一步，不显示原始日志/堆栈；批量撤单 `order_ids` 空数组、guard 稳定码、LIVE 仅新开仓阻断等语义要与后端契约一致。
-8. **合约主数据与柜台拒单新码要同步映射**：`CONTRACT_NOT_LISTED`/`CONTRACT_NOT_YET_LISTED`/`CONTRACT_EXPIRED`/`CONTRACT_NOT_TRADING`/`CONTRACT_MASTER_UNAVAILABLE`/`LIMIT_PRICE_OUT_OF_BOUNDS` 与 `BROKER_REJECTED` 都必须在 `tradeGuard/view.ts` 的标题/下一步/风险回退中可读；`BROKER_REJECTED` 由真实柜台拒单经 `trade.order.status`（`status=REJECTED`，`error_code/code/result_code` 可能为 `BROKER_REJECTED`）进入全局 Notifier + 下单面板，不能只显示通用“拒单”。柜台原始原因可能为空，文案须给通用下一步（核对限价/交易时段/资金/持仓）。
+8. **合约主数据与柜台拒单新码要同步映射**：`CONTRACT_NOT_LISTED`/`CONTRACT_NOT_YET_LISTED`/`CONTRACT_EXPIRED`/`CONTRACT_NOT_TRADING`/`CONTRACT_MASTER_UNAVAILABLE`/`LIMIT_PRICE_OUT_OF_BOUNDS`/`CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS` 与 `BROKER_REJECTED` 都必须在 `tradeGuard/view.ts` 的标题/下一步/风险回退中可读；`BROKER_REJECTED` 由真实柜台拒单经 `trade.order.status`（`status=REJECTED`，`error_code/code/result_code` 可能为 `BROKER_REJECTED`）进入全局 Notifier + 下单面板，不能只显示通用“拒单”。柜台原始原因可能为空，文案须给通用下一步（核对限价/交易时段/资金/持仓）。
 
 ### 5. 测试规范
 

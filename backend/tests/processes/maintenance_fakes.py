@@ -118,6 +118,8 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 一致性完整报告默认写真实 data/acceptance；单测隔离到 tmp，避免污染。
     monkeypatch.setattr(maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency")
     monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
+    # TQ 合约主数据同步默认启用；既有流程用例默认关闭，专测自行启用。
+    monkeypatch.setenv(maintenance.CONTRACT_MASTER_SYNC_ENV, "0")
     monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
     # 可追溯性门禁默认不扫描真实 data/bars：品种列表置空即快速通过；
     # 语义/失败分支由 TestTraceabilityGate 注入 loader 直接测。

@@ -63,6 +63,7 @@ def test_validate_contract_master_listing_and_trading_states() -> None:
                 master,
                 contract="rb2701",
                 trading_day=trading_day,
+                quantity=Decimal("1"),
                 price_type="LIMIT",
                 limit_price=Decimal("3100"),
             )
@@ -84,6 +85,7 @@ def test_validate_contract_master_listing_and_trading_states() -> None:
         _master(expire_date=TODAY, open_date=TODAY, upper_limit=None, lower_limit=None),
         contract="rb2701",
         trading_day=TODAY,
+        quantity=Decimal("1"),
         price_type="LIMIT",
         limit_price=Decimal("3100"),
     )
@@ -97,6 +99,7 @@ def test_validate_contract_master_listing_and_trading_states() -> None:
         _master(is_trading=None, life_phase=LIFE_TRADING),
         contract="rb2701",
         trading_day=TODAY,
+        quantity=Decimal("1"),
         price_type="LIMIT",
         limit_price=Decimal("3100"),
     )
@@ -112,6 +115,7 @@ def test_validate_contract_master_limit_bounds_only_for_limit_orders() -> None:
             master,
             contract="rb2701",
             trading_day=TODAY,
+            quantity=Decimal("1"),
             price_type="LIMIT",
             limit_price=Decimal(price),
         )
@@ -121,6 +125,7 @@ def test_validate_contract_master_limit_bounds_only_for_limit_orders() -> None:
                 master,
                 contract="rb2701",
                 trading_day=TODAY,
+                quantity=Decimal("1"),
                 price_type="LIMIT",
                 limit_price=Decimal(price),
             )
@@ -132,6 +137,7 @@ def test_validate_contract_master_limit_bounds_only_for_limit_orders() -> None:
         master,
         contract="rb2701",
         trading_day=TODAY,
+        quantity=Decimal("1"),
         price_type="MARKET",
         limit_price=None,
     )
@@ -139,8 +145,52 @@ def test_validate_contract_master_limit_bounds_only_for_limit_orders() -> None:
         _master(lower_limit=None, upper_limit=None),
         contract="rb2701",
         trading_day=TODAY,
+        quantity=Decimal("1"),
         price_type="LIMIT",
         limit_price=Decimal("99999"),
+    )
+
+
+def test_validate_contract_master_limit_order_volume_bounds() -> None:
+    master = _master(min_limit_order_volume=2, max_limit_order_volume=500)
+    for quantity in ("2", "500"):
+        validate_contract_master(
+            master,
+            contract="rb2701",
+            trading_day=TODAY,
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal("3100"),
+        )
+    for quantity in ("1", "501"):
+        with pytest.raises(TradeGuardBlocked) as exc_info:
+            validate_contract_master(
+                master,
+                contract="rb2701",
+                trading_day=TODAY,
+                quantity=Decimal(quantity),
+                price_type="LIMIT",
+                limit_price=Decimal("3100"),
+            )
+        assert exc_info.value.code == "CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS"
+        assert exc_info.value.http_status == 422
+        assert "允许范围" in exc_info.value.message
+    # MARKET 跳过限价单字段；主数据缺上下限时不额外拦截。
+    validate_contract_master(
+        master,
+        contract="rb2701",
+        trading_day=TODAY,
+        quantity=Decimal("501"),
+        price_type="MARKET",
+        limit_price=None,
+    )
+    validate_contract_master(
+        _master(),
+        contract="rb2701",
+        trading_day=TODAY,
+        quantity=Decimal("501"),
+        price_type="LIMIT",
+        limit_price=Decimal("3100"),
     )
 
 
@@ -303,6 +353,8 @@ async def test_guard_uses_contract_master_for_precheck_and_real_submit(db: Datab
                 is_trading=True,
                 lower_limit=Decimal("3000"),
                 upper_limit=Decimal("3100"),
+                max_limit_order_volume=500,
+                min_limit_order_volume=1,
             ),
             ContractMasterInput(
                 exchange="SHFE",
@@ -324,6 +376,7 @@ async def test_guard_uses_contract_master_for_precheck_and_real_submit(db: Datab
         offset: Offset = Offset.OPEN,
         price_type: PriceType = PriceType.LIMIT,
         limit_price: str | None = "3050",
+        quantity: str = "1",
     ) -> None:
         command = make_command(
             account_id=account.id,
@@ -332,6 +385,7 @@ async def test_guard_uses_contract_master_for_precheck_and_real_submit(db: Datab
             offset=offset,
             price_type=price_type,
             limit_price=limit_price,
+            quantity=quantity,
         )
         with pytest.raises(TradeGuardBlocked) as exc_info:
             await guard.precheck_order(command)
@@ -346,10 +400,14 @@ async def test_guard_uses_contract_master_for_precheck_and_real_submit(db: Datab
     await _expect("rb2704", "CONTRACT_NOT_TRADING")
     await _expect("rb2707", "CONTRACT_MASTER_UNAVAILABLE")
     await _expect("rb2705", "LIMIT_PRICE_OUT_OF_BOUNDS", limit_price="3101")
+    await _expect("rb2705", "CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS", limit_price="3100", quantity="501")
     # 平仓/保护单不豁免合约主数据校验（不可交易合约任何新报单都不到柜台）。
     await _expect("rb2704", "CONTRACT_NOT_TRADING", offset=Offset.CLOSE)
     # 边界放行：限价恰为上下限、MARKET 跳过涨跌停、当日到期可交易。
     await guard.precheck_order(make_command(account_id=account.id, contract="rb2705", symbol="rb", limit_price="3100"))
+    await guard.precheck_order(
+        make_command(account_id=account.id, contract="rb2705", symbol="rb", limit_price="3100", quantity="500")
+    )
     await guard.precheck_order(
         make_command(
             account_id=account.id,

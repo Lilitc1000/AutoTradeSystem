@@ -271,6 +271,7 @@ class TradeGuardService(CancelGuardMixin):
                 master,
                 contract=str(command.contract),
                 trading_day=trading_day,
+                quantity=Decimal(command.quantity),
                 price_type=str(command.price_type),
                 limit_price=Decimal(command.limit_price) if command.limit_price is not None else None,
             )

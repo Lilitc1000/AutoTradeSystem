@@ -4,7 +4,9 @@
 - **非交易日**（周末/法定节假日）整条维护跳过，仅记录 `skipped_non_trading_day`，
   不 pause/resume、不补缺、不校验（避免无数据的假失败与空跑）；
 - 交易日执行：pause tq_stream（释放 TQSDK 订阅配额）→
-  `scripts/data/backfill.py --with-secondary` 补缺（day/1m + 次主连 L7 的 1m）→ resume；
+  `scripts/data/backfill.py --with-secondary` 补缺（day/1m + 次主连 L7 的 1m）→
+  `scripts/data/sync_contract_master.py` 同步 TQ 合约主数据（默认启用，
+  `ATS_AUTO_CONTRACT_MASTER=0` 可关闭；失败只告警、保留旧主数据、不阻断后续步骤）→ resume；
   → `verify_data.py --future-only` 门禁：补缺后发现未来日期/占位日立即 FAIL，
   **跳过**后续 build_intervals/lifecycle（防止在异常数据上继续聚合/清理）；
    → `finalize_last_bar.py` 一次无状态末根补拉（backfill 之后、build 之前：
@@ -157,6 +159,9 @@ DERIVED_CONSISTENCY_REPORT_DIR = DATA_ROOT / "acceptance" / "20261211" / "derive
 ROLL_MAP_ENV = "ATS_AUTO_ROLL_MAP"
 ROLL_MAP_SCRIPT = "scripts/data/refresh_roll_data.py"
 ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
+# 每交易日 16:30 在 tq_stream 暂停窗口内同步 TQ 合约主数据（默认启用）。
+CONTRACT_MASTER_SYNC_ENV = "ATS_AUTO_CONTRACT_MASTER"
+CONTRACT_MASTER_SYNC_COMMAND = ["python3", "scripts/data/sync_contract_master.py", "--batch-size", "100"]
 # 历史 TDX 推断换月保留到 2026-12-09（TQ 1m 从 2026-12-10 起覆盖全 86 品种）；2026-12-10 起用 TQ mainmap 维护近期。
 ROLL_HISTORY_CUTOVER = "2026-12-10"
 
@@ -771,6 +776,26 @@ def run_tq_recent_repair(
     return ok
 
 
+def run_tq_contract_master_sync(runner: Callable[[list[str]], bool] = _run) -> bool | None:
+    """每交易日维护内同步 TQ 合约主数据（默认启用，关闭时返回 None）。
+
+    复用既有 CLI：TQ API 拉取未下市期货并通过幂等 upsert 合并到
+    ``contract_masters``（tick/乘数/到期/涨跌停/限仓字段）。在 tq_stream
+    暂停窗口内执行，失败只告警、保留旧主数据，不阻断其他维护步骤。
+    """
+    if not _env_switch(CONTRACT_MASTER_SYNC_ENV):
+        logger.info("contract_master_tq=SKIP（%s 关闭）", CONTRACT_MASTER_SYNC_ENV)
+        return None
+    ok = False
+    with contextlib.suppress(Exception):
+        ok = runner(list(CONTRACT_MASTER_SYNC_COMMAND))
+    if not ok:
+        logger.warning("contract_master_tq=FAIL（TQ 合约主数据同步失败；保留旧主数据，不阻断后续维护，下一交易日重试）")
+        return False
+    logger.info("contract_master_tq=OK（TQ 合约主数据已刷新）")
+    return True
+
+
 def run_finalize_once(runner: Callable[[list[str]], bool] = _run) -> bool:
     """执行一次无状态末根补拉；失败只返回 False（调用方决定是否阻断）。
 
@@ -895,6 +920,9 @@ def daily_maintenance(
         # 2) 补缺导入（只拉没到最新的品种/周期——实时落盘已保证大部分数据，
         #    不重复拉取最新的，请求量减 78%+，避开限流）
         results["backfill"] = runner(["python3", "scripts/data/backfill.py", "--with-secondary"])
+        # 2.1) TQ 合约主数据（tick/乘数/到期/涨跌停）：利用暂停订阅窗口，
+        #      失败只告警，保留旧主数据，不阻断后续维护。
+        run_tq_contract_master_sync(runner)
     finally:
         # 3) 无论补缺成功与否都恢复实时推送
         control("resume")
@@ -1110,6 +1138,11 @@ def main() -> int:
         f"来源 {RUN_AT_ENV}" if os.getenv(RUN_AT_ENV) else "默认时刻",
         "/".join(f"{h:02d}:{m:02d}" for h, m in CLOSE_RETRY_TIMES),
         CLOSE_RETRY_OFFSETS[0].seconds,
+    )
+    logger.info(
+        "TQ 合约主数据同步：每交易日维护暂停窗口内%s（%s）",
+        "启用" if _env_switch(CONTRACT_MASTER_SYNC_ENV) else "已关闭",
+        CONTRACT_MASTER_SYNC_ENV,
     )
     while True:
         now = datetime.now()

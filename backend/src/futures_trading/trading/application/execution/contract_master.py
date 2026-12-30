@@ -5,7 +5,7 @@
 - CTP 是生命周期/日期/交易状态权威源；TQ 补涨跌停等日参数与缺失字段；
 - 幂等 upsert 冲突合并，不互相清空已有字段；来源合成为 ``CTP``/``TQ``/``CTP+TQ``；
 - Trade Guard 预检与真实出口共用 ``validate_contract_master``：未挂牌/未上市/
-  已到期/不可交易/限价越界/主数据不完整均 fail-closed（空表不会跳过校验）；
+  已到期/不可交易/限价越界/限价单手数越界/主数据不完整均 fail-closed（空表不会跳过校验）；
 - 撤单不经过本校验；平仓/保护单与新开仓一律校验（一致 T/ZQX：不可交易合约
   任何新报单都不得到达柜台）。
 
@@ -396,6 +396,7 @@ def validate_contract_master(
     *,
     contract: str,
     trading_day: date,
+    quantity: Decimal,
     price_type: str,
     limit_price: Decimal | None,
 ) -> None:
@@ -406,7 +407,9 @@ def validate_contract_master(
     - 已过到期日（到期日当天仍可交易）：CONTRACT_EXPIRED；
     - 生命周期/交易状态不可交易：CONTRACT_NOT_TRADING；
     - 主数据缺到期日或交易状态不可判定：CONTRACT_MASTER_UNAVAILABLE；
-    - LIMIT 且上下限非空时越界：LIMIT_PRICE_OUT_OF_BOUNDS（MARKET/无涨跌停跳过）。
+    - LIMIT 且上下限非空时越界：LIMIT_PRICE_OUT_OF_BOUNDS（MARKET/无涨跌停跳过）；
+    - LIMIT 且主数据含单笔手数上下限时越界：CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS
+      （MARKET 跳过；字段缺失时不判定）。
     """
     if master is None:
         raise TradeGuardBlocked(
@@ -490,6 +493,26 @@ def validate_contract_master(
                     "limit_price": str(limit_price),
                     "lower_limit": str(lower) if lower is not None else None,
                     "upper_limit": str(upper) if upper is not None else None,
+                },
+            )
+    if str(price_type) == "LIMIT":
+        quantity_value = Decimal(quantity)
+        min_volume = master.min_limit_order_volume
+        max_volume = master.max_limit_order_volume
+        below_min = min_volume is not None and quantity_value < Decimal(min_volume)
+        above_max = max_volume is not None and quantity_value > Decimal(max_volume)
+        if below_min or above_max:
+            min_text = str(min_volume) if min_volume is not None else "—"
+            max_text = str(max_volume) if max_volume is not None else "—"
+            raise TradeGuardBlocked(
+                "CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS",
+                f"交易保护：合约 {contract} 限价单手数 {quantity_value} 超出允许范围 [{min_text}, {max_text}]",
+                http_status=422,
+                context={
+                    "contract": contract,
+                    "quantity": str(quantity_value),
+                    "min_limit_order_volume": min_volume,
+                    "max_limit_order_volume": max_volume,
                 },
             )
 
