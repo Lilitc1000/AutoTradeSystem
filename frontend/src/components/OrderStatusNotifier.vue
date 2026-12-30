@@ -4,12 +4,13 @@
  *  生命周期（消除“每单一条 EventSource”与订阅建立前竞态）：
  *  - 当前 active 账号始终只保留一条 `trade.order.status.acct.<id>` 订阅（App 挂载/切号建立）；
  *    owner 只读 / 注销 / 卸载时关闭；不跨账号泄漏。
- *  - 收到 manual ERROR/REJECTED 压入约 60s 缓冲（key=signal_id）；若已收到该单 submitted 则立即
+ *  - 收到 manual ERROR/REJECTED 压入约 180s 缓冲（key=signal_id）；若已收到该单 submitted 则立即
  *    提示并清理，否则等 submitted 到达后从缓冲取出——即使 SSE 早于 HTTP 响应/事件派发也不丢。
  *  - 只匹配 instance_id=manual、signal_id、account；非 manual/非 ERROR|REJECTED 忽略。
  *  - error_code 依次回退 error_code → code → result_code；msg 回退 msg → error → 通用中文；
  *    文案不展示原始堆栈；同 signal_id+error_code 只 toast 一次（面板回传仍同步）。
- *  - pending 按 signal_id 管理，ERROR/REJECTED/终态/60s 超时/切号/owner只读/卸载时清理。
+ *  - pending 按 signal_id 管理，ERROR/REJECTED/终态/观察窗超时/切号/owner只读/卸载时清理；
+ *    观察窗长于 outbox 有效期，保证 60s 到期回执到达时 pending 尚未清理。
  */
 import { onBeforeUnmount, onMounted, watch } from "vue";
 import { useMessage } from "naive-ui";
@@ -51,7 +52,7 @@ let _unsubscribe: (() => void) | null = null;
 let _subscribedAccountId: number | null = null;
 /** 已提交、等待异步回执的手工单（key=signal_id）。 */
 const pending = new Map<string, PendingOrder>();
-/** 早于 submitted 到达的拒单事件（key=signal_id，约 60s 过期）。 */
+/** 早于 submitted 到达的拒单事件（key=signal_id，约 180s 过期）。 */
 const buffered = new Map<string, BufferedRejection>();
 /** 同 signal_id+error_code 只 toast 一次；面板错误事件仍同步，避免重复受理后成功提示残留。 */
 const notifiedKeys = new Set<string>();

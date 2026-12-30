@@ -168,6 +168,64 @@ async def test_dispatch_expires_due_without_publish(
     assert stored.result_code == "ORDER_EXPIRED"
 
 
+async def test_dispatch_notifies_expired_rows_without_publishing_them(
+    dispatch_db: tuple[Database, int],
+) -> None:
+    db, account_id = dispatch_db
+    row = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=1))
+    published: list[dict[str, Any]] = []
+    notified: list[OrderOutbox] = []
+
+    async def publish(payload: dict[str, Any]) -> None:
+        published.append(payload)
+
+    async def notify_expired(expired_row: OrderOutbox) -> None:
+        notified.append(expired_row)
+
+    stats = await dispatch.dispatch_once(
+        publish=publish,
+        lease_owner=LEASE,
+        now=NOW,
+        notify_expired=notify_expired,
+    )
+
+    assert stats.expired == 1
+    assert stats.claimed == 0
+    assert published == []
+    assert [item.outbox_id for item in notified] == [row.outbox_id]
+    stored = await _load(db, row.outbox_id)
+    assert stored.status == outbox.STATUS_EXPIRED
+
+
+async def test_dispatch_expiry_notifier_failure_does_not_block_pending_publish(
+    dispatch_db: tuple[Database, int],
+) -> None:
+    db, account_id = dispatch_db
+    expired = await _enqueue(account_id, expires_at=NOW - timedelta(seconds=1))
+    pending = await _enqueue(account_id, expires_at=NOW + timedelta(seconds=60))
+    published: list[dict[str, Any]] = []
+
+    async def publish(payload: dict[str, Any]) -> None:
+        published.append(payload)
+
+    async def notify_expired(_row: OrderOutbox) -> None:
+        raise RuntimeError("notify failed")
+
+    stats = await dispatch.dispatch_once(
+        publish=publish,
+        lease_owner=LEASE,
+        now=NOW,
+        notify_expired=notify_expired,
+    )
+
+    assert stats.expired == 1
+    assert stats.claimed == 1
+    assert stats.published == 1
+    assert [item["outbox_id"] for item in published] == [pending.outbox_id]
+    assert (await _load(db, expired.outbox_id)).status == outbox.STATUS_EXPIRED
+    assert (await _load(db, pending.outbox_id)).status == outbox.STATUS_PUBLISHED
+
+
 async def test_dispatch_ack_timeout_requeues_published(
     dispatch_db: tuple[Database, int],
 ) -> None:

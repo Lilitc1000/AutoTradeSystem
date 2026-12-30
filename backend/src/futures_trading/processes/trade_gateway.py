@@ -237,6 +237,7 @@ class TradeGateway(
                     outbox_dispatch_loop(
                         publish=bus.publish_order_command,
                         publish_cancel=bus.publish_order_cancel,
+                        notify_expired=self._notify_expired_outbox,
                         stop=self._stop,
                         lease_owner=f"trade_gateway-{uuid4().hex[:8]}",
                         logger=self.logger,

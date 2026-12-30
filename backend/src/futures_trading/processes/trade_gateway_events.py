@@ -20,7 +20,7 @@ from ..common.risk_severity import RiskSeverity
 from ..trading.application.execution import order_projection
 from ..trading.application.execution.outbox_consumer_support import safe_publish_status
 from ..trading.infrastructure.persistence.database import database
-from ..trading.infrastructure.persistence.models import AuditLog, Order, RiskEvent
+from ..trading.infrastructure.persistence.models import AuditLog, Order, OrderOutbox, RiskEvent
 from .trade_gateway_helpers import PROTECTIVE_LOG_INTERVAL_SECONDS
 from .trade_gateway_support import GatewaySession
 
@@ -237,6 +237,73 @@ class EventsMixin(_EventsBase):
                     detail=detail,
                 )
             )
+
+    async def _notify_expired_outbox(self, row: OrderOutbox) -> None:
+        """人工单 outbox 到期且确认无订单行时发布 ORDER_EXPIRED 回执。
+
+        PUBLISHED 行可能在 ACK 写回前已报入柜台；到期通知前必须查 orders，
+        已有订单行（占位/已报/成交/本地拒绝）或查库失败时跳过，避免把
+        “可能已报入”误报成“本次未报入柜台”诱发重复下单。
+        """
+        if str(row.command_type or "ORDER") != "ORDER":
+            return
+        if str(row.source or "") != "MANUAL" or str(row.instance_id or "") != "manual":
+            return
+        self.logger.warning(
+            "人工单 outbox 到期，核对订单行 outbox_id=%s order_id=%s signal_id=%s",
+            row.outbox_id,
+            row.order_id,
+            row.signal_id,
+        )
+        if row.account_id is None or not row.signal_id:
+            return
+        try:
+            async with database.session() as db_session:
+                existing_order = (
+                    await db_session.execute(select(Order.id).where(Order.order_id == row.order_id).limit(1))
+                ).scalar_one_or_none()
+        except (OSError, RuntimeError, SQLAlchemyError) as exc:
+            self.logger.warning(
+                "人工单 outbox 到期但无法核对订单行，跳过 ORDER_EXPIRED 回执 outbox_id=%s order_id=%s: %s",
+                row.outbox_id,
+                row.order_id,
+                exc,
+            )
+            return
+        if existing_order is not None:
+            self.logger.warning(
+                "人工单 outbox 到期但已存在订单行，跳过 ORDER_EXPIRED 回执 outbox_id=%s order_id=%s",
+                row.outbox_id,
+                row.order_id,
+            )
+            return
+        self.logger.warning(
+            "人工单 outbox 到期且无订单行，发布 ORDER_EXPIRED 回执 outbox_id=%s order_id=%s",
+            row.outbox_id,
+            row.order_id,
+        )
+        await safe_publish_status(
+            self._bus,
+            {
+                "contract": row.contract,
+                "symbol": row.symbol,
+                "instance_id": row.instance_id,
+                "signal_id": row.signal_id,
+                "account_id": row.account_id,
+                "idempotency_key": row.idempotency_key,
+                "order_id": row.order_id,
+                "outbox_id": row.outbox_id,
+                "batch_id": row.batch_id,
+                "outbox_status": "EXPIRED",
+                "status": "REJECTED",
+                "error_code": "ORDER_EXPIRED",
+                "code": "ORDER_EXPIRED",
+                "result_code": "ORDER_EXPIRED",
+                "msg": "拒绝执行：指令已过期（未在有效期内送达交易出口）",
+                "error": "指令已超过 expires_at",
+            },
+            self.logger,
+        )
 
     async def _refresh_session_orders(self, session: GatewaySession) -> None:
         """从 PG 恢复该账号活动订单的三件套映射（撤单前不再依赖纯内存）。"""

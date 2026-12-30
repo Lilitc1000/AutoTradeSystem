@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from ...infrastructure.persistence.models import OrderOutbox
 from . import order_outbox as outbox
 
 PublishOrder = Callable[[dict[str, Any]], Awaitable[None]]
+NotifyExpired = Callable[[OrderOutbox], Awaitable[None]]
 
 # 毒 payload 错误码（转 DEAD，不重试）。
 PAYLOAD_MISSING = "PAYLOAD_MISSING"
@@ -120,6 +122,7 @@ async def dispatch_once(
     publish: PublishOrder,
     lease_owner: str,
     publish_cancel: PublishOrder | None = None,
+    notify_expired: NotifyExpired | None = None,
     logger: logging.Logger | None = None,
     now: datetime | None = None,
     batch_size: int | None = None,
@@ -138,7 +141,13 @@ async def dispatch_once(
     log = logger or logging.getLogger(__name__)
     current = now or datetime.now(UTC)
 
-    expired = await outbox.expire_due(now=current)
+    expired_rows = await outbox.expire_due_rows(now=current)
+    expired = len(expired_rows)
+    if notify_expired is not None:
+        for expired_row in expired_rows:
+            # 过期回执属于通知链，失败不得阻断本轮抢占/发布。
+            with contextlib.suppress(Exception):
+                await notify_expired(expired_row)
     leases_released = await outbox.release_expired_leases(now=current)
     ack_dead, ack_requeued, ack_acked = await outbox.requeue_ack_timeouts(
         ack_timeout_seconds=ack_timeout_seconds,
@@ -236,6 +245,7 @@ async def outbox_dispatch_loop(
     stop: asyncio.Event,
     lease_owner: str,
     publish_cancel: PublishOrder | None = None,
+    notify_expired: NotifyExpired | None = None,
     logger: logging.Logger | None = None,
     poll_seconds: float | None = None,
 ) -> None:
@@ -248,6 +258,7 @@ async def outbox_dispatch_loop(
             await dispatch_once(
                 publish=publish,
                 publish_cancel=publish_cancel,
+                notify_expired=notify_expired,
                 lease_owner=lease_owner,
                 logger=log,
             )
@@ -264,6 +275,7 @@ __all__ = [
     "ACCOUNT_MISMATCH",
     "COMMAND_TYPE_MISMATCH",
     "DispatchStats",
+    "NotifyExpired",
     "PAYLOAD_KEY_MISMATCH",
     "PAYLOAD_MISSING",
     "PAYLOAD_OUTBOX_MISMATCH",

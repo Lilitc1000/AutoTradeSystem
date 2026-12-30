@@ -114,6 +114,14 @@ describe("manualOrderAsyncErrorText", () => {
     expect(text).not.toContain("Traceback");
   });
 
+  it("ORDER_EXPIRED 给中文过期指引 + 错误码 + 重新下单动作", () => {
+    const text = manualOrderAsyncErrorText({ error_code: "ORDER_EXPIRED", msg: "拒绝执行：指令已过期", contract: "rb2701" });
+    expect(text).toContain("报单已过期，未送达交易出口");
+    expect(text).toContain("ORDER_EXPIRED");
+    expect(text).toContain("重新下单");
+    expect(text).not.toContain("拒绝执行：指令已过期");
+  });
+
   it("交易保护异步拒绝复用 guard 文案并附带错误码", () => {
     const text = manualOrderAsyncErrorText({ error_code: "TRADE_GUARD_HALT_ALL", msg: "交易保护：全部报单已暂停（HALT_ALL），仅允许撤单", contract: "rb2701" });
     expect(text).toContain("交易保护：全部报单已暂停");
@@ -375,7 +383,32 @@ describe("OrderStatusNotifier 单账号订阅与缓冲", () => {
     wrapper.unmount();
   });
 
-  it("消除订阅建立前竞态：SSE 早于 submitted 先缓冲不提示，submitted 到达后立即提示；缓冲/pending 60s 过期", async () => {
+  it("outbox 60s 到期回执在提交后 65s 到达仍会提示：观察窗必须长于 outbox TTL", async () => {
+    const wrapper = mountOrderStatusNotifier();
+    await flushPromises();
+    const subscription = subscriptionFor(11);
+    vi.useFakeTimers();
+    emitManualOrderSubmitted({ signal_id: "sig-outbox-expiry", contract: "ag2702" });
+    vi.advanceTimersByTime(65_000);
+    emitStatusOn(subscription, {
+      instance_id: "manual",
+      status: "REJECTED",
+      signal_id: "sig-outbox-expiry",
+      contract: "ag2702",
+      account_id: 11,
+      outbox_status: "EXPIRED",
+      error_code: "ORDER_EXPIRED",
+      msg: "拒绝执行：指令已过期（未在有效期内送达交易出口）",
+    });
+    expect(notifierMessageMock.error).toHaveBeenCalledTimes(1);
+    const text = String(notifierMessageMock.error.mock.calls[0]?.[0] ?? "");
+    expect(text).toContain("报单已过期，未送达交易出口");
+    expect(text).toContain("ORDER_EXPIRED");
+    expect(text).toContain("确认交易账号会话已恢复后重新下单");
+    wrapper.unmount();
+  });
+
+  it("消除订阅建立前竞态：SSE 早于 submitted 先缓冲不提示，submitted 到达后立即提示；缓冲/pending 观察窗过期", async () => {
     const errors: ManualOrderStatusErrorDetail[] = [];
     const errorListener = (event: Event) => errors.push((event as CustomEvent<ManualOrderStatusErrorDetail>).detail);
     window.addEventListener(MANUAL_ORDER_STATUS_ERROR_EVENT, errorListener);
@@ -383,7 +416,7 @@ describe("OrderStatusNotifier 单账号订阅与缓冲", () => {
     await flushPromises();
     const subscription = subscriptionFor(11);
 
-    // 拒单先到（尚无 pending）：只进 60s 缓冲，不弹 toast。
+    // 拒单先到（尚无 pending）：只进观察窗缓冲，不弹 toast。
     emitStatusOn(subscription, quoteRejectionPayload({ signal_id: "sig-race", status: "REJECTED" }));
     expect(notifierMessageMock.error).not.toHaveBeenCalled();
     expect(errors).toHaveLength(0);
@@ -397,7 +430,7 @@ describe("OrderStatusNotifier 单账号订阅与缓冲", () => {
     expect(errors[0]).toMatchObject({ account_id: 11, signal_id: "sig-race", contract: "rb2701", error_code: "QUOTE_UNAVAILABLE" });
     expect(notifierStreamMock.subscribeStream).toHaveBeenCalledTimes(1);
 
-    // 60s 过期：buffer 与 pending 过期后不再提示。
+    // 观察窗过期：buffer 与 pending 过期后不再提示。
     vi.useFakeTimers();
     emitStatusOn(subscription, quoteRejectionPayload({ signal_id: "sig-expired-buffer", status: "REJECTED" }));
     vi.advanceTimersByTime(MANUAL_ORDER_STATUS_WATCH_TTL_MS);

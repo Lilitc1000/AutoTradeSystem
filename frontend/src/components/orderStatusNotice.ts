@@ -9,8 +9,10 @@ import { guardOnlyErrorText } from "./tradeGuard/view";
 
 export const MANUAL_ORDER_SUBMITTED_EVENT = "ats:manual-order-submitted";
 export const MANUAL_ORDER_STATUS_ERROR_EVENT = "ats:manual-order-status-error";
-/** 单次手工报单的异步状态监听上限（收到匹配终态/错误会提前清理）。 */
-export const MANUAL_ORDER_STATUS_WATCH_TTL_MS = 60_000;
+/** 单次手工报单的异步状态监听上限（收到匹配终态/错误会提前清理）。
+ *  必须明显长于 outbox 有效期（默认 60s）+ 到期投递调度余量，否则提交满 60s 才
+ *  到达的 ORDER_EXPIRED 回执会落在 pending 清理之后而被当成缓冲忽略。 */
+export const MANUAL_ORDER_STATUS_WATCH_TTL_MS = 180_000;
 const MAX_MESSAGE_LEN = 120;
 
 /** ats:manual-order-submitted detail。 */
@@ -41,6 +43,10 @@ interface ErrorCopy {
 }
 
 const GATEWAY_ERROR_COPY: Record<string, ErrorCopy> = {
+  ORDER_EXPIRED: {
+    title: "报单已过期，未送达交易出口",
+    hint: "请确认交易账号会话已恢复后重新下单；本次未报入柜台",
+  },
   QUOTE_UNAVAILABLE: {
     title: "实时行情不可用，报单已被拒绝",
     hint: "请等待行情恢复后重新下单；本次未报入柜台",

@@ -559,16 +559,34 @@ async def expire_due(*, now: datetime | None = None) -> int:
     """把到期的非终态行置 EXPIRED（过期优先于投递）。"""
     current = _now(now)
     async with database.session() as session:
+        return len(await _expire_due(session, current))
+
+
+async def expire_due_rows(*, now: datetime | None = None) -> list[OrderOutbox]:
+    """把到期行置 EXPIRED 并返回行（供投递器发布过期回执，不重新入队）。"""
+    current = _now(now)
+    async with database.session() as session:
         return await _expire_due(session, current)
 
 
-async def _expire_due(session: AsyncSession, now: datetime) -> int:
-    result = await session.execute(
+async def _expire_due(session: AsyncSession, now: datetime) -> list[OrderOutbox]:
+    rows = list(
+        (
+            await session.scalars(
+                select(OrderOutbox)
+                .where(
+                    OrderOutbox.status.in_(ACTIVE_STATUSES),
+                    OrderOutbox.expires_at <= now,
+                )
+                .with_for_update(skip_locked=True)
+            )
+        ).all()
+    )
+    if not rows:
+        return []
+    await session.execute(
         update(OrderOutbox)
-        .where(
-            OrderOutbox.status.in_(ACTIVE_STATUSES),
-            OrderOutbox.expires_at <= now,
-        )
+        .where(OrderOutbox.id.in_([row.id for row in rows]))
         .values(
             status=STATUS_EXPIRED,
             terminal_at=now,
@@ -578,10 +596,8 @@ async def _expire_due(session: AsyncSession, now: datetime) -> int:
             updated_at=now,
         )
     )
-    count = int(getattr(result, "rowcount", 0) or 0)
-    if count:
-        logger.info("outbox 过期行标记 EXPIRED count=%s", count)
-    return count
+    logger.info("outbox 过期行标记 EXPIRED count=%s", len(rows))
+    return rows
 
 
 async def release_expired_leases(*, now: datetime | None = None) -> int:
@@ -1376,6 +1392,7 @@ __all__ = [
     "enqueue",
     "enqueue_cancel",
     "expire_due",
+    "expire_due_rows",
     "fingerprint_diff_fields",
     "get",
     "get_active_cancel",

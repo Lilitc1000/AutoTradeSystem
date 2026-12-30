@@ -27,6 +27,7 @@ from futures_trading.common.order_contract import Direction, Offset, PriceType
 from futures_trading.common.order_dto import OrderCommand
 from futures_trading.common.risk_severity import RiskSeverity
 from futures_trading.processes import trade_gateway as tg
+from futures_trading.processes import trade_gateway_events as events_module
 from futures_trading.processes import trade_gateway_guards as tg_guards
 from futures_trading.trading.application.execution import order_outbox as outbox
 from futures_trading.trading.application.execution import order_projection as order_projection_module
@@ -215,6 +216,101 @@ async def test_message_without_outbox_id_is_dropped(
     assert await _order_count(db) == 0
     async with db.session() as session:
         assert int((await session.execute(select(func.count(OrderOutbox.id)))).scalar_one()) == 0
+
+
+async def test_expired_manual_outbox_publishes_order_expired_status(
+    outbox_gateway_db: tuple[Database, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """人工单在 outbox 过期未送达时必须回执 ORDER_EXPIRED，前端才能撤回“已提交”成功提示。"""
+    db, account_id = outbox_gateway_db
+    monkeypatch.setattr(events_module, "database", db)
+    bus = FakeBus([])
+    gateway = tg.TradeGateway([], dry_run=True)
+    gateway._bus = bus
+    row = await _enqueue(_command(account_id, signal_id="manual-expired"), expires_in=-1)
+    try:
+        await gateway._notify_expired_outbox(row)
+    finally:
+        gateway._quote_redis.close()
+
+    assert [channel for channel, _ in bus.published] == [
+        STATUS_CHANNEL,
+        f"{STATUS_CHANNEL}.acct.{account_id}",
+    ]
+    payload = bus.published[0][1]
+    assert payload["instance_id"] == "manual"
+    assert payload["signal_id"] == "manual-expired"
+    assert payload["account_id"] == account_id
+    assert payload["contract"] == "rb2701"
+    assert payload["order_id"] == row.order_id
+    assert payload["outbox_id"] == row.outbox_id
+    assert payload["outbox_status"] == "EXPIRED"
+    assert payload["status"] == "REJECTED"
+    assert payload["error_code"] == payload["code"] == payload["result_code"] == "ORDER_EXPIRED"
+    assert "已过期" in payload["msg"]
+
+
+async def test_expired_manual_outbox_with_existing_order_skips_order_expired(
+    outbox_gateway_db: tuple[Database, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """已有订单行（可能已报入柜台/ACK 丢失）不得误报“未报入柜台”，避免重复下单。"""
+    db, account_id = outbox_gateway_db
+    monkeypatch.setattr(events_module, "database", db)
+    row = await _enqueue(_command(account_id, signal_id="manual-existing-order"), expires_in=-1)
+    await order_projection_module.persist_order_record(
+        {
+            "order_id": row.order_id,
+            "idempotency_key": row.idempotency_key,
+            "instance_id": "manual",
+            "signal_id": "manual-existing-order",
+            "contract": "rb2701",
+            "symbol": "rb",
+            "direction": "LONG",
+            "offset": "OPEN",
+            "quantity": "1",
+            "price_type": "LIMIT",
+            "limit_price": "3067",
+            "status": "SUBMITTED",
+            "filled_quantity": "0",
+            "reject_reason": None,
+            "order_ref": "999",
+            "account_id": account_id,
+        }
+    )
+    bus = FakeBus([])
+    gateway = tg.TradeGateway([], dry_run=True)
+    gateway._bus = bus
+    try:
+        await gateway._notify_expired_outbox(row)
+    finally:
+        gateway._quote_redis.close()
+
+    assert bus.published == []
+
+
+async def test_expired_strategy_or_manual_close_outbox_does_not_emit_manual_order_error(
+    outbox_gateway_db: tuple[Database, int],
+) -> None:
+    """策略单与 F-10 平仓走各自反馈链，不得被手工单 Notifier 误当手动开仓拒绝。"""
+    _, account_id = outbox_gateway_db
+    bus = FakeBus([])
+    gateway = tg.TradeGateway([], dry_run=True)
+    gateway._bus = bus
+    strategy_row = await _enqueue(
+        _command(account_id, instance_id="strat-1"),
+        expires_in=-1,
+        source="STRATEGY",
+    )
+    close_row = await _enqueue(_command(account_id), expires_in=-1, source="MANUAL_CLOSE")
+    try:
+        await gateway._notify_expired_outbox(strategy_row)
+        await gateway._notify_expired_outbox(close_row)
+    finally:
+        gateway._quote_redis.close()
+
+    assert bus.published == []
 
 
 async def test_outbox_message_executes_once_and_acks(
