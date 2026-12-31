@@ -49,9 +49,6 @@ LIFE_UNKNOWN = "UNKNOWN"
 # 国内六大期货交易所；TQ 的 KQD/外盘等不写入合约主数据。
 DOMESTIC_FUTURES_EXCHANGES = frozenset({"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"})
 
-# CTP 曾见过的活跃合约连续缺席 TQ 成功同步达到该次数才降级 DELISTED。
-TQ_ABSENT_DEGRADE_THRESHOLD = 2
-
 _NON_TRADING_LIFE = frozenset({LIFE_PRE_LISTED, LIFE_SUSPENDED, LIFE_EXPIRED, LIFE_DELISTED, LIFE_UNKNOWN})
 
 # CTP InstLifePhase 常见取值映射（'0'未上市/'1'上市/'2'暂停交易/'3'到期/'4'退市）。
@@ -348,7 +345,14 @@ async def _expire_past_contracts(session: AsyncSession, *, now: datetime) -> int
 
 
 async def _mark_tq_absent_contracts(session: AsyncSession, *, visible: set[tuple[str, str]], now: datetime) -> int:
-    """推进 CTP 可见但本次 TQ 缺席的活跃合约计数；连续 2 次缺席 → DELISTED（幂等）。"""
+    """推进“CTP 见过、本次 TQ 未返回”的活跃合约缺席计数（仅观测，不改交易状态）。
+
+    TQ ``query_quotes(expired=False)`` 只覆盖有行情/在 TQ 名单内的合约，并非
+    全市场挂牌清单；CTP ``ReqQryInstrument`` 才是交易状态/生命周期权威。若因
+    TQ 缺席就把远月/低流动性合约置 DELISTED，会导致后续支持全合约交易时被
+    误拦。因此这里只累计 ``tq_absent_count`` 供观测，不修改 ``life_phase`` /
+    ``is_trading``；到期仍由 ``_expire_past_contracts`` 统一处理。
+    """
     rows = (
         (await session.execute(select(ContractMaster).where(ContractMaster.last_seen_ctp_at.is_not(None))))
         .scalars()
@@ -358,11 +362,8 @@ async def _mark_tq_absent_contracts(session: AsyncSession, *, visible: set[tuple
     for row in rows:
         if (str(row.symbol), str(row.contract)) in visible or not _contract_is_active(row):
             continue
-        count = int(row.tq_absent_count or 0) + 1
-        row.tq_absent_count, row.updated_at, changed = count, now, changed + 1
-        if count >= TQ_ABSENT_DEGRADE_THRESHOLD:
-            row.life_phase, row.is_trading = LIFE_DELISTED, False
-            logger.info("合约 %s/%s 连续 %d 次 TQ 成功同步缺席，降级 DELISTED", row.symbol, row.contract, count)
+        row.tq_absent_count = int(row.tq_absent_count or 0) + 1
+        row.updated_at, changed = now, changed + 1
     return changed
 
 
@@ -380,8 +381,9 @@ async def upsert_contract_masters(
     - CTP 成功刷新：本次返回合约写 ``last_seen_ctp_at``；不因单账号快照缺席降级；
     - TQ 成功同步：本次可见合约写 ``last_seen_tq_at`` 并清零 ``tq_absent_count``；
       ``mark_absence=True`` 时，曾由 CTP 见过且当前活跃但本次缺席的合约累计缺席
-      次数，连续 2 次成功同步缺席降级 ``DELISTED``/不可交易；TQ-only 不自动降级；
-      部分快照（CLI ``--limit`` / 单次查询失败）应传 ``mark_absence=False``；
+      次数，仅作 TQ 覆盖度观测，**不改变** ``life_phase/is_trading``（CTP 仍是
+      交易状态权威）；TQ-only 不计数；部分快照（CLI ``--limit`` / 单次查询失败）
+      应传 ``mark_absence=False``；
     - CTP/TQ 成功刷新/同步均把 ``expire_date < 当日``（CST 自然日，到期日当天
       仍可交易）置 ``EXPIRED``/``is_trading=False``。
     """
@@ -723,7 +725,6 @@ __all__ = [
     "SOURCE_TEST",
     "SOURCE_TQ",
     "DOMESTIC_FUTURES_EXCHANGES",
-    "TQ_ABSENT_DEGRADE_THRESHOLD",
     "ContractMasterInput",
     "bare_contract_code",
     "canonical_symbol",

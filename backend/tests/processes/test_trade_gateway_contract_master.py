@@ -13,7 +13,6 @@ import pytest
 from futures_trading.processes import trade_gateway_contract_master_refresh as tg_contract_refresh
 from futures_trading.processes.trade_gateway import TradeGateway
 from futures_trading.trading.application.execution.contract_master import (
-    LIFE_DELISTED,
     LIFE_EXPIRED,
     LIFE_TRADING,
     SOURCE_TQ,
@@ -144,7 +143,7 @@ async def test_scheduled_contract_refresh_dedups_and_cancels_on_stop() -> None:
 
 
 async def test_tq_sync_visibility_absence_degrade_and_expiry(db: Database) -> None:
-    """CTP 可见活跃合约连续 2 次 TQ 成功同步缺席才降级；TQ-only/到期日边界不误伤。"""
+    """TQ 缺席只推进观测计数，不降级交易状态；TQ-only/到期日边界不误伤。"""
 
     def _c(contract: str, **overrides: Any) -> ContractMasterInput:
         values: dict[str, Any] = {
@@ -174,6 +173,7 @@ async def test_tq_sync_visibility_absence_degrade_and_expiry(db: Database) -> No
     t1 = datetime(2026, 12, 30, 2, 0, tzinfo=UTC)
     t2 = datetime(2026, 12, 30, 3, 0, tzinfo=UTC)
     t3 = datetime(2026, 12, 30, 4, 0, tzinfo=UTC)
+    t4 = datetime(2026, 12, 30, 5, 0, tzinfo=UTC)
     # 首次同步：CTP 可见行（rb2711/rb2712/rb2714/rb2715）与 TQ-only 行（rb2713）。
     # rb2714 已过到期日（CST 当日=2026-12-30）；rb2715 到期日当天仍可交易。
     await upsert_contract_masters(
@@ -205,16 +205,21 @@ async def test_tq_sync_visibility_absence_degrade_and_expiry(db: Database) -> No
     assert await _state("rb2714") == (LIFE_EXPIRED, False, t0, t0, 0)
     assert await _state("rb2715") == (LIFE_TRADING, True, t0, t1, 0)
 
-    # 第三次成功同步仍缺席：rb2712 累计 2 次 → DELISTED；TQ-only rb2713 仍不降级。
+    # 第三次成功同步仍缺席：rb2712 计数到 2，但 TQ 名单不是全市场挂牌清单，
+    # 不能据此降级；CTP 仍是交易状态权威，仍保持 TRADING/可交易。
     await upsert_contract_masters(db, [_c("rb2711"), _c("rb2715")], source=SOURCE_TQ, source_ts=t2)
-    assert await _state("rb2712") == (LIFE_DELISTED, False, t0, t0, 2)
+    assert await _state("rb2712") == (LIFE_TRADING, True, t0, t0, 2)
     assert await _state("rb2713") == (LIFE_TRADING, True, None, t1, 0)
 
-    # 再次同步幂等：已降级行缺席次数不增长；到期日当天 rb2715 保持可交易。
+    # 连续缺席继续累计观测计数，仍不改变交易状态；到期日当天 rb2715 保持可交易。
     await upsert_contract_masters(db, [_c("rb2711"), _c("rb2715")], source=SOURCE_TQ, source_ts=t3)
-    assert await _state("rb2712") == (LIFE_DELISTED, False, t0, t0, 2)
+    assert await _state("rb2712") == (LIFE_TRADING, True, t0, t0, 3)
     assert await _state("rb2713") == (LIFE_TRADING, True, None, t1, 0)
     assert await _state("rb2715") == (LIFE_TRADING, True, t0, t3, 0)
+
+    # TQ 再次返回该合约：last_seen_tq_at 推进、缺席计数清零；全程保持可交易。
+    await upsert_contract_masters(db, [_c("rb2711"), _c("rb2712"), _c("rb2715")], source=SOURCE_TQ, source_ts=t4)
+    assert await _state("rb2712") == (LIFE_TRADING, True, t0, t4, 0)
 
 
 async def test_required_schema_includes_visibility_columns() -> None:

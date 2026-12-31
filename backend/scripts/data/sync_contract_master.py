@@ -14,9 +14,10 @@
 - NaN/缺失/非法值转 None（不覆盖已有字段）；单批异常跳过并告警，不中断其他批次；
 - 幂等 upsert 走 ``application/execution/contract_master.upsert_contract_masters``
   （source=TQ；不覆盖已有 CTP 生命周期/日期权威字段）；
-- 成功全量同步后更新 ``last_seen_tq_at``、清零缺席计数；CTP 曾见过但连续 2 次
-  成功全量同步缺席的活跃合约降级 DELISTED（TQ-only 不降级）；批次失败、空结果
-  或 ``--limit`` 部分快照不推进缺席计数；成功同步同时执行到期日降级。
+- 成功全量同步后更新 ``last_seen_tq_at``、清零/推进 ``tq_absent_count``；该计数
+  仅用于观测 TQ 覆盖度，**不**按 TQ 缺席降级 DELISTED（TQ 名单不等于全市场挂牌，
+  交易状态/生命周期以 CTP 为准）；批次失败、空结果或 ``--limit`` 部分快照不推进
+  缺席计数；成功同步同时执行到期日降级。
 
 凭据加载与 ``fetch_tq.py`` 同源（环境变量或 ``.devcontainer/.env``，TQ_USER/TQ_PASS）。
 """

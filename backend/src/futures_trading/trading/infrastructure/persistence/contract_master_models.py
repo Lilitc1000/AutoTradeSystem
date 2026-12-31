@@ -9,7 +9,7 @@
 - ``raw`` 保存各来源最近原始载荷摘要（派生审计，可空）；
 - ``open_*`` 为 TQ 提供的开仓限额日参数（CTP 不提供，CTP 合并时不清空）；
 - ``last_seen_ctp_at`` / ``last_seen_tq_at`` 记录最近成功刷新/同步可见时间，
-  ``tq_absent_count`` 记录连续 TQ 成功同步缺席次数（用于保守降级）。
+  ``tq_absent_count`` 记录连续 TQ 成功同步未返回次数（仅观测；不改变生命周期/交易状态）。
 
 CTP 是生命周期/日期权威源，TQ 补充涨跌停/开仓限额等日参数；合并规则在
 ``application/execution/contract_master.py``，不在此模型层。
