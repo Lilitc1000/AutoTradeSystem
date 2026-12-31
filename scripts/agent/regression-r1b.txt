@@ -5,6 +5,7 @@ tests/processes/test_trade_gateway_compat_removal.py
 tests/processes/test_trade_gateway_orders.py
 tests/processes/test_trade_gateway_preflight.py
 tests/processes/test_trade_gateway_protective.py
+tests/processes/test_trade_gateway_health.py
 tests/processes/test_trade_gateway_protective_recovery.py
 tests/processes/test_trade_gateway_protective_sweep.py
 tests/processes/test_trade_gateway_quote_gate.py

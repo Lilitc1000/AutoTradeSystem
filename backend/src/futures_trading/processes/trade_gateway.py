@@ -25,6 +25,8 @@ from typing import Any
 from uuid import uuid4
 
 import redis as redis_sync
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..common.instrument_registry import get_instrument, known_symbols
 from ..common.market_data_dto import Tick
@@ -42,6 +44,7 @@ from ..trading.application.execution.outbox_consumer_support import (
 from ..trading.application.execution.reconcile_status import ReconcileFailureClass
 from ..trading.infrastructure.market_data.quote_reader import QuoteSnapshotReader
 from ..trading.infrastructure.messaging.bus import MessageBus
+from ..trading.infrastructure.persistence.database import database
 from .base import ProcessBase
 from .trade_gateway_events import EventsMixin
 from .trade_gateway_fill_snapshot import FillSnapshotMixin
@@ -145,6 +148,19 @@ class TradeGateway(
         # 账号不在交易连接窗口时"未启动/不重连"日志去重（每段关闭期一条）。
         self._ctp_window_closed_logged: set[int] = set()
         self._quote_reader = QuoteSnapshotReader(sync_client=self._quote_redis, capability_client=self._quote_redis)
+
+    async def _heartbeat_dependencies_ok(self) -> bool:
+        """trade_gateway 的关键依赖：PostgreSQL 可读（2s 硬超时，避免拖住心跳循环）。"""
+
+        async def _ping() -> None:
+            async with database.session() as session:
+                await session.execute(text("SELECT 1"))
+
+        try:
+            await asyncio.wait_for(_ping(), timeout=2.0)
+        except (SQLAlchemyError, OSError, RuntimeError, TimeoutError):
+            return False
+        return True
 
     async def _run(self) -> None:
         bus = MessageBus()

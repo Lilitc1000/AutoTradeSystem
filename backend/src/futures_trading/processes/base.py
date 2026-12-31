@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import signal
+import time
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 
@@ -35,6 +37,7 @@ class ProcessBase(ABC):
         self.logger = setup_logging(self.name)
         self._stop = asyncio.Event()
         self._redis: redis.Redis | None = None
+        self._dep_fail_logged_at = 0.0
 
     # ---- 生命周期 ----
 
@@ -84,17 +87,40 @@ class ProcessBase(ABC):
         key = f"{settings.redis_key_prefix}:proc:{self.name}:hb"
         mem_key = f"{settings.redis_key_prefix}:proc:{self.name}:mem"
         while not self._stop.is_set():
+            # gather(return_exceptions=True) 把依赖探测异常转成 False，不新增
+            # 裸 except，也不让探测异常终止心跳循环。
+            checked = await asyncio.gather(self._heartbeat_dependencies_ok(), return_exceptions=True)
+            deps_ok = checked[0] is True
             try:
-                await self._redis.set(key, datetime.now(UTC).isoformat(), ex=HEARTBEAT_TTL_SECONDS)
-                rss = self._rss_kb()
-                if rss is not None:
-                    await self._redis.set(mem_key, rss, ex=HEARTBEAT_TTL_SECONDS)
+                if deps_ok:
+                    await self._redis.set(key, datetime.now(UTC).isoformat(), ex=HEARTBEAT_TTL_SECONDS)
+                    rss = self._rss_kb()
+                    if rss is not None:
+                        await self._redis.set(mem_key, rss, ex=HEARTBEAT_TTL_SECONDS)
+                else:
+                    # 关键依赖不可用时立即撤销心跳（不等 TTL），healthz 才能及时降级。
+                    await self._redis.delete(key)
+                    await self._redis.delete(mem_key)
+                    now = time.monotonic()
+                    if now - self._dep_fail_logged_at >= 30.0:
+                        self.logger.warning("关键依赖不可用，暂停写入进程心跳（healthz 将降级）")
+                        self._dep_fail_logged_at = now
             except Exception as exc:  # noqa: BLE001 - 心跳写入属观测旁路，失败只告警不终止进程
                 self.logger.warning("心跳写入失败: %s", exc)
+                with contextlib.suppress(Exception):
+                    await self._redis.delete(key)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=HEARTBEAT_INTERVAL_SECONDS)
             except TimeoutError:
                 continue
+
+    async def _heartbeat_dependencies_ok(self) -> bool:
+        """进程关键依赖是否可用。
+
+        默认 True；子类可覆写。返回 False 时不写心跳并清理旧 key，使 healthz
+        将该进程标为离线/降级（检测真实依赖，而不是只看事件循环还活着）。
+        """
+        return True
 
     @property
     def stopped(self) -> bool:

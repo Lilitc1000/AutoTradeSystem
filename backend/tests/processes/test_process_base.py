@@ -24,12 +24,16 @@ class FakeRedis:
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self.store[key] = (value, ex)
 
+    async def delete(self, key: str) -> None:
+        self.store.pop(key, None)
+
     async def aclose(self) -> None:
         pass
 
 
 class _StubProcess(ProcessBase):
     name = "stub"
+    deps_ok = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -37,6 +41,9 @@ class _StubProcess(ProcessBase):
 
     async def _run(self) -> None:
         await self._stop.wait()
+
+    async def _heartbeat_dependencies_ok(self) -> bool:
+        return self.deps_ok
 
     async def start(self) -> None:  # 跳过真实 redis 与信号注册
         replace_attr(self, "_redis", self.fake)
@@ -71,3 +78,20 @@ async def test_graceful_stop_sets_event() -> None:
     process._request_stop(signal_mod.SIGTERM)
     await asyncio.wait_for(task, timeout=2)
     assert process.stopped
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_removed_when_dependency_unavailable() -> None:
+    """关键依赖不可用时不写心跳并清理旧 key，healthz 才能及时降级。"""
+    import signal as signal_mod
+
+    process = _StubProcess()
+    process.deps_ok = False
+    key = f"{settings.redis_key_prefix}:proc:stub:hb"
+    process.fake.store[key] = ("stale", HEARTBEAT_TTL_SECONDS)
+    task = asyncio.create_task(process.start())
+    await asyncio.sleep(0.1)
+    process._request_stop(signal_mod.SIGTERM)
+    await asyncio.wait_for(task, timeout=2)
+
+    assert key not in process.fake.store
