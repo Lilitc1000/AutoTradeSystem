@@ -48,6 +48,7 @@ from futures_trading.common.order_contract import Direction
 
 from ....common.beijing_time import now_cst, to_cst, trading_day_cst
 from ....common.instrument_registry import get_instrument
+from ....common.risk_ports import PositionSnapshot
 from ....common.types import ZERO, Quantity
 from ...domain.roll_policy import ProtectiveSpec
 from ...infrastructure.market_data.parquet_store import DATA_ROOT
@@ -60,11 +61,20 @@ from ...infrastructure.persistence.models import (
     TradeAccount,
 )
 from ..account import AccountRuntimeRegistry
-from ..execution import SNAPSHOT_OK, BrokerPositionSnapshot, DerivedPosition, local_positions, read_broker_positions
+from ..execution import (
+    ACCOUNT_LEVEL_INSTANCE_ID,
+    SNAPSHOT_OK,
+    BrokerPositionSnapshot,
+    DerivedPosition,
+    ExecutionPositionReadPort,
+    read_broker_positions,
+)
 
 logger = logging.getLogger(__name__)
 
 ROLL_EVENTS_VALIDATED_PATH = DATA_ROOT / "roll_events_validated.json"
+# 占位 instance 不是真实成交归属：broker=柜台快照占位，account=账号级投影占位。
+_LOCAL_PLACEHOLDER_INSTANCES = frozenset({"broker", ACCOUNT_LEVEL_INSTANCE_ID})
 # 保护单活动态（与设计 §8 一致）。
 PROTECTIVE_ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")
 
@@ -499,8 +509,19 @@ def _walk_direction(positions: Sequence[DerivedPosition]) -> Direction | None:
     return None
 
 
+async def local_positions(account_id: int) -> list[PositionSnapshot]:
+    """逐实例本地持仓投影（保留真实 instance_id，供移仓归属勾稽）。
+
+    复用 execution 公开端口 ``ExecutionPositionReadPort.account_positions``
+    （内部 ``project_trades``）；锁仓检查仍用 ``lock_guard.local_positions``
+    的账号级净额口径，两者互不影响。
+    """
+    async with database.session() as session:
+        return list(await ExecutionPositionReadPort().account_positions(session, account_id))
+
+
 def _local_manual_qty(
-    local: Sequence[DerivedPosition],
+    local: Sequence[DerivedPosition | PositionSnapshot],
     *,
     contract: str,
     direction: Direction,
@@ -511,21 +532,21 @@ def _local_manual_qty(
     for position in local:
         if position.contract != contract or position.direction != direction.value:
             continue
-        if position.instance_id in strategy_instances or position.instance_id == "broker":
+        if position.instance_id in strategy_instances or position.instance_id in _LOCAL_PLACEHOLDER_INSTANCES:
             continue
         total += Decimal(position.quantity)
     return total
 
 
 def _local_avg_price(
-    local: Sequence[DerivedPosition],
+    local: Sequence[DerivedPosition | PositionSnapshot],
     *,
     contract: str,
     direction: Direction,
 ) -> Decimal | None:
     """本地成交加权均价（柜台均价缺失时的旧仓基准价兜底，设计 §8）。
 
-    仅用真实本地成交投影（排除 ``broker`` 占位行）；任一行缺均价或数量非正
+    仅用真实本地成交投影（排除 broker/account 占位行）；任一行缺均价或数量非正
     返回 ``None``（数据不完整时 fail-closed，不用部分行凑均价）。
     """
     total = ZERO
@@ -533,7 +554,7 @@ def _local_avg_price(
     for position in local:
         if position.contract != contract or position.direction != direction.value:
             continue
-        if position.instance_id == "broker":
+        if position.instance_id in _LOCAL_PLACEHOLDER_INSTANCES:
             continue
         quantity = Decimal(position.quantity)
         if quantity <= ZERO:
@@ -577,7 +598,7 @@ async def _build_candidate(
     snapshot: BrokerPositionSnapshot,
     ownership: StrategyPositionOwnership | None,
     protectives: Sequence[ProtectiveOrder],
-    local: Sequence[DerivedPosition],
+    local: Sequence[DerivedPosition | PositionSnapshot],
 ) -> RollCandidate | RollObservation:
     """按设计 §5 唯一算法勾稽；返回候选或观察（不建计划）。"""
     rows = [position for position in snapshot.positions if position.contract == event.old_contract]

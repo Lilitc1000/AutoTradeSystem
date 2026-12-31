@@ -19,6 +19,7 @@ from futures_trading.common.order_contract import Direction
 from futures_trading.common.security import hash_password
 from futures_trading.common.types import Quantity
 from futures_trading.trading.application.account.runtime import AccountRuntimeSnapshot
+from futures_trading.trading.application.execution import lock_guard
 from futures_trading.trading.application.execution.broker_position_snapshot import (
     SNAPSHOT_STALE,
     BrokerPositionSnapshot,
@@ -47,8 +48,10 @@ from futures_trading.trading.application.roll import (
 )
 from futures_trading.trading.infrastructure.persistence.database import Database
 from futures_trading.trading.infrastructure.persistence.models import (
+    Order,
     ProtectiveOrder,
     StrategyPositionOwnership,
+    Trade,
     TradeAccount,
     WebUser,
 )
@@ -177,6 +180,59 @@ def _fake_local(monkeypatch: pytest.MonkeyPatch, positions: list[DerivedPosition
         return list(positions or [])
 
     monkeypatch.setattr(detector, "local_positions", _local)
+
+
+def _local_pos(instance_id: str, quantity: str, *, avg: str = "3000") -> DerivedPosition:
+    """构造逐实例本地投影仓位（rb2701 LONG），供 detector 本地口径测试。"""
+    return DerivedPosition(
+        instance_id=instance_id,
+        contract="rb2701",
+        symbol="rb",
+        direction="LONG",
+        quantity=Decimal(quantity),
+        today_quantity=Decimal(quantity),
+        yesterday_quantity=Decimal("0"),
+        avg_price=Decimal(avg),
+    )
+
+
+async def _seed_fill(
+    db: Database,
+    account_id: int,
+    *,
+    instance_id: str,
+    quantity: str,
+    price: str,
+    tag: str,
+) -> None:
+    """落一笔已成交订单 + 对应成交，供真实本地投影/归属测试。"""
+    async with db.session() as session:
+        order = Order(
+            order_id=f"f1-{tag}",
+            idempotency_key=f"f1-{tag}",
+            account_id=account_id,
+            instance_id=instance_id,
+            contract="rb2701",
+            symbol="rb",
+            direction="LONG",
+            offset="OPEN",
+            quantity=Decimal(quantity),
+            price_type="LIMIT",
+            limit_price=Decimal(price),
+            status="FILLED",
+            filled_quantity=Decimal(quantity),
+            avg_fill_price=Decimal(price),
+        )
+        session.add(order)
+        await session.flush()
+        session.add(
+            Trade(
+                order_pk=order.id,
+                quantity=Decimal(quantity),
+                price=Decimal(price),
+                ts=datetime(2026, 11, 20, 9, tzinfo=ZoneInfo("Asia/Shanghai")),
+            )
+        )
 
 
 def _write_events(tmp_path: Path, payload: dict[str, list[dict[str, Any]]]) -> Path:
@@ -462,16 +518,10 @@ class TestDetection:
         _fake_local(
             monkeypatch,
             [
-                DerivedPosition(
-                    instance_id="manual",
-                    contract="rb2701",
-                    symbol="rb",
-                    direction="LONG",
-                    quantity=Decimal("2"),
-                    today_quantity=Decimal("2"),
-                    yesterday_quantity=Decimal("0"),
-                    avg_price=Decimal("3000"),
-                )
+                _local_pos("manual", "2"),
+                _local_pos("strat-rb-1", "3", avg="3200"),
+                _local_pos("account", "7", avg="8888"),
+                _local_pos("broker", "9", avg="9999"),
             ],
         )
         path = _write_events(tmp_path, {"rb": [_event_row()]})
@@ -913,26 +963,10 @@ class TestTradesAvgPrice:
         _fake_local(
             monkeypatch,
             [
-                DerivedPosition(
-                    instance_id="manual",
-                    contract="rb2701",
-                    symbol="rb",
-                    direction="LONG",
-                    quantity=Decimal("2"),
-                    today_quantity=Decimal("2"),
-                    yesterday_quantity=Decimal("0"),
-                    avg_price=Decimal("3000"),
-                ),
-                DerivedPosition(
-                    instance_id="strat-rb-1",
-                    contract="rb2701",
-                    symbol="rb",
-                    direction="LONG",
-                    quantity=Decimal("3"),
-                    today_quantity=Decimal("0"),
-                    yesterday_quantity=Decimal("3"),
-                    avg_price=Decimal("3200"),
-                ),
+                _local_pos("manual", "2"),
+                _local_pos("strat-rb-1", "3", avg="3200"),
+                _local_pos("account", "7", avg="8888"),
+                _local_pos("broker", "9", avg="9999"),
             ],
         )
         path = _write_events(tmp_path, {"rb": [_event_row()]})
@@ -965,3 +999,60 @@ class TestTradesAvgPrice:
         candidate = report.candidates[0]
         assert candidate.broker_avg_price is None
         assert candidate.trades_avg_price is None
+
+
+async def test_local_instance_projection_reconciles_pure_strategy_and_mixed_manual(
+    roll_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """逐实例投影保留 instance_id；纯策略 local_manual=0，混合手工+策略只计手工。
+
+    真实 PG 成交/订单 + 真实 lock_guard projection；锁仓账号级投影语义保持不变。
+    """
+    _owner_pure, pure_account = await _seed_account(roll_db, username="f1-pure")
+    _owner_mixed, mixed_account = await _seed_account(roll_db, username="f1-mixed")
+    _fake_runtime(monkeypatch, active=(pure_account, mixed_account))
+    await _add_ownership(roll_db, account_id=pure_account, contract="rb2701", remaining="1", instance_id="strat-rb-1")
+    await _add_ownership(roll_db, account_id=mixed_account, contract="rb2701", remaining="3", instance_id="strat-rb-1")
+    monkeypatch.setattr(lock_guard, "database", roll_db)
+    await _seed_fill(roll_db, pure_account, instance_id="strat-rb-1", quantity="1", price="3000", tag="pure")
+    await _seed_fill(roll_db, mixed_account, instance_id="strat-rb-1", quantity="3", price="3100", tag="mix-s")
+    await _seed_fill(roll_db, mixed_account, instance_id="manual", quantity="2", price="3000", tag="mix-m")
+    _fake_broker(
+        monkeypatch,
+        {
+            pure_account: BrokerPositionSnapshot(
+                [_position("rb2701", "LONG", "1", today="1", avg="3000")], SNAPSHOT_OK
+            ),
+            # 混合账号柜台均价缺失：trades_avg_price 用本地逐实例加权均价兜底。
+            mixed_account: BrokerPositionSnapshot([_position("rb2701", "LONG", "5", today="5")], SNAPSHOT_OK),
+        },
+    )
+    path = _write_events(tmp_path, {"rb": [_event_row()]})
+
+    report = await detect(DAY, event_path=path)
+    by_account = {candidate.account_id: candidate for candidate in report.candidates}
+
+    pure = by_account[pure_account]
+    assert (pure.strategy_qty, pure.manual_qty, pure.external_qty) == (
+        Quantity(Decimal("1")),
+        Quantity(Decimal("0")),
+        Quantity(Decimal("0")),
+    )
+    assert pure.precheck_blockers == ()
+
+    mixed = by_account[mixed_account]
+    assert (mixed.strategy_qty, mixed.manual_qty, mixed.external_qty) == (
+        Quantity(Decimal("3")),
+        Quantity(Decimal("2")),
+        Quantity(Decimal("0")),
+    )
+    assert mixed.precheck_blockers == ()
+    assert mixed.trades_avg_price == Decimal("3060")  # (3*3100 + 2*3000) / 5
+
+    per_instance = await detector.local_positions(mixed_account)
+    assert {(p.instance_id, p.quantity) for p in per_instance} == {
+        ("manual", Decimal("2")),
+        ("strat-rb-1", Decimal("3")),
+    }
+    account_level = await lock_guard.local_positions(mixed_account)
+    assert [(p.instance_id, p.quantity) for p in account_level] == [("account", Decimal("5"))]
