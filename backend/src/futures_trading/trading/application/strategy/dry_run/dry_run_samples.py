@@ -5,7 +5,8 @@
 - ``default``：PLAN universe 前 2 个品种 ×（evaluation 前 2 个周期 + execution
   周期）× 24 根；固定起始 ``2026-01-05 09:00``（容器本地 naive，遵 AGENTS #1），
   OHLC/volume 由 symbol/timeframe/index 确定性推导，``final=True``，
-  ``contract=<symbol>2601``。
+  ``contract=<symbol>2601``。基准价按合约乘数反推目标名义约 100 万并按最小
+  变动价位对齐，避免高乘数品种（如国债 T）样例价格失真触发保证金误拒。
 - ``minimal``：1 品种 × execution 周期 × 1 根，只用于最小启动/快速检查。
 
 本模块**只造数据**：不读 Parquet、不连 Redis/CTP、不依赖网络；品种元数据
@@ -16,12 +17,12 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
+from .....common.instrument import Instrument
 from .....common.instrument_registry import get_instrument
 from .....common.market_data_dto import Bar
 from .....common.types import Price, Quantity
@@ -42,6 +43,9 @@ DEFAULT_SYMBOL_LIMIT = 2
 DEFAULT_EVALUATION_LIMIT = 2
 DEFAULT_BARS_PER_SERIES = 24
 MINIMAL_BARS_PER_SERIES = 1
+# 样例基准价的目标名义（价格 × 乘数）；与 100 万初始资金匹配，使常规保证金
+# 比例下单品种保证金不超过默认 30% 上限，也不因品种价格量级不同而误拒。
+SAMPLE_TARGET_NOTIONAL = Decimal("1000000")
 # 上界：max(static 2 品种, auto 3 个合成品种) ×（2 评估 + 1 执行）× 24 根；
 # dry-run 编排用它做有界检查（auto 固定 rb/i/TA 全部 active）。
 MAX_SAMPLE_BARS = (
@@ -112,13 +116,15 @@ def build_dry_run_sample(
 
     contracts: list[str] = []
     bases: dict[str, Decimal] = {}
+    ticks: dict[str, Decimal] = {}
     for symbol in chosen_symbols:
         try:
-            get_instrument(symbol)
+            instrument = get_instrument(symbol)
         except KeyError as exc:
             raise DryRunSampleError(f"品种 {symbol!r} 缺少合约元数据，无法构造样例") from exc
         contracts.append(f"{symbol}2601")
-        bases[symbol] = _base_price(symbol)
+        bases[symbol] = _base_price(symbol, instrument)
+        ticks[symbol] = Decimal(str(instrument.tick_size))
 
     bars: dict[tuple[str, str], tuple[Bar, ...]] = {}
     for symbol in chosen_symbols:
@@ -134,6 +140,7 @@ def build_dry_run_sample(
                     minutes=minutes,
                     index=index,
                     base=bases[symbol],
+                    tick=ticks[symbol],
                 )
                 for index in range(bar_count_per_series)
             )
@@ -155,10 +162,25 @@ def _dedupe(values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _base_price(symbol: str) -> Decimal:
-    """按 symbol 稳定推导基准价（2000~4999），保证跨进程/多次调用一致。"""
-    digest = hashlib.sha256(symbol.encode("utf-8")).hexdigest()
-    return Decimal(2000 + int(digest[:8], 16) % 3000)
+def _base_price(symbol: str, instrument: Instrument | None = None) -> Decimal:
+    """按合约乘数与最小变动价位推导基准价，跨进程/多次调用一致。
+
+    默认目标名义 ``SAMPLE_TARGET_NOTIONAL``；结果向下对齐到最小变动价位。
+    元数据缺失/乘数或价位非法时抛 ``DryRunSampleError``（由调用方 fail-closed）。
+    """
+    if instrument is None:
+        try:
+            instrument = get_instrument(symbol)
+        except KeyError as exc:
+            raise DryRunSampleError(f"品种 {symbol!r} 缺少合约元数据，无法构造样例") from exc
+    multiplier = Decimal(str(instrument.multiplier))
+    tick = Decimal(str(instrument.tick_size))
+    if multiplier <= 0 or tick <= 0:
+        raise DryRunSampleError(f"品种 {symbol!r} 的乘数/最小变动价位非法，无法构造样例")
+    ticks = (SAMPLE_TARGET_NOTIONAL / multiplier / tick).to_integral_value(rounding=ROUND_FLOOR)
+    if ticks <= 0:
+        raise DryRunSampleError(f"品种 {symbol!r} 的样例目标名义不足一个最小变动价位")
+    return ticks * tick
 
 
 def _make_bar(
@@ -168,12 +190,13 @@ def _make_bar(
     minutes: int,
     index: int,
     base: Decimal,
+    tick: Decimal,
 ) -> Bar:
-    """生成第 index 根确定性 final bar（OHLC 自洽、价格恒正）。"""
-    open_price = base + Decimal(index * 2)
-    high = open_price + Decimal("10")
-    low = open_price - Decimal("10")
-    close = open_price + Decimal("3")
+    """生成第 index 根确定性 final bar（OHLC 自洽、价位按最小变动价位对齐）。"""
+    open_price = base + tick * Decimal(index * 2)
+    high = open_price + tick * Decimal("10")
+    low = open_price - tick * Decimal("10")
+    close = open_price + tick * Decimal("3")
     return Bar(
         symbol=symbol,
         interval_minutes=minutes,
