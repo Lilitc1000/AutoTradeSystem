@@ -115,6 +115,10 @@ class TradeGateway(
         # - retries：失败次数，用于指数退避（2/4/8/16/30s）。
         self._resync_pending: set[int] = set()
         self._resync_retries: dict[int, int] = {}
+        # resync 完成后后台单飞刷新 CTP 合约主数据（不阻塞保护单恢复）：
+        # tasks 持有引用；owners 记录 (session, epoch) 用于去重/旧会话取消。
+        self._contract_refresh_tasks: dict[int, asyncio.Task[None]] = {}
+        self._contract_refresh_owners: dict[int, tuple[GatewaySession, int]] = {}
         # 保护单等待/行情过期日志限频（key -> monotonic 时间戳）。
         self._log_throttled_at: dict[str, float] = {}
         # 保护单行情合约不匹配的限频（日志 + risk_events）。
@@ -260,8 +264,8 @@ class TradeGateway(
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            # P2：resync 任务独立于主任务列表，必须统一取消并清空重试状态，
-            # 否则 gateway.stop 后仍可能残留后台任务/再次调度。
+            # P2：resync 与后台合约刷新任务独立于主任务列表，必须统一取消并
+            # 清空状态，否则 gateway.stop 后仍可能残留后台任务/再次调度。
             await self._cancel_resync_tasks()
             # 成交后即时快照的合并 task 同样必须取消（不进 tasks 列表）。
             snapshot_tasks = list(self._fill_snapshot_tasks.values())
