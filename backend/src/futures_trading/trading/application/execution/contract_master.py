@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ....common.beijing_time import to_cst
 from ....common.instrument_registry import known_symbols
 from ...infrastructure.persistence.models import ContractMaster
 from .trade_guard_policy import TradeGuardBlocked
@@ -47,6 +48,9 @@ LIFE_UNKNOWN = "UNKNOWN"
 
 # 国内六大期货交易所；TQ 的 KQD/外盘等不写入合约主数据。
 DOMESTIC_FUTURES_EXCHANGES = frozenset({"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"})
+
+# CTP 曾见过的活跃合约连续缺席 TQ 成功同步达到该次数才降级 DELISTED。
+TQ_ABSENT_DEGRADE_THRESHOLD = 2
 
 _NON_TRADING_LIFE = frozenset({LIFE_PRE_LISTED, LIFE_SUSPENDED, LIFE_EXPIRED, LIFE_DELISTED, LIFE_UNKNOWN})
 
@@ -123,6 +127,9 @@ class ContractMasterInput:
     open_max_market_order_volume: Decimal | None = None
     open_min_market_order_volume: Decimal | None = None
     margin_rate: Decimal | None = None
+    last_seen_ctp_at: datetime | None = None
+    last_seen_tq_at: datetime | None = None
+    tq_absent_count: int = 0
     raw: dict[str, Any] | None = None
 
 
@@ -309,14 +316,75 @@ def _apply_tq(row: ContractMaster, record: ContractMasterInput, *, has_ctp: bool
             setattr(row, field, value)
 
 
+def _contract_is_active(row: ContractMaster) -> bool:
+    """当前是否处于可交易活跃态（用于 TQ 缺席降级）。"""
+    phase = str(row.life_phase or "").strip().upper() or None
+    return (row.is_trading is True and phase in (None, LIFE_TRADING)) or (
+        row.is_trading is None and phase == LIFE_TRADING
+    )
+
+
+async def _expire_past_contracts(session: AsyncSession, *, now: datetime) -> int:
+    """expire_date < 当日（CST 自然日）→ EXPIRED/不可交易；到期日当天仍可交易。"""
+    rows = (
+        (
+            await session.execute(
+                select(ContractMaster).where(
+                    ContractMaster.expire_date.is_not(None),
+                    ContractMaster.expire_date < to_cst(now).date(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    changed = 0
+    for row in rows:
+        if row.life_phase == LIFE_EXPIRED and row.is_trading is False:
+            continue
+        row.life_phase, row.is_trading, row.updated_at = LIFE_EXPIRED, False, now
+        changed += 1
+    return changed
+
+
+async def _mark_tq_absent_contracts(session: AsyncSession, *, visible: set[tuple[str, str]], now: datetime) -> int:
+    """推进 CTP 可见但本次 TQ 缺席的活跃合约计数；连续 2 次缺席 → DELISTED（幂等）。"""
+    rows = (
+        (await session.execute(select(ContractMaster).where(ContractMaster.last_seen_ctp_at.is_not(None))))
+        .scalars()
+        .all()
+    )
+    changed = 0
+    for row in rows:
+        if (str(row.symbol), str(row.contract)) in visible or not _contract_is_active(row):
+            continue
+        count = int(row.tq_absent_count or 0) + 1
+        row.tq_absent_count, row.updated_at, changed = count, now, changed + 1
+        if count >= TQ_ABSENT_DEGRADE_THRESHOLD:
+            row.life_phase, row.is_trading = LIFE_DELISTED, False
+            logger.info("合约 %s/%s 连续 %d 次 TQ 成功同步缺席，降级 DELISTED", row.symbol, row.contract, count)
+    return changed
+
+
 async def upsert_contract_masters(
     db: Any,
     records: Sequence[ContractMasterInput],
     *,
     source: str,
     source_ts: datetime | None = None,
+    mark_absence: bool = True,
 ) -> int:
-    """幂等批量 upsert（返回有效记录数）；CTP/TQ 冲突按来源规则合并。"""
+    """幂等批量 upsert（返回有效记录数）；CTP/TQ 冲突按来源规则合并。
+
+    生命周期/可见性副作用（仅在本次有有效记录时执行，空/失败同步不触发）：
+    - CTP 成功刷新：本次返回合约写 ``last_seen_ctp_at``；不因单账号快照缺席降级；
+    - TQ 成功同步：本次可见合约写 ``last_seen_tq_at`` 并清零 ``tq_absent_count``；
+      ``mark_absence=True`` 时，曾由 CTP 见过且当前活跃但本次缺席的合约累计缺席
+      次数，连续 2 次成功同步缺席降级 ``DELISTED``/不可交易；TQ-only 不自动降级；
+      部分快照（CLI ``--limit`` / 单次查询失败）应传 ``mark_absence=False``；
+    - CTP/TQ 成功刷新/同步均把 ``expire_date < 当日``（CST 自然日，到期日当天
+      仍可交易）置 ``EXPIRED``/``is_trading=False``。
+    """
     now = source_ts or datetime.now(UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
@@ -349,10 +417,14 @@ async def upsert_contract_masters(
             open_max_market_order_volume=record.open_max_market_order_volume,
             open_min_market_order_volume=record.open_min_market_order_volume,
             margin_rate=record.margin_rate,
+            last_seen_ctp_at=record.last_seen_ctp_at,
+            last_seen_tq_at=record.last_seen_tq_at,
+            tq_absent_count=max(0, int(record.tq_absent_count or 0)),
             raw=record.raw,
         )
     if not normalized:
         return 0
+    is_tq_sync = source == SOURCE_TQ
     keys = list(normalized)
     async with db.session() as session:
         existing_rows = (
@@ -386,11 +458,19 @@ async def upsert_contract_masters(
                     open_max_market_order_volume=record.open_max_market_order_volume,
                     open_min_market_order_volume=record.open_min_market_order_volume,
                     margin_rate=record.margin_rate,
+                    last_seen_ctp_at=record.last_seen_ctp_at,
+                    last_seen_tq_at=record.last_seen_tq_at,
+                    tq_absent_count=max(0, int(record.tq_absent_count or 0)),
                     source=source,
                     source_ts=now,
                     updated_at=now,
                     raw=_merge_raw(None, source, record.raw),
                 )
+                if source == SOURCE_CTP:
+                    row.last_seen_ctp_at = record.last_seen_ctp_at or now
+                elif is_tq_sync:
+                    row.last_seen_tq_at = record.last_seen_tq_at or now
+                    row.tq_absent_count = 0
                 session.add(row)
                 existing[key] = row
                 continue
@@ -398,12 +478,28 @@ async def upsert_contract_masters(
             has_ctp = SOURCE_CTP in old_source.split("+")
             if source == SOURCE_CTP:
                 _apply_ctp(row, record)
+                row.last_seen_ctp_at = record.last_seen_ctp_at or now
             else:
                 _apply_tq(row, record, has_ctp=has_ctp)
+                if is_tq_sync:
+                    row.last_seen_tq_at = record.last_seen_tq_at or now
+                    row.tq_absent_count = 0
             row.source = _combine_source(old_source, source)
             row.source_ts = now
             row.updated_at = now
             row.raw = _merge_raw(row.raw, source, record.raw)
+        if source == SOURCE_CTP or is_tq_sync:
+            expired = await _expire_past_contracts(session, now=now)
+            if expired:
+                logger.info(
+                    "合约主数据日期到期降级：%d 条（expire_date < %s）",
+                    expired,
+                    to_cst(now).date().isoformat(),
+                )
+        if is_tq_sync and mark_absence:
+            absent = await _mark_tq_absent_contracts(session, visible=set(normalized), now=now)
+            if absent:
+                logger.info("TQ 成功同步缺席计数更新：%d 条", absent)
     return len(normalized)
 
 
@@ -627,6 +723,7 @@ __all__ = [
     "SOURCE_TEST",
     "SOURCE_TQ",
     "DOMESTIC_FUTURES_EXCHANGES",
+    "TQ_ABSENT_DEGRADE_THRESHOLD",
     "ContractMasterInput",
     "bare_contract_code",
     "canonical_symbol",

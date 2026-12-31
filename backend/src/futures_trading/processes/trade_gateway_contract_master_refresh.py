@@ -2,6 +2,9 @@
 
 resync 完成后按账号单飞刷新主数据，不阻塞 resync_complete / 保护单恢复；
 任务内写库前与事务提交前复核 epoch/session 身份，失败只告警并保留旧数据。
+
+成功写库经 ``upsert_contract_masters(source=CTP)`` 自动记录本次返回合约的
+``last_seen_ctp_at``，并执行到期日降级；单账号快照缺席不降级其他合约。
 """
 
 from __future__ import annotations

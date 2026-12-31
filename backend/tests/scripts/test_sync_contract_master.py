@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -244,3 +247,56 @@ def test_parse_tq_open_limits_numeric_strings_and_missing_keys() -> None:
         assert record.open_min_limit_order_volume is None
         assert record.open_max_market_order_volume is None
         assert record.open_min_market_order_volume is None
+
+
+def test_collect_tq_contracts_reports_errors_for_incomplete_sync(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    errors: list[str] = []
+    api = _FakeTqApi(["SHFE.rb2705", "DCE.m2705"], fail_batch_contains="SHFE.rb2705")
+    records = script.collect_tq_contracts(api, batch_size=1, errors=errors)
+    assert [record.contract for record in records] == ["m2705"]
+    assert len(errors) == 1 and "批次失败" in errors[0]
+    assert "批次失败" in capsys.readouterr().err
+
+    ok_errors: list[str] = []
+    ok_api = _FakeTqApi(["SHFE.rb2705"])
+    assert [record.contract for record in script.collect_tq_contracts(ok_api, errors=ok_errors)] == ["rb2705"]
+    assert ok_errors == []
+
+
+def test_main_gates_absence_advancement_by_complete_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单次查询失败/空结果不写库；--limit 部分快照写可见字段但不推进缺席；全量才推进。"""
+    calls: list[tuple[list[Any], bool]] = []
+
+    async def fake_upsert(records: Any, *, full_snapshot: bool = True) -> int:
+        calls.append((list(records), full_snapshot))
+        return len(records)
+
+    fake_api = SimpleNamespace(close=lambda: None)
+    fake_tq = types.ModuleType("tqsdk")
+    fake_tq.TqApi = lambda **_kwargs: fake_api
+    fake_tq.TqAuth = lambda *_args, **_kwargs: object()
+    monkeypatch.setitem(sys.modules, "tqsdk", fake_tq)
+    monkeypatch.setattr(script, "_load_credentials", lambda: ("user", "pwd"))
+    monkeypatch.setattr(script, "_upsert", fake_upsert)
+    record = script.parse_tq_symbol_info([_row()], today=date(2026, 12, 30))[0]
+
+    def collect_with_error(_api: Any, **kwargs: Any) -> list[Any]:
+        kwargs["errors"].append("批次失败")
+        return [record]
+
+    monkeypatch.setattr(script, "collect_tq_contracts", collect_with_error)
+    assert script.main([]) == 1
+    assert calls == []
+
+    monkeypatch.setattr(script, "collect_tq_contracts", lambda _api, **_kwargs: [])
+    assert script.main([]) == 1
+    assert calls == []
+
+    monkeypatch.setattr(script, "collect_tq_contracts", lambda _api, **_kwargs: [record])
+    assert script.main(["--limit", "1"]) == 0
+    assert calls == [([record], False)]
+
+    assert script.main([]) == 0
+    assert calls[-1] == ([record], True)

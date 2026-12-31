@@ -7,7 +7,9 @@
 - ``source`` 记录贡献来源（``CTP`` / ``TQ`` / ``CTP+TQ`` / 测试种子）；
 - ``source_ts`` 为最近一次来源采集时间，``updated_at`` 为本地写入时间；
 - ``raw`` 保存各来源最近原始载荷摘要（派生审计，可空）；
-- ``open_*`` 为 TQ 提供的开仓限额日参数（CTP 不提供，CTP 合并时不清空）。
+- ``open_*`` 为 TQ 提供的开仓限额日参数（CTP 不提供，CTP 合并时不清空）；
+- ``last_seen_ctp_at`` / ``last_seen_tq_at`` 记录最近成功刷新/同步可见时间，
+  ``tq_absent_count`` 记录连续 TQ 成功同步缺席次数（用于保守降级）。
 
 CTP 是生命周期/日期权威源，TQ 补充涨跌停/开仓限额等日参数；合并规则在
 ``application/execution/contract_master.py``，不在此模型层。
@@ -67,6 +69,9 @@ class ContractMaster(Base):
     open_max_market_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
     open_min_market_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
     margin_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
+    last_seen_ctp_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_tq_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tq_absent_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="TQ")
     source_ts: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now, server_default=text("now()")

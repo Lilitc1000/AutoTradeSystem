@@ -13,7 +13,10 @@
 - ``expire_datetime`` 兼容秒/毫秒/纳秒时间戳与 datetime，统一转 Asia/Shanghai 日期；
 - NaN/缺失/非法值转 None（不覆盖已有字段）；单批异常跳过并告警，不中断其他批次；
 - 幂等 upsert 走 ``application/execution/contract_master.upsert_contract_masters``
-  （source=TQ；不覆盖已有 CTP 生命周期/日期权威字段）。
+  （source=TQ；不覆盖已有 CTP 生命周期/日期权威字段）；
+- 成功全量同步后更新 ``last_seen_tq_at``、清零缺席计数；CTP 曾见过但连续 2 次
+  成功全量同步缺席的活跃合约降级 DELISTED（TQ-only 不降级）；批次失败、空结果
+  或 ``--limit`` 部分快照不推进缺席计数；成功同步同时执行到期日降级。
 
 凭据加载与 ``fetch_tq.py`` 同源（环境变量或 ``.devcontainer/.env``，TQ_USER/TQ_PASS）。
 """
@@ -221,8 +224,12 @@ def collect_tq_contracts(
     *,
     limit: int | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    errors: list[str] | None = None,
 ) -> list[ContractMasterInput]:
-    """通过 TQ API 拉取当前未下市期货合约并解析（按 symbol 排序、分批查询）。"""
+    """通过 TQ API 拉取当前未下市期货合约并解析（按 symbol 排序、分批查询）。
+
+    ``errors`` 可选：批次失败时追加错误标记，供 CLI 判定本次不是完整成功同步。
+    """
     raw_symbols = api.query_quotes(ins_class="FUTURE", expired=False) or []
     symbols = sorted({str(item) for item in raw_symbols if str(item).strip()})
     if limit is not None and limit >= 0:
@@ -237,7 +244,10 @@ def collect_tq_contracts(
         with contextlib.suppress(Exception):
             rows = _rows_from_symbol_info(api.query_symbol_info(batch))
         if rows is None:
-            print(f"[warn] query_symbol_info 批次失败（{start}..{start + len(batch)}），已跳过", file=sys.stderr)
+            message = f"query_symbol_info 批次失败（{start}..{start + len(batch)}），已跳过"
+            print(f"[warn] {message}", file=sys.stderr)
+            if errors is not None:
+                errors.append(message)
             continue
         records.extend(parse_tq_symbol_info(rows))
     return records
@@ -250,12 +260,17 @@ def _print_summary(records: Sequence[ContractMasterInput]) -> None:
     print(f"合约主数据解析完成：{len(records)} 条；按交易所：{dict(sorted(by_exchange.items()))}")
 
 
-async def _upsert(records: Sequence[ContractMasterInput]) -> int:
+async def _upsert(records: Sequence[ContractMasterInput], *, full_snapshot: bool = True) -> int:
     from futures_trading.trading.infrastructure.persistence.database import Database
 
     db = Database()
     try:
-        return await upsert_contract_masters(db, records, source=SOURCE_TQ)
+        return await upsert_contract_masters(
+            db,
+            records,
+            source=SOURCE_TQ,
+            mark_absence=full_snapshot,
+        )
     finally:
         await db.dispose()
 
@@ -284,16 +299,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     api: Any = None
     records: list[ContractMasterInput] | None = None
+    errors: list[str] = []
     try:
         with contextlib.suppress(Exception):
             api = TqApi(auth=TqAuth(user, pwd))
-            records = collect_tq_contracts(api, limit=args.limit, batch_size=args.batch_size)
+            records = collect_tq_contracts(
+                api,
+                limit=args.limit,
+                batch_size=args.batch_size,
+                errors=errors,
+            )
     finally:
         if api is not None:
             with contextlib.suppress(Exception):
                 api.close()
-    if records is None:
-        print("[错误] TQ 合约主数据同步失败：请检查 TQ 网络与账号状态", file=sys.stderr)
+    if records is None or errors:
+        print(
+            "[错误] TQ 合约主数据同步失败（存在批次失败或不完整结果），未写库、未推进缺席计数",
+            file=sys.stderr,
+        )
+        return 1
+    if not records:
+        print("[错误] TQ 合约主数据同步为空，未写库、未推进缺席计数", file=sys.stderr)
         return 1
     _print_summary(records)
     if args.dry_run:
@@ -301,7 +328,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     count: int | None = None
     with contextlib.suppress(Exception):
-        count = asyncio.run(_upsert(records))
+        if args.limit is None:
+            count = asyncio.run(_upsert(records))
+        else:
+            # --limit 是部分快照：只更新可见字段与到期，不推进缺席计数。
+            count = asyncio.run(_upsert(records, full_snapshot=False))
     if count is None:
         print("[错误] 合约主数据写入失败：请检查数据库连接与迁移状态", file=sys.stderr)
         return 1
