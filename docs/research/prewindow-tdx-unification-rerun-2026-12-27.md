@@ -129,7 +129,7 @@
 
 ## 产物
 
-- 代码提交：`29ff6ea fix(trading): 统一窗口前TDX日线并切换canonical-20261227b`
+- 代码提交：`e826d24 fix(trading): 统一窗口前 TDX 口径并接受换月残留`
 - active：`backend/data/roll_events_validated.json`、`backend/data/roll_events_meta.json`
 - 备份：`backend/data/backups/roll/canonical-pre-nondefault-20261227-2015/`、`.../canonical-tdx-history-20261227-201246/`、`backend/data/backups/day/pre-window-20261227-2015/`
 - 机器产物：`m0/runs/v2_*`（payload/submit/run/report/equity/trades/universe）、`m0/v2_res_*`（canon_analyze JSON）、`m0/runs/v2_suite_runids.json`

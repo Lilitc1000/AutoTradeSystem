@@ -40,7 +40,7 @@ from futures_trading.trading.domain.universe import (
     universe_policy_hash,
 )
 
-# 改前（HEAD 1d88b7c）static fixture 的规范化 plan_hash：改后必须逐位相等。
+# 改前（HEAD f9c025c）static fixture 的规范化 plan_hash：改后必须逐位相等。
 STATIC_PLAN_HASH = "3c060d3c178e120b4e68c424063438357cc7890b1f86dfeec4d14811850160aa"
 
 
