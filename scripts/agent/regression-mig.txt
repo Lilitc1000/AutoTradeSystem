@@ -39,3 +39,5 @@ tests/persistence/test_universe_migration.py
 tests/persistence/test_trade_guard_migration.py
 # 权威合约主数据迁移
 tests/persistence/test_contract_master_migration.py
+# 合约主数据开仓限额字段迁移
+tests/persistence/test_contract_master_open_limits_migration.py

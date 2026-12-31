@@ -209,6 +209,11 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
         lower_limit=Decimal("3000"),
         max_limit_order_volume=500,
         min_limit_order_volume=1,
+        open_limit=Decimal("10000"),
+        open_max_limit_order_volume=Decimal("400"),
+        open_min_limit_order_volume=Decimal("2"),
+        open_max_market_order_volume=Decimal("200"),
+        open_min_market_order_volume=Decimal("1"),
         raw={"src": "tq"},
     )
     source_ts = datetime(2026, 12, 30, 1, 0, tzinfo=UTC)
@@ -219,6 +224,11 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
     assert row.tick_size == Decimal("2")
     assert row.upper_limit == Decimal("3500") and row.lower_limit == Decimal("3000")
     assert row.expire_date == date(2027, 1, 15)
+    assert row.open_limit == Decimal("10000")
+    assert row.open_max_limit_order_volume == Decimal("400")
+    assert row.open_min_limit_order_volume == Decimal("2")
+    assert row.open_max_market_order_volume == Decimal("200")
+    assert row.open_min_market_order_volume == Decimal("1")
 
     ctp = ContractMasterInput(
         exchange="SHFE",
@@ -246,6 +256,12 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
     assert row.name == "螺纹钢CTP"
     assert row.upper_limit == Decimal("3500") and row.lower_limit == Decimal("3000")  # 保留 TQ 涨跌停
     assert row.max_limit_order_volume == 1000
+    # CTP 合并不得清空 TQ 开仓限额；旧 max/min 字段与 open_* 列相互独立。
+    assert row.open_limit == Decimal("10000")
+    assert row.open_max_limit_order_volume == Decimal("400")
+    assert row.open_min_limit_order_volume == Decimal("2")
+    assert row.open_max_market_order_volume == Decimal("200")
+    assert row.open_min_market_order_volume == Decimal("1")
     assert set(row.raw or {}) == {"TQ", "CTP"}
 
     # 后到的 TQ 不得覆盖 CTP 生命周期/日期/基础参数，但可刷新涨跌停；None 不清空。
@@ -261,6 +277,11 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
         is_trading=False,
         upper_limit=Decimal("3600"),
         lower_limit=None,
+        open_limit=Decimal("8000"),
+        open_max_limit_order_volume=Decimal("500"),
+        open_min_limit_order_volume=None,
+        open_max_market_order_volume=None,
+        open_min_market_order_volume=Decimal("3"),
         raw={"src": "tq2"},
     )
     assert await upsert_contract_masters(db, [tq_later], source=SOURCE_TQ) == 1
@@ -272,6 +293,12 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
     assert row.tick_size == Decimal("1") and row.name == "螺纹钢CTP"
     assert row.upper_limit == Decimal("3600")
     assert row.lower_limit == Decimal("3000")  # None 不清空
+    # TQ 刷新非 None 开仓限额；None 保留旧值，不得清空。
+    assert row.open_limit == Decimal("8000")
+    assert row.open_max_limit_order_volume == Decimal("500")
+    assert row.open_min_limit_order_volume == Decimal("2")
+    assert row.open_max_market_order_volume == Decimal("200")
+    assert row.open_min_market_order_volume == Decimal("3")
     async with db.session() as session:
         count = (
             await session.execute(
@@ -303,12 +330,22 @@ async def test_upsert_merges_sources_without_clearing_and_is_idempotent(db: Data
         is_trading=False,
         upper_limit=Decimal("4000"),
         lower_limit=Decimal("3500"),
+        open_limit=Decimal("1500"),
+        open_max_limit_order_volume=Decimal("300"),
+        open_min_limit_order_volume=Decimal("1"),
+        open_max_market_order_volume=Decimal("100"),
+        open_min_market_order_volume=Decimal("1"),
     )
     await upsert_contract_masters(db, [tq_fill], source=SOURCE_TQ)
     filled = await get_contract_master(db, "rb", "rb2702")
     assert filled is not None
     assert filled.tick_size == Decimal("1") and filled.expire_date == date(2027, 2, 15)
     assert filled.upper_limit == Decimal("4000") and filled.lower_limit == Decimal("3500")
+    assert filled.open_limit == Decimal("1500")
+    assert filled.open_max_limit_order_volume == Decimal("300")
+    assert filled.open_min_limit_order_volume == Decimal("1")
+    assert filled.open_max_market_order_volume == Decimal("100")
+    assert filled.open_min_market_order_volume == Decimal("1")
     # CTP 已写生命周期时 TQ 只补空缺：expire_date 为空已补，is_trading/life_phase 保持 CTP 值。
     assert filled.life_phase == LIFE_TRADING and filled.is_trading is True
 

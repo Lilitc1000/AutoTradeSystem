@@ -35,7 +35,7 @@ from ...infrastructure.persistence.models import (
     TradeOrderAttempt,
 )
 from ..account import effective_environment
-from .contract_master import load_contract_master, validate_contract_master
+from .contract_master import load_contract_master, validate_contract_master, validate_open_limits
 from .trade_guard_cancel import CancelGuardMixin
 from .trade_guard_policy import (
     ACTION_CANCEL,
@@ -278,6 +278,52 @@ class TradeGuardService(CancelGuardMixin):
         except TradeGuardBlocked as exc:
             return self._block_response(session, command, exc, account_id=account_id, stage=stage)
 
+        # 开仓限额只约束 OPEN；平仓/减仓与撤单不拦截。
+        open_limit_missing: list[str] = []
+        if str(command.offset) == "OPEN" and master is not None:
+            # 当日累计口径：同账号+同合约+同交易日、action=ORDER、offset=OPEN 且
+            # 已占用额度的尝试（PENDING/SUBMITTED/UNKNOWN；不含 NOT_SENT/未提交）。
+            # 预检不写 attempt，因此同一请求不会重复累计；真实出口在同一事务内
+            # 完成累计校验与 PENDING 记账（账号 advisory lock 串行化）。
+            used_today = Decimal(
+                (
+                    await session.execute(
+                        select(func.coalesce(func.sum(TradeOrderAttempt.quantity), 0)).where(
+                            TradeOrderAttempt.account_id == account_id,
+                            TradeOrderAttempt.action == ACTION_ORDER,
+                            TradeOrderAttempt.status.in_(INCLUDED_ATTEMPT_STATUSES),
+                            TradeOrderAttempt.offset == "OPEN",
+                            TradeOrderAttempt.contract == str(command.contract),
+                            TradeOrderAttempt.trading_day == trading_day,
+                        )
+                    )
+                ).scalar_one()
+            )
+            try:
+                # 单笔口径按“最终指令”price_type：LIMIT 用 open_max_limit；MARKET 用
+                # open_max_market。带行情的 MARKET 会被执行器转成 LIMIT 追价后再到真实
+                # 出口（届时按 LIMIT 口径）；无行情时 MARKET 原样提交，按市价口径。
+                open_limit_missing = validate_open_limits(
+                    master,
+                    contract=str(command.contract),
+                    price_type=str(command.price_type),
+                    quantity=Decimal(command.quantity),
+                    used_today=used_today,
+                )
+            except TradeGuardBlocked as exc:
+                return self._block_response(session, command, exc, account_id=account_id, stage=stage)
+            if open_limit_missing:
+                # 缺失字段不拒绝，但必须可观测：预检/出口均告警；真实出口另写入
+                # attempt.detail.open_limit_missing 便于审计（预检不写 attempt）。
+                logger.warning(
+                    "交易保护：合约 %s 主数据缺少开仓限额字段 %s（account=%s, price_type=%s），"
+                    "跳过对应校验、不拒绝本次 OPEN 报单",
+                    command.contract,
+                    ",".join(open_limit_missing),
+                    account_id,
+                    command.price_type,
+                )
+
         metrics = await self._order_metrics(session, command, account_id, trading_day, now, config)
         for metric in metrics:
             new_count = metric.existing + 1
@@ -320,6 +366,7 @@ class TradeGuardService(CancelGuardMixin):
                                 "idempotency_key": command.idempotency_key,
                                 "attempt_key": attempt_key,
                                 "precheck": False,
+                                "open_limit_missing": open_limit_missing,
                             }
                         ),
                     )

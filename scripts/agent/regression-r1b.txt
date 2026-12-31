@@ -111,6 +111,8 @@ tests/processes/test_universe_quota_limit.py
 tests/processes/test_strategy_dry_run_bwrap.py
 tests/processes/test_trade_guard_api.py
 tests/processes/test_trade_guard_execution.py
+# 开仓单笔与当日累计限额（TradeGuard 预检/真实出口）
+tests/processes/test_trade_guard.py
 
 # 真实柜台拒单回执 / BROKER_REJECTED 风险与审计
 tests/processes/test_trade_gateway_broker_reject.py

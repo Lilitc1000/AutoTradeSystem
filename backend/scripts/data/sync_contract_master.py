@@ -8,6 +8,8 @@
 - ``api.query_quotes(ins_class="FUTURE", expired=False)`` 取未下市期货合约列表；
 - 分批 ``api.query_symbol_info(batch)`` 取 ``expired/expire_datetime/upper_limit/
   lower_limit/price_tick/volume_multiple/max_limit_order_volume/min_limit_order_volume``；
+- 同时取 ``open_limit/open_max_limit_order_volume/open_min_limit_order_volume/
+  open_max_market_order_volume/open_min_market_order_volume``（开仓限额日参数）；
 - ``expire_datetime`` 兼容秒/毫秒/纳秒时间戳与 datetime，统一转 Asia/Shanghai 日期；
 - NaN/缺失/非法值转 None（不覆盖已有字段）；单批异常跳过并告警，不中断其他批次；
 - 幂等 upsert 走 ``application/execution/contract_master.upsert_contract_masters``
@@ -190,6 +192,11 @@ def parse_tq_symbol_info(rows: Sequence[Mapping[str, Any]], *, today: date | Non
                 lower_limit=_optional_decimal(row.get("lower_limit"), positive=True),
                 max_limit_order_volume=_optional_int(row.get("max_limit_order_volume"), positive=True),
                 min_limit_order_volume=_optional_int(row.get("min_limit_order_volume"), positive=True),
+                open_limit=_optional_decimal(row.get("open_limit"), positive=True),
+                open_max_limit_order_volume=_optional_decimal(row.get("open_max_limit_order_volume"), positive=True),
+                open_min_limit_order_volume=_optional_decimal(row.get("open_min_limit_order_volume"), positive=True),
+                open_max_market_order_volume=_optional_decimal(row.get("open_max_market_order_volume"), positive=True),
+                open_min_market_order_volume=_optional_decimal(row.get("open_min_market_order_volume"), positive=True),
                 raw=_raw_row(row),
             )
         )

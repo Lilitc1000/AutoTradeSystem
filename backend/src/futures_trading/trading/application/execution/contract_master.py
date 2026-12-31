@@ -6,6 +6,10 @@
 - 幂等 upsert 冲突合并，不互相清空已有字段；来源合成为 ``CTP``/``TQ``/``CTP+TQ``；
 - Trade Guard 预检与真实出口共用 ``validate_contract_master``：未挂牌/未上市/
   已到期/不可交易/限价越界/限价单手数越界/主数据不完整均 fail-closed（空表不会跳过校验）；
+- 开仓（OPEN）单笔上限与当日累计 ``open_limit`` 由 ``validate_open_limits`` 校验：
+  LIMIT 用 ``open_max_limit_order_volume``、MARKET 用
+  ``open_max_market_order_volume``；累计按账号+合约+交易日汇总 OPEN 尝试；
+  字段缺失不拒绝（返回缺失字段名，由调用方记录可观测原因）；
 - 撤单不经过本校验；平仓/保护单与新开仓一律校验（一致 T/ZQX：不可交易合约
   任何新报单都不得到达柜台）。
 
@@ -113,6 +117,11 @@ class ContractMasterInput:
     lower_limit: Decimal | None = None
     max_limit_order_volume: int | None = None
     min_limit_order_volume: int | None = None
+    open_limit: Decimal | None = None
+    open_max_limit_order_volume: Decimal | None = None
+    open_min_limit_order_volume: Decimal | None = None
+    open_max_market_order_volume: Decimal | None = None
+    open_min_market_order_volume: Decimal | None = None
     margin_rate: Decimal | None = None
     raw: dict[str, Any] | None = None
 
@@ -259,8 +268,20 @@ def _apply_ctp(row: ContractMaster, record: ContractMasterInput) -> None:
 
 
 def _apply_tq(row: ContractMaster, record: ContractMasterInput, *, has_ctp: bool) -> None:
-    """TQ 补涨跌停等日参数；无 CTP 时可刷新生命周期/日期，有 CTP 时只补空缺。"""
-    for field in ("upper_limit", "lower_limit"):
+    """TQ 补涨跌停/开仓限额等日参数；无 CTP 时可刷新生命周期/日期，有 CTP 时只补空缺。
+
+    TQ 是开仓限额日参数的唯一来源：非 None 即刷新，None 保留旧值（不清空）；
+    CTP 合并路径不写 open_* 列，因此 CTP 刷新后 TQ 开仓限额仍在。
+    """
+    for field in (
+        "upper_limit",
+        "lower_limit",
+        "open_limit",
+        "open_max_limit_order_volume",
+        "open_min_limit_order_volume",
+        "open_max_market_order_volume",
+        "open_min_market_order_volume",
+    ):
         value = getattr(record, field)
         if value is not None:
             setattr(row, field, value)
@@ -322,6 +343,11 @@ async def upsert_contract_masters(
             lower_limit=record.lower_limit,
             max_limit_order_volume=record.max_limit_order_volume,
             min_limit_order_volume=record.min_limit_order_volume,
+            open_limit=record.open_limit,
+            open_max_limit_order_volume=record.open_max_limit_order_volume,
+            open_min_limit_order_volume=record.open_min_limit_order_volume,
+            open_max_market_order_volume=record.open_max_market_order_volume,
+            open_min_market_order_volume=record.open_min_market_order_volume,
             margin_rate=record.margin_rate,
             raw=record.raw,
         )
@@ -354,6 +380,11 @@ async def upsert_contract_masters(
                     lower_limit=record.lower_limit,
                     max_limit_order_volume=record.max_limit_order_volume,
                     min_limit_order_volume=record.min_limit_order_volume,
+                    open_limit=record.open_limit,
+                    open_max_limit_order_volume=record.open_max_limit_order_volume,
+                    open_min_limit_order_volume=record.open_min_limit_order_volume,
+                    open_max_market_order_volume=record.open_max_market_order_volume,
+                    open_min_market_order_volume=record.open_min_market_order_volume,
                     margin_rate=record.margin_rate,
                     source=source,
                     source_ts=now,
@@ -389,6 +420,74 @@ async def get_contract_master(db: Any, symbol: str, contract: str) -> ContractMa
     """开启短会话查询单条合约主数据（管理/同步/诊断用）。"""
     async with db.session() as session:
         return await load_contract_master(session, symbol, contract)
+
+
+def validate_open_limits(
+    master: ContractMaster,
+    *,
+    contract: str,
+    price_type: str,
+    quantity: Decimal,
+    used_today: Decimal,
+) -> list[str]:
+    """校验 OPEN 单笔上限与当日累计 ``open_limit``；返回缺失字段名（不拒绝）。
+
+    口径：
+    - 单笔上限按最终指令 ``price_type`` 取字段：LIMIT 用
+      ``open_max_limit_order_volume``，MARKET 用 ``open_max_market_order_volume``；
+    - 执行器对带行情参考价的 MARKET 会先转成 LIMIT 追价再进入真实出口，
+      此时出口按 LIMIT 口径复核；无行情时 MARKET 原样提交，才按市价口径校验；
+      预检可能看到原始 MARKET 指令，最终以真实出口的最终指令为准；
+    - 当日累计按调用方汇总的 ``used_today``（账号+合约+交易日、仅 OPEN 尝试，
+      不含 NOT_SENT）加本次数量与 ``open_limit`` 比较；
+    - 单笔用 LIMIT 字段缺省时不校单笔；``open_limit`` 缺省时不校累计；
+      对应字段名加入返回列表，由调用方记录日志/attempt detail（缺失不拒绝）；
+    - ``open_min_*`` 仅入库保留，不在此强制校验；
+    - 超限抛 ``TradeGuardBlocked``：单笔 422 ``CONTRACT_OPEN_VOLUME_OUT_OF_BOUNDS``，
+      累计 409 ``CONTRACT_OPEN_LIMIT_EXCEEDED``。
+    """
+    missing: list[str] = []
+    quantity_value = Decimal(quantity)
+    used_value = Decimal(used_today)
+    price_type_text = str(price_type or "").strip().upper()
+    is_market = price_type_text == "MARKET"
+    volume_field = "open_max_market_order_volume" if is_market else "open_max_limit_order_volume"
+    volume_label = "市价开仓单笔上限" if is_market else "限价开仓单笔上限"
+    volume_limit = getattr(master, volume_field)
+    if volume_limit is None:
+        missing.append(volume_field)
+    elif quantity_value > Decimal(volume_limit):
+        raise TradeGuardBlocked(
+            "CONTRACT_OPEN_VOLUME_OUT_OF_BOUNDS",
+            f"交易保护：合约 {contract} 开仓单笔手数 {quantity_value} 超过{volume_label} {volume_limit} 手",
+            http_status=422,
+            context={
+                "contract": contract,
+                "price_type": price_type_text,
+                "quantity": str(quantity_value),
+                "limit": str(volume_limit),
+                "field": volume_field,
+            },
+        )
+    daily_limit = master.open_limit
+    if daily_limit is None:
+        missing.append("open_limit")
+    else:
+        new_total = used_value + quantity_value
+        if new_total > Decimal(daily_limit):
+            raise TradeGuardBlocked(
+                "CONTRACT_OPEN_LIMIT_EXCEEDED",
+                f"交易保护：合约 {contract} 当日累计开仓 {new_total} 手超过开仓限额 {daily_limit} 手",
+                http_status=409,
+                context={
+                    "contract": contract,
+                    "quantity": str(quantity_value),
+                    "used_today": str(used_value),
+                    "new_total": str(new_total),
+                    "open_limit": str(daily_limit),
+                },
+            )
+    return missing
 
 
 def validate_contract_master(
@@ -538,4 +637,5 @@ __all__ = [
     "parse_ctp_instrument_row",
     "upsert_contract_masters",
     "validate_contract_master",
+    "validate_open_limits",
 ]

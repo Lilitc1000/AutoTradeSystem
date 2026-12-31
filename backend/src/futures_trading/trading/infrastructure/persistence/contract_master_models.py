@@ -6,9 +6,10 @@
 - ``contract_masters`` 按 ``(symbol, contract)`` 唯一存一份合并后的合约主数据；
 - ``source`` 记录贡献来源（``CTP`` / ``TQ`` / ``CTP+TQ`` / 测试种子）；
 - ``source_ts`` 为最近一次来源采集时间，``updated_at`` 为本地写入时间；
-- ``raw`` 保存各来源最近原始载荷摘要（派生审计，可空）。
+- ``raw`` 保存各来源最近原始载荷摘要（派生审计，可空）；
+- ``open_*`` 为 TQ 提供的开仓限额日参数（CTP 不提供，CTP 合并时不清空）。
 
-CTP 是生命周期/日期权威源，TQ 补充涨跌停等日参数；合并规则在
+CTP 是生命周期/日期权威源，TQ 补充涨跌停/开仓限额等日参数；合并规则在
 ``application/execution/contract_master.py``，不在此模型层。
 """
 
@@ -60,6 +61,11 @@ class ContractMaster(Base):
     lower_limit: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
     max_limit_order_volume: Mapped[int | None] = mapped_column(Integer, nullable=True)
     min_limit_order_volume: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    open_limit: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
+    open_max_limit_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
+    open_min_limit_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
+    open_max_market_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
+    open_min_market_order_volume: Mapped[Decimal | None] = mapped_column(Numeric(20, 4), nullable=True)
     margin_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="TQ")
     source_ts: Mapped[datetime] = mapped_column(

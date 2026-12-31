@@ -26,6 +26,11 @@ def _row(**overrides: Any) -> dict[str, Any]:
         "volume_multiple": 10.0,
         "max_limit_order_volume": 500.0,
         "min_limit_order_volume": 1.0,
+        "open_limit": 10000.0,
+        "open_max_limit_order_volume": 1000.0,
+        "open_min_limit_order_volume": 2.0,
+        "open_max_market_order_volume": 200.0,
+        "open_min_market_order_volume": 1.0,
     }
     base.update(overrides)
     return base
@@ -86,6 +91,11 @@ def test_parse_tq_symbol_info_maps_fields_and_handles_missing() -> None:
             price_tick=float("nan"),
             volume_multiple=float("nan"),
             max_limit_order_volume=float("nan"),
+            open_limit=float("nan"),
+            open_max_limit_order_volume="",
+            open_min_limit_order_volume=0.0,
+            open_max_market_order_volume=float("nan"),
+            open_min_market_order_volume=-1.0,
         ),
         _row(
             instrument_id="ag2706",
@@ -111,6 +121,11 @@ def test_parse_tq_symbol_info_maps_fields_and_handles_missing() -> None:
     assert first.tick_size == Decimal("1.0") and first.multiplier == Decimal("10.0")
     assert first.upper_limit == Decimal("3500.0") and first.lower_limit == Decimal("3000.0")
     assert first.max_limit_order_volume == 500 and first.min_limit_order_volume == 1
+    assert first.open_limit == Decimal("10000.0")
+    assert first.open_max_limit_order_volume == Decimal("1000.0")
+    assert first.open_min_limit_order_volume == Decimal("2.0")
+    assert first.open_max_market_order_volume == Decimal("200.0")
+    assert first.open_min_market_order_volume == Decimal("1.0")
     assert first.raw and first.raw["instrument_id"] == "rb2705"
 
     second = records[1]
@@ -118,6 +133,9 @@ def test_parse_tq_symbol_info_maps_fields_and_handles_missing() -> None:
     assert second.is_trading is False and second.life_phase == LIFE_EXPIRED
     assert second.upper_limit is None and second.lower_limit is None
     assert second.tick_size is None and second.multiplier is None
+    assert second.open_limit is None and second.open_max_limit_order_volume is None
+    assert second.open_min_limit_order_volume is None and second.open_max_market_order_volume is None
+    assert second.open_min_market_order_volume is None
 
     third = records[2]
     assert third.expire_date == date(2026, 12, 29)
@@ -175,3 +193,54 @@ def test_collect_tq_contracts_batches_limits_and_skips_failed_batch(
 def test_cli_parser_accepts_dry_run_limit() -> None:
     args = script._build_parser().parse_args(["--dry-run", "--limit", "5"])
     assert args.dry_run is True and args.limit == 5
+
+
+def test_parse_tq_open_limits_numeric_strings_and_missing_keys() -> None:
+    """TQ open_* 解析：数字/字符串保留，NaN/空/非正数/缺失均转 None，不退化为旧字段。"""
+    row_with_values = _row(
+        instrument_id="CZCE.CF701",
+        exchange_id="CZCE",
+        product_id="CF",
+        open_limit="10000.0",
+        open_max_limit_order_volume=1000.0,
+        open_min_limit_order_volume="1.0",
+        open_max_market_order_volume=200.0,
+        open_min_market_order_volume=1.0,
+    )
+    row_with_bad = _row(
+        instrument_id="CZCE.AP701",
+        exchange_id="CZCE",
+        product_id="AP",
+        open_limit="",
+        open_max_limit_order_volume=float("nan"),
+        open_min_limit_order_volume=0.0,
+        open_max_market_order_volume=-1.0,
+        open_min_market_order_volume="not-a-number",
+    )
+    row_without_keys = {
+        key: value
+        for key, value in _row(
+            instrument_id="CZCE.CJ701",
+            exchange_id="CZCE",
+            product_id="CJ",
+        ).items()
+        if not key.startswith("open_")
+    }
+    records = script.parse_tq_symbol_info([row_with_values, row_with_bad, row_without_keys], today=date(2026, 12, 30))
+    assert [record.contract for record in records] == ["CF701", "AP701", "CJ701"]
+
+    good = records[0]
+    assert good.open_limit == Decimal("10000.0")
+    assert good.open_max_limit_order_volume == Decimal("1000.0")
+    assert good.open_min_limit_order_volume == Decimal("1.0")
+    assert good.open_max_market_order_volume == Decimal("200.0")
+    assert good.open_min_market_order_volume == Decimal("1.0")
+    # 既有 max/min_limit_order_volume（旧语义）独立于 open_*，仍按原字段解析。
+    assert good.max_limit_order_volume == 500 and good.min_limit_order_volume == 1
+
+    for record in records[1:]:
+        assert record.open_limit is None
+        assert record.open_max_limit_order_volume is None
+        assert record.open_min_limit_order_volume is None
+        assert record.open_max_market_order_volume is None
+        assert record.open_min_market_order_volume is None
