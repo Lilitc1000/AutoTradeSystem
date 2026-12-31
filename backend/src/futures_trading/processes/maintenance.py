@@ -162,6 +162,9 @@ ROLL_MAP_PATH = DATA_ROOT / "main_contract_history.json"
 # 每交易日 16:30 在 tq_stream 暂停窗口内同步 TQ 合约主数据（默认启用）。
 CONTRACT_MASTER_SYNC_ENV = "ATS_AUTO_CONTRACT_MASTER"
 CONTRACT_MASTER_SYNC_COMMAND = ["python3", "scripts/data/sync_contract_master.py", "--batch-size", "100"]
+# TQ 同步只读合约/行情信息，正常约 15s；独立 180s 上限避免 TQ 挂起把 tq_stream
+# 的暂停窗口拖到既有命令的 3600s，超时只告警并保留旧主数据。
+CONTRACT_MASTER_SYNC_TIMEOUT_SECONDS = 180.0
 # 历史 TDX 推断换月保留到 2026-12-09（TQ 1m 从 2026-12-10 起覆盖全 86 品种）；2026-12-10 起用 TQ mainmap 维护近期。
 ROLL_HISTORY_CUTOVER = "2026-12-10"
 
@@ -329,10 +332,10 @@ def _offset_label(offset: timedelta) -> str:
     return f"+{seconds // 60}m" if seconds % 60 == 0 else f"+{seconds}s"
 
 
-def _run(cmd: list[str]) -> bool:
+def _run(cmd: list[str], *, timeout: float = 3600) -> bool:
     logger.info("执行: %s", " ".join(cmd))
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, cwd="/workspace/backend")
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd="/workspace/backend")
         tail = (result.stdout or "").strip().splitlines()[-3:]
         for line in tail:
             logger.info("  %s", line)
@@ -776,19 +779,23 @@ def run_tq_recent_repair(
     return ok
 
 
-def run_tq_contract_master_sync(runner: Callable[[list[str]], bool] = _run) -> bool | None:
+def run_tq_contract_master_sync(runner: Callable[[list[str]], bool] | None = None) -> bool | None:
     """每交易日维护内同步 TQ 合约主数据（默认启用，关闭时返回 None）。
 
     复用既有 CLI：TQ API 拉取未下市期货并通过幂等 upsert 合并到
     ``contract_masters``（tick/乘数/到期/涨跌停/限仓字段）。在 tq_stream
-    暂停窗口内执行，失败只告警、保留旧主数据，不阻断其他维护步骤。
+    暂停窗口内执行，失败只告警、保留旧主数据，不阻断其他维护步骤；默认使用
+    独立 180s 超时，避免 TQ 挂起拖长 tq_stream 暂停窗口。
     """
     if not _env_switch(CONTRACT_MASTER_SYNC_ENV):
         logger.info("contract_master_tq=SKIP（%s 关闭）", CONTRACT_MASTER_SYNC_ENV)
         return None
     ok = False
     with contextlib.suppress(Exception):
-        ok = runner(list(CONTRACT_MASTER_SYNC_COMMAND))
+        if runner is None:
+            ok = _run(list(CONTRACT_MASTER_SYNC_COMMAND), timeout=CONTRACT_MASTER_SYNC_TIMEOUT_SECONDS)
+        else:
+            ok = runner(list(CONTRACT_MASTER_SYNC_COMMAND))
     if not ok:
         logger.warning("contract_master_tq=FAIL（TQ 合约主数据同步失败；保留旧主数据，不阻断后续维护，下一交易日重试）")
         return False
@@ -922,7 +929,7 @@ def daily_maintenance(
         results["backfill"] = runner(["python3", "scripts/data/backfill.py", "--with-secondary"])
         # 2.1) TQ 合约主数据（tick/乘数/到期/涨跌停）：利用暂停订阅窗口，
         #      失败只告警，保留旧主数据，不阻断后续维护。
-        run_tq_contract_master_sync(runner)
+        run_tq_contract_master_sync(None if runner is _run else runner)
     finally:
         # 3) 无论补缺成功与否都恢复实时推送
         control("resume")

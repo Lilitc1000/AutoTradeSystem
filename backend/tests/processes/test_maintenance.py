@@ -130,6 +130,27 @@ def test_tq_contract_master_sync_failure_and_runner_error_only_warn(
     assert any("contract_master_tq=FAIL" in rec.getMessage() for rec in caplog.records)
 
 
+def test_tq_contract_master_sync_default_runner_uses_bounded_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(maintenance.CONTRACT_MASTER_SYNC_ENV, raising=False)
+    calls: list[tuple[list[str], float]] = []
+
+    def fake_run(cmd: list[str], *, timeout: float = 3600) -> bool:
+        calls.append((cmd, timeout))
+        return True
+
+    monkeypatch.setattr(maintenance, "_run", fake_run)
+    assert maintenance.run_tq_contract_master_sync() is True
+    assert calls == [
+        (
+            ["python3", "scripts/data/sync_contract_master.py", "--batch-size", "100"],
+            maintenance.CONTRACT_MASTER_SYNC_TIMEOUT_SECONDS,
+        )
+    ]
+    assert maintenance.CONTRACT_MASTER_SYNC_TIMEOUT_SECONDS < 3600
+
+
 def test_tq_contract_master_sync_runs_after_backfill_in_pause_and_failure_does_not_block(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
