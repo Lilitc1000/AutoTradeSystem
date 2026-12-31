@@ -75,6 +75,9 @@ logger = logging.getLogger(__name__)
 ROLL_EVENTS_VALIDATED_PATH = DATA_ROOT / "roll_events_validated.json"
 # 占位 instance 不是真实成交归属：broker=柜台快照占位，account=账号级投影占位。
 _LOCAL_PLACEHOLDER_INSTANCES = frozenset({"broker", ACCOUNT_LEVEL_INSTANCE_ID})
+# 只有这些 instance_id 才是本系统人工单；其它 instance（策略实例，含已删除
+# 实例遗留的本地跟踪仓）不得计入 manual，否则混合/纯策略仓会被历史数据误判。
+_LOCAL_MANUAL_INSTANCES = frozenset({"", "manual"})
 # 保护单活动态（与设计 §8 一致）。
 PROTECTIVE_ACTIVE_STATUSES = ("ARMED", "TRIGGERED", "EXECUTING")
 
@@ -525,14 +528,13 @@ def _local_manual_qty(
     *,
     contract: str,
     direction: Direction,
-    strategy_instances: set[str],
 ) -> Decimal:
-    """本地成交投影中的手工仓数量（排除策略实例与占位 instance）。"""
+    """本地成交投影中的手工仓数量（只计人工单 instance）。"""
     total = ZERO
     for position in local:
         if position.contract != contract or position.direction != direction.value:
             continue
-        if position.instance_id in strategy_instances or position.instance_id in _LOCAL_PLACEHOLDER_INSTANCES:
+        if position.instance_id not in _LOCAL_MANUAL_INSTANCES:
             continue
         total += Decimal(position.quantity)
     return total
@@ -627,17 +629,14 @@ async def _build_candidate(
     yesterday = sum((Decimal(position.yesterday_quantity) for position in side), ZERO)
     avg = _position_avg(side)
 
-    strategy_instances: set[str] = set()
     strategy = ZERO
     blockers: list[str] = []
-    if ownership is not None:
-        strategy_instances.add(str(ownership.instance_id))
-        if Decimal(ownership.remaining_qty) > ZERO:
-            if ownership.contract != event.old_contract or ownership.direction != direction.value:
-                # 归属与柜台不一致：不把该 ownership 当策略仓，转人工（不猜测）。
-                blockers.append(BLOCK_OWNERSHIP_INCONSISTENT)
-            else:
-                strategy = Decimal(ownership.remaining_qty)
+    if ownership is not None and Decimal(ownership.remaining_qty) > ZERO:
+        if ownership.contract != event.old_contract or ownership.direction != direction.value:
+            # 归属与柜台不一致：不把该 ownership 当策略仓，转人工（不猜测）。
+            blockers.append(BLOCK_OWNERSHIP_INCONSISTENT)
+        else:
+            strategy = Decimal(ownership.remaining_qty)
 
     non_strategy = net - strategy
     if non_strategy < ZERO:
@@ -649,7 +648,6 @@ async def _build_candidate(
         local,
         contract=event.old_contract,
         direction=direction,
-        strategy_instances=strategy_instances,
     )
     if local_manual > non_strategy:
         blockers.append(BLOCK_LOCAL_TOTAL_EXCEEDS_BROKER)

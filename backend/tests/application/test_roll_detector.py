@@ -520,6 +520,8 @@ class TestDetection:
             [
                 _local_pos("manual", "2"),
                 _local_pos("strat-rb-1", "3", avg="3200"),
+                # 已删除/历史策略实例遗留的本地跟踪仓：不是手工仓，不得计入 manual。
+                _local_pos("strat-retired", "4", avg="2000"),
                 _local_pos("account", "7", avg="8888"),
                 _local_pos("broker", "9", avg="9999"),
             ],
