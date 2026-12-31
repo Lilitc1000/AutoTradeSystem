@@ -30,6 +30,7 @@ from ...account import ensure_instance_create
 from ..contract.dto import instance_brief, instance_dict, runtime_config_from_version, strategy_version_run_mode
 from ..contract.prepare import parse_subscriptions, plan_subscriptions, subscription_set
 from ..contract.schema import StrategyContractError
+from ..intent import instance_has_active_execution_in_session, release_instance_reservations_in_session
 from ..live.strategy_runtime_state import delete_runtime_state
 from ..universe import (
     create_instance_universe_state,
@@ -250,6 +251,13 @@ async def delete_instance(
                 instance_id=instance_id,
                 status=instance.status,
             )
+        if await instance_has_active_execution_in_session(session, instance_id=instance_id):
+            raise StrategyContractError(
+                409,
+                "INSTANCE_ACTIVE_EXECUTION",
+                "实例仍有活动订单、未完成发单或活动开仓意图，请等待成交/撤单收敛后再删除",
+                instance_id=instance_id,
+            )
         deleted_logs = int(
             (
                 await session.execute(select(func.count(StrategyLog.id)).where(StrategyLog.instance_id == instance_id))
@@ -269,6 +277,9 @@ async def delete_instance(
                 },
             )
         )
+        # 删除已停止且无活动执行的实例时释放纯占位 ownership；release 内部仍
+        # 复核活动订单/outbox，存在时保留占位，绝不提前释放。
+        await release_instance_reservations_in_session(session, instance_id=instance_id, actor=actor_name)
         await session.delete(instance)
         await session.flush()
     # 删除实例后清理 Redis 当前态/seq，避免残留键。

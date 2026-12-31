@@ -26,6 +26,7 @@ tests/application/test_strategy_instance_binding.py
 tests/application/test_account_switch.py
 tests/application/test_account_runtime.py
 tests/application/test_strategy_intent_service.py
+tests/application/test_strategy_ownership.py
 tests/application/test_equity_curve.py
 tests/application/test_protective_orders_oco.py
 tests/application/test_margin_risk.py

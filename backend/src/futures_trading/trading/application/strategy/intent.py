@@ -66,6 +66,10 @@ RISK_OUTBOX_NOT_DELIVERED = "OUTBOX_NOT_DELIVERED"
 # 避免实例永久停止/删除后 ownership 永久占位挡住其它实例。
 RESERVATION_RELEASE_REASON = "RESERVATION_RELEASED"
 AUDIT_RESERVATION_RELEASED = "strategy.ownership_reservation_released"
+# 仍可能产生新成交/占用预留的活动订单状态（与 execution 同口径）；
+# FILLED/CANCELLED/REJECTED 为终态历史行，不再阻塞纯占位释放。
+_ACTIVE_ORDER_STATUSES = ("PENDING", "SUBMITTED", "PARTIAL")
+_ACTIVE_OUTBOX_STATUSES = ("PENDING", "CLAIMED", "PUBLISHED")
 
 _INTENT_COLUMNS = (
     StrategyOrderIntent.intent_id,
@@ -166,7 +170,7 @@ async def cancel_intents_for_instance_in_session(
     )
     # intent 全部取消后，纯占位（无真实持仓）失去意义；不释放会让实例永久
     # 停止/删除后仍有 reserved_qty>0 行挡住其它实例（C5 后遗症）。
-    await _release_instance_reservations_in_session(session, instance_id=instance_id, actor=actor)
+    await release_instance_reservations_in_session(session, instance_id=instance_id, actor=actor)
     return cancelled
 
 
@@ -308,19 +312,20 @@ async def _cancel_intents_for_owner_in_session(
     return cancelled
 
 
-async def _release_instance_reservations_in_session(
+async def release_instance_reservations_in_session(
     session: AsyncSession,
     *,
     instance_id: str,
     actor: str,
 ) -> int:
-    """释放本实例“纯占位”ownership（reserved>0、无真实持仓、从未发过单）。
+    """释放本实例“纯占位”ownership（reserved>0、无真实持仓、无活动订单/outbox）。
 
-    保守边界（防 C5 事故重演）：只有该 ``(instance, symbol)`` **没有任何
-    订单行、也没有任何活动策略 outbox（含 PUBLISHED 在途）** 时才释放——
-    未投递的占位属于这种；有单/在途的行必须保留，等成交回写或恢复
-    收敛，提前释放会让其它实例抢同一 ``(account, symbol)``。
-    真实持仓（``remaining_qty>0``）与仍有活动 OPEN intent 的占位一律不动。
+    停止/删除/恢复共用口径：``remaining_qty==0`` 且无活动 OPEN intent；
+    仅当同 ``(instance, symbol)`` 仍有活动订单（PENDING/SUBMITTED/PARTIAL）
+    或活动策略 outbox（PENDING/CLAIMED/PUBLISHED，含在途 PUBLISHED）时保留。
+    已成交/已撤/已拒的**历史终态订单**不再阻塞释放——它们不可能再产生新成交，
+    长期占位会把同账号同品种永久锁死。真实持仓（``remaining_qty>0``）与仍有
+    活动 OPEN intent 的占位一律不动。
     """
     active_open = (
         select(StrategyOrderIntent.intent_id)
@@ -352,17 +357,18 @@ async def _release_instance_reservations_in_session(
     now = datetime.now(UTC)
     count = 0
     for row in candidates:
-        has_order = await session.scalar(
+        has_active_order = await session.scalar(
             select(
                 select(Order.id)
                 .where(
                     Order.instance_id == instance_id,
                     Order.symbol == row.symbol,
+                    Order.status.in_(_ACTIVE_ORDER_STATUSES),
                 )
                 .exists()
             )
         )
-        if has_order:
+        if has_active_order:
             continue
         has_active_outbox = await session.scalar(
             select(
@@ -396,6 +402,56 @@ async def _release_instance_reservations_in_session(
             )
         )
     return count
+
+
+async def instance_has_active_execution_in_session(
+    session: AsyncSession,
+    *,
+    instance_id: str,
+) -> bool:
+    """实例是否仍有可能改变持仓/产生新单的执行（删除前必须为 False）。
+
+    包含活动 OPEN intent、活动订单与活动策略 outbox（含在途 PUBLISHED）：
+    删除实例后这些执行若继续，ownership 预留/成交将失去归属，形成孤儿。
+    已成交/已撤/已拒历史订单不影响删除。
+    """
+    active_open = await session.scalar(
+        select(
+            select(StrategyOrderIntent.intent_id)
+            .where(
+                StrategyOrderIntent.instance_id == instance_id,
+                StrategyOrderIntent.action == "OPEN",
+                StrategyOrderIntent.status.in_(INTENT_ACTIVE_STATUSES),
+            )
+            .exists()
+        )
+    )
+    if active_open:
+        return True
+    active_order = await session.scalar(
+        select(
+            select(Order.id)
+            .where(
+                Order.instance_id == instance_id,
+                Order.status.in_(_ACTIVE_ORDER_STATUSES),
+            )
+            .exists()
+        )
+    )
+    if active_order:
+        return True
+    active_outbox = await session.scalar(
+        select(
+            select(OrderOutbox.id)
+            .where(
+                OrderOutbox.instance_id == instance_id,
+                OrderOutbox.source == STRATEGY_SOURCE,
+                OrderOutbox.status.in_(_ACTIVE_OUTBOX_STATUSES),
+            )
+            .exists()
+        )
+    )
+    return bool(active_outbox)
 
 
 async def converge_intents_for_terminal_outbox_in_session(
@@ -567,4 +623,6 @@ __all__ = [
     "cancel_open_intents_for_account",
     "cancel_open_intents_for_account_in_session",
     "converge_intents_for_terminal_outbox_in_session",
+    "instance_has_active_execution_in_session",
+    "release_instance_reservations_in_session",
 ]
