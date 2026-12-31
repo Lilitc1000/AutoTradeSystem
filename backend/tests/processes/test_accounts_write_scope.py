@@ -123,8 +123,17 @@ class _FakeCtx:
         return _FakeProcess(**kwargs)
 
 
-def _fake_runner(q: Any, cmd_q: Any, config: Any, contracts: list[str], lifetime: Any, mode: str) -> None:
+def _fake_runner(
+    q: Any,
+    cmd_q: Any,
+    config: Any,
+    contracts: list[str],
+    lifetime: Any,
+    mode: str,
+    query_q: Any,
+) -> None:
     """Fake CTP worker：立即 READY 并保持存活直到被终止。"""
+    del query_q
     _PROBE_CALLS["account_ids"].append(int(config.user_id.rsplit("-", 1)[-1]))
     q.put({"type": "ready", "front_id": 1, "session_id": 2})
     try:

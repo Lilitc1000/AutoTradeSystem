@@ -40,6 +40,7 @@ def _account(account_id: int, owner_id: int) -> models.TradeAccount:
         owner_id=owner_id,
         name=f"acct-{account_id}",
         broker_id="9999",
+        environment="SIM",
         user_id=f"ctp-{account_id}",
         encrypted_password="x",
         app_id="",
