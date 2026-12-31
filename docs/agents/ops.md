@@ -101,7 +101,11 @@
   `up -d` 不会重建，漏掉会导致“镜像已更新但交易网关仍跑旧代码”。
   重建后核对各进程启动时间晚于源码 mtime，并检查 `/healthz` 与心跳。
   验证：`docker exec devcontainer-maintenance-1 python3 -c "import <新依赖>"`
-- migration：alembic；生产库升级后重启 api_dashboard
+- **migration（含 2026-12-31 合约主数据迁移）**：先按「备份与恢复」做 `pg_dump -Fc` 并校验可读；`cd backend && alembic upgrade head`（或容器内等价路径）→ `alembic current` 确认唯一 head（当前合约主数据链 `a4b5c6d7e8f9 → b5c6d7e8f9a0 → c6d7e8f9a0b2`）→ 重启 `api_dashboard`、`trade_gateway`、`maintenance`（新列/后台合约刷新生效；常驻进程不重载）→ 核对进程启动时间晚于源码 mtime、`/healthz`、`trade_gateway` 日志无合约刷新错误。迁移后首次 CTP resync/TQ 同步会回填 `open_limit`/可见性时间；新增迁移测试见 `regression-mig.txt`。
+- **发布清单 / 日志脱敏扫描（2026-12-31）**：
+  - `bash scripts/agent/release_manifest.sh [输出路径]`：只读生成 `release-manifest.json`（git branch/commit/dirty、alembic 版本、关键容器镜像/RepoDigests、healthz）；默认写 `backend/data/acceptance/<YYYYMMDD>/release-manifest.json`。
+  - `python3 scripts/agent/log_redact_check.py [--containers ...] [--files ...] [--lines 5000] [--json-out ...]`：扫描 DB/Redis URL 凭据、私钥、password/auth_code/token/secret 赋值、Authorization 头；只输出计数/脱敏片段，命中退出 1，可扫描 `logs.sh` 输出文件；**不是运行时脱敏**，导出证据前必须跑一遍。
+  - 两者当前按 dev 容器名/本地 `autotrade` 库假定；生产使用前按部署环境适配并复核输出无凭据。
 - Windows 侧执行命令先 `export MSYS_NO_PATHCONV=1`，用 `ats.py exec`；`docker cp` 必须在 WSL 内执行
 - 滚动重建时 tq_stream 短暂断连自动重订阅、行情短暂中断属**正常现象**，勿误报
 - **主机 / WSL / 云实例重启后的项目栈恢复（2026-12-15 修订）**：适用于 Docker daemon、WSL、宿主机或云服务器重启；前提是 `.devcontainer/.env`、`backend/data` 与 PG/Redis 数据卷仍在，**不要删除项目 volumes**。恢复顺序：
@@ -143,6 +147,30 @@
 pg_dump -Fc -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /workspace/backend/data/backups/<name>.dump
 pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
 ```
+
+**恢复演练（2026-12-31，dev/scratch 库；不得覆盖 `autotrade`）**
+```bash
+# 1) 备份并校验（凭据只引用环境变量）
+pg_dump -Fc -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /workspace/backend/data/backups/<name>.dump
+pg_restore -l /workspace/backend/data/backups/<name>.dump >/dev/null
+sha256sum /workspace/backend/data/backups/<name>.dump
+# 2) 新建 scratch 库并恢复（库名必须非 autotrade；先确认不存在）
+createdb -h db -U "$POSTGRES_USER" autotrade_restore_drill
+pg_restore --no-owner -h db -U "$POSTGRES_USER" -d autotrade_restore_drill /workspace/backend/data/backups/<name>.dump
+# 3) 核对关键表计数/样本与迁移版本（orders/trade_order_attempts/audit_log/risk_events/contract_masters）
+psql -h db -U "$POSTGRES_USER" -d autotrade_restore_drill -Atc "select version_num from alembic_version;"
+psql -h db -U "$POSTGRES_USER" -d autotrade_restore_drill -Atc "select (select count(*) from orders), (select count(*) from trade_order_attempts), (select count(*) from audit_log), (select count(*) from risk_events), (select count(*) from contract_masters);"
+# 4) 清理 scratch 库
+dropdb -h db -U "$POSTGRES_USER" autotrade_restore_drill
+```
+恢复后至少核对 `orders`、`trade_order_attempts`、`audit_log`、`risk_events`、`contract_masters` 与 `alembic_version`；保留 dump/SHA/比对输出作为 TC-22 证据。禁止把恢复库当生产库继续交易或覆盖 `autotrade`。
+
+### 当前运维已知限制（2026-12-31）
+
+- 运行时服务仍用 `autotrade`（owner/superuser）连接，`audit_log/risk_events/trade_order_attempts` 的 UPDATE/DELETE 权限未在 DB 层收回；最小权限 `autotrade_app` 角色（attempts 仅允许 `status/last_error/updated_at` 列级更新）尚未切换。切换前 TC-19 第 3 步不能标 PASS，只能记为风险接受并明确 owner。
+- 离机/异地备份、定时备份与保留策略未在仓库内固化；本文件只给命令与演练步骤，生产按运维制度执行并定期恢复演练。
+- 生产 NTP/漂移告警、TLS 终止与 `WEB_COOKIE_SECURE=true`、公网端口/防火墙、外部通知/值班、旧镜像回滚演练均属生产运维；dev compose 绑定 0.0.0.0 且 `web_cookie_secure` 默认 False，不能当生产安全基线。
+- `release_manifest.sh`/`log_redact_check.py` 为 dev 工具（容器名/库名固定）；生产使用前需适配并复核输出无凭据。
 
 ## 一次性修复脚本（临时资产）
 

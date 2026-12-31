@@ -34,6 +34,8 @@
 
 耗时以**实测**为准；回归集文件数变化超过 10% 时重测并更新本表，不允许为对齐数字删/跳过测试。
 环境：devcontainer app 容器（16 vCPU）、串行执行、`ATS_TEST_DATABASE_URL` 指向 `autotrade_test`。
+- **非 root 运行器 / 数据目录门禁（2026-12-31）**：`scripts/agent/common.sh` 的 docker 模式使用 `docker exec -u 1000:1000 -e HOME=/home/vscode`；`test.sh` 结束检查 `backend/data` 是否存在 root 属主文件，发现即非零退出并提示 `sudo chown -R autotoll:autotoll backend/data`。禁止用 root 跑 pytest/验证脚本；`docker exec -u root` 仅限明确的一次性清理（如修复历史 root 文件）并需说明。
+- **维护测试隔离（2026-12-31）**：`tests/processes/maintenance_fakes.py` 的 autouse fixture 将 `ROLL_MAP_PATH`、`DERIVED_CONSISTENCY_REPORT_DIR` 与 `write_maintenance_marker` 重定向到 `tmp_path`；`test_maintenance_consistency.py` 另行隔离一致性报告目录。单测不得写仓库 `backend/data/universe/maintenance_finalized.json` 或 `backend/data/acceptance/*` 的报告；root 属主污染由 test.sh 门禁拦截。
 
 | 层级 | 命令 | 用例数（collected） | 实测耗时 | 测量日期 |
 |---|---|---|---|---|
@@ -61,6 +63,7 @@
 > 迁移测试默认**进程内**执行 alembic（`tests/persistence/conftest.py`），子进程 710ms/次 → 进程内 31ms：
 > `mig` 624s → 412s。验证 CLI 输出文本或跨进程隔离的模块用 `ALEMBIC_SUBPROCESS_ONLY = True` 豁免。
 > 并行前置条件：补齐 `mark.db` 标记（411 个连库用例目前仅 33 个标记），见 `docs/backlog.md`。
+> **共享库串行与迁移 head（2026-12-31）**：`r0f` 与 `run_e2e.sh` 共享 `autotrade_test`，严禁并行；E2E 前 `DROP SCHEMA public CASCADE` 会摧毁并行 pytest。当前迁移 head 为 `c6d7e8f9a0b2`（`a4b5c6d7e8f9 → b5c6d7e8f9a0 → c6d7e8f9a0b2`）；新增迁移测试 `test_contract_master_open_limits_migration.py`、`test_contract_master_visibility_migration.py` 已登记 `regression-mig.txt`，`test_contract_master_migration.py` 随之覆盖新 head。
 
 - 当前发布期验收以 `docs/features/requirements/current.md` 叶子项为单位；只有 test 可标 `VERIFIED_DONE`。
 - E2E-MOCK 不能作为 VERIFIED_DONE 证据；用户可见需求必须有真实页面/截图/操作证据。
@@ -309,6 +312,7 @@ curl -s -c /tmp/ats_cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
 | `MIG` | 迁移与降级验证（`persistence/*_migration.py` + 降级测试如 `test_account_scope_downgrade.py`，列表见 `regression-mig.txt`） | `bash scripts/agent/test.sh mig`；另按需做 dev 库 `alembic upgrade head && alembic current`、测试库升级，有 downgrade 则验证 `downgrade -1` 后重新升级 |
 
 - 通过标准：R0/R1 = `0 failed, 0 error`（跳过用例必须列出并说明原因）；R2 = vue-tsc 退出码 0 且指定 E2E 全绿
+- **2026-12-31 新增/变更回归登记**：r1a — `tests/application/test_strategy_ownership.py`、`test_sync_contract_master.py`、`test_order_projection.py`、`test_roll_detector.py`、`test_execution.py`、`test_contract_master.py`；r1b — `tests/processes/test_trade_guard.py`、`tests/application/test_dry_run_sample_prices.py`、`test_trade_gateway_broker_reject.py`、`test_trade_gateway_contract_master.py`、`test_trade_gateway_contract_refresh.py`、`test_trade_gateway_resync.py`；r1c — `tests/infrastructure/test_ctp_mapping.py`；mig — `test_contract_master_open_limits_migration.py`、`test_contract_master_visibility_migration.py`。新增交易测试必须同步登记对应 `regression-r1a/b/c.txt`；迁移/降级测试只进 `regression-mig.txt`，不在 R1 重复跑。
 - **R1 维护纪律**：新增交易相关测试文件必须同步加入 `scripts/agent/regression-r1a/b/c.txt`
   的对应分组，否则回归是假绿（已踩过）
 - **MIG 维护纪律**：`tests/persistence/*_migration.py` 与降级测试（`test_*_downgrade.py`）统一登记在
