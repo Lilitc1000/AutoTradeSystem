@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, case, func, literal, select, update
+from sqlalchemy import and_, case, func, literal, null, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -229,7 +229,27 @@ async def upsert_order(session: AsyncSession, record: dict[str, Any]) -> int:
                 (_status_rank(excluded.status) >= _status_rank(Order.status), excluded.status),
                 else_=Order.status,
             ),
-            "reject_reason": func.coalesce(excluded.reject_reason, Order.reject_reason),
+            # 占位标记只属于尚未下发且未进入终态的占位行：订单一旦推进到
+            # SUBMITTED/PARTIAL/FILLED/CANCELLED 等非 REJECTED 状态，
+            # 旧行或迟到投影里的占位标记都不得继续保留（否则成交/撤单记录
+            # 长期携带“idempotency_reservation”噪声，人工误以为仍被预留阻塞）。
+            # 真实拒单原因照旧保留：旧值为真实原因或无旧值时按非空优先合并。
+            "reject_reason": func.coalesce(
+                case(
+                    (excluded.reject_reason == RESERVATION_REASON, null()),
+                    else_=excluded.reject_reason,
+                ),
+                case(
+                    (
+                        and_(
+                            excluded.status != "REJECTED",
+                            Order.reject_reason == RESERVATION_REASON,
+                        ),
+                        null(),
+                    ),
+                    else_=Order.reject_reason,
+                ),
+            ),
             "order_ref": func.coalesce(excluded.order_ref, Order.order_ref),
             "front_id": func.coalesce(excluded.front_id, Order.front_id),
             "session_id": func.coalesce(excluded.session_id, Order.session_id),

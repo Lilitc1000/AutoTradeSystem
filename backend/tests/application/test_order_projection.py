@@ -240,6 +240,52 @@ async def test_idempotency_reservation_merges_with_submit_projection(
         assert rows[0].status == "SUBMITTED"
 
 
+async def test_reservation_placeholder_reason_clears_when_order_progresses(
+    db: Database,
+) -> None:
+    """占位 reject_reason 在订单推进到非 REJECTED 状态后清除，真实拒单原因保留。"""
+    record = _record(
+        order_id="ord-res-progress",
+        idempotency_key="key-res-progress",
+        order_ref=None,
+        front_id=None,
+        session_id=None,
+        status="PENDING",
+        reject_reason=RESERVATION_REASON,
+    )
+    assert await claim_order_idempotency(record) is True
+    await persist_order_record({**record, "order_ref": "101", "status": "SUBMITTED"})
+    await persist_order_record(
+        {
+            **record,
+            "order_ref": "101",
+            "status": "FILLED",
+            "filled_quantity": "3",
+        }
+    )
+    async with db.session() as session:
+        row = (await session.execute(select(models.Order))).scalars().one()
+    assert row.status == "FILLED"
+    assert row.reject_reason is None
+
+    await persist_order_record(
+        {
+            **record,
+            "order_id": "ord-real-reject",
+            "idempotency_key": "key-real-reject",
+            "order_ref": "102",
+            "status": "REJECTED",
+            "reject_reason": "CTP 拒单（资金不足）",
+        }
+    )
+    async with db.session() as session:
+        rejected = (
+            await session.execute(select(models.Order).where(models.Order.order_id == "ord-real-reject"))
+        ).scalar_one()
+    assert rejected.status == "REJECTED"
+    assert rejected.reject_reason == "CTP 拒单（资金不足）"
+
+
 async def test_idempotency_reservation_rejects_duplicate_key_and_observes(
     db: Database,
 ) -> None:
