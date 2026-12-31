@@ -134,6 +134,8 @@ describe("交易保护错误文案", () => {
       ["CONTRACT_EXPIRED", "该合约已到期", "换月到未到期合约"],
       ["LIMIT_PRICE_OUT_OF_BOUNDS", "限价超出合约涨跌停范围", "调整限价"],
       ["CONTRACT_ORDER_VOLUME_OUT_OF_BOUNDS", "报单手数超出合约允许范围", "调整后重试"],
+      ["CONTRACT_OPEN_VOLUME_OUT_OF_BOUNDS", "报单手数超过合约开仓单笔上限", "减少开仓数量"],
+      ["CONTRACT_OPEN_LIMIT_EXCEEDED", "当日累计开仓数量达到合约限额", "下一交易日"],
       ["CONTRACT_MASTER_UNAVAILABLE", "合约主数据暂不可用，无法校验", "刷新合约主数据"],
     ];
     for (const [code, title, hint] of cases) {
