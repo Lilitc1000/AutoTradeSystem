@@ -570,6 +570,10 @@ async def consume_outbox_order(
             "instance_id": command.instance_id,
             "signal_id": command.signal_id,
             "account_id": command.account_id,
+            # 策略 intent 回写依赖 order_id；与 OUTBOX ACK 回执保持同口径，
+            # 不能用 signal_id 代替（同一 intent 可能有多条腿/多轮订单）。
+            "order_id": row.order_id,
+            "idempotency_key": command.idempotency_key,
             "status": "FILLED" if result.completed else "PARTIAL",
             "requested": str(result.requested),
             "filled": str(result.filled),

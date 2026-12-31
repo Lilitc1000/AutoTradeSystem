@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -398,3 +399,39 @@ async def test_long_or_control_broker_reason_is_sanitized_before_publish_and_eve
     audits = await _audit_logs(db)
     assert risks[0].detail["reject_reason"] == payload["reject_reason"]
     assert audits[0].detail["reject_reason"] == payload["reject_reason"]
+
+
+async def test_cancelled_order_publishes_terminal_status_once_for_intent(
+    reject_db: tuple[Database, int],
+) -> None:
+    """撤单终态必须带真实 order_id 发布一次，供策略 intent 收敛（无成交时）。"""
+    db, account_id = reject_db
+    order_id = f"si-strat-{uuid.uuid4().hex[:12]}"
+    record = _record(
+        account_id,
+        order_id=order_id,
+        status="CANCELLED",
+        reject_reason=None,
+        order_ref="108",
+        instance_id="si-strat",
+        signal_id="intent-cancel",
+    )
+    bus = RecordingBus()
+    gateway = _gateway(bus)
+
+    await gateway._process_order_record(record)
+    await gateway._process_order_record(record)
+
+    events = [payload for channel, payload in bus.published if channel == "trade.order.status"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["status"] == "CANCELLED"
+    assert event["order_id"] == order_id
+    assert event["signal_id"] == "intent-cancel"
+    assert event["instance_id"] == "si-strat"
+    assert event["account_id"] == account_id
+    assert event["filled"] == event["filled_quantity"]
+    assert Decimal(event["filled"]) == 0
+    assert Decimal(event["requested"]) == 1
+    assert len([p for channel, p in bus.published if channel == f"trade.order.status.acct.{account_id}"]) == 1
+    assert not [p for _channel, p in bus.published if p.get("status") == "REJECTED"]

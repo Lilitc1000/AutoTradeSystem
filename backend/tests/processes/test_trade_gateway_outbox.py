@@ -337,6 +337,8 @@ async def test_outbox_message_executes_once_and_acks(
     assert stored.result_code == "EXECUTED"
     statuses = [item for _c, item in bus.published]
     assert statuses[0]["status"] == "FILLED"
+    assert statuses[0]["order_id"] == row.order_id
+    assert statuses[0]["idempotency_key"] == row.idempotency_key
 
 
 async def test_terminal_outbox_message_only_replays_status(

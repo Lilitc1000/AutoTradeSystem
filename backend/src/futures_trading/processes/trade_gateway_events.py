@@ -41,6 +41,7 @@ class _EventsBase:
     _stopping: bool
     _bus: Any
     _broker_reject_notified: set[str]
+    _cancel_notified: set[str]
     _order_record_queue: asyncio.Queue[dict[str, Any]] | None
     _log_throttled_at: dict[str, float]
 
@@ -158,6 +159,10 @@ class EventsMixin(_EventsBase):
             await self._notify_broker_reject(record)
         except _REJECT_EVENT_FAILURES as exc:
             self.logger.warning("柜台拒单通知处理失败 order_id=%s: %s", record.get("order_id"), exc)
+        try:
+            await self._notify_order_cancelled(record)
+        except _REJECT_EVENT_FAILURES as exc:
+            self.logger.warning("订单撤销通知处理失败 order_id=%s: %s", record.get("order_id"), exc)
 
     async def _notify_broker_reject(self, record: dict[str, Any]) -> None:
         """真实柜台拒单 → 账号作用域回执 + BROKER_REJECTED 风险/审计。
@@ -218,6 +223,40 @@ class EventsMixin(_EventsBase):
             "reject_reason": reason or None,
         }
         self.logger.warning("真实柜台拒单 order_id=%s account_id=%s", row.order_id, account_id)
+        await safe_publish_status(self._bus, payload, self.logger)
+
+    async def _notify_order_cancelled(self, record: dict[str, Any]) -> None:
+        """订单终态 CANCELLED → 发布 trade.order.status，供策略 intent 收敛。
+
+        策略单被用户/系统撤单且未成交时，没有 trade.fill 可收敛 intent；
+        CTP 订单回报落库后必须把带 order_id 的 CANCELLED 回执发给策略。
+        同一 order_id 只通知一次；其它终态（FILLED 由成交链、REJECTED 由拒单链）
+        不在此重复发布。
+        """
+        if str(record.get("status") or "").upper() != "CANCELLED":
+            return
+        order_id = str(record.get("order_id") or "").strip()
+        if not order_id or order_id in self._cancel_notified:
+            return
+        async with database.session() as db_session:
+            row = (await db_session.execute(select(Order).where(Order.order_id == order_id))).scalar_one_or_none()
+        if row is None or str(row.status or "").upper() != "CANCELLED":
+            return
+        self._cancel_notified.add(order_id)
+        account_id = int(row.account_id) if row.account_id is not None else None
+        payload: dict[str, Any] = {
+            "status": "CANCELLED",
+            "contract": row.contract,
+            "symbol": row.symbol,
+            "instance_id": row.instance_id,
+            "signal_id": row.signal_id,
+            "account_id": account_id,
+            "order_id": row.order_id,
+            "filled": str(row.filled_quantity),
+            "filled_quantity": str(row.filled_quantity),
+            "requested": str(row.quantity),
+            "msg": "订单已撤销",
+        }
         await safe_publish_status(self._bus, payload, self.logger)
 
     async def _persist_broker_reject_events(self, row: Order, detail: dict[str, Any]) -> None:
