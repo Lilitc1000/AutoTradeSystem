@@ -67,7 +67,8 @@ run_in_env() {
   local mode="$1" cmd="$2"
   case "$mode" in
     container) bash -lc "$cmd" ;;
-    docker) docker exec devcontainer-app-1 bash -lc "$cmd" ;;
+    # 测试/验证必须以工作区属主（uid 1000）运行，禁止 root 写 backend/data 或缓存。
+    docker) docker exec -u 1000:1000 -e HOME=/home/vscode devcontainer-app-1 bash -lc "$cmd" ;;
     ats) python3 "$ROOT/scripts/dev/ats.py" exec "$cmd" ;;
     local) bash -lc "$cmd" ;;
     *) echo "未知执行环境: $mode" >&2; return 2 ;;

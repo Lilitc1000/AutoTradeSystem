@@ -243,6 +243,7 @@ grep -rn "except Exception" src/futures_trading --include=*.py | grep -v "noqa: 
 - 脚本统一 644：chmod +x 会让 WSL 侧 git 显示 modified，以 WSL 侧 `git status` 为准
 - `docker cp` 必须在 WSL 里执行（Git Bash 侧无 docker CLI，会静默失败）
 - sshd 不继承 compose env：ats.py exec 已自动 source `.devcontainer/.env`
+- 测试/验证统一走 `scripts/agent/test.sh`（docker 模式为 `docker exec -u 1000:1000`），禁止以 root 写 `backend/data`；test.sh 发现 root 属主文件会报错，清理用 `sudo chown -R autotoll:autotoll backend/data`
 
 ## 依赖变更（pyproject.toml 改动必读）
 

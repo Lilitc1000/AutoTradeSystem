@@ -116,6 +116,12 @@ if grep -q 'warnings summary' "$LOG"; then
   echo "[gate] 能修则修；第三方不可修须在 backend/pyproject.toml 定向过滤并注明原因（docs/agents/test.md）" >&2
   if [ "$rc" -eq 0 ]; then rc=1; fi
 fi
+ROOT_OWNED_DATA="$(find "$ROOT/backend/data" -xdev -uid 0 -print -quit 2>/dev/null || true)"
+if [ -n "$ROOT_OWNED_DATA" ]; then
+  echo "[gate][error] backend/data 出现 root 属主文件（测试/验证不得以 root 写入）: $ROOT_OWNED_DATA" >&2
+  echo "[gate] 清理：sudo chown -R autotoll:autotoll backend/data；通过 scripts/agent/test.sh（docker -u 1000）运行测试" >&2
+  if [ "$rc" -eq 0 ]; then rc=1; fi
+fi
 print_tail "$LOG" "$rc"
 
 if [ -n "$EVIDENCE" ]; then
