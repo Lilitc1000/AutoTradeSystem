@@ -221,7 +221,9 @@ dropdb -h db -U "$POSTGRES_USER" autotrade_restore_drill
    看到周末仍有 `close_retry=OK` 即说明 maintenance 未更新到含该门禁的代码。
 5. **健康检查覆盖**：`/healthz` 只覆盖 **db + redis + 5 个进程心跳**
    （md_gateway / strategy_core / trade_gateway / backtest_worker / settlement_fetcher）；**tq_stream / maintenance /
-   api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验
+   api_dashboard 无心跳**，healthz 绿不代表它们正常——这三者必须用容器状态、进程与日志单独核验。
+   **trade_gateway 心跳现在包含 DB 依赖**：心跳循环每轮以 2s 超时探测 PostgreSQL，DB 不可达时立即删除其心跳 key；
+   `/healthz` 会显示 `trade_gateway=false`、`status=degraded`（即使进程仍存活）。DB 恢复后下一轮心跳自动重建。
 6. **存储**：磁盘占用（`backend/data/bars/`、`backend/data/backtest/`）；parquet 写入已用
    原子写根治 PermissionError；**lifecycle 只清 `backend/data/bars/min1`（保留 7 天），
    不清 `1m` 主历史**（模块 docstring 的「tick/1m 清理」是旧描述）

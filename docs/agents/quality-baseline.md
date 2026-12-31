@@ -208,6 +208,25 @@
 - 确需超限：由 architect 出 1 页设计（拆分计划 + 移除条件），写入 `baseline/file_size.json` 例外；
 - 禁止把业务代码挪到 `tests/` 或注释掉来规避体量规则。
 
+**2026-12-31 体量门禁优化（全合约收口批次）**：
+
+- **判定规则**：`check` 默认以 `--base HEAD` 比较；按 `--base origin/dev` 检查整条未推送分支时，
+  分支中新建的大文件会被当作“新增文件”，被改文件则按整分支净增判定，这是当前 12 条 fail 的来源。
+- **历史超限冻结（`legacy`）**：`baseline/file_size.json` 新增 `legacy` 清单，登记一次性接收的
+  历史超限文件当前行数上限；后续这些文件**只能持平/缩小**，不得继续增长，否则 fail。新增豁免只能通过
+  `python3 scripts/quality/file_size.py baseline --scope backend --update --reason <原因> --accept-existing --base origin/dev`
+  显式生成（`--accept-existing` 仅作迁移接收，正常更新不得使用）。本次接收 12 条（3 个新增大文件 + 9 个净增超限文件）。
+- **Python 定义数上限**：`backend/src` Python 文件按 AST 统计函数/异步函数/类定义（含嵌套）；
+  `>= 60` WARN、`>= 80` FAIL，防止在一个文件内不断堆小方法而仅靠总行数看不出来。
+  新增文件仍按 600/800 行；被改文件仍按净增 +100；`legacy`/`frozen` 文件已由行数上限冻结，不再叠加定义数检查。
+- **推荐用法**：PR/分支验收使用 `python3 scripts/quality/file_size.py check --scope backend --base origin/dev`
+  （或 `bash scripts/quality/ratchet.sh backend --base origin/dev`）；提交前可用 `--staged`。
+  注：`ratchet.sh backend --base origin/dev` 同时会按分支累计检查 noqa/typeignore/test-helpers/duplication，
+  这些指标若历史累积超基线需独立处理，不与 file_size 混为一谈。
+- **CI 已接入分支判定**：`.github/workflows/ci.yml` 的 backend/frontend job 使用 `fetch-depth: 0`，
+  在 `pull_request`（base SHA）与 `push`（previous SHA）事件中单独运行 `file_size.py check --scope ... --base`；
+  pre-push 默认仍为 `--base HEAD`，推送前建议本地按 origin/dev 手工跑一次 file_size 分支检查。
+
 ### 3.4 目录 / DDD 目标地图（不一次性搬迁）
 
 **后端**：目标逻辑边界沿用 `architecture.md §2/§4`，本文不重新发明：

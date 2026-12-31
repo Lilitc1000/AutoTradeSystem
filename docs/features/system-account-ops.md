@@ -67,7 +67,7 @@
 ### 运维与数据
 
 - **对账状态 TTL 与平仓快照阈值不同（120s vs 180s，设计如此）**：`trade:reconcile:<id>` 与 `block` 键 TTL 120s（`trade_gateway.py` `_write_reconcile_status`），手动平仓快照阈值 180s（`manual_order.py`）；键消失后同样 fail-closed，180s 只能覆盖快照存在期。`ops.md` 已按 120s/180s 区分修正。
-- **`/healthz` 覆盖不全**：只检查 db/redis + 5 个进程心跳（`md_gateway`/`strategy_core`/`trade_gateway`/`backtest_worker`/`settlement_fetcher`）；`tq_stream`、`maintenance`、`api_dashboard` 不在心跳列表；无外部告警通道（`api_dashboard.py:49、89-112`）。
+- **`/healthz` 覆盖不全**：只检查 db/redis + 5 个进程心跳（`md_gateway`/`strategy_core`/`trade_gateway`/`backtest_worker`/`settlement_fetcher`）；`tq_stream`、`maintenance`、`api_dashboard` 不在心跳列表；无外部告警通道（`api_dashboard.py:49、89-112`）。`trade_gateway` 心跳已包含 PostgreSQL 依赖（2s `SELECT 1`；DB 不可达即删除心跳、healthz 降级），DB 恢复后自动恢复。
 - **maintenance 每天触发但按交易日执行**：`RUN_AT=(16,30)` 每天触发；`daily_maintenance` 先 `is_trading_day`，非交易日只记 `skipped_non_trading_day` 并整条跳过、日历不可用 fail-closed。`FETCH_INTERVALS` 常量与 `backfill.py --with-secondary` 的取数范围仍不完全一致（`backfill.py:174-199`）。
 - **无自动备份/无恢复演练**：DB 只在迁移/修复前手工 `pg_dump`；`backend/data/bars/`、`backend/data/backtest/` 无备份；Redis AOF 不能恢复 pub/sub 丢单（`test.md:121-122`、`ops.md:114`）。
 - **append-only 无 DB 强制**：仅代码约定；历史 soak 脚本（已删除）曾删除自身 `audit_log` 行，修复脚本可改历史订单/成交（`models.py:1-10`）。
