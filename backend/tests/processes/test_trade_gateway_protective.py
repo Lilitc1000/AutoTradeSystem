@@ -88,7 +88,8 @@ async def test_protective_triggers_when_reconciled_false_and_is_idempotent(
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "FILLED"
-    assert row.executed_order_id == "protective-po-w1-09"
+    assert row.executed_order_id is not None
+    assert row.executed_order_id.startswith("sim-protective-po-w1-09-")
 
     # 解耦只针对保护单：同一 session 的普通开仓仍被对账门控拒绝
     router = _AccountRouter({account_id: session}, lambda _s, _a=None: asyncio.sleep(0))
@@ -151,7 +152,8 @@ async def test_protective_instance_waits_for_resync_then_triggers_when_reconcile
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "FILLED"
-    assert row.executed_order_id == "protective-po-w1-09"
+    assert row.executed_order_id is not None
+    assert row.executed_order_id.startswith("sim-protective-po-w1-09-")
 
 
 async def test_protective_position_query_failure_delays_instead_of_rejecting(
@@ -212,7 +214,8 @@ async def test_protective_partial_fill_rearms_remaining_until_fully_closed(
     async with db.session() as db_session:
         row = (await db_session.execute(select(models.ProtectiveOrder))).scalars().one()
     assert row.status == "FILLED"
-    assert row.executed_order_id == "protective-po-w1-09"
+    assert row.executed_order_id is not None
+    assert row.executed_order_id.startswith("sim-protective-po-w1-09-")
 
 
 async def test_protective_mid_chase_guard_block_rearms_actual_remaining(

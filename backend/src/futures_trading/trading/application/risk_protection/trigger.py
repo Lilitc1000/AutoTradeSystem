@@ -157,6 +157,11 @@ async def mark_triggered_result(
     error: str | None = None,
     actor: str = "trade_gateway",
 ) -> None:
+    """记录保护单执行结果。
+
+    ``order_id`` 是真实 ``orders.order_id``（首个成交/已提交订单），不是
+    ``signal_id``；历史调用方传入的 signal 值不再由本模块生成。
+    """
     if status not in {"EXECUTING", "FILLED", "REJECTED", "CANCELLED"}:
         raise ValidationError(f"非法保护单结果状态：{status}")
     async with database.session() as session:

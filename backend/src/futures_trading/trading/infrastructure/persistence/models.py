@@ -1076,6 +1076,8 @@ class ProtectiveOrder(Base):
     trigger_quote_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     trigger_quote_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 真实 orders.order_id（首个成交/已提交订单）；多轮/分批订单按
+    # signal_id=protective-{protective_id} 查询。历史行可能存过 signal 值。
     executed_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

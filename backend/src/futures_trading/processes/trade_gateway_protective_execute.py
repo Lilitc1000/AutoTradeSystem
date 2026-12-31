@@ -64,6 +64,8 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
         避免同合约同方向其它操作开/平仓污染本单剩余量。
         rearm 前必须清理 ``signal_id=protective-{id}`` 的残留活动订单；
         撤单确认不了时保持 EXECUTING + P0 风险事件，且失败退避/限次。
+        ``executed_order_id`` 记录首个已成交（否则首个已提交）订单的真实
+        ``orders.order_id``；多轮追价/分批执行的全部订单可按 signal_id 查询。
         CTP-D：``quote_source=tq_fallback`` 时 ``reduce_only=True``，订单命令
         显式携带来源/只减仓标记（审计可查，执行链仍只允许 CLOSE/CLOSE_*）。
         """
@@ -126,6 +128,8 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
             submitted = 0
             all_rejected = True
             guard_block: TradeGuardBlocked | None = None
+            executed_order_ids: list[str] = []
+            filled_order_ids: list[str] = []
             for offset, lots in plans:
                 command = OrderCommand(
                     instance_id=row.instance_id or "protective",
@@ -177,6 +181,8 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                         exc,
                     )
                     continue
+                executed_order_ids.extend(str(oid) for oid in getattr(result, "order_ids", ()) or ())
+                filled_order_ids.extend(str(oid) for oid in getattr(result, "filled_order_ids", ()) or ())
                 blocked_code = getattr(result, "blocked_code", None)
                 if blocked_code:
                     # 追价中途被 guard 阻断：execute_attempt 已带出部分成交，
@@ -203,6 +209,11 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                     all_rejected = False
                 if not result.completed:
                     errors.append(f"{offset.value}: 未完全成交（剩余 {result.remaining} 手）")
+            executed_order_ref: str | None = None
+            if filled_order_ids:
+                executed_order_ref = filled_order_ids[0]
+            elif executed_order_ids:
+                executed_order_ref = executed_order_ids[0]
             if guard_block is not None:
                 await self._persist_risk_event(
                     "PROTECTIVE_TRIGGER_BLOCKED",
@@ -323,7 +334,7 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                 await mark_triggered_result(
                     row.id,
                     status="FILLED",
-                    order_id=signal_id,
+                    order_id=executed_order_ref,
                     error=detail or None,
                 )
                 self._note_protective_rearm(row.id, success=True)
@@ -332,7 +343,7 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                 await mark_triggered_result(
                     row.id,
                     status="REJECTED",
-                    order_id=signal_id,
+                    order_id=executed_order_ref,
                     error=detail or "柜台明确拒单",
                 )
                 self._note_protective_rearm(row.id, success=True)
@@ -440,7 +451,7 @@ class ProtectiveExecuteMixin(_ProtectiveExecuteBase):
                     await mark_triggered_result(
                         row.id,
                         status="FILLED",
-                        order_id=signal_id,
+                        order_id=executed_order_ref,
                         error=detail or None,
                     )
                     self._note_protective_rearm(row.id, success=True)

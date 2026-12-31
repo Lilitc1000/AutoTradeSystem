@@ -181,6 +181,8 @@ class TestExecute:
         assert result.filled == Quantity(Decimal("10"))
         assert result.completed is True
         assert result.attempts == 2
+        assert result.order_ids == ("o1", "o2")
+        assert result.filled_order_ids == ("o1", "o2")
         assert len(port.cancelled) == 1  # 第一轮未成交部分被撤
         # 追价：第二轮限价必须比第一轮更激进（买入向上）
         first_price = Decimal(port.submitted[0].limit_price or 0)
@@ -311,6 +313,8 @@ class TestLimitNotChased:
         assert result.attempts == 1
         assert result.completed is False
         assert result.remaining == Quantity(Decimal("1"))
+        assert result.order_ids == ("o1",)
+        assert result.filled_order_ids == ()
 
     def test_sync_user_limit_price_is_submitted_unchanged(self) -> None:
         port = FakeOrderPort(fill_plan=["0"])

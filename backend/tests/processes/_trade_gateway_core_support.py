@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -110,16 +111,17 @@ def _stub_outbox_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _persist_simulated_protective_fill(
     db: Database, command: OrderCommand, quantity: Decimal | str, *, seq: int
-) -> None:
+) -> str | None:
     """模拟 FillWriter 把保护单成交落库（权威成交投影）。"""
     lots = Decimal(str(quantity))
     if lots <= 0 or not command.signal_id or not str(command.signal_id).startswith("protective-"):
-        return
+        return None
     suffix = uuid4().hex[:8]
+    order_id = f"sim-{command.signal_id}-{seq}-{suffix}"
     async with db.session() as session:
         order = models.Order(
-            order_id=f"sim-{command.signal_id}-{seq}-{suffix}",
-            idempotency_key=f"sim-{command.signal_id}-{seq}-{suffix}",
+            order_id=order_id,
+            idempotency_key=order_id,
             account_id=command.account_id,
             instance_id=command.instance_id,
             signal_id=command.signal_id,
@@ -146,6 +148,7 @@ async def _persist_simulated_protective_fill(
                 ts=datetime.now(UTC),
             )
         )
+    return order_id
 
 
 class FakeExecutor:
@@ -180,9 +183,12 @@ class FakeExecutor:
             avg_price=Decimal("3067"),
             completed=self._completed,
         )
+        order_id: str | None = None
         if self._db is not None and result.filled > 0:
             self._seq += 1
-            await _persist_simulated_protective_fill(self._db, command, result.filled, seq=self._seq)
+            order_id = await _persist_simulated_protective_fill(self._db, command, result.filled, seq=self._seq)
+        if order_id is not None:
+            result = replace(result, order_ids=(order_id,), filled_order_ids=(order_id,))
         return result
 
 

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -393,9 +394,12 @@ class _ScriptedExecutor:
                 avg_price=Decimal("2990"),
                 completed=filled >= Decimal(str(command.quantity)),
             )
+        order_id: str | None = None
         if self._db is not None and result.filled > 0:
             self._seq += 1
-            await _persist_simulated_protective_fill(self._db, command, result.filled, seq=self._seq)
+            order_id = await _persist_simulated_protective_fill(self._db, command, result.filled, seq=self._seq)
+        if order_id is not None:
+            result = replace(result, order_ids=(order_id,), filled_order_ids=(order_id,))
         return result
 
 

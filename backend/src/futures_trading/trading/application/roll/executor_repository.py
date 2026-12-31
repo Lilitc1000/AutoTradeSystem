@@ -75,6 +75,7 @@ def _result_from_order(order: Order) -> ExecutionResult:
     requested = Decimal(order.quantity)
     filled = Decimal(order.filled_quantity)
     remaining = max(requested - filled, ZERO)
+    order_id = str(order.order_id)
     return ExecutionResult(
         requested=Quantity(requested),
         filled=Quantity(filled),
@@ -83,6 +84,8 @@ def _result_from_order(order: Order) -> ExecutionResult:
         avg_price=(Price(Decimal(order.avg_fill_price)) if order.avg_fill_price is not None else None),
         completed=str(order.status) == "FILLED",
         rejected=str(order.status) == "REJECTED",
+        order_ids=(order_id,),
+        filled_order_ids=(order_id,) if filled > ZERO else (),
     )
 
 

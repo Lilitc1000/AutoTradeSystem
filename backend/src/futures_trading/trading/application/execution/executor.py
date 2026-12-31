@@ -82,6 +82,11 @@ class ExecutionResult:
     # 并带出稳定错误（仅 execute_attempt 部分结果路径使用；首轮被阻断仍抛异常）。
     blocked_code: str | None = None
     blocked_message: str | None = None
+    # 本次执行实际提交过的订单 ID（按提交顺序；多轮追价/分批各一笔），
+    # 供调用方（保护单等）记录真实 orders.order_id 而不是业务 signal_id。
+    order_ids: tuple[str, ...] = ()
+    # 上述订单中已有成交的 ID（按提交顺序）；无成交时为空。
+    filled_order_ids: tuple[str, ...] = ()
 
     @property
     def fill_ratio(self) -> Decimal:
@@ -171,6 +176,7 @@ class ExecutionService(GuardedExecutionMixin):
         current = self.orders.query(order.order_id) or order
         filled = Decimal(current.filled_quantity)
         requested = Decimal(command.quantity)
+        order_id = str(current.order_id)
         return ExecutionResult(
             requested=Quantity(requested),
             filled=Quantity(filled),
@@ -179,6 +185,8 @@ class ExecutionService(GuardedExecutionMixin):
             avg_price=Price(Decimal(current.avg_fill_price)) if current.avg_fill_price else None,
             completed=filled >= requested,
             rejected=self._round_rejected([order]),
+            order_ids=(order_id,),
+            filled_order_ids=(order_id,) if filled > ZERO else (),
         )
 
     def _submit_resting_limit_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
@@ -356,9 +364,14 @@ class ExecutionService(GuardedExecutionMixin):
             self._report_overfill(command, requested, filled_total)
         remaining = max(requested - filled_total, ZERO)
         notional = Decimal("0")
+        order_ids: list[str] = []
+        filled_order_ids: list[str] = []
         for order in round_orders:
             current = self.orders.query(order.order_id) or order
+            order_ids.append(str(current.order_id))
             filled = Decimal(current.filled_quantity)
+            if filled > ZERO:
+                filled_order_ids.append(str(current.order_id))
             if filled > ZERO and current.avg_fill_price is not None:
                 notional += filled * Decimal(current.avg_fill_price)
         avg = notional / filled_total if filled_total > ZERO else None
@@ -382,6 +395,8 @@ class ExecutionService(GuardedExecutionMixin):
             avg_price=Price(avg) if avg is not None else None,
             completed=remaining <= ZERO,
             rejected=self._round_rejected(round_orders),
+            order_ids=tuple(order_ids),
+            filled_order_ids=tuple(filled_order_ids),
         )
 
     def _execute_sync(self, command: OrderCommand) -> tuple[Order, ExecutionResult]:
@@ -393,14 +408,18 @@ class ExecutionService(GuardedExecutionMixin):
         if reference is None:
             order = self._submit_once_sync(command)
             current = self.orders.query(order.order_id) or order
+            filled = Decimal(current.filled_quantity)
+            order_id = str(current.order_id)
             result = ExecutionResult(
                 requested=command.quantity,
-                filled=Quantity(Decimal(current.filled_quantity)),
-                remaining=Quantity(max(Decimal(command.quantity) - Decimal(current.filled_quantity), ZERO)),
+                filled=Quantity(filled),
+                remaining=Quantity(max(Decimal(command.quantity) - filled, ZERO)),
                 attempts=1,
                 avg_price=Price(Decimal(current.avg_fill_price)) if current.avg_fill_price else None,
                 completed=current.is_final,
                 rejected=self._round_rejected([order]),
+                order_ids=(order_id,),
+                filled_order_ids=(order_id,) if filled > ZERO else (),
             )
             return order, result
 
@@ -604,6 +623,7 @@ class ExecutionService(GuardedExecutionMixin):
         filled = await self._wait_fill(order, self.config.timeout_seconds)
         remaining = Decimal(command.quantity) - filled
         avg = Decimal(order.avg_fill_price) if (filled > ZERO and order.avg_fill_price) else None
+        order_id = str(order.order_id)
         return ExecutionResult(
             requested=command.quantity,
             filled=Quantity(filled),
@@ -612,6 +632,8 @@ class ExecutionService(GuardedExecutionMixin):
             avg_price=Price(avg) if avg is not None else None,
             completed=remaining <= ZERO,
             rejected=self._round_rejected([order]),
+            order_ids=(order_id,),
+            filled_order_ids=(order_id,) if filled > ZERO else (),
         )
 
     async def _wait_fill(self, order: Order, timeout: float) -> Decimal:
