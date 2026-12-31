@@ -120,6 +120,16 @@ def _isolated_roll_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(maintenance.ROLL_MAP_ENV, "1")
     # TQ 合约主数据同步默认启用；既有流程用例默认关闭，专测自行启用。
     monkeypatch.setenv(maintenance.CONTRACT_MASTER_SYNC_ENV, "0")
+    # daily_maintenance 默认把 marker 写到生产 DATA_ROOT；单测必须重定向到 tmp，
+    # 否则会写入 backend/data/universe/maintenance_finalized.json 测试交易日污染。
+    real_write_marker = maintenance.write_maintenance_marker
+    marker_path = tmp_path / "universe" / "maintenance_finalized.json"
+
+    def _write_tmp_marker(trading_day: Any, **kwargs: Any) -> Path:
+        kwargs["path"] = kwargs.get("path") or marker_path
+        return real_write_marker(trading_day, **kwargs)
+
+    monkeypatch.setattr(maintenance, "write_maintenance_marker", _write_tmp_marker)
     monkeypatch.setattr(maintenance, "_check_last_bar_integrity", lambda *_a, **_k: [])
     # 可追溯性门禁默认不扫描真实 data/bars：品种列表置空即快速通过；
     # 语义/失败分支由 TestTraceabilityGate 注入 loader 直接测。

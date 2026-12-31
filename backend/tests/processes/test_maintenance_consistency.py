@@ -7,6 +7,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from futures_trading.processes import maintenance
 
@@ -16,6 +17,12 @@ from ._derived_consistency_frames import (
     loader_for,
     one_minute_frame,
 )
+
+
+@pytest.fixture(autouse=True)
+def _tmp_consistency_report_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """一致性门禁失败时会落完整报告；单测不得写入生产 DATA_ROOT 的验收目录。"""
+    monkeypatch.setattr(maintenance, "DERIVED_CONSISTENCY_REPORT_DIR", tmp_path / "consistency")
 
 
 class TestDerivedConsistencyGate:
