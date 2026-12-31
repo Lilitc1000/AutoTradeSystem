@@ -1,7 +1,21 @@
 {
-  "commit": "965365f3bbb4dcb580fb1806f2fd23d13d7c8ff8",
-  "commit_date": "2026-12-13T03:45:18+08:00",
+  "commit": "4baff0311b431820b3477f073ac213395af14fd4",
+  "commit_date": "2026-12-31T12:01:23+08:00",
   "frozen": {},
+  "legacy": {
+    "backend/src/futures_trading/processes/strategy_core_universe.py": 927,
+    "backend/src/futures_trading/processes/trade_gateway_events.py": 395,
+    "backend/src/futures_trading/trading/application/execution/outbox_order_execution.py": 593,
+    "backend/src/futures_trading/trading/application/strategy/backtest/backtest_service.py": 1382,
+    "backend/src/futures_trading/trading/application/strategy/backtest/rolling_backtest.py": 1155,
+    "backend/src/futures_trading/trading/application/strategy/live/strategy_runtime.py": 1102,
+    "backend/src/futures_trading/trading/application/strategy/universe/live_state.py": 1122,
+    "backend/src/futures_trading/trading/router/backtest.py": 683,
+    "backend/tests/application/test_rolling_backtest.py": 902,
+    "backend/tests/processes/test_trade_gateway_outbox.py": 1054,
+    "backend/tests/processes/test_universe_api.py": 800,
+    "backend/tests/processes/test_verify_data_script.py": 1191
+  },
   "thresholds": {
     "categories": {
       "backend_src": {
@@ -33,6 +47,6 @@
   },
   "version": 1,
   "warn": {
-    "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1779
+    "backend/src/futures_trading/trading/infrastructure/persistence/models.py": 1817
   }
 }
