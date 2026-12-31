@@ -94,6 +94,21 @@ class TestRejectReasonMapping:
         reason = mapping.ctp_error_reason("CTP 报单错误", None, "资金不足")
         assert reason == "CTP 报单错误: 资金不足"
 
+    def test_status_msg_sanitized_to_single_bounded_line(self) -> None:
+        raw = "\x1b[31m资金\x00不足\x1b[0m\n\t请检查\t持仓  " + "x" * 500
+        reason = mapping.reject_reason_from_ctp({"StatusMsg": raw})
+        assert "\x1b" not in reason and "\x00" not in reason
+        assert "\n" not in reason and "\t" not in reason
+        assert "资金 不足" in reason
+        assert reason.endswith("…")
+        assert len(reason) == mapping._CTP_TEXT_MAX_LEN
+
+    def test_error_reason_sanitized_preserving_code_label(self) -> None:
+        reason = mapping.ctp_error_reason("CTP 报单错误", 31, "Error: boom\nTraceback: x\x07")
+        assert reason.startswith("CTP 报单错误 31: ")
+        assert "Error: boom Traceback: x" in reason
+        assert "\n" not in reason and "\x07" not in reason
+
 
 class TestCommandMapping:
     def test_market_open_long(self) -> None:

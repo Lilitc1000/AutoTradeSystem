@@ -374,3 +374,27 @@ async def test_strategy_reject_records_event_with_instance(reject_db: tuple[Data
     assert risks[0].instance_id == "strat-live-1"
     assert risks[0].detail["signal_id"] == "sig-123"
     assert len(await _audit_logs(db)) == 1
+
+
+async def test_long_or_control_broker_reason_is_sanitized_before_publish_and_events(
+    reject_db: tuple[Database, int],
+) -> None:
+    db, account_id = reject_db
+    order_id = f"manual-{uuid.uuid4().hex[:16]}"
+    await _seed_order(account_id, order_id)
+    bus = RecordingBus()
+    gateway = _gateway(bus)
+    raw_reason = "CTP 报单错误 31: 资金不足\n\t" + "x" * 500 + "\x07"
+
+    await gateway._process_order_record(_record(None, order_id=order_id, reject_reason=raw_reason, order_ref="107"))
+
+    payload = bus.published[0][1]
+    assert "\n" not in payload["reject_reason"] and "\t" not in payload["reject_reason"]
+    assert "\x07" not in payload["reject_reason"]
+    assert len(payload["reject_reason"]) == 300
+    assert payload["reject_reason"].endswith("…")
+    assert "\n" not in payload["msg"] and "\x07" not in payload["msg"]
+    risks = await _risk_events(db)
+    audits = await _audit_logs(db)
+    assert risks[0].detail["reject_reason"] == payload["reject_reason"]
+    assert audits[0].detail["reject_reason"] == payload["reject_reason"]

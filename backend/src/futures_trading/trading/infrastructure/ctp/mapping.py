@@ -9,6 +9,7 @@ tick_to_payload 输出 JSON 安全 dict（Redis 总线 / 快照键通用）。
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
@@ -143,11 +144,30 @@ def ctp_to_order_status(
 # ErrorID/ErrorMsg 到达时替换），否则 orders.reject_reason 为 NULL，
 # 审计与 API 展示无法解释拒单。仅用于拒单，不污染正常撤单终态。
 REJECT_REASON_FALLBACK_PREFIX = "CTP 拒单（柜台未提供原因"
+_CTP_TEXT_MAX_LEN = 300
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def sanitize_ctp_text(value: Any, *, max_len: int = _CTP_TEXT_MAX_LEN) -> str:
+    """柜台原始文本 → 单行可读原因：去 ANSI/控制字符、折叠空白、限长。
+
+    原始 ErrorMsg/StatusMsg 可能含换行、制表、终端控制序列或超长堆栈；
+    统一清洗后再进入 orders/risk_events/audit_log 与前端 msg。
+    """
+    text = str(value or "")
+    text = _ANSI_ESCAPE_RE.sub(" ", text)
+    text = _CONTROL_RE.sub(" ", text)
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    if len(text) > max_len:
+        text = text[: max_len - 1].rstrip() + "…"
+    return text
 
 
 def reject_reason_from_ctp(payload: Mapping[str, Any]) -> str:
     """报单/快照字段 → 可读拒单原因（优先 StatusMsg，空则带状态码占位）。"""
-    message = str(payload.get("StatusMsg") or "").strip()
+    message = sanitize_ctp_text(payload.get("StatusMsg"))
     if message:
         return message
     details = [
@@ -167,10 +187,10 @@ def is_placeholder_reject_reason(reason: Any) -> bool:
 
 def ctp_error_reason(label: str, error_id: Any, error_msg: Any) -> str:
     """CTP 错误回调 → 非空原因（ErrorID/ErrorMsg 任一缺失也可读）。"""
-    message = str(error_msg or "").strip()
-    code = str(error_id).strip() if error_id not in (None, "") else ""
-    head = f"{label} {code}" if code else label
-    return f"{head}: {message}" if message else f"{head}（柜台未提供错误信息）"
+    message = sanitize_ctp_text(error_msg)
+    code = sanitize_ctp_text(error_id, max_len=64) if error_id not in (None, "") else ""
+    head = f"{sanitize_ctp_text(label, max_len=64)} {code}" if code else sanitize_ctp_text(label, max_len=64)
+    return sanitize_ctp_text(f"{head}: {message}" if message else f"{head}（柜台未提供错误信息）")
 
 
 # ---------------------------------------------------------------- 报单映射

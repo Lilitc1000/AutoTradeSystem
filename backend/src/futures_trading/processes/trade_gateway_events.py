@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..common.risk_severity import RiskSeverity
 from ..trading.application.execution import order_projection
 from ..trading.application.execution.outbox_consumer_support import safe_publish_status
+from ..trading.infrastructure.ctp.mapping import sanitize_ctp_text
 from ..trading.infrastructure.persistence.database import database
 from ..trading.infrastructure.persistence.models import AuditLog, Order, OrderOutbox, RiskEvent
 from .trade_gateway_helpers import PROTECTIVE_LOG_INTERVAL_SECONDS
@@ -176,7 +177,7 @@ class EventsMixin(_EventsBase):
             return
         if order_id in self._broker_reject_notified:
             return
-        reason = str(row.reject_reason or record.get("reject_reason") or "").strip()
+        reason = sanitize_ctp_text(row.reject_reason or record.get("reject_reason"))
         order_ref = str(row.order_ref or record.get("order_ref") or "").strip()
         if reason == order_projection.RESERVATION_REASON or reason.startswith(
             order_projection.RESERVATION_REJECTED_PREFIX
