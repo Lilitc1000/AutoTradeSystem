@@ -42,7 +42,7 @@ async def test_refresh_contract_master_upserts_ctp_rows(db: Database, monkeypatc
             "ProductClass": "1",
             "InstrumentName": "白银2705",
             "OpenDate": "20250101",
-            "ExpireDate": "20261231",
+            "ExpireDate": "20991231",
             "InstLifePhase": "1",
             "IsTrading": "1",
             "PriceTick": "1",

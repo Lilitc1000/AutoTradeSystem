@@ -102,7 +102,7 @@ def _ctp_master_row(contract: str) -> dict[str, Any]:
         "ProductClass": "1",
         "InstrumentName": contract,
         "OpenDate": "20250101",
-        "ExpireDate": "20261231",
+        "ExpireDate": "20991231",
         "InstLifePhase": "1",
         "IsTrading": "1",
         "PriceTick": "1",
