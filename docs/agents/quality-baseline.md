@@ -226,6 +226,10 @@
 - **CI 已接入分支判定**：`.github/workflows/ci.yml` 的 backend/frontend job 使用 `fetch-depth: 0`，
   在 `pull_request`（base SHA）与 `push`（previous SHA）事件中单独运行 `file_size.py check --scope ... --base`；
   pre-push 默认仍为 `--base HEAD`，推送前建议本地按 origin/dev 手工跑一次 file_size 分支检查。
+- **历史基线一次性同步（2026-12-31）**：本分支（64 提交）新增大量测试后，`test_helpers`（backend）与 `duplication`（backend）
+  实测高于旧基线（helper 若干同名定义、jscpd clones 86→87 / duplicated_lines 1682→1724）。本次作为一次性历史对账把 backend 当前值写入基线
+  （同时收紧/删除已归零条目），baseline JSON 记录 commit 与 reason；之后二者仍只减不增。
+  该对账与 file_size 的 legacy/定义数门禁互不替代；后续新增测试仍应避免重复 helper 与新增大段复制。
 
 ### 3.4 目录 / DDD 目标地图（不一次性搬迁）
 

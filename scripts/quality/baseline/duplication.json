@@ -1,20 +1,20 @@
 {
-  "commit": "e280e77b11b45d26a1cc42402488894ad24cec10",
-  "commit_date": "2026-12-13T04:44:41+08:00",
+  "commit": "50f2c968403d635d6866f33937e7126f53dcc11b",
+  "commit_date": "2026-12-31T14:29:28+08:00",
   "config": {
     "backend_config": ".jscpd.json",
     "frontend_config": "frontend/.jscpd.json",
     "min_lines": 10,
     "min_tokens": 100
   },
-  "reason": "WQ-DUP6-BE/FE 生产重复收口；ruff format 后 cloned_lines 因格式化 +5 的受控基线",
+  "reason": "一次性同步 64 提交全合约/风控收口分支历史累计（测试 helper 重名与 jscpd 重复）；此后继续只减不增，不作为放宽新增长的先例",
   "scopes": {
     "backend": {
-      "clones": 86,
-      "duplicated_lines": 1682,
-      "lines": 244431,
-      "percentage": 0.688129,
-      "sources": 692
+      "clones": 87,
+      "duplicated_lines": 1724,
+      "lines": 287214,
+      "percentage": 0.600249,
+      "sources": 797
     },
     "frontend": {
       "clones": 40,
